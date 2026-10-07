@@ -1,0 +1,38 @@
+# failure-log #21 (K3-6, 2026-10-07): behaviour.rs Behaviour::query_timeout, a publication that times out reports its
+# failure (ReportPut { success: false }), whose guard asks the acknowledgements to be fewer than required. Without an
+# invariant relating a PUT's acknowledgements to its iterator, line 3650 fails. (Classified proof incomplete: a
+# PUT whose acknowledgements reach the quorum is finished by try_finish in the response arm, and QueryPool::poll
+# reports a finished query before timing it out; the invariant is added to pq_ok and kept by the response arm, K3-5.)
+# Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour
+#   --verify-function Behaviour::query_timeout --triggers-mode selective --multiple-errors 20 (unrelated warnings removed)
+#   |         let ghost m = query_id.idx(); // [port, K3, I]
+#   |         let ghost mq = self.gqueries@[m];
+#   |         proof {
+#   |             // a publication that times out has not met its quorum (its acknowledgements are fewer than required)
+#   |             if mq.kind is Put {
+#   |                 if let QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { success, .. }, quorum, .. } = query.spec_info() {
+#   |                     lemma_targets_len(success@);
+#   |                 }
+#   |                 assert(mq.acks.len() < mq.required);
+#   |             }
+#   |         }
+#   |         self.log_timeout(Ghost(m)); // [port, K3, I]
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:3650:24
+     |
+3650 |                 assert(mq.acks.len() < mq.required);
+     |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+error: precondition not satisfied
+    --> src/ports/kad/behaviour.rs:3653:9
+     |
+3601 | /             old(self).gqueries@[m].kind is Put ==> old(self).gqueries@[m].active
+3602 | |                 && old(self).gqueries@[m].acks.len() < old(self).gqueries@[m].required,
+     | |______________________________________________________________________________________- failed precondition
+...
+3653 |           self.log_timeout(Ghost(m)); // [port, K3, I]
+     |           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 151 warnings emitted
+

@@ -19,9 +19,14 @@ pub open spec fn lookup_kind(k: RequestKind) -> bool {
     !(k is Put)
 }
 
+/// The number of closest peers a FIND_NODE query asks for.
+pub open spec fn find_count(qr: Query) -> nat {
+    match qr.kind { QueryKind::FindNode { count, .. } => count, _ => 0 }
+}
+
 pub open spec fn target_key(qr: Query) -> Key {
     match qr.kind {
-        QueryKind::FindNode { key } => key,
+        QueryKind::FindNode { key, .. } => key,
         QueryKind::Get { key } => key,
         QueryKind::GetProviders { key } => key,
         QueryKind::Put { record, .. } => record.key,

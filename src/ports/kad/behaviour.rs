@@ -306,9 +306,32 @@ pub(crate) open spec fn acks_of(info: QueryInfo) -> Set<spec::PeerId> {
 }
 
 /// [port, K3] A query of the pool as the spec's (coupling.md §9 D2): its candidates while it looks up, its
-/// acknowledgements, active; the rest is ghost.
+/// acknowledgements; the rest is ghost.
 pub(crate) open spec fn query_view(pq: Query, mq: spec::Query) -> spec::Query {
-    spec::Query { cands: if pq.looks_up() { pq.cands() } else { mq.cands }, acks: acks_of(pq.spec_info()), active: true, ..mq }
+    spec::Query { cands: if pq.looks_up() { pq.cands() } else { mq.cands }, acks: acks_of(pq.spec_info()), ..mq }
+}
+
+/// [port, K3] A pool query and its ghost record agree (coupling.md §10): no bootstrap (outside the gate until K7); a
+/// closest-peers lookup is for its target's key; a publication's quorum and record are its info's (E3); the query
+/// is active, unless it is a provider publication's second phase, whose spec query has ended (D3).
+pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
+    &&& !(pq.spec_info() is Bootstrap)
+    &&& (pq.spec_info() matches QueryInfo::GetClosestPeers { num_results, .. } ==> mq.kind == (spec::QueryKind::FindNode {
+            key: crate::ports::kad::view::key_of_kb(pq.spec_target()), count: num_results.get() as nat })
+            && pq.looks_up() && !pq.spec_finished() && pq.spec_num_results() == num_results.get() as nat)
+    &&& match pq.spec_info() {
+            QueryInfo::PutRecord { record, quorum, .. } => mq.required == quorum.get() as nat
+                && (mq.kind matches spec::QueryKind::Put { record: r, .. }
+                    && r == crate::ports::kad::view::record_view(record, (r.origin, r.hops))),
+            _ => !(mq.kind is Put),
+        }
+    &&& mq.active || (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. })
+    // a publication's acknowledging peers are listed once each (the spec's acknowledgements are a set; the response
+    // arm that adds to the list keeps this, K3-5)
+    &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { success, .. }, .. } ==> success@.no_duplicates())
+    // a publication that has met its quorum is finished (the response arm calls `try_finish`, K3-5)
+    &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { success, .. }, quorum, .. }
+            ==> (success@.len() >= quorum.get() ==> pq.spec_finished()))
 }
 
 /// [port, K3] The spec's queries: the pool's, and the ghost record of those the pool has removed.
@@ -317,15 +340,16 @@ pub(crate) open spec fn queries_view(pool: QueryPool, meta: Map<spec::QueryId, s
 }
 
 /// [port, K3] The queries (K3-6): the pool is well formed and without disjoint paths (KG18); every query the spec
-/// knows is older than the next identifier, and active exactly when the pool holds it. Opaque.
+/// knows is older than the next identifier; every pool query has a ghost record it agrees with (`pq_ok`). An active
+/// query the pool no longer holds is one whose end the behaviour is about to log (K3-6d: the pool removed it, its
+/// view frozen in the ghost record). Opaque.
 #[verifier::opaque]
 #[verifier::prophetic]
 pub(crate) open spec fn query_inv(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config) -> bool {
     &&& pool.wf() && !pool.spec_config().disjoint_query_paths
     &&& c.replication == pool.spec_config().replication_factor.get() as nat
     &&& forall|m: spec::QueryId| #[trigger] meta.contains_key(m) ==> m < pool.spec_next_id()
-            && (pool.at(m) is Some <==> meta[m].active)
-    &&& forall|m: spec::QueryId| #[trigger] pool.at(m) is Some ==> meta.contains_key(m)
+    &&& forall|m: spec::QueryId| #[trigger] pool.at(m) is Some ==> meta.contains_key(m) && pq_ok(pool.at(m).unwrap(), meta[m])
 }
 
 /// [port, K3] The peers a lookup starts from (`add_iter_closest`): the first `K_VALUE` keys the walk gave, as peers.
@@ -371,6 +395,53 @@ pub(crate) proof fn lemma_targets_len(ps: Seq<PeerId>)
         }
     }
     rs.unique_seq_to_set();
+}
+
+/// [port, K3] A query filed again under its identifier (`continue_fixed` after a step's end): the invariant holds and
+/// the spec's queries are unchanged, the query reading as its ghost record.
+pub(crate) proof fn lemma_refile(pool: QueryPool, p0: QueryPool, id: QueryId, meta: Map<spec::QueryId, spec::Query>,
+    c: spec::Config)
+    requires
+        query_inv(p0, meta, c), p0.at(id.idx()) is None,
+        pool.wf(), pool.spec_config() == p0.spec_config(), pool.spec_next_id() == p0.spec_next_id(),
+        pool.pool().dom() == p0.pool().dom().insert(id),
+        forall|q: QueryId| q != id && #[trigger] p0.pool().contains_key(q) ==> pool.pool()[q] == p0.pool()[q],
+        meta.contains_key(id.idx()), pq_ok(pool.pool()[id], meta[id.idx()]),
+        query_view(pool.pool()[id], meta[id.idx()]) == meta[id.idx()],
+    ensures
+        query_inv(pool, meta, c), queries_view(pool, meta) == queries_view(p0, meta),
+{
+    reveal(query_inv);
+    let m = id.idx();
+    pool.lemma_at(id);
+    assert forall|m2: spec::QueryId| m2 != m implies #[trigger] pool.at(m2) == p0.at(m2) by {
+        pool.lemma_at_insert(&p0, id, m2);
+    }
+    assert(query_inv(pool, meta, c));
+    assert(queries_view(pool, meta) =~= queries_view(p0, meta)) by {
+        assert forall|m2: spec::QueryId| #[trigger] queries_view(pool, meta).contains_key(m2)
+            implies queries_view(pool, meta)[m2] == queries_view(p0, meta)[m2] by {
+            if m2 != m { assert(pool.at(m2) == p0.at(m2)); }
+        }
+    }
+}
+
+/// [port, K3] A ghost record changed while the pool does not hold the query: the invariant holds and the spec's queries
+/// change accordingly.
+pub(crate) proof fn lemma_meta_update(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, m: spec::QueryId,
+    nq: spec::Query, c: spec::Config)
+    requires query_inv(pool, meta, c), pool.at(m) is None, meta.contains_key(m),
+    ensures
+        query_inv(pool, meta.insert(m, nq), c),
+        queries_view(pool, meta.insert(m, nq)) == queries_view(pool, meta).insert(m, nq),
+        queries_view(pool, meta)[m] == meta[m],
+{
+    reveal(query_inv);
+    let meta2 = meta.insert(m, nq);
+    assert forall|m2: spec::QueryId| #[trigger] pool.at(m2) is Some implies meta2.contains_key(m2) && pq_ok(pool.at(m2).unwrap(), meta2[m2]) by {
+        assert(m2 != m);
+    }
+    assert(queries_view(pool, meta2) =~= queries_view(pool, meta).insert(m, nq));
 }
 
 /// [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof.
@@ -467,6 +538,7 @@ pub(crate) proof fn lemma_new_query_view(pool: QueryPool, p0: QueryPool, r: Quer
         pool.pool()[r].looks_up() ==> (forall|x: spec::PeerId| #[trigger] pool.pool()[r].cands().contains_key(x)
             ==> pool.pool()[r].cands()[x] == spec::Cand::NotContacted),
         !pool.pool()[r].looks_up() ==> seeds.len() == 0,
+        pq_ok(pool.pool()[r], crate::ports::kad::query_log::fresh_query(kind, required)),
     ensures ({
         let mq = crate::ports::kad::query_log::seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds);
         &&& query_inv(pool, meta0.insert(r.idx(), mq), c)
@@ -494,7 +566,14 @@ pub(crate) proof fn lemma_new_query_view(pool: QueryPool, p0: QueryPool, r: Quer
             assert forall|x: spec::PeerId| #[trigger] mq.cands.contains_key(x) implies mq.cands[x] == spec::Cand::NotContacted by {
                 crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
             }
-            assert(pool.pool()[r].cands() =~= mq.cands);
+            let pc = pool.pool()[r].cands();
+            assert forall|x: spec::PeerId| #[trigger] pc.contains_key(x) <==> mq.cands.contains_key(x) by {
+                crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
+            }
+            assert forall|x: spec::PeerId| #[trigger] pc.contains_key(x) implies pc[x] == mq.cands[x] by {
+                crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
+            }
+            assert(pc =~= mq.cands);
         } else {
             assert(seeds =~= Seq::<spec::PeerId>::empty());
         }
@@ -1455,10 +1534,13 @@ where
             old(self).queries.pool()[r].looks_up() ==> (forall|x: spec::PeerId| #[trigger] old(self).queries.pool()[r].cands().contains_key(x)
                 ==> old(self).queries.pool()[r].cands()[x] == spec::Cand::NotContacted),
             !old(self).queries.pool()[r].looks_up() ==> seeds.len() == 0,
+            // the new query agrees with its ghost record
+            pq_ok(old(self).queries.pool()[r], crate::ports::kad::query_log::fresh_query(kind, required)),
             // the start's guard
             match kind {
                 spec::QueryKind::Put { record, targets } => spec::quorum_ok(old(self).gcfg@, targets, required)
                     && snode::query_record_source(v1, record),
+                spec::QueryKind::FindNode { count, .. } => required == 0 && 1 <= count <= old(self).gcfg@.replication,
                 _ => required == 0,
             },
             // the seeds: distinct peers of the walked table
@@ -1515,6 +1597,88 @@ where
             assert(self.node_view() == s4);
             crate::ports::kad::query_log::lemma_seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds, 0);
         }
+    }
+
+    /// [port, K3, I] Logs the end of query `m`'s step (`EndStep { finish }`), the pool not holding the query. Ghost
+    /// state only; restores the invariant.
+    fn log_end_step(&mut self, Ghost(m): Ghost<spec::QueryId>, Ghost(finish): Ghost<bool>)
+        requires
+            old(self).inv(), old(self).queries.at(m) is None,
+            old(self).gqueries@.contains_key(m), old(self).gqueries@[m].active,
+        ensures
+            self.inv(),
+            self.gqueries@ == old(self).gqueries@.insert(m, if finish { spec::Query { active: false, ..old(self).gqueries@[m] } }
+                else { spec::Query { step: old(self).gqueries@[m].step + 1, ..old(self).gqueries@[m] } }),
+            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, gpending: self.gpending, ..*old(self) }),
+    {
+        let ghost id = self.gid();
+        let ghost c = self.gcfg@;
+        let ghost log0 = self.glog@;
+        let ghost mq = self.gqueries@[m];
+        let ghost nq = if finish { spec::Query { active: false, ..mq } } else { spec::Query { step: mq.step + 1, ..mq } };
+        proof {
+            lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
+            crate::ports::kad::query_log::lemma_end_step_log(c, id, log0, m, finish, self.gnow@);
+        }
+        self.glog = Ghost(crate::ports::kad::query_log::end_step_log(id, log0, m, finish, self.gnow@));
+        self.gqueries = Ghost(self.gqueries@.insert(m, nq));
+        self.gpending = Ghost(snode::cancel(self.gpending@, m));
+    }
+
+    /// [port, K3, I] Logs lookup `m`'s report of its closest peers `ps` (`ReportClosest`), the pool not holding the
+    /// query. Ghost state only; restores the invariant.
+    fn log_report_closest(&mut self, Ghost(m): Ghost<spec::QueryId>, Ghost(ps): Ghost<Set<spec::PeerId>>)
+        requires
+            old(self).inv(), old(self).queries.at(m) is None,
+            old(self).gqueries@.contains_key(m), old(self).gqueries@[m].active, old(self).gqueries@[m].kind is FindNode,
+            crate::protocol::Kademlia::lookup_defs::ready(old(self).gqueries@[m].cands,
+                crate::protocol::Kademlia::lookup_defs::find_count(old(self).gqueries@[m]),
+                crate::protocol::Kademlia::lookup_defs::target_key(old(self).gqueries@[m])),
+            crate::protocol::Kademlia::lookup_defs::closest_set(old(self).gqueries@[m].cands,
+                crate::protocol::Kademlia::lookup_defs::find_count(old(self).gqueries@[m]),
+                crate::protocol::Kademlia::lookup_defs::target_key(old(self).gqueries@[m]), ps),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, gpending: self.gpending, goutputs: self.goutputs, ..*old(self) }),
+    {
+        let ghost id = self.gid();
+        let ghost c = self.gcfg@;
+        let ghost log0 = self.glog@;
+        let ghost nq = spec::Query { active: false, ..self.gqueries@[m] };
+        proof {
+            lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
+            crate::ports::kad::query_log::lemma_report_closest_log(c, id, log0, m, ps, self.gnow@);
+        }
+        self.glog = Ghost(crate::ports::kad::query_log::report_closest_log(id, log0, m, ps, self.gnow@));
+        self.gqueries = Ghost(self.gqueries@.insert(m, nq));
+        self.gpending = Ghost(snode::cancel(self.gpending@, m));
+        self.goutputs = Ghost(self.goutputs@.push(spec::Output::Closest { query: m, peers: ps }));
+    }
+
+    /// [port, K3, I] Logs publication `m`'s report (`ReportPut { success }`), the pool not holding the query. Ghost
+    /// state only; restores the invariant.
+    fn log_report_put(&mut self, Ghost(m): Ghost<spec::QueryId>, Ghost(success): Ghost<bool>)
+        requires
+            old(self).inv(), old(self).queries.at(m) is None,
+            old(self).gqueries@.contains_key(m), old(self).gqueries@[m].active, old(self).gqueries@[m].kind is Put,
+            success == (old(self).gqueries@[m].acks.len() >= old(self).gqueries@[m].required),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, gpending: self.gpending, goutputs: self.goutputs, ..*old(self) }),
+    {
+        let ghost id = self.gid();
+        let ghost c = self.gcfg@;
+        let ghost log0 = self.glog@;
+        let ghost mq = self.gqueries@[m];
+        let ghost nq = spec::Query { active: false, ..mq };
+        proof {
+            lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
+            crate::ports::kad::query_log::lemma_report_put_log(c, id, log0, m, success, self.gnow@);
+        }
+        self.glog = Ghost(crate::ports::kad::query_log::report_put_log(id, log0, m, success, self.gnow@));
+        self.gqueries = Ghost(self.gqueries@.insert(m, nq));
+        self.gpending = Ghost(snode::cancel(self.gpending@, m));
+        self.goutputs = Ghost(self.goutputs@.push(crate::ports::kad::query_log::put_output(m, mq, success)));
     }
 
     /// [port, K3, I] Logs the removal of provider `pr`'s expired entry for `kv` (`ExpireProvider`) at the reading `t`,
@@ -1886,7 +2050,7 @@ where
     fn get_closest_peers_inner<K>(&mut self, key: K, num_results: NonZeroUsize) -> (r: QueryId)
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
-        requires old(self).inv(), // [port, K3] contract
+        requires old(self).inv(), num_results.get() <= 20, // [port, K3] contract: at most `K_VALUE` results (the callers cap)
         ensures self.inv(),
     {
         self.catch_up(); // [port, K3, I]
@@ -1914,10 +2078,14 @@ where
         let id = self.queries.add_iter_closest(target, peer_keys, info);
         // [port, K3, I] the lookup's start: `StartQuery(FindNode)` for the target's key (the walk's target) and its seeds
         let ghost cs = self.queries.pool()[id].cands();
-        proof { assert(seeds_ok(seeds_of(rem), cs, self.kbuckets)); }
+        proof {
+            assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
+            reveal(table_inv); // KG16: the replication parameter is `K_VALUE`, at least the number asked for
+            vstd::std_specs::nonzero::axiom_nonzero_is_not_zero(num_results);
+        }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
-            Ghost(spec::QueryKind::FindNode { key: crate::ports::kad::view::key_of_kb(tkb) }), Ghost(0), Ghost(seeds));
+            Ghost(spec::QueryKind::FindNode { key: crate::ports::kad::view::key_of_kb(tkb), count: num_results.get() as nat }), Ghost(0), Ghost(seeds));
         id
     }
 
@@ -2465,7 +2633,7 @@ where
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
-            Ghost(spec::QueryKind::FindNode { key: kv }), Ghost(0), Ghost(seeds));
+            Ghost(spec::QueryKind::FindNode { key: kv, count: self.gcfg@.replication }), Ghost(0), Ghost(seeds));
         Ok(id)
     }
 
@@ -3093,17 +3261,14 @@ where
         }
     }
 
-    /// Handles a finished (i.e. successful) query.
-    #[verifier::external] // [port, K2] not yet verified
-    fn query_finished(&mut self, q: Query) -> Option<Event> {
-        let query_id = q.id();
-        crate::ports::kad::shims::tracing::trace!(query=?query_id, "Query finished");
-        match q.info {
-            QueryInfo::Bootstrap {
-                peer,
-                remaining,
-                mut step,
-            } => {
+    /// [port, K3, T13-shell] The bootstrap arm of `query_finished`, verbatim (bootstrap is outside the gate until K7: no
+    /// bootstrap query is in the pool, `pq_ok`).
+    #[verifier::external_body]
+    fn bootstrap_finished_k3(&mut self, query_id: QueryId, stats: QueryStats, peer: PeerId,
+        remaining: Option<vec::IntoIter<kbucket::Key<PeerId>>>, step: ProgressStep) -> Option<Event>
+        requires false,
+    {
+        let mut step = step;
                 let local_key = *self.kbuckets.local_key();
                 let mut remaining = remaining.unwrap_or_else(|| {
                     debug_assert_eq!(&peer, local_key.preimage());
@@ -3161,7 +3326,7 @@ where
 
                 Some(Event::OutboundQueryProgressed {
                     id: query_id,
-                    stats: q.stats,
+                    stats,
                     result: QueryResult::Bootstrap(Ok(BootstrapOk {
                         peer,
                         num_remaining,
@@ -3170,15 +3335,47 @@ where
                 })
             }
 
+    /// Handles a finished (i.e. successful) query.
+    fn query_finished(&mut self, q: Query) -> (r: Option<Event>)
+        requires // [port, K3] contract: the pool has just removed `q`, its view frozen in its ghost record (§10)
+            old(self).inv(), q.wf(),
+            old(self).gqueries@.contains_key(q.spec_id().idx()), old(self).queries.at(q.spec_id().idx()) is None,
+            pq_ok(q, old(self).gqueries@[q.spec_id().idx()]),
+            query_view(q, old(self).gqueries@[q.spec_id().idx()]) == old(self).gqueries@[q.spec_id().idx()],
+            q.spec_info() is GetClosestPeers ==> crate::protocol::Kademlia::lookup_defs::ready(q.cands(), q.spec_num_results(),
+                crate::ports::kad::view::key_of_kb(q.spec_target())),
+        ensures self.inv(),
+    {
+        let query_id = q.id();
+        let ghost m = query_id.idx(); // [port, K3, I]
+        let ghost qv = q;
+        let ghost mq = self.gqueries@[m];
+        crate::ports::kad::shims::tracing::trace!(query=?query_id, "Query finished");
+        match q.info {
+            QueryInfo::Bootstrap {
+                peer,
+                remaining,
+                step,
+            } => self.bootstrap_finished_k3(query_id, q.stats, peer, remaining, step), // [port, K3, T13-shell]
+
             QueryInfo::GetClosestPeers { key, mut step, .. } => {
                 step.last = true;
 
+                // [port, K3, I] the result is bound so that its segment can be logged (`ReportClosest`); [port, K3,
+                // T9-call] `q.peers.into_peerinfos_iter().collect()` -> `collect_vec(peerinfos_k3(q.peers))`
+                let peers: Vec<PeerInfo> = crate::ports::kad::shims::std_specs::collect_vec(crate::ports::kad::query::peerinfos_k3(q.peers));
+                let ghost ps = peers@.map_values(|pi: PeerInfo| peer_rank(pi.peer_id)).to_set();
+                proof {
+                    qv.lemma_peers_result(peers@.map_values(|pi: PeerInfo| peer_rank(pi.peer_id)));
+                    lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+                }
+                self.log_report_closest(Ghost(m), Ghost(ps));
                 Some(Event::OutboundQueryProgressed {
                     id: query_id,
                     stats: q.stats,
                     result: QueryResult::GetClosestPeers(Ok(GetClosestPeersOk {
                         key,
-                        peers: q.peers.into_peerinfos_iter().collect(),
+                        peers,
                     })),
                     step,
                 })
@@ -3186,13 +3383,15 @@ where
 
             QueryInfo::GetProviders { mut step, .. } => {
                 step.last = true;
+                self.log_end_step(Ghost(m), Ghost(true)); // [port, K3, I]
 
                 Some(Event::OutboundQueryProgressed {
                     id: query_id,
                     stats: q.stats,
                     result: QueryResult::GetProviders(Ok(
                         GetProvidersOk::FinishedWithNoAdditionalRecord {
-                            closest_peers: q.peers.into_peerids_iter().collect(),
+                            // [port, K3, T9-call] `.collect()` -> `collect_vec`
+                            closest_peers: crate::ports::kad::shims::std_specs::collect_vec(q.peers.into_peerids_iter()),
                         },
                     )),
                     step,
@@ -3204,8 +3403,10 @@ where
                 key,
                 phase: AddProviderPhase::GetClosestPeers,
             } => {
+                self.log_end_step(Ghost(m), Ghost(true)); // [port, K3, I] the lookup ends; the publication is `SendAddProvider` (D3)
                 let provider_id = self.local_peer_id;
-                let external_addresses = self.external_addresses.iter().cloned().collect();
+                // [port, K3, T9-call] `self.external_addresses.iter().cloned().collect()` -> the forward `external_addrs_k3`
+                let external_addresses = crate::ports::kad::shims::libp2p_swarm::external_addrs_k3(&self.external_addresses);
                 let info = QueryInfo::AddProvider {
                     context,
                     key,
@@ -3215,8 +3416,11 @@ where
                         get_closest_peers_stats: q.stats,
                     },
                 };
+                let ghost p0 = self.queries; // [port, K3, I]
+                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.lemma_refile_pre(m, query_id); }
                 self.queries
                     .continue_fixed(query_id, q.peers.into_peerids_iter(), info);
+                proof { lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@); }
                 None
             }
 
@@ -3250,13 +3454,15 @@ where
                 cache_candidates,
             } => {
                 step.last = true;
+                self.log_end_step(Ghost(m), Ghost(true)); // [port, K3, I]
 
                 let results = if found_a_record {
                     Ok(GetRecordOk::FinishedWithNoAdditionalRecord { cache_candidates })
                 } else {
                     Err(GetRecordError::NotFound {
                         key,
-                        closest_peers: q.peers.into_peerids_iter().collect(),
+                        // [port, K3, T9-call] `.collect()` -> `collect_vec`
+                        closest_peers: crate::ports::kad::shims::std_specs::collect_vec(q.peers.into_peerids_iter()),
                     })
                 };
                 Some(Event::OutboundQueryProgressed {
@@ -3273,6 +3479,7 @@ where
                 quorum,
                 phase: PutRecordPhase::GetClosestPeers,
             } => {
+                self.log_end_step(Ghost(m), Ghost(false)); // [port, K3, I] the lookup step ends; the publication step follows (D4)
                 let info = QueryInfo::PutRecord {
                     context,
                     record,
@@ -3282,8 +3489,18 @@ where
                         get_closest_peers_stats: q.stats,
                     },
                 };
+                proof {
+                    let ghost gi = info;
+                    if let QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { success, .. }, .. } = gi {
+                        assert(success@ =~= Seq::<PeerId>::empty());
+                    }
+                    assert(acks_of(gi) =~= Set::<spec::PeerId>::empty());
+                }
+                let ghost p0 = self.queries; // [port, K3, I]
+                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.lemma_refile_pre(m, query_id); }
                 self.queries
                     .continue_fixed(query_id, q.peers.into_peerids_iter(), info);
+                proof { lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@); }
                 None
             }
 
@@ -3297,30 +3514,34 @@ where
                         get_closest_peers_stats,
                     },
             } => {
-                let mk_result = |key: record::Key| {
-                    if success.len() >= quorum.get() {
-                        Ok(PutRecordOk { key })
-                    } else {
-                        Err(PutRecordError::QuorumFailed {
-                            key,
-                            quorum,
-                            success,
-                        })
-                    }
-                };
+                // [port, K3, I] one segment: `ReportPut`, successful exactly when the quorum is met
+                proof {
+                    lemma_targets_len(success@); // each acknowledging peer once (`pq_ok`)
+                    assert(mq.acks.len() >= mq.required <==> success.len() >= quorum.get()); // the quorum over the acknowledging peers
+                }
+                self.log_report_put(Ghost(m), Ghost(success.len() >= quorum.get()));
+                // [port, K3, T3] the closure `mk_result` is inlined at its two uses
                 match context {
                     PutRecordContext::Publish | PutRecordContext::Custom => {
                         Some(Event::OutboundQueryProgressed {
                             id: query_id,
                             stats: get_closest_peers_stats.merge(q.stats),
-                            result: QueryResult::PutRecord(mk_result(record.key)),
+                            result: QueryResult::PutRecord(if success.len() >= quorum.get() {
+                                Ok(PutRecordOk { key: record.key })
+                            } else {
+                                Err(PutRecordError::QuorumFailed { key: record.key, quorum, success })
+                            }),
                             step: ProgressStep::first_and_last(),
                         })
                     }
                     PutRecordContext::Republish => Some(Event::OutboundQueryProgressed {
                         id: query_id,
                         stats: get_closest_peers_stats.merge(q.stats),
-                        result: QueryResult::RepublishRecord(mk_result(record.key)),
+                        result: QueryResult::RepublishRecord(if success.len() >= quorum.get() {
+                            Ok(PutRecordOk { key: record.key })
+                        } else {
+                            Err(PutRecordError::QuorumFailed { key: record.key, quorum, success })
+                        }),
                         step: ProgressStep::first_and_last(),
                     }),
                     PutRecordContext::Replicate => {
@@ -3332,17 +3553,25 @@ where
         }
     }
 
-    /// Handles a query that timed out.
-    #[verifier::external] // [port, K2] not yet verified
-    fn query_timeout(&mut self, query: Query) -> Option<Event> {
-        let query_id = query.id();
-        crate::ports::kad::shims::tracing::trace!(query=?query_id, "Query timed out");
-        match query.info {
-            QueryInfo::Bootstrap {
-                peer,
-                mut remaining,
-                mut step,
-            } => {
+    /// [port, K3] Before a query is filed again under its identifier: no query of the pool has it, and it is older
+    /// than the next identifier.
+    proof fn lemma_refile_pre(&self, m: spec::QueryId, id: QueryId)
+        requires id.idx() == m,
+            query_inv(self.queries, self.gqueries@, self.gcfg@), self.queries.at(m) is None, self.gqueries@.contains_key(m),
+        ensures !self.queries.pool().contains_key(id), id.idx() < self.queries.spec_next_id(),
+    {
+        reveal(query_inv);
+        self.queries.lemma_at(id);
+    }
+
+    /// [port, K3, T13-shell] The bootstrap arm of `query_timeout`, verbatim (bootstrap is outside the gate until K7).
+    #[verifier::external_body]
+    fn bootstrap_timeout_k3(&mut self, query_id: QueryId, stats: QueryStats, peer: PeerId,
+        remaining: Option<vec::IntoIter<kbucket::Key<PeerId>>>, step: ProgressStep) -> Option<Event>
+        requires false,
+    {
+        let mut remaining = remaining;
+        let mut step = step;
                 let num_remaining = remaining.as_ref().map(|r| r.len().saturating_sub(1) as u32);
 
                 // Continue with the next bootstrap query if `remaining` is not empty.
@@ -3364,7 +3593,7 @@ where
 
                 Some(Event::OutboundQueryProgressed {
                     id: query_id,
-                    stats: query.stats,
+                    stats,
                     result: QueryResult::Bootstrap(Err(BootstrapError::Timeout {
                         peer,
                         num_remaining,
@@ -3372,6 +3601,78 @@ where
                     step,
                 })
             }
+
+    /// [port, K3, I] Logs the end of a query the pool timed out, the pool not holding it: a publication reports its
+    /// failure (`ReportPut { success: false }`), another active query ends (`EndStep { finish: true }`); a provider
+    /// publication's second phase has ended in the spec already. Ghost state only; restores the invariant.
+    fn log_timeout(&mut self, Ghost(m): Ghost<spec::QueryId>)
+        requires
+            old(self).inv(), old(self).queries.at(m) is None, old(self).gqueries@.contains_key(m),
+            old(self).gqueries@[m].kind is Put ==> old(self).gqueries@[m].active
+                && old(self).gqueries@[m].acks.len() < old(self).gqueries@[m].required,
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, gpending: self.gpending, goutputs: self.goutputs, ..*old(self) }),
+    {
+        let ghost id = self.gid();
+        let ghost c = self.gcfg@;
+        let ghost log0 = self.glog@;
+        let ghost mq = self.gqueries@[m];
+        let ghost nq = spec::Query { active: false, ..mq };
+        let ghost put = mq.kind is Put;
+        proof {
+            lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
+            if put {
+                crate::ports::kad::query_log::lemma_report_put_log(c, id, log0, m, false, self.gnow@);
+            } else if mq.active {
+                crate::ports::kad::query_log::lemma_end_step_log(c, id, log0, m, true, self.gnow@);
+            }
+        }
+        self.glog = Ghost(if put { crate::ports::kad::query_log::report_put_log(id, log0, m, false, self.gnow@) }
+            else if mq.active { crate::ports::kad::query_log::end_step_log(id, log0, m, true, self.gnow@) } else { log0 });
+        self.gqueries = Ghost(if put || mq.active { self.gqueries@.insert(m, nq) } else { self.gqueries@ });
+        self.gpending = Ghost(if put || mq.active { snode::cancel(self.gpending@, m) } else { self.gpending@ });
+        self.goutputs = Ghost(if put { self.goutputs@.push(crate::ports::kad::query_log::put_output(m, mq, false)) } else { self.goutputs@ });
+        proof {
+            if !(put || mq.active) {
+                assert(self.gqueries@ == old(self).gqueries@);
+            }
+        }
+    }
+
+    fn query_timeout(&mut self, query: Query) -> (r: Option<Event>)
+        requires // [port, K3] contract: the pool has just removed `query`, its view frozen in its ghost record (§10)
+            old(self).inv(), query.wf(), !query.spec_finished(),
+            old(self).gqueries@.contains_key(query.spec_id().idx()), old(self).queries.at(query.spec_id().idx()) is None,
+            pq_ok(query, old(self).gqueries@[query.spec_id().idx()]),
+            query_view(query, old(self).gqueries@[query.spec_id().idx()]) == old(self).gqueries@[query.spec_id().idx()],
+        ensures self.inv(),
+    {
+        let query_id = query.id();
+        let ghost m = query_id.idx(); // [port, K3, I]
+        let ghost mq = self.gqueries@[m];
+        proof {
+            // a publication that times out has not met its quorum (its acknowledgements are fewer than required)
+            if mq.kind is Put {
+                if let QueryInfo::PutRecord { phase, quorum, .. } = query.spec_info() {
+                    vstd::std_specs::nonzero::axiom_nonzero_is_not_zero(quorum);
+                    if let PutRecordPhase::PutRecord { success, .. } = phase {
+                        lemma_targets_len(success@);
+                    } else {
+                        assert(mq.acks =~= Set::<spec::PeerId>::empty());
+                    }
+                }
+                assert(mq.acks.len() < mq.required);
+            }
+        }
+        self.log_timeout(Ghost(m)); // [port, K3, I]
+        crate::ports::kad::shims::tracing::trace!(query=?query_id, "Query timed out");
+        match query.info {
+            QueryInfo::Bootstrap {
+                peer,
+                remaining,
+                step,
+            } => self.bootstrap_timeout_k3(query_id, query.stats, peer, remaining, step), // [port, K3, T13-shell]
 
             QueryInfo::AddProvider { context, key, .. } => Some(match context {
                 AddProviderContext::Publish => Event::OutboundQueryProgressed {
@@ -3395,7 +3696,7 @@ where
                     stats: query.stats,
                     result: QueryResult::GetClosestPeers(Err(GetClosestPeersError::Timeout {
                         key,
-                        peers: query.peers.into_peerinfos_iter().collect(),
+                        peers: crate::ports::kad::shims::std_specs::collect_vec(crate::ports::kad::query::peerinfos_k3(query.peers)), // [port, K3, T9-call]
                     })),
                     step,
                 })
@@ -3465,7 +3766,7 @@ where
                     stats: query.stats,
                     result: QueryResult::GetProviders(Err(GetProvidersError::Timeout {
                         key,
-                        closest_peers: query.peers.into_peerids_iter().collect(),
+                        closest_peers: crate::ports::kad::shims::std_specs::collect_vec(query.peers.into_peerids_iter()), // [port, K3, T9-call]
                     })),
                     step,
                 })

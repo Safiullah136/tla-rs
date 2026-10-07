@@ -127,7 +127,7 @@ pub open spec fn request_for(s: Node, q: QueryId, peer: PeerId, ttl: Option<nat>
     let query = s.queries[q];
     let req = |kind: RequestKind| Request { peer, query: q, step: query.step, kind };
     match query.kind {
-        QueryKind::FindNode { key } => (req(RequestKind::FindNode { key }), Body::FindNode { key }),
+        QueryKind::FindNode { key, .. } => (req(RequestKind::FindNode { key }), Body::FindNode { key }),
         QueryKind::Get { key } => (req(RequestKind::Get { key }), Body::GetValue { key }),
         QueryKind::GetProviders { key } => (req(RequestKind::GetProviders { key }), Body::GetProviders { key }),
         QueryKind::Put { record, .. } => if is_lookup(query) {
@@ -270,6 +270,7 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
                 // whose deadline has passed; no request carries it unless `SendRequest`'s `encodes` finds it live
                 QueryKind::Put { record, targets } => quorum_ok(c, targets, required)
                     && query_record_source(s, record),
+                QueryKind::FindNode { count, .. } => required == 0 && 1 <= count <= c.replication,
                 _ => required == 0,
             }
             &&& s2 == Node {
@@ -444,8 +445,8 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
         Step::ReportClosest { query, peers } => {
             let qr = s.queries[query];
             &&& s.queries.contains_key(query) && qr.active && qr.kind is FindNode
-            &&& ready(qr.cands, c.replication, target_key(qr))
-            &&& closest_set(qr.cands, c.replication, target_key(qr), peers)
+            &&& ready(qr.cands, find_count(qr), target_key(qr))
+            &&& closest_set(qr.cands, find_count(qr), target_key(qr), peers)
             &&& s2 == Node {
                     pending: cancel(s.pending, query),
                     queries: s.queries.insert(query, Query { active: false, ..qr }),

@@ -127,23 +127,22 @@ proof fn lemma_rank_subset(a: Set<PeerId>, b: Set<PeerId>, key: Key, p: PeerId)
 
 // ---------------------------------------------------------------- the theorem, on a state
 
-pub proof fn lemma_global_closest(c: Config, me: PeerId, qr: Query, peers: Set<PeerId>, w: Set<PeerId>,
+pub proof fn lemma_global_closest(k: nat, me: PeerId, qr: Query, peers: Set<PeerId>, w: Set<PeerId>,
     refs: Map<PeerId, Seq<PeerId>>)
     requires
         forall|p: PeerId| #[trigger] qr.cands.contains_key(p)
             && qr.cands[p] == Cand::Succeeded ==> qr.replies.contains_key(p)
             && forall|i: int| 0 <= i < qr.replies[p].len() && qr.replies[p][i] != me
                 ==> qr.cands.contains_key(#[trigger] qr.replies[p][i]),
-        ready(qr.cands, c.replication, target_key(qr)),
-        closest_set(qr.cands, c.replication, target_key(qr), peers),
+        ready(qr.cands, k, target_key(qr)),
+        closest_set(qr.cands, k, target_key(qr), peers),
         qr.cands.dom().subset_of(w), qr.cands.dom().len() > 0,
         forall|p: PeerId| #[trigger] qr.cands.contains_key(p) ==> qr.cands[p] != Cand::Failed && qr.cands[p] != Cand::Unresponsive,
         forall|p: PeerId| #[trigger] qr.replies.contains_key(p) ==> refs.contains_key(p) && qr.replies[p] == refs[p],
         distinct_dist(w, target_key(qr)),
-        k_navigable(w, seeds(qr), refs, c.replication, target_key(qr), me),
-    ensures peers == top(w, c.replication, target_key(qr)),
+        k_navigable(w, seeds(qr), refs, k, target_key(qr), me),
+    ensures peers == top(w, k, target_key(qr)),
 {
-    let k = c.replication;
     let key = target_key(qr);
     let cands = qr.cands;
     let kn = cands.dom();
@@ -212,8 +211,9 @@ pub proof fn lemma_global_closest(c: Config, me: PeerId, qr: Query, peers: Set<P
 
 // ---------------------------------------------------------------- the theorem, on a behavior
 
-/// When node `n` reports the closest peers of a FIND_NODE query, they are exactly the `k` closest
-/// members of the live world `w`, under the premises stated in the module comment.
+/// When node `n` reports the closest peers of a FIND_NODE query, they are exactly the `count` closest
+/// members of the live world `w` (`count`: the number the query asked for, at most `k`), under the premises stated in
+/// the module comment, navigability taken for that number. [K3-6, failure-log #20] was `k` for every query.
 pub proof fn theorem_global_closest(c: Config, b: Seq<DState>, steps: Seq<DStep>, i: int, n: int, j: int,
     w: Set<PeerId>, refs: Map<PeerId, Seq<PeerId>>)
     requires is_behavior(c, b, steps), 0 <= i < b.len(), 0 <= n < b[i].nodes.len(),
@@ -226,12 +226,12 @@ pub proof fn theorem_global_closest(c: Config, b: Seq<DState>, steps: Seq<DStep>
                     ==> qr.cands[p] != Cand::Failed && qr.cands[p] != Cand::Unresponsive
             &&& forall|p: PeerId| #[trigger] qr.replies.contains_key(p) ==> refs.contains_key(p) && qr.replies[p] == refs[p]
             &&& distinct_dist(w, target_key(qr))
-            &&& k_navigable(w, seeds(qr), refs, c.replication, target_key(qr), s.id)
+            &&& k_navigable(w, seeds(qr), refs, find_count(qr), target_key(qr), s.id)
         }),
     ensures ({
         let s = b[i].nodes[n];
         let qr = s.queries[s.outputs[j]->Closest_query];
-        s.outputs[j]->Closest_peers == top(w, c.replication, target_key(qr))
+        s.outputs[j]->Closest_peers == top(w, find_count(qr), target_key(qr))
     }),
 {
     theorem_lookup_result(c, b, steps, i, n, j);
@@ -240,7 +240,7 @@ pub proof fn theorem_global_closest(c: Config, b: Seq<DState>, steps: Seq<DStep>
     assert(node_lookup_ok(c, s));
     let q = s.outputs[j]->Closest_query;
     assert(query_lookup_ok(s, s.queries[q]));
-    lemma_global_closest(c, s.id, s.queries[q], s.outputs[j]->Closest_peers, w, refs);
+    lemma_global_closest(find_count(s.queries[q]), s.id, s.queries[q], s.outputs[j]->Closest_peers, w, refs);
 }
 
 } // verus!

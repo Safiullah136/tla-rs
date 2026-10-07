@@ -5,7 +5,8 @@
 //!   answered.
 //! - Result: when a FIND_NODE query reports its closest peers, the lookup was ready to finish
 //!   (every candidate resolved, or every candidate within some distance resolved with at least `k`
-//!   of them answered), and the reported set is `min(k, answered)` answered peers none farther than
+//!   of them answered), and the reported set is `min(count, answered)` answered peers (`count`, at most `k`, the
+//!   number the query asked for) none farther than
 //!   an answered peer left out; the query's candidates never change afterwards.
 use vstd::prelude::*;
 use super::types::*;
@@ -39,8 +40,8 @@ pub open spec fn closest_ok(c: Config, s: Node, o: Output) -> bool {
     match o {
         Output::Closest { query, peers } => {
             &&& s.queries.contains_key(query) && !s.queries[query].active && s.queries[query].kind is FindNode
-            &&& ready(s.queries[query].cands, c.replication, target_key(s.queries[query]))
-            &&& closest_set(s.queries[query].cands, c.replication, target_key(s.queries[query]), peers)
+            &&& ready(s.queries[query].cands, find_count(s.queries[query]), target_key(s.queries[query]))
+            &&& closest_set(s.queries[query].cands, find_count(s.queries[query]), target_key(s.queries[query]), peers)
         },
         _ => true,
     }
@@ -536,7 +537,9 @@ pub proof fn theorem_candidate_provenance(c: Config, b: Seq<DState>, steps: Seq<
 }
 
 /// Result: a closest-peers result node `n` reports belongs to a query that has ended, whose lookup was
-/// ready to finish, and is `min(k, answered)` answered peers none farther than an answered peer left out.
+/// ready to finish, and is `min(count, answered)` answered peers none farther than an answered peer left out, where
+/// `count` is the number of peers the query asked for (at most `k`, `StartQuery`'s guard).
+/// [K3-6, failure-log #20] was `k` for every query.
 pub proof fn theorem_lookup_result(c: Config, b: Seq<DState>, steps: Seq<DStep>, i: int, n: int, j: int)
     requires is_behavior(c, b, steps), 0 <= i < b.len(), 0 <= n < b[i].nodes.len(),
         0 <= j < b[i].nodes[n].outputs.len(), b[i].nodes[n].outputs[j] is Closest,
@@ -545,8 +548,8 @@ pub proof fn theorem_lookup_result(c: Config, b: Seq<DState>, steps: Seq<DStep>,
         match s.outputs[j] {
             Output::Closest { query, peers } => {
                 &&& s.queries.contains_key(query) && !s.queries[query].active && s.queries[query].kind is FindNode
-                &&& ready(s.queries[query].cands, c.replication, target_key(s.queries[query]))
-                &&& closest_set(s.queries[query].cands, c.replication, target_key(s.queries[query]), peers)
+                &&& ready(s.queries[query].cands, find_count(s.queries[query]), target_key(s.queries[query]))
+                &&& closest_set(s.queries[query].cands, find_count(s.queries[query]), target_key(s.queries[query]), peers)
             },
             _ => false,
         }

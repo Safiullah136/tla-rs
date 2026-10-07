@@ -231,6 +231,14 @@ pub struct ExternalAddrExpired<'a> { pub addr: &'a Multiaddr }
 #[derive(Debug, Clone, Copy)]
 pub struct NewExternalAddrOfPeer<'a> { pub peer_id: PeerId, pub addr: &'a Multiaddr }
 
+verus! {
+/// [K3, T9-call] `addrs.iter().cloned().collect()`: the node's external addresses, as a vector.
+#[verifier::external_body]
+pub fn external_addrs_k3(addrs: &ExternalAddresses) -> Vec<Multiaddr> {
+    addrs.iter().cloned().collect()
+}
+} // verus!
+
 /// The node's confirmed external addresses, newest first (the crate's `ExternalAddresses`).
 impl ExternalAddresses {
     pub fn iter(&self) -> std::slice::Iter<'_, Multiaddr> { self.addresses.iter() }

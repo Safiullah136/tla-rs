@@ -32,6 +32,7 @@ pub proof fn lemma_start_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
         match kind {
             spec::QueryKind::Put { record, targets } => spec::quorum_ok(c, targets, required)
                 && snode::query_record_source(gl::replay(id, log), record),
+            spec::QueryKind::FindNode { count, .. } => required == 0 && 1 <= count <= c.replication,
             _ => required == 0,
         },
     ensures ({
@@ -158,6 +159,138 @@ pub proof fn lemma_seeds_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
         gl::lemma_local_seg(c, id, l, now, fs, snode::Step::Seed { query: q, peer: p });
         assert(s1.queries.insert(q, seeded(s1.queries[q], p)) =~= s.queries.insert(q, seeded_all(s.queries[q], ps)));
     }
+}
+
+/// The log after query `q` ends its step (`EndStep { finish }`) at `now`: `finish` ends the query.
+pub open spec fn end_step_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, finish: bool, now: nat) -> Seq<gl::Entry> {
+    let s = gl::replay(id, log);
+    let qr = s.queries[q];
+    gl::local_seg(log, now, seq![gl::Field::Pending(snode::cancel(s.pending, q)),
+        gl::Field::Queries(s.queries.insert(q, if finish { spec::Query { active: false, ..qr } } else { spec::Query { step: qr.step + 1, ..qr } }))],
+        snode::Step::EndStep { query: q, finish })
+}
+
+pub proof fn lemma_end_step_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, finish: bool, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).queries.contains_key(q), gl::replay(id, log).queries[q].active,
+    ensures ({
+        let s = gl::replay(id, log);
+        let qr = s.queries[q];
+        let l = end_step_log(id, log, q, finish, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node { pending: snode::cancel(s.pending, q),
+                queries: s.queries.insert(q, if finish { spec::Query { active: false, ..qr } } else { spec::Query { step: qr.step + 1, ..qr } }),
+                ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    let qr = s.queries[q];
+    let fs = seq![gl::Field::Pending(snode::cancel(s.pending, q)),
+        gl::Field::Queries(s.queries.insert(q, if finish { spec::Query { active: false, ..qr } } else { spec::Query { step: qr.step + 1, ..qr } }))];
+    assert(fs.drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+    assert(fs.drop_last() =~= seq![fs[0]]);
+    assert(gl::apply_sets(s, fs.drop_last().drop_last()) == s);
+    assert(gl::apply_sets(s, fs.drop_last()) == gl::apply_set(s, fs[0]));
+    assert(gl::apply_sets(s, fs) == gl::apply_set(gl::apply_set(s, fs[0]), fs[1]));
+    gl::lemma_local_seg(c, id, log, now, fs, snode::Step::EndStep { query: q, finish });
+}
+
+/// The log after lookup `q` reports its closest peers `ps` (`ReportClosest`) at `now`.
+pub open spec fn report_closest_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, ps: Set<spec::PeerId>, now: nat)
+    -> Seq<gl::Entry>
+{
+    let s = gl::replay(id, log);
+    gl::local_seg(log, now, seq![gl::Field::Pending(snode::cancel(s.pending, q)),
+        gl::Field::Queries(s.queries.insert(q, spec::Query { active: false, ..s.queries[q] })),
+        gl::Field::Outputs(s.outputs.push(spec::Output::Closest { query: q, peers: ps }))],
+        snode::Step::ReportClosest { query: q, peers: ps })
+}
+
+pub proof fn lemma_report_closest_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId,
+    ps: Set<spec::PeerId>, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        ({
+            let qr = gl::replay(id, log).queries[q];
+            &&& gl::replay(id, log).queries.contains_key(q) && qr.active && qr.kind is FindNode
+            &&& crate::protocol::Kademlia::lookup_defs::ready(qr.cands, crate::protocol::Kademlia::lookup_defs::find_count(qr),
+                    crate::protocol::Kademlia::lookup_defs::target_key(qr))
+            &&& crate::protocol::Kademlia::lookup_defs::closest_set(qr.cands, crate::protocol::Kademlia::lookup_defs::find_count(qr),
+                    crate::protocol::Kademlia::lookup_defs::target_key(qr), ps)
+        }),
+    ensures ({
+        let s = gl::replay(id, log);
+        let l = report_closest_log(id, log, q, ps, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node { pending: snode::cancel(s.pending, q),
+                queries: s.queries.insert(q, spec::Query { active: false, ..s.queries[q] }),
+                outputs: s.outputs.push(spec::Output::Closest { query: q, peers: ps }), ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::Pending(snode::cancel(s.pending, q)),
+        gl::Field::Queries(s.queries.insert(q, spec::Query { active: false, ..s.queries[q] })),
+        gl::Field::Outputs(s.outputs.push(spec::Output::Closest { query: q, peers: ps }))];
+    assert(fs.drop_last().drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+    assert(fs.drop_last().drop_last() =~= seq![fs[0]]);
+    assert(fs.drop_last() =~= seq![fs[0], fs[1]]);
+    assert(gl::apply_sets(s, fs.drop_last().drop_last().drop_last()) == s);
+    assert(gl::apply_sets(s, fs.drop_last().drop_last()) == gl::apply_set(s, fs[0]));
+    assert(gl::apply_sets(s, fs.drop_last()) == gl::apply_set(gl::apply_set(s, fs[0]), fs[1]));
+    assert(gl::apply_sets(s, fs) == gl::apply_set(gl::apply_set(gl::apply_set(s, fs[0]), fs[1]), fs[2]));
+    gl::lemma_local_seg(c, id, log, now, fs, snode::Step::ReportClosest { query: q, peers: ps });
+}
+
+/// The output `ReportPut` adds for query `qr`.
+pub open spec fn put_output(q: spec::QueryId, qr: spec::Query, success: bool) -> spec::Output {
+    match qr.kind {
+        spec::QueryKind::Put { record, .. } => if success {
+            spec::Output::PutOk { query: q, key: record.key, value: record.value, required: qr.required, acks: qr.acks }
+        } else {
+            spec::Output::PutErr { query: q, key: record.key, value: record.value, required: qr.required, acks: qr.acks }
+        },
+        _ => arbitrary(),
+    }
+}
+
+/// The log after publication `q` reports its outcome (`ReportPut { success }`) at `now`.
+pub open spec fn report_put_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, success: bool, now: nat) -> Seq<gl::Entry> {
+    let s = gl::replay(id, log);
+    gl::local_seg(log, now, seq![gl::Field::Pending(snode::cancel(s.pending, q)),
+        gl::Field::Queries(s.queries.insert(q, spec::Query { active: false, ..s.queries[q] })),
+        gl::Field::Outputs(s.outputs.push(put_output(q, s.queries[q], success)))],
+        snode::Step::ReportPut { query: q, success })
+}
+
+pub proof fn lemma_report_put_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, success: bool,
+    now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).queries.contains_key(q), gl::replay(id, log).queries[q].active,
+        gl::replay(id, log).queries[q].kind is Put,
+        success == (gl::replay(id, log).queries[q].acks.len() >= gl::replay(id, log).queries[q].required),
+    ensures ({
+        let s = gl::replay(id, log);
+        let l = report_put_log(id, log, q, success, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node { pending: snode::cancel(s.pending, q),
+                queries: s.queries.insert(q, spec::Query { active: false, ..s.queries[q] }),
+                outputs: s.outputs.push(put_output(q, s.queries[q], success)), ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::Pending(snode::cancel(s.pending, q)),
+        gl::Field::Queries(s.queries.insert(q, spec::Query { active: false, ..s.queries[q] })),
+        gl::Field::Outputs(s.outputs.push(put_output(q, s.queries[q], success)))];
+    assert(fs.drop_last().drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+    assert(fs.drop_last().drop_last() =~= seq![fs[0]]);
+    assert(fs.drop_last() =~= seq![fs[0], fs[1]]);
+    assert(gl::apply_sets(s, fs.drop_last().drop_last().drop_last()) == s);
+    assert(gl::apply_sets(s, fs.drop_last().drop_last()) == gl::apply_set(s, fs[0]));
+    assert(gl::apply_sets(s, fs.drop_last()) == gl::apply_set(gl::apply_set(s, fs[0]), fs[1]));
+    assert(gl::apply_sets(s, fs) == gl::apply_set(gl::apply_set(gl::apply_set(s, fs[0]), fs[1]), fs[2]));
+    gl::lemma_local_seg(c, id, log, now, fs, snode::Step::ReportPut { query: q, success });
 }
 
 /// The log after a lookup `q` for `key` reports the node's own record for it (`ReportLocal`) at `now`.

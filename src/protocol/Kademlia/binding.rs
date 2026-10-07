@@ -20,7 +20,7 @@ verus! {
 
 pub open spec fn issue_consistent(qr: Query, req: Request) -> bool {
     match (qr.kind, req.kind) {
-        (QueryKind::FindNode { key }, RequestKind::FindNode { key: k }) => k == key,
+        (QueryKind::FindNode { key, .. }, RequestKind::FindNode { key: k }) => k == key,
         (QueryKind::Put { record, targets }, RequestKind::FindNode { key }) => key == record.key && targets.is_none(),
         (QueryKind::Get { key }, RequestKind::Get { key: k }) => k == key,
         (QueryKind::Put { record, targets }, RequestKind::Put { key, value }) =>

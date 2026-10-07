@@ -132,7 +132,9 @@ pub struct Request {
 }
 
 pub enum QueryKind {
-    FindNode { key: Key },
+    /// `count` is the number of closest peers the application asks for, at most the replication parameter
+    /// ([K3-6, failure-log #20]: `get_n_closest_peers`).
+    FindNode { key: Key, count: nat },
     Get { key: Key },
     /// `targets` is `None` for an ordinary publication (to the closest peers, quorum over the
     /// replication factor) and `Some` for a publication to chosen destinations.
