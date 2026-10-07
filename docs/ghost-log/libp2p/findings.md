@@ -543,5 +543,33 @@ obligation first and the witness second, in the order they happened.
   2026-10-07).
 
 [kad-job-interval-witness]: ../../../scripts/bench/libp2p-kad/job_interval/main.rs
+### KAD-17 — A client-mode peer the node dialed enters the routing table
+
+- **Source:** `handler.rs::on_fully_negotiated_inbound`, which marks the protocol supported on the first inbound
+  Kademlia stream ("we know that the remote is configured with the same protocol name"), and the behaviour's
+  `ProtocolConfirmed` arm, which then calls `connection_updated` with the dialed address.
+- **The obligation (K3-5a), verifier first.** The spec's routing table admits only peers that run in server mode
+  (`Insert` / `SetPending`), so `connection_updated` requires it of a connected peer with an address. Nothing in
+  the code discharges it at the `ProtocolConfirmed` arm; without a trusted clause the verifier rejects the
+  precondition there ([failure-log](failure-log.md) #26, [evidence/k3-5-f26-raw.txt](evidence/k3-5-f26-raw.txt)).
+  Reading the handler for a boundary clause showed the inbound path. Under the gate KG27 (a peer that confirms
+  the protocol on a connection the node dialed runs in server mode) it verifies.
+- **Failure.** A server-mode node X dials C, a peer in client mode (C does not accept Kademlia streams). When C
+  uses the connection for a lookup of its own, X's handler reports `ProtocolConfirmed` with the dialer's address
+  and X inserts C into its routing table. X's later lookups contact C, whose requests fail; X also hands C out as
+  a closer peer. Identify corrects the status only if it is in use and its report arrives first (not tested).
+- **Witness.** [client_mode/main.rs][kad-client-mode-witness]: two in-memory swarms on unmodified upstream, no
+  identify, 5 of 5 runs ([evidence/kad-17-witness.txt](evidence/kad-17-witness.txt)). A silent client-mode C
+  stays out of X's table; a client-mode C that issues one lookup is inserted (`RoutingUpdated`), and X's next
+  lookup ends with no peers; a server-mode C in the same steps is inserted and returned.
+- **Weight.** Minor to moderate: the IPFS Kademlia DHT spec states that "DHT Clients are never included in a
+  Routing Table" and that a client must not offer the protocol for incoming streams
+  ([kad-dht spec](https://specs.ipfs.tech/routing/kad-dht/)); this path admits one, wasting lookup requests and
+  handing out a peer that serves nothing. Needs the node to dial the client.
+- **Prior record.** A targeted search (2026-10-07) found no report.
+- **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
+  2026-10-07); the witness was written after.
+
+[kad-client-mode-witness]: ../../../scripts/bench/libp2p-kad/client_mode/main.rs
 [kad-remote-ttl-witness]: ../../../scripts/bench/libp2p-kad/remote_ttl/main.rs
 [kad-pending-timeout-witness]: ../../../scripts/bench/libp2p-kad/pending_timeout/main.rs
