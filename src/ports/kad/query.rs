@@ -36,6 +36,7 @@ use peers::{
     fixed::FixedPeersIter,
 };
 use crate::ports::kad::shims::smallvec::SmallVec;
+pub(crate) use peers::closest::learn_cands; // [port, K3-5] the behaviour's response arms read it
 use crate::ports::kad::shims::web_time::Instant;
 use vstd::prelude::*; // [port, K2]
 #[allow(unused_imports)]
@@ -715,7 +716,7 @@ pub(crate) struct QueryPeers {
     /// Addresses of peers discovered during a query.
     pub(crate) addresses: FnvHashMap<PeerId, SmallVec<[Multiaddr; 8]>>,
     /// The peer iterator that drives the query state.
-    peer_iter: QueryPeerIter,
+    pub(crate) peer_iter: QueryPeerIter, // [port, K3-5, T9-vis] was private: the behaviour's loop invariant names it
 }
 
 } // verus! [port, K3]
@@ -788,7 +789,7 @@ impl Query {
 
 verus! { // [port, K3]
 /// The peer selection strategies that can be used by queries.
-enum QueryPeerIter {
+pub(crate) enum QueryPeerIter { // [port, K3-5, T9-vis] was private: `QueryPeers::peer_iter` is named by the behaviour
     Closest(ClosestPeersIter),
     ClosestDisjoint(ClosestDisjointPeersIter),
     Fixed(FixedPeersIter),
@@ -818,6 +819,16 @@ impl Query {
     /// [port, K3] The lookup's candidates (none for a publication).
     pub(crate) closed spec fn cands(&self) -> Map<spec::PeerId, spec::Cand> {
         match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.cands(), _ => Map::empty() }
+    }
+
+    /// [port, K3-5] A query's iterator views read its iterator only (not the peers' addresses, not the info).
+    pub(crate) proof fn lemma_iter_frame(&self, o: &Self)
+        requires self.peers.peer_iter == o.peers.peer_iter, self.id == o.id,
+        ensures self.wf() == o.wf(), self.cands() == o.cands(), self.spec_finished() == o.spec_finished(),
+            self.looks_up() == o.looks_up(), self.members() == o.members(), self.spec_target() == o.spec_target(),
+            self.spec_num_results() == o.spec_num_results(), self.spec_id() == o.spec_id(),
+            self.info == o.info ==> self.keeps(o),
+    {
     }
 
     /// [port, K3-5] A query that does not look up has no candidates.
@@ -924,6 +935,17 @@ impl Query {
                         || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
                     && self.cands() == crate::ports::kad::query::peers::closest::learn_cands(old(self).cands(),
                         peer_rank(*peer), new_peers@.map_values(|p: PeerId| peer_rank(p)))),
+            // [port, K3-5] a lookup that has not finished learns from a candidate it waited for; otherwise nothing changes
+            (old(self).looks_up() && !old(self).spec_finished() && old(self).cands().contains_key(peer_rank(*peer))
+                && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
+                    || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive))
+                ==> self.cands() == crate::ports::kad::query::peers::closest::learn_cands(old(self).cands(),
+                        peer_rank(*peer), new_peers@.map_values(|p: PeerId| peer_rank(p))),
+            !(old(self).looks_up() && !old(self).spec_finished() && old(self).cands().contains_key(peer_rank(*peer))
+                && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
+                    || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive))
+                ==> self.cands() == old(self).cands(),
+            self.info == old(self).info, self.id == old(self).id,
     {
         let updated = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.on_success_collected(peer, new_peers), // [port, K3, T13-shell]
@@ -985,6 +1007,26 @@ impl Query {
             QueryPeerIter::Closest(iter) => iter.finish(),
             QueryPeerIter::ClosestDisjoint(iter) => iter.finish_k3(), // [port, K3, T9-call]
             QueryPeerIter::Fixed(iter) => iter.finish(),
+        }
+    }
+
+    /// [port, K3-5, T13-shell] `try_finish(peers)` without disjoint paths (the gate, D5): the iterator finishes and the
+    /// call returns `true` (the generic shell is `try_finish`, outside `verus!`).
+    pub(crate) fn try_finish_k3(&mut self) -> (r: bool)
+        requires old(self).wf(),
+        ensures self.wf(), self.keeps(old(self)), self.spec_finished(), self.cands() == old(self).cands(), r,
+            self.info == old(self).info, self.id == old(self).id,
+    {
+        match &mut self.peers.peer_iter {
+            QueryPeerIter::Closest(iter) => {
+                iter.finish();
+                true
+            }
+            QueryPeerIter::ClosestDisjoint(iter) => { proof { assert(false); } true } // [port, K3-5] outside the gate (`wf`)
+            QueryPeerIter::Fixed(iter) => {
+                iter.finish();
+                true
+            }
         }
     }
 

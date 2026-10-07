@@ -100,6 +100,51 @@ pub proof fn axiom_request_outcome(v: crate::protocol::Kademlia::node::Node, sou
         v.pending.contains_key(seq) || v.issued[seq].step != v.queries[m].step || !v.queries[m].active,
 { admit(); arbitrary() }
 
+/// [K3-5] A GET_VALUE reply's record, as the handler delivered it: none, or a wire record that decodes, at the handler's
+/// reading, to the record delivered (`record_from_proto`, as for an inbound PUT_VALUE).
+pub open spec fn delivers_reply_record(pkt: spec::Packet, rec: Option<spec::WireRecord>, record: Option<Record>) -> bool {
+    match (rec, record) {
+        (None, None) => true,
+        (Some(w), Some(r)) => {
+            &&& w.key == key_view(r.key)
+            &&& w.value == value_of(r.value@)
+            &&& w.publisher == (match r.publisher { Some(p) => peer_rank(p), None => anon_rank() })
+            &&& deadline_view(r.expires) == (match w.ttl { None => None, Some(d) => Some(decoded_at(pkt) + d) })
+        },
+        _ => false,
+    }
+}
+
+/// [K3-5] Trusted (KG2): a response event for query `m` from `source` is a response packet from `source` to this node on
+/// the stream of a request the node issued to `source` for `m` that has had no outcome before (as
+/// `axiom_request_outcome`), its body the event's content (`body`, given up to a GET_VALUE reply's record, which
+/// `delivers_reply_record` relates to the record delivered).
+pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat, body: spec::Body,
+    record: Option<Record>) -> (pkt: spec::Packet)
+    ensures
+        pkt.src == peer_rank(source), pkt.dst == v.id, pkt.rpc.requester == v.id,
+        v.issued.contains_key(pkt.rpc.seq), v.issued[pkt.rpc.seq].peer == pkt.src, v.issued[pkt.rpc.seq].query == m,
+        v.pending.contains_key(pkt.rpc.seq) || v.issued[pkt.rpc.seq].step != v.queries[m].step || !v.queries[m].active,
+        match body {
+            spec::Body::GetValueResp { closer, .. } => pkt.body matches spec::Body::GetValueResp { record: rec, closer: cl }
+                && cl == closer && delivers_reply_record(pkt, rec, record),
+            _ => pkt.body == body,
+        },
+{ admit(); arbitrary() }
+
+/// [K3-5b] Trusted (KG28, KAD-01; failure-log #27, #28): a response the handler delivers for a pending request matches
+/// it: a reply of the request's kind, a GET_VALUE reply's record for the requested key, a PUT_VALUE echo of the
+/// requested key and value (`request_matches`). The code does not check this (`process_kad_response`: "TODO: must
+/// check that the response corresponds to the request").
+/// Trusted (KG29, KAD-16; failure-log #29): a GET_PROVIDERS reply's providers are among its closer peers or are this
+/// node (the code learns the providers as lookup candidates, the spec learns the closer peers only).
+pub proof fn axiom_response_gate(v: crate::protocol::Kademlia::node::Node, pkt: spec::Packet)
+    ensures
+        v.pending.contains_key(pkt.rpc.seq) ==> spec::request_matches(v.pending[pkt.rpc.seq].kind, pkt.body),
+        pkt.body matches spec::Body::GetProvidersResp { providers, closer }
+            ==> providers.subset_of(closer.to_set().insert(v.id)),
+{ admit(); }
+
 /// [K3-5] Trusted (KG2, KG27): a peer that confirms the protocol on a connection the node dialed runs in server mode.
 /// (The handler also confirms on the first inbound stream; a client-mode peer the node dialed that opens a stream is
 /// then reported too: see failure-log #26.)

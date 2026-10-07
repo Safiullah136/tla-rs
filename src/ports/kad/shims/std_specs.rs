@@ -170,6 +170,70 @@ pub fn debug_assert_k3(c: bool) {
     debug_assert!(c);
 }
 
+/// [K3-5] `v.iter()` collected: the references a loop over `v` visits, in order (`discovered`'s argument); the call
+/// sites use this forward (T9-call).
+#[verifier::external_body]
+pub fn refs_k3<T>(v: &Vec<T>) -> (r: Vec<&T>)
+    ensures r@.len() == v@.len(), forall|i: int| 0 <= i < v@.len() ==> *(#[trigger] r@[i]) == v@[i],
+{
+    v.iter().collect()
+}
+
+/// [K3-5] `a.iter().chain(b.iter())` collected; the call sites use this forward (T9-call).
+#[verifier::external_body]
+pub fn refs_chain_k3<'a, T>(a: &'a Vec<T>, b: &'a Vec<T>) -> (r: Vec<&'a T>)
+    ensures
+        r@.len() == a@.len() + b@.len(),
+        forall|i: int| 0 <= i < a@.len() ==> *(#[trigger] r@[i]) == a@[i],
+        forall|i: int| 0 <= i < b@.len() ==> *(#[trigger] r@[a@.len() + i]) == b@[i],
+{
+    a.iter().chain(b.iter()).collect()
+}
+
+/// [K3-5] `peer.multiaddrs.iter().cloned().collect()` into a query's address list; the call sites use this forward
+/// (T9-call). Not specified: the addresses a query collects are no part of the spec's view.
+#[verifier::external_body]
+pub fn addrs_collect_k3(v: &Vec<crate::ports::kad::shims::libp2p_core::Multiaddr>)
+    -> crate::ports::kad::shims::smallvec::SmallVec<[crate::ports::kad::shims::libp2p_core::Multiaddr; 8]>
+{
+    v.iter().cloned().collect()
+}
+
+/// [K3-5] `m.insert(k, v);` on a query's address map (the old value dropped); the call sites use this forward (T9-call).
+/// Not specified, as `addrs_collect_k3`.
+#[verifier::external_body]
+pub fn addrs_insert_k3(m: &mut crate::ports::kad::shims::fnv::FnvHashMap<crate::ports::kad::shims::libp2p_identity::PeerId,
+    crate::ports::kad::shims::smallvec::SmallVec<[crate::ports::kad::shims::libp2p_core::Multiaddr; 8]>>,
+    k: crate::ports::kad::shims::libp2p_identity::PeerId,
+    v: crate::ports::kad::shims::smallvec::SmallVec<[crate::ports::kad::shims::libp2p_core::Multiaddr; 8]>)
+{
+    m.insert(k, v);
+}
+
+/// [K3-5] `m.insert(k, v)`, `m.len()`, `m.pop_last()` on a `BTreeMap` (a GET query's caching candidates); the call
+/// sites use these forwards (T9-call). Not specified: the candidates are no part of the spec's view.
+#[verifier::external_body]
+pub fn btree_insert_k3<K: Ord, V>(m: &mut std::collections::BTreeMap<K, V>, k: K, v: V) -> Option<V> {
+    m.insert(k, v)
+}
+#[verifier::external_body]
+pub fn btree_len_k3<K, V>(m: &std::collections::BTreeMap<K, V>) -> usize {
+    m.len()
+}
+#[verifier::external_body]
+pub fn btree_pop_last_k3<K: Ord, V>(m: &mut std::collections::BTreeMap<K, V>) -> Option<(K, V)> {
+    m.pop_last()
+}
+
+/// [K3-5] `provider_peers.iter().map(|p| p.node_id).collect()` into a `HashSet`; the call sites use this forward
+/// (T9-call). Not specified: the event's set is not coupled (the spec's output carries the reply's providers).
+#[verifier::external_body]
+pub fn node_ids_k3(v: &Vec<crate::ports::kad::protocol::KadPeer>)
+    -> std::collections::HashSet<crate::ports::kad::shims::libp2p_identity::PeerId>
+{
+    v.iter().map(|p| p.node_id).collect()
+}
+
 /// [K3] The keys of a `HashMap`, collected in the map's iteration order (the order `iter_mut` visits them; a loop
 /// over these keys with `get_mut` visits the same entries in the same order). The call sites use this forward
 /// (T3: an `iter_mut` loop over the map becomes a loop over its keys).

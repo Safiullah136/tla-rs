@@ -732,6 +732,10 @@ impl ClosestPeersIter {
                 && self.cands() == learn_cands(old(self).cands(), peer_rank(*peer),
                     closer_peers@.map_values(|p: PeerId| peer_rank(p))),
             !r ==> self.cands() == old(self).cands(),
+            // [port, K3-5] and a reply from a peer waited for is learnt unless the iterator has finished
+            r == (!old(self).spec_finished() && old(self).cands().contains_key(peer_rank(*peer))
+                && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
+                    || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)),
             self.spec_finished() == old(self).spec_finished(),
             self.spec_target() == old(self).spec_target(), self.spec_num_results() == old(self).spec_num_results(),
     {

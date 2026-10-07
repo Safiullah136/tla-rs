@@ -61,6 +61,10 @@ mean the defect is absent.
   PUT response wire shape, not this validation failure. The expectation that echoed PUT values
   match was already discussed in [#1144's review](https://github.com/libp2p/rust-libp2p/pull/1144#discussion_r287119797).
   We do not claim that expectation itself is new.
+- **Verifier confirmation (K3):** the refinement proof of the response arms (`lemma_response`) fails on
+  `request_matches`: a reply of another kind is learnt from, and a GET_VALUE record for another key is
+  reported ([failure-log](failure-log.md) #27, #28, [evidence/k3-5-f27-f29-raw.txt](evidence/k3-5-f27-f29-raw.txt)); gate KG28. The PUT echo half is
+  checked with `PutRecordRes` (K3-5b part 2).
 
 ### KAD-02 — A reply from an earlier query phase is accepted by its successor
 
@@ -516,6 +520,23 @@ obligation first and the witness second, in the order they happened.
   `key` in the pool; once its lookup ends, it announces the node as a provider to the closest peers. KAD-04's
   failure B is the same effect through the maintenance job's snapshot; this is the publication's own query.
 - **Weight.** Minor: the peers receive a provider record the node no longer backs, until it expires.
+- **Prior record.** Not checked yet. A witness is not written yet.
+- **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
+  2026-10-07).
+
+### KAD-16 — A GET_PROVIDERS reply's providers become lookup candidates
+
+- **Source:** `behaviour.rs`, the `GetProvidersRes` arm of `on_connection_handler_event`
+  (`self.discovered(&query_id, &source, closer_peers.iter().chain(provider_peers.iter()))`).
+- **The obligation (K3-5b), verifier first.** A lookup reply is `RecvResponse`, which learns the reply's closer
+  peers. The obligation fails on that update: the code's candidates also gain the reply's providers
+  ([failure-log](failure-log.md) #29, [evidence/k3-5-f27-f29-raw.txt](evidence/k3-5-f27-f29-raw.txt)). Under the gate KG29 (the providers are among the
+  closer peers, or are the node) it verifies.
+- **Failure.** A provider of the key, which may be far from it in the keyspace, enters the provider lookup as a
+  candidate referred by the replying peer; the lookup then contacts it and may count it among the peers it
+  converges on.
+- **Weight.** Minor: candidates are still real peers referred by a peer that answered; the lookup's result can
+  include peers that were never anyone's closer peers.
 - **Prior record.** Not checked yet. A witness is not written yet.
 - **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
   2026-10-07).
