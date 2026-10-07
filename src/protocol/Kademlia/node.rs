@@ -58,6 +58,7 @@ pub enum Step {
     SendRequest { query: QueryId, peer: PeerId, ttl: Option<nat> },
     RecvResponse,
     RecvMismatch,
+    RequestFailed { seq: nat },
     EndStep { query: QueryId, finish: bool },
     ReportPut { query: QueryId, success: bool },
     ReportLocal { query: QueryId },
@@ -322,6 +323,19 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
                     pending: s.pending.remove(seq),
                     queries: if s.queries.contains_key(s.pending[seq].query) && lookup_kind(s.pending[seq].kind) {
                             s.queries.insert(s.pending[seq].query, failed(s.queries[s.pending[seq].query], pkt.src))
+                        } else { s.queries },
+                    ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        // [K3-5, coupling.md §11 F4] a pending request fails without a response (the transport's failure: a stream
+        // error, an unsupported protocol, a dial failure); a lookup's candidate fails, as on a mismatched reply
+        Step::RequestFailed { seq } => {
+            let req = s.pending[seq];
+            &&& s.pending.contains_key(seq)
+            &&& s2 == Node {
+                    pending: s.pending.remove(seq),
+                    queries: if s.queries.contains_key(req.query) && lookup_kind(req.kind) {
+                            s.queries.insert(req.query, failed(s.queries[req.query], req.peer))
                         } else { s.queries },
                     ..s }
             &&& sent == Set::<Packet>::empty()

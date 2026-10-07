@@ -478,6 +478,19 @@ pub proof fn lemma_node_binding(c: Config, now: nat, s: Node, s2: Node, recv: Op
         Step::EndStep { query, finish } => lemma_end_step(c, now, s, s2, sent, query, finish, net),
         Step::ReportPut { query, success } => lemma_report_put(c, now, s, s2, sent, query, success, net),
         Step::RecvResponse => lemma_answered(c, now, s, s2, sent, recv.unwrap(), net),
+        Step::RequestFailed { seq } => {
+            let q = s.pending[seq].query;
+            assert forall|seq2: nat| #[trigger] s2.pending.contains_key(seq2)
+                implies s2.issued.contains_key(seq2) && s2.issued[seq2] == s2.pending[seq2] by {
+                assert(s.pending.contains_key(seq2));
+            }
+            if s.queries.contains_key(q) && lookup_kind(s.pending[seq].kind) {
+                lemma_query_change(s, s2, q, failed(s.queries[q], s.pending[seq].peer), net, net2);
+            } else {
+                assert(grows(s, s2));
+                lemma_net_ok_frame(net, net2, s, s2);
+            }
+        },
         Step::RecvMismatch => {
             let pkt = recv.unwrap();
             let seq = pkt.rpc.seq;

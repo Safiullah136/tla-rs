@@ -56,6 +56,57 @@ pub proof fn axiom_inbound_add_provider(source: PeerId, me: spec::PeerId, key: c
     arbitrary()
 }
 
+/// [K3-5] Trusted (KG2): a `HandlerEvent::FindNodeReq { key, .. }` from `source` is a FIND_NODE packet from `source` to
+/// this node, on a stream `source` opened, for the key with bytes `key`.
+pub proof fn axiom_inbound_find_node(source: PeerId, me: spec::PeerId, key: Seq<u8>) -> (pkt: spec::Packet)
+    ensures
+        pkt.dst == me, pkt.src == peer_rank(source), pkt.rpc.requester == pkt.src,
+        pkt.body == (spec::Body::FindNode { key: crate::ports::kad::view::key_of(key) }),
+{ admit(); arbitrary() }
+
+/// [K3-5] Trusted (KG2): a `HandlerEvent::GetRecord { key, .. }` from `source` is a GET_VALUE packet from `source` to this
+/// node, on a stream `source` opened, for `key`.
+pub proof fn axiom_inbound_get_value(source: PeerId, me: spec::PeerId, key: crate::ports::kad::record::Key) -> (pkt: spec::Packet)
+    ensures
+        pkt.dst == me, pkt.src == peer_rank(source), pkt.rpc.requester == pkt.src,
+        pkt.body == (spec::Body::GetValue { key: key_view(key) }),
+{ admit(); arbitrary() }
+
+/// [K3-5] Trusted (KG2): a `HandlerEvent::GetProvidersReq { key, .. }` from `source` is a GET_PROVIDERS packet from
+/// `source` to this node, on a stream `source` opened, for `key`.
+pub proof fn axiom_inbound_get_providers(source: PeerId, me: spec::PeerId, key: crate::ports::kad::record::Key) -> (pkt: spec::Packet)
+    ensures
+        pkt.dst == me, pkt.src == peer_rank(source), pkt.rpc.requester == pkt.src,
+        pkt.body == (spec::Body::GetProviders { key: key_view(key) }),
+{ admit(); arbitrary() }
+
+/// [K3-5, KG20] The clock reading at which the handler encodes the reply the behaviour queued for the request `pkt`
+/// (`record_to_proto` reads the clock for a served record's lifetime).
+pub uninterp spec fn reply_encoded_at(pkt: spec::Packet) -> nat;
+
+/// [K3-5] Trusted (KG3, KG20): the handler encodes a reply no earlier than a reading the behaviour took while it handled
+/// the request.
+pub proof fn axiom_reply_encoded_after(pkt: spec::Packet, now: Instant)
+    ensures time_of(now) <= reply_encoded_at(pkt),
+{ admit(); }
+
+/// [K3-5] Trusted (KG2): an outcome the handler reports for query `m` from `source` (a response, or a `QueryError`)
+/// concerns a request the node issued to `source` for `m` (the handler tags every outbound stream with the query's
+/// identifier) that has had no outcome before (a stream yields one): while `m`'s step is the one the request was
+/// issued at and `m` is active, the request is still pending. Which request, the behaviour does not know.
+pub proof fn axiom_request_outcome(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat) -> (seq: nat)
+    ensures
+        v.issued.contains_key(seq), v.issued[seq].peer == peer_rank(source), v.issued[seq].query == m,
+        v.pending.contains_key(seq) || v.issued[seq].step != v.queries[m].step || !v.queries[m].active,
+{ admit(); arbitrary() }
+
+/// [K3-5] Trusted (KG2, KG27): a peer that confirms the protocol on a connection the node dialed runs in server mode.
+/// (The handler also confirms on the first inbound stream; a client-mode peer the node dialed that opens a stream is
+/// then reported too: see failure-log #26.)
+pub proof fn axiom_confirmed_server(c: spec::Config, source: PeerId)
+    ensures c.servers.contains(peer_rank(source)),
+{ admit(); }
+
 /// Trusted (KG3, a monotonic clock): a reading the behaviour takes while handling an event is not earlier
 /// than the handler's reading when it decoded the event's packet. Called only with a reading taken after
 /// the event arrived.

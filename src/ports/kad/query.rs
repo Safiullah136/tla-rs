@@ -449,6 +449,7 @@ impl QueryPool {
                 && final(self).pool() == old(self).pool().insert(*id, *final(q)),
             r is None ==> !old(self).pool().contains_key(*id) && final(self).pool() == old(self).pool(),
             final(self).spec_next_id() == old(self).spec_next_id(),
+            final(self).spec_config() == old(self).spec_config(),
     {
         self.queries.get_mut(id)
     }
@@ -817,6 +818,12 @@ impl Query {
     /// [port, K3] The lookup's candidates (none for a publication).
     pub(crate) closed spec fn cands(&self) -> Map<spec::PeerId, spec::Cand> {
         match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.cands(), _ => Map::empty() }
+    }
+
+    /// [port, K3-5] A query that does not look up has no candidates.
+    pub(crate) proof fn lemma_cands_lookup(&self)
+        ensures !self.looks_up() ==> self.cands() == Map::<spec::PeerId, spec::Cand>::empty(),
+    {
     }
 
     /// [port, K3] The publication's targets (none for a lookup).

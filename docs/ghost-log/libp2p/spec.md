@@ -35,6 +35,7 @@ The design is `roadmap.md` §3.2. What the code fixed that the design left open:
 | `SendRequest` | issues a request of the query's current step on a fresh stream; a PUT request carries the query's record, encoded faithfully at the moment of sending, and goes only to a chosen destination when there are any | |
 | `RecvResponse` | consumes a response only on a pending stream, from the peer asked, of the matching kind, with a record for the requested key or an echo of the requested key and value; records the answer | |
 | `RecvMismatch` | a pending request answered with the wrong kind or content stops being pending | |
+| `RequestFailed` | a pending request fails without a response (a stream error, an unsupported protocol, a dial failure) and stops being pending; a lookup's candidate is marked failed, as for a mismatched reply | [K3-5] the transport-failure step coupling.md §9 D9 announced |
 | `EndStep` | ends the query's step or the query, and **cancels every pending request of the query** | |
 | `ReportPut` | reports success exactly when the distinct accepted echoes reach the quorum, failure otherwise, and ends the query | |
 | `StartProviding`, `RejectProviding`, `StopProviding` | success records the intent and the node's own provider entry and reports success; rejection only reports an error; stopping removes both | |

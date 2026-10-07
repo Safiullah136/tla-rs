@@ -131,17 +131,24 @@ impl std::fmt::Display for Multiaddr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Debug::fmt(self, f) }
 }
 
+verus! { // [K3-5] visible to the verifier: the handler's events carry the connection's endpoint
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum Endpoint { Dialer, Listener }
+} // verus!
 pub mod transport {
+    use vstd::prelude::*;
+    verus! { // [K3-5]
     #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
     pub enum PortUse { Reuse, #[default] New }
+    } // verus!
 }
+verus! { // [K3-5]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConnectedPoint {
     Dialer { address: Multiaddr, role_override: Endpoint, port_use: transport::PortUse },
     Listener { local_addr: Multiaddr, send_back_addr: Multiaddr },
 }
+} // verus!
 impl ConnectedPoint {
     pub fn get_remote_address(&self) -> &Multiaddr {
         match self { ConnectedPoint::Dialer { address, .. } => address, ConnectedPoint::Listener { send_back_addr, .. } => send_back_addr }

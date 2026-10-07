@@ -186,6 +186,7 @@ impl InboundSubstreamState {
     }
 }
 
+verus! { // [port, K3-5] the handler's events, visible to the verifier (the behaviour's dispatcher matches on them)
 /// Event produced by the Kademlia handler.
 #[derive(Debug)]
 pub enum HandlerEvent {
@@ -292,6 +293,7 @@ pub enum HandlerQueryErr {
     /// I/O error in the substream.
     Io(io::Error),
 }
+} // verus! [port, K3-5]
 
 impl fmt::Display for HandlerQueryErr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

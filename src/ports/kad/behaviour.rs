@@ -371,6 +371,8 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     &&& (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. })
             || pq.looks_up() == crate::protocol::Kademlia::lookup_defs::is_lookup(mq)
     &&& pq.looks_up() ==> crate::ports::kad::view::key_of_kb(pq.spec_target()) == crate::protocol::Kademlia::lookup_defs::target_key(mq)
+    // a lookup is in its first step (only a publication's lookup ends a step without finishing, and then publishes; K3-5)
+    &&& pq.looks_up() ==> mq.step == 0
     &&& (mq.kind matches spec::QueryKind::Put { targets: Some(t), .. }
             ==> forall|p: PeerId| #[trigger] pq.members().contains(p) ==> t.contains(peer_rank(p)))
     // a publication's first phase is the lookup of an ordinary publication; its second phase publishes
@@ -898,6 +900,77 @@ pub(crate) proof fn lemma_pool_pq_ok(pool: QueryPool, meta: Map<spec::QueryId, s
 {
     reveal(query_inv);
     pool.lemma_at(id);
+}
+
+/// [port, K3-5] The pool after one query was informed of a request's outcome (`on_failure`, `on_success`): the query keeps
+/// what `keeps` says and whether it has finished. The invariant holds and the spec's queries change at that query's view.
+pub(crate) proof fn lemma_pool_updated(p0: QueryPool, p1: QueryPool, qid: QueryId, meta: Map<spec::QueryId, spec::Query>,
+    c: spec::Config)
+    requires
+        query_inv(p0, meta, c), p0.pool().contains_key(qid),
+        p1.pool() == p0.pool().insert(qid, p1.pool()[qid]),
+        p1.spec_config() == p0.spec_config(), p1.spec_next_id() == p0.spec_next_id(),
+        p1.pool()[qid].wf(), p1.pool()[qid].keeps(&p0.pool()[qid]),
+        p1.pool()[qid].spec_finished() == p0.pool()[qid].spec_finished(),
+    ensures
+        query_inv(p1, meta, c), p1.wf(),
+        meta.contains_key(qid.idx()), pq_ok(p0.pool()[qid], meta[qid.idx()]),
+        p0.at(qid.idx()) == Some(p0.pool()[qid]), p1.at(qid.idx()) == Some(p1.pool()[qid]),
+        queries_view(p1, meta) == queries_view(p0, meta).insert(qid.idx(), query_view(p1.pool()[qid], meta[qid.idx()])),
+{
+    reveal(query_inv);
+    p0.lemma_wf_ids();
+    let m = qid.idx();
+    let q1 = p1.pool()[qid];
+    assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p1.pool()[q].wf() && p1.pool()[q].spec_id() == q
+        && q.idx() < p1.spec_next_id() by {
+        if q != qid { assert(p0.pool().contains_key(q)); }
+    }
+    p1.lemma_wf_of();
+    p0.lemma_at(qid);
+    p1.lemma_at(qid);
+    assert(p1.pool().dom() =~= p0.pool().dom().insert(qid));
+    assert forall|m2: spec::QueryId| m2 != m implies #[trigger] p1.at(m2) == p0.at(m2) by {
+        p1.lemma_at_insert(&p0, qid, m2);
+    }
+    assert forall|m2: spec::QueryId| #[trigger] p1.at(m2) is Some implies meta.contains_key(m2) && pq_ok(p1.at(m2).unwrap(), meta[m2])
+        && (p1.at(m2).unwrap().spec_info() is GetClosestPeers ==> !p1.at(m2).unwrap().spec_finished())
+        && publishes_among_closest(p1.at(m2).unwrap(), meta[m2], c)
+        && (p1.at(m2).unwrap().looks_up() && !(p1.at(m2).unwrap().spec_info() is GetClosestPeers)
+            ==> p1.at(m2).unwrap().spec_num_results() == c.replication) by {
+        if m2 != m { assert(p0.at(m2) is Some); }
+    }
+    assert(query_inv(p1, meta, c));
+    assert(queries_view(p1, meta) =~= queries_view(p0, meta).insert(m, query_view(q1, meta[m]))) by {
+        assert forall|m2: spec::QueryId| #[trigger] queries_view(p1, meta).contains_key(m2) && m2 != m
+            implies queries_view(p1, meta)[m2] == queries_view(p0, meta)[m2] by {
+            assert(p1.at(m2) == p0.at(m2));
+        }
+    }
+}
+
+/// [port, K3-5] A pool that holds the same queries (`get_mut` found none): the invariant holds and the spec's queries are
+/// unchanged.
+pub(crate) proof fn lemma_pool_same(p0: QueryPool, p1: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config)
+    requires
+        query_inv(p0, meta, c), p1.pool() == p0.pool(),
+        p1.spec_config() == p0.spec_config(), p1.spec_next_id() == p0.spec_next_id(),
+    ensures query_inv(p1, meta, c), p1.wf(), queries_view(p1, meta) == queries_view(p0, meta),
+{
+    reveal(query_inv);
+    p0.lemma_wf_ids();
+    p1.lemma_wf_of();
+    assert forall|m2: spec::QueryId| #[trigger] p1.at(m2) == p0.at(m2) by {
+        if exists|id: QueryId| #[trigger] p0.pool().contains_key(id) && id.idx() == m2 {
+            let id = choose|id: QueryId| #[trigger] p0.pool().contains_key(id) && id.idx() == m2;
+            p0.lemma_at(id);
+            p1.lemma_at(id);
+        } else {
+            p0.lemma_at_none(m2);
+            p1.lemma_at_none(m2);
+        }
+    }
+    assert(queries_view(p1, meta) =~= queries_view(p0, meta));
 }
 
 /// [port, K3] A query filed again under its identifier (`continue_fixed` after a step's end): the invariant holds and
@@ -3837,7 +3910,8 @@ where
             old(self).inv(), // [port, K3] contract
             // [port, K3] the handler boundary, discharged at the call sites (KG2): a peer reported connected has confirmed
             // the protocol, which a server-mode peer does
-            new_status == NodeStatus::Connected ==> old(self).gcfg@.servers.contains(peer_rank(peer)),
+            // [K3-5] the peer's address is known only on a connection the node dialed (`ProtocolConfirmed`)
+            new_status == NodeStatus::Connected && address is Some ==> old(self).gcfg@.servers.contains(peer_rank(peer)),
         ensures self.inv(),
     {
         let key = kbucket::Key::from(peer);
@@ -5078,6 +5152,533 @@ where
         }
     }
 
+    /// [port, K3-5, I] Logs a request served without a change to the node (`ServeFindNode`, `ServeGet`): one segment at
+    /// reading `t` that consumes `pkt` and sends the reply with `body`. Ghost state only.
+    fn log_serve(&mut self, Ghost(pkt): Ghost<spec::Packet>, Ghost(body): Ghost<spec::Body>, Ghost(t): Ghost<nat>,
+        Ghost(step): Ghost<snode::Step>)
+        requires
+            old(self).inv(),
+            snode::node_step(old(self).gcfg@, t, old(self).node_view(), old(self).node_view(), Some(pkt),
+                set![snode::reply(old(self).node_view(), pkt, body, t)], step),
+        ensures self.inv(), *self == (Behaviour { glog: self.glog, ..*old(self) }),
+    {
+        let ghost v0 = self.node_view();
+        let ghost ps = seq![snode::reply(v0, pkt, body, t)];
+        proof {
+            assert(ps.to_set() =~= set![ps[0]]);
+            assert(gl::apply_sets(v0, Seq::<gl::Field>::empty()) == v0);
+            gl::lemma_full_seg(self.gcfg@, self.gid(), self.glog@, t, Some(pkt), Seq::empty(), ps, step);
+        }
+        self.glog = Ghost(gl::full_seg(self.glog@, t, Some(pkt), Seq::empty(), ps, step));
+    }
+
+    /// [port, K3-5] The reply `find_closest_local_peers` gives depends on the table and the node only.
+    proof fn lemma_closest_of_frame(&self, o: &Self, kb: kbucket::KeyBytes, src: spec::PeerId, n: nat)
+        requires self.kbuckets == o.kbuckets, self.local_peer_id == o.local_peer_id,
+        ensures self.closest_of(kb, src, n) == o.closest_of(kb, src, n),
+    {
+    }
+
+    /// [port, K3-5, I] Logs a request's failure (`QueryError`) about query `qid` from `src`, since the state `b0`, after
+    /// the pool informed the query (if it holds it): when the lookup failed the candidate, `RequestFailed` for the
+    /// request the error is about (KG2); otherwise nothing. Ghost state only; restores the invariant.
+    fn log_request_failed(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(src): Ghost<PeerId>)
+        requires
+            b0.inv(),
+            *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
+            Self::informed(b0.queries, old(self).queries, qid, src),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, gpending: self.gpending, ..*old(self) }),
+    {
+        let ghost r = Self::lemma_request_failed(b0, self.queries, qid, src);
+        self.glog = Ghost(r.0);
+        self.gpending = Ghost(r.1);
+        proof {
+            lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
+            lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), b0.gid());
+            assert(self.node_view() == (snode::Node { pending: r.1, queries: queries_view(self.queries, self.gqueries@), ..b0.node_view() }));
+        }
+    }
+
+    /// [port, K3-5] The pool `p1` after query `qid`, if `p0` holds it, was told that the request to `src` failed
+    /// (`on_failure`): the query keeps what `keeps` says and whether it has finished; its candidate `src`, if it was
+    /// waited for, has failed.
+    #[verifier::prophetic] // [port, K3-5] the query's invariant reads its iterator's backlog
+    pub closed spec fn informed(p0: QueryPool, p1: QueryPool, qid: QueryId, src: PeerId) -> bool {
+        &&& p1.spec_config() == p0.spec_config() && p1.spec_next_id() == p0.spec_next_id()
+        &&& !p0.pool().contains_key(qid) ==> p1.pool() == p0.pool()
+        &&& p0.pool().contains_key(qid) ==> ({
+                let q0 = p0.pool()[qid];
+                let q1 = p1.pool()[qid];
+                &&& p1.pool() == p0.pool().insert(qid, q1)
+                &&& q1.wf() && q1.keeps(&q0) && q1.spec_finished() == q0.spec_finished()
+                &&& q1.cands() == q0.cands()
+                    || (q0.cands().contains_key(peer_rank(src))
+                        && (q0.cands()[peer_rank(src)] == spec::Cand::Waiting || q0.cands()[peer_rank(src)] == spec::Cand::Unresponsive)
+                        && q1.cands() == q0.cands().insert(peer_rank(src), spec::Cand::Failed))
+            })
+    }
+
+    /// [port, K3-5] What `log_request_failed` logs: the log and the pending requests it leaves.
+    #[verifier::spinoff_prover] // [port, K3-5] a separate solver
+    proof fn lemma_request_failed(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>))
+        requires b0.inv(), Self::informed(b0.queries, p1, qid, src),
+        ensures
+            query_inv(p1, b0.gqueries@, b0.gcfg@),
+            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
+            gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, b0.gqueries@), ..b0.node_view() }),
+    {
+        let c = b0.gcfg@;
+        let id = b0.gid();
+        let p0 = b0.queries;
+        let meta = b0.gqueries@;
+        let v0 = b0.node_view();
+        if p0.pool().contains_key(qid) {
+            let m = qid.idx();
+            let q0 = p0.pool()[qid];
+            let q1 = p1.pool()[qid];
+            lemma_pool_updated(p0, p1, qid, meta, c);
+            if q1.cands() == q0.cands() {
+                assert(query_view(q1, meta[m]) == query_view(q0, meta[m]));
+                reveal(query_inv);
+                assert(queries_view(p1, meta) =~= queries_view(p0, meta));
+                (b0.glog@, v0.pending)
+            } else {
+                // one segment: `RequestFailed` for the request the error is about (KG2)
+                let mq = meta[m];
+                let rk = peer_rank(src);
+                crate::protocol::Kademlia::node_inv::lemma_log_node_ok(c, id, b0.glog@);
+                q0.lemma_cands_lookup();
+                reveal(query_inv);
+                let seq = crate::ports::kad::transport::axiom_request_outcome(v0, src, m);
+                let v1 = snode::Node {
+                    pending: v0.pending.remove(seq),
+                    queries: v0.queries.insert(m, crate::protocol::Kademlia::lookup_defs::failed(v0.queries[m], rk)),
+                    ..v0 };
+                let fs = seq![gl::Field::Pending(v1.pending), gl::Field::Queries(v1.queries)];
+                let step = snode::Step::RequestFailed { seq };
+                // the query looks up, at step 0 (`pq_ok`), and is active; the request is pending (KG2, `step_ok`)
+                assert(q0.looks_up());
+                assert(v0.queries[m] == query_view(q0, mq));
+                assert(mq.step == 0 && mq.active);
+                assert(v0.queries.contains_key(m));
+                assert(v0.pending.contains_key(seq));
+                assert(crate::protocol::Kademlia::lookup_defs::lookup_kind(v0.pending[seq].kind));
+                assert(v0.queries[m].cands =~= q0.cands());
+                assert(v1.queries[m] == query_view(q1, mq)) by {
+                    assert(query_view(q1, mq).cands =~= q0.cands().insert(rk, spec::Cand::Failed));
+                }
+                assert(gl::apply_sets(v0, fs) == v1) by {
+                    assert(fs.drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+                    assert(gl::apply_sets(v0, fs.drop_last().drop_last()) == v0);
+                    assert(gl::apply_sets(v0, fs.drop_last()) == (snode::Node { pending: v1.pending, ..v0 }));
+                }
+                gl::lemma_local_seg(c, id, b0.glog@, b0.gnow@, fs, step);
+                assert(queries_view(p1, meta) =~= v1.queries);
+                (gl::local_seg(b0.glog@, b0.gnow@, fs, step), v1.pending)
+            }
+        } else {
+            lemma_pool_same(p0, p1, meta, c);
+            (b0.glog@, v0.pending)
+        }
+    }
+
+    /// [port, K3-5, T13-shell] The body of `NetworkBehaviour::on_connection_handler_event` (the trait method calls this: a
+    /// trait method takes no precondition). The response arms and GET_PROVIDERS call shells that are not yet verified
+    /// (`*_k3b`, K3-5b).
+    #[verifier::spinoff_prover] // [port, K3-5] a separate solver
+    fn on_connection_handler_event_k3(&mut self, source: PeerId, connection: ConnectionId, event: HandlerEvent)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        match event {
+            HandlerEvent::ProtocolConfirmed { endpoint } => {
+                // [port, K3-5, T9-call] `debug_assert!(..)` -> the forward `debug_assert_k3`
+                crate::ports::kad::shims::std_specs::debug_assert_k3(self.connected_peers.contains(&source));
+                // The remote's address can only be put into the routing table,
+                // and thus shared with other nodes, if the local node is the dialer,
+                // since the remote address on an inbound connection may be specific
+                // to that connection (e.g. typically the TCP port numbers).
+                let address = match endpoint {
+                    ConnectedPoint::Dialer { address, .. } => Some(address),
+                    ConnectedPoint::Listener { .. } => None,
+                };
+                // [port, K3-5, I] a peer that confirms the protocol on a connection the node dialed runs in server mode
+                // (KG2, KG27)
+                proof { if address is Some { crate::ports::kad::transport::axiom_confirmed_server(self.gcfg@, source); } }
+
+                self.connection_updated(source, address, NodeStatus::Connected);
+            }
+
+            HandlerEvent::ProtocolNotSupported { endpoint } => {
+                let address = match endpoint {
+                    ConnectedPoint::Dialer { address, .. } => Some(address),
+                    ConnectedPoint::Listener { .. } => None,
+                };
+                self.connection_updated(source, address, NodeStatus::Disconnected);
+            }
+
+            HandlerEvent::FindNodeReq { key, request_id } => {
+                // [port, K3-5, I] the FIND_NODE packet the handler delivered (KG2); the table before the walk
+                let ghost b0 = *self;
+                let ghost src = peer_rank(source);
+                let ghost kb = crate::ports::kad::kbucket::kb_of(key@);
+                let ghost mut pkt: spec::Packet = arbitrary();
+                proof {
+                    pkt = crate::ports::kad::transport::axiom_inbound_find_node(source, self.gid(), key@);
+                    crate::ports::kad::kbucket::axiom_borrow_vec(key);
+                }
+                // [port, K3-5, T9-call] `.collect::<Vec<_>>()` -> the forward `collect_vec`
+                let closer_peers = crate::ports::kad::shims::std_specs::collect_vec(self
+                    .find_closest_local_peers(&kbucket::Key::new(key), &source));
+                // [port, K3-5, I] the walk's maintenance, then one segment: `ServeFindNode`
+                let ghost b1 = *self;
+                let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
+                proof { b0.lemma_walked_inv(self); }
+                self.catch_up();
+                proof {
+                    self.lemma_closest_of_frame(&b1, kb, src, 20);
+                    self.lemma_serves_closest(kb, src);
+                }
+                self.log_serve(Ghost(pkt), Ghost(spec::Body::FindNodeResp { closer }), Ghost(self.gnow@),
+                    Ghost(snode::Step::ServeFindNode { closer }));
+
+                self.queued_events
+                    .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
+                        request: InboundRequest::FindNode {
+                            num_closer_peers: closer_peers.len(),
+                        },
+                    }));
+
+                self.queued_events.push_back(ToSwarm::NotifyHandler {
+                    peer_id: source,
+                    handler: NotifyHandler::One(connection),
+                    event: HandlerIn::FindNodeRes {
+                        closer_peers,
+                        request_id,
+                    },
+                });
+            }
+
+            HandlerEvent::FindNodeRes {
+                closer_peers,
+                query_id,
+            } => {
+                self.find_node_res_k3b(source, closer_peers, query_id); // [port, K3-5, T13-shell] K3-5b
+            }
+
+            HandlerEvent::GetProvidersReq { key, request_id } => {
+                self.get_providers_req_k3b(source, connection, key, request_id); // [port, K3-5, T13-shell] K3-5b
+            }
+
+            HandlerEvent::GetProvidersRes {
+                closer_peers,
+                provider_peers,
+                query_id,
+            } => {
+                self.get_providers_res_k3b(source, closer_peers, provider_peers, query_id); // [port, K3-5, T13-shell] K3-5b
+            }
+            HandlerEvent::QueryError { query_id, error } => {
+                crate::ports::kad::shims::tracing::debug!(
+                    peer=%source,
+                    query=?query_id,
+                    "Request to peer in query failed with {:?}",
+                    error
+                );
+                let ghost b0 = *self; // [port, K3-5, I]
+                proof {
+                    lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+                    self.queries.lemma_wf_ids();
+                }
+                // If the query to which the error relates is still active,
+                // signal the failure w.r.t. `source`.
+                if let Some(query) = self.queries.get_mut(&query_id) {
+                    query.on_failure(&source)
+                }
+                self.log_request_failed(Ghost(b0), Ghost(query_id), Ghost(source)); // [port, K3-5, I]
+            }
+
+            HandlerEvent::AddProvider { key, provider } => {
+                // Only accept a provider record from a legitimate peer.
+                if provider.node_id != source {
+                    return;
+                }
+
+                self.provider_received(key, provider);
+            }
+
+            HandlerEvent::GetRecord { key, request_id } => {
+                // [port, K3-5, I] the GET_VALUE packet the handler delivered (KG2)
+                let ghost kv = crate::ports::kad::view::key_view(key);
+                let ghost src = peer_rank(source);
+                let ghost kb = crate::ports::kad::kbucket::kb_of(key@);
+                let ghost mut pkt: spec::Packet = arbitrary();
+                let ghost mut tnow: nat = self.gnow@; // [port, K3-5, I] the clock reading, once it is taken
+                let ghost mut ttl: Option<nat> = None; // [port, K3-5, I] the lifetime the reply's record is encoded with
+                proof { pkt = crate::ports::kad::transport::axiom_inbound_get_value(source, self.gid(), key); }
+                // Lookup the record locally.
+                let record = match self.store.get(&key) {
+                    Some(record) => {
+                        // [port, K3-5, I] the reading is bound so that ghost code can name it (same evaluation order)
+                        let now = Instant::now();
+                        proof {
+                            tnow = crate::ports::kad::view::time_of(now);
+                            crate::ports::kad::transport::axiom_reply_encoded_after(pkt, now);
+                        }
+                        // [port, K3-5, T9-call] `record.is_expired(..)` (auto-deref) -> through the forward `cow_record_ref`
+                        if crate::ports::kad::shims::std_specs::cow_record_ref(&record).is_expired(now) {
+                            let ghost log0 = self.glog@; // [port, K3-5, I]
+                            let ghost v0 = self.node_view();
+                            self.store.remove(&key);
+                            // [port, K3-5, I] one segment: Expire
+                            proof {
+                                assert(!spec::live(v0.store[kv].expires, tnow));
+                                crate::ports::kad::query_log::lemma_expire_log(self.gcfg@, self.gid(), log0, kv, tnow);
+                                assert(self.node_view().store =~= v0.store.remove(kv));
+                                assert(self.node_view().providers =~= v0.providers);
+                                assert(self.node_view().provided =~= v0.provided);
+                            }
+                            self.glog = Ghost(crate::ports::kad::query_log::expire_log(self.gid(), log0, kv, tnow));
+                            self.gnow = Ghost(tnow);
+                            None
+                        } else {
+                            // [port, K3-5, T9-call] `record.into_owned()` -> the forward `cow_record_owned`
+                            let r = crate::ports::kad::shims::std_specs::cow_record_owned(record);
+                            proof {
+                                let t_enc = crate::ports::kad::transport::reply_encoded_at(pkt);
+                                ttl = crate::ports::kad::transport::proto_ttl(r.expires, t_enc);
+                                crate::ports::kad::transport::lemma_proto_ttl_le(r.expires, tnow, t_enc);
+                                crate::ports::kad::transport::axiom_encoded_with_lifetime(r.expires, t_enc); // KG25 (KAD-05)
+                            }
+                            self.gnow = Ghost(tnow); // [port, K3-5, I]
+                            Some(r)
+                        }
+                    }
+                    None => None,
+                };
+
+                // [port, K3-5, I] the table before the walk
+                let ghost b0 = *self;
+                proof { crate::ports::kad::kbucket::axiom_borrow_record_key(key); }
+                // [port, K3-5, T9-call] `.collect::<Vec<_>>()` -> the forward `collect_vec`
+                let closer_peers = crate::ports::kad::shims::std_specs::collect_vec(self
+                    .find_closest_local_peers(&kbucket::Key::new(key), &source));
+                // [port, K3-5, I] the walk's maintenance, then one segment: `ServeGet`
+                let ghost b1 = *self;
+                let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
+                proof { b0.lemma_walked_inv(self); }
+                self.catch_up();
+                let ghost v = self.node_view();
+                let ghost wrec = match record { Some(_) => Some(snode::wire_of(v.store[kv], ttl)), None => None };
+                proof {
+                    self.lemma_closest_of_frame(&b1, kb, src, 20);
+                    self.lemma_serves_closest(kb, src);
+                }
+                self.log_serve(Ghost(pkt), Ghost(spec::Body::GetValueResp { record: wrec, closer }), Ghost(tnow),
+                    Ghost(snode::Step::ServeGet { ttl, closer }));
+
+                self.queued_events
+                    .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
+                        request: InboundRequest::GetRecord {
+                            num_closer_peers: closer_peers.len(),
+                            present_locally: record.is_some(),
+                        },
+                    }));
+
+                self.queued_events.push_back(ToSwarm::NotifyHandler {
+                    peer_id: source,
+                    handler: NotifyHandler::One(connection),
+                    event: HandlerIn::GetRecordRes {
+                        record,
+                        closer_peers,
+                        request_id,
+                    },
+                });
+            }
+
+            HandlerEvent::GetRecordRes {
+                record,
+                closer_peers,
+                query_id,
+            } => {
+                self.get_record_res_k3b(source, record, closer_peers, query_id); // [port, K3-5, T13-shell] K3-5b
+            }
+
+            HandlerEvent::PutRecord { record, request_id } => {
+                self.record_received(source, connection, request_id, record);
+            }
+
+            HandlerEvent::PutRecordRes { query_id, .. } => {
+                self.put_record_res_k3b(source, query_id); // [port, K3-5, T13-shell] K3-5b
+            }
+        };
+    }
+
+    /// [port, K3-5b] Not yet verified: the `FindNodeRes` arm.
+    #[verifier::external_body]
+    fn find_node_res_k3b(&mut self, source: PeerId, closer_peers: Vec<KadPeer>, query_id: QueryId)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        self.discovered(&query_id, &source, closer_peers.iter());
+    }
+
+    /// [port, K3-5b] Not yet verified: the `GetProvidersReq` arm.
+    #[verifier::external_body]
+    fn get_providers_req_k3b(&mut self, source: PeerId, connection: ConnectionId, key: record::Key, request_id: RequestId)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        let provider_peers = self.provider_peers(&key, &source);
+        let closer_peers = self
+            .find_closest_local_peers(&kbucket::Key::new(key), &source)
+            .collect::<Vec<_>>();
+
+        self.queued_events
+            .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
+                request: InboundRequest::GetProvider {
+                    num_closer_peers: closer_peers.len(),
+                    num_provider_peers: provider_peers.len(),
+                },
+            }));
+
+        self.queued_events.push_back(ToSwarm::NotifyHandler {
+            peer_id: source,
+            handler: NotifyHandler::One(connection),
+            event: HandlerIn::GetProvidersRes {
+                closer_peers,
+                provider_peers,
+                request_id,
+            },
+        });
+    }
+
+    /// [port, K3-5b] Not yet verified: the `GetProvidersRes` arm.
+    #[verifier::external_body]
+    fn get_providers_res_k3b(&mut self, source: PeerId, closer_peers: Vec<KadPeer>, provider_peers: Vec<KadPeer>, query_id: QueryId)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        let peers = closer_peers.iter().chain(provider_peers.iter());
+        self.discovered(&query_id, &source, peers);
+        if let Some(query) = self.queries.get_mut(&query_id) {
+            let stats = *query.stats();
+            if let QueryInfo::GetProviders {
+                ref key,
+                ref mut providers_found,
+                ref mut step,
+                ..
+            } = query.info
+            {
+                *providers_found += provider_peers.len();
+                let providers = provider_peers.iter().map(|p| p.node_id).collect();
+
+                self.queued_events.push_back(ToSwarm::GenerateEvent(
+                    Event::OutboundQueryProgressed {
+                        id: query_id,
+                        result: QueryResult::GetProviders(Ok(
+                            GetProvidersOk::FoundProviders {
+                                key: key.clone(),
+                                providers,
+                            },
+                        )),
+                        step: *step,
+                        stats,
+                    },
+                ));
+                *step = step.next();
+            }
+        }
+    }
+
+    /// [port, K3-5b] Not yet verified: the `GetRecordRes` arm.
+    #[verifier::external_body]
+    fn get_record_res_k3b(&mut self, source: PeerId, record: Option<Record>, closer_peers: Vec<KadPeer>, query_id: QueryId)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        if let Some(query) = self.queries.get_mut(&query_id) {
+            let stats = *query.stats();
+            if let QueryInfo::GetRecord {
+                key,
+                step,
+                found_a_record,
+                cache_candidates,
+            } = &mut query.info
+            {
+                if let Some(record) = record {
+                    *found_a_record = true;
+                    let record = PeerRecord {
+                        peer: Some(source),
+                        record,
+                    };
+
+                    self.queued_events.push_back(ToSwarm::GenerateEvent(
+                        Event::OutboundQueryProgressed {
+                            id: query_id,
+                            result: QueryResult::GetRecord(Ok(GetRecordOk::FoundRecord(
+                                record,
+                            ))),
+                            step: *step,
+                            stats,
+                        },
+                    ));
+
+                    *step = step.next();
+                } else {
+                    crate::ports::kad::shims::tracing::trace!(record=?key, %source, "Record not found at source");
+                    if let Caching::Enabled { max_peers } = self.caching {
+                        let source_key = kbucket::Key::from(source);
+                        let target_key = kbucket::Key::from(key.clone());
+                        let distance = source_key.distance(&target_key);
+                        cache_candidates.insert(distance, source);
+                        if cache_candidates.len() > max_peers as usize {
+                            cache_candidates.pop_last();
+                        }
+                    }
+                }
+            }
+        }
+
+        self.discovered(&query_id, &source, closer_peers.iter());
+    }
+
+    /// [port, K3-5b] Not yet verified: the `PutRecordRes` arm.
+    #[verifier::external_body]
+    fn put_record_res_k3b(&mut self, source: PeerId, query_id: QueryId)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        if let Some(query) = self.queries.get_mut(&query_id) {
+            query.on_success(&source, vec![]);
+            if let QueryInfo::PutRecord {
+                phase: PutRecordPhase::PutRecord { success, .. },
+                quorum,
+                ..
+            } = &mut query.info
+            {
+                success.push(source);
+
+                let quorum = quorum.get();
+                if success.len() >= quorum {
+                    let peers = success.clone();
+                    let finished = query.try_finish(peers.iter());
+                    if !finished {
+                        crate::ports::kad::shims::tracing::debug!(
+                            peer=%source,
+                            query=?query_id,
+                            "PutRecord query reached quorum ({}/{}) with response \
+                             from peer but could not yet finish.",
+                            peers.len(),
+                            quorum,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[verifier::external] // [port, K2] not yet verified
     fn address_failed(&mut self, peer_id: PeerId, address: &Multiaddr) {
         let key = kbucket::Key::from(peer_id);
@@ -5391,264 +5992,7 @@ where
         connection: ConnectionId,
         event: THandlerOutEvent<Self>,
     ) {
-        match event {
-            HandlerEvent::ProtocolConfirmed { endpoint } => {
-                debug_assert!(self.connected_peers.contains(&source));
-                // The remote's address can only be put into the routing table,
-                // and thus shared with other nodes, if the local node is the dialer,
-                // since the remote address on an inbound connection may be specific
-                // to that connection (e.g. typically the TCP port numbers).
-                let address = match endpoint {
-                    ConnectedPoint::Dialer { address, .. } => Some(address),
-                    ConnectedPoint::Listener { .. } => None,
-                };
-
-                self.connection_updated(source, address, NodeStatus::Connected);
-            }
-
-            HandlerEvent::ProtocolNotSupported { endpoint } => {
-                let address = match endpoint {
-                    ConnectedPoint::Dialer { address, .. } => Some(address),
-                    ConnectedPoint::Listener { .. } => None,
-                };
-                self.connection_updated(source, address, NodeStatus::Disconnected);
-            }
-
-            HandlerEvent::FindNodeReq { key, request_id } => {
-                let closer_peers = self
-                    .find_closest_local_peers(&kbucket::Key::new(key), &source)
-                    .collect::<Vec<_>>();
-
-                self.queued_events
-                    .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
-                        request: InboundRequest::FindNode {
-                            num_closer_peers: closer_peers.len(),
-                        },
-                    }));
-
-                self.queued_events.push_back(ToSwarm::NotifyHandler {
-                    peer_id: source,
-                    handler: NotifyHandler::One(connection),
-                    event: HandlerIn::FindNodeRes {
-                        closer_peers,
-                        request_id,
-                    },
-                });
-            }
-
-            HandlerEvent::FindNodeRes {
-                closer_peers,
-                query_id,
-            } => {
-                self.discovered(&query_id, &source, closer_peers.iter());
-            }
-
-            HandlerEvent::GetProvidersReq { key, request_id } => {
-                let provider_peers = self.provider_peers(&key, &source);
-                let closer_peers = self
-                    .find_closest_local_peers(&kbucket::Key::new(key), &source)
-                    .collect::<Vec<_>>();
-
-                self.queued_events
-                    .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
-                        request: InboundRequest::GetProvider {
-                            num_closer_peers: closer_peers.len(),
-                            num_provider_peers: provider_peers.len(),
-                        },
-                    }));
-
-                self.queued_events.push_back(ToSwarm::NotifyHandler {
-                    peer_id: source,
-                    handler: NotifyHandler::One(connection),
-                    event: HandlerIn::GetProvidersRes {
-                        closer_peers,
-                        provider_peers,
-                        request_id,
-                    },
-                });
-            }
-
-            HandlerEvent::GetProvidersRes {
-                closer_peers,
-                provider_peers,
-                query_id,
-            } => {
-                let peers = closer_peers.iter().chain(provider_peers.iter());
-                self.discovered(&query_id, &source, peers);
-                if let Some(query) = self.queries.get_mut(&query_id) {
-                    let stats = *query.stats();
-                    if let QueryInfo::GetProviders {
-                        ref key,
-                        ref mut providers_found,
-                        ref mut step,
-                        ..
-                    } = query.info
-                    {
-                        *providers_found += provider_peers.len();
-                        let providers = provider_peers.iter().map(|p| p.node_id).collect();
-
-                        self.queued_events.push_back(ToSwarm::GenerateEvent(
-                            Event::OutboundQueryProgressed {
-                                id: query_id,
-                                result: QueryResult::GetProviders(Ok(
-                                    GetProvidersOk::FoundProviders {
-                                        key: key.clone(),
-                                        providers,
-                                    },
-                                )),
-                                step: *step,
-                                stats,
-                            },
-                        ));
-                        *step = step.next();
-                    }
-                }
-            }
-            HandlerEvent::QueryError { query_id, error } => {
-                crate::ports::kad::shims::tracing::debug!(
-                    peer=%source,
-                    query=?query_id,
-                    "Request to peer in query failed with {:?}",
-                    error
-                );
-                // If the query to which the error relates is still active,
-                // signal the failure w.r.t. `source`.
-                if let Some(query) = self.queries.get_mut(&query_id) {
-                    query.on_failure(&source)
-                }
-            }
-
-            HandlerEvent::AddProvider { key, provider } => {
-                // Only accept a provider record from a legitimate peer.
-                if provider.node_id != source {
-                    return;
-                }
-
-                self.provider_received(key, provider);
-            }
-
-            HandlerEvent::GetRecord { key, request_id } => {
-                // Lookup the record locally.
-                let record = match self.store.get(&key) {
-                    Some(record) => {
-                        if record.is_expired(Instant::now()) {
-                            self.store.remove(&key);
-                            None
-                        } else {
-                            Some(record.into_owned())
-                        }
-                    }
-                    None => None,
-                };
-
-                let closer_peers = self
-                    .find_closest_local_peers(&kbucket::Key::new(key), &source)
-                    .collect::<Vec<_>>();
-
-                self.queued_events
-                    .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
-                        request: InboundRequest::GetRecord {
-                            num_closer_peers: closer_peers.len(),
-                            present_locally: record.is_some(),
-                        },
-                    }));
-
-                self.queued_events.push_back(ToSwarm::NotifyHandler {
-                    peer_id: source,
-                    handler: NotifyHandler::One(connection),
-                    event: HandlerIn::GetRecordRes {
-                        record,
-                        closer_peers,
-                        request_id,
-                    },
-                });
-            }
-
-            HandlerEvent::GetRecordRes {
-                record,
-                closer_peers,
-                query_id,
-            } => {
-                if let Some(query) = self.queries.get_mut(&query_id) {
-                    let stats = *query.stats();
-                    if let QueryInfo::GetRecord {
-                        key,
-                        step,
-                        found_a_record,
-                        cache_candidates,
-                    } = &mut query.info
-                    {
-                        if let Some(record) = record {
-                            *found_a_record = true;
-                            let record = PeerRecord {
-                                peer: Some(source),
-                                record,
-                            };
-
-                            self.queued_events.push_back(ToSwarm::GenerateEvent(
-                                Event::OutboundQueryProgressed {
-                                    id: query_id,
-                                    result: QueryResult::GetRecord(Ok(GetRecordOk::FoundRecord(
-                                        record,
-                                    ))),
-                                    step: *step,
-                                    stats,
-                                },
-                            ));
-
-                            *step = step.next();
-                        } else {
-                            crate::ports::kad::shims::tracing::trace!(record=?key, %source, "Record not found at source");
-                            if let Caching::Enabled { max_peers } = self.caching {
-                                let source_key = kbucket::Key::from(source);
-                                let target_key = kbucket::Key::from(key.clone());
-                                let distance = source_key.distance(&target_key);
-                                cache_candidates.insert(distance, source);
-                                if cache_candidates.len() > max_peers as usize {
-                                    cache_candidates.pop_last();
-                                }
-                            }
-                        }
-                    }
-                }
-
-                self.discovered(&query_id, &source, closer_peers.iter());
-            }
-
-            HandlerEvent::PutRecord { record, request_id } => {
-                self.record_received(source, connection, request_id, record);
-            }
-
-            HandlerEvent::PutRecordRes { query_id, .. } => {
-                if let Some(query) = self.queries.get_mut(&query_id) {
-                    query.on_success(&source, vec![]);
-                    if let QueryInfo::PutRecord {
-                        phase: PutRecordPhase::PutRecord { success, .. },
-                        quorum,
-                        ..
-                    } = &mut query.info
-                    {
-                        success.push(source);
-
-                        let quorum = quorum.get();
-                        if success.len() >= quorum {
-                            let peers = success.clone();
-                            let finished = query.try_finish(peers.iter());
-                            if !finished {
-                                crate::ports::kad::shims::tracing::debug!(
-                                    peer=%source,
-                                    query=?query_id,
-                                    "PutRecord query reached quorum ({}/{}) with response \
-                                     from peer but could not yet finish.",
-                                    peers.len(),
-                                    quorum,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        };
+        self.on_connection_handler_event_k3(source, connection, event) // [port, K3-5, T13-shell] the body, in `verus!`
     }
 
     fn poll(

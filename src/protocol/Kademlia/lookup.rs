@@ -310,6 +310,49 @@ proof fn lemma_lookup_mismatch(c: Config, now: nat, s: Node, s2: Node, sent: Set
     lemma_outputs_keep(c, s, s2);
 }
 
+/// [K3-5] A request that fails without a response: as a mismatched reply.
+proof fn lemma_lookup_failed(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, seq: nat)
+    requires node_struct_ok(s), node_lookup_ok(c, s),
+        node_step(c, now, s, s2, None, sent, Step::RequestFailed { seq }),
+    ensures node_lookup_ok(c, s2),
+{
+    let req = s.pending[seq];
+    let q = req.query;
+    let qr = s.queries[q];
+    assert(pending_ok(s, seq));
+    assert(s.issued.contains_key(seq) && s.issued[seq] == req);
+    let lk = lookup_kind(req.kind);
+    if lk {
+        let qr2 = failed(qr, req.peer);
+        assert(query_lookup_ok(s2, qr2)) by {
+            assert(qr2.cands.dom() =~= qr.cands.dom());
+            assert forall|p: PeerId| #[trigger] qr2.referrer.contains_key(p) implies match qr2.referrer[p] {
+                Some(r) => qr2.cands.contains_key(r) && qr2.cands[r] == Cand::Succeeded, None => true } by {
+                if let Some(r) = qr.referrer[p] { assert(r != req.peer); }
+            }
+        }
+    }
+    assert forall|q2: QueryId| #[trigger] s2.queries.contains_key(q2) implies query_lookup_ok(s2, s2.queries[q2]) by {
+        if q2 != q || !lk { assert(query_lookup_ok(s, s.queries[q2])); }
+    }
+    assert forall|seq2: nat| #[trigger] s2.pending.contains_key(seq2) implies pending_ok(s2, seq2) by {
+        assert(pending_ok(s, seq2));
+        let r = s.pending[seq2];
+        if r.query == q && lookup_kind(r.kind) && lk {
+            assert(s.issued.contains_key(seq2) && s.issued[seq2] == r);
+            assert(r.peer != req.peer);
+        }
+    }
+    assert forall|seq2: nat| #[trigger] s2.issued.contains_key(seq2) implies issued_ok(s2, seq2) by {
+        assert(issued_ok(s, seq2));
+    }
+    assert forall|seq1: nat, seq2: nat| #[trigger] s2.issued.contains_key(seq1) && #[trigger] s2.issued.contains_key(seq2)
+        && seq1 != seq2 && lookup_kind(s2.issued[seq1].kind) && lookup_kind(s2.issued[seq2].kind)
+        && s2.issued[seq1].query == s2.issued[seq2].query implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
+    }
+    lemma_outputs_keep(c, s, s2);
+}
+
 /// A step that changes one active query's state in a way that keeps the lookup facts.
 proof fn lemma_lookup_query_change(c: Config, s: Node, s2: Node, q: QueryId, qr2: Query)
     requires node_struct_ok(s), node_lookup_ok(c, s), s.queries.contains_key(q), s.queries[q].active,
@@ -353,6 +396,7 @@ pub proof fn lemma_node_lookup(c: Config, now: nat, s: Node, s2: Node, recv: Opt
         Step::SendRequest { query, peer, ttl } => lemma_lookup_send(c, now, s, s2, sent, query, peer, ttl),
         Step::RecvResponse => lemma_lookup_answered(c, now, s, s2, sent, recv.unwrap()),
         Step::RecvMismatch => lemma_lookup_mismatch(c, now, s, s2, sent, recv.unwrap()),
+        Step::RequestFailed { seq } => lemma_lookup_failed(c, now, s, s2, sent, seq),
         Step::StartQuery { kind, required } => {
             let qn = s.next_query;
             assert(!s.queries.contains_key(qn));

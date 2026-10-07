@@ -162,6 +162,14 @@ pub fn collect_vec<I: Iterator>(it: I) -> (r: Vec<I::Item>)
     it.collect()
 }
 
+/// [K3-5] `debug_assert!(c)`: a check of debug builds; the call sites use this forward (T9-call: the macro's panic
+/// path is not in the verified language). Release builds do not evaluate it; the port evaluates `c` either way, and
+/// the conditions it is used with have no side effect.
+#[verifier::external_body]
+pub fn debug_assert_k3(c: bool) {
+    debug_assert!(c);
+}
+
 /// [K3] The keys of a `HashMap`, collected in the map's iteration order (the order `iter_mut` visits them; a loop
 /// over these keys with `get_mut` visits the same entries in the same order). The call sites use this forward
 /// (T3: an `iter_mut` loop over the map becomes a loop over its keys).

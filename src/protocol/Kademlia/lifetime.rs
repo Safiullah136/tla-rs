@@ -229,6 +229,13 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
                 lemma_query_update(c, s, q, failed(s.queries[q], pkt.src));
             }
         },
+        Step::RequestFailed { seq } => {
+            let req = s.pending[seq];
+            if s.queries.contains_key(req.query) && lookup_kind(req.kind) {
+                lemma_query_same(c, s.queries[req.query], failed(s.queries[req.query], req.peer));
+                lemma_query_update(c, s, req.query, failed(s.queries[req.query], req.peer));
+            }
+        },
         Step::Seed { query, peer } => {
             let qr = s.queries[query];
             let q2 = Query { cands: qr.cands.insert(peer, Cand::NotContacted), referrer: qr.referrer.insert(peer, None), ..qr };
