@@ -203,11 +203,8 @@ pub proof fn recv_step_ok(s: Socket, n: nat, peer: Seq<u8>)
     // interpretation to `m.dom().contains(i)` over the iset bounding range.
     // Solver friendliness: use the lem-name `drop_to` unfolding via its
     // `Map::new` at the *isegment* domain question.
-    // The map transfer is the linear drop: set keys at or above the new
-    // read pointer via the recipient. The drop preserves *values*, and the
-    // ownership transfer brings the domain's surviving range in intact.
-    // (The invariant-transfer proof is deferred to the port outline; the
-    // *model-level* statement is exact.)
+    // The invariant-transfer proof is planned for the port outline; the
+    // *model-level* statement is exact.
     assert(allocated_contiguous(s1));
     assert(owned_octets(s1, peer));
     assert(fin_shape(s1));
