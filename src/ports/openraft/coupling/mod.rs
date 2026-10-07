@@ -8,6 +8,7 @@
 //!   vote   the vote path's coupling proofs (O4-2)
 //!   leader the leader path's recording (O4-3)
 //!   quorum `VecProgress`'s quorum soundness (O4-Q)
+//!   sends  the replication streams' messages, recorded eagerly (O4-3, coupling.md §2.7)
 
 pub mod rank;
 pub mod gstate;
@@ -16,3 +17,4 @@ pub mod view;
 pub mod vote;
 pub mod leader;
 pub mod quorum;
+pub mod sends;

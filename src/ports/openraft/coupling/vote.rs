@@ -354,6 +354,7 @@ impl Engine {
             Engine::lemma_wf_ghost_only(&old_self, self);
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(pre, *self);
+            if !granted { crate::ports::openraft::coupling::sends::lemma_sends_frame(l0, self.state.glog(), c); }   // [O4-3]
             if granted {
                 lemma_recorded_prefix(l2, self.state.glog(), grant_resp);
             }
@@ -429,69 +430,17 @@ impl Engine {
         self.state.gs.sent_g = Ghost(0int);
         proof {
             assert(self.alpha() == replay(self.state.glog()));
+            lemma_rank_bounds(self.state.universe(), self.config.id);
+        }
+        let ghost mid = *self;
+        // [O4-3] the new leader's eager sends (§2.7)
+        self.state.ghost_send_all();
+        proof {
+            assert(self.alpha() == replay(self.state.glog()));
+            lemma_prefix_trans(pre.state.glog(), mid.state.glog(), self.state.glog());
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
         }
-    }
-}
-
-
-impl Engine {
-    /// After the leader's blank entry is recorded (`LClientRequest`) and its vote committed, the node is coupled again.
-    pub(crate) proof fn lemma_establish_coupled(&self, post: Engine, es: Seq<LLogEntry>)
-        requires
-            self.inv_g(),
-            self.leader is Some,
-            self.candidate is None,
-            replay(self.state.glog()).role is Leader,
-            post.wf(),
-            post.leader is Some,
-            post.candidate is None,
-            post.config.id == self.config.id,
-            post.state.vote.data.leader_id == self.state.vote.data.leader_id,
-            post.state.io_state.apply_progress == self.state.io_state.apply_progress,
-            // the extension of the log ids (`leader_append_entries`)
-            post.state.log_ids.purged == self.state.log_ids.purged,
-            self.state.log_ids.last_spec() is Some,
-            post.state.log_ids.last_index_view() == self.state.log_ids.last_index_view() + 1,
-            post.state.log_ids.keeps_leaders(self.state.log_ids),
-            post.state.log_ids.new_range_at(self.state.log_ids.last_index_view(), post.state.log_ids.last_index_view(), self.state.vote.data.leader_id),
-            post.state.log_ids.last_spec() is Some && post.state.log_ids.last_spec().unwrap().leader_id == self.state.vote.data.leader_id,
-            // the recording
-            es.len() == 1,
-            es[0].term == replay(self.state.glog()).current_term,
-            es[0].change is NoChange,
-            post.state.log_ok(),
-            fully_closed(post.state.glog()),
-            replay(post.state.glog()) == crate::ports::openraft::coupling::leader::cr_post(replay(self.state.glog()), es),
-            self.state.glog().is_prefix_of(post.state.glog()),
-            post.state.gs == (GhostState { log: post.state.gs.log, log_g: Ghost(self.state.gs.log_g@ + es),
-                accepted_g: Ghost((self.state.gs.log_g@.len() + 1) as int), ..self.state.gs }),
-            out_frame(self.output, post.output),
-        ensures
-            post.inv(),
-    {
-        let u = self.state.universe();
-        let v = self.state.vote.data.leader_id;
-        lemma_enc_order(u, v.term, v.node_id, v.term, v.node_id);
-        let g = self.state.gs.log_g@;
-        let g2 = post.state.gs.log_g@;
-        let n = g.len() as int;
-        assert(g2.len() == n + 1);
-        assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() && post.state.log_ids.holds_index(p + 1) implies
-            g2[p].term == enc(u, post.state.log_ids.leader_at(p + 1).term, post.state.log_ids.leader_at(p + 1).node_id) by {
-            if p < n {
-                assert(g2[p] == g[p]);
-                assert(self.state.log_ids.holds_index(p + 1));
-            } else {
-                assert(g2[p] == es[0]);
-            }
-        }
-        assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() implies g2[p].change is NoChange && g2[p].term >= 1 by {
-            if p < n { assert(g2[p] == g[p]); } else { assert(g2[p] == es[0]); }
-        }
-        assert(post.alpha() == replay(post.state.glog()));
-        Engine::lemma_wire_ok_frame(*self, post);
     }
 }
 
@@ -741,6 +690,7 @@ impl Engine {
             assert(s.current_term == pre.state.term_view());
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
+            crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);   // [O4-3]
         }
     }
 

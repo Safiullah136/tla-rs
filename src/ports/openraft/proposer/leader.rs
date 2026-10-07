@@ -214,6 +214,7 @@ where
         requires self.transfer_to is None,
         ensures
             r is None ==> count == 0 && *self == *old(self),
+            r is Some ==> count > 0,   // [O4]
             r is Some ==> r.unwrap().committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.committed_vote.leader_id)
                 && r.unwrap().first == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(self).last_log_id) && r.unwrap().first <= r.unwrap().last
                 && self.last_log_id == Some(crate::ports::openraft::log_id::LogId { leader_id: r.unwrap().committed_leader_id, index: r.unwrap().last }),

@@ -104,7 +104,9 @@ O4 = {
          f"        let ghost es = seq![crate::protocol::RaftOR::types::LLogEntry {{ term: crate::protocol::RaftOR::ghost_log::replay(self.state.glog()).current_term, value: {CP}leader::payload_value(<crate::ports::openraft::type_config::alias::PayloadOf as crate::ports::openraft::entry::RaftPayload>::blank_spec()), change: crate::protocol::RaftOR::types::LConfChange::NoChange }}];\n"
          "        let ghost pre_rec = *self;\n"
          "        self.state.record_client_requests(Ghost(es));\n"
-         "        proof { Engine::lemma_wf_ghost_only(&pre_rec, self); Engine::lemma_out_frame_trans(mid.output, o1, o2); Engine::lemma_out_frame_trans(mid.output, o2, self.output); mid.lemma_establish_coupled(*self, es); }\n"
+         "        proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.state.universe(), self.config.id); }\n"
+         "        self.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)\n"
+         "        proof { Engine::lemma_wf_ghost_only(&pre_rec, self); Engine::lemma_out_frame_trans(mid.output, o1, o2); Engine::lemma_out_frame_trans(mid.output, o2, self.output); mid.lemma_append_coupled(*self, es); }\n"
          "    }\n", L_REC),
         # [O4-2] the campaign: elect / elect_by_leadership_transfer / do_elect close LFlush and LTimeout; pre_elect
         # is invisible (S1) and keeps the invariant up to its election
@@ -356,6 +358,10 @@ O4 = {
         ("        ensures\n            r ==> ((*leader) matches Some(l)",
          "        ensures\n            *old(leader) is None ==> r,   // [O4]\n            r ==> ((*leader) matches Some(l)", L_INV),
     ],
+    ("openraft", "proposer/leader.rs"): [
+        ("            r is None ==> count == 0 && *self == *old(self),\n",
+         "            r is None ==> count == 0 && *self == *old(self),\n            r is Some ==> count > 0,   // [O4]\n", L_INV),
+    ],
     ("openraft", "engine/handler/leader_handler/mod.rs"): [
         ("    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>>\n",
          "    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> (r: Option<LeaderLogIds<CommittedLeaderIdOf>>)\n", L_INV),
@@ -363,6 +369,7 @@ O4 = {
          "        ensures state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,\n"
          "            // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's\n"
          "            r is None ==> payloads.len() == 0 && *state == *old(state),\n"
+         "            r is Some ==> payloads.len() > 0,\n"
          "            (old(state).log_ids.last_spec() is Some && r is Some) ==> (state.log_ids.purged == old(state).log_ids.purged\n"
          "                && state.log_ids.last_index_view() == old(state).log_ids.last_index_view() + payloads.len()\n"
          "                && state.log_ids.keeps_leaders(old(state).log_ids)\n"
@@ -381,6 +388,37 @@ O4 = {
          "    {\n", L_INV),
     ],
     ("openraft-lift", "core/protocol.rs"): [
+        # [O4-3] the membership writes reach the client write unchanged (static gate: a membership entry views as a value)
+        ("        requires self.engine.wf(), self.engine.state.has_room(), (*self.engine.state.membership_state.effective).membership.configs.len() > 0,   // [K row] a membership has a configuration\n",
+         "        requires self.engine.inv(), self.engine.state.has_room(), (*self.engine.state.membership_state.effective).membership.configs.len() > 0,   // [K row] a membership has a configuration\n        ensures self.engine.inv(),\n", L_INV),
+        ("        requires self.engine.wf(), self.engine.state.has_room(), payload is Membership,   // [K row] the caller bound a membership into the payload (`RaftPayload::with_membership`)\n",
+         "        requires self.engine.inv(), self.engine.state.has_room(), payload is Membership,   // [K row] the caller bound a membership into the payload (`RaftPayload::with_membership`)\n        ensures self.engine.inv(),\n", L_INV),
+        # [O4-3] the client write: one LClientRequest per entry
+        ("        requires self.engine.wf(), self.engine.state.has_room(), payloads.len() == responders.len(),",
+         "        requires self.engine.inv(), self.engine.state.has_room(), payloads.len() == responders.len(),", L_INV),
+        ("   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)\n    {\n",
+         "   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)\n        ensures self.engine.inv(),\n    {\n", L_INV),
+        ("                return None;\n        }\n        let mut lh = LeaderHandler {\n",
+         "                return None;\n        }\n        let ghost pre = self.engine;   // [O4]\n        let ghost ps = payloads@;   // [O4]\n        let mut lh = LeaderHandler {\n", L_REC),
+        ("        let log_ids = LeaderHandler::leader_append_entries(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, payloads)?;\n",
+         "        let log_ids = match LeaderHandler::leader_append_entries(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, payloads) {   // [O4, T3] `?` written out: the early return carries a proof\n"
+         "            Some(x) => x,\n"
+         "            None => {\n"
+         "                proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); Engine::lemma_wire_ok_frame(pre, self.engine); }   // [O4] nothing appended: the view is unchanged\n"
+         "                return None;\n"
+         "            }\n"
+         "        };\n"
+         "        // [O4] (ghost) the batch: one LClientRequest per entry\n"
+         f"        let ghost es = {CP}leader::batch_entries(crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).current_term, ps);\n"
+         "        proof {\n"
+         "            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);\n"
+         "            assert(pre.alpha().role is Leader);\n"
+         "        }\n"
+         "        let ghost mid = self.engine;\n"
+         "        self.engine.state.record_client_requests(Ghost(es));\n"
+         "        proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.engine.state.universe(), self.engine.config.id); }\n"
+         "        self.engine.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)\n"
+         "        proof { Engine::lemma_wf_ghost_only(&mid, &self.engine); pre.lemma_append_coupled(self.engine, es); }\n", L_REC),
         ("            self.engine.pre_elect();\n", pending(3, "self.engine.inv()", "            ") + "            self.engine.pre_elect();\n", L_PEND),
         ("            self.engine.elect();\n", pending(2, "self.engine.inv()", "            ") + "            self.engine.elect();\n", L_PEND),
         ("                        self.engine.handle_pre_vote_resp(target, resp);\n",

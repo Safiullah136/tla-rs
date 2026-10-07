@@ -46,7 +46,7 @@ PORT_OWN = {"coupling.rs", "alpha.rs", "compose_bridge.rs", "shims.rs", "mod.rs"
 WHOLE_FILE_T = {"eraftpb.rs": "T2", "errors.rs": "T8"}
 
 GHOST_CALL = re.compile(
-    r"^\s*(self\.|self\.state\.|state\.)?(ghost_[a-z_]+|record_[a-z_]+|ghost_set|ghost_send|ghost_emit|ghost_set_if|ghost_send_if|ghost_accept_append|"
+    r"^\s*(self\.|self\.state\.|self\.engine\.state\.|self\.engine\.|state\.)?(ghost_[a-z_]+|record_[a-z_]+|ghost_set|ghost_send|ghost_emit|ghost_set_if|ghost_send_if|ghost_accept_append|"
     r"open_recv|open_recv_if|open_tick|close_seg|close_seg_if|settle|reopen_recv_if|"
     r"lemma_[a-z0-9_]+|Self::lemma_[a-z0-9_]+|[A-Za-z_:]*::lemma_[a-z0-9_]+)\s*\(")
 GHOST_START = re.compile(r"^\s*(proof\s*\{|assert\s*\(|assert\s+forall|assert_seqs_equal|reveal|broadcast use)")

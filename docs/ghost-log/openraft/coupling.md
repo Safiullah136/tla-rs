@@ -128,8 +128,8 @@ stated on the commands, at the Engine boundary:
 | `SendPreVote` | `CommitInfo` with commit 0/0 (S1: Pre-Vote is invisible), or nothing |
 | the returned `VoteResponse` | `VoteResponse` (grant or refusal); a refusal carrying a higher vote also reads as `CommitInfo` |
 | `Respond` to an AppendEntries | `AppendResponse` |
-| `Replicate { target, req }` | the range `(prev, last]` of the leader's log: `last - prev` `AppendEntries` components (one entry each, raft-rs's k-component rule); K5 says the replication task sends exactly these |
-| `BroadcastHeartbeat` | per target, an `AppendEntries` with no entry at the target's match (K5) |
+| `Replicate { target, req }` | none at the command: the stream builds its requests later; the messages are recorded eagerly (§2.7) |
+| `BroadcastHeartbeat` | none at the command: recorded eagerly (§2.7) |
 | `ReplicateSnapshot` | the snapshot message (`LSendSnapshot`) |
 | `BroadcastTransferLeader` | none (a zero-component message, S1) |
 
@@ -145,6 +145,62 @@ notification dispatch. Its methods are entry points too: `handle_tick_election` 
 path (`LReadRequest`, `LReadRecvAck`, `LReadAnswer`, S7), `handle_local_io` (`LFlush`, and the deferred
 `LAdvanceCommitIndex` of §2.4), `handle_notification` (dispatch). The carrier's ghost fields are the read ones;
 the rest stay on the Engine.
+
+### 2.7 The replication streams (O4-3; corrects §2.5's `Replicate` and `BroadcastHeartbeat` rows)
+
+Written 2026-10-07, before O4-3, after reading the host side (`replication/stream_state.rs`,
+`core/heartbeat/worker.rs`, `core/raft_core.rs` `run_engine_commands`/`run_command`, `raft_state/io_state.rs`).
+
+**What the code does.** The Engine never builds an AppendEntries. `Replicate { target, req }` hands a stream a
+payload: `Probe { log_id_range }` (one bounded range) or `LogsSince { prev }` (pipeline mode: everything after
+`prev`, unbounded). The stream task builds each request itself (`next_request`): it waits until the published
+*submitted* log id (`io_submitted_rx`, published at the end of each core loop iteration, after the commands ran)
+passes `prev`, reads the entries from storage, checks that the published *accepted* io still names its leader
+(`leader_changed`), and then reads `leader_commit` from the published committed id (`committed_rx`, set by
+`ReplicateCommitted`, which the Engine pushes whenever the cluster-committed id advances). A heartbeat worker sends
+`(vote, prev = matching, no entry, leader_commit)` from a `HeartbeatEvent` the core builds from the current state.
+So §2.5's "`Replicate` = the range `(prev, last]`" is wrong for `LogsSince`, and the commit a request carries is not
+known when the command is pushed.
+
+**Decision: eager sends.** While the node leads, after every step that changes its log or its commit index (the
+blank entry at establishment, every client batch, every commit advance), the Engine's ghost log records every
+message a stream or worker could build from the current state: per follower `f != self` and per `i <= |log|` a
+heartbeat (prev `i`, no entry, the commit index), and per `i < |log|` an append (prev `i`, entry `i + 1`, the commit
+index). The invariant gains `sends_ok`: while leading, all of these are recorded for the current log and commit.
+Recording a message before the network carries it, or one it never carries, only adds behaviors, so it is sound for
+safety. It raises `sent_len` to `|log|`, which is what openraft does anyway (a stream sends submitted, unflushed
+entries; S8). The ghost cost is quadratic and has no executable counterpart.
+
+**K5 (host): what a stream sends.** Every AppendEntries a stream or heartbeat worker sends, split into one component
+per entry, was recorded up to its commit: some step boundary of this node's leadership under the request's vote had
+the components' entries and `prev` in the log and a commit index at least `leader_commit`, whose leader is at most
+the request's (a commit is a log id of the sender's log). The argument from the code: the core
+runs the commands in order (only a postponed `Respond` is overtaken), so `ReplicateCommitted` is published in step
+order and before the next loop end publishes the submitted id; a stream reads the submitted id, then the entries,
+then the commit; so the commit it reads is at least the commit at the step that appended its last entry, and every
+later commit was recorded with that entry in the log (the leader's log only grows).
+
+**A request's commit may lag (benign).** The published commit lags the leader's: at the start of a term it still
+holds the commit this node published in an earlier term (or none), while the node's own commit index may be higher
+(it learned commits as a follower). So a stream pairs entries with a commit at most the one recorded with them,
+not equal to it, and K5 is stated that way: every component `(prev, entry, c)` has a recorded message
+`(prev, entry, L)` with `L >= c`. The follower side (O4-4) then reads the request as that recorded message; its
+step commits `min(accepted, c)`, possibly less than the spec's lower bound `min(L, payload end)` (raft-rs's rule,
+which A9's membership argument uses). Relaxing that lower bound for a payload without a configuration change is a
+widening of the RaftOR copy, decided at O4-4 against the membership proof.
+
+**Gap in K5 (candidate F-O1, not confirmed).** The stream's last check that its leader is still current
+(`leader_changed`, on the accepted io) and its read of `committed_rx` are not synchronized with the core. If the
+stream is paused between them while this node steps down, its term-`t` log suffix is overwritten under another
+leader (`t + 1`), and it is elected again (`t + 2`) and commits, the stream reads a term-`t + 2` commit and sends it
+with term-`t` entries. A follower still at vote `t` accepts the request and computes its local commit as
+`min(accepted, leader_commit)` in log-id order (`io_state.rs` `do_calculate_local_committed`); the term-`t` entry is
+the smaller one, so the follower commits it although the cluster overwrote it. The closed streams are not joined
+(`close_replication` drops the senders and joins in a detached task), so nothing bounds the pause. K5 cannot be
+justified for this window and is not stated for it: the eager sends never record a term-`t` message with a later
+commit, and the follower's step (O4-4) will need it. A witness on upstream (a pause injected at that point, then the
+election sequence) comes before anything is reported. The heartbeat worker is not affected: the core builds its event
+under a session check and the old workers' event channels are closed on step-down.
 
 ## 3. The invariant
 
@@ -344,6 +400,24 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   static-voters gate (§10). No place where the code fails to refine the spec turned up. 815 verified, 0 errors, 0
   auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0. Open in O4-Q: the leader's `wf`
   does not carry the invariant yet; it is threaded with the commit rule in O4-3.
+
+- **O4-3, first part: client writes and the streams' sends (2026-10-07).** The design of the sends is §2.7 (written
+  first, after reading the host's replication stream and heartbeat worker). The client write is an entry point of the
+  carrier: `write_entries` (and `change_membership`/`append_membership`, which reach it with the Engine unchanged)
+  `requires inv` and `ensures inv`; after `leader_append_entries` it records one `LClientRequest` per payload
+  (`record_client_requests`, the batch's spec entries `batch_entries`). Its `?` on `leader_append_entries` is
+  written out as a `match` so that the early return carries its proof (T3). The eager sends are
+  `RaftState::ghost_send_all` (`coupling/sends.rs`): per follower, `2|log| + 1` closed `LSendAppendEntries`
+  segments (the heartbeats at `0..=|log|`, the entries at `0..|log|`), each with its `Set(SentLen)`, proved by
+  induction over the jobs and the followers (`lemma_flog`, `lemma_alog`, `lemma_send_all`). `inv` gains
+  `sends_ok` (`inv_g = inv_g0 ∧ sends_ok`): while leading, every such message of the current state is sent to
+  every follower. `LBecomeLeader` (which resets the sent prefix), the blank entry and every client batch end with
+  the sends; every other recorded step keeps the leader's term, log and commit or ends the leadership
+  (`lemma_sends_frame`). `lemma_append_coupled` (a batch of `k` entries, with the sends) replaces the blank entry's
+  one-entry lemma. `assign_log_ids`/`leader_append_entries` now state that an appended batch is non-empty. The
+  diff-2 lint accepts ghost calls through the carrier's `self.engine`. No place where the code fails to refine the
+  spec turned up in the code proved here; the host side has the candidate F-O1 and the benign commit lag (§2.7).
+  824 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0.
 
 ## 9. Pending rows
 

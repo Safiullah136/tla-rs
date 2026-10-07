@@ -242,7 +242,8 @@ impl CoreProtocol
         payloads: MembershipPayloads,
         tx: ProgressResponder<ClientWriteResult>,
     )
-        requires self.engine.wf(), self.engine.state.has_room(), (*self.engine.state.membership_state.effective).membership.configs.len() > 0,   // [K row] a membership has a configuration
+        requires self.engine.inv(), self.engine.state.has_room(), (*self.engine.state.membership_state.effective).membership.configs.len() > 0,   // [K row] a membership has a configuration
+        ensures self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         if let Err(e) = self.ensure_leader_handler() {
@@ -284,7 +285,8 @@ impl CoreProtocol
         preconditions: BatchOf<Precondition>,
         tx: ProgressResponder<ClientWriteResult>,
     )
-        requires self.engine.wf(), self.engine.state.has_room(), payload is Membership,   // [K row] the caller bound a membership into the payload (`RaftPayload::with_membership`)
+        requires self.engine.inv(), self.engine.state.has_room(), payload is Membership,   // [K row] the caller bound a membership into the payload (`RaftPayload::with_membership`)
+        ensures self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         if let Err(forward) = self.ensure_writable_leader_handler() {
@@ -421,7 +423,8 @@ impl CoreProtocol
         payloads: BatchOf<PayloadOf>,
         responders: BatchOf<Option<CoreResponder>>,
     ) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
-        requires self.engine.wf(), self.engine.state.has_room(), payloads.len() == responders.len(), match self.engine.leader { None => true, Some(l) => <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*l).last_log_id) as int + payloads.len() as int <= u64::MAX as int },   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)
+        requires self.engine.inv(), self.engine.state.has_room(), payloads.len() == responders.len(), match self.engine.leader { None => true, Some(l) => <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*l).last_log_id) as int + payloads.len() as int <= u64::MAX as int },   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)
+        ensures self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); if self.engine.leader is Some { Engine::lemma_leader_append_ok(*self.engine.leader.unwrap(), self.engine.state); } }
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
@@ -441,6 +444,8 @@ impl CoreProtocol
                 }
                 return None;
         }
+        let ghost pre = self.engine;   // [O4]
+        let ghost ps = payloads@;   // [O4]
         let mut lh = LeaderHandler {
             config: &mut self.engine.config,
             leader: match self.engine.leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } },
@@ -449,7 +454,24 @@ impl CoreProtocol
         };
 
         let entry_count = payloads.len() as u64;
-        let log_ids = LeaderHandler::leader_append_entries(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, payloads)?;
+        let log_ids = match LeaderHandler::leader_append_entries(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, payloads) {   // [O4, T3] `?` written out: the early return carries a proof
+            Some(x) => x,
+            None => {
+                proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); Engine::lemma_wire_ok_frame(pre, self.engine); }   // [O4] nothing appended: the view is unchanged
+                return None;
+            }
+        };
+        // [O4] (ghost) the batch: one LClientRequest per entry
+        let ghost es = crate::ports::openraft::coupling::leader::batch_entries(crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).current_term, ps);
+        proof {
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+            assert(pre.alpha().role is Leader);
+        }
+        let ghost mid = self.engine;
+        self.engine.state.record_client_requests(Ghost(es));
+        proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.engine.state.universe(), self.engine.config.id); }
+        self.engine.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)
+        proof { Engine::lemma_wf_ghost_only(&mid, &self.engine); pre.lemma_append_coupled(self.engine, es); }
 
         // Record write batch size to external metrics recorder
         if let Some(r) = &self.metrics_recorder {

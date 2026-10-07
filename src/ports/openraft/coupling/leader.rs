@@ -8,6 +8,9 @@ use crate::ports::openraft::coupling::gstate::GhostState;
 use crate::ports::openraft::coupling::segment::*;
 use crate::ports::openraft::raft_state::RaftState;
 use crate::ports::openraft::type_config::alias::PayloadOf;
+use crate::ports::openraft::coupling::rank::*;
+use crate::ports::openraft::coupling::view::*;
+use crate::ports::openraft::engine::Engine;
 
 verus! {
 
@@ -123,6 +126,70 @@ impl RaftState {
         self.gs.log = Ghost(cr_log(l, replay(l).log, es));
         self.gs.log_g = Ghost(self.gs.log_g@ + es);
         self.gs.accepted_g = Ghost(if es.len() == 0 { self.gs.accepted_g@ } else { self.gs.log_g@.len() as int });
+    }
+}
+
+
+impl Engine {
+    /// [O4-3] A leader's batch of `k` entries keeps the invariant: the log ids grew by the batch at the leader's
+    /// id (`leader_append_entries`), the shadow log by the batch's spec entries (`record_client_requests`), and no
+    /// message was output.
+    pub(crate) proof fn lemma_append_coupled(&self, post: Engine, es: Seq<LLogEntry>)
+        requires
+            self.inv_g(),
+            self.leader is Some,
+            self.candidate is None,
+            replay(self.state.glog()).role is Leader,
+            post.wf(),
+            post.leader is Some,
+            post.candidate is None,
+            post.config.id == self.config.id,
+            post.state.vote.data.leader_id == self.state.vote.data.leader_id,
+            post.state.io_state.apply_progress == self.state.io_state.apply_progress,
+            // the extension of the log ids (`leader_append_entries`)
+            post.state.log_ids.purged == self.state.log_ids.purged,
+            self.state.log_ids.last_spec() is Some,
+            post.state.log_ids.last_index_view() == self.state.log_ids.last_index_view() + es.len(),
+            post.state.log_ids.keeps_leaders(self.state.log_ids),
+            post.state.log_ids.new_range_at(self.state.log_ids.last_index_view(), post.state.log_ids.last_index_view(), self.state.vote.data.leader_id),
+            post.state.log_ids.last_spec() is Some && post.state.log_ids.last_spec().unwrap().leader_id == self.state.vote.data.leader_id,
+            // the recording
+            es.len() >= 1,
+            forall|k: int| #![trigger es[k]] 0 <= k < es.len() ==> es[k].term == replay(self.state.glog()).current_term && es[k].change is NoChange,
+            post.state.log_ok(),
+            fully_closed(post.state.glog()),
+            replay(post.state.glog()) == (LState { sent_len: post.state.gs.sent_g@, ..cr_post(replay(self.state.glog()), es) }),
+            self.state.glog().is_prefix_of(post.state.glog()),
+            post.state.gs == (GhostState { log: post.state.gs.log, log_g: Ghost(self.state.gs.log_g@ + es),
+                accepted_g: Ghost(if es.len() == 0 { self.state.gs.accepted_g@ } else { (self.state.gs.log_g@.len() + es.len()) as int }),
+                sent_g: post.state.gs.sent_g, ..self.state.gs }),
+            // the eager sends after the batch (§2.7)
+            crate::ports::openraft::coupling::sends::sends_ok(post.state.glog(), post.state.gc()),
+            out_frame(self.output, post.output),
+        ensures
+            post.inv(),
+    {
+        let u = self.state.universe();
+        let v = self.state.vote.data.leader_id;
+        lemma_enc_order(u, v.term, v.node_id, v.term, v.node_id);
+        let g = self.state.gs.log_g@;
+        let g2 = post.state.gs.log_g@;
+        let n = g.len() as int;
+        assert(g2.len() == n + es.len());
+        assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() && post.state.log_ids.holds_index(p + 1) implies
+            g2[p].term == enc(u, post.state.log_ids.leader_at(p + 1).term, post.state.log_ids.leader_at(p + 1).node_id) by {
+            if p < n {
+                assert(g2[p] == g[p]);
+                assert(self.state.log_ids.holds_index(p + 1));
+            } else {
+                assert(g2[p] == es[p - n]);
+            }
+        }
+        assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() implies g2[p].change is NoChange && g2[p].term >= 1 by {
+            if p < n { assert(g2[p] == g[p]); } else { assert(g2[p] == es[p - n]); }
+        }
+        assert(post.alpha() == replay(post.state.glog()));
+        Engine::lemma_wire_ok_frame(*self, post);
     }
 }
 

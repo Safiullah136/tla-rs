@@ -349,6 +349,12 @@ impl Engine {
 
     /// The invariant's ghost part (it also holds in the middle of a step whose code has not restored `wf` yet).
     pub(crate) open spec fn inv_g(&self) -> bool {
+        &&& self.inv_g0()
+        &&& crate::ports::openraft::coupling::sends::sends_ok(self.state.glog(), self.state.gc())   // [O4-3] E1 for the streams (§2.7)
+    }
+
+    /// The invariant's ghost part but the streams' sends (it holds between a leader's change and its eager sends).
+    pub(crate) open spec fn inv_g0(&self) -> bool {
         &&& self.universe_ok()
         &&& self.state.log_ok()
         &&& fully_closed(self.state.glog())
