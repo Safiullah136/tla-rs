@@ -1081,6 +1081,24 @@ pub(crate) proof fn lemma_pool_pq_ok(pool: QueryPool, meta: Map<spec::QueryId, s
     pool.lemma_at(id);
 }
 
+/// [port, K3-5] The providers `ps` are the node's for key `kv`, each live at reading `t`.
+pub(crate) open spec fn providers_live(s: snode::Node, kv: spec::Key, ps: Seq<KadPeer>, t: nat) -> bool {
+    forall|j: int| 0 <= j < ps.len() ==> {
+        let kp = (kv, peer_rank((#[trigger] ps[j]).node_id));
+        s.providers.contains_key(kp) && spec::live(s.providers[kp].expires, t)
+    }
+}
+
+/// [port, K3-5, T9-call] `e.view().map(|e| e.node.value.clone().into_vec())` on an entry (`provider_peers`): the
+/// addresses of a present or pending entry; the entry is not changed. Not specified otherwise (the addresses are no
+/// part of the spec's view).
+#[verifier::external_body]
+fn entry_addrs_k3<'a>(e: &'a mut kbucket::Entry<'a, kbucket::Key<PeerId>, Addresses>) -> (r: Option<Vec<Multiaddr>>)
+    ensures *e == *old(e),
+{
+    e.view().map(|e| e.node.value.clone().into_vec())
+}
+
 /// [port, K3-5] The peers a reply reports, other than the node, as the spec's peers (`discovered`'s filter).
 pub(crate) open spec fn reported(peers: Seq<&KadPeer>, me: PeerId) -> Set<spec::PeerId> {
     peers.map_values(|p: &KadPeer| peer_rank(p.node_id)).to_set().remove(peer_rank(me))
@@ -4247,62 +4265,155 @@ where
     }
 
     /// Collects all peers who are known to be providers of the value for a given `Multihash`.
-    #[verifier::external] // [port, K2] not yet verified
-    fn provider_peers(&mut self, key: &record::Key, source: &PeerId) -> Vec<KadPeer> {
-        self.store
-            .providers(key)
-            .into_iter()
-            .filter_map(|p| {
-                if p.is_expired(Instant::now()) {
-                    self.store.remove_provider(key, &p.provider);
-                    return None;
-                }
-
-                if &p.provider != source {
-                    let node_id = p.provider;
-                    let multiaddrs = p.addresses;
-                    let connection_ty = if self.connected_peers.contains(&node_id) {
-                        ConnectionType::Connected
-                    } else {
-                        ConnectionType::NotConnected
-                    };
-                    if multiaddrs.is_empty() {
-                        // The provider is either the local node and we fill in
-                        // the local addresses on demand, or it is a legacy
-                        // provider record without addresses, in which case we
-                        // try to find addresses in the routing table, as was
-                        // done before provider records were stored along with
-                        // their addresses.
-                        if &node_id == self.kbuckets.local_key().preimage() {
-                            Some(
-                                self.listen_addresses
-                                    .iter()
-                                    .chain(self.external_addresses.iter())
-                                    .cloned()
-                                    .collect::<Vec<_>>(),
-                            )
-                        } else {
-                            let key = kbucket::Key::from(node_id);
-                            self.kbuckets
-                                .entry(&key)
-                                .as_mut()
-                                .and_then(|e| e.view())
-                                .map(|e| e.node.value.clone().into_vec())
-                        }
-                    } else {
-                        Some(multiaddrs)
+    // [port, K3-5, T3] `self.store.providers(key).into_iter().filter_map(|p| {..}).take(k).collect()` -> a loop over the
+    // copies, in order, that stops once `k` peers are collected (`take` asks the filter for no more); the closure's
+    // body inlined (its `return None` skips the copy), the copy borrowed and its moved `addresses` cloned
+    #[verifier::spinoff_prover] // [port, K3-5] a separate solver
+    fn provider_peers(&mut self, key: &record::Key, source: &PeerId) -> (r: Vec<KadPeer>)
+        requires old(self).inv(), // [port, K3-5] contract
+        ensures
+            self.inv(), self.gtab@ == self.kbuckets,
+            self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
+            // each provider returned is one of the node's for the key, live at one reading (the earliest of the readings
+            // its entries were checked at)
+            exists|t: nat| #[trigger] providers_live(self.node_view(), crate::ports::kad::view::key_view(*key), r@, t),
+    {
+        self.catch_up(); // [port, K3-5, I]
+        let ghost kv = crate::ports::kad::view::key_view(*key);
+        let ps = self.store.providers(key);
+        let n = self.queries.config().replication_factor.get();
+        let mut out: Vec<KadPeer> = Vec::new();
+        let ghost mut tmin: nat = 0; // [port, K3-5, I] the earliest reading of a provider collected
+        let mut i: usize = 0;
+        while out.len() < n && i < ps.len()
+            invariant
+                self.inv(), self.gtab@ == self.kbuckets, 0 <= i <= ps.len(), kv == crate::ports::kad::view::key_view(*key),
+                self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
+                ps@.map_values(|p: ProviderRecord| peer_rank(p.provider)).no_duplicates(),
+                forall|j: int| i <= j < ps@.len() ==> self.store.providers_view().contains_key((kv, peer_rank((#[trigger] ps@[j]).provider)))
+                    && self.store.providers_view()[(kv, peer_rank(ps@[j].provider))] == ps@[j],
+                forall|j: int| 0 <= j < out@.len() ==> exists|k: int| 0 <= k < i && (#[trigger] ps@[k]).provider == (#[trigger] out@[j]).node_id,
+                forall|j: int| 0 <= j < out@.len() ==> {
+                    let kp = (kv, peer_rank((#[trigger] out@[j]).node_id));
+                    self.node_view().providers.contains_key(kp) && spec::live(self.node_view().providers[kp].expires, tmin)
+                },
+            decreases ps.len() - i,
+        {
+            let p = &ps[i];
+            // [port, K3-5, I] the reading is bound so that ghost code can name it (same evaluation order)
+            let now = Instant::now();
+            if p.is_expired(now) {
+                let ghost b0 = *self;
+                self.store.remove_provider(key, &p.provider);
+                proof {
+                    assert forall|j: int| i < j < ps@.len() implies peer_rank((#[trigger] ps@[j]).provider) != peer_rank(ps@[i as int].provider) by {
+                        assert(ps@.map_values(|p: ProviderRecord| peer_rank(p.provider))[j] == peer_rank(ps@[j].provider));
+                        assert(ps@.map_values(|p: ProviderRecord| peer_rank(p.provider))[i as int] == peer_rank(ps@[i as int].provider));
                     }
-                    .map(|multiaddrs| KadPeer {
+                }
+                self.log_expire_provider(Ghost(b0), Ghost(kv), Ghost(peer_rank(p.provider)), Ghost(now));
+                proof {
+                    assert forall|j: int| 0 <= j < out@.len() implies {
+                        let kp = (kv, peer_rank((#[trigger] out@[j]).node_id));
+                        self.node_view().providers.contains_key(kp) && spec::live(self.node_view().providers[kp].expires, tmin)
+                    } by {
+                        // a provider collected earlier is not this one: each provider is listed once
+                        let k = choose|k: int| 0 <= k < i && (#[trigger] ps@[k]).provider == out@[j].node_id;
+                        assert(ps@.map_values(|p: ProviderRecord| peer_rank(p.provider))[k] == peer_rank(ps@[k].provider));
+                        assert(ps@.map_values(|p: ProviderRecord| peer_rank(p.provider))[i as int] == peer_rank(ps@[i as int].provider));
+                        assert(b0.node_view().providers.contains_key((kv, peer_rank(out@[j].node_id))));
+                    }
+                }
+            } else if &p.provider != source {
+                let node_id = p.provider;
+                let multiaddrs = p.addresses.clone(); // [port, K3-5, T3] moved from the owned copy in the original
+                let connection_ty = if self.connected_peers.contains(&node_id) {
+                    ConnectionType::Connected
+                } else {
+                    ConnectionType::NotConnected
+                };
+                // [port, K3-5, T3] the `if .. { .. } else { .. }.map(|multiaddrs| KadPeer { .. })` -> the addresses first,
+                // then the peer pushed when there are some (the `filter_map`'s `Some`)
+                let addrs = if multiaddrs.is_empty() {
+                    // The provider is either the local node and we fill in
+                    // the local addresses on demand, or it is a legacy
+                    // provider record without addresses, in which case we
+                    // try to find addresses in the routing table, as was
+                    // done before provider records were stored along with
+                    // their addresses.
+                    if &node_id == self.kbuckets.local_key().preimage() {
+                        // [port, K3-5, T9-call] `.iter().chain(..iter()).cloned().collect::<Vec<_>>()` -> a forward
+                        Some(crate::ports::kad::shims::libp2p_swarm::listen_external_addrs_k3(&self.listen_addresses, &self.external_addresses))
+                    } else {
+                        let key = kbucket::Key::from(node_id);
+                        self.table_addrs_k3(&key) // [port, K3-5, T13-shell] the entry lookup and its logging
+                    }
+                } else {
+                    Some(multiaddrs)
+                };
+                if let Some(multiaddrs) = addrs {
+                    let ghost o0 = out@;
+                    out.push(KadPeer {
                         node_id,
                         multiaddrs,
                         connection_ty,
-                    })
-                } else {
-                    None
+                    });
+                    proof {
+                        let t = crate::ports::kad::view::time_of(now);
+                        let t2 = if o0.len() == 0 || t < tmin { t } else { tmin };
+                        assert(self.store.providers_view().contains_key((kv, peer_rank(ps@[i as int].provider))));
+                        assert forall|j: int| 0 <= j < out@.len() implies {
+                            let kp = (kv, peer_rank((#[trigger] out@[j]).node_id));
+                            self.node_view().providers.contains_key(kp) && spec::live(self.node_view().providers[kp].expires, t2)
+                        } by {
+                            if j < o0.len() { assert(out@[j] == o0[j]); }
+                        }
+                        assert forall|j: int| 0 <= j < out@.len() implies exists|k: int| 0 <= k < i + 1
+                            && (#[trigger] ps@[k]).provider == (#[trigger] out@[j]).node_id by {
+                            if j < o0.len() { assert(out@[j] == o0[j]); } else { assert(ps@[i as int].provider == out@[j].node_id); }
+                        }
+                        tmin = t2;
+                    }
                 }
-            })
-            .take(self.queries.config().replication_factor.get())
-            .collect()
+            }
+            i += 1;
+        }
+        proof { assert(providers_live(self.node_view(), kv, out@, tmin)); } // [port, K3-5, I]
+        out
+    }
+
+    /// [port, K3-5, T13-shell] `self.kbuckets.entry(&key).as_mut().and_then(|e| e.view()).map(|e| e.node.value.clone()
+    /// .into_vec())` (in `provider_peers`): the entry lookup applies its bucket's pending candidate, which is logged
+    /// (`log_lookup`, no change to the entry); the addresses of a present or pending entry.
+    fn table_addrs_k3(&mut self, key: &kbucket::Key<PeerId>) -> (r: Option<Vec<Multiaddr>>)
+        requires old(self).inv(), old(self).gtab@ == old(self).kbuckets,
+        ensures self.inv(), self.gtab@ == self.kbuckets, self.store == old(self).store,
+            self.node_view().providers == old(self).node_view().providers,
+            self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
+    {
+        let ghost log0 = self.glog@;
+        let ghost t0 = self.kbuckets;
+        let ghost v0 = self.node_view();
+        let ghost man0 = self.gmanual@;
+        proof { reveal(table_inv); }
+        let r = match self.kbuckets.entry(key) {
+            Some(mut e) => {
+                let ghost i = crate::protocol::Kademlia::types::bucket_of(t0.local_rank(), kbucket::key_rank(*key));
+                let ghost mid = e.lent();
+                let a = entry_addrs_k3(&mut e);
+                let ghost fin = self.kbuckets.bucket_view(i as int);
+                proof {
+                    reveal(table_inv);
+                    crate::ports::kad::table_log::lemma_with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
+                    assert(kbucket::placed(fin, self.gid(), i));
+                }
+                self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                    Ghost(fin), Ghost(man0), Ghost(snode::Step::RemoveEntry { peer: kbucket::key_rank(*key) }));
+                a
+            }
+            None => None,
+        };
+        r
     }
 
     /// Starts an iterative `ADD_PROVIDER` query for the given key.
@@ -6265,9 +6376,9 @@ where
     }
 
     /// [port, K3-5, T13-shell] The body of `NetworkBehaviour::on_connection_handler_event` (the trait method calls this: a
-    /// trait method takes no precondition). The response arms and GET_PROVIDERS call shells that are not yet verified
-    /// (`*_k3b`, K3-5b).
+    /// trait method takes no precondition).
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
+    #[verifier::rlimit(40)] // [port, K3-5] eleven arms
     fn on_connection_handler_event_k3(&mut self, source: PeerId, connection: ConnectionId, event: HandlerEvent)
         requires old(self).inv(),
         ensures self.inv(),
@@ -6362,7 +6473,66 @@ where
             }
 
             HandlerEvent::GetProvidersReq { key, request_id } => {
-                self.get_providers_req_k3b(source, connection, key, request_id); // [port, K3-5, T13-shell] K3-5b
+                // [port, K3-5, I] the GET_PROVIDERS packet the handler delivered (KG2)
+                let ghost src = peer_rank(source);
+                let ghost kb = crate::ports::kad::kbucket::kb_of(key@);
+                let ghost mut pkt: spec::Packet = arbitrary();
+                proof { pkt = crate::ports::kad::transport::axiom_inbound_get_providers(source, self.gid(), key); }
+                let provider_peers = self.provider_peers(&key, &source);
+                // [port, K3-5, I] the reading the reply's providers were all live at
+                let ghost t = choose|t: nat| #[trigger] providers_live(self.node_view(), crate::ports::kad::view::key_view(key),
+                    provider_peers@, t);
+                let ghost b0 = *self;
+                proof { crate::ports::kad::kbucket::axiom_borrow_record_key(key); }
+                // [port, K3-5, T9-call] `.collect::<Vec<_>>()` -> the forward `collect_vec`
+                let closer_peers = crate::ports::kad::shims::std_specs::collect_vec(self
+                    .find_closest_local_peers(&kbucket::Key::new(key), &source));
+                // [port, K3-5, I] the walk's maintenance, then one segment: `ServeGetProviders`
+                let ghost b1 = *self;
+                let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
+                let ghost provs = provider_peers@.map_values(|p: KadPeer| peer_rank(p.node_id)).to_set();
+                proof { b0.lemma_walked_inv(self); }
+                self.catch_up();
+                proof {
+                    self.lemma_closest_of_frame(&b1, kb, src, 20);
+                    self.lemma_serves_closest(kb, src);
+                    assert(self.node_view().providers == b0.node_view().providers);
+                    assert forall|p: spec::PeerId| #[trigger] provs.contains(p) implies
+                        self.node_view().providers.contains_key((crate::ports::kad::view::key_view(key), p))
+                        && spec::live(self.node_view().providers[(crate::ports::kad::view::key_view(key), p)].expires, t) by {
+                        let pr = provider_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
+                        let j = choose|j: int| 0 <= j < pr.len() && #[trigger] pr[j] == p;
+                        assert(peer_rank(provider_peers@[j].node_id) == p);
+                    }
+                }
+                proof {
+                    let s = self.node_view();
+                    assert(pkt.dst == s.id);
+                    assert(crate::protocol::Kademlia::routing::closest_reply(self.gcfg@, s, crate::ports::kad::view::key_view(key), closer, pkt.src));
+                    assert(snode::node_step(self.gcfg@, t, s, s, Some(pkt),
+                        set![snode::reply(s, pkt, spec::Body::GetProvidersResp { providers: provs, closer }, t)],
+                        snode::Step::ServeGetProviders { providers: provs, closer }));
+                }
+                self.log_serve(Ghost(pkt), Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(t),
+                    Ghost(snode::Step::ServeGetProviders { providers: provs, closer }));
+
+                self.queued_events
+                    .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
+                        request: InboundRequest::GetProvider {
+                            num_closer_peers: closer_peers.len(),
+                            num_provider_peers: provider_peers.len(),
+                        },
+                    }));
+
+                self.queued_events.push_back(ToSwarm::NotifyHandler {
+                    peer_id: source,
+                    handler: NotifyHandler::One(connection),
+                    event: HandlerIn::GetProvidersRes {
+                        closer_peers,
+                        provider_peers,
+                        request_id,
+                    },
+                });
             }
 
             HandlerEvent::GetProvidersRes {
@@ -6690,35 +6860,6 @@ where
         };
     }
 
-    /// [port, K3-5b] Not yet verified: the `GetProvidersReq` arm.
-    #[verifier::external_body]
-    fn get_providers_req_k3b(&mut self, source: PeerId, connection: ConnectionId, key: record::Key, request_id: RequestId)
-        requires old(self).inv(),
-        ensures self.inv(),
-    {
-        let provider_peers = self.provider_peers(&key, &source);
-        let closer_peers = self
-            .find_closest_local_peers(&kbucket::Key::new(key), &source)
-            .collect::<Vec<_>>();
-
-        self.queued_events
-            .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
-                request: InboundRequest::GetProvider {
-                    num_closer_peers: closer_peers.len(),
-                    num_provider_peers: provider_peers.len(),
-                },
-            }));
-
-        self.queued_events.push_back(ToSwarm::NotifyHandler {
-            peer_id: source,
-            handler: NotifyHandler::One(connection),
-            event: HandlerIn::GetProvidersRes {
-                closer_peers,
-                provider_peers,
-                request_id,
-            },
-        });
-    }
 
 
     #[verifier::external] // [port, K2] not yet verified

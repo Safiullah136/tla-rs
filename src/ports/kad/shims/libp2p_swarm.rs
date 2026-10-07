@@ -237,6 +237,13 @@ verus! {
 pub fn external_addrs_k3(addrs: &ExternalAddresses) -> Vec<Multiaddr> {
     addrs.iter().cloned().collect()
 }
+
+/// [K3-5, T9-call] `listen.iter().chain(external.iter()).cloned().collect::<Vec<_>>()`: the node's listen addresses,
+/// then its external ones, as a vector.
+#[verifier::external_body]
+pub fn listen_external_addrs_k3(listen: &ListenAddresses, external: &ExternalAddresses) -> Vec<Multiaddr> {
+    listen.iter().chain(external.iter()).cloned().collect::<Vec<_>>()
+}
 } // verus!
 
 /// The node's confirmed external addresses, newest first (the crate's `ExternalAddresses`).
