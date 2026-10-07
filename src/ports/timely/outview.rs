@@ -661,4 +661,34 @@ pub proof fn lemma_to_outer_mono_product<TO: Timestamp, TI: Timestamp>()
 {
 }
 
+/// [D7 step 3] The `Refines` laws the composition of two levels needs: `to_inner` and `summarize`
+/// are specified, `to_outer` undoes `to_inner`, both conversions are monotone, and `summarize` is an
+/// upper bound (the outer action of a summarized path is at or below the inner action read back
+/// out), as the trait's documentation demands.
+pub open spec fn refines_laws<TI: Timestamp + Refines<TO>, TO: Timestamp>() -> bool {
+    &&& TI::obeys_refines_spec()
+    &&& forall|t: TO| #[trigger] TI::spec_to_inner(t).spec_to_outer() == t
+    &&& forall|a: TO, b: TO| #[trigger] a.spec_less_equal(&b) ==> TI::spec_to_inner(a).spec_less_equal(&TI::spec_to_inner(b))
+    &&& to_outer_mono::<TI, TO>()
+    &&& forall|t: TO, s: TI::Summary| #![trigger TI::spec_summarize(s).spec_results_in(t), s.spec_results_in(TI::spec_to_inner(t))]
+        TI::spec_summarize(s).spec_results_in(t).spec_less_equal(&s.spec_results_in(TI::spec_to_inner(t)).spec_to_outer())
+}
+
+/// A timestamp refining itself obeys the laws (its order reflexive).
+pub proof fn lemma_refines_laws_id<T: Timestamp>()
+    requires laws_hold::<T>(),
+    ensures refines_laws::<T, T>(),
+{
+    reveal(laws_hold);
+}
+
+/// `Product` refining its outer coordinate obeys the laws (both orders reflexive).
+pub proof fn lemma_refines_laws_product<TO: Timestamp, TI: Timestamp>()
+    requires laws_hold::<TO>(), laws_hold::<TI>(),
+    ensures refines_laws::<crate::ports::timely::order::Product<TO, TI>, TO>(),
+{
+    reveal(laws_hold);
+    lemma_to_outer_mono_product::<TO, TI>();
+}
+
 } // verus!
