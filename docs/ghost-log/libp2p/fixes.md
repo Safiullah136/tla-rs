@@ -54,7 +54,7 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 |---|---|---|---|---|
 | KAD-10 (KG38) | 41ee2d8a | `disjoint.rs` `on_failure` / `on_success`: `if updated { record }` -> record if the cache still says `Waiting` (2 sites); a regression test | `axiom_owner_waits` deleted; the iterator's invariant `outcomes_ok` proves what the axiom assumed; a ghost set `glearned` keeps the union view equal to the spec's after a reply nobody takes; `takes` in the `Query` contracts | [fix-kad10.txt](evidence/fix-kad10.txt) |
 | KAD-06 (KG13) | 44911f55 | `behaviour.rs` `record_received`: the stored deadline is the earlier of the received one and the local TTL's, `None` meaning "no deadline" (1 site); a regression test | the gate `record_ttl is Some` deleted (from `inv`, four `requires`, `with_config`'s `Config::kg13`); `lemma_publish_guard` admits a record stored with no deadline; no new lemma | [fix-kad06.txt](evidence/fix-kad06.txt) |
-| KAD-08 (KG15) | (this commit) | `kbucket.rs` `ClosestBucketsIter::next`: reaching bucket 0 (from `Start` or the zoom-in) goes straight to zooming out (2 sites, the first cut's hunk); a regression test | `view::axiom_no_unit_distance` deleted; the schedule `sched` names bucket 0 once (`mid0`); `lemma_sched_repeats` -> `lemma_sched_distinct`; the iterator yields distinct buckets with no exception; `lemma_walk_ok` and `lemma_code_reply` drop "bucket 0 is empty" | [fix-kad08.txt](evidence/fix-kad08.txt) |
+| KAD-08 (KG15) | 3db08869 | `kbucket.rs` `ClosestBucketsIter::next`: reaching bucket 0 (from `Start` or the zoom-in) goes straight to zooming out (2 sites, the first cut's hunk); a regression test | `view::axiom_no_unit_distance` deleted; the schedule `sched` names bucket 0 once (`mid0`); `lemma_sched_repeats` -> `lemma_sched_distinct`; the iterator yields distinct buckets with no exception; `lemma_walk_ok` and `lemma_code_reply` drop "bucket 0 is empty" | [fix-kad08.txt](evidence/fix-kad08.txt) |
 
 ## 4. How each fix was made
 
@@ -207,7 +207,8 @@ once, so that obligation holds trivially and the axiom is deleted. The changes:
 
 The trusted XOR axiom `axiom_xor_geometry` is stated over `sched`, so it now speaks about the new schedule. It still
 holds: the new schedule is the old one with an adjacent repeat of bucket 0 removed, and the axiom compares only
-different buckets. The spec is unchanged.
+different buckets. The spec is unchanged. The trusted contract of `closest_keys` (`external_body`) says it yields each key once; that
+claim leaned on KG15 before and now on the verified schedule (`ClosestBucketsIter::next` yields distinct buckets).
 
 Result: 745 items, 0 errors (one fewer: the axiom), no automatically chosen triggers. The KG15 row is gone.
 

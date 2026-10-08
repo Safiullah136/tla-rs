@@ -580,8 +580,8 @@ where
             final(self).spec_bucket_size() == old(self).spec_bucket_size(),
             final(self).num_buckets() == old(self).num_buckets(),
             forall|j: int| 0 <= j < 256 ==> #[trigger] bucket_maint(old(self).bucket_at(j), final(self).bucket_at(j)),
-            // [port, K3] it yields keys of the table it leaves, each once (KG15), each its peer's hash (the behaviour
-            // inserts `Key::from(peer)` only)
+            // [port, K3] it yields keys of the table it leaves, each once ([fix, KAD-08] the schedule names each bucket
+            // once: `ClosestBucketsIter::next`, verified), each its peer's hash (the behaviour inserts `Key::from(peer)` only)
             r.obeys_prophetic_iter_laws(),
             forall|i: int| 0 <= i < r.remaining().len() ==> honest_key(#[trigger] r.remaining()[i])
                 && final(self).holds(key_rank(r.remaining()[i])),
