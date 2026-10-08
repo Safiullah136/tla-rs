@@ -283,6 +283,48 @@ and no configuration entry (S10, `openraft-spec.md`).
 F-O1 breaks B row 39 and K5's second half: a stream at `V` that reads a later leader's commit sends a `c` outside
 `V`'s log.
 
+### 2.10 Restart and leader restore (O4-6)
+
+Written 2026-10-08, after reading `Engine::startup`, `storage/helper.rs` `get_initial_state`, `IOState::new`,
+`Leader::new` and `become_leader`.
+
+**What the code does.** After a crash the host rebuilds the Engine from storage: the log ids of the persisted log,
+the persisted vote, the commit index from the persisted committed id and the state machine's applied id, the
+accepted io `IOId::new(vote)` (no log id), no cluster commit. `startup` then restores the node as leader when the
+persisted vote is committed, names this node, the node is a voter and `enable_leader_restore` is on (the default):
+`update_internal_server_state` makes a `Leader` with the same vote. `Leader::new` sets `noop_log_id` to the first
+log id of this leader in the log if there is one, so no blank entry is appended; otherwise a blank entry is
+appended at the next index under the same leader id.
+
+**The spec step.** `LRestart(resume, new_commit)` (S8): the durable vote and the durable log prefix survive, the
+commit becomes `new_commit`. Resuming as leader needs `sent_len <= durable_len` (everything sent under this leader
+id is durable), `commit_index <= durable_len`, and `new_commit == commit_index`.
+
+**The coupling.** The host calls `ghost_restart(prev)` once, between rebuilding the Engine and `startup`, with the
+previous incarnation's Engine as a ghost (its invariant held); a K row states the rebuilt state in terms of it.
+`ghost_restart` records `LRestart` with `resume` the decision `startup` will take, and leaves an invariant that
+`startup` turns into `inv` (`startup` then records what `become_leader` does, as `establish_leader` does).
+
+**What we expect the verifier to stop on.** Three of the resume guard's clauses have no counterpart in the code:
+1. `sent_len <= durable_len`: the streams send entries that are submitted, not flushed (`stream_state.rs`
+   `get_log_id_range` reads `io_submitted`). This is K7's lead.
+2. `commit_index <= durable_len`: the leader counts itself only up to its flushed log id, but a quorum need not
+   include it, so the leader can commit entries it has not flushed. After a crash it restores under the same leader
+   id with those entries gone, and its next entries reuse their log ids. If this holds, the K7 lead reaches
+   committed entries, not just uncommitted ones.
+3. `new_commit == commit_index`: the rebuilt commit index comes from the persisted committed id and the applied id,
+   which may lag. This one is the spec being strict (a leader that resumes with a smaller commit index recounts
+   it); it is recorded and decided when it is met.
+Each is written as a finding row at `ghost_restart`, not as a trusted assumption, until a witness on upstream
+decides it.
+
+**What the verifier said (2026-10-08).** With the rows in place `ghost_restart` verifies. Removing finding row 1
+(`sent_len <= durable_len`) makes the `LRestart` guard fail; so does removing finding row 2 (`new_commit ==
+commit_index`). Clause 2 above needs no row of its own: K13 (the rebuilt commit is within the durable prefix) and
+row 2 give it, so a leader that committed entries it had not flushed shows up as row 2 failing (its rebuilt commit
+is then smaller than the old one). The resume as leader of a committed vote naming this node is pending row 9 (an
+invariant to add in part 2; the term-0 case after `initialize` is open, §7).
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
@@ -676,6 +718,13 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   limit. Followers' and leaders' commits at the carrier are now refined, from the carrier's entry on (pending row 8). 898
   verified.
 
+- **O4-6, first part: the restart (2026-10-08).** `restart.rs`: K row 41 (`restart_ok`) states the Engine the host
+  rebuilds after a crash; `ghost_restart` records `LRestart` with `startup`'s decision (`resumes`). A restart as a
+  follower keeps the invariant (`lemma_restart_follower`, `lemma_restart_logs`: the durable prefix of a coupled log
+  is coupled). A resume needs the guard's clauses the code does not establish: finding rows 1 and 2 (F-O2,
+  `findings.md`), each confirmed necessary by removing it, and pending row 9. `verus_glue::finding_row` marks them.
+  The resumed leader's `become_leader` (blank entry or not, the streams) is part 2.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -691,6 +740,7 @@ requires it. O4 ends with none.
 | 6 | carrier `handle_notification` (`ReplicationProgress`), before `update_progress` | the carrier is instrumented (O4-7) |
 | 7 | carrier `handle_local_io`, before `update_local_progress` | the carrier is instrumented (O4-7) |
 | 8 | carrier `handle_append_entries_request`, before `engine.handle_append_entries` | the carrier is instrumented (O4-7) |
+| 9 | `ghost_restart`, a resume: the crashed incarnation was the leader of its committed vote | a `roles_ok` clause (a committed vote naming this node is a leader's), O4-6 part 2; term 0 open (§7) |
 
 ## 10. Host rows added in O4
 
@@ -713,5 +763,8 @@ requires it. O4 ends with none.
 | B row 39 | the request's commit is a well-formed log id of a leader at most the request's vote's, lying in one log with this node's accepted log id; at a leader, so does its cluster commit (a committed id is in every later leader's log). F-O1 breaks it | carrier `handle_append_entries_request`, before `update_committed` |
 | B row 40 | a request at a vote at least this node's cluster commit's: its log ids lie in one log with the cluster commit's (at its index, the same id; below it, a leader at most its; above it, at least its), and where this node holds the request's prev, this log holds the cluster commit at or below it (a committed id is in every later leader's log; log matching below a common id) | with K row 36 (`cc_agree_at`, `cc_prev_at`, opaque) |
 | trusted std spec | `min(a, b)` is `b` when `a > b`, else `a` (std's documented result, as `max`) | `shims/verus_glue.rs`; `do_calculate_local_committed` |
+| K row 41 | the restart: the Engine rebuilt from storage after a crash holds the crashed incarnation's durable log prefix (log ids up to the durable index, the purged id kept), its vote, a persisted committed id of its log at most its commit and within the durable prefix (K13) and above the purged id, the accepted io of the vote with no log id, no cluster commit, no role, nothing queued; the ghost state carries over | `ghost_restart`, called by the host between rebuilding the Engine and `startup` |
+| K7 (gate) | `enable_leader_restore` is on (the default) | `ghost_restart` |
+| finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

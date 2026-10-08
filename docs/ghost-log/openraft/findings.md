@@ -62,6 +62,50 @@ commit.
 the election sequence above with the test router, and observe F's committed and applied ids. A fix, if confirmed,
 is small: read the commit before the leader check, or drop a commit whose leader is newer than the stream's vote.
 
+## F-O2 (witnessed): a restored leader reuses the log id of an entry it lost in the crash; state machines diverge
+
+**Status:** witnessed on the pinned upstream (20/20 runs), flagged first by the verifier at the restart step (O4-6,
+`coupling.md` §2.10). Default configuration (`enable_leader_restore` on). The only scaffolding is a log store that
+reports a flush late and loses unflushed entries on a crash, which `RaftLogStorage` permits: an append is durable
+only once its `IOFlushed` callback fires.
+
+**Sites.** `engine/engine_impl.rs` `startup` (line 197): a node whose persisted vote is committed and names it
+restores itself as leader of the same vote, with no check of what it sent before the crash.
+`replication/stream_state.rs` `get_log_id_range` (line 136): a stream sends entries up to `io_submitted`, entries
+handed to storage but not yet flushed. `proposer/leader.rs` `Leader::new` (line 125): when the restored log already
+holds an entry of this leader, no blank entry is appended, and the next entry takes the next index under the same
+leader id. `raft_state/mod.rs` `first_conflicting_index`: a follower that holds a log id skips the incoming entry
+with that log id without comparing payloads, as Raft's log matching allows.
+
+**The run** (`scripts/bench/openraft/witness/t90_f_o2_leader_restore_reuses_log_id.rs`). Three voters, node 0 the
+leader of term 1, entries 0 to 6 committed everywhere. Node 2 is cut off; node 0's store holds its next flush;
+node 0 writes X, which takes log id `((1, 0), 7)` and reaches node 1 before node 0 flushes it (X is not committed:
+node 0 counts itself only up to its flush). Node 0 crashes and loses X, restarts with a log ending at 6 and its
+persisted vote `(1, 0)` committed, and `startup` restores it as leader of `(1, 0)`. Node 2 is reconnected; node 0
+writes Y, which takes log id `((1, 0), 7)` again. Node 2 appends Y; node 1 finds `((1, 0), 7)` present and keeps X;
+both acknowledge index 7, node 0 commits it, and all three apply it. State machines: node 0 and node 2 applied Y,
+node 1 applied X, at the same log id. This breaks State Machine Safety.
+
+**Control.** The same run with `enable_leader_restore` off: node 0 restarts as a follower, node 1 (holding X) wins
+term 2, and all three state machines agree (`f_o2_control_restore_disabled`).
+
+**What did not diverge.** In a first attempt X was committed before the crash (nodes 1 and 2 both held it) and
+node 0 had applied it: on restart `get_initial_state` found the applied id beyond the log and purged up to it
+("clean the hole"), so the restored log ended at 7 and Y took index 8. The witnessed case is an entry that was sent
+but not committed. Whether a committed entry the leader had not applied can be lost the same way is not settled.
+
+**How the proof meets it.** The spec allows resuming as leader only if everything sent under the leader id is
+durable (`LRestart`'s `sent_len <= durable_len`). `ghost_restart` verifies only with finding row 1
+(`sent_len <= durable_len`) and finding row 2 (the rebuilt commit is the old one); removing either makes the
+`LRestart` guard fail. Row 1 is the witnessed defect.
+
+**Reproduce.** `scripts/bench/openraft/witness/run.sh` (copies `third_party/openraft`, applies
+`memstore_lossy.patch`, runs the witness and the control).
+
+**Fix directions.** Restore as leader only when the persisted log holds every entry sent under the leader id (for
+example, have the stream send only flushed entries while the leader id may be restored, or persist the highest
+submitted log id before sending and refuse to restore below it); or make a restored leader take a fresh leader id.
+
 ## Not defects
 
 - **The commit a stream sends lags the leader's (benign).** At the start of a term `committed_rx` still holds the

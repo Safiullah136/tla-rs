@@ -606,6 +606,15 @@ pub proof fn o4_pending(row: int, b: bool)
 {
 }
 
+/// [O4-6] A finding row: a clause of a spec action's guard that the code does not establish, recorded where the proof
+/// needs it while a witness on upstream decides whether it is a defect (coupling.md §2.10, findings.md). Not a trusted
+/// assumption about the host: each use names the finding it stands for.
+#[verifier::external_body]
+pub proof fn finding_row(name: int, b: bool)
+    ensures b,
+{
+}
+
 /// [O3] A boundary row: a protocol-level fact the code relies on at this site, trusted here and discharged by O4's
 /// coupling invariant. `row` is the row's number in `docs/ghost-log/openraft/port-audit.md` §10.2; every call is
 /// listed there.
