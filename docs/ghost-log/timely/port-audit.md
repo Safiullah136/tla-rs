@@ -1556,6 +1556,26 @@ violation, no stall. Empty stamps through an exchange (S4) and into a region tha
 delivered with one worker, 0 of 10 with two and four (D6-1, its second path through `enter`
 witnessed; `findings.md`). The fork's 15 lines equal the original's.
 
+**A probe for refinement-level defects outside the gate** (2026-10-08, `scripts/bench/timely/probe/`;
+the question: is there a defect the refinement would catch if extended to timely's operator library
+or its transport?). Two test-only monitors on both trees (`probe_patch.py`): every message an operator
+built by `builder_rc` pulls is checked against the input frontier it was given for that schedule (the
+frontier property `safe_combined` states, observed at every operator input); every progress message
+a worker receives is checked for its sequence number per channel and source (G2: FIFO, no loss, no
+duplication). `probe_random.rs` builds random pipelines from the library (`map`, `filter`, `exchange`,
+`broadcast`, `concat`, `partition`, a frontier-driven stash on `unary_frontier`, a batching operator that
+sends under a `CapabilitySet`, regions, iterative scopes with feedback summaries 1 and 2, regions inside
+loops, and an operator that re-sends under two incomparable times), feeds each worker irregular epochs
+with a few steps between them, and runs to completion; each seed under five configurations (in-process
+typed channels with 1 / 2 / 4 workers, in-process binary channels with 2 / 4 workers, the latter through
+the zero-copy allocator #816 and #821 changed). 1,000 seeds, 5,000 runs per side: **no frontier
+violation (3.81 M messages checked), no sequence violation (2.32 M progress messages), no stall; the
+record multisets agree between the original and the fork, and between typed and binary channels.** Three
+earlier rounds found only defects of the probe's own operators (a loop counter its `map` disturbed; a
+batching operator that held its capability at its own input frontier inside a loop and so never let
+it empty; a stash that duplicated records per stamp element), each fixed in the probe. So within this
+coverage nothing points at a refinement-level defect in the operator library or the transport.
+
 ### 6.3 Still planned (D5)
 
 1. **The fork.** The port replaces `timely::progress` in a fork of timely at the pinned commit; timely's
