@@ -343,7 +343,7 @@ no warnings from `src/ports/kad/`. `scripts/port_diff_kad.sh`:
 
 For comparison: raft-rs 98% at A1, Timely 97.8% at D1.
 
-## 6. Fidelity and performance (planned, K5)
+## 6. Fidelity and performance (K5)
 
 1. **Differential testing against the original crate.** The first cut's harness (`scripts/bench/libp2p-kad/`,
    `first-cut.md`) compares its standalone ports with upstream on the closest, fixed, disjoint and bucket
@@ -355,3 +355,28 @@ For comparison: raft-rs 98% at A1, Timely 97.8% at D1.
 3. **The fork.** The port replaces `protocols/kad/src` in a fork of rust-libp2p at the pin, compiled against the
    real crates, and runs the crate's own test suite (75 tests on the corrected fork in the first cut).
 4. **Benchmarks.** Lookups and record operations, port vs. original, ghost code erased; T10 measured separately.
+
+**As built, step 1 (2026-10-08): the fork, its test suite, the witnesses.** `scripts/bench/libp2p-kad/fork/make_fork.sh`
+generates a copy of rust-libp2p at the pin whose `protocols/kad/src` is the verified port (the port's `mod.rs` the
+crate root, paths into the port re-rooted at the crate, the spec as module `kspec`, vstd a dependency) and builds it
+with plain `cargo` (Verus's toolchain 1.98.1, vstd `3cf18325`; Verus erases the ghost code). What the fork changes
+beside the port's own sources, each mechanical:
+
+| Change | Why |
+|---|---|
+| each shim is the real crate (`scripts/bench/libp2p-kad/fork/shims/`, `pub use ::crate::*`), but for `std_specs` (the port's forwards over std) and `serde` (the optional feature) | the shims stood in for the crates inside this repository; their specifications are ghost |
+| `libp2p_swarm`'s shim keeps the port's two forwards (`external_addrs_k3`, `listen_external_addrs_k3`); `smallvec`'s adds the shim's `set` as an extension trait, imported in `addresses.rs` | exec helpers the port calls |
+| `generated/dht.pb.rs` is the original file | the seed dropped prost's derives (T9-derive); the codec is trusted (KG7) |
+| the `thiserror::Error` types of `behaviour.rs` and `record/store.rs` are copied back whole from the original (`fork_derives.py`: `GetRecordError`, `PutRecordError`, `BootstrapError`, `GetClosestPeersError`, `GetProvidersError`, `AddProviderError`, `store::Error`) | the seed dropped the derive and its `#[error(..)]` attributes |
+| `use` of ghost-only items under `#[cfg(verus_only)]`, impls of vstd's spec traits under `#[cfg(verus_keep_ghost)]` (`fork_ghost_imports.py`, as the Timely fork); `#[verifier::loop_isolation(..)]` on loops deleted, `#[verifier::external]` outside `verus!` a `cfg_attr` | Verus-only syntax |
+| the one spec item the port borrows from the raft-rs port (`axiom_key_of`, ghost) is a module of the fork | a ghost import |
+
+`tracing::instrument` attributes the seed dropped are not restored (logging only).
+
+Results ([evidence/k5-fork-tests-witnesses.txt](evidence/k5-fork-tests-witnesses.txt)): upstream kad's own suite passes on
+the fork exactly as on the original, 73 unit tests (the original's, carried in the port's files, with
+`behaviour/test.rs`'s 20 swarm-level tests) and `tests/client_mode.rs`'s 4, in the same time (42.2 s vs 42.4 s,
+dominated by the tests' timers). The K2 and K3 witnesses (KAD-04 case D, KAD-11 to KAD-18;
+`scripts/bench/libp2p-kad/fork/witnesses.sh`) print the same lines on the fork as on the original: the verified code is
+the code the findings are about.
+

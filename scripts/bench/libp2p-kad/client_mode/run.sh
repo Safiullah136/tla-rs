@@ -5,7 +5,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
 UPSTREAM="$(cd "${LIBP2P_UPSTREAM:-$ROOT/third_party/rust-libp2p}" && pwd)"
-OUT="$HERE/../target/client_mode"
+OUT="$HERE/../target/client_mode${KAD_TARGET_SUFFIX:-}"
 mkdir -p "$OUT/src"
 cp "$HERE/main.rs" "$OUT/src/main.rs"
 cat > "$OUT/Cargo.toml" <<TOML
@@ -28,5 +28,5 @@ tokio = { version = "1.53", default-features = false, features = ["macros", "rt-
 libp2p-identity = { path = "$UPSTREAM/identity" }
 TOML
 [ -f "$OUT/Cargo.lock" ] || cp "$HERE/../integration/Cargo.lock" "$OUT/Cargo.lock"
-CARGO_TARGET_DIR="$HERE/../target/build-client-mode" cargo run --quiet --manifest-path "$OUT/Cargo.toml" 2>&1 \
+CARGO_TARGET_DIR="$HERE/../target/build-client-mode${KAD_TARGET_SUFFIX:-}" cargo run --quiet --manifest-path "$OUT/Cargo.toml" 2>&1 \
     | grep -E "^CLIENT_MODE|panicked at|^error|^warning: unused"

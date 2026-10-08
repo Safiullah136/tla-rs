@@ -6,7 +6,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
 UPSTREAM="$(cd "${LIBP2P_UPSTREAM:-$ROOT/third_party/rust-libp2p}" && pwd)"
-OUT="$HERE/../target/job_interval"
+OUT="$HERE/../target/job_interval${KAD_TARGET_SUFFIX:-}"
 mkdir -p "$OUT/src"
 cp "$HERE/main.rs" "$OUT/src/main.rs"
 cat > "$OUT/Cargo.toml" <<TOML
@@ -28,5 +28,5 @@ futures = "0.3"
 libp2p-identity = { path = "$UPSTREAM/identity" }
 TOML
 [ -f "$OUT/Cargo.lock" ] || cp "$HERE/../integration/Cargo.lock" "$OUT/Cargo.lock"
-CARGO_TARGET_DIR="$HERE/../target/build-job-interval" cargo run --quiet --manifest-path "$OUT/Cargo.toml" 2>&1 \
+CARGO_TARGET_DIR="$HERE/../target/build-job-interval${KAD_TARGET_SUFFIX:-}" cargo run --quiet --manifest-path "$OUT/Cargo.toml" 2>&1 \
     | grep -E '^JOB_INTERVAL|panicked at|^assertion|^overflow'

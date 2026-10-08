@@ -1,0 +1,43 @@
+# K5 step 1: upstream kad's test suite and the K2/K3 witnesses, on the fork (kad = the verified port) vs upstream
+# 2026-10-08, port at 9398fd98, upstream rust-libp2p 4c083786, toolchain 1.98.1 (Verus's), vstd 3cf18325
+# fork: scripts/bench/libp2p-kad/fork/make_fork.sh; tests: cargo test -p libp2p-kad (in each tree)
+## cargo test -p libp2p-kad
+fork:     unit 73 passed, 0 failed (42.19 s); tests/client_mode.rs 4 passed
+upstream: unit 73 passed, 0 failed (42.44 s); tests/client_mode.rs 4 passed
+## witnesses (scripts/bench/libp2p-kad/fork/witnesses.sh): output on the fork vs upstream
+job_interval: same (6 lines)
+pending_timeout: same (2 lines)
+remote_ttl: same (7 lines)
+k3_witnesses: same (6 lines)
+client_mode: same (3 lines)
+late_reply: same (2 lines)
+stale_republish: same (2 lines)
+## the fork's outputs
+CLIENT_MODE control_client_silent: c_mode=Client c_queried=false routing_updated_c=false c_in_x_table=false x_lookup=ok:0 c_mode_now=Client
+CLIENT_MODE control_server_queries: c_mode=Server c_queried=true routing_updated_c=true c_in_x_table=true x_lookup=ok:1 c_mode_now=Server
+CLIENT_MODE client_queries: c_mode=Client c_queried=true routing_updated_c=true c_in_x_table=true x_lookup=ok:0 c_mode_now=Client
+JOB_INTERVAL control_none: construct_or_first_poll_panicked=false
+JOB_INTERVAL replication: construct_or_first_poll_panicked=true
+JOB_INTERVAL publication: construct_or_first_poll_panicked=true
+JOB_INTERVAL provider_publication: construct_or_first_poll_panicked=true
+JOB_INTERVAL replication_max: construct_or_first_poll_panicked=true
+JOB_INTERVAL provider_publication_max: construct_or_first_poll_panicked=true
+KAD14 factor=20: peers_in_table=10 find_node_reply_closer_peers=Some(10)
+KAD14 factor=3: peers_in_table=10 find_node_reply_closer_peers=Some(10)
+KAD15 stop_providing=false: x_still_provides=true add_provider_reached_y=true y_stores_x_as_provider=true
+KAD15 stop_providing=true: x_still_provides=false add_provider_reached_y=true y_stores_x_as_provider=true
+KAD16 y_returns_provider_p=false: p_not_among_closer_peers=true p_sent_get_providers=false
+KAD16 y_returns_provider_p=true: p_not_among_closer_peers=true p_sent_get_providers=true
+LATE_REPLY control_no_dial_failure: dial_failed=false found_from_y=true failures=0 successes=0
+LATE_REPLY dial_failure_in_flight: dial_failed=true found_from_y=true failures=1 successes=0
+PENDING_TIMEOUT control_default: panicked=false pending_peer_is_b=true
+PENDING_TIMEOUT max: panicked=true
+REMOTE_TTL local_put_record_default: panicked=false
+REMOTE_TTL local_put_record_ttl_max: panicked=true
+REMOTE_TTL local_put_record_to_ttl_max: panicked=true
+REMOTE_TTL record_control_default: x_panicked=false x_received_request=true
+REMOTE_TTL record_ttl_max: x_panicked=true
+REMOTE_TTL provider_control_default: x_panicked=false x_received_request=true
+REMOTE_TTL provider_ttl_max: x_panicked=true
+STALE_REPUBLISH replaced=false: queries_in_pool_at_replacement=100 (90 to Z + the run's publications) x_store_values_after=["old"] first_put_per_key_old_value=11 first_put_per_key_new_value=0
+STALE_REPUBLISH replaced=true: queries_in_pool_at_replacement=100 (90 to Z + the run's publications) x_store_values_after=["new"] first_put_per_key_old_value=11 first_put_per_key_new_value=0
