@@ -175,6 +175,18 @@ impl Assembler {
                 + self.contigs[i].hole_size + self.contigs[i].data_size
     }
 
+    /// No offset holds data.
+    pub closed spec fn spec_no_data(&self) -> bool {
+        forall|k: int| !self.spec_has(k)
+    }
+
+    /// `self` is `old` with `[offset, offset + size)` added and the first `n` offsets removed (all
+    /// of them held data). Named so that callers that only need the extent do not see the quantifiers.
+    pub closed spec fn spec_added(&self, old: &Self, n: int, offset: int, size: int) -> bool {
+        &&& forall|k: int| 0 <= k < n ==> (old.spec_has(k) || offset <= k < offset + size)
+        &&& forall|k: int| self.spec_has(k) == (old.spec_has(k + n) || offset <= k + n < offset + size)
+    }
+
     /// One past the last offset with data.
     pub closed spec fn spec_extent(&self) -> int {
         self.spec_start(ASSEMBLER_MAX_SEGMENT_COUNT as int)
@@ -201,7 +213,7 @@ impl Assembler {
     /// Create a new buffer assembler.
     #[verifier::external_body] // [N2 R1]
     pub const fn new() -> (r: Assembler)
-        ensures r.wf(), r.spec_extent() == 0, forall|k: int| !r.spec_has(k),
+        ensures r.wf(), r.spec_extent() == 0, r.spec_no_data(),
     {
         const EMPTY: Contig = Contig::empty();
         Assembler {
@@ -211,7 +223,7 @@ impl Assembler {
 
     #[verifier::external_body] // [N2 R1]
     pub fn clear(&mut self)
-        ensures self.wf(), self.spec_extent() == 0, forall|k: int| !self.spec_has(k),
+        ensures self.wf(), self.spec_extent() == 0, self.spec_no_data(),
     {
         self.contigs.fill(Contig::empty());
     }
@@ -234,7 +246,7 @@ impl Assembler {
     #[verifier::external_body] // [N2 R1]
     pub fn is_empty(&self) -> (r: bool)
         requires self.wf(),
-        ensures r == (self.spec_extent() == 0), r == (forall|k: int| !self.spec_has(k)),
+        ensures r == (self.spec_extent() == 0), r == self.spec_no_data(),
     {
         !self.front().has_data()
     }
@@ -394,8 +406,7 @@ impl Assembler {
                     &&& self.spec_extent() + n == (if size == 0 { old(self).spec_extent() }
                             else if old(self).spec_extent() >= offset + size { old(self).spec_extent() } else { offset + size })
                         || (self.spec_extent() == 0 && n == 0)
-                    &&& forall|k: int| 0 <= k < n ==> (old(self).spec_has(k) || offset <= k < offset + size)
-                    &&& forall|k: int| self.spec_has(k) == (old(self).spec_has(k + n) || offset <= k + n < offset + size)
+                    &&& self.spec_added(old(self), n as int, offset as int, size as int)
                 },
                 Err(_) => *self == *old(self),
             },

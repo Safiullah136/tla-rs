@@ -62,6 +62,11 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         &&& if self.storage@.len() == 0 { self.read_at == 0 } else { self.read_at < self.storage@.len() }
     }
 
+    /// [N2] Where the queue starts in the storage.
+    pub closed spec fn spec_read_at(&self) -> nat {
+        self.read_at as nat
+    }
+
     /// [N2] What `wf` says about the length, for users of the buffer (`wf` is closed).
     pub proof fn lemma_len_bound(&self)
         requires self.wf(),
@@ -417,7 +422,11 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         requires old(self).wf(), old(self).spec_len() + offset <= isize::MAX, // [N2]
         ensures r@.len() <= size, old(self).spec_len() + offset + r@.len() <= old(self).spec_capacity() || r@.len() == 0,
             final(self).wf(), final(self).spec_capacity() == old(self).spec_capacity(),
-            final(self).spec_len() == old(self).spec_len(),
+            final(self).spec_len() == old(self).spec_len(), final(self).spec_read_at() == old(self).spec_read_at(),
+            // within the window, as much as fits before the end of the storage
+            old(self).spec_len() + offset <= old(self).spec_capacity() ==> r@.len() == vstd::math::min(
+                vstd::math::min(size as int, old(self).spec_capacity() - old(self).spec_len() - offset),
+                old(self).spec_capacity() - old(self).spec_idx((old(self).spec_len() + offset) as nat)),
     {
         let start_at = self.get_idx(self.length + offset);
         // We can't access past the end of unallocated data.
@@ -448,7 +457,11 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         requires old(self).wf(), old(self).spec_len() + offset + data@.len() <= isize::MAX, // [N2]
         ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(),
             self.spec_len() == old(self).spec_len(), r <= data@.len(),
+            // all of it, when it fits the window
+            old(self).spec_len() + offset + data@.len() <= old(self).spec_capacity() ==> r == data@.len(),
     {
+        let ghost (cap, len, off, n) = (self.spec_capacity() as int, self.spec_len() as int, offset as int, data@.len() as int); // [N2]
+        let ghost x = self.read_at + len + off; // [N2]
         let (size_1, offset, data) = {
             let slice = self.get_unallocated(offset, data.len());
             let slice_len = slice.len();
@@ -461,6 +474,15 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
             slice.copy_from_slice(&data[..slice_len]);
             slice_len
         };
+        proof { // [N2] when the first slice stops at the end of the storage, the second starts at 0
+            if len + off + n <= cap && size_1 < n {
+                assert(cap > 0);
+                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, cap);
+                vstd::arithmetic::div_mod::lemma_mod_multiples_basic(x / cap + 1, cap);
+                assert(x + (cap - x % cap) == (x / cap + 1) * cap) by (nonlinear_arith)
+                    requires x == cap * (x / cap) + x % cap;
+            }
+        }
         size_1 + size_2
     }
 

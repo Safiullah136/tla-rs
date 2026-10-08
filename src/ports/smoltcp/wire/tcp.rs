@@ -53,11 +53,15 @@ impl Default for SeqNumber {
 }
 
 impl SeqNumber {
-    pub fn max(self, rhs: Self) -> Self {
+    pub fn max(self, rhs: Self) -> (r: Self)
+        ensures r == (if wrap32(self.0 - rhs.0) > 0 { self } else { rhs }), // [N2]
+    {
         if self > rhs { self } else { rhs }
     }
 
-    pub fn min(self, rhs: Self) -> Self {
+    pub fn min(self, rhs: Self) -> (r: Self)
+        ensures r == (if wrap32(self.0 - rhs.0) < 0 { self } else { rhs }), // [N2]
+    {
         if self < rhs { self } else { rhs }
     }
 }

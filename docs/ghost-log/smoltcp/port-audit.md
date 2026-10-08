@@ -297,6 +297,65 @@ All port modules: 327 items verified, 0 errors. `tcp.rs` has two `[N2 R1]` bodie
 - `scaled_window` requires only what it reads, because `ack_reply` calls it while the invariant is
   being restored.
 
+### 5.10a Ledger, part 10 (2026-10-08): `process`'s contract and proof; the invariant split
+
+All port modules: 339 items verified, 0 errors, with `process` still `external_body`. Its contract
+and proof are written, but its body check does not converge yet (§5.12). No code line changed in
+this part: every edit is a contract, a proof block or a spec function.
+
+**`process`'s contract.**
+- It requires `wf`, `ctx_ok`, `repr_ok` and `spec_accepts`. `spec_accepts` is a spec mirror of
+  `accepts`; `accepts` now ensures it, because the original `debug_assert!`s it.
+- It also requires two premises from the failure log:
+  - `ng_syn_window` (#5–#7): a SYN in LISTEN or SYN-SENT must leave the receive-window relation
+    intact.
+  - `ng_fin_edge` (#8): after a FIN taken past the right edge, the segment must not sit 2^31 away.
+- It ensures `wf` and `ctx_ok`.
+
+**The invariant split.** `wf` is now three parts:
+- `wf_core` holds the bounds, with a new conjunct: the assembler's extent is at most the buffer's free
+  space.
+- `rwin_ok` is the receive-window relation, now bounded on both sides:
+  `0 <= rel <= free space`, or `rel == -1` after a FIN (#8).
+- A new FIN clause: `rx_fin_received ==> post_fin(state)`.
+
+`ack_reply`, `ack_to_transmit`, `immediate_ack_to_transmit` and `flight_size` require only
+`wf_core`, because `process` calls them while the relation is broken. `ack_reply` re-establishes it.
+`set_state` requires nothing, and ensures field-by-field that only `state` changes, that `wf_core` is
+kept, and that `rwin_ok` is unchanged. `last_scaled_window` requires a state before a FIN.
+
+**Supporting contracts.**
+- `RingBuffer::get_unallocated` and `write_unallocated` state that a write which fits the window is
+  written in full.
+- `scaled_window` states that the advertised window, scaled back, fits the free space.
+- `SeqNumber::max` and `min` state their results.
+- `reset` states `!rx_fin_received` and `remote_last_ack == None`.
+
+**Sequence-number lemmas.** In `process` the sequence arithmetic goes through lemmas, with
+`wrap32` hidden:
+- `lemma_overlap` and `lemma_overlap_neg`, over the acceptability test `in_window`;
+- `lemma_ack_len`;
+- `lemma_rcv_advance` and `lemma_fin_rel`.
+
+**Assembler.** `is_empty`, `new` and `clear` used to state a quantifier over `spec_has`, and so did
+`add_then_remove_front`. These quantifiers are now named, closed predicates (`spec_no_data`,
+`spec_added`), so that callers needing only the extent do not see them.
+
+## 5.12 N2: `process`, the open body check
+
+`process` is 700 lines over a 33-field struct. Verus checks a function body as one query, and every
+branch merge makes the socket an if-then-else over the branches' states. With the predicates
+transparent, no rlimit up to 600 converges.
+
+Two measures cut the cost:
+- hiding `wrap32`, `wf`, `wf_core` and `rwin_ok`, and going through `lemma_wf_facts`,
+  `lemma_core_intro` and `lemma_wf_intro`;
+- checkpoints after the merges, which state the receive side against a snapshot `s1`.
+
+With both, cuts placed anywhere up to the rx write verify. The whole body still exceeds rlimit 100,
+and the behaviour near the limit is not monotone in the cut point. Open: how to bring the body check
+down (more checkpoints, or a recorded structural split).
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:

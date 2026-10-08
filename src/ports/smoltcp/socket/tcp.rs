@@ -746,13 +746,16 @@ impl<'a> Socket<'a> {
         self.state
     }
 
-    pub closed spec fn wf(&self) -> bool {
+    /// Everything but the receive-window relation, which `process` breaks for a moment (taking text
+    /// the assembler held beyond the right edge) and `ack_reply` re-establishes.
+    pub closed spec fn wf_core(&self) -> bool {
         &&& self.rx_buffer.wf() && self.tx_buffer.wf()
         &&& self.rx_buffer.spec_capacity() <= 0x4000_0000
         &&& self.tx_buffer.spec_capacity() <= 0x4000_0000
         &&& self.assembler.wf()
         &&& self.rtte.inv() && self.timer.inv() && self.congestion_controller.inv()
         &&& self.remote_win_shift <= 15
+        &&& self.remote_win_scale matches Some(sc) ==> sc <= 14
         &&& opt_duration_ok(self.timeout) && opt_duration_ok(self.keep_alive) && opt_duration_ok(self.ack_delay)
         &&& self.remote_last_ts matches Some(t) ==> instant_ok(t)
         &&& instant_ok(self.challenge_ack_timer)
@@ -761,13 +764,124 @@ impl<'a> Socket<'a> {
         &&& self.hop_limit != Some(0u8)
         // SND.NXT is not behind SND.UNA (`remote_last_seq - local_seq_no` is defined)
         &&& wrap32(self.remote_last_seq.0 - self.local_seq_no.0) >= 0
-        // RCV.NXT has not passed the right edge of the window last advertised (smoltcp accepts only
-        // in-window text), so `last_scaled_window`'s subtraction is defined
-        &&& self.remote_last_ack matches Some(a) ==> wrap32(wrap32(a.0 + ((self.remote_last_win as usize) << self.remote_win_shift))
-                - wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len())) >= 0
-        // the reassembler holds data only within the receive window (at most 1 GiB ahead)
-        &&& self.assembler.spec_extent() <= 0x4000_0000
+        // the reassembler holds data only in the free part of the receive buffer
+        &&& self.assembler.spec_extent() <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len()
     }
+
+    /// From RCV.NXT to the right edge of the window last advertised (ACK `a`), modulo 2^32.
+    pub closed spec fn rwin_rel(&self, a: TcpSeqNumber) -> i32 {
+        wrap32(self.rwin_end(a) - wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len()))
+    }
+
+    /// The right edge of the window last advertised (ACK `a`).
+    pub closed spec fn rwin_end(&self, a: TcpSeqNumber) -> i32 {
+        wrap32(a.0 + ((self.remote_last_win as usize) << self.remote_win_shift))
+    }
+
+    /// The receive-window relation.
+    pub closed spec fn rwin_ok(&self) -> bool {
+        // RCV.NXT has not passed the right edge of the window last advertised (smoltcp accepts only
+        // in-window text), so `last_scaled_window`'s subtraction is defined; and the window fits
+        // the free part of the receive buffer, where in-window text is written
+        // (failure-log #8: a FIN just past the right edge is taken, so RCV.NXT can pass it by one;
+        // `last_scaled_window` is not called after a FIN)
+        &&& self.remote_last_ack matches Some(a) ==> (0 <= self.rwin_rel(a) || (self.rwin_rel(a) == -1 && self.rx_fin_received))
+                && self.rwin_rel(a) <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len()
+    }
+
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.wf_core()
+        &&& self.rwin_ok()
+        // a FIN is taken only on the way to CLOSE-WAIT, CLOSING or TIME-WAIT
+        &&& self.rx_fin_received ==> post_fin(self.state)
+    }
+
+    // [N2] The clauses of `wf`, one at a time: `process` hides the predicates (a 700-line body over a
+    // 33-field struct is otherwise beyond the solver) and goes through these.
+    proof fn lemma_wf_facts(&self)
+        requires self.wf(),
+        ensures self.wf_core(), self.rwin_ok(),
+            self.rx_fin_received ==> post_fin(self.state),
+            self.remote_last_ack matches Some(a) ==> (0 <= self.rwin_rel(a) || (self.rwin_rel(a) == -1 && self.rx_fin_received)) && self.rwin_rel(a) <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len(),
+            self.rx_buffer.wf(),
+            self.tx_buffer.wf(),
+            self.rx_buffer.spec_capacity() <= 0x4000_0000,
+            self.tx_buffer.spec_capacity() <= 0x4000_0000,
+            self.assembler.wf(),
+            self.rtte.inv(),
+            self.timer.inv(),
+            self.congestion_controller.inv(),
+            self.remote_win_shift <= 15,
+            self.remote_win_scale matches Some(sc) ==> sc <= 14,
+            opt_duration_ok(self.timeout),
+            opt_duration_ok(self.keep_alive),
+            opt_duration_ok(self.ack_delay),
+            self.remote_last_ts matches Some(t) ==> instant_ok(t),
+            instant_ok(self.challenge_ack_timer),
+            self.ack_delay_timer matches AckDelayTimer::Waiting(t) ==> instant_ok(t),
+            MIN_REMOTE_MSS <= self.remote_mss <= u16::MAX,
+            self.hop_limit != Some(0u8),
+            wrap32(self.remote_last_seq.0 - self.local_seq_no.0) >= 0,
+            self.assembler.spec_extent() <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len(),
+    {
+    }
+
+    proof fn lemma_core_intro(&self)
+        requires self.rx_buffer.wf(),
+            self.tx_buffer.wf(),
+            self.rx_buffer.spec_capacity() <= 0x4000_0000,
+            self.tx_buffer.spec_capacity() <= 0x4000_0000,
+            self.assembler.wf(),
+            self.rtte.inv(),
+            self.timer.inv(),
+            self.congestion_controller.inv(),
+            self.remote_win_shift <= 15,
+            self.remote_win_scale matches Some(sc) ==> sc <= 14,
+            opt_duration_ok(self.timeout),
+            opt_duration_ok(self.keep_alive),
+            opt_duration_ok(self.ack_delay),
+            self.remote_last_ts matches Some(t) ==> instant_ok(t),
+            instant_ok(self.challenge_ack_timer),
+            self.ack_delay_timer matches AckDelayTimer::Waiting(t) ==> instant_ok(t),
+            MIN_REMOTE_MSS <= self.remote_mss <= u16::MAX,
+            self.hop_limit != Some(0u8),
+            wrap32(self.remote_last_seq.0 - self.local_seq_no.0) >= 0,
+            self.assembler.spec_extent() <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len(),
+        ensures self.wf_core(),
+    {
+    }
+
+    proof fn lemma_wf_intro(&self)
+        requires self.rx_buffer.wf(),
+            self.tx_buffer.wf(),
+            self.rx_buffer.spec_capacity() <= 0x4000_0000,
+            self.tx_buffer.spec_capacity() <= 0x4000_0000,
+            self.assembler.wf(),
+            self.rtte.inv(),
+            self.timer.inv(),
+            self.congestion_controller.inv(),
+            self.remote_win_shift <= 15,
+            self.remote_win_scale matches Some(sc) ==> sc <= 14,
+            opt_duration_ok(self.timeout),
+            opt_duration_ok(self.keep_alive),
+            opt_duration_ok(self.ack_delay),
+            self.remote_last_ts matches Some(t) ==> instant_ok(t),
+            instant_ok(self.challenge_ack_timer),
+            self.ack_delay_timer matches AckDelayTimer::Waiting(t) ==> instant_ok(t),
+            MIN_REMOTE_MSS <= self.remote_mss <= u16::MAX,
+            self.hop_limit != Some(0u8),
+            wrap32(self.remote_last_seq.0 - self.local_seq_no.0) >= 0,
+            self.assembler.spec_extent() <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len(),
+            self.remote_last_ack matches Some(a) ==> (0 <= self.rwin_rel(a) || (self.rwin_rel(a) == -1 && self.rx_fin_received)) && self.rwin_rel(a) <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len(),
+            self.rx_fin_received ==> post_fin(self.state),
+        ensures self.wf(), self.wf_core(), self.rwin_ok(),
+    {
+    }
+}
+
+/// [N2] The states after a FIN was received (or after the socket closed).
+pub open spec fn post_fin(s: State) -> bool {
+    s == State::CloseWait || s == State::LastAck || s == State::Closing || s == State::TimeWait || s == State::Closed
 }
 
 /// [N2, NG-host] What the interface guarantees: its clock is in range (NG-clock), and its IP MTU
@@ -788,6 +902,76 @@ pub proof fn lemma_wrap32_shift(a: int, s: int, l_after: int)
 pub proof fn lemma_wrap32_add_sub(n: int, x: int)
     requires i32::MIN <= n <= i32::MAX, 0 <= x <= i32::MAX,
     ensures wrap32(wrap32(n + x) - n) == x,
+{
+}
+
+/// [N2] `wrap32` is the identity on `i32` (for callers that hide `wrap32`).
+pub proof fn lemma_wrap32_id(x: int)
+    requires i32::MIN <= x <= i32::MAX,
+    ensures wrap32(x) == x,
+{
+}
+
+/// [N2] `process`'s acceptability test (RFC 9293 §3.10.7.4 as smoltcp codes it), the cases that take
+/// the segment. The window is `[ws, we)`, the segment `[ss, ss + l)`; comparisons are serial-number
+/// comparisons (`wrap32` of the difference), as `SeqNumber`'s `PartialOrd`.
+pub open spec fn in_window(ws: i32, we: i32, ss: i32, l: int) -> bool {
+    let se = wrap32(ss + l);
+    ||| (ss == se && ws == we && ws == ss)
+    ||| (ss == se && ws != we && wrap32(ws - ss) <= 0 && wrap32(ss - we) < 0)
+    ||| (ss != se && ws != we && ((wrap32(ws - ss) <= 0 && wrap32(ss - we) < 0)
+            || (wrap32(ws - se) < 0 && wrap32(se - we) <= 0)))
+}
+
+/// [N2] For a taken segment, the overlap `process` slices out (`max` of the starts, `min` of the
+/// ends) lies in the segment and in the window, and fits the window: its offset past `ws` plus its
+/// length is at most the window.
+pub proof fn lemma_overlap(ws: i32, we: i32, ss: i32, l: int)
+    requires 0 <= wrap32(we - ws) <= 0x4000_0000, 0 <= l <= 0xFFFF, in_window(ws, we, ss, l),
+    ensures ({
+        let se = wrap32(ss + l);
+        let os = if wrap32(ws - ss) > 0 { ws } else { ss };
+        let oe = if wrap32(we - se) < 0 { we } else { se };
+        &&& wrap32(os - oe) <= 0
+        &&& 0 <= wrap32(os - ss) <= wrap32(oe - ss) <= l
+        &&& 0 <= wrap32(os - ws)
+        &&& wrap32(os - ws) + (wrap32(oe - ss) - wrap32(os - ss)) <= wrap32(we - ws)
+    }),
+{
+}
+
+/// [N2, failure-log #8] With the right edge one behind RCV.NXT (after a FIN past the window), the test
+/// takes only a segment that starts or ends 2^31 − 1 or 2^31 past RCV.NXT (serial arithmetic wraps).
+pub open spec fn far_from(ws: i32, x: i32) -> bool {
+    wrap32(x - ws) == i32::MAX || wrap32(x - ws) == i32::MIN
+}
+
+pub proof fn lemma_overlap_neg(ws: i32, we: i32, ss: i32, l: int)
+    requires wrap32(we - ws) == -1, 0 <= l <= 0xFFFF, in_window(ws, we, ss, l),
+    ensures far_from(ws, ss) || far_from(ws, wrap32(ss + l)),
+{
+}
+
+/// [N2] An acceptable ACK (`lsn + s <= ack <= lsn + u`, serial) acknowledges at most `u - s` octets
+/// past `lsn + s`.
+pub proof fn lemma_ack_len(lsn: i32, ack: i32, s: int, u: int)
+    requires 0 <= s <= 1, s <= u <= 0x4000_0002,
+        wrap32(ack - wrap32(lsn + s)) >= 0, wrap32(ack - wrap32(lsn + u)) <= 0,
+    ensures wrap32(ack - wrap32(lsn + s)) <= u - s,
+{
+}
+
+/// [N2] Advancing RCV.NXT (`r + len`) by `k` takes `k` off the window relation (`e` is the right edge).
+pub proof fn lemma_rcv_advance(e: i32, r: i32, len: int, k: int)
+    requires 0 <= len, 0 <= k, len + k <= 0x4000_0002, -1 <= wrap32(e - wrap32(r + len)) <= 0x4000_0000,
+    ensures wrap32(e - wrap32(r + (len + k))) == wrap32(e - wrap32(r + len)) - k,
+{
+}
+
+/// [N2] A FIN advances RCV.NXT through `remote_seq_no` (`r + 1`), taking 1 off the window relation.
+pub proof fn lemma_fin_rel(e: i32, r: i32, len: int)
+    requires 0 <= len <= 0x4000_0000, -1 <= wrap32(e - wrap32(r + len)) <= 0x4000_0000,
+    ensures wrap32(e - wrap32(wrap32(r + 1) + len)) == wrap32(e - wrap32(r + len)) - 1,
 {
 }
 
@@ -816,6 +1000,7 @@ impl<'a> Socket<'a> {
         ensures r.wf(), r.spec_state() == State::Closed,
     {
         let (rx_buffer, tx_buffer) = (rx_buffer.into(), tx_buffer.into());
+        proof { rx_buffer.lemma_len_bound(); } // [N2]
         let rx_capacity = rx_buffer.capacity();
         proof { assert(1usize << 30usize == 0x4000_0000) by (bit_vector); } // [N2] the bound the check below compares with
 
@@ -1027,10 +1212,22 @@ impl<'a> Socket<'a> {
     ///
     /// Used in internal calculations as well as packet generation.
     #[inline]
-    fn scaled_window(&self) -> u16
+    fn scaled_window(&self) -> (r: u16)
         requires self.rx_buffer.wf(), self.remote_win_shift <= 15, // [N2] (what it reads; `ack_reply` calls it mid-update)
+        ensures (r as usize) << self.remote_win_shift <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len(),
     {
-        u16::try_from(self.rx_buffer.window() >> self.remote_win_shift).unwrap_or(u16::MAX)
+        let r = u16::try_from(self.rx_buffer.window() >> self.remote_win_shift).unwrap_or(u16::MAX);
+        proof { // [N2] scaling back what was scaled down, or the clamp, stays within the window
+            let (w, sh, rr) = ((self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len()) as usize, self.remote_win_shift as usize, r as usize);
+            if w >> sh <= 65535usize {
+                assert(rr == w >> sh);
+                assert((w >> sh) << sh <= w) by (bit_vector);
+            } else {
+                assert(rr == 65535usize);
+                assert(65535usize << sh <= w) by (bit_vector) requires w >> sh > 65535usize, sh <= 15usize;
+            }
+        }
+        r
     }
 
     /// Return the last window field value, including scaling according to RFC 1323.
@@ -1043,7 +1240,7 @@ impl<'a> Socket<'a> {
     /// advertise.
     #[inline]
     fn last_scaled_window(&self) -> Option<u16>
-        requires self.wf(), // [N2]
+        requires self.wf(), !post_fin(self.state), // [N2] `window_to_update` calls it before a FIN
     {
         let last_ack = self.remote_last_ack?;
         let next_ack = self.remote_seq_no + self.rx_buffer.len();
@@ -1236,7 +1433,7 @@ impl<'a> Socket<'a> {
 
     fn reset(&mut self)
         requires old(self).wf(), // [N2]
-        ensures self.wf(), self.spec_state() == State::Closed,
+        ensures self.wf(), self.spec_state() == State::Closed, !self.rx_fin_received, self.remote_last_ack.is_none(),
     {
         let rx_cap_log2 =
             mem::size_of::<usize>() * 8 - self.rx_buffer.capacity().leading_zeros() as usize;
@@ -1807,7 +2004,7 @@ impl<'a> Socket<'a> {
 
     /// Number of octets transmitted but not yet ACKed.
     fn flight_size(&self) -> (r: usize)
-        requires self.wf(), // [N2]
+        requires self.wf_core(), // [N2]
         ensures r == wrap32(self.remote_last_seq.0 - self.local_seq_no.0),
     {
         self.remote_last_seq - self.local_seq_no
@@ -1832,8 +2029,39 @@ impl<'a> Socket<'a> {
     }
 
     fn set_state(&mut self, state: State)
-        requires old(self).wf(), // [N2]
-        ensures self.wf(), self.spec_state() == state,
+        ensures old(self).wf_core() ==> self.wf_core(), self.spec_state() == state, self.rwin_ok() == old(self).rwin_ok(), // [N2]
+            self.timer == old(self).timer,
+            self.rtte == old(self).rtte,
+            self.assembler == old(self).assembler,
+            self.rx_buffer == old(self).rx_buffer,
+            self.rx_fin_received == old(self).rx_fin_received,
+            self.tx_buffer == old(self).tx_buffer,
+            self.timeout == old(self).timeout,
+            self.keep_alive == old(self).keep_alive,
+            self.hop_limit == old(self).hop_limit,
+            self.listen_endpoint == old(self).listen_endpoint,
+            self.tuple == old(self).tuple,
+            self.local_seq_no == old(self).local_seq_no,
+            self.remote_seq_no == old(self).remote_seq_no,
+            self.remote_last_seq == old(self).remote_last_seq,
+            self.remote_last_ack == old(self).remote_last_ack,
+            self.remote_last_win == old(self).remote_last_win,
+            self.remote_win_shift == old(self).remote_win_shift,
+            self.remote_win_len == old(self).remote_win_len,
+            self.remote_win_scale == old(self).remote_win_scale,
+            self.remote_has_sack == old(self).remote_has_sack,
+            self.remote_mss == old(self).remote_mss,
+            self.remote_last_ts == old(self).remote_last_ts,
+            self.local_rx_last_seq == old(self).local_rx_last_seq,
+            self.local_rx_last_ack == old(self).local_rx_last_ack,
+            self.local_rx_dup_acks == old(self).local_rx_dup_acks,
+            self.pending_fast_retransmit == old(self).pending_fast_retransmit,
+            self.ack_delay == old(self).ack_delay,
+            self.ack_delay_timer == old(self).ack_delay_timer,
+            self.challenge_ack_timer == old(self).challenge_ack_timer,
+            self.nagle == old(self).nagle,
+            self.congestion_controller == old(self).congestion_controller,
+            self.tsval_generator == old(self).tsval_generator,
     {
         if self.state != state {
             tcp_trace!("state={}=>{}", self.state, state);
@@ -1897,7 +2125,7 @@ impl<'a> Socket<'a> {
     }
 
     fn ack_reply(&mut self, ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>)
-        requires old(self).wf(), // [N2]
+        requires old(self).wf_core(), old(self).rx_fin_received ==> post_fin(old(self).state), // [N2] (not the window relation: `process` calls it to restore that)
         ensures self.wf(),
     {
         let (mut ip_reply_repr, mut reply_repr) = Self::reply(ip_repr, repr);
@@ -1998,7 +2226,7 @@ impl<'a> Socket<'a> {
         repr: &TcpRepr,
     ) -> Option<(IpRepr, TcpRepr<'static>)>
         requires old(self).wf(), ctx_ok(cx), // [N2]
-        ensures self.wf(),
+        ensures self.wf(), *cx == *old(cx),
     {
         if cx.now() < self.challenge_ack_timer {
             return None;
@@ -2010,7 +2238,47 @@ impl<'a> Socket<'a> {
         Some(self.ack_reply(ip_repr, repr))
     }
 
-    pub(crate) fn accepts(&self, _cx: &mut Context, ip_repr: &IpRepr, repr: &TcpRepr) -> bool {
+    /// [N2, failure-log #5 to #7, candidates TCP-05 to TCP-07] A SYN taken in LISTEN or SYN-SENT
+    /// moves RCV.NXT to the peer's ISN + 1 but does not re-advertise a window: the receive-window
+    /// relation in `wf` is then read against `remote_last_ack` / `remote_last_win` as they stand.
+    /// In SYN-SENT `remote_last_ack` becomes the ISN and `remote_last_win` is the *unscaled* window
+    /// of smoltcp's own SYN, read with the scale (#5: the window can exceed the buffer), or 0 before
+    /// that SYN is dispatched or with an empty receive buffer (#6: the window ends before RCV.NXT).
+    /// In LISTEN after an RST in SYN-RECEIVED, `remote_last_ack` is the previous attempt's (#7).
+    /// The relation holds again once the next ACK is sent. Premise excluding the three.
+    pub(crate) closed spec fn ng_syn_window(&self, repr: &TcpRepr) -> bool {
+        let sh = if repr.window_scale.is_none() { 0u8 } else { self.remote_win_shift };
+        let w = (self.remote_last_win as usize) << sh;
+        let ack = if self.state == State::SynSent { Some(repr.seq_number) } else { self.remote_last_ack };
+        (self.state == State::Listen || self.state == State::SynSent) && repr.control == TcpControl::Syn
+            ==> (ack matches Some(a) ==> 0 <= wrap32(wrap32(a.0 + w) - wrap32(wrap32(repr.seq_number.0 + 1) + self.rx_buffer.spec_len()))
+                    <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len())
+    }
+
+    /// [N2, failure-log #8] After a FIN taken past the right edge (window relation −1), a segment
+    /// 2^31 − 1 or 2^31 past RCV.NXT passes the acceptability test (`lemma_overlap_neg`) and is
+    /// written past the buffer. Premise excluding it.
+    pub(crate) closed spec fn ng_fin_edge(&self, repr: &TcpRepr) -> bool {
+        let ws = wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len());
+        self.remote_last_ack matches Some(a) && self.rwin_rel(a) == -1
+            ==> !far_from(ws, repr.seq_number.0) && !far_from(ws, wrap32(repr.seq_number.0 + repr.payload@.len()))
+    }
+
+    /// [N2] The spec mirror of `accepts`; `process` requires it (the original `debug_assert!`s it).
+    pub(crate) closed spec fn spec_accepts(&self, ip_repr: &IpRepr, repr: &TcpRepr) -> bool {
+        &&& self.state != State::Closed
+        &&& !(self.state == State::Listen && (repr.ack_number.is_some() || repr.control == TcpControl::Rst))
+        &&& match self.tuple {
+            Some(tuple) => ip_repr.dst_addr == tuple.local.addr && repr.dst_port == tuple.local.port
+                && ip_repr.src_addr == tuple.remote.addr && repr.src_port == tuple.remote.port,
+            None => (match self.listen_endpoint.addr { Some(addr) => ip_repr.dst_addr == addr, None => true })
+                && repr.dst_port != 0 && repr.dst_port == self.listen_endpoint.port,
+        }
+    }
+
+    pub(crate) fn accepts(&self, _cx: &mut Context, ip_repr: &IpRepr, repr: &TcpRepr) -> (r: bool)
+        ensures r == self.spec_accepts(ip_repr, repr), *_cx == *old(_cx), // [N2]
+    {
         if self.state == State::Closed {
             return false;
         }
@@ -2040,13 +2308,24 @@ impl<'a> Socket<'a> {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
+    #[verifier::external_body] // [N2 R1] contract and proof written; the body check does not yet converge (port-audit.md §5.12)
+    #[verifier::rlimit(100)]
     pub(crate) fn process(
         &mut self,
         cx: &mut Context,
         ip_repr: &IpRepr,
         repr: &TcpRepr,
-    ) -> Option<(IpRepr, TcpRepr<'static>)> {
+    ) -> Option<(IpRepr, TcpRepr<'static>)>
+        requires old(self).wf(), ctx_ok(old(cx)), repr_ok(repr), old(self).spec_accepts(ip_repr, repr), // [N2]
+            old(self).ng_syn_window(repr), // [N2] failure-log #5 to #7
+            old(self).ng_fin_edge(repr), // [N2] failure-log #8
+        ensures self.wf(), ctx_ok(cx),
+    {
+        hide(wrap32); // [N2] the sequence arithmetic goes through the lemmas
+        hide(Socket::wf); // [N2] the invariant through `lemma_wf_facts` / `lemma_*_intro`
+        hide(Socket::wf_core);
+        hide(Socket::rwin_ok);
+        proof { lemma_wrap32_id(0); self.lemma_wf_facts(); }
         debug_assert!(self.accepts(cx, ip_repr, repr));
 
         // Consider how much the sequence number space differs from the transmit buffer space.
@@ -2159,10 +2438,24 @@ impl<'a> Socket<'a> {
                     );
                     return self.challenge_ack_reply(cx, ip_repr, repr);
                 }
+                proof { // [N2] an acceptable ACK acknowledges at most what was sent
+                    lemma_wrap32_id(self.local_seq_no.0 as int);
+                    lemma_ack_len(self.local_seq_no.0, ack_number.0, (sent_syn as usize) as int, unacknowledged as int);
+                }
             }
+        }
+        proof { // [N2] what the ACK check established, for `ack_len` below
+            assert(repr.control != TcpControl::Rst ==> (repr.ack_number matches Some(ack) ==>
+                (wrap32(ack.0 - wrap32(self.local_seq_no.0 + (sent_syn as usize))) >= 0 ==>
+                    wrap32(ack.0 - wrap32(self.local_seq_no.0 + (sent_syn as usize)))
+                        <= self.tx_buffer.spec_len() + (sent_fin as usize))));
         }
 
         let window_start = self.remote_seq_no + self.rx_buffer.len();
+        proof { // [N2] a 16-bit window shifted by at most 15 stays below `i32::MAX`
+            let (w, sh) = (self.remote_last_win as usize, self.remote_win_shift as usize);
+            assert(w << sh <= 2147450880usize) by (bit_vector) requires w <= 65535usize, sh <= 15usize;
+        }
         let window_end = if let Some(last_ack) = self.remote_last_ack {
             last_ack + ((self.remote_last_win as usize) << self.remote_win_shift)
         } else {
@@ -2170,6 +2463,11 @@ impl<'a> Socket<'a> {
         };
         let segment_start = repr.seq_number;
         let segment_end = repr.seq_number + repr.payload.len();
+        let ghost d0 = wrap32(window_end.0 - window_start.0); // [N2] the window, in octets
+        proof {
+            assert(0 <= d0 + 1 && d0 <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len());
+            assert(self.remote_last_ack matches Some(a) ==> d0 == self.rwin_rel(a));
+        }
 
         let (payload, payload_offset) = match self.state {
             // In LISTEN and SYN-SENT states, we have not yet synchronized with the remote end.
@@ -2231,6 +2529,12 @@ impl<'a> Socket<'a> {
                 if segment_in_window {
                     let overlap_start = window_start.max(segment_start);
                     let overlap_end = window_end.min(segment_end);
+                    proof { // [N2] the overlap lies in the segment and in the window
+                        let (ws, we, ss, l) = (window_start.0, window_end.0, segment_start.0, repr.payload@.len() as int);
+                        assert(in_window(ws, we, ss, l));
+                        if ws == we { lemma_wrap32_id(0); }
+                        if wrap32(we - ws) >= 0 { lemma_overlap(ws, we, ss, l); } else { lemma_overlap_neg(ws, we, ss, l); }
+                    }
 
                     // the checks done above imply this.
                     debug_assert!(overlap_start <= overlap_end);
@@ -2283,13 +2587,27 @@ impl<'a> Socket<'a> {
                             TcpControl::None | TcpControl::Psh | TcpControl::Fin
                         )
                     {
+                        proof { self.lemma_wf_intro(); } // [N2]
                         return Some(self.ack_reply(ip_repr, repr));
                     }
 
+                    proof { self.lemma_wf_intro(); } // [N2]
                     return self.challenge_ack_reply(cx, ip_repr, repr);
                 }
             }
         };
+
+        proof { // [N2] taken text fits the window
+            assert(payload@.len() == 0 || (0 <= d0 && payload_offset + payload@.len() <= d0));
+        }
+        let ghost s1 = *self; // [N2] the socket after the acceptability test
+        proof {
+            assert(s1.rx_buffer == old(self).rx_buffer && s1.assembler == old(self).assembler
+                && s1.remote_last_ack == old(self).remote_last_ack && s1.remote_last_win == old(self).remote_last_win
+                && s1.remote_win_shift == old(self).remote_win_shift && s1.remote_seq_no == old(self).remote_seq_no
+                && s1.rx_fin_received == old(self).rx_fin_received && ctx_ok(cx));
+            assert(payload@.len() > 0 ==> (s1.remote_last_ack matches Some(a) ==> s1.rwin_rel(a) == d0));
+        }
 
         // Compute the amount of acknowledged octets, removing the SYN and FIN bits
         // from the sequence space.
@@ -2346,6 +2664,7 @@ impl<'a> Socket<'a> {
                 tcp_trace!("received RST");
                 self.tuple = None;
                 self.set_state(State::Listen);
+                proof { self.lemma_wf_intro(); } // [N2]
                 return None;
             }
 
@@ -2354,6 +2673,7 @@ impl<'a> Socket<'a> {
                 tcp_trace!("received RST");
                 self.set_state(State::Closed);
                 self.tuple = None;
+                proof { self.lemma_wf_intro(); } // [N2]
                 return None;
             }
 
@@ -2401,6 +2721,8 @@ impl<'a> Socket<'a> {
             // 7th and 8th steps in the "SEGMENT ARRIVES" event describe this behavior.
             (State::SynReceived, TcpControl::Fin) => {
                 self.remote_seq_no += 1;
+                proof { if let Some(a) = self.remote_last_ack { // [N2]
+                    lemma_fin_rel(self.rwin_end(a), old(self).remote_seq_no.0, self.rx_buffer.spec_len() as int); } }
                 self.rx_fin_received = true;
                 self.set_state(State::CloseWait);
             }
@@ -2425,6 +2747,7 @@ impl<'a> Socket<'a> {
 
                 self.remote_seq_no = repr.seq_number + 1;
                 self.remote_last_seq = self.local_seq_no + 1;
+                proof { lemma_wrap32_add_sub(self.local_seq_no.0 as int, 1); } // [N2]
                 self.remote_last_ack = Some(repr.seq_number);
                 self.remote_has_sack = repr.sack_permitted;
                 self.remote_win_scale = repr.window_scale;
@@ -2449,6 +2772,8 @@ impl<'a> Socket<'a> {
             // FIN packets in ESTABLISHED state indicate the remote side has closed.
             (State::Established, TcpControl::Fin) => {
                 self.remote_seq_no += 1;
+                proof { if let Some(a) = self.remote_last_ack { // [N2]
+                    lemma_fin_rel(self.rwin_end(a), old(self).remote_seq_no.0, self.rx_buffer.spec_len() as int); } }
                 self.rx_fin_received = true;
                 self.set_state(State::CloseWait);
             }
@@ -2465,6 +2790,8 @@ impl<'a> Socket<'a> {
             // if they also acknowledge our FIN.
             (State::FinWait1, TcpControl::Fin) => {
                 self.remote_seq_no += 1;
+                proof { if let Some(a) = self.remote_last_ack { // [N2]
+                    lemma_fin_rel(self.rwin_end(a), old(self).remote_seq_no.0, self.rx_buffer.spec_len() as int); } }
                 self.rx_fin_received = true;
                 if ack_of_fin {
                     self.set_state(State::TimeWait);
@@ -2479,6 +2806,8 @@ impl<'a> Socket<'a> {
             // FIN packets in FIN-WAIT-2 state change it to TIME-WAIT.
             (State::FinWait2, TcpControl::Fin) => {
                 self.remote_seq_no += 1;
+                proof { if let Some(a) = self.remote_last_ack { // [N2]
+                    lemma_fin_rel(self.rwin_end(a), old(self).remote_seq_no.0, self.rx_buffer.spec_len() as int); } }
                 self.rx_fin_received = true;
                 self.set_state(State::TimeWait);
                 self.timer.set_for_close(cx.now());
@@ -2503,6 +2832,7 @@ impl<'a> Socket<'a> {
                 } else if ack_len == 0 {
                     // Duplicate ACK; our FIN has not been acknowledged.
                     // Per RFC 9293 (3.10.7.4), send a challenge ACK.
+                    proof { self.lemma_wf_intro(); } // [N2]
                     return self.challenge_ack_reply(cx, ip_repr, repr);
                 }
                 // Partial ACK: fall through to advance SND.UNA normally.
@@ -2510,10 +2840,21 @@ impl<'a> Socket<'a> {
 
             _ => {
                 net_debug!("unexpected packet {}", repr);
+                proof { self.lemma_wf_intro(); } // [N2]
                 return None;
             }
         }
 
+        proof { // [N2] checkpoint: what the branches above leave of the receive side (one case split here, not at every later use)
+            assert(ctx_ok(cx) && self.rx_buffer == s1.rx_buffer && self.assembler == s1.assembler);
+            assert(payload@.len() > 0 ==> self.remote_last_ack == s1.remote_last_ack && self.remote_last_win == s1.remote_last_win
+                && self.remote_win_shift == s1.remote_win_shift
+                && (self.remote_seq_no == s1.remote_seq_no
+                    || (self.remote_seq_no.0 == wrap32(s1.remote_seq_no.0 + 1) && self.rx_fin_received && !s1.rx_fin_received)));
+            assert(payload@.len() > 0 ==> (self.remote_last_ack matches Some(a) ==>
+                self.rwin_rel(a) == d0 - (if self.rx_fin_received && !s1.rx_fin_received { 1int } else { 0int })));
+        }
+        proof { self.lemma_core_intro(); } // [N2]
         // Update remote state.
         self.remote_last_ts = Some(cx.now());
 
@@ -2580,6 +2921,7 @@ impl<'a> Socket<'a> {
                     }
 
                     // Notify of duplicate ACK
+                    proof { self.lemma_core_intro(); } // [N2]
                     let in_flight = self.flight_size();
                     self.congestion_controller.inner_mut().on_dup_ack(
                         cx.now(),
@@ -2599,6 +2941,7 @@ impl<'a> Socket<'a> {
 
                     // Notify of fresh ACK
                     self.rtte.on_ack(cx.now(), ack_number);
+                    proof { self.lemma_core_intro(); } // [N2]
                     let new_flight_size = self.flight_size().saturating_sub(ack_len);
                     self.congestion_controller.inner_mut().on_ack(
                         cx.now(),
@@ -2623,6 +2966,15 @@ impl<'a> Socket<'a> {
             }
         }
 
+        proof { // [N2] checkpoint: what the branches above leave of the receive side (one case split here, not at every later use)
+            assert(ctx_ok(cx) && self.rx_buffer == s1.rx_buffer && self.assembler == s1.assembler);
+            assert(payload@.len() > 0 ==> self.remote_last_ack == s1.remote_last_ack && self.remote_last_win == s1.remote_last_win
+                && self.remote_win_shift == s1.remote_win_shift
+                && (self.remote_seq_no == s1.remote_seq_no
+                    || (self.remote_seq_no.0 == wrap32(s1.remote_seq_no.0 + 1) && self.rx_fin_received && !s1.rx_fin_received)));
+            assert(payload@.len() > 0 ==> (self.remote_last_ack matches Some(a) ==>
+                self.rwin_rel(a) == d0 - (if self.rx_fin_received && !s1.rx_fin_received { 1int } else { 0int })));
+        }
         // update last remote tsval
         if let Some(timestamp) = repr.timestamp {
             self.last_remote_tsval = timestamp.tsval;
@@ -2661,8 +3013,18 @@ impl<'a> Socket<'a> {
             self.timer.set_for_idle(cx.now(), self.keep_alive);
         }
 
+        proof { // [N2] checkpoint: what the branches above leave of the receive side (one case split here, not at every later use)
+            assert(ctx_ok(cx) && self.rx_buffer == s1.rx_buffer && self.assembler == s1.assembler);
+            assert(payload@.len() > 0 ==> self.remote_last_ack == s1.remote_last_ack && self.remote_last_win == s1.remote_last_win
+                && self.remote_win_shift == s1.remote_win_shift
+                && (self.remote_seq_no == s1.remote_seq_no
+                    || (self.remote_seq_no.0 == wrap32(s1.remote_seq_no.0 + 1) && self.rx_fin_received && !s1.rx_fin_received)));
+            assert(payload@.len() > 0 ==> (self.remote_last_ack matches Some(a) ==>
+                self.rwin_rel(a) == d0 - (if self.rx_fin_received && !s1.rx_fin_received { 1int } else { 0int })));
+        }
         let payload_len = payload.len();
         if payload_len == 0 {
+            proof { self.lemma_wf_intro(); } // [N2]
             return None;
         }
 
@@ -2678,6 +3040,7 @@ impl<'a> Socket<'a> {
                 payload_len,
                 payload_offset
             );
+            proof { self.lemma_wf_intro(); } // [N2]
             return None;
         };
 
@@ -2697,7 +3060,11 @@ impl<'a> Socket<'a> {
                 contig_len,
                 self.rx_buffer.len() + contig_len
             );
+            let ghost len0 = self.rx_buffer.spec_len(); // [N2]
+            proof { self.rx_buffer.lemma_len_bound(); }
             self.rx_buffer.enqueue_unallocated(contig_len);
+            proof { if let Some(a) = self.remote_last_ack { // [N2]
+                lemma_rcv_advance(self.rwin_end(a), self.remote_seq_no.0, len0 as int, contig_len as int); } }
 
             // There's new data in rx_buffer, notify waiting task if any.
             #[cfg(feature = "async")]
@@ -2709,6 +3076,7 @@ impl<'a> Socket<'a> {
             tcp_trace!("assembler: {}", self.assembler);
         }
 
+        proof { self.lemma_core_intro(); } // [N2]
         // Handle delayed acks
         if let Some(ack_delay) = self.ack_delay { // [port, T3] let chain (edition 2021): `if a && let p = e` as nested `if`
             if self.ack_to_transmit() {
@@ -2740,8 +3108,10 @@ impl<'a> Socket<'a> {
             // This is fine because smoltcp assumes that it can always transmit zero or one
             // packets for every packet it receives.
             tcp_trace!("ACKing incoming segment");
+            proof { self.lemma_core_intro(); } // [N2]
             Some(self.ack_reply(ip_repr, repr))
         } else {
+            proof { self.lemma_wf_intro(); } // [N2]
             None
         }
     }
@@ -2843,7 +3213,7 @@ impl<'a> Socket<'a> {
     }
 
     fn ack_to_transmit(&self) -> bool
-        requires self.wf(), // [N2]
+        requires self.wf_core(), // [N2]
     {
         if let Some(remote_last_ack) = self.remote_last_ack {
             remote_last_ack < self.remote_seq_no + self.rx_buffer.len()
@@ -2863,7 +3233,7 @@ impl<'a> Socket<'a> {
     /// byte of new data. For details, see
     /// <https://elixir.bootlin.com/linux/v6.11.4/source/net/ipv4/tcp_input.c#L5747>.
     fn immediate_ack_to_transmit(&self) -> bool
-        requires self.wf(), // [N2]
+        requires self.wf_core(), // [N2]
     {
         if let Some(remote_last_ack) = self.remote_last_ack {
             remote_last_ack + self.remote_mss < self.remote_seq_no + self.rx_buffer.len()
