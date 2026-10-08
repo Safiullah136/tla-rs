@@ -5330,23 +5330,29 @@ where
     where
         I: Iterator<Item = &'a KadPeer> + Clone,
     {
-        self.discovered_k3(query_id, source, peers.collect())
+        let peers: Vec<&KadPeer> = peers.collect();
+        let candidates = peers.len(); // [fix, KAD-16] all of them
+        self.discovered_k3(query_id, source, peers, candidates)
     }
 
     /// [port, K3-5, T13-shell] The body of `discovered` over the reported peers, collected. [T3] The filtered iterator,
     /// walked twice (the addresses, then `on_success`), becomes one loop that files the addresses and collects the
-    /// other peers, in the same order.
-    fn discovered_k3(&mut self, query_id: &QueryId, source: &PeerId, peers: Vec<&KadPeer>)
+    /// other peers, in the same order. [fix, KAD-16] Only the first `candidates` peers become lookup candidates; the
+    /// addresses of all are filed, so a GET_PROVIDERS reply's providers stay dialable while the query runs.
+    fn discovered_k3(&mut self, query_id: &QueryId, source: &PeerId, peers: Vec<&KadPeer>, candidates: usize)
         requires
             old(self).queries.wf(),
             old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
+            candidates <= peers@.len(), // [fix, KAD-16]
         ensures
             *self == (Behaviour { queries: self.queries, ..*old(self) }),
-            Self::learnt(old(self).queries, self.queries, *query_id, *source, reported(peers@, old(self).local_peer_id)),
+            Self::learnt(old(self).queries, self.queries, *query_id, *source,
+                reported(peers@.take(candidates as int), old(self).local_peer_id)), // [fix, KAD-16] the candidates
     {
         let local_id = self.kbuckets.local_key().preimage();
         let ghost me = self.local_peer_id;
         let ghost p0 = self.queries;
+        let ghost pc = peers@.take(candidates as int); // [fix, KAD-16]
         proof { p0.lemma_wf_ids(); }
         if let Some(query) = self.queries.get_mut(query_id) {
             crate::ports::kad::shims::tracing::trace!(peer=%source, query=?query_id, "Request to peer in query succeeded");
@@ -5355,10 +5361,11 @@ where
             let mut i: usize = 0;
             while i < peers.len()
                 invariant
-                    i <= peers@.len(), *local_id == me,
+                    i <= peers@.len(), *local_id == me, candidates <= peers@.len(), pc == peers@.take(candidates as int),
                     query.peers.peer_iter == q0.peers.peer_iter, query.info == q0.info, query.id == q0.id,
                     forall|x: spec::PeerId| #[trigger] ranks(others@).contains(x)
-                        <==> exists|j: int| 0 <= j < i && #[trigger] peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me,
+                        <==> exists|j: int| 0 <= j < i && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                            && peers@[j].node_id != me,
                 decreases peers@.len() - i,
             {
                 let peer = peers[i];
@@ -5372,35 +5379,54 @@ where
                     // [port, K3-5, T9-call] `peer.multiaddrs.iter().cloned().collect()` and the map's `insert` -> forwards
                     let addrs = crate::ports::kad::shims::std_specs::addrs_collect_k3(&peer.multiaddrs);
                     crate::ports::kad::shims::std_specs::addrs_insert_k3(&mut query.peers.addresses, peer.node_id, addrs);
-                    let ghost o0 = others@;
-                    others.push(peer.node_id);
-                    proof {
-                        broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective;
-                        let r0 = ranks(o0);
-                        let r1 = ranks(others@);
-                        assert(r1 =~= r0.push(peer_rank(peer.node_id)));
-                        assert(peers@[i as int].node_id != me);
-                        assert forall|x: spec::PeerId| #[trigger] r1.contains(x)
-                            <==> exists|j: int| 0 <= j < i + 1 && #[trigger] peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me by {
-                            if r1.contains(x) {
-                                let k = choose|k: int| 0 <= k < r1.len() && r1[k] == x;
-                                if k < r0.len() {
-                                    assert(r0[k] == x);
-                                    assert(r0.contains(x));
-                                    let j = choose|j: int| 0 <= j < i && #[trigger] peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me;
-                                    assert(0 <= j < i + 1 && peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me);
-                                } else {
-                                    assert(peer_rank(peers@[i as int].node_id) == x);
+                    if i < candidates { // [fix, KAD-16] a candidate
+                        let ghost o0 = others@;
+                        others.push(peer.node_id);
+                        proof {
+                            broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective;
+                            let r0 = ranks(o0);
+                            let r1 = ranks(others@);
+                            assert(r1 =~= r0.push(peer_rank(peer.node_id)));
+                            assert(peers@[i as int].node_id != me);
+                            assert forall|x: spec::PeerId| #[trigger] r1.contains(x)
+                                <==> exists|j: int| 0 <= j < i + 1 && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                    && peers@[j].node_id != me by {
+                                if r1.contains(x) {
+                                    let k = choose|k: int| 0 <= k < r1.len() && r1[k] == x;
+                                    if k < r0.len() {
+                                        assert(r0[k] == x);
+                                        assert(r0.contains(x));
+                                        let j = choose|j: int| 0 <= j < i && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                            && peers@[j].node_id != me;
+                                        assert(0 <= j < i + 1 && j < candidates && peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me);
+                                    } else {
+                                        assert(peer_rank(peers@[i as int].node_id) == x);
+                                    }
+                                }
+                                if exists|j: int| 0 <= j < i + 1 && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                    && peers@[j].node_id != me {
+                                    let j = choose|j: int| 0 <= j < i + 1 && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                        && peers@[j].node_id != me;
+                                    if j < i {
+                                        assert(r0.contains(x));
+                                        let k = choose|k: int| 0 <= k < r0.len() && r0[k] == x;
+                                        assert(r1[k] == x);
+                                    } else {
+                                        assert(r1[r0.len() as int] == x);
+                                    }
                                 }
                             }
-                            if exists|j: int| 0 <= j < i + 1 && #[trigger] peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me {
-                                let j = choose|j: int| 0 <= j < i + 1 && #[trigger] peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me;
-                                if j < i {
-                                    assert(r0.contains(x));
-                                    let k = choose|k: int| 0 <= k < r0.len() && r0[k] == x;
-                                    assert(r1[k] == x);
-                                } else {
-                                    assert(r1[r0.len() as int] == x);
+                        }
+                    } else {
+                        proof { // [fix, KAD-16] past the candidates: the address only
+                            assert forall|x: spec::PeerId| #[trigger] ranks(others@).contains(x)
+                                <==> exists|j: int| 0 <= j < i + 1 && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                    && peers@[j].node_id != me by {
+                                if exists|j: int| 0 <= j < i + 1 && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                    && peers@[j].node_id != me {
+                                    let j = choose|j: int| 0 <= j < i + 1 && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                        && peers@[j].node_id != me;
+                                    assert(j < i);
                                 }
                             }
                         }
@@ -5410,9 +5436,12 @@ where
                         broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective;
                         assert(peers@[i as int].node_id == me);
                         assert forall|x: spec::PeerId| #[trigger] ranks(others@).contains(x)
-                            <==> exists|j: int| 0 <= j < i + 1 && #[trigger] peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me by {
-                            if exists|j: int| 0 <= j < i + 1 && #[trigger] peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me {
-                                let j = choose|j: int| 0 <= j < i + 1 && #[trigger] peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me;
+                            <==> exists|j: int| 0 <= j < i + 1 && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                && peers@[j].node_id != me by {
+                            if exists|j: int| 0 <= j < i + 1 && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                && peers@[j].node_id != me {
+                                let j = choose|j: int| 0 <= j < i + 1 && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                                    && peers@[j].node_id != me;
                                 assert(j < i);
                             }
                         }
@@ -5423,7 +5452,20 @@ where
             let ghost cl = ranks(others@);
             proof {
                 query.lemma_iter_frame(&q0);
-                lemma_reported(peers@, me, cl);
+                assert forall|x: spec::PeerId| #[trigger] cl.contains(x)
+                    <==> exists|j: int| 0 <= j < pc.len() && #[trigger] peer_rank(pc[j].node_id) == x && pc[j].node_id != me by {
+                    if cl.contains(x) {
+                        let j = choose|j: int| 0 <= j < i && j < candidates && #[trigger] peer_rank(peers@[j].node_id) == x
+                            && peers@[j].node_id != me;
+                        assert(pc[j] == peers@[j]);
+                    }
+                    if exists|j: int| 0 <= j < pc.len() && #[trigger] peer_rank(pc[j].node_id) == x && pc[j].node_id != me {
+                        let j = choose|j: int| 0 <= j < pc.len() && #[trigger] peer_rank(pc[j].node_id) == x && pc[j].node_id != me;
+                        assert(pc[j] == peers@[j]);
+                        assert(0 <= j < i && j < candidates && peer_rank(peers@[j].node_id) == x && peers@[j].node_id != me);
+                    }
+                }
+                lemma_reported(pc, me, cl);
             }
             // [port, K3-5, T13-shell] `query.on_success(source, others_iter.map(|kp| kp.node_id))` -> over the collected peers
             let ghost cl2 = others@.map_values(|p: PeerId| peer_rank(p)); // [port, K7-2, I]
@@ -5432,9 +5474,9 @@ where
             proof { // [port, K7-2] the paths: the spec's `learn_paths`
                 assert(cl2 == cl);
                 let rk = peer_rank(*source);
-                lemma_success_paths(qp, *query, rk, cl, reported(peers@, me));
+                lemma_success_paths(qp, *query, rk, cl, reported(pc, me));
                 let aw = crate::ports::kad::query::takes(qp, rk);
-                lemma_learnt_transfer(qp, q0, *query, *query, rk, reported(peers@, me), aw);
+                lemma_learnt_transfer(qp, q0, *query, *query, rk, reported(pc, me), aw);
             }
         }
     }
@@ -7435,12 +7477,12 @@ where
         cs: Set<spec::PeerId>, rs: Seq<spec::PeerId>) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
         requires
             b0.inv(), Self::responded(b0.queries, p1, qid, src, cs), cs == rs.to_set().remove(b0.gid()),
-            // the peers the code learnt from: a reply's closer peers, and a GET_PROVIDERS reply's providers after them
+            // the peers the code learnt from: a reply's closer peers ([fix, KAD-16] a GET_PROVIDERS reply's too, not its
+            // providers)
             match body {
                 spec::Body::FindNodeResp { closer } => rs == closer,
                 spec::Body::GetValueResp { closer, .. } => rs == closer,
-                spec::Body::GetProvidersResp { providers, closer } => closer.len() <= rs.len()
-                    && rs.take(closer.len() as int) == closer && rs.skip(closer.len() as int).to_set() == providers,
+                spec::Body::GetProvidersResp { closer, .. } => rs == closer,
                 _ => rs.len() == 0,
             },
         ensures
@@ -7506,27 +7548,10 @@ where
                 spec::Body::FindNodeResp { closer } => closer,
                 _ => Seq::empty(),
             };
-            // the response matches its request (KG28, KAD-01: failure-log #27, #28); a GET_PROVIDERS reply's providers are
-            // among its closer peers (KG29, KAD-16: failure-log #29)
+            // the response matches its request (KG28, KAD-01: failure-log #27, #28); the peers learnt are the reply's closer
+            // peers ([fix, KAD-16] a GET_PROVIDERS reply's providers no longer among them)
             assert(spec::request_matches(req.kind, pkt.body));
             match pkt.body {
-                spec::Body::GetProvidersResp { providers, .. } => {
-                    let pv = rs.skip(closer.len() as int);
-                    assert(rs =~= rs.take(closer.len() as int) + pv);
-                    assert forall|x: spec::PeerId| #[trigger] rs.to_set().remove(id).contains(x)
-                        <==> closer.to_set().remove(id).contains(x) by {
-                        if rs.to_set().contains(x) && x != id {
-                            let k = choose|k: int| 0 <= k < rs.len() && rs[k] == x;
-                            if k >= closer.len() { assert(pv[k - closer.len()] == x); assert(providers.contains(x)); }
-                            else { assert(closer[k] == x); }
-                        }
-                        if closer.to_set().contains(x) {
-                            let k = choose|k: int| 0 <= k < closer.len() && closer[k] == x;
-                            assert(rs[k] == x);
-                        }
-                    }
-                    assert(rs.to_set().remove(id) =~= closer.to_set().remove(id));
-                },
                 spec::Body::PutValueResp { .. } => { assert(false); }, // a PUT_VALUE echo answers no lookup request
                 _ => { assert(rs =~= closer); },
             }
@@ -7969,8 +7994,7 @@ where
             match body {
                 spec::Body::FindNodeResp { closer } => rs == closer,
                 spec::Body::GetValueResp { closer, .. } => rs == closer,
-                spec::Body::GetProvidersResp { providers, closer } => closer.len() <= rs.len()
-                    && rs.take(closer.len() as int) == closer && rs.skip(closer.len() as int).to_set() == providers,
+                spec::Body::GetProvidersResp { closer, .. } => rs == closer, // [fix, KAD-16]
                 _ => rs.len() == 0,
             },
         ensures
@@ -8111,7 +8135,9 @@ where
                 let peers = crate::ports::kad::shims::std_specs::refs_k3(&closer_peers);
                 let ghost peers_v = peers@;
                 let ghost cs = reported(peers@, self.local_peer_id);
-                self.discovered_k3(&query_id, &source, peers);
+                let candidates = peers.len(); // [fix, KAD-16] all of them
+                self.discovered_k3(&query_id, &source, peers, candidates);
+                proof { assert(peers_v.take(candidates as int) =~= peers_v); }
                 // [port, K3-5, I] one segment: `RecvResponse` (FIND_NODE)
                 let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
                 proof { Self::lemma_learnt_responded(b0.queries, b0.queries, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
@@ -8193,8 +8219,11 @@ where
                 // [port, K3-5, T9-call] `closer_peers.iter().chain(provider_peers.iter())` -> the references, collected
                 let peers = crate::ports::kad::shims::std_specs::refs_chain_k3(&closer_peers, &provider_peers);
                 let ghost peers_v = peers@;
-                let ghost cs = reported(peers@, self.local_peer_id);
-                self.discovered_k3(&query_id, &source, peers);
+                // [fix, KAD-16] only the closer peers become lookup candidates (upstream: the providers too); the providers'
+                // addresses are still filed in the query, so they can be dialed while it runs
+                let candidates = closer_peers.len();
+                let ghost cs = reported(peers@.take(candidates as int), self.local_peer_id);
+                self.discovered_k3(&query_id, &source, peers, candidates);
                 let ghost p_mid = self.queries; // [port, K3-5, I]
                 proof { Self::lemma_learnt_responded(b0.queries, b0.queries, p_mid, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
                 if let Some(query) = self.queries.get_mut(&query_id) {
@@ -8237,15 +8266,16 @@ where
                     assert(Self::info_changed(p_mid, self.queries, query_id));
                     Self::lemma_info_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@);
                 }
-                proof {
-                    lemma_reported_refs(peers_v, closer_peers@, self.local_peer_id, provider_peers@);
-                    let pv = provider_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
-                    assert((closer + pv).take(closer.len() as int) =~= closer);
-                    assert((closer + pv).skip(closer.len() as int) =~= pv);
+                proof { // [fix, KAD-16] the peers learnt are the closer peers
+                    let pc = peers_v.take(candidates as int);
+                    assert forall|i: int| 0 <= i < closer_peers@.len() implies *(#[trigger] pc[i]) == closer_peers@[i] by {
+                        assert(pc[i] == peers_v[i]);
+                    }
+                    lemma_reported_refs(pc, closer_peers@, self.local_peer_id, Seq::empty());
+                    assert(closer + Seq::<KadPeer>::empty().map_values(|p: KadPeer| peer_rank(p.node_id)) =~= closer);
                 }
                 self.log_response(Ghost(b0), Ghost(query_id), Ghost(source),
-                    Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(None), Ghost(cs),
-                    Ghost(closer + provider_peers@.map_values(|p: KadPeer| peer_rank(p.node_id))));
+                    Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(None), Ghost(cs), Ghost(closer));
             }
             HandlerEvent::QueryError { query_id, error } => {
                 crate::ports::kad::shims::tracing::debug!(
@@ -8432,7 +8462,9 @@ where
                 let ghost peers_v = peers@;
                 let ghost cs = reported(peers@, self.local_peer_id);
                 proof { Self::lemma_info_changed_wf(b0.queries, p_mid, query_id, b0.gqueries@, b0.gcfg@); }
-                self.discovered_k3(&query_id, &source, peers);
+                let candidates = peers.len(); // [fix, KAD-16] all of them
+                self.discovered_k3(&query_id, &source, peers, candidates);
+                proof { assert(peers_v.take(candidates as int) =~= peers_v); }
                 // [port, K3-5, I] one segment: `RecvResponse` (GET_VALUE)
                 let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
                 proof { Self::lemma_learnt_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@); }

@@ -1779,3 +1779,56 @@ fn put_record_to_counts_distinct_destinations() {
         Poll::Pending
     }))
 }
+
+// [fix, KAD-16] a regression test: a GET_PROVIDERS reply's providers are reported to the application, not taken as
+// lookup candidates. X knows only Y; Y holds a provider record naming P and no closer peer. Before the fix X also
+// sent P a GET_PROVIDERS request.
+#[test]
+fn providers_are_not_lookup_candidates() {
+    let (_ax, mut x) = build_node();
+    let (ay, mut y) = build_node();
+    let (ap, p) = build_node();
+    let (yid, pid) = (*y.local_peer_id(), *p.local_peer_id());
+    let key = Key::new(&b"providers-not-candidates".to_vec());
+    y.behaviour_mut()
+        .store
+        .add_provider(ProviderRecord::new(key.clone(), pid, vec![ap]))
+        .unwrap();
+    x.behaviour_mut().add_address(&yid, ay);
+    let qid = x.behaviour_mut().get_providers(key);
+
+    let rt = Runtime::new().unwrap();
+    let mut swarms = vec![x, y, p];
+    let (mut found, mut p_asked) = (false, false);
+    let (found, p_asked) = rt.block_on(poll_fn(move |ctx| {
+        for (i, swarm) in swarms.iter_mut().enumerate() {
+            loop {
+                match swarm.poll_next_unpin(ctx) {
+                    Poll::Ready(Some(SwarmEvent::Behaviour(Event::OutboundQueryProgressed {
+                        id,
+                        result: QueryResult::GetProviders(res),
+                        step,
+                        ..
+                    }))) if i == 0 && id == qid => {
+                        if let Ok(GetProvidersOk::FoundProviders { providers, .. }) = res {
+                            found |= providers.contains(&pid);
+                        }
+                        if step.last {
+                            return Poll::Ready((found, p_asked));
+                        }
+                    }
+                    Poll::Ready(Some(SwarmEvent::Behaviour(Event::InboundRequest {
+                        request: InboundRequest::GetProvider { .. },
+                    }))) if i == 2 => p_asked = true,
+                    // Ignore any other event.
+                    Poll::Ready(Some(_)) => (),
+                    e @ Poll::Ready(_) => panic!("Unexpected return value: {e:?}"),
+                    Poll::Pending => break,
+                }
+            }
+        }
+        Poll::Pending
+    }));
+    assert!(found, "Y's reply reports P as a provider");
+    assert!(!p_asked, "P, a provider and no closer peer, is not a lookup candidate");
+}

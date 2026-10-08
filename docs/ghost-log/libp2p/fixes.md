@@ -56,7 +56,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-06 (KG13) | 44911f55 | `behaviour.rs` `record_received`: the stored deadline is the earlier of the received one and the local TTL's, `None` meaning "no deadline" (1 site); a regression test | the gate `record_ttl is Some` deleted (from `inv`, four `requires`, `with_config`'s `Config::kg13`); `lemma_publish_guard` admits a record stored with no deadline; no new lemma | [fix-kad06.txt](evidence/fix-kad06.txt) |
 | KAD-08 (KG15) | 3db08869 | `kbucket.rs` `ClosestBucketsIter::next`: reaching bucket 0 (from `Start` or the zoom-in) goes straight to zooming out (2 sites, the first cut's hunk); a regression test | `view::axiom_no_unit_distance` deleted; the schedule `sched` names bucket 0 once (`mid0`); `lemma_sched_repeats` -> `lemma_sched_distinct`; the iterator yields distinct buckets with no exception; `lemma_walk_ok` and `lemma_code_reply` drop "bucket 0 is empty" | [fix-kad08.txt](evidence/fix-kad08.txt) |
 | KAD-03 (KG21) | 3bc04227 | `behaviour.rs` `put_record_to`: the destinations are collected and repeats dropped (first occurrence kept, the caller's order) before the quorum is evaluated and the query built; a regression test | `put_record_to`'s `requires` "the destinations are distinct" deleted; a loop invariant proves the list it builds is duplicate-free with the same peers | [fix-kad03.txt](evidence/fix-kad03.txt) |
-| KAD-05 (KG25) | (this commit) | `protocol.rs` `record_to_proto`: the seconds left are rounded up and saturate at `u32::MAX` (1 site); a regression test | `transport::axiom_encoded_with_lifetime` (a timing assumption) becomes `lemma_encoded_with_lifetime`; `proto_ttl`, the trusted description of what `record_to_proto` writes, follows the code; `lemma_proto_ttl_le` reproved; new trusted facts: a second is a positive number of ticks (`view::axiom_ticks_per_sec_pos`, KG3) and `Duration::subsec_nanos` is below a second (std) | [fix-kad05.txt](evidence/fix-kad05.txt) |
+| KAD-05 (KG25) | 60397a2a | `protocol.rs` `record_to_proto`: the seconds left are rounded up and saturate at `u32::MAX` (1 site); a regression test | `transport::axiom_encoded_with_lifetime` (a timing assumption) becomes `lemma_encoded_with_lifetime`; `proto_ttl`, the trusted description of what `record_to_proto` writes, follows the code; `lemma_proto_ttl_le` reproved; new trusted facts: a second is a positive number of ticks (`view::axiom_ticks_per_sec_pos`, KG3) and `Duration::subsec_nanos` is below a second (std) | [fix-kad05.txt](evidence/fix-kad05.txt) |
+| KAD-16 (KG29) | (this commit) | `behaviour.rs`: the `GetProvidersRes` arm makes only the reply's closer peers lookup candidates; the providers' addresses are still filed in the query (`discovered_k3` takes how many leading peers are candidates; the other arms pass all); a regression test | KG29's half of `transport::axiom_response_gate` deleted; `log_response` / `lemma_response` take the closer peers as the peers learnt, as for the other replies, and the providers' subset proof is gone | [fix-kad16.txt](evidence/fix-kad16.txt) |
 
 ## 4. How each fix was made
 
@@ -337,3 +338,55 @@ Result: 748 items, 0 errors, no automatically chosen triggers. The KG25 row is g
 - The finding's two witnesses (`RECORD_WIRE`, `--records`) now print `subsecond: ttl=1 finite=true` and
   `large: ttl=4294967295`, where upstream prints `ttl=0 finite=false` and `ttl=8`.
 - The lifecycle differential is the same as after KAD-03: no trace encodes a record.
+
+### KAD-16 (KG29): a provider becomes a lookup candidate
+
+**The bug.** A GET_PROVIDERS lookup asks peers for the providers of a key; each reply carries providers and closer
+peers. The behaviour passes both lists to `discovered`, which does two things with each peer: it files the peer's
+addresses in the query (the address book `handle_pending_outbound_connection` reads while the query runs), and it
+hands the peer to the lookup as a candidate. So a provider, which can be anywhere in the keyspace, is contacted by
+the lookup and can end up among the peers it converges on.
+
+**Where it came from.** Before [#1097](https://github.com/libp2p/rust-libp2p/pull/1097) ("Fix self-dialing in
+Kademlia", 2019) the arm gave the query only the closer peers (`inject_rpc_result(closer_peers)`) and reported the
+providers in a separate event. #1097 folded both into one `discovered(closer ∪ providers)` call, to filter the node
+itself out in one place, and from then on the providers were candidates too. Nothing in that PR asks for it.
+
+**The code** (`behaviour.rs`, the `GetProvidersRes` arm and `discovered_k3`):
+
+```rust
+// the arm: before   self.discovered(&query_id, &source, closer_peers.iter().chain(provider_peers.iter()));
+//          after    the same peers, with the number of leading ones that are candidates:
+let candidates = closer_peers.len();
+self.discovered_k3(&query_id, &source, peers, candidates);
+
+// discovered_k3, in the loop over the peers (the node itself skipped, as before):
+file the peer's addresses in the query;           // every peer, as upstream does
+if i < candidates { others.push(peer.node_id); }  // only these go to `on_success`
+```
+
+The FIND_NODE and GET_VALUE arms pass all their peers as candidates, so nothing changes for them. The providers'
+addresses stay in the query's address book, so an application that dials a provider while the query runs still
+finds them there; the fix does not undo that part of #1097.
+
+**The proof.** The gate was the second half of `transport::axiom_response_gate`: a GET_PROVIDERS reply's providers
+are among its closer peers (or are the node). The proof needed it because the code learnt providers and the spec's
+`RecvResponse` learns the closer peers only. It is deleted; the first half (KG28, KAD-01) stays. The changes:
+1. `discovered_k3` takes the number of candidates and ensures the query learnt exactly the first `candidates` peers.
+   Its loop invariant counts only those.
+2. `log_response` and `lemma_response` take, for a GET_PROVIDERS reply, the closer peers as the peers learnt, as
+   for FIND_NODE and GET_VALUE replies. The subset argument over the providers is gone.
+3. The three reply arms pass their candidates; the GET_PROVIDERS arm relates the first `closer_peers.len()` peers to
+   the reply's closer peers (`lemma_reported_refs`).
+
+The spec is unchanged. Result: 748 items, 0 errors, no automatically chosen triggers. The KG29 row is gone.
+
+**The checks.**
+- A regression test (`providers_are_not_lookup_candidates`, in the port's behaviour tests): X knows only Y; Y holds
+  a provider record naming P and has no closer peer; X looks up the key's providers. X must report P as a provider
+  and must not send P a request. On unmodified upstream the test fails: P receives a GET_PROVIDERS request. On the
+  fixed port it passes (also in 5 repeated runs).
+- Upstream's suite passes with the six regression tests (79 + 4).
+- The finding's witness (`kad16`, `k3_witnesses/run.sh`) now prints `p_sent_get_providers=false` where upstream
+  prints `true`.
+- The first cut's witnesses and the lifecycle differential are the same as after KAD-05; neither reaches this arm.

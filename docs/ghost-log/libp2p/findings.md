@@ -628,7 +628,12 @@ obligation first and the witness second, in the order they happened.
   ([evidence/kad-14-15-16-witness.txt](evidence/kad-14-15-16-witness.txt)): X looks up the providers of a key; Y's reply names provider P, which is not among its closer
   peers; X then sends P a GET_PROVIDERS request (`p_sent_get_providers=true`). Without the provider record at Y,
   P is never contacted.
-- **Prior record.** Not checked yet.
+- **Prior record (checked 2026-10-08).** Introduced by [#1097](https://github.com/libp2p/rust-libp2p/pull/1097)
+  ("Fix self-dialing in Kademlia", 2019): before it, the arm gave the query only the closer peers; #1097 folded closer
+  peers and providers into one `discovered` call. No issue or PR about providers as candidates was found.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-08).** Only the closer peers are candidates (the providers'
+  addresses are still filed), KG29's axiom is gone, and a regression test that fails on upstream passes
+  ([fixes.md](fixes.md) §4, [evidence/fix-kad16.txt](evidence/fix-kad16.txt)).
 - **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
   2026-10-07).
 

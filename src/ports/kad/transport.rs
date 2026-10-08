@@ -161,13 +161,11 @@ pub proof fn axiom_phase_reply_gate(v: crate::protocol::Kademlia::node::Node, se
 /// answers (pending or not): a reply of the request's kind, a GET_VALUE reply's record for the requested key, a PUT_VALUE echo of the
 /// requested key and value (`request_matches`). The code does not check this (`process_kad_response`: "TODO: must
 /// check that the response corresponds to the request").
-/// Trusted (KG29, KAD-16; failure-log #29): a GET_PROVIDERS reply's providers are among its closer peers or are this
-/// node (the code learns the providers as lookup candidates, the spec learns the closer peers only).
+/// ([fix, KAD-16] Its second half, KG29, is gone: a GET_PROVIDERS reply's providers were assumed among its closer peers
+/// because the code learnt them as lookup candidates; it now learns the closer peers only.)
 pub proof fn axiom_response_gate(v: crate::protocol::Kademlia::node::Node, pkt: spec::Packet)
     ensures
         v.issued.contains_key(pkt.rpc.seq) ==> spec::request_matches(v.issued[pkt.rpc.seq].kind, pkt.body),
-        pkt.body matches spec::Body::GetProvidersResp { providers, closer }
-            ==> providers.subset_of(closer.to_set().insert(v.id)),
 { admit(); }
 
 /// [K3-5] Gate of a code violation (KG27, KAD-17): a peer that confirms the protocol on a connection the node dialed
