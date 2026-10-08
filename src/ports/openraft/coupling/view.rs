@@ -1299,6 +1299,37 @@ impl Engine {
         Engine::lemma_wire_ok_frame(pre, post);
     }
 
+    /// [O4-7] `initialize` is a stutter of the view (§1): the vote moves from a term-0 ballot to the committed term-0
+    /// ballot of this node (both read as term 0), and the log gains the initialization entry at index 0 (outside the
+    /// view); the ghost state, the io and the commit are kept.
+    pub(crate) proof fn lemma_inv_initialize(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            pre.leader is None,
+            pre.state.vote.data.leader_id.term == 0,
+            pre.state.log_ids.last_spec() is None,
+            pre.state.io_state.log_progress.accepted is None,   // K2: a fresh store
+            post.wf(),
+            post.config == pre.config, post.leader is None, post.candidate == pre.candidate, post.output == post.output,
+            post.state.gs == pre.state.gs,
+            post.state.snapshot_meta == pre.state.snapshot_meta, post.state.purge_upto == pre.state.purge_upto,
+            post.state.io_state == pre.state.io_state,
+            post.state.vote.data.leader_id.term == 0, post.state.vote.data.leader_id.node_id == pre.config.id,
+            post.state.log_ids.purged == pre.state.log_ids.purged,
+            post.state.log_ids.last_spec() == Some(LogId { leader_id: post.state.vote.data.leader_id, index: 0u64 }),
+            post.state.log_ids.at_view(0) == Some(LogId { leader_id: post.state.vote.data.leader_id, index: 0u64 }),
+            out_frame(pre.output, post.output),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(RaftState::wf);
+        assert(post.state.term_view() == 0 && pre.state.term_view() == 0);
+        assert(post.alpha() == pre.alpha());
+        Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), post.state.glog(), pre.state.gc());
+    }
+
     /// [O4-6] The server state is no part of the invariant.
     pub(crate) proof fn lemma_inv_server_state(pre: Engine, post: Engine)
         requires

@@ -280,7 +280,7 @@ impl RaftState
     }
 
     pub(crate) fn is_initialized(&self) -> (r: bool)
-        ensures !r ==> self.log_ids.last_spec() is None,
+        ensures !r ==> self.log_ids.last_spec() is None, !r ==> self.vote.data.leader_id.term == 0,   // [O4-7]
     {
         // initialize() writes a membership config log entry.
         // If there are logs, it is already initialized.

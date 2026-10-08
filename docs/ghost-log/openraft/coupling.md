@@ -990,6 +990,13 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   rest wants an invariant "the snapshot cursor is at most the commit", whose frames (`io_state.snapshot`) are not
   stated at about fifteen coupling lemmas yet. 961 verified.
 
+- **`initialize` keeps the invariant (2026-10-08).** It requires and ensures `inv`: the vote moves from a term-0
+  ballot to this node's committed term-0 ballot and the log gains the initialization entry at index 0, both outside
+  the view (§1), so it is a stutter (`lemma_inv_initialize`). `is_initialized` and `check_initialize` now state the
+  vote half of openraft's own check (a fresh node's vote is at term 0); the batch is named for the proof (T3). With
+  it every Engine entry point and carrier method requires and ensures `inv` (the two `ensure_*_leader_handler`
+  checks leave the Engine unchanged), which is O4's exit (roadmap §4). 962 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that

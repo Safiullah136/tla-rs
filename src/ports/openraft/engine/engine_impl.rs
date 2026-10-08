@@ -249,14 +249,15 @@ impl Engine
     ///
     /// [precondition]: crate::ports::openraft::docs::cluster_control::cluster_formation#preconditions-for-initialization
     pub(crate) fn initialize(&mut self, membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) -> Result<(), InitializeError>
-        requires self.wf(), self.state.has_room(), self.leader is None, self.state.io_state.log_progress.accepted is None, (*self.state.membership_state.effective).log_id is None,   // [K2] one node initializes, before any leader, on a fresh store (no accepted io, no membership entry)
+        requires self.inv(), self.state.has_room(), self.leader is None, self.state.io_state.log_progress.accepted is None, (*self.state.membership_state.effective).log_id is None,   // [K2] one node initializes, before any leader, on a fresh store (no accepted io, no membership entry)
             self.state.io_state.cluster_committed.value is None,   // [O4-4 (d), K2] nor a cluster commit
-        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),   // [O4-7] a stutter of the view (coupling.md §1): the term-0 ballot and index 0 are outside it
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         self.check_initialize()?;
 
         self.check_members_contain_me(&membership)?;
+        let ghost pre_i = *self;   // [O4-7]
 
         // FollowingHandler requires vote to be committed.
         let leader_id = LeaderIdOf::new(TermOf::default(), self.config.id.clone());
@@ -269,7 +270,20 @@ impl Engine
         let entry = <C as crate::ports::openraft::RaftTypeConfig>::Entry::new(log_id, payload);
         proof { assert(self.state.wf()) by { reveal(RaftState::wf); } }   // [O3] a fresh node: no accepted io, no log
         let leader_vote = self.following_leader_vote();
-        FollowingHandler::do_append_entries(&leader_vote, &mut self.config, &mut self.state, &mut self.output, vec![entry]);
+        let entries = vec![entry];   // [O4-7, T3] the batch named for the proof
+        let ghost es = entries@;   // [O4-7]
+        FollowingHandler::do_append_entries(&leader_vote, &mut self.config, &mut self.state, &mut self.output, entries);
+        proof {   // [O4-7] a stutter of the view
+            assert(es.len() == 1 && es[0] == entry);
+            assert(es.map_values(|e: <C as crate::ports::openraft::RaftTypeConfig>::Entry| e.log_id)[0] == log_id);
+            reveal(crate::ports::openraft::coupling::view::consecutive_after);
+            assert(crate::ports::openraft::coupling::view::consecutive_after(pre_i.state.log_ids, es.map_values(|e: <C as crate::ports::openraft::RaftTypeConfig>::Entry| e.log_id)));
+            reveal(crate::ports::openraft::coupling::view::extended_view);
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+            assert(pre_i.candidate is None);   // `roles_ok`: a candidate is above term 0
+            assert(self.state.wf()) by { reveal(RaftState::wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
+            Engine::lemma_inv_initialize(pre_i, *self);
+        }
 
         Ok(())
     }
@@ -1213,7 +1227,7 @@ impl Engine
     /// It is allowed to initialize only when `last_log_id.is_none()` and `vote==(term=0,
     /// node_id=0)`. See: [Conditions for initialization](https://databendlabs.github.io/openraft/cluster-formation.html#conditions-for-initialization)
     fn check_initialize(&self) -> (r: Result<(), NotAllowed>)
-        ensures r is Ok ==> self.state.log_ids.last_spec() is None,
+        ensures r is Ok ==> self.state.log_ids.last_spec() is None, r is Ok ==> self.state.vote.data.leader_id.term == 0,   // [O4-7] a fresh node: no log, the vote at term 0
     {
         if !self.state.is_initialized() {
             return Ok(());
