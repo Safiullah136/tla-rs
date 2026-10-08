@@ -613,7 +613,17 @@ fn record_to_proto(record: Record) -> proto::Record {
             .map(|t| {
                 let now = Instant::now();
                 if t > now {
-                    (t - now).as_secs() as u32
+                    // [fix, KAD-05] whole seconds rounded up and saturated at `u32::MAX`, so a record with time left is
+                    // never written with 0, "does not expire" (upstream: `(t - now).as_secs() as u32`, floored and wrapped)
+                    let left = t - now;
+                    let secs = left.as_secs();
+                    if secs >= u32::MAX as u64 {
+                        u32::MAX
+                    } else if left.subsec_nanos() > 0 {
+                        secs as u32 + 1
+                    } else {
+                        secs as u32
+                    }
                 } else {
                     1 // because 0 means "does not expire"
                 }
@@ -643,6 +653,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [fix, KAD-05] a regression test: a record with time left is written with a positive TTL. Under a second left
+    // used to floor to 0, "does not expire"; more than `u32::MAX` seconds used to wrap.
+    #[test]
+    fn record_ttl_keeps_a_finite_lifetime() {
+        let mut record = Record::new(record::Key::new(&b"ttl"), vec![1]);
+        record.expires = Some(Instant::now() + Duration::from_millis(800));
+        assert_eq!(record_to_proto(record.clone()).ttl, 1);
+        record.expires = Some(Instant::now() + Duration::from_secs(u32::MAX as u64 + 8));
+        assert_eq!(record_to_proto(record.clone()).ttl, u32::MAX);
+        record.expires = None;
+        assert_eq!(record_to_proto(record).ttl, 0);
+    }
 
     #[test]
     fn append_p2p() {

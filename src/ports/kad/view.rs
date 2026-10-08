@@ -46,6 +46,12 @@ pub uninterp spec fn model_n() -> nat;
 pub uninterp spec fn model_servers() -> Set<spec::PeerId>;
 pub uninterp spec fn ticks_per_sec() -> nat;
 
+/// Trusted (KG3, the clock's unit): a second is a positive number of ticks (std's and `web_time`'s clocks count
+/// nanoseconds). [fix, KAD-05] It replaces `transport::axiom_encoded_with_lifetime` (KG25), a timing assumption.
+pub proof fn axiom_ticks_per_sec_pos()
+    ensures ticks_per_sec() > 0,
+{ admit(); }
+
 pub open spec fn model_config(replication: nat, bucket_size: nat) -> spec::Config {
     spec::Config { n: model_n(), replication, bucket_size, granularity: ticks_per_sec(), delta: None, servers: model_servers() }
 }

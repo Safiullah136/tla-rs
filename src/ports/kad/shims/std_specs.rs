@@ -58,6 +58,10 @@ pub assume_specification[ std::time::Duration::from_secs ](secs: u64) -> (r: std
 pub assume_specification[ std::time::Duration::as_secs ](d: &std::time::Duration) -> (r: u64)
     ensures r == super::web_time::dur_secs(*d);
 
+/// [fix, KAD-05] `Duration::subsec_nanos`: the fractional part in nanoseconds, below one second (std's contract).
+pub assume_specification[ std::time::Duration::subsec_nanos ](d: &std::time::Duration) -> (r: u32)
+    ensures r < 1_000_000_000;
+
 // `HashMap::get_mut` is specified once for the crate, in `ports::raftrs::shims` (an
 // `assume_specification` is global); the kad port uses that one and its `axiom_key_of`.
 

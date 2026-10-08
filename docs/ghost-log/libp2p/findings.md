@@ -169,6 +169,9 @@ mean the defect is absent.
 - **Verifier confirmation (K3):** the refinement proof of `Behaviour::poll` fails on `SendRequest`'s encoding
   clause "a record with a deadline is sent with a lifetime" for a record with under a second left
   ([failure-log](failure-log.md) #23); gate KG25.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-08).** The verified port carries the fix (both failures),
+  KG25's axiom is now a lemma, and a regression test that fails on upstream passes ([fixes.md](fixes.md) §4,
+  [evidence/fix-kad05.txt](evidence/fix-kad05.txt)).
 - **Prior public context:** [merged #1492](https://github.com/libp2p/rust-libp2p/pull/1492) fixed a
   different overflow in distance-based right shifting. TTL is a Rust-specific wire extension
   introduced by [#1189](https://github.com/libp2p/rust-libp2p/pull/1189); this finding concerns its

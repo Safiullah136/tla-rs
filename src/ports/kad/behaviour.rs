@@ -1411,7 +1411,7 @@ pub(crate) proof fn lemma_request_ok(c: spec::Config, t: nat, s1: snode::Node, m
         if let spec::QueryKind::Put { record, targets } = mq.kind {
             if let QueryInfo::PutRecord { record: cr, .. } = qv.spec_info() {
                 crate::ports::kad::transport::lemma_proto_ttl_le(cr.expires, t, t_enc);
-                crate::ports::kad::transport::axiom_encoded_with_lifetime(cr.expires, t_enc); // KG25 (KAD-05)
+                crate::ports::kad::transport::lemma_encoded_with_lifetime(cr.expires, t_enc); // [fix, KAD-05]
             }
             assert(match targets { Some(tg) => tg.contains(rank), None => put_target(s1.queries[m], c.replication, record.key, rank) }); // the peer is a target
             assert(snode::publishes(c, record, ttl, t)); // a faithful encoding (a record past its deadline: failure-log #22)
@@ -8319,7 +8319,7 @@ where
                                 let t_enc = crate::ports::kad::transport::reply_encoded_at(pkt);
                                 ttl = crate::ports::kad::transport::proto_ttl(r.expires, t_enc);
                                 crate::ports::kad::transport::lemma_proto_ttl_le(r.expires, tnow, t_enc);
-                                crate::ports::kad::transport::axiom_encoded_with_lifetime(r.expires, t_enc); // KG25 (KAD-05)
+                                crate::ports::kad::transport::lemma_encoded_with_lifetime(r.expires, t_enc); // [fix, KAD-05]
                             }
                             self.gnow = Ghost(tnow); // [port, K3-5, I]
                             Some(r)

@@ -196,14 +196,18 @@ pub proof fn axiom_encoded_after(seq: nat, now: Instant)
 { admit(); }
 
 /// [K3-6d] The lifetime `record_to_proto` writes for a record with deadline `expires`, encoded at reading `t`, as the
-/// spec's relative lifetime in ticks: none for a record that does not expire; the whole seconds left, where zero
-/// means "does not expire" on the wire; one second for a record already due.
+/// spec's relative lifetime in ticks: none for a record that does not expire; the time left in whole seconds, where zero
+/// means "does not expire" on the wire; one second for a record already due. [fix, KAD-05] The seconds are rounded up
+/// and saturate at `u32::MAX` (upstream floored them and wrapped at 2^32).
 pub open spec fn proto_ttl(expires: Option<Instant>, t: nat) -> Option<nat> {
     match expires {
         None => None,
         Some(e) => if time_of(e) > t {
-                let secs = ((time_of(e) - t) as nat / crate::ports::kad::view::ticks_per_sec()) % 0x1_0000_0000;
-                if secs == 0 { None } else { Some(secs * crate::ports::kad::view::ticks_per_sec()) }
+                let tps = crate::ports::kad::view::ticks_per_sec();
+                let left = (time_of(e) - t) as nat;
+                let q = left / tps;
+                let secs = if q >= 0xffff_ffff { 0xffff_ffffnat } else if left % tps > 0 { q + 1 } else { q };
+                if secs == 0 { None } else { Some(secs * tps) }
             } else { Some(crate::ports::kad::view::ticks_per_sec()) },
     }
 }
@@ -227,7 +231,7 @@ pub open spec fn request_body(ev: crate::ports::kad::handler::HandlerIn, t: nat,
 }
 
 /// [K3-6d] The lifetime `record_to_proto` writes is no longer than the time left at a reading `t` no later than the
-/// encoding (when the record expires and the lifetime is written).
+/// encoding, plus a second (when the record expires and the lifetime is written).
 pub proof fn lemma_proto_ttl_le(expires: Option<Instant>, t: nat, t_enc: nat)
     requires t <= t_enc,
     ensures match (deadline_view(expires), proto_ttl(expires, t_enc)) {
@@ -238,32 +242,39 @@ pub proof fn lemma_proto_ttl_le(expires: Option<Instant>, t: nat, t_enc: nat)
     let tps = crate::ports::kad::view::ticks_per_sec();
     if let Some(i) = expires {
         let e = time_of(i);
-        if e > t_enc && tps > 0 {
-            let diff = (e - t_enc) as nat;
-            let q = diff / tps;
-            let secs = q % 0x1_0000_0000;
-            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(diff as int, tps as int);
-            assert(secs <= q) by {
-                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(q as int, 0x1_0000_0000);
-                vstd::arithmetic::div_mod::lemma_mod_pos_bound(q as int, 0x1_0000_0000);
-                assert(q as int / 0x1_0000_0000 >= 0) by { vstd::arithmetic::div_mod::lemma_div_pos_is_pos(q as int, 0x1_0000_0000); }
-                assert(0x1_0000_0000 * (q as int / 0x1_0000_0000) >= 0) by(nonlinear_arith)
-                    requires q as int / 0x1_0000_0000 >= 0 {}
-            }
-            vstd::arithmetic::mul::lemma_mul_inequality(secs as int, q as int, tps as int);
-            assert(secs * tps <= q * tps);
-            assert(q * tps <= diff) by(nonlinear_arith) requires diff == tps * q + diff % tps, diff % tps >= 0 {}
+        if e > t_enc {
+            crate::ports::kad::view::axiom_ticks_per_sec_pos();
+            let left = (e - t_enc) as nat;
+            let q = left / tps;
+            let secs = if q >= 0xffff_ffff { 0xffff_ffffnat } else if left % tps > 0 { q + 1 } else { q };
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(left as int, tps as int);
+            vstd::arithmetic::div_mod::lemma_mod_pos_bound(left as int, tps as int);
+            assert(secs <= q + 1);
+            assert(secs * tps <= q * tps + tps) by(nonlinear_arith) requires secs <= q + 1 {}
+            assert(q * tps <= left) by(nonlinear_arith) requires left == tps * q + left % tps, left % tps >= 0 {}
         }
     }
 }
 
-/// Trusted (KG25, KAD-05; failure-log #23): a published record whose deadline is still ahead when the handler encodes
-/// it is encoded with a lifetime: it has at least a second left (the whole seconds do not round to zero, which the wire
-/// reads as "does not expire"), and its whole seconds are not a multiple of 2^32. A timing assumption the code does
-/// not ensure.
-pub proof fn axiom_encoded_with_lifetime(expires: Option<Instant>, t_enc: nat)
+/// [fix, KAD-05] A record whose deadline is still ahead when the handler encodes it is encoded with a lifetime: the
+/// seconds left, rounded up, are at least one and saturate below 2^32, so the wire's "does not expire" (0) is never
+/// written for it. (Formerly `axiom_encoded_with_lifetime`, KG25: a timing assumption the floored code did not meet.)
+pub proof fn lemma_encoded_with_lifetime(expires: Option<Instant>, t_enc: nat)
     ensures (expires matches Some(e) && time_of(e) > t_enc) ==> proto_ttl(expires, t_enc) is Some,
-{ admit(); }
+{
+    if let Some(i) = expires {
+        if time_of(i) > t_enc {
+            crate::ports::kad::view::axiom_ticks_per_sec_pos();
+            let tps = crate::ports::kad::view::ticks_per_sec();
+            let left = (time_of(i) - t_enc) as nat;
+            let q = left / tps;
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(left as int, tps as int);
+            if q < 0xffff_ffff && left % tps == 0 {
+                assert(q != 0) by(nonlinear_arith) requires left == tps * q + left % tps, left % tps == 0, left > 0 {}
+            }
+        }
+    }
+}
 
 /// [K3-6d] The addresses an ADD_PROVIDER request announces.
 pub open spec fn announced_addrs(ev: crate::ports::kad::handler::HandlerIn) -> Set<spec::Addr> {

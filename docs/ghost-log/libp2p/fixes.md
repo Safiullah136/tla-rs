@@ -55,7 +55,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-10 (KG38) | 41ee2d8a | `disjoint.rs` `on_failure` / `on_success`: `if updated { record }` -> record if the cache still says `Waiting` (2 sites); a regression test | `axiom_owner_waits` deleted; the iterator's invariant `outcomes_ok` proves what the axiom assumed; a ghost set `glearned` keeps the union view equal to the spec's after a reply nobody takes; `takes` in the `Query` contracts | [fix-kad10.txt](evidence/fix-kad10.txt) |
 | KAD-06 (KG13) | 44911f55 | `behaviour.rs` `record_received`: the stored deadline is the earlier of the received one and the local TTL's, `None` meaning "no deadline" (1 site); a regression test | the gate `record_ttl is Some` deleted (from `inv`, four `requires`, `with_config`'s `Config::kg13`); `lemma_publish_guard` admits a record stored with no deadline; no new lemma | [fix-kad06.txt](evidence/fix-kad06.txt) |
 | KAD-08 (KG15) | 3db08869 | `kbucket.rs` `ClosestBucketsIter::next`: reaching bucket 0 (from `Start` or the zoom-in) goes straight to zooming out (2 sites, the first cut's hunk); a regression test | `view::axiom_no_unit_distance` deleted; the schedule `sched` names bucket 0 once (`mid0`); `lemma_sched_repeats` -> `lemma_sched_distinct`; the iterator yields distinct buckets with no exception; `lemma_walk_ok` and `lemma_code_reply` drop "bucket 0 is empty" | [fix-kad08.txt](evidence/fix-kad08.txt) |
-| KAD-03 (KG21) | (this commit) | `behaviour.rs` `put_record_to`: the destinations are collected and repeats dropped (first occurrence kept, the caller's order) before the quorum is evaluated and the query built; a regression test | `put_record_to`'s `requires` "the destinations are distinct" deleted; a loop invariant proves the list it builds is duplicate-free with the same peers | [fix-kad03.txt](evidence/fix-kad03.txt) |
+| KAD-03 (KG21) | 3bc04227 | `behaviour.rs` `put_record_to`: the destinations are collected and repeats dropped (first occurrence kept, the caller's order) before the quorum is evaluated and the query built; a regression test | `put_record_to`'s `requires` "the destinations are distinct" deleted; a loop invariant proves the list it builds is duplicate-free with the same peers | [fix-kad03.txt](evidence/fix-kad03.txt) |
+| KAD-05 (KG25) | (this commit) | `protocol.rs` `record_to_proto`: the seconds left are rounded up and saturate at `u32::MAX` (1 site); a regression test | `transport::axiom_encoded_with_lifetime` (a timing assumption) becomes `lemma_encoded_with_lifetime`; `proto_ttl`, the trusted description of what `record_to_proto` writes, follows the code; `lemma_proto_ttl_le` reproved; new trusted facts: a second is a positive number of ticks (`view::axiom_ticks_per_sec_pos`, KG3) and `Duration::subsec_nanos` is below a second (std) | [fix-kad05.txt](evidence/fix-kad05.txt) |
 
 ## 4. How each fix was made
 
@@ -278,3 +279,61 @@ destinations.
 - The finding's two witnesses now print `quorum_all_succeeded=true` (`PUT_VALUE duplicate_destination`, default
   run) and `required=1` (`RECORD_QUORUM`, `--records`), where upstream prints `false` and `2`.
 - The lifecycle differential is the same as after KAD-08: no trace calls `put_record_to`.
+
+### KAD-05 (KG25): a record's lifetime lost on the wire
+
+**The bug.** A record goes on the wire with a relative lifetime in whole seconds (`ttl`, a `u32`), where 0 means
+"does not expire". `record_to_proto` computes it as `(t - now).as_secs() as u32`. Two things go wrong:
+- *Flooring.* A record with less than a second left is written with 0, so the receiver stores it as never
+  expiring.
+- *Wrapping.* A lifetime above `u32::MAX` seconds (about 136 years) wraps: 2^32 + 8 seconds is written as 8.
+
+**The code** (`protocol.rs`, `record_to_proto`):
+
+```rust
+// before: (t - now).as_secs() as u32
+// after:
+let left = t - now;
+let secs = left.as_secs();
+if secs >= u32::MAX as u64 {
+    u32::MAX
+} else if left.subsec_nanos() > 0 {
+    secs as u32 + 1
+} else {
+    secs as u32
+}
+```
+
+A record with time left is written with at least 1. Rounding up gives the receiver at most one second more than
+the sender had left; the spec already allows that slack, because the lifetime is encoded some time after the send
+is decided. A record past its deadline is still written with 1, as before, and one without a deadline with 0.
+
+**The proof.** The gate was `transport::axiom_encoded_with_lifetime`: a record whose deadline is ahead when the
+handler encodes it gets a lifetime, i.e. `proto_ttl` is not `None`. The code did not ensure it; the axiom assumed
+that encoding never happens in a record's last second. The changes:
+1. *What the wire says.* `proto_ttl` is the trusted description of what `record_to_proto` writes (the encoding happens
+   behind the handler boundary, KG20, at a clock reading the proof names but does not see). It now describes the new
+   code: the seconds left, rounded up, saturating at `u32::MAX`.
+2. *The axiom becomes a lemma.* `lemma_encoded_with_lifetime` proves it: with time left, the rounded-up seconds are
+   at least one, and the saturation keeps them nonzero. Its proof needs one fact, that a second is a positive number
+   of clock ticks. That is a new trusted fact about the clock's unit, `view::axiom_ticks_per_sec_pos` (KG3). It
+   replaces an assumption about timing with one about units, which std's and `web_time`'s nanosecond clocks satisfy
+   by definition.
+3. *The bound.* `lemma_proto_ttl_le` (the written lifetime is at most the time left plus a second) is reproved for
+   rounding up and saturation.
+4. *The code.* `record_to_proto` itself verifies, with no overflow. It calls `Duration::subsec_nanos`, which vstd
+   does not specify; its specification is std's contract, "below one second" (`shims/std_specs.rs`).
+
+The two call sites (the PUT request in `poll` and the GET_VALUE reply) call the lemma where they called the axiom.
+The spec is unchanged.
+
+Result: 748 items, 0 errors, no automatically chosen triggers. The KG25 row is gone.
+
+**The checks.**
+- A regression test (`record_ttl_keeps_a_finite_lifetime`, in the port's protocol tests): 800 ms left is written as
+  1, 2^32 + 8 seconds as `u32::MAX`, no deadline as 0. On unmodified upstream the first assertion already fails:
+  800 ms left is written as 0. On the fixed port it passes.
+- Upstream's suite passes with the five regression tests (78 + 4).
+- The finding's two witnesses (`RECORD_WIRE`, `--records`) now print `subsecond: ttl=1 finite=true` and
+  `large: ttl=4294967295`, where upstream prints `ttl=0 finite=false` and `ttl=8`.
+- The lifecycle differential is the same as after KAD-03: no trace encodes a record.
