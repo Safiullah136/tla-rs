@@ -1576,6 +1576,32 @@ batching operator that held its capability at its own input frontier inside a lo
 it empty; a stash that duplicated records per stamp element), each fixed in the probe. So within this
 coverage nothing points at a refinement-level defect in the operator library or the transport.
 
+**End-to-end throughput** (2026-10-08, `fork/perf.sh`: release, cores 100–107 of a shared 128-core
+machine, original and fork alternating, median of 5 wall times; ratio = fork / original):
+
+| example (args) | 1 worker | 2 workers | 4 workers |
+|---|---|---|---|
+| `barrier 1000000` (progress tracking only) | 2.75 → 2.35 s (0.85) | 4.14 → 5.04 s (1.22) | 6.19 → 8.42 s (1.36) |
+| `exchange 1000000 200` | 0.74 → 0.80 s (1.07) | 1.96 → 2.22 s (1.13) | 2.20 → 2.54 s (1.15) |
+| `pingpong 1000 300000` | 0.76 → 0.63 s (0.83) | 4.52 → 4.64 s (1.03) | 2.23 → 2.31 s (1.04) |
+| `pagerank 50000 500000` | 2.89 → 2.91 s (1.01) | 1.90 → 1.95 s (1.03) | 1.31 → 1.35 s (1.03) |
+| `bfs 1000000 10000000` | 1.16 → 1.19 s (1.03) | 0.66 → 0.66 s (1.00) | 0.35 → 0.36 s (1.03) |
+| `hashjoin 100000 1000000 10000` | 1.12 → 1.12 s (1.00) | 0.49 → 0.48 s (0.98) | 0.26 → 0.29 s (1.13) |
+| `unionfind 1000000 10000000 100000` | 1.88 → 1.93 s (1.03) | 1.13 → 1.16 s (1.03) | 0.94 → 0.95 s (1.01) |
+
+Data-bound examples are within a few percent; with one worker the progress-only `barrier` and
+`pingpong` are faster on the fork. **Finding P-2: with several workers `barrier` is 20–36% slower**
+(a 7-run repetition: 2 workers 4.07–4.17 s → 4.86–5.09 s, 4 workers 6.16–6.53 s → 7.41–8.87 s).
+Sampled stacks (gdb, 4 workers) show the fork's time in `free` and in glibc's arena lock
+(`__lll_lock_wait_private`), the freed objects being the `Vec` of a progress message's
+`ChangeBatch<(Location, T)>`. The original keeps those one- or two-update batches in `SmallVec<[_; 2]>`'s
+inline storage; the port's `SmallVec` is a `Vec` (T10), so every progress message allocates, and the
+receiving worker frees it on another thread, which contends for the allocator. This is T10's measured
+cost (§6.2: 10× on short-lived one-element structures) amplified by cross-thread frees; the smaller
+excesses of `exchange` and `hashjoin` at four workers are likely the same. A fix gives the shim
+`SmallVec` inline storage behind its verified interface (its `Deref` target would become a slice,
+so the port's `Vec`-specific calls go through shim methods); not done (the Timely line closed).
+
 ### 6.3 Still planned (D5)
 
 1. **The fork.** The port replaces `timely::progress` in a fork of timely at the pinned commit; timely's
