@@ -4,3 +4,5 @@
 pub mod types;
 pub mod endpoint;
 pub mod robust;
+pub mod dist;
+pub mod stream;

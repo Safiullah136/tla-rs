@@ -64,7 +64,7 @@ feature.
 | Phase | Content | Status |
 |---|---|---|
 | First cut | Shuai's study: a decoded model of `process`, a re-implementation, `send`/`recv` coupled, six fixed-input cells, four counterexamples, a native differential harness | **Done 2026-10-08**, reviewed in `review-2026-10-08.md`; what is kept and what is retired is in §2 |
-| N0 | Abstract TCP endpoint spec, the two-endpoint model, the theorems of §3.4; model-checkability review by inspection; blind review; committed before any N1 port commit | **N0a in progress** (2026-10-08): `src/protocol/Tcp/` (`types.rs`, `endpoint.rs`, `robust.rs`): the endpoint spec with 15 actions and R1–R4 verified, 10 items, 0 errors, no auto-chosen triggers (Verus 0.2026.10.04; 0.2026.10.08 stops on an internal error in `ports/raftrs/storage.rs`, unrelated). R4 (window) added on the user's decision (§12) |
+| N0 | Abstract TCP endpoint spec, the two-endpoint model, the theorems of §3.4; model-checkability review by inspection; blind review; committed before any N1 port commit | **N0a done, N0b proofs done** (2026-10-08): `src/protocol/Tcp/` (`types.rs`, `endpoint.rs`, `robust.rs`, `dist.rs`, `stream.rs`): the endpoint spec (15 actions), R1–R4, the one-connection two-endpoint model and S1–S3; 25 items, 0 errors, no `assume`/`admit`/`external_body`, no auto-chosen triggers (Verus 0.2026.10.04; 0.2026.10.08 stops on an internal error in `ports/raftrs/storage.rs`, unrelated). Open in N0b: `spec.md` (source table, model-checkability review), the blind review. S4 moved to N0c (§3.4) |
 | N1 | Spike (Verus on `tcp.rs` as is), then the port of the unmodified socket, assembler and ring buffer, in the crate, with a diff-1 ledger | not started |
 | N2 | Exec obligations and panic-freedom (every abort `requires false`); the serial-number arithmetic | not started |
 | N3 | Instrumentation and coupling; the failure log | not started |
@@ -213,6 +213,15 @@ incarnation sends fewer than 2^31 bytes per MSL, so offsets are recoverable from
   incarnation. Its premise is the TIME-WAIT quiet time; §5 row NG-tw and §7 N5 check smoltcp's 10 s
   `CLOSE_DELAY` against it. This is the one candidate for an honest-network defect (review §7).
 
+  *Moved to N0c (2026-10-08).* S1–S3 are proved for one connection (`dist.rs`: each endpoint opens
+  once). S4 cannot follow from the quiet time alone on a lossy network. The passive closer retransmits
+  its FIN until it hears the last ACK; if every such ACK is lost, the TIME-WAIT side may finish, wait
+  2·MSL and reopen while the passive side is still retransmitting. RFC 9293 closes this gap with the
+  choice of the initial sequence number (§3.4.1, RFC 6528), so the old segments fall outside the new
+  connection's window. N0c therefore models incarnations with 32-bit ISNs and states S4 under an
+  explicit ISN premise. The TIME-WAIT guard itself is already in the spec (`Finish`), so smoltcp's
+  10 s shows up in N3 as a failed `Finish` obligation whether or not S4 is proved.
+
 ### 3.5 Model-checkability (by inspection)
 
 These are the criteria the Timely spec review applied (`spec/timely-spec.md`, on branch `timely-1`):
@@ -312,7 +321,8 @@ feasibility test and may run in parallel with N0.
 | Phase | Estimate | Content | Acceptance |
 |---|---|---|---|
 | N0a | 2 weeks | §3.1–§3.2 single-endpoint spec; R1–R4 | verified on rolling Verus with default rlimit, no `assume`/`admit`, no automatically chosen triggers; the source table complete |
-| N0b | 1–2 weeks | the two-endpoint model, the network contract, S1–S4 (S4 with incarnations and quiet time); §3.5 review; blind review | S1–S4 verified; the blind review recorded in `spec.md` |
+| N0b | 1–2 weeks | the two-endpoint model, the network contract, S1–S3; §3.5 review; blind review | S1–S3 verified; the blind review recorded in `spec.md` |
+| N0c | 1 week | incarnations of a 4-tuple, 32-bit ISNs, S4 under the quiet time and an explicit ISN premise | S4 verified, or the premise it needs stated and justified |
 | N1-spike | 1–2 days | compile `tcp.rs`, the assembler and the ring buffer inside `verus!` unchanged; list every rejection | a table of rejected constructs with a T/NT category for each; decides NG-borrowed and NG-cubic |
 | N1 | 1–2 weeks | port into `src/ports/smoltcp/` (the first cut's files removed); slog-like `net_trace!`/`net_debug!` as no-op shims (T1); `Display` impls outside `verus!` (T8); the closure APIs of `send`/`recv`, `TcpSeqNumber`'s operator impls and the generic `RingBuffer<T>` as the spike decides | the gated files compile in the crate; diff-1 ledger complete, each site marked `[port, T<n>]`; verbatim share measured (raft-rs 98%, Timely 97.8%, libp2p-kad 98.1%) |
 | N2 | 1–2 weeks | every module inside `verus!`; overflow, indexing and `unwrap` obligations; `shims::abort` with `requires false`; `TcpSeqNumber` arithmetic (`i32` wrapping, where #1136 and #1163 were) | every abort proved unreachable or flagged; flagged sites go to the failure log; verified on rolling Verus, every function under the default rlimit |
