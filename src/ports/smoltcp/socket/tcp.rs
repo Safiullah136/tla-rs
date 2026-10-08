@@ -2216,6 +2216,16 @@ impl<'a> Socket<'a> {
             ==> !far_from(ws, repr.seq_number.0) && !far_from(ws, wrap32(repr.seq_number.0 + repr.payload@.len()))
     }
 
+    /// [N2, failure-log #5, candidate TCP-05] The passive side: in SYN-RECEIVED `dispatch` sends the
+    /// SYN-ACK with the window *unscaled* (RFC 7323) and records it as `remote_last_win`, which
+    /// `process` then reads shifted by `remote_win_shift`. The relation in `wf` bounds that window by
+    /// the buffer's free space; it holds only when the shifted SYN-ACK window still fits. Premise.
+    pub(crate) closed spec fn ng_synack_window(&self) -> bool {
+        let free = self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len();
+        let w: u16 = if free > 65535 { 65535 } else { free as u16 };
+        self.state == State::SynReceived ==> ((w as usize) << self.remote_win_shift) <= free
+    }
+
     /// [N2] The spec mirror of `accepts`; `process` requires it (the original `debug_assert!`s it).
     pub(crate) closed spec fn spec_accepts(&self, ip_repr: &IpRepr, repr: &TcpRepr) -> bool {
         &&& self.state != State::Closed
@@ -3303,13 +3313,38 @@ impl<'a> Socket<'a> {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
+    // [port, NT7] `dispatch` is split at a top-level statement boundary into two private helpers:
+    // `dispatch_decide` (the timers and whether to send) and `dispatch_send` (the segment, `emit`, and
+    // what a sent segment updates). No statement changed; an early `return r` in the first is
+    // `return Err(r)`. The segment borrows the transmit buffer up to the end, so building and
+    // sending stay in one piece (port-audit.md §5.13).
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub(crate) fn dispatch<F, E>(&mut self, cx: &mut Context, emit: F) -> Result<(), E>
     where
         F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
+        requires old(self).wf(), ctx_ok(old(cx)), // [N2]
+            old(self).ng_synack_window(), // [N2] failure-log #5, the passive side
+            // [N2, NG-host] the interface's `emit` takes any packet and keeps its context in range
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
+                #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
+        ensures final(self).wf(), ctx_ok(final(cx)),
+    {
+        let tuple = match self.dispatch_decide(cx) { // [port, NT7]
+            Ok(tuple) => tuple,
+            Err(r) => return r,
+        };
+        self.dispatch_send(cx, emit, tuple) // [port, NT7]
+    }
+
+    /// [port, NT7] `dispatch`, part 1: the timers, and the decision whether to send.
+    fn dispatch_decide<E>(&mut self, cx: &mut Context) -> (r: Result<Tuple, Result<(), E>>)
+        requires old(self).wf(), ctx_ok(old(cx)), old(self).ng_synack_window(), // [N2]
+        ensures self.wf(), ctx_ok(cx),
+            r matches Ok(tuple) ==> self.tuple == Some(tuple) && self.ng_synack_window(),
     {
         if self.tuple.is_none() {
-            return Ok(());
+            return Err(Ok(())); // [port, NT7]
         }
 
         // NOTE(unwrap): we check tuple is not None above.
@@ -3322,7 +3357,7 @@ impl<'a> Socket<'a> {
         if !cx.has_ip_addr(tuple.local.addr) {
             net_debug!("source IP address no longer available, closing socket");
             self.reset();
-            return Ok(());
+            return Err(Ok(())); // [port, NT7]
         }
 
         if self.remote_last_ts.is_none() {
@@ -3387,7 +3422,7 @@ impl<'a> Socket<'a> {
         }
 
         if matches!(self.state, State::SynReceived) && self.synack_paused {
-            return Ok(());
+            return Err(Ok(())); // [port, NT7]
         }
 
         // Decide whether we're sending a packet.
@@ -3412,11 +3447,25 @@ impl<'a> Socket<'a> {
             // If we have spent enough time in the TIME-WAIT state, close the socket.
             tcp_trace!("TIME-WAIT timer expired");
             self.reset();
-            return Ok(());
+            return Err(Ok(())); // [port, NT7]
         } else {
-            return Ok(());
+            return Err(Ok(())); // [port, NT7]
         }
+        Ok(tuple) // [port, NT7]
+    }
 
+    /// [port, NT7] `dispatch`, part 2: the segment, its emission, and what a sent segment updates.
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn dispatch_send<F, E>(&mut self, cx: &mut Context, emit: F, tuple: Tuple) -> Result<(), E>
+    where
+        F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
+        requires old(self).wf(), ctx_ok(old(cx)), old(self).ng_synack_window(), // [N2]
+            // [N2, NG-host] the interface's `emit` takes any packet and keeps its context in range
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
+                #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
+        ensures final(self).wf(), ctx_ok(final(cx)),
+    {
         // Construct the lowered IP representation.
         // We might need this to calculate the MSS, so do it early.
         let mut ip_repr = IpRepr::new(
@@ -3597,7 +3646,12 @@ impl<'a> Socket<'a> {
                         State::FinWait1 | State::LastAck | State::Closing => {
                             repr.control = TcpControl::Fin
                         }
-                        State::Established | State::CloseWait if !repr.payload.is_empty() => {
+                        // [port, T3] `State::Established | State::CloseWait if ..` (an or-pattern with a
+                        // guard, which Verus rejects) as one arm per alternative, the same guard and body
+                        State::Established if !repr.payload.is_empty() => {
+                            repr.control = TcpControl::Psh
+                        }
+                        State::CloseWait if !repr.payload.is_empty() => {
                             repr.control = TcpControl::Psh
                         }
                         _ => (),

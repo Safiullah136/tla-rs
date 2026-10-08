@@ -383,6 +383,47 @@ result. The interface lemmas from the earlier attempt (`lemma_wf_facts`, `lemma_
 - The `[N2 R1]` marks left in `tcp.rs` are `dispatch` and three compiled-out bodies (the `async`
   wakers and the `cfg(test)` `random_seq_no`).
 
+## 5.13 Ledger, part 12 (2026-10-08): two more invariant bounds; `dispatch` (NT7, T3)
+
+All port modules: 349 items verified, 0 errors.
+- `tcp.rs` has no `[N2 R1]` body left except the three compiled-out ones.
+- The assembler bodies are next.
+- `tcp.rs` uses `rlimit(30)` once (`process_update_remote`); everything else runs at the default.
+
+**Two bounds added to `wf_core` for `dispatch`.**
+- **The flight is bounded:** `0 <= SND.NXT - SND.UNA <= tx_len + 2`, meaning queued text plus at most
+  a SYN and a FIN. Without it, `dispatch`'s `remote_last_seq.max(seq + segment_len)` could wrap past
+  SND.UNA.
+  - `send_impl`'s closure now has to leave the buffer no shorter.
+  - `process_update_state` hands `process_update_remote` the ACK's distance from SND.UNA, which is at
+    least `ack_len`.
+  - `lemma_sub_chain` shows that the flight shrinks by that distance.
+  - `flight_size` requires only `SND.NXT - SND.UNA >= 0`, because `process_update_remote` calls it
+    between the dequeue and the SND.UNA update.
+- **The peer's window is bounded:** `remote_win_len <= 65535 << 14`, so `local_seq_no +
+  remote_win_len` is defined. A `bit_vector` step proves it where the window is scaled.
+
+**Supporting contracts.**
+- `Repr::header_len` states `20 <= r`.
+- `RingBuffer::get_allocated` states that it returns nothing past the queue.
+- `lemma_ack_len` also gives the ACK's distance from SND.UNA.
+
+**`dispatch`.**
+- **T3**: the arm `State::Established | State::CloseWait if ..` (an or-pattern with a guard, which
+  Verus rejects) is two arms with the same guard and body. The N1 spike predicted this.
+- **NT7**: as one body check it exceeded the rlimit, so it is split, like `process`, into two private
+  helpers:
+  - `dispatch_decide`: the timers and the send decision. Its five `return Ok(())` become
+    `return Err(Ok(()))`.
+  - `dispatch_send`: building the segment, `emit`, and the updates.
+
+  Building and sending stay in one piece, because the segment borrows the transmit buffer up to the
+  last statement. Both helpers verify at the default rlimit.
+- **Contract.**
+  - `wf`, `ctx_ok`, and the NG-host premise on `emit`: it takes any packet and keeps `ctx_ok`.
+  - `ng_synack_window` (failure-log #5, passive side). Without it, `dispatch_send`'s `wf`
+    postcondition fails; checked by removing it.
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
