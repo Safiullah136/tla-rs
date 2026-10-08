@@ -28,6 +28,10 @@ sections. Both papers are in [`../paper/`](../paper/).
   reused, not what is possible in the limit.
 - Reuse is real at two levels today (one spec, several implementations; one mechanism, several
   optimisations) and not yet at the third (one framework, several protocols). §6 records how to get there.
+- Reordering, as used so far, has gaps: it is demonstrated only on toy examples, its observational
+  guarantee is unstated, and it is unsound when a segment is observed and then never closes (a crash).
+  §8 records the gaps and two proposed rules: "visible implies committable", which closes a segment early
+  with its outputs in flight, and a three-condition swap rule for closed segments.
 
 ## 2. The log as an abstraction
 
@@ -266,6 +270,169 @@ instantiation once the core exists.
 5. Describe the theory honestly as known ingredients (history variables, reduction, stuttering simulation)
    assembled into a reusable interface that works on unmodified production code. Do not present it as a
    new kind of auxiliary variable.
+6. Do not let the introduction rest on reordering alone. With the rule of §8.3 the group-commit example
+   needs no swap: the flush makes the entries durable, so each `A(e)` closes there with its
+   acknowledgement in flight. Use the example for that rule, and show reordering on an example that
+   needs it (§8.5), ideally from real code. Until such an instance is found, say that reordering is
+   supported but demonstrated only in examples.
+
+## 8. Reordering: gaps and proposed rules
+
+Recorded the same day as the rest of this note. The proposals in §8.3–8.4 are designs, not proofs.
+
+### 8.1 Where reordering is used today
+
+Only in the deposit examples: `deposit_batch` (commutative structure, `lemma_replay_factors`) and
+`deposit_settle` (explicit movers, `lemma_serialize_suffix`), each with its own lemma (README §2.3).
+raft-rs uses open segments and decomposition: a batched append unfolds into several segments that close
+in their original order, with no swap (README §2.2). The Raft log layer has no general swap rule, and
+`theorem_compose` composes the nodes' logs in log order.
+
+### 8.2 Gaps
+
+1. **No general rule and no soundness theorem.** Each swap is justified by a lemma about one example,
+   while the introduction's headline example relies on a swap.
+2. **The observational guarantee is unstated.** After a swap the abstract order differs from the real one.
+   State invariants of the spec carry over, but order-sensitive properties may not. Linearizability's
+   real-time precedence (if operation 1 responds before operation 2 is invoked, 1 is ordered first) breaks
+   if an output moves later, or earlier than its own invocation. The claim proved is "some legal abstract
+   execution is a permitted rearrangement of the real one", which is weaker than readers may assume and
+   has to be said. README §4.2 asks for the observation semantics; it is not defined yet.
+3. **A segment that is observed and then never closes.** In the group-commit example `B` reads entries
+   that `A` has persisted. This is justified only because `A` later closes and can be moved before `B`. If
+   the node crashes before the acknowledgement, `A` never closes, `B` has already answered, and no
+   abstract history explains what `B` saw. The theory guarantees only that closed segments are legal.
+   raft-rs avoids the case by keeping segments inside one call chain (`fully_closed` at handler
+   boundaries) and handling crashes at Ready boundaries (A11), but segments that span calls expose it.
+   README §4.3 and §4.5 raise the same point.
+4. **Equal replay is not enough for a swap.** The moved action's guard must hold at its new position, its
+   outputs must not depend on what it jumps over, and nothing in between may have been observed
+   (README §4.4).
+5. **Composition.** Each node's rearranged log must still compose into a global execution in which every
+   receive follows its send and no causal cycle appears. The existing composition proof assumes log order.
+6. **Inherent limits.** A correct abstraction that depends on information never recorded needs a prophecy
+   variable in any approach. Faithful recording depends on a view that covers all protocol-relevant state.
+
+### 8.3 Proposed rule A: visible implies committable (gap 3)
+
+**Idea.** An open segment is a pending operation. Herlihy and Wing define linearizability of a history
+with pending operations by completing some of them and removing the rest. The same works for open
+segments:
+- An open segment whose effects nobody has seen, and which wrote only volatile state, is removed on a
+  crash; its writes vanish with memory anyway.
+- An open segment whose effects became visible must be completable.
+
+**Visibility events.** A segment's effects become visible when:
+- another segment reads a field it wrote;
+- it sends a message;
+- it writes durable state.
+
+**The obligation.** At the first visibility event of an open segment, the part of its action not yet
+performed must consist only of deferrable outputs, typically messages not yet sent. The segment then
+closes at that point, and the unsent messages are recorded as abstract sends that are in flight. When the
+code later sends such a message, the physical send matches the recorded abstract send instead of
+counting as a new action. raft-rs's BR2 already lets an abstract message have no physical copy, which is
+the same kind of correspondence. This is sound for a spec with an asynchronous network: a sent message may
+be delayed arbitrarily or lost, so a crash before the physical send reads as a lost message.
+
+**Group commit, again.**
+- The flush writes `e1`–`e3` durably: a visibility event. What remains of each `A(e_i)` is its
+  acknowledgement, a deferrable output, so `A(e1)`–`A(e3)` close at the flush with their acknowledgements
+  in flight.
+- `B` then reads entries of closed segments.
+- The later acknowledgements match the in-flight sends.
+- A crash before them reads as lost acknowledgements.
+
+No swap is needed.
+
+**Why it fixes prefixes.** For every prefix of the execution, the abstract history is the closed segments,
+including those closed early, with invisible open segments removed. A segment never reopens after closing,
+so each prefix's history extends the previous one: the compatibility of witnesses across prefixes that
+README §4.3 asks for.
+
+**What it does not cover.** If the remaining part of an observed segment includes state changes, for
+instance a decision that depends on later events, the segment is not committable. Then either an isolation
+rule forbids the observation (fields written by an open segment may not be read by another segment or made
+durable, and code that violates this fails verification), or the spec changes, or a prophecy variable is
+needed.
+
+**In our framework.**
+1. Mark the three kinds of visibility event in the log.
+2. Add the committability obligation at each of them, then an early `Close`.
+3. Keep, per early-closed segment, its abstract sends still in flight, and require every later physical
+   send to match one of them.
+4. At a crash, cut the log back to a point where open segments wrote only volatile state, and drop them.
+   This generalises `no_open_writes` and `no_open_sends` (`ghost_log.rs`) and the A11 certificate chain.
+
+### 8.4 Proposed rule B: a swap rule for closed segments (gaps 1, 4, 5)
+
+Swap only two adjacent closed segments `S1 S2`, never single events; open segments are handled by rule A.
+`S2` may move before `S1` when:
+
+- **C1, spec-level commutation.** From any state where `S1` then `S2` is legal, `S2` then `S1` is legal
+  too, with the same final state and the same messages sent. This is a property of the two action labels
+  and is independent of the implementation. It is proved once per pair of labels and may be conditional,
+  for example "two appends commute when they write different indices". Bernstein's conditions, disjoint
+  read and write sets, are a sufficient case. C1 covers gap 4.
+- **C2, no causal dependence.** `S2` does not depend causally on `S1`: no message it received comes from
+  `S1`, directly or through other nodes. Within a node this is a check on the log. Across nodes the
+  composition theorem must show that the rearranged global order stays acyclic, which covers gap 5.
+- **C3, real-time overlap.** The two segments overlapped in real time: `S2` started before `S1` closed.
+  Segments that ran one after the other keep their order, which preserves linearizability's real-time
+  precedence and covers part of gap 2. The log decides this: `S2`'s first entry precedes `S1`'s `Close`.
+
+**The theorem to prove once.** An interleaved log in which every needed swap satisfies C1–C3 can be
+serialised, by adjacent swaps as in a bubble sort, into a sequence of legal spec actions with the same
+final state, keeping causal and real-time order. `lemma_serialize_suffix` in `deposit_settle` is an
+instance.
+
+**Sources.** The ingredients are classical: Lipton reduction and Bernstein's conditions (C1); C1 and C2
+together are independence in Mazurkiewicz trace theory; C3 comes from Herlihy and Wing. What would be ours
+is the split of obligations:
+- **the implementation** shows C2 and C3 from the structure of its log, which is largely mechanical;
+- **each spec** proves its commutation table once, and every implementation of that spec reuses it;
+- **the serialisation theorem** is proved once for all protocols.
+
+This matches the three levels of reuse in §6.1.
+
+**Limits.**
+- Commutation tables are proved by hand. Raft has over twenty action labels, but only the pairs that
+  actually interleave in code need entries.
+- Conditional commutation must be stated precisely: too wide is unsound, too narrow is useless.
+- Swapping events inside open segments would be much more complex; leave open segments to rule A.
+
+### 8.5 Does needing fewer swaps weaken the method?
+
+No. The two rules cover different cases:
+- Rule A handles a segment whose remainder is deferrable output.
+- Rule B handles a remainder that includes state changes commuting with what came in between. For
+  example, an action writes `x` and then `z`, and the code runs "write `x`; handle `B`; write `z`", where
+  `B` reads only `x`. When `B` reads `x`, `A` still has to write `z`, so rule A does not apply. But `B` does
+  not touch `z`, so the write to `z` can move before `B`, giving `A` then `B`.
+
+Together they cover everything the unrestricted swap covered, plus executions with crashes, where the
+unrestricted swap was unsound. The method becomes a set of witness-construction rules, each with local
+obligations and a soundness theorem: open segments, decomposition, early close and swap. That is the
+direction of README §4.4's candidate-rule table.
+
+**Comparison with Bílý et al.** Early close resembles counting the acknowledgement as sent at the flush
+(§4.2), which their rule that observables change only through I/O forbids unless the node's send buffer
+enters the model. Here the in-flight messages live in the log and the coupling, and the spec's network is
+unchanged. The distinction remains, but it is stated as "a small set of rules, with spec unchanged",
+not "only we can swap".
+
+**Open question.** Whether any of our real case studies (raft-rs, openraft, libp2p-kad, Timely) contains
+code that needs rule B is unknown. Search for it before deciding how the paper presents reordering.
+
+### 8.6 Plan and effort
+
+Status: proposals, not started. A rough estimate:
+
+| Step | Estimate |
+|---|---|
+| Rule A on the deposit examples first, then the Raft log layer | 2–3 weeks |
+| Rule B, once the generic core of §6.2 exists | 1–2 weeks |
+| Composition with rearranged node logs, as part of either | not estimated |
 
 ## References
 
@@ -277,3 +444,6 @@ instantiation once the core exists.
   2025, doi:10.1145/3763119.
   [`../paper/Bily-Pereira-Muller-2025-A-Refinement-Methodology-for-Distributed-Programs-in-Rust.pdf`](../paper/Bily-Pereira-Muller-2025-A-Refinement-Methodology-for-Distributed-Programs-in-Rust.pdf)
 - Hawblitzel et al. IronFleet: proving practical distributed systems correct. SOSP 2015.
+- Herlihy, Wing. Linearizability: a correctness condition for concurrent objects. TOPLAS 1990.
+- Mazurkiewicz. Trace theory. Advances in Petri Nets 1986, LNCS 255, 1987.
+- Bernstein. Analysis of programs for parallel processing. IEEE Trans. Electronic Computers, 1966.
