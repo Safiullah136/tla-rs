@@ -841,6 +841,21 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   (`lemma_clone_snap_meta`). Spec: S11 (`../spec/openraft-spec.md`): a stale snapshot is refused with the
   receiver's term. 925 verified.
 
+- **O4-5, third part (second step): the install and the snapshot sends (2026-10-08).** `coupling/snap.rs`: a request
+  reads as the `Snapshot` message `snap_msg` (term the vote's, index and term the last id's, content
+  `snap_prefix`, the sender's log prefix: K row 47, `snap_req_ok`). `handle_install_full_snapshot` requires and
+  ensures `inv`: a lower vote is S11's refusal (`ghost_snap_stale`, after `accept_vote` now states its outcome); a
+  higher one steps down first (`ghost_ae_vote`, which takes a `Snapshot` too); then `ghost_snap_install` records
+  `LInstallSnapshot` at this node's term in its three outcomes (`snap_sets`, `snap_post`): declined within the
+  commit, the log holding the snapshot's id (commit, accepted and durable prefixes move to it, the log ids are
+  purged to it), or not (the shadow log becomes the content, only the snapshot's id remains). The reply claims the
+  snapshot's position (S5). `lemma_snap_step` is the action, `lemma_snap_post` the invariant; B row 47
+  (`snap_agree_ok`) carries the cross-node facts. On the leader side the eager sends now include a snapshot of every
+  committed prefix to every follower (`sends_ok`'s fourth clause, `slog`/`sflog`, `LSendSnapshot`), so the message an
+  install reads is recorded wherever the sender's commit reached it. The O3 rows of the snapshot paths (1–3, 5–8,
+  19, 20: panic-freedom preconditions) stay trusted; 6 and 7 follow from what is now known, the rest want an
+  invariant `purged <= purge_upto`. 934 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -887,6 +902,8 @@ requires it. O4 ends with none.
 | K row 42 | the restart: the rebuilt membership has this node as a voter (static voters, as boundary row 30); a resumed vote is not `initialize`'s term-0 ballot (§7) | `ghost_restart` |
 | boundary row 30 (second site) | static voters: a new leader's quorum set has a configuration that is the universe (as at `new_candidate`) | `become_leader`, after `new_leader` (startup's restore) |
 | trusted std spec | a derived `Clone` of snapshot metadata copies every field (log ids are `Copy`; the stored membership's `Clone` is derived) | `shims/verus_glue.rs` (`lemma_clone_snap_meta`); `install_full_snapshot` |
+| K row 47 | a snapshot request is well formed: a committed vote above term 0 of another node; a last log id above index 0, at most the vote's leader; the content (`snap_prefix`) is a log prefix of that length ending at the last id's term, its terms ascending, at least 1 and at most the vote's, with no membership entry | `handle_install_full_snapshot` |
+| B row 47 | the snapshot lies in one log with this node's ids: at or below the commit, log-id order is index order; above the commit, above this node's snapshot; at the accepted io's vote, at or below its id the log holds the snapshot's id, above it the accepted id's index is at most the snapshot's; the cluster commit has its term in the content (and in the log, where the log holds the snapshot's id) at or below the snapshot, a leader at least the snapshot's above it (`snap_agree_ok`) | `handle_install_full_snapshot`, after the vote |
 | K row 46 | a built snapshot holds applied entries: its last log id is at most the commit and this log's id at its index, or at most the purged index (`built_snap_ok`) | carrier `handle_state_machine_result` (`BuildSnapshotDone`); `on_building_snapshot_done` |
 | K row 44 | a `HigherVote` is well formed: from another node of the universe, its vote greater than this leader's and naming another node (the target's refusal, `reject_resp`) | carrier `handle_notification` (`HigherVote`) |
 | K row 45 | `refresh_server_state`: this node is a member of its membership (static voters), and its vote is not `initialize`'s term-0 committed vote (§7) | `refresh_server_state` |

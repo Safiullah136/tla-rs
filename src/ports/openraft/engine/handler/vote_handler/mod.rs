@@ -89,6 +89,11 @@ impl VoteHandler<'_>
         F: Fn(&RaftState, RejectVote) -> T,
         requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)), state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),   // [O3 contract]
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), r is Some ==> (state.vote.data == *vote && state.wf()), (r is Some && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id) ==> ((*leader) is None && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && state.io_state.snapshot == old(state).io_state.snapshot),   // [O3 contract]
+            (r is Some) == crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed)),   // [O4-5] `update_vote`'s outcome
+            r is None ==> (*state == *old(state) && *leader == *old(leader) && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate)),
+            (r is Some && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id) ==> ((*candidate) is None && (*pre_candidate) is None
+                && state.io_state.cluster_committed == old(state).io_state.cluster_committed
+                && state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(*vote)) } else { old(state).io_state.log_progress.accepted })),
     {
         let vote_res = Self::update_vote(config, state, output, leader, candidate, pre_candidate, vote);
 

@@ -813,20 +813,28 @@ impl Engine
         snapshot: SmSnapshotOf,
         tx: OneshotSenderOf<SnapshotResponse>,
     )
-        requires self.wf(), self.state.has_room(), Self::snapshot_request_ok(self.state, vote, snapshot), crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] not this node's own vote
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        requires self.inv(), self.state.has_room(), Self::snapshot_request_ok(self.state, vote, snapshot), crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] not this node's own vote
+            self.snap_req_ok(vote, snapshot),   // [O4-5, K row 47] a well-formed request; its content is the sender's log prefix
+        ensures self.inv(), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: vote: {}, snapshot: {}", func_name!(), vote, snapshot);
 
+        let ghost pre = *self;   // [O4-5]
+        let ghost sn = snapshot;   // [O4-5]
+        proof { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(vote.leader_id, true); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(vote.leader_id, true, pre.state.vote.data.leader_id, pre.state.vote.data.committed); }   // [O4-5]
         let vote_res = VoteHandler::accept_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote, tx, |state, _rejected| {
             SnapshotResponse::new(state.vote_ref().clone())
         });
 
         let Some(tx) = vote_res else {
+            self.ghost_snap_stale(Ghost(pre), Ghost(vote), Ghost(sn));   // [O4-5, S11] the stale refusal
             return;
         };
-
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
+        self.ghost_ae_vote(Ghost(pre), Ghost(vote), Ghost(crate::ports::openraft::coupling::snap::snap_msg(pre.state.universe(), vote, sn)));   // [O4-5] LStepDown when the term rises
+        let ghost mid = *self;   // [O4-5]
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(47, mid.snap_agree_ok(vote, sn)); }   // [O4-5, B row 47] the snapshot lies in one log with this node's ids
         let leader_vote = self.following_leader_vote();
         proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); } }   // [O3] the accepted io is at most the (committed) vote
 
@@ -837,10 +845,14 @@ impl Engine
             vote: self.state.vote_ref().clone(),
         };
 
+        let ghost installed = cond is Some;   // [O4-5]
+        let ghost e1 = *self;   // [O4-5]
         self.output.push_command(Command::Respond {
             when: cond,
             resp: Respond::new(res, tx),
         });
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); Engine::lemma_out_frame_trans(mid.output, e1.output, self.output); }
+        self.ghost_snap_install(Ghost(mid), Ghost(vote), Ghost(sn), Ghost(installed));   // [O4-5] LInstallSnapshot
     }
 
     /// Re-derive the internal server state(Leader/Following) from the vote and the membership

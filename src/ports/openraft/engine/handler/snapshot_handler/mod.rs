@@ -67,11 +67,13 @@ impl<'st, 'out> SnapshotHandler<'st, 'out>
     pub(crate) fn update_snapshot(state: &mut RaftState, output: &mut EngineOutput, meta: SnapshotMetaOf) -> (r: bool)
         ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.purge_upto == old(state).purge_upto, r ==> state.snapshot_meta == meta, !r ==> *state == *old(state), old(state).wf() ==> state.wf(),
             *state == (RaftState { snapshot_meta: state.snapshot_meta, ..*old(state) }),   // [O4-5]
+            !r ==> !crate::ports::openraft::coupling::quorum::p_gt(meta.last_log_id, old(state).snapshot_meta.last_log_id),   // [O4-5] not above the current snapshot
     {
         proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::tracing::info!("update_snapshot: {:?}", meta);
 
         if meta.last_log_id.as_ref() <= state.snapshot_last_log_id() {
+            proof { broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); if let (Some(a), Some(b)) = (meta.last_log_id, state.snapshot_meta.last_log_id) { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(a, b); } }   // [O4-5]
             crate::ports::openraft::shims::tracing::info!(
                 "No need to install a smaller snapshot: current snapshot last_log_id({}), new snapshot last_log_id({})",
                 state.snapshot_last_log_id().display(),

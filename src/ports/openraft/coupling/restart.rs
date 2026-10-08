@@ -65,17 +65,6 @@ pub open spec fn sets_restart_leader(s: LState, dlog: Seq<LLogEntry>) -> Seq<(Lo
     ]
 }
 
-pub proof fn lemma_sets_restart(s: LState, sets: Seq<(LogField, LogValue)>)
-    ensures forall|k: int| 0 < k <= sets.len() ==> #[trigger] apply_sets(s, sets.take(k)) == apply_set(apply_sets(s, sets.take(k - 1)), sets[k - 1].0, sets[k - 1].1),
-        apply_sets(s, sets.take(0)) == s,
-{
-    assert forall|k: int| 0 < k <= sets.len() implies #[trigger] apply_sets(s, sets.take(k)) == apply_set(apply_sets(s, sets.take(k - 1)), sets[k - 1].0, sets[k - 1].1) by {
-        crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, k);
-    }
-    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 0);
-}
-
-
 pub open spec fn restart_follower_post(s: LState, dlog: Seq<LLogEntry>, nc: int) -> LState {
     LState {
         role: LServerRole::Follower, log: dlog, commit_index: nc, votes_granted: Set::<int>::empty(),

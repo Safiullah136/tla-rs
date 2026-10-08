@@ -77,7 +77,7 @@ impl Engine {
             v.committed, v.leader_id.term > 0,
             pre.state.universe().contains(v.leader_id.node_id),
             v.leader_id.node_id != pre.config.id,
-            m is AppendEntries,
+            m is AppendEntries || m is Snapshot,   // [O4-5] an install's step down too
             crate::protocol::RaftOR::ghost_log::msg_term(m) == enc(pre.state.universe(), v.leader_id.term, v.leader_id.node_id),
             old(self).wf(),
             old(self).config.id == pre.config.id,

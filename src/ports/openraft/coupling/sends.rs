@@ -4,7 +4,7 @@
 
 use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
-use crate::protocol::RaftOR::raft::{LSendAppendEntries, LShareCommit, sent_after};
+use crate::protocol::RaftOR::raft::{LSendAppendEntries, LShareCommit, LSendSnapshot, sent_after};
 use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay, apply_set, fully_closed, log_inv, routed};
 use crate::protocol::RaftOR::ghost_log::wf as log_wf;
 use crate::ports::openraft::coupling::segment::*;
@@ -76,7 +76,36 @@ pub open spec fn sends_ok(log: Seq<Entry>, c: LConstants) -> bool {
                 c.servers.contains(f) && f != c.my_id && 0 <= k <= s.commit_index ==> sent_to(log, f, ae_msg(s, c, 0, false, k))
         // [O4-4 (d)] every committed position shared (a broadcast: `LShareCommit`), for a receiver's `LLearnCommit`
         &&& forall|k: int| #![trigger sent_to(log, 0, ci_msg(s, k))] 0 <= k <= s.commit_index ==> sent_to(log, 0, ci_msg(s, k))
+        // [O4-5] every committed prefix sent to every follower as a snapshot (`LSendSnapshot`)
+        &&& forall|f: int, k: int| #![trigger sent_to(log, f, snap_spec_msg(s, k))]
+                c.servers.contains(f) && f != c.my_id && 1 <= k <= s.commit_index ==> sent_to(log, f, snap_spec_msg(s, k))
     }
+}
+
+/// [O4-5] The snapshot of the first `k` entries (`LSendSnapshot`'s message).
+pub open spec fn snap_spec_msg(s: LState, k: int) -> LRaftMessage {
+    LRaftMessage::Snapshot { term: s.current_term, index: k, snap_term: s.log[k - 1].term, prefix: s.log.take(k) }
+}
+
+/// [O4-5] One snapshot send.
+pub open spec fn snap_send_seg(l: Seq<Entry>, c: LConstants, f: int, k: int) -> Seq<Entry> {
+    let s = replay(l);
+    segment(l, Entry::Tick, seq![(LogField::SentLen, LogValue::VInt(sent_after(s, k)))], seq![(f, snap_spec_msg(s, k))],
+        ActionLabel::SendSnapshot { follower: f, snap_index: k })
+}
+
+/// [O4-5] Follower `f`'s snapshots at `1..=k`.
+pub open spec fn sflog(l: Seq<Entry>, c: LConstants, f: int, k: int) -> Seq<Entry>
+    decreases k,
+{
+    if k <= 0 { l } else { snap_send_seg(sflog(l, c, f, k - 1), c, f, k) }
+}
+
+/// [O4-5] The first `a` followers' snapshots at every committed position.
+pub open spec fn slog(l: Seq<Entry>, c: LConstants, fs: Seq<int>, a: int) -> Seq<Entry>
+    decreases a,
+{
+    if a <= 0 { l } else { sflog(slog(l, c, fs, a - 1), c, fs[a - 1], replay(l).commit_index) }
 }
 
 /// [O4-4 (d)] The share of the committed position `k`: the leader's term, `k`, and its entry's term.
@@ -351,6 +380,105 @@ pub proof fn lemma_alog(l: Seq<Entry>, c: LConstants, fs: Seq<int>, a: int)
     }
 }
 
+/// [O4-5] One snapshot send keeps the layer's invariants and the replay but the sent prefix, and records its message.
+pub proof fn lemma_snap_send_seg(l: Seq<Entry>, c: LConstants, f: int, k: int)
+    requires
+        layer_ok(l, c),
+        replay(l).role is Leader,
+        c.servers.contains(f), f != c.my_id,
+        1 <= k <= replay(l).commit_index,
+        replay(l).commit_index <= replay(l).log.len(),
+    ensures
+        layer_ok(snap_send_seg(l, c, f, k), c),
+        replay(snap_send_seg(l, c, f, k)) == (LState { sent_len: sent_after(replay(l), k), ..replay(l) }),
+        l.is_prefix_of(snap_send_seg(l, c, f, k)),
+        sent_to(snap_send_seg(l, c, f, k), f, snap_spec_msg(replay(l), k)),
+{
+    let s = replay(l);
+    let sets = seq![(LogField::SentLen, LogValue::VInt(sent_after(s, k)))];
+    let sends = seq![(f, snap_spec_msg(s, k))];
+    let label = ActionLabel::SendSnapshot { follower: f, snap_index: k };
+    assert(sets.drop_last() =~= Seq::<(LogField, LogValue)>::empty());
+    assert(sends.drop_last() =~= Seq::<(int, LRaftMessage)>::empty());
+    lemma_apply_sets_empty(s);
+    assert(apply_sets(s, sets) == (LState { sent_len: sent_after(s, k), ..s }));
+    assert(send_msgs(sends) =~= seq![snap_spec_msg(s, k)]);
+    assert(LSendSnapshot(s, apply_sets(s, sets), c, f, k, send_msgs(sends)));
+    assert(segment_ok(s, c, Entry::Tick, sets, sends, label));
+    lemma_segment(l, Entry::Tick, sets, sends, label, c);
+    let l2 = snap_send_seg(l, c, f, k);
+    let l1 = push_sets(l.push(Entry::Tick), sets);
+    assert(push_sets(l.push(Entry::Tick), Seq::<(LogField, LogValue)>::empty()) == l.push(Entry::Tick));
+    assert(push_sends(l1, Seq::<(int, LRaftMessage)>::empty()) == l1);
+    assert(l2[l.len() as int + 2] == Entry::Send(f, snap_spec_msg(s, k)));
+}
+
+/// [O4-5] Follower `f`'s snapshots at `1..=k`.
+pub proof fn lemma_sflog(l: Seq<Entry>, c: LConstants, f: int, k: int)
+    requires
+        layer_ok(l, c),
+        replay(l).role is Leader,
+        c.servers.contains(f), f != c.my_id,
+        0 <= k <= replay(l).commit_index,
+        replay(l).commit_index <= replay(l).log.len(),
+    ensures
+        layer_ok(sflog(l, c, f, k), c),
+        replay(sflog(l, c, f, k)) == (LState { sent_len: replay(sflog(l, c, f, k)).sent_len, ..replay(l) }),
+        l.is_prefix_of(sflog(l, c, f, k)),
+        forall|j: int| #![trigger snap_spec_msg(replay(l), j)] 1 <= j <= k ==> sent_to(sflog(l, c, f, k), f, snap_spec_msg(replay(l), j)),
+    decreases k,
+{
+    let s0 = replay(l);
+    if k <= 0 {
+        lemma_prefix_refl(l);
+    } else {
+        lemma_sflog(l, c, f, k - 1);
+        let lp = sflog(l, c, f, k - 1);
+        let sp = replay(lp);
+        assert(snap_spec_msg(sp, k) == snap_spec_msg(s0, k));
+        lemma_snap_send_seg(lp, c, f, k);
+        let lk = sflog(l, c, f, k);
+        lemma_prefix_trans(l, lp, lk);
+        assert forall|j: int| #![trigger snap_spec_msg(s0, j)] 1 <= j <= k implies sent_to(lk, f, snap_spec_msg(s0, j)) by {
+            if j < k { lemma_sent_to_prefix(lp, lk, f, snap_spec_msg(s0, j)); }
+        }
+    }
+}
+
+/// [O4-5] The first `a` followers' snapshots.
+pub proof fn lemma_slog(l: Seq<Entry>, c: LConstants, fs: Seq<int>, a: int)
+    requires
+        layer_ok(l, c),
+        replay(l).role is Leader,
+        forall|b: int| #![trigger fs[b]] 0 <= b < fs.len() ==> c.servers.contains(fs[b]) && fs[b] != c.my_id,
+        0 <= a <= fs.len(),
+        0 <= replay(l).commit_index <= replay(l).log.len(),
+    ensures
+        layer_ok(slog(l, c, fs, a), c),
+        replay(slog(l, c, fs, a)) == (LState { sent_len: replay(slog(l, c, fs, a)).sent_len, ..replay(l) }),
+        l.is_prefix_of(slog(l, c, fs, a)),
+        forall|b: int, j: int| #![trigger fs[b], snap_spec_msg(replay(l), j)] 0 <= b < a && 1 <= j <= replay(l).commit_index ==>
+            sent_to(slog(l, c, fs, a), fs[b], snap_spec_msg(replay(l), j)),
+    decreases a,
+{
+    let s0 = replay(l);
+    if a <= 0 {
+        lemma_prefix_refl(l);
+    } else {
+        lemma_slog(l, c, fs, a - 1);
+        let lp = slog(l, c, fs, a - 1);
+        let sp = replay(lp);
+        lemma_sflog(lp, c, fs[a - 1], s0.commit_index);
+        let la = slog(l, c, fs, a);
+        lemma_prefix_trans(l, lp, la);
+        assert forall|b: int, j: int| #![trigger fs[b], snap_spec_msg(s0, j)] 0 <= b < a && 1 <= j <= s0.commit_index implies
+            sent_to(la, fs[b], snap_spec_msg(s0, j)) by {
+            assert(snap_spec_msg(sp, j) == snap_spec_msg(s0, j));
+            if b < a - 1 { lemma_sent_to_prefix(lp, la, fs[b], snap_spec_msg(s0, j)); }
+        }
+    }
+}
+
 /// Sending everything to every follower establishes `sends_ok`.
 pub proof fn lemma_send_all(l: Seq<Entry>, c: LConstants, nsrv: int)
     requires
@@ -408,12 +536,41 @@ pub proof fn lemma_send_all(l: Seq<Entry>, c: LConstants, nsrv: int)
     assert forall|k: int| #![trigger sent_to(lc, 0, ci_msg(s2, k))] 0 <= k <= s2.commit_index implies sent_to(lc, 0, ci_msg(s2, k)) by {
         assert(ci_msg(replay(la), k) == ci_msg(s2, k));
     }
+    // [O4-5] then the snapshots
+    lemma_slog(lc, c, fs, nsrv - 1);
+    let ls = slog(lc, c, fs, nsrv - 1);
+    lemma_prefix_trans(l, lc, ls);
+    let s3 = replay(ls);
+    assert(ls == all_log(l, c, nsrv));
+    assert forall|f: int, i: int, h: bool| #![trigger sent_to(ls, f, ae_msg(s3, c, i, h, 0))]
+        c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s3.log.len() implies sent_to(ls, f, ae_msg(s3, c, i, h, 0)) by {
+        assert(ae_msg(s3, c, i, h, 0) == ae_msg(s2, c, i, h, 0));
+        assert(sent_to(lc, f, ae_msg(s2, c, i, h, 0)));
+        lemma_sent_to_prefix(lc, ls, f, ae_msg(s2, c, i, h, 0));
+    }
+    assert forall|f: int, k: int| #![trigger sent_to(ls, f, ae_msg(s3, c, 0, false, k))]
+        c.servers.contains(f) && f != c.my_id && 0 <= k <= s3.commit_index implies sent_to(ls, f, ae_msg(s3, c, 0, false, k)) by {
+        assert(ae_msg(s3, c, 0, false, k) == ae_msg(s2, c, 0, false, k));
+        assert(sent_to(lc, f, ae_msg(s2, c, 0, false, k)));
+        lemma_sent_to_prefix(lc, ls, f, ae_msg(s2, c, 0, false, k));
+    }
+    assert forall|k: int| #![trigger sent_to(ls, 0, ci_msg(s3, k))] 0 <= k <= s3.commit_index implies sent_to(ls, 0, ci_msg(s3, k)) by {
+        assert(ci_msg(s3, k) == ci_msg(s2, k));
+        lemma_sent_to_prefix(lc, ls, 0, ci_msg(s2, k));
+    }
+    assert forall|f: int, k: int| #![trigger sent_to(ls, f, snap_spec_msg(s3, k))]
+        c.servers.contains(f) && f != c.my_id && 1 <= k <= s3.commit_index implies sent_to(ls, f, snap_spec_msg(s3, k)) by {
+        let b = if f < c.my_id { f } else { f - 1 };
+        assert(fs[b] == f);
+        assert(snap_spec_msg(s3, k) == snap_spec_msg(replay(lc), k));
+    }
 }
 
 /// [O4-4 (d)] The eager sends: every follower's messages, then the shares.
 pub open spec fn all_log(l: Seq<Entry>, c: LConstants, nsrv: int) -> Seq<Entry> {
     let la = alog(l, c, followers(c, nsrv), nsrv - 1);
-    clog(la, c, replay(l).commit_index + 1)
+    let lc = clog(la, c, replay(l).commit_index + 1);
+    slog(lc, c, followers(c, nsrv), nsrv - 1)   // [O4-5] the snapshots
 }
 
 /// A step that keeps the leader's term, log and commit (or ends its leadership) keeps `sends_ok`.
@@ -444,6 +601,12 @@ pub proof fn lemma_sends_frame(l1: Seq<Entry>, l2: Seq<Entry>, c: LConstants)
             assert(ci_msg(s2, k) == ci_msg(s1, k));
             assert(sent_to(l1, 0, ci_msg(s1, k)));
             lemma_sent_to_prefix(l1, l2, 0, ci_msg(s1, k));
+        }
+        assert forall|f: int, k: int| #![trigger sent_to(l2, f, snap_spec_msg(s2, k))]
+            c.servers.contains(f) && f != c.my_id && 1 <= k <= s2.commit_index implies sent_to(l2, f, snap_spec_msg(s2, k)) by {
+            assert(snap_spec_msg(s2, k) == snap_spec_msg(s1, k));
+            assert(sent_to(l1, f, snap_spec_msg(s1, k)));
+            lemma_sent_to_prefix(l1, l2, f, snap_spec_msg(s1, k));
         }
     }
 }
@@ -484,6 +647,14 @@ pub proof fn lemma_sends_prefix(l1: Seq<Entry>, l2: Seq<Entry>, c: LConstants)
             assert(ci_msg(s2, k) == ci_msg(s1, k));
             assert(sent_to(l1, 0, ci_msg(s1, k)));
             lemma_sent_to_prefix(l1, l2, 0, ci_msg(s1, k));
+        }
+        assert forall|f: int, k: int| #![trigger sent_to(l2, f, snap_spec_msg(s2, k))]
+            c.servers.contains(f) && f != c.my_id && 1 <= k <= s2.commit_index implies sent_to(l2, f, snap_spec_msg(s2, k)) by {
+            assert(s2.log[k - 1] == s1.log[k - 1]);
+            assert(s2.log.take(k) =~= s1.log.take(k));
+            assert(snap_spec_msg(s2, k) == snap_spec_msg(s1, k));
+            assert(sent_to(l1, f, snap_spec_msg(s1, k)));
+            lemma_sent_to_prefix(l1, l2, f, snap_spec_msg(s1, k));
         }
     }
 }
