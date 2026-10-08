@@ -44,6 +44,62 @@ who found them.
 `closest/disjoint.rs` 262, `kbucket/bucket.rs` 261, `jobs.rs` 202, the memory store 139). No `unsafe`, no
 atomics, no shared state; `async` only in the handler (`survey.md` §1).
 
+## 0.1 Status: the line is closed (2026-10-08)
+
+The libp2p-kad line stops here by decision (user, 2026-10-08), after K7-2 brought the disjoint paths into
+the gate. What remains of K7 (client/server mode, provider address retention) changes no theorem and has
+not turned up a defect in the survey or in the bug-link runs. What stands:
+
+- **Verified.** The port of the unmodified libp2p-kad core (`src/ports/kad/`, all 21 files of
+  `protocols/kad/src` at the pin, 98.1% verbatim at the K1 seed, every later edit in the T ledger of
+  `port-audit.md`) refines the abstract Kademlia node spec (`src/protocol/Kademlia/`). This covers the routing
+  table, the closest, fixed and disjoint lookups, GET, ordinary and custom-destination PUT, provider
+  advertisement and discovery, both maintenance jobs, and bootstrap. Each entry point closes a ghost-log
+  segment of the spec's actions (K3, K7). N nodes' logs under a causal schedule form a behavior of the
+  distributed model (K4, `theorem_compose`). Over that behavior hold the spec's theorems: record lifetime
+  (`theorem_bounded_lifetime`), response binding, the PUT quorum, provider intent, table placement and
+  retention, no recontact within a lookup step, candidate provenance, the lookup result
+  (`theorem_global_closest` under its topology premise) and path disjointness (`theorem_disjoint_paths`).
+  Every abort of the code in the gate is proved unreachable (K2). The kad modules give 747 items, 0
+  errors, and no automatically chosen triggers on the pinned Verus. On rolling 0.2026.10.04 the crate's
+  only errors are the two baseline ones outside this line's gate.
+- **Trusted** (§5): hash injectivity (KG1), the stream transport and the handler (KG2, KG20), the clock
+  (KG3), stores other than `MemoryStore` (KG5), the protobuf codec (KG7), the application's key conversion
+  (KG23), the bootstrap's target walk (KG36), and the disjoint iterator's `ResultIter` merge (KG18 row).
+  Also the environment rows on counter and identifier overflow (KG17, KG19, KG35) and the scope rows: a
+  fresh store (KG11) and the application API outside the proof (KG34: `Behaviour::new`, `store_mut`,
+  `query_mut`, `set_mode`).
+- **Findings** (`findings.md` §4). 18 findings, KAD-04's cases counted once. 14 are caught by the
+  refinement proof, 3 by the exec-safety pass (KAD-11 to -13), and KAD-09 lies outside the spec. Nine
+  were found by the verifier before any witness: KAD-11 to -18 and KAD-04 case D. Each code violation is
+  a gate row with a witness on the original and on the fork (KG10, KG12, KG13, KG15, KG16, KG21,
+  KG25–KG33, KG37, KG38). In the wild, on the public IPFS DHT (K8-3, three 10-minute runs): KAD-18's
+  condition about 225 times a run, KAD-16's in about 39,000 replies a run, KAD-02's 240–608 times a run
+  (10–31 of them taken by the waiting phase); KAD-01 never. No
+  finding has been reported upstream.
+- **Fidelity and evaluation** (`port-audit.md` §6–§7). On a fork of rust-libp2p whose kad crate is the
+  port:
+  - upstream's suite passes as on the original (73 unit and 4 integration tests, disjoint behaviour tests
+    included);
+  - every witness prints what it prints on the original;
+  - the lifecycle differential agrees step for step with the original (3,788 traces);
+  - the shim known-answer tests pass (291,345 checks; display and `with_p2p` deviations only);
+  - the `ipfs-kad` example works on the public IPFS DHT (10/10, as upstream);
+  - interoperability with go-libp2p-kad-dht v0.42.2 matches upstream in 12 of 12 runs.
+
+  Performance: P-K1 (a key snapshot per `next`) is fixed. P-K2 (the pool's id snapshot in `poll`) is
+  recorded, at 1.6× the original on the query microbenchmark and within 5–8% on network lookups.
+- **Not done, and why.**
+  - Client/server mode: bringing `set_mode` into the verified API, plus a spec rule that a client answers
+    no inbound request, which the handler enforces (KG20). It changes no theorem.
+  - Provider address retention: KAD-04 case C stays pending. Since failure-log #25 the announced
+    addresses are the node's choice, so stale ones violate nothing; it was neither ruled a violation nor
+    given a spec constraint.
+  - Caching needs nothing: the write-back is the application's `put_record_to`, already verified (K7
+    row).
+  - The rest of KG34 (the constructor and direct store access).
+  - The fix of P-K2, which needs a specification of mutable iteration over hash maps.
+
 ## 1. Progress
 
 | Phase | Content | Status |
@@ -56,7 +112,7 @@ atomics, no shared state; `async` only in the handler (`survey.md` §1).
 | K4 | Composition: N node certificates, the stream transport contract and a causal schedule ⇒ the distributed theorems of §3.4 | **done 2026-10-08**: `protocol/Kademlia/compose.rs` (`theorem_compose`: N logs with `log_inv` and `fully_closed`, a schedule whose clock never goes back (`sched_ok`) and under which every consumed packet was sent in time (`causal`) form an `is_behavior` of `dist.rs`, each schedule entry a clock step and a node step; corollaries `theorem_compose_response_binding`, `theorem_compose_finite`, the other distributed theorems likewise); the port's `Behaviour::theorem_port_compose` (each node's `inv`, the ranks the index space 0..N per KG1, one configuration) |
 | K5 | Fidelity and performance: differential traces port vs. original, benchmarks, a version option in `integration/prepare.py`, a fork with the verified core under the real `Swarm` | **done** 2026-10-08 (`port-audit.md` §6): the fork (`scripts/bench/libp2p-kad/fork/make_fork.sh`) builds with the real crates and passes upstream kad's suite (73 unit + 4 integration tests) as the original does; the K2/K3 witnesses and the first cut's (KAD-01 to KAD-10) print the same on the port as on the original (all 18 findings reproduce on the verified code); the first cut's lifecycle differential (3,788 traces, 306,543 observations) is equal step for step; benchmarks (`scripts/bench/libp2p-kad/perf/`): within noise on table inserts and the store, within 5–8% on swarm lookups; finding P-K1 (a key snapshot in `ClosestPeersIter::next`, 6× on the query workload) fixed with verified code, P-K2 (the query pool's id snapshot, 1.6×) recorded; the faithful shims match the real crates on 291,345 known-answer checks |
 | K6 | The detection record: each failed obligation of K3 mapped to its finding and witness; `findings.md` §4 rewritten from it | **done 2026-10-08 (with K3-9)**: `findings.md` §4 |
-| K7 | Widening: disjoint paths, bootstrap, caching, client/server mode, provider address retention | **in progress** (open: client/server mode, provider address retention): K7-1 bootstrap done 2026-10-08 (coupling.md §15): the spec's `Continue` (lookup facts per step), the status counter (`boot_ok`), `bootstrap()`, both arms and automatic bootstrap verified; KG22 lifted; KAD-02 caught (failure-log #36, KG37) and witnessed without `finish` (`BOOTSTRAP_TIMEOUT`). K7-2 disjoint paths (2026-10-08, coupling.md §16): the spec's paths (`Split`, `SendPathRequest`, `Join`, `TimeoutPath`, `FinishPath`, `ReportPaths`) with `theorem_disjoint_paths`; the disjoint iterator verified against them (every method, `next` included); KAD-10 caught at the iterator (failure-log #37, KG38, a code violation by the user's ruling); the behaviour coupled with disjoint paths (a lookup's paths in its view, each path's steps logged, `ReportPaths` at the end), KG18 lifted. Caching (checked 2026-10-08): nothing to widen. At the pin, `Caching::Enabled` only collects the closest peers that answered a GET without a record (`cache_candidates`, in the verified `GetRecordRes` arm, for either setting: `Config::wf` does not constrain it) and reports them when the query finishes; the write-back is the application's `put_record_to`, a verified PUT to chosen destinations. Open: client/server mode (`set_mode` is outside the verified API, KG34; the automatic switch on external addresses is verified; refusing inbound requests in client mode is the handler's, KG20) and provider address retention (KAD-04 case C, pending: the announced addresses are the node's choice since failure-log #25) |
+| K7 | Widening: disjoint paths, bootstrap, caching, client/server mode, provider address retention | **Closed 2026-10-08** after bootstrap, disjoint paths and the caching check (client/server mode and provider address retention not done, §0.1): K7-1 bootstrap done 2026-10-08 (coupling.md §15): the spec's `Continue` (lookup facts per step), the status counter (`boot_ok`), `bootstrap()`, both arms and automatic bootstrap verified; KG22 lifted; KAD-02 caught (failure-log #36, KG37) and witnessed without `finish` (`BOOTSTRAP_TIMEOUT`). K7-2 disjoint paths (2026-10-08, coupling.md §16): the spec's paths (`Split`, `SendPathRequest`, `Join`, `TimeoutPath`, `FinishPath`, `ReportPaths`) with `theorem_disjoint_paths`; the disjoint iterator verified against them (every method, `next` included); KAD-10 caught at the iterator (failure-log #37, KG38, a code violation by the user's ruling); the behaviour coupled with disjoint paths (a lookup's paths in its view, each path's steps logged, `ReportPaths` at the end), KG18 lifted. Caching (checked 2026-10-08): nothing to widen. At the pin, `Caching::Enabled` only collects the closest peers that answered a GET without a record (`cache_candidates`, in the verified `GetRecordRes` arm, for either setting: `Config::wf` does not constrain it) and reports them when the query finishes; the write-back is the application's `put_record_to`, a verified PUT to chosen destinations. Open: client/server mode (`set_mode` is outside the verified API, KG34; the automatic switch on external addresses is verified; refusing inbound requests in client mode is the handler's, KG20) and provider address retention (KAD-04 case C, pending: the announced addresses are the node's choice since failure-log #25) |
 | K8 | Evaluation: the fork inside a real user, interoperability with go-libp2p-kad-dht, the bug link | **Done 2026-10-08** (`port-audit.md` §7): K8-1 the fork on the public IPFS DHT (rust-libp2p's `ipfs-kad` example, 10/10 as upstream); K8-2 interoperability with go-libp2p-kad-dht v0.42.2 (records, providers, lookups both ways; same as upstream in 12/12; observation I-1: providers without an external address are dropped by Go); K8-3 the bug link: on the public IPFS DHT, KAD-18's condition about 225 times per 10 minutes, KAD-16's constantly, KAD-02's 10–31 times, KAD-01's never |
 
 ## 2. What the first cut established, and why the spec is redone
