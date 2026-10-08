@@ -3,7 +3,7 @@
 > Rewritten on 2026-10-08 after the review of the first cut (`review-2026-10-08.md`). The N line lives
 > on branch **`smoltcp`** (worktree `.claude/worktrees/smoltcp-redo`), cut from `work/smoltcp` at this
 > roadmap's first commit; Shuai's branch `work/smoltcp` keeps the first cut and is only read from. The first cut (2026-10-06/08, phases T0–T5 of the previous version of this
-> file) is described in §2; `model-plan.md`, `boundary-study.md` and `port-audit.md` are its records and
+> file) is described in §2; `first-cut/` (`model-plan.md`, `boundary-study.md`, `port-audit.md`) holds its records, which
 > are not updated further. Phases are now the **N line** (N0–N8). Boundary rows are **NG1–NGn**, findings
 > **TCP-01…**, and port transformations specific to this line **NT1…** (the shared T1–T33 categories of
 > raft-rs and Timely are reused where they fit), so that nothing clashes with the raft-rs (A, B, T),
@@ -65,7 +65,7 @@ feature.
 |---|---|---|
 | First cut | Shuai's study: a decoded model of `process`, a re-implementation, `send`/`recv` coupled, six fixed-input cells, four counterexamples, a native differential harness | **Done 2026-10-08**, reviewed in `review-2026-10-08.md`; what is kept and what is retired is in §2 |
 | N0 | Abstract TCP endpoint spec, the two-endpoint model, the theorems of §3.4; model-checkability review by inspection; blind review; committed before any N1 port commit | **N0a done, N0b proofs done** (2026-10-08): `src/protocol/Tcp/` (`types.rs`, `endpoint.rs`, `robust.rs`, `dist.rs`, `stream.rs`): the endpoint spec (15 actions), R1–R4, the one-connection two-endpoint model and S1–S3; 25 items, 0 errors, no `assume`/`admit`/`external_body`, no auto-chosen triggers (Verus 0.2026.10.04; 0.2026.10.08 stops on an internal error in `ports/raftrs/storage.rs`, unrelated). `spec.md` written (sources, widenings and narrowings, model-checkability by inspection); **blind review done** by a separate agent session with RFC 9293 only: 2 medium findings on TIME-WAIT fixed in the spec (who waits; the timer restarts), the rest declared (`spec.md` §6). N0a and N0b done. S4 moved to N0c (§3.4) |
-| N1 | Spike (Verus on `tcp.rs` as is), then the port of the unmodified socket, assembler and ring buffer, in the crate, with a diff-1 ledger | **spike done 2026-10-08** (§7.1): every rejection is a syntactic rewrite or a missing std specification; none touches protocol logic and `tcp.rs` needs only five local rewrites. The port itself is not started |
+| N1 | Spike (Verus on `tcp.rs` as is), then the port of the unmodified socket, assembler and ring buffer, in the crate, with a diff-1 ledger | **spike done 2026-10-08** (§7.1): every rejection is a syntactic rewrite or a missing std specification; none touches protocol logic and `tcp.rs` needs only five local rewrites. **N1 done 2026-10-08** (`port-audit.md`): `src/ports/smoltcp/` seeded by `scripts/port_seed_smoltcp.py` from the pin (socket, congestion, storage, `time`, `rand`, the non-codec part of `wire/tcp.rs`), own `mod.rs`/`shims.rs`/`socket/mod.rs`/`wire/mod.rs`; compiles in the crate (rustc, outside `verus!`); **98.7% verbatim** of 4,962 carried lines (65 changed: import re-anchoring, feature resolution, five let chains); the first cut's code removed from the build, its documents moved to `first-cut/` |
 | N2 | Exec obligations and panic-freedom (every abort `requires false`); the serial-number arithmetic | not started |
 | N3 | Instrumentation and coupling; the failure log | not started |
 | N4 | Composition: two endpoints, the network contract, a causal schedule ⇒ S1–S4 | not started |
@@ -101,8 +101,8 @@ feature.
 - the pin and `fetch_smoltcp.sh`;
 - the native harness (`scripts/bench/smoltcp/native.rs`, `conformance.py`, `controls.py`), adapted in
   N5/N6;
-- the witness traces and `native-evidence.json`;
-- the RFC citations of `boundary-study.md`.
+- the witness traces and `first-cut/native-evidence.json`;
+- the RFC citations of `first-cut/boundary-study.md`.
 
 **Reused from the first-cut spec, adapted, each site marked `[first cut: <file>::<item>]`.** Only
 lemmas and proof skeletons that carry no guard content are taken over. No guard, action or state field
@@ -294,7 +294,7 @@ The first cut's four results are known, so the order of the work is the evidence
 (`libp2p/roadmap.md` §6 on branch `libp2p-kad-spec`):
 
 1. The N0 spec is committed with its source table before the first N1 port commit. It is written from
-   the RFCs, not from `boundary-study.md` or the first-cut model.
+   the RFCs, not from `first-cut/boundary-study.md` or the first-cut model.
 2. Someone who has not read the first cut's findings reviews the spec. Clause by clause, they record that
    each guard traces to an RFC section in §3.2.
 3. N1 ports the unmodified upstream code. N6's differential test runs against the original crate.

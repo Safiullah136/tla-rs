@@ -1,80 +1,101 @@
-# Decoded port fidelity audit
+# The smoltcp port: discipline, transformations, ledger
 
-Source pin: `87b463f50c15f30e4cd2e2725a3bcd5cb883e4d9`.
-The executable core is in `src/ports/smoltcp/`; it does not use the RFC model
-or delegate execution to the native crate. No generated files are edited.
-The native comparison and feature/proof boundaries are in
-[boundary-study.md](boundary-study.md).
+> The N line's port ledger (roadmap §7, N1–N2, N6), on branch `smoltcp`. The first cut's ledger, for
+> a re-implementation that this port replaces, is `first-cut/port-audit.md`. Code:
+> `src/ports/smoltcp/`. Tools: `scripts/port_seed_smoltcp.py` (seeding) and
+> `scripts/port_diff_smoltcp.py` (measuring).
 
-## Source-to-port map
+## 1. Discipline
 
-Line ranges below refer to the pinned original, not the changing port layout.
+The rules of the raft-rs and Timely ports apply:
+- **Port, don't rewrite.** Structure, call graph and statement order stay as they are.
+- **Only what the toolchain rejects changes.** A construct changes only when rustc or Verus rejects it,
+  and then only by a registered transformation (§2).
+- **Performance.** Every transformation is performance-equivalent or better, or it is recorded as a
+  cost.
+- **Gate by configuration**, not by editing code.
+- **Every changed site carries a marker** `[port, T<n>]` or `[port, NT<n>]`.
 
-| Pinned source | Port | Preserved decisions / explicit transformation |
+Fidelity is shown by the ledger (§4), by smoltcp's own tests on a fork, by differential traces against
+the original crate, and by benchmarks (§6, N6).
+
+## 2. Transformation categories
+
+| Id | What | Where it comes from | Performance |
+|---|---|---|---|
+| T3 | an equivalent rewrite of one construct | raft-rs | equal |
+| T7 | a std function given a Verus specification (`assume_specification`), the code unchanged | raft-rs | equal |
+| T8 | `fmt` impls kept outside `verus!` | raft-rs | equal |
+| T9-import | import re-anchoring: smoltcp's `crate::` is `crate::ports::smoltcp` here; `managed`, `phy` and `config` go to `shims.rs` | raft-rs, Timely | none (compile time) |
+| NT1 | a function-pointer type as an opaque, trusted type with a `call` method (Verus rejects function pointers) | this line (N1 spike) | equal |
+| NT2 | the congestion controller's trait objects (`&mut dyn Controller`) as a `match` over `AnyController`; `inner_mut()` / `inner()` return the enum, which has inherent methods of the controller's names, so call sites are unchanged | this line (N1 spike) | equal or better (static dispatch) |
+| NT3 | feature resolution: a `#[cfg(feature = "X")]` line for a feature of the pinned set is dropped | this line | none (compile time) |
+| NT4 | not carried: test modules (they run on the fork, N6); the packet codec of `wire/tcp.rs` (NG-codec); the packet buffer `storage/mod.rs` re-exports | this line | — |
+
+**The pinned feature set** (NT3): `medium-ip`, `proto-ipv4`, `proto-ipv6`, `socket-tcp`,
+`socket-tcp-reno`, `socket-tcp-cubic`, `socket-tcp-pause-synack`, `alloc`. Every other feature is off,
+because rustc evaluates feature cfgs against the tla-rs crate, where none is set. That includes
+`std`, `async`, `log`, `defmt`, `verbose` and `segmentation-offload`.
+
+## 3. What is ported and what is the port's own
+
+| Port file | Origin | Kind |
 |---|---|---|
-| `wire/tcp.rs:39-83` | `types.rs` | `TcpSeqNumber` becomes a 32-bit modular `u64` identity; signed difference reproduces source comparisons. At the antipode `<` holds in both directions; `>` is not reversed `<`. Honest-order antisymmetry excludes the tie. |
-| `storage/ring_buffer.rs`; `tcp.rs:1311-1437` | `ring.rs`, socket `send`/`recv` | Fixed slots, wrap-aware head, readable allocated view, free-region writes, contiguous enqueue, suffix dequeue. Actual copied/accepted lengths drive bookkeeping. Pending-byte preservation is part of the dequeue contract. |
-| `storage/assembler.rs:129-314`; `build.rs:16` | `assembler.rs` | Four ordered half-open intervals represent native hole/data contigs. Touching ranges coalesce; full rejection leaves state unchanged; offset-zero front insertion remains permitted when full. Gap-fill output includes older buffered ranges, not only the current payload. |
-| `tcp.rs:977-1045,1086-1140,1157-1189` | socket lifecycle | Reset/listen/connect/close/abort keep source phase and field-retention decisions. Explicit IPv4 source-address connect; zero listen address represents wildcard. TIME-WAIT is not open for listen/connect. |
-| `tcp.rs:1628-1655` | `accepts` | Closed rejection; LISTEN excludes ACK and RST (#851 fixed); connected tuple or listen ownership. Native harness calls `process` only after ownership selection. |
-| `tcp.rs:1679-1777` | process ACK gate | SYN-SENT exact ACK cases, simultaneous open, stray ACK handling, missing ACK drop, SYN-RECEIVED exact ACK. General ACK upper bound remains the **queued TX extent**, not an RFC transmitted watermark. |
-| `tcp.rs:1779-1906` | receive window gate, `window.rs` | Receive front is physical base plus unread RX; right edge is last advertised ACK plus window. Native payload-only length and endpoint-in-window tests remain. Slice skip and free-front assembly offset are distinct. Out-of-window RST is dropped; TIME-WAIT refresh precedes replies. |
-| `tcp.rs:1910-1949` | ACK length/control normalization | SYN/FIN slots are excluded from application-byte dequeue; PSH is normalized; source FIN suppression for a later segment start is retained. |
-| `tcp.rs:1952-2130` | exhaustive state/control handler | LISTEN SYN, active/simultaneous open, reset/listen return, closing transitions, LAST-ACK behavior, and catch-all silent drop. Non-exact in-window RST still closes. Synchronized SYN still hits the catch-all. FIN's physical base increment still precedes payload assembly. |
-| `tcp.rs:2132-2277` | ACK/bookkeeping tail, `timer.rs` | Remote-window update, exact TX dequeue, duplicate-ACK counter and third-duplicate fast retransmit, UNA advance/cursor catch-up, idle/RTO/probe timers. No congestion-controller notifications under the configured none controller. |
-| `tcp.rs:2284-2362` | assembly/write/enqueue | Assembly failure retains earlier ACK/state/timer changes without writing payload. Success writes trimmed bytes and allocates the complete contiguous run. Source immediate/delayed ACK decisions are retained, including receiving text in CLOSE-WAIT. |
-| `tcp.rs:1532-1625` | reply helpers | RST shapes, ACK/advertised-window updates, SACK range choice, one-second challenge throttle. Replies are descriptors over current TX storage, not allocated payload clones. |
-| `tcp.rs:2372-2504,2506-2930` | `dispatch` | Source-address removal, timeout/RTO/fast-retransmit pre-emission changes; source scheduling order; Nagle, MTU/MSS/remote limits; first contiguous TX slice; FIN/PSH; keepalive/persist probe; failed-emit frontier behavior; successful cursor/ACK/window updates; one abort RST. |
-| `tcp.rs:203-299,302-449` | `timer.rs` | Integer weighted-ceiling RTT averages, first sample, RTO clamp 1000..60000, backoff, fourth-backoff sample invalidation, and timer phases. |
+| `socket/tcp.rs` | `src/socket/tcp.rs` | port (lines 1–2990; the test module, 7,044 lines, is not carried) |
+| `socket/tcp/congestion.rs`, `congestion/{no_control,reno,cubic}.rs` | same paths | port (test modules not carried) |
+| `storage/{mod,assembler,ring_buffer}.rs` | same paths | port (`mod.rs` without the packet buffer) |
+| `time.rs`, `rand.rs` | same paths | port (`time.rs` test module not carried) |
+| `wire/tcp.rs` | `src/wire/tcp.rs` lines 2–3, 7–84, 91–130, 823–896, 993–1030, 1097–1111, 1171–1193 | port: `SeqNumber`, `Control`, `Repr`, the timestamp types, `HEADER_LEN`, the `field` offsets and `Repr`'s length methods; the codec (`Packet`, `TcpOption`, `parse`, `emit`, `PrettyPrint`, 1,197 lines) is not carried |
+| `mod.rs` | `src/lib.rs` (module tree), `src/macros.rs` (the logging macros without `log`/`defmt`) | own |
+| `socket/mod.rs` | `PollAt` verbatim from `src/socket/mod.rs:36-46`; `Context` stands for `iface::InterfaceInner` with the six methods the socket calls, same signatures | own |
+| `wire/mod.rs` | `field` verbatim from `src/wire/mod.rs:73-76`; re-exports | own |
+| `shims.rs` | `config` (one constant), `managed::ManagedSlice` 0.8, `phy::PacketMeta`, the IP layer's addresses, endpoints and `IpRepr` | own |
 
-The four-descriptor assembler searches/shifts are bounded-unrolled for proof
-tractability. This changes loop structure, not interval decisions. Receive and
-ACK gates may be allocation-free private helpers rather than one monolithic
-handler; predicate order and source mutations remain the fidelity obligation.
+## 4. diff-1 ledger
 
-## Physical ownership and replies
+### 4.1 Measured (N1, 2026-10-08)
 
-RX/TX are owned fixed-capacity byte buffers. The assembler stores four fixed
-descriptors. Construction initializes storage; processing does not resize
-buffers or clone incoming payloads. Required buffer allocation is performed
-before byte initialization rather than growing a vector during initialization.
+`scripts/port_diff_smoltcp.py`. Comment and blank lines are included. "Carried" is the original
+without what NT4 does not carry.
 
-`Reply` records endpoints, sequence/ACK/control/window, options, and a payload
-slice descriptor. `reply_byte` reads that descriptor from the real TX buffer
-(or the source's keepalive zero byte). Consumers must serialize/capture it
-before a subsequent TX mutation; retaining only the descriptor does not retain
-an immutable packet. A failed emission may still return an attempted reply,
-but it does not advance the successful-emission frontier. Source pre-emission
-timer changes remain.
+| File | Carried | Port | Removed | Verbatim |
+|---|---|---|---|---|
+| `socket/tcp.rs` | 2,990 | 2,971 | 41 | 98.6% |
+| `socket/tcp/congestion.rs` | 106 | 96 | 11 | 89.6% |
+| `socket/tcp/congestion/no_control.rs` | 11 | 11 | 0 | 100% |
+| `socket/tcp/congestion/reno.rs` | 111 | 111 | 1 | 99.1% |
+| `socket/tcp/congestion/cubic.rs` | 305 | 304 | 5 | 98.4% |
+| `storage/mod.rs` | 31 | 29 | 2 | 93.5% |
+| `storage/assembler.rs` | 339 | 339 | 1 | 99.7% |
+| `storage/ring_buffer.rs` | 408 | 408 | 2 | 99.5% |
+| `time.rs` | 351 | 351 | 0 | 100% |
+| `rand.rs` | 40 | 40 | 0 | 100% |
+| `wire/tcp.rs` | 270 | 270 | 2 | 99.3% |
+| **Total** | **4,962** | | **65** | **98.7%** |
 
-`SocketView` is ghost-only. It exposes ordered allocated bytes, pending bytes
-covered by the assembler, and the separate physical/application receive bases.
-The physical base includes the FIN slot. **`remote_last_seq` can rewind on RTO**:
-it is the source's current transmit cursor, not an immutable historical maximum
-of successfully emitted data. An end-to-end history must retain that maximum
-separately; the model history does so through emitted-prefix records.
+For comparison: raft-rs 98% at A1, Timely 97.8% at D1, libp2p-kad 98.1% at K1.
 
-## Verified contracts versus original fidelity
+### 4.2 Every changed site
 
-Core contracts cover source serial/clipping/ACK arithmetic, buffer
-prefix/suffix/frame behavior, assembler union/full rejection/contiguous-front
-semantics, timer bounds, ordered send/receive effects, source processing frames,
-and dispatch validity/reply bounds within the written domain. These are not
-universal RFC-refinement contracts.
+| Category | Sites |
+|---|---|
+| T9-import | `socket/tcp.rs` 10 (the `use` block, two `crate::wire::IPV{4,6}_HEADER_LEN` paths); one each in `congestion.rs`, `reno.rs`, `cubic.rs`, `assembler.rs` and `wire/tcp.rs`; two in `ring_buffer.rs` and in `wire/tcp.rs` (the `managed` import and `field`) |
+| NT3 | `socket/tcp.rs` 15 (`socket-tcp-reno`, `socket-tcp-cubic`, `socket-tcp-pause-synack`, `proto-ipv4`, `proto-ipv6`); `congestion.rs` 10 |
+| NT4 | test modules: `tcp.rs` 7,044 lines, `reno.rs` 349, `cubic.rs` 331, `assembler.rs` 366, `ring_buffer.rs` 394, `time.rs` 126; `wire/tcp.rs` codec, 1,197; `storage/mod.rs` two lines |
+| T3, let chain | five sites: `tcp.rs` `RttEstimator::on_ack`, `Timer::set_keep_alive`, the ACK block of `process`, the delayed-ACK block of `process`; `cubic.rs` `absorb_idle`. Each `if a && let p = e { … }` became `if a { if let p = e { … } }`. None has an `else`, so the meaning is the same. The crate's edition (2021) rejects let chains |
 
-The processing contracts intentionally expose source behavior for synchronized
-SYN, accepted RST, queued-data ACK, and in-order data in ESTABLISHED/CLOSE-WAIT.
-The separate coupling cells compare those actual effects with the independent
-model; four fail the RFC-based refinement predicate by construction of real
-handler calls, not by inventing post-states.
+## 5. N2: the expected rewrites
 
-The source comparison checks decoded payload and state, not Rust instruction
-identity or encoded option/header bytes. Ring/assembler representations are
-semantic translations; native and port test snapshots compare ordered bytes,
-active intervals, and covered pending bytes. Unused descriptor slots are not a
-wire or application observation.
+These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
+- NT1 for `TcpTimestampGenerator`;
+- NT2 for the congestion controller;
+- trait default bodies moved;
+- the closure in `Assembler::iter_contigs` as a loop;
+- the `|`-plus-guard arm in `dispatch` split;
+- T7 specifications for about 16 std functions;
+- T8 for the `fmt` impls;
+- Cubic's float code trusted (NG-cubic).
 
-No global proof result is inferred from a compile-only run. The complete proof
-entry is `scripts/verify_smoltcp.sh --no-cheating`; the comparison runner's normal
-mode compiles with verification. Trusted host parsing/formatting is isolated in
-`driver.rs` and `scripts/bench/smoltcp/native.rs`.
+## 6. Fidelity and performance (N6)
+
+Not started. Plan: roadmap §8.
