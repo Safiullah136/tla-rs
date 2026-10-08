@@ -13,31 +13,67 @@ pub(super) mod cubic;
 
 pub(super) mod reno;
 
+use vstd::prelude::*;
+
+// [port, N2] The module is inside `verus!`. The controller trait gains a specification method `inv`
+// (each controller's own invariant) and contracts; [port, NT2] `AnyController` dispatches by `match`
+// instead of handing out trait objects.
+verus! {
+
 #[allow(unused_variables)]
-pub(super) trait Controller {
+pub trait Controller { // [port, NT5] `pub(super)` widened: Verus rejects default bodies more public than their trait
+    /// [N2] The controller's invariant.
+    spec fn inv(&self) -> bool;
+
     /// Returns the number of bytes that can be sent.
-    fn window(&self) -> usize;
+    fn window(&self) -> usize
+        requires self.inv();
 
     /// Set the remote window size.
-    fn set_remote_window(&mut self, remote_window: usize) {}
+    fn set_remote_window(&mut self, remote_window: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {}
 
-    fn on_ack(&mut self, now: Instant, len: usize, in_flight: usize, rtt: &RttEstimator) {}
+    fn on_ack(&mut self, now: Instant, len: usize, in_flight: usize, rtt: &RttEstimator)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {}
 
     /// Fired on each duplicate ack received, after `on_loss` has been called.
-    fn on_dup_ack(&mut self, now: Instant, len: usize, in_flight: usize) {}
+    fn on_dup_ack(&mut self, now: Instant, len: usize, in_flight: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {}
 
     /// Fired on a retransmission timeout.
-    fn on_rto(&mut self, now: Instant, in_flight: usize) {}
+    fn on_rto(&mut self, now: Instant, in_flight: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {}
 
     /// Fired after an inferred loss via three duplicate acks.
-    fn on_loss(&mut self, now: Instant, in_flight: usize) {}
+    fn on_loss(&mut self, now: Instant, in_flight: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {}
 
-    fn pre_transmit(&mut self, now: Instant) {}
+    fn pre_transmit(&mut self, now: Instant)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {}
 
-    fn post_transmit(&mut self, now: Instant, len: usize) {}
+    fn post_transmit(&mut self, now: Instant, len: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {}
 
     /// Set the maximum segment size.
-    fn set_mss(&mut self, mss: usize) {}
+    fn set_mss(&mut self, mss: usize)
+        // [N2] the socket passes the peer's MSS, never 0 and at most `u16::MAX`
+        requires old(self).inv(), 0 < mss <= u16::MAX,
+        ensures self.inv(),
+    {}
 }
 
 #[derive(Debug)]
@@ -65,7 +101,9 @@ impl AnyController {
     /// method at run-time.
     #[allow(unreachable_code)]
     #[inline]
-    pub fn new() -> Self {
+    pub fn new() -> (r: Self)
+        ensures r.inv(), // [N2]
+    {
         {
             return AnyController::Cubic(cubic::Cubic::new());
         }
@@ -78,24 +116,128 @@ impl AnyController {
     }
 
     #[inline]
-    pub fn inner_mut(&mut self) -> &mut dyn Controller {
-        match self {
-            AnyController::None(n) => n,
-
-            AnyController::Reno(r) => r,
-
-            AnyController::Cubic(c) => c,
-        }
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn inner_mut(&mut self) -> (r: &mut Self) // [port, NT2] was `-> &mut dyn Controller`, a match handing out each variant
+        ensures *r == *old(self), *final(self) == *final(r),
+    {
+        self
     }
 
     #[inline]
-    pub fn inner(&self) -> &dyn Controller {
+    pub fn inner(&self) -> (r: &Self) // [port, NT2] was `-> &dyn Controller`
+        ensures *r == *self,
+    {
+        self
+    }
+}
+
+// [port, NT2] What `&dyn Controller` dispatched: one method per controller method, by `match`.
+impl AnyController {
+    pub closed spec fn inv(&self) -> bool {
         match self {
-            AnyController::None(n) => n,
+            AnyController::None(c) => c.inv(),
+            AnyController::Reno(c) => c.inv(),
+            AnyController::Cubic(c) => c.inv(),
+        }
+    }
 
-            AnyController::Reno(r) => r,
+    pub fn window(&self) -> usize
+        requires self.inv(),
+    {
+        match self {
+            AnyController::None(c) => c.window(),
+            AnyController::Reno(c) => c.window(),
+            AnyController::Cubic(c) => c.window(),
+        }
+    }
 
-            AnyController::Cubic(c) => c,
+    pub fn set_remote_window(&mut self, remote_window: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        match self {
+            AnyController::None(c) => c.set_remote_window(remote_window),
+            AnyController::Reno(c) => c.set_remote_window(remote_window),
+            AnyController::Cubic(c) => c.set_remote_window(remote_window),
+        }
+    }
+
+    pub fn on_ack(&mut self, now: Instant, len: usize, in_flight: usize, rtt: &RttEstimator)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        match self {
+            AnyController::None(c) => c.on_ack(now, len, in_flight, rtt),
+            AnyController::Reno(c) => c.on_ack(now, len, in_flight, rtt),
+            AnyController::Cubic(c) => c.on_ack(now, len, in_flight, rtt),
+        }
+    }
+
+    pub fn on_dup_ack(&mut self, now: Instant, len: usize, in_flight: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        match self {
+            AnyController::None(c) => c.on_dup_ack(now, len, in_flight),
+            AnyController::Reno(c) => c.on_dup_ack(now, len, in_flight),
+            AnyController::Cubic(c) => c.on_dup_ack(now, len, in_flight),
+        }
+    }
+
+    pub fn on_rto(&mut self, now: Instant, in_flight: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        match self {
+            AnyController::None(c) => c.on_rto(now, in_flight),
+            AnyController::Reno(c) => c.on_rto(now, in_flight),
+            AnyController::Cubic(c) => c.on_rto(now, in_flight),
+        }
+    }
+
+    pub fn on_loss(&mut self, now: Instant, in_flight: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        match self {
+            AnyController::None(c) => c.on_loss(now, in_flight),
+            AnyController::Reno(c) => c.on_loss(now, in_flight),
+            AnyController::Cubic(c) => c.on_loss(now, in_flight),
+        }
+    }
+
+    pub fn pre_transmit(&mut self, now: Instant)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        match self {
+            AnyController::None(c) => c.pre_transmit(now),
+            AnyController::Reno(c) => c.pre_transmit(now),
+            AnyController::Cubic(c) => c.pre_transmit(now),
+        }
+    }
+
+    pub fn post_transmit(&mut self, now: Instant, len: usize)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        match self {
+            AnyController::None(c) => c.post_transmit(now, len),
+            AnyController::Reno(c) => c.post_transmit(now, len),
+            AnyController::Cubic(c) => c.post_transmit(now, len),
+        }
+    }
+
+    pub fn set_mss(&mut self, mss: usize)
+        requires old(self).inv(), 0 < mss <= u16::MAX,
+        ensures self.inv(),
+    {
+        match self {
+            AnyController::None(c) => c.set_mss(mss),
+            AnyController::Reno(c) => c.set_mss(mss),
+            AnyController::Cubic(c) => c.set_mss(mss),
         }
     }
 }
+
+} // verus!

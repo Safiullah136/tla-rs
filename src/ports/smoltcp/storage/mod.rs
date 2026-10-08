@@ -16,6 +16,11 @@ mod ring_buffer;
 pub use self::assembler::Assembler;
 pub use self::ring_buffer::RingBuffer;
 
+use vstd::prelude::*;
+
+// [port, N2] inside `verus!`.
+verus! {
+
 /// A trait for setting a value to a known state.
 ///
 /// In-place analog of Default.
@@ -32,3 +37,5 @@ pub struct Full;
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Empty;
+
+} // verus!

@@ -10,6 +10,12 @@ use crate::ports::smoltcp::wire::IpAddress;
 
 pub mod tcp;
 
+use vstd::prelude::*;
+
+// [N2] inside `verus!`. `Context` is the host's: its accessors state what they return, and the two
+// that search the interface's address list are trusted (their bodies use iterator adaptors).
+verus! {
+
 /// Gives an indication on the next time the socket should be polled.
 #[derive(Debug, PartialOrd, Ord, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -34,19 +40,27 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn new(now: Instant, ip_mtu: usize, seed: u64, ip_addrs: Vec<IpAddress>) -> Context {
+    pub fn new(now: Instant, ip_mtu: usize, seed: u64, ip_addrs: Vec<IpAddress>) -> (r: Context)
+        ensures r.now == now, r.ip_mtu == ip_mtu, r.max_transmission_unit == ip_mtu,
+    {
         Context { now, ip_mtu, max_transmission_unit: ip_mtu, rand: Rand::new(seed), ip_addrs }
     }
 
-    pub(crate) fn now(&self) -> Instant {
+    pub(crate) fn now(&self) -> (r: Instant)
+        ensures r == self.now,
+    {
         self.now
     }
 
-    pub(crate) fn max_transmission_unit(&self) -> usize {
+    pub(crate) fn max_transmission_unit(&self) -> (r: usize)
+        ensures r == self.max_transmission_unit,
+    {
         self.max_transmission_unit
     }
 
-    pub(crate) fn ip_mtu(&self) -> usize {
+    pub(crate) fn ip_mtu(&self) -> (r: usize)
+        ensures r == self.ip_mtu,
+    {
         self.ip_mtu
     }
 
@@ -54,6 +68,7 @@ impl Context {
         &mut self.rand
     }
 
+    #[verifier::external_body]
     pub(crate) fn has_ip_addr<T: Into<IpAddress>>(&self, addr: T) -> bool {
         let addr = addr.into();
         self.ip_addrs.iter().any(|a| *a == addr)
@@ -61,7 +76,12 @@ impl Context {
 
     /// The first configured address of the destination's version (iface: the source address
     /// selection of RFC 6724 reduces to this when the interface has one address per version).
-    pub(crate) fn get_source_address(&self, dst_addr: &IpAddress) -> Option<IpAddress> {
+    #[verifier::external_body]
+    pub(crate) fn get_source_address(&self, dst_addr: &IpAddress) -> (r: Option<IpAddress>)
+        ensures r matches Some(a) ==> a.spec_version() == dst_addr.spec_version(),
+    {
         self.ip_addrs.iter().copied().find(|a| a.version() == dst_addr.version())
     }
 }
+
+} // verus!

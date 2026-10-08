@@ -29,6 +29,12 @@ macro_rules! tcp_trace {
     ($($arg:expr),*) => (net_log!(trace, $($arg),*));
 }
 
+use vstd::prelude::*;
+
+// [port, N2] The module is inside `verus!` (formatting and `Error` impls outside, the code unmoved).
+// [N2 R1] marks a body not yet verified: trusted until N2 removes the mark (port-audit.md §5).
+verus! {
+
 /// Error returned by [`Socket::listen`]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -36,6 +42,8 @@ pub enum ListenError {
     InvalidState,
     Unaddressable,
 }
+
+} // verus! [port, T8]
 
 impl Display for ListenError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -46,7 +54,13 @@ impl Display for ListenError {
     }
 }
 
+verus! { // [port, T8]
+
+} // verus! [port, T8]
+
 impl core::error::Error for ListenError {}
+
+verus! { // [port, T8]
 
 /// Error returned by [`Socket::connect`]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -55,6 +69,8 @@ pub enum ConnectError {
     InvalidState,
     Unaddressable,
 }
+
+} // verus! [port, T8]
 
 impl Display for ConnectError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -65,7 +81,13 @@ impl Display for ConnectError {
     }
 }
 
+verus! { // [port, T8]
+
+} // verus! [port, T8]
+
 impl core::error::Error for ConnectError {}
+
+verus! { // [port, T8]
 
 /// Error returned by [`Socket::send`]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -73,6 +95,8 @@ impl core::error::Error for ConnectError {}
 pub enum SendError {
     InvalidState,
 }
+
+} // verus! [port, T8]
 
 impl Display for SendError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -82,7 +106,13 @@ impl Display for SendError {
     }
 }
 
+verus! { // [port, T8]
+
+} // verus! [port, T8]
+
 impl core::error::Error for SendError {}
+
+verus! { // [port, T8]
 
 /// Error returned by [`Socket::recv`]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -91,6 +121,8 @@ pub enum RecvError {
     InvalidState,
     Finished,
 }
+
+} // verus! [port, T8]
 
 impl Display for RecvError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -101,7 +133,13 @@ impl Display for RecvError {
     }
 }
 
+verus! { // [port, T8]
+
+} // verus! [port, T8]
+
 impl core::error::Error for RecvError {}
+
+verus! { // [port, T8]
 
 /// A TCP socket ring buffer.
 pub type SocketBuffer<'a> = RingBuffer<'a, u8>;
@@ -125,6 +163,8 @@ pub enum State {
     TimeWait,
 }
 
+} // verus! [port, T8]
+
 impl fmt::Display for State {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match *self {
@@ -142,6 +182,8 @@ impl fmt::Display for State {
         }
     }
 }
+
+verus! { // [port, T8]
 
 /// RFC 6298: (2.1) Until a round-trip time (RTT) measurement has been made for a
 /// segment sent between the sender and receiver, the sender SHOULD
@@ -164,6 +206,7 @@ const RTTE_MIN_RTO: u16 = 1000;
 const RTTE_MAX_RTO: u16 = 60_000;
 
 /// Convert a user-supplied RTO to milliseconds, clamped to a usable range.
+#[verifier::external_body] // [N2 R1]
 fn rto_millis(duration: Duration) -> u16 {
     duration.total_millis().clamp(1, RTTE_MAX_RTO as u64) as u16
 }
@@ -190,6 +233,7 @@ struct RttEstimator {
 }
 
 impl Default for RttEstimator {
+    #[verifier::external_body] // [N2 R1]
     fn default() -> Self {
         Self {
             have_measurement: false,
@@ -207,6 +251,7 @@ impl Default for RttEstimator {
 
 impl RttEstimator {
     /// Discard the current estimate, keeping the configured RTO bounds.
+    #[verifier::external_body] // [N2 R1]
     fn reset(&mut self) {
         *self = Self {
             rto: self.initial_rto,
@@ -216,14 +261,17 @@ impl RttEstimator {
         };
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn retransmission_timeout(&self) -> Duration {
         Duration::from_millis(self.rto as _)
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn smoothed_rtt(&self) -> u32 {
         if self.have_measurement { self.srtt } else { 0 }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn sample(&mut self, new_rtt: u32) {
         if self.have_measurement {
             // RFC 6298 (2.3) When a subsequent RTT measurement R' is made, a host MUST set (...)
@@ -252,6 +300,7 @@ impl RttEstimator {
         );
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn on_send(&mut self, timestamp: Instant, seq: TcpSeqNumber) {
         if self
             .max_seq_sent
@@ -266,6 +315,7 @@ impl RttEstimator {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn on_ack(&mut self, timestamp: Instant, seq: TcpSeqNumber) {
         if let Some((sent_timestamp, sent_seq)) = self.timestamp { // [port, T3] let chain (edition 2021): `if a && let p = e` as nested `if`
             if seq >= sent_seq {
@@ -274,6 +324,7 @@ impl RttEstimator {
         } } // [port, T3] let chain (edition 2021)
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn on_rto(&mut self) {
         // RFC 6298 (5.5) The host MUST set RTO <- RTO * 2 ("back off the timer").  The
         // maximum value discussed in (2.5) above may be used to provide
@@ -294,6 +345,7 @@ impl RttEstimator {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn on_retransmit(&mut self) {
         if self.timestamp.is_some() {
             tcp_trace!("rtte: abort sampling due to retransmit");
@@ -321,16 +373,18 @@ enum Timer {
     },
 }
 
-const ACK_DELAY_DEFAULT: Duration = Duration::from_millis(10);
-const CLOSE_DELAY: Duration = Duration::from_millis(10_000);
+exec const ACK_DELAY_DEFAULT: Duration ensures ACK_DELAY_DEFAULT.micros == 10_000 { Duration::from_millis(10) } // [port, T3]
+exec const CLOSE_DELAY: Duration ensures CLOSE_DELAY.micros == 10_000_000 { Duration::from_millis(10_000) } // [port, T3]
 
 impl Timer {
+    #[verifier::external_body] // [N2 R1]
     fn new() -> Timer {
         Timer::Idle {
             keep_alive_at: None,
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn should_keep_alive(&self, timestamp: Instant) -> bool {
         match *self {
             Timer::Idle {
@@ -340,6 +394,7 @@ impl Timer {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn should_retransmit(&self, timestamp: Instant) -> bool {
         match *self {
             Timer::Retransmit { expires_at } if timestamp >= expires_at => true,
@@ -348,6 +403,7 @@ impl Timer {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn should_close(&self, timestamp: Instant) -> bool {
         match *self {
             Timer::Close { expires_at } if timestamp >= expires_at => true,
@@ -355,6 +411,7 @@ impl Timer {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn should_zero_window_probe(&self, timestamp: Instant) -> bool {
         match *self {
             Timer::ZeroWindowProbe { expires_at, .. } if timestamp >= expires_at => true,
@@ -362,6 +419,7 @@ impl Timer {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn poll_at(&self) -> PollAt {
         match *self {
             Timer::Idle {
@@ -377,12 +435,14 @@ impl Timer {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn set_for_idle(&mut self, timestamp: Instant, interval: Option<Duration>) {
         *self = Timer::Idle {
             keep_alive_at: interval.map(|interval| timestamp + interval),
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn set_keep_alive(&mut self) {
         if let Timer::Idle { keep_alive_at } = self { // [port, T3] let chain (edition 2021): `if a && let p = e` as nested `if`
             if keep_alive_at.is_none() {
@@ -390,12 +450,14 @@ impl Timer {
         } } // [port, T3] let chain (edition 2021)
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn rewind_keep_alive(&mut self, timestamp: Instant, interval: Option<Duration>) {
         if let Timer::Idle { keep_alive_at } = self {
             *keep_alive_at = interval.map(|interval| timestamp + interval)
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn set_for_retransmit(&mut self, timestamp: Instant, delay: Duration) {
         match *self {
             Timer::Idle { .. }
@@ -410,16 +472,19 @@ impl Timer {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn set_for_fast_retransmit(&mut self) {
         *self = Timer::FastRetransmit
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn set_for_close(&mut self, timestamp: Instant) {
         *self = Timer::Close {
             expires_at: timestamp + CLOSE_DELAY,
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn set_for_zero_window_probe(&mut self, timestamp: Instant, delay: Duration) {
         *self = Timer::ZeroWindowProbe {
             expires_at: timestamp + delay,
@@ -427,6 +492,7 @@ impl Timer {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn rewind_zero_window_probe(&mut self, timestamp: Instant) {
         if let Timer::ZeroWindowProbe { mut delay, .. } = *self {
             delay = (delay * 2).min(Duration::from_millis(RTTE_MAX_RTO as _));
@@ -437,14 +503,17 @@ impl Timer {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn is_idle(&self) -> bool {
         matches!(self, Timer::Idle { .. })
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn is_zero_window_probe(&self) -> bool {
         matches!(self, Timer::ZeroWindowProbe { .. })
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn is_retransmit(&self) -> bool {
         matches!(self, Timer::Retransmit { .. } | Timer::FastRetransmit)
     }
@@ -464,11 +533,15 @@ struct Tuple {
     remote: IpEndpoint,
 }
 
+} // verus! [port, T8]
+
 impl Display for Tuple {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.local, self.remote)
     }
 }
+
+verus! { // [port, T8]
 
 /// A congestion control algorithm.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -589,6 +662,7 @@ const MIN_REMOTE_MSS: usize = 48;
 impl<'a> Socket<'a> {
     #[allow(unused_comparisons)] // small usize platforms always pass rx_capacity check
     /// Create a socket using the given buffers.
+    #[verifier::external_body] // [N2 R1]
     pub fn new<T>(rx_buffer: T, tx_buffer: T) -> Socket<'a>
     where
         T: Into<SocketBuffer<'a>>,
@@ -652,11 +726,13 @@ impl<'a> Socket<'a> {
     }
 
     /// Enable or disable TCP Timestamp.
+    #[verifier::external_body] // [N2 R1]
     pub fn set_tsval_generator(&mut self, generator: Option<TcpTimestampGenerator>) {
         self.tsval_generator = generator;
     }
 
     /// Return whether TCP Timestamp is enabled.
+    #[verifier::external_body] // [N2 R1]
     pub fn timestamp_enabled(&self) -> bool {
         self.tsval_generator.is_some()
     }
@@ -681,6 +757,7 @@ impl<'a> Socket<'a> {
     /// * Kernel-mode code on desktop processors usually avoids FPU operations to reduce the penalty of saving and restoring FPU registers.
     ///
     /// In all these cases, `CongestionControl::Reno` is a better choice of congestion control algorithm.
+    #[verifier::external_body] // [N2 R1]
     pub fn set_congestion_control(&mut self, congestion_control: CongestionControl) {
         use congestion::*;
 
@@ -694,6 +771,7 @@ impl<'a> Socket<'a> {
     }
 
     /// Return the current congestion control algorithm.
+    #[verifier::external_body] // [N2 R1]
     pub fn congestion_control(&self) -> CongestionControl {
         use congestion::*;
 
@@ -719,6 +797,7 @@ impl<'a> Socket<'a> {
     /// - "Spurious wakes" are allowed: a wake doesn't guarantee the result of `recv` has
     ///   necessarily changed.
     #[cfg(feature = "async")]
+    #[verifier::external_body] // [N2 R1]
     pub fn register_recv_waker(&mut self, waker: &Waker) {
         self.rx_waker.register(waker)
     }
@@ -737,6 +816,7 @@ impl<'a> Socket<'a> {
     /// - "Spurious wakes" are allowed: a wake doesn't guarantee the result of `send` has
     ///   necessarily changed.
     #[cfg(feature = "async")]
+    #[verifier::external_body] // [N2 R1]
     pub fn register_send_waker(&mut self, waker: &Waker) {
         self.tx_waker.register(waker)
     }
@@ -744,6 +824,7 @@ impl<'a> Socket<'a> {
     /// Return the timeout duration.
     ///
     /// See also the [set_timeout](#method.set_timeout) method.
+    #[verifier::external_body] // [N2 R1]
     pub fn timeout(&self) -> Option<Duration> {
         self.timeout
     }
@@ -751,6 +832,7 @@ impl<'a> Socket<'a> {
     /// Return the ACK delay duration.
     ///
     /// See also the [set_ack_delay](#method.set_ack_delay) method.
+    #[verifier::external_body] // [N2 R1]
     pub fn ack_delay(&self) -> Option<Duration> {
         self.ack_delay
     }
@@ -758,6 +840,7 @@ impl<'a> Socket<'a> {
     /// Return the minimum retransmission timeout.
     ///
     /// See also the [set_min_rto](#method.set_min_rto) method.
+    #[verifier::external_body] // [N2 R1]
     pub fn min_rto(&self) -> Duration {
         Duration::from_millis(self.rtte.min_rto as u64)
     }
@@ -765,6 +848,7 @@ impl<'a> Socket<'a> {
     /// Return the retransmission timeout used before the first RTT measurement.
     ///
     /// See also the [set_initial_rto](#method.set_initial_rto) method.
+    #[verifier::external_body] // [N2 R1]
     pub fn initial_rto(&self) -> Duration {
         Duration::from_millis(self.rtte.initial_rto as u64)
     }
@@ -772,6 +856,7 @@ impl<'a> Socket<'a> {
     /// Return whether Nagle's Algorithm is enabled.
     ///
     /// See also the [set_nagle_enabled](#method.set_nagle_enabled) method.
+    #[verifier::external_body] // [N2 R1]
     pub fn nagle_enabled(&self) -> bool {
         self.nagle
     }
@@ -781,6 +866,7 @@ impl<'a> Socket<'a> {
     /// When this flag is set, the socket will get stuck in `SynReceived` state without sending
     /// any SYN|ACK packets back, until this flag is unset. This is useful for certain niche TCP
     /// proxy usecases.
+    #[verifier::external_body] // [N2 R1]
     pub fn pause_synack(&mut self, pause: bool) {
         self.synack_paused = pause;
     }
@@ -789,6 +875,7 @@ impl<'a> Socket<'a> {
     ///
     /// Used in internal calculations as well as packet generation.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     fn scaled_window(&self) -> u16 {
         u16::try_from(self.rx_buffer.window() >> self.remote_win_shift).unwrap_or(u16::MAX)
     }
@@ -802,6 +889,7 @@ impl<'a> Socket<'a> {
     /// comparison between the last window length and the new window length we're going to
     /// advertise.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     fn last_scaled_window(&self) -> Option<u16> {
         let last_ack = self.remote_last_ack?;
         let next_ack = self.remote_seq_no + self.rx_buffer.len();
@@ -823,6 +911,7 @@ impl<'a> Socket<'a> {
     ///     endpoint exceeds the specified duration between any two packets it sends;
     ///   * After enabling [keep-alive](#method.set_keep_alive), the remote endpoint exceeds
     ///     the specified duration between any two packets it sends.
+    #[verifier::external_body] // [N2 R1]
     pub fn set_timeout(&mut self, duration: Option<Duration>) {
         self.timeout = duration
     }
@@ -830,6 +919,7 @@ impl<'a> Socket<'a> {
     /// Set the ACK delay duration.
     ///
     /// By default, the ACK delay is set to 10ms.
+    #[verifier::external_body] // [N2 R1]
     pub fn set_ack_delay(&mut self, duration: Option<Duration>) {
         self.ack_delay = duration
     }
@@ -850,6 +940,7 @@ impl<'a> Socket<'a> {
     /// The value is clamped to 1ms..=60s, and is preserved across [listen](#method.listen) and
     /// [connect](#method.connect). Raising it takes effect immediately.
     /// Lowering it takes effect at the next RTT measurement.
+    #[verifier::external_body] // [N2 R1]
     pub fn set_min_rto(&mut self, duration: Duration) {
         self.rtte.min_rto = rto_millis(duration);
         self.rtte.rto = self.rtte.rto.max(self.rtte.min_rto);
@@ -864,6 +955,7 @@ impl<'a> Socket<'a> {
     /// [connect](#method.connect), so the usual place to call it is right after [new](#method.new).
     /// On a connected socket it takes effect only while no RTT measurement has been made and the
     /// retransmit timer has not backed off.
+    #[verifier::external_body] // [N2 R1]
     pub fn set_initial_rto(&mut self, duration: Duration) {
         let initial_rto = rto_millis(duration);
         if !self.rtte.have_measurement && self.rtte.rto == self.rtte.initial_rto {
@@ -884,6 +976,7 @@ impl<'a> Socket<'a> {
     /// It ensures better network utilization by preventing sending many very small packets,
     /// at the cost of increased latency in some situations, particularly when the remote peer
     /// has ACK delay enabled.
+    #[verifier::external_body] // [N2 R1]
     pub fn set_nagle_enabled(&mut self, enabled: bool) {
         self.nagle = enabled
     }
@@ -891,6 +984,7 @@ impl<'a> Socket<'a> {
     /// Return the keep-alive interval.
     ///
     /// See also the [set_keep_alive](#method.set_keep_alive) method.
+    #[verifier::external_body] // [N2 R1]
     pub fn keep_alive(&self) -> Option<Duration> {
         self.keep_alive
     }
@@ -907,6 +1001,7 @@ impl<'a> Socket<'a> {
     ///
     /// The keep-alive functionality together with the timeout functionality allows to react
     /// to these error conditions.
+    #[verifier::external_body] // [N2 R1]
     pub fn set_keep_alive(&mut self, interval: Option<Duration>) {
         self.keep_alive = interval;
         if self.keep_alive.is_some() {
@@ -919,6 +1014,7 @@ impl<'a> Socket<'a> {
     /// Return the time-to-live (IPv4) or hop limit (IPv6) value used in outgoing packets.
     ///
     /// See also the [set_hop_limit](#method.set_hop_limit) method
+    #[verifier::external_body] // [N2 R1]
     pub fn hop_limit(&self) -> Option<u8> {
         self.hop_limit
     }
@@ -934,6 +1030,7 @@ impl<'a> Socket<'a> {
     ///
     /// [IANA recommended]: https://www.iana.org/assignments/ip-parameters/ip-parameters.xhtml
     /// [RFC 1122 § 3.2.1.7]: https://tools.ietf.org/html/rfc1122#section-3.2.1.7
+    #[verifier::external_body] // [N2 R1]
     pub fn set_hop_limit(&mut self, hop_limit: Option<u8>) {
         // A host MUST NOT send a datagram with a hop limit value of 0
         if let Some(0) = hop_limit {
@@ -945,28 +1042,33 @@ impl<'a> Socket<'a> {
 
     /// Return the listen endpoint
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn listen_endpoint(&self) -> IpListenEndpoint {
         self.listen_endpoint
     }
 
     /// Return the local endpoint, or None if not connected.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn local_endpoint(&self) -> Option<IpEndpoint> {
         Some(self.tuple?.local)
     }
 
     /// Return the remote endpoint, or None if not connected.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn remote_endpoint(&self) -> Option<IpEndpoint> {
         Some(self.tuple?.remote)
     }
 
     /// Return the connection state, in terms of the TCP state machine.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn state(&self) -> State {
         self.state
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn reset(&mut self) {
         let rx_cap_log2 =
             mem::size_of::<usize>() * 8 - self.rx_buffer.capacity().leading_zeros() as usize;
@@ -1005,6 +1107,7 @@ impl<'a> Socket<'a> {
     /// This function returns `Err(Error::InvalidState)` if the socket was already open
     /// (see [is_open](#method.is_open)), and `Err(Error::Unaddressable)`
     /// if the port in the given endpoint is zero.
+    #[verifier::external_body] // [N2 R1]
     pub fn listen<T>(&mut self, local_endpoint: T) -> Result<(), ListenError>
     where
         T: Into<IpListenEndpoint>,
@@ -1076,6 +1179,7 @@ impl<'a> Socket<'a> {
     /// This function returns an error if the socket was open; see [is_open](#method.is_open).
     /// It also returns an error if the local or remote port is zero, or if the remote address
     /// is unspecified.
+    #[verifier::external_body] // [N2 R1]
     pub fn connect<T, U>(
         &mut self,
         cx: &mut Context,
@@ -1133,11 +1237,13 @@ impl<'a> Socket<'a> {
     }
 
     #[cfg(test)]
+    #[verifier::external_body] // [N2 R1]
     fn random_seq_no(_cx: &mut Context) -> TcpSeqNumber {
         TcpSeqNumber(10000)
     }
 
     #[cfg(not(test))]
+    #[verifier::external_body] // [N2 R1]
     fn random_seq_no(cx: &mut Context) -> TcpSeqNumber {
         TcpSeqNumber(cx.rand().rand_u32() as i32)
     }
@@ -1147,6 +1253,7 @@ impl<'a> Socket<'a> {
     /// Note that there is no corresponding function for the receive half of the full-duplex
     /// connection; only the remote end can close it. If you no longer wish to receive any
     /// data and would like to reuse the socket right away, use [abort](#method.abort).
+    #[verifier::external_body] // [N2 R1]
     pub fn close(&mut self) {
         match self.state {
             // In the LISTEN state there is no established connection.
@@ -1177,6 +1284,7 @@ impl<'a> Socket<'a> {
     ///
     /// In terms of the TCP state machine, the socket may be in any state and is moved to
     /// the `CLOSED` state.
+    #[verifier::external_body] // [N2 R1]
     pub fn abort(&mut self) {
         self.set_state(State::Closed);
     }
@@ -1185,6 +1293,7 @@ impl<'a> Socket<'a> {
     ///
     /// In terms of the TCP state machine, the socket must be in the `LISTEN` state.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn is_listening(&self) -> bool {
         match self.state {
             State::Listen => true,
@@ -1201,6 +1310,7 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must not be in the `CLOSED`
     /// or `TIME-WAIT` states.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn is_open(&self) -> bool {
         match self.state {
             State::Closed => false,
@@ -1222,6 +1332,7 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must not be in the `CLOSED`, `TIME-WAIT`,
     /// or `LISTEN` state.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn is_active(&self) -> bool {
         match self.state {
             State::Closed => false,
@@ -1241,6 +1352,7 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must be in the `ESTABLISHED` or
     /// `CLOSE-WAIT` state.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn may_send(&self) -> bool {
         match self.state {
             State::Established => true,
@@ -1260,6 +1372,7 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must be in the `ESTABLISHED`,
     /// `FIN-WAIT-1`, or `FIN-WAIT-2` state, or have data in the receive buffer instead.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn may_recv(&self) -> bool {
         match self.state {
             State::Established => true,
@@ -1275,6 +1388,7 @@ impl<'a> Socket<'a> {
     /// Check whether the transmit half of the full-duplex connection is open
     /// (see [may_send](#method.may_send)), and the transmit buffer is not full.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn can_send(&self) -> bool {
         if !self.may_send() {
             return false;
@@ -1285,22 +1399,26 @@ impl<'a> Socket<'a> {
 
     /// Return the maximum number of bytes inside the recv buffer.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn recv_capacity(&self) -> usize {
         self.rx_buffer.capacity()
     }
 
     /// Return the maximum number of bytes inside the transmit buffer.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn send_capacity(&self) -> usize {
         self.tx_buffer.capacity()
     }
 
     /// Check whether the receive buffer is not empty.
     #[inline]
+    #[verifier::external_body] // [N2 R1]
     pub fn can_recv(&self) -> bool {
         !self.rx_buffer.is_empty()
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn send_impl<'b, F, R>(&'b mut self, f: F) -> Result<R, SendError>
     where
         F: FnOnce(&'b mut SocketBuffer<'a>) -> (usize, R),
@@ -1345,6 +1463,7 @@ impl<'a> Socket<'a> {
     ///
     /// This function returns `Err(Error::Illegal)` if the transmit half of
     /// the connection is not open; see [may_send](#method.may_send).
+    #[verifier::external_body] // [N2 R1]
     pub fn send<'b, F, R>(&'b mut self, f: F) -> Result<R, SendError>
     where
         F: FnOnce(&'b mut [u8]) -> (usize, R),
@@ -1358,6 +1477,7 @@ impl<'a> Socket<'a> {
     /// by the amount of free space in the transmit buffer; down to zero.
     ///
     /// See also [send](#method.send).
+    #[verifier::external_body] // [N2 R1]
     pub fn send_slice(&mut self, data: &[u8]) -> Result<usize, SendError> {
         self.send_impl(|tx_buffer| {
             let size = tx_buffer.enqueue_slice(data);
@@ -1365,6 +1485,7 @@ impl<'a> Socket<'a> {
         })
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn recv_error_check(&mut self) -> Result<(), RecvError> {
         // We may have received some data inside the initial SYN, but until the connection
         // is fully open we must not dequeue any data, as it may be overwritten by e.g.
@@ -1379,6 +1500,7 @@ impl<'a> Socket<'a> {
         Ok(())
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn recv_impl<'b, F, R>(&'b mut self, f: F) -> Result<R, RecvError>
     where
         F: FnOnce(&'b mut SocketBuffer<'a>) -> (usize, R),
@@ -1409,6 +1531,7 @@ impl<'a> Socket<'a> {
     ///
     /// In all other cases, `Err(Error::Illegal)` is returned and previously received data (if any)
     /// may be incomplete (truncated).
+    #[verifier::external_body] // [N2 R1]
     pub fn recv<'b, F, R>(&'b mut self, f: F) -> Result<R, RecvError>
     where
         F: FnOnce(&'b mut [u8]) -> (usize, R),
@@ -1422,6 +1545,7 @@ impl<'a> Socket<'a> {
     /// by the amount of occupied space in the receive buffer; down to zero.
     ///
     /// See also [recv](#method.recv).
+    #[verifier::external_body] // [N2 R1]
     pub fn recv_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError> {
         self.recv_impl(|rx_buffer| {
             let size = rx_buffer.dequeue_slice(data);
@@ -1433,6 +1557,7 @@ impl<'a> Socket<'a> {
     /// the receive buffer, and return a pointer to it.
     ///
     /// This function otherwise behaves identically to [recv](#method.recv).
+    #[verifier::external_body] // [N2 R1]
     pub fn peek(&mut self, size: usize) -> Result<&[u8], RecvError> {
         self.recv_error_check()?;
 
@@ -1448,6 +1573,7 @@ impl<'a> Socket<'a> {
     /// the receive buffer, and fill a slice from it.
     ///
     /// This function otherwise behaves identically to [recv_slice](#method.recv_slice).
+    #[verifier::external_body] // [N2 R1]
     pub fn peek_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError> {
         Ok(self.rx_buffer.read_allocated(0, data))
     }
@@ -1455,15 +1581,18 @@ impl<'a> Socket<'a> {
     /// Return the amount of octets queued in the transmit buffer.
     ///
     /// Note that the Berkeley sockets interface does not have an equivalent of this API.
+    #[verifier::external_body] // [N2 R1]
     pub fn send_queue(&self) -> usize {
         self.tx_buffer.len()
     }
 
     /// Number of octets transmitted but not yet ACKed.
+    #[verifier::external_body] // [N2 R1]
     fn flight_size(&self) -> usize {
         self.remote_last_seq - self.local_seq_no
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn cwnd_remaining(&self) -> usize {
         self.congestion_controller
             .inner()
@@ -1476,10 +1605,12 @@ impl<'a> Socket<'a> {
     /// and not only the octets that may be returned as a contiguous slice.
     ///
     /// Note that the Berkeley sockets interface does not have an equivalent of this API.
+    #[verifier::external_body] // [N2 R1]
     pub fn recv_queue(&self) -> usize {
         self.rx_buffer.len()
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn set_state(&mut self, state: State) {
         if self.state != state {
             tcp_trace!("state={}=>{}", self.state, state);
@@ -1497,6 +1628,7 @@ impl<'a> Socket<'a> {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     pub(crate) fn reply(ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>) {
         let reply_repr = TcpRepr {
             src_port: repr.dst_port,
@@ -1522,6 +1654,7 @@ impl<'a> Socket<'a> {
         (ip_reply_repr, reply_repr)
     }
 
+    #[verifier::external_body] // [N2 R1]
     pub(crate) fn rst_reply(ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>) {
         debug_assert!(repr.control != TcpControl::Rst);
 
@@ -1538,6 +1671,7 @@ impl<'a> Socket<'a> {
         (ip_reply_repr, reply_repr)
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn ack_reply(&mut self, ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>) {
         let (mut ip_reply_repr, mut reply_repr) = Self::reply(ip_repr, repr);
         reply_repr.timestamp = repr
@@ -1602,6 +1736,7 @@ impl<'a> Socket<'a> {
         (ip_reply_repr, reply_repr)
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn challenge_ack_reply(
         &mut self,
         cx: &mut Context,
@@ -1618,6 +1753,7 @@ impl<'a> Socket<'a> {
         Some(self.ack_reply(ip_repr, repr))
     }
 
+    #[verifier::external_body] // [N2 R1]
     pub(crate) fn accepts(&self, _cx: &mut Context, ip_repr: &IpRepr, repr: &TcpRepr) -> bool {
         if self.state == State::Closed {
             return false;
@@ -1648,6 +1784,7 @@ impl<'a> Socket<'a> {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     pub(crate) fn process(
         &mut self,
         cx: &mut Context,
@@ -2353,6 +2490,7 @@ impl<'a> Socket<'a> {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn timed_out(&self, timestamp: Instant) -> bool {
         match (self.remote_last_ts, self.timeout) {
             (Some(remote_last_ts), Some(timeout)) => timestamp >= remote_last_ts + timeout,
@@ -2360,6 +2498,7 @@ impl<'a> Socket<'a> {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn seq_to_transmit(&self, cx: &mut Context) -> bool {
         // Fast retransmits should always send, even if later congestion checks would disallow
         if self.pending_fast_retransmit && !self.tx_buffer.is_empty() {
@@ -2434,6 +2573,7 @@ impl<'a> Socket<'a> {
         can_send || can_fin
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn delayed_ack_expired(&self, timestamp: Instant) -> bool {
         match self.ack_delay_timer {
             AckDelayTimer::Idle => true,
@@ -2442,6 +2582,7 @@ impl<'a> Socket<'a> {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     fn ack_to_transmit(&self) -> bool {
         if let Some(remote_last_ack) = self.remote_last_ack {
             remote_last_ack < self.remote_seq_no + self.rx_buffer.len()
@@ -2460,6 +2601,7 @@ impl<'a> Socket<'a> {
     /// In practice, we follow the Linux kernel's empirical value of sending an ACK for every RMSS
     /// byte of new data. For details, see
     /// <https://elixir.bootlin.com/linux/v6.11.4/source/net/ipv4/tcp_input.c#L5747>.
+    #[verifier::external_body] // [N2 R1]
     fn immediate_ack_to_transmit(&self) -> bool {
         if let Some(remote_last_ack) = self.remote_last_ack {
             remote_last_ack + self.remote_mss < self.remote_seq_no + self.rx_buffer.len()
@@ -2474,6 +2616,7 @@ impl<'a> Socket<'a> {
     /// more data can be sent. According to the Linux kernel implementation, "significant" means
     /// doubling the receive window. The Linux kernel implementation can be found at
     /// <https://elixir.bootlin.com/linux/v6.9.9/source/net/ipv4/tcp.c#L1472>.
+    #[verifier::external_body] // [N2 R1]
     fn window_to_update(&self) -> bool {
         match self.state {
             State::SynSent
@@ -2492,6 +2635,7 @@ impl<'a> Socket<'a> {
         }
     }
 
+    #[verifier::external_body] // [N2 R1]
     pub(crate) fn dispatch<F, E>(&mut self, cx: &mut Context, emit: F) -> Result<(), E>
     where
         F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
@@ -2916,6 +3060,7 @@ impl<'a> Socket<'a> {
     }
 
     #[allow(clippy::if_same_then_else)]
+    #[verifier::external_body] // [N2 R1]
     pub(crate) fn poll_at(&self, cx: &mut Context) -> PollAt {
         // The logic here mirrors the beginning of dispatch() closely.
         if self.tuple.is_none() {
@@ -2960,6 +3105,8 @@ impl<'a> Socket<'a> {
     }
 }
 
+} // verus! [port, T8]
+
 impl<'a> fmt::Write for Socket<'a> {
     fn write_str(&mut self, slice: &str) -> fmt::Result {
         let slice = slice.as_bytes();
@@ -2971,6 +3118,10 @@ impl<'a> fmt::Write for Socket<'a> {
     }
 }
 
+verus! { // [port, T8]
+
 // TODO: TCP should work for all features. For now, we only test with the IP feature. We could do
 // it for other features as well with rstest, however, this means we have to modify a lot of the
 // tests in here, which I didn't had the time for at the moment.
+
+} // verus!

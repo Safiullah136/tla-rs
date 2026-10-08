@@ -6,6 +6,11 @@
 use crate::ports::smoltcp::{socket::tcp::RttEstimator, time::Instant};
 
 use super::Controller;
+use vstd::prelude::*;
+
+// [port, N2] inside `verus!`; every function computes with `f64`, which Verus does not support, so
+// every body is trusted (NG-cubic): Cubic only decides how much to send, which the spec's `Emit` allows.
+// The float constants stay outside `verus!` (Verus cannot evaluate them); only trusted bodies read them.
 
 // Constants for the Cubic congestion control algorithm.
 // See RFC 9438.
@@ -15,6 +20,8 @@ const C: f64 = 0.4;
 const ALPHA_CUBIC: f64 = 3.0 * (1.0 - BETA_CUBIC) / (1.0 + BETA_CUBIC);
 
 const DEFAULT_MSS: usize = 1024;
+
+verus! {
 
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -38,6 +45,7 @@ pub struct Cubic {
 }
 
 impl Cubic {
+    #[verifier::external_body] // [N2, NG-cubic] f64
     pub fn new() -> Cubic {
         let mut cubic = Cubic {
             w_max: DEFAULT_MSS * 2,
@@ -59,6 +67,7 @@ impl Cubic {
     }
 
     // K = cbrt(w_max * (1 - beta) / C) ^ 1/3
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn recompute_k(&mut self) {
         let c_as_bytes = C * self.mss as f64;
         let k3 = (self.w_max as f64) * (1.0 - BETA_CUBIC) / c_as_bytes;
@@ -67,6 +76,7 @@ impl Cubic {
 
     // RFC 9438 §4.2: subtract the most recent idle period from t by sliding
     // recovery_start forward by the idle duration.
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn absorb_idle(&mut self, now: Instant) {
         if let (Some(idle), Some(start)) = (self.idle_start, self.recovery_start) { // [port, T3] let chain (edition 2021): `if a && let p = e` as nested `if`
             if now >= idle {
@@ -77,10 +87,14 @@ impl Cubic {
 }
 
 impl Controller for Cubic {
+    open spec fn inv(&self) -> bool { true } // [N2]
+
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn window(&self) -> usize {
         self.cwnd
     }
 
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn on_ack(&mut self, now: Instant, len: usize, in_flight: usize, rtt: &RttEstimator) {
         let segment = len.min(self.mss);
 
@@ -177,16 +191,19 @@ impl Controller for Cubic {
         self.cwnd = (self.cwnd + increment).min(self.rwnd).max(self.mss);
     }
 
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn on_dup_ack(&mut self, _now: Instant, len: usize, _in_flight: usize) {
         if self.in_fast_recovery {
             self.cwnd = self.cwnd.saturating_add(len).min(self.rwnd).max(self.mss);
         }
     }
 
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn post_transmit(&mut self, now: Instant, _len: usize) {
         self.absorb_idle(now);
     }
 
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn on_loss(&mut self, now: Instant, in_flight: usize) {
         self.idle_start = None;
         // Only cut window size on first entrance to fast recovery.
@@ -216,6 +233,7 @@ impl Controller for Cubic {
         }
     }
 
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn on_rto(&mut self, _now: Instant, in_flight: usize) {
         // RFC 5681: when the retransmission timer fires for a segment that has
         // already been retransmitted by the timer (no new data was ACKed since
@@ -234,11 +252,13 @@ impl Controller for Cubic {
         self.idle_start = None;
     }
 
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn set_mss(&mut self, mss: usize) {
         self.mss = mss;
         self.recompute_k();
     }
 
+    #[verifier::external_body] // [N2, NG-cubic] f64
     fn set_remote_window(&mut self, remote_window: usize) {
         if self.rwnd < remote_window {
             self.rwnd = remote_window;
@@ -277,6 +297,7 @@ impl Controller for Cubic {
 /// `cbrt(a) = cbrt(mantissa) * 2^q * 2^(r/3)`
 ///
 /// One or two Newton-Raphson iterations reduce any error enough not to matter.
+#[verifier::external_body] // [N2, NG-cubic] f64
 fn cube_root(a: f64) -> f64 {
     if !(a >= f64::MIN_POSITIVE && a.is_finite()) {
         return 0.0;
@@ -307,3 +328,5 @@ fn cube_root(a: f64) -> f64 {
     // a single iteration should bring us close enough
     (2.0 * x + a / (x * x)) / 3.0
 }
+
+} // verus!

@@ -6,9 +6,18 @@
 use core::fmt;
 
 use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT;
+use vstd::prelude::*;
+
+// [port, N2] The module is inside `verus!` (formatting outside, the code unmoved). The assembler's
+// abstraction is the set of offsets it holds data for (`spec_has`) and how far that data reaches
+// (`spec_extent`). [N2 R1] marks a body not yet verified: its contract is stated and the body is
+// trusted until the assembler step of N2 (port-audit.md §5) proves it.
+verus! {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooManyHolesError;
+
+} // verus! [port, T8]
 
 impl fmt::Display for TooManyHolesError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -18,12 +27,16 @@ impl fmt::Display for TooManyHolesError {
 
 impl core::error::Error for TooManyHolesError {}
 
+verus! { // [port, T8]
+
 /// A contiguous chunk of absent data, followed by a contiguous chunk of present data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Contig {
     hole_size: usize,
     data_size: usize,
 }
+
+} // verus! [port, T8]
 
 impl fmt::Display for Contig {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -55,6 +68,8 @@ impl defmt::Format for Contig {
     }
 }
 
+verus! { // [port, T8]
+
 impl Contig {
     const fn empty() -> Contig {
         Contig {
@@ -78,15 +93,24 @@ impl Contig {
         self.data_size != 0
     }
 
-    fn total_size(&self) -> usize {
+    fn total_size(&self) -> (r: usize)
+        requires self.hole_size + self.data_size <= usize::MAX, // [N2]
+        ensures r == self.hole_size + self.data_size,
+    {
         self.hole_size + self.data_size
     }
 
-    fn shrink_hole_by(&mut self, size: usize) {
+    fn shrink_hole_by(&mut self, size: usize)
+        requires size <= old(self).hole_size, // [N2]
+        ensures self.hole_size == old(self).hole_size - size, self.data_size == old(self).data_size,
+    {
         self.hole_size -= size;
     }
 
-    fn shrink_hole_to(&mut self, size: usize) {
+    fn shrink_hole_to(&mut self, size: usize)
+        requires size <= old(self).hole_size, old(self).hole_size + old(self).data_size <= usize::MAX, // [N2]
+        ensures self.hole_size == size, self.hole_size + self.data_size == old(self).hole_size + old(self).data_size,
+    {
         debug_assert!(self.hole_size >= size);
 
         let total_size = self.total_size();
@@ -102,6 +126,8 @@ impl Contig {
 pub struct Assembler {
     contigs: [Contig; ASSEMBLER_MAX_SEGMENT_COUNT],
 }
+
+} // verus! [port, T8]
 
 impl fmt::Display for Assembler {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -131,20 +157,62 @@ impl defmt::Format for Assembler {
     }
 }
 
+verus! { // [port, T8]
+
+// [N2] The abstraction, over the private contigs: contig `i` starts `start(i)` past the front; its
+// hole comes first, then its data.
+impl Assembler {
+    pub closed spec fn spec_start(&self, i: int) -> int
+        decreases i,
+    {
+        if i <= 0 { 0 } else { self.spec_start(i - 1) + self.contigs[i - 1].hole_size + self.contigs[i - 1].data_size }
+    }
+
+    /// The assembler holds data at offset `k` (relative to the front).
+    pub closed spec fn spec_has(&self, k: int) -> bool {
+        exists|i: int| 0 <= i < ASSEMBLER_MAX_SEGMENT_COUNT
+            && #[trigger] self.spec_start(i) + self.contigs[i].hole_size <= k < self.spec_start(i)
+                + self.contigs[i].hole_size + self.contigs[i].data_size
+    }
+
+    /// One past the last offset with data.
+    pub closed spec fn spec_extent(&self) -> int {
+        self.spec_start(ASSEMBLER_MAX_SEGMENT_COUNT as int)
+    }
+
+    /// The invariant smoltcp documents just below: the contigs with data form a prefix, every
+    /// contig with data but the first has a hole; and the data reaches at most `isize::MAX`.
+    pub closed spec fn wf(&self) -> bool {
+        &&& forall|i: int, j: int| 0 <= i < j < ASSEMBLER_MAX_SEGMENT_COUNT && #[trigger] self.contigs[j].data_size != 0
+                ==> #[trigger] self.contigs[i].data_size != 0
+        &&& forall|i: int| 0 < i < ASSEMBLER_MAX_SEGMENT_COUNT && #[trigger] self.contigs[i].data_size != 0
+                ==> self.contigs[i].hole_size != 0
+        &&& forall|i: int| 0 <= i < ASSEMBLER_MAX_SEGMENT_COUNT && #[trigger] self.contigs[i].data_size == 0
+                ==> self.contigs[i].hole_size == 0
+        &&& self.spec_extent() <= isize::MAX
+    }
+}
+
 // Invariant on Assembler::contigs:
 // - There's an index `i` where all contigs before have data, and all contigs after don't (are unused).
 // - All contigs with data must have hole_size != 0, except the first.
 
 impl Assembler {
     /// Create a new buffer assembler.
-    pub const fn new() -> Assembler {
+    #[verifier::external_body] // [N2 R1]
+    pub const fn new() -> (r: Assembler)
+        ensures r.wf(), r.spec_extent() == 0, forall|k: int| !r.spec_has(k),
+    {
         const EMPTY: Contig = Contig::empty();
         Assembler {
             contigs: [EMPTY; ASSEMBLER_MAX_SEGMENT_COUNT],
         }
     }
 
-    pub fn clear(&mut self) {
+    #[verifier::external_body] // [N2 R1]
+    pub fn clear(&mut self)
+        ensures self.wf(), self.spec_extent() == 0, forall|k: int| !self.spec_has(k),
+    {
         self.contigs.fill(Contig::empty());
     }
 
@@ -163,11 +231,16 @@ impl Assembler {
     }
 
     /// Return whether the assembler contains no data.
-    pub fn is_empty(&self) -> bool {
+    #[verifier::external_body] // [N2 R1]
+    pub fn is_empty(&self) -> (r: bool)
+        requires self.wf(),
+        ensures r == (self.spec_extent() == 0), r == (forall|k: int| !self.spec_has(k)),
+    {
         !self.front().has_data()
     }
 
     /// Remove a contig at the given index.
+    #[verifier::external_body] // [N2 R1]
     fn remove_contig_at(&mut self, at: usize) {
         debug_assert!(self.contigs[at].has_data());
 
@@ -183,6 +256,7 @@ impl Assembler {
     }
 
     /// Add a contig at the given index, and return a pointer to it.
+    #[verifier::external_body] // [N2 R1]
     fn add_contig_at(&mut self, at: usize) -> Result<&mut Contig, TooManyHolesError> {
         if self.back().has_data() {
             return Err(TooManyHolesError);
@@ -198,6 +272,7 @@ impl Assembler {
 
     /// Add a new contiguous range to the assembler,
     /// or return `Err(TooManyHolesError)` if too many discontinuities are already recorded.
+    #[verifier::external_body] // [N2 R1]
     pub fn add(&mut self, mut offset: usize, size: usize) -> Result<(), TooManyHolesError> {
         if size == 0 {
             return Ok(());
@@ -284,6 +359,7 @@ impl Assembler {
 
     /// Remove a contiguous range from the front of the assembler.
     /// If no such range, return 0.
+    #[verifier::external_body] // [N2 R1]
     pub fn remove_front(&mut self) -> usize {
         let front = self.front();
         if front.has_hole() || !front.has_data() {
@@ -301,11 +377,29 @@ impl Assembler {
     /// except it's guaranteed to not fail when offset = 0.
     /// This is required for TCP: we must never drop the next expected segment, or
     /// the protocol might get stuck.
+    #[verifier::external_body] // [N2 R1]
     pub fn add_then_remove_front(
         &mut self,
         offset: usize,
         size: usize,
-    ) -> Result<usize, TooManyHolesError> {
+    ) -> (r: Result<usize, TooManyHolesError>)
+        // [N2] On success the data at `[offset, offset + size)` is added, and the contiguous data at
+        // the front, `n` octets, is removed: what is left is shifted down by `n`. On failure (too
+        // many holes) nothing changes.
+        requires old(self).wf(), offset + size <= isize::MAX,
+        ensures self.wf(),
+            match r {
+                Ok(n) => {
+                    &&& n <= (if old(self).spec_extent() >= offset + size { old(self).spec_extent() } else { offset + size })
+                    &&& self.spec_extent() + n == (if size == 0 { old(self).spec_extent() }
+                            else if old(self).spec_extent() >= offset + size { old(self).spec_extent() } else { offset + size })
+                        || (self.spec_extent() == 0 && n == 0)
+                    &&& forall|k: int| 0 <= k < n ==> (old(self).spec_has(k) || offset <= k < offset + size)
+                    &&& forall|k: int| self.spec_has(k) == (old(self).spec_has(k + n) || offset <= k + n < offset + size)
+                },
+                Err(_) => *self == *old(self),
+            },
+    {
         // This is the only case where a segment at offset=0 would cause the
         // total amount of contigs to rise (and therefore can potentially cause
         // a TooManyHolesError). Handle it in a way that is guaranteed to succeed.
@@ -327,6 +421,7 @@ impl Assembler {
     /// |--- 100 ---|--- 200 ---|--- 100 ---|
     ///
     /// Would return the ranges: ``(0, 100), (300, 400)``
+    #[verifier::external] // [N2] returns an iterator Verus does not model; its callers are the SACK option (port-audit.md §5)
     pub fn iter_data(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         let mut offset = 0;
         self.contigs.iter().filter_map(move |contig| {
@@ -342,3 +437,5 @@ impl Assembler {
         })
     }
 }
+
+} // verus!

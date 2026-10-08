@@ -4,13 +4,21 @@
 //! docs/ghost-log/smoltcp/port-audit.md. Measure with scripts/port_diff_smoltcp.sh.
 
 use super::Controller;
+use vstd::prelude::*;
+
+// [port, N2] inside `verus!`.
+verus! {
 
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct NoControl;
 
 impl Controller for NoControl {
+    open spec fn inv(&self) -> bool { true } // [N2]
+
     fn window(&self) -> usize {
         usize::MAX
     }
 }
+
+} // verus!

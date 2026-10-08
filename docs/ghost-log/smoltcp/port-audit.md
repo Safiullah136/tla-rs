@@ -130,7 +130,25 @@ value for an `ensures`.
 `offset` against the window. Its contract therefore requires `len + offset <= isize::MAX`, which the
 socket's caller (`process`, through `write_unallocated`) has to establish from its own window check.
 
-## 5.4 N2: the expected rewrites still to apply
+### 5.4 Ledger, part 3 (2026-10-08): the whole port inside `verus!`
+
+223 items verified, 0 errors, no auto-chosen triggers. `[N2 R1]` bodies, trusted until removed:
+- `socket/tcp.rs`: 99, i.e. every function;
+- `storage/assembler.rs`: 8 (`new`, `clear`, `is_empty`, `add_then_remove_front`, and the
+  internal `add`, `remove_front`, `remove_contig_at`, `add_contig_at`).
+
+| Module | Changes |
+|---|---|
+| `storage/mod.rs` | `verus!` |
+| `storage/assembler.rs` | `verus!`, T8 closures. Abstraction: `spec_start`, `spec_has` (the offsets holding data), `spec_extent`, `wf` (smoltcp's documented invariant plus an extent bound). Contracts for what the socket calls; `add_then_remove_front`'s contract is the one the socket's proof relies on (what is added, what contiguous prefix is removed, how the rest shifts). `Contig`'s helpers verified with contracts. `iter_data` is `external` (it returns an iterator); its two callers in `ack_reply` (the SACK option) are N2 work |
+| `socket/mod.rs` | `verus!`. `Context`'s accessors specified; `has_ip_addr` and `get_source_address` trusted (iterator adaptors over the host's address list) |
+| `socket/tcp/congestion.rs` | `verus!`. **NT5**: `Controller` widened from `pub(super)` to `pub`, which avoids a Verus internal error with default bodies. The trait gains `spec fn inv` and contracts. **NT2**: `inner_mut` / `inner` return the enum itself; `AnyController` has an inherent method for each controller method, dispatching by `match`, so the ten call sites in `tcp.rs` are unchanged. `AnyController::inv` is closed |
+| `congestion/reno.rs` | `verus!`, **verified**. The invariant `1 <= mss <= u16::MAX`, `cwnd >= 1`, `ssthresh >= 1` makes the congestion-avoidance division `mss * mss / cwnd` defined. `set_mss` requires a positive MSS, which the socket ensures: it ignores an MSS option of 0 and raises the rest to `MIN_REMOTE_MSS` |
+| `congestion/cubic.rs` | `verus!`; every body `external_body` (NG-cubic); the `f64` constants outside `verus!` |
+| `congestion/no_control.rs` | `verus!`, verified |
+| `socket/tcp.rs` | `verus!`, 11 T8 closures around `Display` / `Error` / `fmt::Write` impls. T3: `ACK_DELAY_DEFAULT` and `CLOSE_DELAY` as `exec const`s. Every function `[N2 R1]` |
+
+## 5.5 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
 - NT1 for `TcpTimestampGenerator`;

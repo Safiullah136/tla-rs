@@ -6,6 +6,11 @@
 use crate::ports::smoltcp::{socket::tcp::RttEstimator, time::Instant};
 
 use super::Controller;
+use vstd::prelude::*;
+
+// [port, N2] inside `verus!`; the invariant keeps the MSS positive and bounded and the window positive,
+// so the congestion-avoidance division `mss * mss / cwnd` is defined and the products fit.
+verus! {
 
 const DEFAULT_MSS: usize = 1024;
 
@@ -25,7 +30,9 @@ pub struct Reno {
 }
 
 impl Reno {
-    pub fn new() -> Self {
+    pub fn new() -> (r: Self)
+        ensures r.inv(), // [N2]
+    {
         Reno {
             cwnd: DEFAULT_MSS * 2,
             mss: DEFAULT_MSS,
@@ -38,6 +45,10 @@ impl Reno {
 }
 
 impl Controller for Reno {
+    closed spec fn inv(&self) -> bool { // [N2]
+        1 <= self.mss <= u16::MAX && self.cwnd >= 1 && self.ssthresh >= 1
+    }
+
     fn window(&self) -> usize {
         self.cwnd
     }
@@ -61,6 +72,10 @@ impl Controller for Reno {
             return;
         }
 
+        proof { // [N2] the congestion-avoidance product fits (`mss <= u16::MAX`)
+            let m = self.mss;
+            assert(m * m <= 65535 * 65535) by (nonlinear_arith) requires m <= 65535;
+        }
         let inc = if self.cwnd < self.ssthresh {
             // Slow start: increase `cwnd` by 1 MSS per ACK.
             len.min(self.mss)
@@ -114,3 +129,5 @@ impl Controller for Reno {
         }
     }
 }
+
+} // verus!
