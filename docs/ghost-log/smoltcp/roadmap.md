@@ -64,7 +64,7 @@ feature.
 | Phase | Content | Status |
 |---|---|---|
 | First cut | Shuai's study: a decoded model of `process`, a re-implementation, `send`/`recv` coupled, six fixed-input cells, four counterexamples, a native differential harness | **Done 2026-10-08**, reviewed in `review-2026-10-08.md`; what is kept and what is retired is in §2 |
-| N0 | Abstract TCP endpoint spec, the two-endpoint model, the theorems of §3.4; model-checkability review by inspection; blind review; committed before any N1 port commit | not started |
+| N0 | Abstract TCP endpoint spec, the two-endpoint model, the theorems of §3.4; model-checkability review by inspection; blind review; committed before any N1 port commit | **N0a in progress** (2026-10-08): `src/protocol/Tcp/` (`types.rs`, `endpoint.rs`, `robust.rs`): the endpoint spec with 14 actions and R1–R3 verified, 9 items, 0 errors, no auto-chosen triggers (Verus 0.2026.10.04; 0.2026.10.08 stops on an internal error in `ports/raftrs/storage.rs`, unrelated). Window and flow control are left out of the safety spec (§12) |
 | N1 | Spike (Verus on `tcp.rs` as is), then the port of the unmodified socket, assembler and ring buffer, in the crate, with a diff-1 ledger | not started |
 | N2 | Exec obligations and panic-freedom (every abort `requires false`); the serial-number arithmetic | not started |
 | N3 | Instrumentation and coupling; the failure log | not started |
@@ -392,4 +392,9 @@ smoltcp's users. It comes with:
 - **The challenge ACK.** Should the spec state a fidelity obligation for RFC 9293's challenge ACK
   ("an action the spec requires as a response is not refused")? That would catch #1, but it is outside
   safety refinement. It is optional, and its cost is decided after N3.
-- **Who does the blind review** of N0?
+- **Who does the blind review** of N0? Proposed: a fresh agent session that is given only RFC 9293 and
+  the spec, and is not shown the first cut or `review-2026-10-08.md`.
+- **Flow control.** N0a leaves the window out of `Emit`, since no safety theorem needs it. A robustness
+  theorem R4, "never emit data beyond the peer's advertised window, apart from a one-byte probe", would
+  put the window back and make window scaling a coupling obligation. Its cost is a careful reading of
+  RFC 9293 §3.8.6 on shrinking windows. Add it in N0b or leave it out?

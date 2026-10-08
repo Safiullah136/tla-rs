@@ -14,3 +14,4 @@ pub mod TwoPhase;
 pub mod VerticalPaxos;
 pub mod common;
 pub mod Smoltcp; // Independent RFC 9293 model; smoltcp port coupling tracked separately.
+pub mod Tcp; // [N0] Abstract RFC 9293 endpoint spec (docs/ghost-log/smoltcp/roadmap.md §3).
