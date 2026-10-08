@@ -11,6 +11,8 @@ use crate::ports::openraft::coupling::segment::*;
 use crate::ports::openraft::coupling::gstate::GhostState;
 use crate::ports::openraft::engine::{Engine, Command};
 use crate::ports::openraft::raft_state::{RaftState, IOId};
+use crate::ports::openraft::coupling::sends::sends_ok;
+use crate::ports::openraft::quorum_set::VecProgressEntry;
 
 verus! {
 
@@ -201,8 +203,13 @@ impl Engine {
             prev.inv(),
             old(self).restart_ok(prev),
             old(self).config.enable_leader_restore,   // [K7] the gate: leader restore on (the default)
+            // [K row 42] the rebuilt membership has this node as a voter (static voters, as boundary row 30), and the
+            // restored vote is not `initialize`'s term-0 ballot (coupling.md §7)
+            old(self).state.membership_state.contains_spec(old(self).config.id) || (*old(self).state.membership_state.committed).membership.is_voter_spec(old(self).config.id),
+            old(self).resumes() ==> old(self).state.vote.data.leader_id.term > 0,
         ensures
             !old(self).resumes() ==> self.inv(),
+            old(self).resumes() ==> self.inv_resume(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost st = self.state;
@@ -230,7 +237,7 @@ impl Engine {
                 // [O4-6, findings.md] the resume guard: what `startup` does not check
                 crate::ports::openraft::shims::verus_glue::finding_row(1, s.sent_len <= s.durable_len);   // K7: every entry sent under this leader id is durable
                 crate::ports::openraft::shims::verus_glue::finding_row(2, nc == s.commit_index);   // K7: the rebuilt commit is the old one (with K13 it puts every committed entry in the durable prefix)
-                crate::ports::openraft::shims::verus_glue::o4_pending(9, s.role is Leader);   // a committed vote of this node is a leader's (a roles_ok clause, part 2; term 0 open, §7)
+                assert(prev.leader is Some);   // a committed vote of this node above term 0 is a leader's (`roles_ok`)
             }
             if resume { lemma_apply_restart_leader(s, dlog); } else { lemma_apply_restart_follower(s, dlog, nc); }
             assert(send_msgs(no_sends) =~= Seq::<LRaftMessage>::empty());
@@ -249,7 +256,195 @@ impl Engine {
         self.state.gs.reads_g = Ghost(if resume { g0.reads_g@ } else { Seq::<LReadReq>::empty() });
         self.state.gs.served_g = Ghost(if resume { g0.served_g@ } else { Set::<int>::empty() });
         proof {
-            if !resume { Engine::lemma_restart_follower(prev, st, *self); }
+            if !resume {
+                assert(!(st.vote.data.committed && st.vote.data.leader_id.node_id == self.config.id && st.vote.data.leader_id.term > 0));
+                Engine::lemma_restart_follower(prev, st, *self);
+            } else { Engine::lemma_restart_leader(prev, st, *self); }
+        }
+    }
+
+    /// [O4-6] A restart as leader: the invariant at the spec's role, before `startup` makes the leader.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_restart_leader(prev: Engine, st: RaftState, post: Engine)
+        requires
+            prev.inv(),
+            prev.leader is Some,
+            (Engine { state: st, ..post }).restart_ok(prev),
+            (Engine { state: st, ..post }).resumes(),
+            st.vote.data.leader_id.term > 0,
+            post.state == (RaftState { gs: post.state.gs, ..st }),
+            post.leader is None && post.candidate is None && post.pre_candidate is None,
+            post.state.log_ok(), fully_closed(post.state.glog()),
+            post.state.gs == (GhostState {
+                log: post.state.gs.log, log_g: Ghost(replay(st.glog()).log.take(prev.state.gs.durable_g@)),
+                match_g: Ghost(Map::<u64, u64>::empty()), next_g: Ghost(Map::<u64, u64>::empty()),
+                accepted_g: Ghost(prev.state.gs.durable_g@),
+                ..st.gs }),
+            replay(post.state.glog()) == restart_leader_post(replay(st.glog()), replay(st.glog()).log.take(prev.state.gs.durable_g@)),
+            replay(st.glog()).commit_index == st.commit_view(),
+            st.glog().is_prefix_of(post.state.glog()),
+        ensures
+            post.inv_resume(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
+        let p = prev.state;
+        let q = post.state;
+        let s = replay(st.glog());
+        assert(s == prev.alpha());
+        Engine::lemma_restart_logs(prev, Engine { state: st, ..post }, q);
+        assert(replay(q.glog()) == view_with_role(q, LServerRole::Leader));
+        Engine::lemma_wire_ok_frame(post, post);
+        // the durable prefix holds a log id: the crashed leader held one, and the rebuilt list keeps index 0
+        assert(p.log_ids.last_spec() is Some);
+        if q.log_ids.last_spec() is None {
+            assert(q.log_ids.at_view(0) == p.log_ids.at_view(0));
+            assert(p.log_ids.at_view(0) is Some);
+        }
+        crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(q.vote.data.leader_id, true);
+        assert(prev.inv_g());
+        crate::ports::openraft::coupling::sends::lemma_sends_prefix(st.glog(), q.glog(), q.gc());
+    }
+
+    /// [O4-6] Between a restart that resumes as leader and `startup`'s `become_leader`: the spec is the leader of the
+    /// durable log already, the Engine has no leader yet. Every clause of the invariant that does not read the
+    /// leader holds, and what a new leader's clauses need: no cluster commit, the accepted prefix is the log, the
+    /// accepted io is of the vote, a committed vote of this node above term 0, a last log id.
+    pub(crate) open spec fn inv_resume(&self) -> bool {
+        &&& self.wf()
+        &&& self.state.has_room()
+        &&& self.resumes()
+        &&& self.leader is None && self.candidate is None && self.pre_candidate is None
+        &&& self.universe_ok()
+        &&& self.state.log_ok()
+        &&& fully_closed(self.state.glog())
+        &&& replay(self.state.glog()) == view_with_role(self.state, LServerRole::Leader)
+        &&& self.state.log_ids_agree()
+        &&& self.state.gate_log()
+        &&& self.state.grant_ok()
+        &&& self.wire_ok()
+        &&& self.state.log_mono()
+        &&& self.state.commit_in()
+        &&& self.state.gs.accepted_g@ == self.state.gs.log_g@.len()
+        &&& self.state.lead_io_ok()
+        &&& self.state.io_state.cluster_committed.value is None
+        &&& self.state.vote.data.leader_id.term > 0
+        &&& self.state.log_ids.last_spec() is Some
+        &&& crate::ports::openraft::coupling::sends::sends_ok(self.state.glog(), self.state.gc())
+    }
+
+    /// [O4-6] An Engine with a new leader on a resumed state: the invariant's ghost part (the leader's clauses from
+    /// its fresh progress; the state as at the resume, but the accepted io (the leader's) and the eager sends).
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_resume_inv(pre: Engine, e: Engine)
+        requires
+            pre.inv_resume(),
+            e.config == pre.config,
+            e.candidate is None && e.pre_candidate is None,
+            e.leader matches Some(l) && l.progress.inv()
+                && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
+                && qs_static(l.progress.quorum_set, e.state.universe()),
+            e.state.log_ids == pre.state.log_ids,
+            e.state.vote == pre.state.vote,
+            e.state.io_state.apply_progress == pre.state.io_state.apply_progress,
+            e.state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
+            e.state.lead_io_ok(),
+            e.state.gs == (GhostState { log: e.state.gs.log, sent_g: e.state.gs.sent_g, ..pre.state.gs }),
+            e.state.log_ok(), fully_closed(e.state.glog()),
+            replay(e.state.glog()) == (LState { sent_len: e.state.gs.sent_g@, ..replay(pre.state.glog()) }),
+            pre.state.glog().is_prefix_of(e.state.glog()),
+            crate::ports::openraft::coupling::sends::sends_ok(e.state.glog(), e.state.gc()),
+            out_frame(pre.output, e.output),
+        ensures
+            e.inv_g(),
+    {
+        e.lemma_fresh_leader_ok();
+        assert(e.alpha() == replay(e.state.glog()));
+        Engine::lemma_wire_ok_frame(pre, e);
+    }
+}
+
+/// [O4-6] The blank entry's growth of the log ids (`leader_append_entries` of one entry at the leader's id).
+pub open spec fn blank_ext(st0: RaftState, st1: RaftState) -> bool {
+    let w = st0.vote.data.leader_id;
+    &&& st1.log_ids.purged == st0.log_ids.purged
+    &&& st1.log_ids.last_index_view() == st0.log_ids.last_index_view() + 1
+    &&& st1.log_ids.keeps_leaders(st0.log_ids)
+    &&& st1.log_ids.at_view(0) == st0.log_ids.at_view(0)
+    &&& st1.log_ids.new_range_at(st0.log_ids.last_index_view(), st1.log_ids.last_index_view(), w)
+    &&& st1.log_ids.last_spec() is Some && st1.log_ids.last_spec().unwrap().leader_id == w
+}
+
+/// [O4-6] `become_leader`'s new leader (none of this vote before): its voters match nothing and its quorum set has
+/// the universe; the state keeps the vote, the commits and the ghost state, the accepted io stays the leader's, and
+/// the log ids are kept or grown by the blank entry.
+pub open spec fn fresh_lead(st0: RaftState, st1: RaftState, leader: Option<Box<crate::ports::openraft::proposer::Leader<crate::ports::openraft::proposer::LeaderQuorumSet>>>) -> bool {
+    &&& leader matches Some(l) && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
+            && qs_static(l.progress.quorum_set, st1.universe())
+    &&& st1.gs == st0.gs
+    &&& st1.vote == st0.vote
+    &&& st1.io_state.apply_progress == st0.io_state.apply_progress
+    &&& st1.io_state.cluster_committed == st0.io_state.cluster_committed
+    &&& (st0.lead_io_ok() && st0.log_ids.last_spec() is Some) ==> st1.lead_io_ok()
+    &&& st1.log_ids == st0.log_ids || (st0.log_ids.last_spec() is Some ==> blank_ext(st0, st1))
+}
+
+/// [O4-6] Progress values kept keep a fresh leader fresh.
+pub proof fn lemma_fresh_kept(
+    p0: crate::ports::openraft::progress::VecProgress<crate::ports::openraft::progress::entry::ProgressEntry, crate::ports::openraft::proposer::LeaderQuorumSet>,
+    p1: crate::ports::openraft::progress::VecProgress<crate::ports::openraft::progress::entry::ProgressEntry, crate::ports::openraft::proposer::LeaderQuorumSet>,
+)
+    requires
+        p0.wf(),
+        p1.same_values(p0),
+        forall|j: int| 0 <= j < p0.voter_count ==> (#[trigger] p0.entries@[j]).matching is None,
+    ensures
+        forall|j: int| 0 <= j < p1.voter_count ==> (#[trigger] p1.entries@[j]).matching is None,
+        p1.quorum_set == p0.quorum_set,
+{
+    assert forall|j: int| 0 <= j < p1.voter_count implies (#[trigger] p1.entries@[j]).matching is None by {
+        assert(p1.entries@[j].progress_spec() == p0.entries@[j].progress_spec());
+        assert(p0.entries@[j].matching is None);
+    }
+}
+
+impl Engine {
+    /// [O4-6] `startup`'s resume, recorded: the new leader's blank entry (`LClientRequest`, when `become_leader`
+    /// appended one; else nothing) and its eager sends (§2.7).
+    pub(crate) fn ghost_resume(&mut self, Ghost(pre): Ghost<Engine>)
+        requires
+            pre.inv_resume(),
+            old(self).wf(),
+            old(self).config == pre.config,
+            old(self).candidate is None && old(self).pre_candidate is None,
+            fresh_lead(pre.state, old(self).state, old(self).leader),
+            out_frame(pre.output, old(self).output),
+        ensures
+            self.inv(),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+    {
+        let ghost e0 = *self;
+        let ghost blank = self.state.log_ids != pre.state.log_ids;
+        let ghost mid = Engine { leader: self.leader, ..pre };
+        let ghost es = if blank {
+            seq![LLogEntry { term: replay(self.state.glog()).current_term, value: crate::ports::openraft::coupling::leader::payload_value(<crate::ports::openraft::type_config::alias::PayloadOf as crate::ports::openraft::entry::RaftPayload>::blank_spec()), change: LConfChange::NoChange }]
+        } else { Seq::<LLogEntry>::empty() };
+        proof {
+            reveal(Engine::wf); reveal(Engine::leader_wf);
+            Engine::lemma_out_frame_refl(pre.output);
+            Engine::lemma_resume_inv(pre, mid);
+            assert(replay(self.state.glog()).role is Leader);
+        }
+        self.state.record_client_requests(Ghost(es));
+        proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.state.universe(), self.config.id); }
+        self.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)
+        proof {
+            Engine::lemma_wf_ghost_only(&e0, self);
+            if blank {
+                mid.lemma_append_coupled(*self, es);
+            } else {
+                Engine::lemma_resume_inv(pre, *self);
+            }
         }
     }
 
@@ -261,6 +456,7 @@ impl Engine {
             (Engine { state: st, ..post }).restart_ok(prev),
             post.state == (RaftState { gs: post.state.gs, ..st }),
             post.leader is None && post.candidate is None,
+            !(st.vote.data.committed && st.vote.data.leader_id.node_id == post.config.id && st.vote.data.leader_id.term > 0),   // [O4-6] no resume: no committed vote of this node above term 0
             post.state.log_ok(), fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
                 log: post.state.gs.log, log_g: Ghost(replay(st.glog()).log.take(prev.state.gs.durable_g@)),

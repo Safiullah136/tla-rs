@@ -180,7 +180,9 @@ impl Engine
 
     pub(crate) fn startup(&mut self)
         requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+            self.config.enable_leader_restore,   // [K7] the gate: leader restore on
+            if self.resumes() { self.inv_resume() } else { self.inv() },   // [O4-6] after `ghost_restart` (or `ghost_init`)
+        ensures self.inv(), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         // Allows starting up as a leader.
@@ -196,7 +198,9 @@ impl Engine
         // Previously it is a leader. restore it as leader at once if leader restore enabled.
         if self.state.is_leader(&self.config.id) {
             if self.config.enable_leader_restore {
+                let ghost pre = *self;   // [O4-6]
                 VoteHandler::update_internal_server_state(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate);
+                self.ghost_resume(Ghost(pre));   // [O4-6] the restored leader's blank entry and eager sends
                 return;
             } else {
                 // Demote the vote in memory only; do not persist it.
@@ -221,7 +225,9 @@ impl Engine
             ServerState::Learner
         };
 
+        let ghost pre_ss = *self;   // [O4-6]
         self.state.server_state = server_state;
+        proof { Engine::lemma_inv_server_state(pre_ss, *self); }   // [O4-6] the server state is no part of the invariant
 
         crate::ports::openraft::shims::tracing::info!(
             "startup done, id={}, target_state: {:?}",

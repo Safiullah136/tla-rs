@@ -969,6 +969,10 @@ impl Engine {
         &&& (self.leader is Some || self.candidate is Some) ==> self.state.vote.data.leader_id.term > 0
         &&& self.leader is Some ==> self.state.log_ids.last_spec() is Some
         &&& self.leader is Some ==> self.state.vote.data.leader_id.node_id == self.config.id   // [O4-4] a leader leads its own ballot
+        // [O4-6] a committed vote of this node above term 0 is a leader's (only `establish_leader` commits it; the
+        // leader goes only with the vote). At term 0 it is `initialize`'s, with no leader (coupling.md §7).
+        &&& (self.state.vote.data.committed && self.state.vote.data.leader_id.node_id == self.config.id
+                && self.state.vote.data.leader_id.term > 0) ==> self.leader is Some
     }
 
     /// [K row 29] A vote request from the network is well formed: a candidate's (uncommitted) vote above term 0, from
@@ -1033,6 +1037,21 @@ impl Engine {
     }
 
     /// A change of the ghost state alone keeps the code's invariant.
+    /// [O4-6] The server state is no part of the invariant.
+    pub(crate) proof fn lemma_inv_server_state(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { state: RaftState { server_state: post.state.server_state, ..pre.state }, ..pre }),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(RaftState::wf);
+        assert(post.alpha() == pre.alpha());
+        Engine::lemma_out_frame_refl(pre.output);
+        Engine::lemma_wire_ok_frame(pre, post);
+    }
+
     pub(crate) proof fn lemma_wf_ghost_only(pre: &Engine, post: &Engine)
         requires
             pre.wf(),

@@ -325,6 +325,31 @@ row 2 give it, so a leader that committed entries it had not flushed shows up as
 is then smaller than the old one). The resume as leader of a committed vote naming this node is pending row 9 (an
 invariant to add in part 2; the term-0 case after `initialize` is open, §7).
 
+**Part 2: the restored leader (2026-10-08).** Three pieces.
+- *Pending row 9 is an invariant now.* `roles_ok` gains: a committed vote naming this node above term 0 means the
+  Engine has a leader. Only `establish_leader` commits such a vote, and a leader goes only when the vote changes. At
+  a restart that resumes, the crashed incarnation therefore had a leader, and its spec role was `Leader`. Two
+  premises are new host facts, K row 42. The rebuilt membership has this node as a voter (static voters, as
+  boundary row 30). This makes a follower restart fall outside the clause: if the vote were such a vote, `startup`
+  would resume. The restored vote is also not `initialize`'s term-0 ballot (the §7 decision below).
+- *Between `ghost_restart` and `startup`.* A resume leaves `inv_resume`. This is the invariant at spec role
+  `Leader` with no Engine leader yet: every clause that does not read the leader holds, plus what a new leader's
+  clauses need. That is no cluster commit, the accepted prefix is the log, the accepted io is the vote's, the term
+  is above 0, and there is a last log id. `lemma_restart_leader` proves it. The streams' recorded sends survive the
+  shrink to the durable prefix because the commit lies within it (`lemma_sends_prefix`).
+- *`startup`'s restore.* `become_leader`'s new-leader path now says what it leaves (`fresh_lead`). The leader's
+  voters match nothing, and its quorum set holds the universe (boundary row 30 at `new_leader`, as at
+  `new_candidate`). The state keeps its vote, commits and ghost state. The accepted io stays the leader's, and the
+  log ids are kept or grown by the blank entry (`blank_ext`). `update_internal_server_state` passes this on when
+  there was no leader. `startup` (requires `inv_resume`, or `inv` when it does not resume; K7 on) then calls
+  `ghost_resume`. That records the blank entry as `LClientRequest` when one was appended (nothing otherwise) and
+  then the eager sends. The invariant follows from `lemma_append_coupled` (blank) or `lemma_resume_inv` (no blank),
+  with the Engine of the resume plus the new leader as the starting point. The other branch, follower or learner,
+  only sets `server_state`, which is no part of the invariant (`lemma_inv_server_state`).
+
+So a resumed leader is coupled from `startup` on, under the finding rows 1 and 2 at `ghost_restart` (F-O2) and K
+row 42.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
@@ -377,9 +402,11 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
 - K10 (a transfer-induced election skips the voter check): a row or a run-time check.
 - Whether `next_g` can be a view of `searching_end`/`inflight` instead of a ghost (V3).
 - ~~Whether the read queue's ghost fields stay in the carrier~~: on `RaftState` with the rest (O4-1).
-- Leader restore at term 0: `initialize` commits the vote `(0, self)`; a node that restarts before its first
-  election finds a committed vote naming itself and, with `enable_leader_restore`, resumes as leader of the
-  term-0 ballot, which reads as spec term 0. O4-6 decides it at `startup` with the other resume cases.
+- ~~Leader restore at term 0~~ (decided in O4-6 part 2): `initialize` commits the vote `(0, self)`. A node that
+  restarts before its first election finds a committed vote naming itself and, with `enable_leader_restore`,
+  resumes as leader of the term-0 ballot, which reads as spec term 0. The spec has no leader at term 0, and making
+  one would touch every election-safety proof. The case is put outside the gate (K row 42). It is not a defect:
+  only one node initializes (K2), so the term-0 ballot has one leader, and every other node's vote is below it.
 
 ## 8. Progress
 
@@ -725,6 +752,15 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   `findings.md`), each confirmed necessary by removing it, and pending row 9. `verus_glue::finding_row` marks them.
   The resumed leader's `become_leader` (blank entry or not, the streams) is part 2.
 
+- **O4-6, second part: the restored leader (2026-10-08).** `roles_ok` gains a clause: a committed vote naming
+  this node above term 0 is a leader's. Pending row 9 is removed; a campaign's vote is uncommitted
+  (`lemma_campaign_coupled`). K row 42 is added: the rebuilt membership holds this node, and there is no term-0
+  restore (§7 decided). `ghost_restart` ensures `inv_resume` on a resume (`lemma_restart_leader`,
+  `lemma_sends_prefix`). `become_leader` and `update_internal_server_state` state the new leader (`fresh_lead`,
+  `blank_ext`, `lemma_fresh_kept`; boundary row 30 at `new_leader`). `new_leader` ensures its voters match nothing.
+  `startup` requires `inv_resume` or `inv` and ensures `inv`, through `ghost_resume` (the blank entry's
+  `LClientRequest` and the eager sends) or `lemma_inv_server_state`. 911 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -740,7 +776,7 @@ requires it. O4 ends with none.
 | 6 | carrier `handle_notification` (`ReplicationProgress`), before `update_progress` | the carrier is instrumented (O4-7) |
 | 7 | carrier `handle_local_io`, before `update_local_progress` | the carrier is instrumented (O4-7) |
 | 8 | carrier `handle_append_entries_request`, before `engine.handle_append_entries` | the carrier is instrumented (O4-7) |
-| 9 | `ghost_restart`, a resume: the crashed incarnation was the leader of its committed vote | a `roles_ok` clause (a committed vote naming this node is a leader's), O4-6 part 2; term 0 open (§7) |
+| ~~9~~ | ~~`ghost_restart`, a resume: the crashed incarnation was the leader of its committed vote~~ | removed in O4-6 part 2: a `roles_ok` clause (a committed vote naming this node above term 0 is a leader's); term 0 outside the gate (K row 42) |
 
 ## 10. Host rows added in O4
 
@@ -765,6 +801,8 @@ requires it. O4 ends with none.
 | trusted std spec | `min(a, b)` is `b` when `a > b`, else `a` (std's documented result, as `max`) | `shims/verus_glue.rs`; `do_calculate_local_committed` |
 | K row 41 | the restart: the Engine rebuilt from storage after a crash holds the crashed incarnation's durable log prefix (log ids up to the durable index, the purged id kept), its vote, a persisted committed id of its log at most its commit and within the durable prefix (K13) and above the purged id, the accepted io of the vote with no log id, no cluster commit, no role, nothing queued; the ghost state carries over | `ghost_restart`, called by the host between rebuilding the Engine and `startup` |
 | K7 (gate) | `enable_leader_restore` is on (the default) | `ghost_restart` |
+| K row 42 | the restart: the rebuilt membership has this node as a voter (static voters, as boundary row 30); a resumed vote is not `initialize`'s term-0 ballot (§7) | `ghost_restart` |
+| boundary row 30 (second site) | static voters: a new leader's quorum set has a configuration that is the universe (as at `new_candidate`) | `become_leader`, after `new_leader` (startup's restore) |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

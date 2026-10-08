@@ -202,6 +202,7 @@ impl VoteHandler<'_>
             !state.vote.data.committed ==> state.log_ids == old(state).log_ids,
             !state.vote.data.committed ==> state.io_state == old(state).io_state,   // [O4-4] an uncommitted vote makes no leader
             crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id ==> (*leader) is None && (*candidate) is None && (*pre_candidate) is None, *config == *old(config), state.is_leader_spec(config.id) ==> (*leader) is Some, state.wf(), (state.is_leader_spec(config.id) || !state.is_leading_spec(config.id)) ==> crate::ports::openraft::engine::Engine::leader_wf(*leader, *state), ((*leader) matches Some(l) ==> ((*l).transfer_to is None || (*old(leader) matches Some(o) && (*l).transfer_to == (*o).transfer_to))), crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id ==> state.log_ids == old(state).log_ids, old(state).is_leading_spec(config.id) && !old(state).is_leader_spec(config.id) ==> (*leader == *old(leader) && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate) && *state == *old(state)), (old(state).is_leader_spec(config.id) && (*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id)) ==> ((*leader) is Some && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && state.io_state.cluster_committed == old(state).io_state.cluster_committed && state.io_state.log_progress == old(state).io_state.log_progress && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate)), crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&old(state).vote.data.leader_id) != config.id ==> (state.membership_state == old(state).membership_state && state.io_state == old(state).io_state),
+            (old(state).is_leader_spec(config.id) && (*old(leader)) is None) ==> (crate::ports::openraft::coupling::restart::fresh_lead(*old(state), *state, *leader) && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate) && crate::ports::openraft::engine::Engine::leader_wf(*leader, *state)),   // [O4-6] startup's restore
     {
         proof { reveal(crate::ports::openraft::engine::Engine::leader_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         if state.is_leader(&config.id) {
@@ -226,6 +227,7 @@ impl VoteHandler<'_>
         requires state.wf(), state.has_room(), state.vote.data.committed, crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),
         ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), (*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id) ==> ((*leader) matches Some(nl) && nl.progress == (*old(leader)).unwrap().progress),   // [O4-3] the same leader keeps its progress
             state.vote == old(state).vote, *config == *old(config), (*leader) is Some, state.wf(), crate::ports::openraft::engine::Engine::leader_wf(*leader, *state), ((*leader) matches Some(l) ==> ((*l).transfer_to is None || (*old(leader) matches Some(o) && (*l).transfer_to == (*o).transfer_to))), (*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id) ==> (state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && state.io_state.cluster_committed == old(state).io_state.cluster_committed && state.io_state.log_progress == old(state).io_state.log_progress && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate)),
+            !(*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id) ==> (crate::ports::openraft::coupling::restart::fresh_lead(*old(state), *state, *leader) && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate)),   // [O4-6] a new leader (startup's restore)
     {
         proof { reveal(RaftState::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(state.vote.data.leader_id, state.vote.data.committed); }
         proof { reveal(RaftState::wf); }
@@ -258,6 +260,8 @@ impl VoteHandler<'_>
         // Re-create a new Leader instance.
 
         let new_leader = state.new_leader();
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(30, crate::ports::openraft::coupling::view::qs_static(new_leader.progress.quorum_set, state.universe())); }   // [O4-6, boundary row 30] static voters (as at `new_candidate`)
+        let ghost p0 = new_leader.progress;   // [O4-6]
         let leader_vote = new_leader.committed_vote_ref().clone();
         *leader = Some(Box::new(new_leader));
 
@@ -267,6 +271,7 @@ impl VoteHandler<'_>
         };
 
         let prev_accepted = state.accept_log_io(IOId::new_log_io(leader_vote.clone(), last_log_id.clone()));
+        let ghost st_a = *state;   // [O4-6]
         // SaveVote currently finishes its I/O before the next command runs.
         // Keep this dependency explicit if vote persistence becomes non-blocking.
         let condition = prev_accepted.map(|io_id| Condition::IOFlushed { io_id });
@@ -278,6 +283,7 @@ impl VoteHandler<'_>
 
         ServerStateHandler::update_server_state_if_changed(&*config, state);
         ReplicationHandler::rebuild_replication_streams(config, (match leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } }), state, output, true);
+        let ghost p1 = (*leader).unwrap().progress;   // [O4-6]
 
         // If the leader has not yet proposed any log, propose a blank log and initiate replication;
         // Otherwise, just initiate replication.
@@ -285,6 +291,13 @@ impl VoteHandler<'_>
             LeaderHandler::leader_append_entries(config, (match leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } }), state, output, vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
         } else {
             ReplicationHandler::initiate_replication(config, (match leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } }), state, output);
+        }
+        proof {   // [O4-6] the new leader stays fresh; its io names its last log id
+            crate::ports::openraft::coupling::restart::lemma_fresh_kept(p0, p1);
+            crate::ports::openraft::coupling::restart::lemma_fresh_kept(p1, (*leader).unwrap().progress);
+            if st_a.lead_io_ok() && st_a.log_ids.last_spec() is Some && state.log_ids != st_a.log_ids {
+                crate::ports::openraft::coupling::leader::lemma_leader_io_append(st_a, *state, st_a.vote.data.leader_id);
+            }
         }
     }
 

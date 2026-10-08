@@ -448,6 +448,46 @@ pub proof fn lemma_sends_frame(l1: Seq<Entry>, l2: Seq<Entry>, c: LConstants)
     }
 }
 
+/// [O4-6] The sends stay recorded when the log shrinks to a prefix holding the commit (a restart as leader: the
+/// durable prefix, the commit within it).
+pub proof fn lemma_sends_prefix(l1: Seq<Entry>, l2: Seq<Entry>, c: LConstants)
+    requires
+        sends_ok(l1, c),
+        l1.is_prefix_of(l2),
+        replay(l2).role is Leader ==> replay(l1).role is Leader
+            && replay(l2).current_term == replay(l1).current_term
+            && replay(l2).commit_index == replay(l1).commit_index
+            && replay(l2).log.is_prefix_of(replay(l1).log)
+            && replay(l2).commit_index <= replay(l2).log.len(),
+    ensures
+        sends_ok(l2, c),
+{
+    let s1 = replay(l1);
+    let s2 = replay(l2);
+    if s2.role is Leader {
+        assert forall|f: int, i: int, h: bool| #![trigger sent_to(l2, f, ae_msg(s2, c, i, h, 0))]
+            c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s2.log.len() implies sent_to(l2, f, ae_msg(s2, c, i, h, 0)) by {
+            if i > 0 { assert(s2.log[i - 1] == s1.log[i - 1]); }
+            if h { assert(s2.log[i] == s1.log[i]); }
+            assert(ae_msg(s2, c, i, h, 0) == ae_msg(s1, c, i, h, 0));
+            assert(sent_to(l1, f, ae_msg(s1, c, i, h, 0)));
+            lemma_sent_to_prefix(l1, l2, f, ae_msg(s1, c, i, h, 0));
+        }
+        assert forall|f: int, k: int| #![trigger sent_to(l2, f, ae_msg(s2, c, 0, false, k))]
+            c.servers.contains(f) && f != c.my_id && 0 <= k <= s2.commit_index implies sent_to(l2, f, ae_msg(s2, c, 0, false, k)) by {
+            assert(ae_msg(s2, c, 0, false, k) == ae_msg(s1, c, 0, false, k));
+            assert(sent_to(l1, f, ae_msg(s1, c, 0, false, k)));
+            lemma_sent_to_prefix(l1, l2, f, ae_msg(s1, c, 0, false, k));
+        }
+        assert forall|k: int| #![trigger sent_to(l2, 0, ci_msg(s2, k))] 0 <= k <= s2.commit_index implies sent_to(l2, 0, ci_msg(s2, k)) by {
+            if k > 0 { assert(s2.log[k - 1] == s1.log[k - 1]); }
+            assert(ci_msg(s2, k) == ci_msg(s1, k));
+            assert(sent_to(l1, 0, ci_msg(s1, k)));
+            lemma_sent_to_prefix(l1, l2, 0, ci_msg(s1, k));
+        }
+    }
+}
+
 impl RaftState {
     /// [O4-3] The leader's eager sends (coupling.md §2.7): every message a stream could build from the current state,
     /// to every follower. The sent prefix grows; nothing else in the view changes.

@@ -147,6 +147,12 @@ submitted log id before sending and refuse to restore below it); or make a resto
   `AcceptedAgrees`). Found while specifying the carrier's commit step (O4-4 (d), `coupling.md` §2.9). Resolved by
   S10 (`../spec/openraft-spec.md`): `LLearnCommit` admits a leader, for a position of an earlier term with no
   configuration entry; the commit step is recorded as that action.
+- **A node restored before its first election leads the term-0 ballot (outside the gate; K row 42).**
+  `initialize` commits the vote `(0, self)`. If the node crashes before its election timer fires, `startup` finds
+  a committed vote naming itself and, with `enable_leader_restore`, makes it the leader of term 0. Without a
+  crash it would have campaigned at term 1 instead. The spec has no leader at term 0, so the refinement cannot
+  follow (`coupling.md` §7, O4-6 part 2). Not a defect: only one node initializes (K2), so the term-0 ballot has one
+  leader. The other nodes hold the default vote, which is below it, and they accept its entries as any leader's.
 - **The candidate's own vote arrives as a vote response from itself** (`raft_core.rs` `run_save_vote`). K row 32 first
   said "from another node"; the contract was wrong, not the code (O4-Q, `coupling.md` §10).
 

@@ -64,6 +64,7 @@ impl Engine {
             post.candidate.unwrap().progress.at_least(true) == Set::<u64>::empty(),
             post.state.vote.data.leader_id.term == t_new,
             post.state.vote.data.leader_id.node_id == self.config.id,
+            !post.state.vote.data.committed,   // [O4-6] a campaign's vote is not committed
             post.state.log_ids == self.state.log_ids,
             post.state.io_state.apply_progress == self.state.io_state.apply_progress,
             post.state.io_state.log_progress.accepted == Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(post.state.vote.data)),   // [O4-4] the new vote's io
