@@ -293,6 +293,8 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         // KG24: no periodic jobs (until K3-7); KG22: no automatic bootstrap (until K7)
         &&& self.jobs_ok() // [K3-7] the periodic jobs (KG24 lifted)
         &&& self.bootstrap_status.disabled()
+        // [K7-1] the status counts every bootstrap query of the pool as running (its `on_finish` asserts one is)
+        &&& boot_ok(self.queries, self.bootstrap_status)
         &&& announce_ok(self.queries, self.local_peer_id)
         &&& providing_ok(self.queries, self.store.providers_view(), self.gid())
         &&& self.gcfg@.granularity == crate::ports::kad::view::ticks_per_sec() // the model's clock (`with_config`)
@@ -722,6 +724,30 @@ pub(crate) open spec fn query_inv(pool: QueryPool, meta: Map<spec::QueryId, spec
             // a lookup other than a closest-peers query aims at the replication parameter
             && (pool.at(m).unwrap().looks_up() && !(pool.at(m).unwrap().spec_info() is GetClosestPeers)
                 ==> pool.at(m).unwrap().spec_num_results() == c.replication)
+}
+
+/// [port, K7-1] The pool's bootstrap queries.
+pub(crate) open spec fn boot_set(pool: QueryPool) -> Set<QueryId> {
+    pool.pool().dom().filter(|q: QueryId| pool.pool()[q].spec_info() is Bootstrap)
+}
+
+/// [port, K7-1] The status counts every bootstrap query of the pool as running (its `on_finish` asserts one is).
+#[verifier::opaque]
+pub(crate) open spec fn boot_ok(pool: QueryPool, st: bootstrap::Status) -> bool {
+    boot_set(pool).finite() && boot_set(pool).len() <= st.requests()
+}
+
+/// [port, K7-1] A pool whose bootstrap queries were bootstrap queries of `p0`, under a count no lower, keeps `boot_ok`.
+pub(crate) proof fn lemma_boot_ok(p0: QueryPool, s0: bootstrap::Status, p1: QueryPool, s1: bootstrap::Status)
+    requires
+        boot_ok(p0, s0), s0.requests() <= s1.requests(),
+        forall|q: QueryId| #[trigger] p1.pool().contains_key(q) && p1.pool()[q].spec_info() is Bootstrap
+            ==> p0.pool().contains_key(q) && p0.pool()[q].spec_info() is Bootstrap,
+    ensures boot_ok(p1, s1),
+{
+    reveal(boot_ok);
+    assert(boot_set(p1).subset_of(boot_set(p0)));
+    vstd::set_lib::lemma_len_subset(boot_set(p1), boot_set(p0));
 }
 
 /// [port, K3] An ordinary publication's second phase publishes to peers among the closest its lookup found (D4).
@@ -2558,6 +2584,8 @@ where
             reveal(waits_ok); // [port, K3-4b]
             assert forall|m: spec::QueryId| !(#[trigger] r.queries.at(m) is Some) by { r.queries.lemma_at_none(m); }
             assert(query_inv(r.queries, r.gqueries@, r.gcfg@));
+            reveal(boot_ok); // [port, K7-1] no query, none counted
+            assert(boot_set(r.queries) =~= Set::<QueryId>::empty());
         }
         r
     }
@@ -2663,6 +2691,7 @@ where
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(old(self).queries, old(self).local_peer_id),
             old(self).jobs_ok() && old(self).bootstrap_status.disabled(),
+            boot_ok(old(self).queries, old(self).bootstrap_status), // [port, K7-1]
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
             providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             puts_ok(old(self).queries, old(self).gpending@, old(self).gissued@), // [port, K3-5]
@@ -2724,6 +2753,7 @@ where
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(old(self).queries, old(self).local_peer_id),
             old(self).jobs_ok() && old(self).bootstrap_status.disabled(),
+            boot_ok(old(self).queries, old(self).bootstrap_status), // [port, K7-1]
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
             providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             puts_ok(old(self).queries, old(self).gpending@, old(self).gissued@), // [port, K3-5]
@@ -2771,6 +2801,9 @@ where
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(p0, old(self).local_peer_id),
             old(self).jobs_ok() && old(self).bootstrap_status.disabled(),
+            // [port, K7-1] a bootstrap is counted when it starts; another query leaves the count as it was
+            if old(self).queries.pool()[r].spec_info() is Bootstrap { boot_ok(old(self).queries, old(self).bootstrap_status) }
+                else { boot_ok(p0, old(self).bootstrap_status) },
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
             providing_ok(p0, old(self).store.providers_view(), old(self).gid()),
             match old(self).queries.pool()[r].spec_info() { QueryInfo::AddProvider { key, .. } =>
@@ -2820,6 +2853,11 @@ where
             self.node_view().store == v1.store, self.node_view().outputs == v1.outputs,
             self.node_view().providers == v1.providers,
     {
+        proof {
+            if !(old(self).queries.pool()[r].spec_info() is Bootstrap) { // [port, K7-1]
+                lemma_boot_ok(p0, old(self).bootstrap_status, old(self).queries, old(self).bootstrap_status);
+            }
+        }
         let ghost id = self.gid();
         let ghost c = self.gcfg@;
         let ghost now = self.gnow@;
@@ -2891,6 +2929,7 @@ where
             self.inv(),
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
     {
+        proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         let ghost id = b0.gid();
         let ghost c = b0.gcfg@;
         let ghost log0 = b0.glog@;
@@ -2939,6 +2978,7 @@ where
             match q.spec_info() { QueryInfo::AddProvider { key, .. } =>
                 self.store.providers_view().contains_key((crate::ports::kad::view::key_view(key), self.gid())), _ => true },
     {
+        proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         let ghost id = b0.gid();
         let ghost c = b0.gcfg@;
         let ghost log0 = b0.glog@;
@@ -2991,6 +3031,7 @@ where
             self.inv(),
             *self == (Behaviour { glog: self.glog, gpending: self.gpending, gissued: self.gissued, gnext_seq: self.gnext_seq, ..*old(self) }),
     {
+        proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         let ghost r = Self::lemma_sent(b0, self.queries, qid, qv, peer, ev, now);
         self.glog = Ghost(r.0);
         self.gpending = Ghost(r.1);
@@ -3335,7 +3376,9 @@ where
                         let ghost t1 = self.kbuckets;
                         let ghost v1 = self.node_view();
                         proof { reveal(table_inv); }
+                        let ghost st0 = self.bootstrap_status; // [port, K7-1]
                         self.bootstrap_on_low_peers();
+                        proof { lemma_boot_ok(self.queries, st0, self.queries, self.bootstrap_status); } // [port, K7-1]
                         self.log_maint(Ghost(log1), Ghost(t1), Ghost(v1));
                         let ghost log2 = self.glog@;
                         let ghost t2 = self.kbuckets;
@@ -4861,7 +4904,9 @@ where
                                 let ghost t1 = self.kbuckets;
                                 let ghost v1 = self.node_view();
                                 proof { reveal(table_inv); }
+                                let ghost st0 = self.bootstrap_status; // [port, K7-1]
                                 self.bootstrap_on_low_peers();
+                                proof { lemma_boot_ok(self.queries, st0, self.queries, self.bootstrap_status); } // [port, K7-1]
                                 self.log_maint(Ghost(log1), Ghost(t1), Ghost(v1));
                                 let ghost log2 = self.glog@;
                                 let ghost t2 = self.kbuckets;
@@ -4940,6 +4985,7 @@ where
             *self == (Behaviour { kbuckets: self.kbuckets, bootstrap_status: self.bootstrap_status, ..*old(self) }),
             // `trigger` sets a throttle timer only when a throttle is configured
             old(self).bootstrap_status.disabled() ==> self.bootstrap_status.disabled(),
+            self.bootstrap_status.requests() == old(self).bootstrap_status.requests(), // [port, K7-1]
             self.kbuckets.spec_local_key() == old(self).kbuckets.spec_local_key(),
             self.kbuckets.spec_bucket_size() == old(self).kbuckets.spec_bucket_size(),
             self.kbuckets.num_buckets() == old(self).kbuckets.num_buckets(),
@@ -5122,6 +5168,7 @@ where
                     lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
                     lemma_puts_frame(p0, self.queries, self.gpending@, self.gpending@, self.gissued@); // [port, K3-5]
                     lemma_waits_refile(p0, self.queries, query_id, self.gpending@); // [port, K3-4b]
+                    lemma_boot_ok(p0, self.bootstrap_status, self.queries, self.bootstrap_status); // [port, K7-1]
                     lemma_announce_frame(p0, self.queries, self.local_peer_id);
                     lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
                 }
@@ -5214,6 +5261,7 @@ where
                     lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
                     lemma_puts_frame(p0, self.queries, self.gpending@, self.gpending@, self.gissued@); // [port, K3-5]
                     lemma_waits_refile(p0, self.queries, query_id, self.gpending@); // [port, K3-4b]
+                    lemma_boot_ok(p0, self.bootstrap_status, self.queries, self.bootstrap_status); // [port, K7-1]
                     lemma_announce_frame(p0, self.queries, self.local_peer_id);
                     lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
                 }
@@ -5750,7 +5798,10 @@ where
 
         // Poll bootstrap periodically and automatically.
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
-        if let Poll::Ready(()) = self.bootstrap_status.poll_next_bootstrap(cx) {
+        let ghost st0 = self.bootstrap_status; // [port, K7-1]
+        let polled = self.bootstrap_status.poll_next_bootstrap(cx);
+        proof { lemma_boot_ok(self.queries, st0, self.queries, self.bootstrap_status); } // [port, K7-1]
+        if let Poll::Ready(()) = polled { // [port, K7-1, T3] the poll's result bound first, for the proof between
             if let Err(e) = self.bootstrap() {
             crate::ports::kad::shims::tracing::warn!("Failed to trigger bootstrap: {e}");
             }
@@ -6200,6 +6251,7 @@ where
             self.inv(),
             *self == (Behaviour { glog: self.glog, gpending: self.gpending, ..*old(self) }),
     {
+        proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         let ghost r = Self::lemma_request_failed(b0, self.queries, qid, src);
         self.glog = Ghost(r.0);
         self.gpending = Ghost(r.1);
@@ -6841,6 +6893,7 @@ where
             self.inv(),
             *self == (Behaviour { glog: self.glog, gpending: self.gpending, gqueries: self.gqueries, goutputs: self.goutputs, ..*old(self) }),
     {
+        proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         let ghost r = Self::lemma_put_response(b0, self.queries, qid, src, body);
         self.glog = Ghost(r.0);
         self.gpending = Ghost(r.1);
@@ -6886,6 +6939,7 @@ where
             self.inv(),
             *self == (Behaviour { glog: self.glog, gpending: self.gpending, gqueries: self.gqueries, goutputs: self.goutputs, ..*old(self) }),
     {
+        proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         let ghost r = Self::lemma_response(b0, self.queries, qid, src, body, record, cs, rs);
         self.glog = Ghost(r.0);
         self.gpending = Ghost(r.1);
@@ -7450,7 +7504,9 @@ where
                     // it can mean that our network interfaces were not up but they are now
                     // so it might be a good idea to trigger a bootstrap.
                     let ghost b1 = *self; // [port, K3-4b, I]
+                    let ghost st0 = self.bootstrap_status; // [port, K7-1]
                     self.bootstrap_status.trigger();
+                    proof { lemma_boot_ok(self.queries, st0, self.queries, self.bootstrap_status); } // [port, K7-1]
                     proof { assert(self.node_view() == b1.node_view()); } // [port, K3-4b] the bootstrap is not in the view (KG22)
                 }
             }
@@ -7543,6 +7599,7 @@ where
             self.inv(),
             *self == *old(self),
     {
+        proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         proof {
             let p0 = b0.queries;
             let p1 = self.queries;

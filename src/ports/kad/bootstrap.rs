@@ -11,6 +11,14 @@ use crate::ports::kad::shims::futures::FutureExt;
 use crate::ports::kad::shims::futures_timer::Delay;
 use vstd::prelude::*; // [port, K2]
 
+verus! {
+/// [port, K7-1, KG35] Trusted (environment): fewer than `usize::MAX` bootstraps run at once, so the counter of running
+/// bootstrap requests does not wrap.
+pub(crate) proof fn axiom_bootstraps_bounded(n: nat)
+    ensures n < usize::MAX,
+{ admit(); }
+} // verus!
+
 /// Default value chosen at `<https://github.com/libp2p/rust-libp2p/pull/4838#discussion_r1490184754>`.
 pub(crate) const DEFAULT_AUTOMATIC_THROTTLE: Duration = Duration::from_millis(500);
 
@@ -44,12 +52,16 @@ impl Status {
         self.interval_and_delay is None && self.automatic_throttle is None && self.throttle_timer is None
     }
 
+    /// [port, K7-1] The number of bootstrap requests the status counts as running.
+    pub(crate) closed spec fn requests(&self) -> nat { self.current_bootstrap_requests as nat }
+
     pub(crate) fn new(
         periodic_interval: Option<Duration>,
         automatic_throttle: Option<Duration>,
     ) -> (r: Self)
         requires crate::ports::kad::jobs::bounded_opt(periodic_interval), // [port, K2] contract
         ensures periodic_interval is None && automatic_throttle is None ==> r.disabled(), // [port, K3]
+            r.requests() == 0, // [port, K7-1]
     {
         Self {
             // [port, K2, T3] `periodic_interval.map(|interval| (interval, Delay::new(interval)))` -> a `match`
@@ -68,7 +80,7 @@ impl Status {
     /// Trigger a bootstrap now or after the configured `automatic_throttle` if configured.
     #[verifier::external_body] // [port, K3-4b] trusted for what it states: a disabled bootstrap stays disabled
     pub(crate) fn trigger(&mut self)
-        ensures old(self).disabled() ==> self.disabled(),
+        ensures old(self).disabled() ==> self.disabled(), self.requests() == old(self).requests(), // [port, K7-1]
     {
         // Registering `self.throttle_timer` means scheduling a bootstrap.
         // A bootstrap will be triggered when `self.throttle_timer` finishes.
@@ -88,9 +100,13 @@ impl Status {
 }
 } // verus! [port, K3-4b]
 
+verus! { // [port, K7-1] the bootstrap arms and `bootstrap` call them
 impl Status {
 
-    pub(crate) fn reset_timers(&mut self) {
+    #[verifier::external_body] // [port, K7-1] timers; trusted for what it states
+    pub(crate) fn reset_timers(&mut self)
+        ensures old(self).disabled() ==> self.disabled(), self.requests() == old(self).requests(), // [port, K7-1]
+    {
         // Canceling the `throttle_timer` if any and resetting the `delay` if any.
         self.throttle_timer = None;
 
@@ -99,7 +115,11 @@ impl Status {
         }
     }
 
-    pub(crate) fn on_started(&mut self) {
+    #[verifier::external_body] // [port, K7-1] timers; trusted for what it states
+    pub(crate) fn on_started(&mut self)
+        requires old(self).requests() < usize::MAX, // [port, K7-1] the counter's `+= 1` (KG35)
+        ensures old(self).disabled() ==> self.disabled(), self.requests() == old(self).requests() + 1,
+    {
         // No periodic or automatic bootstrap will be triggered as long as
         // `self.current_bootstrap_requests > 0` but the user could still manually
         // trigger a bootstrap.
@@ -109,7 +129,13 @@ impl Status {
         self.reset_timers();
     }
 
-    pub(crate) fn on_finish(&mut self) {
+    #[verifier::external_body] // [port, K7-1] the waker; trusted for what it states
+    pub(crate) fn on_finish(&mut self)
+        // [port, K7-1] the `debug_assert!(false, ..)` of the empty counter is an abort (K2's rule): a bootstrap ends only
+        // while one is counted
+        requires old(self).requests() > 0,
+        ensures old(self).disabled() ==> self.disabled(), self.requests() == old(self).requests() - 1,
+    {
         if let Some(value) = self.current_bootstrap_requests.checked_sub(1) {
             self.current_bootstrap_requests = value;
         } else {
@@ -124,8 +150,8 @@ impl Status {
             waker.wake();
         }
     }
-
 }
+} // verus! [port, K7-1]
 
 verus! { // [port, K3]
 impl Status {
@@ -134,6 +160,7 @@ impl Status {
     pub(crate) fn poll_next_bootstrap(&mut self, cx: &mut Context<'_>) -> (r: Poll<()>)
         ensures // [port, K3] with no periodic interval, no automatic throttle and no timer, it is never ready
             old(self).disabled() ==> final(self).disabled() && r is Pending,
+            final(self).requests() == old(self).requests(), // [port, K7-1]
     {
         if self.current_bootstrap_requests > 0 {
             // Some bootstrap request(s) is(are) currently running.
