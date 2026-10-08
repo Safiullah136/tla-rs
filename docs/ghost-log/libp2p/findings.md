@@ -517,7 +517,10 @@ obligation first and the witness second, in the order they happened.
   it verifies.
 - **Failure.** With a replication factor above 20, a node's reply omits nearer peers it knows of, so each
   lookup step learns at most 20 candidates although the lookup aims at the factor's number of closest peers;
-  with a factor below 20, replies are longer than the protocol parameter. A witness is not written yet.
+  with a factor below 20, replies are longer than the protocol parameter.
+- **Witness.** [k3_witnesses/main.rs][kad-k3-witnesses] (`kad14`), unmodified upstream, 5 of 5 runs
+  ([evidence/kad-14-15-16-witness.txt](evidence/kad-14-15-16-witness.txt)): a node configured with replication factor 3 and 10 peers in its table answers a
+  FIND_NODE with all 10 (`find_node_reply_closer_peers=Some(10)`), as it does with factor 20.
 - **Weight.** Minor: correctness of lookups is preserved by iteration; the defect is a documented contract
   the code does not keep, observable only with a non-default factor.
 - **Prior record.** Not checked yet.
@@ -536,8 +539,11 @@ obligation first and the witness second, in the order they happened.
 - **Failure.** `stop_providing(key)` removes the own provider record but leaves the running publication of
   `key` in the pool; once its lookup ends, it announces the node as a provider to the closest peers. KAD-04's
   failure B is the same effect through the maintenance job's snapshot; this is the publication's own query.
+- **Witness.** [k3_witnesses/main.rs][kad-k3-witnesses] (`kad15`), unmodified upstream, 5 of 5 runs
+  ([evidence/kad-14-15-16-witness.txt](evidence/kad-14-15-16-witness.txt)): X calls `start_providing(key)` and then `stop_providing(&key)`; X no longer provides the
+  key (`x_still_provides=false`), yet Y receives X's ADD_PROVIDER and stores X as a provider of the key.
 - **Weight.** Minor: the peers receive a provider record the node no longer backs, until it expires.
-- **Prior record.** Not checked yet. A witness is not written yet.
+- **Prior record.** Not checked yet.
 - **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
   2026-10-07).
 
@@ -554,7 +560,11 @@ obligation first and the witness second, in the order they happened.
   converges on.
 - **Weight.** Minor: candidates are still real peers referred by a peer that answered; the lookup's result can
   include peers that were never anyone's closer peers.
-- **Prior record.** Not checked yet. A witness is not written yet.
+- **Witness.** [k3_witnesses/main.rs][kad-k3-witnesses] (`kad16`), unmodified upstream, 5 of 5 runs
+  ([evidence/kad-14-15-16-witness.txt](evidence/kad-14-15-16-witness.txt)): X looks up the providers of a key; Y's reply names provider P, which is not among its closer
+  peers; X then sends P a GET_PROVIDERS request (`p_sent_get_providers=true`). Without the provider record at Y,
+  P is never contacted.
+- **Prior record.** Not checked yet.
 - **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
   2026-10-07).
 
@@ -612,6 +622,7 @@ obligation first and the witness second, in the order they happened.
   the witness was written after.
 
 [kad-client-mode-witness]: ../../../scripts/bench/libp2p-kad/client_mode/main.rs
+[kad-k3-witnesses]: ../../../scripts/bench/libp2p-kad/k3_witnesses/main.rs
 [kad-late-reply-witness]: ../../../scripts/bench/libp2p-kad/late_reply/main.rs
 [kad-remote-ttl-witness]: ../../../scripts/bench/libp2p-kad/remote_ttl/main.rs
 [kad-pending-timeout-witness]: ../../../scripts/bench/libp2p-kad/pending_timeout/main.rs
