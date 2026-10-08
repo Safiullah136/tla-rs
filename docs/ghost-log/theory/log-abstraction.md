@@ -170,7 +170,12 @@ impossibility claim, and README §1 already asks for the same care.
    not change.
 2. **No choice of an atomic point in the code.** The decision of which action a set of effects
    constitutes, and where it sits in the serial order, is taken when the segment closes, with full
-   information.
+   information. As a consequence, proof obligations stay per action even where the code's structure does
+   not match the spec's actions, so a failed proof still names the action, the condition that fails and
+   the code site where the segment closes. The Mako negative controls (`docs/ghost-log/mako/review-2026-10-07.md`
+   §1.2, on branch `work/mako-raft-log-refinement`) show each reverted fix failing there. This is not an
+   advantage where code and actions line up: direct refinement and transition blocks then localise
+   failures equally well, at the function or block that should have performed the action.
 3. **Order and provenance for free.** Several proofs need the history, not just the current abstract
    state:
    - composition: every received message must come from a send at a definite spec state;
@@ -178,10 +183,7 @@ impossibility claim, and README §1 already asks for the same care.
    - outputs: every read answered is matched to the point where it was linearised (raft-rs A13).
 
    A ghost-state proof needs extra history variables for each of these.
-4. **Precise failure localisation.** A failed obligation is a specific segment closing at a specific code
-   site against a specific action. The Mako negative controls (`docs/ghost-log/mako/review-2026-10-07.md`
-   §1.2, on branch `work/mako-raft-log-refinement`) show each reverted fix failing exactly there.
-5. **Reuse** of the spec-side proof (§6).
+4. **Reuse** of the spec-side proof (§6).
 
 The costs: the instrumentation effort; the commutation obligations when events are reordered; the residual
 risk of a view that omits protocol-relevant state; and, as for every safety method, no coverage of
