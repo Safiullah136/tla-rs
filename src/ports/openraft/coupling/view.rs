@@ -628,6 +628,7 @@ impl RaftState {
         &&& enc(self.universe(), m.leader_id.term, m.leader_id.node_id) <= self.term_view()
         &&& self.universe().contains(m.leader_id.node_id)
         &&& (m.index == 0 ==> m.leader_id.term == 0)
+        &&& (m.index > 0 ==> m.leader_id.term > 0)   // [O4-4 (d)] a well-formed log id
         // below the purged id, a leader at most the purged id's (the leaders of a log do not decrease)
         &&& match self.log_ids.purged {
                 Some(p) => (m.index as int) < (p.index as int) ==> enc(self.universe(), m.leader_id.term, m.leader_id.node_id) <= enc(self.universe(), p.leader_id.term, p.leader_id.node_id),
@@ -662,6 +663,7 @@ impl RaftState {
                             &&& self.lid_in(a)
                             &&& self.gs.accepted_g@ == a.index as int
                             &&& a.index >= 1 ==> self.gs.log_g@[a.index - 1].term == enc(self.universe(), a.leader_id.term, a.leader_id.node_id)
+                            &&& a.index == 0 ==> (self.log_ids.purged is Some || self.log_ids.at_view(0) is Some)   // [O4-4 (d)]
                         }
                     }
             }
@@ -684,6 +686,19 @@ impl RaftState {
         &&& x.index > a.index ==> enc(self.universe(), x.leader_id.term, x.leader_id.node_id) >= enc(self.universe(), a.leader_id.term, a.leader_id.node_id)
     }
 
+    /// [O4-4 (d)] The cluster commit's log id is of a leader at most its vote's, a node of the universe, index 0 only
+    /// at term 0.
+    pub open spec fn cc_lid_le(&self) -> bool {
+        match self.io_state.cluster_committed.value {
+            Some(cc) => match cc.log_id {
+                Some(y) => enc(self.universe(), y.leader_id.term, y.leader_id.node_id) <= enc(self.universe(), cc.committed_vote.leader_id.term, cc.committed_vote.leader_id.node_id)
+                    && log_id_wf(self.universe(), Some(y)) && self.universe().contains(cc.committed_vote.leader_id.node_id),
+                None => self.universe().contains(cc.committed_vote.leader_id.node_id),
+            },
+            None => true,
+        }
+    }
+
     /// [O4-4 (d)] The cluster commit's vote is at most the current vote.
     pub open spec fn cc_le(&self) -> bool {
         match self.io_state.cluster_committed.value {
@@ -701,7 +716,21 @@ impl RaftState {
             (Some(crate::ports::openraft::raft_state::IOId::Log(al)), Some(c)) =>
                 (<crate::ports::openraft::type_config::alias::CommittedVoteOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c.committed_vote, &al.committed_vote) == Some(core::cmp::Ordering::Less)
                     && al.log_id is Some) ==> al.log_id.unwrap().index as int <= self.commit_view(),
+            // no cluster commit yet: nothing owed either
+            (Some(crate::ports::openraft::raft_state::IOId::Log(al)), None) => al.log_id is Some ==> al.log_id.unwrap().index as int <= self.commit_view(),
             _ => true,
+        }
+    }
+
+    /// [O4-4 (d)] A leader's accepted io: a log io of its vote naming its last log id (or none yet), or an earlier
+    /// vote io (the candidacy's, until the vote is committed).
+    pub open spec fn lead_io_ok(&self) -> bool {
+        match self.io_state.log_progress.accepted {
+            Some(crate::ports::openraft::raft_state::IOId::Log(l)) => l.committed_vote.leader_id == self.vote.data.leader_id
+                && (l.log_id is None || l.log_id == self.log_ids.last_spec()),
+            Some(crate::ports::openraft::raft_state::IOId::Vote(x)) => crate::ports::openraft::shims::verus_glue::is_le(
+                crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(x.leader_id, false, self.vote.data.leader_id, true)),
+            None => true,
         }
     }
 
@@ -859,11 +888,25 @@ impl Engine {
         &&& self.state.commit_in()
         &&& self.acc_ok_e()   // [O4-4] the accepted io (S6)
         &&& self.cc_e()   // [O4-4 (d)] the cluster commit lies in one log with the accepted id
+        &&& self.lead_cc_e()   // [O4-4 (d)] a leader's own cluster commit is within its commit
+    }
+
+    /// [O4-4 (d)] A leader's cluster commit of its own vote is at most its local commit (both move together,
+    /// `try_commit_quorum_accepted`).
+    pub(crate) open spec fn lead_cc_e(&self) -> bool {
+        self.leader is Some ==> {
+            &&& match self.state.io_state.cluster_committed.value {
+                    Some(cc) => cc.committed_vote.leader_id == self.state.vote.data.leader_id
+                        ==> !crate::ports::openraft::coupling::quorum::p_gt(cc.log_id, self.state.io_state.apply_progress.accepted),
+                    None => true,
+                }
+        }
     }
 
     /// [O4-4 (d)] Not a leader: the cluster commit lies in one log with the accepted id (coupling.md §2.9).
     pub(crate) open spec fn cc_e(&self) -> bool {
-        self.leader is None ==> self.state.cc_ok()
+        &&& self.state.cc_lid_le()
+        &&& self.leader is None ==> self.state.cc_ok()
     }
 
     /// [O4-4 (d)] Not a leader: a cluster commit of a vote below the accepted io's leaves the accepted id at most the
@@ -876,7 +919,10 @@ impl Engine {
     /// [O4-4] A leader's accepted prefix is its log (`LBecomeLeader`, `LClientRequest`; its accepted io follows a step
     /// later, once its vote is committed); another node's is its accepted io (`acc_ok`).
     pub(crate) open spec fn acc_ok_e(&self) -> bool {
-        if self.leader is Some { self.state.gs.accepted_g@ == self.state.gs.log_g@.len() } else { self.state.acc_ok() }
+        if self.leader is Some {
+            &&& self.state.gs.accepted_g@ == self.state.gs.log_g@.len()
+            &&& self.state.lead_io_ok()   // [O4-4 (d)] its accepted io is of its vote and names its last log id
+        } else { self.state.acc_ok() }
     }
 
     /// [O4-3] V2: what the leader's progress says a voter matches is a log id of the leader's log, and the spec

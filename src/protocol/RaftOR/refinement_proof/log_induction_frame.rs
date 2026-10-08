@@ -101,7 +101,10 @@ verus! {
                              && s_.log == s.log.push(LLogEntry { term: s.current_term, value: 0int, change: st.kind->ProposeConfChange_change })))
                      && (s_.commit_index == s.commit_index
                          || (st.kind is AdvanceCommit && s_.commit_index == st.kind->AdvanceCommit_nci
-                             && leader_committed(s, s_)))
+                             && leader_committed(s, s_))
+                         // [S10] a leader learns an earlier term's commit position
+                         || (st.kind is LearnCommit && s_.commit_index == st.kind->LearnCommit_commit
+                             && !leader_committed(s, s_) && s_.log == s.log))
                      && (s_.log == s.log || s_.commit_index == s.commit_index)
                      && s_.has_voted == s.has_voted && s_.voted_for == s.voted_for
                      && s_.votes_granted == s.votes_granted)
@@ -139,7 +142,7 @@ verus! {
             // [A10] a snapshot send changes nothing; an install is a follower's step
             StepKind::SendSnapshot { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); }, // [S8] the sent prefix moves
             StepKind::InstallSnapshot { .. } => { assert(false); },
-            StepKind::LearnCommit { .. } => { assert(false); },
+            StepKind::LearnCommit { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },   // [S10]
             StepKind::Timeout => { assert(false); },
             StepKind::StepAside => { assert(false); },
             StepKind::StepDown { .. } => { assert(false); },

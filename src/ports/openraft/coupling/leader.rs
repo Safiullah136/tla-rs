@@ -147,6 +147,8 @@ impl Engine {
             post.config.id == self.config.id,
             post.state.vote.data.leader_id == self.state.vote.data.leader_id,
             post.state.io_state.apply_progress == self.state.io_state.apply_progress,
+            post.state.io_state.cluster_committed == self.state.io_state.cluster_committed,   // [O4-4 (d)]
+            post.state.lead_io_ok(),   // [O4-4 (d)]
             // the extension of the log ids (`leader_append_entries`)
             post.state.log_ids.purged == self.state.log_ids.purged,
             self.state.log_ids.last_spec() is Some,
@@ -221,6 +223,36 @@ impl Engine {
         }
         assert(post.alpha() == replay(post.state.glog()));
         Engine::lemma_wire_ok_frame(*self, post);
+    }
+}
+
+
+/// [O4-4 (d)] A leader's append makes its accepted io the log io of its vote at the new last log id (`accept_log_io`
+/// keeps the greater io; the old one names at most the old last id).
+pub proof fn lemma_leader_io_append(st0: RaftState, st1: RaftState, w: crate::ports::openraft::type_config::alias::LeaderIdOf)
+    requires
+        st0.lead_io_ok(),
+        st0.vote.data.leader_id == w, st0.vote.data.committed,
+        st1.vote == st0.vote,
+        st1.log_ids.last_spec() matches Some(nl) && nl.leader_id == w
+            && (st0.log_ids.last_spec() matches Some(ol) ==> ol.index < nl.index
+                && crate::ports::openraft::shims::verus_glue::is_le(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&ol.leader_id, &w))),
+        st1.io_state.log_progress.accepted == (if <Option<crate::ports::openraft::raft_state::IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(
+                &Some(crate::ports::openraft::raft_state::IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: w }, log_id: st1.log_ids.last_spec() })),
+                &st0.io_state.log_progress.accepted) == Some(core::cmp::Ordering::Greater)
+            { Some(crate::ports::openraft::raft_state::IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: w }, log_id: st1.log_ids.last_spec() })) }
+            else { st0.io_state.log_progress.accepted }),
+    ensures
+        st1.lead_io_ok(),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(w, true);
+    crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+    if let Some(crate::ports::openraft::raft_state::IOId::Vote(x)) = st0.io_state.log_progress.accepted {
+        crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(x.leader_id, false, w, true);
+    }
+    if let Some(ol) = st0.log_ids.last_spec() {
+        crate::ports::openraft::shims::verus_glue::lemma_log_id_order(st1.log_ids.last_spec().unwrap(), ol);
     }
 }
 

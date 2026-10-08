@@ -102,6 +102,8 @@ impl<'x> LeaderHandler<'x>
             r is None ==> payloads.len() == 0 && *state == *old(state),
             r is Some ==> payloads.len() > 0,
             leader.progress.same_values(old(leader).progress),   // [O4-3] the static gate: no membership entry rebuilds the progress
+            state.io_state.cluster_committed == old(state).io_state.cluster_committed,   // [O4-4 (d)]
+            r is Some ==> state.io_state.log_progress.accepted == (if <Option<IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: leader.committed_vote, log_id: state.log_ids.last_spec() })), &old(state).io_state.log_progress.accepted) == Some(core::cmp::Ordering::Greater) { Some(IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: leader.committed_vote, log_id: state.log_ids.last_spec() })) } else { old(state).io_state.log_progress.accepted }),   // [O4-4 (d)] the leader's io names its new last log id
             (old(state).log_ids.last_spec() is Some && r is Some) ==> (state.log_ids.purged == old(state).log_ids.purged
                 && state.log_ids.last_index_view() == old(state).log_ids.last_index_view() + payloads.len()
                 && state.log_ids.keeps_leaders(old(state).log_ids)

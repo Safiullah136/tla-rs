@@ -67,6 +67,7 @@ impl Engine {
             post.state.log_ids == self.state.log_ids,
             post.state.io_state.apply_progress == self.state.io_state.apply_progress,
             post.state.io_state.log_progress.accepted == Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(post.state.vote.data)),   // [O4-4] the new vote's io
+            post.state.io_state.cluster_committed == self.state.io_state.cluster_committed,   // [O4-4 (d)]
             post.state.log_ok(),
             fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
@@ -255,6 +256,7 @@ impl Engine {
     /// [O4-2] The vote request's recording, at every return of `handle_vote_req`: a refusal is `LRejectVote`; a grant
     /// is `LGrantVote`, after an `LStepDown` to the request's term when that term is higher (raft-rs's two-step
     /// refinement of a grant at a higher term; the request is received again for the grant).
+    #[verifier::spinoff_prover]
     pub(crate) fn ghost_vote_req(&mut self, Ghost(pre): Ghost<Engine>, Ghost(req): Ghost<VoteRequest>, granted: bool)
         requires
             pre.inv(),
@@ -272,6 +274,7 @@ impl Engine {
                 &&& old(self).state.io_state.apply_progress == pre.state.io_state.apply_progress
                 &&& crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(req.vote.leader_id, req.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed))
                 &&& <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&req.last_log_id, &pre.state.log_ids.last_spec()) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)
+                &&& old(self).state.io_state.cluster_committed == pre.state.io_state.cluster_committed   // [O4-4 (d)]
                 &&& old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(req.vote.leader_id, req.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(req.vote)) } else { pre.state.io_state.log_progress.accepted })   // [O4-4] `update_vote`'s reset
             },
         ensures
@@ -461,6 +464,15 @@ impl Engine {
             assert(self.alpha() == replay(self.state.glog()));
             lemma_rank_bounds(self.state.universe(), self.config.id);
         }
+        proof {   // [O4-4 (d)] the cluster commit is of an earlier vote than the candidate's (uncommitted) one: not the leader's own
+            reveal(Engine::wf); reveal(Engine::candidate_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+            assert(!pre.state.vote.data.committed);
+            if let Some(cc) = self.state.io_state.cluster_committed.value {
+                assert(pre.state.cc_le());
+                crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(cc.committed_vote.leader_id, true, pre.state.vote.data.leader_id, false);
+                crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(pre.state.vote.data.leader_id, true);
+            }
+        }
         let ghost mid = *self;
         proof { self.lemma_fresh_leader_ok(); }   // [O4-3] V2 for the new leader
         // [O4-3] the new leader's eager sends (§2.7)
@@ -570,6 +582,7 @@ impl Engine {
             crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed)) ==> {
                 &&& old(self).state.vote.data.leader_id == resp.vote.leader_id
                 &&& !old(self).state.vote.data.committed   // [O4-4] the reply's vote, uncommitted
+                &&& old(self).state.io_state.cluster_committed == pre.state.io_state.cluster_committed   // [O4-4 (d)]
                 &&& old(self).state.log_ids == pre.state.log_ids
                 &&& old(self).state.io_state.apply_progress == pre.state.io_state.apply_progress
                 &&& resp.vote.leader_id.node_id != pre.config.id ==> old(self).leader is None && old(self).candidate is None
@@ -752,6 +765,7 @@ impl Engine {
             crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed)) ==> {
                 &&& old(self).state.vote.data.leader_id == resp.vote.leader_id
                 &&& !old(self).state.vote.data.committed   // [O4-4] the reply's vote, uncommitted
+                &&& old(self).state.io_state.cluster_committed == pre.state.io_state.cluster_committed   // [O4-4 (d)]
                 &&& old(self).state.log_ids == pre.state.log_ids
                 &&& old(self).state.io_state.apply_progress == pre.state.io_state.apply_progress
                 &&& resp.vote.leader_id.node_id != pre.config.id ==> old(self).leader is None && old(self).candidate is None

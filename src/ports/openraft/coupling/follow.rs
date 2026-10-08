@@ -283,6 +283,7 @@ impl Engine {
             !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed)),
         ensures
             self.inv(),
+            self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost u = pre.state.universe();
@@ -410,6 +411,7 @@ impl Engine {
             out_frame(mid.output, old(self).output),
         ensures
             self.inv(),
+            self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost u = mid.state.universe();
@@ -822,6 +824,76 @@ pub open spec fn comps_post(s0: LState, u: Set<u64>, es: Seq<EntryT>, sc: int, t
     }
 }
 
+/// [O4-4] One component of the accept, on the state the earlier ones left (`lemma_comps_log`'s step).
+#[verifier::spinoff_prover]
+pub proof fn lemma_comps_step(lp: Seq<Entry>, c: LConstants, src: int, u: Set<u64>, v: VoteOf, seg: LogSegment, sc: int, t0: int, s0: LState, i: int)
+    requires
+        crate::ports::openraft::coupling::sends::layer_ok(lp, c),
+        comps_ok(s0, u, v, seg, sc, t0),
+        t0 <= i < seg.entries.len(),
+        replay(lp) == comps_post(s0, u, seg.entries@, sc, t0, i),
+    ensures
+        crate::ports::openraft::coupling::sends::layer_ok(fae_seg(lp, c, src, ent_comp(u, v, seg, i)), c),
+        lp.is_prefix_of(fae_seg(lp, c, src, ent_comp(u, v, seg, i))),
+        replay(fae_seg(lp, c, src, ent_comp(u, v, seg, i))) == comps_post(s0, u, seg.entries@, sc, t0, i + 1),
+{
+    let es = seg.entries@;
+    let base = s0.log;
+    let t = i + 1;
+    let sp = replay(lp);
+    let m = ent_comp(u, v, seg, i);
+    let e = es[i];
+    let idx = e.log_id.index as int;
+    assert(idx >= 1) by { if i == 0 { assert(t0 == 0); } else { lemma_es_index(es, 0, i); } }
+    // the component's prev is the index before the entry's
+    assert(m->AppendEntries_prev_index == idx - 1) by {
+        if i > 0 { assert(es[i].log_id.index == es[i - 1].log_id.index + 1); }
+    }
+    let lg = sp.log;
+    assert(lg == log_upto(base, u, es, sc, i)) by { if i <= t0 { assert(sp == s0); } }
+    // the prev matches
+    if i > t0 {
+        let q = es[i - 1];
+        assert(q.log_id.index as int == idx - 1);
+        if i - 1 < sc {
+            assert(lg == base);
+        } else {
+            lemma_es_index(es, sc, i - 1);
+            assert(lg[idx - 2] == ent_view(u, q)) by {
+                let pre = base.take(es[sc].log_id.index - 1);
+                assert(pre.len() == es[sc].log_id.index - 1);
+                assert(lg[idx - 2] == es.subrange(sc, i).map_values(|x: EntryT| ent_view(u, x))[i - 1 - sc]);
+            }
+        }
+        assert(prev_log_ok(sp, idx - 1, m->AppendEntries_prev_term));
+    }
+    if i == t0 && t0 == 1 { assert(idx - 1 == 0); }
+    // the log after the component
+    if i < sc {
+        assert(lg == base);
+        assert(idx <= base.len() && base[idx - 1].term == ent_view(u, e).term);
+    } else if i == sc {
+        assert(lg == base);
+    } else {
+        lemma_es_index(es, sc, i);
+        assert(lg.len() == idx - 1);
+    }
+    assert(fae_ok(sp, m));
+    lemma_fae_seg(lp, c, src, m);
+    let post = fae_post(sp, m);
+    assert(post.log =~= log_upto(base, u, es, sc, t)) by {
+        if i < sc {
+        } else if i == sc {
+            if idx - 1 == base.len() { assert(base.take(idx - 1) =~= base); }
+            assert(es.subrange(sc, t).map_values(|x: EntryT| ent_view(u, x)) =~= seq![ent_view(u, e)]);
+        } else {
+            assert(es.subrange(sc, t) =~= es.subrange(sc, i).push(e));
+            assert(es.subrange(sc, t).map_values(|x: EntryT| ent_view(u, x)) =~= es.subrange(sc, i).map_values(|x: EntryT| ent_view(u, x)).push(ent_view(u, e)));
+        }
+    }
+    assert(post == comps_post(s0, u, es, sc, t0, t));
+}
+
 #[verifier::spinoff_prover]
 pub proof fn lemma_comps_log(l: Seq<Entry>, c: LConstants, src: int, u: Set<u64>, v: VoteOf, seg: LogSegment, sc: int, t0: int, t: int)
     requires
@@ -834,68 +906,13 @@ pub proof fn lemma_comps_log(l: Seq<Entry>, c: LConstants, src: int, u: Set<u64>
         replay(comps_log(l, c, src, u, v, seg, t0, t)) == comps_post(replay(l), u, seg.entries@, sc, t0, t),
     decreases t - t0,
 {
-    let s0 = replay(l);
-    let es = seg.entries@;
-    let base = s0.log;
     if t <= t0 {
         lemma_prefix_refl(l);
     } else {
         lemma_comps_log(l, c, src, u, v, seg, sc, t0, t - 1);
         let lp = comps_log(l, c, src, u, v, seg, t0, t - 1);
-        let sp = replay(lp);
-        let i = t - 1;
-        let m = ent_comp(u, v, seg, i);
-        let e = es[i];
-        let idx = e.log_id.index as int;
-        assert(idx >= 1) by { if i == 0 { assert(t0 == 0); } else { lemma_es_index(es, 0, i); } }
-        // the component's prev is the index before the entry's
-        assert(m->AppendEntries_prev_index == idx - 1) by {
-            if i > 0 { assert(es[i].log_id.index == es[i - 1].log_id.index + 1); }
-        }
-        let lg = sp.log;
-        assert(lg == log_upto(base, u, es, sc, i)) by { if i <= t0 { assert(sp == s0); } }
-        // the prev matches
-        if i > t0 {
-            let q = es[i - 1];
-            assert(q.log_id.index as int == idx - 1);
-            if i - 1 < sc {
-                assert(lg == base);
-            } else {
-                lemma_es_index(es, sc, i - 1);
-                assert(lg[idx - 2] == ent_view(u, q)) by {
-                    let pre = base.take(es[sc].log_id.index - 1);
-                    assert(pre.len() == es[sc].log_id.index - 1);
-                    assert(lg[idx - 2] == es.subrange(sc, i).map_values(|x: EntryT| ent_view(u, x))[i - 1 - sc]);
-                }
-            }
-            assert(prev_log_ok(sp, idx - 1, m->AppendEntries_prev_term));
-        }
-        if i == t0 && t0 == 1 { assert(idx - 1 == 0); }
-        // the log after the component
-        if i < sc {
-            assert(lg == base);
-            assert(idx <= base.len() && base[idx - 1].term == ent_view(u, e).term);
-        } else if i == sc {
-            assert(lg == base);
-        } else {
-            lemma_es_index(es, sc, i);
-            assert(lg.len() == idx - 1);
-        }
-        assert(fae_ok(sp, m));
-        lemma_fae_seg(lp, c, src, m);
+        lemma_comps_step(lp, c, src, u, v, seg, sc, t0, replay(l), t - 1);
         lemma_prefix_trans(l, lp, comps_log(l, c, src, u, v, seg, t0, t));
-        let post = fae_post(sp, m);
-        assert(post.log =~= log_upto(base, u, es, sc, t)) by {
-            if i < sc {
-            } else if i == sc {
-                if idx - 1 == base.len() { assert(base.take(idx - 1) =~= base); }
-                assert(es.subrange(sc, t).map_values(|x: EntryT| ent_view(u, x)) =~= seq![ent_view(u, e)]);
-            } else {
-                assert(es.subrange(sc, t) =~= es.subrange(sc, i).push(e));
-                assert(es.subrange(sc, t).map_values(|x: EntryT| ent_view(u, x)) =~= es.subrange(sc, i).map_values(|x: EntryT| ent_view(u, x)).push(ent_view(u, e)));
-            }
-        }
-        assert(post == comps_post(s0, u, es, sc, t0, t));
     }
 }
 
@@ -1418,6 +1435,7 @@ impl Engine {
             old(self).state.io_state.log_progress.accepted == acc_io_after(mid.state.io_state.log_progress.accepted, crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, seg.prev_log_id, seg.entries@),
         ensures
             self.inv_owed(v),
+            self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost st = mid.state;
@@ -1513,6 +1531,7 @@ pub proof fn lemma_lid_here_le(st: RaftState, x: LogIdOf, y: LogIdOf)
 pub open spec fn lid_here(st: RaftState, a: LogIdOf) -> bool {
     &&& st.lid_in(a)
     &&& a.index >= 1 ==> (a.index as int) <= st.gs.log_g@.len() && st.gs.log_g@[a.index - 1].term == enc(st.universe(), a.leader_id.term, a.leader_id.node_id)
+    &&& a.index == 0 ==> (st.log_ids.purged is Some || st.log_ids.at_view(0) is Some)   // [O4-4 (d)]
 }
 
 impl Engine {

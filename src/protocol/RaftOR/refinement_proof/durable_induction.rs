@@ -272,6 +272,7 @@ verus! {
                     StepKind::ApplyConfChange { .. } => {},
                     StepKind::Flush { .. } => {},
                     StepKind::Restart { .. } => {}, // [S8-2] a resume keeps all three
+                    StepKind::LearnCommit { .. } => {}, // [S10] a leader learns a commit position
                     _ => { assert(false); },
                 }
             }

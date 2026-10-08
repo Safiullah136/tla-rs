@@ -1421,6 +1421,12 @@ verus! {
         let s_ = ds_.server_states[st.server_id];
         let tn = s_.current_term;
         let nci = s_.commit_index;
+        if st.kind is LearnCommit {
+            // [S10] a leader learns no configuration entry
+            assert(s_.log == s.log);
+            assert(s.log[j - 1].change is NoChange);
+            assert(false);
+        }
         assert(st.kind is AdvanceCommit && nci == st.kind->AdvanceCommit_nci);
         let tl_ = ds_.term_log[tn];
         assert(nci <= tl_.len() <= s.log.len() && tl_ == s.log.take(tl_.len() as int) && s_.log == s.log);

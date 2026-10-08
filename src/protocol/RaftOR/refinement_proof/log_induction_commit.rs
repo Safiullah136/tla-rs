@@ -1195,6 +1195,7 @@ verus! {
             CommitInfoOk(ds),
             TermLogsWellFormed(ds),
             CommitLogOk(ds),
+            LeadersOwnTermLogs(ds),
             st.kind is LearnCommit,
         ensures scp_goal(ds_, st.server_id),
     {
@@ -1206,10 +1207,21 @@ verus! {
         let term = st.kind->LearnCommit_term;
         let commit = st.kind->LearnCommit_commit;
         let commit_term = st.kind->LearnCommit_commit_term;
-        assert(log_from_leaders(ds, s.log));
         assert(log_from_leaders(ds, cl));
-        lemma_lfl_pair_agree(ds, s.log, cl, commit - 1);
-        assert(prefix_eq(s.log, cl, commit));
+        if s.role is Leader {
+            // [S10] a leader learns a position of an earlier term: within its published prefix (its tail is its own term's)
+            let n = ds.term_log[s.current_term].len() as int;
+            let vis = s.log.take(n);
+            assert(visible_log(ds, sid) == vis);
+            assert(log_from_leaders(ds, vis));
+            assert(commit <= n) by { if commit > n { assert(s.log[commit - 1].term == s.current_term); } }
+            lemma_lfl_pair_agree(ds, vis, cl, commit - 1);
+            assert(prefix_eq(s.log, cl, commit)) by { assert(forall |k: int| 0 <= k < commit ==> #[trigger] vis[k] == s.log[k]); }
+        } else {
+            assert(log_from_leaders(ds, s.log));
+            lemma_lfl_pair_agree(ds, s.log, cl, commit - 1);
+            assert(prefix_eq(s.log, cl, commit));
+        }
         let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
             ds.term_log.dom().contains(t2) && t2 <= term && commit <= ds.term_commit[t2];
         assert(ds_.term_log.dom().contains(t2) && commit <= ds_.term_commit[t2]);

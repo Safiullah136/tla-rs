@@ -382,6 +382,7 @@ impl RaftState
             self.io_state.cluster_committed.value == crate::ports::openraft::coupling::fcommit::cc_after(old(self).io_state.cluster_committed.value, cluster_committed),
             self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(crate::ports::openraft::coupling::fcommit::local_commit_spec(self.io_state.cluster_committed.value, self.io_state.log_progress.accepted), old(self).io_state.apply_progress.accepted) { crate::ports::openraft::coupling::fcommit::local_commit_spec(self.io_state.cluster_committed.value, self.io_state.log_progress.accepted) } else { old(self).io_state.apply_progress.accepted }),
             self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.io_state.log_progress == old(self).io_state.log_progress,
+            !crate::ports::openraft::coupling::quorum::p_gt(crate::ports::openraft::coupling::fcommit::local_commit_spec(self.io_state.cluster_committed.value, self.io_state.log_progress.accepted), old(self).io_state.apply_progress.accepted) ==> self.membership_state == old(self).membership_state,   // [O4-4 (d)] nothing moves
     {
         crate::ports::openraft::shims::tracing::debug!(
             "{}: leader_committed: {}, my_accepted: {}, my_committed: {}",
@@ -413,6 +414,7 @@ impl RaftState
             self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(*committed, old(self).io_state.apply_progress.accepted) { *committed } else { old(self).io_state.apply_progress.accepted }),
             self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.io_state.log_progress == old(self).io_state.log_progress,
             self.io_state.cluster_committed == old(self).io_state.cluster_committed, self.progress_id_gen == old(self).progress_id_gen,
+            !crate::ports::openraft::coupling::quorum::p_gt(*committed, old(self).io_state.apply_progress.accepted) ==> self.membership_state == old(self).membership_state,   // [O4-4 (d)] nothing moves
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         proof { if let (Some(a), Some(c)) = (self.io_state.apply_progress.accepted, *committed) { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(a, c); } }   // [O3]

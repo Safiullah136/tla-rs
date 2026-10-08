@@ -43,6 +43,17 @@ follower's step (O4-4) will need the request it received to be one of them. That
 stream sends, and K5 does not hold for this window. It is not stated for it: the window is recorded here instead of
 being assumed away.
 
+**A leader makes it worse.** The same request can reach a node that leads at a term between `t + 1` and `t + 2`
+without having heard of `t + 2`. Its vote check refuses the request, but the carrier still raises its cluster commit
+to `(t, c)` (`update_committed` runs after every request), and the leader's local commit becomes
+`min(last, c)` in log-id order: `c`'s leader is newer than every entry the leader holds, so the minimum is its own
+last log id, and the leader commits its whole log, entries no quorum holds included. This needs no follower state
+at all, only the race at the sender.
+
+**Where the proof stops on it (O4-4 (d)).** The carrier's commit step needs the request's commit to lie in one log
+with the node's accepted log id (B row 39) and to be a commit the request's vote's leader shared (K5's second half).
+F-O1's request breaks both.
+
 **Not affected.** The heartbeat worker (`core/heartbeat/worker.rs`): the core builds each heartbeat event under a
 session check, and the old workers' event channels close on step-down, so an old worker never sees a later term's
 commit.
@@ -77,7 +88,7 @@ is small: read the commit before the leader check, or drop a commit whose leader
   Not a safety defect: by the same log-matching argument the dropped entries are in no log that shares the leader's
   index-0 id, so none of them is committed (a committed entry is in every later leader's log). No witness has been
   built. K2 stays the contract; lifting it needs the initialization entry in the view.
-- **A new leader takes a commit from a refused older request (spec too strict; a spec action to add).** The carrier
+- **A new leader takes a commit from a refused older request (spec too strict; S10 added).** The carrier
   calls `update_committed(LogIOId(V, c))` after every AppendEntries request, also one the vote check refused
   (`core/raft_core.rs`, `handle_append_entries_request`). A leader at vote `W` that has not committed at `W` yet still
   holds the cluster commit it had as a follower; a request from an older leader `V` above that cluster commit's vote
@@ -89,7 +100,9 @@ is small: read the commit before the leader check, or drop a commit whose leader
   a leader's commit index moves only by `LAdvanceCommitIndex` (a quorum at its own term), and a follower's only on
   a message of its term. The fix is a spec action: a node may raise its commit index on an AppendEntries of a lower
   term, up to the smaller of the message's commit and its accepted prefix (safe by `LeaderCompletenessGhost` and
-  `AcceptedAgrees`). Found while specifying the carrier's commit step (O4-4 (d), `coupling.md` §2.9).
+  `AcceptedAgrees`). Found while specifying the carrier's commit step (O4-4 (d), `coupling.md` §2.9). Resolved by
+  S10 (`../spec/openraft-spec.md`): `LLearnCommit` admits a leader, for a position of an earlier term with no
+  configuration entry; the commit step is recorded as that action.
 - **The candidate's own vote arrives as a vote response from itself** (`raft_core.rs` `run_save_vote`). K row 32 first
   said "from another node"; the contract was wrong, not the code (O4-Q, `coupling.md` §10).
 

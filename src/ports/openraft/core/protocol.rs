@@ -471,6 +471,7 @@ impl CoreProtocol
         self.engine.state.record_client_requests(Ghost(es));
         proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.engine.state.universe(), self.engine.config.id); }
         self.engine.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); crate::ports::openraft::coupling::leader::lemma_leader_io_append(pre.state, self.engine.state, pre.state.vote.data.leader_id); }   // [O4-4 (d)] the leader's io after the append
         proof { Engine::lemma_wf_ghost_only(&mid, &self.engine); pre.lemma_append_coupled(self.engine, es); }
 
         // Record write batch size to external metrics recorder
@@ -608,8 +609,11 @@ impl CoreProtocol
             r.increment_append();
         }
 
+        let ghost pre_c = self.engine;   // [O4-4 (d)]
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(39, self.engine.commit_row_ok(req.vote, req.leader_commit)); }   // [O4-4 (d), B row 39] the request's commit lies in one log with the accepted id; so does a leader's cluster commit
         let committed = LogIOId::new(req.vote.to_committed(), req.leader_commit);
         self.engine.state.update_committed(committed);
+        self.engine.ghost_learn_commit(Ghost(pre_c), Ghost(req.vote), Ghost(req.leader_commit));   // [O4-4 (d)] LLearnCommit when the commit moves (coupling.md §2.9)
     }
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>

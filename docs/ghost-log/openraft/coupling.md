@@ -249,37 +249,39 @@ keeps `wf`) are discharged here, and B row 21 (the commit rule at the follower) 
 **Order.** (a) Revise the eager sends (and `sends_ok`) to the shapes above; (b) the refusal paths (lower vote,
 conflicting prev); (c) the accept path, one component at a time; (d) the commit at the carrier.
 
-### 2.9 The follower's commit at the carrier (O4-4 (d))
+### 2.9 The commit at the carrier (O4-4 (d))
 
-Written 2026-10-07, after the accepted io was coupled (part 7).
+Written 2026-10-07, revised 2026-10-08 when the step was recorded.
 
 **What the code does.** After every request, accepted or refused, the carrier calls
 `update_committed(LogIOId(V, c))` with the request's vote and commit. The cluster commit `C` becomes the greater of
 itself and `(V, c)` (vote first, then log id); the local commit `L` becomes the greater of itself and
 `min(a, C.log_id)` in log-id order, where `a` is the accepted io's log id, provided the accepted io's vote is at
-least `C`'s.
+least `C`'s. This runs on a leader too: a leader that has not committed at its own term still holds the cluster
+commit it had as a follower, and an older leader's refused request can raise it (`findings.md`).
 
-**The spec step.** When `L` grows, `LFollowerHeartbeat` on the message `(0, no entry, C.log_id.index)` at the term of
-`C`'s vote: the commit moves within `[L, min(lc, accepted)]`. That needs three facts.
+**The spec step.** When the commit index moves, `LLearnCommit` on the share `CommitInfo(term of C's vote, new
+commit, its entry's term)`. Every leader now shares each committed position as part of its eager sends
+(`sends_ok`'s third clause, `LShareCommit`, a broadcast), so the share is among the sends of `C`'s vote's leader:
+that is K5's second half (a stream's commit at vote `V` is a commit `V`'s leader published). `LLearnCommit` needs
+the learned position's entry in the local log at the shared term, and, at a leader, a position of an earlier term
+and no configuration entry (S10, `openraft-spec.md`).
 
-- `C`'s vote is the current one when `L` grows. After an accept at the current vote `V`, the same carrier call
-  raises `C` to `V`, so a later commit step sees `C`'s vote below the accepted io's only when the accepted io
-  names nothing above the commit (it was reset, or an installed snapshot set both). As an invariant: `C`'s vote
-  below the accepted io's implies the accepted id is at most `L`. It fails between `Engine::append_entries` and the
-  carrier's `update_committed`, so `append_entries` ensures it only up to "or the accepted io's vote is the
-  request's", and the carrier's commit step restores it.
-- `min` in log-id order is `min` in index order. The cluster commit's and the accepted io's log ids lie in one
-  ascending log (a committed id is in every later leader's log, and the accepted prefix agrees with the current
-  leader's), as an invariant for a node that is not a leader. It is kept by a new B row: a request's commit, and its
-  entries, lie in one log with this node's accepted id and cluster commit.
-- The message was sent: K5's second half (a stream's commit at vote `V` is a commit `V`'s leader published).
+**What the step needs.**
+- `min` in log-id order is `min` by index: the cluster commit's and the accepted io's log ids lie in one ascending
+  log. For a node that is not a leader it is an invariant (`cc_ok`), kept by B row 40 at an accept and by B row 39
+  at the commit step (the request's commit lies in one log with the accepted id). A leader's cluster commit may be
+  an earlier leader's; that it lies in the leader's log is leader completeness, which the leader cannot check, so
+  B row 39 states it for a leader.
+- The new commit is a log id of the log: the accepted id is one (`acc_ok`; a leader's is its last log id,
+  `lead_io_ok`), and so is the cluster commit's at or below it.
+- A leader's new commit is of an earlier term: its own cluster commit is within its commit (`lead_cc_e`), so a move
+  comes from an earlier vote's cluster commit, whose log id is of a leader at most that vote's (`cc_lid_le`).
+- A follower's commit does not move on an older cluster commit unless an accept at the current vote is still to be
+  followed by its commit step (`cc_vote_e`, owed between `append_entries` and `update_committed`: `inv_owed`).
 
-F-O1 breaks both the new B row and K5's second half: a stream at `V` that reads a later leader's commit can send a
-`c` outside `V`'s log.
-
-A leader keeps none of this: its cluster commit may still be an earlier leader's commit, which the leader's log
-contains by leader completeness, a fact the leader cannot check locally. A leader that steps down changes its vote,
-which resets the accepted io.
+F-O1 breaks B row 39 and K5's second half: a stream at `V` that reads a later leader's commit sends a `c` outside
+`V`'s log.
 
 ## 3. The invariant
 
@@ -661,6 +663,19 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   refused older request, which no spec step allows (`findings.md`), and the spec gains an action for it first.
   889 verified.
 
+- **O4-4, ninth part: the commit at the carrier recorded (2026-10-08).** `ghost_learn_commit` records `LLearnCommit`
+  when `update_committed` moves the commit index, and the leader's eager sends again (§2.9). The spec gains S10 (a
+  leader may learn an earlier term's commit position; `openraft-spec.md`). The leader's eager sends gain the shares
+  of every committed position (`ci_msg`, `share_seg`, `clog`). `inv` gains `cc_lid_le` (the cluster commit's log id
+  is of a leader at most its vote's), `lead_cc_e` (a leader's own cluster commit is within its commit) and
+  `lead_io_ok` in the leader's accepted clause; `lid_in` gains "index above 0 is at a term above 0"; the accepted
+  id at index 0 is held or purged. Code contracts: `leader_append_entries` states its accepted io and keeps the
+  cluster commit; the same-leader paths of `update_vote`, `update_internal_server_state` and `become_leader` keep the
+  cluster commit and the io; `update_local_committed` and `update_committed` keep the membership when the commit
+  does not move. B row 39 is stated at the carrier. `lemma_comps_log` is split (`lemma_comps_step`) for the resource
+  limit. Followers' and leaders' commits at the carrier are now refined, from the carrier's entry on (pending row 8). 898
+  verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -695,6 +710,7 @@ requires it. O4 ends with none.
 | K row 36 | an AppendEntries request from the network is well formed: a committed vote above term 0 of another node of the universe; its log ids well formed (index 0 exactly at term 0, the leader in the universe), at most the vote's leader; no membership entry (the static gate); the entries not below the prev's leader (the leader's log ascends). K2 (the roadmap's caller contract: exactly one node calls `initialize`): a request's index-0 id is this node's when this node holds one | `Engine::append_entries`, `handle_append_entries`, the carrier's `handle_append_entries_request` |
 | B row 37 | what a request says at or below this node's commit is this node's log: the shadow log's term at the index is the id's leader's, and the log ids name it where they hold the index (the committed prefix is in every later leader's log). Restated in O4-4 part 7: the first form required the log ids to name it below the purged id too | with K row 36 (`ids_agree_at`, `id_here`) |
 | B row 38 | what a request at the vote of this node's accepted io says at or below the accepted log id is this node's log; above it, its leaders are at least the accepted id's (the accepted prefix agrees with the leader's log, S6's `AcceptedAgrees`; the leader's log ascends) | with K row 36 (`acc_agree_at`) |
+| B row 39 | the request's commit is a well-formed log id of a leader at most the request's vote's, lying in one log with this node's accepted log id; at a leader, so does its cluster commit (a committed id is in every later leader's log). F-O1 breaks it | carrier `handle_append_entries_request`, before `update_committed` |
 | B row 40 | a request at a vote at least this node's cluster commit's: its log ids lie in one log with the cluster commit's (at its index, the same id; below it, a leader at most its; above it, at least its), and where this node holds the request's prev, this log holds the cluster commit at or below it (a committed id is in every later leader's log; log matching below a common id) | with K row 36 (`cc_agree_at`, `cc_prev_at`, opaque) |
 | trusted std spec | `min(a, b)` is `b` when `a > b`, else `a` (std's documented result, as `max`) | `shims/verus_glue.rs`; `do_calculate_local_committed` |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |

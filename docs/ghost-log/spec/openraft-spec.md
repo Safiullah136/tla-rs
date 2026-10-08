@@ -402,6 +402,34 @@ needs `1 <= prev`) and answers with no match. No safety argument reads the reaso
 
 **Model checking.** None new.
 
+### S10 — a leader learns an earlier term's commit position (2026-10-08, O4-4 (d))
+
+**Change.** `LLearnCommit` loses its leader exclusion. A leader may take a shared commit position too, under two
+conditions: the position's entry is of an earlier term (`commit_term < current_term`), and the learned range holds no
+configuration entry. The proof's `leader_committed` (the step that writes the history records `term_commit`,
+`term_vouched`, `commit_log`) now also requires the entry at the new commit index to be of the leader's term, so a
+learned position leaves the records alone.
+
+**Why openraft needs it.** The carrier calls `update_committed(LogIOId(V, c))` after every AppendEntries request, a
+refused one included (`core/raft_core.rs`, `handle_append_entries_request`). A leader that has not committed at its
+own term still holds the cluster commit it had as a follower; an older leader's request above that cluster commit's
+vote replaces it, and the leader's local commit becomes `min(last, c)`: a position an earlier leader committed. The
+spec moved a leader's commit index only by its own quorum count (`LAdvanceCommitIndex`).
+
+**Why it is a widening, and safe.** The leader case is a new disjunct of the guard; non-leaders are unchanged. The
+learned position is committed (`CommitInfoOk`: a shared position is a commit record's) and its entry is in the
+learner's log at the advertised term; for a leader it lies within the published prefix, since the leader's own tail
+is of its term (`LeadersOwnTermLogs`), so the server-commit-prefix argument goes through the visible log. The two
+conditions keep the history records and the membership knowledge step (A9: a leader's commit of a configuration
+entry is its own quorum count) as they were; both hold for every openraft step inside the static gate.
+
+**Proof impact.** `lemma_scp_commit_by_vote` gains the leader case (the visible log); `lemma_leader_frame` gains the
+learned commit as a leader's step that keeps the log and is not `leader_committed`; `lemma_new_cert_term_log_facts`
+rules the learned commit out (no configuration entry); the frame and durable case lists gain `LearnCommit`;
+`lemma_lotl_same_leader` is isolated with `spinoff_prover` (resource limit as the context grew; not raised).
+
+**Model checking.** The leader's learn is one more choice per shared position, bounded as for a follower.
+
 ## 2. Verification status
 
 | Date | Change | Items | Errors | Time |
@@ -418,3 +446,4 @@ needs `1 <= prev`) and answers with no match. No safety argument reads the reaso
 | 2026-10-05 | S8-2, `LRestart` | 530 | 0 | 1 min 52 s (rolling 0.2026.09.27: 1 min 57 s; the install and stale replies' durability, the stepping leader's term log and the stepping server's old responses each split into case lemmas for the rolling release's limit) |
 | 2026-10-07 | S6' | 530 | 0 | pinned and rolling clean; two untouched lemmas crossed the resource limit as the step context grew (`lemma_install_log_prefix` on pinned, `lemma_term_commit_config_rec_new` on the rolling release) and are isolated with `spinoff_prover`, not raised |
 | 2026-10-07 | S3' | 530 | 0 | pinned and rolling clean; `lemma_read_leader_ahead` (pinned) and `lemma_accept_any` (rolling) isolated with `spinoff_prover` at the resource limit's edge, not raised |
+| 2026-10-08 | S10 | 530 | 0 | pinned and rolling clean; `lemma_lotl_same_leader` isolated with `spinoff_prover` (resource limit), not raised |

@@ -4,7 +4,7 @@
 
 use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
-use crate::protocol::RaftOR::raft::{LSendAppendEntries, sent_after};
+use crate::protocol::RaftOR::raft::{LSendAppendEntries, LShareCommit, sent_after};
 use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay, apply_set, fully_closed, log_inv, routed};
 use crate::protocol::RaftOR::ghost_log::wf as log_wf;
 use crate::ports::openraft::coupling::segment::*;
@@ -74,7 +74,28 @@ pub open spec fn sends_ok(log: Seq<Entry>, c: LConstants) -> bool {
                 c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s.log.len() ==> sent_to(log, f, ae_msg(s, c, i, h, 0))
         &&& forall|f: int, k: int| #![trigger sent_to(log, f, ae_msg(s, c, 0, false, k))]
                 c.servers.contains(f) && f != c.my_id && 0 <= k <= s.commit_index ==> sent_to(log, f, ae_msg(s, c, 0, false, k))
+        // [O4-4 (d)] every committed position shared (a broadcast: `LShareCommit`), for a receiver's `LLearnCommit`
+        &&& forall|k: int| #![trigger sent_to(log, 0, ci_msg(s, k))] 0 <= k <= s.commit_index ==> sent_to(log, 0, ci_msg(s, k))
     }
+}
+
+/// [O4-4 (d)] The share of the committed position `k`: the leader's term, `k`, and its entry's term.
+pub open spec fn ci_msg(s: LState, k: int) -> LRaftMessage {
+    LRaftMessage::CommitInfo { term: s.current_term, commit: k, commit_term: if k == 0 { 0 } else { s.log[k - 1].term } }
+}
+
+/// [O4-4 (d)] One share (a broadcast, recorded to 0 as the campaign's request is).
+pub open spec fn share_seg(l: Seq<Entry>, c: LConstants, k: int) -> Seq<Entry> {
+    let s = replay(l);
+    segment(l, Entry::Tick, Seq::<(LogField, LogValue)>::empty(), seq![(0int, ci_msg(s, k))],
+        ActionLabel::ShareCommit { commit: k, commit_term: if k == 0 { 0 } else { s.log[k - 1].term } })
+}
+
+/// [O4-4 (d)] The shares of `0..k`.
+pub open spec fn clog(l: Seq<Entry>, c: LConstants, k: int) -> Seq<Entry>
+    decreases k,
+{
+    if k <= 0 { l } else { share_seg(clog(l, c, k - 1), c, k - 1) }
 }
 
 /// The `k`-th of follower `f`'s `2n + cm + 2` messages: the empty components at `0..=n`, the entries at `0..n`,
@@ -168,6 +189,62 @@ pub proof fn lemma_send_seg(l: Seq<Entry>, c: LConstants, f: int, i: int, h: boo
     assert(push_sets(l.push(Entry::Tick), Seq::<(LogField, LogValue)>::empty()) == l.push(Entry::Tick));
     assert(push_sends(l1, Seq::<(int, LRaftMessage)>::empty()) == l1);
     assert(l2[l.len() as int + 2] == Entry::Send(f, ae_msg(s, c, i, h, lc)));
+}
+
+/// [O4-4 (d)] One share keeps the layer's invariants and the replay, and records its message.
+pub proof fn lemma_share_seg(l: Seq<Entry>, c: LConstants, k: int)
+    requires
+        layer_ok(l, c),
+        0 <= k <= replay(l).commit_index,
+        replay(l).commit_index <= replay(l).log.len(),
+    ensures
+        layer_ok(share_seg(l, c, k), c),
+        replay(share_seg(l, c, k)) == replay(l),
+        l.is_prefix_of(share_seg(l, c, k)),
+        sent_to(share_seg(l, c, k), 0, ci_msg(replay(l), k)),
+{
+    let s = replay(l);
+    let sets = Seq::<(LogField, LogValue)>::empty();
+    let sends = seq![(0int, ci_msg(s, k))];
+    let label = ActionLabel::ShareCommit { commit: k, commit_term: if k == 0 { 0 } else { s.log[k - 1].term } };
+    assert(sends.drop_last() =~= Seq::<(int, LRaftMessage)>::empty());
+    lemma_apply_sets_empty(s);
+    assert(send_msgs(sends) =~= seq![ci_msg(s, k)]);
+    assert(LShareCommit(s, apply_sets(s, sets), c, k, if k == 0 { 0 } else { s.log[k - 1].term }, send_msgs(sends)));
+    assert(segment_ok(s, c, Entry::Tick, sets, sends, label));
+    lemma_segment(l, Entry::Tick, sets, sends, label, c);
+    let l2 = share_seg(l, c, k);
+    let l1 = push_sets(l.push(Entry::Tick), sets);
+    assert(push_sets(l.push(Entry::Tick), Seq::<(LogField, LogValue)>::empty()) == l.push(Entry::Tick));
+    assert(push_sends(l1, Seq::<(int, LRaftMessage)>::empty()) == l1);
+    assert(l2[l.len() as int + 1] == Entry::Send(0int, ci_msg(s, k)));
+}
+
+/// [O4-4 (d)] The shares of `0..k`.
+pub proof fn lemma_clog(l: Seq<Entry>, c: LConstants, k: int)
+    requires
+        layer_ok(l, c),
+        0 <= k <= replay(l).commit_index + 1,
+        replay(l).commit_index <= replay(l).log.len(),
+    ensures
+        layer_ok(clog(l, c, k), c),
+        replay(clog(l, c, k)) == replay(l),
+        l.is_prefix_of(clog(l, c, k)),
+        forall|j: int| #![trigger ci_msg(replay(l), j)] 0 <= j < k ==> sent_to(clog(l, c, k), 0, ci_msg(replay(l), j)),
+    decreases k,
+{
+    if k <= 0 {
+        lemma_prefix_refl(l);
+    } else {
+        lemma_clog(l, c, k - 1);
+        let lp = clog(l, c, k - 1);
+        lemma_share_seg(lp, c, k - 1);
+        let lk = clog(l, c, k);
+        lemma_prefix_trans(l, lp, lk);
+        assert forall|j: int| #![trigger ci_msg(replay(l), j)] 0 <= j < k implies sent_to(lk, 0, ci_msg(replay(l), j)) by {
+            if j < k - 1 { lemma_sent_to_prefix(lp, lk, 0, ci_msg(replay(l), j)); }
+        }
+    }
 }
 
 /// The messages of job `j` (its shape is in range).
@@ -281,13 +358,13 @@ pub proof fn lemma_send_all(l: Seq<Entry>, c: LConstants, nsrv: int)
         replay(l).role is Leader,
         c.servers == Set::<int>::range(0, nsrv),
         0 <= c.my_id < nsrv,
-        0 <= replay(l).commit_index,
+        0 <= replay(l).commit_index <= replay(l).log.len(),
         plain_log(replay(l)),
     ensures
-        layer_ok(alog(l, c, followers(c, nsrv), nsrv - 1), c),
-        replay(alog(l, c, followers(c, nsrv), nsrv - 1)) == (LState { sent_len: replay(alog(l, c, followers(c, nsrv), nsrv - 1)).sent_len, ..replay(l) }),
-        l.is_prefix_of(alog(l, c, followers(c, nsrv), nsrv - 1)),
-        sends_ok(alog(l, c, followers(c, nsrv), nsrv - 1), c),
+        layer_ok(all_log(l, c, nsrv), c),
+        replay(all_log(l, c, nsrv)) == (LState { sent_len: replay(all_log(l, c, nsrv)).sent_len, ..replay(l) }),
+        l.is_prefix_of(all_log(l, c, nsrv)),
+        sends_ok(all_log(l, c, nsrv), c),
 {
     let fs = followers(c, nsrv);
     let s0 = replay(l);
@@ -313,6 +390,30 @@ pub proof fn lemma_send_all(l: Seq<Entry>, c: LConstants, nsrv: int)
         assert(fjob(n, cm, j) == (0int, false, k));
         assert(ae_msg(s2, c, 0, false, k) == ae_msg(s0, c, 0, false, k));
     }
+    // [O4-4 (d)] then the shares
+    lemma_clog(la, c, cm + 1);
+    let lc = clog(la, c, cm + 1);
+    lemma_prefix_trans(l, la, lc);
+    assert(replay(lc) == s2);
+    assert forall|f: int, i: int, h: bool| #![trigger sent_to(lc, f, ae_msg(s2, c, i, h, 0))]
+        c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s2.log.len() implies sent_to(lc, f, ae_msg(s2, c, i, h, 0)) by {
+        assert(sent_to(la, f, ae_msg(s2, c, i, h, 0)));
+        lemma_sent_to_prefix(la, lc, f, ae_msg(s2, c, i, h, 0));
+    }
+    assert forall|f: int, k: int| #![trigger sent_to(lc, f, ae_msg(s2, c, 0, false, k))]
+        c.servers.contains(f) && f != c.my_id && 0 <= k <= s2.commit_index implies sent_to(lc, f, ae_msg(s2, c, 0, false, k)) by {
+        assert(sent_to(la, f, ae_msg(s2, c, 0, false, k)));
+        lemma_sent_to_prefix(la, lc, f, ae_msg(s2, c, 0, false, k));
+    }
+    assert forall|k: int| #![trigger sent_to(lc, 0, ci_msg(s2, k))] 0 <= k <= s2.commit_index implies sent_to(lc, 0, ci_msg(s2, k)) by {
+        assert(ci_msg(replay(la), k) == ci_msg(s2, k));
+    }
+}
+
+/// [O4-4 (d)] The eager sends: every follower's messages, then the shares.
+pub open spec fn all_log(l: Seq<Entry>, c: LConstants, nsrv: int) -> Seq<Entry> {
+    let la = alog(l, c, followers(c, nsrv), nsrv - 1);
+    clog(la, c, replay(l).commit_index + 1)
 }
 
 /// A step that keeps the leader's term, log and commit (or ends its leadership) keeps `sends_ok`.
@@ -339,6 +440,11 @@ pub proof fn lemma_sends_frame(l1: Seq<Entry>, l2: Seq<Entry>, c: LConstants)
             assert(sent_to(l1, f, ae_msg(s1, c, 0, false, k)));
             lemma_sent_to_prefix(l1, l2, f, ae_msg(s1, c, 0, false, k));
         }
+        assert forall|k: int| #![trigger sent_to(l2, 0, ci_msg(s2, k))] 0 <= k <= s2.commit_index implies sent_to(l2, 0, ci_msg(s2, k)) by {
+            assert(ci_msg(s2, k) == ci_msg(s1, k));
+            assert(sent_to(l1, 0, ci_msg(s1, k)));
+            lemma_sent_to_prefix(l1, l2, 0, ci_msg(s1, k));
+        }
     }
 }
 
@@ -352,7 +458,7 @@ impl RaftState {
             replay(old(self).glog()).role is Leader,
             old(self).gc().servers == Set::<int>::range(0, old(self).gs.universe@.len() as int),
             0 <= old(self).gc().my_id < old(self).gs.universe@.len(),
-            0 <= replay(old(self).glog()).commit_index,
+            0 <= replay(old(self).glog()).commit_index <= replay(old(self).glog()).log.len(),
             plain_log(replay(old(self).glog())),   // the static gate (S6')
         ensures
             self.log_ok(),
@@ -366,7 +472,7 @@ impl RaftState {
         let ghost c = self.gs.c@;
         let ghost nsrv = self.gs.universe@.len() as int;
         proof { lemma_send_all(l, c, nsrv); }
-        let ghost l2 = alog(l, c, followers(c, nsrv), nsrv - 1);
+        let ghost l2 = all_log(l, c, nsrv);
         self.gs.log = Ghost(l2);
         self.gs.sent_g = Ghost(replay(l2).sent_len);
     }

@@ -346,6 +346,7 @@ verus! {
     /// A continuing leader: the term log grows within its log; the tail is of its
     /// term ([S8-2] a resume cuts the log to its durable prefix, which holds the
     /// published one); its commit lies within the prefix.
+    #[verifier::spinoff_prover]
     proof fn lemma_lotl_same_leader(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_ok(ds, ds_, st),

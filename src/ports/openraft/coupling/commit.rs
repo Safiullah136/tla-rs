@@ -468,9 +468,14 @@ impl Engine {
             out_frame(e0.output, e1.output),
             e1.state.wf(),
             e1.state.log_ids == e0.state.log_ids, e1.state.vote == e0.state.vote,
+            e1.state.io_state.log_progress == e0.state.io_state.log_progress,   // [O4-4 (d)]
             e1.state.gs == (GhostState { log: e1.state.gs.log, sent_g: e1.state.gs.sent_g, ..e0.state.gs }),
             e1.state.io_state.apply_progress.accepted == if adv { Some(g) } else { e0.state.io_state.apply_progress.accepted },
+            // [O4-4 (d)] the cluster commit: the greater of the old one and the leader's quorum value at its vote
+            e1.state.io_state.cluster_committed.value == crate::ports::openraft::coupling::fcommit::cc_after(e0.state.io_state.cluster_committed.value,
+                crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: e0.state.vote.data.leader_id }, log_id: e0.leader.unwrap().progress.quorum_accepted }),
             adv ==> e0.leader.unwrap().progress.quorum_accepted == Some(g),
+            adv == crate::ports::openraft::coupling::quorum::p_gt(e0.leader.unwrap().progress.quorum_accepted, e0.state.io_state.apply_progress.accepted),   // [O4-4 (d)]
             adv ==> (g.index as int) > e0.state.commit_view(),
             e1.state.log_ok(),
             fully_closed(e1.state.glog()),
@@ -488,6 +493,41 @@ impl Engine {
         if adv {
             assert(e0.state.lid_in(g));
         }
+        // [O4-4 (d)] the cluster commit: the quorum value is a log id of the log; at the leader's vote it is within
+        // the commit, which moved to it if greater
+        crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
+        let q = e0.leader.unwrap().progress.quorum_accepted;
+        let l0 = e0.state.io_state.apply_progress.accepted;
+        let l1 = e1.state.io_state.apply_progress.accepted;
+        crate::ports::openraft::coupling::quorum::lemma_order(q, l0, l1);
+        crate::ports::openraft::coupling::quorum::lemma_order(l0, q, l1);
+        crate::ports::openraft::coupling::quorum::lemma_order(q, q, l1);
+        crate::ports::openraft::coupling::quorum::lemma_order(l1, l0, q);
+        crate::ports::openraft::coupling::quorum::lemma_order(l1, q, l0);
+        crate::ports::openraft::coupling::quorum::lemma_order(l1, l1, l0);
+        if let Some(cc) = e0.state.io_state.cluster_committed.value {
+            crate::ports::openraft::coupling::quorum::lemma_order(cc.log_id, l0, l1);
+            crate::ports::openraft::coupling::quorum::lemma_order(l1, l0, cc.log_id);
+            crate::ports::openraft::coupling::quorum::lemma_order(cc.log_id, l1, l0);
+        }
+        // the leader's own cluster commit now: the replaced value is the quorum value, at most the commit
+        assert(crate::ports::openraft::coupling::quorum::p_ge(l1, l0));
+        if let Some(cc1) = e1.state.io_state.cluster_committed.value {
+            if cc1.committed_vote.leader_id == e1.state.vote.data.leader_id {
+                if Some(cc1) == e0.state.io_state.cluster_committed.value {
+                    assert(!crate::ports::openraft::coupling::quorum::p_gt(cc1.log_id, l0));
+                    crate::ports::openraft::coupling::quorum::lemma_order(l1, l0, cc1.log_id);
+                    crate::ports::openraft::coupling::quorum::lemma_order(cc1.log_id, l1, l0);
+                } else {
+                    assert(cc1.log_id == q);
+                }
+            }
+        }
+        assert(e1.lead_cc_e());
+        assert(e1.cc_e());
+        assert(e1.acc_ok_e());
+        assert(e1.state.gate_log());
+        assert(e1.state.commit_in());
         assert(e1.inv_g0());
     }
 }

@@ -409,7 +409,10 @@ verus! {
 
     /// The step is a leader advancing its commit index (LAdvanceCommitIndex).
     pub open spec fn leader_committed(s: LState, s_: LState) -> bool {
-        s.role is Leader && s_.role is Leader && s_.commit_index > s.commit_index
+        &&& s.role is Leader && s_.role is Leader && s_.commit_index > s.commit_index
+        // [S10] by its own quorum count: the entry at the new commit index is of its term (a learned commit
+        // position is an earlier term's, and leaves the history records alone)
+        &&& s_.log[s_.commit_index - 1].term == s.current_term
     }
 
     /// The servers the leader counts as having replicated up to `idx`: itself
