@@ -555,3 +555,18 @@ path waits without an outstanding request (`waits_ok`).
 **C4. Cost.** The `Query` record gains two fields: every query construction changes (four in the spec, one in the
 port's log). `lookup.rs`'s invariants get a per-path form, `binding.rs` is unaffected (requests keep their kinds),
 and the port couples a second iterator (about 700 lines of upstream code). This is larger than K7-1.
+
+*C1–C3 as built (2026-10-08).* The spec (C1) is as designed, with each path's own referrers and a `done` flag (a
+finished path changes no more; the code finishes paths early, so `FinishPath` has no readiness guard and `ReportPaths`
+asks every path to be ready). `paths.rs` proves `query_paths_ok` of every behavior: every owned peer was contacted by
+a path that knows it as contacted, every contacted peer has an owner, and a path's candidates came from the table or
+from the reply of a peer the path owns and that answered (`theorem_disjoint_paths`). The iterator (C2) is verified
+method by method against that semantics: `with_config_collected`, `on_failure`, `on_success_collected`, `finish`,
+`is_finished`, `finish_paths_collected`, and `next`. `next` steps each path once, in the cycle's order; the n
+positions are distinct and cover the paths (`lemma_cycle_distinct`, `lemma_cycle_cover`), so the iterator reports
+`Finished` exactly when every path has. Its views are `path(i)`, `owner_of`, `cache_of`, and the same by rank. The
+expected failure (C3) came at `on_success_collected` / `on_failure`: the outcome is recorded only if the owner took it
+(failure-log #37, KAD-10, gate KG38). The coupling into the behaviour is not done: a `Query`'s view of a disjoint
+iterator (the union of the paths' candidates, from a ghost record of the peers learned, with the recorded outcomes),
+and the pool's log of path steps (`Split` at the start, `SendPathRequest` or `Join` per peer `next` hands out or
+joins, `TimeoutPath` and `FinishPath` per path). KG18 keeps that part out of the gate.

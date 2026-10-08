@@ -246,6 +246,12 @@ mean the defect is absent.
   [RPC witness][kad-rpc-witness]. Dropping that payload occurred only after our first acceptance
   guard trusted the incorrect boolean; that regression is recorded separately below.
   The public issue search above did not separately establish novelty for this iterator API case.
+- **Verifier confirmation (K7-2):** with the disjoint iterator verified against the spec's disjoint paths (S/Kademlia;
+  each path owns the requests it sends, and a request's outcome is recorded for the paths that join the peer later),
+  the contracts of `on_success_collected` and `on_failure` fail where the outcome must be recorded: the code records it
+  only if the owning path takes it ([failure-log](failure-log.md) #37, [evidence/k7-2-f37-raw.txt](evidence/k7-2-f37-raw.txt));
+  gate KG38. The verified iterator still matches the original step for step on the first cut's disjoint traces
+  (`port-audit.md` §6), the KAD-10 traces included.
 
 ### Reproducing the logged findings
 
@@ -355,7 +361,7 @@ KAD-07 as an API-contract inconsistency, and KAD-08 as a latent defect, stated a
 ## 4. How the findings were found (the detection record, K6)
 
 The K3 refinement proof ran on the unmodified port (`port-audit.md`: syntax-level changes only) and logged every
-failed obligation before any gate, witness or fix ([failure-log.md](failure-log.md), 36 entries with K7-1; the raw Verus
+failed obligation before any gate, witness or fix ([failure-log.md](failure-log.md), 37 entries with K7-1 and K7-2; the raw Verus
 output of each is under `evidence/`). A failure is classified as *spec too strict* (the spec is widened in a
 general action), *code violates the spec* (a boundary row gates the path, and the failure is matched to a finding),
 or *proof incomplete*. The table maps each finding to the failed obligation that exposed it. "Verifier first" means
@@ -376,7 +382,7 @@ already (§1), so for them the entry records that the unmodified code fails the 
 | KAD-07 | K3-2a, K3-2b | `start_providing`'s outcome against the store's contract (#2); `MemoryStore::add_provider` against that contract (#35) | KG12 | `k3-2-f2-raw.txt`, `k3-2b-f35-raw.txt` | first cut |
 | KAD-08 | K3-3b | `ClosestBucketsIter::next`: a bucket not yielded before (#11) | KG15 | `k3-3-f11-raw.txt` | first cut |
 | KAD-09 | K3-8 | none: the spec's addresses are a set, so a duplicate is not a spec state; outside the spec | — | — | first cut |
-| KAD-10 | — | the disjoint-paths iterator is outside the gate (KG18, K7) | KG18 | — | first cut |
+| KAD-10 | K7-2 | the disjoint iterator's `on_success` / `on_failure` against the spec's `learn` / `failed`: the request's outcome is recorded (#37) | KG38 | `k7-2-f37-raw.txt` | `disjoint_source.rs` (first cut) |
 | KAD-11, -12, -13 | K2, verifier first | exec safety on the unmodified port (§5) | KG10 | `k2-step9/10/11-raw.txt` | `job_interval`, `pending_timeout`, `remote_ttl` |
 | KAD-14 | K3-3c, verifier first | `closest_reply`: the reply is cut at the replication factor (#13) | KG16 | `k3-3-f12-f13-raw.txt` | `k3_witnesses` |
 | KAD-15 | K3-6d, verifier first | `SendAddProvider`: the node provides the key (`theorem_provider_intent`) (#24) | KG26 | `k3-6-f24-f25-raw.txt` | `k3_witnesses` |
@@ -384,10 +390,10 @@ already (§1), so for them the entry records that the unmodified code fails the 
 | KAD-17 | K3-5a, verifier first | `connection_updated`: a connected peer with an address runs in server mode (#26) | KG27 | `k3-5-f26-raw.txt` | `client_mode` |
 | KAD-18 | K3-4b, verifier first | a response arm's event is a spec output (`reports_output`), for a lookup that no longer waits for the source (#31) | KG30 | `k3-4b-f31-raw.txt` | `late_reply` |
 
-Of the 18 findings (counting KAD-04's cases once), 13 are caught by the refinement proof (KAD-01, -02, -03, -04
-A/B/D, -05, -06, -07, -08, -14, -15, -16, -17, -18; KAD-02 since K7-1 brought bootstrap into the gate), 3 by the
-exec-safety pass of K2 (KAD-11, -12, -13), and 2 are not reached: KAD-10 lies outside the gate until the disjoint
-paths are (K7), KAD-09 outside the spec (KAD-04 case C is pending). Nine
+Of the 18 findings (counting KAD-04's cases once), 14 are caught by the refinement proof (KAD-01, -02, -03, -04
+A/B/D, -05, -06, -07, -08, -10, -14, -15, -16, -17, -18; KAD-02 since K7-1 brought bootstrap into the gate, KAD-10
+since K7-2 verified the disjoint iterator against the spec's disjoint paths), 3 by the exec-safety pass of K2 (KAD-11,
+-12, -13), and 1 is not reached: KAD-09 lies outside the spec (KAD-04 case C is pending). Nine
 items are new in this work and were found by the verifier before any witness: KAD-14 to KAD-18 and KAD-04 case D
 (K3), KAD-11 to KAD-13 (K2).
 

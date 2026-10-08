@@ -107,6 +107,19 @@ pub(crate) open spec fn resp_cand(r: ResponseState) -> spec::Cand {
         ResponseState::Failed => spec::Cand::Failed }
 }
 
+/// [port, K7-2] Gate of a code violation (KG38, KAD-10; failure-log #37): the outcome of a request reaches the path that
+/// contacted the peer while that path waits for it. The code records the outcome (`ResponseState`) only if the owning
+/// path takes it, and a path that has finished takes nothing: the outcome is then lost for every path that joins the
+/// peer later (it waits for a request that is no longer out), though the other waiting paths took it.
+pub(crate) proof fn axiom_owner_waits(d: ClosestDisjointPeersIter, peer: PeerId)
+    requires d.wf(), d.is_contacted(peer), d.cache_of(peer) == spec::Cand::Waiting,
+    ensures ({
+        let o = d.path(d.owner_of(peer) as int);
+        !o.spec_finished() && o.cands().contains_key(peer_rank(peer))
+            && (o.cands()[peer_rank(peer)] == spec::Cand::Waiting || o.cands()[peer_rank(peer)] == spec::Cand::Unresponsive)
+    }),
+{ admit(); }
+
 /// [port, K7-2] One candidate of a path across `next`: as before, timed out, joined to another path's contact (its
 /// recorded outcome, or waiting for it, then perhaps timed out), or contacted by this path (`mine`, not contacted before).
 pub(crate) open spec fn step_cand(a: spec::Cand, b: spec::Cand, contacted: bool, cached: spec::Cand, mine: bool) -> bool {
@@ -347,6 +360,9 @@ impl ClosestDisjointPeersIter {
             forall|p: PeerId| #[trigger] old(self).is_contacted(p) ==> self.owner_of(p) == old(self).owner_of(p)
                 && (p != *peer ==> self.cache_of(p) == old(self).cache_of(p)),
             old(self).is_contacted(*peer) ==> self.cache_of(*peer) == (if r { spec::Cand::Failed } else { old(self).cache_of(*peer) }),
+            // [port, K7-2] the spec's `failed`: the outcome of the request is recorded (the union view's state)
+            old(self).is_contacted(*peer) && old(self).cache_of(*peer) == spec::Cand::Waiting
+                ==> self.cache_of(*peer) == spec::Cand::Failed,
             r ==> old(self).is_contacted(*peer),
             old(self).is_contacted(*peer) ==> r == {
                 let o = old(self).path(old(self).owner_of(*peer) as int);
@@ -365,6 +381,9 @@ impl ClosestDisjointPeersIter {
         // the owner read first (`get`), the response written through `get_mut` after the owner's callback (the same
         // order of effects: the owner, then the cache, then the other paths)
         let ghost old_self = *self;
+        proof { // [port, K7-2] KG38 (KAD-10; failure-log #37): the owning path takes the outcome
+            if old_self.is_contacted(*peer) && old_self.cache_of(*peer) == spec::Cand::Waiting { axiom_owner_waits(old_self, *peer); }
+        }
         let owner: Option<usize> = match self.contacted_peers.get(peer) { Some(ps) => Some(ps.initiated_by.0), None => None };
         if let Some(initiated_by) = owner {
             updated = self.iters[initiated_by].on_failure(peer); // [port, K7-2, T3] `self.iters[*initiated_by]`: the `IndexMut` impl
@@ -437,6 +456,9 @@ impl ClosestDisjointPeersIter {
             forall|p: PeerId| #[trigger] old(self).is_contacted(p) ==> self.owner_of(p) == old(self).owner_of(p)
                 && (p != *peer ==> self.cache_of(p) == old(self).cache_of(p)),
             old(self).is_contacted(*peer) ==> self.cache_of(*peer) == (if r { spec::Cand::Succeeded } else { old(self).cache_of(*peer) }),
+            // [port, K7-2] the spec's `learn`: the outcome of the request is recorded (the union view's state)
+            old(self).is_contacted(*peer) && old(self).cache_of(*peer) == spec::Cand::Waiting
+                ==> self.cache_of(*peer) == spec::Cand::Succeeded,
             r ==> old(self).is_contacted(*peer),
             old(self).is_contacted(*peer) ==> r == {
                 let o = old(self).path(old(self).owner_of(*peer) as int);
@@ -456,6 +478,9 @@ impl ClosestDisjointPeersIter {
 
         // [port, K7-2, T3] as `on_failure`: the owner read first, the response written after the owner's callback
         let ghost old_self = *self;
+        proof { // [port, K7-2] KG38 (KAD-10; failure-log #37): the owning path takes the outcome
+            if old_self.is_contacted(*peer) && old_self.cache_of(*peer) == spec::Cand::Waiting { axiom_owner_waits(old_self, *peer); }
+        }
         let owner: Option<usize> = match self.contacted_peers.get(peer) { Some(ps) => Some(ps.initiated_by.0), None => None };
         if let Some(initiated_by) = owner {
             // Pass the new `closer_peers` to the iterator that first yielded
