@@ -324,8 +324,8 @@ impl Assembler {
         {
             if !self.contigs[i].has_data() {
                 proof { // [N2] contig `i` is past the data, and so is every later one: all empty
-                    assert forall|j: int| i <= j < ASSEMBLER_MAX_SEGMENT_COUNT implies
-                        #[trigger] old(self).contigs[j].data_size == 0 && old(self).contigs[j].hole_size == 0 by {
+                    assert forall|j: int| #![trigger old(self).contigs[j]] i <= j < ASSEMBLER_MAX_SEGMENT_COUNT implies
+                        old(self).contigs[j].data_size == 0 && old(self).contigs[j].hole_size == 0 by {
                         if old(self).contigs[j].data_size != 0 { assert(old(self).contigs[i as int].data_size != 0); }
                     }
                 }
