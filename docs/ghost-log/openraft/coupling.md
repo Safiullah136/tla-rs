@@ -782,6 +782,15 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
     the end of `update_progress`) and 12 (a built snapshot's purge); 11 and 12 are O4-5's.
   915 verified.
 
+- **O4-7, second part: a leader adopts a refusal's higher vote (2026-10-08).** A replication stream whose request
+  was refused reports the target's vote (`HigherVote`); the carrier adopts it with `update_vote` when the report is
+  from this leader's stream. The target recorded the refusal as `reject_resp`: an `AppendResponse` at its vote's
+  term. `ghost_higher_vote` records `LStepDown` on that response (`higher_msg`). K row 44 (`higher_vote_ok`) states
+  the report: from another node of the universe, its vote greater than this leader's and naming another node. Only
+  this node makes votes naming itself, and its vote is this leader's, so the second half holds of any real run.
+  With it `update_vote` always adopts, the term grows, and the node becomes a follower. `does_vote_match` states that
+  a match needs a vote in the role. Pending row 10 is removed. 916 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -798,7 +807,7 @@ requires it. O4 ends with none.
 | ~~7~~ | ~~carrier `handle_local_io`, before `update_local_progress`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
 | ~~8~~ | ~~carrier `handle_append_entries_request`, before `engine.handle_append_entries`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
 | ~~9~~ | ~~`ghost_restart`, a resume: the crashed incarnation was the leader of its committed vote~~ | removed in O4-6 part 2: a `roles_ok` clause (a committed vote naming this node above term 0 is a leader's); term 0 outside the gate (K row 42) |
-| 10 | carrier `handle_notification` (`HigherVote`), after `update_vote` | the adoption is recorded (`LStepDown` on the refusal's `AppendResponse`), O4-7 part 2 |
+| ~~10~~ | ~~carrier `handle_notification` (`HigherVote`), after `update_vote`~~ | removed in O4-7 part 2: `ghost_higher_vote` (`LStepDown` on the refusal's `AppendResponse`; K row 44) |
 | 11 | `update_progress`, after `try_purge_log` | the purge is a view (O4-5) |
 | 12 | carrier `handle_state_machine_result` (`BuildSnapshotDone`), after `on_building_snapshot_done` | snapshots and purge (O4-5) |
 
@@ -827,6 +836,7 @@ requires it. O4 ends with none.
 | K7 (gate) | `enable_leader_restore` is on (the default) | `ghost_restart` |
 | K row 42 | the restart: the rebuilt membership has this node as a voter (static voters, as boundary row 30); a resumed vote is not `initialize`'s term-0 ballot (§7) | `ghost_restart` |
 | boundary row 30 (second site) | static voters: a new leader's quorum set has a configuration that is the universe (as at `new_candidate`) | `become_leader`, after `new_leader` (startup's restore) |
+| K row 44 | a `HigherVote` is well formed: from another node of the universe, its vote greater than this leader's and naming another node (the target's refusal, `reject_resp`) | carrier `handle_notification` (`HigherVote`) |
 | S row 43 | with K8 (no log reversion), the conflict updater (a `&mut` handle Verus cannot follow) keeps the entry's id and matching; only the search bounds and inflight data move | `update_conflicting` |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |

@@ -692,8 +692,11 @@ impl CoreProtocol
                 let my_vote = match self.engine.leader.as_ref() { Some(x) => Some(&x.committed_vote), None => None };
                 if Self::does_vote_match("Leader", &leader_vote, my_vote, "HigherVote") {
                     // Rejected vote change is ok.
+                    proof { crate::ports::openraft::shims::verus_glue::boundary_row(44, self.engine.higher_vote_ok(target, higher)); }   // [O4-7, K row 44] a refusal's higher vote: greater than this leader's, naming another node
+                    let ghost pre = self.engine;   // [O4-7]
                     VoteHandler::update_vote(&mut self.engine.config, &mut self.engine.state, &mut self.engine.output, &mut self.engine.leader, &mut self.engine.candidate, &mut self.engine.pre_candidate, &higher).ok();
-                    proof { crate::ports::openraft::shims::verus_glue::o4_pending(10, self.engine.inv()); }   // [O4-7, pending row 10]
+                    proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
+                    self.engine.ghost_higher_vote(Ghost(pre), Ghost(target), Ghost(higher));   // [O4-7] LStepDown on the refusal
                 }
             }
 
@@ -968,10 +971,11 @@ impl CoreProtocol
     /// The two votes may have different types: the vote a message was sent under is an
     /// `UncommittedVote`/`CommittedVote`, while the vote this node holds may be the
     /// application's `C::Vote`. They are therefore compared by leader id.
-    fn does_vote_match<V, W>(role: &str, sent_vote: &V, my_vote: Option<&W>, msg: &str) -> bool
+    fn does_vote_match<V, W>(role: &str, sent_vote: &V, my_vote: Option<&W>, msg: &str) -> (r: bool)
     where
         V: RaftVote,
         W: RaftVote<LeaderId = V::LeaderId>,
+        ensures r ==> my_vote is Some,   // [O4-7] a match needs a vote in the role
     {
         let Some(my_vote) = my_vote else {
             crate::ports::openraft::shims::tracing::warn_!(

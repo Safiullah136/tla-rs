@@ -890,6 +890,108 @@ impl Engine {
 }
 
 
+/// [O4-7] The refusal a replication stream reports as `HigherVote`: the target's `AppendResponse` at its vote's term
+/// (`ghost_ae_low_vote` records it as `reject_resp`).
+pub open spec fn higher_msg(u: Set<u64>, target: u64, higher: crate::ports::openraft::type_config::alias::VoteOf) -> LRaftMessage {
+    LRaftMessage::AppendResponse { term: enc(u, higher.leader_id.term, higher.leader_id.node_id), success: false, match_index: 0, follower: rank(u, target), read_ctx: 0 }
+}
+
+impl Engine {
+    /// [O4-7, K row 44] A `HigherVote` is well formed: from another node of the universe, its vote greater than this
+    /// node's (the stream's leader vote, which the carrier matched to this leader's) and naming another node of the
+    /// universe (only this node makes votes naming itself, and its vote is this leader's).
+    pub(crate) open spec fn higher_vote_ok(&self, target: u64, higher: crate::ports::openraft::type_config::alias::VoteOf) -> bool {
+        let u = self.state.universe();
+        &&& u.contains(target) && target != self.config.id
+        &&& u.contains(higher.leader_id.node_id) && higher.leader_id.node_id != self.config.id
+        &&& crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(higher.leader_id, higher.committed, self.state.vote.data.leader_id, self.state.vote.data.committed) == Some(core::cmp::Ordering::Greater)
+    }
+
+    /// [O4-7] A leader adopts the higher vote of a refusal (the carrier's `HigherVote`): `LStepDown` on the refusal's
+    /// `AppendResponse`.
+    pub(crate) fn ghost_higher_vote(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(higher): Ghost<crate::ports::openraft::type_config::alias::VoteOf>)
+        requires
+            pre.inv(),
+            pre.leader is Some,
+            pre.higher_vote_ok(target, higher),
+            old(self).wf(),
+            old(self).config == pre.config,
+            old(self).state.gs == pre.state.gs,
+            out_frame(pre.output, old(self).output),
+            old(self).state.vote.data == higher,
+            old(self).leader is None && old(self).candidate is None,
+            old(self).state.log_ids == pre.state.log_ids,
+            old(self).state.io_state.apply_progress == pre.state.io_state.apply_progress,
+            old(self).state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
+            old(self).state.io_state.log_progress.accepted == Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(higher)),
+        ensures
+            self.inv(),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+    {
+        let ghost u = pre.state.universe();
+        let ghost c = pre.state.gc();
+        let ghost s = replay(pre.state.glog());
+        let ghost v = pre.state.vote.data.leader_id;
+        let ghost r = higher.leader_id;
+        let ghost src = rank(u, target);
+        let ghost t = enc(u, r.term, r.node_id);
+        let ghost m = higher_msg(u, target, higher);
+        let ghost opener = Entry::Recv(src, m);
+        let ghost down_sets = sets_step_down(t);
+        let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
+        let ghost label = ActionLabel::StepDown { new_term: t };
+        let ghost old_self = *self;
+        proof {
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf);
+            lemma_sets_step_down(s, t);
+            lemma_apply_sets_empty(s);
+            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(r, higher.committed, v, pre.state.vote.data.committed);
+            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_ge_leader(v, pre.state.vote.data.committed, r, higher.committed);
+            lemma_enc_order(u, v.term, v.node_id, r.term, r.node_id);
+            lemma_enc_order(u, r.term, r.node_id, v.term, v.node_id);
+            crate::ports::openraft::coupling::rank::lemma_rank_bounds(u, target);
+            assert(s == pre.alpha());
+            assert(t > s.current_term);
+            assert(segment_ok(s, c, opener, down_sets, no_sends, label));
+        }
+        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label));
+        let ghost g0 = self.state.gs;
+        self.state.gs.voted_g = Ghost(false);
+        self.state.gs.voted_for_g = Ghost(0int);
+        self.state.gs.votes_g = Ghost(Set::<int>::empty());
+        self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
+        self.state.gs.served_g = Ghost(Set::<int>::empty());
+        self.state.gs.accepted_g = Ghost(0int);
+        self.state.gs.sent_g = Ghost(0int);
+        proof {
+            Engine::lemma_wf_ghost_only(&old_self, self);
+            let a = self.alpha();
+            let rp = replay(self.state.glog());
+            assert(rp == step_down_post(s, t));
+            assert(a.current_term == rp.current_term);
+            assert(a.role == rp.role);
+            assert(a.has_voted == rp.has_voted);
+            assert(a.voted_for == rp.voted_for);
+            assert(a.log == rp.log);
+            assert(a.commit_index == rp.commit_index);
+            assert(a.votes_granted == rp.votes_granted);
+            assert(a.match_index == rp.match_index);
+            assert(a.next_index == rp.next_index);
+            assert(a.pending_reads == rp.pending_reads);
+            assert(a.served_ctxs == rp.served_ctxs);
+            assert(a.config == rp.config);
+            assert(a.outgoing == rp.outgoing);
+            assert(a.conf_index == rp.conf_index);
+            assert(a.accepted == rp.accepted);
+            assert(a.durable_len == rp.durable_len);
+            assert(a.sent_len == rp.sent_len);
+            assert(self.alpha() == replay(self.state.glog()));
+            assert(self.acc_ok_e());
+            Engine::lemma_wire_ok_frame(pre, *self);
+        }
+    }
+}
+
 impl Engine {
     /// [O4-Q] The tally's quorum is the spec's majority: the voters the candidate's progress marks granted form a quorum
     /// of its membership (`VecProgress`'s invariant, the value being `true`), one of the membership's configs is the
