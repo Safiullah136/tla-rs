@@ -87,6 +87,7 @@ impl Engine {
         &&& e1.state.io_state.cluster_committed.value == cc_after(pre.state.io_state.cluster_committed.value, n)
         &&& e1.state.io_state.apply_progress.accepted == (if p_gt(lc, pre.state.io_state.apply_progress.accepted) { lc } else { pre.state.io_state.apply_progress.accepted })
         &&& e1.state.log_ids == pre.state.log_ids
+        &&& e1.state.snapshot_meta == pre.state.snapshot_meta && e1.state.purge_upto == pre.state.purge_upto   // [O4-5]
         &&& e1.state.vote == pre.state.vote
         &&& e1.state.io_state.log_progress == pre.state.io_state.log_progress
         &&& e1.state.gs == pre.state.gs
@@ -379,6 +380,7 @@ impl Engine {
             }
             assert(e2.lead_cc_e());
         }
+        crate::ports::openraft::coupling::view::lemma_snap_keep(pre.state, st2);   // [O4-5]
         assert(e2.inv_g0());
         // the state's invariant: only the cluster commit and the commit moved
         assert(st2.wf());

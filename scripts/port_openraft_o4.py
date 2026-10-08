@@ -686,6 +686,12 @@ O4 = {
          "        proof { assert(ids.take(new_ids.len() as int) =~= ids); }   // [O4-4]\n", L_Q),
         ("        // [O3, T3] the by-value `for` written as an index loop, so that the position carries the invariant\n        for i in 0..new_ids.len()\n",
          "        let ghost ids = new_ids@.map_values(|x: LID| crate::ports::openraft::log_id::log_id_of(x));   // [O4-4]\n        proof { crate::ports::openraft::coupling::view::lemma_extended_empty(*self, ids); }   // [O4-4]\n        // [O3, T3] the by-value `for` written as an index loop, so that the position carries the invariant\n        for i in 0..new_ids.len()\n", L_Q),
+        ('    pub(crate) fn purge(&mut self, upto: &LogId<CLID>)\n        requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), upto.index >= <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.last_spec()) ==> match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },\n    {\n        proof { reveal(LogIdList::wf); }\n        let upto_index = upto.index();\n',
+         '    pub(crate) fn purge(&mut self, upto: &LogId<CLID>)\n        requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), upto.index >= <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.last_spec()) ==> match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },\n        ensures (old(self).wf() && old(self).last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && (upto.index as int) <= old(self).last_index_view() && old(self).at_view(upto.index as int) == Some(*upto)) ==> (self.wf() && self.purged == Some(*upto)\n            && (forall|j: int| #![trigger self.at_view(j)] j >= upto.index ==> self.at_view(j) == old(self).at_view(j))\n            && (forall|j: int| #![trigger self.at_view(j)] j < upto.index ==> self.at_view(j) is None)\n            && self.last_index_view() == old(self).last_index_view()),   // [O4-5] a purge to a held id\n    {\n        proof { reveal(LogIdList::wf); }\n        let ghost pre = *self;   // [O4-5]\n        let upto_index = upto.index();\n', 'O4 contract (the coupling invariant at an entry point: requires/ensures)'),
+        ('        // Already purged further - nothing to do\n        if upto_index < self.first_index() {\n            return;\n        }\n',
+         '        // Already purged further - nothing to do\n        if upto_index < self.first_index() {\n            proof { if (pre.wf() && pre.last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && (upto.index as int) <= pre.last_index_view() && pre.at_view(upto.index as int) == Some(*upto)) { assert(pre.purged == Some(*upto)); } }   // [O4-5] only the purged id is held below the first index\n            return;\n        }\n', 'O4 recording (ghost-op calls and their proof blocks)'),
+        ('            Err(i) => {\n                // upto.index is between entries: entries 0..i are purged\n                self.key_log_ids = self.key_log_ids.split_off(i);\n            }\n        }\n\n        self.purged = Some(upto.clone());\n    }\n',
+         '            Err(i) => {\n                // upto.index is between entries: entries 0..i are purged\n                self.key_log_ids = self.key_log_ids.split_off(i);\n            }\n        }\n\n        self.purged = Some(upto.clone());\n        proof {   // [O4-5]\n            if (pre.wf() && pre.last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && (upto.index as int) <= pre.last_index_view() && pre.at_view(upto.index as int) == Some(*upto)) {\n                let ks = pre.key_log_ids@;\n                assert(crate::ports::openraft::coupling::view::keys_ascend(ks));\n                let k: int = match res { Ok(i) => i as int + 1, Err(i) => i as int };\n                assert forall|x: int| 0 <= x < k implies (#[trigger] ks[x]).index <= upto.index by {\n                    if let Ok(i) = res { if x < i { crate::ports::openraft::coupling::view::lemma_seq_ascend(ks, x, i as int); } }\n                }\n                assert forall|x: int| k <= x < ks.len() implies (#[trigger] ks[x]).index > upto.index by {\n                    match res {\n                        Ok(i) => { crate::ports::openraft::coupling::view::lemma_seq_ascend(ks, i as int, x); }\n                        Err(i) => { if x > i { crate::ports::openraft::coupling::view::lemma_seq_ascend(ks, i as int, x); } }\n                    }\n                }\n                assert(self.key_log_ids@ =~= ks.subrange(k, ks.len() as int));\n                crate::ports::openraft::coupling::view::lemma_purge_view(pre, *self, *upto, k);\n            }\n        }\n    }\n', 'O4 recording (ghost-op calls and their proof blocks)'),
     ],
     ("openraft", "entry/raft_payload.rs"): [
         ("    fn blank() -> Self;\n",
@@ -997,6 +1003,10 @@ GS_SKIP = {
     ("openraft", "engine/handler/replication_handler/mod.rs"): {"update_matching", "try_commit_quorum_accepted", "update_progress", "update_local_progress"},
 }
 
+# [O4-5] The functions that write the snapshot's metadata or the purge target: no snapshot frame.
+SNAP_SKIP = {"update_purge_upto", "schedule_policy_based_purge", "update_snapshot", "install_full_snapshot",
+             "on_building_snapshot_done", "trigger_purge_log", "handle_install_full_snapshot"}
+
 FN_HEAD = re.compile(r"^(\s*)(pub(\([^)]*\))?\s+)?(const\s+)?fn\s+(\w+)")
 IMPL_HEAD = re.compile(r"^impl\b(.*)$")
 
@@ -1055,14 +1065,21 @@ def gs_frames(out, key, counts):
                 break
             params += "\n"; j += 1
         frames = []
+        snap = fm.group(5) not in SNAP_SKIP
         pm = re.search(r"\b(\w+): &mut RaftState\b", params)
         if pm:
             v = pm.group(1)
             frames.append(f"{v}.gs == old({v}).gs")
+            if snap:
+                frames.append(f"{v}.snapshot_meta == old({v}).snapshot_meta, {v}.purge_upto == old({v}).purge_upto")
         elif "&mut self" in params and impl == "RaftState":
             frames.append("self.gs == old(self).gs")
+            if snap:
+                frames.append("self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto")
         elif "&mut self" in params and impl == "Engine":
             frames.append("self.state.gs == old(self).state.gs")
+            if snap:
+                frames.append("self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto")
             frames.append(f"{CP}view::out_frame(old(self).output, self.output)")
         om = re.search(r"\b(\w+): &mut EngineOutput\b", params)
         if om:

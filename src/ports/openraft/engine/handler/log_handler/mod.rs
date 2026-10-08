@@ -46,7 +46,7 @@ impl<'x> LogHandler<'x>
 
     /// Purge log entries up to `RaftState.purge_upto()`, inclusive.
     pub(crate) fn purge_log(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput)
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, *config == *old(config),
+        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, *config == *old(config),
     {
         let st = &mut *state;
         let purge_upto = st.purge_upto();
@@ -101,7 +101,7 @@ impl<'x> LogHandler<'x>
     /// `max_keep` specifies the number of applied logs to keep.
     /// `max_keep==0` means every applied log can be purged.
     pub(crate) fn calc_purge_upto(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput) -> Option<LogIdOf>
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *state == *old(state), *config == *old(config),
+        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *state == *old(state), *config == *old(config),
     {
         let st = &*state;
         let max_keep = config.max_in_snapshot_log_to_keep;

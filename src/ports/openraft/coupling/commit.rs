@@ -468,6 +468,7 @@ impl Engine {
             out_frame(e0.output, e1.output),
             e1.state.wf(),
             e1.state.log_ids == e0.state.log_ids, e1.state.vote == e0.state.vote,
+            e1.state.snapshot_meta == e0.state.snapshot_meta, e1.state.purge_upto == e0.state.purge_upto,   // [O4-5]
             e1.state.io_state.log_progress == e0.state.io_state.log_progress,   // [O4-4 (d)]
             e1.state.gs == (GhostState { log: e1.state.gs.log, sent_g: e1.state.gs.sent_g, ..e0.state.gs }),
             e1.state.io_state.apply_progress.accepted == if adv { Some(g) } else { e0.state.io_state.apply_progress.accepted },
@@ -528,6 +529,7 @@ impl Engine {
         assert(e1.acc_ok_e());
         assert(e1.state.gate_log());
         assert(e1.state.commit_in());
+        lemma_snap_keep(e0.state, e1.state);   // [O4-5]
         assert(e1.inv_g0());
     }
 }

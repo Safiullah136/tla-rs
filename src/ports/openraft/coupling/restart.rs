@@ -184,6 +184,9 @@ impl Engine {
                 None => true,
             }
         &&& match st.log_ids.purged { Some(pp) => (pp.index as int) <= st.commit_view(), None => true }
+        // [O4-5] the rebuilt snapshot and purge target: within the new commit, of the crashed log (or purged there)
+        &&& match st.snapshot_meta.last_log_id { Some(x) => (x.index as int) <= st.commit_view() && p.low_in(x), None => true }
+        &&& match st.purge_upto { Some(x) => (x.index as int) <= st.commit_view() && p.low_in(x), None => true }
     }
 
     /// [O4-6] `startup`'s decision: restore as leader (the persisted vote is committed and names this node, a voter,
@@ -325,6 +328,7 @@ impl Engine {
         &&& self.wire_ok()
         &&& self.state.log_mono()
         &&& self.state.commit_in()
+        &&& self.state.snap_in()
         &&& self.state.gs.accepted_g@ == self.state.gs.log_g@.len()
         &&& self.state.lead_io_ok()
         &&& self.state.io_state.cluster_committed.value is None
@@ -345,6 +349,7 @@ impl Engine {
                 && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
                 && qs_static(l.progress.quorum_set, e.state.universe()),
             e.state.log_ids == pre.state.log_ids,
+            e.state.snapshot_meta == pre.state.snapshot_meta, e.state.purge_upto == pre.state.purge_upto,   // [O4-5]
             e.state.vote == pre.state.vote,
             e.state.io_state.apply_progress == pre.state.io_state.apply_progress,
             e.state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
@@ -383,6 +388,7 @@ pub open spec fn fresh_lead(st0: RaftState, st1: RaftState, leader: Option<Box<c
             && qs_static(l.progress.quorum_set, st1.universe())
     &&& st1.gs == st0.gs
     &&& st1.vote == st0.vote
+    &&& st1.snapshot_meta == st0.snapshot_meta && st1.purge_upto == st0.purge_upto   // [O4-5]
     &&& st1.io_state.apply_progress == st0.io_state.apply_progress
     &&& st1.io_state.cluster_committed == st0.io_state.cluster_committed
     &&& (st0.lead_io_ok() && st0.log_ids.last_spec() is Some) ==> st1.lead_io_ok()
@@ -441,6 +447,7 @@ impl Engine {
         proof {
             Engine::lemma_wf_ghost_only(&e0, self);
             if blank {
+                reveal(crate::ports::openraft::raft_state::RaftState::wf);
                 mid.lemma_append_coupled(*self, es);
             } else {
                 Engine::lemma_resume_inv(pre, *self);

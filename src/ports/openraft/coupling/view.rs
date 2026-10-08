@@ -142,6 +142,83 @@ pub proof fn lemma_first_ge<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>,
 /// [O4-4] Truncating the list at `at` (above the purged id): the log ids below `at` are kept, none is left at or above
 /// it. `new_keys` is the keys up to position `i` (the first key at or above `at`), with `(keys[i]'s leader, at - 1)`
 /// pushed when `at - 1` lies in that key's range.
+/// [O4-5] Purging up to a held id `upto`: the keys from `k` on (the first above `upto`) remain, `upto` becomes the
+/// purged id. The ids at and above `upto` stay, those below are gone, the last id stays.
+pub proof fn lemma_purge_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, post: LogIdList<CLID>, upto: LogId<CLID>, k: int)
+    requires
+        keys_ascend(pre.key_log_ids@),
+        match pre.purged { Some(p) => pre.key_log_ids.len() > 0 ==> p.index < pre.key_log_ids[0].index, None => true },
+        pre.at_view(upto.index as int) == Some(upto),
+        (upto.index as int) <= pre.last_index_view(),
+        0 <= k <= pre.key_log_ids.len(),
+        forall|j: int| 0 <= j < k ==> (#[trigger] pre.key_log_ids@[j]).index <= upto.index,
+        forall|j: int| k <= j < pre.key_log_ids.len() ==> (#[trigger] pre.key_log_ids@[j]).index > upto.index,
+        post.key_log_ids@ == pre.key_log_ids@.subrange(k, pre.key_log_ids.len() as int),
+        post.purged == Some(upto),
+    ensures
+        keys_ascend(post.key_log_ids@),
+        post.key_log_ids.len() > 0 ==> upto.index < post.key_log_ids[0].index,
+        forall|j: int| #![trigger post.at_view(j)] j >= upto.index ==> post.at_view(j) == pre.at_view(j),
+        forall|j: int| #![trigger post.at_view(j)] j < upto.index ==> post.at_view(j) is None,
+        post.last_index_view() == pre.last_index_view(),
+{
+    let ks = pre.key_log_ids@;
+    let nk = post.key_log_ids@;
+    let n = ks.len() as int;
+    assert(keys_ascend(nk)) by {
+        assert forall|a: int, b: int| #![trigger nk[a], nk[b]] 0 <= a < nk.len() - 1 && b == a + 1 implies nk[a].index < nk[b].index by {
+            assert(nk[a] == ks[a + k]); assert(nk[b] == ks[b + k]);
+        }
+    }
+    // the last id: the last key when one remains, else `upto` (which was the last)
+    if nk.len() > 0 {
+        assert(nk.last() == ks.last());
+    } else {
+        assert(n > 0 ==> ks.last().index <= upto.index);
+        if n > 0 { assert(ks[n - 1].index <= upto.index); }
+    }
+    assert(post.last_index_view() == pre.last_index_view()) by {
+        if nk.len() == 0 {
+            if n > 0 { assert(ks[n - 1] == ks.last()); }
+        }
+    }
+    assert forall|j: int| #![trigger post.at_view(j)] j >= upto.index implies post.at_view(j) == pre.at_view(j) by {
+        if j > upto.index && j <= pre.last_index_view() && nk.len() > 0 {
+            assert(n > 0);
+            assert(j <= ks.last().index);
+            let i = lemma_first_ge(ks, j);
+            lemma_leader_in_search(ks, j, i);
+            assert(i >= k) by { if i < k { assert(ks[i].index <= upto.index); } }
+            assert forall|x: int| 0 <= x < i - k implies (#[trigger] nk[x]).index < j by { assert(nk[x] == ks[x + k]); }
+            assert(nk[i - k] == ks[i]);
+            lemma_leader_in_search(nk, j, i - k);
+            match pre.purged {
+                Some(p) => { if n > 0 && k == 0 { assert(p.index < ks[0].index); } }
+                None => {}
+            }
+        } else if j > upto.index && j <= pre.last_index_view() {
+            // no key remains: every key is at or below `upto`, so is the last index
+            if n > 0 { assert(ks[n - 1].index <= upto.index); assert(ks[n - 1] == ks.last()); }
+        }
+    }
+    assert forall|j: int| #![trigger post.at_view(j)] j < upto.index implies post.at_view(j) is None by {}
+}
+
+/// [O4-5] The snapshot and the purge target stay committed ids of a log that keeps its ids up to the commit.
+pub proof fn lemma_snap_keep(st0: RaftState, st1: RaftState)
+    requires
+        st0.snap_in(),
+        st1.snapshot_meta == st0.snapshot_meta, st1.purge_upto == st0.purge_upto,
+        st1.commit_view() >= st0.commit_view(),
+        st1.log_ids.purged == st0.log_ids.purged,
+        forall|j: int| #![trigger st1.log_ids.at_view(j)] j <= st0.commit_view() ==> st1.log_ids.at_view(j) == st0.log_ids.at_view(j),
+    ensures
+        st1.snap_in(),
+{
+    if let Some(x) = st0.snapshot_meta.last_log_id { assert(st1.log_ids.at_view(x.index as int) == st0.log_ids.at_view(x.index as int)); }
+    if let Some(x) = st0.purge_upto { assert(st1.log_ids.at_view(x.index as int) == st0.log_ids.at_view(x.index as int)); }
+}
+
 pub proof fn lemma_truncate_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, post: LogIdList<CLID>, at: int, i: int)
     requires
         keys_ascend(pre.key_log_ids@),
@@ -645,6 +722,19 @@ impl RaftState {
     }
 
     /// [O4-3] The committed id is a log id of the log, and the purged prefix lies within it.
+    /// [O4-5] The snapshot's last log id and the purge target are committed log ids of this log (a snapshot holds
+    /// applied entries; openraft purges only what a snapshot holds).
+    pub open spec fn snap_in(&self) -> bool {
+        &&& match self.snapshot_meta.last_log_id { Some(x) => self.low_in(x), None => true }
+        &&& match self.purge_upto { Some(x) => self.low_in(x), None => true }
+    }
+
+    /// [O4-5] `x` is at most the commit and this log's id at its index, or at most the purged index.
+    pub open spec fn low_in(&self, x: LogIdOf) -> bool {
+        &&& (x.index as int) <= self.commit_view()
+        &&& (self.log_ids.at_view(x.index as int) == Some(x) || (self.log_ids.purged matches Some(p) && x.index <= p.index))
+    }
+
     pub open spec fn commit_in(&self) -> bool {
         &&& match self.io_state.apply_progress.accepted { Some(c) => self.lid_in(c), None => true }
         &&& match self.log_ids.purged { Some(p) => p.index as int <= self.commit_view(), None => true }
@@ -887,6 +977,7 @@ impl Engine {
         &&& self.leader_ok()
         &&& self.state.log_mono()
         &&& self.state.commit_in()
+        &&& self.state.snap_in()   // [O4-5] the snapshot and the purge target
         &&& self.acc_ok_e()   // [O4-4] the accepted io (S6)
         &&& self.cc_e()   // [O4-4 (d)] the cluster commit lies in one log with the accepted id
         &&& self.lead_cc_e()   // [O4-4 (d)] a leader's own cluster commit is within its commit
@@ -1108,6 +1199,7 @@ impl Engine {
             post.config == pre.config,
             post.candidate == pre.candidate,
             post.state.gs == pre.state.gs,
+            post.state.snapshot_meta == pre.state.snapshot_meta, post.state.purge_upto == pre.state.purge_upto,   // [O4-5]
             post.state.vote.data == pre.state.vote.data,
             post.state.log_ids == pre.state.log_ids,
             post.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted,
@@ -1180,6 +1272,7 @@ impl Engine {
             old(self).state.vote.data.leader_id.term == 0,
             old(self).state.vote.data.leader_id.node_id == old(self).config.id,
             old(self).state.log_ids.last_spec() is None,
+            old(self).state.snapshot_meta.last_log_id is None, old(self).state.purge_upto is None,   // [O4-5] no snapshot, nothing to purge
             old(self).state.io_state.apply_progress.accepted is None,
             old(self).state.io_state.log_progress.accepted is None,
             old(self).state.io_state.cluster_committed.value is None,   // [O4-4 (d)]

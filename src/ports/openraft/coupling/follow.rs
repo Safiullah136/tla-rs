@@ -82,6 +82,7 @@ impl Engine {
             old(self).wf(),
             old(self).config.id == pre.config.id,
             old(self).state.gs == pre.state.gs,
+            old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             // `update_vote`'s outcome
             crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed)),
@@ -406,6 +407,7 @@ impl Engine {
             old(self).state.vote == mid.state.vote,
             old(self).state.io_state == mid.state.io_state,
             old(self).state.gs == mid.state.gs,
+            old(self).state.snapshot_meta == mid.state.snapshot_meta, old(self).state.purge_upto == mid.state.purge_upto,   // [O4-5]
             old(self).config == mid.config, old(self).leader == mid.leader, old(self).candidate == mid.candidate,
             old(self).pre_candidate == mid.pre_candidate,
             out_frame(mid.output, old(self).output),
@@ -1199,6 +1201,7 @@ pub(crate) open spec fn acc_cut(mid: Engine, seg: LogSegment) -> int {
 impl Engine {
     /// [O4-4] The spec log after the accept: the base below the cut, the request's entries from the cut on; as long as
     /// the log ids.
+    #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_acc_log(mid: Engine, v: VoteOf, seg: LogSegment, ids: crate::ports::openraft::engine::LogIdList<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf>)
         requires acc_req(mid, v, seg), acc_ids(mid.state, ids, seg),
         ensures ({
@@ -1376,6 +1379,50 @@ impl Engine {
         }
     }
 
+    /// [O4-5] After the accept, the snapshot and the purge target are still committed ids: the log keeps its ids up
+    /// to the cut, and the commit lies below it.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_acc_snap(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
+        requires acc_state(mid, v, seg, post),
+            post.snapshot_meta == mid.state.snapshot_meta, post.purge_upto == mid.state.purge_upto,
+        ensures post.snap_in(),
+    {
+        reveal(crate::ports::openraft::engine::LogIdList::wf); reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+        Engine::lemma_accept_comps(mid, v, seg);
+        Engine::lemma_acc_log(mid, v, seg, post.log_ids);
+        let st = mid.state;
+        let es = seg.entries@;
+        let k = es.len() as int;
+        let t0 = acc_t0(seg);
+        let scc = first_conflict(st, es, 0);
+        let cut = acc_cut(mid, seg);
+        if let Some(cm) = post.io_state.apply_progress.accepted {
+            assert(st.lid_in(cm));
+            if scc < k {
+                assert(scc >= t0);
+                assert((cm.index as int) <= cut);
+            }
+        }
+        assert(post.commit_view() == st.commit_view());
+        if scc < k && scc < t0 {
+            // the initialization entry conflicts: this log holds nothing, so no snapshot and no purge target either
+            assert(st.gs.log_g@.len() == 0);
+            assert(st.log_ids.at_view(0) is None);
+            assert(st.log_ids.purged is None);
+            assert(st.snapshot_meta.last_log_id is None);
+            assert(st.purge_upto is None);
+        } else {
+            assert forall|j: int| #![trigger post.log_ids.at_view(j)] j <= st.commit_view() implies post.log_ids.at_view(j) == st.log_ids.at_view(j) by {
+                if scc < k {
+                    assert(post.commit_view() <= cut) by {
+                        if let Some(cm) = post.io_state.apply_progress.accepted { assert(st.lid_in(cm)); }
+                    }
+                }
+            }
+            lemma_snap_keep(st, post);
+        }
+    }
+
     /// [O4-4] After the accept, the commit is still a log id of the log, and the last log id at most the vote's leader.
     #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_acc_commit(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
@@ -1428,6 +1475,7 @@ impl Engine {
             old(self).state.vote == mid.state.vote,
             old(self).state.io_state.apply_progress == mid.state.io_state.apply_progress,
             old(self).state.gs == mid.state.gs,
+            old(self).state.snapshot_meta == mid.state.snapshot_meta, old(self).state.purge_upto == mid.state.purge_upto,   // [O4-5]
             old(self).config == mid.config, old(self).leader == mid.leader, old(self).candidate == mid.candidate,
             old(self).pre_candidate == mid.pre_candidate,
             out_frame(mid.output, old(self).output),
@@ -1453,6 +1501,7 @@ impl Engine {
             Engine::lemma_acc_agree(mid, v, seg, post);
             Engine::lemma_acc_mono(mid, v, seg, post);
             Engine::lemma_acc_commit(mid, v, seg, post);
+            Engine::lemma_acc_snap(mid, v, seg, post);   // [O4-5]
             Engine::lemma_acc_acc(mid, v, seg, post);
             Engine::lemma_acc_cc(mid, v, seg, post);
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);

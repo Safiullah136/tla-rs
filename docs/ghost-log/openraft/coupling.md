@@ -803,6 +803,18 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   role and keeps the log ids and the io. `lemma_inv_frame_misc` collects what the invariant does not read. 917
   verified.
 
+- **O4-5, first part: the snapshot and the purge target in the invariant (2026-10-08).** `snap_in` joins
+  `inv_g1`: the snapshot's last log id and `purge_upto` are each at most the local commit and either this log's id
+  at their index or at most the purged index (`low_in`; vote-independent, so a vote change keeps it). Every function
+  that changes a `RaftState` now also states that it keeps `snapshot_meta` and `purge_upto`, the same automatic
+  frame as the ghost state's, except the seven functions that write them (`SNAP_SKIP` in the seed table). Where the
+  log changes, `lemma_snap_keep` carries the clause: the leader's append keeps every held id, the follower's accept
+  keeps the ids up to the cut, which lies above the commit (`lemma_acc_snap`; when the initialization entry
+  conflicts, the log held nothing and there is no snapshot). K row 41 states the rebuilt snapshot and purge target
+  (within the new commit, ids of the crashed log); `ghost_init` requires neither on a fresh node. `LogIdList::purge`
+  now states its effect on the view (`lemma_purge_view`: the ids at and above the target stay, those below are gone).
+  920 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that

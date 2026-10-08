@@ -134,7 +134,7 @@ impl Engine
     /// The candidate `last_log_id` is initialized with the attributes of Acceptor part:
     /// [`RaftState`]
     pub(crate) fn new_candidate(&mut self, vote: VoteOf)   // [O3, T3] no `&mut` return (it has no contract): callers read `self.candidate`
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.config == old(self).config, self.output == old(self).output, self.leader == old(self).leader, self.pre_candidate == old(self).pre_candidate, self.candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf() && c.progress.at_least(true) == Set::<u64>::empty(),   // [O4-Q] an empty tally
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.config == old(self).config, self.output == old(self).output, self.leader == old(self).leader, self.pre_candidate == old(self).pre_candidate, self.candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf() && c.progress.at_least(true) == Set::<u64>::empty(),   // [O4-Q] an empty tally
             self.candidate matches Some(c) && crate::ports::openraft::coupling::view::qs_static(c.progress.quorum_set, self.state.universe()) && c.quorum_set == c.progress.quorum_set,   // [O4-3] the static voters
     {
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -160,7 +160,7 @@ impl Engine
     /// quorum tracker lives in [`pre_candidate`](Self::pre_candidate) and `vote` is only a
     /// hypothetical next-term vote that is never persisted.
     pub(crate) fn new_pre_candidate(&mut self, vote: VoteOf)   // [O3, T3] no `&mut` return (it has no contract): callers read `self.pre_candidate`
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.config == old(self).config, self.output == old(self).output, self.leader == old(self).leader, self.candidate == old(self).candidate, self.pre_candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf(),
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.config == old(self).config, self.output == old(self).output, self.leader == old(self).leader, self.candidate == old(self).candidate, self.pre_candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf(),
     {
         let now = crate::ports::openraft::shims::verus_glue::now();
         let last_log_id = self.state.last_log_id().cloned();
@@ -251,7 +251,7 @@ impl Engine
     pub(crate) fn initialize(&mut self, membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) -> Result<(), InitializeError>
         requires self.wf(), self.state.has_room(), self.leader is None, self.state.io_state.log_progress.accepted is None, (*self.state.membership_state.effective).log_id is None,   // [K2] one node initializes, before any leader, on a fresh store (no accepted io, no membership entry)
             self.state.io_state.cluster_committed.value is None,   // [O4-4 (d), K2] nor a cluster commit
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         self.check_initialize()?;
@@ -863,7 +863,7 @@ impl Engine
             // vote before the first election (coupling.md §7)
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),
             !(self.state.vote.data.committed && self.state.vote.data.leader_id.node_id == self.config.id && self.state.vote.data.leader_id.term == 0),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}", func_name!(), self.config.id);
@@ -945,7 +945,7 @@ impl Engine
     /// other tasks are using the logs.
     pub(crate) fn try_purge_log(&mut self)
         requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: purge_upto: {}", func_name!(), self.state.purge_upto().display());
@@ -1015,7 +1015,7 @@ impl Engine
 
     pub(crate) fn trigger_transfer_leader(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId)
         requires self.inv(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
         let ghost pre = *self;   // [O4-7]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -1234,7 +1234,7 @@ impl Engine
     /// Keeps the maximum id seen so far. This node should not try to elect aggressively until
     /// its last log is no longer smaller than that id.
     pub(crate) fn set_greater_log(&mut self, log_id: Option<LogIdOf>)
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.leader == old(self).leader, self.candidate == old(self).candidate, self.pre_candidate == old(self).pre_candidate, self.config == old(self).config, self.output == old(self).output,
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.leader == old(self).leader, self.candidate == old(self).candidate, self.pre_candidate == old(self).pre_candidate, self.config == old(self).config, self.output == old(self).output,
     {
         if log_id.as_ref() > self.seen_greater_log.as_ref() {
             self.seen_greater_log = log_id;
@@ -1243,7 +1243,7 @@ impl Engine
 
     /// Clear the recorded greater last-log-id.
     pub(crate) fn reset_greater_log(&mut self)
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.leader == old(self).leader, self.candidate == old(self).candidate, self.pre_candidate == old(self).pre_candidate, self.config == old(self).config, self.output == old(self).output,
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.leader == old(self).leader, self.candidate == old(self).candidate, self.pre_candidate == old(self).pre_candidate, self.config == old(self).config, self.output == old(self).output,
     {
         self.seen_greater_log = None;
     }
@@ -1277,7 +1277,7 @@ impl Engine
 
     pub(crate) fn try_leader_handler(&mut self) -> (r: Result<(), ForwardToLeader>)   // [TO4] the check, not the handle
         requires Self::leader_wf(self.leader, self.state),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), *self == *old(self), r is Ok <==> self.leader is Some,
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), *self == *old(self), r is Ok <==> self.leader is Some,
     {
         let leader = match self.leader.as_ref() {   // [TO4]
             None => {
@@ -1322,7 +1322,7 @@ impl Engine
 
     pub(crate) fn following_leader_vote(&mut self) -> (r: crate::ports::openraft::type_config::alias::CommittedVoteOf)
         requires self.leader is None, self.state.vote.data.committed,   // [O3] the following state's leader vote is the committed current vote
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), r.leader_id == self.state.vote.data.leader_id, *self == *old(self),
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), r.leader_id == self.state.vote.data.leader_id, *self == *old(self),
     {
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.leader.is_none());
 

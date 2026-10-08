@@ -279,8 +279,13 @@ where CLID: RaftCommittedLeaderId
     /// - Remove entries whose last index <= upto.index
     pub(crate) fn purge(&mut self, upto: &LogId<CLID>)
         requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), upto.index >= <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.last_spec()) ==> match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },
+        ensures (old(self).wf() && old(self).last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && (upto.index as int) <= old(self).last_index_view() && old(self).at_view(upto.index as int) == Some(*upto)) ==> (self.wf() && self.purged == Some(*upto)
+            && (forall|j: int| #![trigger self.at_view(j)] j >= upto.index ==> self.at_view(j) == old(self).at_view(j))
+            && (forall|j: int| #![trigger self.at_view(j)] j < upto.index ==> self.at_view(j) is None)
+            && self.last_index_view() == old(self).last_index_view()),   // [O4-5] a purge to a held id
     {
         proof { reveal(LogIdList::wf); }
+        let ghost pre = *self;   // [O4-5]
         let upto_index = upto.index();
 
         // When installing snapshot it may need to purge across the `last_log_id`.
@@ -293,6 +298,7 @@ where CLID: RaftCommittedLeaderId
 
         // Already purged further - nothing to do
         if upto_index < self.first_index() {
+            proof { if (pre.wf() && pre.last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && (upto.index as int) <= pre.last_index_view() && pre.at_view(upto.index as int) == Some(*upto)) { assert(pre.purged == Some(*upto)); } }   // [O4-5] only the purged id is held below the first index
             return;
         }
 
@@ -311,6 +317,24 @@ where CLID: RaftCommittedLeaderId
         }
 
         self.purged = Some(upto.clone());
+        proof {   // [O4-5]
+            if (pre.wf() && pre.last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && (upto.index as int) <= pre.last_index_view() && pre.at_view(upto.index as int) == Some(*upto)) {
+                let ks = pre.key_log_ids@;
+                assert(crate::ports::openraft::coupling::view::keys_ascend(ks));
+                let k: int = match res { Ok(i) => i as int + 1, Err(i) => i as int };
+                assert forall|x: int| 0 <= x < k implies (#[trigger] ks[x]).index <= upto.index by {
+                    if let Ok(i) = res { if x < i { crate::ports::openraft::coupling::view::lemma_seq_ascend(ks, x, i as int); } }
+                }
+                assert forall|x: int| k <= x < ks.len() implies (#[trigger] ks[x]).index > upto.index by {
+                    match res {
+                        Ok(i) => { crate::ports::openraft::coupling::view::lemma_seq_ascend(ks, i as int, x); }
+                        Err(i) => { if x > i { crate::ports::openraft::coupling::view::lemma_seq_ascend(ks, i as int, x); } }
+                    }
+                }
+                assert(self.key_log_ids@ =~= ks.subrange(k, ks.len() as int));
+                crate::ports::openraft::coupling::view::lemma_purge_view(pre, *self, *upto, k);
+            }
+        }
     }
 
     /// Get the log id at the specified index.

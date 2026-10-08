@@ -138,6 +138,7 @@ impl Engine {
     pub(crate) proof fn lemma_append_coupled(&self, post: Engine, es: Seq<LLogEntry>)
         requires
             self.inv_g(),
+            self.state.log_ids.wf(),   // [O4-5]
             self.leader is Some,
             self.candidate is None,
             replay(self.state.glog()).role is Leader,
@@ -147,6 +148,7 @@ impl Engine {
             post.config.id == self.config.id,
             post.state.vote.data.leader_id == self.state.vote.data.leader_id,
             post.state.io_state.apply_progress == self.state.io_state.apply_progress,
+            post.state.snapshot_meta == self.state.snapshot_meta, post.state.purge_upto == self.state.purge_upto,   // [O4-5]
             post.state.io_state.cluster_committed == self.state.io_state.cluster_committed,   // [O4-4 (d)]
             post.state.lead_io_ok(),   // [O4-4 (d)]
             // the extension of the log ids (`leader_append_entries`)
@@ -223,6 +225,16 @@ impl Engine {
         }
         assert(post.alpha() == replay(post.state.glog()));
         Engine::lemma_wire_ok_frame(*self, post);
+        // [O4-5] the held ids stay: the snapshot and the purge target too
+        assert forall|j: int| #![trigger post.state.log_ids.at_view(j)] j <= self.state.commit_view()
+            implies post.state.log_ids.at_view(j) == self.state.log_ids.at_view(j) by {
+            reveal(crate::ports::openraft::engine::LogIdList::wf); reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+            if j >= 1 {
+                lemma_at_view_holds(self.state.log_ids, j);
+                lemma_at_view_holds(post.state.log_ids, j);
+            }
+        }
+        lemma_snap_keep(self.state, post.state);
     }
 }
 

@@ -59,6 +59,7 @@ impl Engine {
             t_new as int == self.state.vote.data.leader_id.term as int + 1,
             post.wf(),
             post.config.id == self.config.id,
+            post.state.snapshot_meta == self.state.snapshot_meta, post.state.purge_upto == self.state.purge_upto,   // [O4-5]
             post.leader is None,
             post.candidate is Some,
             post.candidate.unwrap().progress.at_least(true) == Set::<u64>::empty(),
@@ -265,6 +266,7 @@ impl Engine {
             old(self).wf(),
             old(self).config.id == pre.config.id,
             old(self).state.gs == pre.state.gs,
+            old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             !granted ==> old(self).state == pre.state && old(self).leader == pre.leader && old(self).candidate == pre.candidate,
             granted ==> {
@@ -576,6 +578,7 @@ impl Engine {
             old(self).wf(),
             old(self).config.id == pre.config.id,
             old(self).state.gs == pre.state.gs,
+            old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             // the vote update's outcome, by the vote order (`update_vote`'s contract)
             !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed))
@@ -760,6 +763,7 @@ impl Engine {
             old(self).wf(),
             old(self).config.id == pre.config.id,
             old(self).state.gs == pre.state.gs,
+            old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed))
                 ==> old(self).state == pre.state && old(self).leader == pre.leader && old(self).candidate == pre.candidate,
@@ -917,6 +921,7 @@ impl Engine {
             old(self).wf(),
             old(self).config == pre.config,
             old(self).state.gs == pre.state.gs,
+            old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             old(self).state.vote.data == higher,
             old(self).leader is None && old(self).candidate is None,
