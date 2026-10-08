@@ -231,7 +231,9 @@ impl Control {
     }
 
     /// Turn the PSH flag into no flag, and keep the rest as-is.
-    pub const fn quash_psh(self) -> Control {
+    pub const fn quash_psh(self) -> (r: Control)
+        ensures r == (if self == Control::Psh { Control::None } else { self }), // [N2]
+    {
         match self {
             Control::Psh => Control::None,
             _ => self,

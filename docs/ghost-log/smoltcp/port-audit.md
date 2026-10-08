@@ -31,6 +31,9 @@ the original crate, and by benchmarks (§6, N6).
 | NT2 | the congestion controller's trait objects (`&mut dyn Controller`) as a `match` over `AnyController`; `inner_mut()` / `inner()` return the enum, which has inherent methods of the controller's names, so call sites are unchanged | this line (N1 spike) | equal or better (static dispatch) |
 | NT3 | feature resolution: a `#[cfg(feature = "X")]` line for a feature of the pinned set is dropped | this line | none (compile time) |
 | NT4 | not carried: test modules (they run on the fork, N6); the packet codec of `wire/tcp.rs` (NG-codec); the packet buffer `storage/mod.rs` re-exports | this line | — |
+| NT5 | visibility widened (`pub(super)` or private to `pub`), where a public open specification has to name the item | this line (N2) | none |
+| NT6 | `Structural` added to a `derive` list, so that `==` is structural equality for Verus | this line (N2) | none (a marker trait) |
+| NT7 | a long function split at its own top-level statement boundaries into private helpers, called in the original order. No statement changes. An early `return r` inside a helper becomes `return Err(r)`, and the caller returns `r`. Used where Verus's single-query body check does not converge (§5.12). Granted by the user on 2026-10-08 for `Socket::process` | this line (N2) | expected equal: private helpers in one crate, typically inlined; a `Result` tag per helper otherwise. Measured in N6 |
 
 **The pinned feature set** (NT3): `medium-ip`, `proto-ipv4`, `proto-ipv6`, `socket-tcp`,
 `socket-tcp-reno`, `socket-tcp-cubic`, `socket-tcp-pause-synack`, `alloc`. Every other feature is off,
@@ -299,9 +302,8 @@ All port modules: 327 items verified, 0 errors. `tcp.rs` has two `[N2 R1]` bodie
 
 ### 5.10a Ledger, part 10 (2026-10-08): `process`'s contract and proof; the invariant split
 
-All port modules: 339 items verified, 0 errors, with `process` still `external_body`. Its contract
-and proof are written, but its body check does not converge yet (§5.12). No code line changed in
-this part: every edit is a contract, a proof block or a spec function.
+This part's edits are contracts, proof blocks and spec functions only; no code line changes. The
+body check of `process` did not converge, and §5.12 records how that was resolved (NT7).
 
 **`process`'s contract.**
 - It requires `wf`, `ctx_ok`, `repr_ok` and `spec_accepts`. `spec_accepts` is a spec mirror of
@@ -341,20 +343,45 @@ kept, and that `rwin_ok` is unchanged. `last_scaled_window` requires a state bef
 `add_then_remove_front`. These quantifiers are now named, closed predicates (`spec_no_data`,
 `spec_added`), so that callers needing only the extent do not see them.
 
-## 5.12 N2: `process`, the open body check
+## 5.12 N2: `process`, split (NT7); verified
 
 `process` is 700 lines over a 33-field struct. Verus checks a function body as one query, and every
-branch merge makes the socket an if-then-else over the branches' states. With the predicates
-transparent, no rlimit up to 600 converges.
+branch merge makes the socket an if-then-else over the branches' states.
 
-Two measures cut the cost:
-- hiding `wrap32`, `wf`, `wf_core` and `rwin_ok`, and going through `lemma_wf_facts`,
-  `lemma_core_intro` and `lemma_wf_intro`;
-- checkpoints after the merges, which state the receive side against a snapshot `s1`.
+**What did not work.**
+- With the predicates transparent, no rlimit up to 600 converged.
+- Hiding `wrap32` and the invariant made it cheaper, and so did checkpoints after the merges. Cuts up
+  to the receive write then verified, but the whole body still exceeded rlimit 100. Near the limit,
+  the result was not monotone in the cut point.
 
-With both, cuts placed anywhere up to the rx write verify. The whole body still exceeds rlimit 100,
-and the behaviour near the limit is not monotone in the cut point. Open: how to bring the body check
-down (more checkpoints, or a recorded structural split).
+**The split.** With the user's approval (2026-10-08), `process` is split by NT7 at its own top-level
+statement boundaries into five private helpers:
+- `process_check_ack`: the ACK check;
+- `process_check_window`: the acceptability test and the text taken;
+- `process_update_state`: the acknowledged octets and the state transition;
+- `process_update_remote`: the peer's window, the dup-ACK and new-ACK handling, the timers;
+- `process_payload`: the reassembler, the receive buffer, the delayed ACK.
+
+The statements are the original ones, in the original order. Eighteen early `return`s become
+`return Err(..)`. `process` is five calls.
+
+**The contracts between the pieces carry only what the next piece reads:**
+- the ACK bound `spec_ack_ok`;
+- the window: taken text fits `rcv_wnd`, the window relation measured from RCV.NXT;
+- that the window is unchanged by the state transition, or one smaller after a FIN, which is then
+  recorded;
+- the receive-side fields each piece leaves alone.
+
+The lemmas are those of §5.10a. One more contract was needed: `Control::quash_psh` states its
+result. The interface lemmas from the earlier attempt (`lemma_wf_facts`, `lemma_core_intro`,
+`lemma_wf_intro`) are removed.
+
+**Result:** all port modules, 344 items verified, 0 errors.
+- `process_update_remote` carries `rlimit(30)`.
+- Everything else uses the default rlimit.
+- `tcp.rs` is 94.5% verbatim and the port as a whole 94.0%.
+- The `[N2 R1]` marks left in `tcp.rs` are `dispatch` and three compiled-out bodies (the `async`
+  wakers and the `cfg(test)` `random_seq_no`).
 
 ## 5.11 N2: the expected rewrites still to apply
 
