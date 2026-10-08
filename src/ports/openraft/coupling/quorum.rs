@@ -187,6 +187,12 @@ pub proof fn lemma_inv_frame<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::
 
 /// [O4-3] The invariant reads only the entries' ids and progress values (the replication streams change the
 /// entries' other data).
+/// [O4-7] Every progress keeps its own values.
+pub proof fn lemma_same_values_refl<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(p: VecProgress<Entry, QS>)
+    ensures p.same_values(p),
+{
+}
+
 pub proof fn lemma_inv_values<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(pre: VecProgress<Entry, QS>, post: VecProgress<Entry, QS>)
     requires
         pre.inv(),

@@ -478,6 +478,7 @@ where
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[index as int].progress_spec(), &prev_progress) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
         ensures self.entries.len() == old(self).entries.len(), r < self.entries.len(), self.voter_count == old(self).voter_count,
+            !(index < old(self).voter_count && <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[index as int].progress_spec(), &prev_progress) == Some(core::cmp::Ordering::Less)) ==> *self == *old(self),   // [O4-7] nothing moved back: nothing moves
     {
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].progress() <= &prev_progress);
 

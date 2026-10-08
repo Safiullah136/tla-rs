@@ -185,7 +185,8 @@ impl<'x> ReplicationHandler<'x>
         target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
         sending_time: InstantOf,
     )
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+        requires old(leader).wf(),
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress == old(leader).progress, leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, *state == *old(state), *config == *old(config), *output == *old(output),   // [O4-7] only the clocks move
     {
         // clock_progress and progress has the same structure but clock_progress does not store stream_id.
         // Thus we need to check stream_id in progress to ensure the stream is correct.
@@ -353,7 +354,8 @@ impl<'x> ReplicationHandler<'x>
         conflict: LogIdOf,
         inflight_id: Option<InflightId>,
     )
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+        requires old(leader).wf(),
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress.same_values(old(leader).progress), leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, *state == *old(state), *config == *old(config), *output == *old(output),   // [O4-7] under K8 only the search bounds move
     {
         // [O2, T3] `reset_entry_with(&target, |entry| ..)` written out
         let index = match leader.progress.index(&target) {
@@ -370,7 +372,13 @@ impl<'x> ReplicationHandler<'x>
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(11, leader.progress.entries[index as int].id == target); }   // [O3, B row 11]
         crate::ports::openraft::shims::verus_glue::debug_assert!(leader.progress.entries[index].id == target);
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(16, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::quorum_set::VecProgressEntry::progress_spec(&leader.progress.entries[index as int]), &prev_progress) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)); }   // [O3, B row 16]
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(43, leader.progress.entries@[index as int].id == target && leader.progress.entries@[index as int].matching == prev_progress); }   // [O4-7, S row 43] with K8 (no log reversion) the updater keeps the entry's id and matching
+        let ghost mid_p = leader.progress;   // [O4-7]
         leader.progress.reset_at(index, prev_progress);
+        proof {   // [O4-7] the values kept
+            assert(leader.progress.same_values(old(leader).progress)) by { broadcast use vstd::laws_cmp::group_laws_cmp; assert(crate::ports::openraft::quorum_set::VecProgressEntry::progress_spec(&mid_p.entries@[index as int]) == prev_progress); }
+            crate::ports::openraft::coupling::quorum::lemma_inv_values(old(leader).progress, leader.progress);
+        }
     }
 
     /// Enable one-time replication reset for a specific node upon log reversion detection.
@@ -420,7 +428,9 @@ impl<'x> ReplicationHandler<'x>
         inflight_id: Option<InflightId>,
     )
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), old(state).ack_ok(old(config).id, target, repl_res),   // [O4-3; K row 34]
+        ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),   // [O4-7]
     {
+        let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output);   // [O4-7]
         crate::ports::openraft::shims::tracing::debug!(
             "{}: target: {}, stream_id: {}, result: {}, inflight_id: {}, current progresses: {}",
             func_name!(),
@@ -441,7 +451,9 @@ impl<'x> ReplicationHandler<'x>
                     Self::update_matching(config, leader, state, output, target, matching, inflight_id);
                 }
                 Err(conflict) => {
+                    proof { reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf); }
                     Self::update_conflicting(config, leader, state, output, target, conflict, inflight_id);
+                    proof { crate::ports::openraft::engine::Engine::lemma_inv_leader_same(e0, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output)); }   // [O4-7]
                 }
             },
             Err(err_str) => {
@@ -450,6 +462,12 @@ impl<'x> ReplicationHandler<'x>
                 // Reset inflight state and it will retry.
                 if let Some(index) = leader.progress.index(&target) {
                     leader.progress.entries[index].data.inflight = Inflight::None;
+                    proof {   // [O4-7] the inflight data is no part of the invariant
+                        reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf);
+                        assert(leader.progress.same_values(e0.leader.unwrap().progress)) by { assert(leader.progress.entries@[index as int].matching == e0.leader.unwrap().progress.entries@[index as int].matching); }
+                        crate::ports::openraft::coupling::quorum::lemma_inv_values(e0.leader.unwrap().progress, leader.progress);
+                        crate::ports::openraft::engine::Engine::lemma_inv_leader_same(e0, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output));
+                    }
                 }
             }
         };
@@ -457,6 +475,7 @@ impl<'x> ReplicationHandler<'x>
         // The purge job may be postponed because a replication task is using them.
         // Thus, we just try again to purge when progress is updated.
         Self::try_purge_log(config, leader, state, output);
+        proof { crate::ports::openraft::shims::verus_glue::o4_pending(11, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv()); }   // [O4-7, pending row 11]
     }
 
     /// Update replication streams to reflect replication progress change.

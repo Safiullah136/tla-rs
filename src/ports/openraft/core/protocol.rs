@@ -171,7 +171,8 @@ impl CoreProtocol
     /// through a watch channel, so a burst coalesces to the latest event, and a heartbeat sent
     /// later also satisfies the thresholds of the reads queued before it.
     pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx)
-        requires self.engine.wf(), self.engine.state.has_room(), match self.engine.leader { None => true, Some(l) => match self.engine.state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &(*l).noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == (*l).noop_log_id.leader_id } },   // [B row] a committed entry beyond the leader's noop id is the leader's own (the read index is sound)
+        requires self.engine.inv(), self.engine.state.has_room(), match self.engine.leader { None => true, Some(l) => match self.engine.state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &(*l).noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == (*l).noop_log_id.leader_id } },   // [B row] a committed entry beyond the leader's noop id is the leader's own (the read index is sound)
+        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         // Setup sentinel values to track when we've received majority confirmation of leadership.
@@ -497,14 +498,26 @@ impl CoreProtocol
 
     /// Send a heartbeat message to every follower/learners.
     pub(crate) fn send_heartbeat(&mut self, emitter: &str) -> bool
-        requires self.engine.wf(), self.engine.state.has_room(),   // [O3 contract]
+        requires self.engine.inv(), self.engine.state.has_room(),   // [O3 contract]
+        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("send heartbeat, now: {}", crate::ports::openraft::shims::verus_glue::now().display());
 
+        let ghost pre = self.engine;   // [O4-7]
         if self.engine.try_leader_handler().is_err() {
             crate::ports::openraft::shims::tracing::debug!(
                 "{} failed to send heartbeat, not a Leader: now: {}",
+                emitter,
+                crate::ports::openraft::shims::verus_glue::now().display()
+            );
+            return false;
+        }
+        // [O4-7, T3] the transfer check reads the leader before the handler borrow (Verus loses the Engine's fields
+        // when a struct of `&mut` borrows ends without a call)
+        if (match self.engine.leader.as_ref() { Some(l) => l.get_transfer_to().is_some(), None => false }) {
+            crate::ports::openraft::shims::tracing::debug!(
+                "{} is transferring leadership, skip sending heartbeat: now: {}",
                 emitter,
                 crate::ports::openraft::shims::verus_glue::now().display()
             );
@@ -517,18 +530,11 @@ impl CoreProtocol
             output: &mut self.engine.output,
         };
 
-        if lh.leader.get_transfer_to().is_some() {
-            crate::ports::openraft::shims::tracing::debug!(
-                "{} is transferring leadership, skip sending heartbeat: now: {}",
-                emitter,
-                crate::ports::openraft::shims::verus_glue::now().display()
-            );
-            return false;
-        }
-
         if !LeaderHandler::send_heartbeat(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, false) {
+            proof { Engine::lemma_inv_out(pre, self.engine); }   // [O4-7] heartbeats are recorded eagerly (§2.7)
             return false;
         }
+        proof { Engine::lemma_inv_out(pre, self.engine); }   // [O4-7]
 
         // Record heartbeat to external metrics recorder
         if let Some(r) = &self.metrics_recorder {
@@ -540,7 +546,8 @@ impl CoreProtocol
     }
 
     fn process_pending_reads(&mut self)
-        requires self.engine.wf(), self.engine.state.has_room(),
+        requires self.engine.inv(), self.engine.state.has_room(),
+        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -549,19 +556,16 @@ impl CoreProtocol
         let lh_res = self.engine.try_leader_handler();
         match lh_res {
             Ok(()) => {
-                let lh = LeaderHandler {
-                    config: &mut self.engine.config,
-                    leader: match self.engine.leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } },
-                    state: &mut self.engine.state,
-                    output: &mut self.engine.output,
-                };
+                // [O4-7, T3] the leader is only read: a shared borrow, not the handler (Verus loses the Engine's fields when a
+                // struct of `&mut` borrows ends without a call)
+                let lh_leader = match self.engine.leader.as_ref() { Some(x) => &**x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } };
                 // Quorum satisfaction takes precedence over a delayed timeout wake-up.
-                let quorum_acked_at = lh.leader.last_quorum_acked_time();
+                let quorum_acked_at = lh_leader.last_quorum_acked_time();
                 if let Some(quorum_acked_at) = quorum_acked_at {
                     self.pending_reads.drain_satisfied(quorum_acked_at, applied);
                 }
 
-                let leader = &*lh.leader;
+                let leader = lh_leader;   // [O4-7, T3]
                 let make_error = |min_quorum_acked_at: InstantOf| {
                     let quorum_not_enough = leader.clock_quorum_not_enough(min_quorum_acked_at);
                     LinearizableReadError::QuorumNotEnough(quorum_not_enough)
@@ -579,7 +583,8 @@ impl CoreProtocol
     }
 
     fn fail_pending_reads(&mut self)
-        requires self.engine.wf(), self.engine.state.has_room(),
+        requires self.engine.inv(), self.engine.state.has_room(),
+        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let forward = self.engine.state.forward_to_leader();
@@ -594,14 +599,14 @@ impl CoreProtocol
     }
 
     pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx)
-        requires self.engine.wf(), self.engine.state.has_room(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }), req.vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&req.vote.leader_id) != self.engine.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
+        requires self.engine.inv(), self.engine.state.has_room(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }), req.vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&req.vote.leader_id) != self.engine.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.engine.ae_req_ok(req.vote, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
+        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: req: {}", func_name!(), req);
 
         let segment = LogSegment::new(req.prev_log_id, req.entries);
-        proof { crate::ports::openraft::shims::verus_glue::o4_pending(8, self.engine.inv()); }   // [O4, pending row 8]
         self.engine.handle_append_entries(&req.vote, segment, tx);
 
         // Record append entries to external metrics recorder
@@ -617,7 +622,8 @@ impl CoreProtocol
     }
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
-        requires self.engine.wf(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
+        requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
+        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("RAFT_event id={:<2} notify: {}", self.id, notify);
@@ -643,7 +649,6 @@ impl CoreProtocol
                 if self.engine.candidate.is_some() {
                     let my_vote = match self.engine.candidate_ref() { Some(x) => Some(x.vote_ref()), None => None };
                     if Self::does_vote_match("Candidate", &candidate_vote, my_vote, "VoteResponse") {
-                        proof { crate::ports::openraft::shims::verus_glue::o4_pending(4, self.engine.inv()); }   // [O4, pending row 4]
                         proof { crate::ports::openraft::shims::verus_glue::boundary_row(32, self.engine.vote_resp_ok(target, resp)); }   // [O4, K row 32] the host hands in a well-formed vote response
                         self.engine.handle_vote_resp(target, resp);
                     }
@@ -665,7 +670,6 @@ impl CoreProtocol
                 if self.engine.pre_candidate.is_some() {
                     let my_vote = match self.engine.pre_candidate_ref() { Some(x) => Some(x.vote_ref()), None => None };
                     if Self::does_vote_match("Pre-Candidate", &candidate_vote, my_vote, "PreVoteResponse") {
-                        proof { crate::ports::openraft::shims::verus_glue::o4_pending(5, self.engine.inv()); }   // [O4, pending row 5]
                         proof { crate::ports::openraft::shims::verus_glue::boundary_row(32, self.engine.vote_resp_ok(target, resp)); }   // [O4, K row 32] the host hands in a well-formed reply
                         self.engine.handle_pre_vote_resp(target, resp);
                     }
@@ -689,6 +693,7 @@ impl CoreProtocol
                 if Self::does_vote_match("Leader", &leader_vote, my_vote, "HigherVote") {
                     // Rejected vote change is ok.
                     VoteHandler::update_vote(&mut self.engine.config, &mut self.engine.state, &mut self.engine.output, &mut self.engine.leader, &mut self.engine.candidate, &mut self.engine.pre_candidate, &higher).ok();
+                    proof { crate::ports::openraft::shims::verus_glue::o4_pending(10, self.engine.inv()); }   // [O4-7, pending row 10]
                 }
             }
 
@@ -707,7 +712,7 @@ impl CoreProtocol
                 crate::ports::openraft::shims::tracing::debug!("recv Notification::ReplicationProgress: progress: {}", progress);
 
                 if self.engine.leader.is_some() {
-                    proof { crate::ports::openraft::shims::verus_glue::o4_pending(6, self.engine.inv()); self.engine.lemma_inv_of_leader(); }   // [O4, pending row 6]
+                    proof { self.engine.lemma_inv_of_leader(); }   // [O4-7] the entry point's invariant
                     proof { crate::ports::openraft::shims::verus_glue::boundary_row(34, self.engine.state.ack_ok(self.engine.config.id, progress.target, progress.result)); }   // [O4-3, K row 34] a progress from another node of the universe; a success names a log id this leader sent
                     let mut rh = ReplicationHandler {
                         config: &mut self.engine.config,
@@ -716,6 +721,7 @@ impl CoreProtocol
                         output: &mut self.engine.output,
                     };
                     ReplicationHandler::update_progress(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, progress.target, stream_id, progress.result, inflight_id);
+                    proof { self.engine.lemma_inv_from_leader(self.engine.config, *self.engine.leader.unwrap(), self.engine.state, self.engine.output); }   // [O4-7]
                 }
             }
 
@@ -725,6 +731,8 @@ impl CoreProtocol
                 target,
             } => {
                 if self.engine.leader.is_some() {
+                    let ghost pre = self.engine;   // [O4-7]
+                    proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
                     let mut rh = ReplicationHandler {
                         config: &mut self.engine.config,
                         leader: match self.engine.leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } },
@@ -732,6 +740,7 @@ impl CoreProtocol
                         output: &mut self.engine.output,
                     };
                     ReplicationHandler::try_update_leader_clock(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, stream_id, target, sending_time);
+                    proof { crate::ports::openraft::coupling::quorum::lemma_same_values_refl((*pre.leader.unwrap()).progress); Engine::lemma_inv_leader_same(pre, self.engine); }   // [O4-7] only the clocks move
                 }
             }
 
@@ -743,10 +752,13 @@ impl CoreProtocol
 
     /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk.
     fn handle_local_io(&mut self, io_id: IOId)
-        requires self.engine.wf(), self.engine.state.has_room(),
+        requires self.engine.inv(), self.engine.state.has_room(),
+        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
+        let ghost pre = self.engine;   // [O4-7]
         self.engine.state.io_state.log_progress.try_flush(io_id.clone());   // [O3, T3] a `&mut` accessor has no contract: the field is named
+        proof { Engine::lemma_inv_io_flush(pre, self.engine); }   // [O4-7] the flushed io is no part of the invariant
 
         match io_id {
             IOId::Log(log_io_id) => {
@@ -761,9 +773,10 @@ impl CoreProtocol
                 if self.engine.leader.is_some() {
                     let my_vote = match self.engine.leader.as_ref() { Some(x) => Some(&x.committed_vote), None => None };
                     if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
-                        proof { crate::ports::openraft::shims::verus_glue::o4_pending(7, self.engine.inv()); self.engine.lemma_inv_of_leader(); }   // [O4, pending row 7]
+                        proof { self.engine.lemma_inv_of_leader(); }   // [O4-7] the entry point's invariant
                         proof { crate::ports::openraft::shims::verus_glue::boundary_row(35, match log_io_id.log_id { Some(m) => self.engine.state.lid_in(m), None => true }); }   // [O4-3, K row 35] a flushed log io of this leader names a log id of its log
                         { let mut rh = ReplicationHandler { config: &mut self.engine.config, leader: match self.engine.leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } }, state: &mut self.engine.state, output: &mut self.engine.output }; ReplicationHandler::update_local_progress(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, log_io_id.log_id); }
+                        proof { self.engine.lemma_inv_from_leader(self.engine.config, *self.engine.leader.unwrap(), self.engine.state, self.engine.output); }   // [O4-7]
                     }
                 }
             }
@@ -775,7 +788,8 @@ impl CoreProtocol
 
     /// Handle [`Notification::StateMachine`]: the state machine worker finished a command.
     fn handle_state_machine_result(&mut self, command_result: sm::CommandResult) -> Result<(), Fatal>
-        requires self.engine.wf(), self.engine.state.has_room(),
+        requires self.engine.inv(), self.engine.state.has_room(),
+        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("sm::StateMachine command result: {:?}", command_result);
@@ -791,6 +805,7 @@ impl CoreProtocol
                 );
 
                 self.engine.on_building_snapshot_done(meta);
+                proof { crate::ports::openraft::shims::verus_glue::o4_pending(12, self.engine.inv()); }   // [O4-7, pending row 12]
             }
             sm::Response::InstallSnapshot((log_io_id, meta)) => {
                 crate::ports::openraft::shims::tracing::info!(
@@ -800,6 +815,7 @@ impl CoreProtocol
                     func_name!()
                 );
 
+                let ghost pre = self.engine;   // [O4-7]
                 self.engine.state.io_state.log_progress.try_flush(IOId::Log(log_io_id));   // [O3, T3] a `&mut` accessor has no contract: the field is named
 
                 if let Some(meta) = meta {
@@ -809,10 +825,13 @@ impl CoreProtocol
                         st.snapshot.try_flush(last.clone());
                     }
                 }
+                proof { Engine::lemma_inv_io_flush(pre, self.engine); }   // [O4-7]
             }
             sm::Response::Apply(res) => {
                 self.runtime_stats.record_log_stage_now(Stage::Applied, crate::ports::openraft::shims::verus_glue::succ(res.last_applied.index()));
+                let ghost pre = self.engine;   // [O4-7]
                 self.engine.state.io_state.apply_progress.try_flush(res.last_applied);   // [O3, T3] a `&mut` accessor has no contract: the field is named
+                proof { Engine::lemma_inv_io_flush(pre, self.engine); }   // [O4-7] the applied io is no part of the invariant
             }
         }
 
@@ -822,7 +841,8 @@ impl CoreProtocol
     /// Handle [`Notification::Tick`]: check the election timer and, if leading, the heartbeat
     /// timer.
     fn handle_tick(&mut self, i: u64)
-        requires self.engine.wf(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
+        requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
+        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         // check every timer
@@ -841,16 +861,18 @@ impl CoreProtocol
             }
 
             // Install next heartbeat
-            if let Some(l) = self.engine.leader_mut() {
+            let ghost pre = self.engine;   // [O4-7]
+            if let Some(l) = self.engine.leader.as_mut() {   // [O4-7, T3] a `&mut` accessor has no contract: the field is named
                 l.next_heartbeat = crate::ports::openraft::shims::verus_glue::instant_add(crate::ports::openraft::shims::verus_glue::now(), Duration::from_millis(crate::ports::openraft::shims::verus_glue::heartbeat_interval(self.config.as_ref())));
+                proof { reveal(Engine::wf); reveal(Engine::leader_wf); crate::ports::openraft::coupling::quorum::lemma_same_values_refl((*pre.leader.unwrap()).progress); Engine::lemma_inv_leader_same(pre, self.engine); }   // [O4-7] a timer is no part of the invariant
             }
         }
         }
     }
 
     fn handle_tick_election(&mut self)
-        requires self.engine.wf(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures self.engine.wf(), self.engine.state.has_room(),
+        requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
+        ensures self.engine.inv(), self.engine.state.has_room(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -928,12 +950,10 @@ impl CoreProtocol
         if pre_vote {
             crate::ports::openraft::shims::tracing::info!("trigger pre-vote");
             proof { crate::ports::openraft::shims::verus_glue::boundary_row(23, (self.engine.state.membership_state.contains_spec(self.engine.config.id) || (*self.engine.state.membership_state.committed).membership.is_voter_spec(self.engine.config.id))); }   // [O3, B row 23]
-            proof { crate::ports::openraft::shims::verus_glue::o4_pending(3, self.engine.inv()); }   // [O4, pending row 3]
             self.engine.pre_elect();
         } else {
             crate::ports::openraft::shims::tracing::info!("trigger election");
             proof { crate::ports::openraft::shims::verus_glue::boundary_row(23, (self.engine.state.membership_state.contains_spec(self.engine.config.id) || (*self.engine.state.membership_state.committed).membership.is_voter_spec(self.engine.config.id))); }   // [O3, B row 23]
-            proof { crate::ports::openraft::shims::verus_glue::o4_pending(2, self.engine.inv()); }   // [O4, pending row 2]
             self.engine.elect();
         }
     }

@@ -18,6 +18,7 @@ use crate::ports::openraft::raft_state::RaftState;
 use crate::ports::openraft::engine::Engine;
 use crate::ports::openraft::engine::LogIdList;
 use crate::ports::openraft::proposer::{LeaderState, CandidateState};
+use crate::ports::openraft::quorum_set::VecProgressEntry;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
 use crate::ports::openraft::log_id::LogId;
 
@@ -1037,6 +1038,67 @@ impl Engine {
     }
 
     /// A change of the ghost state alone keeps the code's invariant.
+    /// [O4-7] A step that outputs no message command and changes nothing else keeps the invariant.
+    pub(crate) proof fn lemma_inv_out(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { output: post.output, ..pre }),
+            out_frame(pre.output, post.output),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        Engine::lemma_wire_ok_frame(pre, post);
+    }
+
+    /// [O4-7] The io progress beyond the accepted ids (what was submitted and flushed, the snapshot's) is no part of
+    /// the invariant.
+    pub(crate) proof fn lemma_inv_io_flush(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { state: RaftState { io_state: post.state.io_state, ..pre.state }, ..pre }),
+            post.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted,
+            post.state.io_state.apply_progress.accepted == pre.state.io_state.apply_progress.accepted,
+            post.state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(RaftState::wf);
+        assert(post.alpha() == pre.alpha());
+        Engine::lemma_out_frame_refl(pre.output);
+        Engine::lemma_wire_ok_frame(pre, post);
+    }
+
+    /// [O4-7] A leader whose replication progress keeps its values, and whose vote and last log id stay, keeps the
+    /// invariant (its clocks, inflight data and timers are no part of it).
+    pub(crate) proof fn lemma_inv_leader_same(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            pre.leader is Some,
+            post == (Engine { leader: post.leader, ..pre }),
+            post.leader matches Some(l2) && (*l2).wf()
+                && (*l2).progress.same_values((*pre.leader.unwrap()).progress)
+                && (*l2).committed_vote == (*pre.leader.unwrap()).committed_vote
+                && (*l2).last_log_id == (*pre.leader.unwrap()).last_log_id,
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        let l1 = *pre.leader.unwrap();
+        let l2 = *post.leader.unwrap();
+        assert(post.alpha() == pre.alpha());
+        assert forall|j: int| #![trigger l2.progress.entries@[j]]
+            0 <= j < l2.progress.voter_count && l2.progress.entries@[j].matching is Some
+            implies l1.progress.entries@[j].matching == l2.progress.entries@[j].matching
+                && l1.progress.entries@[j].id == l2.progress.entries@[j].id by {
+            assert(l2.progress.entries@[j].progress_spec() == l1.progress.entries@[j].progress_spec());
+            assert(l2.progress.entries@[j].id_spec() == l1.progress.entries@[j].id_spec());
+        }
+        Engine::lemma_out_frame_refl(pre.output);
+        Engine::lemma_wire_ok_frame(pre, post);
+    }
+
     /// [O4-6] The server state is no part of the invariant.
     pub(crate) proof fn lemma_inv_server_state(pre: Engine, post: Engine)
         requires

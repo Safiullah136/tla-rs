@@ -761,6 +761,27 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   `startup` requires `inv_resume` or `inv` and ensures `inv`, through `ghost_resume` (the blank entry's
   `LClientRequest` and the eager sends) or `lemma_inv_server_state`. 911 verified.
 
+- **O4-7, first part: the carrier keeps the invariant (2026-10-08).** Every carrier entry point now requires and
+  ensures `inv`: `handle_append_entries_request`, `handle_notification`, `handle_local_io`,
+  `handle_state_machine_result`, `handle_tick`, `handle_tick_election`, `send_heartbeat`, `process_pending_reads`,
+  `fail_pending_reads`, `handle_get_linearizer` (with `write_entries` and the membership writes, which had it).
+  Pending rows 2–8 are removed. What the arms needed:
+  - *Flushes and the applied id* (`try_flush` of the log, apply and snapshot progress) leave the accepted ids, which
+    are all the invariant reads (`lemma_inv_io_flush`).
+  - *The leader's own data*: its clocks (`update_clock`, `try_update_leader_clock`: only the clock progress moves),
+    its next heartbeat, and the inflight data of a failed RPC are no part of the invariant (`lemma_inv_leader_same`).
+    A heartbeat outputs no message command (`lemma_inv_out`; heartbeats are recorded eagerly, §2.7).
+  - *`update_progress` ensures the invariant now* (O4-3 had only required it). A conflict keeps the target's
+    matching under K8 (S row 43: the updater's `&mut` handle, as S row 34), and a reset that moves nothing changes
+    nothing (`reset_at`'s new clause). The handler's leader comes back with `lemma_inv_from_leader`.
+  - *Two T3 rewrites*: `send_heartbeat`'s transfer check and `process_pending_reads` read the leader through a shared
+    borrow instead of the handler struct. When a struct of `&mut` borrows ends without being passed to a call, Verus
+    loses the Engine's fields. The struct is only read in both places, so the behavior is the same. `handle_tick` names
+    the leader field instead of `leader_mut` (T3, as O3's accessors).
+  - *New pending rows*: 10 (`HigherVote`: a leader adopts the higher vote of a refusal; part 2), 11 (the purge at
+    the end of `update_progress`) and 12 (a built snapshot's purge); 11 and 12 are O4-5's.
+  915 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -769,14 +790,17 @@ requires it. O4 ends with none.
 | Row | Site | Removed when |
 |---|---|---|
 | ~~1~~ | ~~`Engine::handle_pre_vote_resp`, before `elect`~~ | removed with Pre-Vote (O4-2) |
-| 2 | carrier `handle_tick_election`, before `engine.elect` | the carrier is instrumented (O4-7) |
-| 3 | carrier `handle_tick_election`, before `engine.pre_elect` | the carrier is instrumented (O4-7) |
-| 4 | carrier `handle_notification` (`VoteResponse`), before `engine.handle_vote_resp` | the carrier is instrumented (O4-7) |
-| 5 | carrier `handle_notification` (`PreVoteResponse`), before `engine.handle_pre_vote_resp` | the carrier is instrumented (O4-7) |
-| 6 | carrier `handle_notification` (`ReplicationProgress`), before `update_progress` | the carrier is instrumented (O4-7) |
-| 7 | carrier `handle_local_io`, before `update_local_progress` | the carrier is instrumented (O4-7) |
-| 8 | carrier `handle_append_entries_request`, before `engine.handle_append_entries` | the carrier is instrumented (O4-7) |
+| ~~2~~ | ~~carrier `handle_tick_election`, before `engine.elect`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
+| ~~3~~ | ~~carrier `handle_tick_election`, before `engine.pre_elect`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
+| ~~4~~ | ~~carrier `handle_notification` (`VoteResponse`), before `engine.handle_vote_resp`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
+| ~~5~~ | ~~carrier `handle_notification` (`PreVoteResponse`), before `engine.handle_pre_vote_resp`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
+| ~~6~~ | ~~carrier `handle_notification` (`ReplicationProgress`), before `update_progress`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
+| ~~7~~ | ~~carrier `handle_local_io`, before `update_local_progress`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
+| ~~8~~ | ~~carrier `handle_append_entries_request`, before `engine.handle_append_entries`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
 | ~~9~~ | ~~`ghost_restart`, a resume: the crashed incarnation was the leader of its committed vote~~ | removed in O4-6 part 2: a `roles_ok` clause (a committed vote naming this node above term 0 is a leader's); term 0 outside the gate (K row 42) |
+| 10 | carrier `handle_notification` (`HigherVote`), after `update_vote` | the adoption is recorded (`LStepDown` on the refusal's `AppendResponse`), O4-7 part 2 |
+| 11 | `update_progress`, after `try_purge_log` | the purge is a view (O4-5) |
+| 12 | carrier `handle_state_machine_result` (`BuildSnapshotDone`), after `on_building_snapshot_done` | snapshots and purge (O4-5) |
 
 ## 10. Host rows added in O4
 
@@ -803,6 +827,7 @@ requires it. O4 ends with none.
 | K7 (gate) | `enable_leader_restore` is on (the default) | `ghost_restart` |
 | K row 42 | the restart: the rebuilt membership has this node as a voter (static voters, as boundary row 30); a resumed vote is not `initialize`'s term-0 ballot (§7) | `ghost_restart` |
 | boundary row 30 (second site) | static voters: a new leader's quorum set has a configuration that is the universe (as at `new_candidate`) | `become_leader`, after `new_leader` (startup's restore) |
+| S row 43 | with K8 (no log reversion), the conflict updater (a `&mut` handle Verus cannot follow) keeps the entry's id and matching; only the search bounds and inflight data move | `update_conflicting` |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

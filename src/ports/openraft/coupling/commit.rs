@@ -47,7 +47,7 @@ impl Engine {
 
     pub(crate) proof fn lemma_inv_of_leader(&self)
         requires self.inv(), self.leader is Some,
-        ensures Engine::of_leader(self.config, *self.leader.unwrap(), self.state, self.output).inv(),
+        ensures Engine::of_leader(self.config, *self.leader.unwrap(), self.state, self.output).inv(), self.candidate is None,
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         let e = Engine::of_leader(self.config, *self.leader.unwrap(), self.state, self.output);

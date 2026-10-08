@@ -247,6 +247,8 @@ where
     /// Update the clock acknowledged by `target` and return the time acknowledged by a quorum.
     pub(crate) fn update_clock(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, sending_time: InstantOf) -> Option<InstantOf>
         requires exists|i: int| 0 <= i < self.clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[i]) == *target,
+        ensures self.progress == old(self).progress, self.committed_vote == old(self).committed_vote, self.last_log_id == old(self).last_log_id, self.transfer_to == old(self).transfer_to,
+            old(self).wf() ==> self.wf(),   // [O4-7] only the clock progress moves
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }
         let leader_node_id = self.committed_vote.to_leader_node_id();
