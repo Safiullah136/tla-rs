@@ -329,7 +329,7 @@ impl FollowingHandler<'_>
     /// Install into the membership state the membership config carried by a snapshot.
     fn membership_install_snapshot(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, membership: StoredMembershipOf, snapshot_last_log_index: u64)
         requires membership.log_id == (*state.membership_state.committed).log_id ==> membership.membership == (*state.membership_state.committed).membership,
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.io_state == old(state).io_state,   // [O4-5] the membership and the server state only
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         crate::ports::openraft::shims::tracing::debug!("install membership from snapshot: {}", membership);
@@ -359,9 +359,10 @@ impl FollowingHandler<'_>
     ///   until the condition is satisfied (`RaftCore` receives a `Notification`).
     /// - Otherwise `None` if the snapshot will not be installed (e.g., if it is not newer than the
     ///   current state).
-    pub(crate) fn install_full_snapshot(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, snapshot: SmSnapshotOf) -> Option<Condition>
+    pub(crate) fn install_full_snapshot(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, snapshot: SmSnapshotOf) -> (r: Option<Condition>)
         requires
             state.wf(),
+            leader_vote.leader_id == state.vote.data.leader_id, state.vote.data.committed,   // [O4-5] the leader's vote is the (committed) vote
             // [B rows] the snapshot's last id is not beyond the installing leader's vote and lies above the local commit's index; the leader's vote is at least the accepted io's; the cursors do not go backwards; the same log id carries the same membership
             match snapshot.meta.last_log_id { None => true, Some(s) =>
                 <crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s.leader_id, &crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&leader_vote.leader_id)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
@@ -371,8 +372,16 @@ impl FollowingHandler<'_>
             state.accept_vote_ok(*leader_vote),
             snapshot.meta.last_membership.log_id == (*state.membership_state.committed).log_id ==> snapshot.meta.last_membership.membership == (*state.membership_state.committed).membership,
         ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+            r is None ==> *state == *old(state),   // [O4-5] declined
+            r is Some ==> (snapshot.meta.last_log_id is Some   // [O4-5] installed
+                && state.vote == old(state).vote
+                && state.snapshot_meta == snapshot.meta && state.purge_upto == snapshot.meta.last_log_id
+                && state.io_state.apply_progress.accepted == snapshot.meta.last_log_id
+                && state.io_state.cluster_committed == old(state).io_state.cluster_committed
+                && (crate::ports::openraft::coupling::purge::install_pre(*old(state), snapshot.meta.last_log_id.unwrap()) ==> crate::ports::openraft::coupling::purge::install_ids(old(state).log_ids, state.log_ids, snapshot.meta.last_log_id.unwrap()))   // [O4-5] the log ids
+                && state.io_state.log_progress.accepted == (if <Option<crate::ports::openraft::raft_state::IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(crate::ports::openraft::raft_state::IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: *leader_vote, log_id: Some(snapshot.meta.last_log_id.unwrap()) })), &old(state).io_state.log_progress.accepted) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: *leader_vote, log_id: Some(snapshot.meta.last_log_id.unwrap()) })) } else { old(state).io_state.log_progress.accepted })),
     {
-        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
+        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); crate::ports::openraft::coupling::quorum::lemma_clone_clid(); crate::ports::openraft::shims::verus_glue::lemma_clone_snap_meta(); }
         let meta = &snapshot.meta;
         crate::ports::openraft::shims::tracing::info!("install full snapshot, meta: {:?}", meta);
 
@@ -415,6 +424,13 @@ impl FollowingHandler<'_>
             );
         }
 
+        let ghost st0 = *state;   // [O4-5]
+        proof {   // [O4-5] the snapshot's id is above the commit, so above the purged id
+            if crate::ports::openraft::coupling::purge::install_pre(st0, snap_last_log_id) {
+                reveal(RaftState::wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_log_id_order_total(snap_last_log_id, snap_last_log_id);
+                crate::ports::openraft::coupling::purge::lemma_purged_below_snap(st0, snap_last_log_id);
+            }
+        }
         // 1. Truncate all logs if conflict.
         // 2. Install snapshot.
         // 3. Purge logs the snapshot covers.
@@ -449,6 +465,19 @@ impl FollowingHandler<'_>
         output.push_command(Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)));
 
         state.purge_upto = Some(snap_last_log_id.clone());
+        proof {   // [O4-5] the purge's premises: the state's invariant; the target held, or past the last id
+            if crate::ports::openraft::coupling::purge::install_pre(st0, snap_last_log_id) {
+                reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
+                crate::ports::openraft::coupling::view::lemma_at_view_beyond(st0.log_ids);
+                crate::ports::openraft::coupling::view::lemma_at_view_beyond(state.log_ids);
+                assert(state.log_ids.wf());
+                crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(state.vote.data.leader_id, true); crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+                assert(crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, crate::ports::openraft::raft_state::IOId::of_vote_spec(state.vote.data)));
+                assert(state.log_below_vote());
+                assert(state.cc_le());
+                assert(state.wf());
+            }
+        }
         LogHandler::purge_log(config, state, output);
 
         Some(Condition::Snapshot {

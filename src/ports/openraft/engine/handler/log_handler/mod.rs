@@ -49,6 +49,12 @@ impl<'x> LogHandler<'x>
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, *config == *old(config),
             (old(state).wf() && old(state).snap_in() && old(state).has_room()) ==> (state.log_ids == old(state).log_ids || (old(state).purge_upto matches Some(u) && crate::ports::openraft::coupling::view::purged_by(old(state).log_ids, state.log_ids, u))),   // [O4-5] a purge to the target, or nothing
             *state == (RaftState { log_ids: state.log_ids, ..*old(state) }),
+            (old(state).purge_upto matches Some(u) && ((u.index as int) > old(state).log_ids.last_index_view() || old(state).log_ids.last_spec() is None)
+                && (old(state).log_ids.purged matches Some(p) ==> <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&p, &u) == Some(core::cmp::Ordering::Less)))
+                ==> (state.log_ids.purged == old(state).purge_upto && state.log_ids.key_log_ids@.len() == 0),   // [O4-5] the install purge past the last id
+            (old(state).wf() && old(state).has_room() && (old(state).purge_upto matches Some(u) && old(state).log_ids.at_view(u.index as int) == Some(u)
+                && (old(state).log_ids.purged matches Some(p) ==> <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&p, &u) == Some(core::cmp::Ordering::Less))))
+                ==> crate::ports::openraft::coupling::view::purged_by(old(state).log_ids, state.log_ids, old(state).purge_upto.unwrap()),   // [O4-5] a held target above the purged id
     {
         let st = &mut *state;
         let purge_upto = st.purge_upto();
@@ -60,6 +66,7 @@ impl<'x> LogHandler<'x>
         );
 
         if purge_upto <= st.last_purged_log_id() {
+            proof { broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); if let (Some(u), Some(p)) = (st.purge_upto, st.log_ids.purged) { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(p, u); } }   // [O4-5]
             return;
         }
         proof { assert(purge_upto == match st.purge_upto { Some(x) => Some(&x), None => None }); }   // [O4-5]
@@ -76,6 +83,11 @@ impl<'x> LogHandler<'x>
                     assert(st0.log_ids.at_view(upto.index as int) == Some(upto));
                     crate::ports::openraft::coupling::view::lemma_at_view_beyond(st0.log_ids);
                 }
+            }
+            if st0.wf() && st0.has_room() && st0.log_ids.at_view(upto.index as int) == Some(upto) {   // a held target above the purged id
+                reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf); crate::ports::openraft::coupling::quorum::lemma_clone_clid();
+                crate::ports::openraft::coupling::view::lemma_at_view_beyond(st0.log_ids);
+                if let Some(p) = st0.log_ids.purged { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(p, upto); if upto.index == p.index { assert(st0.log_ids.at_view(p.index as int) == Some(p)); } }
             }
         }
         output.push_command(Command::PurgeLog { upto });

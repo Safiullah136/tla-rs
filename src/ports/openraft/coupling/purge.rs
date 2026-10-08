@@ -15,6 +15,20 @@ pub open spec fn built_snap_ok(st: RaftState, meta: Option<crate::ports::openraf
     match meta { Some(m) => match m.last_log_id { Some(x) => st.low_in(x), None => true }, None => true }
 }
 
+/// [O4-5] What the install's log-id reasoning starts from (the state's invariant parts, a well-formed snapshot id).
+pub open spec fn install_pre(st: RaftState, x: LogIdOf) -> bool {
+    &&& st.wf() && st.has_room()
+    &&& st.log_ids_agree() && st.log_mono() && st.gate_log() && st.commit_in()
+    &&& st.universe().finite()
+    &&& log_id_wf(st.universe(), Some(x)) && x.index >= 1
+}
+
+/// [O4-5] The install's log ids: purged up to the snapshot's id where the log holds it, else only that id remains.
+pub open spec fn install_ids(l0: LogIdList<CommittedLeaderIdOf>, l1: LogIdList<CommittedLeaderIdOf>, x: LogIdOf) -> bool {
+    ||| (l0.at_view(x.index as int) == Some(x) && purged_by(l0, l1, x))
+    ||| (l0.at_view(x.index as int) != Some(x) && l1.purged == Some(x) && l1.key_log_ids@.len() == 0)
+}
+
 /// The state with the purged log ids.
 pub open spec fn with_ids(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>) -> RaftState {
     RaftState { log_ids: l1, ..st }
@@ -46,6 +60,60 @@ pub proof fn lemma_leader_below(st: RaftState, u: LogIdOf, x: LogIdOf)
         assert(g[x.index - 1].term == enc(u_set, x.leader_id.term, x.leader_id.node_id));
         assert(g[u.index - 1].term == enc(u_set, u.leader_id.term, u.leader_id.node_id));
         if x.index < u.index { assert(g[x.index - 1].term <= g[u.index - 1].term); }
+    }
+}
+
+/// [O4-5] The purged id lies below a snapshot above the commit: it is at most the commit (the log's leaders do not
+/// decrease), and the snapshot's last id is above the commit at a greater index.
+pub proof fn lemma_purged_below_snap(st: RaftState, x: LogIdOf)
+    requires
+        st.log_ids.wf(),
+        st.log_ids_agree(), st.log_mono(), st.gate_log(), st.commit_in(),
+        st.universe().finite(),
+        log_id_wf(st.universe(), Some(x)), x.index >= 1,
+        <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(x), &st.io_state.apply_progress.accepted) == Some(core::cmp::Ordering::Greater),
+        st.io_state.apply_progress.accepted matches Some(c) ==> x.index > c.index,
+    ensures
+        st.log_ids.purged matches Some(p) ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&p, &x) == Some(core::cmp::Ordering::Less),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+    let us = st.universe();
+    let l = st.log_ids;
+    if let Some(p) = l.purged {
+        lemma_at_view_beyond(l);
+        assert(l.at_view(p.index as int) == Some(p));
+        assert(log_id_wf(us, Some(p))) by {
+            if p.index == 0 { assert(l.at_view(0) == Some(p)); }
+            else {
+                lemma_at_view_holds(l, p.index as int);
+                assert(l.holds_index(p.index as int) && l.leader_at(p.index as int) == p.leader_id);
+                assert(st.gs.log_g@[p.index - 1].term == enc(us, p.leader_id.term, p.leader_id.node_id));
+            }
+        }
+        // the snapshot's leader is at least the commit's, which is at least the purged id's
+        assert(enc(us, p.leader_id.term, p.leader_id.node_id) <= enc(us, x.leader_id.term, x.leader_id.node_id)) by {
+            crate::ports::openraft::shims::verus_glue::lemma_log_id_order(x, p);
+            if let Some(c) = st.io_state.apply_progress.accepted {
+                assert(st.lid_in(c));
+                crate::ports::openraft::shims::verus_glue::lemma_log_id_order(x, c);
+                lemma_enc_order(us, x.leader_id.term, x.leader_id.node_id, c.leader_id.term, c.leader_id.node_id);
+                lemma_enc_order(us, c.leader_id.term, c.leader_id.node_id, x.leader_id.term, x.leader_id.node_id);
+                if p.index == 0 {
+                    assert(p.leader_id.term == 0);
+                } else {
+                    if c.index >= 1 { lemma_at_view_holds(l, c.index as int); }
+                    lemma_leader_below(st, c, p);
+                }
+            } else {
+                assert(p.index == 0);
+                assert(p.leader_id.term == 0);
+            }
+        }
+        assert(x.index > p.index);
+        crate::ports::openraft::coupling::follow::lemma_lid_gt(us, x, p);
+        crate::ports::openraft::shims::verus_glue::lemma_log_id_order(p, x);
     }
 }
 

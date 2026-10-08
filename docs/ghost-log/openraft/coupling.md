@@ -829,6 +829,18 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   `try_commit_quorum_accepted` state that the log ids stay. Pending rows 11 and 12 are removed; no pending row is
   left. 924 verified.
 
+- **O4-5, third part (first step): the install's code contracts (2026-10-08).** Before the install is coupled, its
+  effect is stated. `install_full_snapshot` ensures: declined, nothing changes; installed, the snapshot's metadata,
+  the purge target and the local commit are the snapshot's last id `x`, the cluster commit stays, the accepted io is
+  the greater of the old one and the leader's at `x`, and (`install_ids`) the log ids are purged up to `x` where the
+  log held it, else only `x` remains. The purge's premises are proved: the purged id lies below `x` (it is at most
+  the commit, which `x` passes; `lemma_purged_below_snap`), so `purge_log` purges (a held target above the purged id,
+  or a target past the last id after the conflict's truncation; `LogIdList::purge` and `LogHandler::purge_log` state
+  both). `membership_install_snapshot` keeps the vote, the log ids and the io; the install requires the leader's vote
+  to be the (committed) vote. New trusted std spec: a derived `Clone` of snapshot metadata copies it
+  (`lemma_clone_snap_meta`). Spec: S11 (`../spec/openraft-spec.md`): a stale snapshot is refused with the
+  receiver's term. 925 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -874,6 +886,7 @@ requires it. O4 ends with none.
 | K7 (gate) | `enable_leader_restore` is on (the default) | `ghost_restart` |
 | K row 42 | the restart: the rebuilt membership has this node as a voter (static voters, as boundary row 30); a resumed vote is not `initialize`'s term-0 ballot (§7) | `ghost_restart` |
 | boundary row 30 (second site) | static voters: a new leader's quorum set has a configuration that is the universe (as at `new_candidate`) | `become_leader`, after `new_leader` (startup's restore) |
+| trusted std spec | a derived `Clone` of snapshot metadata copies every field (log ids are `Copy`; the stored membership's `Clone` is derived) | `shims/verus_glue.rs` (`lemma_clone_snap_meta`); `install_full_snapshot` |
 | K row 46 | a built snapshot holds applied entries: its last log id is at most the commit and this log's id at its index, or at most the purged index (`built_snap_ok`) | carrier `handle_state_machine_result` (`BuildSnapshotDone`); `on_building_snapshot_done` |
 | K row 44 | a `HigherVote` is well formed: from another node of the universe, its vote greater than this leader's and naming another node (the target's refusal, `reject_resp`) | carrier `handle_notification` (`HigherVote`) |
 | K row 45 | `refresh_server_state`: this node is a member of its membership (static voters), and its vote is not `initialize`'s term-0 committed vote (§7) | `refresh_server_state` |

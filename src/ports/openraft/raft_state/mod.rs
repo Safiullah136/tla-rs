@@ -506,6 +506,7 @@ impl RaftState
                 ((old(self).log_ids.purged matches Some(p) && upto.index <= p.index) ==> self.log_ids == old(self).log_ids)
                 && ((old(self).log_ids.at_view(upto.index as int) == Some(*upto) && !(old(self).log_ids.purged matches Some(p) && upto.index <= p.index))
                     ==> crate::ports::openraft::coupling::view::purged_by(old(self).log_ids, self.log_ids, *upto))),   // [O4-5]
+            ((upto.index as int) > old(self).log_ids.last_index_view() || old(self).log_ids.last_spec() is None) ==> (self.log_ids.purged == Some(*upto) && self.log_ids.key_log_ids@.len() == 0),   // [O4-5] past the last id
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); crate::ports::openraft::coupling::quorum::lemma_clone_clid(); }
         let ghost l0 = self.log_ids;   // [O4-5]

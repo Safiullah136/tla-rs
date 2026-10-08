@@ -283,7 +283,8 @@ where CLID: RaftCommittedLeaderId
             && (forall|j: int| #![trigger self.at_view(j)] j >= upto.index ==> self.at_view(j) == old(self).at_view(j))
             && (forall|j: int| #![trigger self.at_view(j)] j < upto.index ==> self.at_view(j) is None)
             && self.last_index_view() == old(self).last_index_view()),   // [O4-5] a purge to a held id
-            (old(self).wf() && old(self).last_index_view() < u64::MAX && (old(self).purged matches Some(p) && upto.index <= p.index)) ==> *self == *old(self),   // [O4-5] nothing below the purged id
+            (old(self).wf() && old(self).last_index_view() < u64::MAX && (old(self).purged matches Some(p) && upto.index <= p.index)) ==> *self == *old(self),
+            (crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && ((upto.index as int) > old(self).last_index_view() || old(self).last_spec() is None)) ==> (self.purged == Some(*upto) && self.key_log_ids@.len() == 0),   // [O4-5] past the last id   // [O4-5] nothing below the purged id
     {
         proof { reveal(LogIdList::wf); }
         let ghost pre = *self;   // [O4-5]

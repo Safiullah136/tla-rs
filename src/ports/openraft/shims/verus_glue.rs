@@ -609,6 +609,14 @@ pub proof fn o4_pending(row: int, b: bool)
 /// [O4-6] A finding row: a clause of a spec action's guard that the code does not establish, recorded where the proof
 /// needs it while a witness on upstream decides whether it is a defect (coupling.md §2.10, findings.md). Not a trusted
 /// assumption about the host: each use names the finding it stands for.
+/// [O4-5, trusted std spec] A derived `Clone` of snapshot metadata copies every field (the fields' clones are the
+/// identity: log ids are `Copy`, the stored membership's `Clone` is derived over `Arc`, maps and vectors).
+#[verifier::external_body]
+pub proof fn lemma_clone_snap_meta()
+    ensures clone_is_identity::<crate::ports::openraft::type_config::alias::SnapshotMetaOf>(),
+{
+}
+
 #[verifier::external_body]
 pub proof fn finding_row(name: int, b: bool)
     ensures b,
