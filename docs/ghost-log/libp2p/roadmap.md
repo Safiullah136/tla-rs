@@ -92,11 +92,18 @@ not turned up a defect in the survey or in the bug-link runs. What stands:
   Rerun after K7-2d with disjoint workloads ([evidence/k7-2d-perf.txt](evidence/k7-2d-perf.txt)): the four
   workloads as before, local disjoint lookups at 1.27× (2,196 vs 1,727 ms; P-K2 again), disjoint network
   lookups about 10% slower when no lookup stalls.
-- **Observation O-K1 (upstream, not diagnosed).** With disjoint paths, a lookup in the 30-node network workload
-  sometimes takes about 10 s, the per-peer timeout, where the others take tens of milliseconds. Over 10 runs:
-  upstream 10 such lookups in 7 runs, the fork 6 in 5 and 9 in 4, upstream with only KAD-10's correction 4 in 3.
-  None occurs with disjoint paths off. So the stall is the original's, not explained by KAD-10, and not
-  diagnosed.
+- **O-K1: KAD-10 in practice, a 10 s stall of disjoint lookups (diagnosed 2026-10-08).** With disjoint paths, a lookup
+  in the 30-node network workload sometimes takes about 10 s where the others take tens of milliseconds. Over 10 runs
+  that happened to 10 lookups in 7 runs on upstream, 6 in 5 and 9 in 4 on the fork, and 4 in 3 on upstream with
+  only the first cut's KAD-10 correction. It never happened with disjoint paths off. Instrumented
+  (`scripts/bench/libp2p-kad/perf/stall/`, [evidence/k7-2d-stall.txt](evidence/k7-2d-stall.txt)), every request of
+  a stalled lookup is answered. One reply reaches a peer whose owning path has finished: that path takes nothing,
+  and the outcome stays `Waiting`. Paths that reach the peer later wait for a request that is no longer out, until
+  the idle connection closes or the per-peer timeout expires (10 s either way). This is exactly the case gate KG38
+  excludes, and the verifier flagged it at failure-log #37. The first cut's correction records the outcome only
+  when a non-owning path takes it, so it misses the case where no path was waiting yet. Recording the outcome
+  whenever it is still `Waiting` (`kg38fix.diff`) removes the stall: 20 of 20 runs with no lookup over 1 s, and
+  upstream's suite passes.
 - **Not done, and why.**
   - Client/server mode: bringing `set_mode` into the verified API, plus a spec rule that a client answers
     no inbound request, which the handler enforces (KG20). It changes no theorem.

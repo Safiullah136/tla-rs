@@ -252,6 +252,14 @@ mean the defect is absent.
   only if the owning path takes it ([failure-log](failure-log.md) #37, [evidence/k7-2-f37-raw.txt](evidence/k7-2-f37-raw.txt));
   gate KG38. The verified iterator still matches the original step for step on the first cut's disjoint traces
   (`port-audit.md` §6), the KAD-10 traces included.
+- **Effect in practice (O-K1, 2026-10-08).** On an in-memory network of 30 nodes with disjoint paths, KAD-10
+  stalls a lookup for 10 s now and then. A reply reaches a peer whose owning path has finished, nobody records
+  the outcome, and paths that reach the peer later wait until the idle connection closes or the per-peer timeout
+  expires. Upstream had 10 stalled lookups in 7 of 10 runs. The first cut's correction (the outcome recorded when a
+  non-owning path takes it) leaves the case where no path was waiting yet: 4 stalls in 3 of 10 runs. Recording the
+  outcome whenever it is still `Waiting`, which is the spec's semantics and what KG38's axiom assumes, removes it:
+  0 stalls in 20 runs, and upstream's suite passes ([evidence/k7-2d-stall.txt](evidence/k7-2d-stall.txt),
+  `scripts/bench/libp2p-kad/perf/stall/kg38fix.diff`).
 
 ### Reproducing the logged findings
 
