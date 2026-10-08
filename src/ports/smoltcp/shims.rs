@@ -409,6 +409,12 @@ pub mod std_specs {
         ensures r == (if x >= 0 { x as int } else { -x }),
     ;
 
+    /// `leading_zeros` of a `usize` (64 bits): at most 64; at least 33 for a value up to 2^30, exactly 33
+    /// at 2^30 (the facts `Socket::new` / `reset` use; partial, and true).
+    pub assume_specification[ usize::leading_zeros ](x: usize) -> (r: u32)
+        ensures r <= 64, x <= 0x4000_0000 ==> r >= 33, x == 0x4000_0000 ==> r == 33,
+    ;
+
     /// `div_ceil`: the quotient rounded up.
     pub assume_specification[ u32::div_ceil ](x: u32, rhs: u32) -> (r: u32)
         requires rhs > 0,

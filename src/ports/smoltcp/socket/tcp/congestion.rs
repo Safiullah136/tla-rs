@@ -78,7 +78,7 @@ pub trait Controller { // [port, NT5] `pub(super)` widened: Verus rejects defaul
 
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub(super) enum AnyController {
+pub enum AnyController { // [port, NT5] `pub(super)` widened so that its invariant can be an open specification
     None(no_control::NoControl),
 
     Reno(reno::Reno),
@@ -133,7 +133,7 @@ impl AnyController {
 
 // [port, NT2] What `&dyn Controller` dispatched: one method per controller method, by `match`.
 impl AnyController {
-    pub closed spec fn inv(&self) -> bool {
+    pub open spec fn inv(&self) -> bool {
         match self {
             AnyController::None(c) => c.inv(),
             AnyController::Reno(c) => c.inv(),

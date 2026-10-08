@@ -168,7 +168,40 @@ socket's caller (`process`, through `write_unallocated`) has to establish from i
   ordering by `micros`. Verus does not check a spec impl against a derived impl, so this one is
   trusted. It is the obvious one for a one-field struct.
 
-## 5.6 N2: the expected rewrites still to apply
+### 5.6 Ledger, part 5 (2026-10-08): the socket's invariant, constructor, setters, accessors
+
+`tcp.rs` with the congestion modules: 104 items verified, 0 errors.
+
+**The invariant.** `Socket::wf` (closed) conjoins:
+- the buffers' `wf` and their 1 GiB bound;
+- the assembler's `wf`;
+- the RTT estimator's, timer's and congestion controller's invariants;
+- `remote_win_shift <= 15`;
+- the configured durations' bound and every stored instant in range;
+- `MIN_REMOTE_MSS <= remote_mss <= u16::MAX`;
+- a hop limit that is not `Some(0)`.
+
+`spec_state` exposes the state.
+
+**Verified.** `new`, `reset`, and the setters and accessors: `set_tsval_generator`,
+`timestamp_enabled`, `set_congestion_control`, `congestion_control`, `timeout`, `ack_delay`,
+`min_rto`, `initial_rto`, `nagle_enabled`, `pause_synack`, `set_timeout`, `set_ack_delay`,
+`set_min_rto`, `set_initial_rto`, `set_nagle_enabled`, `keep_alive`, `set_keep_alive`,
+`hop_limit`, `set_hop_limit`, `listen_endpoint`, `local_endpoint`, `remote_endpoint`, `state`.
+
+**Application contracts** (NG-config):
+- both buffers at most 1 GiB (the original panics on a larger receive buffer; failure-log #3 for the
+  transmit buffer);
+- configured durations at most 2^60 µs (#2);
+- no hop limit of 0 (the original panics).
+
+**Edits.**
+- One `proof` line in `new`: `1 << 30 == 2^30` by bit-vector.
+- NT5: `AnyController` widened from `pub(super)` to `pub`, so that its invariant is an open
+  specification the socket can use.
+- T7: `usize::leading_zeros`, a partial and true specification.
+
+## 5.7 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
 - NT1 for `TcpTimestampGenerator`;

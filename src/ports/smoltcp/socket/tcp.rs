@@ -737,16 +737,48 @@ const DEFAULT_MSS: usize = 536;
 /// timestamps) so that every segment carries some payload.
 const MIN_REMOTE_MSS: usize = 48;
 
+// [N2] What every socket method preserves: the parts' own invariants and the bounds the exec
+// obligations need. It grows as N2 brings more of the socket in (port-audit.md §5).
+impl<'a> Socket<'a> {
+    pub closed spec fn spec_state(&self) -> State {
+        self.state
+    }
+
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.rx_buffer.wf() && self.tx_buffer.wf()
+        &&& self.rx_buffer.spec_capacity() <= 0x4000_0000
+        &&& self.tx_buffer.spec_capacity() <= 0x4000_0000
+        &&& self.assembler.wf()
+        &&& self.rtte.inv() && self.timer.inv() && self.congestion_controller.inv()
+        &&& self.remote_win_shift <= 15
+        &&& opt_duration_ok(self.timeout) && opt_duration_ok(self.keep_alive) && opt_duration_ok(self.ack_delay)
+        &&& self.remote_last_ts matches Some(t) ==> instant_ok(t)
+        &&& instant_ok(self.challenge_ack_timer)
+        &&& self.ack_delay_timer matches AckDelayTimer::Waiting(t) ==> instant_ok(t)
+        &&& MIN_REMOTE_MSS <= self.remote_mss <= u16::MAX
+        &&& self.hop_limit != Some(0u8)
+    }
+}
+
 impl<'a> Socket<'a> {
     #[allow(unused_comparisons)] // small usize platforms always pass rx_capacity check
     /// Create a socket using the given buffers.
-    #[verifier::external_body] // [N2 R1]
-    pub fn new<T>(rx_buffer: T, tx_buffer: T) -> Socket<'a>
+    pub fn new<T>(rx_buffer: T, tx_buffer: T) -> (r: Socket<'a>)
     where
         T: Into<SocketBuffer<'a>>,
+        // [N2] The buffers the application hands in are well-formed and at most 1 GiB: the original
+        // panics on a larger receive buffer; a transmit buffer beyond 2 GiB overflows the sequence
+        // arithmetic (failure-log.md #3), so the same bound is the application's contract (NG-config).
+        requires call_requires(T::into, (rx_buffer,)), call_requires(T::into, (tx_buffer,)),
+            forall|b: SocketBuffer<'a>| #[trigger] call_ensures(T::into, (rx_buffer,), b)
+                ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
+            forall|b: SocketBuffer<'a>| #[trigger] call_ensures(T::into, (tx_buffer,), b)
+                ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
+        ensures r.wf(), r.spec_state() == State::Closed,
     {
         let (rx_buffer, tx_buffer) = (rx_buffer.into(), tx_buffer.into());
         let rx_capacity = rx_buffer.capacity();
+        proof { assert(1usize << 30usize == 0x4000_0000) by (bit_vector); } // [N2] the bound the check below compares with
 
         // From RFC 1323:
         // [...] the above constraints imply that 2 * the max window size must be less
@@ -804,13 +836,14 @@ impl<'a> Socket<'a> {
     }
 
     /// Enable or disable TCP Timestamp.
-    #[verifier::external_body] // [N2 R1]
-    pub fn set_tsval_generator(&mut self, generator: Option<TcpTimestampGenerator>) {
+    pub fn set_tsval_generator(&mut self, generator: Option<TcpTimestampGenerator>)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
         self.tsval_generator = generator;
     }
 
     /// Return whether TCP Timestamp is enabled.
-    #[verifier::external_body] // [N2 R1]
     pub fn timestamp_enabled(&self) -> bool {
         self.tsval_generator.is_some()
     }
@@ -835,8 +868,10 @@ impl<'a> Socket<'a> {
     /// * Kernel-mode code on desktop processors usually avoids FPU operations to reduce the penalty of saving and restoring FPU registers.
     ///
     /// In all these cases, `CongestionControl::Reno` is a better choice of congestion control algorithm.
-    #[verifier::external_body] // [N2 R1]
-    pub fn set_congestion_control(&mut self, congestion_control: CongestionControl) {
+    pub fn set_congestion_control(&mut self, congestion_control: CongestionControl)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
         use congestion::*;
 
         self.congestion_controller = match congestion_control {
@@ -849,7 +884,6 @@ impl<'a> Socket<'a> {
     }
 
     /// Return the current congestion control algorithm.
-    #[verifier::external_body] // [N2 R1]
     pub fn congestion_control(&self) -> CongestionControl {
         use congestion::*;
 
@@ -902,7 +936,6 @@ impl<'a> Socket<'a> {
     /// Return the timeout duration.
     ///
     /// See also the [set_timeout](#method.set_timeout) method.
-    #[verifier::external_body] // [N2 R1]
     pub fn timeout(&self) -> Option<Duration> {
         self.timeout
     }
@@ -910,7 +943,6 @@ impl<'a> Socket<'a> {
     /// Return the ACK delay duration.
     ///
     /// See also the [set_ack_delay](#method.set_ack_delay) method.
-    #[verifier::external_body] // [N2 R1]
     pub fn ack_delay(&self) -> Option<Duration> {
         self.ack_delay
     }
@@ -918,23 +950,24 @@ impl<'a> Socket<'a> {
     /// Return the minimum retransmission timeout.
     ///
     /// See also the [set_min_rto](#method.set_min_rto) method.
-    #[verifier::external_body] // [N2 R1]
-    pub fn min_rto(&self) -> Duration {
+    pub fn min_rto(&self) -> Duration
+        requires self.wf(), // [N2]
+    {
         Duration::from_millis(self.rtte.min_rto as u64)
     }
 
     /// Return the retransmission timeout used before the first RTT measurement.
     ///
     /// See also the [set_initial_rto](#method.set_initial_rto) method.
-    #[verifier::external_body] // [N2 R1]
-    pub fn initial_rto(&self) -> Duration {
+    pub fn initial_rto(&self) -> Duration
+        requires self.wf(), // [N2]
+    {
         Duration::from_millis(self.rtte.initial_rto as u64)
     }
 
     /// Return whether Nagle's Algorithm is enabled.
     ///
     /// See also the [set_nagle_enabled](#method.set_nagle_enabled) method.
-    #[verifier::external_body] // [N2 R1]
     pub fn nagle_enabled(&self) -> bool {
         self.nagle
     }
@@ -944,8 +977,10 @@ impl<'a> Socket<'a> {
     /// When this flag is set, the socket will get stuck in `SynReceived` state without sending
     /// any SYN|ACK packets back, until this flag is unset. This is useful for certain niche TCP
     /// proxy usecases.
-    #[verifier::external_body] // [N2 R1]
-    pub fn pause_synack(&mut self, pause: bool) {
+    pub fn pause_synack(&mut self, pause: bool)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
         self.synack_paused = pause;
     }
 
@@ -989,16 +1024,20 @@ impl<'a> Socket<'a> {
     ///     endpoint exceeds the specified duration between any two packets it sends;
     ///   * After enabling [keep-alive](#method.set_keep_alive), the remote endpoint exceeds
     ///     the specified duration between any two packets it sends.
-    #[verifier::external_body] // [N2 R1]
-    pub fn set_timeout(&mut self, duration: Option<Duration>) {
+    pub fn set_timeout(&mut self, duration: Option<Duration>)
+        requires old(self).wf(), opt_duration_ok(duration), // [N2, NG-config] failure-log.md #2
+        ensures self.wf(),
+    {
         self.timeout = duration
     }
 
     /// Set the ACK delay duration.
     ///
     /// By default, the ACK delay is set to 10ms.
-    #[verifier::external_body] // [N2 R1]
-    pub fn set_ack_delay(&mut self, duration: Option<Duration>) {
+    pub fn set_ack_delay(&mut self, duration: Option<Duration>)
+        requires old(self).wf(), opt_duration_ok(duration), // [N2, NG-config] failure-log.md #2
+        ensures self.wf(),
+    {
         self.ack_delay = duration
     }
 
@@ -1018,8 +1057,10 @@ impl<'a> Socket<'a> {
     /// The value is clamped to 1ms..=60s, and is preserved across [listen](#method.listen) and
     /// [connect](#method.connect). Raising it takes effect immediately.
     /// Lowering it takes effect at the next RTT measurement.
-    #[verifier::external_body] // [N2 R1]
-    pub fn set_min_rto(&mut self, duration: Duration) {
+    pub fn set_min_rto(&mut self, duration: Duration)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
         self.rtte.min_rto = rto_millis(duration);
         self.rtte.rto = self.rtte.rto.max(self.rtte.min_rto);
     }
@@ -1033,8 +1074,10 @@ impl<'a> Socket<'a> {
     /// [connect](#method.connect), so the usual place to call it is right after [new](#method.new).
     /// On a connected socket it takes effect only while no RTT measurement has been made and the
     /// retransmit timer has not backed off.
-    #[verifier::external_body] // [N2 R1]
-    pub fn set_initial_rto(&mut self, duration: Duration) {
+    pub fn set_initial_rto(&mut self, duration: Duration)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
         let initial_rto = rto_millis(duration);
         if !self.rtte.have_measurement && self.rtte.rto == self.rtte.initial_rto {
             self.rtte.rto = initial_rto;
@@ -1054,15 +1097,16 @@ impl<'a> Socket<'a> {
     /// It ensures better network utilization by preventing sending many very small packets,
     /// at the cost of increased latency in some situations, particularly when the remote peer
     /// has ACK delay enabled.
-    #[verifier::external_body] // [N2 R1]
-    pub fn set_nagle_enabled(&mut self, enabled: bool) {
+    pub fn set_nagle_enabled(&mut self, enabled: bool)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
         self.nagle = enabled
     }
 
     /// Return the keep-alive interval.
     ///
     /// See also the [set_keep_alive](#method.set_keep_alive) method.
-    #[verifier::external_body] // [N2 R1]
     pub fn keep_alive(&self) -> Option<Duration> {
         self.keep_alive
     }
@@ -1079,8 +1123,10 @@ impl<'a> Socket<'a> {
     ///
     /// The keep-alive functionality together with the timeout functionality allows to react
     /// to these error conditions.
-    #[verifier::external_body] // [N2 R1]
-    pub fn set_keep_alive(&mut self, interval: Option<Duration>) {
+    pub fn set_keep_alive(&mut self, interval: Option<Duration>)
+        requires old(self).wf(), opt_duration_ok(interval), // [N2, NG-config] failure-log.md #2
+        ensures self.wf(),
+    {
         self.keep_alive = interval;
         if self.keep_alive.is_some() {
             // If the connection is idle and we've just set the option, it would not take effect
@@ -1092,7 +1138,6 @@ impl<'a> Socket<'a> {
     /// Return the time-to-live (IPv4) or hop limit (IPv6) value used in outgoing packets.
     ///
     /// See also the [set_hop_limit](#method.set_hop_limit) method
-    #[verifier::external_body] // [N2 R1]
     pub fn hop_limit(&self) -> Option<u8> {
         self.hop_limit
     }
@@ -1108,8 +1153,10 @@ impl<'a> Socket<'a> {
     ///
     /// [IANA recommended]: https://www.iana.org/assignments/ip-parameters/ip-parameters.xhtml
     /// [RFC 1122 § 3.2.1.7]: https://tools.ietf.org/html/rfc1122#section-3.2.1.7
-    #[verifier::external_body] // [N2 R1]
-    pub fn set_hop_limit(&mut self, hop_limit: Option<u8>) {
+    pub fn set_hop_limit(&mut self, hop_limit: Option<u8>)
+        requires old(self).wf(), hop_limit != Some(0u8), // [N2] the original panics on a hop limit of 0
+        ensures self.wf(),
+    {
         // A host MUST NOT send a datagram with a hop limit value of 0
         if let Some(0) = hop_limit {
             panic!("the time-to-live value of a packet must not be zero")
@@ -1120,34 +1167,32 @@ impl<'a> Socket<'a> {
 
     /// Return the listen endpoint
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn listen_endpoint(&self) -> IpListenEndpoint {
         self.listen_endpoint
     }
 
     /// Return the local endpoint, or None if not connected.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn local_endpoint(&self) -> Option<IpEndpoint> {
         Some(self.tuple?.local)
     }
 
     /// Return the remote endpoint, or None if not connected.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn remote_endpoint(&self) -> Option<IpEndpoint> {
         Some(self.tuple?.remote)
     }
 
     /// Return the connection state, in terms of the TCP state machine.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn state(&self) -> State {
         self.state
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn reset(&mut self) {
+    fn reset(&mut self)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(), self.spec_state() == State::Closed,
+    {
         let rx_cap_log2 =
             mem::size_of::<usize>() * 8 - self.rx_buffer.capacity().leading_zeros() as usize;
 
