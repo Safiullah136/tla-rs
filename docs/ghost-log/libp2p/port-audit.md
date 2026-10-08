@@ -435,3 +435,41 @@ encodings, `from_bytes` on valid, mutated and arbitrary bytes, equality and orde
 (3,343): no mismatch. The deviations it shows are the ones listed in §3.2: `Display` of `U256` and `PeerId` prints
 hex, and `with_p2p` appends to an address ending with another peer's `/p2p` where the crate refuses (1,657 cases).
 None reaches the fork, which links the real crates; they bound what the in-repo shims' trusted contracts rest on.
+
+## 7. Evaluation (K8)
+
+**K8-1 (2026-10-08): a real network.** rust-libp2p's own `ipfs-kad` example, built from upstream and from the fork
+(the verified port, at 9c090104), joins the public IPFS DHT, whose servers are mostly go-libp2p-kad-dht nodes. Each
+run does `get-peers` (a lookup of a random peer id) and `put-pk-record` (a record PUT with quorum 3)
+(`scripts/bench/libp2p-kad/real/ipfs_kad.sh`, [evidence/k8-ipfs-dht.txt](evidence/k8-ipfs-dht.txt)). Both succeed in
+5 of 5 runs on both trees: every lookup returns 20 closest peers, every PUT reaches its quorum. Wall times are 2–12 s
+on both, a spread the live network sets. The example runs under the default configuration, which includes automatic
+bootstrap (in the gate since K7-1).
+
+**K8-2 (2026-10-08): interoperability with go-libp2p-kad-dht.** Three go-libp2p-kad-dht v0.42.2 servers (go-libp2p
+v0.50.0) and one rust-libp2p node on localhost, under a private protocol name. The Go side accepts any value in
+namespace `v` (`scripts/bench/libp2p-kad/interop/`, [evidence/k8-interop-go.txt](evidence/k8-interop-go.txt)). Per
+run, the Rust node:
+- looks up a random id and finds the three Go servers;
+- reads the record a Go node stored;
+- stores its own record (quorum 1);
+- announces itself as a provider;
+- finds the Go node's provider record.
+
+The Go side then reads the Rust record, looks for the Rust provider and finds the Rust peer. Upstream and the fork give
+the same results in all 12 runs (3 runs × 2 address settings × 2 trees):
+
+| Operation | Upstream | Fork |
+|---|---|---|
+| Rust lookup finds the Go servers | 6/6 | 6/6 |
+| Rust reads the Go record / Go reads the Rust record | 6/6 / 6/6 | 6/6 / 6/6 |
+| Rust finds the Go provider | 6/6 | 6/6 |
+| Go finds the Rust provider: Rust without an external address / with one | 0/3 / 3/3 | 0/3 / 3/3 |
+| Go finds the Rust peer | 6/6 | 6/6 |
+
+Observation I-1 (interoperability, not a defect of the verified code). `start_providing` announces the node's
+external addresses, and without a confirmed external address it announces none. go-libp2p-kad-dht drops a provider
+record without addresses (`handlers.go`, "no valid addresses for provider"), yet the Rust node reports
+`StartProviding(Ok)`: ADD_PROVIDER has no response, so it cannot know. The spec allows any announced address set
+(failure-log #25), so the proof says nothing here. Upstream behaves the same. An application must confirm an
+external address (identify, AutoNAT) before providing. No public issue was found under the obvious searches.
