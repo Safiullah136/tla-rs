@@ -256,9 +256,12 @@ impl PutRecordJob {
         T: RecordStore,
         requires old(self).wf(), clock_reading(now), // [port, K2] contract
         ensures self.wf(),
-            // [port, K3-7] contract: the records it removed from the store, each because its snapshot copy had expired
+            // [port, K3-7] contract: the records it removed from the store, [fix, KAD-04] each because the record stored
+            // under the key had expired
             store.providers_view() == old(store).providers_view(), store.owner_rank() == old(store).owner_rank(),
             exists|rm: Seq<Record>| #[trigger] job_removed(old(store).records_view(), store.records_view(), rm, now),
+            // [fix, KAD-04] a record it hands out is still the stored one
+            r matches Poll::Ready(rec) ==> still_stored(store.records_view(), rec),
     {
         if self.inner.check_ready(cx, now) {
             // [port, K2, T3] `self.next_publish.is_some_and(|t_pub| now >= t_pub)` -> the same as a `match`
@@ -309,10 +312,28 @@ impl PutRecordJob {
                     store.providers_view() == old(store).providers_view(), store.owner_rank() == old(store).owner_rank(),
                     job_removed(old(store).records_view(), store.records_view(), rm, now),
             {
+                // [fix, KAD-04] The job acts on the record stored now, not on its snapshot copy (upstream removed the key
+                // when the copy had expired, and handed out the copy otherwise). Case A: the key is removed only if the
+                // record stored under it has expired too; a record stored after the snapshot stays. Case D: the copy is
+                // handed out for publication only if it is still the stored record; one replaced or removed after the
+                // snapshot is not published again.
                 if r.is_expired(now) {
-                    store.remove(&r.key);
-                    proof { assert(rm.push(r).drop_last() =~= rm); rm = rm.push(r); }
-                } else {
+                    let expired_now = match store.get(&r.key) {
+                        Some(cur) => crate::ports::kad::shims::std_specs::cow_record_ref(&cur).is_expired(now),
+                        None => false,
+                    };
+                    if expired_now {
+                        store.remove(&r.key);
+                        proof {
+                            assert(rm.push(r).drop_last() =~= rm);
+                            assert(rm.push(r).take(rm.len() as int) =~= rm);
+                            assert forall|i: int| 0 <= i < rm.len() implies #[trigger] rm.push(r).take(i) == rm.take(i) by {
+                                assert(rm.push(r).take(i) =~= rm.take(i));
+                            }
+                            rm = rm.push(r);
+                        }
+                    }
+                } else if is_still_stored(store, &r) {
                     return Poll::Ready(r);
                 }
             }
@@ -341,12 +362,14 @@ impl AddProviderJob {
     /// [port, K2] The job's interval is bounded and positive.
     pub(crate) closed spec fn wf(&self) -> bool { self.inner.wf() }
 
-    /// [port, K3-7] The snapshot the job holds: copies of the node's own provider records, which never expire.
+    /// [port, K3-7] The snapshot the job holds: copies of the node's own provider records, which never expire; [fix,
+    /// KAD-04] their provider is the node, `owner`.
     #[verifier::prophetic]
-    pub(crate) closed spec fn own_snapshot(&self) -> bool {
+    pub(crate) closed spec fn own_snapshot(&self, owner: crate::protocol::Kademlia::types::PeerId) -> bool {
         match self.inner.state {
             PeriodicJobState::Running(it) => forall|i: int| 0 <= i < it.remaining().len()
-                ==> (#[trigger] it.remaining()[i]).expires is None,
+                ==> (#[trigger] it.remaining()[i]).expires is None
+                    && crate::ports::kad::view::peer_rank(it.remaining()[i].provider) == owner,
             PeriodicJobState::Waiting(..) => true,
         }
     }
@@ -355,7 +378,7 @@ impl AddProviderJob {
     pub(crate) fn new(interval: Duration) -> (r: Self)
         requires // [port, K2] contract
             crate::ports::kad::shims::web_time::bounded_dur(interval), dur_ticks(interval) > 0,
-        ensures r.wf(), r.own_snapshot(), // [port, K3-7]
+        ensures r.wf(), forall|o: crate::protocol::Kademlia::types::PeerId| #[trigger] r.own_snapshot(o), // [port, K3-7]
     {
         let now = Instant::now();
         Self {
@@ -399,15 +422,18 @@ impl AddProviderJob {
     where
         T: RecordStore,
         requires old(self).wf(), clock_reading(now), // [port, K2] contract
-            old(self).own_snapshot(), // [port, K3-7] the node's own provider records never expire (`own_ok`)
+            old(self).own_snapshot(old(store).owner_rank()), // [port, K3-7] the node's own provider records never expire (`own_ok`)
             forall|k: crate::protocol::Kademlia::types::Key| #[trigger] old(store).providers_view().contains_key((k, old(store).owner_rank()))
                 ==> old(store).providers_view()[(k, old(store).owner_rank())].expires is None,
         ensures self.wf(),
             // [port, K3-7] contract: no snapshot copy expires, so the store stays; a copy handed back never expires
-            self.own_snapshot(),
+            self.own_snapshot(store.owner_rank()),
             store.records_view() == old(store).records_view(), store.providers_view() == old(store).providers_view(),
             store.owner_rank() == old(store).owner_rank(),
             r matches Poll::Ready(p) ==> p.expires is None,
+            // [fix, KAD-04] a copy it hands out is for a key the node still provides
+            r matches Poll::Ready(p) ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(p.key),
+                store.owner_rank())),
     {
         if self.inner.check_ready(cx, now) {
             // [port, K3-7, T9-call] `store.provided().map(|r| r.into_owned()).collect::<Vec<_>>()` -> `provided_owned_k3`
@@ -415,7 +441,8 @@ impl AddProviderJob {
             let collected: Vec<ProviderRecord> = provided_owned_k3(store);
             let records = collected.into_iter();
             proof {
-                assert forall|i: int| 0 <= i < records.remaining().len() implies (#[trigger] records.remaining()[i]).expires is None by {
+                assert forall|i: int| 0 <= i < records.remaining().len() implies (#[trigger] records.remaining()[i]).expires is None
+                    && crate::ports::kad::view::peer_rank(records.remaining()[i].provider) == store.owner_rank() by {
                     assert(records.remaining()[i] == collected@[i]);
                 }
             }
@@ -429,13 +456,16 @@ impl AddProviderJob {
             while let Some(r) = keys.next()
                 invariant pre.wf(), clock_reading(now), // [port, K2] loop invariant
                     // [port, K3-7]
-                    forall|i: int| 0 <= i < (*keys).remaining().len() ==> (#[trigger] (*keys).remaining()[i]).expires is None,
+                    forall|i: int| 0 <= i < (*keys).remaining().len() ==> (#[trigger] (*keys).remaining()[i]).expires is None
+                        && crate::ports::kad::view::peer_rank((*keys).remaining()[i].provider) == store.owner_rank(),
                     store.records_view() == old(store).records_view(), store.providers_view() == old(store).providers_view(),
                     store.owner_rank() == old(store).owner_rank(),
             {
                 if r.is_expired(now) {
                     store.remove_provider(&r.key, &r.provider)
-                } else {
+                } else if provides_k3(store, &r.provider, &r.key) {
+                    // [fix, KAD-04] case B: a copy is handed out only while the node still provides the key (a key the
+                    // application stopped providing after the snapshot is not republished; upstream handed out the copy)
                     return Poll::Ready(r);
                 }
             }
@@ -451,42 +481,86 @@ impl AddProviderJob {
     }
 }
 
-/// [port, K3-7] Gate of a code violation (KG31, KAD-04 case A; failure-log #32): when a record job removes the key of a
-/// snapshot copy `copy` it found expired at `now`, the record the (spec's) store `st` holds under that key has expired too.
-/// The code tests the copy, not the store: a record stored under the key after the snapshot (a new `put_record`, an
-/// inbound PUT) is removed while it is live.
-pub proof fn axiom_job_removes_expired(copy: Record,
-    st: Map<crate::protocol::Kademlia::types::Key, crate::protocol::Kademlia::types::Record>, now: Instant)
-    requires crate::ports::kad::record::expired_at(copy.expires, now),
-        st.contains_key(crate::ports::kad::view::key_view(copy.key)),
-    ensures !crate::protocol::Kademlia::types::live(st[crate::ports::kad::view::key_view(copy.key)].expires,
-        crate::ports::kad::view::time_of(now)),
-{ admit(); }
+/// [fix, KAD-15] Whether the node `local` still provides `key`: its own provider record for the key is in the store.
+/// An announcement (ADD_PROVIDER) goes out only then; [fix, KAD-04] the provider job republishes a key only then. [T3] `store.providers(key).iter().any(|p| p.provider == *local)`
+/// as a loop.
+pub(crate) fn provides_k3<TStore: RecordStore>(store: &TStore, local: &PeerId, key: &record::Key) -> (r: bool)
+    ensures r ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(*key), crate::ports::kad::view::peer_rank(*local))),
+{
+    let providers = store.providers(key);
+    let mut i: usize = 0;
+    while i < providers.len()
+        invariant
+            i <= providers@.len(),
+            forall|j: int| 0 <= j < providers@.len() ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(*key),
+                crate::ports::kad::view::peer_rank((#[trigger] providers@[j]).provider))),
+        decreases providers@.len() - i,
+    {
+        if providers[i].provider == *local {
+            proof {
+                broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective;
+                assert(providers@[i as int].provider == *local);
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 
-/// [port, K3-7] Gate of a code violation (KG32, KAD-04 case B; failure-log #33): the key of a provider record a provider
-/// job hands out is still provided by the node (`providers_view` holds the node's record under it). The code hands out
-/// the snapshot copy: a key the application stopped providing after the snapshot is announced again.
-pub proof fn axiom_job_provider_current(p: ProviderRecord,
-    pv: Map<(crate::protocol::Kademlia::types::Key, crate::protocol::Kademlia::types::PeerId), ProviderRecord>,
-    owner: crate::protocol::Kademlia::types::PeerId)
-    ensures pv.contains_key((crate::ports::kad::view::key_view(p.key), owner)),
-{ admit(); }
-
-/// [port, K3-7] Gate of a code violation (KG33, KAD-04 case D; failure-log #34): a record a record job hands out is the
-/// record stored under its key, with a deadline no later (`query_record_source`, with the stored record's provenance
-/// `g`). The code hands out the snapshot copy: a record replaced or removed after the snapshot is published again.
-pub proof fn axiom_job_record_current(r: Record, v: crate::protocol::Kademlia::node::Node,
-    g: Map<crate::protocol::Kademlia::types::Key, (Option<nat>, nat)>)
-    ensures crate::protocol::Kademlia::node::query_record_source(v,
-        crate::ports::kad::view::record_view(r, g[crate::ports::kad::view::key_view(r.key)])),
-{ admit(); }
-
-/// [port, K3-7] A job's removals: the store `n` is `o` without the keys of the snapshot copies `rm`, each of which had
-/// expired at `now`.
+/// [port, K3-7] A job's removals: the store `n` is `o` without the keys of the snapshot copies `rm`; [fix, KAD-04] the
+/// record stored under each key, when its turn came, had expired at `now`.
 pub(crate) open spec fn job_removed(o: Map<crate::protocol::Kademlia::types::Key, Record>,
     n: Map<crate::protocol::Kademlia::types::Key, Record>, rm: Seq<Record>, now: Instant) -> bool {
     &&& n == remove_recs(o, rm)
-    &&& forall|i: int| 0 <= i < rm.len() ==> crate::ports::kad::record::expired_at((#[trigger] rm[i]).expires, now)
+    &&& forall|i: int| 0 <= i < rm.len() ==> removed_expired(remove_recs(o, #[trigger] rm.take(i)), rm[i], now)
+}
+
+/// [fix, KAD-04] The record `st` holds under `copy`'s key, if any, has expired at `now`.
+pub(crate) open spec fn removed_expired(st: Map<crate::protocol::Kademlia::types::Key, Record>, copy: Record, now: Instant) -> bool {
+    st.contains_key(crate::ports::kad::view::key_view(copy.key))
+        ==> crate::ports::kad::record::expired_at(st[crate::ports::kad::view::key_view(copy.key)].expires, now)
+}
+
+/// [fix, KAD-04] Snapshot copy `copy` is still the record `m` stores under its key: the same key, value and publisher,
+/// with a deadline no later than the stored one's (the spec's `query_record_source`, its first case).
+pub(crate) open spec fn still_stored(m: Map<crate::protocol::Kademlia::types::Key, Record>, copy: Record) -> bool {
+    let k = crate::ports::kad::view::key_view(copy.key);
+    &&& m.contains_key(k) && m[k].key@ == copy.key@ && m[k].value@ == copy.value@ && m[k].publisher == copy.publisher
+    &&& crate::protocol::Kademlia::types::no_later(crate::ports::kad::view::deadline_view(copy.expires),
+            crate::ports::kad::view::deadline_view(m[k].expires))
+}
+
+/// [fix, KAD-04] Whether `copy` is still the stored record (`still_stored`).
+fn is_still_stored<T: RecordStore>(store: &T, copy: &Record) -> (r: bool)
+    ensures r ==> still_stored(store.records_view(), *copy),
+{
+    match store.get(&copy.key) {
+        Some(c) => {
+            let cur = crate::ports::kad::shims::std_specs::cow_record_ref(&c);
+            let same_key = record::key_eq(&cur.key, &copy.key);
+            let same_value = cur.value == copy.value;
+            let same_publisher = cur.publisher == copy.publisher;
+            let no_later = match (copy.expires, cur.expires) {
+                (_, None) => true,
+                (None, Some(_)) => false,
+                (Some(a), Some(b)) => a <= b,
+            };
+            proof {
+                broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective,
+                    crate::ports::kad::view::axiom_ticks_nonneg;
+                let k = crate::ports::kad::view::key_view(copy.key);
+                let m = store.records_view();
+                assert(*cur == m[k]);
+                if same_value { assert(cur.value@ == copy.value@); }
+                if same_publisher { assert(cur.publisher == copy.publisher); }
+                if no_later { assert(crate::protocol::Kademlia::types::no_later(crate::ports::kad::view::deadline_view(copy.expires),
+                    crate::ports::kad::view::deadline_view(cur.expires))); }
+            }
+            same_key && same_value && same_publisher && no_later
+        }
+        None => false,
+    }
 }
 
 /// [port, K3-7] `o` without the keys of `rm`, removed in order.
@@ -502,6 +576,8 @@ pub(crate) open spec fn remove_recs(o: Map<crate::protocol::Kademlia::types::Key
 #[verifier::external_body]
 fn provided_owned_k3<T: RecordStore>(store: &T) -> (r: Vec<ProviderRecord>)
     ensures
+        // [fix, KAD-04] the provider of each is the owner (KG5: what `provided` documents)
+        forall|i: int| 0 <= i < r@.len() ==> crate::ports::kad::view::peer_rank((#[trigger] r@[i]).provider) == store.owner_rank(),
         forall|i: int| 0 <= i < r@.len() ==> store.providers_view().contains_key(
                 (crate::ports::kad::view::key_view((#[trigger] r@[i]).key), store.owner_rank()))
             && store.providers_view()[(crate::ports::kad::view::key_view(r@[i].key), store.owner_rank())] == r@[i],
@@ -598,5 +674,60 @@ mod tests {
         }
 
         quickcheck(prop as fn(_))
+    }
+
+    // [fix, KAD-04] regression tests: the jobs act on the store's current entries, not on their snapshot copies.
+    // Each takes a snapshot, changes the store, then polls the job.
+    fn snapshot_case() -> (PeerId, Instant, record::Key, MemoryStore) {
+        let local = PeerId::random();
+        (local, Instant::now(), record::Key::new(&b"snapshot"), MemoryStore::new(local))
+    }
+
+    // case A: an expired copy does not remove the record stored under the key after the snapshot
+    #[test]
+    fn record_job_keeps_a_record_stored_after_the_snapshot() {
+        let (local, now, key, mut store) = snapshot_case();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut old = Record::new(key.clone(), vec![1]);
+        old.expires = Some(now);
+        store.put(old).unwrap();
+        let snapshot = store.records().map(|r| r.into_owned()).collect::<Vec<_>>();
+        let mut job = PutRecordJob::new(local, Duration::from_secs(60), None, None);
+        job.inner.state = PeriodicJobState::Running(snapshot.into_iter());
+        let mut fresh = Record::new(key.clone(), vec![2]);
+        fresh.expires = Some(now + Duration::from_secs(60));
+        store.put(fresh).unwrap();
+        let _ = job.poll(&mut cx, &mut store, now);
+        assert!(store.get(&key).is_some(), "case A: the record stored after the snapshot stays");
+    }
+
+    // case D: a live copy replaced after the snapshot is not handed out for publication
+    #[test]
+    fn record_job_does_not_publish_a_replaced_record() {
+        let (local, now, key, mut store) = snapshot_case();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut old = Record::new(key.clone(), vec![1]);
+        old.expires = Some(now + Duration::from_secs(60));
+        store.put(old).unwrap();
+        let snapshot = store.records().map(|r| r.into_owned()).collect::<Vec<_>>();
+        let mut job = PutRecordJob::new(local, Duration::from_secs(60), None, None);
+        job.inner.state = PeriodicJobState::Running(snapshot.into_iter());
+        let mut newer = Record::new(key.clone(), vec![2]);
+        newer.expires = Some(now + Duration::from_secs(60));
+        store.put(newer).unwrap();
+        assert!(job.poll(&mut cx, &mut store, now).is_pending(), "case D: the replaced copy is not published");
+    }
+
+    // case B: a provider copy of a key the node stopped providing after the snapshot is not handed out
+    #[test]
+    fn provider_job_does_not_republish_a_stopped_key() {
+        let (local, now, key, mut store) = snapshot_case();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        store.add_provider(ProviderRecord::new(key.clone(), local, vec![])).unwrap();
+        let snapshot = store.provided().map(|r| r.into_owned()).collect::<Vec<_>>();
+        let mut job = AddProviderJob::new(Duration::from_secs(60));
+        job.inner.state = PeriodicJobState::Running(snapshot.into_iter());
+        store.remove_provider(&key, &local);
+        assert!(job.poll(&mut cx, &mut store, now).is_pending(), "case B: the stopped key is not republished");
     }
 }

@@ -1,0 +1,41 @@
+# Fix KAD-04 cases A, B, D (KG31, KG32, KG33), branch libp2p-kad-fixes, 2026-10-08 (on top of the tier-1 fixes, KAD-18, KAD-15)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list): jobs::axiom_job_removes_expired, axiom_job_provider_current,
+## axiom_job_record_current deleted
+verification results:: 747 verified, 0 errors (partial verification with `--verify-*`)
+automatically chosen triggers: none
+new trusted: record::key_eq (`a == b` on keys compares their bytes, the derived Eq, T9-call); provided_owned_k3's
+contract now also states that each record's provider is the store's owner (what `provided` documents, KG5)
+## upstream kad suite on the fork of the fixed port (with the new regression tests)
+test jobs::tests::record_job_keeps_a_record_stored_after_the_snapshot ... ok
+test jobs::tests::record_job_does_not_publish_a_replaced_record ... ok
+test jobs::tests::provider_job_does_not_republish_a_stopped_key ... ok
+test result: ok. 84 passed; 0 failed (lib: upstream's 73 + 11 regression tests)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression tests on unmodified upstream 4c083786 (tests added, nothing else): all three fail
+test jobs::tests::record_job_keeps_a_record_stored_after_the_snapshot ... FAILED   (case A: the record stored after the snapshot stays)
+test jobs::tests::record_job_does_not_publish_a_replaced_record ... FAILED   (case D: the replaced copy is not published)
+test jobs::tests::provider_job_does_not_republish_a_stopped_key ... FAILED   (case B: the stopped key is not republished)
+## the first cut's witnesses (records_jobs.rs, --records), upstream vs the fork of the fixed port
+< RECORD_JOB stale_expired_snapshot: replacement_survives=false emitted=false
+> RECORD_JOB stale_expired_snapshot: replacement_survives=true emitted=false           (case A)
+< PROVIDER_JOB stopped_after_snapshot: emitted=true; not_remote_revocation
+> PROVIDER_JOB stopped_after_snapshot: emitted=false; not_remote_revocation            (case B)
+unchanged: PROVIDER_JOB stale_expired_snapshot: replacement_survives=false   (the provider half of case A: an own
+  provider record that expires, which the behaviour never stores, `own_ok`; outside the gate and the fix)
+unchanged: PROVIDER_JOB replaced_addresses: stale_emitted=true   (case C, never ruled a violation: out of scope)
+(every other line as after KAD-15)
+## case D's witness (stale_republish/run.sh), upstream vs the fork of the fixed port
+upstream: STALE_REPUBLISH replaced=true: ... x_store_values_after=["new"] first_put_per_key_old_value=11 first_put_per_key_new_value=0
+fork:     STALE_REPUBLISH replaced=true: ... x_store_values_after=["new"] first_put_per_key_old_value=9 first_put_per_key_new_value=2
+(the control, replaced=false, is the same on both. On the fork the job no longer publishes the snapshot copy left
+ after the replacement. The old values still seen come from the 10 publications the run started before the
+ replacement, while the store held them: the spec's `StartQuery(Put)` is checked when a publication starts. Which
+ keys' first PUT carries the new value (from `put_record`'s own publication) depends on timing.)
+## lifecycle differential (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-15)

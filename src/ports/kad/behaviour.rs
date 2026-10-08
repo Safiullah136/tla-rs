@@ -315,7 +315,7 @@ impl<TStore: RecordStore> Behaviour<TStore> {
     /// provider records (which never expire, `own_ok`).
     #[verifier::prophetic]
     pub closed spec fn jobs_ok(&self) -> bool {
-        &&& self.add_provider_job matches Some(j) ==> j.wf() && j.own_snapshot()
+        &&& self.add_provider_job matches Some(j) ==> j.wf() && j.own_snapshot(self.store.owner_rank())
         &&& self.put_record_job matches Some(j) ==> j.wf()
     }
 }
@@ -863,33 +863,6 @@ pub(crate) proof fn lemma_put_phase_fixed(pool: QueryPool, meta: Map<spec::Query
     pool.lemma_wf_ids();
     pool.lemma_at(q);
     pool.pool()[q].lemma_cands_lookup();
-}
-
-/// [fix, KAD-15] Whether the node `local` still provides `key`: its own provider record for the key is in the store.
-/// An announcement (ADD_PROVIDER) goes out only then. [T3] `store.providers(key).iter().any(|p| p.provider == *local)`
-/// as a loop.
-fn provides_k3<TStore: RecordStore>(store: &TStore, local: &PeerId, key: &record::Key) -> (r: bool)
-    ensures r ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(*key), peer_rank(*local))),
-{
-    let providers = store.providers(key);
-    let mut i: usize = 0;
-    while i < providers.len()
-        invariant
-            i <= providers@.len(),
-            forall|j: int| 0 <= j < providers@.len() ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(*key),
-                peer_rank((#[trigger] providers@[j]).provider))),
-        decreases providers@.len() - i,
-    {
-        if providers[i].provider == *local {
-            proof {
-                broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective;
-                assert(providers@[i as int].provider == *local);
-            }
-            return true;
-        }
-        i += 1;
-    }
-    false
 }
 
 /// [port, K3] `put_record`'s publication (`StartQuery(Put, None)`): the record stored with deadline `d0` (`PublishLocal`)
@@ -1684,7 +1657,9 @@ proof fn lemma_job_expires(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry
     requires
         gl::log_inv(c, id, log), gl::fully_closed(log), gl::replay(id, log).store == store_view(st, g),
         crate::ports::kad::view::time_of(tnow) == now,
-        forall|i: int| 0 <= i < rm.len() ==> crate::ports::kad::record::expired_at((#[trigger] rm[i]).expires, tnow),
+        // [fix, KAD-04] the record stored under each key, when its turn came, had expired
+        forall|i: int| 0 <= i < rm.len() ==> crate::ports::kad::jobs::removed_expired(
+            crate::ports::kad::jobs::remove_recs(st, #[trigger] rm.take(i)), rm[i], tnow),
     ensures
         gl::log_inv(c, id, l), gl::fully_closed(l),
         gl::replay(id, l) == (snode::Node { store: store_view(crate::ports::kad::jobs::remove_recs(st, rm), g), ..gl::replay(id, log) }),
@@ -1694,14 +1669,22 @@ proof fn lemma_job_expires(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry
         assert(store_view(crate::ports::kad::jobs::remove_recs(st, rm), g) == store_view(st, g));
         log
     } else {
+        assert forall|i: int| 0 <= i < rm.drop_last().len() implies crate::ports::kad::jobs::removed_expired(
+            crate::ports::kad::jobs::remove_recs(st, #[trigger] rm.drop_last().take(i)), rm.drop_last()[i], tnow) by {
+            assert(rm.drop_last().take(i) =~= rm.take(i));
+            assert(crate::ports::kad::jobs::removed_expired(crate::ports::kad::jobs::remove_recs(st, rm.take(i)), rm[i], tnow));
+        }
         let l1 = lemma_job_expires(c, id, log, now, st, g, rm.drop_last(), tnow);
         let st1 = crate::ports::kad::jobs::remove_recs(st, rm.drop_last());
         let k = crate::ports::kad::view::key_view(rm.last().key);
         let v1 = gl::replay(id, l1);
         if st1.contains_key(k) {
-            // `Expire`'s guard: the record stored under the key now has expired. The job found its snapshot copy
-            // expired; the record stored now may have replaced it (KAD-04 case A, failure-log #32): gate KG31
-            crate::ports::kad::jobs::axiom_job_removes_expired(rm.last(), v1.store, tnow);
+            // `Expire`'s guard: the record stored under the key now has expired ([fix, KAD-04] the job checks it; it
+            // tested its snapshot copy before, KG31)
+            assert(rm.take(rm.len() - 1) =~= rm.drop_last());
+            assert(crate::ports::kad::jobs::removed_expired(st1, rm[rm.len() - 1], tnow));
+            broadcast use crate::ports::kad::view::axiom_ticks_nonneg;
+            assert(v1.store[k] == record_view(st1[k], g[k]));
             assert(!spec::live(v1.store[k].expires, now));
             let fs = seq![gl::Field::Store(v1.store.remove(k))];
             assert(gl::apply_sets(v1, fs) == (snode::Node { store: v1.store.remove(k), ..v1 })) by {
@@ -1716,6 +1699,18 @@ proof fn lemma_job_expires(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry
             l1
         }
     }
+}
+
+/// [fix, KAD-04] A snapshot copy that is still the stored record (`still_stored`) is a record the node may publish.
+proof fn lemma_still_stored(st: Map<spec::Key, Record>, g: Map<spec::Key, (Option<nat>, nat)>, r: Record)
+    requires crate::ports::kad::jobs::still_stored(st, r),
+    ensures snode::query_record_source(snode::Node { store: store_view(st, g), ..arbitrary() },
+        record_view(r, g[crate::ports::kad::view::key_view(r.key)])),
+{
+    let k = crate::ports::kad::view::key_view(r.key);
+    let sv = store_view(st, g);
+    assert(sv.contains_key(k) && sv[k] == record_view(st[k], g[k]));
+    assert(record_view(r, g[k]) == (spec::Record { expires: record_view(r, g[k]).expires, ..sv[k] }));
 }
 
 /// [port, K3-4b] A response arm pushes an application event (`OutboundQueryProgressed`) for query `qid` of pool `p0`: a
@@ -6554,17 +6549,14 @@ where
             for i in 0..num
                 invariant_except_break num <= jobs_query_capacity, // [port, K3-7]
                 invariant // [port, K3-7]
-                    self.inv(), self.add_provider_job is None, job.wf(), job.own_snapshot(),
+                    self.inv(), self.add_provider_job is None, job.wf(), job.own_snapshot(self.store.owner_rank()),
                     crate::ports::kad::shims::web_time::clock_reading(now), self.gnow@ == crate::ports::kad::view::time_of(now),
             {
                 let ghost b1 = *self; // [port, K3-7, I]
                 proof { reveal(own_ok); }
                 if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
-                    proof {
-                        Self::lemma_store_frame(b1, *self); // [port, K3-7] the store's views stay
-                        // the key is still provided: KG32 (KAD-04 case B, failure-log #33)
-                        crate::ports::kad::jobs::axiom_job_provider_current(r, self.store.providers_view(), self.gid());
-                    }
+                    proof { Self::lemma_store_frame(b1, *self); } // [port, K3-7] the store's views stay
+                    // [fix, KAD-04] case B: the job hands out a copy only while the node still provides the key (KG32 before)
                     self.start_add_provider(r.key, AddProviderContext::Republish)
                 } else {
                     proof { Self::lemma_store_frame(b1, *self); } // [port, K3-7]
@@ -6587,8 +6579,11 @@ where
                 let ghost b1 = *self; // [port, K3-7, I]
                 if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
                     self.log_job_removals(Ghost(b1), Ghost(now)); // [port, K3-7, I] the snapshot copies it removed: `Expire`
-                    // [port, K3-7] the record is the stored one: KG33 (KAD-04 case D, failure-log #34)
-                    proof { crate::ports::kad::jobs::axiom_job_record_current(r, self.node_view(), self.grec@); }
+                    // [port, K3-7] the record is the stored one ([fix, KAD-04] case D: the job checks it; KG33 before)
+                    proof {
+                        lemma_still_stored(self.store.records_view(), self.grec@, r);
+                        assert(self.node_view().store =~= store_view(self.store.records_view(), self.grec@));
+                    }
                     let context =
                         if r.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
                             PutRecordContext::Republish
@@ -6646,10 +6641,11 @@ where
     #[verifier::spinoff_prover] // [port, K3-7] a separate solver
     fn start_add_provider(&mut self, key: record::Key, context: AddProviderContext)
         requires old(self).inv(),
-            // [port, K3-7] the node provides the key (the job's call site: KG32, KAD-04 case B)
+            // [port, K3-7] the node provides the key (the job's call site: [fix, KAD-04] the job checks it; KG32 before)
             old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(key), old(self).gid())),
         ensures self.inv(), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job,
             self.put_record_job == old(self).put_record_job,
+            self.store.owner_rank() == old(self).store.owner_rank(), // [fix, KAD-04]
     {
         self.catch_up(); // [port, K3-7, I]
         let ghost log1 = self.glog@;
@@ -6854,7 +6850,7 @@ where
                         // announcing). The publication itself runs to its end as before.
                         let sends = match &query.info {
                             QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { .. }, .. } =>
-                                provides_k3(&self.store, self.kbuckets.local_key().preimage(), key),
+                                crate::ports::kad::jobs::provides_k3(&self.store, self.kbuckets.local_key().preimage(), key),
                             _ => true,
                         };
                         if !sends {

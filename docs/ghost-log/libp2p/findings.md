@@ -152,6 +152,9 @@ mean the defect is absent.
   snapshot copy is published with the old value: all 11 keys' first PUT carries `old` although X's store holds
   `new` for all of them. (The test keeps the silent peer out of X's table with `BucketInserts::Manual`, so that it
   does not join the publications' lookups.)
+- **Fixed and proved, cases A, B, D (branch `libp2p-kad-fixes`, 2026-10-08).** The jobs act on the stored entries,
+  KG31–KG33's axioms are gone, and three regression tests that fail on upstream pass ([fixes.md](fixes.md) §4,
+  [evidence/fix-kad04.txt](evidence/fix-kad04.txt)). Case C stays out of scope.
 
 ### KAD-05 — Wire TTL conversion loses finite lifetime information
 

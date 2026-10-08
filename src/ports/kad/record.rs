@@ -58,6 +58,14 @@ pub broadcast proof fn axiom_key_view_injective(a: Key, b: Key)
     ensures #[trigger] crate::ports::kad::view::key_view(a) == #[trigger] crate::ports::kad::view::key_view(b) ==> a == b,
 { admit(); }
 
+/// [fix, KAD-04, T9-call] `a == b` for keys: the derived `Eq` compares the bytes (as `axiom_key_key_model` trusts).
+#[verifier::external_body]
+pub fn key_eq(a: &Key, b: &Key) -> (r: bool)
+    ensures r == (a@ == b@),
+{
+    a == b
+}
+
 impl Clone for Key { // [port, K3, T9-derive]
     #[verifier::external_body]
     fn clone(&self) -> (r: Self)

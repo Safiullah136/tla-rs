@@ -59,7 +59,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-05 (KG25) | 60397a2a | `protocol.rs` `record_to_proto`: the seconds left are rounded up and saturate at `u32::MAX` (1 site); a regression test | `transport::axiom_encoded_with_lifetime` (a timing assumption) becomes `lemma_encoded_with_lifetime`; `proto_ttl`, the trusted description of what `record_to_proto` writes, follows the code; `lemma_proto_ttl_le` reproved; new trusted facts: a second is a positive number of ticks (`view::axiom_ticks_per_sec_pos`, KG3) and `Duration::subsec_nanos` is below a second (std) | [fix-kad05.txt](evidence/fix-kad05.txt) |
 | KAD-16 (KG29) | 4b65347b | `behaviour.rs`: the `GetProvidersRes` arm makes only the reply's closer peers lookup candidates; the providers' addresses are still filed in the query (`discovered_k3` takes how many leading peers are candidates; the other arms pass all); a regression test | KG29's half of `transport::axiom_response_gate` deleted; `log_response` / `lemma_response` take the closer peers as the peers learnt, as for the other replies, and the providers' subset proof is gone | [fix-kad16.txt](evidence/fix-kad16.txt) |
 | KAD-18 (KG30) | 93ab5798 | `behaviour.rs`: the `GetRecordRes` arm learns the reply first and records and reports its record (or caching candidate) only if the query took the reply, with the statistics from before it; the `GetProvidersRes` arm reports providers only if taken; `Query::on_success_collected` and `discovered_k3` return whether the query took the reply (`ClosestDisjointPeersIter::awaits` for disjoint paths); a regression test | `transport::axiom_late_reply_gate` deleted; `reports_output` holds only for a reply the query takes, so the branch for a reply it does not take needs no axiom | [fix-kad18.txt](evidence/fix-kad18.txt) |
-| KAD-15 (KG26) | (this commit) | `behaviour.rs` `poll`: an ADD_PROVIDER is handed to the handler only if the node's own provider record for the key is stored (`provides_k3`); a regression test | `stop_providing`'s `requires` and the invariant `providing_ok` (with its two carry-over lemmas) deleted; the announcement's "the node provides the key" comes from the check (`lemma_provides`); `log_sent` / `lemma_sent` take whether the announcement is sent | [fix-kad15.txt](evidence/fix-kad15.txt) |
+| KAD-15 (KG26) | 44728162 | `behaviour.rs` `poll`: an ADD_PROVIDER is handed to the handler only if the node's own provider record for the key is stored (`provides_k3`); a regression test | `stop_providing`'s `requires` and the invariant `providing_ok` (with its two carry-over lemmas) deleted; the announcement's "the node provides the key" comes from the check (`lemma_provides`); `log_sent` / `lemma_sent` take whether the announcement is sent | [fix-kad15.txt](evidence/fix-kad15.txt) |
+| KAD-04 A/B/D (KG31–KG33) | (this commit) | `jobs.rs`: the record job removes a key only if the record stored under it has expired too (A), and hands out a copy only if it is still the stored record (D, `is_still_stored`); the provider job hands out a copy only while the node still provides the key (B, `provides_k3`); three regression tests | the three job axioms deleted; `job_removed` states that the stored record had expired when its key was removed, and `lemma_job_expires` proves `Expire`'s guard from it; `lemma_still_stored` proves `query_record_source`; `own_snapshot` records that the copies are the node's; new trusted: `record::key_eq`, and `provided_owned_k3` states the owner as provider | [fix-kad04.txt](evidence/fix-kad04.txt) |
 
 ## 4. How each fix was made
 
@@ -505,3 +506,68 @@ The spec is unchanged. Result: 748 items, 0 errors, no automatically chosen trig
   control, without `stop_providing`, still announces.
 - The first cut's witnesses and the lifecycle differential are the same as after KAD-18. The first cut's
   `PROVIDER_JOB stopped_after_snapshot` line (KAD-04 B) is unchanged: it observes the maintenance job's emission.
+
+### KAD-04 cases A, B, D (KG31–KG33): the maintenance jobs act on stale snapshots
+
+**The bug.** Both periodic jobs take a snapshot of the store when they start a run and then work through it, one
+record per poll, over many polls. Between polls the application or a peer may change the store. The jobs act on the
+snapshot copies:
+- *A.* The record job removes a key when its copy has expired, even if a fresh record has since been stored under
+  that key. The fresh record is lost.
+- *D.* The record job hands out a live copy for publication, even if the record has since been replaced or removed.
+  The old value is pushed back into the network, where the closest peers store it.
+- *B.* The provider job hands out a copy for republication, even if the application has stopped providing the key.
+
+Case C (a provider's addresses replaced after the snapshot) was never ruled a violation and stays out of scope.
+
+**The code** (`jobs.rs`, the loops of `PutRecordJob::poll` and `AddProviderJob::poll`):
+
+```rust
+// PutRecordJob: before   if r.is_expired(now) { store.remove(&r.key); } else { return Poll::Ready(r); }
+//               after:
+if r.is_expired(now) {
+    let expired_now = match store.get(&r.key) { Some(cur) => cur.is_expired(now), None => false };
+    if expired_now { store.remove(&r.key); }                     // A
+} else if is_still_stored(store, &r) {                            // D
+    return Poll::Ready(r);
+}
+
+// AddProviderJob: before   else { return Poll::Ready(r); }
+//                 after    else if provides_k3(store, &r.provider, &r.key) { return Poll::Ready(r); }   // B
+```
+
+`is_still_stored` reads the stored record under the copy's key and compares key, value and publisher, and checks
+that the copy's deadline is no later than the stored one's. That is the spec's condition for publishing a stored
+record (`query_record_source`): when publishing its own records, the job may give a record without a deadline the
+TTL's deadline, which is earlier. `provides_k3` is KAD-15's check, moved to `jobs.rs`. A copy that fails a check is
+skipped, and the job goes on with the next one, as it does after removing an expired one.
+
+**The proof.** The gates were three axioms, one per case, each saying that the copy is as good as the stored entry.
+All three are deleted:
+1. *A.* `job_removed`, the record job's contract for its removals, now says that the record stored under each key
+   had expired when its key was removed (formerly: the copy had). `lemma_job_expires`, which logs one `Expire` per
+   removal, proves `Expire`'s guard from that.
+2. *D.* `poll` ensures that a record it hands out is still stored (`still_stored`), and `lemma_still_stored` turns
+   that into `query_record_source`, the precondition of `start_put_record`.
+3. *B.* `poll` ensures that a copy it hands out is for a key whose own provider record is stored, the precondition
+   of `start_add_provider`. That needs the copy's provider to be the node: `own_snapshot` now records it, from
+   `provided_owned_k3`.
+
+Two small trusted facts are new. `record::key_eq` compares two keys (the derived `Eq` compares the bytes; vstd has no
+specification for it), as `PeerId`'s equality is trusted. `provided_owned_k3`'s contract, a trusted forward for
+`store.provided()`, now also states that each record's provider is the store's owner, which is what `provided` is
+documented to yield. The spec is unchanged. Result: 747 items, 0 errors, no automatically chosen triggers. The KG31,
+KG32 and KG33 rows are gone.
+
+**The checks.**
+- Three regression tests in the port's `jobs` tests, one per case, built like the first cut's witness: take a
+  snapshot, change the store, poll the job. On unmodified upstream all three fail. On the fixed port they pass.
+- Upstream's suite passes with the eleven regression tests (84 + 4).
+- The first cut's witnesses: `RECORD_JOB stale_expired_snapshot` now prints `replacement_survives=true` (A) and
+  `PROVIDER_JOB stopped_after_snapshot` prints `emitted=false` (B). Two lines stay: case C's, out of scope, and the
+  provider half of case A, an own provider record that expires, which the behaviour never stores.
+- Case D's witness (`stale_republish`): upstream's 11 first PUTs all carry the old value; on the fork, 9 do and 2
+  carry the new one. The snapshot copy left after the replacement is no longer published. The old values still seen
+  come from the 10 publications the run started before the replacement, while the store held the old values; the
+  spec checks a publication when it starts.
+- The lifecycle differential is the same as after KAD-15.
