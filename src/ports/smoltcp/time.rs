@@ -267,6 +267,17 @@ pub struct Duration {
     pub micros: u64, // [port, NT5] public so that specifications can name it
 }
 
+// [N2, T7] `Duration`'s derived `Ord` orders by its one field. Verus does not check a `*SpecImpl`
+// against a derived impl, so this states (trusted) what the derive does; `.min()` / `.max()` rely on it.
+impl vstd::std_specs::cmp::OrdSpecImpl for Duration {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Duration) -> core::cmp::Ordering {
+        if self.micros < other.micros { core::cmp::Ordering::Less }
+        else if self.micros == other.micros { core::cmp::Ordering::Equal }
+        else { core::cmp::Ordering::Greater }
+    }
+}
+
 impl Duration {
     pub exec const ZERO: Duration ensures Self::ZERO.micros == 0 { Duration::from_micros(0) } // [port, T3]
     /// The longest possible duration we can encode.

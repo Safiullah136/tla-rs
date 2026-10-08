@@ -405,6 +405,16 @@ pub mod std_specs {
         ensures r == (if x >= 0 { x as int } else { -x }),
     ;
 
+    pub assume_specification[ i32::unsigned_abs ](x: i32) -> (r: u32)
+        ensures r == (if x >= 0 { x as int } else { -x }),
+    ;
+
+    /// `div_ceil`: the quotient rounded up.
+    pub assume_specification[ u32::div_ceil ](x: u32, rhs: u32) -> (r: u32)
+        requires rhs > 0,
+        ensures r == (x as int + rhs - 1) / (rhs as int),
+    ;
+
     /// `cmp::min`: the first argument unless the second is smaller.
     pub assume_specification<T: core::cmp::Ord>[ core::cmp::min::<T> ](v1: T, v2: T) -> (r: T)
         ensures T::obeys_cmp_spec() ==> r == (if v2.cmp_spec(&v1) == core::cmp::Ordering::Less { v2 } else { v1 }),

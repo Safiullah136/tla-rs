@@ -148,7 +148,27 @@ socket's caller (`process`, through `write_unallocated`) has to establish from i
 | `congestion/no_control.rs` | `verus!`, verified |
 | `socket/tcp.rs` | `verus!`, 11 T8 closures around `Display` / `Error` / `fmt::Write` impls. T3: `ACK_DELAY_DEFAULT` and `CLOSE_DELAY` as `exec const`s. Every function `[N2 R1]` |
 
-## 5.5 N2: the expected rewrites still to apply
+### 5.5 Ledger, part 4 (2026-10-08): `RttEstimator`, `Timer`
+
+`tcp.rs` with `time` and the std specifications: 118 items verified, 0 errors.
+- **Bounds.** The exec obligations rest on spec bounds stated next to the RTO constants:
+  - `now_ok`: the host's clock is in [0, 2^62] µs (NG-clock);
+  - `duration_ok`: a configured duration is at most 2^60 µs (NG-config);
+  - `instant_ok`: every stored instant is in range;
+  - one axiom, `axiom_rtt_sample_bounded` (failure-log.md #1).
+- **`RttEstimator`** (closed `inv`: `srtt` and `rttvar` at most 2^29 − 1, RTOs at most 60 s,
+  `rto_count < 3`, a sampled timestamp in range) is verified: `default`, `reset`,
+  `retransmission_timeout`, `smoothed_rtt`, `sample`, `on_send`, `on_ack`, `on_rto`,
+  `on_retransmit`, and `rto_millis`. T3: in `on_ack` the sample is bound to a `let` so the axiom can
+  name it.
+- **`Timer`** (`inv`: its instants in range, a probe delay at most 60 s) is verified: all 17
+  functions. The two `interval.map(|interval| timestamp + interval)` closures get a contract
+  (`requires`/`ensures`, added lines).
+- **T7.** `i32::unsigned_abs`, `u32::div_ceil`. `Duration`'s derived `Ord` gets an `OrdSpecImpl`
+  ordering by `micros`. Verus does not check a spec impl against a derived impl, so this one is
+  trusted. It is the obvious one for a one-field struct.
+
+## 5.6 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
 - NT1 for `TcpTimestampGenerator`;

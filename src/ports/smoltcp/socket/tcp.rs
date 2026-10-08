@@ -185,6 +185,31 @@ impl fmt::Display for State {
 
 verus! { // [port, T8]
 
+// [N2] The bounds the exec obligations rest on (roadmap §5):
+// - NG-clock: the host's clock `cx.now()` is in [0, 2^62] microseconds (146,000 years);
+// - NG-config: a duration the application configures is at most 2^60 microseconds (36,500 years);
+// - every instant the socket stores is then at most `NOW_MAX + 2 * DUR_MAX`, far from `i64::MAX`.
+pub open spec fn now_max() -> int { 0x4000_0000_0000_0000 }
+pub open spec fn dur_max() -> int { 0x1000_0000_0000_0000 }
+pub open spec fn instant_ok(t: Instant) -> bool { 0 <= t.micros <= now_max() + 2 * dur_max() }
+pub open spec fn now_ok(t: Instant) -> bool { 0 <= t.micros <= now_max() }
+pub open spec fn duration_ok(d: Duration) -> bool { d.micros <= dur_max() }
+pub open spec fn opt_duration_ok(d: Option<Duration>) -> bool { d matches Some(x) ==> duration_ok(x) }
+
+/// [N2] The largest RTT sample the estimator's `u32` arithmetic takes without overflow:
+/// `srtt * 7 + sample` must fit, so `8 * 2^29 = 2^32`.
+pub const RTT_SAMPLE_MAX: u32 = 0x1FFF_FFFF;
+
+/// [N2, NG-clock] An RTT sample (the time from a segment's first transmission to its
+/// acknowledgment, in milliseconds, truncated to `u32`) is at most `RTT_SAMPLE_MAX` (6.2 days). An
+/// unretransmitted segment is acknowledged within an RTO (at most 60 s) unless the host stops
+/// polling; a longer stall overflows `RttEstimator::sample` (failure-log.md #1).
+#[verifier::external_body]
+pub proof fn axiom_rtt_sample_bounded(sample: u32)
+    ensures sample <= RTT_SAMPLE_MAX,
+{
+}
+
 /// RFC 6298: (2.1) Until a round-trip time (RTT) measurement has been made for a
 /// segment sent between the sender and receiver, the sender SHOULD
 /// set RTO <- 1 second,
@@ -206,8 +231,9 @@ const RTTE_MIN_RTO: u16 = 1000;
 const RTTE_MAX_RTO: u16 = 60_000;
 
 /// Convert a user-supplied RTO to milliseconds, clamped to a usable range.
-#[verifier::external_body] // [N2 R1]
-fn rto_millis(duration: Duration) -> u16 {
+fn rto_millis(duration: Duration) -> (r: u16)
+    ensures 1 <= r <= RTTE_MAX_RTO, // [N2]
+{
     duration.total_millis().clamp(1, RTTE_MAX_RTO as u64) as u16
 }
 
@@ -233,8 +259,9 @@ struct RttEstimator {
 }
 
 impl Default for RttEstimator {
-    #[verifier::external_body] // [N2 R1]
-    fn default() -> Self {
+    fn default() -> (r: Self)
+        ensures r.inv(), // [N2]
+    {
         Self {
             have_measurement: false,
             srtt: 0,   // ignored, will be overwritten on first measurement.
@@ -250,9 +277,19 @@ impl Default for RttEstimator {
 }
 
 impl RttEstimator {
+    /// [N2] The estimator's state stays where its `u32` / `u16` arithmetic cannot overflow.
+    pub closed spec fn inv(&self) -> bool {
+        &&& self.srtt <= RTT_SAMPLE_MAX && self.rttvar <= RTT_SAMPLE_MAX
+        &&& self.rto <= RTTE_MAX_RTO && self.min_rto <= RTTE_MAX_RTO && self.initial_rto <= RTTE_MAX_RTO
+        &&& self.rto_count < 3
+        &&& self.timestamp matches Some((t, _)) ==> instant_ok(t)
+    }
+
     /// Discard the current estimate, keeping the configured RTO bounds.
-    #[verifier::external_body] // [N2 R1]
-    fn reset(&mut self) {
+    fn reset(&mut self)
+        requires old(self).inv(), // [N2]
+        ensures self.inv(),
+    {
         *self = Self {
             rto: self.initial_rto,
             min_rto: self.min_rto,
@@ -261,18 +298,24 @@ impl RttEstimator {
         };
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn retransmission_timeout(&self) -> Duration {
+    fn retransmission_timeout(&self) -> (r: Duration)
+        requires self.inv(), // [N2]
+        ensures r.micros == self.rto * 1000, r.micros <= RTTE_MAX_RTO * 1000,
+    {
         Duration::from_millis(self.rto as _)
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn smoothed_rtt(&self) -> u32 {
+    fn smoothed_rtt(&self) -> (r: u32)
+        requires self.inv(), // [N2]
+        ensures r <= RTT_SAMPLE_MAX,
+    {
         if self.have_measurement { self.srtt } else { 0 }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn sample(&mut self, new_rtt: u32) {
+    fn sample(&mut self, new_rtt: u32)
+        requires old(self).inv(), new_rtt <= RTT_SAMPLE_MAX, // [N2]
+        ensures self.inv(), self.timestamp == old(self).timestamp,
+    {
         if self.have_measurement {
             // RFC 6298 (2.3) When a subsequent RTT measurement R' is made, a host MUST set (...)
             let diff = (self.srtt as i32 - new_rtt as i32).unsigned_abs();
@@ -300,8 +343,10 @@ impl RttEstimator {
         );
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn on_send(&mut self, timestamp: Instant, seq: TcpSeqNumber) {
+    fn on_send(&mut self, timestamp: Instant, seq: TcpSeqNumber)
+        requires old(self).inv(), instant_ok(timestamp), // [N2]
+        ensures self.inv(),
+    {
         if self
             .max_seq_sent
             .map(|max_seq_sent| seq > max_seq_sent)
@@ -315,17 +360,23 @@ impl RttEstimator {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn on_ack(&mut self, timestamp: Instant, seq: TcpSeqNumber) {
+    fn on_ack(&mut self, timestamp: Instant, seq: TcpSeqNumber)
+        requires old(self).inv(), instant_ok(timestamp), // [N2]
+        ensures self.inv(),
+    {
         if let Some((sent_timestamp, sent_seq)) = self.timestamp { // [port, T3] let chain (edition 2021): `if a && let p = e` as nested `if`
             if seq >= sent_seq {
-            self.sample((timestamp - sent_timestamp).total_millis() as u32);
+            let sample = (timestamp - sent_timestamp).total_millis() as u32; // [port, T3] the sample named for the axiom below (was the call's argument)
+            proof { axiom_rtt_sample_bounded(sample); } // [N2, NG-clock]
+            self.sample(sample);
             self.timestamp = None;
         } } // [port, T3] let chain (edition 2021)
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn on_rto(&mut self) {
+    fn on_rto(&mut self)
+        requires old(self).inv(), // [N2]
+        ensures self.inv(),
+    {
         // RFC 6298 (5.5) The host MUST set RTO <- RTO * 2 ("back off the timer").  The
         // maximum value discussed in (2.5) above may be used to provide
         // an upper bound to this doubling operation.
@@ -345,8 +396,10 @@ impl RttEstimator {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn on_retransmit(&mut self) {
+    fn on_retransmit(&mut self)
+        requires old(self).inv(), // [N2]
+        ensures self.inv(),
+    {
         if self.timestamp.is_some() {
             tcp_trace!("rtte: abort sampling due to retransmit");
         }
@@ -377,14 +430,25 @@ exec const ACK_DELAY_DEFAULT: Duration ensures ACK_DELAY_DEFAULT.micros == 10_00
 exec const CLOSE_DELAY: Duration ensures CLOSE_DELAY.micros == 10_000_000 { Duration::from_millis(10_000) } // [port, T3]
 
 impl Timer {
-    #[verifier::external_body] // [N2 R1]
-    fn new() -> Timer {
+    /// [N2] Every instant the timer holds is in range; a probe's delay is at most the maximum RTO.
+    spec fn inv(&self) -> bool {
+        match *self {
+            Timer::Idle { keep_alive_at } => keep_alive_at matches Some(t) ==> instant_ok(t),
+            Timer::Retransmit { expires_at } => instant_ok(expires_at),
+            Timer::FastRetransmit => true,
+            Timer::ZeroWindowProbe { expires_at, delay } => instant_ok(expires_at) && delay.micros <= RTTE_MAX_RTO * 1000,
+            Timer::Close { expires_at } => instant_ok(expires_at),
+        }
+    }
+
+    fn new() -> (r: Timer)
+        ensures r.inv(), // [N2]
+    {
         Timer::Idle {
             keep_alive_at: None,
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
     fn should_keep_alive(&self, timestamp: Instant) -> bool {
         match *self {
             Timer::Idle {
@@ -394,7 +458,6 @@ impl Timer {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
     fn should_retransmit(&self, timestamp: Instant) -> bool {
         match *self {
             Timer::Retransmit { expires_at } if timestamp >= expires_at => true,
@@ -403,7 +466,6 @@ impl Timer {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
     fn should_close(&self, timestamp: Instant) -> bool {
         match *self {
             Timer::Close { expires_at } if timestamp >= expires_at => true,
@@ -411,7 +473,6 @@ impl Timer {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
     fn should_zero_window_probe(&self, timestamp: Instant) -> bool {
         match *self {
             Timer::ZeroWindowProbe { expires_at, .. } if timestamp >= expires_at => true,
@@ -419,7 +480,6 @@ impl Timer {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
     fn poll_at(&self) -> PollAt {
         match *self {
             Timer::Idle {
@@ -435,30 +495,44 @@ impl Timer {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn set_for_idle(&mut self, timestamp: Instant, interval: Option<Duration>) {
+    fn set_for_idle(&mut self, timestamp: Instant, interval: Option<Duration>)
+        requires now_ok(timestamp), opt_duration_ok(interval), // [N2]
+        ensures self.inv(),
+    {
         *self = Timer::Idle {
-            keep_alive_at: interval.map(|interval| timestamp + interval),
+            keep_alive_at: interval.map(|interval: Duration| -> (r: Instant)
+                requires now_ok(timestamp), duration_ok(interval), // [N2] the closure's contract
+                ensures instant_ok(r),
+            { timestamp + interval }),
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn set_keep_alive(&mut self) {
+    fn set_keep_alive(&mut self)
+        requires old(self).inv(), // [N2]
+        ensures self.inv(),
+    {
         if let Timer::Idle { keep_alive_at } = self { // [port, T3] let chain (edition 2021): `if a && let p = e` as nested `if`
             if keep_alive_at.is_none() {
             *keep_alive_at = Some(Instant::from_millis(0))
         } } // [port, T3] let chain (edition 2021)
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn rewind_keep_alive(&mut self, timestamp: Instant, interval: Option<Duration>) {
+    fn rewind_keep_alive(&mut self, timestamp: Instant, interval: Option<Duration>)
+        requires old(self).inv(), now_ok(timestamp), opt_duration_ok(interval), // [N2]
+        ensures self.inv(),
+    {
         if let Timer::Idle { keep_alive_at } = self {
-            *keep_alive_at = interval.map(|interval| timestamp + interval)
+            *keep_alive_at = interval.map(|interval: Duration| -> (r: Instant)
+                requires now_ok(timestamp), duration_ok(interval), // [N2] the closure's contract
+                ensures instant_ok(r),
+            { timestamp + interval })
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn set_for_retransmit(&mut self, timestamp: Instant, delay: Duration) {
+    fn set_for_retransmit(&mut self, timestamp: Instant, delay: Duration)
+        requires old(self).inv(), now_ok(timestamp), duration_ok(delay), // [N2]
+        ensures self.inv(),
+    {
         match *self {
             Timer::Idle { .. }
             | Timer::FastRetransmit
@@ -472,28 +546,35 @@ impl Timer {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn set_for_fast_retransmit(&mut self) {
+    fn set_for_fast_retransmit(&mut self)
+        ensures self.inv(), // [N2]
+    {
         *self = Timer::FastRetransmit
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn set_for_close(&mut self, timestamp: Instant) {
+    fn set_for_close(&mut self, timestamp: Instant)
+        requires now_ok(timestamp), // [N2]
+        ensures self.inv(),
+    {
         *self = Timer::Close {
             expires_at: timestamp + CLOSE_DELAY,
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn set_for_zero_window_probe(&mut self, timestamp: Instant, delay: Duration) {
+    fn set_for_zero_window_probe(&mut self, timestamp: Instant, delay: Duration)
+        requires now_ok(timestamp), delay.micros <= RTTE_MAX_RTO * 1000, // [N2]
+        ensures self.inv(),
+    {
         *self = Timer::ZeroWindowProbe {
             expires_at: timestamp + delay,
             delay,
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn rewind_zero_window_probe(&mut self, timestamp: Instant) {
+    fn rewind_zero_window_probe(&mut self, timestamp: Instant)
+        requires old(self).inv(), now_ok(timestamp), // [N2]
+        ensures self.inv(),
+    {
         if let Timer::ZeroWindowProbe { mut delay, .. } = *self {
             delay = (delay * 2).min(Duration::from_millis(RTTE_MAX_RTO as _));
             *self = Timer::ZeroWindowProbe {
@@ -503,17 +584,14 @@ impl Timer {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
     fn is_idle(&self) -> bool {
         matches!(self, Timer::Idle { .. })
     }
 
-    #[verifier::external_body] // [N2 R1]
     fn is_zero_window_probe(&self) -> bool {
         matches!(self, Timer::ZeroWindowProbe { .. })
     }
 
-    #[verifier::external_body] // [N2 R1]
     fn is_retransmit(&self) -> bool {
         matches!(self, Timer::Retransmit { .. } | Timer::FastRetransmit)
     }
