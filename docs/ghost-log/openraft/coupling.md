@@ -405,7 +405,8 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
 - ~~Leader restore at term 0~~ (decided in O4-6 part 2): `initialize` commits the vote `(0, self)`. A node that
   restarts before its first election finds a committed vote naming itself and, with `enable_leader_restore`,
   resumes as leader of the term-0 ballot, which reads as spec term 0. The spec has no leader at term 0, and making
-  one would touch every election-safety proof. The case is put outside the gate (K row 42). It is not a defect:
+  one would touch every election-safety proof. The case is put outside the gate (K row 42; the same at a user's
+  `refresh_server_state` before the first election, K row 45). It is not a defect:
   only one node initializes (K2), so the term-0 ballot has one leader, and every other node's vote is below it.
 
 ## 8. Progress
@@ -791,6 +792,17 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   With it `update_vote` always adopts, the term grows, and the node becomes a follower. `does_vote_match` states that
   a match needs a vote in the role. Pending row 10 is removed. 916 verified.
 
+- **O4-7, third part: `refresh_server_state` and `trigger_transfer_leader` (2026-10-08).** Both require and ensure
+  `inv` and are stutters. `trigger_transfer_leader` marks the transfer target, disables the vote's lease and outputs
+  `BroadcastTransferLeader`, a zero-component message (S1); `transfer_leader` and `mark_transfer` state this.
+  `refresh_server_state` (a user trigger) re-runs `update_internal_server_state`: the same leader keeps its progress,
+  a candidate is kept, and a follower had no role to drop. Two premises are K row 45: the node is a member (static
+  voters; otherwise a leader dropped from the membership steps down with no spec step), and the vote is not
+  `initialize`'s term-0 committed vote (otherwise the node becomes the term-0 ballot's leader, as at a restore, §7).
+  `update_internal_server_state` states that it drops or keeps each role, and that its following path drops every
+  role and keeps the log ids and the io. `lemma_inv_frame_misc` collects what the invariant does not read. 917
+  verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -837,6 +849,7 @@ requires it. O4 ends with none.
 | K row 42 | the restart: the rebuilt membership has this node as a voter (static voters, as boundary row 30); a resumed vote is not `initialize`'s term-0 ballot (§7) | `ghost_restart` |
 | boundary row 30 (second site) | static voters: a new leader's quorum set has a configuration that is the universe (as at `new_candidate`) | `become_leader`, after `new_leader` (startup's restore) |
 | K row 44 | a `HigherVote` is well formed: from another node of the universe, its vote greater than this leader's and naming another node (the target's refusal, `reject_resp`) | carrier `handle_notification` (`HigherVote`) |
+| K row 45 | `refresh_server_state`: this node is a member of its membership (static voters), and its vote is not `initialize`'s term-0 committed vote (§7) | `refresh_server_state` |
 | S row 43 | with K8 (no log reversion), the conflict updater (a `&mut` handle Verus cannot follow) keeps the entry's id and matching; only the search bounds and inflight data move | `update_conflicting` |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |

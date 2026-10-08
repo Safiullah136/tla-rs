@@ -1099,6 +1099,44 @@ impl Engine {
         Engine::lemma_wire_ok_frame(pre, post);
     }
 
+    /// [O4-7] What the invariant does not read: the vote's lease, the server state, a pre-candidate, the leader's
+    /// timers and transfer target, the io beyond the accepted ids, non-message commands.
+    pub(crate) proof fn lemma_inv_frame_misc(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post.wf(),
+            post.config == pre.config,
+            post.candidate == pre.candidate,
+            post.state.gs == pre.state.gs,
+            post.state.vote.data == pre.state.vote.data,
+            post.state.log_ids == pre.state.log_ids,
+            post.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted,
+            post.state.io_state.apply_progress.accepted == pre.state.io_state.apply_progress.accepted,
+            post.state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
+            (post.leader is None) == (pre.leader is None),
+            post.leader matches Some(l2) ==> ((*l2).progress.same_values((*pre.leader.unwrap()).progress)
+                && (*l2).last_log_id == (*pre.leader.unwrap()).last_log_id
+                && (*l2).committed_vote.leader_id == (*pre.leader.unwrap()).committed_vote.leader_id),
+            out_frame(pre.output, post.output),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(RaftState::wf);
+        assert(post.alpha() == pre.alpha());
+        if let Some(l2) = post.leader {
+            let l1 = *pre.leader.unwrap();
+            assert forall|j: int| #![trigger (*l2).progress.entries@[j]]
+                0 <= j < (*l2).progress.voter_count && (*l2).progress.entries@[j].matching is Some
+                implies l1.progress.entries@[j].matching == (*l2).progress.entries@[j].matching
+                    && l1.progress.entries@[j].id == (*l2).progress.entries@[j].id by {
+                assert((*l2).progress.entries@[j].progress_spec() == l1.progress.entries@[j].progress_spec());
+                assert((*l2).progress.entries@[j].id_spec() == l1.progress.entries@[j].id_spec());
+            }
+        }
+        Engine::lemma_wire_ok_frame(pre, post);
+    }
+
     /// [O4-6] The server state is no part of the invariant.
     pub(crate) proof fn lemma_inv_server_state(pre: Engine, post: Engine)
         requires

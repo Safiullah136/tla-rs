@@ -227,7 +227,9 @@ impl<'x> LeaderHandler<'x>
 
     /// Disable proposing new logs for this Leader and transfer Leader to another node
     pub(crate) fn transfer_leader(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId)
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress == old(leader).progress, leader.last_log_id == old(leader).last_log_id, leader.committed_vote == old(leader).committed_vote,
+            old(leader).wf() ==> leader.wf(), *config == *old(config),
+            *state == (RaftState { vote: state.vote, ..*old(state) }), state.vote.data == old(state).vote.data,   // [O4-7] the target and the lease only
     {
         leader.mark_transfer(to.clone());
         state.vote.disable_lease();

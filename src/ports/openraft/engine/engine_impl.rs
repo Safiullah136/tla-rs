@@ -858,8 +858,12 @@ impl Engine
     /// openraft allows a learner to act as Leader. See: [Determine Server
     /// State](crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state).
     pub(crate) fn refresh_server_state(&mut self)
-        requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        requires self.inv(), self.state.has_room(),
+            // [O4-7, K row 45] static voters: this node is a member (as K row 42); and not `initialize`'s term-0 committed
+            // vote before the first election (coupling.md §7)
+            self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),
+            !(self.state.vote.data.committed && self.state.vote.data.leader_id.node_id == self.config.id && self.state.vote.data.leader_id.term == 0),
+        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}", func_name!(), self.config.id);
@@ -873,7 +877,17 @@ impl Engine
             self.state.is_leading(&self.config.id),
         );
 
+        let ghost pre = *self;   // [O4-7]
         VoteHandler::update_internal_server_state(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate);
+        proof {   // [O4-7] the same leader, the same candidate, or a follower already: a stutter
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+            if pre.leader is Some { crate::ports::openraft::coupling::quorum::lemma_same_values_refl((*pre.leader.unwrap()).progress); }
+            reveal(crate::ports::openraft::raft_state::RaftState::wf);
+            if pre.state.is_leader_spec(pre.config.id) { assert(pre.leader is Some); }   // the same leader (`roles_ok`, K row 45)
+            else if pre.state.is_leading_spec(pre.config.id) { assert(*self == (Engine { output: self.output, ..pre })); }   // the candidate, kept
+            else { assert(self.leader is None); }   // a follower: the roles were dropped already
+            Engine::lemma_inv_frame_misc(pre, *self);
+        }
     }
 
     /// Update Engine state when snapshot building completes or is deferred.
@@ -1000,9 +1014,10 @@ impl Engine
     }
 
     pub(crate) fn trigger_transfer_leader(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId)
-        requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        requires self.inv(), self.state.has_room(),
+        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
+        let ghost pre = *self;   // [O4-7]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: to: {}", func_name!(), to);
 
@@ -1018,7 +1033,14 @@ impl Engine
             }
         };
 
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         LeaderHandler::transfer_leader(&mut self.config, leader, &mut self.state, &mut self.output, to);
+        proof {   // [O4-7] the transfer target, the lease and a zero-component broadcast (S1): a stutter
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+            crate::ports::openraft::coupling::quorum::lemma_same_values_refl((*pre.leader.unwrap()).progress);
+            reveal(crate::ports::openraft::raft_state::RaftState::wf);
+            Engine::lemma_inv_frame_misc(pre, *self);
+        }
     }
 
     /// Poll for commands automatically generated from I/O progress state.

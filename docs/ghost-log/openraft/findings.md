@@ -106,6 +106,19 @@ durable (`LRestart`'s `sent_len <= durable_len`). `ghost_restart` verifies only 
 example, have the stream send only flushed entries while the leader id may be restored, or persist the highest
 submitted log id before sending and refuse to restore below it); or make a restored leader take a fresh leader id.
 
+## F-O3 (candidate, from reading the host): a replication acknowledgement can be credited with a later request's sending time
+
+Found while preparing the read path's coupling (O4-7, S7). A linearizable read waits until a quorum has
+acknowledged RPCs sent after the read was queued; the leader's clock records, per follower, the sending time of
+the acknowledged request. With a pipelined `stream_append` (the gRPC example's), `InflightAppendQueue::drain_acked`
+(`replication/inflight_append_queue.rs`) pops every queued request whose last log id is at most the acknowledged one
+and returns the sending time of the last popped. A later entry-less request whose range ends at the same log id is
+popped by the earlier request's response, so the acknowledgement is credited with the later request's sending
+time. If a read was queued between the two sends, the follower's acknowledgement predates the read, and the read
+can be answered on a quorum that has not confirmed the leader since. Not yet witnessed; the sequential adapter
+(`stream_append_sequential`) does not pipeline and is not affected. To be decided with the read path's coupling,
+whose acknowledgement step (`LReadRecvAck`) needs the acknowledged request to have been sent after the read.
+
 ## Not defects
 
 - **The commit a stream sends lags the leader's (benign).** At the start of a term `committed_rx` still holds the
@@ -151,7 +164,7 @@ submitted log id before sending and refuse to restore below it); or make a resto
   `initialize` commits the vote `(0, self)`. If the node crashes before its election timer fires, `startup` finds
   a committed vote naming itself and, with `enable_leader_restore`, makes it the leader of term 0. Without a
   crash it would have campaigned at term 1 instead. The spec has no leader at term 0, so the refinement cannot
-  follow (`coupling.md` §7, O4-6 part 2). Not a defect: only one node initializes (K2), so the term-0 ballot has one
+  follow (`coupling.md` §7, O4-6 part 2). A user's `refresh_server_state` in the same window does the same (K row 45). Not a defect: only one node initializes (K2), so the term-0 ballot has one
   leader. The other nodes hold the default vote, which is below it, and they accept its entries as any leader's.
 - **The candidate's own vote arrives as a vote response from itself** (`raft_core.rs` `run_save_vote`). K row 32 first
   said "from another node"; the contract was wrong, not the code (O4-Q, `coupling.md` §10).

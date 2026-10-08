@@ -203,7 +203,9 @@ where
         &self.committed_vote
     }
 
-    pub(crate) fn mark_transfer(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) {
+    pub(crate) fn mark_transfer(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId)
+        ensures *self == (Leader { transfer_to: Some(to), ..*old(self) }),   // [O4-7]
+    {
         self.transfer_to = Some(to);
     }
 
