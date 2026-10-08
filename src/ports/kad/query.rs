@@ -1052,7 +1052,7 @@ impl Query {
     {
         let state = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.next(now),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.next_k3(now), // [port, K3, T9-call]
+            QueryPeerIter::ClosestDisjoint(iter) => iter.next(now), // [port, K7-2] verified
             QueryPeerIter::Fixed(iter) => iter.next(),
         };
 

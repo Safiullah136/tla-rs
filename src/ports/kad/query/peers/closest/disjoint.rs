@@ -107,6 +107,124 @@ pub(crate) open spec fn resp_cand(r: ResponseState) -> spec::Cand {
         ResponseState::Failed => spec::Cand::Failed }
 }
 
+/// [port, K7-2] One candidate of a path across `next`: as before, timed out, joined to another path's contact (its
+/// recorded outcome, or waiting for it, then perhaps timed out), or contacted by this path (`mine`, not contacted before).
+pub(crate) open spec fn step_cand(a: spec::Cand, b: spec::Cand, contacted: bool, cached: spec::Cand, mine: bool) -> bool {
+    b == a || (a == spec::Cand::Waiting && b == spec::Cand::Unresponsive)
+    || (a == spec::Cand::NotContacted && contacted && (b == crate::protocol::Kademlia::node::joined(cached)
+        || (cached == spec::Cand::Waiting && b == spec::Cand::Unresponsive)))
+    || (a == spec::Cand::NotContacted && mine && !contacted && b == spec::Cand::Waiting)
+}
+
+/// [port, K7-2] Path `n` is path `o` after `next`, the contacted peers those of `d` (`x`: the peer this path contacted).
+pub(crate) open spec fn path_stepped(o: ClosestPeersIter, n: ClosestPeersIter, d: ClosestDisjointPeersIter, x: Option<spec::PeerId>) -> bool {
+    &&& n.wf() && n.spec_target() == o.spec_target() && n.spec_num_results() == o.spec_num_results()
+    &&& n.cands().dom() == o.cands().dom()
+    &&& o.spec_finished() ==> n.spec_finished() && n.cands() == o.cands()
+    &&& forall|y: spec::PeerId| #[trigger] n.cands().contains_key(y) ==> step_cand(o.cands()[y], n.cands()[y],
+            d.rank_contacted(y), d.rank_cache(y), x == Some(y))
+    &&& (n.spec_finished() && !o.spec_finished()) ==> crate::protocol::Kademlia::lookup_defs::ready(n.cands(),
+            n.spec_num_results(), crate::ports::kad::view::key_of_kb(n.spec_target()))
+}
+
+/// [port, K7-2] The peer `next` handed out, if any.
+pub(crate) open spec fn contact_of(r: PeersIterState) -> Option<PeerId> {
+    match r { PeersIterState::Waiting(Some(std::borrow::Cow::Owned(q))) => Some(q), _ => None }
+}
+
+/// [port, K7-2] The `j`-th position of a cycle over `0..n` started at `p0`.
+pub(crate) open spec fn cyc(p0: nat, n: nat, j: nat) -> nat { (p0 + j) % n }
+
+/// [port, K7-2] `n` consecutive positions of a cycle over `0..n` are distinct.
+proof fn lemma_cycle_distinct(p0: nat, n: nat, j1: nat, j2: nat)
+    requires n > 0, p0 < n, j1 < n, j2 < n, j1 != j2,
+    ensures (p0 + j1) % n != (p0 + j2) % n,
+{
+    assert((p0 + j1) % n == if p0 + j1 < n { p0 + j1 } else { (p0 + j1 - n) as nat }) by (nonlinear_arith)
+        requires p0 < n, j1 < n, n > 0;
+    assert((p0 + j2) % n == if p0 + j2 < n { p0 + j2 } else { (p0 + j2 - n) as nat }) by (nonlinear_arith)
+        requires p0 < n, j2 < n, n > 0;
+}
+
+/// [port, K7-2] ... and cover `0..n`.
+proof fn lemma_cycle_cover(p0: nat, n: nat, i: nat) -> (j: nat)
+    requires n > 0, p0 < n, i < n,
+    ensures j < n, (p0 + j) % n == i,
+{
+    let j: nat = if i >= p0 { (i - p0) as nat } else { (i + n - p0) as nat };
+    assert((p0 + j) % n == i) by (nonlinear_arith)
+        requires p0 < n, i < n, n > 0, j == (if i >= p0 { (i - p0) as nat } else { (i + n - p0) as nat });
+    j
+}
+
+/// [port, K7-2] A path's step that yields no peer (the closest iterator's `next` contract) keeps `path_stepped`.
+proof fn lemma_step_compose(d: ClosestDisjointPeersIter, o: ClosestPeersIter, m: ClosestPeersIter, n: ClosestPeersIter)
+    requires
+        path_stepped(o, m, d, None),
+        n.wf(), n.spec_target() == m.spec_target(), n.spec_num_results() == m.spec_num_results(),
+        n.cands().dom() == m.cands().dom(),
+        forall|y: spec::PeerId| #[trigger] n.cands().contains_key(y) ==> n.cands()[y] == m.cands()[y]
+            || (m.cands()[y] == spec::Cand::Waiting && n.cands()[y] == spec::Cand::Unresponsive),
+        m.spec_finished() ==> n.spec_finished() && n.cands() == m.cands(),
+        (n.spec_finished() && !m.spec_finished()) ==> crate::protocol::Kademlia::lookup_defs::ready(n.cands(),
+            n.spec_num_results(), crate::ports::kad::view::key_of_kb(n.spec_target())),
+    ensures path_stepped(o, n, d, None),
+{
+    assert forall|y: spec::PeerId| #[trigger] n.cands().contains_key(y) implies step_cand(o.cands()[y], n.cands()[y],
+        d.rank_contacted(y), d.rank_cache(y), None == Some(y)) by {
+        assert(m.cands().contains_key(y));
+    }
+}
+
+/// [port, K7-2] A path yields a peer another path contacted and takes its recorded outcome (or waits for it).
+proof fn lemma_join_compose(d: ClosestDisjointPeersIter, o: ClosestPeersIter, b: ClosestPeersIter, m: ClosestPeersIter,
+    n: ClosestPeersIter, y: spec::PeerId)
+    requires
+        path_stepped(o, b, d, None), !b.spec_finished(), !m.spec_finished(),
+        d.rank_contacted(y),
+        m.wf(), m.spec_target() == b.spec_target(), m.spec_num_results() == b.spec_num_results(),
+        m.cands().dom() == b.cands().dom(),
+        b.cands().contains_key(y) && b.cands()[y] == spec::Cand::NotContacted && m.cands()[y] == spec::Cand::Waiting,
+        forall|z: spec::PeerId| #[trigger] m.cands().contains_key(z) && z != y ==> m.cands()[z] == b.cands()[z]
+            || (b.cands()[z] == spec::Cand::Waiting && m.cands()[z] == spec::Cand::Unresponsive),
+        n.wf(), n.spec_target() == m.spec_target(), n.spec_num_results() == m.spec_num_results(), !n.spec_finished(),
+        n.cands() == m.cands().insert(y, crate::protocol::Kademlia::node::joined(d.rank_cache(y))),
+    ensures path_stepped(o, n, d, None),
+{
+    assert forall|z: spec::PeerId| #[trigger] n.cands().contains_key(z) implies step_cand(o.cands()[z], n.cands()[z],
+        d.rank_contacted(z), d.rank_cache(z), None == Some(z)) by {
+        assert(b.cands().contains_key(z));
+        if z == y {
+            assert(step_cand(o.cands()[y], b.cands()[y], d.rank_contacted(y), d.rank_cache(y), false));
+            assert(o.cands()[y] == spec::Cand::NotContacted);
+        }
+    }
+    assert(n.cands().dom() =~= o.cands().dom());
+}
+
+/// [port, K7-2] A path yields a peer no path contacted: it contacts it.
+proof fn lemma_contact_compose(d: ClosestDisjointPeersIter, o: ClosestPeersIter, b: ClosestPeersIter, m: ClosestPeersIter,
+    y: spec::PeerId)
+    requires
+        path_stepped(o, b, d, None), !b.spec_finished(), !m.spec_finished(), !d.rank_contacted(y),
+        m.wf(), m.spec_target() == b.spec_target(), m.spec_num_results() == b.spec_num_results(),
+        m.cands().dom() == b.cands().dom(),
+        b.cands().contains_key(y) && b.cands()[y] == spec::Cand::NotContacted && m.cands()[y] == spec::Cand::Waiting,
+        forall|z: spec::PeerId| #[trigger] m.cands().contains_key(z) && z != y ==> m.cands()[z] == b.cands()[z]
+            || (b.cands()[z] == spec::Cand::Waiting && m.cands()[z] == spec::Cand::Unresponsive),
+    ensures path_stepped(o, m, d, Some(y)),
+{
+    assert forall|z: spec::PeerId| #[trigger] m.cands().contains_key(z) implies step_cand(o.cands()[z], m.cands()[z],
+        d.rank_contacted(z), d.rank_cache(z), Some(y) == Some(z)) by {
+        assert(b.cands().contains_key(z));
+        if z == y {
+            assert(step_cand(o.cands()[y], b.cands()[y], d.rank_contacted(y), d.rank_cache(y), false));
+        } else {
+            assert(step_cand(o.cands()[z], b.cands()[z], d.rank_contacted(z), d.rank_cache(z), false));
+        }
+    }
+}
+
 impl ClosestDisjointPeersIter {
     /// [port, K7-2] The iterator's invariant: its paths', one cycle position per path, owners among the paths.
     pub(crate) closed spec fn wf(&self) -> bool {
@@ -122,6 +240,37 @@ impl ClosestDisjointPeersIter {
     pub(crate) closed spec fn owner_of(&self, p: PeerId) -> nat { self.contacted_peers@[p].initiated_by.0 as nat }
     pub(crate) closed spec fn cache_of(&self, p: PeerId) -> spec::Cand { resp_cand(self.contacted_peers@[p].response) }
     pub(crate) closed spec fn spec_target(&self) -> KeyBytes { self.target }
+
+    /// [port, K7-2] Peer rank `y` was contacted by some path, and the outcome recorded for it.
+    pub(crate) closed spec fn rank_contacted(&self, y: spec::PeerId) -> bool {
+        exists|p: PeerId| #[trigger] self.contacted_peers@.contains_key(p) && peer_rank(p) == y
+    }
+    pub(crate) closed spec fn rank_cache(&self, y: spec::PeerId) -> spec::Cand {
+        resp_cand(self.contacted_peers@[choose|p: PeerId| #[trigger] self.contacted_peers@.contains_key(p) && peer_rank(p) == y].response)
+    }
+    pub(crate) closed spec fn rank_owner(&self, y: spec::PeerId) -> nat {
+        self.contacted_peers@[choose|p: PeerId| #[trigger] self.contacted_peers@.contains_key(p) && peer_rank(p) == y].initiated_by.0 as nat
+    }
+
+    /// [port, K7-2] The peer `next` handed out, if path `i` contacted it.
+    pub(crate) open spec fn contact_x(&self, r: PeersIterState, i: int) -> Option<spec::PeerId> {
+        if contact_of(r) is Some && i == self.owner_of(contact_of(r)->Some_0) as int {
+            Some(peer_rank(contact_of(r)->Some_0)) } else { None }
+    }
+
+    /// [port, K7-2] A contacted peer is found by its rank (peer identities are injective, KG1).
+    pub(crate) proof fn lemma_rank_of(&self, p: PeerId)
+        ensures
+            self.rank_contacted(peer_rank(p)) == self.is_contacted(p),
+            self.is_contacted(p) ==> self.rank_cache(peer_rank(p)) == self.cache_of(p)
+                && self.rank_owner(peer_rank(p)) == self.owner_of(p),
+    {
+        if self.rank_contacted(peer_rank(p)) {
+            let q = choose|q: PeerId| #[trigger] self.contacted_peers@.contains_key(q) && peer_rank(q) == peer_rank(p);
+            crate::ports::kad::view::axiom_views_injective(peer_bytes(q), peer_bytes(p));
+            crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective(q, p);
+        }
+    }
 
     /// [port, K7-2] Every path finished.
     pub(crate) open spec fn spec_finished(&self) -> bool {
@@ -372,6 +521,265 @@ impl ClosestDisjointPeersIter {
         updated
     }
 
+    #[verifier::exec_allows_no_decreases_clause] // [port, K7-2] the inner loop ends when the path yields no contacted
+                                                  // peer (each yield turns a candidate not contacted into another state)
+    #[verifier::spinoff_prover] // [port, K7-2] a separate solver
+    pub(crate) fn next(&mut self, now: Instant) -> (r: PeersIterState<'_>)
+        requires old(self).wf(), crate::ports::kad::shims::web_time::clock_reading(now),
+        ensures
+            self.wf(), self.npaths() == old(self).npaths(), self.spec_target() == old(self).spec_target(),
+            // [port, K7-2] contract: each path steps (times out, joins contacted peers, or contacts the peer returned,
+            // which no path contacted before and whose request is now waited for)
+            forall|p: PeerId| #[trigger] self.is_contacted(p) == (old(self).is_contacted(p) || contact_of(r) == Some(p)),
+            forall|p: PeerId| #[trigger] old(self).is_contacted(p) ==> self.owner_of(p) == old(self).owner_of(p)
+                && self.cache_of(p) == old(self).cache_of(p),
+            r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(q) && !old(self).is_contacted(q)
+                && !old(self).rank_contacted(peer_rank(q)) && self.cache_of(q) == spec::Cand::Waiting
+                && (self.owner_of(q) as int) < self.npaths()),
+            forall|i: int| 0 <= i < self.npaths() ==> #[trigger] path_stepped(old(self).path(i), self.path(i), *old(self),
+                self.contact_x(r, i)),
+            (r is Finished) == self.spec_finished(),
+            old(self).spec_finished() ==> r is Finished,
+    {
+        let mut state = None;
+        let ghost old_self = *self;
+        let ghost n = self.iters@.len() as nat;
+        let ghost p0 = self.iter_order.pos();
+        let ghost mut unf: int = 0; // [port, K7-2] a path that did not finish, once `state` is set
+
+        // Ensure querying each iterator at most once.
+        // [port, K7-2, T3] `for _ in 0..self.iters.len()` -> the same loop over a counter
+        let len = self.iters.len();
+        let mut k: usize = 0;
+        proof { assert((p0 + 0nat) % n == p0) by (nonlinear_arith) requires p0 < n; }
+        while k < len
+            invariant
+                len == old_self.iters@.len(), n == len, k <= len, n > 0, p0 < n, old_self == *old(self), old_self.wf(),
+                self.iter_order.pos() < n,
+                self.iters@.len() == old_self.iters@.len(), self.target == old_self.target,
+                self.contacted_peers == old_self.contacted_peers,
+                self.iter_order.n() == n, self.iter_order.pos() == (p0 + (k as nat)) % n,
+                crate::ports::kad::shims::web_time::clock_reading(now),
+                forall|j: int| 0 <= j < self.iters@.len() ==> #[trigger] path_stepped(old_self.iters@[j], self.iters@[j], old_self, None),
+                state matches Some(st) ==> (st matches PeersIterState::Waiting(None) || st is WaitingAtCapacity),
+                state is None ==> forall|j: nat| j < k ==> self.iters@[#[trigger] cyc(p0, n, j) as int].spec_finished(),
+                state is Some ==> 0 <= unf < n && !self.iters@[unf].spec_finished()
+                    && exists|ju: nat| ju < k && #[trigger] cyc(p0, n, ju) == unf,
+                old_self.spec_finished() ==> state is None,
+            decreases len - k,
+        {
+            let i = self.iter_order.next_k3().0; // [port, K7-2, T9-call, T3] `.next().expect(..)`, the index's value
+            let ghost ki = k as nat;
+            proof {
+                assert(i == (p0 + ki) % n);
+                assert(((p0 + ki) % n + 1) % n == (p0 + ki + 1) % n) by {
+                    let a = (p0 + ki) as int;
+                    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(a, n as int);
+                    vstd::arithmetic::div_mod::lemma_mod_multiples_vanish(a / (n as int), a % (n as int) + 1, n as int);
+                }
+                assert((p0 + ki + 1) % n < n) by (nonlinear_arith) requires n > 0;
+                assert((p0 + ki) % n < n) by (nonlinear_arith) requires n > 0;
+                // an unfinished path seen before is another path
+                if state is Some {
+                    let ju = choose|ju: nat| ju < k && #[trigger] cyc(p0, n, ju) == unf;
+                    lemma_cycle_distinct(p0, n, ju, ki);
+                }
+            }
+            // [port, K7-2, T3] `let iter = &mut self.iters[i]` -> `self.iters[i]` at each use (the same element)
+
+            loop
+                invariant_except_break
+                    state is None ==> forall|j: nat| j < k ==> self.iters@[#[trigger] cyc(p0, n, j) as int].spec_finished(),
+                    state is Some ==> 0 <= unf < n && unf != i && !self.iters@[unf].spec_finished()
+                        && exists|ju: nat| ju < k && #[trigger] cyc(p0, n, ju) == unf,
+                invariant
+                    (i as int) < self.iters@.len(), self.iters@.len() == old_self.iters@.len(), self.target == old_self.target,
+                    self.contacted_peers == old_self.contacted_peers, self.iter_order.n() == n, self.iter_order.pos() == (p0 + ki + 1) % n,
+                    i == (p0 + ki) % n, ki == k, k < len, len == n, n > 0, p0 < n, old_self == *old(self),
+                    n == self.iters@.len(), old_self.wf(),
+                    self.iter_order.pos() < n, (i as int) < n,
+                    crate::ports::kad::shims::web_time::clock_reading(now),
+                    forall|j: int| 0 <= j < self.iters@.len() ==> #[trigger] path_stepped(old_self.iters@[j], self.iters@[j], old_self, None),
+                    state matches Some(st) ==> (st matches PeersIterState::Waiting(None) || st is WaitingAtCapacity),
+                    old_self.spec_finished() ==> state is None,
+                ensures
+                    state is None ==> forall|j: nat| j < k + 1 ==> self.iters@[#[trigger] cyc(p0, n, j) as int].spec_finished(),
+                    state is Some ==> 0 <= unf < n && !self.iters@[unf].spec_finished()
+                        && exists|ju: nat| ju < k + 1 && #[trigger] cyc(p0, n, ju) == unf,
+            {
+                let ghost before = self.iters@[i as int];
+                let ghost others = self.iters@;
+                proof {
+                    assert(path_stepped(old_self.iters@[i as int], self.iters@[i as int], old_self, None));
+                    if old_self.spec_finished() { assert(old_self.path(i as int).spec_finished()); }
+                }
+                let st = self.iters[i].next(now);
+                match st {
+                    PeersIterState::Waiting(None) => {
+                        proof { lemma_step_compose(old_self, old_self.iters@[i as int], before, self.iters@[i as int]); }
+                        match state {
+                            Some(PeersIterState::Waiting(Some(_))) => {
+                                // [`ClosestDisjointPeersIter::next`] returns immediately once a
+                                // [`ClosestPeersIter`] yielded a peer. Thus this state is
+                                // unreachable.
+                                crate::ports::kad::shims::std_specs::abort("internal error: entered unreachable code"); // [port, K7-2] `unreachable!()`
+                            }
+                            Some(PeersIterState::Waiting(None)) => {}
+                            Some(PeersIterState::WaitingAtCapacity) => {
+                                // At least one ClosestPeersIter is no longer at capacity, thus the
+                                // composite ClosestDisjointPeersIter is no longer at capacity.
+                                state = Some(PeersIterState::Waiting(None))
+                            }
+                            Some(PeersIterState::Finished) => {
+                                // `state` is never set to `Finished`.
+                                crate::ports::kad::shims::std_specs::abort("internal error: entered unreachable code"); // [port, K7-2] `unreachable!()`
+                            }
+                            None => state = Some(PeersIterState::Waiting(None)),
+                        };
+                        proof {
+                            // the path just visited did not finish (it waits)
+                            unf = i as int;
+                            assert(cyc(p0, n, ki) == unf);
+                        }
+
+                        break;
+                    }
+                    PeersIterState::Waiting(Some(peer)) => {
+                        // [port, K7-2, T3, T9-call] `self.contacted_peers.get_mut(&*peer)` and `peer.into_owned()` -> the
+                        // peer owned first (the forward `cow_peer_owned`), then the lookup (the same peer, the same entry)
+                        let peer = crate::ports::kad::shims::std_specs::cow_peer_owned(peer);
+                        proof {
+                            assert(self.iters@.len() == old_self.iters@.len());
+                            assert(self.iter_order.n() == n);
+                        }
+                        let cached: Option<u8> = match self.contacted_peers.get(&peer) {
+                            Some(ps) => Some(match ps.response { ResponseState::Waiting => 0u8, ResponseState::Succeeded => 1u8,
+                                ResponseState::Failed => 2u8 }),
+                            None => None,
+                        };
+                        match cached {
+                            Some(response) => {
+                                // Another iterator already contacted this peer.
+                                let ghost mid = self.iters@[i as int];
+                                proof { old_self.lemma_rank_of(peer); }
+                                // [port, K7-2, T3] `match response` over the cached state, read above (`get`)
+                                if response == 0u8 {
+                                    // The iterator will be notified later whether the given node
+                                    // was successfully contacted or not. See
+                                    // [`ClosestDisjointPeersIter::on_success`] for details.
+                                } else if response == 1u8 {
+                                    // Given that iterator was not the first to contact the peer
+                                    // it will not be made aware of the closer peers discovered
+                                    // to uphold the S/Kademlia disjoint paths guarantee. See
+                                    // [`ClosestDisjointPeersIter::on_success`] for details.
+                                    self.iters[i].on_success_collected(&peer, Vec::new()); // [port, K7-2, T13-shell] `std::iter::empty()`
+                                } else {
+                                    self.iters[i].on_failure(&peer);
+                                }
+                                proof {
+                                    let y = peer_rank(peer);
+                                    let after = self.iters@[i as int];
+                                    assert(old_self.cache_of(peer) == (if response == 0u8 { spec::Cand::Waiting }
+                                        else if response == 1u8 { spec::Cand::Succeeded } else { spec::Cand::Failed }));
+                                    if response == 1u8 {
+                                        let e = Seq::<PeerId>::empty().map_values(|p: PeerId| peer_rank(p));
+                                        assert(e =~= Seq::<spec::PeerId>::empty());
+                                        assert(learn_cands(mid.cands(), y, e) =~= mid.cands().insert(y, spec::Cand::Succeeded));
+                                    }
+                                    if response == 0u8 { assert(after.cands() =~= mid.cands().insert(y, spec::Cand::Waiting)); }
+                                    lemma_join_compose(old_self, old_self.iters@[i as int], before, mid, after, y);
+                                    assert forall|j: int| 0 <= j < self.iters@.len() && j != i implies self.iters@[j] == others[j] by {}
+                                }
+                            }
+                            None => {
+                                // The iterator is the first to contact this peer.
+                                proof { old_self.lemma_rank_of(peer); }
+                                let ghost iters_before = self.iters@;
+                                let ghost order_before = self.iter_order;
+                                let ghost cp_before = self.contacted_peers@;
+                                let ps = PeerState::new(IteratorIndex(i));
+                                self.contacted_peers
+                                    .insert(peer, ps); // [port, K7-2, T3] `peer.clone().into_owned()`: the owned peer (`Copy`)
+                                proof {
+                                    assert(self.iters@ == iters_before);
+                                    assert(self.iter_order == order_before);
+                                    assert(self.contacted_peers@ == cp_before.insert(peer, ps));
+                                }
+                                proof {
+                                    lemma_contact_compose(old_self, old_self.iters@[i as int], before, self.iters@[i as int], peer_rank(peer));
+                                    assert forall|j: int| 0 <= j < self.iters@.len() && j != i implies self.iters@[j] == others[j] by {}
+                                    assert forall|j: int| 0 <= j < self.iters@.len() implies (#[trigger] self.iters@[j]).wf() by {
+                                        if j != i { assert(path_stepped(old_self.iters@[j], self.iters@[j], old_self, None)); }
+                                    }
+                                    assert(!self.path(i as int).spec_finished());
+                                    assert(self.iters@.len() >= 1 && self.iter_order.n() == self.iters@.len());
+                                    assert(self.iter_order.pos() < self.iters@.len());
+                                    assert forall|p: PeerId| #[trigger] self.contacted_peers@.contains_key(p)
+                                        implies (self.contacted_peers@[p].initiated_by.0 as int) < self.iters@.len() by {
+                                        if p != peer { assert(old_self.contacted_peers@.contains_key(p)); }
+                                    }
+                                }
+                                return PeersIterState::Waiting(Some(Cow::Owned(
+                                    peer, // [port, K7-2, T3] `peer.into_owned()`: the owned peer
+                                )));
+                            }
+                        }
+                    }
+                    PeersIterState::WaitingAtCapacity => {
+                        proof { lemma_step_compose(old_self, old_self.iters@[i as int], before, self.iters@[i as int]); }
+                        match state {
+                            Some(PeersIterState::Waiting(Some(_))) => {
+                                // [`ClosestDisjointPeersIter::next`] returns immediately once a
+                                // [`ClosestPeersIter`] yielded a peer. Thus this state is
+                                // unreachable.
+                                crate::ports::kad::shims::std_specs::abort("internal error: entered unreachable code"); // [port, K7-2] `unreachable!()`
+                            }
+                            Some(PeersIterState::Waiting(None)) => {}
+                            Some(PeersIterState::WaitingAtCapacity) => {}
+                            Some(PeersIterState::Finished) => {
+                                // `state` is never set to `Finished`.
+                                crate::ports::kad::shims::std_specs::abort("internal error: entered unreachable code"); // [port, K7-2] `unreachable!()`
+                            }
+                            None => state = Some(PeersIterState::WaitingAtCapacity),
+                        };
+                        proof {
+                            // the path just visited did not finish (it waits)
+                            unf = i as int;
+                            assert(cyc(p0, n, ki) == unf);
+                        }
+
+                        break;
+                    }
+                    PeersIterState::Finished => {
+                        proof {
+                            lemma_step_compose(old_self, old_self.iters@[i as int], before, self.iters@[i as int]);
+                            assert(cyc(p0, n, ki) == i);
+                            if state is Some { assert(self.iters@[unf] == others[unf]); }
+                        }
+                        break
+                    }
+                }
+            }
+            k += 1;
+        }
+
+        // [port, K7-2, T3] `state.unwrap_or(PeersIterState::Finished)` -> a `match`
+        proof {
+            assert forall|j: int| 0 <= j < self.iters@.len() implies (#[trigger] self.iters@[j]).wf() by {
+                assert(path_stepped(old_self.iters@[j], self.iters@[j], old_self, None));
+            }
+            if state is None {
+                assert forall|j: int| 0 <= j < self.npaths() implies #[trigger] self.path(j).spec_finished() by {
+                    let jj = lemma_cycle_cover(p0, n, j as nat);
+                    assert(self.iters@[cyc(p0, n, jj) as int].spec_finished());
+                }
+            } else {
+                assert(!self.path(unf).spec_finished());
+            }
+        }
+        match state { Some(st) => st, None => PeersIterState::Finished }
+    }
+
     /// Immediately transitions the iterator to [`PeersIterState::Finished`].
     pub(crate) fn finish(&mut self)
         requires old(self).wf(),
@@ -514,99 +922,6 @@ impl ClosestDisjointPeersIter {
         self.on_success_collected(peer, closer_peers.into_iter().collect())
     }
 
-    pub(crate) fn next(&mut self, now: Instant) -> PeersIterState<'_> {
-        let mut state = None;
-
-        // Ensure querying each iterator at most once.
-        for _ in 0..self.iters.len() {
-            let i = self.iter_order.next_k3(); // [port, K7-2, T3] the wrapped cycle (`IterOrderK3`)
-            let iter = &mut self.iters[i];
-
-            loop {
-                match iter.next(now) {
-                    PeersIterState::Waiting(None) => {
-                        match state {
-                            Some(PeersIterState::Waiting(Some(_))) => {
-                                // [`ClosestDisjointPeersIter::next`] returns immediately once a
-                                // [`ClosestPeersIter`] yielded a peer. Thus this state is
-                                // unreachable.
-                                unreachable!();
-                            }
-                            Some(PeersIterState::Waiting(None)) => {}
-                            Some(PeersIterState::WaitingAtCapacity) => {
-                                // At least one ClosestPeersIter is no longer at capacity, thus the
-                                // composite ClosestDisjointPeersIter is no longer at capacity.
-                                state = Some(PeersIterState::Waiting(None))
-                            }
-                            Some(PeersIterState::Finished) => {
-                                // `state` is never set to `Finished`.
-                                unreachable!();
-                            }
-                            None => state = Some(PeersIterState::Waiting(None)),
-                        };
-
-                        break;
-                    }
-                    PeersIterState::Waiting(Some(peer)) => {
-                        match self.contacted_peers.get_mut(&*peer) {
-                            Some(PeerState { response, .. }) => {
-                                // Another iterator already contacted this peer.
-                                let peer = peer.into_owned();
-
-                                match response {
-                                    // The iterator will be notified later whether the given node
-                                    // was successfully contacted or not. See
-                                    // [`ClosestDisjointPeersIter::on_success`] for details.
-                                    ResponseState::Waiting => {}
-                                    ResponseState::Succeeded => {
-                                        // Given that iterator was not the first to contact the peer
-                                        // it will not be made aware of the closer peers discovered
-                                        // to uphold the S/Kademlia disjoint paths guarantee. See
-                                        // [`ClosestDisjointPeersIter::on_success`] for details.
-                                        iter.on_success(&peer, std::iter::empty());
-                                    }
-                                    ResponseState::Failed => {
-                                        iter.on_failure(&peer);
-                                    }
-                                }
-                            }
-                            None => {
-                                // The iterator is the first to contact this peer.
-                                self.contacted_peers
-                                    .insert(peer.clone().into_owned(), PeerState::new(i));
-                                return PeersIterState::Waiting(Some(Cow::Owned(
-                                    peer.into_owned(),
-                                )));
-                            }
-                        }
-                    }
-                    PeersIterState::WaitingAtCapacity => {
-                        match state {
-                            Some(PeersIterState::Waiting(Some(_))) => {
-                                // [`ClosestDisjointPeersIter::next`] returns immediately once a
-                                // [`ClosestPeersIter`] yielded a peer. Thus this state is
-                                // unreachable.
-                                unreachable!();
-                            }
-                            Some(PeersIterState::Waiting(None)) => {}
-                            Some(PeersIterState::WaitingAtCapacity) => {}
-                            Some(PeersIterState::Finished) => {
-                                // `state` is never set to `Finished`.
-                                unreachable!();
-                            }
-                            None => state = Some(PeersIterState::WaitingAtCapacity),
-                        };
-
-                        break;
-                    }
-                    PeersIterState::Finished => break,
-                }
-            }
-        }
-
-        state.unwrap_or(PeersIterState::Finished)
-    }
-
     /// Finishes all paths containing one of the given peers.
     ///
     /// See [`crate::ports::kad::query::Query::try_finish`] for details.
@@ -638,8 +953,6 @@ impl ClosestDisjointPeersIter {
 
 verus! { // [port, K3] the methods a `Query` calls, as signature-level forwards: the disjoint iterator is outside the gate (K7)
 impl ClosestDisjointPeersIter {
-    #[verifier::external_body]
-    pub(crate) fn next_k3(&mut self, now: Instant) -> PeersIterState<'_> { self.next(now) }
     #[verifier::external_body]
     pub(crate) fn with_config_k3(config: ClosestPeersIterConfig, target: KeyBytes, known: Vec<Key<PeerId>>) -> Self {
         Self::with_config(config, target, known)
