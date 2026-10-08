@@ -107,7 +107,7 @@ pub(crate) open spec fn resp_cand(r: ResponseState) -> spec::Cand {
         ResponseState::Failed => spec::Cand::Failed }
 }
 
-/// [port, K7-2] Gate of a code violation (KG38, KAD-10; failure-log #37): the outcome of a request reaches the path that
+/// [port, K7-2] Gate of a code violation (KG38, KAD-10; failure-log #37; the user's ruling 2026-10-08): the outcome of a request reaches the path that
 /// contacted the peer while that path waits for it. The code records the outcome (`ResponseState`) only if the owning
 /// path takes it, and a path that has finished takes nothing: the outcome is then lost for every path that joins the
 /// peer later (it waits for a request that is no longer out), though the other waiting paths took it.
