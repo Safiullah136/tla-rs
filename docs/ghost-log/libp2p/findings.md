@@ -607,7 +607,12 @@ obligation first and the witness second, in the order they happened.
   ([evidence/kad-14-15-16-witness.txt](evidence/kad-14-15-16-witness.txt)): X calls `start_providing(key)` and then `stop_providing(&key)`; X no longer provides the
   key (`x_still_provides=false`), yet Y receives X's ADD_PROVIDER and stores X as a provider of the key.
 - **Weight.** Minor: the peers receive a provider record the node no longer backs, until it expires.
-- **Prior record.** Not checked yet.
+- **Prior record (checked 2026-10-08).** No issue or PR about it found. `stop_providing` has removed only the local
+  record since [#1189](https://github.com/libp2p/rust-libp2p/pull/1189) (2019); its documentation says it "stops the
+  local node from announcing that it is a provider for the given key".
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-08).** An announcement goes out only while the node provides
+  the key, KG26's `requires` and invariant are gone, and a regression test that fails on upstream passes
+  ([fixes.md](fixes.md) §4, [evidence/fix-kad15.txt](evidence/fix-kad15.txt)).
 - **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
   2026-10-07).
 

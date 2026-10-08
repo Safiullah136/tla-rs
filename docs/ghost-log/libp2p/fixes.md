@@ -40,7 +40,7 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | 1 | KAD-05 (KG25) | `record_to_proto` floors the remaining lifetime, and 0 means "never expires" | round up, so a live record is sent with a positive TTL |
 | 1 | KAD-16 (KG29) | a GET_PROVIDERS reply's providers become lookup candidates | learn only the reply's closer peers |
 | 2 | KAD-18 (KG30) | a late reply of a peer the query counts as failed still reports a record or providers | report only what the query took (`on_success` returned true) |
-| 2 | KAD-15 (KG26) | after `stop_providing`, a running publication keeps announcing the node | `stop_providing` finishes the key's running publications |
+| 2 | KAD-15 (KG26) | after `stop_providing`, a running publication keeps announcing the node | an announcement is sent only while the node still provides the key (as built; finishing the publication would have skipped to announcing, §4) |
 | 2 | KAD-04 A/B/D (KG31–KG33) | the jobs act on snapshot copies without checking the store | check the current record or provider before removing or publishing |
 | 2 | KAD-07 (KG12) | `start_providing` reports success although the store dropped the own record | report the store's refusal, or keep the own record when a list is full |
 | 2 | KAD-11/12/13 (KG10) | `Config`'s setters accept durations the behaviour cannot use | the setters bound what they accept, so `with_config` needs no `wf` from the caller |
@@ -58,7 +58,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-03 (KG21) | 3bc04227 | `behaviour.rs` `put_record_to`: the destinations are collected and repeats dropped (first occurrence kept, the caller's order) before the quorum is evaluated and the query built; a regression test | `put_record_to`'s `requires` "the destinations are distinct" deleted; a loop invariant proves the list it builds is duplicate-free with the same peers | [fix-kad03.txt](evidence/fix-kad03.txt) |
 | KAD-05 (KG25) | 60397a2a | `protocol.rs` `record_to_proto`: the seconds left are rounded up and saturate at `u32::MAX` (1 site); a regression test | `transport::axiom_encoded_with_lifetime` (a timing assumption) becomes `lemma_encoded_with_lifetime`; `proto_ttl`, the trusted description of what `record_to_proto` writes, follows the code; `lemma_proto_ttl_le` reproved; new trusted facts: a second is a positive number of ticks (`view::axiom_ticks_per_sec_pos`, KG3) and `Duration::subsec_nanos` is below a second (std) | [fix-kad05.txt](evidence/fix-kad05.txt) |
 | KAD-16 (KG29) | 4b65347b | `behaviour.rs`: the `GetProvidersRes` arm makes only the reply's closer peers lookup candidates; the providers' addresses are still filed in the query (`discovered_k3` takes how many leading peers are candidates; the other arms pass all); a regression test | KG29's half of `transport::axiom_response_gate` deleted; `log_response` / `lemma_response` take the closer peers as the peers learnt, as for the other replies, and the providers' subset proof is gone | [fix-kad16.txt](evidence/fix-kad16.txt) |
-| KAD-18 (KG30) | (this commit) | `behaviour.rs`: the `GetRecordRes` arm learns the reply first and records and reports its record (or caching candidate) only if the query took the reply, with the statistics from before it; the `GetProvidersRes` arm reports providers only if taken; `Query::on_success_collected` and `discovered_k3` return whether the query took the reply (`ClosestDisjointPeersIter::awaits` for disjoint paths); a regression test | `transport::axiom_late_reply_gate` deleted; `reports_output` holds only for a reply the query takes, so the branch for a reply it does not take needs no axiom | [fix-kad18.txt](evidence/fix-kad18.txt) |
+| KAD-18 (KG30) | 93ab5798 | `behaviour.rs`: the `GetRecordRes` arm learns the reply first and records and reports its record (or caching candidate) only if the query took the reply, with the statistics from before it; the `GetProvidersRes` arm reports providers only if taken; `Query::on_success_collected` and `discovered_k3` return whether the query took the reply (`ClosestDisjointPeersIter::awaits` for disjoint paths); a regression test | `transport::axiom_late_reply_gate` deleted; `reports_output` holds only for a reply the query takes, so the branch for a reply it does not take needs no axiom | [fix-kad18.txt](evidence/fix-kad18.txt) |
+| KAD-15 (KG26) | (this commit) | `behaviour.rs` `poll`: an ADD_PROVIDER is handed to the handler only if the node's own provider record for the key is stored (`provides_k3`); a regression test | `stop_providing`'s `requires` and the invariant `providing_ok` (with its two carry-over lemmas) deleted; the announcement's "the node provides the key" comes from the check (`lemma_provides`); `log_sent` / `lemma_sent` take whether the announcement is sent | [fix-kad15.txt](evidence/fix-kad15.txt) |
 
 ## 4. How each fix was made
 
@@ -447,3 +448,60 @@ The spec is unchanged. Result: 748 items, 0 errors, no automatically chosen trig
   same as upstream's, statistics included.
 - The first cut's witnesses and the lifecycle differential are the same as after KAD-16. The first cut's
   `DISJOINT_GET` line, a record from a peer the union view still waits for, is still delivered.
+
+### KAD-15 (KG26): a publication announcing a key the node stopped providing
+
+**The bug.** `start_providing(key)` stores the node's own provider record and starts a publication: a lookup of the
+key's closest peers, then an ADD_PROVIDER to each of them. `stop_providing(key)` is documented as "Stops the local
+node from announcing that it is a provider for the given key", but it only removes the record from the store. A
+publication already running carries on, and once its lookup ends it announces the node to the closest peers.
+
+**Where to stop it.** The plan was to have `stop_providing` finish the key's running publications. That does not
+work: a finished publication in its lookup phase moves on to announcing (`query_finished` turns it into the
+ADD_PROVIDER phase with the peers found so far). In the spec, an announcement is a step of its own,
+`SendAddProvider`, allowed while the node provides the key; the lookup before it is an ordinary lookup. So the fix
+checks at the send:
+
+```rust
+// `poll`, where the pool hands out a peer to contact:
+let sends = match &query.info {
+    QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { .. }, .. } =>
+        provides_k3(&self.store, self.kbuckets.local_key().preimage(), key),
+    _ => true,
+};
+if !sends {
+} else if self.connected_peers.contains(&peer_id) { /* notify the handler, as before */ }
+else if &peer_id != self.kbuckets.local_key().preimage() { /* park it for a dial, as before */ }
+```
+
+`provides_k3` asks the store for the key's provider records and looks for the node's own (`providers(key)`, then
+`any`). A publication of a stopped key runs to its end as before and reports its result, but announces nothing. If
+the application starts providing the key again while the publication runs, the remaining announcements go out, as
+the spec allows. The check costs one store lookup per announcement.
+
+**The proof.** The gate was a `requires` on `stop_providing` (no publication of the key runs) and the invariant
+`providing_ok` (every publication in the pool is for a key the node provides) that made it useful: the announcement
+step took "the node provides the key" from the invariant. Both are deleted, with the invariant's two carry-over
+lemmas and its conjuncts in about twenty contracts. In their place:
+1. `provides_k3` is verified: a `true` result means the store holds the node's own record for the key. Only that
+   direction is needed; the store's `providers` contract says every record it returns is stored.
+2. `lemma_provides` turns that into the spec's "the node provides the key".
+3. `log_sent` and `lemma_sent` take whether the announcement is sent. If it is, the send step is logged as before,
+   now with the check as its premise. If not, only the timeouts are logged: the request maps are unchanged, which
+   `sent_one` already allows for a publication's contact.
+4. `lemma_send_step` asks for "the node provides the key" only for an announcement, not for the publication's lookup.
+
+The spec is unchanged. Result: 748 items, 0 errors, no automatically chosen triggers. The KG26 row is gone:
+`stop_providing` can be called at any time.
+
+**The checks.**
+- A regression test (`stopped_provider_is_not_announced`, the `kad15` witness as an async test): X starts and at
+  once stops providing a key; both swarms run for 2 s. X's publication must end, and Y must neither receive an
+  ADD_PROVIDER nor store X as a provider. On unmodified upstream the test fails: Y stores X. On the fixed port it
+  passes (also in 5 repeated runs). A first version stopped watching when the publication ended and passed on
+  upstream too: the announcement goes out in the poll that ends the publication, before Y reads it.
+- Upstream's suite passes with the eight regression tests (81 + 4).
+- The finding's witness (`kad15`) now prints `add_provider_reached_y=false y_stores_x_as_provider=false`; the
+  control, without `stop_providing`, still announces.
+- The first cut's witnesses and the lifecycle differential are the same as after KAD-18. The first cut's
+  `PROVIDER_JOB stopped_after_snapshot` line (KAD-04 B) is unchanged: it observes the maintenance job's emission.

@@ -1912,3 +1912,58 @@ async fn late_reply_from_failed_peer_is_not_reported() {
     }
     assert!(!found_from_y, "Y's reply, after the query failed Y, is not reported");
 }
+
+// [fix, KAD-15] a regression test (the `kad15` witness as a test): after `stop_providing`, the running publication of
+// the key announces nothing; it still ends and reports its result. Before the fix Y received X's ADD_PROVIDER and
+// stored X as a provider of a key X no longer provides.
+#[tokio::test]
+async fn stopped_provider_is_not_announced() {
+    use libp2p_swarm_test::SwarmExt;
+
+    fn kad(k: identity::Keypair) -> Behaviour<MemoryStore> {
+        let local = k.public().to_peer_id();
+        let mut cfg = Config::new(PROTOCOL_NAME);
+        cfg.set_periodic_bootstrap_interval(None);
+        Behaviour::with_config(local, MemoryStore::new(local), cfg)
+    }
+    let mut x = Swarm::new_ephemeral_tokio(kad);
+    let mut y = Swarm::new_ephemeral_tokio(kad);
+    x.listen().with_memory_addr_external().await;
+    let (yaddr, _) = y.listen().with_memory_addr_external().await;
+    x.behaviour_mut().set_mode(Some(Mode::Server));
+    y.behaviour_mut().set_mode(Some(Mode::Server));
+    let (xid, yid) = (*x.local_peer_id(), *y.local_peer_id());
+    x.behaviour_mut().add_address(&yid, yaddr);
+    x.connect(&mut y).await;
+
+    let key = Key::new(&b"stopped-provider".to_vec());
+    let qid = x.behaviour_mut().start_providing(key.clone()).unwrap();
+    x.behaviour_mut().stop_providing(&key);
+
+    // both swarms run for 2 s, so that an announcement sent just before the publication ends still reaches Y
+    let (mut finished, mut announced) = (false, false);
+    let deadline = tokio::time::sleep(Duration::from_secs(2));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            ev = x.next_swarm_event() => {
+                if let SwarmEvent::Behaviour(Event::OutboundQueryProgressed {
+                    id, result: QueryResult::StartProviding(_), step, ..
+                }) = ev {
+                    if id == qid && step.last {
+                        finished = true;
+                    }
+                }
+            }
+            ev = y.next_swarm_event() => {
+                if let SwarmEvent::Behaviour(Event::InboundRequest { request: InboundRequest::AddProvider { .. } }) = ev {
+                    announced = true;
+                }
+            }
+        }
+    }
+    let stored_at_y = y.behaviour_mut().store.providers(&key).iter().any(|p| p.provider == xid);
+    assert!(finished, "the publication ended");
+    assert!(!announced && !stored_at_y, "X, which stopped providing the key, was not announced to Y");
+}

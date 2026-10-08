@@ -234,28 +234,14 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         &&& forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(self.kbuckets.bucket_at(j), new.kbuckets.bucket_at(j))
     }
 
-    /// [port, K3, KG26] A publication of key `kv` (a provider publication's lookup or announcement) is in the pool.
-    pub closed spec fn publishing(&self, kv: spec::Key) -> bool {
-        exists|q: QueryId| #[trigger] self.queries.pool().contains_key(q) && match self.queries.pool()[q].spec_info() {
-            QueryInfo::AddProvider { key, .. } => crate::ports::kad::view::key_view(key) == kv,
-            _ => false,
-        }
-    }
-
-    /// [port, K3] A provider publication of the pool is for a key the node view provides (KG26).
-    proof fn lemma_provided_of(&self, q: QueryId)
-        requires self.inv(), self.queries.pool().contains_key(q),
-        ensures match self.queries.pool()[q].spec_info() { QueryInfo::AddProvider { key, .. } =>
-            self.node_view().provided.contains_key(crate::ports::kad::view::key_view(key)), _ => true },
+    /// [fix, KAD-15] The node view provides key `kv` when the node's own provider record for it is stored.
+    proof fn lemma_provides(&self, kv: spec::Key)
+        requires self.store.providers_view().contains_key((kv, self.gid())),
+        ensures self.node_view().provided.contains_key(kv),
     {
-        reveal(providing_ok);
-        if let QueryInfo::AddProvider { key, .. } = self.queries.pool()[q].spec_info() {
-            let kv = crate::ports::kad::view::key_view(key);
-            let id = self.gid();
-            let pv = self.store.providers_view();
-            assert(pv.contains_key((kv, id)));
-            assert(pv.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((kv, id)));
-        }
+        let id = self.gid();
+        let pv = self.store.providers_view();
+        assert(pv.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((kv, id)));
     }
 
     /// [port, K3] The application's walks keep the invariant: the next entry point that touches the table logs them.
@@ -288,7 +274,6 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         // [K7-1] the status counts every bootstrap query of the pool as running (its `on_finish` asserts one is)
         &&& boot_ok(self.queries, self.bootstrap_status)
         &&& announce_ok(self.queries, self.local_peer_id)
-        &&& providing_ok(self.queries, self.store.providers_view(), self.gid())
         &&& self.gcfg@.granularity == crate::ports::kad::view::ticks_per_sec() // the model's clock (`with_config`)
         &&& puts_ok(self.queries, self.gpending@, self.gissued@) // [K3-5] a publication puts to each target once
         &&& waits_ok(self.queries, self.gpending@) // [K3-4b] a lookup waits for a candidate only with a request pending
@@ -705,53 +690,6 @@ pub(crate) open spec fn announced(info: QueryInfo, me: PeerId) -> bool {
     }
 }
 
-/// [port, K3, KG26] Every provider publication in the pool is for a key the node still provides (its own provider
-/// record is stored): the application stops providing a key only once its publication has ended
-/// (`stop_providing`'s precondition; failure-log #24). Opaque.
-#[verifier::opaque]
-pub(crate) open spec fn providing_ok(pool: QueryPool, pv: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId) -> bool {
-    forall|q: QueryId| #[trigger] pool.pool().contains_key(q) ==> match pool.pool()[q].spec_info() {
-        QueryInfo::AddProvider { key, .. } => pv.contains_key((crate::ports::kad::view::key_view(key), id)),
-        _ => true,
-    }
-}
-
-/// [port, K3] `providing_ok` carried over to a pool whose queries keep their infos, or are new and backed.
-pub(crate) proof fn lemma_providing_pool(p0: QueryPool, p1: QueryPool, pv: Map<(spec::Key, spec::PeerId), ProviderRecord>,
-    id: spec::PeerId)
-    requires
-        providing_ok(p0, pv, id),
-        forall|q: QueryId| #[trigger] p1.pool().contains_key(q) ==> (p0.pool().contains_key(q) && p1.pool()[q].spec_info() == p0.pool()[q].spec_info())
-            || match p1.pool()[q].spec_info() {
-                QueryInfo::AddProvider { key, .. } => pv.contains_key((crate::ports::kad::view::key_view(key), id)),
-                _ => true,
-            },
-    ensures providing_ok(p1, pv, id),
-{
-    reveal(providing_ok);
-    assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies match p1.pool()[q].spec_info() {
-        QueryInfo::AddProvider { key, .. } => pv.contains_key((crate::ports::kad::view::key_view(key), id)),
-        _ => true,
-    } by {
-        if p0.pool().contains_key(q) && p1.pool()[q].spec_info() == p0.pool()[q].spec_info() { assert(p0.pool().contains_key(q)); }
-    }
-}
-
-/// [port, K3] `providing_ok` carried over to provider records that keep every own record a publication needs.
-pub(crate) proof fn lemma_providing_store(pool: QueryPool, pv0: Map<(spec::Key, spec::PeerId), ProviderRecord>,
-    pv1: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId)
-    requires
-        providing_ok(pool, pv0, id),
-        forall|q: QueryId| #[trigger] pool.pool().contains_key(q) ==> match pool.pool()[q].spec_info() {
-            QueryInfo::AddProvider { key, .. } => pv0.contains_key((crate::ports::kad::view::key_view(key), id))
-                ==> pv1.contains_key((crate::ports::kad::view::key_view(key), id)),
-            _ => true,
-        },
-    ensures providing_ok(pool, pv1, id),
-{
-    reveal(providing_ok);
-}
-
 /// [port, K3] `announce_ok` carried over to a pool whose queries keep their infos, or are new and announce nothing
 /// else than the node.
 pub(crate) proof fn lemma_announce_frame(p0: QueryPool, p1: QueryPool, me: PeerId)
@@ -925,6 +863,33 @@ pub(crate) proof fn lemma_put_phase_fixed(pool: QueryPool, meta: Map<spec::Query
     pool.lemma_wf_ids();
     pool.lemma_at(q);
     pool.pool()[q].lemma_cands_lookup();
+}
+
+/// [fix, KAD-15] Whether the node `local` still provides `key`: its own provider record for the key is in the store.
+/// An announcement (ADD_PROVIDER) goes out only then. [T3] `store.providers(key).iter().any(|p| p.provider == *local)`
+/// as a loop.
+fn provides_k3<TStore: RecordStore>(store: &TStore, local: &PeerId, key: &record::Key) -> (r: bool)
+    ensures r ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(*key), peer_rank(*local))),
+{
+    let providers = store.providers(key);
+    let mut i: usize = 0;
+    while i < providers.len()
+        invariant
+            i <= providers@.len(),
+            forall|j: int| 0 <= j < providers@.len() ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(*key),
+                peer_rank((#[trigger] providers@[j]).provider))),
+        decreases providers@.len() - i,
+    {
+        if providers[i].provider == *local {
+            proof {
+                broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective;
+                assert(providers@[i as int].provider == *local);
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// [port, K3] `put_record`'s publication (`StartQuery(Put, None)`): the record stored with deadline `d0` (`PublishLocal`)
@@ -1462,7 +1427,8 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
             && pq0.members() == qv.members() && publishes_among_closest(pq0, mq, c) && !pq0.looks_up(),
         match qv.spec_info() { QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } => provider_id == me,
             _ => true },
-        match qv.spec_info() { QueryInfo::AddProvider { key, .. } =>
+        // [fix, KAD-15] an announcement: the node provides the key (checked when it is sent)
+        match qv.spec_info() { QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { .. }, .. } =>
             gl::replay(id, l1).provided.contains_key(crate::ports::kad::view::key_view(key)), _ => true },
     ensures ({
         let s1 = gl::replay(id, l1);
@@ -3170,7 +3136,6 @@ where
             reveal(query_inv);
             reveal(own_ok);
             reveal(announce_ok);
-            reveal(providing_ok);
             reveal(puts_ok); // [port, K3-5]
             reveal(waits_ok); // [port, K3-4b]
             assert forall|m: spec::QueryId| !(#[trigger] r.queries.at(m) is Some) by { r.queries.lemma_at_none(m); }
@@ -3285,7 +3250,6 @@ where
             old(self).jobs_ok(),
             boot_ok(old(self).queries, old(self).bootstrap_status), // [port, K7-1]
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
-            providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             puts_ok(old(self).queries, old(self).gpending@, old(self).gissued@), // [port, K3-5]
             waits_ok(old(self).queries, old(self).gpending@), // [port, K3-4b]
             // the lookup and the entry's change
@@ -3348,7 +3312,6 @@ where
             old(self).jobs_ok(),
             boot_ok(old(self).queries, old(self).bootstrap_status), // [port, K7-1]
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
-            providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             puts_ok(old(self).queries, old(self).gpending@, old(self).gissued@), // [port, K3-5]
             waits_ok(old(self).queries, old(self).gpending@), // [port, K3-4b]
             old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
@@ -3399,7 +3362,6 @@ where
             if old(self).queries.pool()[r].spec_info() is Bootstrap { boot_ok(old(self).queries, old(self).bootstrap_status) }
                 else { boot_ok(p0, old(self).bootstrap_status) },
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
-            providing_ok(p0, old(self).store.providers_view(), old(self).gid()),
             match old(self).queries.pool()[r].spec_info() { QueryInfo::AddProvider { key, .. } =>
                 old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(key), old(self).gid())), _ => true },
             // the walk over the table
@@ -3461,7 +3423,6 @@ where
             reveal(table_inv);
             lemma_closest_log(c, id, log1, self.gtouched@, t0, self.kbuckets);
             lemma_announce_frame(p0, self.queries, self.local_peer_id);
-            lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
             // [port, K3-5] a new publication has issued nothing yet (requests belong to older queries)
             crate::protocol::Kademlia::node_inv::lemma_log_node_ok(c, id, log1);
             assert forall|seq: nat| #[trigger] self.gissued@.contains_key(seq) implies self.gissued@[seq].query != r.idx() by {
@@ -3541,7 +3502,6 @@ where
             old(self).jobs_ok(),
             boot_ok(old(self).queries, old(self).bootstrap_status),
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
-            providing_ok(p0, old(self).store.providers_view(), old(self).gid()),
             puts_ok(p0, old(self).gpending@, old(self).gissued@),
             waits_ok(p0, old(self).gpending@),
             // the walk over the table
@@ -3581,7 +3541,6 @@ where
             reveal(table_inv);
             lemma_closest_log(c, id, log1, self.gtouched@, t0, self.kbuckets);
             lemma_announce_frame(p0, self.queries, self.local_peer_id);
-            lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
             lemma_puts_frame(p0, self.queries, self.gpending@, self.gpending@, self.gissued@);
             // the query waits for no candidate yet
             assert(waits_q(self.queries.pool()[r], m, self.gpending@));
@@ -3660,7 +3619,6 @@ where
         proof {
             lemma_pool_advanced(b0.queries, self.queries, self.gqueries@, c);
             lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
-            lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), id);
             lemma_puts_frame(b0.queries, self.queries, self.gpending@, self.gpending@, self.gissued@); // [port, K3-5]
             assert forall|q: QueryId| #[trigger] self.queries.pool().contains_key(q) implies b0.queries.pool().contains_key(q)
                 && shrinks(b0.queries.pool()[q], self.queries.pool()[q]) by {
@@ -3698,8 +3656,6 @@ where
             query_view(q, self.gqueries@[q.spec_id().idx()]) == self.gqueries@[q.spec_id().idx()],
             q.looks_up() && !(q.spec_info() is GetClosestPeers) ==> q.spec_num_results() == self.gcfg@.replication,
             q.spec_info() is GetClosestPeers ==> !b0.queries.pool()[q.spec_id()].spec_finished(),
-            match q.spec_info() { QueryInfo::AddProvider { key, .. } =>
-                self.store.providers_view().contains_key((crate::ports::kad::view::key_view(key), self.gid())), _ => true },
             // [port, K7-1] a bootstrap query handed back is still counted; its first phase looked up the node itself
             q.spec_info() is Bootstrap ==> boot_room(self.queries, self.bootstrap_status),
             announced(q.spec_info(), self.local_peer_id),
@@ -3727,8 +3683,6 @@ where
             }
             lemma_waits(b0.queries, self.queries, self.gpending@, self.gpending@); // [port, K3-4b]
             lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
-            lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), id);
-            reveal(providing_ok);
             assert(b0.queries.pool().contains_key(q.spec_id()));
             crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
         }
@@ -3744,8 +3698,13 @@ where
     /// (a provider publication's announcement, D3). Ghost state only; restores the invariant.
     #[verifier::spinoff_prover] // [port, K3] a separate solver
     fn log_sent(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(qv): Ghost<Query>, Ghost(peer): Ghost<PeerId>,
-        Ghost(ev): Ghost<HandlerIn>, Ghost(now): Ghost<Instant>)
+        Ghost(ev): Ghost<HandlerIn>, Ghost(now): Ghost<Instant>, Ghost(sends): Ghost<bool>)
         requires
+            // [fix, KAD-15] `sends`: the announcement is sent only while the node provides the key (its own provider
+            // record is stored, checked at the send); otherwise nothing is sent
+            !sends ==> (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
+            sends ==> match qv.spec_info() { QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { .. }, .. } =>
+                b0.store.providers_view().contains_key((crate::ports::kad::view::key_view(key), b0.gid())), _ => true },
             b0.inv(), b0.gnow@ == crate::ports::kad::view::time_of(now),
             *old(self) == (Behaviour { queries: old(self).queries, queued_events: old(self).queued_events, ..b0 }),
             old(self).queries.wf(), old(self).queries.spec_config() == b0.queries.spec_config(),
@@ -3765,7 +3724,7 @@ where
             *self == (Behaviour { glog: self.glog, gpending: self.gpending, gissued: self.gissued, gnext_seq: self.gnext_seq, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
-        let ghost r = Self::lemma_sent(b0, self.queries, qid, qv, peer, ev, now);
+        let ghost r = Self::lemma_sent(b0, self.queries, qid, qv, peer, ev, now, sends);
         self.glog = Ghost(r.0);
         self.gpending = Ghost(r.1);
         self.gissued = Ghost(r.2);
@@ -3824,9 +3783,7 @@ where
                     && !b0.queries.pool()[qid].looks_up() && v1 == q2
             &&& match qv.spec_info() { QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } =>
                     provider_id == b0.local_peer_id, _ => true }
-            &&& match qv.spec_info() { QueryInfo::AddProvider { key, .. } =>
-                    s1.provided.contains_key(crate::ports::kad::view::key_view(key)), _ => true }
-            &&& providing_ok(p1, b0.store.providers_view(), b0.gid())
+            &&& s1.provided == b0.node_view().provided // [fix, KAD-15]
         }),
     {
         let id = b0.gid();
@@ -3841,16 +3798,19 @@ where
         lemma_query_cfg(b0.queries, meta, c);
         b0.queries.lemma_wf_ids();
         reveal(announce_ok);
-        lemma_providing_pool(b0.queries, p1, b0.store.providers_view(), id);
-        b0.lemma_provided_of(qid);
         choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
             && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, b0.glog@) })
     }
 
     #[verifier::spinoff_prover] // [port, K3] a separate solver
-    proof fn lemma_sent(b0: Self, p1: QueryPool, qid: QueryId, qv: Query, peer: PeerId, ev: HandlerIn, now: Instant)
+    proof fn lemma_sent(b0: Self, p1: QueryPool, qid: QueryId, qv: Query, peer: PeerId, ev: HandlerIn, now: Instant, sends: bool)
         -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<nat, spec::Request>, nat))
         requires
+            // [fix, KAD-15] `sends`: the announcement is sent only while the node provides the key (its own provider
+            // record is stored, checked at the send); otherwise nothing is sent
+            !sends ==> (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
+            sends ==> match qv.spec_info() { QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { .. }, .. } =>
+                b0.store.providers_view().contains_key((crate::ports::kad::view::key_view(key), b0.gid())), _ => true },
             b0.inv(), b0.gnow@ == crate::ports::kad::view::time_of(now),
             p1.wf(), p1.spec_config() == b0.queries.spec_config(),
             p1.spec_next_id() == b0.queries.spec_next_id(),
@@ -3865,7 +3825,6 @@ where
             request_of(qv.spec_info(), qid, ev),
         ensures
             query_inv(p1, b0.gqueries@, b0.gcfg@), announce_ok(p1, b0.local_peer_id),
-            providing_ok(p1, b0.store.providers_view(), b0.gid()),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { queries: queries_view(p1, b0.gqueries@), pending: r.1, issued: r.2,
                 next_seq: r.3, ..b0.node_view() }),
@@ -3875,8 +3834,17 @@ where
         let id = b0.gid();
         let m = qid.idx();
         let l1 = Self::lemma_contact_log(b0, p1, qid, qv, peer, ev, now);
-        lemma_send_step(b0.gcfg@, id, l1, b0.gnow@, m, peer, qv, b0.gqueries@[m], qid, ev, now, b0.queries.pool()[qid], b0.local_peer_id,
-            qv.owner()[peer_rank(peer)])
+        if sends {
+            if let QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { .. }, .. } = qv.spec_info() {
+                b0.lemma_provides(crate::ports::kad::view::key_view(key)); // [fix, KAD-15]
+            }
+            lemma_send_step(b0.gcfg@, id, l1, b0.gnow@, m, peer, qv, b0.gqueries@[m], qid, ev, now, b0.queries.pool()[qid],
+                b0.local_peer_id, qv.owner()[peer_rank(peer)])
+        } else {
+            // [fix, KAD-15] an announcement the node no longer backs is not sent: the timeouts only
+            qv.lemma_cands_lookup();
+            (l1, b0.node_view().pending, b0.node_view().issued, b0.node_view().next_seq)
+        }
     }
 
     /// [port, K3, I] Logs the end of query `m`'s step (`EndStep { finish }`), the pool not holding the query. Ghost
@@ -4014,7 +3982,6 @@ where
                 }
             }
             lemma_own_remove(pv0, id, (kv, pr));
-            lemma_providing_store(self.queries, pv0, self.store.providers_view(), id);
         }
         self.glog = Ghost(crate::ports::kad::query_log::expire_provider_log(id, b0.glog@, kv, pr, t));
         self.gnow = Ghost(t);
@@ -4961,7 +4928,6 @@ where
             // the store's contract under KG12: the own record is kept (failure-log #2, KAD-07)
             assert(self.store.providers_view() == pv0.insert((kv, self.gid()), rec));
             lemma_own_insert(pv0, self.gid(), kv, self.gid(), rec);
-            lemma_providing_store(self.queries, pv0, self.store.providers_view(), self.gid());
             {
                 let id = self.gid();
                 let pv1 = self.store.providers_view();
@@ -5030,8 +4996,6 @@ where
     pub fn stop_providing(&mut self, key: &record::Key)
         requires // [port, K3] contract
             old(self).inv(),
-            // KG26 (failure-log #24): no publication of the key is running (else it keeps announcing the node)
-            !old(self).publishing(crate::ports::kad::view::key_view(*key)),
         ensures self.inv(),
     {
         let ghost log0 = self.glog@; // [port, K3, I]
@@ -5062,16 +5026,6 @@ where
             assert(self.node_view() == gl::apply_sets(v0, fs));
             gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
             lemma_own_remove(old(self).store.providers_view(), id, (kv, id));
-            assert forall|q: QueryId| #[trigger] self.queries.pool().contains_key(q) implies match self.queries.pool()[q].spec_info() {
-                QueryInfo::AddProvider { key: k, .. } => old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(k), id))
-                    ==> self.store.providers_view().contains_key((crate::ports::kad::view::key_view(k), id)),
-                _ => true,
-            } by {
-                if let QueryInfo::AddProvider { key: k, .. } = self.queries.pool()[q].spec_info() {
-                    assert(crate::ports::kad::view::key_view(k) != kv);
-                }
-            }
-            lemma_providing_store(self.queries, old(self).store.providers_view(), self.store.providers_view(), id);
         }
         self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
     }
@@ -6064,8 +6018,6 @@ where
                 q.spec_num_results(), crate::ports::kad::view::key_of_kb(q.spec_target())),
             q.spec_finished(), // [port, K7-2] with disjoint paths, every path finished (and ready: `pq_ok`)
             q.looks_up() && !(q.spec_info() is GetClosestPeers) ==> q.spec_num_results() == old(self).gcfg@.replication,
-            match q.spec_info() { QueryInfo::AddProvider { key, .. } =>
-                old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(key), old(self).gid())), _ => true },
             q.spec_info() is Bootstrap ==> boot_room(old(self).queries, old(self).bootstrap_status), // [port, K7-1]
             announced(q.spec_info(), old(self).local_peer_id),
         ensures self.inv(),
@@ -6157,7 +6109,6 @@ where
                     lemma_waits_refile(p0, self.queries, query_id, self.gpending@); // [port, K3-4b]
                     lemma_boot_ok(p0, self.bootstrap_status, self.queries, self.bootstrap_status); // [port, K7-1]
                     lemma_announce_frame(p0, self.queries, self.local_peer_id);
-                    lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
                 }
                 None
             }
@@ -6250,7 +6201,6 @@ where
                     lemma_waits_refile(p0, self.queries, query_id, self.gpending@); // [port, K3-4b]
                     lemma_boot_ok(p0, self.bootstrap_status, self.queries, self.bootstrap_status); // [port, K7-1]
                     lemma_announce_frame(p0, self.queries, self.local_peer_id);
-                    lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
                 }
                 None
             }
@@ -6899,7 +6849,16 @@ where
                         }
                         let ghost q1 = *query; // [port, K3, I]
 
-                        if self.connected_peers.contains(&peer_id) {
+                        // [fix, KAD-15] An announcement goes out only while the node still provides the key: after
+                        // `stop_providing`, a running publication of the key announces nothing more (upstream kept
+                        // announcing). The publication itself runs to its end as before.
+                        let sends = match &query.info {
+                            QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { .. }, .. } =>
+                                provides_k3(&self.store, self.kbuckets.local_key().preimage(), key),
+                            _ => true,
+                        };
+                        if !sends {
+                        } else if self.connected_peers.contains(&peer_id) {
                             self.queued_events.push_back(ToSwarm::NotifyHandler {
                                 peer_id,
                                 event,
@@ -6922,7 +6881,7 @@ where
                             }
                             self.queries.lemma_wf_of();
                         }
-                        self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now)); // [port, K3, I]
+                        self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now), Ghost(sends)); // [port, K3, I]
                     }
                     QueryPoolState::Waiting(None) | QueryPoolState::Idle => {
                         self.log_advanced(Ghost(b0)); // [port, K3, I]
@@ -7218,7 +7177,6 @@ where
                     assert(self.store.providers_view() == pv0.insert((kv, src), rec));
                     assert(src != self.gid());
                     lemma_own_insert(pv0, self.gid(), kv, src, rec);
-                    lemma_providing_store(self.queries, pv0, self.store.providers_view(), self.gid());
                     assert(self.node_view().providers =~= v0.providers.insert((kv, src),
                         spec::ProviderEntry { expires: dl, addrs }));
                     assert(src != self.gid());
@@ -7298,7 +7256,6 @@ where
         proof {
             lemma_puts_frame(b0.queries, self.queries, b0.gpending@, r.1, b0.gissued@); // [port, K3-5]
             lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
-            lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), b0.gid());
             assert(self.node_view() == (snode::Node { pending: r.1, queries: queries_view(self.queries, self.gqueries@), ..b0.node_view() }));
         }
     }
@@ -7977,8 +7934,8 @@ where
     /// [port, K3-5] A PUT_VALUE echo keeps the pool's provider announcements and publications.
     proof fn lemma_put_frames(p0: QueryPool, p1: QueryPool, qid: QueryId, src: PeerId,
         me: PeerId, pv: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId)
-        requires Self::put_responded(p0, p1, qid, src), announce_ok(p0, me), providing_ok(p0, pv, id),
-        ensures announce_ok(p1, me), providing_ok(p1, pv, id),
+        requires Self::put_responded(p0, p1, qid, src), announce_ok(p0, me),
+        ensures announce_ok(p1, me),
     {
         assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies
             (p0.pool().contains_key(q) && p1.pool()[q].spec_info() == p0.pool()[q].spec_info())
@@ -7986,7 +7943,6 @@ where
             assert(p0.pool().contains_key(q));
         }
         lemma_announce_frame(p0, p1, me);
-        lemma_providing_pool(p0, p1, pv, id);
     }
 
     /// [port, K3-5, I] Logs a response event (`lemma_response`). Ghost state only; restores the invariant.
@@ -8038,11 +7994,11 @@ where
         lemma_puts_frame(p0, p1, pend0, pend1, iss);
     }
 
-    /// [port, K3-5] A response keeps the pool's provider announcements and publications (`announce_ok`, `providing_ok`).
+    /// [port, K3-5] A response keeps the pool's provider announcements (`announce_ok`).
     proof fn lemma_responded_frames(p0: QueryPool, p1: QueryPool, qid: QueryId, src: PeerId, cs: Set<spec::PeerId>,
         me: PeerId, pv: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId)
-        requires Self::responded(p0, p1, qid, src, cs), announce_ok(p0, me), providing_ok(p0, pv, id),
-        ensures announce_ok(p1, me), providing_ok(p1, pv, id),
+        requires Self::responded(p0, p1, qid, src, cs), announce_ok(p0, me),
+        ensures announce_ok(p1, me),
     {
         assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies
             (p0.pool().contains_key(q) && p1.pool()[q].spec_info() == p0.pool()[q].spec_info())
@@ -8050,7 +8006,6 @@ where
             assert(p0.pool().contains_key(q));
         }
         lemma_announce_frame(p0, p1, me);
-        lemma_providing_pool(p0, p1, pv, id);
     }
 
     /// [port, K3-5, T13-shell] The body of `NetworkBehaviour::on_connection_handler_event` (the trait method calls this: a
@@ -8741,7 +8696,6 @@ where
             lemma_puts_frame(p0, p1, b0.gpending@, b0.gpending@, b0.gissued@);
             lemma_waits(p0, p1, b0.gpending@, b0.gpending@);
             lemma_announce_frame(p0, p1, self.local_peer_id);
-            lemma_providing_pool(p0, p1, self.store.providers_view(), b0.gid());
             assert(self.node_view() == b0.node_view());
         }
     }
