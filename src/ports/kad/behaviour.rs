@@ -4665,16 +4665,48 @@ where
         I: ExactSizeIterator<Item = PeerId>,
         requires // [port, K3] contract
             old(self).inv(),
-            // KG21 (KAD-03, failure-log #16): the destinations are distinct peers
-            vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers).no_duplicates(),
         ensures self.inv(),
     {
         self.catch_up(); // [port, K3, I]
-        let ghost ps = vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers);
-        proof { crate::ports::kad::shims::std_specs::axiom_exact_len(peers); }
-        // [port, K2, T9-call] `peers.len()` -> `exact_size_len(&peers)`, twice
-        let quorum = if crate::ports::kad::shims::std_specs::exact_size_len(&peers) > 0 {
-            quorum.eval(NonZeroUsize::new(crate::ports::kad::shims::std_specs::exact_size_len(&peers)).expect("> 0"))
+        // [fix, KAD-03] The quorum counts distinct destinations, as the query contacts each peer once: repeated peers
+        // are dropped first, keeping the caller's order (upstream evaluated it over `peers.len()`, repeats included).
+        let all: Vec<PeerId> = Vec::from_iter(peers); // [fix, KAD-03, T9-call] `peers.collect::<Vec<_>>()`
+        let mut seen: FnvHashSet<PeerId> = FnvHashSet::default();
+        let mut distinct: Vec<PeerId> = Vec::new();
+        let mut i: usize = 0;
+        proof {
+            broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_id_key_model,
+                crate::ports::kad::shims::fnv::axiom_fnv_builds_valid_hashers;
+            assert(vstd::std_specs::hash::obeys_key_model::<PeerId>());
+            assert(vstd::std_specs::hash::builds_valid_hashers::<crate::ports::kad::shims::fnv::FnvBuildHasher>());
+            assert(distinct@.to_set() =~= Set::<PeerId>::empty());
+            assert(all@.take(0).to_set() =~= Set::<PeerId>::empty());
+        }
+        while i < all.len()
+            invariant
+                vstd::std_specs::hash::obeys_key_model::<PeerId>(),
+                vstd::std_specs::hash::builds_valid_hashers::<crate::ports::kad::shims::fnv::FnvBuildHasher>(),
+                i <= all@.len(), distinct@.no_duplicates(), seen@ == distinct@.to_set(),
+                distinct@.to_set() == all@.take(i as int).to_set(),
+            decreases all@.len() - i,
+        {
+            let peer = all[i];
+            let ghost d0 = distinct@;
+            if seen.insert(peer) {
+                distinct.push(peer);
+            }
+            proof {
+                assert(all@.take(i + 1) =~= all@.take(i as int).push(peer));
+                all@.take(i as int).lemma_push_to_set_commute(peer);
+                d0.lemma_push_to_set_commute(peer);
+                if d0.contains(peer) { assert(d0.to_set().insert(peer) =~= d0.to_set()); }
+            }
+            i += 1;
+        }
+        let peers = distinct;
+        let ghost ps = peers@;
+        let quorum = if peers.len() > 0 {
+            quorum.eval(NonZeroUsize::new(peers.len()).expect("> 0"))
         } else {
             // If no peers are given, we just let the query fail immediately
             // due to the fact that the quorum must be at least one, instead of
@@ -4706,10 +4738,11 @@ where
         };
         proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); }
         // [port, K3, I] the result is bound so that the start can be logged before returning
+        proof { crate::ports::kad::shims::std_specs::axiom_vec_into_iter(peers); }
         let id = self.queries.add_fixed(peers, info);
         proof {
             assert(acks_of(self.queries.pool()[id].spec_info()) =~= Set::<spec::PeerId>::empty());
-            lemma_targets_len(ps); // KG21
+            lemma_targets_len(ps); // [fix, KAD-03] the destinations are distinct
             assert forall|p: PeerId| #[trigger] self.queries.pool()[id].members().contains(p) implies targets.contains(peer_rank(p)) by {
                 assert(ps.to_set().contains(p));
                 let i = choose|i: int| 0 <= i < ps.len() && ps[i] == p;

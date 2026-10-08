@@ -1737,3 +1737,45 @@ fn received_record_keeps_its_deadline_without_local_ttl() {
     let stored = swarms[1].behaviour().store.get(&key).expect("node 1 stored the record").into_owned();
     assert!(stored.expires.is_some(), "the received record keeps a finite deadline");
 }
+
+// [fix, KAD-03] a regression test: `put_record_to` with a destination named twice and `Quorum::All` succeeds once
+// the one distinct destination stores the record. Before the fix the quorum counted the repeat (2 of 2 required)
+// while the query contacts the peer once, so the put failed.
+#[test]
+fn put_record_to_counts_distinct_destinations() {
+    let (_addr0, mut swarm0) = build_node();
+    let (addr1, swarm1) = build_node();
+    let peer1 = *swarm1.local_peer_id();
+    swarm0.behaviour_mut().add_address(&peer1, addr1);
+
+    let record = Record::new(random_multihash(), vec![7, 8, 9]);
+    let qid = swarm0
+        .behaviour_mut()
+        .put_record_to(record, vec![peer1, peer1].into_iter(), Quorum::All);
+
+    let rt = Runtime::new().unwrap();
+    let mut swarms = vec![swarm0, swarm1];
+    rt.block_on(poll_fn(move |ctx| {
+        for swarm in &mut swarms {
+            loop {
+                match swarm.poll_next_unpin(ctx) {
+                    Poll::Ready(Some(SwarmEvent::Behaviour(Event::OutboundQueryProgressed {
+                        id,
+                        result: QueryResult::PutRecord(res),
+                        step: ProgressStep { last: true, .. },
+                        ..
+                    }))) => {
+                        assert_eq!(id, qid);
+                        assert!(res.is_ok(), "every distinct destination stored the record: {res:?}");
+                        return Poll::Ready(());
+                    }
+                    // Ignore any other event.
+                    Poll::Ready(Some(_)) => (),
+                    e @ Poll::Ready(_) => panic!("Unexpected return value: {e:?}"),
+                    Poll::Pending => break,
+                }
+            }
+        }
+        Poll::Pending
+    }))
+}

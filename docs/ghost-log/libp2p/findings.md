@@ -106,6 +106,9 @@ mean the defect is absent.
 - **Verifier confirmation (K3):** the refinement proof of `put_record_to` fails on `StartQuery(Put)`'s
   `quorum_ok` (the required count over the distinct targets), and closes when the destinations are distinct
   ([failure-log](failure-log.md) #16); gate KG21.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-08).** The verified port carries the fix (the caller's order
+  kept, unlike the first cut's sort), KG21's `requires` is gone, and a regression test that fails on upstream passes
+  ([fixes.md](fixes.md) §4, [evidence/fix-kad03.txt](evidence/fix-kad03.txt)).
 
 ### KAD-04 — Maintenance acts on obsolete record/provider snapshots
 

@@ -55,6 +55,7 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-10 (KG38) | 41ee2d8a | `disjoint.rs` `on_failure` / `on_success`: `if updated { record }` -> record if the cache still says `Waiting` (2 sites); a regression test | `axiom_owner_waits` deleted; the iterator's invariant `outcomes_ok` proves what the axiom assumed; a ghost set `glearned` keeps the union view equal to the spec's after a reply nobody takes; `takes` in the `Query` contracts | [fix-kad10.txt](evidence/fix-kad10.txt) |
 | KAD-06 (KG13) | 44911f55 | `behaviour.rs` `record_received`: the stored deadline is the earlier of the received one and the local TTL's, `None` meaning "no deadline" (1 site); a regression test | the gate `record_ttl is Some` deleted (from `inv`, four `requires`, `with_config`'s `Config::kg13`); `lemma_publish_guard` admits a record stored with no deadline; no new lemma | [fix-kad06.txt](evidence/fix-kad06.txt) |
 | KAD-08 (KG15) | 3db08869 | `kbucket.rs` `ClosestBucketsIter::next`: reaching bucket 0 (from `Start` or the zoom-in) goes straight to zooming out (2 sites, the first cut's hunk); a regression test | `view::axiom_no_unit_distance` deleted; the schedule `sched` names bucket 0 once (`mid0`); `lemma_sched_repeats` -> `lemma_sched_distinct`; the iterator yields distinct buckets with no exception; `lemma_walk_ok` and `lemma_code_reply` drop "bucket 0 is empty" | [fix-kad08.txt](evidence/fix-kad08.txt) |
+| KAD-03 (KG21) | (this commit) | `behaviour.rs` `put_record_to`: the destinations are collected and repeats dropped (first occurrence kept, the caller's order) before the quorum is evaluated and the query built; a regression test | `put_record_to`'s `requires` "the destinations are distinct" deleted; a loop invariant proves the list it builds is duplicate-free with the same peers | [fix-kad03.txt](evidence/fix-kad03.txt) |
 
 ## 4. How each fix was made
 
@@ -225,3 +226,55 @@ Result: 745 items, 0 errors (one fewer: the axiom), no automatically chosen trig
   These are the traces whose target distance has bit 0 set or is zero: the schedule names bucket 0 once instead of
   twice in a row, a peer at distance one is returned once, and the population is the same. The other 330 geometry
   traces are equal, and the other families are as after KAD-10.
+
+### KAD-03 (KG21): the PUT quorum counts a repeated destination
+
+**The bug.** `put_record_to(record, peers, quorum)` sends the record to the destinations the caller names, and
+evaluates the quorum over `peers.len()`. The query that sends it (`FixedPeersIter`) keeps one entry per peer, so a
+peer named twice is contacted once, but counted twice in the quorum. With `[P, P]` and `Quorum::All`, two successes
+are required and only one can come: the put fails although every destination stored the record.
+
+**The code** (`behaviour.rs`, `put_record_to`):
+
+```rust
+// before: let quorum = if peers.len() > 0 { quorum.eval(NonZeroUsize::new(peers.len())...) } ...
+//         ... self.queries.add_fixed(peers, info)
+// after:
+let all: Vec<PeerId> = Vec::from_iter(peers);
+let mut seen: FnvHashSet<PeerId> = FnvHashSet::default();
+let mut distinct: Vec<PeerId> = Vec::new();
+let mut i: usize = 0;
+while i < all.len() {
+    let peer = all[i];
+    if seen.insert(peer) {
+        distinct.push(peer);
+    }
+    i += 1;
+}
+let peers = distinct;
+// then the quorum over `peers.len()` and `add_fixed(peers, info)`, as before
+```
+
+In idiomatic Rust this is `peers.filter(|p| seen.insert(*p)).collect::<Vec<_>>()`; the loop is the same thing in the
+form the verifier accepts. The first cut sorted and deduplicated the list instead. That also reorders the
+destinations, which decides which peers the query contacts first under its parallelism limit. Here the caller's
+order is kept.
+
+**The proof.** The gate was a `requires` on `put_record_to`: the destinations are distinct. It is deleted. The loop
+proves that the list it builds has no repeats and holds the same peers as the input (its invariant: `distinct` is
+duplicate-free, `seen` is its set, and that set equals the set of the input's first `i` peers). The rest of the
+proof was already written for a duplicate-free list: `lemma_targets_len` gives "the quorum is evaluated over the
+number of distinct targets", which the spec's `StartQuery(Put)` requires (`quorum_ok`). The targets handed to the
+spec are the same set as before. No lemma and no spec changed.
+
+Result: 746 items, 0 errors, no automatically chosen triggers. The KG21 row is gone: `put_record_to` takes any
+destinations.
+
+**The checks.**
+- A regression test (`put_record_to_counts_distinct_destinations`, in the port's behaviour tests): node 0 puts a
+  record to `[P, P]` with `Quorum::All`, P being node 1. On unmodified upstream the put fails with
+  `QuorumFailed { success: [P], quorum: 2 }`. On the fixed port it succeeds.
+- Upstream's suite passes with the four regression tests (77 + 4).
+- The finding's two witnesses now print `quorum_all_succeeded=true` (`PUT_VALUE duplicate_destination`, default
+  run) and `required=1` (`RECORD_QUORUM`, `--records`), where upstream prints `false` and `2`.
+- The lifecycle differential is the same as after KAD-08: no trace calls `put_record_to`.
