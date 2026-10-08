@@ -134,8 +134,14 @@ mean the defect is absent.
   deadline), one a query found, or an origination, fails ([failure-log](failure-log.md) #34, same evidence); gate KG33.
   A record replaced or removed after the snapshot is published again with its old value, to the closest peers, which
   store the incoming record under the key: the job pushes an outdated value back into the network. The private fix's
-  "compare the full current entry before emission" covers it; the logged witnesses do not exercise it (a witness is
-  not written yet; it needs more records than the job emits per poll, so that one is replaced between two polls).
+  "compare the full current entry before emission" covers it; the logged witnesses do not exercise it.
+  **Witness** ([stale_republish/main.rs][kad-stale-republish-witness], unmodified upstream, 5 of 5 runs,
+  [evidence/kad-04d-witness.txt](evidence/kad-04d-witness.txt)): X holds 11 records; 90 queries to a silent peer
+  fill the jobs' capacity of 100, so the replication run that snapshots the 11 records starts 10 publications (the
+  pool holds 100 queries when X replaces every record with a new value); once capacity frees, the run's last
+  snapshot copy is published with the old value: all 11 keys' first PUT carries `old` although X's store holds
+  `new` for all of them. (The test keeps the silent peer out of X's table with `BucketInserts::Manual`, so that it
+  does not join the publications' lookups.)
 
 ### KAD-05 — Wire TTL conversion loses finite lifetime information
 
@@ -623,6 +629,7 @@ obligation first and the witness second, in the order they happened.
 
 [kad-client-mode-witness]: ../../../scripts/bench/libp2p-kad/client_mode/main.rs
 [kad-k3-witnesses]: ../../../scripts/bench/libp2p-kad/k3_witnesses/main.rs
+[kad-stale-republish-witness]: ../../../scripts/bench/libp2p-kad/stale_republish/main.rs
 [kad-late-reply-witness]: ../../../scripts/bench/libp2p-kad/late_reply/main.rs
 [kad-remote-ttl-witness]: ../../../scripts/bench/libp2p-kad/remote_ttl/main.rs
 [kad-pending-timeout-witness]: ../../../scripts/bench/libp2p-kad/pending_timeout/main.rs
