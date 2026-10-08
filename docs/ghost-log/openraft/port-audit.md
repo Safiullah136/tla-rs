@@ -600,6 +600,21 @@ transfer triggers, `startup`, `initialize`, `refresh_server_state`, the carrier'
 `ensure self.wf()`. Their callers outside the region (the async runtime) are where the invariant would be needed, and
 O4's per-step proof of the coupling invariant includes it.
 
+### 10.3 O4-8 (2026-10-08): the replication stream's request builder lifted
+
+`replication/stream_state.rs` `next_request` (lines 62-120) and `update_sent` (185-196) are lifted verbatim into the
+port-own carrier `replication/stream_protocol.rs` (`StreamProtocol`), as `core/protocol.rs` (TO1). Seeded into the
+tier with it: `replication/event_watcher.rs`, `replication/replication_context.rs`, `errors/replication_closed.rs`.
+Changes beyond the seed's usual rewrites, all recorded by the table labels:
+
+| Change | Where | Why |
+|---|---|---|
+| TO5: `async fn` -> `fn`, `.await` dropped at the host helpers (`get_log_id_range`, `read_log_entries`, `backoff_if_enabled`) and the storage-error notification (`verus_glue::notify_storage_error`) | `next_request` | Verus erasure fails on any verified `async fn` in this crate (an internal error; a small crate verifies one). Each removed `await` is a call of the host helper, whose result the proof takes only through its contract, so the core may run between any two calls as before |
+| T3: `rx.borrow_watched().clone()` / `rx.borrow_and_update().clone()` -> `verus_glue::read_accepted` / `read_committed` | `next_request` | a watch receiver's guard type is not specifiable |
+| host helpers `get_log_id_range`, `read_log_entries`, `backoff_if_enabled`: `external_body`, bodies `unimplemented!` | the carrier's preamble | the carrier is a verification artifact (as `CoreProtocol`); the runtime keeps `StreamState` |
+| `ReplicationContext::notify_*`, `ReplicationClosed::new`: `external_body` | seeded files | an async notification over the core's channel; a reason formatted with `to_string` |
+| `SharedReplicateBatch` compiled out (T1) | `shims::metrics`, re-exported from `core` | the batch histogram (`base2histogram`) |
+
 ## 11. O6, first item (2026-10-07): openraft's own unit tests against the port
 
 **Result: of openraft's 411 unit tests that belong to the verified region, 343 run against the port: 336 pass and 7

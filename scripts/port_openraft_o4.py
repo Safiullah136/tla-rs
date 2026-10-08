@@ -1019,6 +1019,14 @@ O4 = {
         ('    {\n        proof { if let Some(c) = committed { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(c, noop_log_id); } }\n',
          "        ensures r.log_id == crate::ports::openraft::coupling::read::read_lid(noop_log_id, committed),   // [O4-7] the larger of the blank entry's and the committed id\n    {\n        proof { if let Some(c) = committed { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(c, noop_log_id); crate::ports::openraft::shims::verus_glue::lemma_log_id_order(noop_log_id, c); } }\n", 'O4 contract (the coupling invariant at an entry point: requires/ensures)'),
     ],
+    ("openraft", "replication/replication_context.rs"): [
+        ('    pub(crate) async fn notify_',
+         '    #[verifier::external_body]   // [O4-8] host: a notification to the core over its channel\n    pub(crate) async fn notify_', 'O4-8 host method (an async notification the stream sends the core: external_body)', 3),
+    ],
+    ("openraft", "errors/replication_closed.rs"): [
+        ('    pub fn new(reason: impl ToString) -> Self {',
+         "    #[verifier::external_body]   // [O4-8] the reason's `to_string` (no std specification)\n    pub fn new(reason: impl ToString) -> Self {", 'O4-8 host method (an error constructor formatting its reason: external_body)'),
+    ],
     ("openraft", "engine/handler/leader_handler/mod.rs"): [
         ("    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>>\n",
          "    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> (r: Option<LeaderLogIds<CommittedLeaderIdOf>>)\n", L_INV),
@@ -1061,6 +1069,28 @@ O4 = {
          "        ensures self.pending_responds == old(self).pending_responds,\n"
          "            match r { Some(c) => old(self).commands@.len() > 0 && c == old(self).commands@[0] && self.commands@ == old(self).commands@.subrange(1, old(self).commands@.len() as int), None => self.commands@ == old(self).commands@ },\n"
          "    {\n", L_INV),
+    ],
+    ("openraft-lift", "replication/stream_protocol.rs"): [
+        ('        let accepted_io: IOId = self.event_watcher.io_accepted_rx.borrow_watched().clone();\n',
+         '        let accepted_io: IOId = crate::ports::openraft::shims::verus_glue::read_accepted(&self.event_watcher.io_accepted_rx);   // [O4-8, T3]\n', 'T3 (a watch receiver borrow and clone: a glue read; the guard type is not Verus-specifiable)'),
+        ('            leader_commit: self.event_watcher.committed_rx.borrow_and_update().clone(),\n',
+         '            leader_commit: crate::ports::openraft::shims::verus_glue::read_committed(&mut self.event_watcher.committed_rx),   // [O4-8, T3]\n', 'T3 (a watch receiver borrow and clone: a glue read; the guard type is not Verus-specifiable)'),
+        ('    pub(crate) async fn next_request(&mut self)',
+         '    pub(crate) fn next_request(&mut self)', 'TO5 (the lifted builder is synchronous: each `await` of a host future is a call of the host helper; Verus erasure fails on an async fn in this crate)'),
+        ('        let Some(log_id_range) = self.get_log_id_range().await else {',
+         '        let Some(log_id_range) = self.get_log_id_range() else {', 'TO5 (the lifted builder is synchronous: each `await` of a host future is a call of the host helper; Verus erasure fails on an async fn in this crate)'),
+        ('        let res = self.read_log_entries(log_id_range).await;',
+         '        let res = self.read_log_entries(log_id_range);', 'TO5 (the lifted builder is synchronous: each `await` of a host future is a call of the host helper; Verus erasure fails on an async fn in this crate)'),
+        ('                self.replication_context.notify_storage_error(sto_err).await;',
+         '                crate::ports::openraft::shims::verus_glue::notify_storage_error(&self.replication_context, sto_err);', 'TO5 (the lifted builder is synchronous: each `await` of a host future is a call of the host helper; Verus erasure fails on an async fn in this crate)'),
+        ('        self.backoff_if_enabled().await;',
+         '        self.backoff_if_enabled();', 'TO5 (the lifted builder is synchronous: each `await` of a host future is a call of the host helper; Verus erasure fails on an async fn in this crate)'),
+        ('    pub(crate) fn next_request(&mut self) -> Result<Option<AppendEntriesRequest>, ReplicationClosed> {\n',
+         "    pub(crate) fn next_request(&mut self) -> (r: Result<Option<AppendEntriesRequest>, ReplicationClosed>)\n        // [O4-8] the request's commit is one the leader of the stream's vote published (coupling.md §2.12)\n        ensures r matches Ok(Some(req)) ==> crate::ports::openraft::coupling::stream::stream_commit_ok(old(self).replication_context.leader_vote.leader_id, req.leader_commit),\n    {\n", 'O4 contract (the coupling invariant at an entry point: requires/ensures)'),
+        ('        if let Some(first) = payload.entries.first() {\n',
+         "        // [O4-8, finding row 3] the commit read off the channel is one the leader of the stream's vote published: the\n        // channel gives only that some vote's leader published it, and the leader check above read another channel\n        // earlier. F-O1 (findings.md) is a run where it fails: the node led again at a later vote and published there.\n        proof { crate::ports::openraft::shims::verus_glue::finding_row(3, crate::ports::openraft::coupling::stream::stream_commit_ok(self.replication_context.leader_vote.leader_id, payload.leader_commit)); }\n        if let Some(first) = payload.entries.first() {\n", 'O4 recording (ghost-op calls and their proof blocks)'),
+        ('    fn update_sent(&mut self, sent: &LogIdRange) {\n',
+         '    fn update_sent(&mut self, sent: &LogIdRange)\n        ensures self.replication_context == old(self).replication_context, self.event_watcher == old(self).event_watcher,   // [O4-8]\n    {\n', 'O4 contract (the coupling invariant at an entry point: requires/ensures)'),
     ],
     ("openraft-lift", "core/protocol.rs"): [
         # [O4-3] the membership writes reach the client write unchanged (static gate: a membership entry views as a value)

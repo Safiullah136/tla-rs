@@ -93,6 +93,9 @@ openraft:raft_state/log_state_reader.rs
 openraft:raft_state/membership_state/mod.rs
 openraft:raft_state/mod.rs
 openraft:replication/replicate.rs
+openraft:replication/event_watcher.rs
+openraft:replication/replication_context.rs
+openraft:errors/replication_closed.rs
 openraft:replication/replication_session_id.rs
 openraft:replication/response.rs
 openraft:storage/log_reader_ext.rs

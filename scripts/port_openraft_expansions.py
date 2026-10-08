@@ -464,4 +464,80 @@ where
             ("method", "does_vote_match"),
         ],
     },
+    # [O4-8] the replication stream's request builder (coupling.md §2.12)
+    ("openraft", "replication/stream_state.rs"): {
+        "dest": "replication/stream_protocol.rs",
+        "header": """//! [O4-8] The request builder of openraft `replication/stream_state.rs` (pinned: third_party/openraft.lock),
+//! lifted into a port-own carrier (as `core/protocol.rs`, TO1). `StreamState::next_request` reads the published
+//! submitted id, the entries, the published accepted io and the published commit, each at an `await` or a channel
+//! borrow, so the core may run between any two reads; it is extracted verbatim by scripts/port_seed_openraft.py
+//! (`LIFTS` in scripts/port_openraft_expansions.py) with `update_sent`. The carrier `StreamProtocol` holds the
+//! `StreamState` fields they touch; the log reader and the backoff consumer stay the host's, behind the host
+//! helpers below, whose contracts are host rows (coupling.md §2.12, §10).
+
+""",
+        "preamble": """use crate::ports::openraft::RaftTypeConfig;
+use crate::ports::openraft::StorageError;
+use crate::ports::openraft::entry::RaftEntry;
+use crate::ports::openraft::errors::ReplicationClosed;
+use crate::ports::openraft::log_id_range::LogIdRange;
+use crate::ports::openraft::progress::inflight_id::InflightId;
+use crate::ports::openraft::raft::AppendEntriesRequest;
+use crate::ports::openraft::raft_state::IOId;
+use crate::ports::openraft::replication::event_watcher::EventWatcher;
+use crate::ports::openraft::replication::payload::Payload;
+use crate::ports::openraft::replication::replication_context::ReplicationContext;
+use crate::ports::openraft::type_config::alias::EntryOf;
+use crate::ports::openraft::type_config::alias::LogIdOf;
+use crate::ports::openraft::LogIdOptionExt;
+
+/// The `StreamState` fields the lifted methods touch (`replication/stream_state.rs:33-56`, same names and types; the
+/// log reader and the backoff consumer are the host's).
+pub(crate) struct StreamProtocol {
+    pub(crate) replication_context: ReplicationContext,
+    pub(crate) event_watcher: EventWatcher,
+    pub(crate) payload: Option<Payload>,
+    pub(crate) inflight_id: Option<InflightId>,
+}
+
+impl StreamProtocol {
+    /// [O4-8] Host: `StreamState::get_log_id_range` (waits on the published submitted id; TO5: called, not awaited).
+    #[verifier::external_body]
+    fn get_log_id_range(&mut self) -> Option<LogIdRange>
+        ensures self.replication_context == old(self).replication_context,
+    {
+        unimplemented!("host: replication/stream_state.rs get_log_id_range")
+    }
+
+    /// [O4-8] Host: `StreamState::read_log_entries` (reads the entries from the log store).
+    #[verifier::external_body]
+    fn read_log_entries(&mut self, log_id_range: LogIdRange) -> (r: Result<(Vec<EntryOf>, LogIdRange), StorageError>)
+        // [K row 53] the log store returns the requested range's entries in order, from right after `prev`
+        ensures self.replication_context == old(self).replication_context,
+            match r {
+            Ok((es, rng)) => rng.prev == log_id_range.prev
+                && (es.len() > 0 ==> <EntryOf as RaftEntry>::log_id_spec(&es@[0]).index == <Option<LogIdOf> as LogIdOptionExt>::next_index_spec(&log_id_range.prev)),
+            Err(_) => true,
+        },
+    {
+        unimplemented!("host: replication/stream_state.rs read_log_entries")
+    }
+
+    /// [O4-8] Host: `StreamState::backoff_if_enabled`.
+    #[verifier::external_body]
+    fn backoff_if_enabled(&mut self)
+        ensures self.replication_context == old(self).replication_context,
+    {
+        unimplemented!("host: replication/stream_state.rs backoff_if_enabled")
+    }
+}
+
+// The methods of the `impl` below are verbatim from `replication/stream_state.rs`.
+""",
+        "impl_header": """impl StreamProtocol {""",
+        "items": [
+            ("method", "next_request"),
+            ("method", "update_sent"),
+        ],
+    },
 }

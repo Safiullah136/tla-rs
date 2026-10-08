@@ -102,7 +102,7 @@ TIER_PREFIXES = ("engine/", "raft_state/", "vote/", "progress/", "membership/", 
                  "errors/", "raft/message/")
 TIER_FILES = {"log_id_range.rs", "change_members.rs", "node.rs", "utime.rs",
               "replication/response.rs", "replication/replicate.rs", "replication/replication_session_id.rs",
-              "replication/payload.rs", "core/server_state.rs", "storage/snapshot.rs", "storage/snapshot_meta.rs",
+              "replication/payload.rs", "replication/event_watcher.rs", "replication/replication_context.rs", "replication/stream_state.rs", "core/server_state.rs", "storage/snapshot.rs", "storage/snapshot_meta.rs",
               "raft/linearizable_read/read_log_id.rs", "storage/snapshot_signature.rs",
               # [O2 step 5] the carrier and the plain data it matches on
               "core/raft_core.rs", "core/notification.rs", "core/notification_name.rs", "core/stage.rs",

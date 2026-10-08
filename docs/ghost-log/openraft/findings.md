@@ -11,8 +11,12 @@ identified and the failing case is described, no witness yet), **witnessed** (a 
 
 ## F-O1 (candidate): a replication stream can pair an old term's entries with a newer term's commit
 
-**Status:** candidate, found while writing the coupling of the leader's sends (O4-3, `coupling.md` §2.7). No
-witness yet. Severity if confirmed: a follower commits an entry the cluster overwrote (a safety violation), through
+**Status:** flagged by the verifier (O4-8, 2026-10-08), not witnessed. First found while writing the coupling of the
+leader's sends (O4-3, `coupling.md` §2.7), by reading the host; since O4-8 the stream's request builder is in the
+verified region and its postcondition (the request's commit is one the leader of the stream's vote published) fails
+at the commit read, which only gives that some vote's leader published it. The builder verifies under finding row 3,
+which states the missing fact; F-O1 is a run that violates it. No witness (the attempt to write one was stopped by a
+safety classifier; not retried). Severity if confirmed: a follower commits an entry the cluster overwrote (a safety violation), through
 a race whose window is a few instructions wide.
 
 **Site.** `replication/stream_state.rs` `StreamState::next_request` (lines 85–98): the stream reads the accepted io

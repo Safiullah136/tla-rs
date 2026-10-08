@@ -21,6 +21,7 @@ mod operation;
 mod precondition_failed;
 mod reject_append_entries;
 mod reject_vote;
+mod replication_closed;   // [O4-8]
 pub(crate) mod storage_error;
 mod storage_io_result;
 mod uncommitted_leader_log;
@@ -41,6 +42,7 @@ pub use self::operation::Operation;
 pub use self::precondition_failed::PreconditionFailed;
 pub(crate) use self::reject_append_entries::RejectAppendEntries;
 pub use self::reject_vote::RejectVote;
+pub use self::replication_closed::ReplicationClosed;   // [O4-8]
 pub(crate) use self::storage_io_result::StorageIOResult;
 pub use self::uncommitted_leader_log::UncommittedLeaderLog;
 pub use self::unsupported_membership_transition::UnsupportedMembershipTransition;

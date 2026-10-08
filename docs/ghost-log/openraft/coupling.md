@@ -429,6 +429,42 @@ counter for contexts, K row 48 on the lease path. R2: the probes in the eager se
 the follower's echo (K row 36's context). R3: the acknowledgements (K row 49) and the clock clause. R4: the answers
 (the single voter's at once, `drain_satisfied`'s), the clock's quorum soundness, the expiry (a stutter).
 
+### 2.12 The replication stream (O4-8)
+
+Written 2026-10-08, after O5, to bring F-O1 inside the proof. Until now the stream task was host code under K5
+(§2.7): every request it sends was recorded by the leader's eager sends. F-O1 is a window where K5 fails, found by
+reading the host; the verifier could not see it because the code was outside the region.
+
+**What the code does.** `StreamState::next_request` (`replication/stream_state.rs:66-121`) takes four reads, each at
+an `await` or a channel borrow, so the core and other tasks may run between any two of them: (1) `get_log_id_range`
+waits until the published submitted id (`io_submitted_rx`) passes the payload's `prev`; (2) `read_log_entries`
+reads the entries from storage; (3) it reads the published accepted io (`io_accepted_rx`) and quits if its leader is
+not the stream's (`leader_changed`); (4) it builds the request with the stream's vote, the read range, and
+`leader_commit` read from `committed_rx`.
+
+**The lift.** `next_request` moves into a port-own carrier, `StreamProtocol`, by the seed's lift mechanism (the body
+verbatim, as `core/protocol.rs`; Verus verifies `async fn` bodies, and an awaited call's postcondition holds after
+it). `get_log_id_range`, `read_log_entries` and `backoff_if_enabled` stay host code; the channel reads are host
+glue. Their contracts are host rows.
+
+**The commit.** A ghost predicate `published(v, c)`: the core sent `c` on the committed channel while this node led
+at vote `v`. The Engine pushes `ReplicateCommitted { committed: c }` only in `try_commit_quorum_accepted`, at the
+leader's vote, with `c` its cluster commit, at a step after which the share of `c` is recorded in the ghost log
+(`sends_ok`, `LShareCommit`): so `published(v, c)` gives a recorded commit of the leader of `v`. Host rows: the core
+sends a pushed `ReplicateCommitted` on the channel, and a receiver reads only values sent on it (a watch channel).
+So a read gives `published(v', c)` for some `v'`, nothing about which.
+
+**The obligation.** `next_request` ensures that a request it returns carries a commit the leader of its own vote
+published (`c` is `None` or `published(leader_vote, c)`). The entries half of K5 stays a host row (entries read
+while the node led at the stream's vote are that leader's log: the accepted io names the stream's leader at the
+check, and votes only grow).
+
+**Where the proof stops.** From the read, the stream knows `published(v', c)` for some `v'`; the leader check was on
+another channel, read earlier. Nothing ties `v'` to the stream's vote: the obligation fails at the commit read. That
+is F-O1: the node stepped down, led again at a later vote and published there, and the stream carried that commit
+under its old vote. A finding row (3) states the missing fact, as finding rows 1 and 2 do for F-O2; the stream
+verifies under it, and F-O1 is a run that violates it.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
@@ -1004,6 +1040,21 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   any growth (`lemma_local_read_seg_grow`). The link from a witness to the linearizer a client receives is the
   read log id recorded at the request (R1) and K row 50. 974 verified.
 
+- **O4-8, the replication stream's request builder (2026-10-08, §2.12).** `StreamState::next_request` and
+  `update_sent` are lifted into `replication/stream_protocol.rs` (carrier `StreamProtocol`; `LIFTS` in
+  `scripts/port_openraft_expansions.py`); `replication/event_watcher.rs`, `replication/replication_context.rs` and
+  `errors/replication_closed.rs` are seeded into the tier (the context's async notifications and the error's
+  constructor are host, `external_body`; the batch histogram is compiled out, T1). The builder is synchronous
+  (TO5: each `await` of a host future is a call of the host helper; Verus erasure fails on any verified `async fn`
+  in this crate, though a small crate verifies one); the two channel borrows are glue reads (T3). The host helpers
+  keep the replication context (their only contract besides K row 53). `next_request` ensures that a request it
+  returns carries a commit the leader of its vote published (`coupling/stream.rs`, `stream_commit_ok`). Without a
+  further fact the postcondition fails at the end of the body: the commit read gives only that some vote's leader
+  published it (K row 52). Finding row 3 states the missing fact at the read; F-O1 is a run that violates it. The
+  Engine side of `published` (the leader's own cluster commit, which `ReplicateCommitted` publishes, is a share
+  recorded at its term) is not proved yet: it needs the cluster commit's index at most the local commit at the push.
+  980 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -1056,6 +1107,9 @@ requires it. O4 ends with none.
 | K row 44 | a `HigherVote` is well formed: from another node of the universe, its vote greater than this leader's and naming another node (the target's refusal, `reject_resp`) | carrier `handle_notification` (`HigherVote`) |
 | K row 45 | `refresh_server_state`: this node is a member of its membership (static voters), and its vote is not `initialize`'s term-0 committed vote (§7) | `refresh_server_state` |
 | S row 43 | with K8 (no log reversion), the conflict updater (a `&mut` handle Verus cannot follow) keeps the entry's id and matching; only the search bounds and inflight data move | `update_conflicting` |
+| K row 52 | the committed channel: a value a stream reads was sent on it by the core, which sends only the commit of a `ReplicateCommitted` the Engine pushed while leading at some vote (`published(v, c)`); nothing ties `v` to the reading stream's vote | `verus_glue::read_committed`; the lifted `next_request` |
+| K row 53 | the log store: `read_log_entries` returns the requested range's entries in order, from right after `prev`, and keeps the range's `prev` | the lifted `next_request`'s host helper |
+| finding row 3 | F-O1: the commit a stream reads is one the leader of the stream's vote published (`stream_commit_ok`); not a trusted assumption: it stands for the candidate (`findings.md`) | the lifted `next_request`, at the request's construction |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
 | K row 36 (O4-7 extension) | the request's ghost read context (the carrier's argument `x`) is 0, or the context of a read pending at the sender, at the request's vote, when it sent the request (so the sender's eager sends recorded the request's heartbeat component with it) | carrier `handle_append_entries_request` |
 | K row 48 | reads are ReadIndex (`max_quorum_ack_age == 0`; a lease read, a positive age, is outside the gate) and the clock is monotone: no acknowledgement the leader recorded lies after `now`, so the lease path (`now < acked + age`) is not taken, and a new read's key (`now - 0`) is past no voter's clock (`Engine::k48`) | carrier `handle_get_linearizer` (the lease path; the request on the single-voter path and at the queue push) |

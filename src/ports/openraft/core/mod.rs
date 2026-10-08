@@ -21,4 +21,5 @@ pub(crate) use linearizable_read::PendingReadDeadlineNotifier;
 pub(crate) use linearizable_read::PendingReadQueue;
 pub use notification_name::NotificationName;
 pub(crate) use protocol::ApplyResult;
+pub(crate) use crate::ports::openraft::shims::metrics::SharedReplicateBatch;   // [O4-8] compiled out (T1)
 pub use server_state::ServerState;

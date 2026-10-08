@@ -261,6 +261,49 @@ pub struct ExHostOneshotSender<T>(HostOneshotSender<T>);
 #[verifier::external_body]
 pub struct ExSharedIdGenerator(SharedIdGenerator);
 
+// [O4-8] The replication stream's channel reads (T3: `rx.borrow_watched().clone()` and
+// `rx.borrow_and_update().clone()` on a watch receiver, whose guard type Verus does not take).
+/// The published accepted io.
+#[verifier::external_body]
+pub fn read_accepted(rx: &crate::ports::openraft::type_config::alias::WatchReceiverOf<crate::ports::openraft::raft_state::IOId>) -> crate::ports::openraft::raft_state::IOId {
+    use crate::ports::openraft::async_runtime::watch::WatchReceiver;
+    rx.borrow_watched().clone()
+}
+
+/// [K row 52] The published commit: a value the core sent on the committed channel, which it does only for a
+/// `ReplicateCommitted` the Engine pushed while leading at some vote (`published`); the channel says nothing of which.
+#[verifier::external_body]
+pub fn read_committed(rx: &mut crate::ports::openraft::type_config::alias::WatchReceiverOf<Option<LogIdOf>>) -> (r: Option<LogIdOf>)
+    ensures r is None || exists|v: crate::ports::openraft::type_config::alias::LeaderIdOf| #[trigger] crate::ports::openraft::coupling::stream::published(v, r.unwrap()),
+{
+    use crate::ports::openraft::async_runtime::watch::WatchReceiver;
+    rx.borrow_and_update().clone()
+}
+
+/// [O4-8, TO5] Host: `ReplicationContext::notify_storage_error`, called (the lifted builder is synchronous).
+#[verifier::external_body]
+pub fn notify_storage_error(rc: &crate::ports::openraft::replication::replication_context::ReplicationContext, error: crate::ports::openraft::StorageError) {
+    unimplemented!("host: replication/replication_context.rs notify_storage_error")
+}
+
+/// The replication batch histogram is compiled out (T1).
+pub assume_specification[ crate::ports::openraft::shims::metrics::SharedReplicateBatch::record ](h: &crate::ports::openraft::shims::metrics::SharedReplicateBatch, value: u64);
+
+// [O4-8] the replication stream's channels and its batch histogram
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::accept_recursive_types(T)]
+pub struct ExHostWatchReceiver<T>(crate::ports::openraft::shims::host_runtime::HostWatchReceiver<T>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::accept_recursive_types(T)]
+pub struct ExHostMpscSender<T>(crate::ports::openraft::shims::host_runtime::HostMpscSender<T>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSharedReplicateBatch(crate::ports::openraft::shims::metrics::SharedReplicateBatch);
+
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExConfig(Config);

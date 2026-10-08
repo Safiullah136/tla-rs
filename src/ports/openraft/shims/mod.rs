@@ -218,6 +218,15 @@ pub mod metrics {
         pub fn increment_append(&self) { self.0.increment_append() }
         pub fn increment_heartbeat(&self) { self.0.increment_heartbeat() }
     }
+
+    /// [O4-8] `core/shared_replicate_batch.rs`'s histogram of replication batch sizes, compiled out (T1): the
+    /// replication context holds one and the stream records each batch size into it.
+    #[derive(Debug, Clone, Default)]
+    pub struct SharedReplicateBatch(PhantomData<()>);
+
+    impl SharedReplicateBatch {
+        pub fn record(&self, _value: u64) {}
+    }
 }
 
 pub mod peel_off {
