@@ -33,7 +33,7 @@ verus! {
 /// * A value of `0` is inherently arbitrary.
 /// * A value less than `0` indicates a time before the starting
 ///   point.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 pub struct Instant {
     pub micros: i64, // [port, NT5] public so that specifications can name it
 }
@@ -262,7 +262,7 @@ impl vstd::std_specs::ops::SubSpecImpl<Instant> for Instant {
 }
 
 /// A relative amount of time.
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 pub struct Duration {
     pub micros: u64, // [port, NT5] public so that specifications can name it
 }

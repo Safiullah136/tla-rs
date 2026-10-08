@@ -29,12 +29,12 @@ pub trait Resettable {
 }
 
 /// Error returned when enqueuing into a full buffer.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Full;
 
 /// Error returned when dequeuing from an empty buffer.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Empty;
 

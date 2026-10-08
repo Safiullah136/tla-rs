@@ -201,7 +201,32 @@ socket's caller (`process`, through `write_unallocated`) has to establish from i
   specification the socket can use.
 - T7: `usize::leading_zeros`, a partial and true specification.
 
-## 5.7 N2: the expected rewrites still to apply
+### 5.7 Ledger, part 6 (2026-10-08): predicates, queues, close/abort, replies; NT6
+
+All port modules: 297 items verified, 0 errors, no auto-chosen triggers (`vall.sh`).
+
+**Verified.**
+- Predicates: `is_listening`, `is_open`, `is_active`, `may_send`, `may_recv`, `can_send`,
+  `can_recv`.
+- Queues: `recv_capacity`, `send_capacity`, `send_queue`, `recv_queue`, `flight_size`,
+  `cwnd_remaining`.
+- `set_state`, `close`, `abort`, `random_seq_no`, `reply`, `rst_reply`.
+
+**Changes.**
+- **The invariant gains** that SND.NXT is not behind SND.UNA:
+  `wrap32(remote_last_seq − local_seq_no) >= 0`, which `flight_size`'s subtraction needs. `process`
+  and `dispatch` are still `[N2 R1]`, so their preservation of it is checked when they are.
+- **NG-codec** as `repr_ok`: the codec clamps a received window scale to 14, and a payload fits a
+  datagram (≤ 65535). `rst_reply` requires it, and also that the segment is not an RST (the
+  original `debug_assert!`s it).
+- **NT6.** `Structural` is added to 29 `derive` lists of types the code compares with `==` (`State`,
+  `Control`, `Timer`, `AckDelayTimer`, `Tuple`, `SeqNumber`, `Instant`, `Duration`, the IP shims, …).
+  Without it Verus does not read a derived `PartialEq` as structural equality. It adds no code at run
+  time.
+- **T3.** `SeqNumber`'s `#[derive(Default)]` is written out as `impl Default` with the same value,
+  because vstd has no specification of a derived `Default`.
+
+## 5.8 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
 - NT1 for `TcpTimestampGenerator`;

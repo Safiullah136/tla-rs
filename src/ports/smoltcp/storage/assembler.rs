@@ -14,7 +14,7 @@ use vstd::prelude::*;
 // trusted until the assembler step of N2 (port-audit.md §5) proves it.
 verus! {
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 pub struct TooManyHolesError;
 
 } // verus! [port, T8]
@@ -30,7 +30,7 @@ impl core::error::Error for TooManyHolesError {}
 verus! { // [port, T8]
 
 /// A contiguous chunk of absent data, followed by a contiguous chunk of present data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 struct Contig {
     hole_size: usize,
     data_size: usize,
@@ -122,7 +122,7 @@ impl Contig {
 /// A buffer (re)assembler.
 ///
 /// Currently, up to a hardcoded limit of 4 or 32 holes can be tracked in the buffer.
-#[derive(Debug, PartialEq, Eq, Clone)]
+#[derive(Debug, PartialEq, Eq, Clone, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 pub struct Assembler {
     contigs: [Contig; ASSEMBLER_MAX_SEGMENT_COUNT],
 }

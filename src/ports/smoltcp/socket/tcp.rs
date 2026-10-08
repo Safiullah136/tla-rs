@@ -30,13 +30,14 @@ macro_rules! tcp_trace {
 }
 
 use vstd::prelude::*;
+use crate::ports::smoltcp::wire::tcp::wrap32; // [N2]
 
 // [port, N2] The module is inside `verus!` (formatting and `Error` impls outside, the code unmoved).
 // [N2 R1] marks a body not yet verified: trusted until N2 removes the mark (port-audit.md §5).
 verus! {
 
 /// Error returned by [`Socket::listen`]
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ListenError {
     InvalidState,
@@ -63,7 +64,7 @@ impl core::error::Error for ListenError {}
 verus! { // [port, T8]
 
 /// Error returned by [`Socket::connect`]
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ConnectError {
     InvalidState,
@@ -90,7 +91,7 @@ impl core::error::Error for ConnectError {}
 verus! { // [port, T8]
 
 /// Error returned by [`Socket::send`]
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SendError {
     InvalidState,
@@ -115,7 +116,7 @@ impl core::error::Error for SendError {}
 verus! { // [port, T8]
 
 /// Error returned by [`Socket::recv`]
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum RecvError {
     InvalidState,
@@ -147,7 +148,7 @@ pub type SocketBuffer<'a> = RingBuffer<'a, u8>;
 /// The state of a TCP socket, according to [RFC 793].
 ///
 /// [RFC 793]: https://tools.ietf.org/html/rfc793
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum State {
     Closed,
@@ -407,7 +408,7 @@ impl RttEstimator {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 enum Timer {
     Idle {
@@ -597,14 +598,14 @@ impl Timer {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 enum AckDelayTimer {
     Idle,
     Waiting(Instant),
     Immediate,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 struct Tuple {
     local: IpEndpoint,
@@ -622,7 +623,7 @@ impl Display for Tuple {
 verus! { // [port, T8]
 
 /// A congestion control algorithm.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum CongestionControl {
     None,
@@ -757,7 +758,17 @@ impl<'a> Socket<'a> {
         &&& self.ack_delay_timer matches AckDelayTimer::Waiting(t) ==> instant_ok(t)
         &&& MIN_REMOTE_MSS <= self.remote_mss <= u16::MAX
         &&& self.hop_limit != Some(0u8)
+        // SND.NXT is not behind SND.UNA (`remote_last_seq - local_seq_no` is defined)
+        &&& wrap32(self.remote_last_seq.0 - self.local_seq_no.0) >= 0
     }
+}
+
+/// [N2, NG-codec] What the packet codec guarantees about a segment it parsed (`wire/tcp.rs`
+/// `Repr::parse`, not carried): a window scale above 14 is clamped to 14, and the payload fits an IP
+/// datagram.
+pub open spec fn repr_ok(repr: &TcpRepr) -> bool {
+    &&& repr.window_scale matches Some(ws) ==> ws <= 14
+    &&& repr.payload@.len() <= 0xFFFF
 }
 
 impl<'a> Socket<'a> {
@@ -1366,7 +1377,6 @@ impl<'a> Socket<'a> {
     }
 
     #[cfg(not(test))]
-    #[verifier::external_body] // [N2 R1]
     fn random_seq_no(cx: &mut Context) -> TcpSeqNumber {
         TcpSeqNumber(cx.rand().rand_u32() as i32)
     }
@@ -1376,8 +1386,10 @@ impl<'a> Socket<'a> {
     /// Note that there is no corresponding function for the receive half of the full-duplex
     /// connection; only the remote end can close it. If you no longer wish to receive any
     /// data and would like to reuse the socket right away, use [abort](#method.abort).
-    #[verifier::external_body] // [N2 R1]
-    pub fn close(&mut self) {
+    pub fn close(&mut self)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
         match self.state {
             // In the LISTEN state there is no established connection.
             State::Listen => self.set_state(State::Closed),
@@ -1407,8 +1419,10 @@ impl<'a> Socket<'a> {
     ///
     /// In terms of the TCP state machine, the socket may be in any state and is moved to
     /// the `CLOSED` state.
-    #[verifier::external_body] // [N2 R1]
-    pub fn abort(&mut self) {
+    pub fn abort(&mut self)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
         self.set_state(State::Closed);
     }
 
@@ -1416,7 +1430,6 @@ impl<'a> Socket<'a> {
     ///
     /// In terms of the TCP state machine, the socket must be in the `LISTEN` state.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn is_listening(&self) -> bool {
         match self.state {
             State::Listen => true,
@@ -1433,7 +1446,6 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must not be in the `CLOSED`
     /// or `TIME-WAIT` states.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn is_open(&self) -> bool {
         match self.state {
             State::Closed => false,
@@ -1455,7 +1467,6 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must not be in the `CLOSED`, `TIME-WAIT`,
     /// or `LISTEN` state.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn is_active(&self) -> bool {
         match self.state {
             State::Closed => false,
@@ -1475,7 +1486,6 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must be in the `ESTABLISHED` or
     /// `CLOSE-WAIT` state.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn may_send(&self) -> bool {
         match self.state {
             State::Established => true,
@@ -1495,8 +1505,9 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must be in the `ESTABLISHED`,
     /// `FIN-WAIT-1`, or `FIN-WAIT-2` state, or have data in the receive buffer instead.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
-    pub fn may_recv(&self) -> bool {
+    pub fn may_recv(&self) -> bool
+        requires self.wf(), // [N2]
+    {
         match self.state {
             State::Established => true,
             // In FIN-WAIT-1/2, we have closed our transmit half of the connection but
@@ -1511,8 +1522,9 @@ impl<'a> Socket<'a> {
     /// Check whether the transmit half of the full-duplex connection is open
     /// (see [may_send](#method.may_send)), and the transmit buffer is not full.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
-    pub fn can_send(&self) -> bool {
+    pub fn can_send(&self) -> bool
+        requires self.wf(), // [N2]
+    {
         if !self.may_send() {
             return false;
         }
@@ -1522,21 +1534,18 @@ impl<'a> Socket<'a> {
 
     /// Return the maximum number of bytes inside the recv buffer.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn recv_capacity(&self) -> usize {
         self.rx_buffer.capacity()
     }
 
     /// Return the maximum number of bytes inside the transmit buffer.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn send_capacity(&self) -> usize {
         self.tx_buffer.capacity()
     }
 
     /// Check whether the receive buffer is not empty.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
     pub fn can_recv(&self) -> bool {
         !self.rx_buffer.is_empty()
     }
@@ -1704,19 +1713,21 @@ impl<'a> Socket<'a> {
     /// Return the amount of octets queued in the transmit buffer.
     ///
     /// Note that the Berkeley sockets interface does not have an equivalent of this API.
-    #[verifier::external_body] // [N2 R1]
     pub fn send_queue(&self) -> usize {
         self.tx_buffer.len()
     }
 
     /// Number of octets transmitted but not yet ACKed.
-    #[verifier::external_body] // [N2 R1]
-    fn flight_size(&self) -> usize {
+    fn flight_size(&self) -> (r: usize)
+        requires self.wf(), // [N2]
+        ensures r == wrap32(self.remote_last_seq.0 - self.local_seq_no.0),
+    {
         self.remote_last_seq - self.local_seq_no
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn cwnd_remaining(&self) -> usize {
+    fn cwnd_remaining(&self) -> usize
+        requires self.wf(), // [N2]
+    {
         self.congestion_controller
             .inner()
             .window()
@@ -1728,13 +1739,14 @@ impl<'a> Socket<'a> {
     /// and not only the octets that may be returned as a contiguous slice.
     ///
     /// Note that the Berkeley sockets interface does not have an equivalent of this API.
-    #[verifier::external_body] // [N2 R1]
     pub fn recv_queue(&self) -> usize {
         self.rx_buffer.len()
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn set_state(&mut self, state: State) {
+    fn set_state(&mut self, state: State)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(), self.spec_state() == state,
+    {
         if self.state != state {
             tcp_trace!("state={}=>{}", self.state, state);
         }
@@ -1751,8 +1763,9 @@ impl<'a> Socket<'a> {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    pub(crate) fn reply(ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>) {
+    pub(crate) fn reply(ip_repr: &IpRepr, repr: &TcpRepr) -> (r: (IpRepr, TcpRepr<'static>))
+        ensures r.1.payload@.len() == 0, // [N2]
+    {
         let reply_repr = TcpRepr {
             src_port: repr.dst_port,
             dst_port: repr.src_port,
@@ -1777,8 +1790,9 @@ impl<'a> Socket<'a> {
         (ip_reply_repr, reply_repr)
     }
 
-    #[verifier::external_body] // [N2 R1]
-    pub(crate) fn rst_reply(ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>) {
+    pub(crate) fn rst_reply(ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>)
+        requires repr_ok(repr), repr.control != TcpControl::Rst, // [N2] the original `debug_assert!`s the second
+    {
         debug_assert!(repr.control != TcpControl::Rst);
 
         let (ip_reply_repr, mut reply_repr) = Self::reply(ip_repr, repr);

@@ -39,8 +39,18 @@ pub open spec fn wrap32(x: int) -> i32 {
 ///
 /// A sequence number is a monotonically advancing integer modulo 2<sup>32</sup>.
 /// Sequence numbers do not have a discontiguity when compared pairwise across a signed overflow.
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`; [port, T3] `Default` written out below
 pub struct SeqNumber(pub i32);
+
+// [port, T3] `#[derive(Default)]` written out: vstd specifies no derived `Default`, so the value (0,
+// what the derive produces for an `i32`) is stated.
+impl Default for SeqNumber {
+    fn default() -> (r: SeqNumber)
+        ensures r.0 == 0,
+    {
+        SeqNumber(0)
+    }
+}
 
 impl SeqNumber {
     pub fn max(self, rhs: Self) -> Self {
@@ -194,7 +204,7 @@ pub const HEADER_LEN: usize = field::URGENT.end;
 
 
 /// The possible control flags of a Transmission Control Protocol packet.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Control {
     None,
@@ -244,7 +254,7 @@ pub struct Repr<'a> {
 
 // [port, NT1] `pub type TcpTimestampGenerator = fn() -> u32;` is the newtype declared above.
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 pub struct TcpTimestampRepr {
     pub tsval: u32,
     pub tsecr: u32,

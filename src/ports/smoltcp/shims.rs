@@ -105,7 +105,7 @@ pub mod phy {
     verus! {
 
     /// `phy::PacketMeta` without `packetmeta-id` and `segmentation-offload`.
-    #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Default)]
+    #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Default, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
     pub struct PacketMeta {}
 
     } // verus!
@@ -120,10 +120,10 @@ pub mod ip {
     /// [N2] The addresses as plain octets (smoltcp uses `core::net::Ipv4Addr` / `Ipv6Addr`, whose
     /// equality and accessors vstd does not specify). The socket only compares them, asks whether
     /// they are unspecified and reads their version.
-    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
     pub struct Ipv4Address(pub [u8; 4]);
 
-    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
     pub struct Ipv6Address(pub [u8; 16]);
 
     impl Ipv4Address {
@@ -156,20 +156,20 @@ pub mod ip {
     pub const IPV6_HEADER_LEN: usize = 40;
 
     /// `wire::IpVersion`.
-    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
     pub enum Version {
         Ipv4,
         Ipv6,
     }
 
     /// `wire::IpProtocol`, reduced to the value the socket uses.
-    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Hash)]
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Hash, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
     pub enum Protocol {
         Tcp,
     }
 
     /// `wire::IpAddress`.
-    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
     pub enum Address {
         Ipv4(Ipv4Address),
         Ipv6(Ipv6Address),
@@ -229,7 +229,7 @@ pub mod ip {
     }
 
     /// `wire::IpEndpoint`.
-    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
     pub struct Endpoint {
         pub addr: Address,
         pub port: u16,
@@ -244,7 +244,7 @@ pub mod ip {
     }
 
     /// `wire::IpListenEndpoint`.
-    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Default)]
+    #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Default, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
     pub struct ListenEndpoint {
         pub addr: Option<Address>,
         pub port: u16,
@@ -284,7 +284,7 @@ pub mod ip {
 
     /// `wire::IpRepr`, reduced to what the socket reads and writes: the addresses, the version, the
     /// header length, the payload length and the hop limit.
-    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    #[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
     pub struct Repr {
         pub src_addr: Address,
         pub dst_addr: Address,
