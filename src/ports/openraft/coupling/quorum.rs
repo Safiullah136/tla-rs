@@ -591,6 +591,32 @@ pub proof fn lemma_set_progress<Entry: VecProgressEntry, QS: QuorumSet<Id = Entr
 }
 
 
+/// [O4-7] One entry's progress set (its id kept): a voter at least `q` after it was one before, or is that entry, at
+/// least `q` at its new progress.
+pub proof fn lemma_set_progress_at<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(pre: VecProgress<Entry, QS>, mid: VecProgress<Entry, QS>, index: int)
+    requires
+        0 <= index < pre.entries.len(),
+        pre.voter_count <= pre.entries.len(),
+        mid.entries.len() == pre.entries.len(),
+        forall|j: int| 0 <= j < pre.entries.len() && j != index ==> #[trigger] mid.entries[j] == pre.entries[j],
+        mid.entries[index].id_spec() == pre.entries[index].id_spec(),
+        mid.voter_count == pre.voter_count,
+    ensures
+        forall|q: Entry::Progress, x: Entry::Id| #[trigger] mid.at_least(q).contains(x) ==>
+            pre.at_least(q).contains(x) || (x == pre.entries[index].id_spec() && p_ge(mid.entries[index].progress_spec(), q)),
+{
+    broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+    let vc = pre.voter_count as int;
+    assert forall|q: Entry::Progress, x: Entry::Id| #[trigger] mid.at_least(q).contains(x) implies
+        pre.at_least(q).contains(x) || (x == pre.entries[index].id_spec() && p_ge(mid.entries[index].progress_spec(), q)) by {
+        let fa = |j: int| p_ge(mid.entries[j].progress_spec(), q);
+        let fb = |j: int| p_ge(pre.entries[j].progress_spec(), q);
+        let ga = |j: int| mid.entries[j].id_spec();
+        let t = choose|t: int| #[trigger] Set::<int>::range(0, vc).filter(fa).contains(t) && ga(t) == x;
+        if t != index { assert(mid.entries[t] == pre.entries[t]); assert(Set::<int>::range(0, vc).filter(fb).contains(t)); }
+    }
+}
+
 /// The voters at least `q` read only the entries and the voter count.
 pub proof fn lemma_at_least_frame<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(a: VecProgress<Entry, QS>, b: VecProgress<Entry, QS>)
     requires a.entries@ == b.entries@, a.voter_count == b.voter_count,

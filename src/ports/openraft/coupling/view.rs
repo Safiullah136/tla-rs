@@ -754,6 +754,8 @@ impl RaftState {
         let g = self.gs;
         &&& g.next_ctx_g@ >= 1
         &&& forall|j: int| #![trigger g.reads_g@[j]] 0 <= j < g.reads_g@.len() ==> 1 <= g.reads_g@[j].ctx < g.next_ctx_g@
+                && g.reads_g@[j].acks.contains(self.gc().my_id) && g.rkeys_g@.contains_key(g.reads_g@[j].ctx)   // [O4-7] the leader's own acknowledgement, the key
+        &&& forall|a: int, b: int| #![trigger g.reads_g@[a], g.reads_g@[b]] 0 <= a < b < g.reads_g@.len() ==> g.reads_g@[a].ctx < g.reads_g@[b].ctx   // [O4-7] queue order
         &&& forall|x: int| #![trigger g.served_g@.contains(x)] g.served_g@.contains(x) ==> 1 <= x < g.next_ctx_g@
     }
 
@@ -887,6 +889,11 @@ impl RaftState {
     }
 }
 
+/// [O4-7] The instants' order: `a` before `b`.
+pub open spec fn ilt(a: crate::ports::openraft::type_config::alias::InstantOf, b: crate::ports::openraft::type_config::alias::InstantOf) -> bool {
+    crate::ports::openraft::shims::verus_glue::instant_cmp(a, b) == core::cmp::Ordering::Less
+}
+
 /// α: the spec state read off the code's state and the ghost fields (§2).
 pub open spec fn state_view(state: RaftState, leader: LeaderState, candidate: CandidateState) -> LState {
     view_with_role(state, role_view(leader, candidate))
@@ -969,6 +976,18 @@ impl Engine {
         }
     }
 
+    /// [O4-7] The leader's read clock (§2.11): a voter whose clock is at least an instant past a pending read's key
+    /// acknowledged that read.
+    pub(crate) open spec fn clock_ok(&self) -> bool {
+        self.leader is Some ==> {
+            let cp = self.leader.unwrap().clock_progress;
+            let rs = self.state.gs.reads_g@;
+            let ks = self.state.gs.rkeys_g@;
+            forall|p: int, q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| #![trigger rs[p], cp.at_least(Some(q)).contains(x)]
+                0 <= p < rs.len() && ilt(ks[rs[p].ctx], q) && cp.at_least(Some(q)).contains(x) ==> rs[p].acks.contains(rank(self.state.universe(), x))
+        }
+    }
+
     /// [O4-7] Outside a step, the leader's blank entry is in its log.
     pub(crate) open spec fn noop_in(&self) -> bool {
         self.leader is Some ==> (self.leader.unwrap().noop_log_id.index as int) <= self.state.gs.log_g@.len()
@@ -1021,6 +1040,7 @@ impl Engine {
         &&& self.state.snap_in()   // [O4-5] the snapshot and the purge target
         &&& self.state.ctx_ok()   // [O4-7] the read contexts
         &&& self.noop_e()   // [O4-7] the leader's blank entry
+        &&& self.clock_ok()   // [O4-7] the read clock
         &&& self.acc_ok_e()   // [O4-4] the accepted io (S6)
         &&& self.cc_e()   // [O4-4 (d)] the cluster commit lies in one log with the accepted id
         &&& self.lead_cc_e()   // [O4-4 (d)] a leader's own cluster commit is within its commit
@@ -1215,7 +1235,8 @@ impl Engine {
                 && (*l2).progress.same_values((*pre.leader.unwrap()).progress)
                 && (*l2).committed_vote == (*pre.leader.unwrap()).committed_vote
                 && (*l2).last_log_id == (*pre.leader.unwrap()).last_log_id
-                && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id,   // [O4-7]
+                && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id   // [O4-7]
+                && (*l2).clock_progress == (*pre.leader.unwrap()).clock_progress,   // [O4-7] the read clock
         ensures
             post.inv(),
     {
@@ -1253,7 +1274,8 @@ impl Engine {
             post.leader matches Some(l2) ==> ((*l2).progress.same_values((*pre.leader.unwrap()).progress)
                 && (*l2).last_log_id == (*pre.leader.unwrap()).last_log_id
                 && (*l2).committed_vote.leader_id == (*pre.leader.unwrap()).committed_vote.leader_id
-                && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id),   // [O4-7]
+                && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id   // [O4-7]
+                && (*l2).clock_progress == (*pre.leader.unwrap()).clock_progress),   // [O4-7] the read clock
             out_frame(pre.output, post.output),
         ensures
             post.inv(),

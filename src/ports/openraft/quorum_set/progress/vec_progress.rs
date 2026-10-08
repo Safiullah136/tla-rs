@@ -661,13 +661,22 @@ where
         ensures
             r is None ==> forall|i: int| 0 <= i < old(self).entries.len() ==> #[trigger] old(self).entries[i].id_spec() != *id,
             self.voter_count == old(self).voter_count, self.entries.len() == old(self).entries.len(),
+            // [O4-7] a voter at least `q` after the increase was one before, or is `id`, at least `q` at `value`
+            old(self).wf() ==> forall|q: Entry::Progress, x: Entry::Id| #[trigger] self.at_least(q).contains(x) ==>
+                old(self).at_least(q).contains(x) || (x == *id && crate::ports::openraft::coupling::quorum::p_ge(value, q)),
     {
         // [O2, T3] `update_progress_with(id, |x| if value > *x { *x = value })` written out
         self.count_update();
+        let ghost s0 = *self;   // [O4-7]
+        proof { crate::ports::openraft::coupling::quorum::lemma_at_least_frame(*old(self), s0); }   // [O4-7]
         let index = self.index(id)?;
         let prev_progress = self.entries[index].progress().clone();
         if value > *self.entries[index].progress() {
             self.entries[index].set_progress(value);
+        }
+        let ghost s1 = *self;   // [O4-7]
+        proof {   // [O4-7] only the entry at `index` may have moved, to `value`
+            if s1.entries@ == s0.entries@ { crate::ports::openraft::coupling::quorum::lemma_at_least_frame(s1, s0); } else if old(self).wf() { crate::ports::openraft::coupling::quorum::lemma_set_progress_at(s0, s1, index as int); }
         }
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].id() == id);
         Some(self.update_at(index, prev_progress))

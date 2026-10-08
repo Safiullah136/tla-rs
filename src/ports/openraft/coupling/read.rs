@@ -11,9 +11,28 @@ use crate::ports::openraft::coupling::view::*;
 use crate::ports::openraft::coupling::segment::*;
 use crate::ports::openraft::engine::Engine;
 use crate::ports::openraft::raft_state::RaftState;
-use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf};
+use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf, InstantOf};
 
 verus! {
+
+/// [O4-7] The leader's clock progress.
+pub type ClockProgress = crate::ports::openraft::progress::VecProgress<crate::ports::openraft::progress::IdVal<u64, Option<crate::ports::openraft::type_config::alias::InstantOf>>, crate::ports::openraft::proposer::LeaderQuorumSet>;
+
+/// [O4-7] With no voter's clock set, no voter's clock is at least any instant.
+pub proof fn lemma_clock_none<QS: crate::ports::openraft::quorum_set::QuorumSet<Id = u64>>(cp: crate::ports::openraft::progress::VecProgress<crate::ports::openraft::progress::IdVal<u64, Option<crate::ports::openraft::type_config::alias::InstantOf>>, QS>)
+    requires forall|j: int| 0 <= j < cp.voter_count ==> (#[trigger] cp.entries@[j]).val is None,
+    ensures forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| !(#[trigger] cp.at_least(Some(q)).contains(x)),
+{
+    broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+    assert forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| !(#[trigger] cp.at_least(Some(q)).contains(x)) by {
+        if cp.at_least(Some(q)).contains(x) {
+            let fa = |j: int| crate::ports::openraft::coupling::quorum::p_ge(cp.entries[j].val, Some(q));
+            let ix = Set::<int>::range(0, cp.voter_count as int).filter(fa);
+            let t = choose|t: int| #[trigger] ix.contains(t) && cp.entries[t].id == x;
+            assert(cp.entries@[t].val is None);
+        }
+    }
+}
 
 /// [O4-7] A new leader's blank entry as `new_leader` and `into_leader` choose it: an id of the vote's leader, either
 /// this log's id at its index (the leader proposed before) or the index past the last.
@@ -253,11 +272,12 @@ impl Engine {
 
     /// [O4-7] A linearizable read at the leader (`handle_get_linearizer`): `LReadRequest` with the counter as its
     /// fresh context, the read index `ri`, local (no origin), and the leader's own acknowledgement.
-    pub(crate) fn ghost_read_request(&mut self, Ghost(ri): Ghost<int>)
+    pub(crate) fn ghost_read_request(&mut self, Ghost(ri): Ghost<int>, Ghost(key): Ghost<InstantOf>)
         requires
             old(self).inv(),
             old(self).leader is Some,
             read_index_ok(old(self).alpha(), ri),
+            old(self).k48(key),   // [O4-7, K row 48] no voter's clock is past the key
         ensures
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -291,6 +311,7 @@ impl Engine {
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label));
         self.state.gs.reads_g = Ghost(reads);
         self.state.gs.next_ctx_g = Ghost(ctx + 1);
+        self.state.gs.rkeys_g = Ghost(pre.state.gs.rkeys_g@.insert(ctx, key));
         let ghost mid = *self;
         proof {
             Engine::lemma_wf_ghost_only(&pre, self);
@@ -309,9 +330,183 @@ impl Engine {
             lemma_prefix_trans(pre.state.glog(), mid.state.glog(), self.state.glog());
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
-            assert forall|j: int| #![trigger reads[j]] 0 <= j < reads.len() implies 1 <= reads[j].ctx < ctx + 1 by {
+            let ks = self.state.gs.rkeys_g@;
+            assert forall|j: int| #![trigger reads[j]] 0 <= j < reads.len() implies 1 <= reads[j].ctx < ctx + 1
+                && reads[j].acks.contains(c.my_id) && ks.contains_key(reads[j].ctx) by {
                 if j < s.pending_reads.len() { assert(reads[j] == pre.state.gs.reads_g@[j]); }
             }
+            assert forall|a: int, b: int| #![trigger reads[a], reads[b]] 0 <= a < b < reads.len() implies reads[a].ctx < reads[b].ctx by {
+                assert(reads[a] == pre.state.gs.reads_g@[a]);
+                if b < s.pending_reads.len() { assert(reads[b] == pre.state.gs.reads_g@[b]); }
+            }
+            // the read clock: no voter's clock is past the new read's key (K row 48); the others' keys are kept
+            let cp = self.leader.unwrap().clock_progress;
+            assert forall|p: int, q: InstantOf, x: u64| #![trigger reads[p], cp.at_least(Some(q)).contains(x)]
+                0 <= p < reads.len() && ilt(ks[reads[p].ctx], q) && cp.at_least(Some(q)).contains(x)
+                implies reads[p].acks.contains(rank(self.state.universe(), x)) by {
+                if p < s.pending_reads.len() {
+                    assert(reads[p] == pre.state.gs.reads_g@[p]);
+                    assert(ks[reads[p].ctx] == pre.state.gs.rkeys_g@[reads[p].ctx]);
+                } else {
+                    assert(ks[reads[p].ctx] == key);
+                }
+            }
+        }
+    }
+
+    /// [O4-7, K row 48] ReadIndex with a monotone clock: no voter's clock (an instant the leader recorded, at most
+    /// `now`) lies past `key` (`now - 0`).
+    pub(crate) open spec fn k48(&self, key: InstantOf) -> bool {
+        self.leader matches Some(l) ==> forall|q: InstantOf, x: u64| #[trigger] l.clock_progress.at_least(Some(q)).contains(x) ==> !ilt(key, q)
+    }
+}
+
+/// [O4-7] The last pending read (of the first `n`) keyed before `t`, or -1.
+pub open spec fn last_below(rs: Seq<LReadReq>, ks: Map<int, InstantOf>, t: InstantOf, n: int) -> int
+    decreases n,
+{
+    if n <= 0 { -1 } else if ilt(ks[rs[n - 1].ctx], t) { n - 1 } else { last_below(rs, ks, t, n - 1) }
+}
+
+pub proof fn lemma_last_below(rs: Seq<LReadReq>, ks: Map<int, InstantOf>, t: InstantOf, n: int)
+    requires 0 <= n <= rs.len(),
+    ensures
+        -1 <= last_below(rs, ks, t, n) < n,
+        last_below(rs, ks, t, n) >= 0 ==> ilt(ks[rs[last_below(rs, ks, t, n)].ctx], t),
+        forall|p: int| #![trigger rs[p]] last_below(rs, ks, t, n) < p < n ==> !ilt(ks[rs[p].ctx], t),
+    decreases n,
+{
+    if n > 0 { lemma_last_below(rs, ks, t, n - 1); }
+}
+
+/// [O4-7] Queues with the same context at each position have the same contexts.
+pub proof fn lemma_read_ctxs_same(a: Seq<LReadReq>, b: Seq<LReadReq>)
+    requires a.len() == b.len(), forall|p: int| #![trigger a[p]] 0 <= p < a.len() ==> a[p].ctx == b[p].ctx,
+    ensures read_ctxs(a) == read_ctxs(b),
+{
+    assert forall|x: int| read_ctxs(a).contains(x) == read_ctxs(b).contains(x) by {
+        lemma_read_ctxs_contains(a, x);
+        lemma_read_ctxs_contains(b, x);
+        if read_ctxs(a).contains(x) { let j = choose|j: int| 0 <= j < a.len() && (#[trigger] a[j]).ctx == x; assert(b[j].ctx == x); }
+        if read_ctxs(b).contains(x) { let j = choose|j: int| 0 <= j < b.len() && (#[trigger] b[j]).ctx == x; assert(a[j].ctx == x); }
+    }
+    assert(read_ctxs(a) =~= read_ctxs(b));
+}
+
+/// [O4-7] Before, then at most: before.
+pub proof fn lemma_ilt_le(a: InstantOf, b: InstantOf, c: InstantOf)
+    requires ilt(a, b), crate::ports::openraft::coupling::quorum::p_ge(Some(c), Some(b)),
+    ensures ilt(a, c),
+{
+    crate::ports::openraft::shims::verus_glue::lemma_instant_order(a, b, c);
+    crate::ports::openraft::shims::verus_glue::lemma_instant_order(b, c, a);
+    crate::ports::openraft::shims::verus_glue::lemma_instant_order(c, b, a);
+    crate::ports::openraft::shims::verus_glue::lemma_instant_order(a, c, b);
+}
+
+/// [O4-7] The acknowledgement: the voter acknowledged the reads at `0..=k`.
+pub open spec fn ack_resp(term: int, voter: int, x: int) -> LRaftMessage {
+    LRaftMessage::AppendResponse { term: term, success: true, match_index: 0int, follower: voter, read_ctx: x }
+}
+
+impl Engine {
+    /// [O4-7] A `HeartbeatProgress(target, t)` that moved the leader's clock (§2.11; K row 49: `target` answered, at this
+    /// leader's vote, the RPC this leader sent at `t`, whose read context was that of the last read queued before `t`):
+    /// `LReadRecvAck` on the echo, for that read and every earlier one.
+    pub(crate) fn ghost_read_ack(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(t): Ghost<InstantOf>)
+        requires
+            pre.inv(),
+            pre.leader is Some,
+            *old(self) == (Engine { leader: old(self).leader, ..pre }),
+            old(self).leader matches Some(l2) && (*l2).wf()
+                && (*l2).progress == (*pre.leader.unwrap()).progress
+                && (*l2).committed_vote == (*pre.leader.unwrap()).committed_vote
+                && (*l2).last_log_id == (*pre.leader.unwrap()).last_log_id
+                && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id
+                && (*l2).transfer_to == (*pre.leader.unwrap()).transfer_to
+                && (forall|q: Option<InstantOf>, x: u64| #[trigger] (*l2).clock_progress.at_least(q).contains(x) ==>
+                    (*pre.leader.unwrap()).clock_progress.at_least(q).contains(x)
+                    || ((x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&(*l2).committed_vote.leader_id) || x == target)
+                        && crate::ports::openraft::coupling::quorum::p_ge(Some(t), q))),
+            pre.state.universe().contains(target),   // [K row 49] a node of the universe
+            target != pre.config.id,
+        ensures
+            self.inv(),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+    {
+        let ghost e1 = *self;
+        let ghost u = pre.state.universe();
+        let ghost c = pre.state.gc();
+        let ghost s = replay(pre.state.glog());
+        let ghost rs = pre.state.gs.reads_g@;
+        let ghost ks = pre.state.gs.rkeys_g@;
+        let ghost l1 = *pre.leader.unwrap();
+        let ghost l2 = *e1.leader.unwrap();
+        let ghost moved = l2.clock_progress != l1.clock_progress;
+        let ghost k = last_below(rs, ks, t, rs.len() as int);
+        let ghost rec = moved && k >= 0;
+        let ghost voter = rank(u, target);
+        let ghost x = if k >= 0 { rs[k].ctx } else { 0int };
+        let ghost reads2 = crate::protocol::RaftOR::read_index::read_acked_range(rs, 0, k, voter);
+        let ghost sets = seq![(LogField::PendingReads, LogValue::VReads(reads2))];
+        let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
+        let ghost label = ActionLabel::ReadRecvAck { ack_term: s.current_term, ctx: x, voter: voter, lo: 0int };
+        let ghost opener = Entry::Recv(voter, ack_resp(s.current_term, voter, x));
+        proof {
+            reveal(Engine::wf); reveal(Engine::leader_wf);
+            assert(s == pre.alpha());
+            lemma_last_below(rs, ks, t, rs.len() as int);
+            lemma_rank_bounds(u, target);
+            if rec {
+                lemma_read_ctxs_contains(rs, x);
+                // the contexts ascend: the read with context `x` is the one at `k`
+                let j = crate::protocol::RaftOR::read_index::read_pos(rs, x);
+                assert(0 <= j < rs.len() && rs[j].ctx == x);
+                if j < k { assert(rs[j].ctx < rs[k].ctx); } else if j > k { assert(rs[k].ctx < rs[j].ctx); }
+                assert(j == k);
+                lemma_apply_sets_empty(s);
+                lemma_apply_sets_push(s, Seq::<(LogField, LogValue)>::empty(), (LogField::PendingReads, LogValue::VReads(reads2)));
+                assert(sets == Seq::<(LogField, LogValue)>::empty().push((LogField::PendingReads, LogValue::VReads(reads2))));
+                assert(apply_sets(s, sets) == LState { pending_reads: reads2, ..s });
+                assert(crate::protocol::RaftOR::read_index::LReadRecvAck(s, apply_sets(s, sets), c, s.current_term, x, voter, 0int, send_msgs(no_sends)));
+                assert(segment_ok(s, c, opener, sets, no_sends, label));
+            }
+        }
+        self.state.record_segment_if(Ghost(rec), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.state.gs.reads_g = Ghost(if rec { reads2 } else { rs });
+        proof {
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+            Engine::lemma_wf_ghost_only(&e1, self);
+            assert(self.alpha() == replay(self.state.glog()));
+            Engine::lemma_out_frame_refl(pre.output);
+            Engine::lemma_wire_ok_frame(pre, *self);
+            let rs2 = self.state.gs.reads_g@;
+            assert(rs2.len() == rs.len());
+            assert forall|p: int| #![trigger rs2[p]] 0 <= p < rs2.len() implies rs2[p].ctx == rs[p].ctx
+                && rs[p].acks.subset_of(rs2[p].acks) && (rec && p <= k ==> rs2[p].acks.contains(voter)) by {}
+            lemma_read_ctxs_same(rs, rs2);
+            crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
+            assert forall|a: int, b: int| #![trigger rs2[a], rs2[b]] 0 <= a < b < rs2.len() implies rs2[a].ctx < rs2[b].ctx by {
+                assert(rs2[a].ctx == rs[a].ctx && rs2[b].ctx == rs[b].ctx);
+            }
+            // the read clock
+            let cp = l2.clock_progress;
+            assert forall|p: int, q: InstantOf, y: u64| #![trigger rs2[p], cp.at_least(Some(q)).contains(y)]
+                0 <= p < rs2.len() && ilt(ks[rs2[p].ctx], q) && cp.at_least(Some(q)).contains(y)
+                implies rs2[p].acks.contains(rank(u, y)) by {
+                assert(rs2[p].ctx == rs[p].ctx);
+                if !moved {
+                    assert(rs[p].acks.contains(rank(u, y)));
+                } else if l1.clock_progress.at_least(Some(q)).contains(y) {
+                    assert(rs[p].acks.contains(rank(u, y)));
+                } else if y == target {
+                    lemma_ilt_le(ks[rs[p].ctx], q, t);
+                    assert(p <= k);
+                } else {
+                    assert(rs[p].acks.contains(c.my_id));
+                }
+            }
+            assert(self.wf());
         }
     }
 }

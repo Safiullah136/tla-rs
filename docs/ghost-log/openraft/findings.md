@@ -119,6 +119,13 @@ can be answered on a quorum that has not confirmed the leader since. Not yet wit
 (`stream_append_sequential`) does not pipeline and is not affected. To be decided with the read path's coupling,
 whose acknowledgement step (`LReadRecvAck`) needs the acknowledged request to have been sent after the read.
 
+Where it sits in the proof (O4-7 R3, 2026-10-08, `coupling.md` §2.11): the carrier's `HeartbeatProgress(target, T)`
+is recorded as `LReadRecvAck` for the last read queued before `T`, on the follower's echo of that read's context.
+That the target answered the RPC sent at `T` is K row 49, a host contract the verifier cannot look behind (the
+attribution is the replication task's, K5). F-O3 is a violation of K row 49: the answer it credits belongs to an
+earlier RPC, whose context is an earlier read's (or none). The coupling is proved under the row; the candidate stays
+open until a witness decides it (no witness is planned).
+
 ## Not defects
 
 - **The commit a stream sends lags the leader's (benign).** At the start of a term `committed_rx` still holds the

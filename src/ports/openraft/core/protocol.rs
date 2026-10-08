@@ -202,8 +202,8 @@ impl CoreProtocol
 
         if lh.leader.is_self_quorum() {
             tx.send(Ok(linearizer)).ok();
-            proof { self.engine.lemma_read_index(); }
-            self.engine.ghost_read_request(Ghost(rl.index as int));   // [O4-7] LReadRequest (its answer: R4)
+            proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now)); }   // [O4-7, K row 48] no voter clock is past now
+            self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(now));   // [O4-7] LReadRequest (its answer: R4)
             return;
         }
 
@@ -237,8 +237,8 @@ impl CoreProtocol
         let deadline = crate::ports::openraft::shims::verus_glue::instant_add(now, wait_timeout);
         let pending_read = PendingRead::new(deadline, linearizer, tx);
         self.pending_reads.push(min_quorum_acked_at, pending_read);
-        proof { self.engine.lemma_read_index(); }
-        self.engine.ghost_read_request(Ghost(rl.index as int));   // [O4-7] LReadRequest
+        proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(min_quorum_acked_at)); }   // [O4-7, K row 48] no voter clock is past the key (`now - 0`)
+        self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(min_quorum_acked_at));   // [O4-7] LReadRequest
         self.reschedule_pending_read_check();
     }
 
@@ -751,7 +751,8 @@ impl CoreProtocol
                         output: &mut self.engine.output,
                     };
                     ReplicationHandler::try_update_leader_clock(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, stream_id, target, sending_time);
-                    proof { crate::ports::openraft::coupling::quorum::lemma_same_values_refl((*pre.leader.unwrap()).progress); Engine::lemma_inv_leader_same(pre, self.engine); }   // [O4-7] only the clocks move
+                    proof { crate::ports::openraft::shims::verus_glue::boundary_row(49, pre.state.universe().contains(target) && target != pre.config.id); }   // [O4-7, K row 49] the acknowledgement: target answered, at the vote of this leader, the RPC sent at `sending_time` (F-O3 breaks it)
+                    self.engine.ghost_read_ack(Ghost(pre), Ghost(target), Ghost(sending_time));   // [O4-7] LReadRecvAck when the clock moved
                 }
             }
 

@@ -54,6 +54,8 @@ pub struct GhostState {
     pub served_g: Ghost<Set<int>>,
     /// [O4-7] the next fresh read context (S7's contexts are the counter's values)
     pub next_ctx_g: Ghost<int>,
+    /// [O4-7] each read context's key: the instant its read was queued at (`min_quorum_acked_at`)
+    pub rkeys_g: Ghost<Map<int, crate::ports::openraft::type_config::alias::InstantOf>>,
 }
 
 impl GhostState {
@@ -77,6 +79,7 @@ impl GhostState {
             reads_g: Ghost(Seq::empty()),
             served_g: Ghost(Set::empty()),
             next_ctx_g: Ghost(1),
+            rkeys_g: Ghost(Map::empty()),
         }
     }
 

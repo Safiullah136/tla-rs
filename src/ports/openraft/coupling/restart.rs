@@ -338,7 +338,9 @@ impl Engine {
             e.leader matches Some(l) && l.progress.inv()
                 && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
                 && qs_static(l.progress.quorum_set, e.state.universe())
-                && crate::ports::openraft::coupling::read::noop_new(pre.state, l.noop_log_id),   // [O4-7]
+                && crate::ports::openraft::coupling::read::noop_new(pre.state, l.noop_log_id)   // [O4-7]
+                && (forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| #[trigger] l.clock_progress.at_least(Some(q)).contains(x)
+                    ==> x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&pre.state.vote.data.leader_id)),   // [O4-7] a new clock
             e.state.log_ids == pre.state.log_ids,
             e.state.snapshot_meta == pre.state.snapshot_meta, e.state.purge_upto == pre.state.purge_upto,   // [O4-5]
             e.state.vote == pre.state.vote,
@@ -388,6 +390,8 @@ pub open spec fn fresh_lead(st0: RaftState, st1: RaftState, leader: Option<Box<c
     &&& st1.log_ids == st0.log_ids || (st0.log_ids.last_spec() is Some ==> blank_ext(st0, st1))
     &&& st0.log_ids.last_spec() is Some ==> (leader matches Some(l) && crate::ports::openraft::coupling::read::noop_new(st0, l.noop_log_id)   // [O4-7] the blank entry: held, or the one appended
             && (st1.log_ids == st0.log_ids ==> st0.log_ids.at_view(l.noop_log_id.index as int) == Some(l.noop_log_id)))
+    &&& leader matches Some(l) ==> forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| #[trigger] l.clock_progress.at_least(Some(q)).contains(x)
+            ==> x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&st0.vote.data.leader_id)   // [O4-7] a new clock: only the leader's own
 }
 
 /// [O4-6] Progress values kept keep a fresh leader fresh.
