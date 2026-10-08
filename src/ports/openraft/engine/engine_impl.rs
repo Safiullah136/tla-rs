@@ -906,9 +906,12 @@ impl Engine
     /// To handle this, we use `try_update_all()` which only updates progress if still behind,
     /// preventing regression of the snapshot cursor.
     pub(crate) fn on_building_snapshot_done(&mut self, meta: Option<SnapshotMetaOf>)
-        requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        requires self.inv(), self.state.has_room(),
+            // [O4-5, K row 46] a built snapshot holds applied entries: its last log id is a committed id of this log
+            crate::ports::openraft::coupling::purge::built_snap_ok(self.state, meta),
+        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
+        let ghost pre = *self;   // [O4-5]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: snapshot_meta: {}", func_name!(), meta.display());
 
@@ -916,6 +919,7 @@ impl Engine
 
         let Some(meta) = meta else {
             crate::ports::openraft::shims::tracing::info!("snapshot building deferred by state machine, no meta update");
+            proof { Engine::lemma_inv_snap_change(pre, *self); }   // [O4-5] only the io's flag
             return;
         };
 
@@ -928,11 +932,14 @@ impl Engine
 
         proof { assert(self.state.wf()) by { reveal(RaftState::wf); } }   // [O3] the snapshot flags leave the invariant's fields
         let updated = SnapshotHandler::update_snapshot(&mut self.state, &mut self.output, meta);
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); reveal(RaftState::wf); Engine::lemma_inv_snap_change(pre, *self); }   // [O4-5] the new snapshot (K row 46)
         if !updated {
             return;
         }
 
+        let ghost mid = *self;   // [O4-5]
         LogHandler::schedule_policy_based_purge(&mut self.config, &mut self.state, &mut self.output);
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); reveal(RaftState::wf); Engine::lemma_inv_snap_change(mid, *self); }   // [O4-5] the purge target within the snapshot
         self.try_purge_log();
     }
 
@@ -944,9 +951,10 @@ impl Engine
     /// If the node is a follower or learner, it will always purge the logs immediately since no
     /// other tasks are using the logs.
     pub(crate) fn try_purge_log(&mut self)
-        requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        requires self.inv(), self.state.has_room(),
+        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),   // [O4-5] the purge is a view
     {
+        let ghost pre = *self;   // [O4-5]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: purge_upto: {}", func_name!(), self.state.purge_upto().display());
 
@@ -963,13 +971,15 @@ impl Engine
             // For follower/learner, no other tasks are using logs, just purge.
             LogHandler::purge_log(&mut self.config, &mut self.state, &mut self.output);
         }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); reveal(RaftState::wf); Engine::lemma_inv_purge(pre, *self); }   // [O4-5]
     }
 
     /// This is a to user API that triggers log purging up to `index`, inclusive.
     pub(crate) fn trigger_purge_log(&mut self, mut index: u64)
-        requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        requires self.inv(), self.state.has_room(),
+        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
+        let ghost pre = *self;   // [O4-5]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: index: {}", func_name!(), index);
 
@@ -1009,7 +1019,9 @@ impl Engine
         crate::ports::openraft::shims::tracing::info!("{}: purge_upto: {}", func_name!(), log_id);
 
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(20, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.state.purge_upto, &Some(log_id)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)); }   // [O3, B row 20]
+        proof { crate::ports::openraft::coupling::quorum::lemma_clone_clid(); reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); reveal(RaftState::wf); }
         LogHandler::update_purge_upto(&mut self.config, &mut self.state, &mut self.output, log_id);
+        proof { Engine::lemma_inv_snap_change(pre, *self); }   // [O4-5] the target is this log's id within the snapshot
         self.try_purge_log();
     }
 

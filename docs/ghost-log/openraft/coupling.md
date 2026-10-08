@@ -815,6 +815,20 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   now states its effect on the view (`lemma_purge_view`: the ids at and above the target stay, those below are gone).
   920 verified.
 
+- **O4-5, second part: the purge and the snapshot's purge target (2026-10-08).** `coupling/purge.rs`: the purge is
+  a view, the log ids drop a committed prefix that the shadow log keeps. `lemma_inv_purge` shows a purge to the
+  purge target keeps the invariant: every log id of the log stays one (`lemma_lid_in_purge`; below the target a
+  leader is at most the target's, since the shadow log's terms do not decrease, `lemma_leader_below`), the held ids
+  above the target are unchanged, and the target is at most the commit (`snap_in`). The effect is stated down the
+  chain (`purged_by`): `LogIdList::purge` (a target at or below the purged id changes nothing), `RaftState::purge_log`,
+  `LogHandler::purge_log` and the leader's `ReplicationHandler::try_purge_log`. `Engine::try_purge_log`,
+  `trigger_purge_log` and `on_building_snapshot_done` require and ensure `inv`: `calc_purge_upto` returns a held id
+  within the snapshot, so `schedule_policy_based_purge` keeps `snap_in`; `trigger_purge_log`'s target is the log's
+  id at an index within the snapshot (`get_log_id`); a built snapshot's last log id is a committed id of the log
+  (K row 46). `lemma_inv_snap_change` covers a new snapshot, purge target or io flag. `update_matching` and
+  `try_commit_quorum_accepted` state that the log ids stay. Pending rows 11 and 12 are removed; no pending row is
+  left. 924 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -832,8 +846,8 @@ requires it. O4 ends with none.
 | ~~8~~ | ~~carrier `handle_append_entries_request`, before `engine.handle_append_entries`~~ | removed in O4-7 part 1: the carrier's entry points require `inv` |
 | ~~9~~ | ~~`ghost_restart`, a resume: the crashed incarnation was the leader of its committed vote~~ | removed in O4-6 part 2: a `roles_ok` clause (a committed vote naming this node above term 0 is a leader's); term 0 outside the gate (K row 42) |
 | ~~10~~ | ~~carrier `handle_notification` (`HigherVote`), after `update_vote`~~ | removed in O4-7 part 2: `ghost_higher_vote` (`LStepDown` on the refusal's `AppendResponse`; K row 44) |
-| 11 | `update_progress`, after `try_purge_log` | the purge is a view (O4-5) |
-| 12 | carrier `handle_state_machine_result` (`BuildSnapshotDone`), after `on_building_snapshot_done` | snapshots and purge (O4-5) |
+| ~~11~~ | ~~`update_progress`, after `try_purge_log`~~ | removed in O4-5 part 2: `lemma_inv_purge` |
+| ~~12~~ | ~~carrier `handle_state_machine_result` (`BuildSnapshotDone`), after `on_building_snapshot_done`~~ | removed in O4-5 part 2: `on_building_snapshot_done` keeps `inv` (K row 46) |
 
 ## 10. Host rows added in O4
 
@@ -860,6 +874,7 @@ requires it. O4 ends with none.
 | K7 (gate) | `enable_leader_restore` is on (the default) | `ghost_restart` |
 | K row 42 | the restart: the rebuilt membership has this node as a voter (static voters, as boundary row 30); a resumed vote is not `initialize`'s term-0 ballot (§7) | `ghost_restart` |
 | boundary row 30 (second site) | static voters: a new leader's quorum set has a configuration that is the universe (as at `new_candidate`) | `become_leader`, after `new_leader` (startup's restore) |
+| K row 46 | a built snapshot holds applied entries: its last log id is at most the commit and this log's id at its index, or at most the purged index (`built_snap_ok`) | carrier `handle_state_machine_result` (`BuildSnapshotDone`); `on_building_snapshot_done` |
 | K row 44 | a `HigherVote` is well formed: from another node of the universe, its vote greater than this leader's and naming another node (the target's refusal, `reject_resp`) | carrier `handle_notification` (`HigherVote`) |
 | K row 45 | `refresh_server_state`: this node is a member of its membership (static voters), and its vote is not `initialize`'s term-0 committed vote (§7) | `refresh_server_state` |
 | S row 43 | with K8 (no log reversion), the conflict updater (a `&mut` handle Verus cannot follow) keeps the entry's id and matching; only the search bounds and inflight data move | `update_conflicting` |

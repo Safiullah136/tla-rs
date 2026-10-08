@@ -235,7 +235,7 @@ impl<'x> ReplicationHandler<'x>
             log_id matches Some(m) ==> old(state).lid_in(m),   // [K row 34] the acknowledged id is one this leader sent
             (node_id == old(config).id && log_id is Some) ==> log_id.unwrap().index as int <= old(state).gs.durable_g@,   // this node's own: flushed (LFlush)
             node_id != old(config).id ==> old(state).universe().contains(node_id),   // [K row 34]
-        ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),
+        ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
     {
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}, log_id: {}", func_name!(), node_id, log_id.display());
         let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output));   // [O4-3]
@@ -282,7 +282,7 @@ impl<'x> ReplicationHandler<'x>
     /// In raft a log that is granted and in the leader term is committed.
     pub(crate) fn try_commit_quorum_accepted(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, granted: Option<LogIdOf>)
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), granted == old(leader).progress.quorum_accepted,   // [O4-3]
-        ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),
+        ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
     {
         let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output));   // [O4-3]
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
@@ -474,8 +474,10 @@ impl<'x> ReplicationHandler<'x>
 
         // The purge job may be postponed because a replication task is using them.
         // Thus, we just try again to purge when progress is updated.
+        let ghost e_p = crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output);   // [O4-5]
+        proof { reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf); reveal(RaftState::wf); }
         Self::try_purge_log(config, leader, state, output);
-        proof { crate::ports::openraft::shims::verus_glue::o4_pending(11, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv()); }   // [O4-7, pending row 11]
+        proof { crate::ports::openraft::engine::Engine::lemma_inv_purge(e_p, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output)); }   // [O4-5] the purge is a view
     }
 
     /// Update replication streams to reflect replication progress change.
@@ -603,6 +605,9 @@ impl<'x> ReplicationHandler<'x>
     #[verifier::loop_isolation(false)]
     pub(crate) fn try_purge_log(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput)
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
+            *leader == *old(leader),
+            (old(state).wf() && old(state).snap_in() && old(state).has_room()) ==> (state.log_ids == old(state).log_ids || (old(state).purge_upto matches Some(u) && crate::ports::openraft::coupling::view::purged_by(old(state).log_ids, state.log_ids, u))),   // [O4-5] a purge to the target, or nothing
+            *state == (RaftState { log_ids: state.log_ids, ..*old(state) }),
     {
         crate::ports::openraft::shims::tracing::debug!(
             "try_purge_log: last_purged_log_id: {}, purge_upto: {}",

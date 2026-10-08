@@ -501,8 +501,15 @@ impl RaftState
     pub(crate) fn purge_log(&mut self, upto: &LogIdOf)
         requires upto.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.log_ids.last_spec()) ==> match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto,
+            *self == (RaftState { log_ids: self.log_ids, ..*old(self) }),   // [O4-5] only the log ids
+            (old(self).log_ids.wf() && old(self).log_ids.last_index_view() < u64::MAX) ==> (
+                ((old(self).log_ids.purged matches Some(p) && upto.index <= p.index) ==> self.log_ids == old(self).log_ids)
+                && ((old(self).log_ids.at_view(upto.index as int) == Some(*upto) && !(old(self).log_ids.purged matches Some(p) && upto.index <= p.index))
+                    ==> crate::ports::openraft::coupling::view::purged_by(old(self).log_ids, self.log_ids, *upto))),   // [O4-5]
     {
-        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
+        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); crate::ports::openraft::coupling::quorum::lemma_clone_clid(); }
+        let ghost l0 = self.log_ids;   // [O4-5]
+        proof { if l0.wf() && l0.at_view(upto.index as int) == Some(*upto) { reveal(crate::ports::openraft::engine::LogIdList::wf); crate::ports::openraft::coupling::view::lemma_at_view_beyond(l0); } }   // [O4-5]
         self.log_ids.purge(upto);
     }
 

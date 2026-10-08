@@ -283,6 +283,7 @@ where CLID: RaftCommittedLeaderId
             && (forall|j: int| #![trigger self.at_view(j)] j >= upto.index ==> self.at_view(j) == old(self).at_view(j))
             && (forall|j: int| #![trigger self.at_view(j)] j < upto.index ==> self.at_view(j) is None)
             && self.last_index_view() == old(self).last_index_view()),   // [O4-5] a purge to a held id
+            (old(self).wf() && old(self).last_index_view() < u64::MAX && (old(self).purged matches Some(p) && upto.index <= p.index)) ==> *self == *old(self),   // [O4-5] nothing below the purged id
     {
         proof { reveal(LogIdList::wf); }
         let ghost pre = *self;   // [O4-5]
@@ -290,6 +291,13 @@ where CLID: RaftCommittedLeaderId
 
         // When installing snapshot it may need to purge across the `last_log_id`.
         if upto_index >= self.last().next_index() {
+            proof {   // [O4-5] a target at or below the purged id lies below the last id
+                if pre.wf() && pre.last_index_view() < u64::MAX && (pre.purged matches Some(p) && upto.index <= p.index) {
+                    if pre.key_log_ids.len() > 1 { crate::ports::openraft::coupling::view::lemma_seq_ascend(pre.key_log_ids@, 0, pre.key_log_ids.len() - 1); }
+                    if pre.key_log_ids.len() > 0 { assert(pre.key_log_ids@[pre.key_log_ids.len() - 1] == pre.key_log_ids@.last()); assert(pre.key_log_ids[pre.key_log_ids.len() - 1].index >= pre.key_log_ids[0].index); }
+                    assert(pre.last_index_view() >= pre.purged.unwrap().index as int);
+                }
+            }
             crate::ports::openraft::shims::verus_glue::debug_assert!(Some(upto) > self.last());
             self.purged = Some(upto.clone());
             self.key_log_ids.clear();

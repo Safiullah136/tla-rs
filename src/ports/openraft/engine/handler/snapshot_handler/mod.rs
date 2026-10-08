@@ -65,7 +65,8 @@ impl<'st, 'out> SnapshotHandler<'st, 'out>
     ///
     /// [`RaftStateMachine`]: crate::ports::openraft::storage::RaftStateMachine
     pub(crate) fn update_snapshot(state: &mut RaftState, output: &mut EngineOutput, meta: SnapshotMetaOf) -> (r: bool)
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.purge_upto == old(state).purge_upto, r ==> state.snapshot_meta == meta, !r ==> *state == *old(state), old(state).wf() ==> state.wf()
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.purge_upto == old(state).purge_upto, r ==> state.snapshot_meta == meta, !r ==> *state == *old(state), old(state).wf() ==> state.wf(),
+            *state == (RaftState { snapshot_meta: state.snapshot_meta, ..*old(state) }),   // [O4-5]
     {
         proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::tracing::info!("update_snapshot: {:?}", meta);

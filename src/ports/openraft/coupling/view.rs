@@ -142,6 +142,19 @@ pub proof fn lemma_first_ge<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>,
 /// [O4-4] Truncating the list at `at` (above the purged id): the log ids below `at` are kept, none is left at or above
 /// it. `new_keys` is the keys up to position `i` (the first key at or above `at`), with `(keys[i]'s leader, at - 1)`
 /// pushed when `at - 1` lies in that key's range.
+/// [O4-5] `l1` is `l0` purged up to `u`, a held id above the purged one: the ids at and above `u` stay, those below
+/// are gone, the last id stays.
+pub open spec fn purged_by<CLID: RaftCommittedLeaderId>(l0: LogIdList<CLID>, l1: LogIdList<CLID>, u: LogId<CLID>) -> bool {
+    &&& l1.wf()
+    &&& l1.purged == Some(u)
+    &&& l0.at_view(u.index as int) == Some(u)
+    &&& (u.index as int) <= l0.last_index_view()
+    &&& match l0.purged { Some(p) => p.index < u.index, None => true }
+    &&& forall|j: int| #![trigger l1.at_view(j)] j >= u.index ==> l1.at_view(j) == l0.at_view(j)
+    &&& forall|j: int| #![trigger l1.at_view(j)] j < u.index ==> l1.at_view(j) is None
+    &&& l1.last_index_view() == l0.last_index_view()
+}
+
 /// [O4-5] Purging up to a held id `upto`: the keys from `k` on (the first above `upto`) remain, `upto` becomes the
 /// purged id. The ids at and above `upto` stay, those below are gone, the last id stays.
 pub proof fn lemma_purge_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, post: LogIdList<CLID>, upto: LogId<CLID>, k: int)

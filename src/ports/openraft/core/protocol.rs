@@ -807,8 +807,8 @@ impl CoreProtocol
                     func_name!()
                 );
 
+                proof { crate::ports::openraft::shims::verus_glue::boundary_row(46, crate::ports::openraft::coupling::purge::built_snap_ok(self.engine.state, meta)); }   // [O4-5, K row 46] a built snapshot holds applied entries
                 self.engine.on_building_snapshot_done(meta);
-                proof { crate::ports::openraft::shims::verus_glue::o4_pending(12, self.engine.inv()); }   // [O4-7, pending row 12]
             }
             sm::Response::InstallSnapshot((log_io_id, meta)) => {
                 crate::ports::openraft::shims::tracing::info!(
