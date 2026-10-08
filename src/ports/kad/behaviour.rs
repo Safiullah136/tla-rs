@@ -391,7 +391,7 @@ pub(crate) open spec fn query_view(pq: Query, mq: spec::Query) -> spec::Query {
 /// is active, unless it is a provider publication's second phase, whose spec query has ended (D3).
 pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     // [port, K7-2] no disjoint paths yet (KG18: the disjoint iterator is outside the gate)
-    &&& mq.paths.len() == 0
+    &&& mq.paths.len() == 0 && !pq.is_disjoint()
     // [port, K7-1] a bootstrap phase is a node lookup of its iterator's target, for the replication parameter's number
     // of peers (coupling.md §15 B3)
     &&& (pq.spec_info() is Bootstrap ==> pq.looks_up() && mq.kind == (spec::QueryKind::FindNode {
@@ -849,6 +849,18 @@ pub(crate) proof fn lemma_query_cfg(pool: QueryPool, meta: Map<spec::QueryId, sp
     reveal(query_inv);
 }
 
+/// [port, K7-2] A publication's second phase in the pool does not look up (it has no disjoint paths).
+pub(crate) proof fn lemma_put_phase_fixed(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config, q: QueryId)
+    requires query_inv(pool, meta, c), pool.pool().contains_key(q),
+    ensures (pool.pool()[q].spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. })
+        ==> !pool.pool()[q].looks_up() && !pool.pool()[q].is_disjoint(),
+{
+    reveal(query_inv);
+    pool.lemma_wf_ids();
+    pool.lemma_at(q);
+    pool.pool()[q].lemma_cands_lookup();
+}
+
 /// [port, K3] `put_record`'s publication (`StartQuery(Put, None)`): the record stored with deadline `d0` (`PublishLocal`)
 /// is published as `rv`, with its own deadline (the code reads no clock; the time of the action `now` is unknown) or,
 /// without one, the configured lifetime `ttl` from the TTL `match`'s reading `now`. The start's guard on the record:
@@ -896,6 +908,7 @@ pub(crate) proof fn lemma_result_among(cands: Map<spec::PeerId, spec::Cand>, k: 
 pub(crate) proof fn lemma_put_targets(q: Query, mq: spec::Query, mq2: spec::Query, prem: Seq<PeerId>, c: spec::Config)
     requires
         q.wf(), q.looks_up(), q.peers.result_is(prem.map_values(|p: PeerId| peer_rank(p))),
+        !q.is_disjoint(), // [port, K7-2] KG18
         query_view(q, mq) == mq, mq2 == (spec::Query { step: mq.step + 1, ..mq }),
         crate::ports::kad::view::key_of_kb(q.spec_target()) == crate::protocol::Kademlia::lookup_defs::target_key(mq),
         q.spec_num_results() == c.replication,
@@ -1568,6 +1581,7 @@ pub(crate) proof fn lemma_pq_ok_info(q0: Query, q1: Query, mq: spec::Query, a: s
     requires
         pq_ok(q0, mq), q0.looks_up(), !q0.spec_finished(),
         q1.looks_up() == q0.looks_up(), q1.members() == q0.members(), q1.spec_target() == q0.spec_target(),
+        q1.is_disjoint() == q0.is_disjoint(), // [port, K7-2]
         q1.spec_num_results() == q0.spec_num_results(), q1.spec_finished() == q0.spec_finished(),
         info_ok(q0.spec_info(), q1.spec_info()),
         a.kind == mq.kind, a.required == mq.required, a.active == mq.active, a.step == mq.step,
@@ -6862,6 +6876,7 @@ where
                 &&& q1.wf() && q1.spec_id() == q0.spec_id() && q1.looks_up() == q0.looks_up() && q1.members() == q0.members()
                 &&& q1.spec_target() == q0.spec_target() && q1.spec_num_results() == q0.spec_num_results()
                 &&& q1.spec_finished() == q0.spec_finished() && q1.emitted() == q0.emitted()
+                &&& q1.is_disjoint() == q0.is_disjoint() // [port, K7-2]
                 &&& aw ==> q1.cands() == learn_set(q0.cands(), peer_rank(src), cs)
                 &&& !aw ==> q1.cands() == q0.cands()
                 &&& !q0.looks_up() ==> q1.spec_info() == q0.spec_info()
@@ -7152,7 +7167,7 @@ where
                 &&& p1.pool() == p0.pool().insert(qid, q1)
                 &&& q1.wf() && q1.spec_id() == q0.spec_id() && q1.looks_up() == q0.looks_up() && q1.members() == q0.members()
                 &&& q1.spec_target() == q0.spec_target() && q1.spec_num_results() == q0.spec_num_results()
-                &&& q1.emitted() == q0.emitted()
+                &&& q1.emitted() == q0.emitted() && q1.is_disjoint() == q0.is_disjoint() // [port, K7-2]
                 &&& aw ==> q1.cands() == learn_set(q0.cands(), peer_rank(src), Set::empty())
                 &&& !aw ==> q1.cands() == q0.cands()
                 &&& match q0.spec_info() {
@@ -7866,6 +7881,7 @@ where
                     lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
                     self.queries.lemma_wf_ids();
                 }
+                proof { if self.queries.pool().contains_key(query_id) { lemma_put_phase_fixed(self.queries, self.gqueries@, self.gcfg@, query_id); } } // [port, K7-2]
                 if let Some(query) = self.queries.get_mut(&query_id) {
                     let ghost q0 = *query; // [port, K3-5, I]
                     // [port, K3-5, T13-shell] `query.on_success(&source, vec![])` -> over no peers (`on_success_collected`)

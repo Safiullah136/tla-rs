@@ -32,7 +32,7 @@ use crate::ports::kad::shims::libp2p_core::Multiaddr;
 use crate::ports::kad::shims::libp2p_identity::PeerId;
 use peers::{
     PeersIterState,
-    closest::{ClosestPeersIter, ClosestPeersIterConfig, disjoint::ClosestDisjointPeersIter},
+    closest::{ClosestPeersIter, ClosestPeersIterConfig, disjoint::{ClosestDisjointPeersIter, contact_of}},
     fixed::FixedPeersIter,
 };
 use crate::ports::kad::shims::smallvec::SmallVec;
@@ -246,7 +246,7 @@ impl QueryPool {
             self.pool().dom() == old(self).pool().dom().insert(r),
             forall|q: QueryId| q != r && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
             self.pool()[r].spec_id() == r && self.pool()[r].spec_info() == info && !self.pool()[r].looks_up()
-                && !self.pool()[r].spec_finished()
+                && !self.pool()[r].spec_finished() && !self.pool()[r].is_disjoint()
                 && self.pool()[r].members() == vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers).to_set(),
             self.pool()[r].emitted() == Set::<PeerId>::empty(), // [port, K3-5]
     {
@@ -273,6 +273,7 @@ impl QueryPool {
             forall|q: QueryId| q != r && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
             self.pool()[r].spec_id() == r && self.pool()[r].spec_info() == info && self.pool()[r].looks_up()
                 && !self.pool()[r].spec_finished() && self.pool()[r].spec_target() == crate::ports::kad::kbucket::into_kb(target),
+            self.pool()[r].is_disjoint() == old(self).spec_config().disjoint_query_paths, // [port, K7-2]
             self.pool()[r].spec_num_results() == num_results_of(info, old(self).spec_config()),
             // the lookup starts from the first `K_VALUE` peers given, none contacted
             forall|x: spec::PeerId| #[trigger] self.pool()[r].cands().contains_key(x) <==> exists|j: int|
@@ -334,6 +335,7 @@ impl QueryPool {
             forall|q: QueryId| q != id && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
             self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && self.pool()[id].looks_up()
                 && !self.pool()[id].spec_finished() && self.pool()[id].spec_target() == crate::ports::kad::kbucket::into_kb(target),
+            self.pool()[id].is_disjoint() == old(self).spec_config().disjoint_query_paths, // [port, K7-2]
             self.pool()[id].spec_num_results() == num_results_of(info, old(self).spec_config()),
             // the lookup starts from the first `K_VALUE` peers given, none contacted
             forall|x: spec::PeerId| #[trigger] self.pool()[id].cands().contains_key(x) <==> exists|j: int|
@@ -368,7 +370,7 @@ impl QueryPool {
             forall|q: QueryId| q != id && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
             self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && !self.pool()[id].looks_up()
                 && self.pool()[id].members() == vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers).to_set()
-                && !self.pool()[id].spec_finished(),
+                && !self.pool()[id].spec_finished() && !self.pool()[id].is_disjoint(),
             self.pool()[id].emitted() == Set::<PeerId>::empty(), // [port, K3-5]
     {
         let peers = peers.into_iter().collect::<Vec<_>>();
@@ -386,7 +388,7 @@ impl QueryPool {
             forall|q: QueryId| q != id && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
             // the new query publishes to the given peers
             self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && !self.pool()[id].looks_up()
-                && self.pool()[id].members() == peers@.to_set() && !self.pool()[id].spec_finished(),
+                && self.pool()[id].members() == peers@.to_set() && !self.pool()[id].spec_finished() && !self.pool()[id].is_disjoint(),
             self.pool()[id].emitted() == Set::<PeerId>::empty(), // [port, K3-5]
     {
         // [port, K2] `assert!` -> `abort` (requires false)
@@ -413,6 +415,7 @@ impl QueryPool {
             // the new query looks up from the known peers, none contacted
             self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && self.pool()[id].looks_up()
                 && !self.pool()[id].spec_finished() && self.pool()[id].spec_target() == target,
+            self.pool()[id].is_disjoint() == old(self).spec_config().disjoint_query_paths, // [port, K7-2]
             self.pool()[id].spec_num_results() == num_results_of(info, old(self).spec_config()),
             forall|x: spec::PeerId| #[trigger] self.pool()[id].cands().contains_key(x)
                 <==> exists|j: int| 0 <= j < known@.len() && peer_rank((#[trigger] known@[j]).spec_preimage()) == x,
@@ -506,13 +509,35 @@ pub(crate) open spec fn num_results_of(info: QueryInfo, cfg: QueryConfig) -> nat
     }
 }
 
-/// [port, K3] A query as `Query::next` leaves it: the same query, its candidates the same or timed out.
+/// [port, K7-2] Path `i` of `n` is path `i` of `o` after `next`, over the union view of `o` (`x`: the peer it contacted):
+/// it moved, and a path it finished is ready.
+pub(crate) open spec fn path_after(o: Query, n: Query, i: int, x: Option<spec::PeerId>) -> bool {
+    &&& crate::ports::kad::query_log::moved(o.path_cands(i), o.path_done(i), n.path_cands(i), n.path_done(i), o.cands(), x)
+    &&& n.path_done(i) && !o.path_done(i) ==> crate::protocol::Kademlia::lookup_defs::ready(n.path_cands(i),
+            n.spec_num_results(), crate::ports::kad::view::key_of_kb(n.spec_target()))
+}
+
+/// [port, K7-2] The paths of `n` are those of `o` after `next`, `p` the peer contacted (if any): every path moved, and
+/// the contacted peer is owned by the path that contacted it.
+pub(crate) open spec fn paths_after(o: Query, n: Query, p: Option<PeerId>) -> bool {
+    &&& n.is_disjoint() == o.is_disjoint() && n.npaths() == o.npaths()
+    &&& if n.is_disjoint() && p is Some {
+            &&& !o.owner().contains_key(peer_rank(p->Some_0)) && n.owner().contains_key(peer_rank(p->Some_0))
+            &&& n.owner() == o.owner().insert(peer_rank(p->Some_0), n.owner()[peer_rank(p->Some_0)])
+            &&& n.owner()[peer_rank(p->Some_0)] < n.npaths()
+        } else { n.owner() == o.owner() }
+    &&& forall|i: int| 0 <= i < n.npaths() ==> #[trigger] path_after(o, n, i, n.contact_path(p, i))
+}
+
+/// [port, K3] A query as `Query::next` leaves it: the same query, its candidates the same or timed out; [K7-2] its paths
+/// moved.
 #[verifier::prophetic]
 pub(crate) open spec fn stepped(o: Query, n: Query) -> bool {
     &&& n.wf() && n.keeps(&o)
     &&& n.cands().dom() == o.cands().dom()
     &&& forall|x: spec::PeerId| #[trigger] n.cands().contains_key(x) ==> n.cands()[x] == o.cands()[x]
             || (o.cands()[x] == spec::Cand::Waiting && n.cands()[x] == spec::Cand::Unresponsive)
+    &&& paths_after(o, n, None) // [port, K7-2]
 }
 
 /// [port, K3] `stepped`, and not finished by the step (a query `Query::next` finishes is returned as finished).
@@ -534,6 +559,7 @@ pub(crate) open spec fn contacted(o: Query, n: Query, p: PeerId) -> bool {
             || (o.cands()[x] == spec::Cand::Waiting && n.cands()[x] == spec::Cand::Unresponsive)
     &&& n.looks_up() ==> o.cands().contains_key(peer_rank(p)) && o.cands()[peer_rank(p)] == spec::Cand::NotContacted
             && n.cands()[peer_rank(p)] == spec::Cand::Waiting
+    &&& paths_after(o, n, Some(p)) // [port, K7-2]
     &&& !n.looks_up() ==> n.members().contains(p)
     &&& !n.looks_up() ==> !o.emitted().contains(p) && n.emitted() == o.emitted().insert(p) // [port, K3-5]
     &&& n.looks_up() ==> n.emitted() == o.emitted() // [port, K3-5]
@@ -563,7 +589,7 @@ impl QueryPool {
                     &&& final(self).pool().dom() == old(self).pool().dom().remove(q.spec_id())
                     &&& forall|id: QueryId| #[trigger] final(self).pool().contains_key(id)
                             ==> advanced(old(self).pool()[id], final(self).pool()[id])
-                    &&& (r is Finished ==> q.spec_finished() && (q.looks_up() && !old(self).pool()[q.spec_id()].spec_finished()
+                    &&& (r is Finished ==> q.spec_finished() && (q.looks_up() && !q.is_disjoint() && !old(self).pool()[q.spec_id()].spec_finished()
                             ==> crate::protocol::Kademlia::lookup_defs::ready(q.cands(), q.spec_num_results(),
                                 crate::ports::kad::view::key_of_kb(q.spec_target()))))
                 },
@@ -585,6 +611,11 @@ impl QueryPool {
         // iteration order (`hash_keys`) with `get_mut`, whose `None` arm is unreachable (`abort`)
         let ids = crate::ports::kad::shims::std_specs::hash_keys(&self.queries);
         let mut k: usize = 0;
+        proof { // [port, K7-2, I] the queries not visited yet have advanced (with their paths)
+            self.lemma_wf_ids();
+            assert forall|id: QueryId| #[trigger] old(self).pool().contains_key(id)
+                implies advanced(old(self).pool()[id], self.pool()[id]) by { self.pool()[id].lemma_advanced_refl(); }
+        }
         while k < ids.len()
             invariant_except_break
                 finished is None && timeout is None && waiting is None,
@@ -612,7 +643,7 @@ impl QueryPool {
                     && contacted(old(self).pool()[qid], self.pool()[qid], p),
                 finished matches Some(qid) ==> waiting is None && timeout is None && old(self).pool().contains_key(qid)
                     && stepped(old(self).pool()[qid], self.pool()[qid]) && self.pool()[qid].spec_finished()
-                    && (self.pool()[qid].looks_up() && !old(self).pool()[qid].spec_finished()
+                    && (self.pool()[qid].looks_up() && !self.pool()[qid].is_disjoint() && !old(self).pool()[qid].spec_finished()
                         ==> crate::protocol::Kademlia::lookup_defs::ready(self.pool()[qid].cands(), self.pool()[qid].spec_num_results(),
                             crate::ports::kad::view::key_of_kb(self.pool()[qid].spec_target()))),
                 timeout matches Some(qid) ==> waiting is None && finished is None && old(self).pool().contains_key(qid)
@@ -629,11 +660,13 @@ impl QueryPool {
             }
             query.stats.start = query.stats.start.or(Some(now));
             proof { assert(query.spec_finished() == q0.spec_finished() && query.looks_up() == q0.looks_up()); }
+            let ghost q1 = *query; // [port, K7-2, I]
             match query.next(now) {
                 PeersIterState::Finished => {
                     proof {
                         assert(query.spec_finished());
                         assert(old(self).pool()[query_id].spec_finished() == q0.spec_finished());
+                        Query::lemma_after_frame(q1, q0, *query, *query, None); // [port, K7-2]
                     }
                     finished = Some(query_id);
                     break;
@@ -641,11 +674,15 @@ impl QueryPool {
                 PeersIterState::Waiting(Some(peer_id)) => {
                     // [port, K3, T9-call] `peer_id.into_owned()` -> the forward `cow_peer_owned`
                     let peer = crate::ports::kad::shims::std_specs::cow_peer_owned(peer_id);
+                    proof { Query::lemma_after_frame(q1, q0, *query, *query, Some(peer)); } // [port, K7-2]
                     waiting = Some((query_id, peer));
                     break;
                 }
                 PeersIterState::Waiting(None) | PeersIterState::WaitingAtCapacity => {
-                    proof { assert(!query.spec_finished()); }
+                    proof {
+                        assert(!query.spec_finished());
+                        Query::lemma_after_frame(q1, q0, *query, *query, None); // [port, K7-2]
+                    }
                     let elapsed = now - query.stats.start.unwrap_or(now);
                     if elapsed >= self.config.timeout {
                         timeout = Some(query_id);
@@ -663,13 +700,17 @@ impl QueryPool {
 
         if let Some(query_id) = finished {
             let mut query = match self.queries.remove(&query_id) { Some(q) => q, None => abort("s.a.") }; // [port, K3] `.expect`
+            let ghost qe = query; // [port, K7-2, I]
             query.stats.end = Some(now);
+            proof { Query::lemma_after_frame(old(self).pool()[query_id], old(self).pool()[query_id], qe, query, None); } // [port, K7-2]
             return QueryPoolState::Finished(query);
         }
 
         if let Some(query_id) = timeout {
             let mut query = match self.queries.remove(&query_id) { Some(q) => q, None => abort("s.a.") }; // [port, K3] `.expect`
+            let ghost qe = query; // [port, K7-2, I]
             query.stats.end = Some(now);
+            proof { Query::lemma_after_frame(old(self).pool()[query_id], old(self).pool()[query_id], qe, query, None); } // [port, K7-2]
             return QueryPoolState::Timeout(query);
         }
 
@@ -822,7 +863,7 @@ pub(crate) fn peerinfos_k3(peers: QueryPeers) -> (r: impl Iterator<Item = PeerIn
 impl Query {
     /// [port, K3] A lookup's result is the spec's `closest_set` over its candidates, without duplicates.
     pub(crate) proof fn lemma_peers_result(&self, rs: Seq<spec::PeerId>)
-        requires self.wf(), self.looks_up(), self.peers.result_is(rs),
+        requires self.wf(), self.looks_up(), !self.is_disjoint(), self.peers.result_is(rs), // [port, K7-2] the union: below
         ensures
             rs.no_duplicates(),
             crate::protocol::Kademlia::lookup_defs::closest_set(self.cands(), self.spec_num_results(),
@@ -849,22 +890,55 @@ proof fn axiom_query_stats_bounded(s: QueryStats)
 { admit(); }
 
 impl Query {
-    /// [port, K3] The query's invariant: its iterator's, and no disjoint paths (the gate, D5).
+    /// [port, K3] The query's invariant: its iterator's; [K7-2] with disjoint paths, the paths share the target and the
+    /// number of results, and the recorded outcomes are consistent (`outcomes_ok`).
     #[verifier::prophetic]
     pub(crate) closed spec fn wf(&self) -> bool {
         match self.peers.peer_iter {
             QueryPeerIter::Closest(i) => i.wf(),
             QueryPeerIter::Fixed(i) => i.wf(),
-            QueryPeerIter::ClosestDisjoint(_) => false,
+            QueryPeerIter::ClosestDisjoint(d) => d.wf() && d.outcomes_ok() && d.agree(),
         }
     }
 
-    /// [port, K3] The query looks up (a closest iterator) rather than publishes (a fixed one).
-    pub(crate) closed spec fn looks_up(&self) -> bool { self.peers.peer_iter matches QueryPeerIter::Closest(_) }
+    /// [port, K3] The query looks up (a closest iterator; [K7-2] or disjoint paths) rather than publishes (a fixed one).
+    pub(crate) closed spec fn looks_up(&self) -> bool {
+        self.peers.peer_iter matches QueryPeerIter::Closest(_) || self.peers.peer_iter matches QueryPeerIter::ClosestDisjoint(_)
+    }
 
-    /// [port, K3] The lookup's candidates (none for a publication).
+    /// [port, K7-2] The lookup runs disjoint paths.
+    pub(crate) closed spec fn is_disjoint(&self) -> bool { self.peers.peer_iter matches QueryPeerIter::ClosestDisjoint(_) }
+
+    /// [port, K3] The lookup's candidates (none for a publication); [K7-2] with disjoint paths, the union view.
     pub(crate) closed spec fn cands(&self) -> Map<spec::PeerId, spec::Cand> {
-        match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.cands(), _ => Map::empty() }
+        match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.cands(), QueryPeerIter::ClosestDisjoint(d) => d.ucands(),
+            _ => Map::empty() }
+    }
+
+    /// [port, K7-2] The disjoint paths (none without): their number, each path's candidates and end, the owners.
+    pub(crate) closed spec fn npaths(&self) -> nat {
+        match self.peers.peer_iter { QueryPeerIter::ClosestDisjoint(d) => d.npaths(), _ => 0 }
+    }
+    pub(crate) closed spec fn path_cands(&self, i: int) -> Map<spec::PeerId, spec::Cand> {
+        match self.peers.peer_iter { QueryPeerIter::ClosestDisjoint(d) => d.path(i).cands(), _ => Map::empty() }
+    }
+    pub(crate) closed spec fn path_done(&self, i: int) -> bool {
+        match self.peers.peer_iter { QueryPeerIter::ClosestDisjoint(d) => d.path(i).spec_finished(), _ => false }
+    }
+    pub(crate) closed spec fn owner(&self) -> Map<spec::PeerId, nat> {
+        match self.peers.peer_iter { QueryPeerIter::ClosestDisjoint(d) => d.uowner(), _ => Map::empty() }
+    }
+
+    /// [port, K7-2] The peer `p` (if any) as contacted by path `i`: its rank if `i` owns it.
+    pub(crate) closed spec fn contact_path(&self, p: Option<PeerId>, i: int) -> Option<spec::PeerId> {
+        match self.peers.peer_iter { QueryPeerIter::ClosestDisjoint(d) => d.ux(p, i), _ => None }
+    }
+
+    /// [port, K7-2] The query's path views read its iterator only.
+    pub(crate) open spec fn same_paths(&self, o: &Self) -> bool {
+        &&& self.is_disjoint() == o.is_disjoint() && self.npaths() == o.npaths() && self.owner() == o.owner()
+        &&& forall|i: int| 0 <= i < self.npaths() ==> #[trigger] self.path_cands(i) == o.path_cands(i)
+                && self.path_done(i) == o.path_done(i)
     }
 
     /// [port, K3-5] A query's iterator views read its iterator only (not the peers' addresses, not the info).
@@ -873,7 +947,7 @@ impl Query {
         ensures self.wf() == o.wf(), self.cands() == o.cands(), self.spec_finished() == o.spec_finished(),
             self.looks_up() == o.looks_up(), self.members() == o.members(), self.spec_target() == o.spec_target(),
             self.spec_num_results() == o.spec_num_results(), self.spec_id() == o.spec_id(),
-            self.emitted() == o.emitted(),
+            self.emitted() == o.emitted(), self.same_paths(o),
             self.info == o.info ==> self.keeps(o),
     {
     }
@@ -884,13 +958,15 @@ impl Query {
         ensures self.peers.peer_iter == o.peers.peer_iter ==> (self.wf() == o.wf() && self.cands() == o.cands()
             && self.spec_finished() == o.spec_finished() && self.looks_up() == o.looks_up() && self.members() == o.members()
             && self.spec_target() == o.spec_target() && self.spec_num_results() == o.spec_num_results()
-            && self.emitted() == o.emitted()),
+            && self.emitted() == o.emitted() && self.same_paths(o)),
     {
     }
 
     /// [port, K3-5] A query that does not look up has no candidates.
     pub(crate) proof fn lemma_cands_lookup(&self)
         ensures !self.looks_up() ==> self.cands() == Map::<spec::PeerId, spec::Cand>::empty(),
+            !self.looks_up() ==> !self.is_disjoint(), // [port, K7-2]
+            !self.is_disjoint() ==> self.npaths() == 0 && self.owner() == Map::<spec::PeerId, nat>::empty(),
     {
     }
 
@@ -909,16 +985,18 @@ impl Query {
         match self.peers.peer_iter {
             QueryPeerIter::Closest(i) => i.spec_finished(),
             QueryPeerIter::Fixed(i) => i.spec_finished(),
-            QueryPeerIter::ClosestDisjoint(_) => true,
+            QueryPeerIter::ClosestDisjoint(d) => d.spec_finished(), // [port, K7-2] every path finished
         }
     }
 
-    /// [port, K3] The lookup's target and the number of results it aims at.
+    /// [port, K3] The lookup's target and the number of results it aims at ([K7-2] every path's).
     pub(crate) closed spec fn spec_target(&self) -> KeyBytes {
-        match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.spec_target(), _ => arbitrary() }
+        match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.spec_target(),
+            QueryPeerIter::ClosestDisjoint(d) => d.spec_target(), _ => arbitrary() }
     }
     pub(crate) closed spec fn spec_num_results(&self) -> nat {
-        match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.spec_num_results(), _ => 0 }
+        match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.spec_num_results(),
+            QueryPeerIter::ClosestDisjoint(d) => d.path(0).spec_num_results(), _ => 0 }
     }
 
     /// [port, K3] The identifier and the query-specific state.
@@ -929,7 +1007,30 @@ impl Query {
     pub(crate) open spec fn keeps(&self, o: &Self) -> bool {
         &&& self.spec_id() == o.spec_id() && self.spec_info() == o.spec_info()
         &&& self.looks_up() == o.looks_up() && self.members() == o.members()
+        &&& self.is_disjoint() == o.is_disjoint() && self.npaths() == o.npaths() // [port, K7-2]
         &&& self.spec_target() == o.spec_target() && self.spec_num_results() == o.spec_num_results()
+    }
+
+    /// [port, K7-2] `paths_after` reads the query before only through its iterator.
+    pub(crate) proof fn lemma_after_frame(o1: Query, o2: Query, n1: Query, n2: Query, p: Option<PeerId>)
+        requires o1.peers.peer_iter == o2.peers.peer_iter, n1.peers.peer_iter == n2.peers.peer_iter, paths_after(o1, n1, p),
+        ensures paths_after(o2, n2, p),
+    {
+        assert forall|i: int| 0 <= i < n2.npaths() implies #[trigger] path_after(o2, n2, i, n2.contact_path(p, i)) by {
+            assert(path_after(o1, n1, i, n1.contact_path(p, i)));
+        }
+    }
+
+    /// [port, K7-2] A query left as it is has advanced.
+    pub(crate) proof fn lemma_advanced_refl(&self)
+        requires self.wf(),
+        ensures advanced(*self, *self),
+    {
+        assert forall|i: int| 0 <= i < self.npaths() implies #[trigger] path_after(*self, *self, i, self.contact_path(None, i)) by {
+            assert forall|y: spec::PeerId| #[trigger] self.path_cands(i).contains_key(y) implies
+                crate::ports::kad::query_log::step_cand(self.path_cands(i)[y], self.path_cands(i)[y],
+                    crate::ports::kad::query_log::ucontacted(self.cands(), y), self.cands()[y], None::<spec::PeerId> == Some(y)) by {}
+        }
     }
 
     /// Creates a new query without starting it.
@@ -972,10 +1073,24 @@ impl Query {
                     && self.cands() == old(self).cands().insert(peer_rank(*peer), spec::Cand::Failed)),
             self.emitted() == old(self).emitted(), // [port, K3-5]
             self.cands() != old(self).cands() ==> !old(self).spec_finished(), // [port, K3-4b] a finished query stays
+            // [port, K7-2] with disjoint paths, the spec's `failed`: every path waiting for the peer fails it
+            self.owner() == old(self).owner(),
+            forall|i: int| 0 <= i < self.npaths() ==> #[trigger] self.path_done(i) == old(self).path_done(i)
+                && self.path_cands(i) == (if self.cands() == old(self).cands() { old(self).path_cands(i) } else {
+                    crate::ports::kad::query::peers::closest::disjoint::cands_outcome(old(self).path_cands(i),
+                        old(self).path_done(i), peer_rank(*peer), spec::Cand::Failed) }),
     {
         let updated = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.on_failure(peer),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.on_failure(peer), // [port, K7-2] verified
+            QueryPeerIter::ClosestDisjoint(iter) => { // [port, K7-2] verified
+                let ghost d0 = *iter; // [port, K7-2, I]
+                let r = iter.on_failure(peer);
+                proof {
+                    ClosestDisjointPeersIter::lemma_failure_view(d0, *iter, *peer, r);
+                    ClosestDisjointPeersIter::lemma_shape(d0, *iter);
+                }
+                r
+            }
             QueryPeerIter::Fixed(iter) => iter.on_failure(peer),
         };
         if updated {
@@ -1011,10 +1126,30 @@ impl Query {
                 ==> self.cands() == old(self).cands(),
             self.info == old(self).info, self.id == old(self).id,
             self.emitted() == old(self).emitted(),
+            // [port, K7-2] with disjoint paths, the spec's `learn`: the owner's path learns the reply, every other path
+            // waiting for the peer learns it answered
+            self.owner() == old(self).owner(),
+            old(self).is_disjoint() && self.cands() != old(self).cands() ==> old(self).owner().contains_key(peer_rank(*peer))
+                && old(self).owner()[peer_rank(*peer)] < old(self).npaths() && !old(self).path_done(old(self).owner()[peer_rank(*peer)] as int),
+            forall|i: int| 0 <= i < self.npaths() ==> #[trigger] self.path_done(i) == old(self).path_done(i)
+                && self.path_cands(i) == (if self.cands() == old(self).cands() { old(self).path_cands(i) }
+                    else if i == old(self).owner()[peer_rank(*peer)] { crate::ports::kad::query::peers::closest::learn_cands(
+                        old(self).path_cands(i), peer_rank(*peer), new_peers@.map_values(|p: PeerId| peer_rank(p))) }
+                    else { crate::ports::kad::query::peers::closest::disjoint::cands_outcome(old(self).path_cands(i),
+                        old(self).path_done(i), peer_rank(*peer), spec::Cand::Succeeded) }),
     {
+        let ghost cl = new_peers@.map_values(|p: PeerId| peer_rank(p)); // [port, K7-2, I]
         let updated = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.on_success_collected(peer, new_peers), // [port, K3, T13-shell]
-            QueryPeerIter::ClosestDisjoint(iter) => iter.on_success_collected(peer, new_peers), // [port, K7-2] verified
+            QueryPeerIter::ClosestDisjoint(iter) => { // [port, K7-2] verified
+                let ghost d0 = *iter; // [port, K7-2, I]
+                let r = iter.on_success_collected(peer, new_peers);
+                proof {
+                    ClosestDisjointPeersIter::lemma_success_view(d0, *iter, *peer, r, cl);
+                    ClosestDisjointPeersIter::lemma_shape(d0, *iter);
+                }
+                r
+            }
             QueryPeerIter::Fixed(iter) => iter.on_success(peer),
         };
         if updated {
@@ -1030,16 +1165,17 @@ impl Query {
             self.wf(), self.keeps(old(self)),
             (r is Finished) == self.spec_finished(),
             old(self).spec_finished() ==> r is Finished, // a finished query stays finished
-            // a lookup: the closest iterator's `next`
+            // a lookup: the closest iterator's `next`; [port, K7-2] with disjoint paths, the union view's, every path moved
             self.cands().dom() == old(self).cands().dom(),
             forall|x: spec::PeerId| #[trigger] self.cands().contains_key(x) ==> self.cands()[x] == old(self).cands()[x]
                 || (old(self).cands()[x] == spec::Cand::Waiting && self.cands()[x] == spec::Cand::Unresponsive)
-                || (r matches PeersIterState::Waiting(Some(std::borrow::Cow::Borrowed(p))) && x == peer_rank(*p)),
-            self.looks_up() ==> (r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Borrowed(p)
-                && old(self).cands().contains_key(peer_rank(*p))
-                && old(self).cands()[peer_rank(*p)] == spec::Cand::NotContacted
-                && self.cands()[peer_rank(*p)] == spec::Cand::Waiting)),
-            self.looks_up() && (r is Finished) && !old(self).spec_finished() ==>
+                || (contact_of(r) matches Some(p) && x == peer_rank(p)),
+            self.looks_up() ==> (r matches PeersIterState::Waiting(Some(c)) ==> (contact_of(r) matches Some(p)
+                && old(self).cands().contains_key(peer_rank(p))
+                && old(self).cands()[peer_rank(p)] == spec::Cand::NotContacted
+                && self.cands()[peer_rank(p)] == spec::Cand::Waiting)),
+            paths_after(*old(self), *self, contact_of(r)), // [port, K7-2]
+            self.looks_up() && !self.is_disjoint() && (r is Finished) && !old(self).spec_finished() ==>
                 crate::protocol::Kademlia::lookup_defs::ready(self.cands(), self.spec_num_results(),
                     crate::ports::kad::view::key_of_kb(self.spec_target())),
             // a publication: a target it was built with
@@ -1072,10 +1208,19 @@ impl Query {
         requires old(self).wf(), // [port, K3] contract
         ensures self.wf(), self.keeps(old(self)), self.spec_finished(), self.cands() == old(self).cands(),
             self.emitted() == old(self).emitted(), // [port, K3-5]
+            self.owner() == old(self).owner(), // [port, K7-2] every path finished, its candidates as they were
+            forall|i: int| 0 <= i < self.npaths() ==> #[trigger] self.path_done(i) && self.path_cands(i) == old(self).path_cands(i),
     {
         match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.finish(),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.finish(), // [port, K7-2] verified
+            QueryPeerIter::ClosestDisjoint(iter) => { // [port, K7-2] verified
+                let ghost d0 = *iter; // [port, K7-2, I]
+                iter.finish();
+                proof {
+                    ClosestDisjointPeersIter::lemma_finish_view(d0, *iter);
+                    ClosestDisjointPeersIter::lemma_shape(d0, *iter);
+                }
+            }
             QueryPeerIter::Fixed(iter) => iter.finish(),
         }
     }
@@ -1083,7 +1228,7 @@ impl Query {
     /// [port, K3-5, T13-shell] `try_finish(peers)` without disjoint paths (the gate, D5): the iterator finishes and the
     /// call returns `true` (the generic shell is `try_finish`, outside `verus!`).
     pub(crate) fn try_finish_k3(&mut self) -> (r: bool)
-        requires old(self).wf(),
+        requires old(self).wf(), !old(self).is_disjoint(), // [port, K7-2] only a publication's second phase calls it
         ensures self.wf(), self.keeps(old(self)), self.spec_finished(), self.cands() == old(self).cands(), r,
             self.info == old(self).info, self.id == old(self).id, self.emitted() == old(self).emitted(),
     {
@@ -1092,7 +1237,7 @@ impl Query {
                 iter.finish();
                 true
             }
-            QueryPeerIter::ClosestDisjoint(iter) => { proof { assert(false); } true } // [port, K3-5] outside the gate (`wf`)
+            QueryPeerIter::ClosestDisjoint(iter) => { proof { assert(false); } true } // [port, K7-2] not a disjoint lookup (`requires`)
             QueryPeerIter::Fixed(iter) => {
                 iter.finish();
                 true

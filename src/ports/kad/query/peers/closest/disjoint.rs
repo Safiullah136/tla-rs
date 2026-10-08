@@ -29,6 +29,7 @@ use std::{
 };
 
 use super::*;
+use crate::ports::kad::query_log::{moved, ucontacted}; // [port, K7-2]
 
 verus! { // [port, K7-2] the disjoint iterator, verified (coupling.md §16)
 /// Wraps around a set of [`ClosestPeersIter`], enforcing a disjoint discovery
@@ -101,6 +102,14 @@ pub(crate) open spec fn cands_outcome(c: vstd::map::Map<spec::PeerId, spec::Cand
     if !fin && c.contains_key(x) && (c[x] == spec::Cand::Waiting || c[x] == spec::Cand::Unresponsive) { c.insert(x, o) } else { c }
 }
 
+/// [port, K7-2] Distinct peers have distinct ranks (KG1).
+pub(crate) proof fn lemma_rank_inj(p: PeerId, q: PeerId)
+    ensures peer_rank(p) == peer_rank(q) ==> p == q,
+{
+    crate::ports::kad::view::axiom_views_injective(peer_bytes(p), peer_bytes(q));
+    crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective(p, q);
+}
+
 /// [port, K7-2] A response state as the spec's candidate state (the spec's union view of a contacted peer).
 pub(crate) open spec fn resp_cand(r: ResponseState) -> spec::Cand {
     match r { ResponseState::Waiting => spec::Cand::Waiting, ResponseState::Succeeded => spec::Cand::Succeeded,
@@ -120,14 +129,8 @@ pub(crate) proof fn axiom_owner_waits(d: ClosestDisjointPeersIter, peer: PeerId)
     }),
 { admit(); }
 
-/// [port, K7-2] One candidate of a path across `next`: as before, timed out, joined to another path's contact (its
-/// recorded outcome, or waiting for it, then perhaps timed out), or contacted by this path (`mine`, not contacted before).
-pub(crate) open spec fn step_cand(a: spec::Cand, b: spec::Cand, contacted: bool, cached: spec::Cand, mine: bool) -> bool {
-    b == a || (a == spec::Cand::Waiting && b == spec::Cand::Unresponsive)
-    || (a == spec::Cand::NotContacted && contacted && (b == crate::protocol::Kademlia::node::joined(cached)
-        || (cached == spec::Cand::Waiting && b == spec::Cand::Unresponsive)))
-    || (a == spec::Cand::NotContacted && mine && !contacted && b == spec::Cand::Waiting)
-}
+/// [port, K7-2] One candidate of a path across `next` (defined with the queries' segments, which log it).
+pub(crate) use crate::ports::kad::query_log::step_cand;
 
 /// [port, K7-2] Path `n` is path `o` after `next`, the contacted peers those of `d` (`x`: the peer this path contacted).
 pub(crate) open spec fn path_stepped(o: ClosestPeersIter, n: ClosestPeersIter, d: ClosestDisjointPeersIter, x: Option<spec::PeerId>) -> bool {
@@ -142,7 +145,8 @@ pub(crate) open spec fn path_stepped(o: ClosestPeersIter, n: ClosestPeersIter, d
 
 /// [port, K7-2] The peer `next` handed out, if any.
 pub(crate) open spec fn contact_of(r: PeersIterState) -> Option<PeerId> {
-    match r { PeersIterState::Waiting(Some(std::borrow::Cow::Owned(q))) => Some(q), _ => None }
+    match r { PeersIterState::Waiting(Some(std::borrow::Cow::Owned(q))) => Some(q),
+        PeersIterState::Waiting(Some(std::borrow::Cow::Borrowed(q))) => Some(*q), _ => None }
 }
 
 /// [port, K7-2] The `j`-th position of a cycle over `0..n` started at `p0`.
@@ -266,9 +270,15 @@ impl ClosestDisjointPeersIter {
     }
 
     /// [port, K7-2] The peer `next` handed out, if path `i` contacted it.
-    pub(crate) open spec fn contact_x(&self, r: PeersIterState, i: int) -> Option<spec::PeerId> {
-        if contact_of(r) is Some && i == self.owner_of(contact_of(r)->Some_0) as int {
-            Some(peer_rank(contact_of(r)->Some_0)) } else { None }
+    pub(crate) open spec fn contact_x(&self, r: PeersIterState, i: int) -> Option<spec::PeerId> { self.cx(contact_of(r), i) }
+    pub(crate) open spec fn cx(&self, x: Option<PeerId>, i: int) -> Option<spec::PeerId> {
+        if x is Some && i == self.owner_of(x->Some_0) as int { Some(peer_rank(x->Some_0)) } else { None }
+    }
+
+    /// [port, K7-2] The same, read from the owners view (the spec's `owner`).
+    pub(crate) open spec fn ux(&self, x: Option<PeerId>, i: int) -> Option<spec::PeerId> {
+        if x is Some && self.uowner().contains_key(peer_rank(x->Some_0)) && self.uowner()[peer_rank(x->Some_0)] == i {
+            Some(peer_rank(x->Some_0)) } else { None }
     }
 
     /// [port, K7-2] A contacted peer is found by its rank (peer identities are injective, KG1).
@@ -288,6 +298,575 @@ impl ClosestDisjointPeersIter {
     /// [port, K7-2] Every path finished.
     pub(crate) open spec fn spec_finished(&self) -> bool {
         forall|i: int| 0 <= i < self.npaths() ==> #[trigger] self.path(i).spec_finished()
+    }
+
+    /// [port, K7-2] The ranks of the contacted peers.
+    pub(crate) closed spec fn contacted_ranks(&self) -> Set<spec::PeerId> {
+        self.contacted_peers@.dom().map(|p: PeerId| peer_rank(p))
+    }
+
+    /// [port, K7-2] The contacted peers and the candidates of the first `n` paths.
+    pub(crate) closed spec fn udom(&self, n: nat) -> Set<spec::PeerId>
+        decreases n,
+    {
+        if n == 0 { self.contacted_ranks() } else { self.udom((n - 1) as nat).union(self.path(n - 1).cands().dom()) }
+    }
+
+    /// [port, K7-2] The spec's union view (coupling.md §16 C1): every peer a path knows or some path contacted, its state
+    /// the outcome of the one request to it.
+    pub(crate) open spec fn ucands(&self) -> vstd::map::Map<spec::PeerId, spec::Cand> {
+        vstd::map::Map::new(self.udom(self.npaths()), |y: spec::PeerId| if self.rank_contacted(y) { self.rank_cache(y) }
+            else { spec::Cand::NotContacted })
+    }
+
+    /// [port, K7-2] The spec's owners: the path whose request reached each contacted peer.
+    pub(crate) open spec fn uowner(&self) -> vstd::map::Map<spec::PeerId, nat> {
+        vstd::map::Map::new(self.contacted_ranks(), |y: spec::PeerId| self.rank_owner(y))
+    }
+
+    /// [port, K7-2] What the union view holds.
+    pub(crate) proof fn lemma_udom(&self, y: spec::PeerId)
+        ensures
+            self.contacted_ranks().contains(y) == self.rank_contacted(y),
+            self.udom(self.npaths()).contains(y) == (self.rank_contacted(y)
+                || exists|i: int| 0 <= i < self.npaths() && #[trigger] self.path(i).cands().contains_key(y)),
+    {
+        if self.rank_contacted(y) {
+            let p = choose|p: PeerId| #[trigger] self.contacted_peers@.contains_key(p) && peer_rank(p) == y;
+            assert(self.contacted_peers@.dom().contains(p));
+        }
+        if self.contacted_ranks().contains(y) {
+            let p = choose|p: PeerId| #[trigger] self.contacted_peers@.dom().contains(p) && peer_rank(p) == y;
+            assert(self.contacted_peers@.contains_key(p));
+        }
+        self.lemma_udom_upto(self.npaths(), y);
+    }
+
+    proof fn lemma_udom_upto(&self, n: nat, y: spec::PeerId)
+        ensures self.udom(n).contains(y) == (self.contacted_ranks().contains(y)
+            || exists|i: int| 0 <= i < n && #[trigger] self.path(i).cands().contains_key(y)),
+        decreases n,
+    {
+        if n > 0 {
+            self.lemma_udom_upto((n - 1) as nat, y);
+            if exists|i: int| 0 <= i < n && #[trigger] self.path(i).cands().contains_key(y) {
+                let i = choose|i: int| 0 <= i < n && #[trigger] self.path(i).cands().contains_key(y);
+                if i < n - 1 { assert(0 <= i < n - 1 && self.path(i).cands().contains_key(y)); }
+            }
+        }
+    }
+
+    /// [port, K7-2] A recorded outcome is the owning path's, and no path that has not finished still waits for the peer
+    /// (every path waiting for it took the outcome; a path that joins later takes it at once).
+    pub(crate) open spec fn outcomes_ok(&self) -> bool {
+        forall|p: PeerId| #[trigger] self.is_contacted(p) && self.cache_of(p) != spec::Cand::Waiting ==> {
+            &&& self.path(self.owner_of(p) as int).cands().contains_key(peer_rank(p))
+            &&& self.path(self.owner_of(p) as int).cands()[peer_rank(p)] == self.cache_of(p)
+            &&& forall|i: int| 0 <= i < self.npaths() && !(#[trigger] self.path(i)).spec_finished()
+                    && self.path(i).cands().contains_key(peer_rank(p))
+                    ==> !crate::protocol::Kademlia::lookup_defs::awaiting_cand(self.path(i).cands()[peer_rank(p)])
+        }
+    }
+
+    /// [port, K7-2] The paths share the target and the number of results.
+    pub(crate) open spec fn agree(&self) -> bool {
+        forall|i: int| 0 <= i < self.npaths() ==> (#[trigger] self.path(i)).spec_target() == self.spec_target()
+            && self.path(i).spec_num_results() == self.path(0).spec_num_results()
+    }
+
+    /// [port, K7-2] Paths that keep their targets and numbers of results keep agreeing; they finish together as before.
+    pub(crate) proof fn lemma_shape(d0: Self, d1: Self)
+        requires
+            d0.wf(), d0.agree(), d1.npaths() == d0.npaths(), d1.spec_target() == d0.spec_target(),
+            forall|i: int| 0 <= i < d1.npaths() ==> (#[trigger] d1.path(i)).spec_target() == d0.path(i).spec_target()
+                && d1.path(i).spec_num_results() == d0.path(i).spec_num_results(),
+        ensures
+            d1.agree(), d1.path(0).spec_num_results() == d0.path(0).spec_num_results(),
+            (forall|i: int| 0 <= i < d1.npaths() ==> #[trigger] d1.path(i).spec_finished() == d0.path(i).spec_finished())
+                ==> d1.spec_finished() == d0.spec_finished(),
+    {
+        assert(d1.path(0).spec_num_results() == d0.path(0).spec_num_results());
+        assert forall|i: int| 0 <= i < d1.npaths() implies (#[trigger] d1.path(i)).spec_target() == d1.spec_target()
+            && d1.path(i).spec_num_results() == d1.path(0).spec_num_results() by {
+            assert(d0.path(i).spec_target() == d0.spec_target());
+        }
+        if forall|i: int| 0 <= i < d1.npaths() ==> #[trigger] d1.path(i).spec_finished() == d0.path(i).spec_finished() {
+            if d0.spec_finished() {
+                assert forall|i: int| 0 <= i < d1.npaths() implies #[trigger] d1.path(i).spec_finished() by {
+                    assert(d0.path(i).spec_finished());
+                }
+            }
+            if d1.spec_finished() {
+                assert forall|i: int| 0 <= i < d0.npaths() implies #[trigger] d0.path(i).spec_finished() by {
+                    assert(d1.path(i).spec_finished());
+                }
+            }
+        }
+    }
+
+    /// [port, K7-2] What the union view holds.
+    pub(crate) proof fn lemma_ucands(&self, y: spec::PeerId)
+        ensures
+            self.ucands().contains_key(y) == (self.rank_contacted(y)
+                || exists|i: int| 0 <= i < self.npaths() && #[trigger] self.path(i).cands().contains_key(y)),
+            self.ucands().contains_key(y) ==> self.ucands()[y] == (if self.rank_contacted(y) { self.rank_cache(y) }
+                else { spec::Cand::NotContacted }),
+            self.uowner().contains_key(y) == self.rank_contacted(y),
+            self.uowner().contains_key(y) ==> self.uowner()[y] == self.rank_owner(y),
+            self.rank_contacted(y) ==> self.rank_cache(y) != spec::Cand::NotContacted,
+    {
+        self.lemma_udom(y);
+    }
+
+    /// [port, K7-2] A contacted peer of rank `y`.
+    proof fn lemma_rank_witness(d: Self, y: spec::PeerId) -> (p: PeerId)
+        requires d.rank_contacted(y),
+        ensures d.is_contacted(p), peer_rank(p) == y, d.rank_cache(y) == d.cache_of(p), d.rank_owner(y) == d.owner_of(p),
+    {
+        let p = choose|p: PeerId| #[trigger] d.contacted_peers@.contains_key(p) && peer_rank(p) == y;
+        d.lemma_rank_of(p);
+        p
+    }
+
+    /// [port, K7-2] Iterators whose contacted peers agree except for `x` agree on every rank other than `x`'s.
+    proof fn lemma_rank_moved(d0: Self, d1: Self, x: PeerId, y: spec::PeerId)
+        requires
+            forall|p: PeerId| p != x ==> #[trigger] d1.is_contacted(p) == d0.is_contacted(p),
+            forall|p: PeerId| p != x && #[trigger] d0.is_contacted(p) ==> d1.owner_of(p) == d0.owner_of(p)
+                && d1.cache_of(p) == d0.cache_of(p),
+            y != peer_rank(x),
+        ensures
+            d1.rank_contacted(y) == d0.rank_contacted(y),
+            d0.rank_contacted(y) ==> d1.rank_cache(y) == d0.rank_cache(y) && d1.rank_owner(y) == d0.rank_owner(y),
+    {
+        if d0.rank_contacted(y) { let p = Self::lemma_rank_witness(d0, y); d1.lemma_rank_of(p); }
+        if d1.rank_contacted(y) { let p = Self::lemma_rank_witness(d1, y); d0.lemma_rank_of(p); }
+    }
+
+    /// [port, K7-2] Iterators with the same contacted peers and owners have the same owners view.
+    proof fn lemma_uowner_same(d0: Self, d1: Self, x: PeerId)
+        requires
+            forall|p: PeerId| #[trigger] d1.is_contacted(p) == d0.is_contacted(p),
+            forall|p: PeerId| p != x && #[trigger] d0.is_contacted(p) ==> d1.owner_of(p) == d0.owner_of(p)
+                && d1.cache_of(p) == d0.cache_of(p),
+            d0.is_contacted(x) ==> d1.owner_of(x) == d0.owner_of(x),
+        ensures d1.uowner() == d0.uowner(),
+    {
+        assert forall|y: spec::PeerId| #[trigger] d1.uowner().contains_key(y) == d0.uowner().contains_key(y)
+            && (d1.uowner().contains_key(y) ==> d1.uowner()[y] == d0.uowner()[y]) by {
+            d0.lemma_ucands(y);
+            d1.lemma_ucands(y);
+            if y == peer_rank(x) {
+                d0.lemma_rank_of(x);
+                d1.lemma_rank_of(x);
+            } else {
+                Self::lemma_rank_moved(d0, d1, x, y);
+            }
+        }
+        assert(d1.uowner() =~= d0.uowner());
+    }
+
+    /// [port, K7-2] Iterators with the same contacted peers (owners, outcomes) and the same candidates per path have the
+    /// same union view.
+    proof fn lemma_ucands_same(d0: Self, d1: Self, x: PeerId)
+        requires
+            d1.npaths() == d0.npaths(),
+            forall|i: int| 0 <= i < d0.npaths() ==> (#[trigger] d1.path(i)).cands().dom() == d0.path(i).cands().dom(),
+            forall|p: PeerId| #[trigger] d1.is_contacted(p) == d0.is_contacted(p),
+            forall|p: PeerId| #[trigger] d0.is_contacted(p) ==> d1.owner_of(p) == d0.owner_of(p) && d1.cache_of(p) == d0.cache_of(p),
+        ensures d1.ucands() == d0.ucands(), d1.uowner() == d0.uowner(),
+    {
+        Self::lemma_uowner_same(d0, d1, x);
+        assert forall|y: spec::PeerId| #[trigger] d1.ucands().contains_key(y) == d0.ucands().contains_key(y)
+            && (d1.ucands().contains_key(y) ==> d1.ucands()[y] == d0.ucands()[y]) by {
+            d0.lemma_ucands(y);
+            d1.lemma_ucands(y);
+            if y == peer_rank(x) {
+                d0.lemma_rank_of(x);
+                d1.lemma_rank_of(x);
+                if d0.rank_contacted(y) { let p = Self::lemma_rank_witness(d0, y); lemma_rank_inj(p, x); }
+                if d1.rank_contacted(y) { let p = Self::lemma_rank_witness(d1, y); lemma_rank_inj(p, x); }
+            } else {
+                Self::lemma_rank_moved(d0, d1, x, y);
+            }
+            if exists|i: int| 0 <= i < d0.npaths() && #[trigger] d0.path(i).cands().contains_key(y) {
+                let i = choose|i: int| 0 <= i < d0.npaths() && #[trigger] d0.path(i).cands().contains_key(y);
+                assert(d1.path(i).cands().contains_key(y));
+            }
+            if exists|i: int| 0 <= i < d1.npaths() && #[trigger] d1.path(i).cands().contains_key(y) {
+                let i = choose|i: int| 0 <= i < d1.npaths() && #[trigger] d1.path(i).cands().contains_key(y);
+                assert(d0.path(i).cands().contains_key(y));
+            }
+        }
+        assert(d1.ucands() =~= d0.ucands());
+    }
+
+    /// [port, K7-2] `next` in the spec's terms: the union view gains the contacted peer, waited for; each path moved over
+    /// the union view before; the outcomes stay consistent.
+    pub(crate) proof fn lemma_next_view(d0: Self, d1: Self, x: Option<PeerId>)
+        requires
+            d0.wf(), d0.outcomes_ok(), d1.wf(), d1.npaths() == d0.npaths(), d1.spec_target() == d0.spec_target(),
+            forall|p: PeerId| #[trigger] d1.is_contacted(p) == (d0.is_contacted(p) || x == Some(p)),
+            forall|p: PeerId| #[trigger] d0.is_contacted(p) ==> d1.owner_of(p) == d0.owner_of(p) && d1.cache_of(p) == d0.cache_of(p),
+            x matches Some(q) ==> !d0.is_contacted(q) && !d0.rank_contacted(peer_rank(q))
+                && d1.cache_of(q) == spec::Cand::Waiting && (d1.owner_of(q) as int) < d1.npaths()
+                && d0.path(d1.owner_of(q) as int).cands().contains_key(peer_rank(q)),
+            forall|i: int| 0 <= i < d1.npaths() ==> #[trigger] path_stepped(d0.path(i), d1.path(i), d0, d1.cx(x, i)),
+        ensures
+            d1.outcomes_ok(),
+            x is None ==> d1.ucands() == d0.ucands() && d1.uowner() == d0.uowner(),
+            x matches Some(q) ==> d0.ucands().contains_key(peer_rank(q))
+                && d0.ucands()[peer_rank(q)] == spec::Cand::NotContacted
+                && d1.ucands() == d0.ucands().insert(peer_rank(q), spec::Cand::Waiting)
+                && !d0.uowner().contains_key(peer_rank(q)) && d1.uowner() == d0.uowner().insert(peer_rank(q), d1.owner_of(q)),
+            forall|i: int| 0 <= i < d1.npaths() ==> #[trigger] moved(d0.path(i).cands(), d0.path(i).spec_finished(),
+                d1.path(i).cands(), d1.path(i).spec_finished(), d0.ucands(), d1.ux(x, i)),
+            forall|i: int| 0 <= i < d1.npaths() ==> (#[trigger] d1.path(i)).spec_target() == d0.path(i).spec_target()
+                && d1.path(i).spec_num_results() == d0.path(i).spec_num_results()
+                && (d1.path(i).spec_finished() && !d0.path(i).spec_finished() ==> crate::protocol::Kademlia::lookup_defs::ready(
+                    d1.path(i).cands(), d1.path(i).spec_num_results(), crate::ports::kad::view::key_of_kb(d1.path(i).spec_target()))),
+            d0.agree() ==> d1.agree() && d1.path(0).spec_num_results() == d0.path(0).spec_num_results(),
+    {
+        assert forall|i: int| 0 <= i < d1.npaths() implies (#[trigger] d1.path(i)).spec_target() == d0.path(i).spec_target()
+            && d1.path(i).spec_num_results() == d0.path(i).spec_num_results()
+            && (d1.path(i).spec_finished() && !d0.path(i).spec_finished() ==> crate::protocol::Kademlia::lookup_defs::ready(
+                d1.path(i).cands(), d1.path(i).spec_num_results(), crate::ports::kad::view::key_of_kb(d1.path(i).spec_target()))) by {
+            assert(path_stepped(d0.path(i), d1.path(i), d0, d1.cx(x, i)));
+        }
+        if d0.agree() { Self::lemma_shape(d0, d1); }
+        let xp = match x { Some(q) => q, None => arbitrary() };
+        // the outcomes stay consistent: a recorded outcome is an old one, and no path moves off it
+        assert forall|p: PeerId| #[trigger] d1.is_contacted(p) && d1.cache_of(p) != spec::Cand::Waiting implies {
+            &&& d1.path(d1.owner_of(p) as int).cands().contains_key(peer_rank(p))
+            &&& d1.path(d1.owner_of(p) as int).cands()[peer_rank(p)] == d1.cache_of(p)
+            &&& forall|i: int| 0 <= i < d1.npaths() && !(#[trigger] d1.path(i)).spec_finished()
+                    && d1.path(i).cands().contains_key(peer_rank(p))
+                    ==> !crate::protocol::Kademlia::lookup_defs::awaiting_cand(d1.path(i).cands()[peer_rank(p)])
+        } by {
+            assert(d0.is_contacted(p));
+            d0.lemma_rank_of(p);
+            let o = d0.owner_of(p) as int;
+            assert(path_stepped(d0.path(o), d1.path(o), d0, d1.cx(x, o)));
+            assert(d1.path(o).cands().contains_key(peer_rank(p)));
+            assert forall|i: int| 0 <= i < d1.npaths() && !(#[trigger] d1.path(i)).spec_finished()
+                && d1.path(i).cands().contains_key(peer_rank(p))
+                implies !crate::protocol::Kademlia::lookup_defs::awaiting_cand(d1.path(i).cands()[peer_rank(p)]) by {
+                assert(path_stepped(d0.path(i), d1.path(i), d0, d1.cx(x, i)));
+                assert(d0.path(i).cands().contains_key(peer_rank(p)));
+                if let Some(q) = x { lemma_rank_inj(p, q); }
+            }
+        }
+        // the union view
+        if let Some(q) = x {
+            let yq = peer_rank(q);
+            d0.lemma_ucands(yq);
+            d1.lemma_rank_of(q);
+            assert(d0.path(d1.owner_of(q) as int).cands().contains_key(yq));
+            assert forall|y: spec::PeerId| #[trigger] d1.uowner().contains_key(y) == d0.uowner().insert(yq, d1.owner_of(q)).contains_key(y)
+                && (d1.uowner().contains_key(y) ==> d1.uowner()[y] == d0.uowner().insert(yq, d1.owner_of(q))[y]) by {
+                d0.lemma_ucands(y);
+                d1.lemma_ucands(y);
+                if y != yq { Self::lemma_rank_moved(d0, d1, q, y); }
+            }
+            assert forall|y: spec::PeerId| #[trigger] d1.ucands().contains_key(y) == d0.ucands().insert(yq, spec::Cand::Waiting).contains_key(y)
+                && (d1.ucands().contains_key(y) ==> d1.ucands()[y] == d0.ucands().insert(yq, spec::Cand::Waiting)[y]) by {
+                d0.lemma_ucands(y);
+                d1.lemma_ucands(y);
+                if y != yq { Self::lemma_rank_moved(d0, d1, q, y); }
+                if exists|i: int| 0 <= i < d0.npaths() && #[trigger] d0.path(i).cands().contains_key(y) {
+                    let i = choose|i: int| 0 <= i < d0.npaths() && #[trigger] d0.path(i).cands().contains_key(y);
+                    assert(path_stepped(d0.path(i), d1.path(i), d0, d1.cx(x, i)));
+                    assert(d1.path(i).cands().contains_key(y));
+                }
+                if exists|i: int| 0 <= i < d1.npaths() && #[trigger] d1.path(i).cands().contains_key(y) {
+                    let i = choose|i: int| 0 <= i < d1.npaths() && #[trigger] d1.path(i).cands().contains_key(y);
+                    assert(path_stepped(d0.path(i), d1.path(i), d0, d1.cx(x, i)));
+                    assert(d0.path(i).cands().contains_key(y));
+                }
+            }
+            assert(d1.ucands() =~= d0.ucands().insert(yq, spec::Cand::Waiting));
+            assert(d1.uowner() =~= d0.uowner().insert(yq, d1.owner_of(q)));
+        } else {
+            assert forall|i: int| 0 <= i < d0.npaths() implies (#[trigger] d1.path(i)).cands().dom() == d0.path(i).cands().dom() by {
+                assert(path_stepped(d0.path(i), d1.path(i), d0, d1.cx(x, i)));
+            }
+            Self::lemma_ucands_same(d0, d1, xp);
+        }
+        // each path moved over the union view before
+        assert forall|i: int| 0 <= i < d1.npaths() implies #[trigger] moved(d0.path(i).cands(), d0.path(i).spec_finished(),
+            d1.path(i).cands(), d1.path(i).spec_finished(), d0.ucands(), d1.ux(x, i)) by {
+            assert(path_stepped(d0.path(i), d1.path(i), d0, d1.cx(x, i)));
+            if let Some(q) = x { d1.lemma_ucands(peer_rank(q)); d1.lemma_rank_of(q); }
+            assert(d1.ux(x, i) == d1.cx(x, i));
+            assert forall|y: spec::PeerId| #[trigger] d1.path(i).cands().contains_key(y) implies step_cand(d0.path(i).cands()[y],
+                d1.path(i).cands()[y], ucontacted(d0.ucands(), y), d0.ucands()[y], d1.cx(x, i) == Some(y)) by {
+                d0.lemma_ucands(y);
+                assert(d0.path(i).cands().contains_key(y));
+                assert(step_cand(d0.path(i).cands()[y], d1.path(i).cands()[y], d0.rank_contacted(y), d0.rank_cache(y),
+                    d1.cx(x, i) == Some(y)));
+            }
+        }
+    }
+
+    /// [port, K7-2] `on_failure` in the spec's terms (the spec's `failed`): if the request was out (the union view waits
+    /// for the peer), the union view and every path waiting for the peer fail it; otherwise nothing changes.
+    pub(crate) proof fn lemma_failure_view(d0: Self, d1: Self, peer: PeerId, r: bool)
+        requires
+            d0.wf(), d0.outcomes_ok(), d1.wf(), d1.npaths() == d0.npaths(),
+            forall|p: PeerId| #[trigger] d1.is_contacted(p) == d0.is_contacted(p),
+            forall|p: PeerId| #[trigger] d0.is_contacted(p) ==> d1.owner_of(p) == d0.owner_of(p)
+                && (p != peer ==> d1.cache_of(p) == d0.cache_of(p)),
+            d0.is_contacted(peer) ==> d1.cache_of(peer) == (if r { spec::Cand::Failed } else { d0.cache_of(peer) }),
+            r ==> d0.is_contacted(peer),
+            d0.is_contacted(peer) ==> r == {
+                let o = d0.path(d0.owner_of(peer) as int);
+                !o.spec_finished() && o.cands().contains_key(peer_rank(peer))
+                    && (o.cands()[peer_rank(peer)] == spec::Cand::Waiting || o.cands()[peer_rank(peer)] == spec::Cand::Unresponsive)
+            },
+            forall|i: int| 0 <= i < d1.npaths() ==> (#[trigger] d1.path(i)).spec_finished() == d0.path(i).spec_finished()
+                && d1.path(i).cands() == (if d0.is_contacted(peer) { cands_outcome(d0.path(i).cands(),
+                    d0.path(i).spec_finished(), peer_rank(peer), spec::Cand::Failed) } else { d0.path(i).cands() }),
+        ensures ({
+            let w = d0.is_contacted(peer) && d0.cache_of(peer) == spec::Cand::Waiting;
+            &&& d1.outcomes_ok() && d1.uowner() == d0.uowner()
+            &&& w ==> d0.ucands().contains_key(peer_rank(peer)) && d0.ucands()[peer_rank(peer)] == spec::Cand::Waiting
+                    && d1.ucands() == d0.ucands().insert(peer_rank(peer), spec::Cand::Failed) && !d0.spec_finished()
+            &&& !w ==> d1.ucands() == d0.ucands()
+            &&& forall|i: int| 0 <= i < d1.npaths() ==> #[trigger] d1.path(i).cands() == (if w { cands_outcome(d0.path(i).cands(),
+                    d0.path(i).spec_finished(), peer_rank(peer), spec::Cand::Failed) } else { d0.path(i).cands() })
+        }),
+    {
+        let w = d0.is_contacted(peer) && d0.cache_of(peer) == spec::Cand::Waiting;
+        let yp = peer_rank(peer);
+        if r {
+            let ow = d0.owner_of(peer) as int;
+            assert(d1.path(ow).cands() == d0.path(ow).cands().insert(yp, spec::Cand::Failed));
+        }
+        Self::lemma_outcome_common(d0, d1, peer, r, spec::Cand::Failed);
+        Self::lemma_uowner_same(d0, d1, peer);
+        if w { assert(!d0.path(d0.owner_of(peer) as int).spec_finished()); }
+        if w {
+            d0.lemma_rank_of(peer);
+            d1.lemma_rank_of(peer);
+            d0.lemma_ucands(yp);
+            assert(d0.path(d0.owner_of(peer) as int).cands().contains_key(yp));
+            assert forall|y: spec::PeerId| #[trigger] d1.ucands().contains_key(y) == d0.ucands().contains_key(y)
+                && (d1.ucands().contains_key(y) ==> d1.ucands()[y] == d0.ucands().insert(yp, spec::Cand::Failed)[y]) by {
+                d0.lemma_ucands(y);
+                d1.lemma_ucands(y);
+                if y != yp { Self::lemma_rank_moved(d0, d1, peer, y); }
+                if exists|i: int| 0 <= i < d0.npaths() && #[trigger] d0.path(i).cands().contains_key(y) {
+                    let i = choose|i: int| 0 <= i < d0.npaths() && #[trigger] d0.path(i).cands().contains_key(y);
+                    assert(d1.path(i).cands().contains_key(y));
+                }
+                if exists|i: int| 0 <= i < d1.npaths() && #[trigger] d1.path(i).cands().contains_key(y) {
+                    let i = choose|i: int| 0 <= i < d1.npaths() && #[trigger] d1.path(i).cands().contains_key(y);
+                    assert(d0.path(i).cands().contains_key(y));
+                }
+            }
+            assert(d1.ucands() =~= d0.ucands().insert(yp, spec::Cand::Failed));
+        } else {
+            assert forall|i: int| 0 <= i < d0.npaths() implies (#[trigger] d1.path(i)).cands().dom() == d0.path(i).cands().dom() by {}
+            Self::lemma_ucands_same(d0, d1, peer);
+        }
+    }
+
+    /// [port, K7-2] `on_success` in the spec's terms (the spec's `learn`): if the request was out (the union view waits for
+    /// the peer), the owner's path learns the reply, every other path waiting for the peer learns it answered, and the
+    /// union view learns the reply; otherwise nothing changes.
+    pub(crate) proof fn lemma_success_view(d0: Self, d1: Self, peer: PeerId, r: bool, cl: Seq<spec::PeerId>)
+        requires
+            d0.wf(), d0.outcomes_ok(), d1.wf(), d1.npaths() == d0.npaths(),
+            forall|p: PeerId| #[trigger] d1.is_contacted(p) == d0.is_contacted(p),
+            forall|p: PeerId| #[trigger] d0.is_contacted(p) ==> d1.owner_of(p) == d0.owner_of(p)
+                && (p != peer ==> d1.cache_of(p) == d0.cache_of(p)),
+            d0.is_contacted(peer) ==> d1.cache_of(peer) == (if r { spec::Cand::Succeeded } else { d0.cache_of(peer) }),
+            r ==> d0.is_contacted(peer),
+            d0.is_contacted(peer) ==> r == {
+                let o = d0.path(d0.owner_of(peer) as int);
+                !o.spec_finished() && o.cands().contains_key(peer_rank(peer))
+                    && (o.cands()[peer_rank(peer)] == spec::Cand::Waiting || o.cands()[peer_rank(peer)] == spec::Cand::Unresponsive)
+            },
+            forall|i: int| 0 <= i < d1.npaths() ==> (#[trigger] d1.path(i)).spec_finished() == d0.path(i).spec_finished()
+                && d1.path(i).cands() == (if !d0.is_contacted(peer) { d0.path(i).cands() }
+                    else if i == d0.owner_of(peer) as int { if r { learn_cands(d0.path(i).cands(), peer_rank(peer), cl) }
+                        else { d0.path(i).cands() } }
+                    else { cands_outcome(d0.path(i).cands(), d0.path(i).spec_finished(), peer_rank(peer), spec::Cand::Succeeded) }),
+        ensures ({
+            let w = d0.is_contacted(peer) && d0.cache_of(peer) == spec::Cand::Waiting;
+            let yp = peer_rank(peer);
+            let ow = d0.owner_of(peer) as int;
+            &&& d1.outcomes_ok() && d1.uowner() == d0.uowner()
+            &&& w ==> d0.ucands().contains_key(yp) && d0.ucands()[yp] == spec::Cand::Waiting
+                    && d1.ucands() == learn_cands(d0.ucands(), yp, cl) && !d0.spec_finished()
+                    && d0.uowner().contains_key(yp) && d0.uowner()[yp] == ow && 0 <= ow < d0.npaths()
+                    && !d0.path(ow).spec_finished() && d0.path(ow).cands().contains_key(yp)
+                    && crate::protocol::Kademlia::lookup_defs::awaiting_cand(d0.path(ow).cands()[yp])
+            &&& !w ==> d1.ucands() == d0.ucands()
+            &&& d0.ucands().contains_key(yp) && crate::protocol::Kademlia::lookup_defs::awaiting_cand(d0.ucands()[yp]) ==> w
+            &&& forall|i: int| 0 <= i < d1.npaths() ==> #[trigger] d1.path(i).cands() == (if !w { d0.path(i).cands() }
+                    else if i == ow { learn_cands(d0.path(i).cands(), yp, cl) }
+                    else { cands_outcome(d0.path(i).cands(), d0.path(i).spec_finished(), yp, spec::Cand::Succeeded) })
+        }),
+    {
+        let w = d0.is_contacted(peer) && d0.cache_of(peer) == spec::Cand::Waiting;
+        let yp = peer_rank(peer);
+        let ow = d0.owner_of(peer) as int;
+        assert forall|i: int| 0 <= i < d1.npaths() && d0.is_contacted(peer) && (i != ow || !r)
+            implies #[trigger] d1.path(i).cands() == cands_outcome(d0.path(i).cands(), d0.path(i).spec_finished(), yp,
+                spec::Cand::Succeeded) by {}
+        assert forall|i: int| 0 <= i < d1.npaths() && !d0.is_contacted(peer) implies #[trigger] d1.path(i).cands()
+            == d0.path(i).cands() by {}
+        if r {
+            assert(d1.path(ow).cands() == learn_cands(d0.path(ow).cands(), yp, cl));
+            assert forall|y: spec::PeerId| #[trigger] d0.path(ow).cands().contains_key(y) implies d1.path(ow).cands().contains_key(y) by {}
+        }
+        Self::lemma_outcome_common(d0, d1, peer, r, spec::Cand::Succeeded);
+        Self::lemma_uowner_same(d0, d1, peer);
+        if w { assert(!d0.path(ow).spec_finished()); }
+        d0.lemma_ucands(yp);
+        d0.lemma_rank_of(peer);
+        if w {
+            d0.lemma_rank_of(peer);
+            d1.lemma_rank_of(peer);
+            d0.lemma_ucands(yp);
+            assert(d0.path(ow).cands().contains_key(yp));
+            let lc = learn_cands(d0.ucands(), yp, cl);
+            assert forall|y: spec::PeerId| #[trigger] d1.ucands().contains_key(y) == lc.contains_key(y)
+                && (d1.ucands().contains_key(y) ==> d1.ucands()[y] == lc[y]) by {
+                d0.lemma_ucands(y);
+                d1.lemma_ucands(y);
+                if y != yp { Self::lemma_rank_moved(d0, d1, peer, y); }
+                if exists|i: int| 0 <= i < d0.npaths() && #[trigger] d0.path(i).cands().contains_key(y) {
+                    let i = choose|i: int| 0 <= i < d0.npaths() && #[trigger] d0.path(i).cands().contains_key(y);
+                    assert(d1.path(i).cands().contains_key(y));
+                }
+                if exists|i: int| 0 <= i < d1.npaths() && #[trigger] d1.path(i).cands().contains_key(y) {
+                    let i = choose|i: int| 0 <= i < d1.npaths() && #[trigger] d1.path(i).cands().contains_key(y);
+                    if i != ow { assert(d0.path(i).cands().contains_key(y)); }
+                    else if !d0.path(ow).cands().contains_key(y) { assert(cl.to_set().contains(y)); }
+                }
+                if cl.to_set().contains(y) { assert(d1.path(ow).cands().contains_key(y)); }
+            }
+            assert(d1.ucands() =~= lc);
+        } else {
+            assert forall|i: int| 0 <= i < d0.npaths() implies (#[trigger] d1.path(i)).cands().dom() == d0.path(i).cands().dom() by {}
+            Self::lemma_ucands_same(d0, d1, peer);
+        }
+    }
+
+    /// [port, K7-2] `finish` in the spec's terms: the union view stays, every path finished.
+    pub(crate) proof fn lemma_finish_view(d0: Self, d1: Self)
+        requires
+            d0.wf(), d0.outcomes_ok(), d1.wf(), d1.npaths() == d0.npaths(), d1.spec_finished(),
+            forall|p: PeerId| #[trigger] d1.is_contacted(p) == d0.is_contacted(p),
+            forall|p: PeerId| #[trigger] d0.is_contacted(p) ==> d1.owner_of(p) == d0.owner_of(p) && d1.cache_of(p) == d0.cache_of(p),
+            forall|i: int| 0 <= i < d1.npaths() ==> (#[trigger] d1.path(i)).cands() == d0.path(i).cands(),
+        ensures d1.outcomes_ok(), d1.ucands() == d0.ucands(), d1.uowner() == d0.uowner(),
+    {
+        assert forall|i: int| 0 <= i < d0.npaths() implies (#[trigger] d1.path(i)).cands().dom() == d0.path(i).cands().dom() by {}
+        Self::lemma_ucands_same(d0, d1, arbitrary());
+        assert forall|p: PeerId| #[trigger] d1.is_contacted(p) && d1.cache_of(p) != spec::Cand::Waiting implies {
+            &&& d1.path(d1.owner_of(p) as int).cands().contains_key(peer_rank(p))
+            &&& d1.path(d1.owner_of(p) as int).cands()[peer_rank(p)] == d1.cache_of(p)
+            &&& forall|i: int| 0 <= i < d1.npaths() && !(#[trigger] d1.path(i)).spec_finished()
+                    && d1.path(i).cands().contains_key(peer_rank(p))
+                    ==> !crate::protocol::Kademlia::lookup_defs::awaiting_cand(d1.path(i).cands()[peer_rank(p)])
+        } by {
+            assert(d0.is_contacted(p));
+            assert(d1.path(d0.owner_of(p) as int).cands() == d0.path(d0.owner_of(p) as int).cands());
+        }
+    }
+
+    /// [port, K7-2] What `on_failure` and `on_success` share: a recorded outcome left alone, the owner's path and every
+    /// other path waiting for the peer taking a new one (`o`), the outcomes consistent.
+    proof fn lemma_outcome_common(d0: Self, d1: Self, peer: PeerId, r: bool, o: spec::Cand)
+        requires
+            d0.wf(), d0.outcomes_ok(), d1.wf(), d1.npaths() == d0.npaths(),
+            o == spec::Cand::Failed || o == spec::Cand::Succeeded,
+            forall|p: PeerId| #[trigger] d1.is_contacted(p) == d0.is_contacted(p),
+            forall|p: PeerId| #[trigger] d0.is_contacted(p) ==> d1.owner_of(p) == d0.owner_of(p)
+                && (p != peer ==> d1.cache_of(p) == d0.cache_of(p)),
+            d0.is_contacted(peer) ==> d1.cache_of(peer) == (if r { o } else { d0.cache_of(peer) }),
+            r ==> d0.is_contacted(peer),
+            d0.is_contacted(peer) ==> r == {
+                let ow = d0.path(d0.owner_of(peer) as int);
+                !ow.spec_finished() && ow.cands().contains_key(peer_rank(peer))
+                    && (ow.cands()[peer_rank(peer)] == spec::Cand::Waiting || ow.cands()[peer_rank(peer)] == spec::Cand::Unresponsive)
+            },
+            forall|i: int| 0 <= i < d1.npaths() ==> (#[trigger] d1.path(i)).spec_finished() == d0.path(i).spec_finished(),
+            forall|i: int| 0 <= i < d1.npaths() && d0.is_contacted(peer) && (i != d0.owner_of(peer) as int || !r)
+                ==> #[trigger] d1.path(i).cands() == cands_outcome(d0.path(i).cands(), d0.path(i).spec_finished(), peer_rank(peer), o),
+            forall|i: int| 0 <= i < d1.npaths() && !d0.is_contacted(peer) ==> #[trigger] d1.path(i).cands() == d0.path(i).cands(),
+            // the owner's path, if it took the outcome: the peer is `o` there, every other peer it knew is as it was, a
+            // new one not contacted
+            r ==> d1.path(d0.owner_of(peer) as int).cands().contains_key(peer_rank(peer))
+                && d1.path(d0.owner_of(peer) as int).cands()[peer_rank(peer)] == o
+                && forall|y: spec::PeerId| #[trigger] d1.path(d0.owner_of(peer) as int).cands().contains_key(y) && y != peer_rank(peer)
+                    ==> if d0.path(d0.owner_of(peer) as int).cands().contains_key(y) {
+                        d1.path(d0.owner_of(peer) as int).cands()[y] == d0.path(d0.owner_of(peer) as int).cands()[y]
+                    } else { d1.path(d0.owner_of(peer) as int).cands()[y] == spec::Cand::NotContacted },
+            r ==> forall|y: spec::PeerId| #[trigger] d0.path(d0.owner_of(peer) as int).cands().contains_key(y)
+                ==> d1.path(d0.owner_of(peer) as int).cands().contains_key(y),
+        ensures
+            d1.outcomes_ok(),
+            d0.is_contacted(peer) && d0.cache_of(peer) == spec::Cand::Waiting ==> r,
+            d0.is_contacted(peer) && d0.cache_of(peer) != spec::Cand::Waiting ==> !r && d1.cache_of(peer) == d0.cache_of(peer)
+                && forall|i: int| 0 <= i < d1.npaths() ==> #[trigger] d1.path(i).cands() == d0.path(i).cands(),
+    {
+        let yp = peer_rank(peer);
+        if d0.is_contacted(peer) && d0.cache_of(peer) == spec::Cand::Waiting {
+            axiom_owner_waits(d0, peer); // KG38 (KAD-10)
+        }
+        if d0.is_contacted(peer) && d0.cache_of(peer) != spec::Cand::Waiting {
+            assert(d0.path(d0.owner_of(peer) as int).cands()[yp] == d0.cache_of(peer));
+            assert forall|i: int| 0 <= i < d1.npaths() implies #[trigger] d1.path(i).cands() == d0.path(i).cands() by {
+                if !d0.path(i).spec_finished() && d0.path(i).cands().contains_key(yp) {
+                    assert(!crate::protocol::Kademlia::lookup_defs::awaiting_cand(d0.path(i).cands()[yp]));
+                }
+            }
+        }
+        assert forall|p: PeerId| #[trigger] d1.is_contacted(p) && d1.cache_of(p) != spec::Cand::Waiting implies {
+            &&& d1.path(d1.owner_of(p) as int).cands().contains_key(peer_rank(p))
+            &&& d1.path(d1.owner_of(p) as int).cands()[peer_rank(p)] == d1.cache_of(p)
+            &&& forall|i: int| 0 <= i < d1.npaths() && !(#[trigger] d1.path(i)).spec_finished()
+                    && d1.path(i).cands().contains_key(peer_rank(p))
+                    ==> !crate::protocol::Kademlia::lookup_defs::awaiting_cand(d1.path(i).cands()[peer_rank(p)])
+        } by {
+            lemma_rank_inj(p, peer);
+            let ow = d0.owner_of(p) as int;
+            if p == peer && r {
+                assert forall|i: int| 0 <= i < d1.npaths() && !(#[trigger] d1.path(i)).spec_finished()
+                    && d1.path(i).cands().contains_key(yp)
+                    implies !crate::protocol::Kademlia::lookup_defs::awaiting_cand(d1.path(i).cands()[yp]) by {
+                    if i != ow { assert(d1.path(i).cands() == cands_outcome(d0.path(i).cands(), d0.path(i).spec_finished(), yp, o)); }
+                }
+            } else if p == peer {
+            } else {
+                assert(d0.is_contacted(p) && d0.cache_of(p) != spec::Cand::Waiting);
+                let yq = peer_rank(p);
+                assert(d0.path(ow).cands().contains_key(yq) && d0.path(ow).cands()[yq] == d0.cache_of(p));
+                if d0.is_contacted(peer) && r && ow == d0.owner_of(peer) as int {
+                    assert(d0.path(ow).cands().contains_key(yq));
+                } else if d0.is_contacted(peer) {
+                    assert(d1.path(ow).cands() == cands_outcome(d0.path(ow).cands(), d0.path(ow).spec_finished(), yp, o));
+                }
+                assert forall|i: int| 0 <= i < d1.npaths() && !(#[trigger] d1.path(i)).spec_finished()
+                    && d1.path(i).cands().contains_key(yq)
+                    implies !crate::protocol::Kademlia::lookup_defs::awaiting_cand(d1.path(i).cands()[yq]) by {
+                    if d0.is_contacted(peer) && r && i == d0.owner_of(peer) as int {
+                        if d0.path(i).cands().contains_key(yq) {
+                            assert(!crate::protocol::Kademlia::lookup_defs::awaiting_cand(d0.path(i).cands()[yq]));
+                        }
+                    } else if d0.is_contacted(peer) {
+                        assert(d1.path(i).cands() == cands_outcome(d0.path(i).cands(), d0.path(i).spec_finished(), yp, o));
+                        assert(d0.path(i).cands().contains_key(yq));
+                    } else {
+                        assert(d0.path(i).cands().contains_key(yq));
+                    }
+                }
+            }
+        }
     }
 
     /// [port, K7-2, T13-shell] `with_config` after its generic conversions: the known peers collected (`take(K_VALUE)`),
@@ -550,9 +1129,25 @@ impl ClosestDisjointPeersIter {
                                                   // peer (each yield turns a candidate not contacted into another state)
     #[verifier::spinoff_prover] // [port, K7-2] a separate solver
     pub(crate) fn next(&mut self, now: Instant) -> (r: PeersIterState<'_>)
-        requires old(self).wf(), crate::ports::kad::shims::web_time::clock_reading(now),
+        requires old(self).wf(), old(self).outcomes_ok(), old(self).agree(), crate::ports::kad::shims::web_time::clock_reading(now),
         ensures
             self.wf(), self.npaths() == old(self).npaths(), self.spec_target() == old(self).spec_target(),
+            self.agree(), self.path(0).spec_num_results() == old(self).path(0).spec_num_results(),
+            // [port, K7-2] in the spec's terms (`lemma_next_view`): the union view gains the contacted peer, each path
+            // moved over the union view before, the outcomes stay consistent
+            self.outcomes_ok(),
+            contact_of(r) is None ==> self.ucands() == old(self).ucands() && self.uowner() == old(self).uowner(),
+            contact_of(r) matches Some(q) ==> old(self).ucands().contains_key(peer_rank(q))
+                && old(self).ucands()[peer_rank(q)] == spec::Cand::NotContacted
+                && self.ucands() == old(self).ucands().insert(peer_rank(q), spec::Cand::Waiting)
+                && !old(self).uowner().contains_key(peer_rank(q))
+                && self.uowner() == old(self).uowner().insert(peer_rank(q), self.owner_of(q)),
+            forall|i: int| 0 <= i < self.npaths() ==> moved(old(self).path(i).cands(), old(self).path(i).spec_finished(),
+                (#[trigger] self.path(i)).cands(), self.path(i).spec_finished(), old(self).ucands(), self.ux(contact_of(r), i)),
+            forall|i: int| 0 <= i < self.npaths() ==> (#[trigger] self.path(i)).spec_target() == old(self).path(i).spec_target()
+                && self.path(i).spec_num_results() == old(self).path(i).spec_num_results()
+                && (self.path(i).spec_finished() && !old(self).path(i).spec_finished() ==> crate::protocol::Kademlia::lookup_defs::ready(
+                    self.path(i).cands(), self.path(i).spec_num_results(), crate::ports::kad::view::key_of_kb(self.path(i).spec_target()))),
             // [port, K7-2] contract: each path steps (times out, joins contacted peers, or contacts the peer returned,
             // which no path contacted before and whose request is now waited for)
             forall|p: PeerId| #[trigger] self.is_contacted(p) == (old(self).is_contacted(p) || contact_of(r) == Some(p)),
@@ -560,7 +1155,8 @@ impl ClosestDisjointPeersIter {
                 && self.cache_of(p) == old(self).cache_of(p),
             r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(q) && !old(self).is_contacted(q)
                 && !old(self).rank_contacted(peer_rank(q)) && self.cache_of(q) == spec::Cand::Waiting
-                && (self.owner_of(q) as int) < self.npaths()),
+                && (self.owner_of(q) as int) < self.npaths()
+                && old(self).path(self.owner_of(q) as int).cands().contains_key(peer_rank(q))),
             forall|i: int| 0 <= i < self.npaths() ==> #[trigger] path_stepped(old(self).path(i), self.path(i), *old(self),
                 self.contact_x(r, i)),
             (r is Finished) == self.spec_finished(),
@@ -580,6 +1176,7 @@ impl ClosestDisjointPeersIter {
         while k < len
             invariant
                 len == old_self.iters@.len(), n == len, k <= len, n > 0, p0 < n, old_self == *old(self), old_self.wf(),
+                old_self.outcomes_ok(), old_self.agree(),
                 self.iter_order.pos() < n,
                 self.iters@.len() == old_self.iters@.len(), self.target == old_self.target,
                 self.contacted_peers == old_self.contacted_peers,
@@ -621,7 +1218,7 @@ impl ClosestDisjointPeersIter {
                     (i as int) < self.iters@.len(), self.iters@.len() == old_self.iters@.len(), self.target == old_self.target,
                     self.contacted_peers == old_self.contacted_peers, self.iter_order.n() == n, self.iter_order.pos() == (p0 + ki + 1) % n,
                     i == (p0 + ki) % n, ki == k, k < len, len == n, n > 0, p0 < n, old_self == *old(self),
-                    n == self.iters@.len(), old_self.wf(),
+                    n == self.iters@.len(), old_self.wf(), old_self.outcomes_ok(), old_self.agree(),
                     self.iter_order.pos() < n, (i as int) < n,
                     crate::ports::kad::shims::web_time::clock_reading(now),
                     forall|j: int| 0 <= j < self.iters@.len() ==> #[trigger] path_stepped(old_self.iters@[j], self.iters@[j], old_self, None),
@@ -732,6 +1329,7 @@ impl ClosestDisjointPeersIter {
                                 }
                                 proof {
                                     lemma_contact_compose(old_self, old_self.iters@[i as int], before, self.iters@[i as int], peer_rank(peer));
+                                    assert(old_self.iters@[i as int].cands().contains_key(peer_rank(peer)));
                                     assert forall|j: int| 0 <= j < self.iters@.len() && j != i implies #[trigger] self.iters@[j] == others[j] by {}
                                     assert forall|j: int| 0 <= j < self.iters@.len() implies (#[trigger] self.iters@[j]).wf() by {
                                         if j != i { assert(path_stepped(old_self.iters@[j], self.iters@[j], old_self, None)); }
@@ -743,6 +1341,15 @@ impl ClosestDisjointPeersIter {
                                         implies (self.contacted_peers@[p].initiated_by.0 as int) < self.iters@.len() by {
                                         if p != peer { assert(old_self.contacted_peers@.contains_key(p)); }
                                     }
+                                    // [port, K7-2] the step in the spec's terms
+                                    assert forall|j: int| 0 <= j < self.npaths() implies #[trigger] path_stepped(old_self.path(j),
+                                        self.path(j), old_self, self.cx(Some(peer), j)) by {
+                                        if j != i { assert(path_stepped(old_self.iters@[j], self.iters@[j], old_self, None)); }
+                                    }
+                                    assert forall|p: PeerId| #[trigger] self.is_contacted(p) == (old_self.is_contacted(p) || Some(peer) == Some(p)) by {}
+                                    assert forall|p: PeerId| #[trigger] old_self.is_contacted(p) implies self.owner_of(p) == old_self.owner_of(p)
+                                        && self.cache_of(p) == old_self.cache_of(p) by { assert(p != peer); }
+                                    Self::lemma_next_view(old_self, *self, Some(peer));
                                 }
                                 return PeersIterState::Waiting(Some(Cow::Owned(
                                     peer, // [port, K7-2, T3] `peer.into_owned()`: the owned peer
@@ -801,6 +1408,7 @@ impl ClosestDisjointPeersIter {
             } else {
                 assert(!self.path(unf).spec_finished());
             }
+            Self::lemma_next_view(old_self, *self, None); // [port, K7-2] the step in the spec's terms
         }
         match state { Some(st) => st, None => PeersIterState::Finished }
     }

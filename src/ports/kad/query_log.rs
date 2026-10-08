@@ -230,21 +230,239 @@ pub proof fn lemma_query_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl
     }
 }
 
-/// Queries `q2` are `q1` with some waited-on candidates of active queries timed out.
-pub open spec fn queries_timed_out(q1: Map<spec::QueryId, spec::Query>, q2: Map<spec::QueryId, spec::Query>) -> bool {
-    &&& q2.dom() == q1.dom()
-    &&& forall|m: spec::QueryId| #[trigger] q2.contains_key(m) ==> q2[m] == (spec::Query { cands: q2[m].cands, ..q1[m] })
-            && timed_out(q1[m].cands, q2[m].cands) && (q2[m] != q1[m] ==> q1[m].active)
+// ---------------------------------------------------------------- [K7-2] disjoint paths across `next` (coupling.md §16)
+
+/// [K7-2] One candidate of a path across `next`: as before, timed out, joined to another path's contact (its
+/// recorded outcome, or waiting for it, then perhaps timed out), or contacted by this path (`mine`, not contacted before).
+pub open spec fn step_cand(a: spec::Cand, b: spec::Cand, contacted: bool, cached: spec::Cand, mine: bool) -> bool {
+    b == a || (a == spec::Cand::Waiting && b == spec::Cand::Unresponsive)
+    || (a == spec::Cand::NotContacted && contacted && (b == snode::joined(cached)
+        || (cached == spec::Cand::Waiting && b == spec::Cand::Unresponsive)))
+    || (a == spec::Cand::NotContacted && mine && !contacted && b == spec::Cand::Waiting)
 }
 
-/// Timing out candidates of several queries, logged: one `Timeout` per candidate.
+/// [K7-2] The union view `u` counts `y` as contacted.
+pub open spec fn ucontacted(u: Map<spec::PeerId, spec::Cand>, y: spec::PeerId) -> bool {
+    u.contains_key(y) && u[y] != spec::Cand::NotContacted
+}
+
+/// [K7-2] A path's candidates `nc` (finished: `nd`) after `next` from `oc` (`od`), the union view before it being `u`
+/// (`x`: the peer this path contacted, if any).
+pub open spec fn moved(oc: Map<spec::PeerId, spec::Cand>, od: bool, nc: Map<spec::PeerId, spec::Cand>, nd: bool,
+    u: Map<spec::PeerId, spec::Cand>, x: Option<spec::PeerId>) -> bool
+{
+    &&& nc.dom() == oc.dom()
+    &&& od ==> nd && nc == oc
+    &&& forall|y: spec::PeerId| #[trigger] nc.contains_key(y) ==> step_cand(oc[y], nc[y], ucontacted(u, y), u[y], x == Some(y))
+}
+
+/// [K7-2] Path `b` is path `a` after a `next` that contacted no peer for it.
+pub open spec fn path_moved(u: Map<spec::PeerId, spec::Cand>, a: spec::Path, b: spec::Path) -> bool {
+    moved(a.cands, a.done, b.cands, b.done, u, None) && b.referrer == a.referrer
+}
+
+/// Query `b` is query `a` after a `Query::next` that contacted no peer for it: some waited-on candidates timed out;
+/// [K7-2] with disjoint paths, every path moved (the union view, the outcomes of the requests, unchanged).
+pub open spec fn query_moved(a: spec::Query, b: spec::Query) -> bool {
+    &&& b != a ==> a.active
+    &&& if crate::protocol::Kademlia::lookup_defs::is_disjoint(a) {
+            &&& b == spec::Query { paths: b.paths, ..a }
+            &&& b.paths.len() == a.paths.len()
+            &&& forall|i: int| 0 <= i < a.paths.len() ==> #[trigger] path_moved(a.cands, a.paths[i], b.paths[i])
+        } else {
+            b == spec::Query { cands: b.cands, ..a } && timed_out(a.cands, b.cands)
+        }
+}
+
+pub proof fn lemma_query_moved_refl(a: spec::Query)
+    ensures query_moved(a, a),
+{
+    assert(a.cands =~= a.cands);
+    assert forall|i: int| 0 <= i < a.paths.len() implies #[trigger] path_moved(a.cands, a.paths[i], a.paths[i]) by {
+        assert forall|y: spec::PeerId| #[trigger] a.paths[i].cands.contains_key(y) implies step_cand(a.paths[i].cands[y],
+            a.paths[i].cands[y], ucontacted(a.cands, y), a.cands[y], None::<spec::PeerId> == Some(y)) by {}
+    }
+}
+
+/// [K7-2] A local step that changes query `q` only, logged.
+proof fn lemma_query_seg(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, q1: spec::Query,
+    step: snode::Step, now: nat) -> (l: Seq<gl::Entry>)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        snode::node_step(c, now, gl::replay(id, log), snode::Node { queries: gl::replay(id, log).queries.insert(q, q1),
+            ..gl::replay(id, log) }, None, Set::<spec::Packet>::empty(), step),
+    ensures
+        gl::log_inv(c, id, l), gl::fully_closed(l),
+        gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q, q1), ..gl::replay(id, log) }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::Queries(s.queries.insert(q, q1))];
+    assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+    assert(gl::apply_sets(s, fs.drop_last()) == s);
+    assert(gl::apply_sets(s, fs) == gl::apply_set(s, fs.last()));
+    gl::lemma_local_seg(c, id, log, now, fs, step);
+    gl::local_seg(log, now, fs, step)
+}
+
+/// [K7-2] Moving path `j` of the disjoint query `q`, logged: a `Join` per peer it reached that another path contacted
+/// (and a `TimeoutPath` if it timed out waiting), a `TimeoutPath` per peer it timed out, a `FinishPath` if it finished.
+pub proof fn lemma_path_moves(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, j: int,
+    pb: spec::Path, now: nat) -> (l: Seq<gl::Entry>)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).queries.contains_key(q), gl::replay(id, log).queries[q].active,
+        crate::protocol::Kademlia::lookup_defs::is_disjoint(gl::replay(id, log).queries[q]),
+        0 <= j < gl::replay(id, log).queries[q].paths.len(),
+        path_moved(gl::replay(id, log).queries[q].cands, gl::replay(id, log).queries[q].paths[j], pb),
+    ensures
+        gl::log_inv(c, id, l), gl::fully_closed(l),
+        gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q, spec::Query {
+            paths: gl::replay(id, log).queries[q].paths.update(j, pb), ..gl::replay(id, log).queries[q] }),
+            ..gl::replay(id, log) }),
+    decreases changed(gl::replay(id, log).queries[q].paths[j].cands, pb.cands).len(),
+{
+    let s = gl::replay(id, log);
+    let qr = s.queries[q];
+    let pa = qr.paths[j];
+    let u = qr.cands;
+    let ch = changed(pa.cands, pb.cands);
+    let target = spec::Query { paths: qr.paths.update(j, pb), ..qr };
+    if ch.len() > 0 {
+        let y = ch.choose();
+        assert(ch.contains(y));
+        assert(pb.cands.contains_key(y));
+        assert(!pa.done);
+        assert(step_cand(pa.cands[y], pb.cands[y], ucontacted(u, y), u[y], None::<spec::PeerId> == Some(y)));
+        // the path after the steps for `y`: `y` as in `pb`
+        let pa2 = spec::Path { cands: pa.cands.insert(y, pb.cands[y]), ..pa };
+        let qr2 = spec::Query { paths: qr.paths.update(j, pa2), ..qr };
+        let l2 = if pa.cands[y] == spec::Cand::Waiting && pb.cands[y] == spec::Cand::Unresponsive {
+            let st = snode::Step::TimeoutPath { query: q, path: j as nat, peer: y };
+            assert(snode::node_step(c, now, s, snode::Node { queries: s.queries.insert(q, qr2), ..s }, None,
+                Set::<spec::Packet>::empty(), st));
+            lemma_query_seg(c, id, log, q, qr2, st, now)
+        } else {
+            assert(pa.cands[y] == spec::Cand::NotContacted && ucontacted(u, y));
+            let pa1 = spec::Path { cands: pa.cands.insert(y, snode::joined(u[y])), ..pa };
+            let qr1 = spec::Query { paths: qr.paths.update(j, pa1), ..qr };
+            let st = snode::Step::Join { query: q, path: j as nat, peer: y };
+            assert(snode::node_step(c, now, s, snode::Node { queries: s.queries.insert(q, qr1), ..s }, None,
+                Set::<spec::Packet>::empty(), st));
+            let l1 = lemma_query_seg(c, id, log, q, qr1, st, now);
+            if pb.cands[y] == snode::joined(u[y]) {
+                assert(pa1 == pa2);
+                l1
+            } else {
+                let s1 = gl::replay(id, l1);
+                assert(s1.queries[q] == qr1);
+                assert(u[y] == spec::Cand::Waiting && pb.cands[y] == spec::Cand::Unresponsive);
+                let st2 = snode::Step::TimeoutPath { query: q, path: j as nat, peer: y };
+                assert(qr1.paths[j] == pa1);
+                assert(qr1.paths.update(j, pa2) =~= qr2.paths);
+                assert(spec::Query { paths: qr1.paths.update(j, spec::Path { cands: pa1.cands.insert(y, spec::Cand::Unresponsive),
+                    ..pa1 }), ..qr1 } == qr2) by {
+                    assert(pa1.cands.insert(y, spec::Cand::Unresponsive) =~= pa2.cands);
+                }
+                assert(snode::node_step(c, now, s1, snode::Node { queries: s1.queries.insert(q, qr2), ..s1 }, None,
+                    Set::<spec::Packet>::empty(), st2));
+                let l2 = lemma_query_seg(c, id, l1, q, qr2, st2, now);
+                assert(s1.queries.insert(q, qr2) =~= s.queries.insert(q, qr2));
+                l2
+            }
+        };
+        let s2 = gl::replay(id, l2);
+        assert(s2 == (snode::Node { queries: s.queries.insert(q, qr2), ..s }));
+        assert(s2.queries[q] == qr2);
+        assert(qr2.paths[j] == pa2);
+        assert(changed(pa2.cands, pb.cands) =~= ch.remove(y)) by {
+            assert forall|z: spec::PeerId| #[trigger] changed(pa2.cands, pb.cands).contains(z) <==> ch.remove(y).contains(z) by {}
+        }
+        assert(path_moved(u, pa2, pb)) by {
+            assert(pa2.cands.dom() =~= pa.cands.dom());
+            assert forall|z: spec::PeerId| #[trigger] pb.cands.contains_key(z) implies step_cand(pa2.cands[z], pb.cands[z],
+                ucontacted(u, z), u[z], None::<spec::PeerId> == Some(z)) by {
+                if z != y { assert(step_cand(pa.cands[z], pb.cands[z], ucontacted(u, z), u[z], None::<spec::PeerId> == Some(z))); }
+            }
+        }
+        let l = lemma_path_moves(c, id, l2, q, j, pb, now);
+        assert(qr2.paths.update(j, pb) =~= qr.paths.update(j, pb));
+        assert(s2.queries.insert(q, spec::Query { paths: qr2.paths.update(j, pb), ..qr2 }) =~= s.queries.insert(q, target));
+        l
+    } else {
+        assert(pb.cands =~= pa.cands) by {
+            assert forall|z: spec::PeerId| #[trigger] pb.cands.contains_key(z) implies pb.cands[z] == pa.cands[z] by {
+                if pb.cands[z] != pa.cands[z] { assert(ch.contains(z)); }
+            }
+        }
+        if pa.done != pb.done {
+            let st = snode::Step::FinishPath { query: q, path: j as nat };
+            assert(pb == (spec::Path { done: true, ..pa }));
+            assert(snode::node_step(c, now, s, snode::Node { queries: s.queries.insert(q, target), ..s }, None,
+                Set::<spec::Packet>::empty(), st));
+            lemma_query_seg(c, id, log, q, target, st, now)
+        } else {
+            assert(pb == pa);
+            assert(qr.paths.update(j, pb) =~= qr.paths);
+            assert(target == qr);
+            assert(s.queries.insert(q, target) =~= s.queries);
+            log
+        }
+    }
+}
+
+/// [K7-2] Moving the paths `j..` of the disjoint query `q` to those of `b`, logged path by path.
+proof fn lemma_paths_moves_from(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, b: spec::Query,
+    j: int, now: nat) -> (l: Seq<gl::Entry>)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).queries.contains_key(q), gl::replay(id, log).queries[q].active,
+        crate::protocol::Kademlia::lookup_defs::is_disjoint(gl::replay(id, log).queries[q]),
+        b.paths.len() == gl::replay(id, log).queries[q].paths.len(), 0 <= j <= b.paths.len(),
+        b == (spec::Query { paths: b.paths, ..gl::replay(id, log).queries[q] }),
+        forall|i: int| j <= i < b.paths.len() ==> #[trigger] path_moved(gl::replay(id, log).queries[q].cands,
+            gl::replay(id, log).queries[q].paths[i], b.paths[i]),
+        forall|i: int| 0 <= i < j ==> #[trigger] gl::replay(id, log).queries[q].paths[i] == b.paths[i],
+    ensures
+        gl::log_inv(c, id, l), gl::fully_closed(l),
+        gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q, b), ..gl::replay(id, log) }),
+    decreases b.paths.len() - j,
+{
+    let s = gl::replay(id, log);
+    let qr = s.queries[q];
+    if j == b.paths.len() {
+        assert(b.paths =~= qr.paths);
+        assert(b == qr);
+        assert(s.queries.insert(q, b) =~= s.queries);
+        log
+    } else {
+        let l1 = lemma_path_moves(c, id, log, q, j, b.paths[j], now);
+        let s1 = gl::replay(id, l1);
+        let qr1 = spec::Query { paths: qr.paths.update(j, b.paths[j]), ..qr };
+        assert(s1.queries[q] == qr1);
+        assert forall|i: int| j + 1 <= i < b.paths.len() implies #[trigger] path_moved(s1.queries[q].cands,
+            s1.queries[q].paths[i], b.paths[i]) by {
+            assert(path_moved(qr.cands, qr.paths[i], b.paths[i]));
+        }
+        assert forall|i: int| 0 <= i < j + 1 implies #[trigger] s1.queries[q].paths[i] == b.paths[i] by {
+            if i < j { assert(qr.paths[i] == b.paths[i]); }
+        }
+        let l = lemma_paths_moves_from(c, id, l1, q, b, j + 1, now);
+        assert(s1.queries.insert(q, b) =~= s.queries.insert(q, b));
+        l
+    }
+}
+
+/// Queries `q2` are `q1` after `QueryPool::poll` advanced them: each query moved.
+pub open spec fn queries_timed_out(q1: Map<spec::QueryId, spec::Query>, q2: Map<spec::QueryId, spec::Query>) -> bool {
+    &&& q2.dom() == q1.dom()
+    &&& forall|m: spec::QueryId| #[trigger] q2.contains_key(m) ==> query_moved(q1[m], q2[m])
+}
+
+/// Advancing several queries, logged: one `Timeout` per timed-out candidate; [K7-2] with paths, the paths' steps.
 pub proof fn lemma_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q2: Map<spec::QueryId, spec::Query>, now: nat)
     requires
         gl::log_inv(c, id, log), gl::fully_closed(log),
         queries_timed_out(gl::replay(id, log).queries, q2),
-        // [K7-2] the queries that time out have no disjoint paths
-        forall|m: spec::QueryId| #[trigger] gl::replay(id, log).queries.contains_key(m) && q2[m] != gl::replay(id, log).queries[m]
-            ==> gl::replay(id, log).queries[m].paths.len() == 0,
     ensures
         exists|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
             && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log) }),
@@ -262,24 +480,27 @@ pub proof fn lemma_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entr
     } else {
         let m = chq.choose();
         assert(chq.contains(m));
-        if changed(s.queries[m].cands, q2[m].cands).len() > 0 {
-            assert(q2[m] != s.queries[m]);
-        }
-        lemma_query_timeouts(c, id, log, m, q2[m].cands, now);
-        let l1 = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
-            && #[trigger] gl::replay(id, l) == (snode::Node { queries: s.queries.insert(m,
-                spec::Query { cands: q2[m].cands, ..s.queries[m] }), ..s });
+        assert(q2.contains_key(m) && query_moved(s.queries[m], q2[m]));
+        let l1 = if crate::protocol::Kademlia::lookup_defs::is_disjoint(s.queries[m]) {
+            lemma_paths_moves_from(c, id, log, m, q2[m], 0, now)
+        } else {
+            if changed(s.queries[m].cands, q2[m].cands).len() > 0 {
+                assert(q2[m] != s.queries[m]);
+            }
+            lemma_query_timeouts(c, id, log, m, q2[m].cands, now);
+            choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
+                && #[trigger] gl::replay(id, l) == (snode::Node { queries: s.queries.insert(m,
+                    spec::Query { cands: q2[m].cands, ..s.queries[m] }), ..s })
+        };
         let s1 = gl::replay(id, l1);
+        assert(s1 == (snode::Node { queries: s.queries.insert(m, q2[m]), ..s }));
         assert(s1.queries[m] == q2[m]);
         assert(s1.queries.dom().filter(|m2: spec::QueryId| q2[m2] != s1.queries[m2]) =~= chq.remove(m));
         assert(queries_timed_out(s1.queries, q2)) by {
             assert(q2.dom() =~= s1.queries.dom());
-            assert forall|m2: spec::QueryId| #[trigger] q2.contains_key(m2) implies q2[m2] == (spec::Query { cands: q2[m2].cands, ..s1.queries[m2] })
-                && timed_out(s1.queries[m2].cands, q2[m2].cands) && (q2[m2] != s1.queries[m2] ==> s1.queries[m2].active) by {
+            assert forall|m2: spec::QueryId| #[trigger] q2.contains_key(m2) implies query_moved(s1.queries[m2], q2[m2]) by {
                 if m2 == m {
-                    assert(s1.queries[m] == q2[m]);
-                    assert forall|x: spec::PeerId| #[trigger] q2[m].cands.contains_key(x) implies q2[m].cands[x] == s1.queries[m].cands[x] by {}
-                    assert(timed_out(s1.queries[m].cands, q2[m].cands));
+                    lemma_query_moved_refl(q2[m]);
                 } else {
                     assert(s1.queries[m2] == s.queries[m2]);
                 }
