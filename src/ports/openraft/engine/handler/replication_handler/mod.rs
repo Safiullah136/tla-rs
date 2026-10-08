@@ -186,7 +186,7 @@ impl<'x> ReplicationHandler<'x>
         sending_time: InstantOf,
     )
         requires old(leader).wf(),
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress == old(leader).progress, leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, *state == *old(state), *config == *old(config), *output == *old(output),   // [O4-7] only the clocks move
+        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress == old(leader).progress, leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.noop_log_id == old(leader).noop_log_id, *state == *old(state), *config == *old(config), *output == *old(output),   // [O4-7] only the clocks move
     {
         // clock_progress and progress has the same structure but clock_progress does not store stream_id.
         // Thus we need to check stream_id in progress to ensure the stream is correct.
@@ -355,7 +355,7 @@ impl<'x> ReplicationHandler<'x>
         inflight_id: Option<InflightId>,
     )
         requires old(leader).wf(),
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress.same_values(old(leader).progress), leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, *state == *old(state), *config == *old(config), *output == *old(output),   // [O4-7] under K8 only the search bounds move
+        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress.same_values(old(leader).progress), leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.noop_log_id == old(leader).noop_log_id, *state == *old(state), *config == *old(config), *output == *old(output),   // [O4-7] under K8 only the search bounds move
     {
         // [O2, T3] `reset_entry_with(&target, |entry| ..)` written out
         let index = match leader.progress.index(&target) {

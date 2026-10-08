@@ -218,16 +218,17 @@ impl<'x> LeaderHandler<'x>
     /// Get the log id for a linearizable read.
     ///
     /// See: [Read Operation](crate::ports::openraft::docs::protocol::read)
-    pub(crate) fn get_read_log_id(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> ReadLogId
+    pub(crate) fn get_read_log_id(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> (r: ReadLogId)
         requires match state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &leader.noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == leader.noop_log_id.leader_id },
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state), *output == *old(output),
+            r.log_id == crate::ports::openraft::coupling::read::read_lid(leader.noop_log_id, state.io_state.apply_progress.accepted),   // [O4-7]
     {
         ReadLogId::new(leader.noop_log_id.clone(), state.local_committed().cloned())
     }
 
     /// Disable proposing new logs for this Leader and transfer Leader to another node
     pub(crate) fn transfer_leader(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId)
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress == old(leader).progress, leader.last_log_id == old(leader).last_log_id, leader.committed_vote == old(leader).committed_vote,
+        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress == old(leader).progress, leader.last_log_id == old(leader).last_log_id, leader.noop_log_id == old(leader).noop_log_id, leader.committed_vote == old(leader).committed_vote,
             old(leader).wf() ==> leader.wf(), *config == *old(config),
             *state == (RaftState { vote: state.vote, ..*old(state) }), state.vote.data == old(state).vote.data,   // [O4-7] the target and the lease only
     {

@@ -461,7 +461,8 @@ where CLID: RaftCommittedLeaderId
     /// cluster), but this method does not differentiate between them.
     pub(crate) fn by_last_leader(&self) -> (r: Option<LeaderLogIds<CLID>>)
         requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), self.wf(),
-        ensures match r { None => self.last_spec() is None, Some(l) => self.last_spec() is Some && l.committed_leader_id == self.last_spec().unwrap().leader_id && l.last == self.last_spec().unwrap().index && l.first <= l.last },
+        ensures match r { None => self.last_spec() is None, Some(l) => self.last_spec() is Some && l.committed_leader_id == self.last_spec().unwrap().leader_id && l.last == self.last_spec().unwrap().index && l.first <= l.last
+            && self.at_view(l.first as int) == Some(LogId { leader_id: l.committed_leader_id, index: l.first }) },   // [O4-7] the run's first index is the last leader's
     {
         proof { reveal(LogIdList::wf); }
         let last = self.last()?;
@@ -481,6 +482,12 @@ where CLID: RaftCommittedLeaderId
         proof {   // [O3] the list is well formed: the previous key id lies below the last, the purged id below the first
             if l >= 2 { assert(self.key_log_ids[l - 2].index < self.key_log_ids[l - 1].index); }
             if l == 1 { if let Some(p) = self.purged { assert(p.index < self.key_log_ids[0].index); } }
+        }
+        proof {   // [O4-7] the run's first index lies past the previous key: it is the last leader's
+            if l >= 2 {
+                if l > 2 { self.lemma_keys_ascend(0, l as int - 2); }
+                assert(crate::ports::openraft::coupling::view::leader_in(self.key_log_ids@, first_index as int) == self.key_log_ids@.last().leader_id);
+            }
         }
         Some(LeaderLogIds::new(
             *last.committed_leader_id(),

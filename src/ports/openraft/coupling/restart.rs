@@ -318,6 +318,7 @@ impl Engine {
         &&& self.state.log_mono()
         &&& self.state.commit_in()
         &&& self.state.snap_in()
+        &&& self.state.ctx_ok()   // [O4-7]
         &&& self.state.gs.accepted_g@ == self.state.gs.log_g@.len()
         &&& self.state.lead_io_ok()
         &&& self.state.io_state.cluster_committed.value is None
@@ -336,7 +337,8 @@ impl Engine {
             e.candidate is None && e.pre_candidate is None,
             e.leader matches Some(l) && l.progress.inv()
                 && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
-                && qs_static(l.progress.quorum_set, e.state.universe()),
+                && qs_static(l.progress.quorum_set, e.state.universe())
+                && crate::ports::openraft::coupling::read::noop_new(pre.state, l.noop_log_id),   // [O4-7]
             e.state.log_ids == pre.state.log_ids,
             e.state.snapshot_meta == pre.state.snapshot_meta, e.state.purge_upto == pre.state.purge_upto,   // [O4-5]
             e.state.vote == pre.state.vote,
@@ -355,6 +357,8 @@ impl Engine {
         e.lemma_fresh_leader_ok();
         assert(e.alpha() == replay(e.state.glog()));
         Engine::lemma_wire_ok_frame(pre, e);
+        reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+        crate::ports::openraft::coupling::read::lemma_noop_new(pre.state, e.leader.unwrap().noop_log_id);   // [O4-7] the blank entry
     }
 }
 
@@ -382,6 +386,8 @@ pub open spec fn fresh_lead(st0: RaftState, st1: RaftState, leader: Option<Box<c
     &&& st1.io_state.cluster_committed == st0.io_state.cluster_committed
     &&& (st0.lead_io_ok() && st0.log_ids.last_spec() is Some) ==> st1.lead_io_ok()
     &&& st1.log_ids == st0.log_ids || (st0.log_ids.last_spec() is Some ==> blank_ext(st0, st1))
+    &&& st0.log_ids.last_spec() is Some ==> (leader matches Some(l) && crate::ports::openraft::coupling::read::noop_new(st0, l.noop_log_id)   // [O4-7] the blank entry: held, or the one appended
+            && (st1.log_ids == st0.log_ids ==> st0.log_ids.at_view(l.noop_log_id.index as int) == Some(l.noop_log_id)))
 }
 
 /// [O4-6] Progress values kept keep a fresh leader fresh.
@@ -440,6 +446,8 @@ impl Engine {
                 mid.lemma_append_coupled(*self, es);
             } else {
                 Engine::lemma_resume_inv(pre, *self);
+                reveal(crate::ports::openraft::raft_state::RaftState::wf);
+                crate::ports::openraft::coupling::read::lemma_noop_new(pre.state, self.leader.unwrap().noop_log_id);   // [O4-7] the blank entry was held
             }
         }
     }

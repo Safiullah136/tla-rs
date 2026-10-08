@@ -13,6 +13,7 @@
 //!   follow the follower's side of a request (O4-4, coupling.md §2.8)
 //!   purge  the purge as a view: the log ids drop a committed prefix the shadow log keeps (O4-5)
 //!   snap   the follower's install and S11's stale refusal (O4-5)
+//!   read   the leader's reads: the blank entry and the read request (O4-7)
 
 pub mod rank;
 pub mod gstate;
@@ -28,3 +29,4 @@ pub mod fcommit;
 pub mod restart;
 pub mod purge;
 pub mod snap;
+pub mod read;

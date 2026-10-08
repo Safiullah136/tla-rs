@@ -1,4 +1,4 @@
-//! [O4-5] The follower's side of a snapshot (coupling.md §2.11): an install request is `LInstallSnapshot` on its
+//! [O4-5] The follower's side of a snapshot (coupling.md §8, O4-5 third part): an install request is `LInstallSnapshot` on its
 //! `Snapshot` message, the snapshot's content read through `snap_prefix` (a host contract, K row 47); a stale one is
 //! S11's refusal.
 

@@ -118,6 +118,9 @@ where
         ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == quorum_set,   // [O4-3]
             forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-3] a new leader's voters match nothing
             r.transfer_to is None, r.committed_vote == vote, r.wf(), r.last_log_id == (match last_leader_log_ids { None => None, Some(l) => Some(crate::ports::openraft::log_id::LogId { leader_id: l.committed_leader_id, index: l.last }) }),
+            // [O4-7] the blank entry: the vote's, the first of this leader's run, else past the last id
+            r.noop_log_id.leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id),
+            match last_leader_log_ids { None => r.noop_log_id.index == 0, Some(l) => if l.committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id) { r.noop_log_id.index == l.first } else { r.noop_log_id.index == crate::ports::openraft::shims::verus_glue::succ_spec(l.last) } },
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let cl_id = vote.committed_leader_id();
@@ -183,7 +186,9 @@ where
         }
     }
 
-    pub(crate) fn noop_log_id(&self) -> &LogIdOf {
+    pub(crate) fn noop_log_id(&self) -> (r: &LogIdOf)
+        ensures *r == self.noop_log_id,   // [O4-7]
+    {
         &self.noop_log_id
     }
 
@@ -249,7 +254,7 @@ where
     /// Update the clock acknowledged by `target` and return the time acknowledged by a quorum.
     pub(crate) fn update_clock(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, sending_time: InstantOf) -> Option<InstantOf>
         requires exists|i: int| 0 <= i < self.clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[i]) == *target,
-        ensures self.progress == old(self).progress, self.committed_vote == old(self).committed_vote, self.last_log_id == old(self).last_log_id, self.transfer_to == old(self).transfer_to,
+        ensures self.progress == old(self).progress, self.committed_vote == old(self).committed_vote, self.last_log_id == old(self).last_log_id, self.noop_log_id == old(self).noop_log_id, self.transfer_to == old(self).transfer_to,
             old(self).wf() ==> self.wf(),   // [O4-7] only the clock progress moves
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }

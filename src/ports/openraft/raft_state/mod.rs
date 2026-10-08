@@ -587,6 +587,7 @@ impl RaftState
         requires self.log_ids.wf(), match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, *self == *old(self), r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.data.leader_id, r.last_log_id == self.log_ids.last_spec(),
             forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-6] a new leader's voters match nothing
+            self.log_ids.last_spec() is Some ==> crate::ports::openraft::coupling::read::noop_new(*self, r.noop_log_id),   // [O4-7] the blank entry
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let em = self.membership_state.effective().membership();

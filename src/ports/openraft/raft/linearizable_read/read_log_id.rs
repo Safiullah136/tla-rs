@@ -48,10 +48,11 @@ impl fmt::Display for ReadLogId
 
 impl ReadLogId
 {
-    pub(crate) fn new(noop_log_id: LogIdOf, committed: Option<LogIdOf>) -> Self
+    pub(crate) fn new(noop_log_id: LogIdOf, committed: Option<LogIdOf>) -> (r: Self)
         requires match committed { None => true, Some(c) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == noop_log_id.leader_id },
+        ensures r.log_id == crate::ports::openraft::coupling::read::read_lid(noop_log_id, committed),   // [O4-7] the larger of the blank entry's and the committed id
     {
-        proof { if let Some(c) = committed { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(c, noop_log_id); } }
+        proof { if let Some(c) = committed { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(c, noop_log_id); crate::ports::openraft::shims::verus_glue::lemma_log_id_order(noop_log_id, c); } }
         let log_id = match committed {
             Some(committed) => std::cmp::max(noop_log_id.clone(), committed),
             None => noop_log_id.clone(),

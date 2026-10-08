@@ -438,6 +438,8 @@ impl Engine {
             old(self).leader.unwrap().progress.quorum_set == pre.candidate.unwrap().quorum_set,
             old(self).leader.unwrap().wf(),
             forall|j: int| 0 <= j < old(self).leader.unwrap().progress.voter_count ==> (#[trigger] old(self).leader.unwrap().progress.entries@[j]).matching is None,
+            pre.state.has_room(),   // [O4-7]
+            crate::ports::openraft::coupling::read::noop_new(pre.state, old(self).leader.unwrap().noop_log_id),   // [O4-7] the blank entry
         ensures
             self.inv_g(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -475,6 +477,10 @@ impl Engine {
                 crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(cc.committed_vote.leader_id, true, pre.state.vote.data.leader_id, false);
                 crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(pre.state.vote.data.leader_id, true);
             }
+        }
+        proof {   // [O4-7] the blank entry: held at the current term, or the next index
+            reveal(crate::ports::openraft::raft_state::RaftState::wf);
+            crate::ports::openraft::coupling::read::lemma_noop_new(pre.state, self.leader.unwrap().noop_log_id);
         }
         let ghost mid = *self;
         proof { self.lemma_fresh_leader_ok(); }   // [O4-3] V2 for the new leader

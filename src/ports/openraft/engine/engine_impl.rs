@@ -1143,6 +1143,7 @@ impl Engine
         // [O4] (ghost) the election is won: LBecomeLeader
         proof { pre.lemma_tally_quorum(); }   // [O4-Q] the tally's quorum is the spec's majority
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(31, pre.state.log_ids.last_spec() is Some); }   // [O4, boundary row 31] the winner holds a log
+        proof { pre.lemma_noop_of_candidate(self.leader.unwrap().noop_log_id); }   // [O4-7] the blank entry
         self.ghost_become_leader(Ghost(pre));
         proof { RaftState::lemma_wf_gs(&pre.state, &self.state); }   // [O4] a ghost-only change keeps the state's invariant
         let ghost mid = *self;   // [O4]

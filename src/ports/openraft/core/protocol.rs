@@ -171,7 +171,7 @@ impl CoreProtocol
     /// through a watch channel, so a burst coalesces to the latest event, and a heartbeat sent
     /// later also satisfies the thresholds of the reads queued before it.
     pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx)
-        requires self.engine.inv(), self.engine.state.has_room(), match self.engine.leader { None => true, Some(l) => match self.engine.state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &(*l).noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == (*l).noop_log_id.leader_id } },   // [B row] a committed entry beyond the leader's noop id is the leader's own (the read index is sound)
+        requires self.engine.inv(), self.engine.state.has_room(),
         ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
@@ -187,6 +187,7 @@ impl CoreProtocol
                 tx.send(Err(forward.into())).ok();
                 return;
         }
+        proof { self.engine.lemma_committed_above_noop(); }   // [O4-7] the read log id is this leadership's (proved; a boundary row before)
         let mut lh = LeaderHandler {
             config: &mut self.engine.config,
             leader: match self.engine.leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } },
@@ -195,11 +196,14 @@ impl CoreProtocol
         };
 
         let read_log_id = LeaderHandler::get_read_log_id(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output);
+        let ghost rl = read_log_id.log_id;   // [O4-7]
 
         let linearizer = Linearizer::new(id, read_log_id, applied);
 
         if lh.leader.is_self_quorum() {
             tx.send(Ok(linearizer)).ok();
+            proof { self.engine.lemma_read_index(); }
+            self.engine.ghost_read_request(Ghost(rl.index as int));   // [O4-7] LReadRequest (its answer: R4)
             return;
         }
 
@@ -210,6 +214,7 @@ impl CoreProtocol
         // a recorded acknowledgement, even when its timestamp equals `now`; using `<=` would take
         // this fast path and skip the new quorum confirmation.
         if last_quorum_acked_at.is_some_and(|last_quorum_acked_at: InstantOf| now < crate::ports::openraft::shims::verus_glue::instant_add(last_quorum_acked_at, max_quorum_ack_age)) {
+            proof { crate::ports::openraft::shims::verus_glue::boundary_row(48, false); }   // [O4-7, K row 48] ReadIndex (age 0) and a monotone clock: no acknowledgement the leader recorded lies after `now`, so this lease path is not taken (outside the gate)
             tx.send(Ok(linearizer)).ok();
             return;
         }
@@ -232,6 +237,8 @@ impl CoreProtocol
         let deadline = crate::ports::openraft::shims::verus_glue::instant_add(now, wait_timeout);
         let pending_read = PendingRead::new(deadline, linearizer, tx);
         self.pending_reads.push(min_quorum_acked_at, pending_read);
+        proof { self.engine.lemma_read_index(); }
+        self.engine.ghost_read_request(Ghost(rl.index as int));   // [O4-7] LReadRequest
         self.reschedule_pending_read_check();
     }
 

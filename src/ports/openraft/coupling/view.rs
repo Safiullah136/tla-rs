@@ -748,6 +748,15 @@ impl RaftState {
         &&& (self.log_ids.at_view(x.index as int) == Some(x) || (self.log_ids.purged matches Some(p) && x.index <= p.index))
     }
 
+    /// [O4-7] S7's contexts: every pending and every served context lies in `1..next_ctx_g` (a request takes the
+    /// counter, so its context is fresh).
+    pub open spec fn ctx_ok(&self) -> bool {
+        let g = self.gs;
+        &&& g.next_ctx_g@ >= 1
+        &&& forall|j: int| #![trigger g.reads_g@[j]] 0 <= j < g.reads_g@.len() ==> 1 <= g.reads_g@[j].ctx < g.next_ctx_g@
+        &&& forall|x: int| #![trigger g.served_g@.contains(x)] g.served_g@.contains(x) ==> 1 <= x < g.next_ctx_g@
+    }
+
     pub open spec fn commit_in(&self) -> bool {
         &&& match self.io_state.apply_progress.accepted { Some(c) => self.lid_in(c), None => true }
         &&& match self.log_ids.purged { Some(p) => p.index as int <= self.commit_view(), None => true }
@@ -945,6 +954,24 @@ impl Engine {
     pub(crate) open spec fn inv(&self) -> bool {
         &&& self.wf()
         &&& self.inv_g()
+        &&& self.noop_in()   // [O4-7] the leader's blank entry is in its log
+    }
+
+    /// [O4-7] The leader's blank entry (`noop_log_id`, the floor of its read index): an id of its vote's leader, in
+    /// the shadow log at the current term, or (between the election and the blank's append) at the next index.
+    pub(crate) open spec fn noop_e(&self) -> bool {
+        self.leader is Some ==> {
+            let n = self.leader.unwrap().noop_log_id;
+            let g = self.state.gs.log_g@;
+            &&& n.leader_id == self.state.vote.data.leader_id
+            &&& 1 <= n.index as int <= g.len() + 1
+            &&& (n.index as int) <= g.len() ==> g[n.index as int - 1].term == self.state.term_view()
+        }
+    }
+
+    /// [O4-7] Outside a step, the leader's blank entry is in its log.
+    pub(crate) open spec fn noop_in(&self) -> bool {
+        self.leader is Some ==> (self.leader.unwrap().noop_log_id.index as int) <= self.state.gs.log_g@.len()
     }
 
     /// The invariant's ghost part (it also holds in the middle of a step whose code has not restored `wf` yet).
@@ -963,6 +990,7 @@ impl Engine {
     pub(crate) open spec fn inv_owed(&self, v: VoteOf) -> bool {
         &&& self.wf()
         &&& self.inv_g1()
+        &&& self.noop_in()   // [O4-7]
         &&& self.cc_vote_e(Some(v))
         &&& crate::ports::openraft::coupling::sends::sends_ok(self.state.glog(), self.state.gc())
     }
@@ -991,6 +1019,8 @@ impl Engine {
         &&& self.state.log_mono()
         &&& self.state.commit_in()
         &&& self.state.snap_in()   // [O4-5] the snapshot and the purge target
+        &&& self.state.ctx_ok()   // [O4-7] the read contexts
+        &&& self.noop_e()   // [O4-7] the leader's blank entry
         &&& self.acc_ok_e()   // [O4-4] the accepted io (S6)
         &&& self.cc_e()   // [O4-4 (d)] the cluster commit lies in one log with the accepted id
         &&& self.lead_cc_e()   // [O4-4 (d)] a leader's own cluster commit is within its commit
@@ -1184,7 +1214,8 @@ impl Engine {
             post.leader matches Some(l2) && (*l2).wf()
                 && (*l2).progress.same_values((*pre.leader.unwrap()).progress)
                 && (*l2).committed_vote == (*pre.leader.unwrap()).committed_vote
-                && (*l2).last_log_id == (*pre.leader.unwrap()).last_log_id,
+                && (*l2).last_log_id == (*pre.leader.unwrap()).last_log_id
+                && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id,   // [O4-7]
         ensures
             post.inv(),
     {
@@ -1221,7 +1252,8 @@ impl Engine {
             (post.leader is None) == (pre.leader is None),
             post.leader matches Some(l2) ==> ((*l2).progress.same_values((*pre.leader.unwrap()).progress)
                 && (*l2).last_log_id == (*pre.leader.unwrap()).last_log_id
-                && (*l2).committed_vote.leader_id == (*pre.leader.unwrap()).committed_vote.leader_id),
+                && (*l2).committed_vote.leader_id == (*pre.leader.unwrap()).committed_vote.leader_id
+                && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id),   // [O4-7]
             out_frame(pre.output, post.output),
         ensures
             post.inv(),

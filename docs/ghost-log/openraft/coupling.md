@@ -350,6 +350,63 @@ invariant to add in part 2; the term-0 case after `initialize` is open, §7).
 So a resumed leader is coupled from `startup` on, under the finding rows 1 and 2 at `ghost_restart` (F-O2) and K
 row 42.
 
+### 2.11 Reads (O4-7)
+
+Written 2026-10-08, after reading the carrier's read path (`handle_get_linearizer`, `process_pending_reads`), the
+pending-read queue (`core/linearizable_read/pending_read_queue.rs`), the leader's clock (`proposer/leader.rs`
+`update_clock`, `clock_progress`) and the host's acknowledgements (`core/heartbeat/worker.rs`,
+`replication/mod.rs`, `replication/inflight_append_queue.rs`).
+
+**What the code does.** A linearizable read at the leader takes the read log id `max(noop, committed)` (S7's
+`read_index_ok`) and either answers at once (a single voter) or queues a pending read keyed by
+`min_quorum_acked_at = now` (ReadIndex: `max_quorum_ack_age == 0`; a lease read, a positive age, is outside the gate,
+K row 48). The leader's clock records, per node, the sending time of the newest RPC the node acknowledged
+(`HeartbeatProgress`: the heartbeat worker on a reply that is not a higher vote, the streams on an acknowledged
+append, `drain_acked`/`drain_conflicted`); its own entry moves with each acknowledgement. `process_pending_reads`
+answers every queued read whose key lies strictly below the quorum's clock value (`drain_satisfied`), in key
+order; expired reads fail (`drain_expired`).
+
+**The spec's reads (S7).** `LReadRequest` queues a read with a fresh context and the leader's own acknowledgement;
+probes are AppendEntries carrying the context (`read_ctx`); a follower echoes the context in its reply
+(`LFollowerHeartbeat`, `LFollowerAppendEntries`, `LRejectAppendEntries`'s `reply_ctx`); `LReadRecvAck` counts an
+echo for the probed read and every earlier one (`lo`); `LReadAnswer` answers the reads up to one whose
+acknowledgers are a quorum.
+
+**The coupling.**
+- *Contexts.* Each queued read gets a fresh ghost context; the ghost state keeps, beside `reads_g`, each pending
+  read's key (its instant). With a monotone clock (K row 48) key order is queue order.
+- *Probes.* An RPC sent at instant `T` reads as the probe of `ctx(T)`, the newest pending read keyed below `T` (or
+  carries no context). The eager sends (§2.7) record every component with each pending read's context too
+  (`sends_ok` gains the clause), so whatever a stream or the heartbeat worker sends after a read was queued is a
+  recorded probe of it.
+- *Echoes.* The follower's request view carries the context the host hands in with the request (K row 36 gains
+  it: the request is the probe of the context of the newest read its sender had queued when it sent it); the reply
+  echoes it.
+- *Acknowledgements.* `HeartbeatProgress(target, T)` is `LReadRecvAck(term, ctx(T), target, 0)`. K row 49: the
+  target answered, at this leader's term, the RPC this leader sent at `T`. **F-O3 breaks K row 49**: with a
+  pipelined stream, `drain_acked` credits the reply to an earlier request with the sending time of a later
+  entry-less request whose range ends at the same id (`findings.md`). The coupling states the row; the verifier
+  cannot see past it, since the attribution is host code (K5's replication task).
+- *Answers.* `drain_satisfied(q)` answers the reads keyed below `q`: `LReadAnswer` at the newest of them. The quorum
+  is read off the clock: a node whose clock is at least `q` acknowledged an RPC sent after every read keyed below
+  `q`, so (by the probes and echoes) it is in each such read's acknowledgers. The invariant gains that clause (a
+  node's clock above a read's key puts the node in the read's acknowledgers) and the clock progress's quorum
+  soundness (O4-Q's `VecProgress` invariant, for the clock).
+
+**The read index.** S7's `read_index_ok` asks for a position at or above the commit holding an entry of the
+leader's term. The read log id is `max(noop, committed)`, so the invariant tracks the leader's blank entry
+(`noop_e`): an id of the vote's leader, in the shadow log at the current term, or (between the election and the
+blank's append, inside one step) at the next index; outside a step it is in the log (`noop_in`, a conjunct of `inv`).
+A committed id above the blank entry is then the leader's own (its leader is at most the current term's, being in
+the log, and at least the blank entry's), which proves the boundary row `handle_get_linearizer` carried since O3;
+and the read log id's index is at least the commit (a commit above the blank entry's index would be an entry of the
+current term past it, so of the same leader, so above it in log-id order).
+
+**Steps.** R1: the blank entry, the request (`LReadRequest` at the queue push and on the single-voter path), the
+counter for contexts, K row 48 on the lease path. R2: the probes in the eager sends (each pending read's context) and
+the follower's echo (K row 36's context). R3: the acknowledgements (K row 49) and the clock clause. R4: the answers
+(the single voter's at once, `drain_satisfied`'s), the clock's quorum soundness, the expiry (a stutter).
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
@@ -856,6 +913,20 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   19, 20: panic-freedom preconditions) stay trusted; 6 and 7 follow from what is now known, the rest want an
   invariant `purged <= purge_upto`. 934 verified.
 
+- **O4-7 reads, step R1: the blank entry and the request (2026-10-08).** The ghost state gains `next_ctx_g`, the
+  next fresh read context (`ctx_ok`: every pending and served context lies below it). The invariant gains the
+  leader's blank entry (`noop_e` in `inv_g1`, `noop_in` in `inv`, §2.11). The port states where the blank entry is:
+  `by_last_leader` (the last leader's run starts at an index the log holds at that leader), `Leader::new`,
+  `into_leader`, `establish`, `new_leader` (`noop_new`: the log's id at its index, or past the last id), and
+  `become_leader` (no blank appended: the blank entry is held). `coupling/read.rs`: `lemma_noop_new` (held at the
+  current term, or the next index), `lemma_committed_above_noop` (proves the read path's O3 boundary row, now gone
+  from `handle_get_linearizer`'s `requires`), `lemma_read_index` (`read_lid` = `get_read_log_id`'s result names a
+  read index S7 accepts) and `ghost_read_request` (`LReadRequest`, local, the counter as its context).
+  `handle_get_linearizer` records the request on the single-voter path (its answer comes with R4) and at the queue
+  push; the lease path is K row 48. Leader frames that keep the blank entry: `update_clock`, `update_matching`,
+  `update_conflicting`, `transfer_leader`, the same-leader cases of `update_vote`, `update_internal_server_state`,
+  `become_leader`. 940 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -909,5 +980,7 @@ requires it. O4 ends with none.
 | K row 45 | `refresh_server_state`: this node is a member of its membership (static voters), and its vote is not `initialize`'s term-0 committed vote (§7) | `refresh_server_state` |
 | S row 43 | with K8 (no log reversion), the conflict updater (a `&mut` handle Verus cannot follow) keeps the entry's id and matching; only the search bounds and inflight data move | `update_conflicting` |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
+| K row 48 | reads are ReadIndex (`max_quorum_ack_age == 0`; a lease read, a positive age, is outside the gate) and the clock is monotone: no acknowledgement the leader recorded lies after `now`, so the lease path (`now < acked + age`) is not taken | carrier `handle_get_linearizer` |
+| ~~O3 B row (read path)~~ | ~~a committed id past the leader's blank entry is the leader's own~~ | proved in O4-7 R1 (`lemma_committed_above_noop`); removed from `handle_get_linearizer`'s `requires` |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

@@ -52,6 +52,8 @@ pub struct GhostState {
     /// S7's read queue and retired contexts
     pub reads_g: Ghost<Seq<LReadReq>>,
     pub served_g: Ghost<Set<int>>,
+    /// [O4-7] the next fresh read context (S7's contexts are the counter's values)
+    pub next_ctx_g: Ghost<int>,
 }
 
 impl GhostState {
@@ -74,6 +76,7 @@ impl GhostState {
             accepted_g: Ghost(0),
             reads_g: Ghost(Seq::empty()),
             served_g: Ghost(Set::empty()),
+            next_ctx_g: Ghost(1),
         }
     }
 
@@ -90,6 +93,7 @@ impl GhostState {
         &&& self.accepted_g@ == 0
         &&& self.reads_g@ == Seq::<LReadReq>::empty()
         &&& self.served_g@ == Set::<int>::empty()
+        &&& self.next_ctx_g@ >= 1   // [O4-7]
     }
 }
 

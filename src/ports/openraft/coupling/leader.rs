@@ -173,9 +173,16 @@ impl Engine {
             crate::ports::openraft::coupling::sends::sends_ok(post.state.glog(), post.state.gc()),
             out_frame(self.output, post.output),
             post.leader.unwrap().progress.same_values(self.leader.unwrap().progress),   // [O4-3] the leader's progress is kept
+            post.leader.unwrap().noop_log_id == self.leader.unwrap().noop_log_id,   // [O4-7]
         ensures
             post.inv(),
     {
+        let ghost nn = self.leader.unwrap().noop_log_id.index as int;   // [O4-7] the blank entry is in the grown log
+        if nn <= self.state.gs.log_g@.len() {
+            assert((self.state.gs.log_g@ + es)[nn - 1] == self.state.gs.log_g@[nn - 1]);
+        } else {
+            assert((self.state.gs.log_g@ + es)[nn - 1] == es[0]);
+        }
         assert(post.leader.unwrap().progress.voter_count <= post.leader.unwrap().progress.entries.len()) by { reveal(Engine::wf); reveal(Engine::leader_wf); }
         assert forall|j: int| #![trigger post.leader.unwrap().progress.entries@[j]]
             0 <= j < post.leader.unwrap().progress.voter_count && post.leader.unwrap().progress.entries@[j].matching is Some

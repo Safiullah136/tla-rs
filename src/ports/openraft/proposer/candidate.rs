@@ -165,6 +165,9 @@ where
         ensures r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.leader_id, r.last_log_id == self.last_log_id,
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == self.quorum_set,   // [O4-3]
             forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,
+            // [O4-7] the blank entry: the last log id when it is the vote's, else past it
+            r.noop_log_id.leader_id == self.vote.leader_id,
+            match self.last_log_id { None => r.noop_log_id.index == 0, Some(x) => if x.leader_id == self.vote.leader_id { r.noop_log_id == x } else { r.noop_log_id.index == crate::ports::openraft::shims::verus_glue::succ_spec(x.index) } },
     {
         // Mark the vote as committed, i.e., being granted and saved by a quorum.
         let vote = {
