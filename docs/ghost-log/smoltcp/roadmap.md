@@ -65,7 +65,7 @@ feature.
 |---|---|---|
 | First cut | Shuai's study: a decoded model of `process`, a re-implementation, `send`/`recv` coupled, six fixed-input cells, four counterexamples, a native differential harness | **Done 2026-10-08**, reviewed in `review-2026-10-08.md`; what is kept and what is retired is in §2 |
 | N0 | Abstract TCP endpoint spec, the two-endpoint model, the theorems of §3.4; model-checkability review by inspection; blind review; committed before any N1 port commit | **N0a done, N0b proofs done** (2026-10-08): `src/protocol/Tcp/` (`types.rs`, `endpoint.rs`, `robust.rs`, `dist.rs`, `stream.rs`): the endpoint spec (15 actions), R1–R4, the one-connection two-endpoint model and S1–S3; 25 items, 0 errors, no `assume`/`admit`/`external_body`, no auto-chosen triggers (Verus 0.2026.10.04; 0.2026.10.08 stops on an internal error in `ports/raftrs/storage.rs`, unrelated). `spec.md` written (sources, widenings and narrowings, model-checkability by inspection); **blind review done** by a separate agent session with RFC 9293 only: 2 medium findings on TIME-WAIT fixed in the spec (who waits; the timer restarts), the rest declared (`spec.md` §6). N0a and N0b done. S4 moved to N0c (§3.4) |
-| N1 | Spike (Verus on `tcp.rs` as is), then the port of the unmodified socket, assembler and ring buffer, in the crate, with a diff-1 ledger | not started |
+| N1 | Spike (Verus on `tcp.rs` as is), then the port of the unmodified socket, assembler and ring buffer, in the crate, with a diff-1 ledger | **spike done 2026-10-08** (§7.1): every rejection is a syntactic rewrite or a missing std specification; none touches protocol logic and `tcp.rs` needs only five local rewrites. The port itself is not started |
 | N2 | Exec obligations and panic-freedom (every abort `requires false`); the serial-number arithmetic | not started |
 | N3 | Instrumentation and coupling; the failure log | not started |
 | N4 | Composition: two endpoints, the network contract, a causal schedule ⇒ S1–S4 | not started |
@@ -284,8 +284,8 @@ appear, one per failed obligation, so that the rest of the proof can proceed wit
 | NG-clock | trusted | `Instant` from `Context` is monotonic | as KG3 |
 | NG-rand | environment | ISN from `Context`'s RNG | `Connect(iss)` takes any `iss` |
 | NG-tw | to be decided in N3 | TIME-WAIT lasts `CLOSE_DELAY` = 10 s, RFC 9293 asks for 2·MSL | either a premise MSL ≤ 5 s on S4 or a finding (§3.4, §7 N5) |
-| NG-cubic | gate | Cubic uses `f64` | `CongestionControl::Cubic` outside the gate unless N1's spike shows Verus handles it |
-| NG-borrowed | gate (if the spike requires it) | `ManagedSlice::Borrowed` buffers | owned buffers only |
+| NG-cubic | trusted | Cubic uses `f64` and `usize as f64`, which Verus rejects; `#[cfg]` on an enum variant inside `verus!` is not honoured, so the feature cannot be switched off without editing `congestion.rs` | Cubic's functions are `external_body` (trusted); they only decide how much to send, which `Emit` allows anyway (N1 spike) |
+| ~~NG-borrowed~~ | not needed | `ManagedSlice::Borrowed` buffers | the spike showed that Verus accepts `&'a mut [T]` inside an enum and functions returning `&mut [T]` |
 | NG-async | gate | wakers (`feature = "async"`) | off; they do not change protocol state |
 
 ## 6. The evidence protocol for detection and for bug confirmation
@@ -332,6 +332,43 @@ feasibility test and may run in parallel with N0.
 | N6 | 1–2 weeks | §8 | §8's acceptance |
 | N7 | 2–3 weeks | Reno, then Cubic if the spike allows; borrowed buffers; the remaining options | each widening deletes a gate row |
 | N8 | 1–2 weeks | the fork against Linux, macOS and Windows peers over a tap device (window scaling and MSS from real peers); the fork inside a real user (embassy-net, or an existing smoltcp application's tests); how often the flagged conditions occur in real traffic | interop runs as the original; the bug link measured |
+
+### 7.1 The N1 spike (2026-10-08)
+
+**Method.** In a scratch crate, `socket/tcp.rs`, `socket/tcp/congestion{,/*}.rs`,
+`storage/{assembler,ring_buffer}.rs` and `time.rs` at the pin were wrapped in `verus!` unchanged. The
+IP layer, `Context`, `PacketMeta` and `managed::ManagedSlice` were minimal shims. Verus 0.2026.10.04
+then ran with `--no-verify`, edition 2024, and features `proto-ipv4`, `medium-ip`, `socket-tcp`,
+`socket-tcp-reno`, `socket-tcp-cubic` and `alloc` (not `std`: its `Instant` conversions are host
+clock code). Each class of rejection was rewritten as listed, until the remaining errors were missing
+specifications. None of this code is committed. `std` is off.
+
+| Rejected construct | Sites | Rewrite | Category |
+|---|---|---|---|
+| let chains (`if a && let P = e`) | 4 in `tcp.rs`, 1 in Cubic | nested `if` (none has an `else`) | T3 |
+| a tuple-struct constructor as a function value (`enqueue_one_with(Ok)`) | 2 in `ring_buffer.rs` | `\|x\| Ok(x)` | T3 |
+| `&mut dyn Controller` / `&dyn Controller` (unsizing to a trait object) | `congestion.rs` `inner_mut` / `inner` | NT2: they return `&mut Self` / `&Self`, and `AnyController` gets inherent methods of the same names that dispatch by `match`; the ten call sites in `tcp.rs` are unchanged | NT2 |
+| function pointer type `TcpTimestampGenerator = fn() -> u32` | `wire/tcp.rs` | NT1: an opaque type declared outside `verus!` with an `external_type_specification` and a trusted `call`; one call site in `wire` changes, `tcp.rs` none | NT1 |
+| `f64`, `usize as f64` | Cubic | Cubic trusted (NG-cubic) | — |
+| trait default method bodies in a `pub(super)` trait (Verus internal error: "body more public than the function") | 8 in `congestion.rs` | move the defaults into the implementing types, or make the trait's visibility match | T9 |
+| a closure capturing a mutable variable (`filter_map(move \|c\| { offset += … })`) | 1 in `assembler.rs` (`iter_contigs`, used by SACK ranges) | an explicit loop collecting into a fixed array | T3 |
+| a match arm with both `\|` and a guard | 1 in `dispatch` | two arms | T3 |
+| std functions without a Verus specification: `cmp::min`, `slice::fill`, `Result::unwrap_or`, `Option::copied`, `div_ceil`, `unsigned_abs`, `leading_zeros`, `mem::size_of`, iterator `sum` / `filter_map` / `min`, `copy_from_slice` | about 16 | `assume_specification` in the port's shims, as raft-rs and Timely do | T7 |
+| `fmt::Display` / `Debug` impls inside `verus!` | `assembler.rs`, `tcp.rs`, `wire` | outside `verus!` | T8 |
+
+**Accepted as is.** Structs with `&'a [u8]` fields (`TcpRepr`) and `ManagedSlice<'a, T>` holding a
+`&'a mut [T]`. Methods returning `&mut [T]` (`enqueue_many`, `get_unallocated`). The closure APIs of
+`send`/`recv` and `dispatch` with their lifetimes, which need `requires` specifications only. User
+`ops::Add` and `PartialOrd` impls on `TcpSeqNumber`. Tuple matches with guards, `?`, `Option::map`,
+fixed arrays.
+
+**Consequence for N1.** The verbatim share should be close to raft-rs's 98%:
+- five rewrites in `tcp.rs` (four let chains, one split arm);
+- a handful in the storage files;
+- the controller dispatch in `congestion.rs`.
+
+The `--no-verify` pass stops at the first phase that reports errors, so N1 may still meet errors from
+later phases; they will be added here.
 
 ## 8. Fidelity and performance (N6)
 
