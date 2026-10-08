@@ -101,6 +101,10 @@ def main():
         if FORK and adapter == "fixed_source.rs" and "gmembers" in (src / "query/peers/fixed.rs").read_text():
             # [K5] the port's `FixedPeersIter` carries a ghost field (zero-sized under plain cargo)
             text = text.replace("            iter: iter.iter.clone(),\n", "            iter: iter.iter.clone(),\n            gmembers: vstd::prelude::Ghost::assume_new(),\n", 1)
+        if FORK and adapter == "disjoint_source.rs" and "IterOrderK3" in (src / "query/peers/closest/disjoint.rs").read_text():
+            # [K7-2] the port's `iter_order` is wrapped (`IterOrderK3`, T3): the adapter copies the wrapped cycle
+            text = text.replace("iter.iter_order.clone()", "IterOrderK3(iter.iter_order.0.clone())")
+            text = text.replace("IterOrderK3(iter.iter_order.0.clone()).next()", "iter.iter_order.0.clone().next()")
         with (OUT / "src" / source).open("a") as file:
             file.write("\n" + text)
     with (OUT / "src/query/peers/closest.rs").open("a") as file:
