@@ -436,6 +436,7 @@ impl Engine {
             pre.state.log_ids.last_spec() is Some,
             // [O4-3] the leader's quorum set is the candidate's, and its voters match nothing
             old(self).leader.unwrap().progress.quorum_set == pre.candidate.unwrap().quorum_set,
+            old(self).leader.unwrap().clock_progress.quorum_set == old(self).leader.unwrap().progress.quorum_set,   // [O4-7]
             old(self).leader.unwrap().wf(),
             forall|j: int| 0 <= j < old(self).leader.unwrap().progress.voter_count ==> (#[trigger] old(self).leader.unwrap().progress.entries@[j]).matching is None,
             pre.state.has_room(),   // [O4-7]

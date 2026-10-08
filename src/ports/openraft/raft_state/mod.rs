@@ -588,12 +588,14 @@ impl RaftState
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, *self == *old(self), r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.data.leader_id, r.last_log_id == self.log_ids.last_spec(),
             forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-6] a new leader's voters match nothing
             self.log_ids.last_spec() is Some ==> crate::ports::openraft::coupling::read::noop_new(*self, r.noop_log_id),   // [O4-7] the blank entry
+            r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7] the read clock counts the same voters
             forall|q: InstantOf, x: u64| #[trigger] r.clock_progress.at_least(Some(q)).contains(x) ==> x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id),   // [O4-7] a new clock: only the leader own
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let em = self.membership_state.effective().membership();
 
         let last_leader_log_ids = self.log_ids.by_last_leader();
+        proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); }   // [O4-7]
 
         Leader::new(
             self.vote_ref().to_committed(),

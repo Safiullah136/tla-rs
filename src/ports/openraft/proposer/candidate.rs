@@ -164,6 +164,7 @@ where
         requires !self.vote.committed_spec(), match self.last_log_id { None => true, Some(l) => <crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
         ensures r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.leader_id, r.last_log_id == self.last_log_id,
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == self.quorum_set,   // [O4-3]
+            crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7]
             forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,
             // [O4-7] the blank entry: the last log id when it is the vote's, else past it
             r.noop_log_id.leader_id == self.vote.leader_id,

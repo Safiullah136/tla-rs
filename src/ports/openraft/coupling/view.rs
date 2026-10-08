@@ -755,7 +755,9 @@ impl RaftState {
         &&& g.next_ctx_g@ >= 1
         &&& forall|j: int| #![trigger g.reads_g@[j]] 0 <= j < g.reads_g@.len() ==> 1 <= g.reads_g@[j].ctx < g.next_ctx_g@
                 && g.reads_g@[j].acks.contains(self.gc().my_id) && g.rkeys_g@.contains_key(g.reads_g@[j].ctx)   // [O4-7] the leader's own acknowledgement, the key
-        &&& forall|a: int, b: int| #![trigger g.reads_g@[a], g.reads_g@[b]] 0 <= a < b < g.reads_g@.len() ==> g.reads_g@[a].ctx < g.reads_g@[b].ctx   // [O4-7] queue order
+                && !g.reads_g@[j].has_origin   // [O4-7] a local read
+        &&& forall|a: int, b: int| #![trigger g.reads_g@[a], g.reads_g@[b]] 0 <= a < b < g.reads_g@.len() ==> g.reads_g@[a].ctx < g.reads_g@[b].ctx
+                && !ilt(g.rkeys_g@[g.reads_g@[b].ctx], g.rkeys_g@[g.reads_g@[a].ctx])   // [O4-7] queue order: contexts ascend, keys do not descend
         &&& forall|x: int| #![trigger g.served_g@.contains(x)] g.served_g@.contains(x) ==> 1 <= x < g.next_ctx_g@
     }
 
@@ -1106,6 +1108,7 @@ impl Engine {
         &&& self.candidate is Some ==> qs_static(self.candidate.unwrap().progress.quorum_set, self.state.universe())
                 && self.candidate.unwrap().quorum_set == self.candidate.unwrap().progress.quorum_set
         &&& self.leader is Some ==> qs_static(self.leader.unwrap().progress.quorum_set, self.state.universe())
+        &&& self.leader is Some ==> self.leader.unwrap().clock_progress.quorum_set == self.leader.unwrap().progress.quorum_set   // [O4-7] the read clock counts the same voters
     }
 
     /// [O4-Q] V1: the candidate's tally is in the spec's: its own vote, and every voter its progress marks granted

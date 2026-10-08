@@ -103,6 +103,7 @@ where
     pub(crate) open spec fn wf(&self) -> bool {
         self.progress.wf() && self.clock_progress.wf()
             && self.progress.inv()   // [O4-3] the replication progress's quorum invariant (O4-Q)
+            && self.clock_progress.inv()   // [O4-7] the read clock's quorum invariant (O4-Q)
     }
 
     // leader_id: Copy is feature gated
@@ -116,6 +117,7 @@ where
     ) -> (r: Self)
         requires match last_leader_log_ids { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id), &l.committed_leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
         ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == quorum_set,   // [O4-3]
+            crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7] the read clock counts the same voters
             forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-3] a new leader's voters match nothing
             r.transfer_to is None, r.committed_vote == vote, r.wf(), r.last_log_id == (match last_leader_log_ids { None => None, Some(l) => Some(crate::ports::openraft::log_id::LogId { leader_id: l.committed_leader_id, index: l.last }) }),
             // [O4-7] the blank entry: the vote's, the first of this leader's run, else past the last id
@@ -177,6 +179,7 @@ where
             assert(vstd::laws_cmp::obeys_cmp::<u64>());
             assert forall|j: int| 0 <= j < clock_progress.voter_count implies (#[trigger] clock_progress.entries@[j]).val is None by {}
             crate::ports::openraft::coupling::read::lemma_clock_none(clock_progress);
+            crate::ports::openraft::coupling::quorum::lemma_vp_facts_instant();   // [O4-7] the read clock is sound
         }
         let leader_node_id = vote.to_leader_node_id();
         proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }
@@ -263,11 +266,12 @@ where
         requires exists|i: int| 0 <= i < self.clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[i]) == *target,
         ensures self.progress == old(self).progress, self.committed_vote == old(self).committed_vote, self.last_log_id == old(self).last_log_id, self.noop_log_id == old(self).noop_log_id, self.transfer_to == old(self).transfer_to,
             old(self).wf() ==> self.wf(),   // [O4-7] only the clock progress moves
+            self.clock_progress.quorum_set == old(self).clock_progress.quorum_set,   // [O4-7]
             // [O4-7] the voters whose clock is at least `q` gain at most this leader and the target, when `sending_time` is
             old(self).clock_progress.wf() ==> forall|q: Option<InstantOf>, x: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| #[trigger] self.clock_progress.at_least(q).contains(x) ==>
                 old(self).clock_progress.at_least(q).contains(x) || ((x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.committed_vote.leader_id) || x == *target) && crate::ports::openraft::coupling::quorum::p_ge(Some(sending_time), q)),
     {
-        proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }
+        proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); crate::ports::openraft::coupling::quorum::lemma_vp_facts_instant(); }
         let leader_node_id = self.committed_vote.to_leader_node_id();
         self.clock_progress.increase_to(&leader_node_id, Some(sending_time));
 
@@ -279,7 +283,9 @@ where
     }
 
     /// Get the last timestamp acknowledged by a quorum.
-    pub(crate) fn last_quorum_acked_time(&self) -> Option<InstantOf> {
+    pub(crate) fn last_quorum_acked_time(&self) -> (r: Option<InstantOf>)
+        ensures r == self.clock_progress.quorum_accepted,   // [O4-7]
+    {
         *self.clock_progress.quorum_accepted()
     }
 

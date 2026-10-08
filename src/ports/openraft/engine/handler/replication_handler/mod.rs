@@ -163,6 +163,7 @@ impl<'x> ReplicationHandler<'x>
         }
 
         {
+            proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_instant(); }   // [O4-7] the read clock stays sound
             let old_progress = leader.clock_progress.clone();
 
             leader.clock_progress = (old_progress.upgrade_quorum_set(
@@ -187,7 +188,7 @@ impl<'x> ReplicationHandler<'x>
     )
         requires old(leader).wf(),
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress == old(leader).progress, leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.noop_log_id == old(leader).noop_log_id, *state == *old(state), *config == *old(config), *output == *old(output),   // [O4-7] only the clocks move
-            leader.transfer_to == old(leader).transfer_to, old(leader).clock_progress.wf() ==> forall|q: Option<InstantOf>, x: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| #[trigger] leader.clock_progress.at_least(q).contains(x) ==>
+            leader.transfer_to == old(leader).transfer_to, leader.clock_progress.quorum_set == old(leader).clock_progress.quorum_set, old(leader).clock_progress.wf() ==> forall|q: Option<InstantOf>, x: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| #[trigger] leader.clock_progress.at_least(q).contains(x) ==>
                 old(leader).clock_progress.at_least(q).contains(x) || ((x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&leader.committed_vote.leader_id) || x == target) && crate::ports::openraft::coupling::quorum::p_ge(Some(sending_time), q)),   // [O4-7]
     {
         // clock_progress and progress has the same structure but clock_progress does not store stream_id.

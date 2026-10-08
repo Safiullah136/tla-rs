@@ -685,6 +685,20 @@ pub proof fn lemma_instant_order(a: HostInstant, b: HostInstant, c: HostInstant)
 {
 }
 
+/// [O4-7] The host clock's equality is structural (trusted: `HostInstant` derives `PartialEq` over `std::time::Instant`,
+/// whose equality is the derived one).
+impl vstd::std_specs::cmp::PartialEqSpecImpl for HostInstant {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &HostInstant) -> bool { *self == *other }
+}
+
+/// [O4-7] The clock values' equality is structural.
+pub proof fn lemma_eq_structural_instant()
+    ensures eq_is_structural::<HostInstant>(), eq_is_structural::<Option<HostInstant>>(),
+{
+    assert forall|a: Option<HostInstant>, b: Option<HostInstant>| #[trigger] <Option<HostInstant> as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&a, &b) == (a == b) by {}
+}
+
 /// The host clock's clone is the identity (trusted: `Instant: Copy`).
 pub assume_specification[ <HostInstant as Clone>::clone ](a: &HostInstant) -> (r: HostInstant)
     ensures r == *a;

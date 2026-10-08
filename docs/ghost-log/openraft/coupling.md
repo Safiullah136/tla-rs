@@ -404,11 +404,16 @@ acknowledgers are a quorum.
   acknowledgement. A new read's key is past no voter's clock (K row 48). Each pending read carries the leader's own
   acknowledgement and a key (`ctx_ok`, `rkeys_g`: context to key), and contexts ascend in queue order, so a context
   names one position.
-- *Answers.* `drain_satisfied(q)` answers the reads keyed below `q`: `LReadAnswer` at the newest of them. The quorum
-  is read off the clock: a node whose clock is at least `q` acknowledged an RPC sent after every read keyed below
-  `q`, so (by the probes and echoes) it is in each such read's acknowledgers. The invariant gains that clause (a
-  node's clock above a read's key puts the node in the read's acknowledgers) and the clock progress's quorum
-  soundness (O4-Q's `VecProgress` invariant, for the clock).
+- *Answers.* `drain_satisfied(q)` answers the queued reads keyed below `q`, the clock's quorum value (K row 50: the
+  host's queue answers exactly those). The coupling records `LReadAnswer` at the last pending read keyed below `q`
+  (`last_below`), which answers it and every earlier one: keys do not descend in queue order (K row 48 at each push),
+  so these are the reads keyed below `q`. Its quorum (`lemma_clock_quorum`): the clock vector is sound (O4-Q's
+  invariant, now in `Leader::wf` for the clock too), so the voters whose clock is at least `q` are a quorum of the
+  leader's membership; the clock counts the progress vector's voters (`static_ok`), one of whose configurations is
+  the universe; each of those voters acknowledged the read (`clock_ok`). The reads are local (no origin), so nothing
+  is sent. A single voter answers at once (B row 51: the universe is this node). Expired reads (`drain_expired`) and
+  a lost leadership (`drain_all_with_error`, `fail_pending_reads`) touch only the carrier's queue: stutters; their
+  ghost reads stay pending, as the spec allows.
 
 **The read index.** S7's `read_index_ok` asks for a position at or above the commit holding an entry of the
 leader's term. The read log id is `max(noop, committed)`, so the invariant tracks the leader's blank entry
@@ -964,6 +969,17 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   `LReadRecvAck` at the carrier's `HeartbeatProgress` (K row 49); `ghost_read_request` takes the key (K row 48, now a
   formula: `Engine::k48`). 954 verified.
 
+- **O4-7 reads, step R4: the answers (2026-10-08).** The clock vector's quorum invariant joins `Leader::wf`
+  (`increase_to` keeps it, via `lemma_set_progress` and the existing `lemma_inv_frame`; `Leader::new` and
+  `rebuild_progresses` establish it from `lemma_vp_facts_instant`). New trusted std spec: `HostInstant`'s equality is
+  structural (it derives `PartialEq` over `std::time::Instant`). `static_ok` gains "the clock's quorum set is the
+  progress vector's" (`Leader::new`, `into_leader`, `establish`, `new_leader` state it; `increase_to` and the clock
+  updates keep the quorum set). `ctx_ok` gains local reads and non-descending keys (K row 48 now also bounds the
+  earlier keys). `coupling/read.rs`: `lemma_clock_quorum`, `ghost_read_answer` (`LReadAnswer`, retiring the
+  answered contexts), `lemma_self_quorum`. The carrier records the answers after `drain_satisfied` (K row 50) and on
+  the single-voter path (B row 51). 961 verified. The read path is coupled end to end: request, probes, echoes,
+  acknowledgements, answers.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -1019,6 +1035,9 @@ requires it. O4 ends with none.
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
 | K row 36 (O4-7 extension) | the request's ghost read context (the carrier's argument `x`) is 0, or the context of a read pending at the sender, at the request's vote, when it sent the request (so the sender's eager sends recorded the request's heartbeat component with it) | carrier `handle_append_entries_request` |
 | K row 48 | reads are ReadIndex (`max_quorum_ack_age == 0`; a lease read, a positive age, is outside the gate) and the clock is monotone: no acknowledgement the leader recorded lies after `now`, so the lease path (`now < acked + age`) is not taken, and a new read's key (`now - 0`) is past no voter's clock (`Engine::k48`) | carrier `handle_get_linearizer` (the lease path; the request on the single-voter path and at the queue push) |
+| K row 50 | the pending-read queue (host code, `core/linearizable_read`): `drain_satisfied(q)` answers exactly the queued reads keyed below `q`, each with the read log id it was queued with; `drain_expired` and `drain_all_with_error` answer none with success | carrier `process_pending_reads` |
+| B row 51 | a single voter (`is_self_quorum`: the clock's one voter is this leader) means the universe is this node (static voters; provable from the voter set's relation to the membership, not stated yet) | carrier `handle_get_linearizer`, the single-voter path |
+| trusted std spec | `HostInstant`'s equality is structural (derived `PartialEq` over `std::time::Instant`) | `shims/verus_glue.rs`; the read clock's quorum invariant |
 | K row 49 | a `HeartbeatProgress(target, T)` that moves the leader's clock: `target` is another node of the universe and answered, at this leader's vote, the RPC this leader sent at `T`, whose read context was that of the last read queued before `T` (so its echo is the follower's `LFollowerHeartbeat` reply). F-O3 breaks it: a pipelined stream credits an answer with a later request's sending time (`findings.md`) | carrier `handle_notification` (`HeartbeatProgress`), `ghost_read_ack` |
 | ~~O3 B row (read path)~~ | ~~a committed id past the leader's blank entry is the leader's own~~ | proved in O4-7 R1 (`lemma_committed_above_noop`); removed from `handle_get_linearizer`'s `requires` |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |

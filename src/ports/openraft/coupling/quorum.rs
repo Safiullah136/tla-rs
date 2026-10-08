@@ -701,6 +701,33 @@ pub proof fn lemma_vp_facts_log_id()
     assert forall|a: &u64, b: u64| #[trigger] call_ensures(<u64 as Clone>::clone, (a,), b) implies b == *a by {}
 }
 
+/// [O4-7] The order facts of the leader's read clock (`Option<HostInstant>` values, `u64` ids).
+pub proof fn lemma_vp_facts_instant()
+    ensures
+        total_order::<Option<crate::ports::openraft::shims::host_runtime::HostInstant>>(),
+        crate::ports::openraft::shims::verus_glue::cmp_agrees::<Option<crate::ports::openraft::shims::host_runtime::HostInstant>>(),
+        default_bottom::<Option<crate::ports::openraft::shims::host_runtime::HostInstant>>(),
+        crate::ports::openraft::shims::verus_glue::clone_is_identity::<u64>(),
+        crate::ports::openraft::shims::verus_glue::clone_is_identity::<Option<crate::ports::openraft::shims::host_runtime::HostInstant>>(),
+        crate::ports::openraft::shims::verus_glue::eq_is_structural::<Option<crate::ports::openraft::shims::host_runtime::HostInstant>>(),
+        crate::ports::openraft::shims::verus_glue::eq_is_structural::<u64>(),
+{
+    crate::ports::openraft::shims::verus_glue::lemma_total_order_instant();
+    crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_instant();
+    crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant();
+    crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64();
+    crate::ports::openraft::shims::verus_glue::lemma_eq_structural_instant();
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    assert forall|d: Option<crate::ports::openraft::shims::host_runtime::HostInstant>| #[trigger] call_ensures(<Option<crate::ports::openraft::shims::host_runtime::HostInstant> as Default>::default, (), d)
+        implies forall|p: Option<crate::ports::openraft::shims::host_runtime::HostInstant>| #[trigger] p_ge(p, d) by {
+        assert(d is None);
+        assert forall|p: Option<crate::ports::openraft::shims::host_runtime::HostInstant>| #[trigger] p_ge(p, d) by {
+            if let Some(x) = p { crate::ports::openraft::shims::verus_glue::lemma_instant_order(x, x, x); }
+        }
+    }
+    assert forall|a: &u64, b: u64| #[trigger] call_ensures(<u64 as Clone>::clone, (a,), b) implies b == *a by {}
+}
+
 /// Every element of `s2` is one of `s1`'s. (The inner existential is wrapped in `contains`: a quantified
 /// postcondition whose inner `exists` mentions the outer variable is not matched by the same assertion, the outer
 /// trigger term never being ground in the negated goal.)

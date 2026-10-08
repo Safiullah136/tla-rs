@@ -39,6 +39,7 @@ impl<'x> EstablishHandler<'x>
             *old(leader) is None ==> r,   // [O4]
             r ==> ((*leader) matches Some(l) && (*l).wf() && (*l).transfer_to is None && (*l).committed_vote.leader_id == candidate.vote.leader_id && (*l).last_log_id == candidate.last_log_id
                 && (*l).progress.quorum_set == candidate.quorum_set
+                && (*l).clock_progress.quorum_set == (*l).progress.quorum_set   // [O4-7]
                 && (forall|j: int| 0 <= j < (*l).progress.voter_count ==> (#[trigger] (*l).progress.entries@[j]).matching is None)   // [O4-3] its voters match nothing
                 && (*l).noop_log_id.leader_id == candidate.vote.leader_id   // [O4-7] the blank entry
                 && match candidate.last_log_id { None => (*l).noop_log_id.index == 0, Some(x) => if x.leader_id == candidate.vote.leader_id { (*l).noop_log_id == x } else { (*l).noop_log_id.index == crate::ports::openraft::shims::verus_glue::succ_spec(x.index) } }),

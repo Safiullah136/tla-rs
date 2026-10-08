@@ -660,15 +660,16 @@ where
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>(),
         ensures
             r is None ==> forall|i: int| 0 <= i < old(self).entries.len() ==> #[trigger] old(self).entries[i].id_spec() != *id,
-            self.voter_count == old(self).voter_count, self.entries.len() == old(self).entries.len(),
+            self.voter_count == old(self).voter_count, self.entries.len() == old(self).entries.len(), self.quorum_set == old(self).quorum_set,
             // [O4-7] a voter at least `q` after the increase was one before, or is `id`, at least `q` at `value`
             old(self).wf() ==> forall|q: Entry::Progress, x: Entry::Id| #[trigger] self.at_least(q).contains(x) ==>
                 old(self).at_least(q).contains(x) || (x == *id && crate::ports::openraft::coupling::quorum::p_ge(value, q)),
+            (old(self).inv() && crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Progress>()) ==> self.inv(),   // [O4-7] the quorum invariant kept (the read clock)
     {
         // [O2, T3] `update_progress_with(id, |x| if value > *x { *x = value })` written out
         self.count_update();
         let ghost s0 = *self;   // [O4-7]
-        proof { crate::ports::openraft::coupling::quorum::lemma_at_least_frame(*old(self), s0); }   // [O4-7]
+        proof { crate::ports::openraft::coupling::quorum::lemma_at_least_frame(*old(self), s0); if old(self).inv() { crate::ports::openraft::coupling::quorum::lemma_inv_frame(*old(self), s0, -1, old(self).quorum_accepted); } }   // [O4-7]
         let index = self.index(id)?;
         let prev_progress = self.entries[index].progress().clone();
         if value > *self.entries[index].progress() {
@@ -676,6 +677,7 @@ where
         }
         let ghost s1 = *self;   // [O4-7]
         proof {   // [O4-7] only the entry at `index` may have moved, to `value`
+            if old(self).wf() { crate::ports::openraft::coupling::quorum::lemma_set_progress(s0, s1, index as int); }
             if s1.entries@ == s0.entries@ { crate::ports::openraft::coupling::quorum::lemma_at_least_frame(s1, s0); } else if old(self).wf() { crate::ports::openraft::coupling::quorum::lemma_set_progress_at(s0, s1, index as int); }
         }
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].id() == id);
@@ -697,7 +699,9 @@ where
     ///
     /// In Raft, this is the replication progress reached by enough voters to be
     /// considered committed once the term-specific commit rule also allows it.
-    pub fn quorum_accepted(&self) -> &Entry::Progress {
+    pub fn quorum_accepted(&self) -> (r: &Entry::Progress)
+        ensures *r == self.quorum_accepted,   // [O4-7]
+    {
         &self.quorum_accepted
     }
 

@@ -338,6 +338,7 @@ impl Engine {
             e.leader matches Some(l) && l.progress.inv()
                 && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
                 && qs_static(l.progress.quorum_set, e.state.universe())
+                && l.clock_progress.quorum_set == l.progress.quorum_set   // [O4-7]
                 && crate::ports::openraft::coupling::read::noop_new(pre.state, l.noop_log_id)   // [O4-7]
                 && (forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| #[trigger] l.clock_progress.at_least(Some(q)).contains(x)
                     ==> x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&pre.state.vote.data.leader_id)),   // [O4-7] a new clock
@@ -381,6 +382,7 @@ pub open spec fn blank_ext(st0: RaftState, st1: RaftState) -> bool {
 pub open spec fn fresh_lead(st0: RaftState, st1: RaftState, leader: Option<Box<crate::ports::openraft::proposer::Leader<crate::ports::openraft::proposer::LeaderQuorumSet>>>) -> bool {
     &&& leader matches Some(l) && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
             && qs_static(l.progress.quorum_set, st1.universe())
+            && l.clock_progress.quorum_set == l.progress.quorum_set   // [O4-7]
     &&& st1.gs == st0.gs
     &&& st1.vote == st0.vote
     &&& st1.snapshot_meta == st0.snapshot_meta && st1.purge_upto == st0.purge_upto   // [O4-5]
