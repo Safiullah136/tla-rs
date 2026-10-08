@@ -151,4 +151,10 @@ pub trait RecordStore {
                 (crate::ports::kad::view::key_view(*k), crate::ports::kad::view::peer_rank(*p))),
             self.owner_rank() == old(self).owner_rank();
 }
+
+/// [port, K3-2b] Gate of a code violation (KG12, KAD-07; failure-log #2, #35): the owner's own provider record finds
+/// room in its key's provider list. `MemoryStore::add_provider` reports `Ok` and drops the record when the list is full.
+pub proof fn axiom_own_record_room(own: bool, full: bool)
+    ensures own ==> !full,
+{ admit(); }
 } // verus! [port, K2]

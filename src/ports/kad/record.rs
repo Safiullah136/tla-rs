@@ -47,6 +47,17 @@ verus! { // [port, K2] the record types are visible to the verifier
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Key(Bytes);
 
+/// [port, K3-2b] Trusted (as `PeerId`'s `axiom_peer_id_key_model`): `Key`'s derived `Eq` and `Hash` are those of its
+/// bytes, so it obeys vstd's key model for hash maps; keys with the same spec key are the same key (KG1 with the
+/// bytes being the key).
+pub broadcast proof fn axiom_key_key_model()
+    ensures #[trigger] vstd::std_specs::hash::obeys_key_model::<Key>(),
+{ admit(); }
+
+pub broadcast proof fn axiom_key_view_injective(a: Key, b: Key)
+    ensures #[trigger] crate::ports::kad::view::key_view(a) == #[trigger] crate::ports::kad::view::key_view(b) ==> a == b,
+{ admit(); }
+
 impl Clone for Key { // [port, K3, T9-derive]
     #[verifier::external_body]
     fn clone(&self) -> (r: Self)
@@ -179,7 +190,9 @@ pub open spec fn expired_at(expires: Option<Instant>, now: Instant) -> bool {
 /// Note: Two [`ProviderRecord`]s as well as their corresponding hashes are
 /// equal iff their `key` and `provider` fields are equal. See the [`Hash`] and
 /// [`PartialEq`] implementations.
-#[derive(Clone, Debug)]
+// [port, K3-2b, T9-derive] `#[derive(Clone)]` -> the same field-wise clone, written out below with the contract that
+// it copies the record
+#[derive(Debug)]
 pub struct ProviderRecord {
     /// The key whose value is provided by the provider.
     pub key: Key,
@@ -191,6 +204,17 @@ pub struct ProviderRecord {
     pub addresses: Vec<Multiaddr>,
 }
 } // verus! [port, K2]
+
+verus! { // [port, K3-2b, T9-derive]
+impl Clone for ProviderRecord {
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        ProviderRecord { key: self.key.clone(), provider: self.provider, expires: self.expires, addresses: self.addresses.clone() }
+    }
+}
+} // verus! [port, K3-2b]
 
 impl Hash for ProviderRecord {
     fn hash<H: Hasher>(&self, state: &mut H) {
