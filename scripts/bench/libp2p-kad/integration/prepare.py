@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Build the pinned upstream crate or its auditable private correctness fork.
 
+[K5] --fork DIR builds the witness crate from DIR's kad crate instead (DIR a rust-libp2p tree made by
+fork/make_fork.sh, whose kad crate is the verified port), into target/integration-port.
+
 All generated copies stay under target/. Access-only adapters are appended;
 --corrected additionally applies the tracked private-fork patch before adapters.
 """
@@ -15,7 +18,10 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 UPSTREAM = ROOT / "third_party/rust-libp2p"
-OUT = HERE.parent / ("target/integration-fixed" if "--corrected" in sys.argv else "target/integration")
+FORK = Path(sys.argv[sys.argv.index("--fork") + 1]).resolve() if "--fork" in sys.argv else None
+if FORK:
+    UPSTREAM = FORK
+OUT = HERE.parent / ("target/integration-port" if FORK else "target/integration-fixed" if "--corrected" in sys.argv else "target/integration")
 
 
 def value(obj):
@@ -25,14 +31,17 @@ def value(obj):
 
 
 def main():
-    if sys.argv[1:] not in ([], ["--corrected"]):
-        raise SystemExit("usage: prepare.py [--corrected]")
-    corrected = bool(sys.argv[1:])
+    if sys.argv[1:] not in ([], ["--corrected"]) and not (len(sys.argv) == 3 and sys.argv[1] == "--fork"):
+        raise SystemExit("usage: prepare.py [--corrected | --fork DIR]")
+    corrected = sys.argv[1:] == ["--corrected"]
     lock = dict(line.split("=", 1) for line in (ROOT / "third_party/libp2p-kad.lock").read_text().splitlines())
-    head = subprocess.check_output(["git", "-C", str(UPSTREAM), "rev-parse", "HEAD"], text=True).strip()
-    if head != lock["commit"]:
-        raise SystemExit("upstream revision differs from pin")
-    subprocess.run(["git", "-C", str(UPSTREAM), "diff", "--exit-code", head, "--"], check=True)
+    if FORK:
+        head = "fork:" + str(FORK)  # [K5] a generated tree, not a checkout
+    else:
+        head = subprocess.check_output(["git", "-C", str(UPSTREAM), "rev-parse", "HEAD"], text=True).strip()
+        if head != lock["commit"]:
+            raise SystemExit("upstream revision differs from pin")
+        subprocess.run(["git", "-C", str(UPSTREAM), "diff", "--exit-code", head, "--"], check=True)
     src = UPSTREAM / "protocols/kad/src"
     OUT.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, OUT / "src", dirs_exist_ok=True)
@@ -69,7 +78,7 @@ def main():
     manifest += '\n\n[patch.crates-io]\nlibp2p-identity = { path = ' + value(str(UPSTREAM / "identity")) + ' }\n'
     (OUT / "Cargo.toml").write_text(manifest)
     dependency_lock = HERE / "Cargo.lock"
-    if dependency_lock.exists():
+    if dependency_lock.exists() and not FORK:
         shutil.copyfile(dependency_lock, OUT / "Cargo.lock")
     with (OUT / "src/handler.rs").open("a") as file:
         file.write('\n// Access-only adapter; upstream process_kad_response is unchanged.\n'
@@ -87,8 +96,12 @@ def main():
         ("query/peers/fixed.rs", "fixed_source.rs"),
         ("query/peers/closest/disjoint.rs", "disjoint_source.rs"),
     ]:
+        text = (HERE / adapter).read_text()
+        if FORK and adapter == "fixed_source.rs":
+            # [K5] the port's `FixedPeersIter` carries a ghost field (zero-sized under plain cargo)
+            text = text.replace("            iter: iter.iter.clone(),\n", "            iter: iter.iter.clone(),\n            gmembers: vstd::prelude::Ghost::assume_new(),\n", 1)
         with (OUT / "src" / source).open("a") as file:
-            file.write("\n" + (HERE / adapter).read_text())
+            file.write("\n" + text)
     with (OUT / "src/query/peers/closest.rs").open("a") as file:
         file.write("\n" + (HERE / "lifecycle_upstream.rs").read_text())
     with (OUT / "src/query.rs").open("a") as file:

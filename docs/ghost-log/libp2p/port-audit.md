@@ -378,5 +378,7 @@ the fork exactly as on the original, 73 unit tests (the original's, carried in t
 `behaviour/test.rs`'s 20 swarm-level tests) and `tests/client_mode.rs`'s 4, in the same time (42.2 s vs 42.4 s,
 dominated by the tests' timers). The K2 and K3 witnesses (KAD-04 case D, KAD-11 to KAD-18;
 `scripts/bench/libp2p-kad/fork/witnesses.sh`) print the same lines on the fork as on the original: the verified code is
-the code the findings are about.
+the code the findings are about. The first cut's witnesses (KAD-01 to KAD-10) build on the port too
+(`integration/prepare.py --fork DIR`; one adapter's struct literal gains the port's ghost field `gmembers`, zero-sized
+under `cargo`) and print the same 82 lines as on the original: all 18 findings reproduce on the verified code.
 
