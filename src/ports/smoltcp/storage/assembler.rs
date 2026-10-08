@@ -298,7 +298,7 @@ impl Assembler {
         proof { // [N2] no data at the front means none at all (the data contigs are a prefix)
             reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5);
             if self.contigs[0].data_size != 0 { assert(self.spec_has(self.spec_lo(0))); }
-            else { assert forall|i: int| 0 <= i < ASSEMBLER_MAX_SEGMENT_COUNT implies self.contigs[i].data_size == 0
+            else { assert forall|i: int| 0 <= i < ASSEMBLER_MAX_SEGMENT_COUNT implies #[trigger] self.contigs[i].data_size == 0
                 && self.contigs[i].hole_size == 0 by { if self.contigs[i].data_size != 0 { assert(self.contigs[0].data_size != 0); } } }
         }
         !self.front().has_data()
@@ -325,7 +325,7 @@ impl Assembler {
             if !self.contigs[i].has_data() {
                 proof { // [N2] contig `i` is past the data, and so is every later one: all empty
                     assert forall|j: int| i <= j < ASSEMBLER_MAX_SEGMENT_COUNT implies
-                        old(self).contigs[j].data_size == 0 && old(self).contigs[j].hole_size == 0 by {
+                        #[trigger] old(self).contigs[j].data_size == 0 && old(self).contigs[j].hole_size == 0 by {
                         if old(self).contigs[j].data_size != 0 { assert(old(self).contigs[i as int].data_size != 0); }
                     }
                 }
