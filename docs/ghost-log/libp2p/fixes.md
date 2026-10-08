@@ -52,7 +52,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 
 | Finding | Commit | Code change | Proof delta | Evidence |
 |---|---|---|---|---|
-| KAD-10 (KG38) | (this commit) | `disjoint.rs` `on_failure` / `on_success`: `if updated { record }` -> record if the cache still says `Waiting` (2 sites); a regression test | `axiom_owner_waits` deleted; the iterator's invariant `outcomes_ok` proves what the axiom assumed; a ghost set `glearned` keeps the union view equal to the spec's after a reply nobody takes; `takes` in the `Query` contracts | [fix-kad10.txt](evidence/fix-kad10.txt) |
+| KAD-10 (KG38) | 41ee2d8a | `disjoint.rs` `on_failure` / `on_success`: `if updated { record }` -> record if the cache still says `Waiting` (2 sites); a regression test | `axiom_owner_waits` deleted; the iterator's invariant `outcomes_ok` proves what the axiom assumed; a ghost set `glearned` keeps the union view equal to the spec's after a reply nobody takes; `takes` in the `Query` contracts | [fix-kad10.txt](evidence/fix-kad10.txt) |
+| KAD-06 (KG13) | (this commit) | `behaviour.rs` `record_received`: the stored deadline is the earlier of the received one and the local TTL's, `None` meaning "no deadline" (1 site); a regression test | the gate `record_ttl is Some` deleted (from `inv`, four `requires`, `with_config`'s `Config::kg13`); `lemma_publish_guard` admits a record stored with no deadline; no new lemma | [fix-kad06.txt](evidence/fix-kad06.txt) |
 
 ## 4. How each fix was made
 
@@ -111,5 +112,55 @@ Result: 746 items, 0 errors, no automatically chosen triggers. The KG38 row is g
   finishes at once.
 - Upstream's suite passes with the test (74 + 4).
 - O-K1's workload: no 10 s stall in 20 runs (upstream: 10 stalls in 7 of 10 runs).
-- The lifecycle differential is unchanged, as expected: its traces never reach a peer whose outcome no path took,
-  and the callbacks return what upstream returns.
+- The finding's witness, the disjoint lifecycle traces (`fork/lifecycle_diff_fixes.py`): 134 traces are equal to the
+  original's. 609 differ, and in each the first difference is the fix itself: a callback for a peer whose owning
+  path has finished records the outcome (`S` or `F`) where the original leaves `W`. Everything else in those
+  traces agrees up to that point, and the callbacks return what upstream returns. The other five trace families are
+  equal (3,045 traces).
+- The first cut's witnesses (the default run, `--records`, `--routing`; `fork/witnesses_first_cut.sh`) print the same
+  lines as on upstream.
+
+### KAD-06 (KG13): a received deadline dropped when no local TTL is set
+
+**The bug.** When a node stores a record it received, the deadline should be the earlier of two: the deadline the
+record carries and the node's own TTL (`record_ttl`). Upstream computes it as
+`record.expires.or(expiration).min(expiration)`. `Option`'s order puts `None` before every `Some`, so `min` treats
+`None` as the earliest deadline, not as "no deadline". With `record_ttl = None` (documented: "records never
+expire"), `expiration` is `None` and every received record is stored as "never expires", even one that carries a
+deadline. The comment right above the line says the opposite: "Only if neither TTL is set is the record stored
+forever."
+
+**The code** (`behaviour.rs`, `record_received`):
+
+```rust
+// before: record.expires = record.expires.or(expiration).min(expiration);
+// after:
+record.expires = match (record.expires, expiration) {
+    (Some(a), Some(b)) => Some(if a <= b { a } else { b }),
+    (a, None) => a,
+    (None, b) => b,
+};
+```
+
+When both deadlines are set, or only the local one, the result is upstream's. It differs only when the node has no
+local TTL and the record carries a deadline: the deadline is kept.
+
+**The proof.** The gate excluded `record_ttl = None` everywhere: the behaviour's invariant required
+`record_ttl is Some`, four `requires` repeated it, and `with_config` required `Config::kg13()`. All of it is deleted.
+Without the gate, the spec's `RecvPut` clause (the stored deadline is no later than the received one) holds for
+`record_received` as written, with no new lemma. One lemma needed a wider precondition: `lemma_publish_guard`, which
+checks the node's own `put_record`. With no local TTL, `put_record` stores a record without a deadline, a case the
+gate had excluded; the lemma now admits it, and what it proves (the record is a query's source; it is live when a
+TTL is set) is unchanged. No other proof changed.
+
+Result: 746 items, 0 errors, no automatically chosen triggers. The KG13 row is gone, and `with_config` accepts
+`record_ttl = None`.
+
+**The checks.**
+- A regression test (`received_record_keeps_its_deadline_without_local_ttl`, in the port's behaviour tests): node 0
+  puts a record that expires in an hour to node 1, which has `record_ttl = None`. Node 1 must store it with a
+  deadline. On unmodified upstream the test fails: node 1 stores `expires: None`. On the fixed port it passes.
+- Upstream's suite passes with both regression tests (75 + 4).
+- The finding's witness (`RECORD_INBOUND`, `--records`) now prints `finite=true` where upstream prints
+  `finite=false`. Every other line of the first cut's witnesses is the same as upstream's.
+- The lifecycle differential is the same as after KAD-10: no trace receives a record on a node without a local TTL.

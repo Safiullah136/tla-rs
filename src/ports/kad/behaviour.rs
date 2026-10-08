@@ -284,7 +284,6 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         &&& self.kbuckets.spec_local_key().spec_preimage() == self.local_peer_id
         &&& kbucket::honest_key(self.kbuckets.spec_local_key()) // [K7-1] the local key is the node's hash (bootstrap's target)
         &&& self.store.owner_rank() == self.gid()
-        &&& self.record_ttl is Some // KG13 (KAD-06, failure-log #4)
         &&& table_inv(self.gtab@, self.gtouched@, self.gid(), self.gcfg@)
         &&& query_inv(self.queries, self.gqueries@, self.gcfg@)
         // the live table may be ahead of the logged one by the maintenance the application's walks did (`kbuckets`,
@@ -942,7 +941,8 @@ pub(crate) proof fn lemma_put_phase_fixed(pool: QueryPool, meta: Map<spec::Query
 pub(crate) proof fn lemma_publish_guard(v: snode::Node, rv: spec::Record, d0: Option<nat>, now: nat, ttl: nat)
     requires
         v.store.contains_key(rv.key), v.store[rv.key] == (spec::Record { expires: d0, ..rv }),
-        match d0 { Some(t) => rv.expires == Some(t), None => rv.expires == Some(now + ttl) },
+        match d0 { Some(t) => rv.expires == Some(t), None => rv.expires == Some(now + ttl)
+            || rv.expires is None }, // [fix, KAD-06] without a local TTL, no deadline
     ensures
         snode::query_record_source(v, rv),
         d0 is None && ttl > 0 ==> spec::live(rv.expires, now),
@@ -2785,11 +2785,6 @@ pub open spec fn job_interval_ok(d: Option<Duration>) -> bool {
 }
 
 impl Config {
-    /// [port, K3, KG13] The gate excludes `record_ttl = None`: with it, a received finite deadline is stored
-    /// as "never expires" (KAD-06, failure-log #4).
-    pub closed spec fn kg13(&self) -> bool { self.record_ttl is Some }
-
-
     /// [port, K3, KG16] The gate fixes the replication factor at `K_VALUE` (20): the closer-peers replies have
     /// `K_VALUE` entries whatever the configured factor, contrary to `find_closest_local_peers`' documentation
     /// (failure-log #13).
@@ -3098,7 +3093,6 @@ where
             store.records_view() == Map::<spec::Key, Record>::empty(), // [port, K3] gate: a fresh store (KG11)
             store.providers_view() == Map::<(spec::Key, spec::PeerId), ProviderRecord>::empty(),
             store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
-            config.kg13(), // [port, K3] gate: a local record TTL is configured (KG13, KAD-06)
             config.kg16(), // [port, K3] gate: the replication factor is `K_VALUE` (KG16, failure-log #13)
         ensures r.wf(), r.inv(),
     {
@@ -3290,7 +3284,7 @@ where
             query_inv(old(self).queries, old(self).gqueries@, old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             kbucket::honest_key(old(self).kbuckets.spec_local_key()), // [port, K7-1]
-            old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            old(self).store.owner_rank() == old(self).gid(),
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(old(self).queries, old(self).local_peer_id),
             old(self).jobs_ok(),
@@ -3353,7 +3347,7 @@ where
             query_inv(old(self).queries, old(self).gqueries@, old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             kbucket::honest_key(old(self).kbuckets.spec_local_key()), // [port, K7-1]
-            old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            old(self).store.owner_rank() == old(self).gid(),
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(old(self).queries, old(self).local_peer_id),
             old(self).jobs_ok(),
@@ -3402,7 +3396,7 @@ where
             v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries@), next_query: p0.spec_next_id(), ..old(self).node_view() }),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             kbucket::honest_key(old(self).kbuckets.spec_local_key()), // [port, K7-1]
-            old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            old(self).store.owner_rank() == old(self).gid(),
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(p0, old(self).local_peer_id),
             old(self).jobs_ok(),
@@ -3546,7 +3540,7 @@ where
             v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries@), next_query: p0.spec_next_id(), ..old(self).node_view() }),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             kbucket::honest_key(old(self).kbuckets.spec_local_key()), // [port, K7-1]
-            old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            old(self).store.owner_rank() == old(self).gid(),
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(p0, old(self).local_peer_id),
             old(self).jobs_ok(),
@@ -6936,7 +6930,13 @@ where
         };
         // The smaller TTL prevails. Only if neither TTL is set is the record
         // stored "forever".
-        record.expires = record.expires.or(expiration).min(expiration);
+        // [fix, KAD-06] `record.expires.or(expiration).min(expiration)`: `Option`'s order puts `None` first, so without a
+        // local TTL the received deadline became `None`, "forever". `None` is "no deadline" here: the earlier one wins.
+        record.expires = match (record.expires, expiration) {
+            (Some(a), Some(b)) => Some(if a <= b { a } else { b }),
+            (a, None) => a,
+            (None, b) => b,
+        };
 
         let ghost bj = *self; // [port, K3-7, I]
         if let Some(job) = self.put_record_job.as_mut() {

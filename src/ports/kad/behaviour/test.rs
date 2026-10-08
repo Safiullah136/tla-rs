@@ -1692,3 +1692,48 @@ fn get_closest_peers_should_return_up_to_k_peers() {
         }))
     }
 }
+
+// [fix, KAD-06] a regression test: a node with no local record TTL stores a received record with the deadline the
+// record carries. Before the fix the deadline became `None`, "never expires".
+#[test]
+fn received_record_keeps_its_deadline_without_local_ttl() {
+    let (addr0, mut swarm0) = build_node();
+    let mut cfg = Config::new(PROTOCOL_NAME);
+    cfg.set_record_ttl(None);
+    let (addr1, mut swarm1) = build_node_with_config(cfg);
+    let _ = addr0;
+    swarm0.behaviour_mut().add_address(swarm1.local_peer_id(), addr1);
+
+    let mut record = Record::new(random_multihash(), vec![1, 2, 3]);
+    record.expires = Some(Instant::now() + Duration::from_secs(3600));
+    let key = record.key.clone();
+    let qid = swarm0.behaviour_mut().put_record(record, Quorum::One).unwrap();
+
+    let rt = Runtime::new().unwrap();
+    let mut swarms = vec![swarm0, swarm1];
+    let swarms = rt.block_on(poll_fn(move |ctx| {
+        for swarm in &mut swarms {
+            loop {
+                match swarm.poll_next_unpin(ctx) {
+                    Poll::Ready(Some(SwarmEvent::Behaviour(Event::OutboundQueryProgressed {
+                        id,
+                        result: QueryResult::PutRecord(res),
+                        step: ProgressStep { last: true, .. },
+                        ..
+                    }))) => {
+                        assert_eq!(id, qid);
+                        assert!(res.is_ok(), "the record was stored remotely: {res:?}");
+                        return Poll::Ready(std::mem::take(&mut swarms));
+                    }
+                    // Ignore any other event.
+                    Poll::Ready(Some(_)) => (),
+                    e @ Poll::Ready(_) => panic!("Unexpected return value: {e:?}"),
+                    Poll::Pending => break,
+                }
+            }
+        }
+        Poll::Pending
+    }));
+    let stored = swarms[1].behaviour().store.get(&key).expect("node 1 stored the record").into_owned();
+    assert!(stored.expires.is_some(), "the received record keeps a finite deadline");
+}

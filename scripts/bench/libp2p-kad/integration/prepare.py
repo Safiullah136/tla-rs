@@ -8,7 +8,7 @@ revision or release.
 All generated copies stay under target/. Access-only adapters are appended;
 --corrected additionally applies the tracked private-fork patch before adapters.
 """
-import json
+import os, json
 import hashlib
 from pathlib import Path
 import shutil
@@ -105,6 +105,11 @@ def main():
             # [K7-2] the port's `iter_order` is wrapped (`IterOrderK3`, T3): the adapter copies the wrapped cycle
             text = text.replace("iter.iter_order.clone()", "IterOrderK3(iter.iter_order.0.clone())")
             text = text.replace("IterOrderK3(iter.iter_order.0.clone()).next()", "iter.iter_order.0.clone().next()")
+        if FORK and adapter == "disjoint_source.rs" and "glearned" in (src / "query/peers/closest/disjoint.rs").read_text():
+            # [fixes, KAD-10] the fixed port's disjoint iterator carries a ghost field (zero-sized under plain cargo)
+            text = text.replace("        let result_copy = ClosestDisjointPeersIter {\n            target: iter.target,\n",
+                                "        let result_copy = ClosestDisjointPeersIter {\n            target: iter.target,\n"
+                                "            glearned: vstd::prelude::Ghost::assume_new(),\n", 1)
         with (OUT / "src" / source).open("a") as file:
             file.write("\n" + text)
     with (OUT / "src/query/peers/closest.rs").open("a") as file:
@@ -136,6 +141,34 @@ def main():
                    'pub fn refinement_fixed_trace(line: &str) -> String { query::refinement_fixed_trace(line) }\n'
                    'pub fn refinement_disjoint_trace(line: &str) -> String { query::refinement_disjoint_trace(line) }\n'
                    'pub fn refinement_distances() -> String { refinement_data::distances() }\n')
+    if os.environ.get("KAD_WITNESS_OBSERVE"):
+        # [fixes] a fixed port changes outcomes the witnesses assert (the original's, or the first cut's correction's):
+        # each such assertion prints `OBSERVE file:line` instead of panicking, so every witness line still runs
+        import re
+        lib = OUT / "src/lib.rs"
+        for name in ["rpc.rs", "records_witness.rs"]:
+            (OUT / "src" / ("observe_" + name)).write_text((HERE / name).read_text())
+            text = lib.read_text().replace(value(str(HERE / name)), value(str(OUT / "src" / ("observe_" + name))))
+            lib.write_text(text)
+        for f in (OUT / "src").rglob("*.rs"):
+            lines = f.read_text().split("\n")
+            changed = False
+            for i, l in enumerate(lines):
+                if "REFINEMENT_CORRECTED" in l and ("assert_eq!(" in l or "assert!(" in l):
+                    lines[i] = l.replace("assert_eq!(", "kad_observe_eq!(").replace("assert!(", "kad_observe!(")
+                    changed = True
+            if changed:
+                f.write_text("\n".join(lines))
+        lines = lib.read_text().split("\n")
+        k = 0
+        while k < len(lines) and (lines[k].startswith("#!") or lines[k].startswith("//") or not lines[k].strip()):
+            k += 1  # after the crate's inner attributes and comments, before its first module (textual macro scope)
+        text = ["\n".join(lines[:k]), "\n".join(lines[k:])]
+        macros = ('macro_rules! kad_observe_eq { ($a:expr, $b:expr $(,)?) => { if ($a) != ($b) { '
+                  'println!("OBSERVE {}:{} differs from the witnessed outcome", file!(), line!()); } }; }\n'
+                  'macro_rules! kad_observe { ($c:expr $(,)?) => { if !($c) { '
+                  'println!("OBSERVE {}:{} differs from the witnessed outcome", file!(), line!()); } }; }\n')
+        lib.write_text(text[0] + "\n" + macros + text[1])
     (OUT / "src/main.rs").write_text((HERE / "main.rs").read_text())
     print(f"integration witness source: {head}; corrected={corrected}")
 

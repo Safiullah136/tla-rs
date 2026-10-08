@@ -2,7 +2,8 @@
 """[K5] The first cut's lifecycle differential (lifecycle.py's trace generators) between the witness crate built from
 the original kad crate (target/integration) and from the fork's, the verified port (target/integration-port, made by
 integration/prepare.py --fork): closest, fixed, disjoint, bucket, geometry and expiry traces, each against the
-original (not the corrected source, which the first cut used for the last four). Usage: lifecycle_diff.py"""
+original (not the corrected source, which the first cut used for the last four). Usage: lifecycle_diff.py, after
+`prepare.py --fork DIR` and a `cargo build` in target/integration-port (prepare.py does not build)."""
 import os
 from pathlib import Path
 import subprocess

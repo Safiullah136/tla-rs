@@ -184,6 +184,8 @@ mean the defect is absent.
   otherwise use the earlier deadline. The same witness stores `finite=true`.
   Filtered records remain offered to the application rather than automatically stored.
 - **Verifier confirmation (K3):** the refinement proof of `record_received` fails on `RecvPut`'s `no_later` clause with `record_ttl = None` ([failure-log](failure-log.md) #4); gate KG13.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-08).** The verified port carries the fix, KG13's gate is gone,
+  and a regression test that fails on upstream passes ([fixes.md](fixes.md) §4, [evidence/fix-kad06.txt](evidence/fix-kad06.txt)).
 
 ### KAD-07 — Local provider registration succeeds without retaining publication intent
 
