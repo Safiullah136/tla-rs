@@ -952,6 +952,10 @@ impl ClosestPeersIter {
                     || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
                 && self.cands() == old(self).cands().insert(peer_rank(*peer), spec::Cand::Failed),
             !r ==> self.cands() == old(self).cands(),
+            // [port, K7-2] it fails a peer waited for (or timed out) unless the iterator has finished
+            r == (!old(self).spec_finished() && old(self).cands().contains_key(peer_rank(*peer))
+                && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
+                    || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)),
             self.spec_finished() == old(self).spec_finished(),
             self.spec_target() == old(self).spec_target(), self.spec_num_results() == old(self).spec_num_results(),
     {

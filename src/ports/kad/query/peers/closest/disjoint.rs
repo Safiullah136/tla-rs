@@ -30,8 +30,7 @@ use std::{
 
 use super::*;
 
-verus! { // [port, K3] visible to the verifier, opaque: the disjoint iterator is outside the gate (K7)
-#[verifier::external_body]
+verus! { // [port, K7-2] the disjoint iterator, verified (coupling.md §16)
 /// Wraps around a set of [`ClosestPeersIter`], enforcing a disjoint discovery
 /// path per configured parallelism according to the S/Kademlia paper.
 pub(crate) struct ClosestDisjointPeersIter {
@@ -41,7 +40,9 @@ pub(crate) struct ClosestDisjointPeersIter {
     iters: Vec<ClosestPeersIter>,
     /// Order in which to query the iterators ensuring fairness across
     /// [`ClosestPeersIter::next`] calls.
-    iter_order: Cycle<Map<Range<usize>, fn(usize) -> IteratorIndex>>,
+    // [port, K7-2, T3] `Cycle<Map<Range<usize>, fn(usize) -> IteratorIndex>>` -> the same value in the wrapper
+    // `IterOrderK3` (the verifier does not model the adapters)
+    iter_order: IterOrderK3,
 
     /// Mapping of contacted peers by their [`PeerId`] to [`PeerState`]
     /// containing the corresponding iterator indices as well as the response
@@ -51,7 +52,421 @@ pub(crate) struct ClosestDisjointPeersIter {
     /// for details.
     contacted_peers: HashMap<PeerId, PeerState>,
 }
-} // verus! [port, K3]
+
+/// [port, K7-2, T3] `iter_order`'s value: `(0..n).map(IteratorIndex as fn(usize) -> IteratorIndex).cycle()`. Trusted for
+/// what it states: a position cycling through `0..n`, from 0.
+#[verifier::external_body]
+pub(crate) struct IterOrderK3(Cycle<Map<Range<usize>, fn(usize) -> IteratorIndex>>);
+
+impl IterOrderK3 {
+    pub(crate) uninterp spec fn n(&self) -> nat;
+    pub(crate) uninterp spec fn pos(&self) -> nat;
+
+    #[verifier::external_body]
+    fn new(n: usize) -> (r: Self)
+        ensures r.n() == n, r.pos() == 0,
+    {
+        IterOrderK3((0..n).map(IteratorIndex as fn(usize) -> IteratorIndex).cycle())
+    }
+
+    /// `iter_order.next().expect("Cycle never ends.")` (a cycle over a non-empty range never ends).
+    #[verifier::external_body]
+    fn next_k3(&mut self) -> (r: IteratorIndex)
+        requires old(self).n() > 0,
+        ensures r.0 == old(self).pos(), self.n() == old(self).n(), self.pos() == (old(self).pos() + 1) % old(self).n(),
+    {
+        self.0.next().expect("Cycle never ends.")
+    }
+}
+
+broadcast use { // [port, K7-2] the contacted peers' map: its key model and its hasher
+    crate::ports::kad::shims::libp2p_identity::axiom_peer_id_key_model,
+    vstd::std_specs::hash::axiom_random_state_builds_valid_hashers,
+    crate::ports::raftrs::shims::axiom_key_of,
+};
+
+/// [port, K7-2, T9-call] `peers.clone()` for a vector of keys (`Copy`): the same keys.
+#[verifier::external_body]
+fn keys_clone_k3(peers: &Vec<Key<PeerId>>) -> (r: Vec<Key<PeerId>>)
+    ensures r@ == peers@,
+{
+    peers.clone()
+}
+
+/// [port, K7-2] A path's candidates after the outcome `o` of a request to `x` reached it: changed if the path has not
+/// finished and waits for `x` (the spec's `path_outcome`).
+pub(crate) open spec fn cands_outcome(c: vstd::map::Map<spec::PeerId, spec::Cand>, fin: bool, x: spec::PeerId, o: spec::Cand)
+    -> vstd::map::Map<spec::PeerId, spec::Cand>
+{
+    if !fin && c.contains_key(x) && (c[x] == spec::Cand::Waiting || c[x] == spec::Cand::Unresponsive) { c.insert(x, o) } else { c }
+}
+
+/// [port, K7-2] A response state as the spec's candidate state (the spec's union view of a contacted peer).
+pub(crate) open spec fn resp_cand(r: ResponseState) -> spec::Cand {
+    match r { ResponseState::Waiting => spec::Cand::Waiting, ResponseState::Succeeded => spec::Cand::Succeeded,
+        ResponseState::Failed => spec::Cand::Failed }
+}
+
+impl ClosestDisjointPeersIter {
+    /// [port, K7-2] The iterator's invariant: its paths', one cycle position per path, owners among the paths.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        &&& self.iters@.len() >= 1 && self.iter_order.n() == self.iters@.len() && self.iter_order.pos() < self.iters@.len()
+        &&& forall|i: int| 0 <= i < self.iters@.len() ==> (#[trigger] self.iters@[i]).wf()
+        &&& forall|p: PeerId| #[trigger] self.contacted_peers@.contains_key(p)
+                ==> (self.contacted_peers@[p].initiated_by.0 as int) < self.iters@.len()
+    }
+    /// [port, K7-2] The number of paths, each path, and the contacted peers: owner and outcome.
+    pub(crate) closed spec fn npaths(&self) -> nat { self.iters@.len() }
+    pub(crate) closed spec fn path(&self, i: int) -> ClosestPeersIter { self.iters@[i] }
+    pub(crate) closed spec fn is_contacted(&self, p: PeerId) -> bool { self.contacted_peers@.contains_key(p) }
+    pub(crate) closed spec fn owner_of(&self, p: PeerId) -> nat { self.contacted_peers@[p].initiated_by.0 as nat }
+    pub(crate) closed spec fn cache_of(&self, p: PeerId) -> spec::Cand { resp_cand(self.contacted_peers@[p].response) }
+    pub(crate) closed spec fn spec_target(&self) -> KeyBytes { self.target }
+
+    /// [port, K7-2] Every path finished.
+    pub(crate) open spec fn spec_finished(&self) -> bool {
+        forall|i: int| 0 <= i < self.npaths() ==> #[trigger] self.path(i).spec_finished()
+    }
+
+    /// [port, K7-2, T13-shell] `with_config` after its generic conversions: the known peers collected (`take(K_VALUE)`),
+    /// one closest iterator per unit of parallelism over them; `(0..p).map(|_| ..).collect()` -> the same loop.
+    pub(crate) fn with_config_collected(config: ClosestPeersIterConfig, target: KeyBytes, peers: Vec<Key<PeerId>>) -> (r: Self)
+        requires
+            bounded_dur(config.peer_timeout),
+            forall|j: int| 0 <= j < peers@.len() ==> (#[trigger] peers@[j]).spec_bytes()
+                == kb_of(peer_bytes(peers@[j].spec_preimage())),
+        ensures
+            r.wf(), r.npaths() == config.parallelism.get(), r.spec_target() == target,
+            forall|p: PeerId| !r.is_contacted(p),
+            forall|i: int| 0 <= i < r.npaths() ==> !(#[trigger] r.path(i)).spec_finished() && r.path(i).spec_target() == target
+                && r.path(i).spec_num_results() == config.num_results.get()
+                && (forall|x: spec::PeerId| #[trigger] r.path(i).cands().contains_key(x)
+                    <==> exists|j: int| 0 <= j < peers@.len() && peer_rank((#[trigger] peers@[j]).spec_preimage()) == x)
+                && (forall|x: spec::PeerId| #[trigger] r.path(i).cands().contains_key(x) ==> r.path(i).cands()[x] == spec::Cand::NotContacted),
+    {
+        let mut iters: Vec<ClosestPeersIter> = Vec::new();
+        let n = config.parallelism.get();
+        let mut k: usize = 0;
+        while k < n
+            invariant
+                k <= n, n == config.parallelism.get(), iters@.len() == k,
+                bounded_dur(config.peer_timeout),
+                forall|j: int| 0 <= j < peers@.len() ==> (#[trigger] peers@[j]).spec_bytes()
+                    == kb_of(peer_bytes(peers@[j].spec_preimage())),
+                forall|i: int| 0 <= i < k ==> (#[trigger] iters@[i]).wf() && !iters@[i].spec_finished()
+                    && iters@[i].spec_target() == target && iters@[i].spec_num_results() == config.num_results.get()
+                    && (forall|x: spec::PeerId| #[trigger] iters@[i].cands().contains_key(x)
+                        <==> exists|j: int| 0 <= j < peers@.len() && peer_rank((#[trigger] peers@[j]).spec_preimage()) == x)
+                    && (forall|x: spec::PeerId| #[trigger] iters@[i].cands().contains_key(x) ==> iters@[i].cands()[x] == spec::Cand::NotContacted),
+            decreases n - k,
+        {
+            // [port, K7-2, T9-derive] `config.clone()` -> the derived clone written out; [T9-call] `peers.clone()` -> the forward
+            // `keys_clone_k3`; `ClosestPeersIter::with_config` (a generic shell) -> its body, `with_config_collected`
+            let cfg = ClosestPeersIterConfig { parallelism: config.parallelism, num_results: config.num_results,
+                peer_timeout: config.peer_timeout };
+            iters.push(ClosestPeersIter::with_config_collected(cfg, target, keys_clone_k3(&peers)));
+            k += 1;
+        }
+        proof { vstd::std_specs::nonzero::axiom_nonzero_is_not_zero(config.parallelism); }
+        let iters_len = iters.len();
+
+        ClosestDisjointPeersIter {
+            target,
+            iters,
+            iter_order: IterOrderK3::new(iters_len),
+            contacted_peers: HashMap::new(),
+        }
+    }
+
+    /// Callback for informing the iterator about a failed request to a peer.
+    ///
+    /// If the iterator is currently waiting for a result from `peer`,
+    /// the iterator state is updated and `true` is returned. In that
+    /// case, after calling this function, `next` should eventually be
+    /// called again to obtain the new state of the iterator.
+    ///
+    /// If the iterator is finished, it is not currently waiting for a
+    /// result from `peer`, or a result for `peer` has already been reported,
+    /// calling this function has no effect and `false` is returned.
+    pub(crate) fn on_failure(&mut self, peer: &PeerId) -> (r: bool)
+        requires old(self).wf(),
+        ensures
+            self.wf(), self.npaths() == old(self).npaths(), self.spec_target() == old(self).spec_target(),
+            // [port, K7-2] contract: every path waiting for a contacted peer fails it; the outcome is recorded if its
+            // owner took it
+            forall|p: PeerId| #[trigger] self.is_contacted(p) == old(self).is_contacted(p),
+            forall|p: PeerId| #[trigger] old(self).is_contacted(p) ==> self.owner_of(p) == old(self).owner_of(p)
+                && (p != *peer ==> self.cache_of(p) == old(self).cache_of(p)),
+            old(self).is_contacted(*peer) ==> self.cache_of(*peer) == (if r { spec::Cand::Failed } else { old(self).cache_of(*peer) }),
+            r ==> old(self).is_contacted(*peer),
+            old(self).is_contacted(*peer) ==> r == {
+                let o = old(self).path(old(self).owner_of(*peer) as int);
+                !o.spec_finished() && o.cands().contains_key(peer_rank(*peer))
+                    && (o.cands()[peer_rank(*peer)] == spec::Cand::Waiting || o.cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
+            },
+            forall|i: int| 0 <= i < self.npaths() ==> (#[trigger] self.path(i)).spec_finished() == old(self).path(i).spec_finished()
+                && self.path(i).spec_target() == old(self).path(i).spec_target()
+                && self.path(i).spec_num_results() == old(self).path(i).spec_num_results()
+                && self.path(i).cands() == (if old(self).is_contacted(*peer) { cands_outcome(old(self).path(i).cands(),
+                    old(self).path(i).spec_finished(), peer_rank(*peer), spec::Cand::Failed) } else { old(self).path(i).cands() }),
+    {
+        let mut updated = false;
+
+        // [port, K7-2, T3] `if let Some(PeerState { initiated_by, response }) = self.contacted_peers.get_mut(peer)` ->
+        // the owner read first (`get`), the response written through `get_mut` after the owner's callback (the same
+        // order of effects: the owner, then the cache, then the other paths)
+        let ghost old_self = *self;
+        let owner: Option<usize> = match self.contacted_peers.get(peer) { Some(ps) => Some(ps.initiated_by.0), None => None };
+        if let Some(initiated_by) = owner {
+            updated = self.iters[initiated_by].on_failure(peer); // [port, K7-2, T3] `self.iters[*initiated_by]`: the `IndexMut` impl
+
+            if updated {
+                match self.contacted_peers.get_mut(peer) {
+                    Some(ps) => { ps.response = ResponseState::Failed; }
+                    None => {}
+                }
+            }
+
+            // [port, K7-2, T3] `for (i, iter) in &mut self.iters.iter_mut().enumerate()` -> a loop over the indices
+            let mut i: usize = 0;
+            while i < self.iters.len()
+                invariant
+                    self.iters@.len() == old_self.iters@.len(), i <= self.iters@.len(), (initiated_by as int) < self.iters@.len(),
+                    self.iter_order == old_self.iter_order, self.target == old_self.target,
+                    self.contacted_peers@.dom() == old_self.contacted_peers@.dom(),
+                    forall|p: PeerId| #[trigger] self.contacted_peers@.contains_key(p) ==> self.contacted_peers@[p].initiated_by
+                        == old_self.contacted_peers@[p].initiated_by && (p != *peer ==> self.contacted_peers@[p] == old_self.contacted_peers@[p]),
+                    self.contacted_peers@[*peer].response == (if updated { ResponseState::Failed } else { old_self.contacted_peers@[*peer].response }),
+                    old_self.contacted_peers@.contains_key(*peer), old_self.contacted_peers@[*peer].initiated_by.0 == initiated_by,
+                    updated == { let o = old_self.iters@[initiated_by as int];
+                        !o.spec_finished() && o.cands().contains_key(peer_rank(*peer))
+                            && (o.cands()[peer_rank(*peer)] == spec::Cand::Waiting || o.cands()[peer_rank(*peer)] == spec::Cand::Unresponsive) },
+                    forall|j: int| 0 <= j < self.iters@.len() ==> (#[trigger] self.iters@[j]).wf()
+                        && self.iters@[j].spec_finished() == old_self.iters@[j].spec_finished()
+                        && self.iters@[j].spec_target() == old_self.iters@[j].spec_target()
+                        && self.iters@[j].spec_num_results() == old_self.iters@[j].spec_num_results()
+                        && self.iters@[j].cands() == (if j < i || j == initiated_by as int { cands_outcome(old_self.iters@[j].cands(),
+                            old_self.iters@[j].spec_finished(), peer_rank(*peer), spec::Cand::Failed) } else { old_self.iters@[j].cands() }),
+                decreases self.iters@.len() - i,
+            {
+                if i != initiated_by { // [port, K7-2, T3] `IteratorIndex(i) != *initiated_by`
+                    // This iterator never triggered an actual request to the
+                    // given peer - thus ignore the returned boolean.
+                    self.iters[i].on_failure(peer);
+                }
+                i += 1;
+            }
+        }
+
+        updated
+    }
+
+    /// Callback for delivering the result of a successful request to a peer.
+    ///
+    /// Delivering results of requests back to the iterator allows the iterator
+    /// to make progress. The iterator is said to make progress either when the
+    /// given `closer_peers` contain a peer closer to the target than any peer
+    /// seen so far, or when the iterator did not yet accumulate `num_results`
+    /// closest peers and `closer_peers` contains a new peer, regardless of its
+    /// distance to the target.
+    ///
+    /// If the iterator is currently waiting for a result from `peer`,
+    /// the iterator state is updated and `true` is returned. In that
+    /// case, after calling this function, `next` should eventually be
+    /// called again to obtain the new state of the iterator.
+    ///
+    /// If the iterator is finished, it is not currently waiting for a
+    /// result from `peer`, or a result for `peer` has already been reported,
+    /// calling this function has no effect and `false` is returned.
+    pub(crate) fn on_success_collected(&mut self, peer: &PeerId, closer_peers: Vec<PeerId>) -> (r: bool)
+        requires old(self).wf(),
+        ensures
+            self.wf(), self.npaths() == old(self).npaths(), self.spec_target() == old(self).spec_target(),
+            // [port, K7-2] contract: the owner learns the reply, every other path waiting for the peer learns it answered;
+            // the outcome is recorded if the owner took it
+            forall|p: PeerId| #[trigger] self.is_contacted(p) == old(self).is_contacted(p),
+            forall|p: PeerId| #[trigger] old(self).is_contacted(p) ==> self.owner_of(p) == old(self).owner_of(p)
+                && (p != *peer ==> self.cache_of(p) == old(self).cache_of(p)),
+            old(self).is_contacted(*peer) ==> self.cache_of(*peer) == (if r { spec::Cand::Succeeded } else { old(self).cache_of(*peer) }),
+            r ==> old(self).is_contacted(*peer),
+            old(self).is_contacted(*peer) ==> r == {
+                let o = old(self).path(old(self).owner_of(*peer) as int);
+                !o.spec_finished() && o.cands().contains_key(peer_rank(*peer))
+                    && (o.cands()[peer_rank(*peer)] == spec::Cand::Waiting || o.cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
+            },
+            forall|i: int| 0 <= i < self.npaths() ==> (#[trigger] self.path(i)).spec_finished() == old(self).path(i).spec_finished()
+                && self.path(i).spec_target() == old(self).path(i).spec_target()
+                && self.path(i).spec_num_results() == old(self).path(i).spec_num_results()
+                && self.path(i).cands() == (if !old(self).is_contacted(*peer) { old(self).path(i).cands() }
+                    else if i == old(self).owner_of(*peer) as int { if r { learn_cands(old(self).path(i).cands(), peer_rank(*peer),
+                        closer_peers@.map_values(|p: PeerId| peer_rank(p))) } else { old(self).path(i).cands() } }
+                    else { cands_outcome(old(self).path(i).cands(), old(self).path(i).spec_finished(), peer_rank(*peer),
+                        spec::Cand::Succeeded) }),
+    {
+        let mut updated = false;
+
+        // [port, K7-2, T3] as `on_failure`: the owner read first, the response written after the owner's callback
+        let ghost old_self = *self;
+        let owner: Option<usize> = match self.contacted_peers.get(peer) { Some(ps) => Some(ps.initiated_by.0), None => None };
+        if let Some(initiated_by) = owner {
+            // Pass the new `closer_peers` to the iterator that first yielded
+            // the peer.
+            updated = self.iters[initiated_by].on_success_collected(peer, closer_peers); // [port, K7-2, T3, T13-shell]
+
+            if updated {
+                // Mark the response as succeeded for future iterators yielding
+                // this peer. There is no need to keep the `closer_peers`
+                // around, given that they are only passed to the first
+                // iterator.
+                match self.contacted_peers.get_mut(peer) {
+                    Some(ps) => { ps.response = ResponseState::Succeeded; }
+                    None => {}
+                }
+            }
+
+            // [port, K7-2, T3] `for (i, iter) in &mut self.iters.iter_mut().enumerate()` -> a loop over the indices
+            let mut i: usize = 0;
+            while i < self.iters.len()
+                invariant
+                    self.iters@.len() == old_self.iters@.len(), i <= self.iters@.len(), (initiated_by as int) < self.iters@.len(),
+                    self.iter_order == old_self.iter_order, self.target == old_self.target,
+                    self.contacted_peers@.dom() == old_self.contacted_peers@.dom(),
+                    forall|p: PeerId| #[trigger] self.contacted_peers@.contains_key(p) ==> self.contacted_peers@[p].initiated_by
+                        == old_self.contacted_peers@[p].initiated_by && (p != *peer ==> self.contacted_peers@[p] == old_self.contacted_peers@[p]),
+                    self.contacted_peers@[*peer].response == (if updated { ResponseState::Succeeded } else { old_self.contacted_peers@[*peer].response }),
+                    old_self.contacted_peers@.contains_key(*peer), old_self.contacted_peers@[*peer].initiated_by.0 == initiated_by,
+                    updated == { let o = old_self.iters@[initiated_by as int];
+                        !o.spec_finished() && o.cands().contains_key(peer_rank(*peer))
+                            && (o.cands()[peer_rank(*peer)] == spec::Cand::Waiting || o.cands()[peer_rank(*peer)] == spec::Cand::Unresponsive) },
+                    forall|j: int| 0 <= j < self.iters@.len() ==> (#[trigger] self.iters@[j]).wf()
+                        && self.iters@[j].spec_finished() == old_self.iters@[j].spec_finished()
+                        && self.iters@[j].spec_target() == old_self.iters@[j].spec_target()
+                        && self.iters@[j].spec_num_results() == old_self.iters@[j].spec_num_results()
+                        && self.iters@[j].cands() == (if j == initiated_by as int { if updated { learn_cands(old_self.iters@[j].cands(),
+                                peer_rank(*peer), closer_peers@.map_values(|p: PeerId| peer_rank(p))) } else { old_self.iters@[j].cands() } }
+                            else if j < i { cands_outcome(old_self.iters@[j].cands(), old_self.iters@[j].spec_finished(),
+                                peer_rank(*peer), spec::Cand::Succeeded) } else { old_self.iters@[j].cands() }),
+                decreases self.iters@.len() - i,
+            {
+                if i != initiated_by { // [port, K7-2, T3] `IteratorIndex(i) != *initiated_by`
+                    // Only report the success to all remaining not-first
+                    // iterators. Do not pass the `closer_peers` in order to
+                    // uphold the S/Kademlia disjoint paths guarantee.
+                    //
+                    // This iterator never triggered an actual request to the
+                    // given peer - thus ignore the returned boolean.
+                    let ghost before = self.iters@[i as int];
+                    self.iters[i].on_success_collected(peer, Vec::new()); // [port, K7-2, T13-shell] `std::iter::empty()`
+                    proof {
+                        let e = Seq::<PeerId>::empty().map_values(|p: PeerId| peer_rank(p));
+                        assert(e =~= Seq::<spec::PeerId>::empty());
+                        if before.cands().contains_key(peer_rank(*peer)) {
+                            assert(learn_cands(before.cands(), peer_rank(*peer), e) =~= before.cands().insert(peer_rank(*peer), spec::Cand::Succeeded));
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+
+        updated
+    }
+
+    /// Immediately transitions the iterator to [`PeersIterState::Finished`].
+    pub(crate) fn finish(&mut self)
+        requires old(self).wf(),
+        ensures
+            self.wf(), self.npaths() == old(self).npaths(), self.spec_target() == old(self).spec_target(), self.spec_finished(),
+            forall|p: PeerId| #[trigger] self.is_contacted(p) == old(self).is_contacted(p),
+            forall|p: PeerId| #[trigger] old(self).is_contacted(p) ==> self.owner_of(p) == old(self).owner_of(p)
+                && self.cache_of(p) == old(self).cache_of(p),
+            forall|i: int| 0 <= i < self.npaths() ==> (#[trigger] self.path(i)).cands() == old(self).path(i).cands()
+                && self.path(i).spec_target() == old(self).path(i).spec_target()
+                && self.path(i).spec_num_results() == old(self).path(i).spec_num_results(),
+    {
+        // [port, K7-2, T3] `for iter in &mut self.iters` -> a loop over the indices
+        let ghost old_self = *self;
+        let mut i: usize = 0;
+        while i < self.iters.len()
+            invariant
+                self.iters@.len() == old_self.iters@.len(), i <= self.iters@.len(),
+                self.iter_order == old_self.iter_order, self.target == old_self.target,
+                self.contacted_peers == old_self.contacted_peers,
+                forall|j: int| 0 <= j < self.iters@.len() ==> (#[trigger] self.iters@[j]).wf()
+                    && self.iters@[j].cands() == old_self.iters@[j].cands()
+                    && self.iters@[j].spec_target() == old_self.iters@[j].spec_target()
+                    && self.iters@[j].spec_num_results() == old_self.iters@[j].spec_num_results()
+                    && (j < i ==> self.iters@[j].spec_finished()),
+            decreases self.iters@.len() - i,
+        {
+            self.iters[i].finish();
+            i += 1;
+        }
+    }
+
+    /// Checks whether the iterator has finished.
+    pub(crate) fn is_finished(&self) -> (r: bool)
+        requires self.wf(),
+        ensures r == self.spec_finished(),
+    {
+        // [port, K7-2, T3] `self.iters.iter().all(|i| i.is_finished())` -> the same loop, stopping at the first unfinished
+        let mut i: usize = 0;
+        while i < self.iters.len()
+            invariant i <= self.iters@.len(), forall|j: int| 0 <= j < i ==> (#[trigger] self.iters@[j]).spec_finished(),
+            decreases self.iters@.len() - i,
+        {
+            if !self.iters[i].is_finished() {
+                proof { assert(!self.path(i as int).spec_finished()); }
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// [port, K7-2, T13-shell] `finish_paths` over the collected peers: the path that contacted any of them finishes.
+    pub(crate) fn finish_paths_collected(&mut self, peers: Vec<PeerId>) -> (r: bool)
+        requires old(self).wf(),
+        ensures
+            self.wf(), self.npaths() == old(self).npaths(), self.spec_target() == old(self).spec_target(),
+            r == self.spec_finished(),
+            forall|p: PeerId| #[trigger] self.is_contacted(p) == old(self).is_contacted(p),
+            forall|p: PeerId| #[trigger] old(self).is_contacted(p) ==> self.owner_of(p) == old(self).owner_of(p)
+                && self.cache_of(p) == old(self).cache_of(p),
+            forall|i: int| 0 <= i < self.npaths() ==> (#[trigger] self.path(i)).cands() == old(self).path(i).cands()
+                && self.path(i).spec_target() == old(self).path(i).spec_target()
+                && self.path(i).spec_num_results() == old(self).path(i).spec_num_results()
+                && (old(self).path(i).spec_finished() ==> self.path(i).spec_finished()),
+    {
+        let ghost old_self = *self;
+        let mut k: usize = 0;
+        while k < peers.len()
+            invariant
+                self.iters@.len() == old_self.iters@.len(), k <= peers@.len(),
+                self.iter_order == old_self.iter_order, self.target == old_self.target,
+                self.contacted_peers == old_self.contacted_peers,
+                forall|p: PeerId| #[trigger] self.contacted_peers@.contains_key(p)
+                    ==> (self.contacted_peers@[p].initiated_by.0 as int) < self.iters@.len(),
+                forall|j: int| 0 <= j < self.iters@.len() ==> (#[trigger] self.iters@[j]).wf()
+                    && self.iters@[j].cands() == old_self.iters@[j].cands()
+                    && self.iters@[j].spec_target() == old_self.iters@[j].spec_target()
+                    && self.iters@[j].spec_num_results() == old_self.iters@[j].spec_num_results()
+                    && (old_self.iters@[j].spec_finished() ==> self.iters@[j].spec_finished()),
+            decreases peers@.len() - k,
+        {
+            // [port, K7-2, T3] `if let Some(PeerState { initiated_by, .. }) = self.contacted_peers.get_mut(peer)` -> `get`
+            // (only read)
+            let owner: Option<usize> = match self.contacted_peers.get(&peers[k]) { Some(ps) => Some(ps.initiated_by.0), None => None };
+            if let Some(initiated_by) = owner {
+                self.iters[initiated_by].finish();
+            }
+            k += 1;
+        }
+
+        self.is_finished()
+    }
+}
+} // verus! [port, K7-2]
 
 impl ClosestDisjointPeersIter {
     /// Creates a new iterator with a default configuration.
@@ -77,121 +492,26 @@ impl ClosestDisjointPeersIter {
         I: IntoIterator<Item = Key<PeerId>>,
         T: Into<KeyBytes> + Clone,
     {
+        // [port, K7-2, T13-shell] the peers collected as upstream collects them; the rest is `with_config_collected`
+        // (in `verus!`): one closest iterator per unit of parallelism over them. NOTE (upstream): All
+        // [`ClosestPeersIter`] share the same set of peers at initialization. The
+        // [`ClosestDisjointPeersIter.contacted_peers`] mapping ensures that a successful response from a peer is only
+        // ever passed to a single [`ClosestPeersIter`]. See [`ClosestDisjointPeersIter::on_success`] for details.
         let peers = known_closest_peers
             .into_iter()
             .take(K_VALUE.get())
             .collect::<Vec<_>>();
-        let iters = (0..config.parallelism.get())
-            // NOTE: All [`ClosestPeersIter`] share the same set of peers at
-            // initialization. The [`ClosestDisjointPeersIter.contacted_peers`]
-            // mapping ensures that a successful response from a peer is only
-            // ever passed to a single [`ClosestPeersIter`]. See
-            // [`ClosestDisjointPeersIter::on_success`] for details.
-            .map(|_| ClosestPeersIter::with_config(config.clone(), target.clone(), peers.clone()))
-            .collect::<Vec<_>>();
-
-        let iters_len = iters.len();
-
-        ClosestDisjointPeersIter {
-            target: target.into(),
-            iters,
-            iter_order: (0..iters_len)
-                .map(IteratorIndex as fn(usize) -> IteratorIndex)
-                .cycle(),
-            contacted_peers: HashMap::new(),
-        }
+        Self::with_config_collected(config, target.into(), peers)
     }
 
-    /// Callback for informing the iterator about a failed request to a peer.
-    ///
-    /// If the iterator is currently waiting for a result from `peer`,
-    /// the iterator state is updated and `true` is returned. In that
-    /// case, after calling this function, `next` should eventually be
-    /// called again to obtain the new state of the iterator.
-    ///
-    /// If the iterator is finished, it is not currently waiting for a
-    /// result from `peer`, or a result for `peer` has already been reported,
-    /// calling this function has no effect and `false` is returned.
-    pub(crate) fn on_failure(&mut self, peer: &PeerId) -> bool {
-        let mut updated = false;
-
-        if let Some(PeerState {
-            initiated_by,
-            response,
-        }) = self.contacted_peers.get_mut(peer)
-        {
-            updated = self.iters[*initiated_by].on_failure(peer);
-
-            if updated {
-                *response = ResponseState::Failed;
-            }
-
-            for (i, iter) in &mut self.iters.iter_mut().enumerate() {
-                if IteratorIndex(i) != *initiated_by {
-                    // This iterator never triggered an actual request to the
-                    // given peer - thus ignore the returned boolean.
-                    iter.on_failure(peer);
-                }
-            }
-        }
-
-        updated
-    }
-
-    /// Callback for delivering the result of a successful request to a peer.
-    ///
-    /// Delivering results of requests back to the iterator allows the iterator
-    /// to make progress. The iterator is said to make progress either when the
-    /// given `closer_peers` contain a peer closer to the target than any peer
-    /// seen so far, or when the iterator did not yet accumulate `num_results`
-    /// closest peers and `closer_peers` contains a new peer, regardless of its
-    /// distance to the target.
-    ///
-    /// If the iterator is currently waiting for a result from `peer`,
-    /// the iterator state is updated and `true` is returned. In that
-    /// case, after calling this function, `next` should eventually be
-    /// called again to obtain the new state of the iterator.
-    ///
-    /// If the iterator is finished, it is not currently waiting for a
-    /// result from `peer`, or a result for `peer` has already been reported,
-    /// calling this function has no effect and `false` is returned.
+    /// Callback for delivering the result of a successful request to a peer (upstream's documentation is on
+    /// `on_success_collected`).
+    // [port, K7-2, T13-shell] the closer peers collected; the body is `on_success_collected`, in `verus!`
     pub(crate) fn on_success<I>(&mut self, peer: &PeerId, closer_peers: I) -> bool
     where
         I: IntoIterator<Item = PeerId>,
     {
-        let mut updated = false;
-
-        if let Some(PeerState {
-            initiated_by,
-            response,
-        }) = self.contacted_peers.get_mut(peer)
-        {
-            // Pass the new `closer_peers` to the iterator that first yielded
-            // the peer.
-            updated = self.iters[*initiated_by].on_success(peer, closer_peers);
-
-            if updated {
-                // Mark the response as succeeded for future iterators yielding
-                // this peer. There is no need to keep the `closer_peers`
-                // around, given that they are only passed to the first
-                // iterator.
-                *response = ResponseState::Succeeded;
-            }
-
-            for (i, iter) in &mut self.iters.iter_mut().enumerate() {
-                if IteratorIndex(i) != *initiated_by {
-                    // Only report the success to all remaining not-first
-                    // iterators. Do not pass the `closer_peers` in order to
-                    // uphold the S/Kademlia disjoint paths guarantee.
-                    //
-                    // This iterator never triggered an actual request to the
-                    // given peer - thus ignore the returned boolean.
-                    iter.on_success(peer, std::iter::empty());
-                }
-            }
-        }
-
-        updated
+        self.on_success_collected(peer, closer_peers.into_iter().collect())
     }
 
     pub(crate) fn next(&mut self, now: Instant) -> PeersIterState<'_> {
@@ -199,7 +519,7 @@ impl ClosestDisjointPeersIter {
 
         // Ensure querying each iterator at most once.
         for _ in 0..self.iters.len() {
-            let i = self.iter_order.next().expect("Cycle never ends.");
+            let i = self.iter_order.next_k3(); // [port, K7-2, T3] the wrapped cycle (`IterOrderK3`)
             let iter = &mut self.iters[i];
 
             loop {
@@ -290,29 +610,12 @@ impl ClosestDisjointPeersIter {
     /// Finishes all paths containing one of the given peers.
     ///
     /// See [`crate::ports::kad::query::Query::try_finish`] for details.
+    // [port, K7-2, T13-shell] the peers collected; the body is `finish_paths_collected`, in `verus!`
     pub(crate) fn finish_paths<'a, I>(&mut self, peers: I) -> bool
     where
         I: IntoIterator<Item = &'a PeerId>,
     {
-        for peer in peers {
-            if let Some(PeerState { initiated_by, .. }) = self.contacted_peers.get_mut(peer) {
-                self.iters[*initiated_by].finish();
-            }
-        }
-
-        self.is_finished()
-    }
-
-    /// Immediately transitions the iterator to [`PeersIterState::Finished`].
-    pub(crate) fn finish(&mut self) {
-        for iter in &mut self.iters {
-            iter.finish();
-        }
-    }
-
-    /// Checks whether the iterator has finished.
-    pub(crate) fn is_finished(&self) -> bool {
-        self.iters.iter().all(|i| i.is_finished())
+        self.finish_paths_collected(peers.into_iter().copied().collect())
     }
 
     /// Note: In the case of no adversarial peers or connectivity issues along
@@ -336,15 +639,7 @@ impl ClosestDisjointPeersIter {
 verus! { // [port, K3] the methods a `Query` calls, as signature-level forwards: the disjoint iterator is outside the gate (K7)
 impl ClosestDisjointPeersIter {
     #[verifier::external_body]
-    pub(crate) fn on_failure_k3(&mut self, peer: &PeerId) -> bool { self.on_failure(peer) }
-    #[verifier::external_body]
-    pub(crate) fn on_success_k3(&mut self, peer: &PeerId, closer_peers: Vec<PeerId>) -> bool { self.on_success(peer, closer_peers) }
-    #[verifier::external_body]
     pub(crate) fn next_k3(&mut self, now: Instant) -> PeersIterState<'_> { self.next(now) }
-    #[verifier::external_body]
-    pub(crate) fn finish_k3(&mut self) { self.finish() }
-    #[verifier::external_body]
-    pub(crate) fn is_finished_k3(&self) -> bool { self.is_finished() }
     #[verifier::external_body]
     pub(crate) fn with_config_k3(config: ClosestPeersIterConfig, target: KeyBytes, known: Vec<Key<PeerId>>) -> Self {
         Self::with_config(config, target, known)
@@ -352,9 +647,11 @@ impl ClosestDisjointPeersIter {
 }
 } // verus! [port, K3]
 
+verus! { // [port, K7-2] the iterator's small types, visible to the verifier
 /// Index into the [`ClosestDisjointPeersIter`] `iters` vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct IteratorIndex(usize);
+pub(crate) struct IteratorIndex(pub(crate) usize); // [port, K7-2, T9-vis] `pub(crate)`: the contracts name it
+} // verus! [port, K7-2]
 
 impl Index<IteratorIndex> for Vec<ClosestPeersIter> {
     type Output = ClosestPeersIter;
@@ -370,20 +667,23 @@ impl IndexMut<IteratorIndex> for Vec<ClosestPeersIter> {
     }
 }
 
+verus! { // [port, K7-2]
 /// State tracking the iterator that yielded (i.e. tried to contact) a peer. See
 /// [`ClosestDisjointPeersIter::on_success`] for details.
 #[derive(Debug, PartialEq, Eq)]
-struct PeerState {
+pub(crate) struct PeerState { // [port, K7-2, T9-vis] `pub(crate)`, and its fields: the contracts name them
     /// First iterator to yield the peer. Will be notified both of the outcome
     /// (success/failure) as well as the closer peers.
-    initiated_by: IteratorIndex,
+    pub(crate) initiated_by: IteratorIndex,
     /// Keeping track of the response state. In case other iterators later on
     /// yield the same peer, they can be notified of the response outcome.
-    response: ResponseState,
+    pub(crate) response: ResponseState,
 }
 
 impl PeerState {
-    fn new(initiated_by: IteratorIndex) -> Self {
+    fn new(initiated_by: IteratorIndex) -> (r: Self)
+        ensures r.initiated_by == initiated_by, r.response == ResponseState::Waiting, // [port, K7-2] contract
+    {
         PeerState {
             initiated_by,
             response: ResponseState::Waiting,
@@ -392,11 +692,12 @@ impl PeerState {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ResponseState {
+pub(crate) enum ResponseState { // [port, K7-2, T9-vis] `pub(crate)`
     Waiting,
     Succeeded,
     Failed,
 }
+} // verus! [port, K7-2]
 
 /// Iterator combining the result of multiple [`ClosestPeersIter`] into a single
 /// deduplicated ordered iterator.

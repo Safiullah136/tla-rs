@@ -975,7 +975,7 @@ impl Query {
     {
         let updated = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.on_failure(peer),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.on_failure_k3(peer), // [port, K3, T9-call]
+            QueryPeerIter::ClosestDisjoint(iter) => iter.on_failure(peer), // [port, K7-2] verified
             QueryPeerIter::Fixed(iter) => iter.on_failure(peer),
         };
         if updated {
@@ -1014,7 +1014,7 @@ impl Query {
     {
         let updated = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.on_success_collected(peer, new_peers), // [port, K3, T13-shell]
-            QueryPeerIter::ClosestDisjoint(iter) => iter.on_success_k3(peer, new_peers), // [port, K3, T9-call]
+            QueryPeerIter::ClosestDisjoint(iter) => iter.on_success_collected(peer, new_peers), // [port, K7-2] verified
             QueryPeerIter::Fixed(iter) => iter.on_success(peer),
         };
         if updated {
@@ -1075,7 +1075,7 @@ impl Query {
     {
         match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.finish(),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.finish_k3(), // [port, K3, T9-call]
+            QueryPeerIter::ClosestDisjoint(iter) => iter.finish(), // [port, K7-2] verified
             QueryPeerIter::Fixed(iter) => iter.finish(),
         }
     }
@@ -1110,7 +1110,7 @@ impl Query {
     {
         match &self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.is_finished(),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.is_finished_k3(), // [port, K3, T9-call]
+            QueryPeerIter::ClosestDisjoint(iter) => iter.is_finished(), // [port, K7-2] verified
             QueryPeerIter::Fixed(iter) => iter.is_finished(),
         }
     }
