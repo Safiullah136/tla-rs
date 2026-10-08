@@ -32,6 +32,33 @@ macro_rules! net_debug {
     ($($arg:expr),*) => (net_log!(debug, $($arg),*));
 }
 
+// [N2] The panic family, shadowed textually for every module below (the raft-rs A2 and Timely D2
+// pattern): the same runtime behaviour (abort), routed through `shims::panic::abort`, which carries
+// `requires false`. Reaching one inside the verified region is a proof failure: every assertion and
+// panic of the original is an obligation, and one that cannot be proved goes to the failure log
+// (roadmap §6). `debug_assert*` keep std's semantics (checked when debug assertions are compiled in;
+// verification runs at opt-level 0, so the verifier sees them).
+macro_rules! assert {
+    ($c:expr $(,)?) => { if !($c) { crate::ports::smoltcp::shims::panic::abort("assertion failed") } };
+    ($c:expr, $msg:expr $(, $($arg:tt)*)?) => { if !($c) { crate::ports::smoltcp::shims::panic::abort($msg) } };
+}
+macro_rules! assert_eq {
+    ($a:expr, $b:expr $(, $($arg:tt)*)?) => { if !($a == $b) { crate::ports::smoltcp::shims::panic::abort("assertion failed: left == right") } };
+}
+macro_rules! debug_assert {
+    ($($t:tt)*) => { if cfg!(debug_assertions) { assert!($($t)*) } };
+}
+macro_rules! debug_assert_eq {
+    ($($t:tt)*) => { if cfg!(debug_assertions) { assert_eq!($($t)*) } };
+}
+macro_rules! unreachable {
+    ($($t:tt)*) => { crate::ports::smoltcp::shims::panic::abort("internal error: entered unreachable code") };
+}
+macro_rules! panic {
+    ($msg:expr $(, $($arg:tt)*)?) => { crate::ports::smoltcp::shims::panic::abort($msg) };
+    () => { crate::ports::smoltcp::shims::panic::abort("explicit panic") };
+}
+
 pub mod shims;
 pub mod rand;
 pub mod time;

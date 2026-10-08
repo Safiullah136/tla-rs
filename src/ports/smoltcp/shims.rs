@@ -241,3 +241,34 @@ pub mod ip {
         }
     }
 }
+
+pub mod panic {
+    use vstd::prelude::*;
+
+    verus! {
+
+    /// [N2] Every panic of the port ends here; `requires false` makes reaching it a proof failure.
+    #[verifier::external_body]
+    pub fn abort(msg: &str) -> !
+        requires false,
+    {
+        // `std::` explicitly: mod.rs shadows `panic!` for the whole port.
+        std::panic!("smoltcp fatal: {}", msg)
+    }
+
+    } // verus!
+}
+
+/// [N2, T7] std functions the port calls that vstd leaves unspecified, with their documented
+/// meaning. The code is unchanged; only these specifications are trusted.
+pub mod std_specs {
+    use vstd::prelude::*;
+
+    verus! {
+
+    pub assume_specification[ i64::unsigned_abs ](x: i64) -> (r: u64)
+        ensures r == (if x >= 0 { x as int } else { -x }),
+    ;
+
+    } // verus!
+}

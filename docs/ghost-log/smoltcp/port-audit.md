@@ -84,7 +84,40 @@ For comparison: raft-rs 98% at A1, Timely 97.8% at D1, libp2p-kad 98.1% at K1.
 | NT4 | test modules: `tcp.rs` 7,044 lines, `reno.rs` 349, `cubic.rs` 331, `assembler.rs` 366, `ring_buffer.rs` 394, `time.rs` 126; `wire/tcp.rs` codec, 1,197; `storage/mod.rs` two lines |
 | T3, let chain | five sites: `tcp.rs` `RttEstimator::on_ack`, `Timer::set_keep_alive`, the ACK block of `process`, the delayed-ACK block of `process`; `cubic.rs` `absorb_idle`. Each `if a && let p = e { … }` became `if a { if let p = e { … } }`. None has an `else`, so the meaning is the same. The crate's edition (2021) rejects let chains |
 
-## 5. N2: the expected rewrites
+## 5. N2: into `verus!`
+
+### 5.1 Method
+
+Each module is wrapped in `verus!`. Formatting impls and the host's conversions stay outside: the
+macro is closed around them and reopened, and the code is not moved (T8).
+
+**Operators.** Verus does not allow `requires` on an implementation of an external trait method. The
+operator impls of `Instant`, `Duration` and `SeqNumber` therefore get vstd's `*SpecImpl`
+(`AddSpecImpl`, `SubAssignSpecImpl`, `PartialOrdSpecImpl`, and so on):
+- `*_req` is exactly the condition under which the original neither overflows nor panics, so every
+  `a + b` in the socket becomes an obligation at the call site;
+- the spec is the original's arithmetic. For `SeqNumber` that is the wrapping of `wrapping_add` /
+  `wrapping_sub`, through the spec function `wrap32`.
+
+**Contracts.** These are added lines (`requires`, `ensures`, loop invariants, `proof` blocks). A
+function that gets a named return value changes its signature line, `-> T {` becoming
+`-> (r: T)`, and that line counts as changed in the measurement.
+
+### 5.2 Ledger, part 1 (2026-10-08): `time`, `rand`, `wire/tcp`
+
+95 items verified (with `shims::std_specs`), 0 errors, no auto-chosen triggers (Verus 0.2026.10.04).
+
+| Module | Changes |
+|---|---|
+| `time.rs` | `verus!` with T8 closures around `Display`/`defmt` and the std/`core::time` conversions. NT5: `Instant::micros` and `Duration::micros` made `pub`, since a public open specification cannot name a private field. T3 ×3: `pub const ZERO/MAX: T = f(..)` as `pub exec const ZERO: T ensures … { f(..) }`, because Verus does not evaluate an exec `const fn` in a const initializer. Contracts on the constructors and accessors. The generic `from_micros`, `from_millis` and `from_secs` use `call_requires` / `call_ensures` of `T::into`, which vstd specifies for the integer types. The `i64` accessors' `ensures` hold for non-negative instants only: Rust's `/` and `%` truncate, the spec's are Euclidean. 18 operator `*SpecImpl`s. T7: `i64::unsigned_abs` |
+| `rand.rs` | `verus!`. One `proof` line (`s >> 61 <= 7` by bit-vector) so that `29 - (s >> 61)` provably does not underflow. `rand_source_port` (unused by the socket) is allowed to loop without a decreases clause |
+| `wire/tcp.rs` | `verus!`, T8 closures. **NT1**: `TcpTimestampGenerator` is a newtype `(pub fn() -> u32)` declared outside `verus!`, with an external type specification and a trusted `call`. `generator?()` becomes `generator?.call()`. This changes the public type of `Socket::set_tsval_generator`'s argument, which the fork has to wrap (N6). T3: the `sack_ranges` iterator chain in `Repr::header_len` as a `while` loop. Contracts: `header_len() <= 68`; `buffer_len` and `segment_len` require the payload length to leave room. Five `SeqNumber` `*SpecImpl`s, including serial order as the sign of the wrapped difference |
+
+**Measured after part 1.** 98.0% verbatim over the carried lines. `time.rs` is at 93.4% and
+`wire/tcp.rs` at 95.2%, and most of their changed lines are signatures that now name the return
+value for an `ensures`.
+
+## 5.3 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
 - NT1 for `TcpTimestampGenerator`;

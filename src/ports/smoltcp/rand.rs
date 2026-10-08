@@ -6,6 +6,11 @@
 #![allow(unsafe_code)]
 #![allow(unused)]
 
+use vstd::prelude::*;
+
+// [port, N2] inside `verus!`.
+verus! {
+
 #[derive(Debug)]
 pub(crate) struct Rand {
     state: u64,
@@ -24,6 +29,7 @@ impl Rand {
 
         let s = self.state.wrapping_mul(M).wrapping_add(A);
         self.state = s;
+        proof { assert(s >> 61u64 <= 7) by (bit_vector); } // [N2] so `29 - (s >> 61)` does not underflow
 
         let shift = 29 - (s >> 61);
         (s >> shift) as u32
@@ -34,6 +40,7 @@ impl Rand {
         (n ^ (n >> 16)) as u16
     }
 
+    #[verifier::exec_allows_no_decreases_clause] // [N2] the original loops until a port above 1024 comes up
     pub(crate) fn rand_source_port(&mut self) -> u16 {
         loop {
             let res = self.rand_u16();
@@ -43,3 +50,5 @@ impl Rand {
         }
     }
 }
+
+} // verus!

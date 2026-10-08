@@ -6,6 +6,34 @@
 use core::{cmp, fmt, ops};
 
 use crate::ports::smoltcp::wire::{IpAddress, IpProtocol};
+use vstd::prelude::*;
+
+// [port, NT1] A function pointer is not a type Verus accepts: the generator is a newtype around it,
+// declared outside `verus!` and specified as an opaque type with a trusted `call`.
+#[derive(Clone, Copy, Debug)]
+pub struct TcpTimestampGenerator(pub fn() -> u32);
+
+// [port, N2] The module is inside `verus!` (formatting outside, the code unmoved). Every operator of
+// `SeqNumber` carries a vstd `*SpecImpl`: `*_req` is exactly the condition under which the original
+// does not panic, the spec is its wrapping arithmetic.
+verus! {
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExTcpTimestampGenerator(TcpTimestampGenerator);
+
+impl TcpTimestampGenerator {
+    /// [port, NT1] the generator's value; trusted.
+    #[verifier::external_body]
+    pub fn call(&self) -> u32 {
+        (self.0)()
+    }
+}
+
+/// [N2] `x` reduced to the `i32` range modulo 2^32: what `wrapping_add` / `wrapping_sub` compute.
+pub open spec fn wrap32(x: int) -> i32 {
+    (if x > i32::MAX { x - 0x1_0000_0000 } else if x < i32::MIN { x + 0x1_0000_0000 } else { x }) as i32
+}
 
 /// A TCP sequence number.
 ///
@@ -24,6 +52,8 @@ impl SeqNumber {
     }
 }
 
+} // verus! [port, T8]
+
 impl fmt::Display for SeqNumber {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", self.0 as u32)
@@ -37,6 +67,8 @@ impl defmt::Format for SeqNumber {
     }
 }
 
+verus! { // [port, T8]
+
 impl ops::Add<usize> for SeqNumber {
     type Output = SeqNumber;
 
@@ -46,6 +78,13 @@ impl ops::Add<usize> for SeqNumber {
         }
         SeqNumber(self.0.wrapping_add(rhs as i32))
     }
+}
+
+// [N2] panics unless `rhs <= i32::MAX`; then wraps.
+impl vstd::std_specs::ops::AddSpecImpl<usize> for SeqNumber {
+    open spec fn obeys_add_spec() -> bool { true }
+    open spec fn add_req(self, rhs: usize) -> bool { rhs <= i32::MAX }
+    open spec fn add_spec(self, rhs: usize) -> SeqNumber { SeqNumber(wrap32(self.0 + rhs)) }
 }
 
 impl ops::Sub<usize> for SeqNumber {
@@ -59,10 +98,24 @@ impl ops::Sub<usize> for SeqNumber {
     }
 }
 
+// [N2] panics unless `rhs <= i32::MAX`; then wraps.
+impl vstd::std_specs::ops::SubSpecImpl<usize> for SeqNumber {
+    open spec fn obeys_sub_spec() -> bool { true }
+    open spec fn sub_req(self, rhs: usize) -> bool { rhs <= i32::MAX }
+    open spec fn sub_spec(self, rhs: usize) -> SeqNumber { SeqNumber(wrap32(self.0 - rhs)) }
+}
+
 impl ops::AddAssign<usize> for SeqNumber {
     fn add_assign(&mut self, rhs: usize) {
         *self = *self + rhs;
     }
+}
+
+// [N2]
+impl vstd::std_specs::ops::AddAssignSpecImpl<usize> for SeqNumber {
+    open spec fn obeys_add_assign_spec() -> bool { true }
+    open spec fn add_assign_req(&self, rhs: usize) -> bool { rhs <= i32::MAX }
+    open spec fn add_assign_spec(&self, rhs: usize) -> &SeqNumber { &SeqNumber(wrap32(self.0 + rhs)) }
 }
 
 impl ops::Sub for SeqNumber {
@@ -77,9 +130,25 @@ impl ops::Sub for SeqNumber {
     }
 }
 
+// [N2] panics unless the wrapped difference is non-negative (the half-space ahead of `rhs`).
+impl vstd::std_specs::ops::SubSpecImpl<SeqNumber> for SeqNumber {
+    open spec fn obeys_sub_spec() -> bool { true }
+    open spec fn sub_req(self, rhs: SeqNumber) -> bool { wrap32(self.0 - rhs.0) >= 0 }
+    open spec fn sub_spec(self, rhs: SeqNumber) -> usize { wrap32(self.0 - rhs.0) as usize }
+}
+
 impl cmp::PartialOrd for SeqNumber {
     fn partial_cmp(&self, other: &SeqNumber) -> Option<cmp::Ordering> {
         self.0.wrapping_sub(other.0).partial_cmp(&0)
+    }
+}
+
+// [N2] serial-number order: the sign of the wrapped difference.
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for SeqNumber {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &SeqNumber) -> Option<cmp::Ordering> {
+        let d = wrap32(self.0 - other.0);
+        if d < 0 { Some(cmp::Ordering::Less) } else if d == 0 { Some(cmp::Ordering::Equal) } else { Some(cmp::Ordering::Greater) }
     }
 }
 
@@ -138,7 +207,9 @@ pub enum Control {
 #[allow(clippy::len_without_is_empty)]
 impl Control {
     /// Return the length of a control flag, in terms of sequence space.
-    pub const fn len(self) -> usize {
+    pub const fn len(self) -> (r: usize)
+        ensures r == (if self == Control::Syn || self == Control::Fin { 1usize } else { 0usize }), // [N2]
+    {
         match self {
             Control::Syn | Control::Fin => 1,
             _ => 0,
@@ -171,7 +242,7 @@ pub struct Repr<'a> {
     pub payload: &'a [u8],
 }
 
-pub type TcpTimestampGenerator = fn() -> u32;
+// [port, NT1] `pub type TcpTimestampGenerator = fn() -> u32;` is the newtype declared above.
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct TcpTimestampRepr {
@@ -192,7 +263,7 @@ impl TcpTimestampRepr {
         generator: Option<TcpTimestampGenerator>,
         tsval: u32,
     ) -> Option<Self> {
-        Some(Self::new(generator?(), tsval))
+        Some(Self::new(generator?.call(), tsval)) // [port, NT1] `generator?()`
     }
 }
 
@@ -202,7 +273,9 @@ impl<'a> Repr<'a> {
     ///
     /// This should be used for buffer space calculations.
     /// The TCP header length is a multiple of 4.
-    pub fn header_len(&self) -> usize {
+    pub fn header_len(&self) -> (r: usize)
+        ensures r <= 68, // [N2] 20 + 4 + 3 + 2 + 10 + (3 * 8 + 2), rounded up to a multiple of 4
+    {
         let mut length = field::URGENT.end;
         if self.max_seg_size.is_some() {
             length += 4
@@ -216,11 +289,18 @@ impl<'a> Repr<'a> {
         if self.timestamp.is_some() {
             length += 10;
         }
-        let sack_range_len: usize = self
-            .sack_ranges
-            .iter()
-            .map(|o| o.map(|_| 8).unwrap_or(0))
-            .sum();
+        // [port, T3] `self.sack_ranges.iter().map(|o| o.map(|_| 8).unwrap_or(0)).sum()` as a loop
+        let mut sack_range_len: usize = 0;
+        let mut i = 0;
+        while i < 3
+            invariant i <= 3, sack_range_len <= 8 * i,
+            decreases 3 - i,
+        {
+            if self.sack_ranges[i].is_some() {
+                sack_range_len += 8;
+            }
+            i += 1;
+        }
         if sack_range_len > 0 {
             length += sack_range_len + 2;
         }
@@ -231,13 +311,18 @@ impl<'a> Repr<'a> {
     }
 
     /// Return the length of a packet that will be emitted from this high-level representation.
-    pub fn buffer_len(&self) -> usize {
+    pub fn buffer_len(&self) -> usize
+        requires self.payload.len() <= usize::MAX - 68, // [N2]
+    {
         self.header_len() + self.payload.len()
     }
 
 
     /// Return the length of the segment, in terms of sequence space.
-    pub const fn segment_len(&self) -> usize {
+    pub const fn segment_len(&self) -> (r: usize)
+        requires self.payload.len() < usize::MAX, // [N2]
+        ensures r == self.payload.len() + (if self.control == Control::Syn || self.control == Control::Fin { 1int } else { 0int }),
+    {
         self.payload.len() + self.control.len()
     }
 
@@ -250,6 +335,8 @@ impl<'a> Repr<'a> {
         }
     }
 }
+
+} // verus! [port, T8]
 
 impl<'a> fmt::Display for Repr<'a> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
