@@ -40,10 +40,21 @@ pub open spec fn closest_ok(c: Config, s: Node, o: Output) -> bool {
     match o {
         Output::Closest { query, peers } => {
             &&& s.queries.contains_key(query) && !s.queries[query].active && s.queries[query].kind is FindNode
-            &&& ready(s.queries[query].cands, find_count(s.queries[query]), target_key(s.queries[query]))
-            &&& closest_set(s.queries[query].cands, find_count(s.queries[query]), target_key(s.queries[query]), peers)
+            &&& result_ok(s.queries[query], peers)
         },
         _ => true,
+    }
+}
+
+/// A node lookup's reported result: ready and the closest answered peers; [K7-2] with disjoint paths, every path
+/// ready and the union of the paths' results.
+pub open spec fn result_ok(qr: Query, peers: Set<PeerId>) -> bool {
+    if is_disjoint(qr) {
+        &&& forall|i: int| 0 <= i < qr.paths.len() ==> ready(#[trigger] qr.paths[i].cands, find_count(qr), target_key(qr))
+        &&& paths_result(qr, find_count(qr), target_key(qr), peers)
+    } else {
+        &&& ready(qr.cands, find_count(qr), target_key(qr))
+        &&& closest_set(qr.cands, find_count(qr), target_key(qr), peers)
     }
 }
 
@@ -533,8 +544,76 @@ pub proof fn lemma_node_lookup(c: Config, now: nat, s: Node, s2: Node, recv: Opt
                 lemma_push_closest(c, s2, s.outputs, Output::FoundLocal { query, record: s.store[key] });
             }
         },
+        // [K7-2] the disjoint-path steps: the candidates (the union view) change only by a path's request, as a contact
+        Step::SendPathRequest { query, path, peer } => lemma_lookup_send_path(c, now, s, s2, sent, query, path, peer),
+        Step::Split { query, n } => { lemma_lookup_query_change(c, s, s2, query, s2.queries[query]); },
+        Step::Join { query, path, peer } => { lemma_lookup_query_change(c, s, s2, query, s2.queries[query]); },
+        Step::TimeoutPath { query, path, peer } => { lemma_lookup_query_change(c, s, s2, query, s2.queries[query]); },
+        Step::FinishPath { query, path } => { lemma_lookup_query_change(c, s, s2, query, s2.queries[query]); },
+        Step::ReportPaths { query, peers } => {
+            let qr = s.queries[query];
+            let qr2 = s2.queries[query];
+            assert(query_lookup_ok(s, qr));
+            lemma_lookup_query_change(c, s, s2, query, qr2);
+            assert(closest_ok(c, s2, Output::Closest { query, peers }));
+            lemma_push_closest(c, s2, s.outputs, Output::Closest { query, peers });
+        },
         _ => lemma_lookup_frame(c, s, s2),
     }
+}
+
+/// [K7-2] A path's request, for the lookup facts: the union view's candidate is contacted, as by `SendRequest`.
+proof fn lemma_lookup_send_path(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, q: QueryId, path: nat,
+    peer: PeerId)
+    requires node_struct_ok(s), node_lookup_ok(c, s),
+        node_step(c, now, s, s2, None, sent, Step::SendPathRequest { query: q, path, peer }),
+    ensures node_lookup_ok(c, s2),
+{
+    let qr = s.queries[q];
+    let (req, body) = request_for(s, q, peer, None, c, now);
+    let ns = s.next_seq;
+    assert(!s.issued.contains_key(ns));
+    assert(!s.pending.contains_key(ns)) by { if s.pending.contains_key(ns) { assert(s.issued.contains_key(ns)); } }
+    assert(lookup_kind(req.kind) == is_lookup(qr));
+    let qr2 = s2.queries[q];
+    assert(query_lookup_ok(s2, qr2)) by {
+        assert(qr2.cands.dom() =~= qr.cands.dom().insert(peer));
+        assert(qr.cands.dom().insert(peer) =~= qr.cands.dom());
+        assert forall|p: PeerId| #[trigger] qr2.referrer.contains_key(p) implies match qr2.referrer[p] {
+            Some(r) => qr2.cands.contains_key(r) && qr2.cands[r] == Cand::Succeeded, None => true } by {
+            assert(query_lookup_ok(s, qr));
+            if let Some(r) = qr.referrer[p] { assert(r != peer); }
+        }
+    }
+    assert forall|q2: QueryId| #[trigger] s2.queries.contains_key(q2) implies query_lookup_ok(s2, s2.queries[q2]) by {
+        if q2 != q { assert(query_lookup_ok(s, s.queries[q2])); }
+    }
+    assert forall|seq: nat| #[trigger] s2.pending.contains_key(seq) implies pending_ok(s2, seq) by {
+        if seq != ns {
+            assert(pending_ok(s, seq));
+            let r = s.pending[seq];
+            if r.query == q && lookup_kind(r.kind) {
+                assert(s.issued.contains_key(seq) && s.issued[seq] == r);
+                assert(issued_ok(s, seq));
+                assert(r.peer != peer);
+            }
+        }
+    }
+    assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies issued_ok(s2, seq) by {
+        if seq != ns {
+            assert(issued_ok(s, seq));
+            let r = s.issued[seq];
+            if r.query == q && lookup_kind(r.kind) && r.step == qr.step { assert(r.peer != peer); }
+        }
+    }
+    assert forall|seq1: nat, seq2: nat| #[trigger] s2.issued.contains_key(seq1) && #[trigger] s2.issued.contains_key(seq2)
+        && seq1 != seq2 && lookup_kind(s2.issued[seq1].kind) && lookup_kind(s2.issued[seq2].kind)
+        && s2.issued[seq1].query == s2.issued[seq2].query && s2.issued[seq1].step == s2.issued[seq2].step
+        implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
+        if seq1 == ns { assert(issued_ok(s, seq2)); }
+        else if seq2 == ns { assert(issued_ok(s, seq1)); }
+    }
+    lemma_outputs_keep(c, s, s2);
 }
 
 // ---------------------------------------------------------------- the distributed invariant
@@ -625,8 +704,7 @@ pub proof fn theorem_lookup_result(c: Config, b: Seq<DState>, steps: Seq<DStep>,
         match s.outputs[j] {
             Output::Closest { query, peers } => {
                 &&& s.queries.contains_key(query) && !s.queries[query].active && s.queries[query].kind is FindNode
-                &&& ready(s.queries[query].cands, find_count(s.queries[query]), target_key(s.queries[query]))
-                &&& closest_set(s.queries[query].cands, find_count(s.queries[query]), target_key(s.queries[query]), peers)
+                &&& result_ok(s.queries[query], peers) // [K7-2] per path with disjoint paths
             },
             _ => false,
         }

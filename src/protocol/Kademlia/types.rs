@@ -158,6 +158,19 @@ pub struct Query {
     pub referrer: Map<PeerId, Option<PeerId>>,
     /// Ghost: the closer peers each answered candidate replied with.
     pub replies: Map<PeerId, Seq<PeerId>>,
+    /// [K7-2] S/Kademlia's disjoint paths, empty for an ordinary lookup. With paths, `cands` is the union of what the
+    /// paths know, each peer's state being the outcome of the one request to it.
+    pub paths: Seq<Path>,
+    /// [K7-2] The path whose request reached each contacted peer: only that path learns from the reply.
+    pub owner: Map<PeerId, nat>,
+}
+
+/// [K7-2] One disjoint path of a lookup: its candidates, how each was learned (`None` from the routing table,
+/// `Some(r)` from the reply of `r`, a peer this path contacted), and whether the path has finished.
+pub struct Path {
+    pub cands: Map<PeerId, Cand>,
+    pub referrer: Map<PeerId, Option<PeerId>>,
+    pub done: bool,
 }
 
 pub struct ProviderEntry {

@@ -221,6 +221,7 @@ pub proof fn theorem_global_closest(c: Config, b: Seq<DState>, steps: Seq<DStep>
         ({
             let s = b[i].nodes[n];
             let qr = s.queries[s.outputs[j]->Closest_query];
+            &&& !is_disjoint(qr) // [K7-2] a lookup of one path (with disjoint paths, each path's result: `theorem_paths_*`)
             &&& qr.cands.dom().subset_of(w) && qr.cands.dom().len() > 0
             &&& forall|p: PeerId| #[trigger] qr.cands.contains_key(p)
                     ==> qr.cands[p] != Cand::Failed && qr.cands[p] != Cand::Unresponsive

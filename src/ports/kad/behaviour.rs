@@ -390,6 +390,8 @@ pub(crate) open spec fn query_view(pq: Query, mq: spec::Query) -> spec::Query {
 /// closest-peers lookup is for its target's key; a publication's quorum and record are its info's (E3); the query
 /// is active, unless it is a provider publication's second phase, whose spec query has ended (D3).
 pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
+    // [port, K7-2] no disjoint paths yet (KG18: the disjoint iterator is outside the gate)
+    &&& mq.paths.len() == 0
     // [port, K7-1] a bootstrap phase is a node lookup of its iterator's target, for the replication parameter's number
     // of peers (coupling.md §15 B3)
     &&& (pq.spec_info() is Bootstrap ==> pq.looks_up() && mq.kind == (spec::QueryKind::FindNode {
@@ -722,6 +724,7 @@ pub(crate) open spec fn query_inv(pool: QueryPool, meta: Map<spec::QueryId, spec
     &&& pool.wf() && !pool.spec_config().disjoint_query_paths
     &&& c.replication == pool.spec_config().replication_factor.get() as nat
     &&& forall|m: spec::QueryId| #[trigger] meta.contains_key(m) ==> m < pool.spec_next_id()
+            && meta[m].paths.len() == 0 // [K7-2] no disjoint paths yet (KG18)
     &&& forall|m: spec::QueryId| #[trigger] pool.at(m) is Some ==> meta.contains_key(m) && pq_ok(pool.at(m).unwrap(), meta[m])
             // a lookup in the pool has not finished (the pool returns it when it does; K3-5: every lookup, not only a
             // closest-peers query)
@@ -1120,7 +1123,7 @@ pub(crate) proof fn lemma_request_ok(c: spec::Config, t: nat, s1: snode::Node, m
     mq: spec::Query, qid: QueryId, ev: HandlerIn, t_enc: nat, ttl: Option<nat>, pq0: Query)
     requires
         s1.queries.contains_key(m), s1.queries[m].kind == mq.kind, s1.queries[m].active == mq.active,
-        s1.queries[m].step == mq.step,
+        s1.queries[m].step == mq.step, s1.queries[m].paths.len() == 0, // [K7-2]
         pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev), qid.idx() == m,
         !(qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
         qv.looks_up() ==> s1.queries[m].cands.contains_key(peer_rank(peer))
@@ -1183,6 +1186,7 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
         id == peer_rank(me), qid.idx() == m, gl::replay(id, l1).id == id,
         gl::replay(id, l1).queries.contains_key(m), gl::replay(id, l1).queries[m].kind == mq.kind,
         gl::replay(id, l1).queries[m].active == mq.active, gl::replay(id, l1).queries[m].step == mq.step,
+        gl::replay(id, l1).queries[m].paths.len() == 0, // [port, K7-2]
         pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev),
         qv.looks_up() ==> gl::replay(id, l1).queries[m].cands.contains_key(peer_rank(peer))
             && gl::replay(id, l1).queries[m].cands[peer_rank(peer)] == spec::Cand::NotContacted,
@@ -1567,6 +1571,7 @@ pub(crate) proof fn lemma_pq_ok_info(q0: Query, q1: Query, mq: spec::Query, a: s
         q1.spec_num_results() == q0.spec_num_results(), q1.spec_finished() == q0.spec_finished(),
         info_ok(q0.spec_info(), q1.spec_info()),
         a.kind == mq.kind, a.required == mq.required, a.active == mq.active, a.step == mq.step,
+        a.paths.len() == mq.paths.len(), // [port, K7-2]
     ensures
         pq_ok(q1, a), publishes_among_closest(q1, a, c), acks_of(q1.spec_info()) == acks_of(q0.spec_info()),
         q1.spec_info() is GetClosestPeers <==> q0.spec_info() is GetClosestPeers,
@@ -1727,11 +1732,21 @@ pub(crate) proof fn lemma_refile(pool: QueryPool, p0: QueryPool, id: QueryId, me
     }
 }
 
+/// [port, K7-2] No spec query of the view has disjoint paths (KG18).
+pub(crate) proof fn lemma_view_no_paths(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config)
+    requires query_inv(pool, meta, c),
+    ensures forall|m: spec::QueryId| #[trigger] queries_view(pool, meta).contains_key(m)
+        ==> queries_view(pool, meta)[m].paths.len() == 0,
+{
+    reveal(query_inv);
+}
+
 /// [port, K3] A ghost record changed while the pool does not hold the query: the invariant holds and the spec's queries
 /// change accordingly.
 pub(crate) proof fn lemma_meta_update(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, m: spec::QueryId,
     nq: spec::Query, c: spec::Config)
     requires query_inv(pool, meta, c), pool.at(m) is None, meta.contains_key(m),
+        nq.paths == meta[m].paths, // [port, K7-2] (no paths: `query_inv`)
     ensures
         query_inv(pool, meta.insert(m, nq), c),
         queries_view(pool, meta.insert(m, nq)) == queries_view(pool, meta).insert(m, nq),
@@ -3181,6 +3196,7 @@ where
                 lemma_shrinks_advanced(b0.queries.pool()[q], self.queries.pool()[q]);
             }
             lemma_waits(b0.queries, self.queries, self.gpending@, self.gpending@); // [port, K3-4b]
+            lemma_view_no_paths(b0.queries, b0.gqueries@, c); // [port, K7-2]
             crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
         }
         let ghost l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
@@ -3244,6 +3260,7 @@ where
             lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), id);
             reveal(providing_ok);
             assert(b0.queries.pool().contains_key(q.spec_id()));
+            lemma_view_no_paths(b0.queries, b0.gqueries@, c); // [port, K7-2]
             crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
         }
         let ghost l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
@@ -3348,6 +3365,7 @@ where
         let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
         lemma_pool_contacted(b0.queries, p1, qid, qv, peer, meta, c);
         lemma_announce_frame(b0.queries, p1, b0.local_peer_id);
+        lemma_view_no_paths(b0.queries, b0.gqueries@, c); // [port, K7-2]
         crate::ports::kad::query_log::lemma_timeouts(c, id, b0.glog@, q2, b0.gnow@);
         lemma_query_cfg(b0.queries, meta, c);
         b0.queries.lemma_wf_ids();
@@ -3441,6 +3459,7 @@ where
         let ghost log0 = self.glog@;
         let ghost nq = spec::Query { active: false, ..self.gqueries@[m] };
         proof {
+            lemma_view_no_paths(self.queries, self.gqueries@, c); // [port, K7-2]
             lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
             crate::ports::kad::query_log::lemma_report_closest_log(c, id, log0, m, ps, self.gnow@);
         }

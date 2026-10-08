@@ -278,6 +278,33 @@ proof fn lemma_send_request(c: Config, now: nat, s: Node, s2: Node, sent: Set<Pa
     }
 }
 
+/// [K7-2] A path's request: as a lookup's `SendRequest`.
+proof fn lemma_send_path_request(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, q: QueryId, path: nat,
+    peer: PeerId, net: Set<Packet>)
+    requires node_struct_ok(s), node_net_ok(net, s),
+        node_step(c, now, s, s2, None, sent, Step::SendPathRequest { query: q, path, peer }),
+    ensures node_struct_ok(s2), node_net_ok(net + sent, s2), grows(s, s2),
+{
+    let (req, body) = request_for(s, q, peer, None, c, now);
+    assert(issue_consistent(s.queries[q], req));
+    assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies seq < s2.next_seq
+        && s2.queries.contains_key(s2.issued[seq].query)
+        && issue_consistent(s2.queries[s2.issued[seq].query], s2.issued[seq])
+        && s2.issued[seq].step <= s2.queries[s2.issued[seq].query].step by {
+        if seq != s.next_seq { assert(s.issued.contains_key(seq)); }
+    }
+    assert(grows(s, s2)) by {
+        assert forall|seq: nat| #[trigger] s.issued.contains_key(seq)
+            implies s2.issued.contains_key(seq) && s2.issued[seq] == s.issued[seq] by {
+            assert(seq < s.next_seq);
+        }
+    }
+    assert(s2.queries.dom() =~= s.queries.dom());
+    assert(query_struct_ok(s2.queries[q])) by { assert(query_struct_ok(s.queries[q])); }
+    lemma_acks_mono_kind(net, net + sent, s, s2, q);
+    lemma_query_set(s, s2, q, net, net + sent);
+}
+
 proof fn lemma_start_query(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, kind: QueryKind,
     required: nat, net: Set<Packet>)
     requires node_struct_ok(s), node_net_ok(net, s),
@@ -286,7 +313,7 @@ proof fn lemma_start_query(c: Config, now: nat, s: Node, s2: Node, sent: Set<Pac
 {
     let qn = s.next_query;
     let qr = Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty(),
-            cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() };
+            cands: Map::empty(), referrer: Map::empty(), replies: Map::empty(), paths: Seq::empty(), owner: Map::empty() };
     assert(!s.queries.contains_key(qn));
     assert(query_struct_ok(qr));
     assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies seq < s2.next_seq
@@ -541,13 +568,29 @@ pub proof fn lemma_node_binding(c: Config, now: nat, s: Node, s2: Node, recv: Op
         Step::Seed { query, peer } => {
             let qr = s.queries[query];
             lemma_query_change(s, s2, query, Query { cands: qr.cands.insert(peer, Cand::NotContacted),
-                referrer: qr.referrer.insert(peer, None), ..qr }, net, net2);
+                referrer: qr.referrer.insert(peer, None),
+                paths: if is_disjoint(qr) { seed_paths(qr.paths, peer) } else { qr.paths }, ..qr }, net, net2);
         },
         Step::Timeout { query, peer } => {
             let qr = s.queries[query];
             lemma_query_change(s, s2, query, Query { cands: qr.cands.insert(peer, Cand::Unresponsive), ..qr }, net, net2);
         },
         Step::ReportClosest { query, peers } => {
+            let qr = s.queries[query];
+            let mid = Node { pending: cancel(s.pending, query), queries: s.queries.insert(query, Query { active: false, ..qr }), ..s };
+            lemma_query_change(s, mid, query, Query { active: false, ..qr }, net, net2);
+            assert(grows(s, s2));
+            lemma_push_output_frame(mid, s2, net2, net2, Output::Closest { query, peers });
+            assert(node_struct_ok(s2));
+        },
+        // [K7-2] the disjoint-path steps change one query's lookup state only (`SendPathRequest` issues a lookup
+        // request, as `SendRequest`); `ReportPaths` ends a query as `ReportClosest`
+        Step::SendPathRequest { query, path, peer } => lemma_send_path_request(c, now, s, s2, sent, query, path, peer, net),
+        Step::Split { query, n } => { lemma_query_change(s, s2, query, s2.queries[query], net, net2); },
+        Step::Join { query, path, peer } => { lemma_query_change(s, s2, query, s2.queries[query], net, net2); },
+        Step::TimeoutPath { query, path, peer } => { lemma_query_change(s, s2, query, s2.queries[query], net, net2); },
+        Step::FinishPath { query, path } => { lemma_query_change(s, s2, query, s2.queries[query], net, net2); },
+        Step::ReportPaths { query, peers } => {
             let qr = s.queries[query];
             let mid = Node { pending: cancel(s.pending, query), queries: s.queries.insert(query, Query { active: false, ..qr }), ..s };
             lemma_query_change(s, mid, query, Query { active: false, ..qr }, net, net2);

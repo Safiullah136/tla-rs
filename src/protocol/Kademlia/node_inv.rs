@@ -160,6 +160,41 @@ proof fn lemma_node_steps(c: Config, now: nat, s: Node, s2: Node, recv: Option<P
                 assert(s.queries.contains_key(s.issued[seq].query));
             }
         },
+        // [K7-2] the disjoint-path steps keep every query's step and kind; a path's request is of the current step
+        Step::SendPathRequest { query, path, peer } => {
+            let qr = s.queries[query];
+            let (req, body) = request_for(s, query, peer, None, c, now);
+            let ns = s.next_seq;
+            assert(!s.issued.contains_key(ns));
+            assert(!s.pending.contains_key(ns)) by { if s.pending.contains_key(ns) { assert(s.issued.contains_key(ns)); } }
+            assert(lookup_kind(req.kind) == is_lookup(qr));
+            assert(req.step == qr.step && req.query == query);
+            let qr2 = s2.queries[query];
+            assert(qr2.step == qr.step && qr2.kind == qr.kind);
+            assert forall|seq: nat| #[trigger] s2.pending.contains_key(seq)
+                implies s2.pending[seq].step == s2.queries[s2.pending[seq].query].step by {
+                if seq != ns { assert(s.pending.contains_key(seq)); }
+            }
+            assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq)
+                implies s2.issued[seq].step <= s2.queries[s2.issued[seq].query].step
+                    && (!lookup_kind(s2.issued[seq].kind) ==> !is_lookup(s2.queries[s2.issued[seq].query]))
+                    && (!lookup_kind(s2.issued[seq].kind)
+                        ==> !is_lookup(Query { step: s2.issued[seq].step, ..s2.queries[s2.issued[seq].query] })) by {
+                if seq != ns { assert(s.issued.contains_key(seq)); assert(s.queries.contains_key(s.issued[seq].query)); }
+            }
+        },
+        Step::Split { query, n } => lemma_step_frame(s, s2),
+        Step::Join { query, path, peer } => lemma_step_frame(s, s2),
+        Step::TimeoutPath { query, path, peer } => lemma_step_frame(s, s2),
+        Step::FinishPath { query, path } => lemma_step_frame(s, s2),
+        Step::ReportPaths { query, peers } => {
+            assert forall|seq: nat| #[trigger] s2.pending.contains_key(seq) implies s.pending.contains_key(seq)
+                && s2.pending[seq] == s.pending[seq]
+                && s2.queries[s.pending[seq].query].step == s.queries[s.pending[seq].query].step by {
+                assert(s2.pending.dom().contains(seq));
+            }
+            lemma_step_frame(s, s2);
+        },
         _ => {
             assert(s2.queries == s.queries && s2.pending == s.pending && s2.issued == s.issued);
         },

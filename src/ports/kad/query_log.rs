@@ -13,7 +13,7 @@ verus! {
 /// A query as `StartQuery` creates it.
 pub open spec fn fresh_query(kind: spec::QueryKind, required: nat) -> spec::Query {
     spec::Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty(),
-        cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() }
+        cands: Map::empty(), referrer: Map::empty(), replies: Map::empty(), paths: Seq::empty(), owner: Map::empty() }
 }
 
 /// The log after `StartQuery { kind, required }` at `now`.
@@ -106,6 +106,7 @@ pub proof fn lemma_seeds_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
     requires
         gl::log_inv(c, id, log), gl::fully_closed(log),
         gl::replay(id, log).queries.contains_key(q), gl::replay(id, log).queries[q].active,
+        gl::replay(id, log).queries[q].paths.len() == 0, // [K7-2] no disjoint paths
         ps.no_duplicates(),
         forall|i: int| 0 <= i < ps.len() ==> #[trigger] ps[i] != gl::replay(id, log).id && sr::in_table(gl::replay(id, log), ps[i])
             && !gl::replay(id, log).queries[q].cands.contains_key(ps[i]),
@@ -180,7 +181,8 @@ pub proof fn lemma_query_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl
         gl::log_inv(c, id, log), gl::fully_closed(log),
         gl::replay(id, log).queries.contains_key(q),
         timed_out(gl::replay(id, log).queries[q].cands, c2),
-        changed(gl::replay(id, log).queries[q].cands, c2).len() > 0 ==> gl::replay(id, log).queries[q].active,
+        changed(gl::replay(id, log).queries[q].cands, c2).len() > 0 ==> gl::replay(id, log).queries[q].active
+            && gl::replay(id, log).queries[q].paths.len() == 0, // [K7-2] no disjoint paths
     ensures
         exists|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
             && #[trigger] gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q,
@@ -240,6 +242,9 @@ pub proof fn lemma_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entr
     requires
         gl::log_inv(c, id, log), gl::fully_closed(log),
         queries_timed_out(gl::replay(id, log).queries, q2),
+        // [K7-2] the queries that time out have no disjoint paths
+        forall|m: spec::QueryId| #[trigger] gl::replay(id, log).queries.contains_key(m) && q2[m] != gl::replay(id, log).queries[m]
+            ==> gl::replay(id, log).queries[m].paths.len() == 0,
     ensures
         exists|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
             && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log) }),
@@ -426,7 +431,7 @@ pub proof fn lemma_end_step_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::
 pub open spec fn continued_query(qr: spec::Query, key: spec::Key) -> spec::Query {
     spec::Query { kind: spec::QueryKind::FindNode { key, count: crate::protocol::Kademlia::lookup_defs::find_count(qr) },
         step: qr.step + 1, active: true, required: qr.required, acks: Set::empty(), found: Seq::empty(),
-        cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() }
+        cands: Map::empty(), referrer: Map::empty(), replies: Map::empty(), paths: Seq::empty(), owner: Map::empty() }
 }
 
 /// [K7-1] The log after the ended node lookup `q` continues for `key` (`Continue`) at `now`.
@@ -473,7 +478,7 @@ pub proof fn lemma_report_closest_log(c: spec::Config, id: spec::PeerId, log: Se
         gl::log_inv(c, id, log), gl::fully_closed(log),
         ({
             let qr = gl::replay(id, log).queries[q];
-            &&& gl::replay(id, log).queries.contains_key(q) && qr.active && qr.kind is FindNode
+            &&& gl::replay(id, log).queries.contains_key(q) && qr.active && qr.kind is FindNode && qr.paths.len() == 0 // [K7-2]
             &&& crate::protocol::Kademlia::lookup_defs::ready(qr.cands, crate::protocol::Kademlia::lookup_defs::find_count(qr),
                     crate::protocol::Kademlia::lookup_defs::target_key(qr))
             &&& crate::protocol::Kademlia::lookup_defs::closest_set(qr.cands, crate::protocol::Kademlia::lookup_defs::find_count(qr),

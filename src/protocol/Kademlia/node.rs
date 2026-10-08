@@ -77,6 +77,13 @@ pub enum Step {
     Seed { query: QueryId, peer: PeerId },
     Timeout { query: QueryId, peer: PeerId },
     ReportClosest { query: QueryId, peers: Set<PeerId> },
+    // [K7-2] disjoint paths (S/Kademlia)
+    Split { query: QueryId, n: nat },
+    SendPathRequest { query: QueryId, path: nat, peer: PeerId },
+    Join { query: QueryId, path: nat, peer: PeerId },
+    TimeoutPath { query: QueryId, path: nat, peer: PeerId },
+    FinishPath { query: QueryId, path: nat },
+    ReportPaths { query: QueryId, peers: Set<PeerId> },
     // routing table (routing.rs)
     Insert { peer: PeerId, connected: bool },
     ManualInsert { peer: PeerId, connected: bool },
@@ -122,6 +129,17 @@ pub open spec fn publishes(c: Config, r: Record, ttl: Option<nat>, now: nat) -> 
 }
 
 /// The outstanding requests that survive the end of `q`'s current step: none of `q`'s.
+/// [K7-2] Every unfinished path gains a seed it does not have.
+pub open spec fn seed_paths(ps: Seq<Path>, peer: PeerId) -> Seq<Path> {
+    Seq::new(ps.len(), |i: int| if ps[i].done || ps[i].cands.contains_key(peer) { ps[i] } else {
+        Path { cands: ps[i].cands.insert(peer, Cand::NotContacted), referrer: ps[i].referrer.insert(peer, None), ..ps[i] } })
+}
+
+/// [K7-2] What a path joining a contacted peer takes: the request's outcome, or waits for it.
+pub open spec fn joined(x: Cand) -> Cand {
+    match x { Cand::Succeeded => Cand::Succeeded, Cand::Failed => Cand::Failed, _ => Cand::Waiting }
+}
+
 /// [K7-1] `o` reports `q`'s closest peers.
 pub open spec fn closest_of(o: Output, q: QueryId) -> bool {
     o matches Output::Closest { query, .. } && query == q
@@ -174,13 +192,18 @@ pub open spec fn send_request_ok(c: Config, now: nat, s: Node, q: QueryId, peer:
     &&& if is_lookup(qr) {
             &&& ttl.is_none()
             &&& qr.cands.contains_key(peer) && qr.cands[peer] == Cand::NotContacted
+            &&& !is_disjoint(qr) // [K7-2] a lookup with paths sends from a path (`SendPathRequest`)
         } else {
             match qr.kind {
                 QueryKind::Put { record, targets } => {
                     &&& publishes(c, record, ttl, now)
                     &&& match targets {
                         Some(t) => t.contains(peer),
-                        None => among_closest(qr.cands, c.replication, record.key, peer),
+                        // [K7-2] with disjoint paths, a target may also be in one path's result (the code
+                        // publishes to the union of the paths' results)
+                        None => among_closest(qr.cands, c.replication, record.key, peer)
+                            || exists|i: int| 0 <= i < qr.paths.len()
+                                && in_closest(#[trigger] qr.paths[i].cands, c.replication, record.key, peer),
                     }
                 },
                 _ => false,
@@ -302,7 +325,7 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
             &&& s2 == Node {
                     queries: s.queries.insert(s.next_query,
                         Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty(),
-                            cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() }),
+                            cands: Map::empty(), referrer: Map::empty(), replies: Map::empty(), paths: Seq::empty(), owner: Map::empty() }),
                     next_query: s.next_query + 1,
                     ..s }
             &&& sent == Set::<Packet>::empty()
@@ -373,7 +396,7 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
                     queries: s.queries.insert(query, Query {
                         kind: QueryKind::FindNode { key, count: find_count(qr) }, step: qr.step + 1, active: true,
                         required: qr.required, acks: Set::empty(), found: Seq::empty(),
-                        cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() }),
+                        cands: Map::empty(), referrer: Map::empty(), replies: Map::empty(), paths: Seq::empty(), owner: Map::empty() }),
                     ..s }
             &&& sent == Set::<Packet>::empty()
         },
@@ -488,12 +511,14 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
             &&& s.queries.contains_key(query) && qr.active
             &&& peer != s.id && in_table(s, peer) && !qr.cands.contains_key(peer)
             &&& s2 == Node { queries: s.queries.insert(query, Query {
-                    cands: qr.cands.insert(peer, Cand::NotContacted), referrer: qr.referrer.insert(peer, None), ..qr }), ..s }
+                    cands: qr.cands.insert(peer, Cand::NotContacted), referrer: qr.referrer.insert(peer, None),
+                    // [K7-2] every path starts from the same peers of the table
+                    paths: if is_disjoint(qr) { seed_paths(qr.paths, peer) } else { qr.paths }, ..qr }), ..s }
             &&& sent == Set::<Packet>::empty()
         },
         Step::Timeout { query, peer } => {
             let qr = s.queries[query];
-            &&& s.queries.contains_key(query) && qr.active
+            &&& s.queries.contains_key(query) && qr.active && !is_disjoint(qr) // [K7-2] per path: `TimeoutPath`
             &&& qr.cands.contains_key(peer) && qr.cands[peer] == Cand::Waiting
             &&& s2 == Node { queries: s.queries.insert(query,
                     Query { cands: qr.cands.insert(peer, Cand::Unresponsive), ..qr }), ..s }
@@ -501,9 +526,84 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
         },
         Step::ReportClosest { query, peers } => {
             let qr = s.queries[query];
-            &&& s.queries.contains_key(query) && qr.active && qr.kind is FindNode
+            &&& s.queries.contains_key(query) && qr.active && qr.kind is FindNode && !is_disjoint(qr) // [K7-2]
             &&& ready(qr.cands, find_count(qr), target_key(qr))
             &&& closest_set(qr.cands, find_count(qr), target_key(qr), peers)
+            &&& s2 == Node {
+                    pending: cancel(s.pending, query),
+                    queries: s.queries.insert(query, Query { active: false, ..qr }),
+                    outputs: s.outputs.push(Output::Closest { query, peers }),
+                    ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        // ---- [K7-2] disjoint paths (S/Kademlia; coupling.md §16)
+        // a fresh lookup (no candidate yet) runs `n` disjoint paths
+        Step::Split { query, n } => {
+            let qr = s.queries[query];
+            &&& s.queries.contains_key(query) && qr.active && is_lookup(qr) && !is_disjoint(qr) && n >= 1
+            &&& qr.cands == Map::<PeerId, Cand>::empty()
+            &&& s2 == Node { queries: s.queries.insert(query, Query { paths: Seq::new(n, |i: int| Path {
+                    cands: Map::empty(), referrer: Map::empty(), done: false }), owner: Map::empty(), ..qr }), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        // path `path` contacts a candidate no path contacted: the request is as `SendRequest`'s, the path owns the peer
+        Step::SendPathRequest { query, path, peer } => {
+            let qr = s.queries[query];
+            let (req, body) = request_for(s, query, peer, None, c, now);
+            &&& s.queries.contains_key(query) && qr.active && is_lookup(qr) && is_disjoint(qr)
+            &&& path < qr.paths.len() && !qr.paths[path as int].done
+            &&& qr.paths[path as int].cands.contains_key(peer) && qr.paths[path as int].cands[peer] == Cand::NotContacted
+            &&& qr.cands.contains_key(peer) && qr.cands[peer] == Cand::NotContacted
+            &&& s2 == Node {
+                    pending: s.pending.insert(s.next_seq, req),
+                    issued: s.issued.insert(s.next_seq, req),
+                    next_seq: s.next_seq + 1,
+                    queries: s.queries.insert(query, Query {
+                        cands: qr.cands.insert(peer, Cand::Waiting),
+                        paths: qr.paths.update(path as int, Path {
+                            cands: qr.paths[path as int].cands.insert(peer, Cand::Waiting), ..qr.paths[path as int] }),
+                        owner: qr.owner.insert(peer, path), ..qr }),
+                    ..s }
+            &&& sent == set![request(s, peer, body, now)]
+        },
+        // path `path` reaches a peer another path contacted: it waits for that request, or takes its outcome
+        Step::Join { query, path, peer } => {
+            let qr = s.queries[query];
+            &&& s.queries.contains_key(query) && qr.active && is_disjoint(qr)
+            &&& path < qr.paths.len() && !qr.paths[path as int].done
+            &&& qr.paths[path as int].cands.contains_key(peer) && qr.paths[path as int].cands[peer] == Cand::NotContacted
+            &&& qr.cands.contains_key(peer) && qr.cands[peer] != Cand::NotContacted
+            &&& s2 == Node { queries: s.queries.insert(query, Query {
+                    paths: qr.paths.update(path as int, Path {
+                        cands: qr.paths[path as int].cands.insert(peer, joined(qr.cands[peer])), ..qr.paths[path as int] }),
+                    ..qr }), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::TimeoutPath { query, path, peer } => {
+            let qr = s.queries[query];
+            &&& s.queries.contains_key(query) && qr.active && is_disjoint(qr)
+            &&& path < qr.paths.len() && !qr.paths[path as int].done
+            &&& qr.paths[path as int].cands.contains_key(peer) && qr.paths[path as int].cands[peer] == Cand::Waiting
+            &&& s2 == Node { queries: s.queries.insert(query, Query {
+                    paths: qr.paths.update(path as int, Path {
+                        cands: qr.paths[path as int].cands.insert(peer, Cand::Unresponsive), ..qr.paths[path as int] }),
+                    ..qr }), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        // a path finishes, ready or not (the code finishes paths early, e.g. those that found a record)
+        Step::FinishPath { query, path } => {
+            let qr = s.queries[query];
+            &&& s.queries.contains_key(query) && qr.active && is_disjoint(qr) && path < qr.paths.len()
+            &&& s2 == Node { queries: s.queries.insert(query, Query {
+                    paths: qr.paths.update(path as int, Path { done: true, ..qr.paths[path as int] }), ..qr }), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        // a node lookup with paths reports the union of the paths' results, every path ready
+        Step::ReportPaths { query, peers } => {
+            let qr = s.queries[query];
+            &&& s.queries.contains_key(query) && qr.active && qr.kind is FindNode && is_disjoint(qr)
+            &&& forall|i: int| 0 <= i < qr.paths.len() ==> ready(#[trigger] qr.paths[i].cands, find_count(qr), target_key(qr))
+            &&& paths_result(qr, find_count(qr), target_key(qr), peers)
             &&& s2 == Node {
                     pending: cancel(s.pending, query),
                     queries: s.queries.insert(query, Query { active: false, ..qr }),
