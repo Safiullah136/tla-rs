@@ -49,6 +49,10 @@ pub enum Error {
 
     /// The store cannot store this value because it is too large.
     ValueTooLarge,
+
+    /// [fix, KAD-07] The key's provider list is full and cannot take the local node's own provider record.
+    /// (fork: #[error("the key's provider list cannot hold the local provider")])
+    MaxProvidersPerKey,
 }
 } // verus! [port, K2]
 
@@ -124,8 +128,8 @@ pub trait RecordStore {
             res is Ok ==> self.providers_view() == old(self).providers_view()
                 || self.providers_view() == old(self).providers_view().insert(
                     (crate::ports::kad::view::key_view(record.key), crate::ports::kad::view::peer_rank(record.provider)), record),
-            // [port, K3, KG12] gate: the owner's own record is kept on success (MemoryStore drops it when the
-            // key's provider list is full: KAD-07, failure-log #2)
+            // [port, K3] the owner's own record is kept on success ([fix, KAD-07] MemoryStore reports
+            // `MaxProvidersPerKey` when the key's provider list is full; it dropped the record and reported `Ok`, KG12)
             res is Ok && crate::ports::kad::view::peer_rank(record.provider) == self.owner_rank() ==>
                 self.providers_view() == old(self).providers_view().insert(
                     (crate::ports::kad::view::key_view(record.key), crate::ports::kad::view::peer_rank(record.provider)), record),
@@ -152,9 +156,4 @@ pub trait RecordStore {
             self.owner_rank() == old(self).owner_rank();
 }
 
-/// [port, K3-2b] Gate of a code violation (KG12, KAD-07; failure-log #2, #35): the owner's own provider record finds
-/// room in its key's provider list. `MemoryStore::add_provider` reports `Ok` and drops the record when the list is full.
-pub proof fn axiom_own_record_room(own: bool, full: bool)
-    ensures own ==> !full,
-{ admit(); }
 } // verus! [port, K2]

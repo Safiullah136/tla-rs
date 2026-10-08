@@ -29,7 +29,17 @@ for f in files:
     for name in names:
         so, sp = item_span(o, name), item_span(p, name)
         assert so and sp, (f, name)
-        p = p[:sp[0]] + o[so[0]:so[1]] + p[sp[1]:]
+        item = o[so[0]:so[1]]
+        # [fixes] a variant a fix added (its doc comment says `[fix, KAD-xx]` and gives the error text as
+        # `(fork: #[error("..")])`) is kept, with that attribute, before the closing brace
+        added = re.findall(r"((?:[ \t]*///[^\n]*\n)+)[ \t]*(\w+),", p[sp[0]:sp[1]])
+        for doc, var in added:
+            if "[fix," not in doc or re.search(r"\b%s\b" % var, item): continue
+            msg = re.search(r'\(fork: (#\[error\(".*?"\)\])\)', doc)
+            assert msg, (f, name, var)
+            doc = "".join(l + "\n" for l in doc.rstrip("\n").split("\n") if "(fork:" not in l)
+            item = item[:item.rstrip().rfind("}")] + "\n" + doc + "    " + msg.group(1) + "\n    " + var + ",\n}"
+        p = p[:sp[0]] + item + p[sp[1]:]
         done.append(name)
     open(f"{port}/{f}", "w").write(p)
 print("thiserror types restored:", done)

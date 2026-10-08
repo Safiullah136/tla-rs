@@ -212,6 +212,9 @@ mean the defect is absent.
   for remote announcements. The finding is the local success/intent mismatch, not newcomer dropping
   in general; upstream agreement on that API interpretation has not been obtained.
 - **Verifier confirmation (K3):** the refinement proof of `start_providing` fails on the outcome where the store returns `Ok` without keeping the own provider record ([failure-log](failure-log.md) #2); gate KG12. At the store itself (K3-2b), `MemoryStore::add_provider` proved against the trait's contract fails exactly that clause at the exit where a full list drops the record ([failure-log](failure-log.md) #35, [evidence/k3-2b-f35-raw.txt](evidence/k3-2b-f35-raw.txt)).
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-08).** The own record is refused with
+  `Error::MaxProvidersPerKey`, KG12's axiom is gone, and a regression test that fails on upstream passes
+  ([fixes.md](fixes.md) §4, [evidence/fix-kad07.txt](evidence/fix-kad07.txt)).
 
 ### KAD-08 — Nearest enumeration visits bucket zero twice
 

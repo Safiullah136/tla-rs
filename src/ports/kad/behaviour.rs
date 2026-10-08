@@ -4920,7 +4920,7 @@ where
         proof {
             assert(fs.drop_last().drop_last().drop_last() =~= Seq::<gl::Field>::empty());
             assert(self.node_view().store =~= v0.store);
-            // the store's contract under KG12: the own record is kept (failure-log #2, KAD-07)
+            // the store's contract: the own record is kept on success ([fix, KAD-07]; KG12 before, failure-log #2)
             assert(self.store.providers_view() == pv0.insert((kv, self.gid()), rec));
             lemma_own_insert(pv0, self.gid(), kv, self.gid(), rec);
             {

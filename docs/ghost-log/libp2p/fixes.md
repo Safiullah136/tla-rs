@@ -42,7 +42,7 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | 2 | KAD-18 (KG30) | a late reply of a peer the query counts as failed still reports a record or providers | report only what the query took (`on_success` returned true) |
 | 2 | KAD-15 (KG26) | after `stop_providing`, a running publication keeps announcing the node | an announcement is sent only while the node still provides the key (as built; finishing the publication would have skipped to announcing, §4) |
 | 2 | KAD-04 A/B/D (KG31–KG33) | the jobs act on snapshot copies without checking the store | check the current record or provider before removing or publishing |
-| 2 | KAD-07 (KG12) | `start_providing` reports success although the store dropped the own record | report the store's refusal, or keep the own record when a list is full |
+| 2 | KAD-07 (KG12) | `start_providing` reports success although the store dropped the own record | report the store's refusal (as built: a new `Error::MaxProvidersPerKey`) |
 | 2 | KAD-11/12/13 (KG10) | `Config`'s setters accept durations the behaviour cannot use | the setters bound what they accept, so `with_config` needs no `wf` from the caller |
 | 3 | KAD-02 (KG37) | a reply to an ended bootstrap phase is taken by the next phase | tag requests with the query's phase; drop replies of another phase |
 | 3 | KAD-01 (KG28) | a response is not checked against the request it answers | check the reply's kind, key and value against the pending request |
@@ -60,7 +60,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-16 (KG29) | 4b65347b | `behaviour.rs`: the `GetProvidersRes` arm makes only the reply's closer peers lookup candidates; the providers' addresses are still filed in the query (`discovered_k3` takes how many leading peers are candidates; the other arms pass all); a regression test | KG29's half of `transport::axiom_response_gate` deleted; `log_response` / `lemma_response` take the closer peers as the peers learnt, as for the other replies, and the providers' subset proof is gone | [fix-kad16.txt](evidence/fix-kad16.txt) |
 | KAD-18 (KG30) | 93ab5798 | `behaviour.rs`: the `GetRecordRes` arm learns the reply first and records and reports its record (or caching candidate) only if the query took the reply, with the statistics from before it; the `GetProvidersRes` arm reports providers only if taken; `Query::on_success_collected` and `discovered_k3` return whether the query took the reply (`ClosestDisjointPeersIter::awaits` for disjoint paths); a regression test | `transport::axiom_late_reply_gate` deleted; `reports_output` holds only for a reply the query takes, so the branch for a reply it does not take needs no axiom | [fix-kad18.txt](evidence/fix-kad18.txt) |
 | KAD-15 (KG26) | 44728162 | `behaviour.rs` `poll`: an ADD_PROVIDER is handed to the handler only if the node's own provider record for the key is stored (`provides_k3`); a regression test | `stop_providing`'s `requires` and the invariant `providing_ok` (with its two carry-over lemmas) deleted; the announcement's "the node provides the key" comes from the check (`lemma_provides`); `log_sent` / `lemma_sent` take whether the announcement is sent | [fix-kad15.txt](evidence/fix-kad15.txt) |
-| KAD-04 A/B/D (KG31–KG33) | (this commit) | `jobs.rs`: the record job removes a key only if the record stored under it has expired too (A), and hands out a copy only if it is still the stored record (D, `is_still_stored`); the provider job hands out a copy only while the node still provides the key (B, `provides_k3`); three regression tests | the three job axioms deleted; `job_removed` states that the stored record had expired when its key was removed, and `lemma_job_expires` proves `Expire`'s guard from it; `lemma_still_stored` proves `query_record_source`; `own_snapshot` records that the copies are the node's; new trusted: `record::key_eq`, and `provided_owned_k3` states the owner as provider | [fix-kad04.txt](evidence/fix-kad04.txt) |
+| KAD-04 A/B/D (KG31–KG33) | b406caa6 | `jobs.rs`: the record job removes a key only if the record stored under it has expired too (A), and hands out a copy only if it is still the stored record (D, `is_still_stored`); the provider job hands out a copy only while the node still provides the key (B, `provides_k3`); three regression tests | the three job axioms deleted; `job_removed` states that the stored record had expired when its key was removed, and `lemma_job_expires` proves `Expire`'s guard from it; `lemma_still_stored` proves `query_record_source`; `own_snapshot` records that the copies are the node's; new trusted: `record::key_eq`, and `provided_owned_k3` states the owner as provider | [fix-kad04.txt](evidence/fix-kad04.txt) |
+| KAD-07 (KG12) | (this commit) | `record/store/memory.rs` `add_provider`: when the key's provider list is full, the local node's own record is refused with a new `Error::MaxProvidersPerKey` (a remote one is still ignored with `Ok`); `start_providing` passes the error on; a regression test | `record::store::axiom_own_record_room` deleted; `MemoryStore::add_provider` meets the trait's "the owner's record is kept on success" without it | [fix-kad07.txt](evidence/fix-kad07.txt) |
 
 ## 4. How each fix was made
 
@@ -571,3 +572,47 @@ KG32 and KG33 rows are gone.
   come from the 10 publications the run started before the replacement, while the store held the old values; the
   spec checks a publication when it starts.
 - The lifecycle differential is the same as after KAD-15.
+
+### KAD-07 (KG12): the local provider record dropped with `Ok`
+
+**The bug.** `MemoryStore::add_provider` keeps at most `max_providers_per_key` provider records per key. When the
+list is full it ignores a new provider and returns `Ok(())`, which upstream chose on purpose against Sybil floods
+([#5536](https://github.com/libp2p/rust-libp2p/pull/5536) keeps old providers and drops newcomers). For the local
+node's own record that is wrong: `start_providing` calls `add_provider`, sees `Ok`, starts the publication and
+reports success, but the store keeps no record of the node providing the key, so the provider job never republishes
+it and `get_providers` does not list the node.
+
+**The code** (`record/store/memory.rs`, `add_provider`, the full-list branch):
+
+```rust
+if providers.len() == self.config.max_providers_per_key {
+    // [fix, KAD-07]
+    if self.local_key.preimage() == &record.provider {
+        return Err(Error::MaxProvidersPerKey);
+    }
+    return Ok(());
+}
+```
+
+`Error` gains the variant `MaxProvidersPerKey` ("the key's provider list cannot hold the local provider"), as the
+first cut did. Remote providers at capacity are still ignored with `Ok`, so #5536's policy is unchanged, and no
+existing entry is evicted. `start_providing` already returns the store's error (`self.store.add_provider(record)?`),
+so the application learns that the node does not provide the key. Adding a variant to a public enum is an API change
+for code that matches on `store::Error` exhaustively.
+
+**The proof.** The gate was `record::store::axiom_own_record_room`: the owner's record finds room in its key's list.
+`MemoryStore::add_provider` needed it to meet the trait's contract "on `Ok`, the owner's own record is stored". With
+the fix the full-list branch returns an error for the owner's record, which the contract allows (nothing changes on
+an error), and the axiom is deleted. No other proof changed; the spec is unchanged. Result: 746 items, 0 errors, no
+automatically chosen triggers. The KG12 row is gone.
+
+**The checks.**
+- A regression test (`own_provider_refused_when_list_full`, in the port's `MemoryStore` tests): with one provider
+  per key and the list full, a second remote provider is ignored with `Ok`, the local node's own record is refused,
+  and the store provides nothing. On unmodified upstream the own record is accepted with `Ok` and the test fails. On
+  the fixed port it passes.
+- Upstream's suite passes with the twelve regression tests (85 + 4). The fork's generator keeps the new variant:
+  `fork_derives.py`, which restores upstream's `thiserror` derives, now carries over a variant a fix added.
+- The finding's witness (`PROVIDER_SATURATION`, `--records`) now prints `started=false`, where upstream prints
+  `started=true` with no intent retained.
+- The lifecycle differential is the same as after KAD-04.

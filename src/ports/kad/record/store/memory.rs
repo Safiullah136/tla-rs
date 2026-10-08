@@ -665,9 +665,11 @@ impl MemoryStore {
                 assert(has_resolved(providers)); // [port, K3-2b] the list's borrow ends here
                 assert(*providers == lv);
                 assert(self.providers@ =~= pm1);
-                // the owner's own record finds room (KG12, KAD-07, failure-log #35): MemoryStore drops it here
-                crate::ports::kad::record::store::axiom_own_record_room(
-                    crate::ports::kad::view::peer_rank(record.provider) == own, l0.len() == self.config.max_providers_per_key as int);
+            }
+            // [fix, KAD-07] The local node's own record is not ignored silently: `start_providing` would report success
+            // while the store keeps no record of the node providing the key (upstream returned `Ok(())` here too).
+            if self.local_key.preimage() == &record.provider {
+                return Err(Error::MaxProvidersPerKey);
             }
             return Ok(());
         }
@@ -910,5 +912,21 @@ mod tests {
             Err(Error::MaxProvidedKeys) => {}
             _ => panic!("Unexpected result"),
         }
+    }
+
+    // [fix, KAD-07] a regression test: with the key's provider list full, the local node's own record is refused
+    // instead of dropped with `Ok`; a remote one is still ignored.
+    #[test]
+    fn own_provider_refused_when_list_full() {
+        let local = PeerId::random();
+        let config = MemoryStoreConfig { max_providers_per_key: 1, ..Default::default() };
+        let mut store = MemoryStore::with_config(local, config);
+        let key = Key::new(&b"full");
+        store.add_provider(ProviderRecord::new(key.clone(), PeerId::random(), vec![])).unwrap();
+        assert!(store.add_provider(ProviderRecord::new(key.clone(), PeerId::random(), vec![])).is_ok(),
+            "a remote provider is ignored, as before");
+        assert!(store.add_provider(ProviderRecord::new(key.clone(), local, vec![])).is_err(),
+            "the local node's own record is refused, not dropped");
+        assert_eq!(store.provided().count(), 0);
     }
 }
