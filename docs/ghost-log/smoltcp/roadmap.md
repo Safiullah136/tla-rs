@@ -1,7 +1,8 @@
 # The smoltcp line: claims, spec, scope, schedule
 
-> Rewritten on 2026-10-08, on branch `work/smoltcp`, after the review of the first cut
-> (`review-2026-10-08.md`). The first cut (2026-10-06/08, phases T0–T5 of the previous version of this
+> Rewritten on 2026-10-08 after the review of the first cut (`review-2026-10-08.md`). The N line lives
+> on branch **`smoltcp`** (worktree `.claude/worktrees/smoltcp-redo`), cut from `work/smoltcp` at this
+> roadmap's first commit; Shuai's branch `work/smoltcp` keeps the first cut and is only read from. The first cut (2026-10-06/08, phases T0–T5 of the previous version of this
 > file) is described in §2; `model-plan.md`, `boundary-study.md` and `port-audit.md` are its records and
 > are not updated further. Phases are now the **N line** (N0–N8). Boundary rows are **NG1–NGn**, findings
 > **TCP-01…**, and port transformations specific to this line **NT1…** (the shared T1–T33 categories of
@@ -103,9 +104,26 @@ feature.
 - the witness traces and `native-evidence.json`;
 - the RFC citations of `boundary-study.md`.
 
-**Retired:**
-- `src/protocol/Smoltcp/` and `src/ports/smoltcp/` leave the build when the N1 port lands (§12, first
-  question). They stay in git history and in the first-cut documents.
+**Reused from the first-cut spec, adapted, each site marked `[first cut: <file>::<item>]`.** Only
+lemmas and proof skeletons that carry no guard content are taken over. No guard, action or state field
+is copied (§6 step 1).
+- **For S1.** `history.rs`: the two-endpoint event model is the skeleton for S1. Packets carry offsets,
+  and loss, duplication and reordering are modelled as the arrival of any earlier emission. The pair
+  invariant (`pair_ok`: a reader's output equals the peer's sent prefix) carries over. To adapt:
+  - re-base it on the new endpoint state;
+  - drop the assembler parameters of `Arrive`;
+  - add ACKs, RST, the handshake and incarnations.
+- **For R3 and S1.** `safety.rs`: the byte-map lemmas `put_seq`, `put_seq_useful` and
+  `delivered_prefix`, with the `Socket` fields replaced by the new `rcvd`/`consumed`.
+- **For N2–N3.** `types.rs` and `finish.rs`: the serial-number lemmas (`seq_diff`, `seq_lt`,
+  `signed_repr`, `signed_neg_pair`). These are for the coupling of 32-bit sequence numbers to absolute
+  offsets, not for the spec. To adapt:
+  - from the first cut's `u64` mod 2^32 to smoltcp's `i32` `TcpSeqNumber` with wrapping arithmetic;
+  - split `acknowledge_phase_ok`'s rlimit-sensitive proof first.
+
+**Retired.** `trans.rs` (the decoded `process`) and the code-shaped `Socket` state of `socket.rs`. On
+branch `smoltcp`, `src/protocol/Smoltcp/` and `src/ports/smoltcp/` leave the build when the N1 port
+lands. They stay unchanged on `work/smoltcp`.
 
 ## 3. The spec (N0)
 
@@ -361,12 +379,12 @@ smoltcp's users. It comes with:
 | The spec turns out too strict for correct behaviour | N3 | widen the general action with the reason recorded (§6 step 4) |
 | S4 needs a premise smoltcp cannot meet | N0b, N5 | the premise is stated on the theorem; if smoltcp's 10 s violates it, that is the finding, not a reason to weaken S4 |
 | The result is read as "smoltcp's TCP is verified" | the paper | state the gate, NG rows and network contract next to every claim |
-| Shuai's parallel work on the branch | all | coordinate before replacing `src/ports/smoltcp/`; first-cut documents untouched |
+| Shuai's parallel work | all | the N line lives on its own branch `smoltcp`; `work/smoltcp` is only read from, merges are coordinated |
 
 ## 12. Open questions (to settle before or in N0)
 
-- **The first cut's code.** Delete `src/protocol/Smoltcp/` and `src/ports/smoltcp/` when N1 lands
-  (history in git), or keep them under a `first_cut/` directory outside the build?
+- ~~The first cut's code.~~ **Decided 2026-10-08 (user): a new branch `smoltcp`.** The first cut stays
+  on `work/smoltcp` and serves as reference (§2).
 - **The value of MSL** for S4: RFC 9293's 2 minutes, or a parameter, with smoltcp's 10 s read as
   "MSL ≤ 5 s"?
 - **Timestamps.** Should they enter the spec (PAWS, RFC 7323 §5) or stay RTT-only and invisible? PAWS is
