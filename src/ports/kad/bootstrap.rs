@@ -17,6 +17,12 @@ verus! {
 pub(crate) proof fn axiom_bootstraps_bounded(n: nat)
     ensures n < usize::MAX,
 { admit(); }
+
+/// [port, K7-1, KG35] Trusted (environment): a bootstrap has fewer than `usize::MAX` phases (one per bucket and one
+/// more: at most 257), so its progress step's count does not wrap.
+pub(crate) proof fn axiom_bootstrap_phases_bounded(n: nat)
+    ensures n < usize::MAX,
+{ admit(); }
 } // verus!
 
 /// Default value chosen at `<https://github.com/libp2p/rust-libp2p/pull/4838#discussion_r1490184754>`.

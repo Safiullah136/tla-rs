@@ -422,6 +422,40 @@ pub proof fn lemma_end_step_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::
     gl::lemma_local_seg(c, id, log, now, fs, snode::Step::EndStep { query: q, finish });
 }
 
+/// [K7-1] Query `qr` continued for `key` (`Continue`): a node lookup one step later, active, without candidates.
+pub open spec fn continued_query(qr: spec::Query, key: spec::Key) -> spec::Query {
+    spec::Query { kind: spec::QueryKind::FindNode { key, count: crate::protocol::Kademlia::lookup_defs::find_count(qr) },
+        step: qr.step + 1, active: true, required: qr.required, acks: Set::empty(), found: Seq::empty(),
+        cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() }
+}
+
+/// [K7-1] The log after the ended node lookup `q` continues for `key` (`Continue`) at `now`.
+pub open spec fn continue_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, key: spec::Key, now: nat) -> Seq<gl::Entry> {
+    let s = gl::replay(id, log);
+    gl::local_seg(log, now, seq![gl::Field::Queries(s.queries.insert(q, continued_query(s.queries[q], key)))],
+        snode::Step::Continue { query: q, key })
+}
+
+pub proof fn lemma_continue_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, key: spec::Key, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).queries.contains_key(q), !gl::replay(id, log).queries[q].active,
+        gl::replay(id, log).queries[q].kind is FindNode, !snode::reported(gl::replay(id, log), q),
+    ensures ({
+        let s = gl::replay(id, log);
+        let l = continue_log(id, log, q, key, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node { queries: s.queries.insert(q, continued_query(s.queries[q], key)), ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::Queries(s.queries.insert(q, continued_query(s.queries[q], key)))];
+    assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+    assert(gl::apply_sets(s, fs.drop_last()) == s);
+    assert(gl::apply_sets(s, fs) == gl::apply_set(s, fs[0]));
+    gl::lemma_local_seg(c, id, log, now, fs, snode::Step::Continue { query: q, key });
+}
+
 /// The log after lookup `q` reports its closest peers `ps` (`ReportClosest`) at `now`.
 pub open spec fn report_closest_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, ps: Set<spec::PeerId>, now: nat)
     -> Seq<gl::Entry>

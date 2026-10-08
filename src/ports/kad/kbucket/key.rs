@@ -99,7 +99,9 @@ impl<T> Key<T> {
     }
 
     /// Converts the key into its preimage.
-    pub fn into_preimage(self) -> T {
+    pub fn into_preimage(self) -> (r: T)
+        ensures r == self.spec_preimage(), // [port, K7-1] contract
+    {
         self.preimage
     }
 

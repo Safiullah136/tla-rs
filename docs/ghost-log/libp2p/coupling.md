@@ -439,7 +439,7 @@ Every way into the behaviour, with what covers it.
 | `put_record`, `put_record_to`, `remove_record`, `get_record`, `get_closest_peers`, `get_n_closest_peers`, `get_providers`, `start_providing`, `stop_providing`, `add_address`, `remove_address`, `remove_peer`, `find_closest_local_peers` | verified: `inv` in, `inv` out, every change logged |
 | `poll`, `on_connection_handler_event`, `on_swarm_event`, `handle_pending_outbound_connection` | verified bodies behind T13 shells (`poll_k3`, `on_connection_handler_event_k3`, `on_swarm_event_k3`, `handle_pending_outbound_connection_k3`) |
 | `handle_established_inbound_connection`, `handle_established_outbound_connection` (`preload_new_handler`) | the transport (KG20): a handler is created and the requests parked for a dial are handed to it; the spec logged them at `poll` |
-| `bootstrap` | outside the gate (KG22, K7): `requires false` |
+| `bootstrap` | verified (K7-1, §15): `StartQuery(FindNode)` for the node's own key and its seeds, counted by the status |
 | `kbuckets`, `kbucket`, `get_closest_local_peers` | the lazily applied maintenance of the walks the application drives, logged by the next entry point (`catch_up`, K3-8g; KG34) |
 | `Behaviour::new`, `store_mut`, `iter_queries_mut`, `query_mut`, `set_mode` | outside the verified API (KG34; `query_mut` also KG22) |
 | `protocol_names`, `mode`, `iter_queries`, `query` | read-only (KG34) |
@@ -464,8 +464,8 @@ The libp2p specification describes bootstrap as these lookups; the spec does not
 them at random), so any key is allowed. Whether the action is restricted to bootstrap queries is not the spec's
 concern: any ended node lookup may continue.
 
-*B1 as built (2026-10-08).* `Step::Continue` in `node.rs`, guarded by `reported` (no output names the query;
-`output_query`). The lookup facts became per step: a pending request is of its query's current step (`pending_ok`),
+*B1 as built (2026-10-08).* `Step::Continue` in `node.rs`, guarded by `reported` (no `Closest` output names the
+query: the result theorem reads the query's state; other outputs cannot name a node lookup). The lookup facts became per step: a pending request is of its query's current step (`pending_ok`),
 an issued lookup request of the current step went to a contacted candidate (`issued_ok`), two lookup requests of one
 query go to different peers when they are of the same step (`node_lookup_ok`; `theorem_no_recontact` now says so),
 and an issued request's step is at most its query's (`node_struct_ok`, `issued_ok`). A node lookup's request of an
@@ -498,3 +498,60 @@ disabled (KG22). Lifting it couples `poll`'s bootstrap timer (it calls `bootstra
 (a timer only). Done after B1–B4.
 
 **B6. What stays out.** `query_mut(..).finish()` and the rest of KG34.
+
+*B2–B5 as built (2026-10-08).* `bootstrap()` verified: `catch_up`, the table's closest keys collected (T9-call
+`collect_vec`, as upstream collects), `NoKnownPeers` with no peer, otherwise `on_started` and `log_new_query` for
+`FindNode` of the node's own key (the local key is an honest key, a new clause of `inv`). The arms
+(`bootstrap_finished_k3`, `bootstrap_timeout_k3`) are verified: the finished arm ends the phase (`log_end_step`;
+`query_timeout`'s `log_timeout` does it for the timeout arm), takes the targets (the closure's walk is the shell
+`bootstrap_targets_k3`, KG36), and either continues (`continue_phase_k3`: `catch_up`, the next iterator by
+`continue_iter_closest`, now with a contract, and `log_continue`: the walk's maintenance, `Continue`, the seeds)
+or finishes (`on_finish`). Both rest on two invariant facts: `boot_ok` (the status counts every bootstrap query in
+the pool; `on_finish`'s `debug_assert!` on an empty counter is an abort; `log_removed` hands the arm a count with room,
+`boot_room`), and `announce_ok`'s new clause (a first phase looks up the node itself: the arm's `debug_assert_eq!`).
+The phase that ends reported no result because its spec query was active (`closest_ok`), which `Continue` needs.
+`pq_ok` admits a bootstrap query (a node lookup of its target, `step` not last, the target its peer's key); the
+request it sends is `FIND_NODE` for the target's peer identity. Automatic bootstrap: `inv` no longer keeps the
+status disabled and `with_config` no longer requires KG22 (`Config::wf` already bounds the periodic interval, KG10);
+`poll`'s timer calls the verified `bootstrap()`. The response arm failed where expected (B4): failure-log #36,
+KAD-02, gate KG37. 657 verified.
+
+
+## 16. K7-2 design: disjoint paths (written against the code before the work, 2026-10-08)
+
+With `disjoint_query_paths`, a lookup runs `parallelism` closest iterators side by side (S/Kademlia's disjoint
+paths, `ClosestDisjointPeersIter`). All start from the same known peers. The first path to yield a peer sends the
+request and owns the peer (`contacted_peers`, `initiated_by`); a reply's closer peers reach only the owner, and the
+other paths learn only the outcome, without referrals. That keeps the paths disjoint: a path's candidates come from
+the table or from replies to its own requests. A path that yields a peer someone else contacted joins that contact:
+while the reply is outstanding it waits, and afterwards it gets the cached outcome (`ResponseState`). The result is
+the union of the paths' results, closest first, without duplicates.
+
+**C1. The spec.** A lookup gets `paths: Seq<Map<PeerId, Cand>>` (empty for an ordinary lookup, whose candidates stay
+`cands`) and `owner: Map<PeerId, nat>`; `cands` becomes the outcome of the one request to each contacted peer (the
+shared state). The steps:
+- `SendRequest` contacts a peer from path `i` that no path contacted: `owner[p] = i`, the path's state and `cands[p]`
+  are `Waiting`.
+- `Join { query, path, peer }`: path `i` takes a peer that another path contacted. The path waits while the request
+  is outstanding (`cands[p]` is `Waiting`); otherwise it gets the recorded outcome.
+- A reply (`RecvResponse`): the owner path learns the closer peers; every path waiting on `p`, and `cands[p]`, become
+  `Succeeded`. Failures (`RecvMismatch`, `RequestFailed`) are the same with `Failed` and no learning.
+- `Timeout`: per path.
+- `ReportClosest`: every path `ready`; the reported set is the union of the paths' `closest_set`.
+
+Theorems: the existing ones per path, and *path disjointness*: a candidate of path `i` came from the table or was
+referred by a peer that path `i` owns (`theorem_candidate_provenance`, per path).
+
+**C2. The view.** A `ClosestDisjoint` iterator reads as `paths` (its iterators' candidates), `owner`
+(`contacted_peers`' `initiated_by`), and `cands` (the response cache: `Waiting`, `Succeeded`, `Failed`). `next`
+(the cycle over the paths, `unreachable!` arms) is coupled like the closest iterator's `next`, one path at a time.
+
+**C3. Expected failure (KAD-10).** When a reply reaches a peer whose owner path has finished, the owner does not
+accept it (`updated = false`), so the cache stays `Waiting`, although waiting paths took the outcome. A path that
+later joins that peer then waits for a request that is no longer outstanding. The spec's `Join` gives it the recorded
+outcome. The failure is expected at the response arm (the cache is not the recorded outcome), or at `next`, where a
+path waits without an outstanding request (`waits_ok`).
+
+**C4. Cost.** The `Query` record gains two fields: every query construction changes (four in the spec, one in the
+port's log). `lookup.rs`'s invariants get a per-path form, `binding.rs` is unaffected (requests keep their kinds),
+and the port couples a second iterator (about 700 lines of upstream code). This is larger than K7-1.

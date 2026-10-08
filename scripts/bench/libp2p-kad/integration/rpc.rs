@@ -177,6 +177,7 @@ pub fn run() {
     let stale_accepted = node.query(&id).unwrap().stats().num_successes() == 1;
     assert_eq!(stale_accepted, !crate::REFINEMENT_CORRECTED);
     println!("BOOTSTRAP previous_phase_response_accepted={stale_accepted}; corrected={}", crate::REFINEMENT_CORRECTED);
+    bootstrap_timeout_phase();
 
     let (mut node, remote) = self::node();
     let key = record::Key::new(&b"two-phase-put");
@@ -210,3 +211,40 @@ pub fn run() {
     disjoint_payload();
     println!("BOUNDARY: real codec/handler/Behaviour response checks; Swarm source identity injected, no network attack claimed");
 }
+
+/// [K7-1] KAD-02 without the application's `finish`: a bootstrap phase that times out continues to the next target
+/// while its request is still out, and the reply to that request is taken as the next phase's answer
+/// (failure-log #36: the refinement proof's response arm cannot match it to a request of the current phase).
+fn bootstrap_timeout_phase() {
+    let local = peer(1);
+    let mut config = Config::new(crate::PROTOCOL_NAME);
+    config.set_replication_interval(None).set_publication_interval(None)
+        .set_provider_publication_interval(None).set_periodic_bootstrap_interval(None)
+        .set_query_timeout(std::time::Duration::from_millis(300));
+    let mut node = Behaviour::with_config(local, MemoryStore::new(local), config);
+    let (a, b) = (peer(2), peer(3));
+    node.add_address(&a, "/memory/781".parse().unwrap());
+    node.add_address(&b, "/memory/782".parse().unwrap());
+    let id = node.bootstrap().unwrap();
+    // phase 1 (the node's own key): both peers answer, the phase finishes, the bootstrap continues (phase 2)
+    drain(&mut node);
+    let token = node.refinement_request_id(id);
+    deliver(&mut node, a, token, KadResponseMsg::FindNode { closer_peers: vec![] });
+    deliver(&mut node, b, token, KadResponseMsg::FindNode { closer_peers: vec![] });
+    let phase1_done = drain(&mut node).iter().any(|e| matches!(e,
+        Event::OutboundQueryProgressed { result: QueryResult::Bootstrap(Ok(_)), step, .. } if step.count.get() == 1));
+    // phase 2 contacts both peers again; neither answers before the query timeout: the phase times out, the bootstrap
+    // continues (phase 3) and contacts them again; phase 2's requests are still out
+    let phase2_token = node.refinement_request_id(id);
+    let phase2_requests = node.query(&id).unwrap().stats().num_requests();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let phase2_timed_out = drain(&mut node).iter().any(|e| matches!(e,
+        Event::OutboundQueryProgressed { result: QueryResult::Bootstrap(Err(_)), step, .. } if step.count.get() == 2));
+    let phase3_successes_before = node.query(&id).unwrap().stats().num_successes();
+    // the reply to phase 2's request to `a` arrives
+    deliver(&mut node, a, phase2_token, KadResponseMsg::FindNode { closer_peers: vec![] });
+    let accepted = node.query(&id).unwrap().stats().num_successes() == phase3_successes_before + 1;
+    if !crate::REFINEMENT_CORRECTED { assert!(phase1_done && phase2_timed_out && accepted); }
+    println!("BOOTSTRAP_TIMEOUT phase1_finished={phase1_done} phase2_requests={phase2_requests} phase2_timed_out={phase2_timed_out} previous_phase_response_accepted={accepted}; corrected={}", crate::REFINEMENT_CORRECTED);
+}
+

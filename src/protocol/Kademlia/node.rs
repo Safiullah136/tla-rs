@@ -60,7 +60,7 @@ pub enum Step {
     RecvMismatch,
     RequestFailed { seq: nat },
     EndStep { query: QueryId, finish: bool },
-    /// [K7-1] An ended node lookup that reported nothing starts over for another key (bootstrap's next target).
+    /// [K7-1] An ended node lookup that reported no result starts over for another key (bootstrap's next target).
     Continue { query: QueryId, key: Key },
     ReportPut { query: QueryId, success: bool },
     ReportLocal { query: QueryId },
@@ -122,24 +122,14 @@ pub open spec fn publishes(c: Config, r: Record, ttl: Option<nat>, now: nat) -> 
 }
 
 /// The outstanding requests that survive the end of `q`'s current step: none of `q`'s.
-/// [K7-1] The query an output reports on, if any.
-pub open spec fn output_query(o: Output) -> Option<QueryId> {
-    match o {
-        Output::Found { query, .. } => Some(query),
-        Output::FoundLocal { query, .. } => Some(query),
-        Output::ProvidersLocal { query, .. } => Some(query),
-        Output::PutOk { query, .. } => Some(query),
-        Output::PutErr { query, .. } => Some(query),
-        Output::Providers { query, .. } => Some(query),
-        Output::Closest { query, .. } => Some(query),
-        Output::ProvideOk { .. } => None,
-        Output::ProvideErr { .. } => None,
-    }
+/// [K7-1] `o` reports `q`'s closest peers.
+pub open spec fn closest_of(o: Output, q: QueryId) -> bool {
+    o matches Output::Closest { query, .. } && query == q
 }
 
-/// [K7-1] Some output of `s` reports on query `q`.
+/// [K7-1] Some output of `s` reports `q`'s closest peers (a lookup's result: the result theorem reads the query).
 pub open spec fn reported(s: Node, q: QueryId) -> bool {
-    exists|j: int| 0 <= j < s.outputs.len() && output_query(#[trigger] s.outputs[j]) == Some(q)
+    exists|j: int| 0 <= j < s.outputs.len() && closest_of(#[trigger] s.outputs[j], q)
 }
 
 pub open spec fn cancel(pending: Map<nat, Request>, q: QueryId) -> Map<nat, Request> {
@@ -373,7 +363,7 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
         },
         // [K7-1, coupling.md §15 B1] the libp2p specification's bootstrap: a lookup of the node's own key, then lookups
         // of keys in farther buckets; the code runs them under one identifier, so the spec lets an ended node lookup
-        // that reported nothing start over for another key (any key), one step later, with no candidates yet (its
+        // that reported no result start over for another key (any key), one step later, with no candidates yet (its
         // requests were cancelled when it ended)
         Step::Continue { query, key } => {
             let qr = s.queries[query];

@@ -95,6 +95,25 @@ pub fn btree_next_mut<'a, Key: Ord + Copy, Value>(m: &'a mut std::collections::B
     m.range_mut((lower, Unbounded)).next().map(|(n, v)| (*n, v))
 }
 
+/// [K7-1] `it.len()` for the bootstrap's targets (`ExactSizeIterator::len` of a `vec::IntoIter`); the count only goes
+/// into the progress event (T9-call).
+#[verifier::external_body]
+pub fn into_iter_len_k3<T>(it: &std::vec::IntoIter<T>) -> usize
+{
+    it.len()
+}
+
+/// [K7-1, KG36] `it.next()` for the bootstrap's targets (T9-call). Trusted: the targets the bootstrap walks are peers'
+/// keys (`kbucket::Key::from(PeerId::random())`, built in the trusted walk `Behaviour::bootstrap_targets_k3`, and the
+/// iterator is consumed only here), so a target is an honest key.
+#[verifier::external_body]
+pub fn next_target_k3(it: &mut std::vec::IntoIter<crate::ports::kad::kbucket::Key<crate::ports::kad::shims::libp2p_identity::PeerId>>)
+    -> (r: Option<crate::ports::kad::kbucket::Key<crate::ports::kad::shims::libp2p_identity::PeerId>>)
+    ensures r matches Some(k) ==> crate::ports::kad::kbucket::honest_key(k),
+{
+    it.next()
+}
+
 /// [K3] Trusted: `QueryId`'s `Eq` and `Hash` are those of the `usize` it wraps (derived), so it obeys vstd's key
 /// model for hash maps.
 pub broadcast proof fn axiom_query_id_key_model()

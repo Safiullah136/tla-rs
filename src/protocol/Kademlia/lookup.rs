@@ -428,7 +428,7 @@ pub proof fn lemma_node_lookup(c: Config, now: nat, s: Node, s2: Node, recv: Opt
             lemma_lookup_query_change(c, s, s2, query, qr2);
         },
         // [K7-1] the continued query has no pending request (it was not active) and its issued ones are of earlier
-        // steps; no output reports on it
+        // steps; no result reports it
         Step::Continue { query, key } => {
             let qr = s.queries[query];
             let qr2 = s2.queries[query];
@@ -446,8 +446,7 @@ pub proof fn lemma_node_lookup(c: Config, now: nat, s: Node, s2: Node, recv: Opt
             assert forall|j: int| 0 <= j < s2.outputs.len() implies closest_ok(c, s2, #[trigger] s2.outputs[j]) by {
                 assert(closest_ok(c, s, s.outputs[j]));
                 if let Output::Closest { query: q2, .. } = s.outputs[j] {
-                    assert(output_query(s.outputs[j]) == Some(q2));
-                    assert(q2 != query);
+                    if q2 == query { assert(closest_of(s.outputs[j], query)); }
                 }
             }
         },

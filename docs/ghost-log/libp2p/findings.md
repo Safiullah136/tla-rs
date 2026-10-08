@@ -79,6 +79,13 @@ mean the defect is absent.
 - **Private fix / observed result:** retain the public ID but issue a fresh internal generation for
   every phase and carry it through handler contexts. The old reply is rejected. The normal two-phase
   PUT witness still retains its public ID and succeeds on a matching store-phase acknowledgement.
+- **Verifier confirmation (K7-1):** with bootstrap in the gate (its phases are steps of one spec query, `Continue`),
+  the refinement proof of the response arm fails where it matches the reply to the pending request of the current
+  phase ([failure-log](failure-log.md) #36, [evidence/k7-1-f36-raw.txt](evidence/k7-1-f36-raw.txt)); gate KG37. The
+  failure needs no `finish()`: a phase that times out continues with its requests out. Witness
+  `BOOTSTRAP_TIMEOUT` (`rpc.rs`, `bootstrap_timeout_phase`): phase 2 times out, phase 3 contacts the same peer, and
+  the reply to phase 2's request is counted as phase 3's success, 5/5 on upstream and on the verified port; the
+  first cut's corrected source rejects it ([evidence/k7-1-kad02-witness.txt](evidence/k7-1-kad02-witness.txt)).
 - **Prior public context:** [merged #4971](https://github.com/libp2p/rust-libp2p/pull/4971) fixes
   concurrent RPC bookkeeping under a shared query ID, not late cross-phase acceptance.
   [Merged #1567](https://github.com/libp2p/rust-libp2p/pull/1567) deliberately retained public IDs
@@ -343,7 +350,7 @@ KAD-07 as an API-contract inconsistency, and KAD-08 as a latent defect, stated a
 ## 4. How the findings were found (the detection record, K6)
 
 The K3 refinement proof ran on the unmodified port (`port-audit.md`: syntax-level changes only) and logged every
-failed obligation before any gate, witness or fix ([failure-log.md](failure-log.md), 35 entries; the raw Verus
+failed obligation before any gate, witness or fix ([failure-log.md](failure-log.md), 36 entries with K7-1; the raw Verus
 output of each is under `evidence/`). A failure is classified as *spec too strict* (the spec is widened in a
 general action), *code violates the spec* (a boundary row gates the path, and the failure is matched to a finding),
 or *proof incomplete*. The table maps each finding to the failed obligation that exposed it. "Verifier first" means
@@ -353,7 +360,7 @@ already (§1), so for them the entry records that the unmodified code fails the 
 | Finding | Step | Failed obligation (failure-log) | Gate | Evidence | Witness |
 |---|---|---|---|---|---|
 | KAD-01 | K3-5b | `RecvResponse`: the reply matches the request it answers (`request_matches`): the kind (#27), a GET record's key (#28), a PUT echo's key and value (#30) | KG28 | `k3-5-f27-f29-raw.txt`, `k3-5-f30-raw.txt` | `rpc.rs` (first cut) |
-| KAD-02 | — | not reached inside the gate: a late reply needs a phase that continues after an external `finish` (bootstrap, `query_mut`), both outside (KG22, K7) | KG22 | — | `rpc.rs` (first cut) |
+| KAD-02 | K7-1 | `RecvResponse`: the reply answers the pending request of the query's current step; a bootstrap's earlier phase's request is not ruled out (#36) | KG37 | `k7-1-f36-raw.txt` | `rpc.rs` (first cut); `BOOTSTRAP_TIMEOUT` (K7-1, no `finish`) |
 | KAD-03 | K3-6c | `StartQuery(Put)`: the quorum is at most the number of distinct destinations (#16) | KG21 | `k3-6-f16-f17-raw.txt` | `records_behaviour.rs` (first cut) |
 | KAD-04 A | K3-7 | `Expire`: the record stored now has expired; the job tested its snapshot copy (#32) | KG31 | `k3-7-f32-raw.txt` | `records_jobs.rs` (first cut) |
 | KAD-04 B | K3-7 | `providing_ok` (KG26): a provider publication is for a key the node still provides (#33) | KG32 | `k3-7-f33-f34-raw.txt` | `records_jobs.rs` (first cut) |
@@ -372,9 +379,10 @@ already (§1), so for them the entry records that the unmodified code fails the 
 | KAD-17 | K3-5a, verifier first | `connection_updated`: a connected peer with an address runs in server mode (#26) | KG27 | `k3-5-f26-raw.txt` | `client_mode` |
 | KAD-18 | K3-4b, verifier first | a response arm's event is a spec output (`reports_output`), for a lookup that no longer waits for the source (#31) | KG30 | `k3-4b-f31-raw.txt` | `late_reply` |
 
-Of the 18 findings (counting KAD-04's cases once), 12 are caught by the refinement proof (KAD-01, -03, -04 A/B/D,
--05, -06, -07, -08, -14, -15, -16, -17, -18), 3 by the exec-safety pass of K2 (KAD-11, -12, -13), and 3 are not
-reached: KAD-02 and KAD-10 lie outside the gate until K7, KAD-09 outside the spec (KAD-04 case C is pending). Nine
+Of the 18 findings (counting KAD-04's cases once), 13 are caught by the refinement proof (KAD-01, -02, -03, -04
+A/B/D, -05, -06, -07, -08, -14, -15, -16, -17, -18; KAD-02 since K7-1 brought bootstrap into the gate), 3 by the
+exec-safety pass of K2 (KAD-11, -12, -13), and 2 are not reached: KAD-10 lies outside the gate until the disjoint
+paths are (K7), KAD-09 outside the spec (KAD-04 case C is pending). Nine
 items are new in this work and were found by the verifier before any witness: KAD-14 to KAD-18 and KAD-04 case D
 (K3), KAD-11 to KAD-13 (K2).
 

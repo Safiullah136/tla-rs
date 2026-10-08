@@ -306,7 +306,12 @@ impl QueryPool {
         self.queries.values_mut()
     }
 
+}
+
+verus! { // [port, K7-1]
+impl QueryPool {
     /// Adds a query to the pool that iterates towards the closest peers to the target.
+    #[verifier::external_body] // [port, K7-1] trusted for the glue, as `add_iter_closest`
     // [port, K3, T13-shell] the target and the known peers are taken as the iterators' `with_config` take them
     // (`into`, the first `K_VALUE`) and the body is `continue_iter_closest_collected`, in `verus!`
     pub(crate) fn continue_iter_closest<T, I>(
@@ -318,13 +323,31 @@ impl QueryPool {
     ) where
         T: Into<KeyBytes> + Clone,
         I: IntoIterator<Item = Key<PeerId>>,
+        requires // [port, K7-1] contract (the bootstrap arms continue a query under its identifier)
+            old(self).wf(), !old(self).pool().contains_key(id), id.idx() < old(self).spec_next_id(),
+            !old(self).spec_config().disjoint_query_paths,
+            forall|i: int| 0 <= i < vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers).len() ==>
+                crate::ports::kad::kbucket::honest_key(#[trigger] vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers)[i]),
+        ensures
+            self.wf(), self.spec_next_id() == old(self).spec_next_id(), self.spec_config() == old(self).spec_config(),
+            self.pool().dom() == old(self).pool().dom().insert(id),
+            forall|q: QueryId| q != id && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
+            self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && self.pool()[id].looks_up()
+                && !self.pool()[id].spec_finished() && self.pool()[id].spec_target() == crate::ports::kad::kbucket::into_kb(target),
+            self.pool()[id].spec_num_results() == num_results_of(info, old(self).spec_config()),
+            // the lookup starts from the first `K_VALUE` peers given, none contacted
+            forall|x: spec::PeerId| #[trigger] self.pool()[id].cands().contains_key(x) <==> exists|j: int|
+                0 <= j < vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers).len() && j < 20
+                && peer_rank((#[trigger] vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers)[j]).spec_preimage()) == x,
+            forall|x: spec::PeerId| #[trigger] self.pool()[id].cands().contains_key(x)
+                ==> self.pool()[id].cands()[x] == spec::Cand::NotContacted,
     {
         let target = target.into();
         let known = peers.into_iter().take(K_VALUE.get()).collect::<Vec<_>>();
         self.continue_iter_closest_collected(id, target, known, info)
     }
-
 }
+} // verus! [port, K7-1]
 
 verus! { // [port, K3]
 impl QueryPool {

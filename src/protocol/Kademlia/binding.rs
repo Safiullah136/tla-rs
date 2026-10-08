@@ -469,7 +469,7 @@ proof fn lemma_push_output_frame(s: Node, s2: Node, net: Set<Packet>, net2: Set<
 }
 
 /// [K7-1] A node lookup continues for another key: its issued requests are of earlier steps, it carries no
-/// acknowledgements, and no output reports on it.
+/// acknowledgements, and the outputs that read a query's kind (records, acknowledgements) cannot name a node lookup.
 proof fn lemma_continue(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, q: QueryId, key: Key,
     net: Set<Packet>)
     requires node_struct_ok(s), node_net_ok(net, s),

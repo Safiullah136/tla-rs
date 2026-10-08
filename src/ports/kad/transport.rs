@@ -147,6 +147,16 @@ pub proof fn axiom_late_reply_gate(v: crate::protocol::Kademlia::node::Node, sou
         ==> !(body is GetProvidersResp) && !(body is GetValueResp && record is Some),
 { admit(); }
 
+/// [K7-1] Gate of a code violation (KG37, KAD-02; failure-log #36): a response for lookup `m` from a peer its current
+/// phase waits for answers the request of that phase. The code matches a reply to its query by the query identifier
+/// alone, which a bootstrap keeps across its phases (`continue_iter_closest`); the requests of an ended phase are not
+/// cancelled, so a reply to one of them, from a peer the next phase contacted too, is taken as that peer's answer for
+/// the next phase's target.
+pub proof fn axiom_phase_reply_gate(v: crate::protocol::Kademlia::node::Node, seq: nat, m: nat)
+    requires v.issued.contains_key(seq), v.issued[seq].query == m, v.queries.contains_key(m),
+    ensures v.issued[seq].step == v.queries[m].step,
+{ admit(); }
+
 /// [K3-5b] Trusted (KG28, KAD-01; failure-log #27, #28): a response the handler delivers matches the request it
 /// answers (pending or not): a reply of the request's kind, a GET_VALUE reply's record for the requested key, a PUT_VALUE echo of the
 /// requested key and value (`request_matches`). The code does not check this (`process_kad_response`: "TODO: must
