@@ -435,7 +435,7 @@ Every way into the behaviour, with what covers it.
 
 | Entry point | Status |
 |---|---|
-| `with_config` | verified: establishes `inv` from a fresh store under the gates (KG10, KG11, KG13, KG16, KG18, KG22) |
+| `with_config` | verified: establishes `inv` from a fresh store under the gates (KG10, KG11, KG13, KG16; KG18 and KG22 lifted in K7) |
 | `put_record`, `put_record_to`, `remove_record`, `get_record`, `get_closest_peers`, `get_n_closest_peers`, `get_providers`, `start_providing`, `stop_providing`, `add_address`, `remove_address`, `remove_peer`, `find_closest_local_peers` | verified: `inv` in, `inv` out, every change logged |
 | `poll`, `on_connection_handler_event`, `on_swarm_event`, `handle_pending_outbound_connection` | verified bodies behind T13 shells (`poll_k3`, `on_connection_handler_event_k3`, `on_swarm_event_k3`, `handle_pending_outbound_connection_k3`) |
 | `handle_established_inbound_connection`, `handle_established_outbound_connection` (`preload_new_handler`) | the transport (KG20): a handler is created and the requests parked for a dial are handed to it; the spec logged them at `poll` |
@@ -566,7 +566,40 @@ method by method against that semantics: `with_config_collected`, `on_failure`, 
 positions are distinct and cover the paths (`lemma_cycle_distinct`, `lemma_cycle_cover`), so the iterator reports
 `Finished` exactly when every path has. Its views are `path(i)`, `owner_of`, `cache_of`, and the same by rank. The
 expected failure (C3) came at `on_success_collected` / `on_failure`: the outcome is recorded only if the owner took it
-(failure-log #37, KAD-10, gate KG38). The coupling into the behaviour is not done: a `Query`'s view of a disjoint
-iterator (the union of the paths' candidates, from a ghost record of the peers learned, with the recorded outcomes),
-and the pool's log of path steps (`Split` at the start, `SendPathRequest` or `Join` per peer `next` hands out or
-joins, `TimeoutPath` and `FinishPath` per path). KG18 keeps that part out of the gate.
+(failure-log #37, KAD-10, gate KG38, a code violation by the user's ruling).
+
+*The behaviour coupling as built (2026-10-08).* KG18 is lifted: the behaviour runs with disjoint paths and refines the
+spec's path steps.
+- **The query's views.** A disjoint lookup's `cands()` is the union view (C2): every peer that some path knows or
+  some path contacted, its state the recorded outcome if contacted (`Waiting`, `Succeeded`, `Failed`) and
+  `NotContacted` otherwise (`ucands`). Each path's candidates and end (`path_cands`, `path_done`) and the owners
+  (`owner`, from `initiated_by`) are read from the iterator alone (`QueryPeerIter`'s views), so a change of the info,
+  the addresses or the statistics keeps them. `Query::wf` adds two facts about the iterator: the recorded outcomes are
+  consistent (`outcomes_ok`: an outcome is the owner path's, and no unfinished path still waits for the peer), and the
+  paths share the target and the number of results. View lemmas in `disjoint.rs` turn the iterator's contracts into the
+  spec's terms (`lemma_next_view`, `lemma_failure_view`, `lemma_success_view`, `lemma_finish_view`, `lemma_fresh`);
+  `next`'s is called inside `next` itself, since its result borrows the iterator.
+- **The pool's record.** `query_view` adds the paths (candidates and end from the iterator, how each candidate was
+  learned from the ghost record) and the owners. `pq_ok` adds that a lookup has spec paths exactly when its iterator
+  is disjoint, one per path, and that a finished path is ready: in the gate's scope only `next` finishes a lookup's
+  path, and it finishes a path when the path is ready.
+- **The segments.** A new lookup, or a bootstrap's next phase, logs `Split { n }` (`n` the parallelism) after
+  `StartQuery` / `Continue` and before its `Seed`s, which seed every path. `QueryPool::poll` logs each query's moves
+  path by path (`query_log::lemma_path_moves`: `Join` for a peer another path contacted, then `TimeoutPath` if the path
+  timed out waiting; `TimeoutPath`; `FinishPath`), and a contact as `SendPathRequest` from the path that owns the peer.
+  A reply logs `RecvResponse`, whose `learn` is `learn_paths` (the owner path learns the closer peers, every other
+  path waiting for the peer takes the answer); a failure logs `RequestFailed`, whose `failed` is `outcome_paths`. KG38
+  is used where the owner must take the outcome. A finished node lookup logs `ReportPaths` with the union of the
+  paths' results. The merge (`ResultIter` in `into_result`) is trusted for what `into_peerids_iter` and
+  `peerinfos_k3` state: each path's result is a closest iterator's (verified), merged without duplicates.
+- **Publications.** A publication's second phase keeps its lookup's ghost record, paths included, and publishes to
+  peers in one path's result. That is the spec's PUT guard.
+- **Port changes.** Ghost only: proof blocks in the `Query` arms and in `poll`, ghost bindings. Two code-level
+  changes: `continue_iter_closest_collected` builds the disjoint iterator with `with_config_collected` (T13-shell; the
+  `with_config_k3` forward is gone), and `try_finish_k3` requires a non-disjoint query (its one caller is a
+  publication's second phase, a fixed iterator).
+
+The coupling needed no new gate. 747 items verify, with no automatically chosen triggers. Upstream's suite passes on
+the fork (73 + 4 tests, including its behaviour-level disjoint tests such as
+`disjoint_query_does_not_finish_before_all_paths_did`), and the lifecycle differential is unchanged
+([evidence/k7-2d-fidelity.txt](evidence/k7-2d-fidelity.txt)).
