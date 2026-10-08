@@ -22,7 +22,7 @@ for libp2p-kad:
 
 ```
 ③c:        [the port of the unmodified smoltcp TCP socket] refines an abstract TCP endpoint spec;
-           (a) against any peer, each endpoint satisfies the robustness theorems R1–R3, and
+           (a) against any peer, each endpoint satisfies the robustness theorems R1–R4, and
            (b) two endpoints over a lossy, duplicating, reordering network with bounded segment
                lifetime satisfy the byte-stream theorems S1–S4                ← full-strength proof
 detection: every code/spec mismatch appears as a failed obligation of the unmodified code against a
@@ -64,7 +64,7 @@ feature.
 | Phase | Content | Status |
 |---|---|---|
 | First cut | Shuai's study: a decoded model of `process`, a re-implementation, `send`/`recv` coupled, six fixed-input cells, four counterexamples, a native differential harness | **Done 2026-10-08**, reviewed in `review-2026-10-08.md`; what is kept and what is retired is in §2 |
-| N0 | Abstract TCP endpoint spec, the two-endpoint model, the theorems of §3.4; model-checkability review by inspection; blind review; committed before any N1 port commit | **N0a in progress** (2026-10-08): `src/protocol/Tcp/` (`types.rs`, `endpoint.rs`, `robust.rs`): the endpoint spec with 14 actions and R1–R3 verified, 9 items, 0 errors, no auto-chosen triggers (Verus 0.2026.10.04; 0.2026.10.08 stops on an internal error in `ports/raftrs/storage.rs`, unrelated). Window and flow control are left out of the safety spec (§12) |
+| N0 | Abstract TCP endpoint spec, the two-endpoint model, the theorems of §3.4; model-checkability review by inspection; blind review; committed before any N1 port commit | **N0a in progress** (2026-10-08): `src/protocol/Tcp/` (`types.rs`, `endpoint.rs`, `robust.rs`): the endpoint spec with 15 actions and R1–R4 verified, 10 items, 0 errors, no auto-chosen triggers (Verus 0.2026.10.04; 0.2026.10.08 stops on an internal error in `ports/raftrs/storage.rs`, unrelated). R4 (window) added on the user's decision (§12) |
 | N1 | Spike (Verus on `tcp.rs` as is), then the port of the unmodified socket, assembler and ring buffer, in the crate, with a diff-1 ledger | not started |
 | N2 | Exec obligations and panic-freedom (every abort `requires false`); the serial-number arithmetic | not started |
 | N3 | Instrumentation and coupling; the failure log | not started |
@@ -135,17 +135,16 @@ The spec describes what TCP allows an endpoint to do, not how smoltcp schedules 
 - **No smoltcp mechanisms.** No timers, no Nagle, no RTT estimator, no congestion window, no
   ring-buffer or assembler representation.
 
-| State (per endpoint) | Meaning |
+| State (per endpoint), as built in N0a (`endpoint.rs`) | Meaning |
 |---|---|
-| `handshake` | none / listening / SYN sent / SYN received / synchronized; with `iss`, `irs` once known |
-| `out: Seq<u8>` | the bytes the application has written; `fin_queued` once it has closed |
-| `una`, `max_sent` | offsets: everything below `una` is acknowledged; `max_sent` is the highest offset ever emitted (monotone, unlike the code's rewinding cursor) |
-| `peer_wnd` | the last window the peer advertised, in bytes (scaling is a view) |
-| `rcvd: Map<int, u8>` | bytes received and not yet consumed, by offset; `rcv_nxt` is the end of the contiguous prefix |
-| `consumed` | how much the application has read; `fin_rcvd` with the peer's FIN offset |
-| `fin_sent`, `fin_acked`, `closed`, `reset` | the closing flags; the RFC's eleven states are a function of these and `handshake` (§3.5) |
-| `time_wait_since` | when TIME-WAIT was entered, for the quiet-time guard |
-| ghost: `incarnation`, `emitted` | which connection incarnation the endpoint is in; every segment it ever emitted |
+| `open` | Closed / Listen / Active; `peer_syn` once the peer's SYN fixed its sequence space |
+| `out: Seq<u8>`, `fin_queued` | the bytes the application has written; a FIN follows once it has closed |
+| `una`, `max_sent` | offsets: everything below `una` is acknowledged; `max_sent` is one past the highest offset ever emitted (monotone, unlike the code's rewinding cursor) |
+| `snd_edge` | the right edge of the peer's window (SND.UNA + SND.WND) as far as the peer ever advertised it, in bytes; scaling is a view |
+| `rcvd: Map<nat, u8>`, `rcv_nxt` | bytes received, by stream index; every index below `rcv_nxt` is present |
+| `consumed`, `peer_fin` | how much the application has read; the stream index of the peer's FIN once received |
+| `passive`, `both_done_at`, `reset` | closing: the peer closed first (no TIME-WAIT), when both FINs were done, whether the connection was reset; the RFC's eleven states are a function of these, `open`, `peer_syn` and `una` (§3.5) |
+| ghost: `incarnation`, `app_in` | which connection incarnation the endpoint is in; everything the application has read in it |
 
 The distributed model holds two endpoints per connection (N in general), a global clock and a grow-only
 set of segments in flight, as for Raft. A segment carries a ghost incarnation, its absolute offsets and
@@ -155,23 +154,24 @@ set of segments in flight, as for Raft. A segment carries a ghost incarnation, i
 
 | Group | Action | Guard and effect | Source |
 |---|---|---|---|
-| Application | `Listen`, `Connect(iss)` | open passively or actively; `iss` arbitrary | RFC 9293 §3.10.1, §3.4.1 |
-| | `Write(bytes)` | append to `out` while not `fin_queued`; any amount, including zero (buffer limits are a widening) | §3.10.2 |
-| | `Read(n)` | consume `n ≤ rcv_nxt − consumed` bytes, in order; end-of-stream only when `consumed` reaches the FIN offset | §3.10.3, §3.8 |
-| | `Close`, `Abort` | `Close` sets `fin_queued`; `Abort` resets and may emit RST | §3.10.4, §3.10.5 |
-| Emission | `Emit(seg)` | **any** segment whose payload is `out[a..b)` with `una ≤ a` (retransmission allowed), `b ≤` `una + peer_wnd` (plus one byte for a zero-window probe), FIN only at the end of `out` once queued, ACK at most `rcv_nxt` (+1 after FIN), any advertised window, SYN only during the handshake; `max_sent' = max(max_sent, b)` | §3.8; this one action absorbs Nagle, delayed ACK, congestion control, retransmission, probing and keep-alive |
-| Reception | `Accept(seg)` | the acceptability test of §3.10.7.4 on absolute offsets; stores the in-window text, **ignoring text at or beyond a received FIN**; advances `rcv_nxt` over the contiguous prefix | §3.10.7.4 first and seventh checks |
-| | `AckIn(seg)` | **`una < ack ≤ max_sent`** ⇒ `una' = ack`; an ACK above `max_sent` changes nothing (the RFC answers it with an ACK and drops the segment) | §3.10.7.4 fifth check |
-| | `ResetIn(seg)` | an RST in the receive window resets the endpoint | §3.10.7.4 second check; RFC 5961's exact-match variant is optional, so the wider rule is the spec |
+| Application | `Listen`, `Connect` | from Closed, a fresh incarnation, passive or active; the ISN is the coupling's business | RFC 9293 §3.10.1, §3.4.1 |
+| | `Write(bytes)` | append to `out` while not `fin_queued`; any amount, including zero | §3.10.2 |
+| | `Read(n, bytes)` | consume `n ≤ rcv_nxt − consumed` bytes in order; `bytes` are what the application gets | §3.10.3, §3.8 |
+| | `Close`, `Abort` | `Close` sets `fin_queued`; `Abort` closes with `reset` | §3.10.4, §3.10.5 |
+| Emission | `Emit(seg)` | **any** segment the state allows: text is `out` at its offsets (retransmission allowed), new text ends within `max(snd_edge, una) + 1` (one probe octet), FIN only after the last byte once queued, SYN only at offset 0, ACK at most RCV.NXT, any advertised window of its own; a keep-alive (wholly below `una`) may carry garbage; an RST any time. `max_sent` rises to the segment's end | §3.8, §3.8.4, §3.8.6; this one action absorbs Nagle, delayed ACK, congestion control, retransmission, probing and keep-alive |
+| Reception | `ResetIn(seg)` | an RST, or a SYN in a synchronized state, resets; the in-window check is widened away | §3.10.7.4 second and fourth checks; RFC 5961 is optional |
+| | `SynIn(seg)` | the peer's SYN (offset 0) fixes its sequence space; LISTEN becomes active; simultaneous open allowed | §3.10.7.2–3 |
+| | `AckIn(seg)` | **`una < ack ≤ max_sent`** ⇒ `una' = ack`; an ACK above `max_sent` changes nothing | §3.10.7.4 fifth check |
+| | `WndIn(seg)` | `una ≤ ack ≤ max_sent` ⇒ `snd_edge' = max(snd_edge, ack + wnd)` | §3.10.7.4 fifth check, §3.8.6 |
+| | `DataIn(seg, lo, hi, nxt)` | stores any part `[lo, hi)` of the text at indices ≥ `rcv_nxt`, **never after the peer's FIN**; `rcv_nxt` advances over what is contiguous | §3.10.7.4 first and seventh checks |
+| | `FinIn(seg)` | the peer's FIN, once everything before it has arrived | §3.10.7.4 eighth check |
 | | `Ignore(seg)` | any segment may be dropped with no effect | the network may lose it anyway |
-| Handshake | `SynIn`, `SynAckIn` | record `irs`, move along the handshake, simultaneous open allowed | §3.5, §3.10.7.2–3 |
-| Closing | `FinIn` | the peer's FIN at `rcv_nxt` sets `fin_rcvd` | §3.10.7.4 eighth check |
-| | `TimeWaitDone` | **`now − time_wait_since ≥ 2·MSL`** ⇒ closed | §3.4 (quiet time), §3.10.7.4 TIME-WAIT |
-| Time | `Tick(t)` | the clock advances | |
+| Closing | `Finish` | both FINs done; **the endpoint that closed first waits until `now ≥ both_done_at + 2·MSL`** | §3.4.2 (quiet time), §3.10.7.4 TIME-WAIT |
 
 Declared widenings, each to be confirmed in the blind review:
 - **Emission.** Any emission policy within the window (no congestion or Nagle constraint); any advertised
-  window, including a shrinking one.
+  window of its own, including a shrinking one; the peer's window edge is the largest it ever advertised,
+  so a reordered window update never makes the spec stricter (the SND.WL1/WL2 rule is widened away).
 - **Reception.** Dropping any segment (so a missing challenge ACK is not a safety question); closing on
   any in-window RST.
 - **Application.** Rejecting any write (buffer full); aborting at any time.
@@ -181,7 +181,7 @@ Declared widenings, each to be confirmed in the blind review:
 | Finding (first cut) | Spec clause | Where the unmodified code should fail | Expected |
 |---|---|---|---|
 | #3 ACK of unsent data | `AckIn`: `ack ≤ max_sent`; theorem R1 needs it | the close of the receive segment that advances `una` (code: `tcp.rs:1746-1750`, bound = queued extent) | caught; NG row "the peer never acknowledges beyond `max_sent`" for S1–S4 |
-| #4 text after FIN | `Accept`: text at or past the FIN offset is ignored; theorem R2 needs it | the store into the reassembler in CLOSE-WAIT (`:2110`, `:2305`) | caught; NG row "no text after FIN" |
+| #4 text after FIN | `DataIn`: text at or past the FIN offset is ignored; theorem R2 needs it | the store into the reassembler in CLOSE-WAIT (`:2110`, `:2305`) | caught; NG row "no text after FIN" |
 | #1 SYN in a synchronized state dropped | `Ignore` allows the drop | — | not caught: a liveness/conformance defect; reported from the first cut's witness, labelled as such |
 | #2 non-exact in-window RST closes | `ResetIn` allows it | — | not a defect |
 
@@ -197,6 +197,9 @@ so they need no network premise. This is the TCP threat model: a peer or a middl
   byte it reads lies below the peer's FIN offset.
 - **R3, in-order delivery.** The application's reads, concatenated, equal the received bytes at offsets
   `0..consumed`, each byte read once.
+- **R4, window respect.** Text never sent before ends within the right window edge the peer has
+  advertised, plus one octet for a zero-window probe (RFC 9293 §3.8.6, §3.8.6.1); old text may be
+  retransmitted beyond it (MAY-7). The edge only grows within a connection.
 
 **Byte-stream safety: two endpoints over the network contract.** The network loses, duplicates and
 reorders, and delivers only segments that some endpoint emitted. Every segment lives at most MSL, and an
@@ -226,7 +229,7 @@ separate actions.
 
 | Spec | Code |
 |---|---|
-| `Accept`, `AckIn`, `ResetIn`, `SynIn`, `FinIn`, `Ignore` | `Socket::accepts` then `Socket::process`: one `Recv` segment per incoming segment, closing up to three actions (`AckIn`, `Accept`, `FinIn`) in that order, or `Ignore`; the reply `process` returns is an `Emit` |
+| `ResetIn`, `SynIn`, `AckIn`, `WndIn`, `DataIn`, `FinIn`, `Ignore` | `Socket::accepts` then `Socket::process`: one `Recv` segment per incoming segment, closing several actions (`SynIn`, `AckIn`, `WndIn`, `DataIn`, `FinIn`) in that order, or `Ignore`; the reply `process` returns is an `Emit` |
 | `Emit` | `Socket::dispatch` through its `emit` closure: one `Send` per emitted segment. Retransmission, probes and keep-alives are `Emit` segments opened by a `Tick` |
 | `TimeWaitDone`, the timer-driven closes | `dispatch`'s timer arms (`timed_out`, `Timer::should_close`) |
 | `Write`, `Read`, `Close`, `Abort`, `Listen`, `Connect` | `send_impl`/`send_slice`, `recv_impl`/`recv_slice` (`peek` is a stutter), `close`, `abort`, `listen`, `connect` |
@@ -238,11 +241,11 @@ separate actions.
 - **Receive side.** The RX ring buffer plus the assembler's contigs are `rcvd`.
 - **`max_sent`.** A ghost shadow, raised at every emission, because the code's `remote_last_seq`
   rewinds on RTO.
-- **Window.** `remote_win_len << remote_win_scale` is `peer_wnd`.
+- **Window.** A received segment's abstract `wnd` is its window field shifted by the negotiated scale (RFC 7323 §2), so window scaling is a coupling obligation of R4.
 
 The same ghost-log idioms as raft-rs apply: an emitted segment with k bytes is one `Emit` (no
 decomposition needed, unlike BR1); a received segment that fills a hole and releases buffered bytes is
-one `Accept` (the view absorbs the assembler); the RTO rewind is a view-only change.
+one `DataIn` (the view absorbs the assembler); the RTO rewind is a view-only change.
 
 **The host boundary.** `Interface`, `SocketSet`, the device and the wire codec stay outside, as raft-rs
 keeps its host outside.
@@ -268,7 +271,7 @@ appear, one per failed obligation, so that the rest of the proof can proceed wit
 |---|---|---|---|
 | NG-host | trusted boundary | the interface, socket set, device and IP layer | the contract of §4 |
 | NG-codec | trusted | `TcpRepr::parse`/`emit`, checksums | a mechanism; `TcpRepr` enters as data |
-| NG-net | premise | segment lifetime ≤ MSL; fewer than 2^31 bytes per incarnation per MSL; no forged segments | on S1–S4 only; R1–R3 have no network premise |
+| NG-net | premise | segment lifetime ≤ MSL; fewer than 2^31 bytes per incarnation per MSL; no forged segments | on S1–S4 only; R1–R4 have no network premise |
 | NG-clock | trusted | `Instant` from `Context` is monotonic | as KG3 |
 | NG-rand | environment | ISN from `Context`'s RNG | `Connect(iss)` takes any `iss` |
 | NG-tw | to be decided in N3 | TIME-WAIT lasts `CLOSE_DELAY` = 10 s, RFC 9293 asks for 2·MSL | either a premise MSL ≤ 5 s on S4 or a finding (§3.4, §7 N5) |
@@ -308,7 +311,7 @@ feasibility test and may run in parallel with N0.
 
 | Phase | Estimate | Content | Acceptance |
 |---|---|---|---|
-| N0a | 2 weeks | §3.1–§3.2 single-endpoint spec; R1–R3 | verified on rolling Verus with default rlimit, no `assume`/`admit`, no automatically chosen triggers; the source table complete |
+| N0a | 2 weeks | §3.1–§3.2 single-endpoint spec; R1–R4 | verified on rolling Verus with default rlimit, no `assume`/`admit`, no automatically chosen triggers; the source table complete |
 | N0b | 1–2 weeks | the two-endpoint model, the network contract, S1–S4 (S4 with incarnations and quiet time); §3.5 review; blind review | S1–S4 verified; the blind review recorded in `spec.md` |
 | N1-spike | 1–2 days | compile `tcp.rs`, the assembler and the ring buffer inside `verus!` unchanged; list every rejection | a table of rejected constructs with a T/NT category for each; decides NG-borrowed and NG-cubic |
 | N1 | 1–2 weeks | port into `src/ports/smoltcp/` (the first cut's files removed); slog-like `net_trace!`/`net_debug!` as no-op shims (T1); `Display` impls outside `verus!` (T8); the closure APIs of `send`/`recv`, `TcpSeqNumber`'s operator impls and the generic `RingBuffer<T>` as the spike decides | the gated files compile in the crate; diff-1 ledger complete, each site marked `[port, T<n>]`; verbatim share measured (raft-rs 98%, Timely 97.8%, libp2p-kad 98.1%) |
@@ -367,7 +370,7 @@ smoltcp's users. It comes with:
 - **Excluded layers.** The IP layer, routing, neighbour discovery, the device, the wire codec and
   checksums. The other socket types (UDP, ICMP, DNS, DHCP, raw).
 - **Attacks the network contract excludes.** Blind injection with guessed sequence numbers, beyond what
-  R1–R3 cover.
+  R1–R4 cover.
 
 ## 11. Risks
 
@@ -394,7 +397,5 @@ smoltcp's users. It comes with:
   safety refinement. It is optional, and its cost is decided after N3.
 - **Who does the blind review** of N0? Proposed: a fresh agent session that is given only RFC 9293 and
   the spec, and is not shown the first cut or `review-2026-10-08.md`.
-- **Flow control.** N0a leaves the window out of `Emit`, since no safety theorem needs it. A robustness
-  theorem R4, "never emit data beyond the peer's advertised window, apart from a one-byte probe", would
-  put the window back and make window scaling a coupling obligation. Its cost is a careful reading of
-  RFC 9293 §3.8.6 on shrinking windows. Add it in N0b or leave it out?
+- ~~Flow control.~~ **Decided 2026-10-08 (user): R4 is added.** New text stays within the peer's
+  advertised window plus one probe octet; window scaling becomes a coupling obligation.

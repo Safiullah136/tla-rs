@@ -39,6 +39,10 @@ pub struct Endpoint {
     pub una: nat,
     /// One past the highest offset ever emitted. Unlike SND.NXT this never goes back.
     pub max_sent: nat,
+    /// The right edge of the peer's receive window, SND.UNA + SND.WND, as far as the peer ever
+    /// advertised it (RFC 9293 §3.8.6). The largest edge rather than the latest: a window update that
+    /// arrives out of order never makes the spec stricter.
+    pub snd_edge: nat,
 
     // ---- the receive side, indices into the peer's byte stream
     /// Bytes received and stored, by stream index.
@@ -71,6 +75,7 @@ pub open spec fn fresh(incarnation: nat, open: Open) -> Endpoint {
         fin_queued: false,
         una: 0,
         max_sent: 0,
+        snd_edge: 0,
         rcvd: Map::empty(),
         rcv_nxt: 0,
         consumed: 0,
@@ -107,11 +112,25 @@ pub open spec fn rcv_point(s: Endpoint) -> nat {
     1 + s.rcv_nxt + (if s.peer_fin.is_some() { 1nat } else { 0nat })
 }
 
+/// The offset just past a segment's text (its data occupies offsets `data_start + 1 ..`).
+pub open spec fn text_end(seg: Segment) -> int {
+    data_end(seg) + 1
+}
+
+/// The window rule for new data (RFC 9293 §3.8.6): text that was never sent before ends within the
+/// peer's advertised window, plus one octet for a zero-window probe (§3.8.6.1). Old data may be
+/// retransmitted beyond the window (§3.8.6, MAY-7); a FIN is not counted.
+pub open spec fn window_ok(s: Endpoint, seg: Segment) -> bool {
+    seg.payload.len() == 0 || text_end(seg) <= s.max_sent
+        || text_end(seg) <= (if s.snd_edge >= s.una { s.snd_edge } else { s.una }) + 1
+}
+
 /// What an endpoint may emit (RFC 9293 §3.8 and §3.10). Any segment the endpoint's state allows:
-/// retransmissions, any amount (there is no window or congestion constraint, roadmap §3.2), probes
-/// and keep-alives. The guard keeps only what the safety theorems need: the text is the
-/// application's bytes at their offsets, a FIN follows the last byte written after a close, a SYN is
-/// at offset 0, and an acknowledgment covers only what has been received.
+/// retransmissions, any amount within the window (there is no congestion constraint, roadmap §3.2),
+/// probes and keep-alives, any advertised window of its own. The guard keeps only what the theorems
+/// need: the text is the application's bytes at their offsets, new text respects the peer's window,
+/// a FIN follows the last byte written after a close, a SYN is at offset 0, and an acknowledgment
+/// covers only what has been received.
 pub open spec fn emit_ok(s: Endpoint, seg: Segment) -> bool {
     if seg.rst {
         // An RST may be sent at any time (RFC 9293 §3.10.7.1, §3.10.5); it occupies no sequence space.
@@ -137,6 +156,7 @@ pub open spec fn emit_ok(s: Endpoint, seg: Segment) -> bool {
                 &&& data_end(seg) <= s.out.len()
                 &&& seg.payload == s.out.subrange(data_start(seg), data_end(seg))
                 &&& seg.fin ==> s.fin_queued && data_end(seg) == s.out.len()
+                &&& window_ok(s, seg)
             }
     }
 }
@@ -169,6 +189,7 @@ pub enum Step {
     ResetIn,
     SynIn,
     AckIn,
+    WndIn,
     DataIn { lo: nat, hi: nat, nxt: nat },
     FinIn,
     Ignore,
@@ -177,7 +198,8 @@ pub enum Step {
 }
 
 pub open spec fn consumes(step: Step) -> bool {
-    matches!(step, Step::ResetIn | Step::SynIn | Step::AckIn | Step::DataIn { .. } | Step::FinIn | Step::Ignore)
+    matches!(step, Step::ResetIn | Step::SynIn | Step::AckIn | Step::WndIn | Step::DataIn { .. } | Step::FinIn
+        | Step::Ignore)
 }
 
 pub open spec fn endpoint_step(c: Config, now: nat, s: Endpoint, s2: Endpoint, recv: Option<Segment>,
@@ -236,6 +258,17 @@ pub open spec fn endpoint_step(c: Config, now: nat, s: Endpoint, s2: Endpoint, r
                 let s1 = Endpoint { una: a as nat, ..s };
                 s2 == Endpoint { both_done_at: mark_done(s1, now), ..s1 }
             }
+        },
+        Step::WndIn => {
+            // A window update from a segment whose ACK is acceptable or a duplicate:
+            // SND.UNA =< SEG.ACK =< SND.NXT (§3.10.7.4, fifth check). The SND.WL1/WL2 ordering rule is
+            // widened away by keeping the largest edge.
+            let seg = recv.unwrap();
+            &&& s.open != Open::Closed
+            &&& !seg.rst
+            &&& seg.ack matches Some(a)
+            &&& s.una <= a && a <= s.max_sent
+            &&& s2 == Endpoint { snd_edge: if a + seg.wnd > s.snd_edge { (a + seg.wnd) as nat } else { s.snd_edge }, ..s }
         },
         Step::DataIn { lo, hi, nxt } => {
             // Text is stored at its stream indices; any part of it may be dropped (window, buffer

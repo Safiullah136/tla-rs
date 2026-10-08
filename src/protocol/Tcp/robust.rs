@@ -7,6 +7,8 @@
 //! - R2, EOF is final: once the peer's FIN is received, the readable stream ends there for good.
 //! - R3, in-order delivery: what the application has read is exactly the received bytes at indices
 //!   `0..consumed`, and a later read only extends it.
+//! - R4, window respect: text never sent before ends within the right window edge the peer has
+//!   advertised (one octet more for a zero-window probe); the right edge only grows.
 use vstd::prelude::*;
 use super::types::*;
 use super::endpoint::*;
@@ -169,6 +171,20 @@ pub proof fn theorem_r3_in_order(c: Config, now: nat, s: Endpoint, s2: Endpoint,
             },
         }
     }
+}
+
+/// R4: new text stays within the window the peer advertised, plus one probe octet; within a
+/// connection the advertised edge only grows.
+pub proof fn theorem_r4_window(c: Config, now: nat, s: Endpoint, s2: Endpoint,
+    recv: Option<Segment>, sent: Option<Segment>, step: Step)
+    requires
+        endpoint_step(c, now, s, s2, recv, sent, step),
+    ensures
+        sent.is_some() && !sent.unwrap().rst && sent.unwrap().payload.len() > 0
+            && text_end(sent.unwrap()) > s.max_sent ==>
+            text_end(sent.unwrap()) <= (if s.snd_edge >= s.una { s.snd_edge } else { s.una }) + 1,
+        same_conn(s, s2) ==> s.snd_edge <= s2.snd_edge,
+{
 }
 
 } // verus!

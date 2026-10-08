@@ -12,14 +12,16 @@ use vstd::prelude::*;
 verus! {
 
 /// A segment as one endpoint sees it. `seq` is in the sender's space, `ack` in the receiver's space
-/// (the space of the endpoint the segment acknowledges). Options other than the flags, the window and
-/// urgent data are not part of the safety spec (roadmap §3.2, declared widenings).
+/// (the space of the endpoint the segment acknowledges). `wnd` is the advertised window in bytes: a
+/// window scale (RFC 7323 §2) is part of how an implementation encodes it, not of the spec. Options
+/// other than these and urgent data are not part of the safety spec (roadmap §3.2).
 pub struct Segment {
     pub syn: bool,
     pub fin: bool,
     pub rst: bool,
     pub seq: int,
     pub ack: Option<int>,
+    pub wnd: nat,
     pub payload: Seq<u8>,
 }
 
