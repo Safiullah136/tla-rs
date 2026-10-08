@@ -68,7 +68,7 @@ proof fn lemma_step_frame(s: Node, s2: Node)
 
 /// One node step keeps `step_ok`.
 proof fn lemma_node_steps(c: Config, now: nat, s: Node, s2: Node, recv: Option<Packet>, sent: Set<Packet>, step: Step)
-    requires node_struct_ok(s), step_ok(s), node_step(c, now, s, s2, recv, sent, step),
+    requires node_struct_ok(s), step_ok(s), node_lookup_ok(c, s), node_step(c, now, s, s2, recv, sent, step), // [K7-1] lookup facts
     ensures step_ok(s2),
 {
     match step {
@@ -144,6 +144,22 @@ proof fn lemma_node_steps(c: Config, now: nat, s: Node, s2: Node, recv: Option<P
         },
         Step::Seed { query, peer } => lemma_step_frame(s, s2),
         Step::Timeout { query, peer } => lemma_step_frame(s, s2),
+        // [K7-1] the continued query is not active: no pending request of it (`pending_ok`); its issued requests are
+        // lookup requests (it is a node lookup) of earlier steps
+        Step::Continue { query, key } => {
+            assert forall|seq: nat| #[trigger] s2.pending.contains_key(seq)
+                implies s2.pending[seq].step == s2.queries[s2.pending[seq].query].step by {
+                assert(pending_ok(s, seq));
+            }
+            assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq)
+                implies s2.issued[seq].step <= s2.queries[s2.issued[seq].query].step
+                    && (!lookup_kind(s2.issued[seq].kind) ==> !is_lookup(s2.queries[s2.issued[seq].query]))
+                    && (!lookup_kind(s2.issued[seq].kind)
+                        ==> !is_lookup(Query { step: s2.issued[seq].step, ..s2.queries[s2.issued[seq].query] })) by {
+                assert(s.issued.contains_key(seq));
+                assert(s.queries.contains_key(s.issued[seq].query));
+            }
+        },
         _ => {
             assert(s2.queries == s.queries && s2.pending == s.pending && s2.issued == s.issued);
         },

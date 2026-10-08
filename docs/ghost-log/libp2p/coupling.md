@@ -443,3 +443,58 @@ Every way into the behaviour, with what covers it.
 | `kbuckets`, `kbucket`, `get_closest_local_peers` | the lazily applied maintenance of the walks the application drives, logged by the next entry point (`catch_up`, K3-8g; KG34) |
 | `Behaviour::new`, `store_mut`, `iter_queries_mut`, `query_mut`, `set_mode` | outside the verified API (KG34; `query_mut` also KG22) |
 | `protocol_names`, `mode`, `iter_queries`, `query` | read-only (KG34) |
+
+## 15. K7-1 design: bootstrap (written against the code before the work, 2026-10-08)
+
+Bootstrap is the last query kind outside the gate (KG22). It is a lookup of the node's own key followed by one lookup
+per bucket farther than the first non-empty one, each for a random key falling in that bucket; the code runs them
+all under one `QueryId`: when a phase ends (`query_finished`, or `query_timeout`), the bootstrap arm takes the next
+target and puts a fresh closest iterator under the same identifier (`continue_iter_closest`). Requests of the ended
+phase are not cancelled. Their replies are matched by the identifier alone, so a reply of the earlier phase from a
+peer the new phase waits for is accepted as that peer's answer for the new target: KAD-02's mechanism (§8 Q4). The
+first cut reached it with the application's `query_mut(..).finish()`; inside the gate a phase can also end with
+requests in flight on its own (the closest iterator finishes once its closest `num_results` candidates answered,
+farther ones may still be waited for; a timed-out phase continues too).
+
+**B1. The spec's step.** A new action `Continue { query, key }`: an ended node lookup (`FindNode`, not active) starts
+over for a new key under the same identifier: `kind` becomes `FindNode { key, count }` (the same `count`), `step`
+grows by one, the query is active again with no candidates (the seeds follow as `Seed` steps), `found`, `referrer`,
+`replies` empty; pending requests stay as they are (the ending step cancelled the query's), no packet, no output.
+The libp2p specification describes bootstrap as these lookups; the spec does not fix the targets (the code draws
+them at random), so any key is allowed. Whether the action is restricted to bootstrap queries is not the spec's
+concern: any ended node lookup may continue.
+
+*B1 as built (2026-10-08).* `Step::Continue` in `node.rs`, guarded by `reported` (no output names the query;
+`output_query`). The lookup facts became per step: a pending request is of its query's current step (`pending_ok`),
+an issued lookup request of the current step went to a contacted candidate (`issued_ok`), two lookup requests of one
+query go to different peers when they are of the same step (`node_lookup_ok`; `theorem_no_recontact` now says so),
+and an issued request's step is at most its query's (`node_struct_ok`, `issued_ok`). A node lookup's request of an
+earlier step may carry another key (`issue_consistent`), and `grows` lets a node lookup change its key. Proofs:
+`lookup.rs` (the `Continue` case; `lemma_lookup_query_change` takes the step), `binding.rs` (`lemma_continue`),
+`node_inv.rs` (the `Continue` case; `lemma_node_steps` reads the lookup facts). The port is untouched by it.
+
+**B2. The code's sites.** `bootstrap()` is `StartQuery { FindNode { key: local key, count: K_VALUE } }` with the table's
+closest peers as seeds, as `get_closest_peers`; with no known peer it starts nothing (`NoKnownPeers`). The bootstrap
+arms of `query_finished` and `query_timeout` end the phase as any lookup (`EndStep { finish: true }`, no output; the
+`Bootstrap` progress event carries the target and a count, no protocol state); when a target remains they log
+`Continue` and the seeds of the new iterator. The targets (random keys tried against a bucket) and the walk over the
+buckets that picks them are trusted for what they return (any keys; the walk's maintenance logged as the other
+walks', K3-8g).
+
+**B3. The view.** `pq_ok` admits a bootstrap query: it looks up, its spec kind is `FindNode` for the iterator's target
+with `count` the iterator's `num_results`; its spec step is the ghost counter, no longer always 0. The clause
+"a lookup is in its first step" becomes "a lookup's step is its query's spec step", and every place that relied on
+step 0 (the response arm: the request a reply answers is the pending one, because a lookup contacts each peer
+once) is re-proved per step.
+
+**B4. Expected failure.** The response arm: a reply from `source` for a bootstrap query whose current phase waits for
+`source` may answer a request of an earlier step (issued, no longer pending: the ending step cancelled it), and the
+code learns from it. No spec step consumes it (`RecvResponse` needs the pending request). This is KAD-02, logged as
+a failure at that arm; the gate, if the user rules it a code violation as KAD-18, is "a reply that changes a lookup
+answers a request of the query's current step".
+
+**B5. Automatic bootstrap.** `with_config` requires no periodic interval and no throttle and `inv` keeps the status
+disabled (KG22). Lifting it couples `poll`'s bootstrap timer (it calls `bootstrap()`) and `bootstrap_on_low_peers`
+(a timer only). Done after B1–B4.
+
+**B6. What stays out.** `query_mut(..).finish()` and the rest of KG34.

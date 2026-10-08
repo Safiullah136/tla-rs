@@ -60,6 +60,8 @@ pub enum Step {
     RecvMismatch,
     RequestFailed { seq: nat },
     EndStep { query: QueryId, finish: bool },
+    /// [K7-1] An ended node lookup that reported nothing starts over for another key (bootstrap's next target).
+    Continue { query: QueryId, key: Key },
     ReportPut { query: QueryId, success: bool },
     ReportLocal { query: QueryId },
     ReportLocalProviders { query: QueryId, providers: Set<PeerId> },
@@ -120,6 +122,26 @@ pub open spec fn publishes(c: Config, r: Record, ttl: Option<nat>, now: nat) -> 
 }
 
 /// The outstanding requests that survive the end of `q`'s current step: none of `q`'s.
+/// [K7-1] The query an output reports on, if any.
+pub open spec fn output_query(o: Output) -> Option<QueryId> {
+    match o {
+        Output::Found { query, .. } => Some(query),
+        Output::FoundLocal { query, .. } => Some(query),
+        Output::ProvidersLocal { query, .. } => Some(query),
+        Output::PutOk { query, .. } => Some(query),
+        Output::PutErr { query, .. } => Some(query),
+        Output::Providers { query, .. } => Some(query),
+        Output::Closest { query, .. } => Some(query),
+        Output::ProvideOk { .. } => None,
+        Output::ProvideErr { .. } => None,
+    }
+}
+
+/// [K7-1] Some output of `s` reports on query `q`.
+pub open spec fn reported(s: Node, q: QueryId) -> bool {
+    exists|j: int| 0 <= j < s.outputs.len() && output_query(#[trigger] s.outputs[j]) == Some(q)
+}
+
 pub open spec fn cancel(pending: Map<nat, Request>, q: QueryId) -> Map<nat, Request> {
     Map::new(pending.dom().filter(|k: nat| pending[k].query != q), |k: nat| pending[k])
 }
@@ -346,6 +368,22 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
                     pending: cancel(s.pending, query),
                     queries: s.queries.insert(query, if finish { Query { active: false, ..s.queries[query] } }
                         else { Query { step: s.queries[query].step + 1, ..s.queries[query] } }),
+                    ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        // [K7-1, coupling.md §15 B1] the libp2p specification's bootstrap: a lookup of the node's own key, then lookups
+        // of keys in farther buckets; the code runs them under one identifier, so the spec lets an ended node lookup
+        // that reported nothing start over for another key (any key), one step later, with no candidates yet (its
+        // requests were cancelled when it ended)
+        Step::Continue { query, key } => {
+            let qr = s.queries[query];
+            &&& s.queries.contains_key(query) && !qr.active && !reported(s, query)
+            &&& qr.kind is FindNode
+            &&& s2 == Node {
+                    queries: s.queries.insert(query, Query {
+                        kind: QueryKind::FindNode { key, count: find_count(qr) }, step: qr.step + 1, active: true,
+                        required: qr.required, acks: Set::empty(), found: Seq::empty(),
+                        cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() }),
                     ..s }
             &&& sent == Set::<Packet>::empty()
         },

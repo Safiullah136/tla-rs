@@ -50,13 +50,17 @@ pub open spec fn closest_ok(c: Config, s: Node, o: Output) -> bool {
 pub open spec fn pending_ok(s: Node, seq: nat) -> bool {
     let req = s.pending[seq];
     &&& s.queries.contains_key(req.query) && s.queries[req.query].active
+    &&& req.step == s.queries[req.query].step // [K7-1] a pending request is of its query's current step
     &&& lookup_kind(req.kind) ==> s.queries[req.query].cands.contains_key(req.peer)
             && awaiting(s.queries[req.query].cands[req.peer])
 }
 
+/// [K7-1] A lookup request of its query's current step went to a contacted candidate (an earlier step's, to a candidate
+/// of that step's lookup, which `Continue` replaced).
 pub open spec fn issued_ok(s: Node, seq: nat) -> bool {
     let req = s.issued[seq];
-    lookup_kind(req.kind) ==> s.queries[req.query].cands.contains_key(req.peer)
+    &&& req.step <= s.queries[req.query].step
+    &&& lookup_kind(req.kind) && req.step == s.queries[req.query].step ==> s.queries[req.query].cands.contains_key(req.peer)
         && s.queries[req.query].cands[req.peer] != Cand::NotContacted
 }
 
@@ -66,7 +70,8 @@ pub open spec fn node_lookup_ok(c: Config, s: Node) -> bool {
     &&& forall|seq: nat| #[trigger] s.issued.contains_key(seq) ==> issued_ok(s, seq)
     &&& forall|seq1: nat, seq2: nat| #[trigger] s.issued.contains_key(seq1) && #[trigger] s.issued.contains_key(seq2)
             && seq1 != seq2 && lookup_kind(s.issued[seq1].kind) && lookup_kind(s.issued[seq2].kind)
-            && s.issued[seq1].query == s.issued[seq2].query ==> s.issued[seq1].peer != s.issued[seq2].peer
+            && s.issued[seq1].query == s.issued[seq2].query && s.issued[seq1].step == s.issued[seq2].step // [K7-1] per step
+            ==> s.issued[seq1].peer != s.issued[seq2].peer
     &&& forall|j: int| 0 <= j < s.outputs.len() ==> closest_ok(c, s, #[trigger] s.outputs[j])
 }
 
@@ -164,12 +169,12 @@ proof fn lemma_lookup_send(c: Config, now: nat, s: Node, s2: Node, sent: Set<Pac
             if seq != ns {
                 assert(issued_ok(s, seq));
                 let r = s.issued[seq];
-                if r.query == q && lookup_kind(r.kind) { assert(r.peer != peer); }
+                if r.query == q && lookup_kind(r.kind) && r.step == qr.step { assert(r.peer != peer); }
             }
         }
         assert forall|seq1: nat, seq2: nat| #[trigger] s2.issued.contains_key(seq1) && #[trigger] s2.issued.contains_key(seq2)
             && seq1 != seq2 && lookup_kind(s2.issued[seq1].kind) && lookup_kind(s2.issued[seq2].kind)
-            && s2.issued[seq1].query == s2.issued[seq2].query implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
+            && s2.issued[seq1].query == s2.issued[seq2].query && s2.issued[seq1].step == s2.issued[seq2].step implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
             if seq1 == ns { assert(issued_ok(s, seq2)); }
             else if seq2 == ns { assert(issued_ok(s, seq1)); }
         }
@@ -183,7 +188,7 @@ proof fn lemma_lookup_send(c: Config, now: nat, s: Node, s2: Node, sent: Set<Pac
         }
         assert forall|seq1: nat, seq2: nat| #[trigger] s2.issued.contains_key(seq1) && #[trigger] s2.issued.contains_key(seq2)
             && seq1 != seq2 && lookup_kind(s2.issued[seq1].kind) && lookup_kind(s2.issued[seq2].kind)
-            && s2.issued[seq1].query == s2.issued[seq2].query implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
+            && s2.issued[seq1].query == s2.issued[seq2].query && s2.issued[seq1].step == s2.issued[seq2].step implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
         }
         assert forall|q2: QueryId| #[trigger] s2.queries.contains_key(q2) implies query_lookup_ok(s2, s2.queries[q2]) by {
             assert(query_lookup_ok(s, s.queries[q2]));
@@ -262,7 +267,7 @@ proof fn lemma_lookup_answered(c: Config, now: nat, s: Node, s2: Node, sent: Set
     }
     assert forall|seq1: nat, seq2: nat| #[trigger] s2.issued.contains_key(seq1) && #[trigger] s2.issued.contains_key(seq2)
         && seq1 != seq2 && lookup_kind(s2.issued[seq1].kind) && lookup_kind(s2.issued[seq2].kind)
-        && s2.issued[seq1].query == s2.issued[seq2].query implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
+        && s2.issued[seq1].query == s2.issued[seq2].query && s2.issued[seq1].step == s2.issued[seq2].step implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
     }
     lemma_outputs_keep(c, s, s2);
 }
@@ -305,7 +310,7 @@ proof fn lemma_lookup_mismatch(c: Config, now: nat, s: Node, s2: Node, sent: Set
     }
     assert forall|seq1: nat, seq2: nat| #[trigger] s2.issued.contains_key(seq1) && #[trigger] s2.issued.contains_key(seq2)
         && seq1 != seq2 && lookup_kind(s2.issued[seq1].kind) && lookup_kind(s2.issued[seq2].kind)
-        && s2.issued[seq1].query == s2.issued[seq2].query implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
+        && s2.issued[seq1].query == s2.issued[seq2].query && s2.issued[seq1].step == s2.issued[seq2].step implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
     }
     lemma_outputs_keep(c, s, s2);
 }
@@ -348,7 +353,7 @@ proof fn lemma_lookup_failed(c: Config, now: nat, s: Node, s2: Node, sent: Set<P
     }
     assert forall|seq1: nat, seq2: nat| #[trigger] s2.issued.contains_key(seq1) && #[trigger] s2.issued.contains_key(seq2)
         && seq1 != seq2 && lookup_kind(s2.issued[seq1].kind) && lookup_kind(s2.issued[seq2].kind)
-        && s2.issued[seq1].query == s2.issued[seq2].query implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
+        && s2.issued[seq1].query == s2.issued[seq2].query && s2.issued[seq1].step == s2.issued[seq2].step implies s2.issued[seq1].peer != s2.issued[seq2].peer by {
     }
     lemma_outputs_keep(c, s, s2);
 }
@@ -359,9 +364,11 @@ proof fn lemma_lookup_query_change(c: Config, s: Node, s2: Node, q: QueryId, qr2
         query_lookup_ok(s2, qr2),
         s2.queries == s.queries.insert(q, qr2), s2.id == s.id, s2.issued == s.issued,
         forall|seq: nat| #[trigger] s2.pending.contains_key(seq) ==> s.pending.contains_key(seq)
-            && s2.pending[seq] == s.pending[seq] && (qr2.active || s.pending[seq].query != q),
-        forall|p: PeerId| #[trigger] s.queries[q].cands.contains_key(p) && s.queries[q].cands[p] != Cand::NotContacted
-            ==> qr2.cands.contains_key(p) && qr2.cands[p] != Cand::NotContacted,
+            && s2.pending[seq] == s.pending[seq]
+            && (s.pending[seq].query != q || (qr2.active && qr2.step == s.queries[q].step)), // [K7-1]
+        s.queries[q].step <= qr2.step, // [K7-1]
+        qr2.step == s.queries[q].step ==> forall|p: PeerId| #[trigger] s.queries[q].cands.contains_key(p)
+            && s.queries[q].cands[p] != Cand::NotContacted ==> qr2.cands.contains_key(p) && qr2.cands[p] != Cand::NotContacted,
         forall|p: PeerId| #[trigger] s.queries[q].cands.contains_key(p) && awaiting(s.queries[q].cands[p])
             && qr2.active ==> qr2.cands.contains_key(p) && awaiting(qr2.cands[p]),
         s.outputs.len() <= s2.outputs.len(),
@@ -372,7 +379,7 @@ proof fn lemma_lookup_query_change(c: Config, s: Node, s2: Node, q: QueryId, qr2
         forall|seq: nat| #[trigger] s2.issued.contains_key(seq) ==> issued_ok(s2, seq),
         forall|seq1: nat, seq2: nat| #[trigger] s2.issued.contains_key(seq1) && #[trigger] s2.issued.contains_key(seq2)
             && seq1 != seq2 && lookup_kind(s2.issued[seq1].kind) && lookup_kind(s2.issued[seq2].kind)
-            && s2.issued[seq1].query == s2.issued[seq2].query ==> s2.issued[seq1].peer != s2.issued[seq2].peer,
+            && s2.issued[seq1].query == s2.issued[seq2].query && s2.issued[seq1].step == s2.issued[seq2].step ==> s2.issued[seq1].peer != s2.issued[seq2].peer,
         forall|j: int| 0 <= j < s.outputs.len() ==> closest_ok(c, s2, #[trigger] s2.outputs[j]),
 {
     assert forall|q2: QueryId| #[trigger] s2.queries.contains_key(q2) implies query_lookup_ok(s2, s2.queries[q2]) by {
@@ -383,6 +390,7 @@ proof fn lemma_lookup_query_change(c: Config, s: Node, s2: Node, q: QueryId, qr2
     }
     assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies issued_ok(s2, seq) by {
         assert(issued_ok(s, seq));
+        assert(s.queries.contains_key(s.issued[seq].query));
     }
     lemma_outputs_keep(c, s, s2);
 }
@@ -418,6 +426,30 @@ pub proof fn lemma_node_lookup(c: Config, now: nat, s: Node, s2: Node, recv: Opt
             let qr = s.queries[query];
             let qr2 = s2.queries[query];
             lemma_lookup_query_change(c, s, s2, query, qr2);
+        },
+        // [K7-1] the continued query has no pending request (it was not active) and its issued ones are of earlier
+        // steps; no output reports on it
+        Step::Continue { query, key } => {
+            let qr = s.queries[query];
+            let qr2 = s2.queries[query];
+            assert(qr2.cands.dom() =~= qr2.referrer.dom());
+            assert forall|q2: QueryId| #[trigger] s2.queries.contains_key(q2) implies query_lookup_ok(s2, s2.queries[q2]) by {
+                if q2 != query { assert(query_lookup_ok(s, s.queries[q2])); }
+            }
+            assert forall|seq: nat| #[trigger] s2.pending.contains_key(seq) implies pending_ok(s2, seq) by {
+                assert(pending_ok(s, seq));
+            }
+            assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies issued_ok(s2, seq) by {
+                assert(issued_ok(s, seq));
+                assert(s.queries.contains_key(s.issued[seq].query));
+            }
+            assert forall|j: int| 0 <= j < s2.outputs.len() implies closest_ok(c, s2, #[trigger] s2.outputs[j]) by {
+                assert(closest_ok(c, s, s.outputs[j]));
+                if let Output::Closest { query: q2, .. } = s.outputs[j] {
+                    assert(output_query(s.outputs[j]) == Some(q2));
+                    assert(q2 != query);
+                }
+            }
         },
         Step::ReportPut { query, success } => {
             let qr = s.queries[query];
@@ -547,12 +579,14 @@ pub proof fn lemma_lookup_behavior(c: Config, b: Seq<DState>, steps: Seq<DStep>,
 
 // ---------------------------------------------------------------- the theorems
 
-/// No recontact: node `n` never sends two lookup requests of the same query to the same peer.
+/// No recontact: node `n` never sends two lookup requests of the same query step to the same peer.
 pub proof fn theorem_no_recontact(c: Config, b: Seq<DState>, steps: Seq<DStep>, i: int, n: int, seq1: nat, seq2: nat)
     requires is_behavior(c, b, steps), 0 <= i < b.len(), 0 <= n < b[i].nodes.len(),
         b[i].nodes[n].issued.contains_key(seq1), b[i].nodes[n].issued.contains_key(seq2), seq1 != seq2,
         lookup_kind(b[i].nodes[n].issued[seq1].kind), lookup_kind(b[i].nodes[n].issued[seq2].kind),
         b[i].nodes[n].issued[seq1].query == b[i].nodes[n].issued[seq2].query,
+        // [K7-1] within one step: a continued lookup (bootstrap's next target) may contact a peer again
+        b[i].nodes[n].issued[seq1].step == b[i].nodes[n].issued[seq2].step,
     ensures b[i].nodes[n].issued[seq1].peer != b[i].nodes[n].issued[seq2].peer,
 {
     lemma_lookup_behavior(c, b, steps, i);

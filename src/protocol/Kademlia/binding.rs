@@ -20,7 +20,8 @@ verus! {
 
 pub open spec fn issue_consistent(qr: Query, req: Request) -> bool {
     match (qr.kind, req.kind) {
-        (QueryKind::FindNode { key, .. }, RequestKind::FindNode { key: k }) => k == key,
+        // [K7-1] a node lookup's earlier steps looked up other keys (`Continue`)
+        (QueryKind::FindNode { key, .. }, RequestKind::FindNode { key: k }) => req.step < qr.step || k == key,
         (QueryKind::Put { record, targets }, RequestKind::FindNode { key }) => key == record.key && targets.is_none(),
         (QueryKind::Get { key }, RequestKind::Get { key: k }) => k == key,
         (QueryKind::Put { record, targets }, RequestKind::Put { key, value }) =>
@@ -47,6 +48,7 @@ pub open spec fn node_struct_ok(s: Node) -> bool {
     &&& forall|seq: nat| #[trigger] s.issued.contains_key(seq) ==> seq < s.next_seq
             && s.queries.contains_key(s.issued[seq].query)
             && issue_consistent(s.queries[s.issued[seq].query], s.issued[seq])
+            && s.issued[seq].step <= s.queries[s.issued[seq].query].step // [K7-1]
     &&& forall|q: QueryId| #[trigger] s.queries.contains_key(q) ==> q < s.next_query && query_struct_ok(s.queries[q])
 }
 
@@ -123,7 +125,9 @@ pub open spec fn grows(s: Node, s2: Node) -> bool {
     &&& forall|seq: nat| #[trigger] s.issued.contains_key(seq)
             ==> s2.issued.contains_key(seq) && s2.issued[seq] == s.issued[seq]
     &&& forall|q: QueryId| #[trigger] s.queries.contains_key(q)
-            ==> s2.queries.contains_key(q) && s2.queries[q].kind == s.queries[q].kind
+            ==> s2.queries.contains_key(q) && (s2.queries[q].kind == s.queries[q].kind
+                // [K7-1] a node lookup may continue for another key
+                || (s.queries[q].kind is FindNode && s2.queries[q].kind is FindNode))
 }
 
 pub proof fn lemma_echo_mono(net: Set<Packet>, net2: Set<Packet>, s: Node, s2: Node, q: QueryId, key: Key,
@@ -225,6 +229,7 @@ proof fn lemma_query_change(s: Node, s2: Node, q: QueryId, qr2: Query, net: Set<
         node_struct_ok(s), node_net_ok(net, s), net.subset_of(net2),
         s.queries.contains_key(q),
         qr2.kind == s.queries[q].kind, qr2.required == s.queries[q].required, qr2.acks == s.queries[q].acks,
+        s.queries[q].step <= qr2.step, // [K7-1]
         s2.queries == s.queries.insert(q, qr2),
         s2.id == s.id, s2.issued == s.issued, s2.next_seq == s.next_seq, s2.next_query == s.next_query,
         s2.outputs == s.outputs,
@@ -463,6 +468,32 @@ proof fn lemma_push_output_frame(s: Node, s2: Node, net: Set<Packet>, net2: Set<
     }
 }
 
+/// [K7-1] A node lookup continues for another key: its issued requests are of earlier steps, it carries no
+/// acknowledgements, and no output reports on it.
+proof fn lemma_continue(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, q: QueryId, key: Key,
+    net: Set<Packet>)
+    requires node_struct_ok(s), node_net_ok(net, s),
+        node_step(c, now, s, s2, None, sent, Step::Continue { query: q, key }),
+    ensures node_struct_ok(s2), node_net_ok(net + sent, s2), grows(s, s2),
+{
+    let net2 = net + sent;
+    assert(s2.queries.dom() =~= s.queries.dom());
+    assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies seq < s2.next_seq
+        && s2.queries.contains_key(s2.issued[seq].query)
+        && issue_consistent(s2.queries[s2.issued[seq].query], s2.issued[seq])
+        && s2.issued[seq].step <= s2.queries[s2.issued[seq].query].step by {
+        assert(s.issued.contains_key(seq));
+    }
+    assert(grows(s, s2));
+    assert forall|q2: QueryId| #[trigger] s2.queries.contains_key(q2) implies acks_backed(net2, s2, q2) by {
+        if q2 != q { lemma_acks_mono(net, net2, s, s2, q2); }
+    }
+    assert forall|j: int| 0 <= j < s2.outputs.len() implies output_net_ok(net2, s2, #[trigger] s2.outputs[j]) by {
+        assert(output_net_ok(net, s, s.outputs[j]));
+        lemma_output_mono(net, net2, s, s2, s.outputs[j]);
+    }
+}
+
 pub proof fn lemma_node_binding(c: Config, now: nat, s: Node, s2: Node, recv: Option<Packet>, sent: Set<Packet>,
     step: Step, net: Set<Packet>)
     requires
@@ -476,6 +507,7 @@ pub proof fn lemma_node_binding(c: Config, now: nat, s: Node, s2: Node, recv: Op
         Step::SendRequest { query, peer, ttl } => lemma_send_request(c, now, s, s2, sent, query, peer, ttl, net),
         Step::StartQuery { kind, required } => lemma_start_query(c, now, s, s2, sent, kind, required, net),
         Step::EndStep { query, finish } => lemma_end_step(c, now, s, s2, sent, query, finish, net),
+        Step::Continue { query, key } => lemma_continue(c, now, s, s2, sent, query, key, net),
         Step::ReportPut { query, success } => lemma_report_put(c, now, s, s2, sent, query, success, net),
         Step::RecvResponse => lemma_answered(c, now, s, s2, sent, recv.unwrap(), net),
         Step::RequestFailed { seq } => {
