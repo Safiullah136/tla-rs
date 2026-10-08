@@ -980,6 +980,16 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   the single-voter path (B row 51). 961 verified. The read path is coupled end to end: request, probes, echoes,
   acknowledgements, answers.
 
+- **O3 snapshot rows 6 and 7 proved (2026-10-08).** Row 6 (the snapshot's log io is at least the accepted io)
+  follows from `RaftState::wf`, the leader's vote being the vote. Row 7 (the snapshot is at least the apply and
+  snapshot cursors) follows from the install's own check (the snapshot is above the commit) and the entry's cursor
+  row. That entry row (`snapshot_request_ok`, `install_full_snapshot`'s `requires`) was too strong: it asked for
+  "the apply cursor is at most the snapshot" of every request, which a stale snapshot (at or below the commit)
+  violates, so the stale paths were verified only for inputs the row admitted. It now asks only that the snapshot
+  cursor is at most a snapshot above the commit (B row, conditional); the apply half is proved. Discharging the
+  rest wants an invariant "the snapshot cursor is at most the commit", whose frames (`io_state.snapshot`) are not
+  stated at about fifteen coupling lemmas yet. 961 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that

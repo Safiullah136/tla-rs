@@ -1502,8 +1502,7 @@ impl Engine
         &&& match snapshot.meta.last_log_id { None => true, Some(s) =>
                 crate::ports::openraft::shims::verus_glue::is_le(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s.leader_id, &crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id)))
                 && (match state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s, &c) == Some(core::cmp::Ordering::Greater) ==> s.index > c.index })
-                && crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.apply_progress.accepted, s)
-                && crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.snapshot.accepted, s) }
+                && (crate::ports::openraft::coupling::quorum::p_gt(snapshot.meta.last_log_id, state.io_state.apply_progress.accepted) ==> crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.snapshot.accepted, s)) }   // [O4-5] the snapshot cursor binds only a snapshot above the commit (a stale one is declined)
         &&& snapshot.meta.last_membership.log_id == (*state.membership_state.committed).log_id ==> snapshot.meta.last_membership.membership == (*state.membership_state.committed).membership
     }
 }

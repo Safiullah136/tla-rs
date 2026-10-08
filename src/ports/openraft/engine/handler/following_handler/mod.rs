@@ -367,8 +367,7 @@ impl FollowingHandler<'_>
             match snapshot.meta.last_log_id { None => true, Some(s) =>
                 <crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s.leader_id, &crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&leader_vote.leader_id)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
                 && (match state.io_state.apply_progress.accepted { None => true, Some(c) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s, &c) == Some(core::cmp::Ordering::Greater) ==> s.index > c.index })
-                && crate::ports::openraft::shims::verus_glue::cursor_le::<LogIdOf>(state.io_state.apply_progress.accepted, s)
-                && crate::ports::openraft::shims::verus_glue::cursor_le::<LogIdOf>(state.io_state.snapshot.accepted, s) },
+                && (crate::ports::openraft::coupling::quorum::p_gt(snapshot.meta.last_log_id, state.io_state.apply_progress.accepted) ==> crate::ports::openraft::shims::verus_glue::cursor_le::<LogIdOf>(state.io_state.snapshot.accepted, s)) },   // [O4-5] only above the commit
             state.accept_vote_ok(*leader_vote),
             snapshot.meta.last_membership.log_id == (*state.membership_state.committed).log_id ==> snapshot.meta.last_membership.membership == (*state.membership_state.committed).membership,
         ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
@@ -456,10 +455,10 @@ impl FollowingHandler<'_>
 
         let log_io_id = LogIOId::new(leader_vote.to_committed(), Some(snap_last_log_id.clone()));
         let io_id = log_io_id.to_io_id();   // [O3, T3] the argument named for the boundary row
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(6, crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, io_id)); }   // [O3, B row 6]
+        proof { assert(crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, io_id)) by { reveal(RaftState::wf); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(leader_vote.leader_id, true); } }   // [O4-5] B row 6 proved: the leader's vote is the vote, at least the accepted io's
         state.accept_log_io(io_id);
 
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(7, crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.apply_progress.accepted, snap_last_log_id) && crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.snapshot.accepted, snap_last_log_id)); }   // [O3, B row 7]
+        proof { assert(crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.apply_progress.accepted, snap_last_log_id) && crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.snapshot.accepted, snap_last_log_id)) by { broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_log_id_order_total(snap_last_log_id, snap_last_log_id); } }   // [O4-5] B row 7 proved: the snapshot is above the commit
         state.io_state.apply_progress.accept(snap_last_log_id.clone());   // [O3, T3] a `&mut` accessor has no contract: the field is named
         state.io_state.snapshot.accept(snap_last_log_id.clone());
 

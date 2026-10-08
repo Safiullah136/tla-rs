@@ -547,8 +547,8 @@ because its proof needs the log view or a construct Verus cannot follow here).
 | 3 | B | `LogHandler::calc_purge_upto` | the log has an id at `purge_end - 1` |
 | 4 | B | `FollowingHandler::append_membership` | a membership entry from the leader lies above the effective one |
 | 5 | B | `FollowingHandler::install_full_snapshot` | a conflict's truncation point lies above the purged prefix and the committed membership |
-| 6 | B | `FollowingHandler::install_full_snapshot` | the snapshot's log io is at least the accepted io |
-| 7 | B | `FollowingHandler::install_full_snapshot` | the snapshot's id is at least the apply and snapshot cursors |
+| 6 | B | `FollowingHandler::install_full_snapshot` | the snapshot's log io is at least the accepted io (proved in O4-5, 2026-10-08: the leader's vote is the vote, `RaftState::wf`) |
+| 7 | B | `FollowingHandler::install_full_snapshot` | the snapshot's id is at least the apply and snapshot cursors (proved in O4-5, 2026-10-08, from the entry's conditional cursor row: the snapshot is above the commit there) |
 | 8 | B | `FollowingHandler::install_full_snapshot` | a snapshot membership with the committed id is the committed membership |
 | 9 | B | `ReplicationHandler::append_membership` | it is called by the leader (`server_state == Leader`, `is_leader`) |
 | 10 | B | `ReplicationHandler::append_membership` | the leader's new membership entry lies above the effective one |
