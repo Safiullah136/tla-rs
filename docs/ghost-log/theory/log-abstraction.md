@@ -274,8 +274,11 @@ instantiation once the core exists.
 6. Do not let the introduction rest on reordering alone. Under the rules of §8.3 the group-commit example
    needs no swap: the flush makes the entries durable, so each `A(e)` commits there with its
    acknowledgement in flight. Present the example together with its faulty variant (§8.5), which the
-   rules reject, to show where the method draws the line. Until the rules are built and an interleaving
-   case study exists, say that interleaving is supported in design and demonstrated only in examples.
+   rules reject, to show where the method draws the line. Back it with the real instances of §8.10:
+   openraft's pipelined follower append and TiKV's write pipeline as positive cases, KAD-04 and Mako
+   B17 as interleavings the method rejects. Until the rules are built, say that interleaving is
+   supported in design, and that the case studies today either avoid it (raft-rs, Mako, smoltcp, Timely)
+   or handle it by early commit or by assumption (openraft, TiKV).
 
 ## 8. Interleaving: gaps and a proposed rule set
 
@@ -478,6 +481,102 @@ Status: designs, not started. A rough estimate:
 
 Open question: whether any current case study needs commutation (§8.6). Search raft-rs, openraft,
 libp2p-kad and Timely for it before deciding how the paper presents reordering.
+
+### 8.10 Survey: interleaving in our case studies
+
+A read-only survey on 2026-10-08 of the original code behind all seven case studies, made by four parallel
+reviews and summarised here. The definition used: in the original code, the effects that the spec
+attributes to one atomic action are spread over more than one atomic step (separate calls, threads, async
+tasks, I/O completions, later rounds), and another action's effects or reads happen in between, so two
+segments would have to be open at once. Not counted:
+- one action spanning nested helper calls in one uninterrupted call chain;
+- one call performing several actions in sequence (decomposition);
+- effects the spec does not model.
+
+Paths below are in the upstream sources pinned by each line, unless marked as port. The line numbers
+come from the reviews and were not all re-checked.
+
+**Result.** Real interleaving exists, and all three outcomes of the rule set occur in real code:
+- a segment committed early with its sends in flight, accepted;
+- a pending change that commutes with what runs in between, accepted;
+- one that does not commute, rejected, and the rejection is a real bug.
+
+#### Per case study
+
+| Case study | Real interleaving in verified scope? | How it is handled today |
+|---|---|---|
+| raft-rs | No. One node runs one entry point at a time; reads, conf changes and async fetch are separate spec actions or a stutter followed by an atomic redo. Persistence lag spans several steps, but followers send nothing until the Ready is persisted | The `durable`/`pending` certificate chain (A11) is in effect "commit early with sends in flight" |
+| Mako (verified core) | No. Every spec action closes inside one `step` under the node lock; the election and heartbeat phases map to separate actions | Covered |
+| smoltcp | No. Every entry point runs to completion on `&mut self`. Deferred effects (queued data sent by a later `dispatch`, the delayed ACK, the queued FIN, the window update) are separate spec actions in the redo branch's spec (`Write`, `DataIn`, `Close`, then a wide `Emit`) | Not needed |
+| Timely (progress core) | No. Views absorb every buffer (`local_pointstamp` is `temp`; `final_pointstamp` and the tracker's pending batches are folded into `prop`), so each action closes at the call that buffers it | Covered |
+| **openraft** | **Yes.** A follower's AppendEntries is one action spread over three steps: the Engine handler changes the log, storage flushes asynchronously (`raft_core.rs:2397` submits, `:2067` completes), and the reply goes out in a later loop pass (`:1291`). In between, the same node runs a pipelined second append, whose prev check reads the unflushed entries, and a commit step that reads the unflushed accepted id. Snapshot install has the same shape | The segment closes at the handler and the reply is recorded there; durability is a ghost claim backed only by restart contract K row 41, which a follower crash between append and flush violates (probably benign, since no reply has left) |
+| **TiKV 2PC** | **Yes.** A write command runs as an asynchronous pipeline: latch, async snapshot, `process_write`, Raft propose, apply, callback and latch release (`txn/scheduler.rs`, `raftstore` apply). Between the snapshot read and the apply, commands on other keys and regions commit, and lock-free reads take snapshots of the same keys | Avoided by the unproved assumption that whole commands run in a serial order (`certificate::linked`); latch exclusion and snapshot consistency are host obligations |
+| **libp2p-kad** | **Yes.** The periodic jobs (`jobs.rs:198–245` for records, `:301–322` for providers) read the store into a snapshot at one poll and act polls later, while `record_received`, `put_record`, `remove_record` and `stop_providing` write the same store in between | The obligation fails: this is KAD-04 (cases A, B, D), found by the verifier (failure-log #32–#34) and witnessed upstream |
+
+#### Real interleaving outside the current scope
+
+- **raft-rs leader early send** (`raw_node.rs:553–555`, `is_persisted_msg == false`; gate row B45). The leader
+  sends entries it has not yet persisted, while followers' acknowledgements and commit advance proceed.
+  TiKV uses it. Bringing it in needs genuine commutation of a pending durable append past other nodes'
+  actions, and a spec crash step that loses the leader's unpersisted suffix.
+- **TiKV async-apply prewrite** (gated: classic path only). The reply leaves at Raft commit, before the
+  write is applied. Its soundness rests on the concurrency manager's in-memory lock and `max_ts`.
+- **Mako's original speculative persistence** (`server.h` speculative voting, asynchronous follower
+  persistence). Votes and appends are acknowledged in memory and persisted by a detached thread. The
+  verified branch removed persistence (Mako B6).
+- **Timely input handle** (`dataflow/operators/core/input.rs:445,457`). Data is pushed between `worker.step()`
+  calls, and the next step may receive another worker's report about that data before the input operator
+  is scheduled. The review argues, from reading the code only, that the composition hypothesis then admits
+  no linearisation. **Unconfirmed**: run a check before relying on it.
+
+#### Interleavings that are bugs
+
+| Instance | Shape | Status |
+|---|---|---|
+| **libp2p-kad KAD-04** (jobs) | A guard read from a snapshot, the effect applied polls later after other writes to the same store; case D republishes a record that was replaced or removed after the snapshot | Found by the verifier, witnessed upstream 5/5 |
+| **Mako B17** (heartbeat round end, `server.cc:1707–1730` on `mako-dev`) | The guard "still leader" is read before taking the lock, and the commit is taken after; a step-down and a new leader's append can run in between | Flagged by the proof; witness test `core/tests/b17_round_end.rs`; negative control in `negative.py` |
+| **Mako B5** (heartbeat phase 1, `server.cc:1385`/`:1398` on `mako-dev`) | Term and commit index read under one lock, the append built under a second; a step-down can run in between | Fixed in the verified branch (F3); negative control in `negative.py` |
+| **openraft F-O1** (replication stream, `replication/stream_state.rs:66–98`) | One send's reads straddle a step-down, an election and a commit, so the request can carry term-t entries with a term-t+2 commit | Candidate, not witnessed |
+| **openraft F-O3** (read acknowledgement, `inflight_append_queue.rs:81`) | An acknowledgement credited to a later pipelined send, so a read may be answered without a fresh quorum | Candidate, not witnessed |
+
+These are time-of-check-to-time-of-use races, or stale-snapshot actions. The rule set rejects them because
+the pending effect does not commute with what ran in between (R6 and §8.6). The method should refuse them,
+not support them.
+
+#### The three outcomes, with real examples
+
+| Outcome | Rule | Examples |
+|---|---|---|
+| Remainder is only sends: commit early | R3–R5 | openraft follower append (in scope, needs it); raft-rs certificate chain and libp2p-kad pending requests (already work this way) |
+| Pending state change commutes with what ran in between | §8.6 | TiKV write pipeline (disjoint keys, pure reads, key-local Prewrite guards; cheap commutation); raft-rs leader early send (out of scope) |
+| It does not commute | R6 fails | KAD-04, Mako B17 and B5, openraft F-O1 and F-O3 (candidates) |
+
+#### Examples for the paper
+
+- **Positive, early commit: openraft's pipelined follower AppendEntries.** Correct code, in scope; other
+  actions on the same node demonstrably read the pending effects; it needs exactly "reply and durability in
+  flight", and making that explicit also repairs the restart contract.
+- **Positive, commutation: TiKV's write pipeline.** A secondary Prewrite still between its snapshot and its
+  apply, while a `Get` of the same key reads an older snapshot and CheckTxnStatus aborts the primary on
+  another region. Both commute past the open Prewrite. This replaces the serial-order assumption.
+- **Negative: KAD-04, case D.** The verifier found it, and it was witnessed upstream. It shows directly that
+  an interleaving which does not commute is a bug, and here it exposes stale data to peers.
+- **Negative: Mako B17.** A guard checked before the lock and an effect taken after it: the classic race,
+  flagged by the proof and confirmed by a negative control.
+
+Together these show the method drawing the line in real code: it admits the interleavings that are
+correct and rejects the ones that are not. They are more convincing than the constructed group-commit
+variant of §8.5, which can stay as the introductory illustration.
+
+#### Follow-ups
+
+1. **openraft:** repair restart contract K row 41 for a follower crash between append and flush, using
+   early commit with durability in flight.
+2. **TiKV 2PC:** replace the serial-order assumption with the commutation rule (§8.6), starting with
+   disjoint keys and pure reads.
+3. **Timely T5:** confirm or refute the input-handle gap with a run that checks the composition's
+   linearisation clause.
+4. **raft-rs B45:** keep as the motivating out-of-scope case for commutation of a pending durable change.
 
 ## References
 
