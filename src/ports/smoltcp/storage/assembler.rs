@@ -421,6 +421,25 @@ impl Assembler {
     /// |--- 100 ---|--- 200 ---|--- 100 ---|
     ///
     /// Would return the ranges: ``(0, 100), (300, 400)``
+    /// [port, T3] What `iter_data` yields for contig `i`, as one call: the data range
+    /// `(left, right)` relative to the front if the contig holds data, `None` otherwise. Added for
+    /// the socket's SACK option, whose iterator chains are loops over the contigs (port-audit.md §5).
+    #[verifier::external_body] // [N2 R1]
+    pub fn data_range(&self, i: usize) -> (r: Option<(usize, usize)>)
+        requires self.wf(), i < ASSEMBLER_MAX_SEGMENT_COUNT,
+        ensures r matches Some((left, right)) ==> left < right <= self.spec_extent(),
+    {
+        let mut offset = 0;
+        let mut j = 0;
+        while j < i {
+            offset += self.contigs[j].hole_size + self.contigs[j].data_size;
+            j += 1;
+        }
+        let left = offset + self.contigs[i].hole_size;
+        let right = left + self.contigs[i].data_size;
+        if left < right { Some((left, right)) } else { None }
+    }
+
     #[verifier::external] // [N2] returns an iterator Verus does not model; its callers are the SACK option (port-audit.md §5)
     pub fn iter_data(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         let mut offset = 0;

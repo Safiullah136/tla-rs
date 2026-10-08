@@ -31,6 +31,7 @@ macro_rules! tcp_trace {
 
 use vstd::prelude::*;
 use crate::ports::smoltcp::wire::tcp::wrap32; // [N2]
+use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT; // [port, T3] the SACK loops
 
 // [port, N2] The module is inside `verus!` (formatting and `Error` impls outside, the code unmoved).
 // [N2 R1] marks a body not yet verified: trusted until N2 removes the mark (port-audit.md §5).
@@ -764,6 +765,8 @@ impl<'a> Socket<'a> {
         // in-window text), so `last_scaled_window`'s subtraction is defined
         &&& self.remote_last_ack matches Some(a) ==> wrap32(wrap32(a.0 + ((self.remote_last_win as usize) << self.remote_win_shift))
                 - wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len())) >= 0
+        // the reassembler holds data only within the receive window (at most 1 GiB ahead)
+        &&& self.assembler.spec_extent() <= 0x4000_0000
     }
 }
 
@@ -778,6 +781,13 @@ pub open spec fn ctx_ok(cx: &Context) -> bool {
 pub proof fn lemma_wrap32_shift(a: int, s: int, l_after: int)
     requires i32::MIN <= a <= i32::MAX, 0 <= s <= i32::MAX, 0 <= l_after <= i32::MAX,
     ensures wrap32(wrap32(a + s) + l_after) == wrap32(a + (s + l_after)),
+{
+}
+
+/// [N2] Adding `x` and taking it away again, modulo 2^32, leaves `x` when it fits an `i32`.
+pub proof fn lemma_wrap32_add_sub(n: int, x: int)
+    requires i32::MIN <= n <= i32::MAX, 0 <= x <= i32::MAX,
+    ensures wrap32(wrap32(n + x) - n) == x,
 {
 }
 
@@ -1018,7 +1028,7 @@ impl<'a> Socket<'a> {
     /// Used in internal calculations as well as packet generation.
     #[inline]
     fn scaled_window(&self) -> u16
-        requires self.wf(), // [N2]
+        requires self.rx_buffer.wf(), self.remote_win_shift <= 15, // [N2] (what it reads; `ack_reply` calls it mid-update)
     {
         u16::try_from(self.rx_buffer.window() >> self.remote_win_shift).unwrap_or(u16::MAX)
     }
@@ -1886,8 +1896,10 @@ impl<'a> Socket<'a> {
         (ip_reply_repr, reply_repr)
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn ack_reply(&mut self, ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>) {
+    fn ack_reply(&mut self, ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
         let (mut ip_reply_repr, mut reply_repr) = Self::reply(ip_repr, repr);
         reply_repr.timestamp = repr
             .timestamp
@@ -1906,6 +1918,11 @@ impl<'a> Socket<'a> {
         // segments, is right-shifted by [advertised scale value] bits[...]
         reply_repr.window_len = self.scaled_window();
         self.remote_last_win = reply_repr.window_len;
+        proof { // [N2] the window just advertised starts at RCV.NXT, so the receive-window relation holds
+            let (w, sh) = (self.remote_last_win as usize, self.remote_win_shift as usize);
+            assert(w << sh <= 2147450880usize) by (bit_vector) requires w <= 65535usize, sh <= 15usize;
+            lemma_wrap32_add_sub(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len()) as int, (w << sh) as int);
+        }
 
         // If the remote supports selective acknowledgement, add the option to the outgoing
         // segment.
@@ -1921,12 +1938,25 @@ impl<'a> Socket<'a> {
             let ack = reply_repr.ack_number.unwrap_or(TcpSeqNumber(0));
 
             if let Some(last_seg_seq) = self.local_rx_last_seq {
-                reply_repr.sack_ranges[0] = self
-                    .assembler
-                    .iter_data()
-                    .map(|(left, right)| (ack + left, ack + right))
-                    .find(|&(left, right)| left <= last_seg_seq && right >= last_seg_seq)
-                    .map(|(left, right)| (left.0 as u32, right.0 as u32));
+                // [port, T3] `self.assembler.iter_data().map(|(left, right)| (ack + left, ack + right))
+                // .find(|&(left, right)| left <= last_seg_seq && right >= last_seg_seq)
+                // .map(|(left, right)| (left.0 as u32, right.0 as u32))` as a loop over the contigs
+                let mut found = None;
+                let mut i = 0;
+                while i < ASSEMBLER_MAX_SEGMENT_COUNT
+                    invariant self.wf(), i <= ASSEMBLER_MAX_SEGMENT_COUNT,
+                    decreases ASSEMBLER_MAX_SEGMENT_COUNT - i,
+                {
+                    if let Some((left, right)) = self.assembler.data_range(i) {
+                        let (left, right) = (ack + left, ack + right);
+                        if left <= last_seg_seq && right >= last_seg_seq {
+                            found = Some((left.0 as u32, right.0 as u32));
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                reply_repr.sack_ranges[0] = found;
             }
 
             if reply_repr.sack_ranges[0].is_none() {
@@ -1937,12 +1967,22 @@ impl<'a> Socket<'a> {
                 // through those, that is currently infeasible. Instead, we offer the range with
                 // the lowest sequence number (if one exists) to hint at what segments would
                 // most quickly advance the acknowledgement number.
-                reply_repr.sack_ranges[0] = self
-                    .assembler
-                    .iter_data()
-                    .map(|(left, right)| (ack + left, ack + right))
-                    .next()
-                    .map(|(left, right)| (left.0 as u32, right.0 as u32));
+                // [port, T3] `self.assembler.iter_data().map(|(left, right)| (ack + left, ack + right))
+                // .next().map(|(left, right)| (left.0 as u32, right.0 as u32))` as a loop
+                let mut first = None;
+                let mut i = 0;
+                while i < ASSEMBLER_MAX_SEGMENT_COUNT
+                    invariant self.wf(), i <= ASSEMBLER_MAX_SEGMENT_COUNT,
+                    decreases ASSEMBLER_MAX_SEGMENT_COUNT - i,
+                {
+                    if let Some((left, right)) = self.assembler.data_range(i) {
+                        let (left, right) = (ack + left, ack + right);
+                        first = Some((left.0 as u32, right.0 as u32));
+                        break;
+                    }
+                    i += 1;
+                }
+                reply_repr.sack_ranges[0] = first;
             }
         }
 
@@ -1951,13 +1991,15 @@ impl<'a> Socket<'a> {
         (ip_reply_repr, reply_repr)
     }
 
-    #[verifier::external_body] // [N2 R1]
     fn challenge_ack_reply(
         &mut self,
         cx: &mut Context,
         ip_repr: &IpRepr,
         repr: &TcpRepr,
-    ) -> Option<(IpRepr, TcpRepr<'static>)> {
+    ) -> Option<(IpRepr, TcpRepr<'static>)>
+        requires old(self).wf(), ctx_ok(cx), // [N2]
+        ensures self.wf(),
+    {
         if cx.now() < self.challenge_ack_timer {
             return None;
         }
@@ -1968,7 +2010,6 @@ impl<'a> Socket<'a> {
         Some(self.ack_reply(ip_repr, repr))
     }
 
-    #[verifier::external_body] // [N2 R1]
     pub(crate) fn accepts(&self, _cx: &mut Context, ip_repr: &IpRepr, repr: &TcpRepr) -> bool {
         if self.state == State::Closed {
             return false;
@@ -3282,8 +3323,9 @@ impl<'a> Socket<'a> {
     }
 
     #[allow(clippy::if_same_then_else)]
-    #[verifier::external_body] // [N2 R1]
-    pub(crate) fn poll_at(&self, cx: &mut Context) -> PollAt {
+    pub(crate) fn poll_at(&self, cx: &mut Context) -> PollAt
+        requires self.wf(), ctx_ok(old(cx)), // [N2]
+    {
         // The logic here mirrors the beginning of dispatch() closely.
         if self.tuple.is_none() {
             // No one to talk to, nothing to transmit.
@@ -3319,10 +3361,8 @@ impl<'a> Socket<'a> {
             };
 
             // We wait for the earliest of our timers to fire.
-            *[self.timer.poll_at(), timeout_poll_at, delayed_ack_poll_at]
-                .iter()
-                .min()
-                .unwrap_or(&PollAt::Ingress)
+            // [port, T3] `*[a, b, c].iter().min().unwrap_or(&PollAt::Ingress)`: the minimum of three
+            self.timer.poll_at().min(timeout_poll_at).min(delayed_ack_poll_at)
         }
     }
 }

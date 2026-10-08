@@ -274,7 +274,30 @@ All port modules: 319 items verified, 0 errors.
   `dequeue_slice`, `remote_seq_no += size`. The original's `cfg(verbose)` trace is compiled out.
 - These functions use Verus's new mutable-reference style (`final(..)`).
 
-## 5.10 N2: the expected rewrites still to apply
+### 5.10 Ledger, part 9 (2026-10-08): ack_reply, challenge_ack_reply, accepts, poll_at
+
+All port modules: 327 items verified, 0 errors. `tcp.rs` has two `[N2 R1]` bodies left, `process` and
+`dispatch`; three more marks are on code compiled out (the `async` wakers and the `cfg(test)`
+`random_seq_no`).
+
+**`ack_reply`.**
+- It sets `remote_last_ack` to RCV.NXT and `remote_last_win` to the window it advertises. The
+  receive-window relation then holds again, by `lemma_wrap32_add_sub` and the 15-bit-shift bound.
+- **T3**: the two SACK iterator chains (`iter_data().map(..).find(..).map(..)` and
+  `iter_data().map(..).next().map(..)`) are `while` loops over the contigs. A port-added assembler
+  accessor, `Assembler::data_range(i)`, returns what `iter_data` yields for contig `i`. Its body is
+  `[N2 R1]` until the assembler step. Its contract, `left < right <= spec_extent`, together with
+  the new invariant conjunct `assembler.spec_extent() <= 2^30`, makes `ack + left` / `ack + right`
+  defined.
+
+**The rest.**
+- **`poll_at`, T3**: `*[a, b, c].iter().min().unwrap_or(&PollAt::Ingress)` becomes
+  `a.min(b).min(c)` (the same value for a non-empty array).
+- `challenge_ack_reply` and `accepts` are verified as they are.
+- `scaled_window` requires only what it reads, because `ack_reply` calls it while the invariant is
+  being restored.
+
+## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
 - NT1 for `TcpTimestampGenerator`;
