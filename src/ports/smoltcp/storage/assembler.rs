@@ -71,25 +71,38 @@ impl defmt::Format for Contig {
 verus! { // [port, T8]
 
 impl Contig {
-    const fn empty() -> Contig {
+    /// [N2] `empty` as a spec (for the `const` initializer in `Assembler::new`).
+    closed spec fn spec_empty() -> Contig {
+        Contig { hole_size: 0, data_size: 0 }
+    }
+
+    const fn empty() -> (r: Contig)
+        ensures r.hole_size == 0 && r.data_size == 0, r == Contig::spec_empty(), // [N2]
+    {
         Contig {
             hole_size: 0,
             data_size: 0,
         }
     }
 
-    fn hole_and_data(hole_size: usize, data_size: usize) -> Contig {
+    fn hole_and_data(hole_size: usize, data_size: usize) -> (r: Contig)
+        ensures r.hole_size == hole_size && r.data_size == data_size, // [N2]
+    {
         Contig {
             hole_size,
             data_size,
         }
     }
 
-    fn has_hole(&self) -> bool {
+    fn has_hole(&self) -> (r: bool)
+        ensures r == (self.hole_size != 0), // [N2]
+    {
         self.hole_size != 0
     }
 
-    fn has_data(&self) -> bool {
+    fn has_data(&self) -> (r: bool)
+        ensures r == (self.data_size != 0), // [N2]
+    {
         self.data_size != 0
     }
 
@@ -168,11 +181,26 @@ impl Assembler {
         if i <= 0 { 0 } else { self.spec_start(i - 1) + self.contigs[i - 1].hole_size + self.contigs[i - 1].data_size }
     }
 
+    /// Where contig `i`'s data starts and ends.
+    pub closed spec fn spec_lo(&self, i: int) -> int {
+        self.spec_start(i) + self.contigs[i].hole_size
+    }
+
+    pub closed spec fn spec_hi(&self, i: int) -> int {
+        self.spec_lo(i) + self.contigs[i].data_size
+    }
+
+    /// One of the first `m` contigs holds data at offset `k` (a finite disjunction, so that proofs
+    /// unfold it rather than search for a witness).
+    pub closed spec fn has_upto(&self, k: int, m: int) -> bool
+        decreases m,
+    {
+        if m <= 0 { false } else { self.has_upto(k, m - 1) || (self.spec_lo(m - 1) <= k < self.spec_hi(m - 1)) }
+    }
+
     /// The assembler holds data at offset `k` (relative to the front).
     pub closed spec fn spec_has(&self, k: int) -> bool {
-        exists|i: int| 0 <= i < ASSEMBLER_MAX_SEGMENT_COUNT
-            && #[trigger] self.spec_start(i) + self.contigs[i].hole_size <= k < self.spec_start(i)
-                + self.contigs[i].hole_size + self.contigs[i].data_size
+        self.has_upto(k, ASSEMBLER_MAX_SEGMENT_COUNT as int)
     }
 
     /// No offset holds data.
@@ -184,7 +212,21 @@ impl Assembler {
     /// of them held data). Named so that callers that only need the extent do not see the quantifiers.
     pub closed spec fn spec_added(&self, old: &Self, n: int, offset: int, size: int) -> bool {
         &&& forall|k: int| 0 <= k < n ==> (old.spec_has(k) || offset <= k < offset + size)
-        &&& forall|k: int| self.spec_has(k) == (old.spec_has(k + n) || offset <= k + n < offset + size)
+        &&& forall|k: int| 0 <= k ==> (self.spec_has(k) == (old.spec_has(k + n) || offset <= k + n < offset + size))
+    }
+
+    /// [N2] Contigs only add to the offset.
+    pub proof fn lemma_start_mono(&self, a: int, b: int)
+        requires 0 <= a <= b,
+        ensures self.spec_start(a) <= self.spec_start(b),
+        decreases b - a,
+    {
+        if a < b { self.lemma_start_mono(a, b - 1); }
+    }
+
+    /// The data at the very front (none if the front contig has a hole).
+    pub closed spec fn spec_front_data(&self) -> int {
+        if self.contigs[0].hole_size == 0 { self.contigs[0].data_size as int } else { 0 }
     }
 
     /// One past the last offset with data.
@@ -211,24 +253,28 @@ impl Assembler {
 
 impl Assembler {
     /// Create a new buffer assembler.
-    #[verifier::external_body] // [N2 R1]
     pub const fn new() -> (r: Assembler)
         ensures r.wf(), r.spec_extent() == 0, r.spec_no_data(),
     {
-        const EMPTY: Contig = Contig::empty();
+        // [port, T3] `const EMPTY: Contig = Contig::empty();` as an `exec const` (Verus does not evaluate
+        // an exec `const fn` in a const initializer), as `time.rs` does
+        exec const EMPTY: Contig ensures EMPTY == Contig::spec_empty() { Contig::empty() }
+        proof { reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5); } // [N2]
         Assembler {
             contigs: [EMPTY; ASSEMBLER_MAX_SEGMENT_COUNT],
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
     pub fn clear(&mut self)
         ensures self.wf(), self.spec_extent() == 0, self.spec_no_data(),
     {
         self.contigs.fill(Contig::empty());
+        proof { reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5); } // [N2]
     }
 
-    fn front(&self) -> Contig {
+    fn front(&self) -> (r: Contig)
+        ensures r == self.contigs[0], // [N2]
+    {
         self.contigs[0]
     }
 
@@ -238,26 +284,51 @@ impl Assembler {
         if front.has_hole() { 0 } else { front.data_size }
     }
 
-    fn back(&self) -> Contig {
+    fn back(&self) -> (r: Contig)
+        ensures r == self.contigs[ASSEMBLER_MAX_SEGMENT_COUNT - 1], // [N2]
+    {
         self.contigs[self.contigs.len() - 1]
     }
 
     /// Return whether the assembler contains no data.
-    #[verifier::external_body] // [N2 R1]
     pub fn is_empty(&self) -> (r: bool)
         requires self.wf(),
         ensures r == (self.spec_extent() == 0), r == self.spec_no_data(),
     {
+        proof { // [N2] no data at the front means none at all (the data contigs are a prefix)
+            reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5);
+            if self.contigs[0].data_size != 0 { assert(self.spec_has(self.spec_lo(0))); }
+            else { assert forall|i: int| 0 <= i < ASSEMBLER_MAX_SEGMENT_COUNT implies self.contigs[i].data_size == 0
+                && self.contigs[i].hole_size == 0 by { if self.contigs[i].data_size != 0 { assert(self.contigs[0].data_size != 0); } } }
+        }
         !self.front().has_data()
     }
 
     /// Remove a contig at the given index.
-    #[verifier::external_body] // [N2 R1]
-    fn remove_contig_at(&mut self, at: usize) {
+    fn remove_contig_at(&mut self, at: usize)
+        requires old(self).wf(), at < ASSEMBLER_MAX_SEGMENT_COUNT, old(self).contigs[at as int].data_size != 0, // [N2]
+        ensures // [N2] the contigs after `at` move down by one; the last becomes empty
+            forall|j: int| 0 <= j < at ==> self.contigs[j] == old(self).contigs[j],
+            forall|j: int| at <= j < ASSEMBLER_MAX_SEGMENT_COUNT - 1 ==> self.contigs[j] == old(self).contigs[j + 1],
+            self.contigs[ASSEMBLER_MAX_SEGMENT_COUNT - 1].hole_size == 0,
+            self.contigs[ASSEMBLER_MAX_SEGMENT_COUNT - 1].data_size == 0,
+    {
         debug_assert!(self.contigs[at].has_data());
 
-        for i in at..self.contigs.len() - 1 {
+        for i in at..self.contigs.len() - 1
+            invariant // [N2]
+                old(self).wf(), at <= i,
+                forall|j: int| 0 <= j < at ==> self.contigs[j] == old(self).contigs[j],
+                forall|j: int| at <= j < i ==> self.contigs[j] == old(self).contigs[j + 1],
+                forall|j: int| i <= j < ASSEMBLER_MAX_SEGMENT_COUNT ==> self.contigs[j] == old(self).contigs[j],
+        {
             if !self.contigs[i].has_data() {
+                proof { // [N2] contig `i` is past the data, and so is every later one: all empty
+                    assert forall|j: int| i <= j < ASSEMBLER_MAX_SEGMENT_COUNT implies
+                        old(self).contigs[j].data_size == 0 && old(self).contigs[j].hole_size == 0 by {
+                        if old(self).contigs[j].data_size != 0 { assert(old(self).contigs[i as int].data_size != 0); }
+                    }
+                }
                 return;
             }
             self.contigs[i] = self.contigs[i + 1];
@@ -371,8 +442,12 @@ impl Assembler {
 
     /// Remove a contiguous range from the front of the assembler.
     /// If no such range, return 0.
-    #[verifier::external_body] // [N2 R1]
-    pub fn remove_front(&mut self) -> usize {
+    pub fn remove_front(&mut self) -> (r: usize)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(), self.spec_extent() + r == old(self).spec_extent(), self.spec_added(old(self), r as int, 0, 0),
+            r == old(self).spec_front_data(),
+    {
+        proof { reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5); } // [N2]
         let front = self.front();
         if front.has_hole() || !front.has_data() {
             0
@@ -435,14 +510,18 @@ impl Assembler {
     /// [port, T3] What `iter_data` yields for contig `i`, as one call: the data range
     /// `(left, right)` relative to the front if the contig holds data, `None` otherwise. Added for
     /// the socket's SACK option, whose iterator chains are loops over the contigs (port-audit.md §5).
-    #[verifier::external_body] // [N2 R1]
     pub fn data_range(&self, i: usize) -> (r: Option<(usize, usize)>)
         requires self.wf(), i < ASSEMBLER_MAX_SEGMENT_COUNT,
         ensures r matches Some((left, right)) ==> left < right <= self.spec_extent(),
     {
+        proof { reveal_with_fuel(Assembler::spec_start, 5); } // [N2]
         let mut offset = 0;
         let mut j = 0;
-        while j < i {
+        while j < i
+            invariant j <= i < ASSEMBLER_MAX_SEGMENT_COUNT, offset == self.spec_start(j as int), self.wf(), // [N2]
+            decreases i - j,
+        {
+            proof { self.lemma_start_mono(j as int + 1, ASSEMBLER_MAX_SEGMENT_COUNT as int); } // [N2]
             offset += self.contigs[j].hole_size + self.contigs[j].data_size;
             j += 1;
         }

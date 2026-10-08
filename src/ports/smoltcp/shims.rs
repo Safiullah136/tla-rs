@@ -430,6 +430,17 @@ pub mod std_specs {
         ensures T::obeys_cmp_spec() ==> r == (if v2.cmp_spec(&v1) == core::cmp::Ordering::Less { v2 } else { v1 }),
     ;
 
+    /// `Option<&T>::copied` (assembler `add`).
+    pub assume_specification<'a, T: Copy>[ Option::<&'a T>::copied ](opt: Option<&'a T>) -> (r: Option<T>)
+        ensures r == (match opt { Some(x) => Some(*x), None => None }),
+    ;
+
+    /// `[T]::fill` (assembler `clear`): every element a clone of `value`, the length kept.
+    pub assume_specification<T: Clone>[ <[T]>::fill ](s: &mut [T], value: T)
+        ensures s@.len() == old(s)@.len(),
+            forall|i: int| 0 <= i < old(s)@.len() ==> cloned(value, #[trigger] s@[i]),
+    ;
+
     /// `cmp::max`: the second argument unless the first is larger.
     pub assume_specification<T: core::cmp::Ord>[ core::cmp::max::<T> ](v1: T, v2: T) -> (r: T)
         ensures T::obeys_cmp_spec() ==> r == (if v2.cmp_spec(&v1) == core::cmp::Ordering::Less { v1 } else { v2 }),
