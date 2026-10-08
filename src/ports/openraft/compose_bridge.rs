@@ -1,0 +1,190 @@
+//! [O5] The bridge from the openraft port's coupling invariant to the composition theorem of the RaftOR spec
+//! (`protocol::RaftOR::ghost_log_compose`, the raft-rs A4 theorem on the copy). Declared from `ports/mod.rs`, next to
+//! raft-rs's bridge, so the port's own module tree does not pull the distributed model in.
+//!
+//! An Engine that holds `inv` at a handler boundary certifies its ghost log (`lemma_node_cert`): the constants are
+//! the cluster's (the static universe as the index space, every node a voter, this node's rank as its index), and the
+//! log is closed, well formed, routed and refines step by step. N such Engines over one universe, interleaved by any
+//! schedule under which every received message had been sent, form a behavior of the distributed model, which keeps
+//! the cluster's safety invariant (`theorem_openraft_safety`).
+
+use vstd::prelude::*;
+use crate::ports::openraft::coupling::rank::rank;
+use crate::ports::openraft::engine::Engine;
+use crate::protocol::RaftOR::ghost_log::{Entry, boundaries, replay};
+use crate::protocol::RaftOR::ghost_log_compose::{cluster_c, node_cert, certs_ok, sched_ok, causal, ds_at, ds_step, ds_props,
+    lemma_ds_at_props, count, seg_lo, seg_hi, seg_pre, seg_post, nsegs, theorem_compose_safety, lemma_count_scheduled,
+    lemma_ready_reads_monotone};
+use crate::protocol::RaftOR::refinement_proof::invariants::RaftSafetyInvariant;
+use crate::protocol::RaftOR::refinement_proof::state_machine::{RaftDistributedState, LReadyRead, ready_of, ready_read_of};
+use crate::protocol::RaftOR::refinement_proof::read_invariants::{ReadyReadsOk, ReadRespsOk, ReadsWellFormed, pending_read_ok, ReadInvariants};
+use crate::protocol::RaftOR::refinement_proof::log_invariants::LogInvariants;
+use crate::protocol::RaftOR::read_index::{read_ctxs, read_pos, lemma_read_ctxs_contains};
+use crate::ports::openraft::coupling::read::local_read_seg;
+
+verus! {
+
+/// The cluster's initial configuration in the index space: every node of the universe (static voters).
+pub open spec fn cfg0_of(u: Set<u64>) -> Set<int> {
+    Set::<int>::range(0, u.len() as int)
+}
+
+impl Engine {
+    /// [O5] At any handler boundary the Engine's ghost log is a certificate for the composition theorem: the cluster
+    /// size is the universe's, the initial configuration all of it, and this node's server index its rank.
+    pub(crate) proof fn lemma_node_cert(&self)
+        requires self.inv(),
+        ensures
+            self.state.gc() == cluster_c(self.state.universe().len() as int, cfg0_of(self.state.universe()), rank(self.state.universe(), self.config.id)),
+            node_cert(self.state.glog(), self.state.universe().len() as int, cfg0_of(self.state.universe()), rank(self.state.universe(), self.config.id)),
+    {
+    }
+}
+
+/// [O5] A cluster of Engines: node `i` is the universe's `i`-th node by rank, and each holds the invariant.
+pub(crate) open spec fn cluster_ok(es: Seq<Engine>, u: Set<u64>) -> bool {
+    &&& es.len() == u.len()
+    &&& forall|i: int| #![trigger es[i]] 0 <= i < es.len() ==>
+            es[i].inv() && es[i].state.universe() == u && rank(u, es[i].config.id) == i
+}
+
+/// [O5] The cluster's ghost logs.
+pub(crate) open spec fn glogs(es: Seq<Engine>) -> Seq<Seq<Entry>> {
+    es.map_values(|e: Engine| e.state.glog())
+}
+
+/// [O5] Cluster safety for the openraft port: the distributed safety invariant holds after every step of every causal
+/// schedule of the Engines' ghost logs.
+pub(crate) proof fn theorem_openraft_safety(es: Seq<Engine>, u: Set<u64>, sched: Seq<int>, k: int)
+    requires
+        cluster_ok(es, u),
+        u.len() > 0,
+        sched_ok(glogs(es), u.len() as int, cfg0_of(u), sched),
+        causal(glogs(es), u.len() as int, cfg0_of(u), sched),
+        0 <= k <= sched.len(),
+    ensures
+        RaftSafetyInvariant(ds_at(glogs(es), u.len() as int, cfg0_of(u), sched, k)),
+{
+    let n = u.len() as int;
+    let logs = glogs(es);
+    assert forall|i: int| 0 <= i < n implies node_cert(#[trigger] logs[i], n, cfg0_of(u), i) by {
+        es[i].lemma_node_cert();
+    }
+    assert(es[0].universe_ok());
+    vstd::set_lib::lemma_int_range(0, n);
+    assert(certs_ok(logs, n, cfg0_of(u)));
+    theorem_compose_safety(logs, n, cfg0_of(u), sched, k);
+}
+
+// ---------------------------------------------------------------
+// [O5] The read outputs (raft-rs A13 F2's local half: openraft's reads are the leader's own)
+// ---------------------------------------------------------------
+
+/// The read invariants, out of the safety invariant (one unfolding, kept apart).
+proof fn lemma_safety_reads(ds: RaftDistributedState)
+    requires RaftSafetyInvariant(ds),
+    ensures ReadsWellFormed(ds), ReadRespsOk(ds), ReadyReadsOk(ds),
+{
+    assert(LogInvariants(ds));
+    assert(ReadInvariants(ds));
+}
+
+/// The read invariants at step `k`.
+proof fn lemma_reads_at(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int)
+    requires certs_ok(logs, n, cfg0), sched_ok(logs, n, cfg0, sched), causal(logs, n, cfg0, sched), 0 <= k <= sched.len(),
+    ensures
+        ReadsWellFormed(ds_at(logs, n, cfg0, sched, k)), ReadRespsOk(ds_at(logs, n, cfg0, sched, k)),
+        ReadyReadsOk(ds_at(logs, n, cfg0, sched, k)),
+{
+    theorem_compose_safety(logs, n, cfg0, sched, k);
+    lemma_safety_reads(ds_at(logs, n, cfg0, sched, k));
+}
+
+/// The step at `k1` runs segment `k0` of node `i`, from the state `ds_props` gives.
+proof fn lemma_step_runs_segment(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k1: int, i: int, k0: int)
+    requires
+        certs_ok(logs, n, cfg0), sched_ok(logs, n, cfg0, sched), causal(logs, n, cfg0, sched),
+        0 <= k1 < sched.len(), sched[k1] == i, count(sched, i, k1) == k0,
+    ensures
+        0 <= k0 < nsegs(logs[i]),
+        ds_at(logs, n, cfg0, sched, k1).num_servers == n,
+        ds_at(logs, n, cfg0, sched, k1).server_states[i] == seg_pre(logs[i], k0),
+        ds_at(logs, n, cfg0, sched, k1 + 1).ready_reads == ds_at(logs, n, cfg0, sched, k1).ready_reads.union(
+            ready_of(ds_at(logs, n, cfg0, sched, k1), i, seg_pre(logs[i], k0), seg_post(logs[i], k0))),
+{
+    let ds = ds_at(logs, n, cfg0, sched, k1);
+    assert(0 <= sched[k1] < n && count(sched, sched[k1], k1) < nsegs(logs[sched[k1]]));
+    crate::protocol::RaftOR::ghost_log_compose::lemma_count_nonneg(sched, i, k1);
+    lemma_ds_at_props(logs, n, cfg0, sched, k1);
+    assert(ds_props(logs, n, cfg0, sched, k1, ds));
+    assert(ds.server_states[i] == replay(logs[i].take(seg_lo(logs[i], count(sched, i, k1)))));
+    assert(ds_at(logs, n, cfg0, sched, k1 + 1) == ds_step(ds, logs, n, cfg0, i, k0));
+    crate::protocol::RaftOR::ghost_log_compose::lemma_ds_step_ready_reads(ds, logs, n, cfg0, i, k0);
+}
+
+/// A segment that answered a read the leader held records it in `ready_of`, with the read's index.
+proof fn lemma_local_read_recorded(ds: RaftDistributedState, i: int, log: Seq<Entry>, k0: int, ctx: int, index: int)
+    requires
+        ReadsWellFormed(ds), 0 <= i < ds.num_servers,
+        0 <= k0 < nsegs(log),
+        ds.server_states[i] == seg_pre(log, k0),
+        local_read_seg(log, k0, ctx, index),
+    ensures
+        exists|e: LReadyRead| #[trigger] ready_of(ds, i, seg_pre(log, k0), seg_post(log, k0)).contains(e)
+            && e.ctx == ctx && e.index == index,
+{
+    let s = seg_pre(log, k0);
+    let s_ = seg_post(log, k0);
+    let b = boundaries(log);
+    assert(seg_lo(log, k0) == b[k0] && seg_hi(log, k0) == b[k0 + 1]);
+    assert(s.role is Leader);
+    let j = choose|j: int| 0 <= j < s.pending_reads.len() && (#[trigger] s.pending_reads[j]).ctx == ctx
+        && s.pending_reads[j].read_index == index && !s.pending_reads[j].has_origin;
+    assert(ds.server_states[i].pending_reads[j] == s.pending_reads[j]);
+    assert(pending_read_ok(ds, i, s, j));
+    assert(!s.served_ctxs.contains(ctx));
+    assert(s_.served_ctxs.contains(ctx));
+    lemma_read_ctxs_contains(s.pending_reads, ctx);
+    assert(read_ctxs(s.pending_reads).contains(ctx));
+    let jp = read_pos(s.pending_reads, ctx);
+    assert(0 <= jp < s.pending_reads.len() && s.pending_reads[jp].ctx == ctx);
+    assert(jp == j);
+    let e = ready_read_of(ds, i, s, ctx);
+    assert(e.ctx == ctx && e.index == index);
+    let ctxs = s_.served_ctxs.filter(|c: int| !s.served_ctxs.contains(c));
+    assert(ctxs.contains(ctx));
+    assert(ready_of(ds, i, s, s_).contains(e));
+}
+
+/// [O5] Every read the openraft leader answers names a read the cluster completed: with the answering segment (`k0`
+/// of node `i`) run by step `k` of the schedule, the distributed state at `k` records a ready read with this context
+/// and index, and nothing beyond that index was committed anywhere when the read was requested (`ReadyReadsOk`).
+#[verifier::rlimit(20)]
+pub proof fn theorem_openraft_read_output(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int, i: int, k0: int, ctx: int, index: int)
+    requires
+        certs_ok(logs, n, cfg0), sched_ok(logs, n, cfg0, sched), causal(logs, n, cfg0, sched),
+        0 <= k <= sched.len(), 0 <= i < n,
+        local_read_seg(logs[i], k0, ctx, index),
+        k0 < count(sched, i, k),
+    ensures
+        exists|e: LReadyRead| #[trigger] ds_at(logs, n, cfg0, sched, k).ready_reads.contains(e)
+            && e.ctx == ctx && e.index == index && e.snap <= e.index,
+{
+    let log = logs[i];
+    lemma_count_scheduled(sched, i, k, k0);
+    let k1 = choose|k1: int| 0 <= k1 < k && #[trigger] sched[k1] == i && count(sched, i, k1) == k0;
+    let ds = ds_at(logs, n, cfg0, sched, k1);
+    let ds2 = ds_at(logs, n, cfg0, sched, k1 + 1);
+    lemma_step_runs_segment(logs, n, cfg0, sched, k1, i, k0);
+    lemma_reads_at(logs, n, cfg0, sched, k1);
+    lemma_local_read_recorded(ds, i, log, k0, ctx, index);
+    let e = choose|e: LReadyRead| #[trigger] ready_of(ds, i, seg_pre(log, k0), seg_post(log, k0)).contains(e)
+        && e.ctx == ctx && e.index == index;
+    assert(ds2.ready_reads.contains(e));
+    lemma_ready_reads_monotone(logs, n, cfg0, sched, k1 + 1, k);
+    assert(ds_at(logs, n, cfg0, sched, k).ready_reads.contains(e));
+    lemma_reads_at(logs, n, cfg0, sched, k);
+    assert(e.snap <= e.index);
+}
+
+} // verus!

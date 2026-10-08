@@ -8,3 +8,6 @@ pub mod openraft;
 /// [A4] raft-rs port -> composition-theorem certificate (verification-only; see file).
 #[path = "raftrs/compose_bridge.rs"]
 pub mod raftrs_compose_bridge;
+/// [O5] openraft port -> composition-theorem certificate (verification-only; see file).
+#[path = "openraft/compose_bridge.rs"]
+pub mod openraft_compose_bridge;

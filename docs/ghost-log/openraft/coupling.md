@@ -997,6 +997,13 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   it every Engine entry point and carrier method requires and ensures `inv` (the two `ensure_*_leader_handler`
   checks leave the Engine unchanged), which is O4's exit (roadmap §4). 962 verified.
 
+- **O5, the composition (2026-10-08).** `src/ports/openraft/compose_bridge.rs` (declared from `ports/mod.rs`, next to
+  raft-rs's bridge): `lemma_node_cert`, `theorem_openraft_safety`, `theorem_openraft_read_output` (roadmap O5 row).
+  `ghost_read_answer` now ensures each answered read's witness segment (`local_read_seg`, in `coupling/read.rs`),
+  from `lemma_segment_bounds` (a closed segment appended to a closed log is its last segment); the witness survives
+  any growth (`lemma_local_read_seg_grow`). The link from a witness to the linearizer a client receives is the
+  read log id recorded at the request (R1) and K row 50. 974 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that

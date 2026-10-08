@@ -6,7 +6,7 @@ use crate::protocol::RaftOR::types::*;
 use crate::protocol::RaftOR::read_index::{LReadRequest, LReadAnswer, read_index_ok, read_ctxs, lemma_read_ctxs_contains, read_responses};
 use crate::protocol::RaftOR::raft::quorum_ok;
 use crate::protocol::RaftOR::raft::LFollowerHeartbeat;
-use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay};
+use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay, boundaries, is_close, fully_closed, last_boundary, lemma_boundaries_basic, lemma_boundaries_no_close_ext};
 use crate::ports::openraft::coupling::rank::*;
 use crate::ports::openraft::coupling::view::*;
 use crate::ports::openraft::coupling::segment::*;
@@ -16,6 +16,134 @@ use crate::ports::openraft::raft_state::RaftState;
 use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf, InstantOf};
 
 verus! {
+
+/// Segment `k0` of `l` answered the leader's own read `(ctx, index)`: the read was pending at the segment's start and
+/// its context is served at its end (`ghost_read_answer`'s `LReadAnswer`; the carrier hands the read's linearizer,
+/// built on the read log id whose index is `index`, to the client: K row 50).
+pub open spec fn local_read_seg(l: Seq<Entry>, k0: int, ctx: int, index: int) -> bool {
+    let b = boundaries(l);
+    &&& 0 <= k0 < b.len() - 1
+    &&& ({
+        let pre = replay(l.take(b[k0]));
+        let post = replay(l.take(b[k0 + 1]));
+        &&& pre.role is Leader
+        &&& exists|j: int| 0 <= j < pre.pending_reads.len() && (#[trigger] pre.pending_reads[j]).ctx == ctx
+                && pre.pending_reads[j].read_index == index && !pre.pending_reads[j].has_origin
+        &&& post.served_ctxs.contains(ctx)
+    })
+}
+
+/// [O5] `push_sets` appends `Set` entries only.
+pub proof fn lemma_push_sets_shape(l: Seq<Entry>, sets: Seq<(LogField, LogValue)>)
+    ensures
+        push_sets(l, sets).len() == l.len() + sets.len(),
+        push_sets(l, sets).take(l.len() as int) == l,
+        forall|k: int| l.len() <= k < push_sets(l, sets).len() ==> !is_close(#[trigger] push_sets(l, sets)[k]),
+    decreases sets.len(),
+{
+    if sets.len() > 0 {
+        lemma_push_sets_shape(l, sets.drop_last());
+        let p = push_sets(l, sets.drop_last());
+        assert(p.push(Entry::Set(sets.last().0, sets.last().1)).take(l.len() as int) =~= p.take(l.len() as int));
+        assert forall|k: int| l.len() <= k < push_sets(l, sets).len() implies !is_close(#[trigger] push_sets(l, sets)[k]) by {
+            if k < p.len() { assert(push_sets(l, sets)[k] == p[k]); }
+        }
+    } else {
+        assert(l.take(l.len() as int) =~= l);
+    }
+}
+
+/// [O5] `push_sends` appends `Send` entries only.
+pub proof fn lemma_push_sends_shape(l: Seq<Entry>, sends: Seq<(int, LRaftMessage)>)
+    ensures
+        push_sends(l, sends).len() == l.len() + sends.len(),
+        push_sends(l, sends).take(l.len() as int) == l,
+        forall|k: int| l.len() <= k < push_sends(l, sends).len() ==> !is_close(#[trigger] push_sends(l, sends)[k]),
+    decreases sends.len(),
+{
+    if sends.len() > 0 {
+        lemma_push_sends_shape(l, sends.drop_last());
+        let p = push_sends(l, sends.drop_last());
+        assert(p.push(Entry::Send(sends.last().0, sends.last().1)).take(l.len() as int) =~= p.take(l.len() as int));
+        assert forall|k: int| l.len() <= k < push_sends(l, sends).len() implies !is_close(#[trigger] push_sends(l, sends)[k]) by {
+            if k < p.len() { assert(push_sends(l, sends)[k] == p[k]); }
+        }
+    } else {
+        assert(l.take(l.len() as int) =~= l);
+    }
+}
+
+/// [O5] A closed segment appended to a closed log is the log's last segment: it runs from the old end to the new end.
+pub proof fn lemma_segment_bounds(l0: Seq<Entry>, opener: Entry, sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel)
+    requires fully_closed(l0), !is_close(opener),
+    ensures ({
+        let l = segment(l0, opener, sets, sends, label);
+        let k0 = boundaries(l0).len() - 1;
+        &&& boundaries(l).len() == boundaries(l0).len() + 1
+        &&& boundaries(l)[k0] == l0.len()
+        &&& boundaries(l)[k0 + 1] == l.len()
+        &&& l.take(l0.len() as int) == l0
+        &&& l.take(l.len() as int) == l
+    }),
+{
+    let l1 = l0.push(opener);
+    let l2 = push_sets(l1, sets);
+    let l3 = push_sends(l2, sends);
+    let l = l3.push(Entry::Close(label));
+    lemma_push_sets_shape(l1, sets);
+    lemma_push_sends_shape(l2, sends);
+    assert(l3.take(l0.len() as int) == l0) by {
+        assert(l3.take(l0.len() as int) =~= l2.take(l1.len() as int).take(l0.len() as int));
+        assert(l1.take(l0.len() as int) =~= l0);
+    }
+    assert forall|k: int| l0.len() <= k < l3.len() implies !is_close(#[trigger] l3[k]) by {
+        if k < l2.len() {
+            assert(l3[k] == l2.take(l2.len() as int)[k]);
+            assert(l3[k] == l2[k]);
+            if k < l1.len() { assert(l2[k] == l1.take(l1.len() as int)[k]); assert(l2[k] == l1[k]); }
+        }
+    }
+    lemma_boundaries_no_close_ext(l0, l3);
+    lemma_boundaries_basic(l0);
+    assert(l.drop_last() == l3);
+    assert(boundaries(l) == boundaries(l0).push(l.len() as int));
+    assert(l.take(l0.len() as int) =~= l3.take(l0.len() as int));
+    assert(l.take(l.len() as int) =~= l);
+}
+
+/// [O5] A segment witness is a fact about a prefix: it survives any growth of the log.
+pub proof fn lemma_boundaries_grow(l: Seq<Entry>, l2: Seq<Entry>)
+    requires l.is_prefix_of(l2),
+    ensures
+        boundaries(l2).len() >= boundaries(l).len(),
+        forall|k: int| 0 <= k < boundaries(l).len() ==> #[trigger] boundaries(l2)[k] == boundaries(l)[k],
+    decreases l2.len() - l.len(),
+{
+    if l2.len() == l.len() {
+        assert(l2 =~= l);
+    } else {
+        let l1 = l2.drop_last();
+        assert(l.is_prefix_of(l1)) by { assert(l1.take(l.len() as int) =~= l2.take(l.len() as int)); }
+        lemma_boundaries_grow(l, l1);
+        if is_close(l2.last()) {
+            assert forall|k: int| 0 <= k < boundaries(l).len() implies #[trigger] boundaries(l2)[k] == boundaries(l)[k] by {
+                assert(boundaries(l1).push(l2.len() as int)[k] == boundaries(l1)[k]);
+            }
+        }
+    }
+}
+
+pub proof fn lemma_local_read_seg_grow(l: Seq<Entry>, l2: Seq<Entry>, k0: int, ctx: int, index: int)
+    requires local_read_seg(l, k0, ctx, index), l.is_prefix_of(l2),
+    ensures local_read_seg(l2, k0, ctx, index),
+{
+    lemma_boundaries_grow(l, l2);
+    lemma_boundaries_basic(l);
+    let b = boundaries(l);
+    assert(boundaries(l2)[k0] == b[k0] && boundaries(l2)[k0 + 1] == b[k0 + 1]);
+    assert(l2.take(b[k0]) =~= l.take(b[k0]));
+    assert(l2.take(b[k0 + 1]) =~= l.take(b[k0 + 1]));
+}
 
 /// [O4-7] The leader's clock progress.
 pub type ClockProgress = crate::ports::openraft::progress::VecProgress<crate::ports::openraft::progress::IdVal<u64, Option<crate::ports::openraft::type_config::alias::InstantOf>>, crate::ports::openraft::proposer::LeaderQuorumSet>;
@@ -617,6 +745,9 @@ impl Engine {
             k >= 0 ==> old(self).leader is Some && quorum_ok(old(self).state.gs.reads_g@[k].acks, old(self).alpha().config, old(self).alpha().outgoing),
         ensures
             self.inv(),
+            // [O5] each answered read is witnessed by the log's last segment (`theorem_openraft_read_output`)
+            k >= 0 ==> forall|j: int| #![trigger old(self).state.gs.reads_g@[j]] 0 <= j <= k ==>
+                local_read_seg(self.state.glog(), boundaries(old(self).state.glog()).len() - 1, old(self).state.gs.reads_g@[j].ctx, old(self).state.gs.reads_g@[j].read_index),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost pre = *self;
@@ -683,6 +814,33 @@ impl Engine {
                 0 <= p < rs2.len() && ilt(ks[rs2[p].ctx], q) && cp.at_least(Some(q)).contains(y)
                 implies rs2[p].acks.contains(rank(self.state.universe(), y)) by {
                 assert(rs2[p] == rs[p + k + 1]);
+            }
+            // [O5] the witnesses
+            let l0 = pre.state.glog();
+            lemma_segment_bounds(l0, Entry::Tick, sets, no_sends, label);
+            let l = self.state.glog();
+            assert(l == segment(l0, Entry::Tick, sets, no_sends, label));
+            let k0 = boundaries(l0).len() - 1;
+            lemma_boundaries_basic(l0);
+            assert(0 <= k0 < boundaries(l).len() - 1);
+            assert(boundaries(l)[k0] == l0.len() && l.take(l0.len() as int) == l0);
+            assert(boundaries(l)[k0 + 1] == l.len() && l.take(l.len() as int) == l);
+            assert forall|j: int| #![trigger pre.state.gs.reads_g@[j]] 0 <= j <= k implies
+                local_read_seg(l, k0, pre.state.gs.reads_g@[j].ctx, pre.state.gs.reads_g@[j].read_index) by {
+                assert(s == pre.alpha());
+                assert(s.role is Leader);
+                assert(replay(l.take(boundaries(l)[k0])) == s);
+                assert(replay(l.take(boundaries(l)[k0 + 1])) == replay(l));
+                assert(s.pending_reads[j] == pre.state.gs.reads_g@[j]);
+                assert(!s.pending_reads[j].has_origin);
+                lemma_read_ctxs_contains(rs.take(k + 1), rs[j].ctx);
+                assert(rs.take(k + 1)[j] == rs[j]);
+                assert(read_ctxs(rs.take(k + 1)).contains(rs[j].ctx));
+                assert(replay(l).served_ctxs == self.state.gs.served_g@);
+                assert(replay(l).served_ctxs.contains(rs[j].ctx));
+                let pr = replay(l.take(boundaries(l)[k0]));
+                assert(pr.pending_reads[j].ctx == rs[j].ctx && pr.pending_reads[j].read_index == rs[j].read_index && !pr.pending_reads[j].has_origin);
+                assert(0 <= j < pr.pending_reads.len());
             }
         } }
     }
