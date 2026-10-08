@@ -13,6 +13,12 @@ use crate::ports::smoltcp::shims::managed::ManagedSlice;
 use crate::ports::smoltcp::storage::Resettable;
 
 use super::{Empty, Full};
+use vstd::prelude::*;
+
+// [port, N2] The module is inside `verus!`. The buffer's well-formedness (`wf`) and its length and
+// capacity are closed specifications over the private fields; every method states what it does to
+// them (added `requires` / `ensures`, [N2] markers). The contents are N3's (the coupling's view).
+verus! {
 
 /// A ring buffer.
 ///
@@ -35,13 +41,40 @@ pub struct RingBuffer<'a, T: 'a> {
     length: usize,
 }
 
+// [N2]
+impl<'a, T: 'a> RingBuffer<'a, T> {
+    pub closed spec fn spec_capacity(&self) -> nat {
+        self.storage@.len()
+    }
+
+    pub closed spec fn spec_len(&self) -> nat {
+        self.length as nat
+    }
+
+    /// Where element `idx` of the queue sits in the storage (what `get_idx` computes).
+    pub closed spec fn spec_idx(&self, idx: nat) -> nat {
+        if self.storage@.len() > 0 { ((self.read_at + idx) % (self.storage@.len() as int)) as nat } else { 0 }
+    }
+
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.storage@.len() <= isize::MAX
+        &&& self.length <= self.storage@.len()
+        &&& if self.storage@.len() == 0 { self.read_at == 0 } else { self.read_at < self.storage@.len() }
+    }
+}
+
 impl<'a, T: 'a> RingBuffer<'a, T> {
     /// Create a ring buffer with the given storage.
     ///
     /// During creation, every element in `storage` is reset.
-    pub fn new<S>(storage: S) -> RingBuffer<'a, T>
+    pub fn new<S>(storage: S) -> (r: RingBuffer<'a, T>)
     where
         S: Into<ManagedSlice<'a, T>>,
+        // [N2] a buffer holds at most `isize::MAX` elements (Rust's bound for a non-zero-sized `T`)
+        requires call_requires(S::into, (storage,)),
+            forall|v: ManagedSlice<'a, T>| #[trigger] call_ensures(S::into, (storage,), v) ==> v@.len() <= isize::MAX,
+        ensures r.wf(), r.spec_len() == 0,
+            exists|v: ManagedSlice<'a, T>| #[trigger] call_ensures(S::into, (storage,), v) && r.spec_capacity() == v@.len(),
     {
         RingBuffer {
             storage: storage.into(),
@@ -51,17 +84,23 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     }
 
     /// Clear the ring buffer.
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self)
+        requires old(self).wf(), // [N2]
+        ensures self.wf(), self.spec_len() == 0, self.spec_capacity() == old(self).spec_capacity(),
+    {
         self.read_at = 0;
         self.length = 0;
     }
 
     /// Return the maximum number of elements in the ring buffer.
-    pub fn capacity(&self) -> usize {
+    pub fn capacity(&self) -> (r: usize)
+        ensures r == self.spec_capacity(), // [N2]
+    {
         self.storage.len()
     }
 
     /// Clear the ring buffer, and reset every element.
+    #[verifier::external] // [N2] not reached by the TCP socket (its `T` is `u8`, not `Resettable`)
     pub fn reset(&mut self)
     where
         T: Resettable,
@@ -73,34 +112,50 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     }
 
     /// Return the current number of elements in the ring buffer.
-    pub fn len(&self) -> usize {
+    pub fn len(&self) -> (r: usize)
+        ensures r == self.spec_len(), // [N2]
+    {
         self.length
     }
 
     /// Return the number of elements that can be added to the ring buffer.
-    pub fn window(&self) -> usize {
+    pub fn window(&self) -> (r: usize)
+        requires self.wf(), // [N2]
+        ensures r == self.spec_capacity() - self.spec_len(),
+    {
         self.capacity() - self.len()
     }
 
     /// Return the largest number of elements that can be added to the buffer
     /// without wrapping around (i.e. in a single `enqueue_many` call).
-    pub fn contiguous_window(&self) -> usize {
+    pub fn contiguous_window(&self) -> (r: usize)
+        requires self.wf(), // [N2]
+        ensures r <= self.spec_capacity() - self.spec_len(), r <= self.spec_capacity() - self.spec_idx(self.spec_len()),
+    {
         cmp::min(self.window(), self.capacity() - self.get_idx(self.length))
     }
 
     /// Query whether the buffer is empty.
-    pub fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> (r: bool)
+        ensures r == (self.spec_len() == 0), // [N2]
+    {
         self.len() == 0
     }
 
     /// Query whether the buffer is full.
-    pub fn is_full(&self) -> bool {
+    pub fn is_full(&self) -> (r: bool)
+        requires self.wf(), // [N2]
+        ensures r == (self.spec_len() == self.spec_capacity()),
+    {
         self.window() == 0
     }
 
     /// Shorthand for `(self.read + idx) % self.capacity()` with an
     /// additional check to ensure that the capacity is not zero.
-    fn get_idx(&self, idx: usize) -> usize {
+    fn get_idx(&self, idx: usize) -> (r: usize)
+        requires self.wf(), idx <= isize::MAX, // [N2]
+        ensures r == self.spec_idx(idx as nat), if self.spec_capacity() == 0 { r == 0 } else { r < self.spec_capacity() },
+    {
         let len = self.capacity();
         if len > 0 {
             (self.read_at + idx) % len
@@ -111,7 +166,10 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
 
     /// Shorthand for `(self.read + idx) % self.capacity()` with no
     /// additional checks to ensure the capacity is not zero.
-    fn get_idx_unchecked(&self, idx: usize) -> usize {
+    fn get_idx_unchecked(&self, idx: usize) -> (r: usize)
+        requires self.wf(), idx <= isize::MAX, self.spec_capacity() > 0, // [N2]
+        ensures r < self.spec_capacity(),
+    {
         (self.read_at + idx) % self.capacity()
     }
 }
@@ -121,6 +179,7 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
 impl<'a, T: 'a> RingBuffer<'a, T> {
     /// Call `f` with a single buffer element, and enqueue the element if `f`
     /// returns successfully, or return `Err(Full)` if the buffer is full.
+    #[verifier::external] // [N2] not reached by the TCP socket
     pub fn enqueue_one_with<'b, R, E, F>(&'b mut self, f: F) -> Result<Result<R, E>, Full>
     where
         F: FnOnce(&'b mut T) -> Result<R, E>,
@@ -141,12 +200,14 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// or return `Err(Full)` if the buffer is full.
     ///
     /// This function is a shortcut for `ring_buf.enqueue_one_with(Ok)`.
+    #[verifier::external] // [N2] not reached by the TCP socket
     pub fn enqueue_one(&mut self) -> Result<&mut T, Full> {
         self.enqueue_one_with(Ok)?
     }
 
     /// Call `f` with a single buffer element, and dequeue the element if `f`
     /// returns successfully, or return `Err(Empty)` if the buffer is empty.
+    #[verifier::external] // [N2] not reached by the TCP socket
     pub fn dequeue_one_with<'b, R, E, F>(&'b mut self, f: F) -> Result<Result<R, E>, Empty>
     where
         F: FnOnce(&'b mut T) -> Result<R, E>,
@@ -169,6 +230,7 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// or return `Err(Empty)` if the buffer is empty.
     ///
     /// This function is a shortcut for `ring_buf.dequeue_one_with(Ok)`.
+    #[verifier::external] // [N2] not reached by the TCP socket
     pub fn dequeue_one(&mut self) -> Result<&mut T, Empty> {
         self.dequeue_one_with(Ok)?
     }
@@ -183,9 +245,15 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// # Panics
     /// This function panics if the amount of elements returned by `f` is larger
     /// than the size of the slice passed into it.
-    pub fn enqueue_many_with<'b, R, F>(&'b mut self, f: F) -> (usize, R)
+    pub fn enqueue_many_with<'b, R, F>(&'b mut self, f: F) -> (r: (usize, R))
     where
         F: FnOnce(&'b mut [T]) -> (usize, R),
+        // [N2] `f` accepts any slice and returns at most its length (the original asserts it)
+        requires old(self).wf(), forall|s: &'b mut [T]| #[trigger] f.requires((s,)),
+            forall|s: &'b mut [T], x: (usize, R)| #[trigger] f.ensures((s,), x) ==> x.0 <= s@.len(),
+        ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(),
+            r.0 <= old(self).spec_capacity() - old(self).spec_len(), self.spec_len() == old(self).spec_len() + r.0,
+            exists|s: &'b mut [T]| #[trigger] f.ensures((s,), r),
     {
         if self.length == 0 {
             // Ring is currently empty. Reset `read_at` to optimize
@@ -207,6 +275,7 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// This function may return a slice smaller than the given size
     /// if the free space in the buffer is not contiguous.
     #[must_use]
+    #[verifier::external] // [N2] not reached by the TCP socket
     pub fn enqueue_many(&mut self, size: usize) -> &mut [T] {
         self.enqueue_many_with(|buf| {
             let size = cmp::min(size, buf.len());
@@ -218,16 +287,23 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// Enqueue as many elements from the given slice into the buffer as possible,
     /// and return the amount of elements that could fit.
     #[must_use]
-    pub fn enqueue_slice(&mut self, data: &[T]) -> usize
+    pub fn enqueue_slice(&mut self, data: &[T]) -> (r: usize)
     where
         T: Copy,
+        requires old(self).wf(), // [N2]
+        ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(), r <= data@.len(),
+            r <= old(self).spec_capacity() - old(self).spec_len(), self.spec_len() == old(self).spec_len() + r,
     {
-        let (size_1, data) = self.enqueue_many_with(|buf| {
+        let (size_1, data) = self.enqueue_many_with(|buf: &mut [T]| -> (r: (usize, &[T]))
+            ensures r.0 <= old(buf)@.len(), r.0 <= data@.len(), r.1@ == data@.subrange(r.0 as int, data@.len() as int), // [N2]
+        {
             let size = cmp::min(buf.len(), data.len());
             buf[..size].copy_from_slice(&data[..size]);
             (size, &data[size..])
         });
-        let (size_2, ()) = self.enqueue_many_with(|buf| {
+        let (size_2, ()) = self.enqueue_many_with(|buf: &mut [T]| -> (r: (usize, ()))
+            ensures r.0 <= old(buf)@.len(), r.0 <= data@.len(), // [N2]
+        {
             let size = cmp::min(buf.len(), data.len());
             buf[..size].copy_from_slice(&data[..size]);
             (size, ())
@@ -241,9 +317,15 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// # Panics
     /// This function panics if the amount of elements returned by `f` is larger
     /// than the size of the slice passed into it.
-    pub fn dequeue_many_with<'b, R, F>(&'b mut self, f: F) -> (usize, R)
+    pub fn dequeue_many_with<'b, R, F>(&'b mut self, f: F) -> (r: (usize, R))
     where
         F: FnOnce(&'b mut [T]) -> (usize, R),
+        // [N2] `f` accepts any slice and returns at most its length (the original asserts it)
+        requires old(self).wf(), forall|s: &'b mut [T]| #[trigger] f.requires((s,)),
+            forall|s: &'b mut [T], x: (usize, R)| #[trigger] f.ensures((s,), x) ==> x.0 <= s@.len(),
+        ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(),
+            r.0 <= old(self).spec_len(), self.spec_len() == old(self).spec_len() - r.0,
+            exists|s: &'b mut [T]| #[trigger] f.ensures((s,), r),
     {
         let capacity = self.capacity();
         let max_size = cmp::min(self.len(), capacity - self.read_at);
@@ -264,6 +346,7 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// This function may return a slice smaller than the given size
     /// if the allocated space in the buffer is not contiguous.
     #[must_use]
+    #[verifier::external] // [N2] not reached by the TCP socket
     pub fn dequeue_many(&mut self, size: usize) -> &mut [T] {
         self.dequeue_many_with(|buf| {
             let size = cmp::min(size, buf.len());
@@ -275,21 +358,44 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// Dequeue as many elements from the buffer into the given slice as possible,
     /// and return the amount of elements that could fit.
     #[must_use]
-    pub fn dequeue_slice(&mut self, data: &mut [T]) -> usize
+    pub fn dequeue_slice(&mut self, data: &mut [T]) -> (r: usize)
     where
         T: Copy,
+        requires old(self).wf(), // [N2]
+        ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(), r <= old(data)@.len(),
+            r <= old(self).spec_len(), self.spec_len() == old(self).spec_len() - r, data@.len() == old(data)@.len(),
     {
-        let (size_1, data) = self.dequeue_many_with(|buf| {
-            let size = cmp::min(buf.len(), data.len());
-            data[..size].copy_from_slice(&buf[..size]);
-            (size, &mut data[size..])
-        });
-        let (size_2, ()) = self.dequeue_many_with(|buf| {
-            let size = cmp::min(buf.len(), data.len());
-            data[..size].copy_from_slice(&buf[..size]);
-            (size, ())
-        });
+        // [port, T3] The original passes two closures to `dequeue_many_with` that copy into `data`,
+        // which a Verus closure may not capture mutably. The same two steps, each one
+        // `dequeue_many_with` with the closure's body inlined (`dequeue_into`).
+        let size_1 = self.dequeue_into(data);
+        let size_2 = self.dequeue_into(&mut data[size_1..]);
         size_1 + size_2
+    }
+
+    /// [port, T3] One `dequeue_many_with(|buf| { let size = min(buf.len(), data.len());
+    /// data[..size].copy_from_slice(&buf[..size]); (size, ..) })` of the original `dequeue_slice`,
+    /// with the closure inlined.
+    fn dequeue_into(&mut self, data: &mut [T]) -> (r: usize)
+    where
+        T: Copy,
+        requires old(self).wf(),
+        ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(), r <= old(data)@.len(),
+            data@.len() == old(data)@.len(),
+            r <= old(self).spec_len(), self.spec_len() == old(self).spec_len() - r,
+    {
+        let capacity = self.capacity();
+        let max_size = cmp::min(self.len(), capacity - self.read_at);
+        let buf = &self.storage[self.read_at..self.read_at + max_size];
+        let size = cmp::min(buf.len(), data.len());
+        data[..size].copy_from_slice(&buf[..size]);
+        self.read_at = if capacity > 0 {
+            (self.read_at + size) % capacity
+        } else {
+            0
+        };
+        self.length -= size;
+        size
     }
 }
 
@@ -299,7 +405,13 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// Return the largest contiguous slice of unallocated buffer elements starting
     /// at the given offset past the last allocated element, and up to the given size.
     #[must_use]
-    pub fn get_unallocated(&mut self, offset: usize, mut size: usize) -> &mut [T] {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn get_unallocated(&mut self, offset: usize, mut size: usize) -> (r: &mut [T])
+        requires old(self).wf(), old(self).spec_len() + offset <= isize::MAX, // [N2]
+        ensures r@.len() <= size, old(self).spec_len() + offset + r@.len() <= old(self).spec_capacity() || r@.len() == 0,
+            final(self).wf(), final(self).spec_capacity() == old(self).spec_capacity(),
+            final(self).spec_len() == old(self).spec_len(),
+    {
         let start_at = self.get_idx(self.length + offset);
         // We can't access past the end of unallocated data.
         if offset > self.window() {
@@ -323,9 +435,12 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// starting at the given offset past the last allocated element, and return
     /// the amount written.
     #[must_use]
-    pub fn write_unallocated(&mut self, offset: usize, data: &[T]) -> usize
+    pub fn write_unallocated(&mut self, offset: usize, data: &[T]) -> (r: usize)
     where
         T: Copy,
+        requires old(self).wf(), old(self).spec_len() + offset + data@.len() <= isize::MAX, // [N2]
+        ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(),
+            self.spec_len() == old(self).spec_len(), r <= data@.len(),
     {
         let (size_1, offset, data) = {
             let slice = self.get_unallocated(offset, data.len());
@@ -346,7 +461,11 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     ///
     /// # Panics
     /// Panics if the number of elements given exceeds the number of unallocated elements.
-    pub fn enqueue_unallocated(&mut self, count: usize) {
+    pub fn enqueue_unallocated(&mut self, count: usize)
+        requires old(self).wf(), count <= old(self).spec_capacity() - old(self).spec_len(), // [N2] the original asserts it
+        ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(),
+            self.spec_len() == old(self).spec_len() + count,
+    {
         assert!(count <= self.window());
         self.length += count;
     }
@@ -354,7 +473,10 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// Return the largest contiguous slice of allocated buffer elements starting
     /// at the given offset past the first allocated element, and up to the given size.
     #[must_use]
-    pub fn get_allocated(&self, offset: usize, mut size: usize) -> &[T] {
+    pub fn get_allocated(&self, offset: usize, mut size: usize) -> (r: &[T])
+        requires self.wf(), offset <= isize::MAX, // [N2]
+        ensures r@.len() <= size, offset <= self.spec_len() ==> r@.len() <= self.spec_len() - offset,
+    {
         let start_at = self.get_idx(offset);
         // We can't read past the end of the allocated data.
         if offset > self.length {
@@ -378,9 +500,11 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     /// starting at the given offset past the first allocated element, and return
     /// the amount read.
     #[must_use]
-    pub fn read_allocated(&mut self, offset: usize, data: &mut [T]) -> usize
+    pub fn read_allocated(&mut self, offset: usize, data: &mut [T]) -> (r: usize)
     where
         T: Copy,
+        requires old(self).wf(), offset + old(data)@.len() <= isize::MAX, // [N2]
+        ensures *self == *old(self), r <= old(data)@.len(),
     {
         let (size_1, offset, data) = {
             let slice = self.get_allocated(offset, data.len());
@@ -399,15 +523,24 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     ///
     /// # Panics
     /// Panics if the number of elements given exceeds the number of allocated elements.
-    pub fn dequeue_allocated(&mut self, count: usize) {
+    pub fn dequeue_allocated(&mut self, count: usize)
+        requires old(self).wf(), count <= old(self).spec_len(), // [N2] the original asserts it
+        ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(),
+            self.spec_len() == old(self).spec_len() - count,
+    {
         assert!(count <= self.len());
         self.length -= count;
         self.read_at = self.get_idx(count);
     }
 }
 
+// [N2] not reached by the TCP socket (a conversion on the host's side); a trait implementation
+// cannot state the capacity bound `RingBuffer::new` requires.
+#[verifier::external]
 impl<'a, T: 'a> From<ManagedSlice<'a, T>> for RingBuffer<'a, T> {
     fn from(slice: ManagedSlice<'a, T>) -> RingBuffer<'a, T> {
         RingBuffer::new(slice)
     }
 }
+
+} // verus!

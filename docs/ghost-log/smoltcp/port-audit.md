@@ -117,7 +117,20 @@ function that gets a named return value changes its signature line, `-> T {` bec
 `wire/tcp.rs` at 95.2%, and most of their changed lines are signatures that now name the return
 value for an `ensures`.
 
-## 5.3 N2: the expected rewrites still to apply
+### 5.3 Ledger, part 2 (2026-10-08): the shims and the ring buffer
+
+151 items verified for all modules so far, 0 errors, no auto-chosen triggers.
+
+| Module | Changes |
+|---|---|
+| `shims.rs` | Every shim inside `verus!`. **`managed::ManagedSlice`** has a view (the element sequence) and exact specifications of `Deref` and `DerefMut`: the slice `deref_mut` returns *is* the storage, and its final content is the storage's final content (Verus's `final(..)`). So writes through the slices the ring buffer hands out are tracked, and no `DerefMut` call site needs rewriting (raft-rs had to rewrite 73). The IP addresses are plain octet newtypes (equality and `is_unspecified` specified) instead of `core::net` types, whose equality vstd does not specify. Conversions carry `FromSpecImpl`. `std_specs`: `i64::unsigned_abs`, `cmp::min`, `cmp::max` (T7) |
+| `storage/ring_buffer.rs` | `verus!`. Closed `wf` (length ≤ capacity, `read_at` inside the storage, capacity ≤ `isize::MAX`), `spec_len`, `spec_capacity`, `spec_idx`; contracts on every method the socket calls. The closure-taking `enqueue_many_with` / `dequeue_many_with` require that `f` returns at most the slice's length (the original's `assert!`), which is the application's contract for `send` / `recv` (an NG row in N3). **T3**: `dequeue_slice`'s two closures write into a captured `&mut data`, which Verus rejects; they are inlined into one helper, `dequeue_into`, called twice. Closure `ensures` added to `enqueue_slice`'s closures. `#[verifier::external]` for what the socket does not reach: `reset` (needs `T: Resettable`), the one-element `enqueue_one(_with)` / `dequeue_one(_with)`, `enqueue_many` / `dequeue_many`, and `From<ManagedSlice>`, which cannot state the capacity bound because it is a trait impl |
+
+**An obligation surfaced.** `get_unallocated` computes `self.length + offset` before it checks
+`offset` against the window. Its contract therefore requires `len + offset <= isize::MAX`, which the
+socket's caller (`process`, through `write_unallocated`) has to establish from its own window check.
+
+## 5.4 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
 - NT1 for `TcpTimestampGenerator`;
