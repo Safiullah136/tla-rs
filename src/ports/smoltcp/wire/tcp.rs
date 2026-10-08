@@ -290,7 +290,7 @@ impl<'a> Repr<'a> {
     /// This should be used for buffer space calculations.
     /// The TCP header length is a multiple of 4.
     pub fn header_len(&self) -> (r: usize)
-        ensures r <= 68, // [N2] 20 + 4 + 3 + 2 + 10 + (3 * 8 + 2), rounded up to a multiple of 4
+        ensures 20 <= r <= 68, // [N2] 20 + 4 + 3 + 2 + 10 + (3 * 8 + 2), rounded up to a multiple of 4
     {
         let mut length = field::URGENT.end;
         if self.max_seg_size.is_some() {

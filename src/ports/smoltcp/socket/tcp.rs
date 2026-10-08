@@ -762,8 +762,11 @@ impl<'a> Socket<'a> {
         &&& self.ack_delay_timer matches AckDelayTimer::Waiting(t) ==> instant_ok(t)
         &&& MIN_REMOTE_MSS <= self.remote_mss <= u16::MAX
         &&& self.hop_limit != Some(0u8)
-        // SND.NXT is not behind SND.UNA (`remote_last_seq - local_seq_no` is defined)
-        &&& wrap32(self.remote_last_seq.0 - self.local_seq_no.0) >= 0
+        // SND.NXT is not behind SND.UNA (`remote_last_seq - local_seq_no` is defined), and what is in
+        // flight is queued text plus at most a SYN and a FIN (so SND.NXT cannot wrap past SND.UNA)
+        &&& 0 <= wrap32(self.remote_last_seq.0 - self.local_seq_no.0) <= self.tx_buffer.spec_len() + 2
+        // the peer's window, a 16-bit field scaled by at most 14
+        &&& self.remote_win_len <= 0x3FFF_C000
         // the reassembler holds data only in the free part of the receive buffer
         &&& self.assembler.spec_extent() <= self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len()
     }
@@ -782,10 +785,15 @@ impl<'a> Socket<'a> {
     /// What `process`'s ACK check establishes: an acceptable ACK acknowledges at most the octets
     /// sent (the transmit buffer, and the FIN if one was sent).
     pub closed spec fn spec_ack_ok(&self, repr: &TcpRepr, sent_syn: bool, sent_fin: bool) -> bool {
-        repr.control != TcpControl::Rst ==> (repr.ack_number matches Some(ack) ==>
-            (wrap32(ack.0 - wrap32(self.local_seq_no.0 + (sent_syn as usize))) >= 0 ==>
-                wrap32(ack.0 - wrap32(self.local_seq_no.0 + (sent_syn as usize)))
-                    <= self.tx_buffer.spec_len() + (sent_fin as usize)))
+        repr.control != TcpControl::Rst ==> (repr.ack_number matches Some(ack) ==> {
+            &&& 0 <= wrap32(ack.0 - self.local_seq_no.0)
+            &&& wrap32(ack.0 - wrap32(self.local_seq_no.0 + (sent_syn as usize))) >= 0 ==> {
+                &&& wrap32(ack.0 - wrap32(self.local_seq_no.0 + (sent_syn as usize)))
+                    <= self.tx_buffer.spec_len() + (sent_fin as usize)
+                &&& wrap32(ack.0 - wrap32(self.local_seq_no.0 + (sent_syn as usize)))
+                    <= wrap32(ack.0 - self.local_seq_no.0)
+            }
+        })
     }
 
     /// The right edge of the window last advertised (ACK `a`).
@@ -890,7 +898,16 @@ pub proof fn lemma_overlap_neg(ws: i32, we: i32, ss: i32, l: int)
 pub proof fn lemma_ack_len(lsn: i32, ack: i32, s: int, u: int)
     requires 0 <= s <= 1, s <= u <= 0x4000_0002,
         wrap32(ack - wrap32(lsn + s)) >= 0, wrap32(ack - wrap32(lsn + u)) <= 0,
-    ensures wrap32(ack - wrap32(lsn + s)) <= u - s,
+    ensures wrap32(ack - wrap32(lsn + s)) <= u - s, 0 <= wrap32(ack - lsn) <= u,
+        wrap32(ack - wrap32(lsn + s)) == wrap32(ack - lsn) - s,
+{
+}
+
+/// [N2] SND.NXT − ACK is SND.NXT − SND.UNA less what the ACK acknowledges, when the ACK is not past
+/// SND.NXT.
+pub proof fn lemma_sub_chain(r: i32, l: i32, a: i32)
+    requires 0 <= wrap32(r - l) <= 0x4000_0002, 0 <= wrap32(a - l), wrap32(r - a) >= 0,
+    ensures wrap32(r - a) == wrap32(r - l) - wrap32(a - l),
 {
 }
 
@@ -1728,7 +1745,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(),
             forall|b: &'b mut SocketBuffer<'a>| b.wf() ==> #[trigger] f.requires((b,)),
             forall|b: &'b mut SocketBuffer<'a>, x: (usize, R)| #[trigger] f.ensures((b,), x)
-                ==> final(b).wf() && final(b).spec_capacity() == b.spec_capacity(),
+                ==> final(b).wf() && final(b).spec_capacity() == b.spec_capacity() && final(b).spec_len() >= b.spec_len(),
         ensures final(self).wf(),
     {
         if !self.may_send() {
@@ -1784,6 +1801,7 @@ impl<'a> Socket<'a> {
         self.send_impl(|tx_buffer: &'b mut SocketBuffer<'a>| -> (x: (usize, R))
             requires old(tx_buffer).wf(), // [N2] the closure's contract
             ensures final(tx_buffer).wf(), final(tx_buffer).spec_capacity() == old(tx_buffer).spec_capacity(),
+                final(tx_buffer).spec_len() >= old(tx_buffer).spec_len(),
         { tx_buffer.enqueue_many_with(f) })
     }
 
@@ -1801,6 +1819,7 @@ impl<'a> Socket<'a> {
         self.send_impl(|tx_buffer: &mut SocketBuffer<'a>| -> (x: (usize, usize))
             requires old(tx_buffer).wf(), // [N2] the closure's contract
             ensures final(tx_buffer).wf(), final(tx_buffer).spec_capacity() == old(tx_buffer).spec_capacity(),
+                final(tx_buffer).spec_len() >= old(tx_buffer).spec_len(),
         {
             let size = tx_buffer.enqueue_slice(data);
             (size, size)
@@ -1937,7 +1956,7 @@ impl<'a> Socket<'a> {
 
     /// Number of octets transmitted but not yet ACKed.
     fn flight_size(&self) -> (r: usize)
-        requires self.wf_core(), // [N2]
+        requires 0 <= wrap32(self.remote_last_seq.0 - self.local_seq_no.0), // [N2] (what it reads; `process` calls it mid-update)
         ensures r == wrap32(self.remote_last_seq.0 - self.local_seq_no.0),
     {
         self.remote_last_seq - self.local_seq_no
@@ -2411,6 +2430,7 @@ impl<'a> Socket<'a> {
                 }
             }
         }
+        proof { lemma_wrap32_add_sub(self.local_seq_no.0 as int, 1); lemma_wrap32_id(self.local_seq_no.0 as int); } // [N2] ACK = ISS + 1
         Ok((sent_syn, sent_fin)) // [port, NT7]
     }
 
@@ -2593,9 +2613,14 @@ impl<'a> Socket<'a> {
             sent_syn == (old(self).state == State::SynSent || old(self).state == State::SynReceived),
             sent_fin == (old(self).state == State::FinWait1 || old(self).state == State::LastAck || old(self).state == State::Closing),
             old(self).spec_ack_ok(repr, sent_syn, sent_fin),
+            old(self).state == State::Listen ==> repr.ack_number.is_none(),
         ensures self.wf(), ctx_ok(cx),
             r matches Ok((ack_len, ack_all)) ==> {
                 &&& ack_len <= self.tx_buffer.spec_len()
+                &&& match repr.ack_number {
+                    Some(ack) => 0 <= wrap32(ack.0 - self.local_seq_no.0) && ack_len <= wrap32(ack.0 - self.local_seq_no.0),
+                    None => ack_len == 0,
+                }
                 &&& self.tx_buffer == old(self).tx_buffer && self.rx_buffer == old(self).rx_buffer
                 &&& self.assembler == old(self).assembler
                 &&& old(self).state != State::Listen && old(self).state != State::SynSent ==> {
@@ -2845,6 +2870,10 @@ impl<'a> Socket<'a> {
     #[verifier::rlimit(30)] // [N2]
     fn process_update_remote(&mut self, cx: &mut Context, repr: &TcpRepr, ack_len: usize, ack_all: bool)
         requires old(self).wf(), ctx_ok(old(cx)), repr_ok(repr), ack_len <= old(self).tx_buffer.spec_len(), // [N2]
+            match repr.ack_number {
+                Some(ack) => 0 <= wrap32(ack.0 - old(self).local_seq_no.0) && ack_len <= wrap32(ack.0 - old(self).local_seq_no.0),
+                None => ack_len == 0,
+            },
         ensures self.wf(), *cx == *old(cx),
             self.state == old(self).state && self.rx_buffer == old(self).rx_buffer && self.assembler == old(self).assembler,
             self.remote_seq_no == old(self).remote_seq_no && self.remote_last_ack == old(self).remote_last_ack,
@@ -2863,6 +2892,10 @@ impl<'a> Socket<'a> {
             _ => self.remote_win_scale.unwrap_or(0),
         };
         let new_remote_win_len = (repr.window_len as usize) << (scale as usize);
+        proof { // [N2] a 16-bit window scaled by at most 14
+            let (w, sc) = (repr.window_len as usize, scale as usize);
+            assert(w << sc <= 0x3FFF_C000usize) by (bit_vector) requires w <= 65535usize, sc <= 14usize;
+        }
         let is_window_update = new_remote_win_len != self.remote_win_len;
         self.remote_win_len = new_remote_win_len;
 
@@ -2959,6 +2992,12 @@ impl<'a> Socket<'a> {
             // deallocated from the buffer.
             if self.remote_last_seq < self.local_seq_no {
                 self.remote_last_seq = self.local_seq_no
+            }
+            proof { // [N2] the flight shrinks by what was acknowledged
+                old(self).tx_buffer.lemma_len_bound();
+                if wrap32(old(self).remote_last_seq.0 - ack_number.0) >= 0 {
+                    lemma_sub_chain(old(self).remote_last_seq.0, old(self).local_seq_no.0, ack_number.0);
+                }
             }
         }
 

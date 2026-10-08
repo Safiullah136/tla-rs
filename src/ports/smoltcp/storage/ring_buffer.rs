@@ -505,6 +505,7 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     pub fn get_allocated(&self, offset: usize, mut size: usize) -> (r: &[T])
         requires self.wf(), offset <= isize::MAX, // [N2]
         ensures r@.len() <= size, offset <= self.spec_len() ==> r@.len() <= self.spec_len() - offset,
+            offset > self.spec_len() ==> r@.len() == 0,
     {
         let start_at = self.get_idx(offset);
         // We can't read past the end of the allocated data.
