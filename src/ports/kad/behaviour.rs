@@ -201,7 +201,7 @@ impl<TStore: RecordStore> Behaviour<TStore> {
     pub closed spec fn caught_up(&self) -> bool { self.gtab@ == self.kbuckets }
 
     /// [port, K3] The serving arms' obligation, at the node: once the live table is logged, the reply
-    /// `find_closest_local_peers` gives is a valid list of closer peers for the spec's node (KG15, KG16).
+    /// `find_closest_local_peers` gives is a valid list of closer peers for the spec's node (KG16).
     pub proof fn lemma_serves_closest(&self, kb: kbucket::KeyBytes, src: spec::PeerId)
         requires self.inv(), self.caught_up(),
         ensures crate::protocol::Kademlia::routing::closest_reply(self.model_cfg(), self.node_view(),
@@ -220,12 +220,6 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         }
         assert forall|b: nat| b < 256 implies kbucket::placed(#[trigger] tv(b), s.id, b) by {
             self.kbuckets.lemma_placed(b as int);
-        }
-        assert(tv(0).entries =~= Map::<spec::PeerId, bool>::empty()) by {
-            self.kbuckets.lemma_placed(0);
-            assert forall|p: spec::PeerId| !#[trigger] tv(0).entries.contains_key(p) by {
-                if tv(0).entries.contains_key(p) { crate::ports::kad::view::axiom_no_unit_distance(s.id, p); }
-            }
         }
         crate::ports::kad::reply::lemma_code_reply(self.gcfg@, s, key, src, tv);
     }

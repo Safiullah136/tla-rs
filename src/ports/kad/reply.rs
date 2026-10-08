@@ -53,7 +53,8 @@ pub open spec fn sorted_by(s: Seq<spec::PeerId>, key: spec::Key) -> bool {
 }
 
 /// The schedule's order is the distance order: an entry of an earlier bucket is strictly nearer than an entry of a
-/// later, different bucket; and a bucket the schedule names twice is empty (KG15 for bucket 0).
+/// later, different bucket; and a bucket the schedule names twice is empty ([fix, KAD-08] the code's schedule names none
+/// twice).
 pub open spec fn walk_ok(sch: Seq<nat>, tv: spec_fn(nat) -> spec::Bucket, key: spec::Key) -> bool {
     &&& forall|a: int, b: int, p: spec::PeerId, q: spec::PeerId|
             0 <= a < b < sch.len() && sch[a] != sch[b] && #[trigger] tv(sch[a]).entries.contains_key(p)
@@ -325,17 +326,16 @@ pub proof fn axiom_xor_geometry(me: spec::PeerId, key: spec::Key, a: int, b: int
     ensures spec::dist(key, p) < spec::dist(key, q),
 { admit(); }
 
-/// A table whose buckets hold their own peers, with bucket 0 empty (KG15), is walked in distance order.
+/// A table whose buckets hold their own peers is walked in distance order ([fix, KAD-08] whatever bucket 0 holds).
 pub proof fn lemma_walk_ok(me: spec::PeerId, key: spec::Key, tv: spec_fn(nat) -> spec::Bucket)
     requires
         forall|b: nat| b < 256 ==> crate::ports::kad::kbucket::placed(#[trigger] tv(b), me, b),
-        tv(0).entries == Map::<spec::PeerId, bool>::empty(),
     ensures walk_ok(crate::ports::kad::kbucket::sched(sched_dist(me, key)), tv, key),
 {
     let d = sched_dist(me, key);
     let sch = crate::ports::kad::kbucket::sched(d);
     crate::ports::kad::kbucket::lemma_sched_range(d);
-    crate::ports::kad::kbucket::lemma_sched_repeats(d);
+    crate::ports::kad::kbucket::lemma_sched_distinct(d);
     assert forall|a: int, b: int, p: spec::PeerId, q: spec::PeerId|
         0 <= a < b < sch.len() && sch[a] != sch[b] && #[trigger] tv(sch[a]).entries.contains_key(p)
         && #[trigger] tv(sch[b]).entries.contains_key(q) implies spec::dist(key, p) < spec::dist(key, q) by {
@@ -344,15 +344,11 @@ pub proof fn lemma_walk_ok(me: spec::PeerId, key: spec::Key, tv: spec_fn(nat) ->
         assert(crate::ports::kad::kbucket::placed(tv(sch[b]), me, sch[b]));
         axiom_xor_geometry(me, key, a, b, p, q);
     }
-    assert forall|a: int, b: int| 0 <= a < b < sch.len() && #[trigger] sch[a] == #[trigger] sch[b]
-        implies tv(sch[a]).entries == Map::<spec::PeerId, bool>::empty() by {
-        assert(sch[a] == 0);
-    }
 }
 
 /// [port, K3] The obligation of the serving arms (`FIND_NODE`, `GET_VALUE`, `GET_PROVIDERS`): the code's reply, the
 /// walk without the requester cut at `K_VALUE` (20), is a valid list of closer peers for the spec, given the gate KG16
-/// (the configured replication factor is `K_VALUE`: failure-log #13) and KG15 (bucket 0 empty).
+/// (the configured replication factor is `K_VALUE`: failure-log #13).
 pub proof fn lemma_code_reply(c: spec::Config, s: crate::protocol::Kademlia::node::Node, key: spec::Key, src: spec::PeerId,
     tv: spec_fn(nat) -> spec::Bucket)
     requires
@@ -360,7 +356,6 @@ pub proof fn lemma_code_reply(c: spec::Config, s: crate::protocol::Kademlia::nod
         forall|b: nat| b >= 256 ==> #[trigger] crate::protocol::Kademlia::routing::bkt(s, b)
             == crate::protocol::Kademlia::routing::empty_bucket(),
         forall|b: nat| b < 256 ==> crate::ports::kad::kbucket::placed(#[trigger] tv(b), s.id, b),
-        tv(0).entries == Map::<spec::PeerId, bool>::empty(),
         c.replication == 20, // KG16
     ensures
         crate::protocol::Kademlia::routing::closest_reply(c, s, key,

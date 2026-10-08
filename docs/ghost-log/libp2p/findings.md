@@ -217,6 +217,9 @@ mean the defect is absent.
 - **Reachability qualification:** this uses synthetic `KeyBytes` hash geometry, not a found pair of
   naturally SHA-256-hashed peer IDs at distance one. A practical network trigger was not established.
 - **Verifier confirmation (K3):** `ClosestBucketsIter::next` fails its contract "a bucket not yielded before" in exactly one arm, when the zoom-in has reached bucket 0 ([failure-log](failure-log.md) #11); the spec property it breaks is the distinct closer-peers list that `theorem_reply_size` needs. Gate KG15 (no peer at XOR distance one from the local key).
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-08).** The verified port carries the fix, KG15's axiom is gone,
+  and a regression test that fails on upstream passes ([fixes.md](fixes.md) §4, [evidence/fix-kad08.txt](evidence/fix-kad08.txt)).
+  The test also shows a second case: the walk toward the node's own key (distance 0) names bucket 0 twice too.
 
 ### KAD-09 — Replacing an address can introduce duplicates
 
@@ -572,7 +575,13 @@ obligation first and the witness second, in the order they happened.
   FIND_NODE with all 10 (`find_node_reply_closer_peers=Some(10)`), as it does with factor 20.
 - **Weight.** Minor: correctness of lookups is preserved by iteration; the defect is a documented contract
   the code does not keep, observable only with a non-default factor.
-- **Prior record.** Not checked yet.
+- **Prior record (checked 2026-10-08, branch `libp2p-kad-fixes`).** The cut at `K_VALUE` is upstream's choice:
+  [#5971](https://github.com/libp2p/rust-libp2p/pull/5971) (commit 12acde3b, April 2025, after discussion
+  [#5969](https://github.com/libp2p/rust-libp2p/discussions/5969)) replaced `.take(replication_factor)` with
+  `.take(K_VALUE.get())` and added the test `get_closest_peers_should_return_up_to_k_peers`. The doc comment was
+  left as it was. So the code does what upstream intends, and the stale part is the comment. Our spec ties the
+  reply's length to the replication parameter, so it disagrees with that intent. Held for the user: either the
+  spec cuts replies at `K_VALUE` (a spec change), or the finding stays a code/documentation mismatch ([fixes.md](fixes.md) §2).
 - **How it was found.** Through verification (the verifier confirms it; user's criterion, 2026-10-06).
 
 ### KAD-15 — A publication keeps announcing the node after `stop_providing`

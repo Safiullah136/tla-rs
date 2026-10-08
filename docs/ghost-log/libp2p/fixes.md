@@ -34,7 +34,7 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 |---|---|---|---|
 | 1 | KAD-10 (KG38) | the disjoint iterator records an outcome only if the owning path takes it | record the outcome whenever it is still `Waiting` (O-K1's `kg38fix.diff`) |
 | 1 | KAD-06 (KG13) | with `record_ttl = None`, a received finite deadline becomes "never expires" | keep the received deadline when no local TTL caps it |
-| 1 | KAD-14 (KG16) | closer-peer replies are cut at `K_VALUE`, not the replication factor | cut at the replication factor, as `find_closest_local_peers` documents |
+| 1 | KAD-14 (KG16) | closer-peer replies are cut at `K_VALUE`, not the replication factor | **held for the user**: the cut is upstream's choice (#5971, with a test that asserts it), and only the doc comment is stale. Fixing the code would revert upstream; following upstream needs a spec change (`findings.md` KAD-14) |
 | 1 | KAD-08 (KG15) | the closest-buckets walk visits bucket 0 twice | visit each bucket once (the first cut's `kbucket.rs` hunk) |
 | 1 | KAD-03 (KG21) | `put_record_to`'s quorum counts duplicate destinations | deduplicate the destinations before the quorum check |
 | 1 | KAD-05 (KG25) | `record_to_proto` floors the remaining lifetime, and 0 means "never expires" | round up, so a live record is sent with a positive TTL |
@@ -53,7 +53,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | Finding | Commit | Code change | Proof delta | Evidence |
 |---|---|---|---|---|
 | KAD-10 (KG38) | 41ee2d8a | `disjoint.rs` `on_failure` / `on_success`: `if updated { record }` -> record if the cache still says `Waiting` (2 sites); a regression test | `axiom_owner_waits` deleted; the iterator's invariant `outcomes_ok` proves what the axiom assumed; a ghost set `glearned` keeps the union view equal to the spec's after a reply nobody takes; `takes` in the `Query` contracts | [fix-kad10.txt](evidence/fix-kad10.txt) |
-| KAD-06 (KG13) | (this commit) | `behaviour.rs` `record_received`: the stored deadline is the earlier of the received one and the local TTL's, `None` meaning "no deadline" (1 site); a regression test | the gate `record_ttl is Some` deleted (from `inv`, four `requires`, `with_config`'s `Config::kg13`); `lemma_publish_guard` admits a record stored with no deadline; no new lemma | [fix-kad06.txt](evidence/fix-kad06.txt) |
+| KAD-06 (KG13) | 44911f55 | `behaviour.rs` `record_received`: the stored deadline is the earlier of the received one and the local TTL's, `None` meaning "no deadline" (1 site); a regression test | the gate `record_ttl is Some` deleted (from `inv`, four `requires`, `with_config`'s `Config::kg13`); `lemma_publish_guard` admits a record stored with no deadline; no new lemma | [fix-kad06.txt](evidence/fix-kad06.txt) |
+| KAD-08 (KG15) | (this commit) | `kbucket.rs` `ClosestBucketsIter::next`: reaching bucket 0 (from `Start` or the zoom-in) goes straight to zooming out (2 sites, the first cut's hunk); a regression test | `view::axiom_no_unit_distance` deleted; the schedule `sched` names bucket 0 once (`mid0`); `lemma_sched_repeats` -> `lemma_sched_distinct`; the iterator yields distinct buckets with no exception; `lemma_walk_ok` and `lemma_code_reply` drop "bucket 0 is empty" | [fix-kad08.txt](evidence/fix-kad08.txt) |
 
 ## 4. How each fix was made
 
@@ -164,3 +165,62 @@ Result: 746 items, 0 errors, no automatically chosen triggers. The KG13 row is g
 - The finding's witness (`RECORD_INBOUND`, `--records`) now prints `finite=true` where upstream prints
   `finite=false`. Every other line of the first cut's witnesses is the same as upstream's.
 - The lifecycle differential is the same as after KAD-10: no trace receives a record on a node without a local TTL.
+
+### KAD-08 (KG15): bucket 0 visited twice
+
+**The bug.** `ClosestBucketsIter` gives the order in which `closest` walks the routing table's buckets: the bucket
+covering the target, then "zooming in" through the set bits of the target's distance down to bucket 0, then "zooming
+out" through the clear bits up to bucket 255. Upstream yields bucket 0 at the end of the zoom-in unconditionally. If
+the zoom-in has already yielded it (bit 0 of the distance is set, or the walk started at bucket 0 because the distance
+is 0 or 1), bucket 0 comes twice, and a peer in it is returned twice. The walk toward the node's own key (distance 0,
+as in a bootstrap's self-lookup) is one such case. In practice bucket 0 stays empty with SHA-256 keys, so no peer has
+been seen twice outside a synthetic table; the gate was an axiom saying exactly that.
+
+**The code** (`kbucket.rs`, `ClosestBucketsIter::next`, the first cut's hunk):
+
+```rust
+// `Start(i)` and the zoom-in's `Some(i)`:
+// before: self.state = ClosestBucketsIterState::ZoomIn(i);
+// after:
+self.state = if i.get() == 0 {
+    ClosestBucketsIterState::ZoomOut(i)
+} else {
+    ClosestBucketsIterState::ZoomIn(i)
+};
+```
+
+At bucket 0 there is nothing below to zoom in to, so the iterator zooms out at once. The zoom-in's `None` branch
+(it found no set bit below a bucket above 0) still yields bucket 0, once.
+
+**The proof.** The gate was `view::axiom_no_unit_distance`: no peer sits in bucket 0. It existed because the proof of
+the closest-peers reply had to show that a bucket named twice is empty. With the fix the schedule names every bucket
+once, so that obligation holds trivially and the axiom is deleted. The changes:
+1. *The schedule.* `sched(d)` is `[start] + zoom-in + mid0(d) + zoom-out`, where `mid0(d)` is bucket 0 unless the
+   start or the zoom-in already named it. `lemma_sched_covers` and `lemma_sched_range` follow the new shape.
+   `lemma_sched_repeats` ("a bucket named twice is bucket 0") became `lemma_sched_distinct` ("each bucket once").
+2. *The iterator.* `sched_inv` requires the yielded buckets to be distinct with no exception, and a zoom-in never sits
+   at bucket 0. `next`'s contract drops "or bucket 0". The three transitions that reach bucket 0 prove the new shape.
+   For example, when the zoom-in finds no set bit below `i > 0`, bit 0 is clear and the start is above 0, so `mid0` is
+   `[0]` and bucket 0 is yielded for the first time.
+3. *The reply.* `lemma_walk_ok` and `lemma_code_reply` no longer require bucket 0 to be empty, and
+   `lemma_serves_closest` no longer calls the axiom.
+
+The trusted XOR axiom `axiom_xor_geometry` is stated over `sched`, so it now speaks about the new schedule. It still
+holds: the new schedule is the old one with an adjacent repeat of bucket 0 removed, and the axiom compares only
+different buckets. The spec is unchanged.
+
+Result: 745 items, 0 errors (one fewer: the axiom), no automatically chosen triggers. The KG15 row is gone.
+
+**The checks.**
+- A regression test (`closest_buckets_visit_each_bucket_once`, in the port's `kbucket` tests): for seven distances
+  (0, 1, 2, 3, 6, 7, 0x8000_0001), the schedule names 256 distinct buckets; a key at distance one is returned once.
+  On unmodified upstream it fails at the first distance, 0: bucket 0 comes twice (257 indices). On the fixed port it
+  passes.
+- Upstream's suite passes with the three regression tests (76 + 4).
+- The finding's witness (`routing-distance-one`, `--routing`) now prints `count=1 bucket0_visits=1` with 256 indices,
+  where upstream prints `count=2 bucket0_visits=2` with 257. Every other line of the first cut's witnesses, except
+  KAD-06's, is the same as upstream's.
+- The lifecycle differential: 78 routing-geometry traces differ, each first where KAD-08's fix changes behaviour.
+  These are the traces whose target distance has bit 0 set or is zero: the schedule names bucket 0 once instead of
+  twice in a row, a peer at distance one is returned once, and the population is the same. The other 330 geometry
+  traces are equal, and the other families are as after KAD-10.
