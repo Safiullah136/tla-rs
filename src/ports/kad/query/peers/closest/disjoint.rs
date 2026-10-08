@@ -404,6 +404,81 @@ impl ClosestDisjointPeersIter {
         }
     }
 
+    /// [port, K7-2] A fresh iterator (no peer contacted, every path with the same candidates, none contacted) in the
+    /// spec's terms: the union view is every path's candidates, no owner, the outcomes trivially consistent.
+    pub(crate) proof fn lemma_fresh(d: Self)
+        requires
+            d.wf(), forall|p: PeerId| !d.is_contacted(p),
+            forall|i: int, x: spec::PeerId| 0 <= i < d.npaths() ==> (#[trigger] d.path(i).cands().contains_key(x)
+                == d.path(0).cands().contains_key(x)),
+            forall|i: int, x: spec::PeerId| 0 <= i < d.npaths() && #[trigger] d.path(i).cands().contains_key(x)
+                ==> d.path(i).cands()[x] == spec::Cand::NotContacted,
+        ensures
+            d.outcomes_ok(), d.uowner() == vstd::map::Map::<spec::PeerId, nat>::empty(),
+            forall|i: int| 0 <= i < d.npaths() ==> #[trigger] d.path(i).cands() == d.ucands(),
+    {
+        assert forall|y: spec::PeerId| !d.rank_contacted(y) by {
+            if d.rank_contacted(y) { let p = Self::lemma_rank_witness(d, y); }
+        }
+        assert forall|y: spec::PeerId| !#[trigger] d.uowner().contains_key(y) by { d.lemma_ucands(y); }
+        assert(d.uowner() =~= vstd::map::Map::<spec::PeerId, nat>::empty());
+        assert forall|i: int| 0 <= i < d.npaths() implies #[trigger] d.path(i).cands() == d.ucands() by {
+            assert forall|y: spec::PeerId| #[trigger] d.path(i).cands().contains_key(y) == d.ucands().contains_key(y)
+                && (d.ucands().contains_key(y) ==> d.path(i).cands()[y] == d.ucands()[y]) by {
+                d.lemma_ucands(y);
+                assert(d.path(i).cands().contains_key(y) == d.path(0).cands().contains_key(y));
+                if exists|j: int| 0 <= j < d.npaths() && #[trigger] d.path(j).cands().contains_key(y) {
+                    let j = choose|j: int| 0 <= j < d.npaths() && #[trigger] d.path(j).cands().contains_key(y);
+                    assert(d.path(j).cands().contains_key(y) == d.path(0).cands().contains_key(y));
+                }
+            }
+            assert(d.path(i).cands() =~= d.ucands());
+        }
+    }
+
+    /// [port, K7-2] `rr` are the paths' results and `rs` merges them (every peer of some path's result, once).
+    pub(crate) open spec fn merged(&self, rr: Seq<Seq<spec::PeerId>>, rs: Seq<spec::PeerId>) -> bool {
+        &&& rr.len() == self.npaths()
+        &&& forall|i: int| 0 <= i < self.npaths() ==> #[trigger] self.path(i).result_is(rr[i])
+        &&& forall|p: spec::PeerId| #[trigger] rs.contains(p) <==> exists|i: int| 0 <= i < self.npaths() && #[trigger] rr[i].contains(p)
+    }
+
+    /// [port, K7-2] The lookup's result (`into_result`: a `ResultIter` over the paths' results, closest first): the paths'
+    /// results merged, without duplicates.
+    pub(crate) open spec fn result_is(&self, rs: Seq<spec::PeerId>) -> bool {
+        rs.no_duplicates() && exists|rr: Seq<Seq<spec::PeerId>>| #[trigger] self.merged(rr, rs)
+    }
+
+    /// [port, K7-2] The lookup's result is the union of the paths' results (the spec's `paths_result`).
+    pub(crate) proof fn lemma_result(&self, rs: Seq<spec::PeerId>)
+        requires self.wf(), self.agree(), self.result_is(rs),
+        ensures
+            rs.no_duplicates(),
+            forall|p: spec::PeerId| #[trigger] rs.contains(p) <==> exists|i: int| 0 <= i < self.npaths()
+                && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] self.path(i).cands(),
+                    self.path(0).spec_num_results(), crate::ports::kad::view::key_of_kb(self.spec_target()), p),
+    {
+        let rr = choose|rr: Seq<Seq<spec::PeerId>>| #[trigger] self.merged(rr, rs);
+        let k = self.path(0).spec_num_results();
+        let key = crate::ports::kad::view::key_of_kb(self.spec_target());
+        assert forall|i: int, p: spec::PeerId| 0 <= i < self.npaths() implies #[trigger] rr[i].contains(p)
+            == crate::protocol::Kademlia::lookup_defs::in_closest(self.path(i).cands(), k, key, p) by {
+            self.path(i).lemma_result(rr[i]);
+            assert(rr[i].contains(p) == rr[i].to_set().contains(p));
+        }
+        assert forall|p: spec::PeerId| #[trigger] rs.contains(p) <==> exists|i: int| 0 <= i < self.npaths()
+            && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] self.path(i).cands(), k, key, p) by {
+            if rs.contains(p) {
+                let i = choose|i: int| 0 <= i < self.npaths() && #[trigger] rr[i].contains(p);
+                assert(crate::protocol::Kademlia::lookup_defs::in_closest(self.path(i).cands(), k, key, p));
+            }
+            if exists|i: int| 0 <= i < self.npaths() && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] self.path(i).cands(), k, key, p) {
+                let i = choose|i: int| 0 <= i < self.npaths() && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] self.path(i).cands(), k, key, p);
+                assert(rr[i].contains(p));
+            }
+        }
+    }
+
     /// [port, K7-2] What the union view holds.
     pub(crate) proof fn lemma_ucands(&self, y: spec::PeerId)
         ensures
@@ -877,7 +952,7 @@ impl ClosestDisjointPeersIter {
             forall|j: int| 0 <= j < peers@.len() ==> (#[trigger] peers@[j]).spec_bytes()
                 == kb_of(peer_bytes(peers@[j].spec_preimage())),
         ensures
-            r.wf(), r.npaths() == config.parallelism.get(), r.spec_target() == target,
+            r.wf(), r.npaths() == config.parallelism.get(), r.npaths() >= 1, r.spec_target() == target,
             forall|p: PeerId| !r.is_contacted(p),
             forall|i: int| 0 <= i < r.npaths() ==> !(#[trigger] r.path(i)).spec_finished() && r.path(i).spec_target() == target
                 && r.path(i).spec_num_results() == config.num_results.get()
@@ -1156,7 +1231,10 @@ impl ClosestDisjointPeersIter {
             r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(q) && !old(self).is_contacted(q)
                 && !old(self).rank_contacted(peer_rank(q)) && self.cache_of(q) == spec::Cand::Waiting
                 && (self.owner_of(q) as int) < self.npaths()
-                && old(self).path(self.owner_of(q) as int).cands().contains_key(peer_rank(q))),
+                && old(self).path(self.owner_of(q) as int).cands().contains_key(peer_rank(q))
+                && old(self).path(self.owner_of(q) as int).cands()[peer_rank(q)] == spec::Cand::NotContacted
+                && self.path(self.owner_of(q) as int).cands()[peer_rank(q)] == spec::Cand::Waiting
+                && !self.path(self.owner_of(q) as int).spec_finished()),
             forall|i: int| 0 <= i < self.npaths() ==> #[trigger] path_stepped(old(self).path(i), self.path(i), *old(self),
                 self.contact_x(r, i)),
             (r is Finished) == self.spec_finished(),
@@ -1330,6 +1408,9 @@ impl ClosestDisjointPeersIter {
                                 proof {
                                     lemma_contact_compose(old_self, old_self.iters@[i as int], before, self.iters@[i as int], peer_rank(peer));
                                     assert(old_self.iters@[i as int].cands().contains_key(peer_rank(peer)));
+                                    assert(step_cand(old_self.iters@[i as int].cands()[peer_rank(peer)], before.cands()[peer_rank(peer)],
+                                        old_self.rank_contacted(peer_rank(peer)), old_self.rank_cache(peer_rank(peer)), false));
+                                    assert(old_self.iters@[i as int].cands()[peer_rank(peer)] == spec::Cand::NotContacted);
                                     assert forall|j: int| 0 <= j < self.iters@.len() && j != i implies #[trigger] self.iters@[j] == others[j] by {}
                                     assert forall|j: int| 0 <= j < self.iters@.len() implies (#[trigger] self.iters@[j]).wf() by {
                                         if j != i { assert(path_stepped(old_self.iters@[j], self.iters@[j], old_self, None)); }
@@ -1584,14 +1665,6 @@ impl ClosestDisjointPeersIter {
     }
 }
 
-verus! { // [port, K3] the methods a `Query` calls, as signature-level forwards: the disjoint iterator is outside the gate (K7)
-impl ClosestDisjointPeersIter {
-    #[verifier::external_body]
-    pub(crate) fn with_config_k3(config: ClosestPeersIterConfig, target: KeyBytes, known: Vec<Key<PeerId>>) -> Self {
-        Self::with_config(config, target, known)
-    }
-}
-} // verus! [port, K3]
 
 verus! { // [port, K7-2] the iterator's small types, visible to the verifier
 /// Index into the [`ClosestDisjointPeersIter`] `iters` vector.

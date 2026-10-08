@@ -54,9 +54,90 @@ pub proof fn lemma_start_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
     gl::lemma_local_seg(c, id, log, now, fs, snode::Step::StartQuery { kind, required });
 }
 
-/// Query `q` after seeding peer `p`.
+/// Query `q` after seeding peer `p`; [K7-2] every unfinished path that does not know `p` learns it too (`Seed`).
 pub open spec fn seeded(qr: spec::Query, p: spec::PeerId) -> spec::Query {
-    spec::Query { cands: qr.cands.insert(p, spec::Cand::NotContacted), referrer: qr.referrer.insert(p, None), ..qr }
+    spec::Query { cands: qr.cands.insert(p, spec::Cand::NotContacted), referrer: qr.referrer.insert(p, None),
+        paths: if crate::protocol::Kademlia::lookup_defs::is_disjoint(qr) { snode::seed_paths(qr.paths, p) } else { qr.paths },
+        ..qr }
+}
+
+/// [K7-2] Every path of the query knows what the query knows, and none has finished (a lookup split, then seeded).
+pub open spec fn paths_fresh(qr: spec::Query) -> bool {
+    forall|i: int| 0 <= i < qr.paths.len() ==> #[trigger] qr.paths[i]
+        == (spec::Path { cands: qr.cands, referrer: qr.referrer, done: false })
+}
+
+/// [K7-2] Seeding a fresh split lookup with peers it does not know keeps its paths fresh.
+pub proof fn lemma_seeded_fresh(qr: spec::Query, ps: Seq<spec::PeerId>)
+    requires paths_fresh(qr), ps.no_duplicates(), forall|i: int| 0 <= i < ps.len() ==> !qr.cands.contains_key(#[trigger] ps[i]),
+    ensures paths_fresh(seeded_all(qr, ps)),
+    decreases ps.len(),
+{
+    if ps.len() > 0 {
+        let p0 = ps.drop_last();
+        assert(p0.no_duplicates()) by {
+            assert forall|a: int, b: int| 0 <= a < p0.len() && 0 <= b < p0.len() && a != b implies p0[a] != p0[b] by {
+                assert(p0[a] == ps[a] && p0[b] == ps[b]);
+            }
+        }
+        assert forall|i: int| 0 <= i < p0.len() implies !qr.cands.contains_key(#[trigger] p0[i]) by { assert(p0[i] == ps[i]); }
+        lemma_seeded_fresh(qr, p0);
+        let q0 = seeded_all(qr, p0);
+        let p = ps.last();
+        lemma_seeded_all(qr, p0, p);
+        assert(!p0.contains(p)) by {
+            if p0.contains(p) {
+                let k = choose|k: int| 0 <= k < p0.len() && p0[k] == p;
+                assert(ps[k] == ps[ps.len() - 1]);
+            }
+        }
+        assert(!q0.cands.contains_key(p)) by { assert(!qr.cands.contains_key(ps[ps.len() - 1])); }
+        let q1 = seeded(q0, p);
+        assert forall|i: int| 0 <= i < q1.paths.len() implies #[trigger] q1.paths[i]
+            == (spec::Path { cands: q1.cands, referrer: q1.referrer, done: false }) by {
+            assert(q0.paths[i] == (spec::Path { cands: q0.cands, referrer: q0.referrer, done: false }));
+        }
+    }
+}
+
+/// [K7-2] A lookup split into `n` disjoint paths, none knowing a peer yet.
+pub open spec fn split_query(qr: spec::Query, n: nat) -> spec::Query {
+    spec::Query { paths: Seq::new(n, |i: int| spec::Path { cands: Map::empty(), referrer: Map::empty(), done: false }),
+        owner: Map::empty(), ..qr }
+}
+
+/// [K7-2] The log after query `q` splits into `n` paths (`Split`) at `now`.
+pub open spec fn split_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, n: nat, now: nat) -> Seq<gl::Entry> {
+    let s = gl::replay(id, log);
+    gl::local_seg(log, now, seq![gl::Field::Queries(s.queries.insert(q, split_query(s.queries[q], n)))],
+        snode::Step::Split { query: q, n })
+}
+
+pub proof fn lemma_split_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, n: nat, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log), n >= 1,
+        gl::replay(id, log).queries.contains_key(q), gl::replay(id, log).queries[q].active,
+        crate::protocol::Kademlia::lookup_defs::is_lookup(gl::replay(id, log).queries[q]),
+        gl::replay(id, log).queries[q].paths.len() == 0,
+        gl::replay(id, log).queries[q].cands == Map::<spec::PeerId, spec::Cand>::empty(),
+    ensures ({
+        let s = gl::replay(id, log);
+        let l = split_log(id, log, q, n, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node { queries: s.queries.insert(q, split_query(s.queries[q], n)), ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    assert(snode::node_step(c, now, s, snode::Node { queries: s.queries.insert(q, split_query(s.queries[q], n)), ..s }, None,
+        Set::<spec::Packet>::empty(), snode::Step::Split { query: q, n }));
+    lemma_query_seg(c, id, log, q, split_query(s.queries[q], n), snode::Step::Split { query: q, n }, now);
+}
+
+/// [K7-2] A split lookup's paths are fresh.
+pub proof fn lemma_split_fresh(qr: spec::Query, n: nat)
+    requires qr.cands == Map::<spec::PeerId, spec::Cand>::empty(), qr.referrer == Map::<spec::PeerId, Option<spec::PeerId>>::empty(),
+    ensures paths_fresh(split_query(qr, n)), split_query(qr, n).paths.len() == n,
+{
 }
 
 /// The log after seeding query `q` with the peers `ps`, in order.
@@ -84,7 +165,9 @@ pub proof fn lemma_seeded_all(qr: spec::Query, ps: Seq<spec::PeerId>, x: spec::P
         seeded_all(qr, ps).cands.contains_key(x) <==> (qr.cands.contains_key(x) || ps.contains(x)),
         seeded_all(qr, ps).cands.contains_key(x) && !qr.cands.contains_key(x) ==> seeded_all(qr, ps).cands[x] == spec::Cand::NotContacted,
         seeded_all(qr, ps).kind == qr.kind && seeded_all(qr, ps).active == qr.active,
-        seeded_all(qr, ps) == (spec::Query { cands: seeded_all(qr, ps).cands, referrer: seeded_all(qr, ps).referrer, ..qr }),
+        seeded_all(qr, ps) == (spec::Query { cands: seeded_all(qr, ps).cands, referrer: seeded_all(qr, ps).referrer,
+            paths: seeded_all(qr, ps).paths, ..qr }),
+        seeded_all(qr, ps).paths.len() == qr.paths.len(), // [K7-2]
     decreases ps.len(),
 {
     if ps.len() > 0 {
@@ -106,7 +189,6 @@ pub proof fn lemma_seeds_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
     requires
         gl::log_inv(c, id, log), gl::fully_closed(log),
         gl::replay(id, log).queries.contains_key(q), gl::replay(id, log).queries[q].active,
-        gl::replay(id, log).queries[q].paths.len() == 0, // [K7-2] no disjoint paths
         ps.no_duplicates(),
         forall|i: int| 0 <= i < ps.len() ==> #[trigger] ps[i] != gl::replay(id, log).id && sr::in_table(gl::replay(id, log), ps[i])
             && !gl::replay(id, log).queries[q].cands.contains_key(ps[i]),
@@ -294,6 +376,7 @@ proof fn lemma_query_seg(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>,
     ensures
         gl::log_inv(c, id, l), gl::fully_closed(l),
         gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q, q1), ..gl::replay(id, log) }),
+        l == gl::local_seg(log, now, seq![gl::Field::Queries(gl::replay(id, log).queries.insert(q, q1))], step),
 {
     let s = gl::replay(id, log);
     let fs = seq![gl::Field::Queries(s.queries.insert(q, q1))];
@@ -580,6 +663,68 @@ pub proof fn lemma_send_request_log(c: spec::Config, id: spec::PeerId, log: Seq<
     gl::lemma_full_seg(c, id, log, now, None, fs, ps, snode::Step::SendRequest { query: q, peer, ttl });
 }
 
+/// [K7-2] The node after path `path` of lookup `q` contacts `peer` (`SendPathRequest`): the request is pending and
+/// issued, the union view and the path wait for the peer, the path owns it.
+pub open spec fn after_path_send(c: spec::Config, s: snode::Node, q: spec::QueryId, path: nat, peer: spec::PeerId, now: nat)
+    -> snode::Node
+{
+    let req = snode::request_for(s, q, peer, None, c, now).0;
+    let qr = s.queries[q];
+    snode::Node {
+        pending: s.pending.insert(s.next_seq, req),
+        issued: s.issued.insert(s.next_seq, req),
+        next_seq: s.next_seq + 1,
+        queries: s.queries.insert(q, spec::Query {
+            cands: qr.cands.insert(peer, spec::Cand::Waiting),
+            paths: qr.paths.update(path as int, spec::Path {
+                cands: qr.paths[path as int].cands.insert(peer, spec::Cand::Waiting), ..qr.paths[path as int] }),
+            owner: qr.owner.insert(peer, path), ..qr }),
+        ..s
+    }
+}
+
+/// [K7-2] The log after `SendPathRequest { query: q, path, peer }` at `now`.
+pub open spec fn send_path_request_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, path: nat,
+    peer: spec::PeerId, now: nat) -> Seq<gl::Entry>
+{
+    let s = gl::replay(id, log);
+    let s2 = after_path_send(c, s, q, path, peer, now);
+    let body = snode::request_for(s, q, peer, None, c, now).1;
+    gl::full_seg(log, now, None, seq![gl::Field::Pending(s2.pending), gl::Field::Issued(s2.issued),
+        gl::Field::NextSeq(s2.next_seq), gl::Field::Queries(s2.queries)],
+        seq![snode::request(s, peer, body, now)], snode::Step::SendPathRequest { query: q, path, peer })
+}
+
+pub proof fn lemma_send_path_request_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, path: nat,
+    peer: spec::PeerId, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        ({
+            let qr = gl::replay(id, log).queries[q];
+            &&& gl::replay(id, log).queries.contains_key(q) && qr.active
+            &&& crate::protocol::Kademlia::lookup_defs::is_lookup(qr) && crate::protocol::Kademlia::lookup_defs::is_disjoint(qr)
+            &&& path < qr.paths.len() && !qr.paths[path as int].done
+            &&& qr.paths[path as int].cands.contains_key(peer) && qr.paths[path as int].cands[peer] == spec::Cand::NotContacted
+            &&& qr.cands.contains_key(peer) && qr.cands[peer] == spec::Cand::NotContacted
+        }),
+    ensures
+        gl::log_inv(c, id, send_path_request_log(c, id, log, q, path, peer, now)),
+        gl::fully_closed(send_path_request_log(c, id, log, q, path, peer, now)),
+        gl::replay(id, send_path_request_log(c, id, log, q, path, peer, now)) == after_path_send(c, gl::replay(id, log), q, path, peer, now),
+{
+    let s = gl::replay(id, log);
+    let s2 = after_path_send(c, s, q, path, peer, now);
+    let body = snode::request_for(s, q, peer, None, c, now).1;
+    let fs = seq![gl::Field::Pending(s2.pending), gl::Field::Issued(s2.issued), gl::Field::NextSeq(s2.next_seq),
+        gl::Field::Queries(s2.queries)];
+    lemma_apply4(s, fs[0], fs[1], fs[2], fs[3]);
+    assert(fs =~= seq![fs[0], fs[1], fs[2], fs[3]]);
+    assert(gl::apply_sets(s, fs) == s2);
+    let ps = seq![snode::request(s, peer, body, now)];
+    assert(ps.to_set() =~= set![ps[0]]);
+    gl::lemma_full_seg(c, id, log, now, None, fs, ps, snode::Step::SendPathRequest { query: q, path, peer });
+}
+
 /// The log after `SendAddProvider { peer, key, addrs }` at `now`: the node announces itself as a provider for `key`
 /// at the addresses `addrs`.
 pub open spec fn send_add_provider_log(id: spec::PeerId, log: Seq<gl::Entry>, peer: spec::PeerId, key: spec::Key,
@@ -726,6 +871,53 @@ pub proof fn lemma_report_closest_log(c: spec::Config, id: spec::PeerId, log: Se
     assert(gl::apply_sets(s, fs.drop_last()) == gl::apply_set(gl::apply_set(s, fs[0]), fs[1]));
     assert(gl::apply_sets(s, fs) == gl::apply_set(gl::apply_set(gl::apply_set(s, fs[0]), fs[1]), fs[2]));
     gl::lemma_local_seg(c, id, log, now, fs, snode::Step::ReportClosest { query: q, peers: ps });
+}
+
+/// [K7-2] The log after the disjoint node lookup `q` reports the union of its paths' results `ps` (`ReportPaths`).
+pub open spec fn report_paths_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, ps: Set<spec::PeerId>, now: nat)
+    -> Seq<gl::Entry>
+{
+    let s = gl::replay(id, log);
+    gl::local_seg(log, now, seq![gl::Field::Pending(snode::cancel(s.pending, q)),
+        gl::Field::Queries(s.queries.insert(q, spec::Query { active: false, ..s.queries[q] })),
+        gl::Field::Outputs(s.outputs.push(spec::Output::Closest { query: q, peers: ps }))],
+        snode::Step::ReportPaths { query: q, peers: ps })
+}
+
+pub proof fn lemma_report_paths_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId,
+    ps: Set<spec::PeerId>, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        ({
+            let qr = gl::replay(id, log).queries[q];
+            &&& gl::replay(id, log).queries.contains_key(q) && qr.active && qr.kind is FindNode
+            &&& crate::protocol::Kademlia::lookup_defs::is_disjoint(qr)
+            &&& forall|i: int| 0 <= i < qr.paths.len() ==> crate::protocol::Kademlia::lookup_defs::ready(#[trigger] qr.paths[i].cands,
+                    crate::protocol::Kademlia::lookup_defs::find_count(qr), crate::protocol::Kademlia::lookup_defs::target_key(qr))
+            &&& crate::protocol::Kademlia::lookup_defs::paths_result(qr, crate::protocol::Kademlia::lookup_defs::find_count(qr),
+                    crate::protocol::Kademlia::lookup_defs::target_key(qr), ps)
+        }),
+    ensures ({
+        let s = gl::replay(id, log);
+        let l = report_paths_log(id, log, q, ps, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node { pending: snode::cancel(s.pending, q),
+                queries: s.queries.insert(q, spec::Query { active: false, ..s.queries[q] }),
+                outputs: s.outputs.push(spec::Output::Closest { query: q, peers: ps }), ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::Pending(snode::cancel(s.pending, q)),
+        gl::Field::Queries(s.queries.insert(q, spec::Query { active: false, ..s.queries[q] })),
+        gl::Field::Outputs(s.outputs.push(spec::Output::Closest { query: q, peers: ps }))];
+    assert(fs.drop_last().drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+    assert(fs.drop_last().drop_last() =~= seq![fs[0]]);
+    assert(fs.drop_last() =~= seq![fs[0], fs[1]]);
+    assert(gl::apply_sets(s, fs.drop_last().drop_last().drop_last()) == s);
+    assert(gl::apply_sets(s, fs.drop_last().drop_last()) == gl::apply_set(s, fs[0]));
+    assert(gl::apply_sets(s, fs.drop_last()) == gl::apply_set(gl::apply_set(s, fs[0]), fs[1]));
+    assert(gl::apply_sets(s, fs) == gl::apply_set(gl::apply_set(gl::apply_set(s, fs[0]), fs[1]), fs[2]));
+    gl::lemma_local_seg(c, id, log, now, fs, snode::Step::ReportPaths { query: q, peers: ps });
 }
 
 /// The output `ReportPut` adds for query `qr`.

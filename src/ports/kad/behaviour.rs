@@ -383,15 +383,24 @@ pub(crate) open spec fn acks_of(info: QueryInfo) -> Set<spec::PeerId> {
 /// [port, K3] A query of the pool as the spec's (coupling.md §9 D2): its candidates while it looks up, its
 /// acknowledgements; the rest is ghost.
 pub(crate) open spec fn query_view(pq: Query, mq: spec::Query) -> spec::Query {
-    spec::Query { cands: if pq.looks_up() { pq.cands() } else { mq.cands }, acks: acks_of(pq.spec_info()), ..mq }
+    spec::Query { cands: if pq.looks_up() { pq.cands() } else { mq.cands }, acks: acks_of(pq.spec_info()),
+        // [port, K7-2] a disjoint lookup's paths: each path's candidates and end, how each candidate was learned (ghost)
+        paths: if pq.is_disjoint() { Seq::new(pq.npaths(), |i: int| spec::Path { cands: pq.path_cands(i),
+            referrer: mq.paths[i].referrer, done: pq.path_done(i) }) } else { mq.paths },
+        owner: if pq.is_disjoint() { pq.owner() } else { mq.owner },
+        ..mq }
 }
 
 /// [port, K3] A pool query and its ghost record agree (coupling.md §10): [K7-1] a bootstrap phase is a node lookup; a
 /// closest-peers lookup is for its target's key; a publication's quorum and record are its info's (E3); the query
 /// is active, unless it is a provider publication's second phase, whose spec query has ended (D3).
 pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
-    // [port, K7-2] no disjoint paths yet (KG18: the disjoint iterator is outside the gate)
-    &&& mq.paths.len() == 0 && !pq.is_disjoint()
+    // [port, K7-2] a disjoint lookup has the spec's paths, one per path of the code; a path that has finished is ready
+    // (in the gate's scope only `next` finishes a lookup's path: `finish` and `try_finish` are not called on a lookup)
+    // (a publication's second phase keeps its lookup's record, paths included: the spec publishes to their results)
+    &&& pq.looks_up() ==> pq.is_disjoint() == (mq.paths.len() > 0)
+    &&& pq.is_disjoint() ==> mq.paths.len() == pq.npaths()
+    &&& paths_ready(pq)
     // [port, K7-1] a bootstrap phase is a node lookup of its iterator's target, for the replication parameter's number
     // of peers (coupling.md §15 B3)
     &&& (pq.spec_info() is Bootstrap ==> pq.looks_up() && mq.kind == (spec::QueryKind::FindNode {
@@ -445,6 +454,64 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
             ==> mq.kind == (spec::QueryKind::GetProviders { key: crate::ports::kad::view::key_view(key) }))
     &&& (pq.spec_info() matches QueryInfo::AddProvider { key, .. }
             ==> (mq.kind matches spec::QueryKind::FindNode { key: k, .. } && k == crate::ports::kad::view::key_view(key)))
+}
+
+/// [port, K7-2] Every finished path of a disjoint lookup is ready.
+pub(crate) open spec fn paths_ready(pq: Query) -> bool {
+    pq.is_disjoint() ==> forall|i: int| 0 <= i < pq.npaths() && #[trigger] pq.path_done(i)
+        ==> crate::protocol::Kademlia::lookup_defs::ready(pq.path_cands(i), pq.spec_num_results(),
+            crate::ports::kad::view::key_of_kb(pq.spec_target()))
+}
+
+/// [port, K7-2] `next` keeps the finished paths ready: a path it finishes is ready, a finished path stays as it was.
+pub(crate) proof fn lemma_paths_ready_after(pq0: Query, pq1: Query, p: Option<PeerId>)
+    requires paths_ready(pq0), pq1.keeps(&pq0), crate::ports::kad::query::paths_after(pq0, pq1, p),
+    ensures paths_ready(pq1),
+{
+    if pq1.is_disjoint() {
+        assert forall|i: int| 0 <= i < pq1.npaths() && #[trigger] pq1.path_done(i)
+            implies crate::protocol::Kademlia::lookup_defs::ready(pq1.path_cands(i), pq1.spec_num_results(),
+                crate::ports::kad::view::key_of_kb(pq1.spec_target())) by {
+            assert(crate::ports::kad::query::path_after(pq0, pq1, i, pq1.contact_path(p, i)));
+            if pq0.path_done(i) { assert(pq1.path_cands(i) == pq0.path_cands(i)); }
+        }
+    }
+}
+
+/// [port, K7-2] No path finished, and the finished paths are as they were.
+pub(crate) open spec fn done_kept(q0: Query, q1: Query) -> bool {
+    forall|i: int| 0 <= i < q1.npaths() ==> #[trigger] kept_at(q0, q1, i)
+}
+
+pub(crate) open spec fn kept_at(q0: Query, q1: Query, i: int) -> bool {
+    q1.path_done(i) == q0.path_done(i) && (q0.path_done(i) ==> q1.path_cands(i) == q0.path_cands(i))
+}
+
+/// [port, K7-2] A change that finishes no path and leaves the finished paths as they were keeps them ready.
+pub(crate) proof fn lemma_paths_ready_frame(pq0: Query, pq1: Query)
+    requires
+        paths_ready(pq0), pq1.is_disjoint() == pq0.is_disjoint(), pq1.npaths() == pq0.npaths(),
+        pq1.spec_num_results() == pq0.spec_num_results(), pq1.spec_target() == pq0.spec_target(),
+        done_kept(pq0, pq1),
+    ensures paths_ready(pq1),
+{
+    if pq1.is_disjoint() {
+        assert forall|i: int| 0 <= i < pq1.npaths() && #[trigger] pq1.path_done(i)
+            implies crate::protocol::Kademlia::lookup_defs::ready(pq1.path_cands(i), pq1.spec_num_results(),
+                crate::ports::kad::view::key_of_kb(pq1.spec_target())) by {
+            assert(kept_at(pq0, pq1, i));
+            assert(pq0.path_done(i));
+        }
+    }
+}
+
+/// [port, K7-2] Queries with the same views read the same with a ghost record.
+pub(crate) proof fn lemma_view_frame(q0: Query, q1: Query, mq: spec::Query)
+    requires q1.same_paths(&q0), q1.looks_up() == q0.looks_up(), q1.cands() == q0.cands(),
+        acks_of(q1.spec_info()) == acks_of(q0.spec_info()),
+    ensures query_view(q1, mq) == query_view(q0, mq),
+{
+    assert(query_view(q1, mq).paths =~= query_view(q0, mq).paths);
 }
 
 /// [port, K3-5] A publication's second phase in the pool puts to each target once (`FixedPeersIter` emits each peer once,
@@ -714,17 +781,16 @@ pub(crate) open spec fn queries_view(pool: QueryPool, meta: Map<spec::QueryId, s
     Map::new(meta.dom(), |m: spec::QueryId| match pool.at(m) { Some(pq) => query_view(pq, meta[m]), None => meta[m] })
 }
 
-/// [port, K3] The queries (K3-6): the pool is well formed and without disjoint paths (KG18); every query the spec
+/// [port, K3] The queries (K3-6): the pool is well formed; every query the spec
 /// knows is older than the next identifier; every pool query has a ghost record it agrees with (`pq_ok`). An active
 /// query the pool no longer holds is one whose end the behaviour is about to log (K3-6d: the pool removed it, its
 /// view frozen in the ghost record). Opaque.
 #[verifier::opaque]
 #[verifier::prophetic]
 pub(crate) open spec fn query_inv(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config) -> bool {
-    &&& pool.wf() && !pool.spec_config().disjoint_query_paths
+    &&& pool.wf()
     &&& c.replication == pool.spec_config().replication_factor.get() as nat
     &&& forall|m: spec::QueryId| #[trigger] meta.contains_key(m) ==> m < pool.spec_next_id()
-            && meta[m].paths.len() == 0 // [K7-2] no disjoint paths yet (KG18)
     &&& forall|m: spec::QueryId| #[trigger] pool.at(m) is Some ==> meta.contains_key(m) && pq_ok(pool.at(m).unwrap(), meta[m])
             // a lookup in the pool has not finished (the pool returns it when it does; K3-5: every lookup, not only a
             // closest-peers query)
@@ -830,9 +896,16 @@ pub(crate) proof fn lemma_boot_back(p1: QueryPool, s1: bootstrap::Status, p2: Qu
 pub(crate) open spec fn publishes_among_closest(pq: Query, mq: spec::Query, c: spec::Config) -> bool {
     match mq.kind {
         spec::QueryKind::Put { targets: None, record } => !pq.looks_up() ==> forall|p: PeerId| #[trigger] pq.members().contains(p)
-            ==> crate::protocol::Kademlia::lookup_defs::among_closest(mq.cands, c.replication, record.key, peer_rank(p)),
+            ==> put_target(mq, c.replication, record.key, peer_rank(p)),
         _ => true,
     }
+}
+
+/// [port, K3] An ordinary publication's target: among the closest peers its lookup found; [K7-2] with disjoint paths,
+/// or in one path's result (`SendRequest`'s guard).
+pub(crate) open spec fn put_target(mq: spec::Query, k: nat, key: spec::Key, p: spec::PeerId) -> bool {
+    crate::protocol::Kademlia::lookup_defs::among_closest(mq.cands, k, key, p)
+        || exists|i: int| 0 <= i < mq.paths.len() && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] mq.paths[i].cands, k, key, p)
 }
 
 /// [port, K3] The peers a lookup starts from (`add_iter_closest`): the first `K_VALUE` keys the walk gave, as peers.
@@ -840,11 +913,11 @@ pub(crate) open spec fn seeds_of(rem: Seq<kbucket::Key<PeerId>>) -> Seq<spec::Pe
     rem.take(if rem.len() < 20 { rem.len() as int } else { 20 }).map_values(|k: kbucket::Key<PeerId>| peer_rank(k.spec_preimage()))
 }
 
-/// [port, K3] The queries' configuration: the pool is well formed, without disjoint paths (KG18), and its replication
+/// [port, K3] The queries' configuration: the pool is well formed, and its replication
 /// factor is the spec's.
 pub(crate) proof fn lemma_query_cfg(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config)
     requires query_inv(pool, meta, c),
-    ensures pool.wf(), !pool.spec_config().disjoint_query_paths, c.replication == pool.spec_config().replication_factor.get() as nat,
+    ensures pool.wf(), c.replication == pool.spec_config().replication_factor.get() as nat,
 {
     reveal(query_inv);
 }
@@ -903,35 +976,99 @@ pub(crate) proof fn lemma_result_among(cands: Map<spec::PeerId, spec::Cand>, k: 
         =~= succ.filter(|q: spec::PeerId| spec::dist(key, q) < spec::dist(key, p)));
 }
 
+/// [port, K7-2] A finished disjoint node lookup, frozen in its ghost record, reports what the spec's `ReportPaths` does:
+/// every path ready, the union of the paths' results.
+pub(crate) proof fn lemma_report_paths_ok(q: Query, mq: spec::Query, rs: Seq<spec::PeerId>)
+    requires
+        q.is_disjoint(), pq_ok(q, mq), query_view(q, mq) == mq, q.spec_info() is GetClosestPeers,
+        forall|i: int| 0 <= i < q.npaths() ==> #[trigger] q.path_done(i),
+        forall|p: spec::PeerId| #[trigger] rs.to_set().contains(p) <==> exists|i: int| 0 <= i < q.npaths()
+            && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] q.path_cands(i), q.spec_num_results(), crate::ports::kad::view::key_of_kb(q.spec_target()), p),
+    ensures crate::protocol::Kademlia::lookup::result_ok(mq, rs.to_set()),
+{
+    q.lemma_cands_lookup();
+    assert(crate::protocol::Kademlia::lookup_defs::is_disjoint(mq));
+    let k = crate::protocol::Kademlia::lookup_defs::find_count(mq);
+    let key = crate::protocol::Kademlia::lookup_defs::target_key(mq);
+    assert(k == q.spec_num_results() && key == crate::ports::kad::view::key_of_kb(q.spec_target()));
+    assert forall|i: int| 0 <= i < mq.paths.len() implies crate::protocol::Kademlia::lookup_defs::ready(#[trigger] mq.paths[i].cands, k, key) by {
+        assert(mq.paths[i].cands == q.path_cands(i));
+        assert(q.path_done(i));
+    }
+    assert forall|p: spec::PeerId| #[trigger] rs.to_set().contains(p) <==> exists|i: int| 0 <= i < mq.paths.len()
+        && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] mq.paths[i].cands, k, key, p) by {
+        if rs.to_set().contains(p) {
+            let i = choose|i: int| 0 <= i < q.npaths() && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] q.path_cands(i), q.spec_num_results(),
+                crate::ports::kad::view::key_of_kb(q.spec_target()), p);
+            assert(mq.paths[i].cands == q.path_cands(i));
+        }
+        if exists|i: int| 0 <= i < mq.paths.len() && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] mq.paths[i].cands, k, key, p) {
+            let i = choose|i: int| 0 <= i < mq.paths.len() && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] mq.paths[i].cands, k, key, p);
+            assert(mq.paths[i].cands == q.path_cands(i));
+        }
+    }
+}
+
 /// [port, K3] An ordinary publication's targets, the result of its lookup (`q`, frozen in `mq`, its step ended in
 /// `mq2`), are among the closest peers the lookup found (D4).
 pub(crate) proof fn lemma_put_targets(q: Query, mq: spec::Query, mq2: spec::Query, prem: Seq<PeerId>, c: spec::Config)
     requires
-        q.wf(), q.looks_up(), q.peers.result_is(prem.map_values(|p: PeerId| peer_rank(p))),
-        !q.is_disjoint(), // [port, K7-2] KG18
+        q.wf(), q.looks_up(), q.peers.result_is(prem.map_values(|p: PeerId| peer_rank(p))), pq_ok(q, mq),
         query_view(q, mq) == mq, mq2 == (spec::Query { step: mq.step + 1, ..mq }),
         crate::ports::kad::view::key_of_kb(q.spec_target()) == crate::protocol::Kademlia::lookup_defs::target_key(mq),
         q.spec_num_results() == c.replication,
     ensures
         forall|p: PeerId| #[trigger] prem.to_set().contains(p) ==> match mq2.kind {
-            spec::QueryKind::Put { record, .. } =>
-                crate::protocol::Kademlia::lookup_defs::among_closest(mq2.cands, c.replication, record.key, peer_rank(p)),
+            spec::QueryKind::Put { record, .. } => put_target(mq2, c.replication, record.key, peer_rank(p)),
             _ => true,
         },
 {
     let rs = prem.map_values(|p: PeerId| peer_rank(p));
-    q.lemma_peers_result(rs);
+    q.lemma_cands_lookup();
+    if q.is_disjoint() { q.lemma_paths_result(rs); } else { q.lemma_peers_result(rs); }
     assert forall|p: PeerId| #[trigger] prem.to_set().contains(p) implies match mq2.kind {
-        spec::QueryKind::Put { record, .. } =>
-            crate::protocol::Kademlia::lookup_defs::among_closest(mq2.cands, c.replication, record.key, peer_rank(p)),
+        spec::QueryKind::Put { record, .. } => put_target(mq2, c.replication, record.key, peer_rank(p)),
         _ => true,
     } by {
         let i = choose|i: int| 0 <= i < prem.len() && prem[i] == p;
         assert(rs[i] == peer_rank(p));
         assert(rs.to_set().contains(peer_rank(p)));
         if let spec::QueryKind::Put { record, .. } = mq2.kind {
-            lemma_result_among(mq.cands, c.replication, record.key, rs.to_set(), peer_rank(p));
+            if q.is_disjoint() {
+                // [port, K7-2] in one path's result (the code publishes to the union of the paths' results)
+                let j = choose|j: int| 0 <= j < q.npaths() && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] q.path_cands(j), q.spec_num_results(),
+                    crate::ports::kad::view::key_of_kb(q.spec_target()), peer_rank(p));
+                assert(mq2.paths[j].cands == q.path_cands(j));
+            } else {
+                lemma_result_among(mq.cands, c.replication, record.key, rs.to_set(), peer_rank(p));
+            }
         }
+    }
+}
+
+/// [port, K7-2] A pool query after a `next` that contacted no peer for it, read with its ghost record: the spec's query
+/// moved (`query_moved`: candidates timed out; with disjoint paths, the paths' moves over the unchanged union view).
+pub(crate) proof fn lemma_view_moved(pq0: Query, pq1: Query, mq: spec::Query)
+    requires pq_ok(pq0, mq), crate::ports::kad::query::stepped(pq0, pq1),
+    ensures crate::ports::kad::query_log::query_moved(query_view(pq0, mq), query_view(pq1, mq)),
+{
+    let v0 = query_view(pq0, mq);
+    let v1 = query_view(pq1, mq);
+    pq0.lemma_cands_lookup();
+    pq1.lemma_cands_lookup();
+    if !pq0.looks_up() {
+        // a publication: nothing the spec sees changes (its record may keep its lookup's paths)
+        assert(v1 == v0);
+        crate::ports::kad::query_log::lemma_query_moved_refl(v0);
+    } else if pq0.is_disjoint() {
+        assert(crate::protocol::Kademlia::lookup_defs::is_disjoint(v0));
+        assert forall|i: int| 0 <= i < v0.paths.len() implies #[trigger] crate::ports::kad::query_log::path_moved(v0.cands, v0.paths[i], v1.paths[i]) by {
+            pq1.lemma_contact_path(None, i);
+            assert(crate::ports::kad::query::path_after(pq0, pq1, i, pq1.contact_path(None, i)));
+        }
+        assert(v1 == (spec::Query { paths: v1.paths, ..v0 }));
+    } else {
+        assert(!crate::protocol::Kademlia::lookup_defs::is_disjoint(v0));
     }
 }
 
@@ -961,17 +1098,23 @@ pub(crate) proof fn lemma_pool_advanced(p0: QueryPool, p1: QueryPool, meta: Map<
             p1.lemma_at_none(m);
         }
     }
+    assert forall|m: spec::QueryId| #[trigger] p1.at(m) is Some implies paths_ready(p1.at(m).unwrap()) by { // [port, K7-2]
+        let pq0 = p0.at(m).unwrap();
+        assert(p0.pool().contains_key(pq0.spec_id()));
+        lemma_paths_ready_after(pq0, p1.at(m).unwrap(), None);
+    }
     assert(query_inv(p1, meta, c));
     let v0 = queries_view(p0, meta);
     let v1 = queries_view(p1, meta);
     assert(v1.dom() =~= v0.dom());
-    assert forall|m: spec::QueryId| #[trigger] v1.contains_key(m) implies v1[m] == (spec::Query { cands: v1[m].cands, ..v0[m] })
-        && crate::ports::kad::query_log::timed_out(v0[m].cands, v1[m].cands) && (v1[m] != v0[m] ==> v0[m].active) by {
+    assert forall|m: spec::QueryId| #[trigger] v1.contains_key(m) implies crate::ports::kad::query_log::query_moved(v0[m], v1[m]) by {
         if let Some(pq0) = p0.at(m) {
             let pq1 = p1.pool()[pq0.spec_id()];
-            if !pq0.looks_up() {
-                assert(v1[m] == v0[m]);
-            }
+            assert(p1.at(m) == Some(pq1));
+            assert(p0.pool().contains_key(pq0.spec_id()));
+            lemma_view_moved(pq0, pq1, meta[m]);
+        } else {
+            crate::ports::kad::query_log::lemma_query_moved_refl(v0[m]);
         }
     }
 }
@@ -1019,16 +1162,31 @@ pub(crate) proof fn lemma_pool_removed(p0: QueryPool, p1: QueryPool, q: Query, m
         }
     }
     assert(p1.at(m) is None);
+    { // [port, K7-2] the removed query read with its frozen record
+        let pq0 = p0.pool()[rid];
+        lemma_paths_ready_after(pq0, q, None);
+        let mv = query_view(q, meta[m]);
+        assert(query_view(q, mv).paths =~= mv.paths);
+        assert(query_view(q, mv) == mv);
+    }
+    assert forall|m2: spec::QueryId| #[trigger] p1.at(m2) is Some implies paths_ready(p1.at(m2).unwrap()) by { // [port, K7-2]
+        let pq0 = p0.at(m2).unwrap();
+        assert(p0.pool().contains_key(pq0.spec_id()));
+        lemma_paths_ready_after(pq0, p1.at(m2).unwrap(), None);
+    }
     assert(query_inv(p1, meta2, c));
     let v0 = queries_view(p0, meta);
     let v1 = queries_view(p1, meta2);
     assert(v1.dom() =~= v0.dom());
-    assert forall|m2: spec::QueryId| #[trigger] v1.contains_key(m2) implies v1[m2] == (spec::Query { cands: v1[m2].cands, ..v0[m2] })
-        && crate::ports::kad::query_log::timed_out(v0[m2].cands, v1[m2].cands) && (v1[m2] != v0[m2] ==> v0[m2].active) by {
+    assert forall|m2: spec::QueryId| #[trigger] v1.contains_key(m2) implies crate::ports::kad::query_log::query_moved(v0[m2], v1[m2]) by {
         if m2 == m {
-            if !q.looks_up() { assert(v1[m2] == v0[m2]); }
+            lemma_view_moved(p0.pool()[rid], q, meta[m]);
         } else if let Some(pq0) = p0.at(m2) {
-            if !pq0.looks_up() { assert(v1[m2] == v0[m2]); }
+            assert(p1.at(m2) == Some(p1.pool()[pq0.spec_id()]));
+            assert(p0.pool().contains_key(pq0.spec_id()));
+            lemma_view_moved(pq0, p1.pool()[pq0.spec_id()], meta[m2]);
+        } else {
+            crate::ports::kad::query_log::lemma_query_moved_refl(v0[m2]);
         }
     }
 }
@@ -1038,12 +1196,38 @@ pub(crate) proof fn lemma_pool_removed(p0: QueryPool, p1: QueryPool, q: Query, m
 pub(crate) open spec fn before_contact(v1: Map<spec::QueryId, spec::Query>, m: spec::QueryId, peer: spec::PeerId, lookup: bool)
     -> Map<spec::QueryId, spec::Query>
 {
-    if lookup { v1.insert(m, spec::Query { cands: v1[m].cands.insert(peer, spec::Cand::NotContacted), ..v1[m] }) } else { v1 }
+    if lookup {
+        let qr = v1[m];
+        v1.insert(m, spec::Query { cands: qr.cands.insert(peer, spec::Cand::NotContacted),
+            // [port, K7-2] with disjoint paths, the contacting path has not contacted the peer, which has no owner
+            paths: if crate::protocol::Kademlia::lookup_defs::is_disjoint(qr) { qr.paths.update(qr.owner[peer] as int, spec::Path {
+                cands: qr.paths[qr.owner[peer] as int].cands.insert(peer, spec::Cand::NotContacted), ..qr.paths[qr.owner[peer] as int] }) }
+                else { qr.paths },
+            owner: if crate::protocol::Kademlia::lookup_defs::is_disjoint(qr) { qr.owner.remove(peer) } else { qr.owner },
+            ..qr })
+    } else { v1 }
+}
+
+/// [port, K7-2] A lookup after its request to `peer` went out: the candidate waited for (`SendRequest`); with disjoint
+/// paths, by the union view and by path `k`, which owns the peer (`SendPathRequest`).
+pub(crate) open spec fn sent_view(qr: spec::Query, peer: spec::PeerId, k: nat) -> spec::Query {
+    if crate::protocol::Kademlia::lookup_defs::is_disjoint(qr) {
+        spec::Query { cands: qr.cands.insert(peer, spec::Cand::Waiting),
+            paths: qr.paths.update(k as int, spec::Path { cands: qr.paths[k as int].cands.insert(peer, spec::Cand::Waiting), ..qr.paths[k as int] }),
+            owner: qr.owner.insert(peer, k), ..qr }
+    } else { crate::protocol::Kademlia::lookup_defs::contact(qr, peer) }
+}
+
+/// [port, K7-2] `SendPathRequest`'s guard on the query, the path and the peer (but its activity and lookup kind).
+pub(crate) open spec fn path_send_ok(qr: spec::Query, k: nat, peer: spec::PeerId) -> bool {
+    &&& k < qr.paths.len() && !qr.paths[k as int].done
+    &&& qr.paths[k as int].cands.contains_key(peer) && qr.paths[k as int].cands[peer] == spec::Cand::NotContacted
+    &&& qr.cands.contains_key(peer) && qr.cands[peer] == spec::Cand::NotContacted
 }
 
 /// [port, K3] The pool after `QueryPool::poll` handed out query `qid` (now `p1`'s, reading as `qv`) to contact `peer` and
-/// advanced the others: the invariant holds; before the contact, the spec's queries differ by timed-out candidates
-/// only; the contact gives the pool's view.
+/// advanced the others: the invariant holds; before the contact, the spec's queries moved (`queries_timed_out`); the
+/// contact gives the pool's view ([K7-2] with disjoint paths, by the path `k` that owns the peer, `SendPathRequest`).
 pub(crate) proof fn lemma_pool_contacted(p0: QueryPool, p1: QueryPool, qid: QueryId, qv: Query, peer: PeerId,
     meta: Map<spec::QueryId, spec::Query>, c: spec::Config)
     requires
@@ -1054,20 +1238,26 @@ pub(crate) proof fn lemma_pool_contacted(p0: QueryPool, p1: QueryPool, qid: Quer
             ==> crate::ports::kad::query::advanced(p0.pool()[id], p1.pool()[id]),
         crate::ports::kad::query::contacted(p0.pool()[qid], qv, peer),
         p1.pool()[qid].wf(), p1.pool()[qid].keeps(&qv), p1.pool()[qid].cands() == qv.cands(),
+        p1.pool()[qid].same_paths(&qv), // [port, K7-2]
         p1.pool()[qid].spec_finished() == qv.spec_finished()
             || (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
     ensures ({
         let m = qid.idx();
+        let rank = peer_rank(peer);
+        let k = qv.owner()[rank];
         let v1 = queries_view(p1, meta);
-        let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
+        let q2 = before_contact(v1, m, rank, qv.looks_up());
         &&& query_inv(p1, meta, c)
         &&& crate::ports::kad::query_log::queries_timed_out(queries_view(p0, meta), q2)
         &&& meta.contains_key(m) && p1.at(m) == Some(p1.pool()[qid]) && pq_ok(qv, meta[m])
-        &&& qv.looks_up() ==> q2[m].cands.contains_key(peer_rank(peer)) && q2[m].cands[peer_rank(peer)] == spec::Cand::NotContacted
-            && v1 == q2.insert(m, crate::protocol::Kademlia::lookup_defs::contact(q2[m], peer_rank(peer)))
+        &&& qv.looks_up() ==> q2[m].cands.contains_key(rank) && q2[m].cands[rank] == spec::Cand::NotContacted
+            && v1 == q2.insert(m, sent_view(q2[m], rank, k))
+        &&& qv.looks_up() ==> crate::protocol::Kademlia::lookup_defs::is_disjoint(q2[m]) == qv.is_disjoint() // [port, K7-2]
+        &&& qv.is_disjoint() ==> path_send_ok(q2[m], k, rank)
         &&& !qv.looks_up() ==> v1 == q2
         &&& q2.contains_key(m) && q2[m].kind == meta[m].kind && q2[m].step == meta[m].step && q2[m].active == meta[m].active
-        &&& publishes_among_closest(p0.pool()[qid], meta[m], c) && q2[m].cands == meta[m].cands || qv.looks_up()
+        &&& publishes_among_closest(p0.pool()[qid], meta[m], c) && q2[m].cands == meta[m].cands && q2[m].paths == meta[m].paths
+                || qv.looks_up()
     }),
 {
     reveal(query_inv);
@@ -1088,6 +1278,16 @@ pub(crate) proof fn lemma_pool_contacted(p0: QueryPool, p1: QueryPool, qid: Quer
             p1.lemma_at_none(m2);
         }
     }
+    assert forall|m2: spec::QueryId| #[trigger] p1.at(m2) is Some implies paths_ready(p1.at(m2).unwrap()) by { // [port, K7-2]
+        let pq0 = p0.at(m2).unwrap();
+        assert(p0.pool().contains_key(pq0.spec_id()));
+        if pq0.spec_id() == qid {
+            lemma_paths_ready_after(pq0, qv, Some(peer));
+            lemma_paths_ready_frame(qv, p1.pool()[qid]);
+        } else {
+            lemma_paths_ready_after(pq0, p1.at(m2).unwrap(), None);
+        }
+    }
     assert(query_inv(p1, meta, c));
     let v0 = queries_view(p0, meta);
     let v1 = queries_view(p1, meta);
@@ -1095,39 +1295,98 @@ pub(crate) proof fn lemma_pool_contacted(p0: QueryPool, p1: QueryPool, qid: Quer
     assert(q2.dom() =~= v0.dom());
     let pq0 = p0.pool()[qid];
     let pq1 = p1.pool()[qid];
+    let mq = meta[m];
     assert(p0.at(m) == Some(pq0) && p1.at(m) == Some(pq1));
-    assert(v0[m] == query_view(pq0, meta[m]) && v1[m] == query_view(pq1, meta[m]));
+    assert(v0[m] == query_view(pq0, mq) && v1[m] == query_view(pq1, mq));
     assert(pq1.spec_info() == pq0.spec_info() && pq1.looks_up() == pq0.looks_up() && qv.looks_up() == pq0.looks_up());
-    assert forall|m2: spec::QueryId| #[trigger] q2.contains_key(m2) implies q2[m2] == (spec::Query { cands: q2[m2].cands, ..v0[m2] })
-        && crate::ports::kad::query_log::timed_out(v0[m2].cands, q2[m2].cands) && (q2[m2] != v0[m2] ==> v0[m2].active) by {
-        if m2 == m {
-            if !qv.looks_up() { assert(q2[m2] == v0[m2]); }
-            else {
-                assert(q2[m].cands.dom() =~= v0[m].cands.dom());
-                assert forall|x: spec::PeerId| #[trigger] q2[m].cands.contains_key(x) implies q2[m].cands[x] == v0[m].cands[x]
-                    || (v0[m].cands[x] == spec::Cand::Waiting && q2[m].cands[x] == spec::Cand::Unresponsive) by {
-                    if x == rank { assert(q2[m].cands[x] == spec::Cand::NotContacted); }
-                    else { assert(q2[m].cands[x] == pq1.cands()[x]); }
+    assert(pq_ok(pq0, mq));
+    pq0.lemma_cands_lookup();
+    qv.lemma_cands_lookup();
+    pq1.lemma_cands_lookup();
+    let k = qv.owner()[rank];
+    lemma_paths_ready_after(pq0, qv, Some(peer)); // [port, K7-2]
+    assert(pq_ok(qv, mq));
+    // the contacted query, before and after the contact
+    if qv.is_disjoint() {
+        assert(crate::protocol::Kademlia::lookup_defs::is_disjoint(v0[m]) && crate::protocol::Kademlia::lookup_defs::is_disjoint(v1[m]));
+        assert(pq1.path_cands(k as int) == qv.path_cands(k as int));
+        assert(qv.path_cands(k as int)[rank] == spec::Cand::Waiting);
+        qv.lemma_contact_path(Some(peer), k as int);
+        assert(crate::ports::kad::query::path_after(pq0, qv, k as int, qv.contact_path(Some(peer), k as int)));
+        assert(qv.path_cands(k as int).contains_key(rank));
+        assert(v1[m].paths[k as int].cands == qv.path_cands(k as int));
+        assert(q2[m].paths[k as int].cands == qv.path_cands(k as int).insert(rank, spec::Cand::NotContacted));
+        assert(q2[m].cands =~= v0[m].cands) by {
+            assert(qv.cands() == pq0.cands().insert(rank, spec::Cand::Waiting));
+        }
+        assert(q2[m].owner =~= v0[m].owner) by {
+            assert(qv.owner() == pq0.owner().insert(rank, k));
+        }
+        assert forall|i: int| 0 <= i < v0[m].paths.len() implies #[trigger] crate::ports::kad::query_log::path_moved(v0[m].cands, v0[m].paths[i], q2[m].paths[i]) by {
+            qv.lemma_contact_path(Some(peer), i);
+            assert(crate::ports::kad::query::path_after(pq0, qv, i, qv.contact_path(Some(peer), i)));
+            assert(pq1.path_cands(i) == qv.path_cands(i) && pq1.path_done(i) == qv.path_done(i));
+            if i == k as int {
+                let oc = pq0.path_cands(i);
+                let nc = q2[m].paths[i].cands;
+                assert(nc.dom() =~= oc.dom());
+                assert forall|y: spec::PeerId| #[trigger] nc.contains_key(y) implies crate::ports::kad::query_log::step_cand(oc[y], nc[y],
+                    crate::ports::kad::query_log::ucontacted(pq0.cands(), y), pq0.cands()[y], None::<spec::PeerId> == Some(y)) by {
+                    if y != rank {
+                        assert(crate::ports::kad::query_log::step_cand(oc[y], qv.path_cands(i)[y], crate::ports::kad::query_log::ucontacted(pq0.cands(), y), pq0.cands()[y],
+                            Some(rank) == Some(y)));
+                    }
                 }
-                assert(q2[m] == (spec::Query { cands: q2[m].cands, ..v0[m] }));
-                assert(pq_ok(pq0, meta[m]));
-                assert(v0[m].active);
+                assert(!pq0.path_done(i));
             }
+        }
+        assert(q2[m] == (spec::Query { paths: q2[m].paths, ..v0[m] }));
+        assert(crate::ports::kad::query_log::query_moved(v0[m], q2[m]));
+        assert(v1[m] == sent_view(q2[m], rank, k)) by {
+            assert(v1[m].cands =~= q2[m].cands.insert(rank, spec::Cand::Waiting));
+            assert(v1[m].owner =~= q2[m].owner.insert(rank, k));
+            assert(v1[m].paths[k as int].cands =~= q2[m].paths[k as int].cands.insert(rank, spec::Cand::Waiting));
+            assert(v1[m].paths =~= q2[m].paths.update(k as int, spec::Path {
+                cands: q2[m].paths[k as int].cands.insert(rank, spec::Cand::Waiting), ..q2[m].paths[k as int] }));
+        }
+    } else if qv.looks_up() {
+        assert(!crate::protocol::Kademlia::lookup_defs::is_disjoint(v0[m]) && !crate::protocol::Kademlia::lookup_defs::is_disjoint(v1[m]));
+        assert(q2[m].cands.dom() =~= v0[m].cands.dom());
+        assert forall|x: spec::PeerId| #[trigger] q2[m].cands.contains_key(x) implies q2[m].cands[x] == v0[m].cands[x]
+            || (v0[m].cands[x] == spec::Cand::Waiting && q2[m].cands[x] == spec::Cand::Unresponsive) by {
+            if x == rank { assert(q2[m].cands[x] == spec::Cand::NotContacted); }
+            else { assert(q2[m].cands[x] == pq1.cands()[x]); }
+        }
+        assert(q2[m] == (spec::Query { cands: q2[m].cands, ..v0[m] }));
+        assert(v0[m].active);
+        assert(crate::ports::kad::query_log::query_moved(v0[m], q2[m]));
+        assert(v1[m] == sent_view(q2[m], rank, k)) by {
+            assert(v1[m].cands =~= q2[m].cands.insert(rank, spec::Cand::Waiting));
+        }
+    } else {
+        assert(q2[m] == v0[m]);
+        crate::ports::kad::query_log::lemma_query_moved_refl(v0[m]);
+    }
+    assert forall|m2: spec::QueryId| #[trigger] q2.contains_key(m2) implies crate::ports::kad::query_log::query_moved(v0[m2], q2[m2]) by {
+        if m2 == m {
         } else if let Some(pqa) = p0.at(m2) {
             p0.lemma_at_idx(m2);
             assert(pqa.spec_id().idx() == m2);
             assert(pqa.spec_id() != qid);
             assert(q2[m2] == v1[m2]);
-            if !pqa.looks_up() { assert(q2[m2] == v0[m2]); }
+            lemma_view_moved(pqa, p1.pool()[pqa.spec_id()], meta[m2]);
         } else {
             assert(q2[m2] == v1[m2]);
+            crate::ports::kad::query_log::lemma_query_moved_refl(v0[m2]);
         }
     }
     if qv.looks_up() {
-        assert(v1 =~= q2.insert(m, crate::protocol::Kademlia::lookup_defs::contact(q2[m], rank))) by {
-            assert(v1[m].cands =~= q2[m].cands.insert(rank, spec::Cand::Waiting));
-        }
+        assert(v1 =~= q2.insert(m, sent_view(q2[m], rank, k)));
     }
+    assert(qv.looks_up() ==> crate::protocol::Kademlia::lookup_defs::is_disjoint(q2[m]) == qv.is_disjoint());
+    assert(qv.is_disjoint() ==> path_send_ok(q2[m], k, rank));
+    assert(query_inv(p1, meta, c));
+    assert(crate::ports::kad::query_log::queries_timed_out(queries_view(p0, meta), q2));
 }
 
 /// [port, K3] The request the behaviour hands out for query `m` to `peer` is one the spec allows (`SendRequest`), and says
@@ -1136,12 +1395,12 @@ pub(crate) proof fn lemma_request_ok(c: spec::Config, t: nat, s1: snode::Node, m
     mq: spec::Query, qid: QueryId, ev: HandlerIn, t_enc: nat, ttl: Option<nat>, pq0: Query)
     requires
         s1.queries.contains_key(m), s1.queries[m].kind == mq.kind, s1.queries[m].active == mq.active,
-        s1.queries[m].step == mq.step, s1.queries[m].paths.len() == 0, // [K7-2]
+        s1.queries[m].step == mq.step,
         pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev), qid.idx() == m,
         !(qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
         qv.looks_up() ==> s1.queries[m].cands.contains_key(peer_rank(peer))
             && s1.queries[m].cands[peer_rank(peer)] == spec::Cand::NotContacted,
-        !qv.looks_up() ==> qv.members().contains(peer) && s1.queries[m].cands == mq.cands
+        !qv.looks_up() ==> qv.members().contains(peer) && s1.queries[m].cands == mq.cands && s1.queries[m].paths == mq.paths
             && pq0.members() == qv.members() && publishes_among_closest(pq0, mq, c) && !pq0.looks_up(),
         ttl == (if qv.looks_up() { None } else { match qv.spec_info() {
             QueryInfo::PutRecord { record, .. } => crate::ports::kad::transport::proto_ttl(record.expires, t_enc), _ => None } }),
@@ -1149,7 +1408,7 @@ pub(crate) proof fn lemma_request_ok(c: spec::Config, t: nat, s1: snode::Node, m
     ensures ({
         let (origin, hops) = match mq.kind { spec::QueryKind::Put { record, .. } =>
             if spec::live(record.expires, t) { (record.origin, record.hops) } else { (Some(t), 0nat) }, _ => (None, 0nat) };
-        &&& snode::send_request_ok(c, t, s1, m, peer_rank(peer), ttl)
+        &&& (!qv.looks_up() || s1.queries[m].paths.len() == 0) ==> snode::send_request_ok(c, t, s1, m, peer_rank(peer), ttl) // [port, K7-2] without paths
         &&& crate::ports::kad::transport::request_body(ev, t_enc, origin, hops) == Some(snode::request_for(s1, m, peer_rank(peer), ttl, c, t).1)
     }),
 {
@@ -1160,8 +1419,7 @@ pub(crate) proof fn lemma_request_ok(c: spec::Config, t: nat, s1: snode::Node, m
                 crate::ports::kad::transport::lemma_proto_ttl_le(cr.expires, t, t_enc);
                 crate::ports::kad::transport::axiom_encoded_with_lifetime(cr.expires, t_enc); // KG25 (KAD-05)
             }
-            assert(match targets { Some(tg) => tg.contains(rank), None => crate::protocol::Kademlia::lookup_defs::among_closest(
-                s1.queries[m].cands, c.replication, record.key, rank) }); // the peer is a target
+            assert(match targets { Some(tg) => tg.contains(rank), None => put_target(s1.queries[m], c.replication, record.key, rank) }); // the peer is a target
             assert(snode::publishes(c, record, ttl, t)); // a faithful encoding (a record past its deadline: failure-log #22)
         }
     }
@@ -1188,10 +1446,11 @@ pub(crate) proof fn lemma_announce_ok(s1: snode::Node, kv: spec::Key, qv: Query,
     }
 }
 
-/// [port, K3] The send `poll` logs after the timeouts (the log `l1`): `SendRequest`, or `SendAddProvider` for a provider
-/// publication's announcement; the log, the pending and issued requests and the next request number it leaves.
+/// [port, K3] The send `poll` logs after the timeouts (the log `l1`): `SendRequest` ([K7-2] `SendPathRequest` from path `k`
+/// for a lookup with disjoint paths), or `SendAddProvider` for a provider publication's announcement; the log, the
+/// pending and issued requests and the next request number it leaves.
 pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<gl::Entry>, t: nat, m: spec::QueryId, peer: PeerId,
-    qv: Query, mq: spec::Query, qid: QueryId, ev: HandlerIn, now: Instant, pq0: Query, me: PeerId)
+    qv: Query, mq: spec::Query, qid: QueryId, ev: HandlerIn, now: Instant, pq0: Query, me: PeerId, k: nat)
     -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<nat, spec::Request>, nat))
     requires
         gl::log_inv(c, id, l1), gl::fully_closed(l1),
@@ -1199,11 +1458,13 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
         id == peer_rank(me), qid.idx() == m, gl::replay(id, l1).id == id,
         gl::replay(id, l1).queries.contains_key(m), gl::replay(id, l1).queries[m].kind == mq.kind,
         gl::replay(id, l1).queries[m].active == mq.active, gl::replay(id, l1).queries[m].step == mq.step,
-        gl::replay(id, l1).queries[m].paths.len() == 0, // [port, K7-2]
+        qv.looks_up() ==> crate::protocol::Kademlia::lookup_defs::is_disjoint(gl::replay(id, l1).queries[m]) == qv.is_disjoint(), // [port, K7-2]
+        qv.is_disjoint() ==> path_send_ok(gl::replay(id, l1).queries[m], k, peer_rank(peer)),
         pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev),
         qv.looks_up() ==> gl::replay(id, l1).queries[m].cands.contains_key(peer_rank(peer))
             && gl::replay(id, l1).queries[m].cands[peer_rank(peer)] == spec::Cand::NotContacted,
         !qv.looks_up() ==> qv.members().contains(peer) && gl::replay(id, l1).queries[m].cands == mq.cands
+            && gl::replay(id, l1).queries[m].paths == mq.paths
             && pq0.members() == qv.members() && publishes_among_closest(pq0, mq, c) && !pq0.looks_up(),
         match qv.spec_info() { QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } => provider_id == me,
             _ => true },
@@ -1213,7 +1474,7 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
         let s1 = gl::replay(id, l1);
         &&& gl::log_inv(c, id, r.0) && gl::fully_closed(r.0)
         &&& gl::replay(id, r.0) == (snode::Node {
-                queries: if qv.looks_up() { s1.queries.insert(m, crate::protocol::Kademlia::lookup_defs::contact(s1.queries[m], peer_rank(peer))) }
+                queries: if qv.looks_up() { s1.queries.insert(m, sent_view(s1.queries[m], peer_rank(peer), k)) }
                     else { s1.queries },
                 pending: r.1, issued: r.2, next_seq: r.3, ..s1 })
         // [port, K3-5] the request it issues, if any: to `peer`, for `m`; a PUT_VALUE request only for a publication
@@ -1222,6 +1483,7 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
 {
     let s1 = gl::replay(id, l1);
     let rank = peer_rank(peer);
+    qv.lemma_cands_lookup();
     crate::ports::kad::transport::axiom_encoded_after(s1.next_seq, now);
     let t_enc = crate::ports::kad::transport::encoded_at(s1.next_seq);
     if qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. } {
@@ -1231,6 +1493,15 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
         crate::ports::kad::query_log::lemma_send_add_provider_log(c, id, l1, rank, kv, addrs, t);
         assert(!qv.looks_up());
         (crate::ports::kad::query_log::send_add_provider_log(id, l1, rank, kv, addrs, t), s1.pending, s1.issued, s1.next_seq + 1)
+    } else if qv.is_disjoint() {
+        // [port, K7-2] a lookup with disjoint paths: path `k` contacts the peer (`SendPathRequest`); the request is a
+        // lookup's (`request_for`, no lifetime)
+        lemma_request_ok(c, t, s1, m, peer, qv, mq, qid, ev, t_enc, None, pq0);
+        assert(crate::protocol::Kademlia::lookup_defs::is_lookup(s1.queries[m]) == qv.looks_up());
+        crate::ports::kad::query_log::lemma_send_path_request_log(c, id, l1, m, k, rank, t);
+        let s2 = crate::ports::kad::query_log::after_path_send(c, s1, m, k, rank, t);
+        assert(s2.queries == s1.queries.insert(m, sent_view(s1.queries[m], rank, k)));
+        (crate::ports::kad::query_log::send_path_request_log(c, id, l1, m, k, rank, t), s2.pending, s2.issued, s2.next_seq)
     } else {
         let ttl: Option<nat> = if qv.looks_up() { None } else {
             match qv.spec_info() { QueryInfo::PutRecord { record, .. } => crate::ports::kad::transport::proto_ttl(record.expires, t_enc), _ => None } };
@@ -1531,6 +1802,141 @@ pub(crate) open spec fn learn_set(c: Map<spec::PeerId, spec::Cand>, src: spec::P
         else if c.contains_key(x) { c[x] } else { spec::Cand::NotContacted })
 }
 
+/// [port, K7-2] A disjoint lookup's paths after a reply from `src` reporting the peers `cs` (`on_success`; the spec's
+/// `learn_paths`): when the union view waited for `src` (`aw`), the owner's path, which has not finished, learns the
+/// reply and every other path waiting for `src` learns it answered; otherwise the paths stay.
+pub(crate) open spec fn paths_learnt(q0: Query, q1: Query, src: spec::PeerId, cs: Set<spec::PeerId>, aw: bool) -> bool {
+    &&& q1.npaths() == q0.npaths() && q1.owner() == q0.owner()
+    &&& aw && q0.is_disjoint() ==> q0.owner().contains_key(src) && q0.owner()[src] < q0.npaths()
+            && !q0.path_done(q0.owner()[src] as int)
+    &&& learnt_each(q0, q1, src, cs, aw)
+}
+
+/// [port, K7-2] Each path of `paths_learnt`.
+pub(crate) open spec fn learnt_each(q0: Query, q1: Query, src: spec::PeerId, cs: Set<spec::PeerId>, aw: bool) -> bool {
+    forall|i: int| 0 <= i < q1.npaths() ==> #[trigger] learnt_at(q0, q1, src, cs, aw, i)
+}
+
+/// [port, K7-2] Path `i` of `paths_learnt`.
+pub(crate) open spec fn learnt_at(q0: Query, q1: Query, src: spec::PeerId, cs: Set<spec::PeerId>, aw: bool, i: int) -> bool {
+    &&& q1.path_done(i) == q0.path_done(i)
+    &&& q1.path_cands(i) == (if !aw { q0.path_cands(i) }
+            else if i == q0.owner()[src] as int { learn_set(q0.path_cands(i), src, cs) }
+            else { crate::ports::kad::query::cands_outcome(q0.path_cands(i), q0.path_done(i), src, spec::Cand::Succeeded) })
+}
+
+/// [port, K7-2] A disjoint lookup's paths after the request to `src` failed (`on_failure`; the spec's `outcome_paths`):
+/// when the union view changed (it waited for `src`), every path waiting for `src` fails it; otherwise the paths stay.
+pub(crate) open spec fn paths_failed(q0: Query, q1: Query, src: spec::PeerId) -> bool {
+    &&& q1.npaths() == q0.npaths() && q1.owner() == q0.owner()
+    &&& crate::ports::kad::query::failure_paths(q0, q1, src)
+}
+
+/// [port, K7-2] After a reply, the finished paths are as they were (the owner's path, which learns, has not finished).
+pub(crate) proof fn lemma_learnt_frame(q0: Query, q1: Query, src: spec::PeerId, cs: Set<spec::PeerId>, aw: bool)
+    requires paths_learnt(q0, q1, src, cs, aw),
+    ensures
+        done_kept(q0, q1),
+        !aw ==> q1.npaths() == q0.npaths() && q1.owner() == q0.owner()
+            && forall|i: int| #![trigger q1.path_cands(i)] #![trigger q1.path_done(i)] 0 <= i < q1.npaths()
+                ==> q1.path_cands(i) == q0.path_cands(i) && q1.path_done(i) == q0.path_done(i),
+{
+    q0.lemma_cands_lookup();
+    assert forall|i: int| 0 <= i < q1.npaths() implies #[trigger] kept_at(q0, q1, i) by {
+        assert(learnt_at(q0, q1, src, cs, aw, i));
+        if aw && q0.path_done(i) && q0.is_disjoint() {
+            assert(i != q0.owner()[src] as int);
+            assert(crate::ports::kad::query::cands_outcome(q0.path_cands(i), true, src, spec::Cand::Succeeded) == q0.path_cands(i));
+        }
+    }
+    if !aw {
+        assert forall|i: int| #![trigger q1.path_cands(i)] #![trigger q1.path_done(i)] 0 <= i < q1.npaths()
+            implies q1.path_cands(i) == q0.path_cands(i) && q1.path_done(i) == q0.path_done(i) by {
+            assert(learnt_at(q0, q1, src, cs, aw, i));
+        }
+    }
+}
+
+/// [port, K7-2] `on_failure`'s contract on the paths is `paths_failed`.
+pub(crate) proof fn lemma_failure_paths(q0: Query, q1: Query, src: spec::PeerId)
+    requires
+        q1.owner() == q0.owner(), q1.npaths() == q0.npaths(), crate::ports::kad::query::failure_paths(q0, q1, src),
+    ensures paths_failed(q0, q1, src),
+{
+}
+
+/// [port, K7-2] `paths_learnt` reads the queries through their iterators (and `aw` through the union view).
+pub(crate) proof fn lemma_learnt_transfer(q0: Query, q0b: Query, q1: Query, q1b: Query, src: spec::PeerId,
+    cs: Set<spec::PeerId>, aw: bool)
+    requires
+        q0b.peers.peer_iter == q0.peers.peer_iter, q1b.peers.peer_iter == q1.peers.peer_iter,
+        paths_learnt(q0, q1, src, cs, aw),
+    ensures paths_learnt(q0b, q1b, src, cs, aw),
+{
+    assert forall|i: int| 0 <= i < q1b.npaths() implies #[trigger] learnt_at(q0b, q1b, src, cs, aw, i) by {
+        assert(learnt_at(q0, q1, src, cs, aw, i));
+    }
+}
+
+/// [port, K7-2] `on_success`'s contract on the paths is `paths_learnt` (`cl` the reported peers, learnt as the set `cs`).
+pub(crate) proof fn lemma_success_paths(q0: Query, q1: Query, src: spec::PeerId, cl: Seq<spec::PeerId>, cs: Set<spec::PeerId>)
+    requires
+        q1.owner() == q0.owner(), q1.npaths() == q0.npaths(),
+        q0.is_disjoint() && q1.cands() != q0.cands() ==> q0.owner().contains_key(src) && q0.owner()[src] < q0.npaths()
+            && !q0.path_done(q0.owner()[src] as int),
+        crate::ports::kad::query::success_paths(q0, q1, src, cl),
+        forall|c: Map<spec::PeerId, spec::Cand>| #[trigger] crate::ports::kad::query::learn_cands(c, src, cl) == learn_set(c, src, cs),
+        (q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(src)
+            && (q0.cands()[src] == spec::Cand::Waiting || q0.cands()[src] == spec::Cand::Unresponsive))
+            ==> q1.cands() == learn_set(q0.cands(), src, cs),
+        !(q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(src)
+            && (q0.cands()[src] == spec::Cand::Waiting || q0.cands()[src] == spec::Cand::Unresponsive))
+            ==> q1.cands() == q0.cands(),
+    ensures paths_learnt(q0, q1, src, cs, q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(src)
+        && (q0.cands()[src] == spec::Cand::Waiting || q0.cands()[src] == spec::Cand::Unresponsive)),
+{
+    let aw = q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(src)
+        && (q0.cands()[src] == spec::Cand::Waiting || q0.cands()[src] == spec::Cand::Unresponsive);
+    if aw {
+        assert(learn_set(q0.cands(), src, cs).contains_key(src));
+        assert(q1.cands()[src] == spec::Cand::Succeeded);
+        assert(q1.cands() != q0.cands());
+    }
+    assert forall|i: int| 0 <= i < q1.npaths() implies #[trigger] learnt_at(q0, q1, src, cs, aw, i) by {
+        assert(q1.path_done(i) == q0.path_done(i));
+        if aw && i == q0.owner()[src] as int {
+            assert(crate::ports::kad::query::learn_cands(q0.path_cands(i), src, cl) == learn_set(q0.path_cands(i), src, cs));
+        }
+    }
+    assert(learnt_each(q0, q1, src, cs, aw));
+}
+
+/// [port, K7-2] After a failure, the finished paths are as they were.
+pub(crate) proof fn lemma_failed_frame(q0: Query, q1: Query, src: spec::PeerId)
+    requires paths_failed(q0, q1, src),
+    ensures done_kept(q0, q1),
+{
+    assert forall|i: int| 0 <= i < q1.npaths() implies #[trigger] kept_at(q0, q1, i) by {
+        assert(q1.path_done(i) == q0.path_done(i));
+        assert(q1.path_cands(i) == (if q1.cands() == q0.cands() { q0.path_cands(i) } else {
+            crate::ports::kad::query::cands_outcome(q0.path_cands(i), q0.path_done(i), src, spec::Cand::Failed) }));
+        if q0.path_done(i) && q1.cands() != q0.cands() {
+            assert(crate::ports::kad::query::cands_outcome(q0.path_cands(i), q0.path_done(i), src, spec::Cand::Failed) == q0.path_cands(i));
+        }
+    }
+}
+
+/// [port, K7-2] After a failure that left the union view as it was, the paths are as they were.
+pub(crate) proof fn lemma_failed_same(q0: Query, q1: Query, src: spec::PeerId)
+    requires paths_failed(q0, q1, src), q1.cands() == q0.cands(), q1.is_disjoint() == q0.is_disjoint(),
+    ensures q1.same_paths(&q0),
+{
+    assert forall|i: int| #![trigger q1.path_cands(i)] #![trigger q1.path_done(i)] 0 <= i < q1.npaths()
+        implies q1.path_cands(i) == q0.path_cands(i) && q1.path_done(i) == q0.path_done(i) by {
+        assert(q1.path_done(i) == q0.path_done(i));
+    }
+}
+
 /// [port, K3-5] The peers `discovered_k3` collected are the reported ones, and learning from them is `learn_set`.
 pub(crate) proof fn lemma_reported(peers: Seq<&KadPeer>, me: PeerId, cl: Seq<spec::PeerId>)
     requires
@@ -1581,7 +1987,7 @@ pub(crate) proof fn lemma_pq_ok_info(q0: Query, q1: Query, mq: spec::Query, a: s
     requires
         pq_ok(q0, mq), q0.looks_up(), !q0.spec_finished(),
         q1.looks_up() == q0.looks_up(), q1.members() == q0.members(), q1.spec_target() == q0.spec_target(),
-        q1.is_disjoint() == q0.is_disjoint(), // [port, K7-2]
+        q1.is_disjoint() == q0.is_disjoint(), q1.npaths() == q0.npaths(), paths_ready(q1), // [port, K7-2]
         q1.spec_num_results() == q0.spec_num_results(), q1.spec_finished() == q0.spec_finished(),
         info_ok(q0.spec_info(), q1.spec_info()),
         a.kind == mq.kind, a.required == mq.required, a.active == mq.active, a.step == mq.step,
@@ -1654,6 +2060,7 @@ pub(crate) proof fn lemma_pool_updated(p0: QueryPool, p1: QueryPool, qid: QueryI
         p1.spec_config() == p0.spec_config(), p1.spec_next_id() == p0.spec_next_id(),
         p1.pool()[qid].wf(), p1.pool()[qid].keeps(&p0.pool()[qid]),
         p1.pool()[qid].spec_finished() == p0.pool()[qid].spec_finished(),
+        paths_ready(p1.pool()[qid]), // [port, K7-2]
     ensures
         query_inv(p1, meta, c), p1.wf(),
         meta.contains_key(qid.idx()), pq_ok(p0.pool()[qid], meta[qid.idx()]),
@@ -1746,21 +2153,11 @@ pub(crate) proof fn lemma_refile(pool: QueryPool, p0: QueryPool, id: QueryId, me
     }
 }
 
-/// [port, K7-2] No spec query of the view has disjoint paths (KG18).
-pub(crate) proof fn lemma_view_no_paths(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config)
-    requires query_inv(pool, meta, c),
-    ensures forall|m: spec::QueryId| #[trigger] queries_view(pool, meta).contains_key(m)
-        ==> queries_view(pool, meta)[m].paths.len() == 0,
-{
-    reveal(query_inv);
-}
-
 /// [port, K3] A ghost record changed while the pool does not hold the query: the invariant holds and the spec's queries
 /// change accordingly.
 pub(crate) proof fn lemma_meta_update(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, m: spec::QueryId,
     nq: spec::Query, c: spec::Config)
     requires query_inv(pool, meta, c), pool.at(m) is None, meta.contains_key(m),
-        nq.paths == meta[m].paths, // [port, K7-2] (no paths: `query_inv`)
     ensures
         query_inv(pool, meta.insert(m, nq), c),
         queries_view(pool, meta.insert(m, nq)) == queries_view(pool, meta).insert(m, nq),
@@ -1877,6 +2274,60 @@ pub(crate) proof fn lemma_seeds_in_table(kb: KBucketsTable<kbucket::Key<PeerId>,
     }
 }
 
+/// [port, K7-2] A query as it starts for the pool query `pq`: `f`, split into `pq`'s paths if it has disjoint ones.
+pub(crate) open spec fn start_of(f: spec::Query, pq: Query) -> spec::Query {
+    if pq.is_disjoint() { crate::ports::kad::query_log::split_query(f, pq.npaths()) } else { f }
+}
+
+/// [port, K7-2] A new lookup's paths: at least one, no owner, each with the lookup's candidates, none finished.
+pub(crate) open spec fn fresh_paths(pq: Query) -> bool {
+    pq.is_disjoint() ==> pq.npaths() >= 1 && pq.owner() == Map::<spec::PeerId, nat>::empty()
+        && forall|i: int| 0 <= i < pq.npaths() ==> #[trigger] pq.path_cands(i) == pq.cands() && !pq.path_done(i)
+}
+
+/// [port, K7-2] `fresh_paths` from the pool's contract for a new lookup.
+pub(crate) proof fn lemma_fresh_paths(pq: Query)
+    requires
+        pq.is_disjoint() ==> pq.npaths() >= 1 && pq.owner() == Map::<spec::PeerId, nat>::empty()
+            && forall|i: int| 0 <= i < pq.npaths() ==> #[trigger] pq.path_cands(i) == pq.cands() && !pq.path_done(i),
+    ensures fresh_paths(pq),
+{
+    if pq.is_disjoint() {
+        assert forall|i: int| 0 <= i < pq.npaths() implies #[trigger] pq.path_cands(i) == pq.cands() && !pq.path_done(i) by {}
+    }
+}
+
+/// [port, K7-2] A seeded new lookup, read with its ghost record (`f` started, split if `pq` has paths, seeded with
+/// `seeds`): the view's paths and owners are the record's.
+pub(crate) proof fn lemma_fresh_view(pq: Query, f: spec::Query, seeds: Seq<spec::PeerId>)
+    requires
+        fresh_paths(pq), f.paths.len() == 0, f.owner == Map::<spec::PeerId, nat>::empty(),
+        f.cands == Map::<spec::PeerId, spec::Cand>::empty(), f.referrer == Map::<spec::PeerId, Option<spec::PeerId>>::empty(),
+        seeds.no_duplicates(),
+        pq.looks_up() ==> pq.cands() == crate::ports::kad::query_log::seeded_all(start_of(f, pq), seeds).cands,
+    ensures ({
+        let mq = crate::ports::kad::query_log::seeded_all(start_of(f, pq), seeds);
+        &&& query_view(pq, mq).paths == mq.paths && query_view(pq, mq).owner == mq.owner
+        &&& mq.paths.len() == pq.npaths() && mq == (spec::Query { cands: mq.cands, referrer: mq.referrer, paths: mq.paths,
+                ..start_of(f, pq) })
+    }),
+{
+    let st = start_of(f, pq);
+    let mq = crate::ports::kad::query_log::seeded_all(st, seeds);
+    pq.lemma_cands_lookup();
+    crate::ports::kad::query_log::lemma_seeded_all(st, seeds, arbitrary());
+    if pq.is_disjoint() {
+        crate::ports::kad::query_log::lemma_split_fresh(f, pq.npaths());
+        crate::ports::kad::query_log::lemma_seeded_fresh(st, seeds);
+        assert(query_view(pq, mq).paths =~= mq.paths) by {
+            assert forall|i: int| 0 <= i < mq.paths.len() implies #[trigger] query_view(pq, mq).paths[i] == mq.paths[i] by {
+                assert(mq.paths[i] == (spec::Path { cands: mq.cands, referrer: mq.referrer, done: false }));
+                assert(pq.path_cands(i) == pq.cands());
+            }
+        }
+    }
+}
+
 /// [port, K3] A query just filed under the next identifier: the invariant holds with its ghost record `mq` (the
 /// seeded fresh query), and the spec's queries gain it.
 pub(crate) proof fn lemma_new_query_view(pool: QueryPool, p0: QueryPool, r: QueryId, meta0: Map<spec::QueryId, spec::Query>,
@@ -1892,20 +2343,22 @@ pub(crate) proof fn lemma_new_query_view(pool: QueryPool, p0: QueryPool, r: Quer
         pool.pool()[r].looks_up() ==> (forall|x: spec::PeerId| #[trigger] pool.pool()[r].cands().contains_key(x)
             ==> pool.pool()[r].cands()[x] == spec::Cand::NotContacted),
         !pool.pool()[r].looks_up() ==> seeds.len() == 0,
-        pq_ok(pool.pool()[r], crate::ports::kad::query_log::fresh_query(kind, required)),
+        pq_ok(pool.pool()[r], start_of(crate::ports::kad::query_log::fresh_query(kind, required), pool.pool()[r])), // [port, K7-2] split if disjoint
+        fresh_paths(pool.pool()[r]), seeds.no_duplicates(),
         !pool.pool()[r].spec_finished(),
         pool.pool()[r].looks_up() || !(kind matches spec::QueryKind::Put { targets: None, .. }),
         pool.pool()[r].looks_up() && !(pool.pool()[r].spec_info() is GetClosestPeers)
             ==> pool.pool()[r].spec_num_results() == c.replication,
     ensures ({
-        let mq = crate::ports::kad::query_log::seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds);
+        let mq = crate::ports::kad::query_log::seeded_all(start_of(crate::ports::kad::query_log::fresh_query(kind, required), pool.pool()[r]), seeds);
         &&& query_inv(pool, meta0.insert(r.idx(), mq), c)
         &&& queries_view(pool, meta0.insert(r.idx(), mq)) == queries_view(p0, meta0).insert(r.idx(), mq)
     }),
 {
     reveal(query_inv);
     let q = r.idx();
-    let f = crate::ports::kad::query_log::fresh_query(kind, required);
+    let f0 = crate::ports::kad::query_log::fresh_query(kind, required);
+    let f = start_of(f0, pool.pool()[r]);
     let mq = crate::ports::kad::query_log::seeded_all(f, seeds);
     let meta = meta0.insert(q, mq);
     pool.lemma_at(r);
@@ -1915,27 +2368,27 @@ pub(crate) proof fn lemma_new_query_view(pool: QueryPool, p0: QueryPool, r: Quer
     }
     crate::ports::kad::query_log::lemma_seeded_all(f, seeds, 0);
     assert(!meta0.contains_key(q));
-    assert(query_inv(pool, meta, c));
-    assert(query_view(pool.pool()[r], mq) == mq) by {
+    if pool.pool()[r].looks_up() {
         assert forall|x: spec::PeerId| #[trigger] mq.cands.contains_key(x) <==> seeds.contains(x) by {
             crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
         }
-        if pool.pool()[r].looks_up() {
-            assert forall|x: spec::PeerId| #[trigger] mq.cands.contains_key(x) implies mq.cands[x] == spec::Cand::NotContacted by {
-                crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
-            }
-            let pc = pool.pool()[r].cands();
-            assert forall|x: spec::PeerId| #[trigger] pc.contains_key(x) <==> mq.cands.contains_key(x) by {
-                crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
-            }
-            assert forall|x: spec::PeerId| #[trigger] pc.contains_key(x) implies pc[x] == mq.cands[x] by {
-                crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
-            }
-            assert(pc =~= mq.cands);
-        } else {
-            assert(seeds =~= Seq::<spec::PeerId>::empty());
+        assert forall|x: spec::PeerId| #[trigger] mq.cands.contains_key(x) implies mq.cands[x] == spec::Cand::NotContacted by {
+            crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
         }
+        let pc = pool.pool()[r].cands();
+        assert forall|x: spec::PeerId| #[trigger] pc.contains_key(x) <==> mq.cands.contains_key(x) by {
+            crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
+        }
+        assert forall|x: spec::PeerId| #[trigger] pc.contains_key(x) implies pc[x] == mq.cands[x] by {
+            crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
+        }
+        assert(pc =~= mq.cands);
+    } else {
+        assert(seeds =~= Seq::<spec::PeerId>::empty());
     }
+    lemma_fresh_view(pool.pool()[r], f0, seeds); // [port, K7-2]
+    assert(query_view(pool.pool()[r], mq) == mq);
+    assert(query_inv(pool, meta, c));
     assert(queries_view(pool, meta) =~= queries_view(p0, meta0).insert(q, mq)) by {
         assert forall|m: spec::QueryId| #[trigger] queries_view(pool, meta).contains_key(m)
             implies queries_view(pool, meta)[m] == queries_view(p0, meta0).insert(q, mq)[m] by {
@@ -1957,17 +2410,19 @@ pub(crate) proof fn lemma_continue_view(pool: QueryPool, p0: QueryPool, r: Query
         pool.pool()[r].spec_info() is Bootstrap, pool.pool()[r].looks_up(), !pool.pool()[r].spec_finished(),
         forall|x: spec::PeerId| #[trigger] pool.pool()[r].cands().contains_key(x) <==> seeds.contains(x),
         forall|x: spec::PeerId| #[trigger] pool.pool()[r].cands().contains_key(x) ==> pool.pool()[r].cands()[x] == spec::Cand::NotContacted,
-        pq_ok(pool.pool()[r], crate::ports::kad::query_log::continued_query(meta0[r.idx()], key)),
+        pq_ok(pool.pool()[r], start_of(crate::ports::kad::query_log::continued_query(meta0[r.idx()], key), pool.pool()[r])), // [port, K7-2]
+        fresh_paths(pool.pool()[r]), seeds.no_duplicates(),
         pool.pool()[r].spec_num_results() == c.replication,
     ensures ({
-        let mq = crate::ports::kad::query_log::seeded_all(crate::ports::kad::query_log::continued_query(meta0[r.idx()], key), seeds);
+        let mq = crate::ports::kad::query_log::seeded_all(start_of(crate::ports::kad::query_log::continued_query(meta0[r.idx()], key), pool.pool()[r]), seeds);
         &&& query_inv(pool, meta0.insert(r.idx(), mq), c)
         &&& queries_view(pool, meta0.insert(r.idx(), mq)) == queries_view(p0, meta0).insert(r.idx(), mq)
     }),
 {
     reveal(query_inv);
     let q = r.idx();
-    let f = crate::ports::kad::query_log::continued_query(meta0[q], key);
+    let f0 = crate::ports::kad::query_log::continued_query(meta0[q], key);
+    let f = start_of(f0, pool.pool()[r]);
     let mq = crate::ports::kad::query_log::seeded_all(f, seeds);
     let meta = meta0.insert(q, mq);
     pool.lemma_at(r);
@@ -1976,8 +2431,7 @@ pub(crate) proof fn lemma_continue_view(pool: QueryPool, p0: QueryPool, r: Query
         pool.lemma_at_insert(&p0, r, m);
     }
     crate::ports::kad::query_log::lemma_seeded_all(f, seeds, 0);
-    assert(query_inv(pool, meta, c));
-    assert(query_view(pool.pool()[r], mq) == mq) by {
+    assert(pool.pool()[r].cands() == mq.cands) by {
         assert forall|x: spec::PeerId| #[trigger] mq.cands.contains_key(x) <==> seeds.contains(x) by {
             crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
         }
@@ -1993,6 +2447,9 @@ pub(crate) proof fn lemma_continue_view(pool: QueryPool, p0: QueryPool, r: Query
         }
         assert(pc =~= mq.cands);
     }
+    lemma_fresh_view(pool.pool()[r], f0, seeds); // [port, K7-2]
+    assert(query_view(pool.pool()[r], mq) == mq);
+    assert(query_inv(pool, meta, c));
     assert(queries_view(pool, meta) =~= queries_view(p0, meta0).insert(q, mq)) by {
         assert forall|m: spec::QueryId| #[trigger] queries_view(pool, meta).contains_key(m)
             implies queries_view(pool, meta)[m] == queries_view(p0, meta0).insert(q, mq)[m] by {
@@ -2339,8 +2796,6 @@ impl Config {
     /// as "never expires" (KAD-06, failure-log #4).
     pub closed spec fn kg13(&self) -> bool { self.record_ttl is Some }
 
-    /// [port, K3, KG18] The gate excludes disjoint query paths (roadmap K7).
-    pub closed spec fn kg18(&self) -> bool { !self.query_config.disjoint_query_paths }
 
     /// [port, K3, KG16] The gate fixes the replication factor at `K_VALUE` (20): the closer-peers replies have
     /// `K_VALUE` entries whatever the configured factor, contrary to `find_closest_local_peers`' documentation
@@ -2652,7 +3107,6 @@ where
             store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
             config.kg13(), // [port, K3] gate: a local record TTL is configured (KG13, KAD-06)
             config.kg16(), // [port, K3] gate: the replication factor is `K_VALUE` (KG16, failure-log #13)
-            config.kg18(), // [port, K3] gate: no disjoint query paths (KG18)
         ensures r.wf(), r.inv(),
     {
         let local_key = kbucket::Key::from(id);
@@ -2982,8 +3436,9 @@ where
             old(self).queries.pool()[r].looks_up() ==> (forall|x: spec::PeerId| #[trigger] old(self).queries.pool()[r].cands().contains_key(x)
                 ==> old(self).queries.pool()[r].cands()[x] == spec::Cand::NotContacted),
             !old(self).queries.pool()[r].looks_up() ==> seeds.len() == 0,
-            // the new query agrees with its ghost record
-            pq_ok(old(self).queries.pool()[r], crate::ports::kad::query_log::fresh_query(kind, required)),
+            // the new query agrees with its ghost record ([port, K7-2] split into its paths if it has disjoint ones)
+            pq_ok(old(self).queries.pool()[r], start_of(crate::ports::kad::query_log::fresh_query(kind, required), old(self).queries.pool()[r])),
+            fresh_paths(old(self).queries.pool()[r]),
             !old(self).queries.pool()[r].spec_finished(),
             old(self).queries.pool()[r].looks_up() || !(kind matches spec::QueryKind::Put { targets: None, .. }),
             old(self).queries.pool()[r].looks_up() && !(old(self).queries.pool()[r].spec_info() is GetClosestPeers)
@@ -3043,16 +3498,25 @@ where
         let ghost l3 = crate::ports::kad::query_log::start_log(id, l2, kind, required, now);
         let ghost q = s2.next_query;
         let ghost s3 = gl::replay(id, l3);
+        // [port, K7-2, I] a lookup with disjoint paths splits (`Split`) before its seeds
+        let ghost pq = self.queries.pool()[r];
+        let ghost f = start_of(crate::ports::kad::query_log::fresh_query(kind, required), pq);
+        proof {
+            pq.lemma_cands_lookup();
+            if pq.is_disjoint() { crate::ports::kad::query_log::lemma_split_log(c, id, l3, q, pq.npaths(), now); }
+        }
+        let ghost l3s = if pq.is_disjoint() { crate::ports::kad::query_log::split_log(id, l3, q, pq.npaths(), now) } else { l3 };
+        let ghost s3s = gl::replay(id, l3s);
         proof {
             reveal(table_inv);
-            lemma_seeds_in_table(self.kbuckets, nt, s3, seeds);
-            assert(s3.queries[q] == crate::ports::kad::query_log::fresh_query(kind, required));
-            crate::ports::kad::query_log::lemma_seeds_log(c, id, l3, q, seeds, now);
+            assert(s3s.queries[q] == f && s3s.table == s3.table && s3s.id == s3.id);
+            lemma_seeds_in_table(self.kbuckets, nt, s3s, seeds);
+            crate::ports::kad::query_log::lemma_seeds_log(c, id, l3s, q, seeds, now);
         }
-        self.glog = Ghost(crate::ports::kad::query_log::seeds_log(id, l3, q, seeds, now));
+        self.glog = Ghost(crate::ports::kad::query_log::seeds_log(id, l3s, q, seeds, now));
         self.gtouched = Ghost(nt);
         self.gtab = Ghost(self.kbuckets);
-        let ghost mq = crate::ports::kad::query_log::seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds);
+        let ghost mq = crate::ports::kad::query_log::seeded_all(f, seeds);
         self.gqueries = Ghost(self.gqueries@.insert(q, mq));
         proof {
             lemma_live_refl(self.kbuckets);
@@ -3060,16 +3524,15 @@ where
             lemma_new_query_view(self.queries, p0, r, old(self).gqueries@, c, kind, required, seeds);
             let s4 = gl::replay(id, self.glog@);
             assert(s2.queries == queries_view(p0, old(self).gqueries@));
-            assert(s3.queries[q] == crate::ports::kad::query_log::fresh_query(kind, required));
             assert(s4.queries == s2.queries.insert(q, mq)) by {
-                assert(s3.queries.insert(q, mq) =~= s2.queries.insert(q, mq));
+                assert(s3s.queries.insert(q, mq) =~= s2.queries.insert(q, mq));
             }
             assert(s4.next_query == q + 1);
             assert(s4.table == table_of(nt, self.kbuckets));
             assert(self.node_view().queries == s4.queries);
             assert(self.node_view().table == s4.table);
             assert(self.node_view() == s4);
-            crate::ports::kad::query_log::lemma_seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds, 0);
+            crate::ports::kad::query_log::lemma_seeded_all(f, seeds, 0);
         }
     }
 
@@ -3117,7 +3580,9 @@ where
             forall|x: spec::PeerId| #[trigger] old(self).queries.pool()[r].cands().contains_key(x) <==> seeds.contains(x),
             forall|x: spec::PeerId| #[trigger] old(self).queries.pool()[r].cands().contains_key(x)
                 ==> old(self).queries.pool()[r].cands()[x] == spec::Cand::NotContacted,
-            pq_ok(old(self).queries.pool()[r], crate::ports::kad::query_log::continued_query(old(self).gqueries@[r.idx()], key)),
+            pq_ok(old(self).queries.pool()[r], start_of(crate::ports::kad::query_log::continued_query(old(self).gqueries@[r.idx()], key),
+                old(self).queries.pool()[r])), // [port, K7-2] split into its paths if it has disjoint ones
+            fresh_paths(old(self).queries.pool()[r]),
             old(self).queries.pool()[r].spec_num_results() == old(self).gcfg@.replication,
             // the seeds: distinct peers of the walked table
             seeds.no_duplicates(),
@@ -3152,14 +3617,24 @@ where
         }
         let ghost l3 = crate::ports::kad::query_log::continue_log(id, l2, m, key, now);
         let ghost s3 = gl::replay(id, l3);
-        let ghost f = crate::ports::kad::query_log::continued_query(old(self).gqueries@[m], key);
+        // [port, K7-2, I] a phase with disjoint paths splits (`Split`) before its seeds
+        let ghost pq = self.queries.pool()[r];
+        let ghost f0 = crate::ports::kad::query_log::continued_query(old(self).gqueries@[m], key);
+        let ghost f = start_of(f0, pq);
+        proof {
+            pq.lemma_cands_lookup();
+            assert(s3.queries[m] == f0);
+            if pq.is_disjoint() { crate::ports::kad::query_log::lemma_split_log(c, id, l3, m, pq.npaths(), now); }
+        }
+        let ghost l3s = if pq.is_disjoint() { crate::ports::kad::query_log::split_log(id, l3, m, pq.npaths(), now) } else { l3 };
+        let ghost s3s = gl::replay(id, l3s);
         proof {
             reveal(table_inv);
-            lemma_seeds_in_table(self.kbuckets, nt, s3, seeds);
-            assert(s3.queries[m] == f);
-            crate::ports::kad::query_log::lemma_seeds_log(c, id, l3, m, seeds, now);
+            assert(s3s.queries[m] == f && s3s.table == s3.table && s3s.id == s3.id);
+            lemma_seeds_in_table(self.kbuckets, nt, s3s, seeds);
+            crate::ports::kad::query_log::lemma_seeds_log(c, id, l3s, m, seeds, now);
         }
-        self.glog = Ghost(crate::ports::kad::query_log::seeds_log(id, l3, m, seeds, now));
+        self.glog = Ghost(crate::ports::kad::query_log::seeds_log(id, l3s, m, seeds, now));
         self.gtouched = Ghost(nt);
         self.gtab = Ghost(self.kbuckets);
         let ghost mq = crate::ports::kad::query_log::seeded_all(f, seeds);
@@ -3171,7 +3646,7 @@ where
             let s4 = gl::replay(id, self.glog@);
             assert(s2.queries == queries_view(p0, old(self).gqueries@));
             assert(s4.queries == s2.queries.insert(m, mq)) by {
-                assert(s3.queries.insert(m, mq) =~= s2.queries.insert(m, mq));
+                assert(s3s.queries.insert(m, mq) =~= s2.queries.insert(m, mq));
             }
             assert(s4.table == table_of(nt, self.kbuckets));
             assert(self.node_view().queries == s4.queries);
@@ -3210,7 +3685,6 @@ where
                 lemma_shrinks_advanced(b0.queries.pool()[q], self.queries.pool()[q]);
             }
             lemma_waits(b0.queries, self.queries, self.gpending@, self.gpending@); // [port, K3-4b]
-            lemma_view_no_paths(b0.queries, b0.gqueries@, c); // [port, K7-2]
             crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
         }
         let ghost l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
@@ -3274,7 +3748,6 @@ where
             lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), id);
             reveal(providing_ok);
             assert(b0.queries.pool().contains_key(q.spec_id()));
-            lemma_view_no_paths(b0.queries, b0.gqueries@, c); // [port, K7-2]
             crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
         }
         let ghost l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
@@ -3300,7 +3773,7 @@ where
                 ==> crate::ports::kad::query::advanced(b0.queries.pool()[id], old(self).queries.pool()[id]),
             crate::ports::kad::query::contacted(b0.queries.pool()[qid], qv, peer),
             old(self).queries.pool()[qid].wf(), old(self).queries.pool()[qid].keeps(&qv),
-            old(self).queries.pool()[qid].cands() == qv.cands(),
+            old(self).queries.pool()[qid].cands() == qv.cands(), old(self).queries.pool()[qid].same_paths(&qv), // [port, K7-2]
             old(self).queries.pool()[qid].spec_finished() == qv.spec_finished()
                 || (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
             request_of(qv.spec_info(), qid, ev),
@@ -3340,7 +3813,7 @@ where
                 ==> crate::ports::kad::query::advanced(b0.queries.pool()[id], p1.pool()[id]),
             crate::ports::kad::query::contacted(b0.queries.pool()[qid], qv, peer),
             p1.pool()[qid].wf(), p1.pool()[qid].keeps(&qv),
-            p1.pool()[qid].cands() == qv.cands(),
+            p1.pool()[qid].cands() == qv.cands(), p1.pool()[qid].same_paths(&qv), // [port, K7-2]
             p1.pool()[qid].spec_finished() == qv.spec_finished()
                 || (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
             request_of(qv.spec_info(), qid, ev),
@@ -3359,8 +3832,11 @@ where
             &&& pq_ok(qv, b0.gqueries@[m])
             &&& qv.looks_up() ==> s1.queries[m].cands.contains_key(peer_rank(peer))
                     && s1.queries[m].cands[peer_rank(peer)] == spec::Cand::NotContacted
-                    && v1 == q2.insert(m, crate::protocol::Kademlia::lookup_defs::contact(q2[m], peer_rank(peer)))
+                    && v1 == q2.insert(m, sent_view(q2[m], peer_rank(peer), qv.owner()[peer_rank(peer)]))
+            &&& qv.looks_up() ==> crate::protocol::Kademlia::lookup_defs::is_disjoint(s1.queries[m]) == qv.is_disjoint() // [port, K7-2]
+            &&& qv.is_disjoint() ==> path_send_ok(s1.queries[m], qv.owner()[peer_rank(peer)], peer_rank(peer))
             &&& !qv.looks_up() ==> qv.members().contains(peer) && s1.queries[m].cands == b0.gqueries@[m].cands
+                    && s1.queries[m].paths == b0.gqueries@[m].paths
                     && b0.queries.pool()[qid].members() == qv.members()
                     && publishes_among_closest(b0.queries.pool()[qid], b0.gqueries@[m], b0.gcfg@)
                     && !b0.queries.pool()[qid].looks_up() && v1 == q2
@@ -3379,7 +3855,6 @@ where
         let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
         lemma_pool_contacted(b0.queries, p1, qid, qv, peer, meta, c);
         lemma_announce_frame(b0.queries, p1, b0.local_peer_id);
-        lemma_view_no_paths(b0.queries, b0.gqueries@, c); // [port, K7-2]
         crate::ports::kad::query_log::lemma_timeouts(c, id, b0.glog@, q2, b0.gnow@);
         lemma_query_cfg(b0.queries, meta, c);
         b0.queries.lemma_wf_ids();
@@ -3402,7 +3877,7 @@ where
                 ==> crate::ports::kad::query::advanced(b0.queries.pool()[id], p1.pool()[id]),
             crate::ports::kad::query::contacted(b0.queries.pool()[qid], qv, peer),
             p1.pool()[qid].wf(), p1.pool()[qid].keeps(&qv),
-            p1.pool()[qid].cands() == qv.cands(),
+            p1.pool()[qid].cands() == qv.cands(), p1.pool()[qid].same_paths(&qv), // [port, K7-2]
             p1.pool()[qid].spec_finished() == qv.spec_finished()
                 || (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
             request_of(qv.spec_info(), qid, ev),
@@ -3418,7 +3893,8 @@ where
         let id = b0.gid();
         let m = qid.idx();
         let l1 = Self::lemma_contact_log(b0, p1, qid, qv, peer, ev, now);
-        lemma_send_step(b0.gcfg@, id, l1, b0.gnow@, m, peer, qv, b0.gqueries@[m], qid, ev, now, b0.queries.pool()[qid], b0.local_peer_id)
+        lemma_send_step(b0.gcfg@, id, l1, b0.gnow@, m, peer, qv, b0.gqueries@[m], qid, ev, now, b0.queries.pool()[qid], b0.local_peer_id,
+            qv.owner()[peer_rank(peer)])
     }
 
     /// [port, K3, I] Logs the end of query `m`'s step (`EndStep { finish }`), the pool not holding the query. Ghost
@@ -3458,12 +3934,9 @@ where
         requires
             old(self).inv(), old(self).queries.at(m) is None,
             old(self).gqueries@.contains_key(m), old(self).gqueries@[m].active, old(self).gqueries@[m].kind is FindNode,
-            crate::protocol::Kademlia::lookup_defs::ready(old(self).gqueries@[m].cands,
-                crate::protocol::Kademlia::lookup_defs::find_count(old(self).gqueries@[m]),
-                crate::protocol::Kademlia::lookup_defs::target_key(old(self).gqueries@[m])),
-            crate::protocol::Kademlia::lookup_defs::closest_set(old(self).gqueries@[m].cands,
-                crate::protocol::Kademlia::lookup_defs::find_count(old(self).gqueries@[m]),
-                crate::protocol::Kademlia::lookup_defs::target_key(old(self).gqueries@[m]), ps),
+            // [port, K7-2] ready and the closest answered peers; with disjoint paths, every path ready and the union of
+            // their results (`ReportPaths`)
+            crate::protocol::Kademlia::lookup::result_ok(old(self).gqueries@[m], ps),
         ensures
             self.inv(),
             *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, gpending: self.gpending, goutputs: self.goutputs, ..*old(self) }),
@@ -3473,11 +3946,16 @@ where
         let ghost log0 = self.glog@;
         let ghost nq = spec::Query { active: false, ..self.gqueries@[m] };
         proof {
-            lemma_view_no_paths(self.queries, self.gqueries@, c); // [port, K7-2]
             lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
-            crate::ports::kad::query_log::lemma_report_closest_log(c, id, log0, m, ps, self.gnow@);
+            if crate::protocol::Kademlia::lookup_defs::is_disjoint(self.gqueries@[m]) {
+                crate::ports::kad::query_log::lemma_report_paths_log(c, id, log0, m, ps, self.gnow@);
+            } else {
+                crate::ports::kad::query_log::lemma_report_closest_log(c, id, log0, m, ps, self.gnow@);
+            }
         }
-        self.glog = Ghost(crate::ports::kad::query_log::report_closest_log(id, log0, m, ps, self.gnow@));
+        self.glog = Ghost(if crate::protocol::Kademlia::lookup_defs::is_disjoint(self.gqueries@[m]) {
+            crate::ports::kad::query_log::report_paths_log(id, log0, m, ps, self.gnow@) }
+            else { crate::ports::kad::query_log::report_closest_log(id, log0, m, ps, self.gnow@) });
         self.gqueries = Ghost(self.gqueries@.insert(m, nq));
         let ghost pend0 = self.gpending@; // [port, K3-5]
         self.gpending = Ghost(snode::cancel(self.gpending@, m));
@@ -3926,6 +4404,7 @@ where
             vstd::std_specs::nonzero::axiom_nonzero_is_not_zero(num_results);
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::FindNode { key: crate::ports::kad::view::key_of_kb(tkb), count: num_results.get() as nat }), Ghost(0), Ghost(seeds));
         id
@@ -4046,6 +4525,7 @@ where
             assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::Get { key: kv }), Ghost(0), Ghost(seeds));
 
@@ -4176,6 +4656,7 @@ where
             assert(spec::quorum_ok(self.gcfg@, None, quorum.get() as nat));
             lemma_publish_guard(v1, rv, dl, tq, match self.record_ttl { Some(ttl) => crate::ports::kad::shims::web_time::dur_ticks(ttl), None => 0 });
         }
+        proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::Put { record: rv, targets: None }), Ghost(quorum.get() as nat), Ghost(seeds)); // [port, K3, I]
         Ok(id)
@@ -4254,6 +4735,7 @@ where
                 assert(ps.map_values(|p: PeerId| peer_rank(p))[i] == peer_rank(p));
             }
         }
+        proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::Put { record: rv, targets: Some(targets) }), Ghost(quorum.get() as nat),
             Ghost(Seq::<spec::PeerId>::empty())); // [port, K3, I]
@@ -4380,6 +4862,7 @@ where
                 lemma_boot_back(p0, st1, self.queries, self.bootstrap_status, id);
             }
             let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+            proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
             self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
                 Ghost(spec::QueryKind::FindNode { key: kv, count: 20 }), Ghost(0), Ghost(seeds));
             Ok(id)
@@ -4519,6 +5002,7 @@ where
             assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::FindNode { key: kv, count: self.gcfg@.replication }), Ghost(0), Ghost(seeds));
         Ok(id)
@@ -4672,6 +5156,7 @@ where
             assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::GetProviders { key: kv }), Ghost(0), Ghost(seeds));
 
@@ -4927,7 +5412,17 @@ where
                 lemma_reported(peers@, me, cl);
             }
             // [port, K3-5, T13-shell] `query.on_success(source, others_iter.map(|kp| kp.node_id))` -> over the collected peers
-            query.on_success_collected(source, others)
+            let ghost cl2 = others@.map_values(|p: PeerId| peer_rank(p)); // [port, K7-2, I]
+            let ghost qp = *query;
+            query.on_success_collected(source, others);
+            proof { // [port, K7-2] the paths: the spec's `learn_paths`
+                assert(cl2 == cl);
+                let rk = peer_rank(*source);
+                lemma_success_paths(qp, *query, rk, cl, reported(peers@, me));
+                let aw = qp.looks_up() && !qp.spec_finished() && qp.cands().contains_key(rk)
+                    && (qp.cands()[rk] == spec::Cand::Waiting || qp.cands()[rk] == spec::Cand::Unresponsive);
+                lemma_learnt_transfer(qp, q0, *query, *query, rk, reported(peers@, me), aw);
+            }
         }
     }
 
@@ -5450,6 +5945,7 @@ where
             reveal(table_inv); // KG16: the replication parameter is `K_VALUE`
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        proof { lemma_fresh_paths(self.queries.pool()[query_id]); } // [port, K7-2]
         self.log_continue(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(query_id), Ghost(kv), Ghost(seeds));
     }
 
@@ -5502,8 +5998,9 @@ where
             old(self).gqueries@.contains_key(q.spec_id().idx()), old(self).queries.at(q.spec_id().idx()) is None,
             pq_ok(q, old(self).gqueries@[q.spec_id().idx()]),
             query_view(q, old(self).gqueries@[q.spec_id().idx()]) == old(self).gqueries@[q.spec_id().idx()],
-            q.spec_info() is GetClosestPeers ==> crate::protocol::Kademlia::lookup_defs::ready(q.cands(), q.spec_num_results(),
-                crate::ports::kad::view::key_of_kb(q.spec_target())),
+            q.spec_info() is GetClosestPeers && !q.is_disjoint() ==> crate::protocol::Kademlia::lookup_defs::ready(q.cands(),
+                q.spec_num_results(), crate::ports::kad::view::key_of_kb(q.spec_target())),
+            q.spec_finished(), // [port, K7-2] with disjoint paths, every path finished (and ready: `pq_ok`)
             q.looks_up() && !(q.spec_info() is GetClosestPeers) ==> q.spec_num_results() == old(self).gcfg@.replication,
             match q.spec_info() { QueryInfo::AddProvider { key, .. } =>
                 old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(key), old(self).gid())), _ => true },
@@ -5531,8 +6028,15 @@ where
                 let peers: Vec<PeerInfo> = crate::ports::kad::shims::std_specs::collect_vec(crate::ports::kad::query::peerinfos_k3(q.peers));
                 let ghost ps = peers@.map_values(|pi: PeerInfo| peer_rank(pi.peer_id)).to_set();
                 proof {
-                    qv.lemma_peers_result(peers@.map_values(|pi: PeerInfo| peer_rank(pi.peer_id)));
+                    let rs = peers@.map_values(|pi: PeerInfo| peer_rank(pi.peer_id));
                     lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+                    if qv.is_disjoint() { // [port, K7-2] the union of the paths' results, every path ready (`ReportPaths`)
+                        qv.lemma_paths_result(rs);
+                        qv.lemma_finished_paths();
+                        lemma_report_paths_ok(qv, mq, rs);
+                    } else {
+                        qv.lemma_peers_result(rs);
+                    }
                 }
                 self.log_report_closest(Ghost(m), Ghost(ps));
                 Some(Event::OutboundQueryProgressed {
@@ -6162,6 +6666,7 @@ where
             assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::FindNode { key: kv, count: self.gcfg@.replication }), Ghost(0), Ghost(seeds)); // [port, K3-7, I]
     }
@@ -6214,6 +6719,7 @@ where
             assert(snode::query_record_source(v1, rv));
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::Put { record: rv, targets: None }), Ghost(quorum.get() as nat), Ghost(seeds)); // [port, K3-7, I]
     }
@@ -6346,6 +6852,8 @@ where
                         let ghost q2 = *query; // [port, K3, I]
                         proof {
                             QueryPool::lemma_views_frame(q2, q1);
+                            qv.lemma_cands_lookup(); q1.lemma_cands_lookup(); q2.lemma_cands_lookup(); // [port, K7-2]
+                            assert(q2.same_paths(&qv));
                             assert forall|id: QueryId| #[trigger] self.queries.pool().contains_key(id) implies self.queries.pool()[id].wf()
                                 && self.queries.pool()[id].spec_id() == id && id.idx() < self.queries.spec_next_id() by {
                                 assert(b0.queries.pool().contains_key(id));
@@ -6744,6 +7252,7 @@ where
                     || (q0.cands().contains_key(peer_rank(src))
                         && (q0.cands()[peer_rank(src)] == spec::Cand::Waiting || q0.cands()[peer_rank(src)] == spec::Cand::Unresponsive)
                         && q1.cands() == q0.cands().insert(peer_rank(src), spec::Cand::Failed))
+                &&& paths_failed(q0, q1, peer_rank(src)) // [port, K7-2]
             })
     }
 
@@ -6763,6 +7272,7 @@ where
                 &&& q1.wf() && q1.keeps(&q0) && q1.spec_finished() == q0.spec_finished() && q1.emitted() == q0.emitted()
                 &&& aw ==> q1.cands() == learn_set(q0.cands(), peer_rank(src), cs)
                 &&& !aw ==> q1.cands() == q0.cands()
+                &&& paths_learnt(q0, q1, peer_rank(src), cs, aw) // [port, K7-2]
             })
     }
 
@@ -6787,6 +7297,9 @@ where
             let m = qid.idx();
             let q0 = p0.pool()[qid];
             let q1 = p1.pool()[qid];
+            lemma_pool_pq_ok(p0, meta, c, qid);
+            lemma_failed_frame(q0, q1, peer_rank(src)); // [port, K7-2]
+            lemma_paths_ready_frame(q0, q1);
             lemma_pool_updated(p0, p1, qid, meta, c);
             assert(shrinks(q0, q1)); // [port, K3-4b] the query fails a candidate at most
             assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) && q != qid implies p0.pool().contains_key(q)
@@ -6795,6 +7308,8 @@ where
             }
             if q1.cands() == q0.cands() {
                 lemma_waits(p0, p1, v0.pending, v0.pending); // [port, K3-4b]
+                lemma_failed_same(q0, q1, peer_rank(src)); // [port, K7-2] the paths stay
+                lemma_view_frame(q0, q1, meta[m]);
                 assert(query_view(q1, meta[m]) == query_view(q0, meta[m]));
                 reveal(query_inv);
                 assert(queries_view(p1, meta) =~= queries_view(p0, meta));
@@ -6829,6 +7344,15 @@ where
                 assert(v0.queries[m].cands =~= q0.cands());
                 assert(v1.queries[m] == query_view(q1, mq)) by {
                     assert(query_view(q1, mq).cands =~= q0.cands().insert(rk, spec::Cand::Failed));
+                    if q0.is_disjoint() { // [port, K7-2] every path waiting for `src` fails it (`outcome_paths`)
+                        assert(query_view(q1, mq).paths =~= v1.queries[m].paths) by {
+                            assert forall|i: int| 0 <= i < v1.queries[m].paths.len() implies #[trigger] query_view(q1, mq).paths[i]
+                                == v1.queries[m].paths[i] by {
+                                assert(v0.queries[m].paths[i] == (spec::Path { cands: q0.path_cands(i), referrer: mq.paths[i].referrer,
+                                    done: q0.path_done(i) }));
+                            }
+                        }
+                    }
                 }
                 assert(gl::apply_sets(v0, fs) == v1) by {
                     assert(fs.drop_last().drop_last() =~= Seq::<gl::Field>::empty());
@@ -6879,6 +7403,7 @@ where
                 &&& q1.is_disjoint() == q0.is_disjoint() // [port, K7-2]
                 &&& aw ==> q1.cands() == learn_set(q0.cands(), peer_rank(src), cs)
                 &&& !aw ==> q1.cands() == q0.cands()
+                &&& paths_learnt(q0, q1, peer_rank(src), cs, aw) // [port, K7-2]
                 &&& !q0.looks_up() ==> q1.spec_info() == q0.spec_info()
                 &&& q0.looks_up() ==> info_ok(q0.spec_info(), q1.spec_info())
             })
@@ -6994,6 +7519,25 @@ where
             let lq = crate::protocol::Kademlia::lookup_defs::learn(v0.queries[m], rk, closer, id);
             assert(a.cands == lq.cands);
             assert(q1.cands() =~= a.cands);
+            // [port, K7-2] the paths: a finished one as it was (the owner's has not finished); the spec's `learn_paths`
+            lemma_learnt_frame(q0, q1, rk, cs, true);
+            lemma_paths_ready_frame(q0, q1);
+            if q0.is_disjoint() {
+                let vq = v0.queries[m];
+                let cs2 = closer.to_set().remove(id);
+                assert(cs == cs2);
+                assert(crate::protocol::Kademlia::lookup_defs::is_disjoint(vq) && vq.owner == q0.owner());
+                assert(a.paths == crate::protocol::Kademlia::lookup_defs::learn_paths(vq, rk, closer, id) && a.owner == vq.owner);
+                assert(query_view(q1, a).paths =~= a.paths) by {
+                    assert forall|i: int| 0 <= i < a.paths.len() implies #[trigger] query_view(q1, a).paths[i] == a.paths[i] by {
+                        assert(learnt_at(q0, q1, rk, cs, true, i));
+                        assert(vq.paths[i] == (spec::Path { cands: q0.path_cands(i), referrer: mq.paths[i].referrer, done: q0.path_done(i) }));
+                        if i == q0.owner()[rk] as int {
+                            assert(q1.path_cands(i) =~= a.paths[i].cands);
+                        }
+                    }
+                }
+            }
             lemma_pq_ok_info(q0, q1, mq, a, c);
             assert(query_view(q1, a) == a);
             let meta1 = meta.insert(m, a);
@@ -7042,9 +7586,12 @@ where
             p0.lemma_at(qid);
             assert(pq_ok(q0, mq) && !q0.spec_finished());
             assert(v0.queries[m] == query_view(q0, mq));
+            lemma_learnt_frame(q0, q1, rk, cs, false); // [port, K7-2] the paths stay
+            lemma_paths_ready_frame(q0, q1);
             lemma_pq_ok_info(q0, q1, mq, mq, c);
             lemma_pool_set(p0, p1, qid, meta, mq, c);
             assert(meta.insert(m, mq) =~= meta);
+            lemma_view_frame(q0, q1, mq);
             assert(query_view(q1, mq) == query_view(q0, mq));
             assert(queries_view(p1, meta) =~= queries_view(p0, meta));
             assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q)
@@ -7130,6 +7677,10 @@ where
             let qm = pm.pool()[qid];
             let q1 = p1.pool()[qid];
             qm.lemma_iter_frame(&q0);
+            let rk = peer_rank(src);
+            let aw = qm.looks_up() && !qm.spec_finished() && qm.cands().contains_key(rk)
+                && (qm.cands()[rk] == spec::Cand::Waiting || qm.cands()[rk] == spec::Cand::Unresponsive);
+            lemma_learnt_transfer(qm, q0, q1, q1, rk, cs, aw); // [port, K7-2]
             assert(p1.pool() =~= p0.pool().insert(qid, q1));
             assert(info_ok(q0.spec_info(), q1.spec_info()) || !q0.looks_up());
         }
@@ -7148,6 +7699,10 @@ where
             let qm = pm.pool()[qid];
             let q1 = p1.pool()[qid];
             q1.lemma_iter_frame(&qm);
+            let rk = peer_rank(src);
+            let aw = q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(rk)
+                && (q0.cands()[rk] == spec::Cand::Waiting || q0.cands()[rk] == spec::Cand::Unresponsive);
+            lemma_learnt_transfer(q0, q0, qm, q1, rk, cs, aw); // [port, K7-2]
             assert(p1.pool() =~= p0.pool().insert(qid, q1));
         }
     }
@@ -7170,6 +7725,7 @@ where
                 &&& q1.emitted() == q0.emitted() && q1.is_disjoint() == q0.is_disjoint() // [port, K7-2]
                 &&& aw ==> q1.cands() == learn_set(q0.cands(), peer_rank(src), Set::empty())
                 &&& !aw ==> q1.cands() == q0.cands()
+                &&& paths_learnt(q0, q1, peer_rank(src), Set::empty(), aw) // [port, K7-2]
                 &&& match q0.spec_info() {
                         QueryInfo::PutRecord { record, quorum, phase: PutRecordPhase::PutRecord { success, get_closest_peers_stats }, context } =>
                             (q1.spec_info() matches QueryInfo::PutRecord { record: r1, quorum: u1,
@@ -7692,7 +8248,9 @@ where
                 // If the query to which the error relates is still active,
                 // signal the failure w.r.t. `source`.
                 if let Some(query) = self.queries.get_mut(&query_id) {
-                    query.on_failure(&source)
+                    let ghost q0 = *query; // [port, K7-2, I]
+                    query.on_failure(&source);
+                    proof { lemma_failure_paths(q0, *query, peer_rank(source)); }
                 }
                 self.log_request_failed(Ghost(b0), Ghost(query_id), Ghost(source)); // [port, K3-5, I]
             }
@@ -7892,6 +8450,13 @@ where
                         assert(e =~= Seq::<spec::PeerId>::empty());
                         assert(crate::ports::kad::query::learn_cands(q0.cands(), peer_rank(source), e)
                             =~= learn_set(q0.cands(), peer_rank(source), Set::empty()));
+                        // [port, K7-2] the paths: the spec's `learn_paths` over no peers
+                        assert forall|c: Map<spec::PeerId, spec::Cand>| #[trigger] crate::ports::kad::query::learn_cands(c, peer_rank(source), e)
+                            == learn_set(c, peer_rank(source), Set::empty()) by {
+                            assert(crate::ports::kad::query::learn_cands(c, peer_rank(source), e)
+                                =~= learn_set(c, peer_rank(source), Set::empty()));
+                        }
+                        lemma_success_paths(q0, q1, peer_rank(source), e, Set::empty());
                     }
                     if let QueryInfo::PutRecord {
                         phase: PutRecordPhase::PutRecord { success, .. },
@@ -7919,7 +8484,20 @@ where
                             }
                         }
                     }
-                    proof { query.lemma_iter_frame_if(&q1); } // [port, K3-5, I]
+                    proof {
+                        query.lemma_iter_frame_if(&q1); // [port, K3-5, I]
+                        // [port, K7-2] the paths as learnt (a publication that finished has none)
+                        let rk = peer_rank(source);
+                        let aw = q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(rk)
+                            && (q0.cands()[rk] == spec::Cand::Waiting || q0.cands()[rk] == spec::Cand::Unresponsive);
+                        if query.peers.peer_iter == q1.peers.peer_iter {
+                            lemma_learnt_transfer(q0, q0, q1, *query, rk, Set::empty(), aw);
+                        } else {
+                            q0.lemma_cands_lookup();
+                            query.lemma_cands_lookup();
+                            assert(!q0.looks_up());
+                        }
+                    }
                 }
                 proof { // [port, K3-5, I] the query after the echo keeps its iterator views
                     let p0 = b0.queries; let p1 = self.queries;
@@ -8076,7 +8654,10 @@ where
                 reveal(query_inv);
                 p0.lemma_wf_ids();
                 QueryPool::lemma_views_frame(p1.pool()[qid], p0.pool()[qid]);
+                lemma_pool_pq_ok(p0, b0.gqueries@, b0.gcfg@, qid);
+                lemma_paths_ready_frame(p0.pool()[qid], p1.pool()[qid]); // [port, K7-2]
                 lemma_pool_updated(p0, p1, qid, b0.gqueries@, b0.gcfg@);
+                lemma_view_frame(p0.pool()[qid], p1.pool()[qid], b0.gqueries@[qid.idx()]);
                 assert(query_view(p1.pool()[qid], b0.gqueries@[qid.idx()]) == query_view(p0.pool()[qid], b0.gqueries@[qid.idx()]));
                 reveal(query_inv);
                 assert(queries_view(p1, b0.gqueries@) =~= queries_view(p0, b0.gqueries@));
@@ -8402,7 +8983,9 @@ where
                     let ghost bk = *self; // [port, K3-4b, I]
                     proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.queries.lemma_wf_ids(); }
                     if let Some(query) = self.queries.get_mut(&ids[k]) {
+                        let ghost q0 = *query; // [port, K7-2, I]
                         query.on_failure(&peer_id);
+                        proof { lemma_failure_paths(q0, *query, peer_rank(peer_id)); }
                     }
                     self.log_request_failed(Ghost(bk), Ghost(ids@[k as int]), Ghost(peer_id)); // [port, K3-4b, I]
                     k += 1;
@@ -8454,7 +9037,9 @@ where
                 let ghost bk = *self; // [port, K3-4b, I]
                 proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.queries.lemma_wf_ids(); }
                 if let Some(query) = self.queries.get_mut(&ids[k]) {
+                    let ghost q0 = *query; // [port, K7-2, I]
                     query.on_failure(&peer_id);
+                    proof { lemma_failure_paths(q0, *query, peer_rank(peer_id)); }
                 }
                 self.log_request_failed(Ghost(bk), Ghost(ids@[k as int]), Ghost(peer_id)); // [port, K3-4b, I]
                 k += 1;
