@@ -57,10 +57,14 @@ pub struct Endpoint {
     pub app_in: Seq<u8>,
 
     // ---- closing
-    /// The peer's FIN arrived before this endpoint emitted its own (CLOSE-WAIT, then LAST-ACK): no
-    /// TIME-WAIT (RFC 9293 §3.10.7.4).
+    /// The peer's FIN arrived before the application closed (CLOSE-WAIT, then LAST-ACK): no
+    /// TIME-WAIT. An endpoint that closed first is in FIN-WAIT-1 even while its FIN is still queued
+    /// behind data (RFC 9293 §3.10.4), and waits (§3.6.1, MUST-13).
     pub passive: bool,
-    /// When both FINs were done: the peer's received and this endpoint's acknowledged.
+    /// The start of the quiet time: when both FINs were done (the peer's received and this
+    /// endpoint's acknowledged), moved to the time of every later emission. TIME-WAIT acknowledges a
+    /// retransmitted FIN and restarts the 2·MSL timeout (§3.10.7.4, TIME-WAIT); tying the restart to
+    /// the acknowledgment it sends keeps the rule observable.
     pub both_done_at: Option<nat>,
     /// The connection was reset.
     pub reset: bool,
@@ -225,10 +229,11 @@ pub open spec fn endpoint_step(c: Config, now: nat, s: Endpoint, s2: Endpoint, r
         Step::Abort => s2 == Endpoint { open: Open::Closed, reset: true, ..s },
         Step::Emit => {
             let seg = sent.unwrap();
+            let s1 = if seg.rst || seg_len(seg) == 0 || seg_end(seg) <= s.max_sent { s } else {
+                Endpoint { max_sent: seg_end(seg) as nat, ..s }
+            };
             &&& emit_ok(s, seg)
-            &&& s2 == if seg.rst || seg_len(seg) == 0 || seg_end(seg) <= s.max_sent { s } else {
-                    Endpoint { max_sent: seg_end(seg) as nat, ..s }
-                }
+            &&& s2 == Endpoint { both_done_at: if s.both_done_at.is_some() { Some(now) } else { None }, ..s1 }
         },
         Step::ResetIn => {
             // An RST resets (RFC 9293 §3.10.7.4, second check: the RFC 5961 exact-match refinement is
@@ -292,14 +297,15 @@ pub open spec fn endpoint_step(c: Config, now: nat, s: Endpoint, s2: Endpoint, r
             &&& seg.fin && !seg.rst && s.peer_syn && s.peer_fin.is_none()
             &&& data_end(seg) == s.rcv_nxt
             &&& {
-                let s1 = Endpoint { peer_fin: Some(s.rcv_nxt), passive: !fin_emitted(s), ..s };
+                let s1 = Endpoint { peer_fin: Some(s.rcv_nxt), passive: !s.fin_queued, ..s };
                 s2 == Endpoint { both_done_at: mark_done(s1, now), ..s1 }
             }
         },
         Step::Ignore => s2 == s,
         Step::Finish => {
             // Both directions are closed. The endpoint that closed first waits 2·MSL in TIME-WAIT
-            // (§3.10.7.4, TIME-WAIT; §3.4.2 quiet time); the passive one does not (LAST-ACK).
+            // after its last emission (§3.6.1 MUST-13, §3.10.7.4 TIME-WAIT, §3.4.2 quiet time); the
+            // passive one does not (LAST-ACK).
             &&& s.open != Open::Closed
             &&& s.both_done_at matches Some(t)
             &&& s.passive || now >= t + 2 * c.msl

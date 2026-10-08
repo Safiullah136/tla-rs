@@ -44,7 +44,7 @@ from RFC 9293. It says what TCP allows an endpoint to do, not how an implementat
 | `snd_edge` | SND.UNA + SND.WND, the largest the peer ever advertised | §3.8.6 |
 | `rcvd`, `rcv_nxt` | received bytes by stream index; all indices below `rcv_nxt` present | §3.3.1 RCV.NXT |
 | `consumed`, `peer_fin` | bytes the application read; the index of the peer's FIN | §3.10.3, §3.10.7.4 |
-| `passive`, `both_done_at`, `reset` | the peer closed first; when both FINs were done; reset | §3.6, §3.10.7.4 |
+| `passive`, `both_done_at`, `reset` | the peer's FIN came before the application closed; the start of the quiet time (both FINs done, moved to every later emission); reset | §3.6.1, §3.10.4, §3.10.7.4 |
 | ghost `incarnation`, `app_in` | the connection count; everything the application read | — |
 
 The eleven state names of §3.3.2 are functions of `open`, `peer_syn`, `una`, `fin_queued`, `max_sent`,
@@ -68,9 +68,9 @@ separate actions.
 | `AckIn(seg)` | `una < ack ≤ max_sent` ⇒ `una := ack` | §3.10.7.4 fifth check |
 | `WndIn(seg)` | `una ≤ ack ≤ max_sent` ⇒ `snd_edge := max(snd_edge, ack + wnd)` | §3.10.7.4 fifth check, §3.8.6 |
 | `DataIn(seg, lo, hi, nxt)` | stores any part `[lo, hi)` of the text at indices `≥ rcv_nxt`, none once the peer's FIN is in; `rcv_nxt := nxt` over what is contiguous | §3.10.7.4 first and seventh checks |
-| `FinIn(seg)` | the peer's FIN at `rcv_nxt`: `peer_fin := rcv_nxt` | §3.10.7.4 eighth check |
+| `FinIn(seg)` | the peer's FIN at `rcv_nxt`: `peer_fin := rcv_nxt`; `passive := ¬fin_queued` | §3.10.7.4 eighth check, §3.10.4 |
 | `Ignore(seg)` | nothing | segments may be lost |
-| `Finish` | both FINs done; if this endpoint closed first, `now ≥ both_done_at + 2·MSL`: Closed | §3.4.2, §3.10.7.4 TIME-WAIT |
+| `Finish` | both FINs done; if this endpoint closed first, `now ≥ both_done_at + 2·MSL`, where `both_done_at` moves to each later emission (acknowledging a retransmitted FIN restarts the wait): Closed | §3.6.1 MUST-13, §3.4.2, §3.10.7.4 TIME-WAIT |
 
 **`Emit(seg)`.** The guard is `emit_ok`.
 - **RST.** May be emitted at any time (§3.10.7.1, §3.10.5).
@@ -96,7 +96,25 @@ separate actions.
   responses §3.10.7.4 allows) or be ignored.
 - **Dropping.** Any segment may be ignored, and any part of a segment's text dropped (window, buffer
   space).
-- **Application calls.** `Write` before `Connect` and `Read` after a reset are allowed.
+- **Application calls.** `Write` before `Connect`, `Write` and `Read` after a reset, and `Close` in
+  LISTEN or SYN-SENT without deleting the connection are allowed.
+- **Sequence and ACK-bit checks.** The first check of §3.10.7.4 (an unacceptable segment is dropped)
+  and "if the ACK bit is off drop the segment" are not applied. `AckIn` and `WndIn` read SND.NXT as
+  `max_sent`. An ACK-only segment may advance `una` in SYN-SENT. Text may be stored beyond RCV.WND.
+  R1–R4 and S1–S3 need only the ACK range check.
+- **Window rule.** The one-octet probe allowance applies with an open window too, and a FIN is not
+  counted against the window.
+- **RST emission.** An RST may be emitted at any time, with any sequence number, acknowledgment and text
+  (§3.5.2 restricts both when and how). Receivers widen RST handling anyway.
+- **Before ESTABLISHED.** Text and FIN may be emitted before the connection is established (§3.10.2
+  queues them).
+
+**Declared narrowings** (behaviour RFC 9293 allows that no action expresses; none is needed by a
+correct endpoint for the theorems, each is scoped):
+- reopening a connection from TIME-WAIT (§3.6.1, MAY-2): S4's model (N0c);
+- LISTEN becoming SYN-SENT on a SEND with a remote socket (§3.10.2): out of scope;
+- data on a SYN (RFC 7413, TCP Fast Open): out of scope;
+- CLOSE in LISTEN or SYN-SENT deleting the connection: modelled as `Abort`, which sets `reset`.
 
 ## 4. Theorems
 
@@ -105,7 +123,7 @@ separate actions.
 | R1 | `una ≤ max_sent`; within a connection neither decreases | `robust.rs::theorem_r1_no_phantom_ack` |
 | R2 | once the peer's FIN is at `f` it stays at `f`, and `consumed ≤ f` | `theorem_r2_eof_final` |
 | R3 | `app_in == rcvd[0 .. consumed]`; within a connection a step only extends `app_in` | `theorem_r3_in_order` |
-| R4 | new text ends within `max(snd_edge, una) + 1`; `snd_edge` only grows | `theorem_r4_window` |
+| R4 | new text ends within the largest edge the peer ever advertised (or `una`) plus one octet; `snd_edge` only grows. It restates `window_ok`'s guard as a property of every emission | `theorem_r4_window` |
 | S1 | each application's reads are a prefix of the peer's writes | `stream.rs::theorem_s1_prefix` |
 | S2 | a byte below the sender's SND.UNA is in the receiver's contiguous prefix, with the sender's value | `theorem_s2_acked_received` |
 | S3 | once the peer's FIN is received at `f`, the peer closed, `f` is the length of its stream, and the received prefix is that stream | `theorem_s3_clean_close` |
@@ -139,7 +157,7 @@ These are the criteria of the Timely spec review.
 
 | Criterion | Assessment |
 |---|---|
-| Finite instance | Bound the byte alphabet (two values), `out` (a few bytes), the offsets (to `|out| + 2`), segment text (to `|out|`), `msl` and the clock horizon. `rcvd` then has at most `|out|` keys, and the network is a finite set of finite segments. The ghost fields `incarnation` and `app_in` are dropped (`app_in` is a function of `rcvd` and `consumed`) |
+| Finite instance | Bound the byte alphabet (two values), `out` (a few bytes), the offsets and acknowledgments (to `0 .. |out| + 2`), segment text (to `|out|`), the advertised window `wnd` (and with it `snd_edge`), `msl` and the clock horizon. `rcvd` then has at most `|out|` keys, and the network is a finite set of finite segments. `app_in` is dropped (it is a function of `rcvd` and `consumed`); `incarnation` becomes one bit, "opened", which is all `dist.rs` uses |
 | Local guards | Every guard reads one endpoint and at most one segment. The parameters of `DataIn` range over the segment's own text |
 | Nondeterminism | Every choice is over a finite set in a bounded instance: what to emit, which part of the text to store, which packet to deliver |
 | One closure | `DataIn`'s `nxt` asks that all indices in `[rcv_nxt, nxt)` be present: a bounded scan |
@@ -150,10 +168,28 @@ been run, by project decision.
 
 ## 6. Blind review
 
-Not yet done. The reviewer reads RFC 9293 and this document with `src/protocol/Tcp/`, and nothing else
-about this case study. For each guard and effect in §3, the reviewer records:
-- whether it traces to the cited RFC text;
-- whether it is stricter than the RFC (and is then needed by a theorem of §4);
-- whether it is weaker (and is then a declared widening).
+**Done 2026-10-08.** The reviewer was a separate agent session. It read only this document,
+`src/protocol/Tcp/` and RFC 9293 (rfc-editor.org), and opened no implementation, no other document of
+the case study and no git history. Its findings, and what was done:
 
-The record goes here.
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| 1 | Medium | `passive := ¬fin_emitted` lets an endpoint that closed but has not yet sent its FIN skip TIME-WAIT; §3.10.4 puts it in FIN-WAIT-1 and §3.6.1 MUST-13 makes it wait | Fixed: `passive := ¬fin_queued` |
+| 2 | Medium | The TIME-WAIT timeout is never restarted on a retransmitted FIN (§3.10.7.4, TIME-WAIT) | Fixed: the quiet time restarts at every emission once both FINs are done, so acknowledging a retransmitted FIN restarts it |
+| 3 | Medium | The first-check sequence test and the ACK-bit check are skipped without being declared; SND.NXT is read as `max_sent` | Declared (§3) |
+| 4 | Low–Medium | The probe octet is allowed with an open window, and FIN is not counted; R4's name overstates it | Declared (§3); R4 re-described (§4) |
+| 5 | Low | Undeclared harmless widenings (RST emission, ACK-only in SYN-SENT, data before ESTABLISHED, CLOSE in LISTEN, Write after reset, storage beyond RCV.WND) | Declared (§3) |
+| 6 | Low | Narrowings: MAY-2, LISTEN→SYN-SENT on SEND, data on SYN, CLOSE in LISTEN as Abort | Declared (§3), scoped |
+| 7 | Low | Model-checking bounds incomplete (`wnd`, negative `ack`, `incarnation`) | §5 completed |
+
+**Confirmed correct by the reviewer:**
+- the sequence-space conventions (no off-by-one in SYN, data, FIN, `rcv_point`, `text_end`,
+  `fin_acked` or S2's premise);
+- the acceptable-ACK range;
+- the keep-alive clause (the garbage octet sits below the receiver's RCV.NXT);
+- that no text is stored after a FIN;
+- simultaneous open and simultaneous close;
+- that S1–S3 match their statements and none is vacuous.
+
+The reviewer's notes on clauses that trace directly to the RFC are kept in the agent transcript and are
+not repeated here.
