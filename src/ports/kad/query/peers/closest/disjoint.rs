@@ -688,7 +688,7 @@ impl ClosestDisjointPeersIter {
                                     }
                                     if response == 0u8 { assert(after.cands() =~= mid.cands().insert(y, spec::Cand::Waiting)); }
                                     lemma_join_compose(old_self, old_self.iters@[i as int], before, mid, after, y);
-                                    assert forall|j: int| 0 <= j < self.iters@.len() && j != i implies self.iters@[j] == others[j] by {}
+                                    assert forall|j: int| 0 <= j < self.iters@.len() && j != i implies #[trigger] self.iters@[j] == others[j] by {}
                                 }
                             }
                             None => {
@@ -707,7 +707,7 @@ impl ClosestDisjointPeersIter {
                                 }
                                 proof {
                                     lemma_contact_compose(old_self, old_self.iters@[i as int], before, self.iters@[i as int], peer_rank(peer));
-                                    assert forall|j: int| 0 <= j < self.iters@.len() && j != i implies self.iters@[j] == others[j] by {}
+                                    assert forall|j: int| 0 <= j < self.iters@.len() && j != i implies #[trigger] self.iters@[j] == others[j] by {}
                                     assert forall|j: int| 0 <= j < self.iters@.len() implies (#[trigger] self.iters@[j]).wf() by {
                                         if j != i { assert(path_stepped(old_self.iters@[j], self.iters@[j], old_self, None)); }
                                     }
