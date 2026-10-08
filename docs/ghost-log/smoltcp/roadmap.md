@@ -1,114 +1,377 @@
-# smoltcp: RFC-based safety, source fidelity, and counterexamples
+# The smoltcp line: claims, spec, scope, schedule
 
-Started 2026-10-06 on branch `work/smoltcp`. Selection provenance:
-[smoltcp survey](../case-studies/survey/smoltcp.md).
+> Rewritten on 2026-10-08, on branch `work/smoltcp`, after the review of the first cut
+> (`review-2026-10-08.md`). The first cut (2026-10-06/08, phases T0–T5 of the previous version of this
+> file) is described in §2; `model-plan.md`, `boundary-study.md` and `port-audit.md` are its records and
+> are not updated further. Phases are now the **N line** (N0–N8). Boundary rows are **NG1–NGn**, findings
+> **TCP-01…**, and port transformations specific to this line **NT1…** (the shared T1–T33 categories of
+> raft-rs and Timely are reused where they fit), so that nothing clashes with the raft-rs (A, B, T),
+> Timely (D, G), libp2p-kad (K, KG) or openraft (O, S) numbering. The status table in §1 is the only
+> record of progress.
 
-## Result
+## 0. Claims and the structure of the artifacts
 
-**The prove-or-find study is complete. The universal RFC-refinement target is
-refuted, not proved.** The independent model proves conditional byte-prefix
-safety. The decoded port preserves four native counterexamples rather than
-changing source behavior or weakening the model to hide them.
+**What the case study is for.** raft-rs and openraft are consensus libraries, Timely a dataflow progress
+protocol, libp2p-kad an overlay. smoltcp adds a **transport protocol**: a TCP socket whose correctness
+is a byte-stream property between two endpoints, whose peer is untrusted by design, and whose code is
+dense with the optimizations the method claims to absorb (Nagle, delayed ACK, congestion control,
+retransmission with a rewinding send cursor, window scaling, a segment reassembler). It is also the
+standard embedded TCP/IP stack in Rust (`no_std`, no allocation). The target claim has three parts, as
+for libp2p-kad:
 
-The two obligations remain distinct:
-
-- **Protocol target:** every socket transition refines the selected RFC 9293 /
-  RFC 5961 safety profile. Four actual counterexamples refute this target.
-- **Source bridge:** the decoded port executes the pinned socket/storage
-  decisions. Source contracts verify, and differential replay matched all
-  compared snapshots in 51 scenarios / 1,337 commands. This is finite fidelity
-  evidence, not a proof that every original Rust execution equals the port.
-
-The two-endpoint theorem applies to legal/refined histories with actual returned
-bytes and prior-emission provenance. **Native end-to-end byte-stream safety is
-not a corollary**, because universal native refinement has not been established.
-
-## Acceptance gates
-
-| Phase | Delivered result | Status |
-|---|---|---|
-| T0 | Read-only source pin; synchronous socket boundary; ownership, clock, serial-domain, dispatch, emission, and scheduling contracts | Complete |
-| T1a | Independent RFC-based state/segment model, ACK and receive guards, storage invariants, and parameterized byte-prefix proofs | Complete |
-| T1b | Separate SYN/FIN sequence slots; current-frontier receive epoch; SYN protection before window rejection; stale ACK retains acceptable text; selected reset protection | Complete |
-| T2 | Runnable decoded `accepts` / `process` / `dispatch` and application/control APIs; ring storage; four-descriptor assembler; serial arithmetic; source-to-port ledger | Complete |
-| T3 | Erased actual-I/O journal, physical representation, verified `send` / `recv` records, positive transmitted-ACK / in-order-data guards, and four failed-refinement guards | Complete: target refuted |
-| T4 | Two-endpoint legal-history prefix theorem and actual native/port differential replay, including wraparound and adversarial reorder/overlap | Complete, conditional theorem |
-| T5 | Native witnesses, #851 fixed control, four inverted-proof negative controls, and reproducible evidence/tooling | Complete |
-
-The model is not decoded from smoltcp's catch-all decisions. In particular, a
-synchronized SYN requires the selected challenge behavior; silent drop is not
-introduced as a model exception. Reset mitigation is an explicit profile
-choice, not an unconditional RFC 9293 requirement.
-
-## Findings at the pin
-
-| Trace | Native and port decision | Independent requirement |
-|---|---|---|
-| Synchronized SYN ([#815](https://github.com/smoltcp-rs/smoltcp/issues/815)) | Silent drop in ESTABLISHED | Selected RFC 5961 SYN protection: challenge ACK |
-| Non-exact in-window RST | Close connection | Selected RFC 5961 reset protection: challenge ACK, retain connection; this mitigation is optional in RFC 9293 |
-| ACK of queued, unsent `abc` | Dequeue bytes and advance UNA / transmit cursor before dispatch | ACK above SND.NXT must not acknowledge merely queued bytes |
-| Text after received FIN | Buffer and return `abc` in CLOSE-WAIT | Ignore segment text after FIN in CLOSE-WAIT |
-
-**[#851](https://github.com/smoltcp-rs/smoltcp/issues/851) is fixed at this pin:**
-the listener rejects RST ownership and remains LISTEN. Historical findings are
-not treated as current defects. Zero, wraparound, and both directions of the
-half-space serial tie are exercised; the honest-order proof explicitly excludes
-the tie and source panic-prone arithmetic outside the written domain.
-
-See [boundary-study.md](boundary-study.md) for complete traces, primary RFC
-citations, controls, and classification. A transition counterexample alone does
-not prove corruption of an honest two-peer stream.
-
-## Recorded verification
-
-Tested toolchain: Verus `0.2026.08.30.b432e82`, Rust `1.97.1`.
-
-| Executed check | Observed result |
-|---|---|
-| Integrated model / core / coupling with `--no-cheating` | **132 verified, 0 errors** |
-| Port-only source contracts with `--no-cheating` | **76 verified, 0 errors** |
-| Negative controls | Real baseline verifies; **all four** inverted refinement claims fail at their postconditions |
-| Verified executable versus actual native pin | **51 scenarios / 1,337 commands**, all compared snapshots equal |
-
-[native-evidence.json](native-evidence.json) records source hashes and full
-witness snapshots, including the unsent queue before/after and the post-FIN
-application read. Verification uses independent per-function solver contexts;
-no trusted proof bodies or assumed source specifications close these results.
-
-Reproduce from the repository root:
-
-```bash
-VERUS=/path/to/verus scripts/verify_smoltcp.sh --no-cheating
-/path/to/verus src/ports/smoltcp/driver.rs --num-threads 1 --no-cheating --multiple-errors 40
-python3 scripts/bench/smoltcp/controls.py --verus /path/to/verus
-python3 scripts/bench/smoltcp/conformance.py --verus /path/to/verus \
-  --output /tmp/smoltcp-conformance.json
+```
+③c:        [the port of the unmodified smoltcp TCP socket] refines an abstract TCP endpoint spec;
+           (a) against any peer, each endpoint satisfies the robustness theorems R1–R3, and
+           (b) two endpoints over a lossy, duplicating, reordering network with bounded segment
+               lifetime satisfy the byte-stream theorems S1–S4                ← full-strength proof
+detection: every code/spec mismatch appears as a failed obligation of the unmodified code against a
+           spec committed before the port (§6)
+bridge:    port fidelity: the diff-1 ledger, smoltcp's own test suite on the fork, differential
+           traces against the original crate (§8)
 ```
 
-## Pin and claim boundary
+**What is ours and what is not.** The spec and its proofs are ours (route A), written from RFC 9293 and
+the RFCs it relies on, not from smoltcp's code. Prior formal work on TCP (the Netsem HOL4 specification
+of Bishop et al., model learning of TCP implementations, the TLA+ example specifications) is
+specification and testing work, not code-level refinement proofs. N0 checks this against the
+literature before the paper claims it. The four counterexamples of the first cut (§2) are known; §6 is
+the protocol that makes their rediscovery evidence rather than hindsight.
 
-Native source: [`smoltcp-rs/smoltcp@87b463f50c15f30e4cd2e2725a3bcd5cb883e4d9`](https://github.com/smoltcp-rs/smoltcp/tree/87b463f50c15f30e4cd2e2725a3bcd5cb883e4d9),
-recorded in `third_party/smoltcp.lock`. The source export is not modified. The
-runner prepares a disposable pinned checkout and adds only observation code.
+**Sources, pinned.**
 
-Exercised features:
-`std,medium-ip,proto-ipv4,socket-tcp,assembler-max-segment-count-4`.
-The proof boundary uses one synchronous owner, fixed RX/TX capacities, bounded
-unscaled windows/payloads, bounded timer arithmetic, and decoded IPv4 segments.
-No async, congestion-control, timestamps/window-scale negotiation, offload,
-wire-codec/checksum, interface-routing, or crash/restart claim is made.
+| Source | Version | Where |
+|---|---|---|
+| smoltcp | `87b463f5` (2026-10-03, merge of #1211), current master at the time of the review | `third_party/smoltcp.lock`, `scripts/fetch_smoltcp.sh` |
+| RFC 9293 (TCP) | 2022 | §3.3 state, §3.4 sequence numbers and quiet time, §3.8 data communication, §3.10 event processing |
+| RFC 7323 (window scaling, timestamps) | 2014 | §2 window scale, §5 PAWS (only if timestamps enter the spec, see §12) |
+| RFC 5961 | 2010 | optional mitigations; cited only for the ACK range check of §5, which RFC 9293 §3.10.7.4 also states |
+| RFC 6298, RFC 5681 | | RTO and congestion control: scheduling only, absorbed by the wide `Emit` action (§3.2) |
+| The first cut | `65658029` … `82ed0c97` | §2 |
 
-The port keeps the source's retransmission cursor, which may rewind; the model
-history separately records previously emitted stream extent. A returned TX
-reply descriptor must be consumed before later buffer mutation. Loss,
-duplication, and reordering select prior same-incarnation emissions; arbitrary
-payload forgery and fairness are outside the prefix theorem.
+**Size of the target.** At the pin:
+- `socket/tcp.rs` has 1,898 non-test, non-blank, non-comment lines before the test module, and 200 unit
+  tests after it;
+- `storage/assembler.rs` has 246 such lines and `storage/ring_buffer.rs` 267;
+- the congestion modules have about 800 lines (Reno 325, Cubic 423 with `f64`);
+- `wire/tcp.rs` contributes `TcpSeqNumber`, `TcpControl` and `TcpRepr` as data.
 
-Artifacts and precise contracts:
+The code has no `unsafe`, no atomics and no `dyn`. `async` appears only as optional wakers behind a
+feature.
 
-- [model-plan.md](model-plan.md): independent model, physical I/O checkpoints,
-  erased journal, positive/negative guard cells, and conditional composition.
-- [port-audit.md](port-audit.md): source-to-port transformations, storage and
-  allocation decisions, supported options, and excluded fidelity claims.
-- [boundary-study.md](boundary-study.md): native findings, source hashes,
-  mechanism contracts, negative controls, and measured evidence.
+## 1. Progress
+
+| Phase | Content | Status |
+|---|---|---|
+| First cut | Shuai's study: a decoded model of `process`, a re-implementation, `send`/`recv` coupled, six fixed-input cells, four counterexamples, a native differential harness | **Done 2026-10-08**, reviewed in `review-2026-10-08.md`; what is kept and what is retired is in §2 |
+| N0 | Abstract TCP endpoint spec, the two-endpoint model, the theorems of §3.4; model-checkability review by inspection; blind review; committed before any N1 port commit | not started |
+| N1 | Spike (Verus on `tcp.rs` as is), then the port of the unmodified socket, assembler and ring buffer, in the crate, with a diff-1 ledger | not started |
+| N2 | Exec obligations and panic-freedom (every abort `requires false`); the serial-number arithmetic | not started |
+| N3 | Instrumentation and coupling; the failure log | not started |
+| N4 | Composition: two endpoints, the network contract, a causal schedule ⇒ S1–S4 | not started |
+| N5 | Bug confirmation: witnesses on unmodified upstream, classification, the detection record, historical re-injection | not started |
+| N6 | Fidelity and performance: the fork, smoltcp's tests, differential traces, benchmarks, code size | not started |
+| N7 | Widening the gate | not started |
+| N8 | Evaluation: the fork against real peers and a real user | not started |
+
+## 2. What the first cut established, and what is kept
+
+**Established.**
+- Three real defects at the pin, all still on master:
+  - #3: an ACK of queued but unsent data dequeues bytes that were never transmitted.
+  - #4: text after FIN is delivered after EOF.
+  - #1: a SYN in a synchronized state is silently dropped (upstream #815).
+- #2 (closing on a non-exact in-window RST) is permitted by RFC 9293.
+- A native differential harness with witnesses for all four.
+- The two-endpoint prefix theorem idea: delivered bytes are a prefix of the peer's sent stream.
+
+**Why it is redone** (review §2–§5):
+1. The spec re-decodes `process`: arms in source order, smoltcp field names, the assembler's outputs as
+   action parameters. A spec copied from the code cannot expose the code.
+2. `process`, `dispatch`, `accepts` and the lifecycle calls are not coupled, so no refinement chains
+   across a network step.
+3. The code is a re-implementation (0.7% verbatim, a different assembler algorithm), so nothing proved
+   carries over to smoltcp except through tests.
+4. The counterexamples were found by hand and confirmed on one input each, not flagged by an
+   obligation.
+5. Window scaling, which every mainstream peer uses, is outside the gate.
+6. The proofs sit at the rlimit and do not reproduce across Verus versions.
+
+**Kept:**
+- the pin and `fetch_smoltcp.sh`;
+- the native harness (`scripts/bench/smoltcp/native.rs`, `conformance.py`, `controls.py`), adapted in
+  N5/N6;
+- the witness traces and `native-evidence.json`;
+- the RFC citations of `boundary-study.md`.
+
+**Retired:**
+- `src/protocol/Smoltcp/` and `src/ports/smoltcp/` leave the build when the N1 port lands (§12, first
+  question). They stay in git history and in the first-cut documents.
+
+## 3. The spec (N0)
+
+### 3.1 Shape
+
+The spec describes what TCP allows an endpoint to do, not how smoltcp schedules it.
+- **Sequence numbers.** The spec uses absolute byte offsets (unbounded integers); the 32-bit wire
+  sequence number is a view, `(iss + offset) mod 2^32`, in the coupling.
+- **No smoltcp mechanisms.** No timers, no Nagle, no RTT estimator, no congestion window, no
+  ring-buffer or assembler representation.
+
+| State (per endpoint) | Meaning |
+|---|---|
+| `handshake` | none / listening / SYN sent / SYN received / synchronized; with `iss`, `irs` once known |
+| `out: Seq<u8>` | the bytes the application has written; `fin_queued` once it has closed |
+| `una`, `max_sent` | offsets: everything below `una` is acknowledged; `max_sent` is the highest offset ever emitted (monotone, unlike the code's rewinding cursor) |
+| `peer_wnd` | the last window the peer advertised, in bytes (scaling is a view) |
+| `rcvd: Map<int, u8>` | bytes received and not yet consumed, by offset; `rcv_nxt` is the end of the contiguous prefix |
+| `consumed` | how much the application has read; `fin_rcvd` with the peer's FIN offset |
+| `fin_sent`, `fin_acked`, `closed`, `reset` | the closing flags; the RFC's eleven states are a function of these and `handshake` (§3.5) |
+| `time_wait_since` | when TIME-WAIT was entered, for the quiet-time guard |
+| ghost: `incarnation`, `emitted` | which connection incarnation the endpoint is in; every segment it ever emitted |
+
+The distributed model holds two endpoints per connection (N in general), a global clock and a grow-only
+set of segments in flight, as for Raft. A segment carries a ghost incarnation, its absolute offsets and
+`sent_at`.
+
+### 3.2 Actions and their sources
+
+| Group | Action | Guard and effect | Source |
+|---|---|---|---|
+| Application | `Listen`, `Connect(iss)` | open passively or actively; `iss` arbitrary | RFC 9293 §3.10.1, §3.4.1 |
+| | `Write(bytes)` | append to `out` while not `fin_queued`; any amount, including zero (buffer limits are a widening) | §3.10.2 |
+| | `Read(n)` | consume `n ≤ rcv_nxt − consumed` bytes, in order; end-of-stream only when `consumed` reaches the FIN offset | §3.10.3, §3.8 |
+| | `Close`, `Abort` | `Close` sets `fin_queued`; `Abort` resets and may emit RST | §3.10.4, §3.10.5 |
+| Emission | `Emit(seg)` | **any** segment whose payload is `out[a..b)` with `una ≤ a` (retransmission allowed), `b ≤` `una + peer_wnd` (plus one byte for a zero-window probe), FIN only at the end of `out` once queued, ACK at most `rcv_nxt` (+1 after FIN), any advertised window, SYN only during the handshake; `max_sent' = max(max_sent, b)` | §3.8; this one action absorbs Nagle, delayed ACK, congestion control, retransmission, probing and keep-alive |
+| Reception | `Accept(seg)` | the acceptability test of §3.10.7.4 on absolute offsets; stores the in-window text, **ignoring text at or beyond a received FIN**; advances `rcv_nxt` over the contiguous prefix | §3.10.7.4 first and seventh checks |
+| | `AckIn(seg)` | **`una < ack ≤ max_sent`** ⇒ `una' = ack`; an ACK above `max_sent` changes nothing (the RFC answers it with an ACK and drops the segment) | §3.10.7.4 fifth check |
+| | `ResetIn(seg)` | an RST in the receive window resets the endpoint | §3.10.7.4 second check; RFC 5961's exact-match variant is optional, so the wider rule is the spec |
+| | `Ignore(seg)` | any segment may be dropped with no effect | the network may lose it anyway |
+| Handshake | `SynIn`, `SynAckIn` | record `irs`, move along the handshake, simultaneous open allowed | §3.5, §3.10.7.2–3 |
+| Closing | `FinIn` | the peer's FIN at `rcv_nxt` sets `fin_rcvd` | §3.10.7.4 eighth check |
+| | `TimeWaitDone` | **`now − time_wait_since ≥ 2·MSL`** ⇒ closed | §3.4 (quiet time), §3.10.7.4 TIME-WAIT |
+| Time | `Tick(t)` | the clock advances | |
+
+Declared widenings, each to be confirmed in the blind review:
+- **Emission.** Any emission policy within the window (no congestion or Nagle constraint); any advertised
+  window, including a shrinking one.
+- **Reception.** Dropping any segment (so a missing challenge ACK is not a safety question); closing on
+  any in-window RST.
+- **Application.** Rejecting any write (buffer full); aborting at any time.
+
+### 3.3 What each known finding is expected to violate
+
+| Finding (first cut) | Spec clause | Where the unmodified code should fail | Expected |
+|---|---|---|---|
+| #3 ACK of unsent data | `AckIn`: `ack ≤ max_sent`; theorem R1 needs it | the close of the receive segment that advances `una` (code: `tcp.rs:1746-1750`, bound = queued extent) | caught; NG row "the peer never acknowledges beyond `max_sent`" for S1–S4 |
+| #4 text after FIN | `Accept`: text at or past the FIN offset is ignored; theorem R2 needs it | the store into the reassembler in CLOSE-WAIT (`:2110`, `:2305`) | caught; NG row "no text after FIN" |
+| #1 SYN in a synchronized state dropped | `Ignore` allows the drop | — | not caught: a liveness/conformance defect; reported from the first cut's witness, labelled as such |
+| #2 non-exact in-window RST closes | `ResetIn` allows it | — | not a defect |
+
+### 3.4 Theorems
+
+Proved on the spec before any code.
+
+**Robustness: one endpoint, against any input sequence.** These hold for arbitrary incoming segments,
+so they need no network premise. This is the TCP threat model: a peer or a middlebox may send anything.
+- **R1, no phantom acknowledgment.** Every byte removed from the send side (`una` passing it) was emitted
+  at least once: `una ≤ max_sent`.
+- **R2, EOF is final.** After the application has seen end-of-stream, it reads no further byte. Every
+  byte it reads lies below the peer's FIN offset.
+- **R3, in-order delivery.** The application's reads, concatenated, equal the received bytes at offsets
+  `0..consumed`, each byte read once.
+
+**Byte-stream safety: two endpoints over the network contract.** The network loses, duplicates and
+reorders, and delivers only segments that some endpoint emitted. Every segment lives at most MSL, and an
+incarnation sends fewer than 2^31 bytes per MSL, so offsets are recoverable from 32-bit sequence numbers.
+- **S1, prefix.** What an application has read from an incarnation is a prefix of what the peer
+  application wrote in that incarnation.
+- **S2, acknowledged means received.** When `una` passes offset `k`, the peer has received every byte
+  below `k`.
+- **S3, clean close.** If both endpoints close without reset, each has read the other's whole stream.
+- **S4, no cross-incarnation delivery.** A byte read in one incarnation of a 4-tuple was written in that
+  incarnation. Its premise is the TIME-WAIT quiet time; §5 row NG-tw and §7 N5 check smoltcp's 10 s
+  `CLOSE_DELAY` against it. This is the one candidate for an honest-network defect (review §7).
+
+### 3.5 Model-checkability (by inspection)
+
+These are the criteria the Timely spec review applied (`spec/timely-spec.md`, on branch `timely-1`):
+- **Finite instances.** The state space is finite once the instance is bounded: bytes from a two-letter
+  alphabet, streams of at most a few bytes, bounded offsets and window, a time horizon.
+- **Local guards.** Every guard is a local predicate on one endpoint and one segment.
+- **Ghost fields.** `emitted` and `incarnation` are dropped for model checking.
+
+The RFC's state names are a function of the handshake and the closing flags. The spec does not carry the
+`State` enum, so FIN-WAIT-1 → CLOSING and the other simultaneous-close paths (upstream #279) need no
+separate actions.
+
+## 4. The correspondence: spec ↔ code (sketch, to be replaced by `coupling.md` in N3)
+
+| Spec | Code |
+|---|---|
+| `Accept`, `AckIn`, `ResetIn`, `SynIn`, `FinIn`, `Ignore` | `Socket::accepts` then `Socket::process`: one `Recv` segment per incoming segment, closing up to three actions (`AckIn`, `Accept`, `FinIn`) in that order, or `Ignore`; the reply `process` returns is an `Emit` |
+| `Emit` | `Socket::dispatch` through its `emit` closure: one `Send` per emitted segment. Retransmission, probes and keep-alives are `Emit` segments opened by a `Tick` |
+| `TimeWaitDone`, the timer-driven closes | `dispatch`'s timer arms (`timed_out`, `Timer::should_close`) |
+| `Write`, `Read`, `Close`, `Abort`, `Listen`, `Connect` | `send_impl`/`send_slice`, `recv_impl`/`recv_slice` (`peek` is a stutter), `close`, `abort`, `listen`, `connect` |
+
+**Views:**
+- **Offsets.** A ghost `iss`/`irs` and an epoch turn `local_seq_no`, `remote_seq_no` and
+  `remote_last_seq` into absolute offsets.
+- **Send side.** The TX ring buffer is `out[una..]`.
+- **Receive side.** The RX ring buffer plus the assembler's contigs are `rcvd`.
+- **`max_sent`.** A ghost shadow, raised at every emission, because the code's `remote_last_seq`
+  rewinds on RTO.
+- **Window.** `remote_win_len << remote_win_scale` is `peer_wnd`.
+
+The same ghost-log idioms as raft-rs apply: an emitted segment with k bytes is one `Emit` (no
+decomposition needed, unlike BR1); a received segment that fills a hole and releases buffered bytes is
+one `Accept` (the view absorbs the assembler); the RTO rewind is a view-only change.
+
+**The host boundary.** `Interface`, `SocketSet`, the device and the wire codec stay outside, as raft-rs
+keeps its host outside.
+- The contract (NG-host): every segment the interface hands `process` passed `accepts`, and every segment
+  `dispatch` emits reaches the network unchanged.
+- `Context` supplies the clock, the random number generator and the MTU as environment inputs.
+
+## 5. Scope: the gate and the boundary rows
+
+**Inside the gate at N3.** One `Socket` per connection, with:
+- IPv4 and IPv6 (the IP representation is opaque data to the socket);
+- owned buffers;
+- MSS, **window scaling**, timestamps (RTT only), SACK options as opaque data;
+- Nagle and delayed ACK on and off;
+- keep-alive, timeout and `pause_synack`;
+- congestion control `None` (Reno in N7);
+- the listening socket and simultaneous open and close.
+
+**Boundary rows (NG1–NGn, provisional).** Rows for code that violates the spec are added in N3 as they
+appear, one per failed obligation, so that the rest of the proof can proceed without fixing the code.
+
+| # | Type | Issue | Resolution |
+|---|---|---|---|
+| NG-host | trusted boundary | the interface, socket set, device and IP layer | the contract of §4 |
+| NG-codec | trusted | `TcpRepr::parse`/`emit`, checksums | a mechanism; `TcpRepr` enters as data |
+| NG-net | premise | segment lifetime ≤ MSL; fewer than 2^31 bytes per incarnation per MSL; no forged segments | on S1–S4 only; R1–R3 have no network premise |
+| NG-clock | trusted | `Instant` from `Context` is monotonic | as KG3 |
+| NG-rand | environment | ISN from `Context`'s RNG | `Connect(iss)` takes any `iss` |
+| NG-tw | to be decided in N3 | TIME-WAIT lasts `CLOSE_DELAY` = 10 s, RFC 9293 asks for 2·MSL | either a premise MSL ≤ 5 s on S4 or a finding (§3.4, §7 N5) |
+| NG-cubic | gate | Cubic uses `f64` | `CongestionControl::Cubic` outside the gate unless N1's spike shows Verus handles it |
+| NG-borrowed | gate (if the spike requires it) | `ManagedSlice::Borrowed` buffers | owned buffers only |
+| NG-async | gate | wakers (`feature = "async"`) | off; they do not change protocol state |
+
+## 6. The evidence protocol for detection and for bug confirmation
+
+The first cut's four results are known, so the order of the work is the evidence, as for libp2p-kad
+(`libp2p/roadmap.md` §6 on branch `libp2p-kad-spec`):
+
+1. The N0 spec is committed with its source table before the first N1 port commit. It is written from
+   the RFCs, not from `boundary-study.md` or the first-cut model.
+2. Someone who has not read the first cut's findings reviews the spec. Clause by clause, they record that
+   each guard traces to an RFC section in §3.2.
+3. N1 ports the unmodified upstream code. N6's differential test runs against the original crate.
+4. In N3 every failed obligation is logged as it happens in `failure-log.md`: file, function, clause,
+   spec action, Verus output, commit. It is then classified by the rules already in force:
+   - **The spec was too strict.** If no theorem of §3.4 needs the guard, it is widened and the reason
+     recorded.
+   - **The code violates the spec.** If a theorem needs the guard, the failure gets an NG row and a
+     candidate TCP-nn.
+5. Only then is a witness attached. Bug confirmation (N5) requires all four of these:
+   - a test on **unmodified upstream** (the pin and the newest master) that reaches the flagged state;
+   - a stated consequence (data loss, wedge, read after EOF, panic);
+   - a trigger class: honest peer and network, misbehaving peer, or local caller;
+   - the RFC clause violated, with its BCP 14 keyword if any.
+6. N5 writes `findings.md` from that log: finding → failed obligation → commit → witness. Anything
+   beyond #3 and #4 is a discovery in the strict sense. Upstream reports are made only when the user
+   decides.
+
+## 7. Schedule
+
+The spec comes first; the port starts only after the spec commit (§6). The N1 spike is a throwaway
+feasibility test and may run in parallel with N0.
+
+| Phase | Estimate | Content | Acceptance |
+|---|---|---|---|
+| N0a | 2 weeks | §3.1–§3.2 single-endpoint spec; R1–R3 | verified on rolling Verus with default rlimit, no `assume`/`admit`, no automatically chosen triggers; the source table complete |
+| N0b | 1–2 weeks | the two-endpoint model, the network contract, S1–S4 (S4 with incarnations and quiet time); §3.5 review; blind review | S1–S4 verified; the blind review recorded in `spec.md` |
+| N1-spike | 1–2 days | compile `tcp.rs`, the assembler and the ring buffer inside `verus!` unchanged; list every rejection | a table of rejected constructs with a T/NT category for each; decides NG-borrowed and NG-cubic |
+| N1 | 1–2 weeks | port into `src/ports/smoltcp/` (the first cut's files removed); slog-like `net_trace!`/`net_debug!` as no-op shims (T1); `Display` impls outside `verus!` (T8); the closure APIs of `send`/`recv`, `TcpSeqNumber`'s operator impls and the generic `RingBuffer<T>` as the spike decides | the gated files compile in the crate; diff-1 ledger complete, each site marked `[port, T<n>]`; verbatim share measured (raft-rs 98%, Timely 97.8%, libp2p-kad 98.1%) |
+| N2 | 1–2 weeks | every module inside `verus!`; overflow, indexing and `unwrap` obligations; `shims::abort` with `requires false`; `TcpSeqNumber` arithmetic (`i32` wrapping, where #1136 and #1163 were) | every abort proved unreachable or flagged; flagged sites go to the failure log; verified on rolling Verus, every function under the default rlimit |
+| N3 | 4–5 weeks | `coupling.md` first (ghost log, views, sites, expected failures, work order); then `accepts`/`process` by arm group (RST, handshake, ACK, text, FIN, TIME-WAIT), `dispatch` by emission kind, the application calls, the timers | every path in the gate closes its segments or has an NG row; failure log complete; zero trigger notes |
+| N4 | 1–2 weeks | `theorem_compose` for two endpoints (N connections as independent pairs); the port's `theorem_port_compose`; output coupling for `recv` (what the application reads) | S1–S4 hold for the port under NG-net and NG-host |
+| N5 | 1 week, alongside N3 | witnesses (§6 step 5) on the pin and the newest master; classification; `findings.md`; re-injection of historical bugs as a detection experiment: #851 (listener accepts a foreign RST, fixed at the pin), #1079 (bytes outside the window accepted), #1136/#1163 (sequence arithmetic), #279 (simultaneous close); the TIME-WAIT question of S4 | each flagged site is witnessed or reclassified; each re-injection reported as caught (which obligation) or not caught (why) |
+| N6 | 1–2 weeks | §8 | §8's acceptance |
+| N7 | 2–3 weeks | Reno, then Cubic if the spike allows; borrowed buffers; the remaining options | each widening deletes a gate row |
+| N8 | 1–2 weeks | the fork against Linux, macOS and Windows peers over a tap device (window scaling and MSS from real peers); the fork inside a real user (embassy-net, or an existing smoltcp application's tests); how often the flagged conditions occur in real traffic | interop runs as the original; the bug link measured |
+
+## 8. Fidelity and performance (N6)
+
+**Fidelity.**
+1. **Ledger.** The diff-1 ledger and the verbatim share (N1).
+2. **smoltcp's own tests.** A fork of smoltcp at the pin whose `socket/tcp.rs`, `storage/assembler.rs`
+   and `storage/ring_buffer.rs` are the port with the ghost code erased. smoltcp's 200 TCP unit tests
+   (copied back verbatim into the fork), the assembler and ring-buffer tests, and the crate's
+   integration tests must pass as they do on the original.
+3. **Differential traces.** The first cut's harness (51 scenarios / 1,337 commands), extended to what it
+   never exercised:
+   - options (MSS, window scaling, timestamps, SACK);
+   - Nagle and delayed ACK on;
+   - timeouts and keep-alive;
+   - buffers larger than 64 bytes;
+   - failed emission;
+   - randomized segment sequences (loss, duplication, reordering, overlap, and adversarial ACK and RST
+     values) between two sockets.
+
+   The comparison is of observable state and emitted segments after each command.
+4. **Examples.** `loopback.rs`, `server.rs` and `client.rs` run unchanged on the fork.
+
+**Performance**, port (ghost erased) against the original:
+- throughput and latency with `examples/loopback_benchmark.rs`, and `benches/bench.rs`;
+- per-call micro-benchmarks of `process` and `dispatch` on fixed segment workloads;
+- for an embedded stack: code size of a `no_std` build for a Cortex-M target and `size_of::<Socket>()`.
+
+Every difference is attributed to a T/NT category, as Timely's P-1/P-2 were. A slowdown caused by a
+transformation is either fixed with verified code or recorded.
+
+## 9. End state
+
+A fork of smoltcp at the pin whose TCP socket is the verified port, usable without source changes by
+smoltcp's users. It comes with:
+- the abstract spec and its proofs (N0);
+- the refinement, panic-freedom and composition proofs (N1–N4);
+- the findings with witnesses on the newest upstream, and the detection record (N5);
+- fidelity and performance evidence (N6).
+
+## 10. Non-goals
+
+- **Liveness.** The connection completes, retransmission eventually succeeds, no wedge. This includes #1
+  and the review's "stuck retransmission" issues; they are reported from witnesses, not from the proof.
+- **Congestion-control quality** and RFC 5681/6298 conformance of timing. These are scheduling, and the
+  spec allows any.
+- **Excluded layers.** The IP layer, routing, neighbour discovery, the device, the wire codec and
+  checksums. The other socket types (UDP, ICMP, DNS, DHCP, raw).
+- **Attacks the network contract excludes.** Blind injection with guessed sequence numbers, beyond what
+  R1–R3 cover.
+
+## 11. Risks
+
+| Risk | Where it bites | Mitigation |
+|---|---|---|
+| Verus rejects much of `tcp.rs` (closures in `send`/`recv`, lifetimes in `ManagedSlice`, operator traits on `TcpSeqNumber`, `f64`) | N1 | the spike first; a new NT category with a performance argument for each rejection; gate rows rather than rewrites |
+| `process` is about 700 lines with nested matches | N2, N3 | lemmas per arm group (the raft-rs `step` lesson); opaque invariant bundles; no proof function near the rlimit, checked on rolling Verus |
+| The assembler view is hard (relative contig encoding to an absolute map) | N3 | prove the assembler against an abstract interval set first, as a module of its own, as raft-rs proved `read_only.rs` |
+| The spec turns out too strict for correct behaviour | N3 | widen the general action with the reason recorded (§6 step 4) |
+| S4 needs a premise smoltcp cannot meet | N0b, N5 | the premise is stated on the theorem; if smoltcp's 10 s violates it, that is the finding, not a reason to weaken S4 |
+| The result is read as "smoltcp's TCP is verified" | the paper | state the gate, NG rows and network contract next to every claim |
+| Shuai's parallel work on the branch | all | coordinate before replacing `src/ports/smoltcp/`; first-cut documents untouched |
+
+## 12. Open questions (to settle before or in N0)
+
+- **The first cut's code.** Delete `src/protocol/Smoltcp/` and `src/ports/smoltcp/` when N1 lands
+  (history in git), or keep them under a `first_cut/` directory outside the build?
+- **The value of MSL** for S4: RFC 9293's 2 minutes, or a parameter, with smoltcp's 10 s read as
+  "MSL ≤ 5 s"?
+- **Timestamps.** Should they enter the spec (PAWS, RFC 7323 §5) or stay RTT-only and invisible? PAWS is
+  a protection against wrapped sequence numbers, which bears on NG-net.
+- **The challenge ACK.** Should the spec state a fidelity obligation for RFC 9293's challenge ACK
+  ("an action the spec requires as a response is not refused")? That would catch #1, but it is outside
+  safety refinement. It is optional, and its cost is decided after N3.
+- **Who does the blind review** of N0?
