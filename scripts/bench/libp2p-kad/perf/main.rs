@@ -20,10 +20,11 @@ fn report(name: &str, v: Vec<Duration>) {
     println!("PERF {name}: median_ms={:.3} min_ms={:.3} max_ms={:.3}", m.as_secs_f64() * 1e3, lo.as_secs_f64() * 1e3, hi.as_secs_f64() * 1e3);
 }
 
-fn behaviour() -> Behaviour<MemoryStore> {
+fn behaviour(disjoint: bool) -> Behaviour<MemoryStore> {
     let local = PeerId::random();
     let mut cfg = Config::new(PROTOCOL_NAME);
     cfg.set_periodic_bootstrap_interval(None);
+    cfg.disjoint_query_paths(disjoint); // [K7-2] the disjoint workloads
     let mut b = Behaviour::with_config(local, MemoryStore::new(local), cfg);
     b.set_mode(Some(Mode::Server));
     b
@@ -32,16 +33,17 @@ fn behaviour() -> Behaviour<MemoryStore> {
 
 /// Routing-table inserts: `add_address` for 5000 peers.
 fn add_addresses() -> Duration {
-    let mut b = behaviour();
+    let mut b = behaviour(false);
     let peers: Vec<PeerId> = (0..5000).map(|_| PeerId::random()).collect();
     let t = Instant::now();
     for (n, p) in peers.iter().enumerate() { b.add_address(p, format!("/memory/{}", 1_000_000 + n).parse().unwrap()); }
     t.elapsed()
 }
 
-/// Query start and poll: 2000 lookups over a table of 1000 peers, then `poll` until nothing is ready.
-fn queries_and_poll() -> Duration {
-    let mut b = behaviour();
+/// Query start and poll: 2000 lookups over a table of 1000 peers, then `poll` until nothing is ready ([K7-2] with
+/// disjoint paths: `parallelism` paths per lookup).
+fn queries_and_poll(disjoint: bool) -> Duration {
+    let mut b = behaviour(disjoint);
     for n in 0..1000u64 { b.add_address(&PeerId::random(), format!("/memory/{}", 1_000_000 + n).parse().unwrap()); }
     let waker = futures::task::noop_waker();
     let mut cx = Context::from_waker(&waker);
@@ -77,8 +79,9 @@ fn store_ops() -> Duration {
     t.elapsed()
 }
 
-/// End to end: 30 in-memory swarms in a ring (each knows its two neighbours), 60 lookups, one at a time.
-async fn network_lookups() -> Duration {
+/// End to end: 30 in-memory swarms in a ring (each knows its two neighbours), 60 lookups, one at a time ([K7-2] with
+/// disjoint paths when `disjoint`).
+async fn network_lookups(disjoint: bool) -> Duration {
     let mut swarms: Vec<Swarm<Behaviour<MemoryStore>>> = Vec::new();
     let mut addrs = Vec::new();
     for _ in 0..30 {
@@ -86,6 +89,7 @@ async fn network_lookups() -> Duration {
             let local = k.public().to_peer_id();
             let mut cfg = Config::new(PROTOCOL_NAME);
             cfg.set_periodic_bootstrap_interval(None);
+            cfg.disjoint_query_paths(disjoint);
             Behaviour::with_config(local, MemoryStore::new(local), cfg)
         });
         let (a, _) = s.listen().with_memory_addr_external().await;
@@ -102,8 +106,10 @@ async fn network_lookups() -> Duration {
     }
     let t = Instant::now();
     let mut done = 0;
+    let mut slow = Vec::new(); // lookups over 1 s (`PERF_SLOW` prints them)
     for q in 0..60 {
         let who = q % 30;
+        let t_q = Instant::now();
         let qid = swarms[who].behaviour_mut().get_closest_peers(PeerId::random());
         let deadline = Instant::now() + Duration::from_secs(20);
         'wait: loop {
@@ -112,28 +118,44 @@ async fn network_lookups() -> Duration {
             let ((i, ev), _, _) = futures::future::select_all(futs).await;
             if i == who {
                 if let SwarmEvent::Behaviour(libp2p_kad::Event::OutboundQueryProgressed { id, step, .. }) = ev {
-                    if id == qid && step.last { done += 1; break 'wait; }
+                    if id == qid && step.last {
+                        done += 1;
+                        if t_q.elapsed() > Duration::from_secs(1) { slow.push((q, t_q.elapsed().as_millis())); }
+                        break 'wait;
+                    }
                 }
             }
         }
     }
     let e = t.elapsed();
+    if std::env::var("PERF_SLOW").is_ok() { println!("PERF slow lookups (index, ms): {:?}", slow); }
     assert_eq!(done, 60, "every lookup finished");
     e
 }
 
 #[tokio::main]
 async fn main() {
+    if std::env::var("PERF_ONLY").as_deref() == Ok("net") {
+        // [K7-2] the network workload alone, PERF_REPS times, each run printed
+        let reps: usize = std::env::var("PERF_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+        let disjoint = std::env::var("PERF_DISJOINT").is_ok();
+        for _ in 0..reps { println!("PERF net_run: disjoint={disjoint} ms={:.0}", network_lookups(disjoint).await.as_secs_f64() * 1e3); }
+        return;
+    }
     if std::env::var("PERF_ONLY").as_deref() == Ok("queries") {
         // profiling: the query workload once
-        let d = queries_and_poll();
+        let d = queries_and_poll(std::env::var("PERF_DISJOINT").is_ok());
         println!("PERF queries_once: ms={:.3}", d.as_secs_f64() * 1e3);
         return;
     }
     report("add_addresses_5000", (0..REPS).map(|_| add_addresses()).collect());
-    report("queries_2000_and_poll", (0..REPS).map(|_| queries_and_poll()).collect());
+    report("queries_2000_and_poll", (0..REPS).map(|_| queries_and_poll(false)).collect());
+    report("queries_2000_and_poll_disjoint", (0..REPS).map(|_| queries_and_poll(true)).collect());
     report("store_ops", (0..REPS).map(|_| store_ops()).collect());
     let mut v = Vec::new();
-    for _ in 0..3 { v.push(network_lookups().await); }
+    for _ in 0..3 { v.push(network_lookups(false).await); }
     report("network_lookups_30nodes_60", v);
+    let mut v = Vec::new();
+    for _ in 0..3 { v.push(network_lookups(true).await); }
+    report("network_lookups_30nodes_60_disjoint", v);
 }

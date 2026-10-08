@@ -89,6 +89,14 @@ not turned up a defect in the survey or in the bug-link runs. What stands:
 
   Performance: P-K1 (a key snapshot per `next`) is fixed. P-K2 (the pool's id snapshot in `poll`) is
   recorded, at 1.6× the original on the query microbenchmark and within 5–8% on network lookups.
+  Rerun after K7-2d with disjoint workloads ([evidence/k7-2d-perf.txt](evidence/k7-2d-perf.txt)): the four
+  workloads as before, local disjoint lookups at 1.27× (2,196 vs 1,727 ms; P-K2 again), disjoint network
+  lookups about 10% slower when no lookup stalls.
+- **Observation O-K1 (upstream, not diagnosed).** With disjoint paths, a lookup in the 30-node network workload
+  sometimes takes about 10 s, the per-peer timeout, where the others take tens of milliseconds. Over 10 runs:
+  upstream 10 such lookups in 7 runs, the fork 6 in 5 and 9 in 4, upstream with only KAD-10's correction 4 in 3.
+  None occurs with disjoint paths off. So the stall is the original's, not explained by KAD-10, and not
+  diagnosed.
 - **Not done, and why.**
   - Client/server mode: bringing `set_mode` into the verified API, plus a spec rule that a client answers
     no inbound request, which the handler enforces (KG20). It changes no theorem.
