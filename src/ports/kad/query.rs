@@ -535,8 +535,16 @@ pub(crate) open spec fn num_results_of(info: QueryInfo, cfg: QueryConfig) -> nat
 pub(crate) open spec fn success_paths(o: Query, n: Query, src: spec::PeerId, cl: Seq<spec::PeerId>) -> bool {
     forall|i: int| 0 <= i < n.npaths() ==> #[trigger] n.path_done(i) == o.path_done(i)
         && n.path_cands(i) == (if n.cands() == o.cands() { o.path_cands(i) }
-            else if i == o.owner()[src] as int { learn_cands(o.path_cands(i), src, cl) }
+            else if i == o.owner()[src] as int { if o.path_done(i) { o.path_cands(i) } else { learn_cands(o.path_cands(i), src, cl) } }
             else { cands_outcome(o.path_cands(i), o.path_done(i), src, spec::Cand::Succeeded) })
+}
+
+/// [port, K3-5] The query takes the outcome of its request to `src`: it looks up, waits for `src` (or timed it out),
+/// and has not finished; [fix, KAD-10] with disjoint paths, even when every path has finished (the outcome is recorded
+/// for good).
+pub(crate) open spec fn takes(q: Query, src: spec::PeerId) -> bool {
+    &&& q.looks_up() && (!q.spec_finished() || q.is_disjoint()) && q.cands().contains_key(src)
+    &&& (q.cands()[src] == spec::Cand::Waiting || q.cands()[src] == spec::Cand::Unresponsive)
 }
 
 /// [port, K7-2] The paths of `n` after the request to `src` failed (`on_failure`): unchanged if the union view is;
@@ -1188,7 +1196,7 @@ impl Query {
                         || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
                     && self.cands() == old(self).cands().insert(peer_rank(*peer), spec::Cand::Failed)),
             self.emitted() == old(self).emitted(), // [port, K3-5]
-            self.cands() != old(self).cands() ==> !old(self).spec_finished(), // [port, K3-4b] a finished query stays
+            self.cands() != old(self).cands() ==> !old(self).spec_finished() || old(self).is_disjoint(), // [port, K3-4b] a finished query stays ([fix, KAD-10] but a disjoint one records)
             // [port, K7-2] with disjoint paths, the spec's `failed`: every path waiting for the peer fails it
             self.owner() == old(self).owner(), failure_paths(*old(self), *self, peer_rank(*peer)),
     {
@@ -1226,23 +1234,17 @@ impl Query {
                         || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
                     && self.cands() == crate::ports::kad::query::peers::closest::learn_cands(old(self).cands(),
                         peer_rank(*peer), new_peers@.map_values(|p: PeerId| peer_rank(p)))),
-            // [port, K3-5] a lookup that has not finished learns from a candidate it waited for; otherwise nothing changes
-            (old(self).looks_up() && !old(self).spec_finished() && old(self).cands().contains_key(peer_rank(*peer))
-                && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
-                    || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive))
-                ==> self.cands() == crate::ports::kad::query::peers::closest::learn_cands(old(self).cands(),
-                        peer_rank(*peer), new_peers@.map_values(|p: PeerId| peer_rank(p))),
-            !(old(self).looks_up() && !old(self).spec_finished() && old(self).cands().contains_key(peer_rank(*peer))
-                && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
-                    || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive))
-                ==> self.cands() == old(self).cands(),
+            // [port, K3-5] a lookup that takes the reply (`takes`) learns from it; otherwise nothing changes
+            takes(*old(self), peer_rank(*peer)) ==> self.cands() == crate::ports::kad::query::peers::closest::learn_cands(
+                old(self).cands(), peer_rank(*peer), new_peers@.map_values(|p: PeerId| peer_rank(p))),
+            !takes(*old(self), peer_rank(*peer)) ==> self.cands() == old(self).cands(),
             self.info == old(self).info, self.id == old(self).id,
             self.emitted() == old(self).emitted(),
             // [port, K7-2] with disjoint paths, the spec's `learn`: the owner's path learns the reply, every other path
             // waiting for the peer learns it answered
             self.owner() == old(self).owner(),
             old(self).is_disjoint() && self.cands() != old(self).cands() ==> old(self).owner().contains_key(peer_rank(*peer))
-                && old(self).owner()[peer_rank(*peer)] < old(self).npaths() && !old(self).path_done(old(self).owner()[peer_rank(*peer)] as int),
+                && old(self).owner()[peer_rank(*peer)] < old(self).npaths(),
             success_paths(*old(self), *self, peer_rank(*peer), new_peers@.map_values(|p: PeerId| peer_rank(p))),
     {
         let ghost cl = new_peers@.map_values(|p: PeerId| peer_rank(p)); // [port, K7-2, I]

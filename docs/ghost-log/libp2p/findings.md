@@ -260,6 +260,8 @@ mean the defect is absent.
   outcome whenever it is still `Waiting`, which is the spec's semantics and what KG38's axiom assumes, removes it:
   0 stalls in 20 runs, and upstream's suite passes ([evidence/k7-2d-stall.txt](evidence/k7-2d-stall.txt),
   `scripts/bench/libp2p-kad/perf/stall/kg38fix.diff`).
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-08).** The verified port carries the fix, KG38's axiom is gone,
+  and a regression test that fails on upstream passes ([fixes.md](fixes.md) §4, [evidence/fix-kad10.txt](evidence/fix-kad10.txt)).
 
 ### Reproducing the logged findings
 

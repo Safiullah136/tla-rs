@@ -1808,7 +1808,6 @@ pub(crate) open spec fn learn_set(c: Map<spec::PeerId, spec::Cand>, src: spec::P
 pub(crate) open spec fn paths_learnt(q0: Query, q1: Query, src: spec::PeerId, cs: Set<spec::PeerId>, aw: bool) -> bool {
     &&& q1.npaths() == q0.npaths() && q1.owner() == q0.owner()
     &&& aw && q0.is_disjoint() ==> q0.owner().contains_key(src) && q0.owner()[src] < q0.npaths()
-            && !q0.path_done(q0.owner()[src] as int)
     &&& learnt_each(q0, q1, src, cs, aw)
 }
 
@@ -1821,7 +1820,7 @@ pub(crate) open spec fn learnt_each(q0: Query, q1: Query, src: spec::PeerId, cs:
 pub(crate) open spec fn learnt_at(q0: Query, q1: Query, src: spec::PeerId, cs: Set<spec::PeerId>, aw: bool, i: int) -> bool {
     &&& q1.path_done(i) == q0.path_done(i)
     &&& q1.path_cands(i) == (if !aw { q0.path_cands(i) }
-            else if i == q0.owner()[src] as int { learn_set(q0.path_cands(i), src, cs) }
+            else if i == q0.owner()[src] as int { if q0.path_done(i) { q0.path_cands(i) } else { learn_set(q0.path_cands(i), src, cs) } }
             else { crate::ports::kad::query::cands_outcome(q0.path_cands(i), q0.path_done(i), src, spec::Cand::Succeeded) })
 }
 
@@ -1832,7 +1831,7 @@ pub(crate) open spec fn paths_failed(q0: Query, q1: Query, src: spec::PeerId) ->
     &&& crate::ports::kad::query::failure_paths(q0, q1, src)
 }
 
-/// [port, K7-2] After a reply, the finished paths are as they were (the owner's path, which learns, has not finished).
+/// [port, K7-2] After a reply, the finished paths are as they were ([fix, KAD-10] the owner's path too: finished, it learns nothing).
 pub(crate) proof fn lemma_learnt_frame(q0: Query, q1: Query, src: spec::PeerId, cs: Set<spec::PeerId>, aw: bool)
     requires paths_learnt(q0, q1, src, cs, aw),
     ensures
@@ -1844,8 +1843,7 @@ pub(crate) proof fn lemma_learnt_frame(q0: Query, q1: Query, src: spec::PeerId, 
     q0.lemma_cands_lookup();
     assert forall|i: int| 0 <= i < q1.npaths() implies #[trigger] kept_at(q0, q1, i) by {
         assert(learnt_at(q0, q1, src, cs, aw, i));
-        if aw && q0.path_done(i) && q0.is_disjoint() {
-            assert(i != q0.owner()[src] as int);
+        if aw && q0.path_done(i) && q0.is_disjoint() && i != q0.owner()[src] as int { // [fix, KAD-10] a finished owner learns nothing
             assert(crate::ports::kad::query::cands_outcome(q0.path_cands(i), true, src, spec::Cand::Succeeded) == q0.path_cands(i));
         }
     }
@@ -1882,21 +1880,16 @@ pub(crate) proof fn lemma_learnt_transfer(q0: Query, q0b: Query, q1: Query, q1b:
 pub(crate) proof fn lemma_success_paths(q0: Query, q1: Query, src: spec::PeerId, cl: Seq<spec::PeerId>, cs: Set<spec::PeerId>)
     requires
         q1.owner() == q0.owner(), q1.npaths() == q0.npaths(),
-        q0.is_disjoint() && q1.cands() != q0.cands() ==> q0.owner().contains_key(src) && q0.owner()[src] < q0.npaths()
-            && !q0.path_done(q0.owner()[src] as int),
+        q0.is_disjoint() && q1.cands() != q0.cands() ==> q0.owner().contains_key(src) && q0.owner()[src] < q0.npaths(),
         crate::ports::kad::query::success_paths(q0, q1, src, cl),
         forall|c: Map<spec::PeerId, spec::Cand>| #[trigger] crate::ports::kad::query::learn_cands(c, src, cl) == learn_set(c, src, cs),
-        (q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(src)
-            && (q0.cands()[src] == spec::Cand::Waiting || q0.cands()[src] == spec::Cand::Unresponsive))
+        (crate::ports::kad::query::takes(q0, src))
             ==> q1.cands() == learn_set(q0.cands(), src, cs),
-        !(q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(src)
-            && (q0.cands()[src] == spec::Cand::Waiting || q0.cands()[src] == spec::Cand::Unresponsive))
+        !(crate::ports::kad::query::takes(q0, src))
             ==> q1.cands() == q0.cands(),
-    ensures paths_learnt(q0, q1, src, cs, q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(src)
-        && (q0.cands()[src] == spec::Cand::Waiting || q0.cands()[src] == spec::Cand::Unresponsive)),
+    ensures paths_learnt(q0, q1, src, cs, crate::ports::kad::query::takes(q0, src)),
 {
-    let aw = q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(src)
-        && (q0.cands()[src] == spec::Cand::Waiting || q0.cands()[src] == spec::Cand::Unresponsive);
+    let aw = crate::ports::kad::query::takes(q0, src);
     if aw {
         assert(learn_set(q0.cands(), src, cs).contains_key(src));
         assert(q1.cands()[src] == spec::Cand::Succeeded);
@@ -5419,8 +5412,7 @@ where
                 assert(cl2 == cl);
                 let rk = peer_rank(*source);
                 lemma_success_paths(qp, *query, rk, cl, reported(peers@, me));
-                let aw = qp.looks_up() && !qp.spec_finished() && qp.cands().contains_key(rk)
-                    && (qp.cands()[rk] == spec::Cand::Waiting || qp.cands()[rk] == spec::Cand::Unresponsive);
+                let aw = crate::ports::kad::query::takes(qp, rk);
                 lemma_learnt_transfer(qp, q0, *query, *query, rk, reported(peers@, me), aw);
             }
         }
@@ -7247,7 +7239,7 @@ where
                 let q1 = p1.pool()[qid];
                 &&& p1.pool() == p0.pool().insert(qid, q1)
                 &&& q1.wf() && q1.keeps(&q0) && q1.spec_finished() == q0.spec_finished() && q1.emitted() == q0.emitted()
-                &&& q1.cands() != q0.cands() ==> !q0.spec_finished() // [port, K3-4b]
+                &&& q1.cands() != q0.cands() ==> !q0.spec_finished() || q0.is_disjoint() // [port, K3-4b] ([fix, KAD-10] a disjoint lookup records)
                 &&& q1.cands() == q0.cands()
                     || (q0.cands().contains_key(peer_rank(src))
                         && (q0.cands()[peer_rank(src)] == spec::Cand::Waiting || q0.cands()[peer_rank(src)] == spec::Cand::Unresponsive)
@@ -7266,8 +7258,7 @@ where
         &&& p0.pool().contains_key(qid) ==> ({
                 let q0 = p0.pool()[qid];
                 let q1 = p1.pool()[qid];
-                let aw = q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(peer_rank(src))
-                    && (q0.cands()[peer_rank(src)] == spec::Cand::Waiting || q0.cands()[peer_rank(src)] == spec::Cand::Unresponsive);
+                let aw = crate::ports::kad::query::takes(q0, peer_rank(src));
                 &&& p1.pool() == p0.pool().insert(qid, q1)
                 &&& q1.wf() && q1.keeps(&q0) && q1.spec_finished() == q0.spec_finished() && q1.emitted() == q0.emitted()
                 &&& aw ==> q1.cands() == learn_set(q0.cands(), peer_rank(src), cs)
@@ -7394,8 +7385,7 @@ where
         &&& p0.pool().contains_key(qid) ==> ({
                 let q0 = p0.pool()[qid];
                 let q1 = p1.pool()[qid];
-                let aw = q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(peer_rank(src))
-                    && (q0.cands()[peer_rank(src)] == spec::Cand::Waiting || q0.cands()[peer_rank(src)] == spec::Cand::Unresponsive);
+                let aw = crate::ports::kad::query::takes(q0, peer_rank(src));
                 &&& p1.pool() == p0.pool().insert(qid, q1)
                 &&& q1.wf() && q1.spec_id() == q0.spec_id() && q1.looks_up() == q0.looks_up() && q1.members() == q0.members()
                 &&& q1.spec_target() == q0.spec_target() && q1.spec_num_results() == q0.spec_num_results()
@@ -7678,8 +7668,7 @@ where
             let q1 = p1.pool()[qid];
             qm.lemma_iter_frame(&q0);
             let rk = peer_rank(src);
-            let aw = qm.looks_up() && !qm.spec_finished() && qm.cands().contains_key(rk)
-                && (qm.cands()[rk] == spec::Cand::Waiting || qm.cands()[rk] == spec::Cand::Unresponsive);
+            let aw = crate::ports::kad::query::takes(qm, rk);
             lemma_learnt_transfer(qm, q0, q1, q1, rk, cs, aw); // [port, K7-2]
             assert(p1.pool() =~= p0.pool().insert(qid, q1));
             assert(info_ok(q0.spec_info(), q1.spec_info()) || !q0.looks_up());
@@ -7700,8 +7689,7 @@ where
             let q1 = p1.pool()[qid];
             q1.lemma_iter_frame(&qm);
             let rk = peer_rank(src);
-            let aw = q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(rk)
-                && (q0.cands()[rk] == spec::Cand::Waiting || q0.cands()[rk] == spec::Cand::Unresponsive);
+            let aw = crate::ports::kad::query::takes(q0, rk);
             lemma_learnt_transfer(q0, q0, qm, q1, rk, cs, aw); // [port, K7-2]
             assert(p1.pool() =~= p0.pool().insert(qid, q1));
         }
@@ -7717,8 +7705,7 @@ where
         &&& p0.pool().contains_key(qid) ==> ({
                 let q0 = p0.pool()[qid];
                 let q1 = p1.pool()[qid];
-                let aw = q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(peer_rank(src))
-                    && (q0.cands()[peer_rank(src)] == spec::Cand::Waiting || q0.cands()[peer_rank(src)] == spec::Cand::Unresponsive);
+                let aw = crate::ports::kad::query::takes(q0, peer_rank(src));
                 &&& p1.pool() == p0.pool().insert(qid, q1)
                 &&& q1.wf() && q1.spec_id() == q0.spec_id() && q1.looks_up() == q0.looks_up() && q1.members() == q0.members()
                 &&& q1.spec_target() == q0.spec_target() && q1.spec_num_results() == q0.spec_num_results()
@@ -8488,8 +8475,7 @@ where
                         query.lemma_iter_frame_if(&q1); // [port, K3-5, I]
                         // [port, K7-2] the paths as learnt (a publication that finished has none)
                         let rk = peer_rank(source);
-                        let aw = q0.looks_up() && !q0.spec_finished() && q0.cands().contains_key(rk)
-                            && (q0.cands()[rk] == spec::Cand::Waiting || q0.cands()[rk] == spec::Cand::Unresponsive);
+                        let aw = crate::ports::kad::query::takes(q0, rk);
                         if query.peers.peer_iter == q1.peers.peer_iter {
                             lemma_learnt_transfer(q0, q0, q1, *query, rk, Set::empty(), aw);
                         } else {
