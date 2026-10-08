@@ -421,6 +421,10 @@ pub mod std_specs {
         ensures r == (x as int + rhs - 1) / (rhs as int),
     ;
 
+    pub assume_specification<T, E>[ Result::<T, E>::unwrap_or ](r: Result<T, E>, d: T) -> (x: T)
+        ensures x == (match r { Ok(v) => v, Err(_) => d }),
+    ;
+
     /// `cmp::min`: the first argument unless the second is smaller.
     pub assume_specification<T: core::cmp::Ord>[ core::cmp::min::<T> ](v1: T, v2: T) -> (r: T)
         ensures T::obeys_cmp_spec() ==> r == (if v2.cmp_spec(&v1) == core::cmp::Ordering::Less { v2 } else { v1 }),

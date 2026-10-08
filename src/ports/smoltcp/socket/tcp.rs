@@ -760,7 +760,17 @@ impl<'a> Socket<'a> {
         &&& self.hop_limit != Some(0u8)
         // SND.NXT is not behind SND.UNA (`remote_last_seq - local_seq_no` is defined)
         &&& wrap32(self.remote_last_seq.0 - self.local_seq_no.0) >= 0
+        // RCV.NXT has not passed the right edge of the window last advertised (smoltcp accepts only
+        // in-window text), so `last_scaled_window`'s subtraction is defined
+        &&& self.remote_last_ack matches Some(a) ==> wrap32(wrap32(a.0 + ((self.remote_last_win as usize) << self.remote_win_shift))
+                - wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len())) >= 0
     }
+}
+
+/// [N2, NG-host] What the interface guarantees: its clock is in range (NG-clock), and its IP MTU
+/// leaves room for the IP and TCP headers (at least 68, IPv4's minimum, and at most 65535).
+pub open spec fn ctx_ok(cx: &Context) -> bool {
+    now_ok(cx.now) && 68 <= cx.ip_mtu <= 0xFFFF && 68 <= cx.max_transmission_unit <= 0xFFFF
 }
 
 /// [N2, NG-codec] What the packet codec guarantees about a segment it parsed (`wire/tcp.rs`
@@ -999,8 +1009,9 @@ impl<'a> Socket<'a> {
     ///
     /// Used in internal calculations as well as packet generation.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
-    fn scaled_window(&self) -> u16 {
+    fn scaled_window(&self) -> u16
+        requires self.wf(), // [N2]
+    {
         u16::try_from(self.rx_buffer.window() >> self.remote_win_shift).unwrap_or(u16::MAX)
     }
 
@@ -1013,12 +1024,17 @@ impl<'a> Socket<'a> {
     /// comparison between the last window length and the new window length we're going to
     /// advertise.
     #[inline]
-    #[verifier::external_body] // [N2 R1]
-    fn last_scaled_window(&self) -> Option<u16> {
+    fn last_scaled_window(&self) -> Option<u16>
+        requires self.wf(), // [N2]
+    {
         let last_ack = self.remote_last_ack?;
         let next_ack = self.remote_seq_no + self.rx_buffer.len();
 
         let last_win = (self.remote_last_win as usize) << self.remote_win_shift;
+        proof { // [N2] a 16-bit window shifted by at most 15 stays below `i32::MAX`
+            let (w, sh) = (self.remote_last_win as usize, self.remote_win_shift as usize);
+            assert(w << sh <= 2147450880usize) by (bit_vector) requires w <= 65535usize, sh <= 15usize;
+        }
         let last_win_adjusted = last_ack + last_win - next_ack;
 
         Some(u16::try_from(last_win_adjusted >> self.remote_win_shift).unwrap_or(u16::MAX))
@@ -1241,10 +1257,11 @@ impl<'a> Socket<'a> {
     /// This function returns `Err(Error::InvalidState)` if the socket was already open
     /// (see [is_open](#method.is_open)), and `Err(Error::Unaddressable)`
     /// if the port in the given endpoint is zero.
-    #[verifier::external_body] // [N2 R1]
     pub fn listen<T>(&mut self, local_endpoint: T) -> Result<(), ListenError>
     where
         T: Into<IpListenEndpoint>,
+        requires old(self).wf(), call_requires(T::into, (local_endpoint,)), // [N2]
+        ensures self.wf(),
     {
         let local_endpoint = local_endpoint.into();
         if local_endpoint.port == 0 {
@@ -1313,7 +1330,6 @@ impl<'a> Socket<'a> {
     /// This function returns an error if the socket was open; see [is_open](#method.is_open).
     /// It also returns an error if the local or remote port is zero, or if the remote address
     /// is unspecified.
-    #[verifier::external_body] // [N2 R1]
     pub fn connect<T, U>(
         &mut self,
         cx: &mut Context,
@@ -1323,6 +1339,9 @@ impl<'a> Socket<'a> {
     where
         T: Into<IpEndpoint>,
         U: Into<IpListenEndpoint>,
+        requires old(self).wf(), ctx_ok(old(cx)), // [N2]
+            call_requires(T::into, (remote_endpoint,)), call_requires(U::into, (local_endpoint,)),
+        ensures self.wf(), ctx_ok(cx),
     {
         let remote_endpoint: IpEndpoint = remote_endpoint.into();
         let local_endpoint: IpListenEndpoint = local_endpoint.into();
@@ -1377,7 +1396,10 @@ impl<'a> Socket<'a> {
     }
 
     #[cfg(not(test))]
-    fn random_seq_no(cx: &mut Context) -> TcpSeqNumber {
+    fn random_seq_no(cx: &mut Context) -> TcpSeqNumber
+        requires ctx_ok(old(cx)), // [N2]
+        ensures ctx_ok(cx),
+    {
         TcpSeqNumber(cx.rand().rand_u32() as i32)
     }
 
@@ -2627,16 +2649,19 @@ impl<'a> Socket<'a> {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn timed_out(&self, timestamp: Instant) -> bool {
+    fn timed_out(&self, timestamp: Instant) -> bool
+        requires self.wf(), now_ok(timestamp), // [N2]
+    {
         match (self.remote_last_ts, self.timeout) {
             (Some(remote_last_ts), Some(timeout)) => timestamp >= remote_last_ts + timeout,
             (_, _) => false,
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn seq_to_transmit(&self, cx: &mut Context) -> bool {
+    fn seq_to_transmit(&self, cx: &mut Context) -> bool
+        requires self.wf(), ctx_ok(old(cx)), self.tuple.is_some(), // [N2] `dispatch` calls it with a tuple
+        ensures *cx == *old(cx),
+    {
         // Fast retransmits should always send, even if later congestion checks would disallow
         if self.pending_fast_retransmit && !self.tx_buffer.is_empty() {
             return true;
@@ -2710,8 +2735,9 @@ impl<'a> Socket<'a> {
         can_send || can_fin
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn delayed_ack_expired(&self, timestamp: Instant) -> bool {
+    fn delayed_ack_expired(&self, timestamp: Instant) -> bool
+        requires self.wf(), // [N2]
+    {
         match self.ack_delay_timer {
             AckDelayTimer::Idle => true,
             AckDelayTimer::Waiting(t) => t <= timestamp,
@@ -2719,8 +2745,9 @@ impl<'a> Socket<'a> {
         }
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn ack_to_transmit(&self) -> bool {
+    fn ack_to_transmit(&self) -> bool
+        requires self.wf(), // [N2]
+    {
         if let Some(remote_last_ack) = self.remote_last_ack {
             remote_last_ack < self.remote_seq_no + self.rx_buffer.len()
         } else {
@@ -2738,8 +2765,9 @@ impl<'a> Socket<'a> {
     /// In practice, we follow the Linux kernel's empirical value of sending an ACK for every RMSS
     /// byte of new data. For details, see
     /// <https://elixir.bootlin.com/linux/v6.11.4/source/net/ipv4/tcp_input.c#L5747>.
-    #[verifier::external_body] // [N2 R1]
-    fn immediate_ack_to_transmit(&self) -> bool {
+    fn immediate_ack_to_transmit(&self) -> bool
+        requires self.wf(), // [N2]
+    {
         if let Some(remote_last_ack) = self.remote_last_ack {
             remote_last_ack + self.remote_mss < self.remote_seq_no + self.rx_buffer.len()
         } else {
@@ -2753,8 +2781,9 @@ impl<'a> Socket<'a> {
     /// more data can be sent. According to the Linux kernel implementation, "significant" means
     /// doubling the receive window. The Linux kernel implementation can be found at
     /// <https://elixir.bootlin.com/linux/v6.9.9/source/net/ipv4/tcp.c#L1472>.
-    #[verifier::external_body] // [N2 R1]
-    fn window_to_update(&self) -> bool {
+    fn window_to_update(&self) -> bool
+        requires self.wf(), // [N2]
+    {
         match self.state {
             State::SynSent
             | State::SynReceived

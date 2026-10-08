@@ -113,7 +113,7 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
 
     /// Return the current number of elements in the ring buffer.
     pub fn len(&self) -> (r: usize)
-        ensures r == self.spec_len(), // [N2]
+        ensures r == self.spec_len(), self.wf() ==> r <= self.spec_capacity() <= isize::MAX, // [N2]
     {
         self.length
     }

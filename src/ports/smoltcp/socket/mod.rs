@@ -64,7 +64,11 @@ impl Context {
         self.ip_mtu
     }
 
-    pub(crate) fn rand(&mut self) -> &mut Rand {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub(crate) fn rand(&mut self) -> (r: &mut Rand)
+        ensures final(self).now == old(self).now, final(self).ip_mtu == old(self).ip_mtu, // [N2]
+            final(self).max_transmission_unit == old(self).max_transmission_unit,
+    {
         &mut self.rand
     }
 

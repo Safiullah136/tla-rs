@@ -226,7 +226,33 @@ All port modules: 297 items verified, 0 errors, no auto-chosen triggers (`vall.s
 - **T3.** `SeqNumber`'s `#[derive(Default)]` is written out as `impl Default` with the same value,
   because vstd has no specification of a derived `Default`.
 
-## 5.8 N2: the expected rewrites still to apply
+### 5.8 Ledger, part 7 (2026-10-08): listen, connect, the transmit predicates
+
+All port modules: 308 items verified, 0 errors.
+
+**Verified.**
+- `listen`, `connect`, `timed_out`, `seq_to_transmit`;
+- `delayed_ack_expired`, `ack_to_transmit`, `immediate_ack_to_transmit`, `window_to_update`;
+- `scaled_window`, `last_scaled_window`.
+
+**The invariant gains the receive-window relation.** RCV.NXT (`remote_seq_no + rx_len`) has not
+passed the right edge of the window last advertised (`remote_last_ack + (remote_last_win << shift)`),
+so `last_scaled_window`'s `last_ack + last_win - next_ack` is defined. Because smoltcp accepts only
+in-window text, `process` (still `[N2 R1]`) must preserve it.
+
+**NG-host as `ctx_ok`.** The interface's clock is in range, and its IP MTU and MTU are in [68, 65535].
+Below 60, `seq_to_transmit`'s `ip_mtu - ip_header_len - TCP_HEADER_LEN` underflows. 68 is IPv4's
+minimum MTU.
+
+**Proof and specification additions.**
+- A bit-vector line: a `u16` window shifted by at most 15 stays below `i32::MAX`, so
+  `last_ack + last_win` is defined even at the 1 GiB / shift-15 corner of failure-log #4.
+- `RingBuffer::len` exports `len <= capacity <= isize::MAX` (its `wf` is closed).
+- `Context::rand` states that it changes only the generator.
+- `random_seq_no` keeps `ctx_ok`.
+- T7: `Result::unwrap_or`.
+
+## 5.9 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
 - NT1 for `TcpTimestampGenerator`;
