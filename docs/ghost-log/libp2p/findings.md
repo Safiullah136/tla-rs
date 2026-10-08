@@ -339,37 +339,48 @@ worth fixing is a separate question.
 For a paper: KAD-01, -02, -04, -05 and -06 as the main findings, KAD-09, -10 and -03 as minor ones,
 KAD-07 as an API-contract inconsistency, and KAD-08 as a latent defect, stated as unreachable.
 
-## 4. How the findings were found, and what the current proof shows
+## 4. How the findings were found (the detection record, K6)
 
-The findings are this project's (user, 2026-10-05). Whether each one counts as "the code does not match
-the spec, and the verifier said so first" is a separate question, and the current artifacts do not yet
-settle it:
+The K3 refinement proof ran on the unmodified port (`port-audit.md`: syntax-level changes only) and logged every
+failed obligation before any gate, witness or fix ([failure-log.md](failure-log.md), 35 entries; the raw Verus
+output of each is under `evidence/`). A failure is classified as *spec too strict* (the spec is widened in a
+general action), *code violates the spec* (a boundary row gates the path, and the failure is matched to a finding),
+or *proof incomplete*. The table maps each finding to the failed obligation that exposed it. "Verifier first" means
+the failure came before any witness was written in this work; for KAD-01 to KAD-10 the first cut had witnesses
+already (§1), so for them the entry records that the unmodified code fails the new spec at the predicted place.
 
-- **Provenance is not on record.** The fixes, the witnesses and every proof landed together in
-  `09b1ea65`; the history does not show which finding first appeared as a failed proof obligation.
-- **The proof checks the corrected fork.** Re-injecting upstream behaviour into the port (a scratch
-  copy, 2026-10-05) makes exactly one function fail for each of six findings, but the failing clause is
-  in most cases a contract that restates the fix:
+| Finding | Step | Failed obligation (failure-log) | Gate | Evidence | Witness |
+|---|---|---|---|---|---|
+| KAD-01 | K3-5b | `RecvResponse`: the reply matches the request it answers (`request_matches`): the kind (#27), a GET record's key (#28), a PUT echo's key and value (#30) | KG28 | `k3-5-f27-f29-raw.txt`, `k3-5-f30-raw.txt` | `rpc.rs` (first cut) |
+| KAD-02 | — | not reached inside the gate: a late reply needs a phase that continues after an external `finish` (bootstrap, `query_mut`), both outside (KG22, K7) | KG22 | — | `rpc.rs` (first cut) |
+| KAD-03 | K3-6c | `StartQuery(Put)`: the quorum is at most the number of distinct destinations (#16) | KG21 | `k3-6-f16-f17-raw.txt` | `records_behaviour.rs` (first cut) |
+| KAD-04 A | K3-7 | `Expire`: the record stored now has expired; the job tested its snapshot copy (#32) | KG31 | `k3-7-f32-raw.txt` | `records_jobs.rs` (first cut) |
+| KAD-04 B | K3-7 | `providing_ok` (KG26): a provider publication is for a key the node still provides (#33) | KG32 | `k3-7-f33-f34-raw.txt` | `records_jobs.rs` (first cut) |
+| KAD-04 C | — | pending: since failure-log #25 the announced addresses are the node's choice, so stale ones violate nothing (user, 2026-10-07/08) | — | — | `records_jobs.rs` (first cut) |
+| KAD-04 D | K3-7, verifier first | `StartQuery(Put)`: the record published is the stored one (#34) | KG33 | `k3-7-f33-f34-raw.txt` | `stale_republish` |
+| KAD-05 | K3-6d | `SendRequest`: the record's wire lifetime is its remaining lifetime (#23) | KG25 | `k3-6-f22-f23-raw.txt` | `records_protocol.rs` (first cut) |
+| KAD-06 | K3-3a | `RecvPut`: a stored deadline is no later than the decoded one (#4) | KG13 | `k3-3-f3-f4-raw.txt` | `records_witness.rs` (first cut) |
+| KAD-07 | K3-2a, K3-2b | `start_providing`'s outcome against the store's contract (#2); `MemoryStore::add_provider` against that contract (#35) | KG12 | `k3-2-f2-raw.txt`, `k3-2b-f35-raw.txt` | first cut |
+| KAD-08 | K3-3b | `ClosestBucketsIter::next`: a bucket not yielded before (#11) | KG15 | `k3-3-f11-raw.txt` | first cut |
+| KAD-09 | K3-8 | none: the spec's addresses are a set, so a duplicate is not a spec state; outside the spec | — | — | first cut |
+| KAD-10 | — | the disjoint-paths iterator is outside the gate (KG18, K7) | KG18 | — | first cut |
+| KAD-11, -12, -13 | K2, verifier first | exec safety on the unmodified port (§5) | KG10 | `k2-step9/10/11-raw.txt` | `job_interval`, `pending_timeout`, `remote_ttl` |
+| KAD-14 | K3-3c, verifier first | `closest_reply`: the reply is cut at the replication factor (#13) | KG16 | `k3-3-f12-f13-raw.txt` | `k3_witnesses` |
+| KAD-15 | K3-6d, verifier first | `SendAddProvider`: the node provides the key (`theorem_provider_intent`) (#24) | KG26 | `k3-6-f24-f25-raw.txt` | `k3_witnesses` |
+| KAD-16 | K3-5b, verifier first | `RecvResponse`: the lookup learns the closer peers (#29) | KG29 | `k3-5-f27-f29-raw.txt` | `k3_witnesses` |
+| KAD-17 | K3-5a, verifier first | `connection_updated`: a connected peer with an address runs in server mode (#26) | KG27 | `k3-5-f26-raw.txt` | `client_mode` |
+| KAD-18 | K3-4b, verifier first | a response arm's event is a spec output (`reports_output`), for a lookup that no longer waits for the source (#31) | KG30 | `k3-4b-f31-raw.txt` | `late_reply` |
 
-| Finding | Upstream behaviour re-injected | Failing obligation | A fix-independent clause also fails? |
-|---|---|---|---|
-| KAD-01 | accept every response | `classify` must equal `classify_spec` | no |
-| KAD-04 | remove by key when the snapshot copy is expired | `take_record`: unexpired records survive; the returned record is current | yes, "unexpired records survive" |
-| KAD-05 | floor to seconds, wrapping narrow | `encode_ttl` must equal `encoded_ttl`; `ttl == 0` iff never expiring | yes, the second clause |
-| KAD-06 | `expires.or(local).min(local)` | `clamp` must equal `clamp_expiry`; a finite incoming deadline stays finite and no later | yes, the second clause |
-| KAD-07 | no local saturation error | `add_provider`'s `Stored` outcome | no |
-| KAD-09 | overwrite in place | `close` of `Replace`, whose spec `replaced` copies the fixed case split over a sequence; under a set view the step itself is legal | no |
+Of the 18 findings (counting KAD-04's cases once), 12 are caught by the refinement proof (KAD-01, -03, -04 A/B/D,
+-05, -06, -07, -08, -14, -15, -16, -17, -18), 3 by the exec-safety pass of K2 (KAD-11, -12, -13), and 3 are not
+reached: KAD-02 and KAD-10 lie outside the gate until K7, KAD-09 outside the spec (KAD-04 case C is pending). Nine
+items are new in this work and were found by the verifier before any witness: KAD-14 to KAD-18 and KAD-04 case D
+(K3), KAD-11 to KAD-13 (K2).
 
-  KAD-02 (the phase generation is the fix's own concept), KAD-03 (the quorum computation from the raw
-  destination list is not in the port; deduplication is a host precondition), KAD-08 (the uniqueness
-  contract of a helper) and KAD-10 (a return-value contract) cannot be re-injected at all.
-- **Where the bugs are, the spec has no safety property to violate.** The record store's `Remove` and
-  the maintenance job's `TakeRecord` are unguarded, so KAD-04's deletion is a legal sequence of spec
-  steps; the contracts that reject it were added with the fix.
-
-`roadmap.md` §3 gives, for each finding, the clause of the new abstract spec it is expected to violate and
-the obligation where the unmodified code should fail; §6 gives the evidence protocol that turns those
-failures into a record of detection.
+**Before K3 (the first cut, kept for the record).** The first cut's proofs checked the corrected fork, and its
+history did not show which finding first appeared as a failed obligation; re-injecting upstream behaviour into that
+port failed contracts that mostly restated the fixes. That is why K3 re-ran the detection on the unmodified port
+against an abstract spec written before the coupling, with the protocol of `roadmap.md` §6.
 
 ## 5. Findings on the unmodified port
 

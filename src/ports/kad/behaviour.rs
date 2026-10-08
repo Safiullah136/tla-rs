@@ -1262,6 +1262,20 @@ fn entry_addrs_k3<'a>(e: &'a mut kbucket::Entry<'a, kbucket::Key<PeerId>, Addres
     e.view().map(|e| e.node.value.clone().into_vec())
 }
 
+/// [port, K3-9, T9-call] `a.iter().cloned().collect::<Vec<_>>()` on a table entry's addresses (the transport's, D9): not
+/// specified.
+#[verifier::external_body]
+fn addrs_vec_k3(a: &Addresses) -> Vec<Multiaddr> {
+    a.iter().cloned().collect::<Vec<_>>()
+}
+
+/// [port, K3-9, T9-call] `v.extend(addrs.iter().cloned())` with a query's address book (the transport's, D9): not
+/// specified.
+#[verifier::external_body]
+fn extend_addrs_k3(v: &mut Vec<Multiaddr>, addrs: &crate::ports::kad::shims::smallvec::SmallVec<[Multiaddr; 8]>) {
+    v.extend(addrs.iter().cloned())
+}
+
 /// [port, K3-4b, T9-call] `addrs.retain(|a| a != address)` on a query's address book (the transport's, D9): not
 /// specified.
 #[verifier::external_body]
@@ -7414,6 +7428,74 @@ where
         }
     }
 
+    /// [port, K3-9, T13-shell] `NetworkBehaviour::handle_pending_outbound_connection`'s body: the addresses to dial a peer
+    /// at (the transport's, KG20). Its routing-table lookup applies the bucket's pending candidate, which is logged
+    /// (`log_lookup`, no change to the entry); the address books are only read.
+    #[verifier::spinoff_prover] // [port, K3-9] a separate solver
+    fn handle_pending_outbound_connection_k3(&mut self, maybe_peer: Option<PeerId>) -> (r: Result<Vec<Multiaddr>, ConnectionDenied>)
+        requires old(self).inv(), // [port, K3-9] contract
+        ensures self.inv(),
+    {
+        let Some(peer_id) = maybe_peer else {
+            return Ok(vec![]);
+        };
+
+        let key = kbucket::Key::from(peer_id);
+        self.catch_up(); // [port, K3-9, I]
+        let ghost log0 = self.glog@;
+        let ghost t0 = self.kbuckets;
+        let ghost v0 = self.node_view();
+        let ghost man0 = self.gmanual@;
+        proof { reveal(table_inv); }
+        // [port, K3-9, T3] `if let Some(kbucket::Entry::Present(mut entry, _)) = self.kbuckets.entry(&key) { .. } else
+        // { Vec::new() }` -> a match whose other arms give the empty vector; the lookup's maintenance is logged
+        let mut peer_addrs = match self.kbuckets.entry(&key) {
+            Some(e) => {
+                let ghost i = crate::protocol::Kademlia::types::bucket_of(t0.local_rank(), kbucket::key_rank(key));
+                let ghost mid = e.lent();
+                let a = match e {
+                    kbucket::Entry::Present(mut entry, _) => {
+                        let ghost b0 = *entry.0.bucket; // [port, K3-9, I]
+                        // [port, K3-9, T9-call] `entry.value().iter().cloned().collect::<Vec<_>>()` -> `addrs_vec_k3`
+                        let addrs = addrs_vec_k3(entry.value());
+                        // [port, K3-9, T9-call] `debug_assert!(..)` -> `debug_assert_k3`
+                        crate::ports::kad::shims::std_specs::debug_assert_k3(!addrs.is_empty());
+                        proof { entry.0.bucket.lemma_keeps_keys(&b0); }
+                        addrs
+                    }
+                    _ => Vec::new(),
+                };
+                let ghost fin = self.kbuckets.bucket_view(i as int);
+                proof {
+                    reveal(table_inv);
+                    crate::ports::kad::table_log::lemma_with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
+                    assert(kbucket::placed(fin, self.gid(), i));
+                }
+                self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                    Ghost(fin), Ghost(man0), Ghost(snode::Step::RemoveEntry { peer: kbucket::key_rank(key) }));
+                a
+            }
+            None => Vec::new(),
+        };
+
+        // [port, K3-9, T3] `for query in self.queries.iter()` -> a loop over the pool's identifiers with `get`
+        let ids = self.queries.ids_k3();
+        let mut k: usize = 0;
+        while k < ids.len()
+            invariant 0 <= k <= ids@.len(),
+            decreases ids@.len() - k,
+        {
+            if let Some(query) = self.queries.get(&ids[k]) {
+                if let Some(addrs) = query.peers.addresses.get(&peer_id) {
+                    extend_addrs_k3(&mut peer_addrs, addrs) // [port, K3-9, T9-call] `peer_addrs.extend(addrs.iter().cloned())`
+                }
+            }
+            k += 1;
+        }
+
+        Ok(peer_addrs)
+    }
+
     /// [port, K3-4b, I] Restores the invariant after the pool changed query `qid` in its address book only (the
     /// transport's, D9): nothing the spec sees changed. Ghost state only.
     fn log_addresses(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>)
@@ -7921,30 +8003,7 @@ where
         _addresses: &[Multiaddr],
         _effective_role: Endpoint,
     ) -> Result<Vec<Multiaddr>, ConnectionDenied> {
-        let Some(peer_id) = maybe_peer else {
-            return Ok(vec![]);
-        };
-
-        // We should order addresses from decreasing likelihood of connectivity, so start with
-        // the addresses of that peer in the k-buckets.
-        let key = kbucket::Key::from(peer_id);
-        let mut peer_addrs =
-            if let Some(kbucket::Entry::Present(mut entry, _)) = self.kbuckets.entry(&key) {
-                let addrs = entry.value().iter().cloned().collect::<Vec<_>>();
-                debug_assert!(!addrs.is_empty(), "Empty peer addresses in routing table.");
-                addrs
-            } else {
-                Vec::new()
-            };
-
-        // We add to that a temporary list of addresses from the ongoing queries.
-        for query in self.queries.iter() {
-            if let Some(addrs) = query.peers.addresses.get(&peer_id) {
-                peer_addrs.extend(addrs.iter().cloned())
-            }
-        }
-
-        Ok(peer_addrs)
+        self.handle_pending_outbound_connection_k3(maybe_peer) // [port, K3-9, T13-shell] the body, in `verus!`
     }
 
     fn on_connection_handler_event(
