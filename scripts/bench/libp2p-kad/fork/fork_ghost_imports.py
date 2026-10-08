@@ -44,6 +44,7 @@ def leaf_name(path):
 
 USE = re.compile(r"^(\s*)(pub(?:\([^)]*\))?\s+)?use\s+([^;]+);", re.M)
 moved_total = 0
+spec_traits = set()  # vstd spec traits imported by name (their impls are guarded below)
 for p in files:
     s = open(p).read(); out = []; last = 0; changed = False
     for m in USE.finditer(s):
@@ -52,6 +53,7 @@ for p in files:
         leaves = flatten("", tree)
         if tree.strip().startswith("vstd::std_specs"):
             g = list(leaves)
+            spec_traits.update(leaf_name(l) for l in g)
         else:
             g = [l for l in leaves if leaf_name(l) in only_ghost
                  or (l.strip().startswith("vstd::") and re.match(r"(lemma|axiom)_", leaf_name(l)))
@@ -65,7 +67,8 @@ for p in files:
     if changed:
         out.append(s[last:]); open(p, "w").write("".join(out))
 # impls of vstd's spec traits exist under Verus only
-IMPL = re.compile(r"^([ \t]*)(impl\b[^\n{]*vstd::std_specs::[^\n{]*\{)", re.M)
+names = "|".join(sorted(re.escape(n) for n in spec_traits if n[:1].isupper())) or "$^"
+IMPL = re.compile(r"^([ \t]*)(impl\b[^\n{]*(?:vstd::std_specs::|\b(?:" + names + r")\s+for\b)[^\n{]*\{)", re.M)
 n_impl = 0
 for p in files:
     s = open(p).read()

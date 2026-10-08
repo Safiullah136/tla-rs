@@ -1,0 +1,38 @@
+# K5 step 3: performance, upstream kad vs the fork whose kad crate is the verified port
+# 2026-10-08, upstream rust-libp2p 4c083786, release build, toolchain 1.98.1 (Verus's); 128 cores, load average ~25
+# bash scripts/bench/libp2p-kad/perf/run.sh                       (upstream)
+# LIBP2P_UPSTREAM=<fork>/rust-libp2p KAD_TARGET_SUFFIX=_fork bash scripts/bench/libp2p-kad/perf/run.sh   (fork, make_fork.sh)
+# 7 runs per workload; median, min, max wall time in ms
+## upstream, run 1 (medians only; the full lines were not kept)
+PERF add_addresses_5000: median_ms=7.3
+PERF queries_2000_and_poll: median_ms=746
+PERF store_ops: median_ms=210
+PERF network_lookups_30nodes_60: median_ms=1621
+## fork, port at 9398fd98 (K3 cut: btree_keys snapshot in ClosestPeersIter::next; medians only)
+PERF add_addresses_5000: median_ms=8.1
+PERF queries_2000_and_poll: median_ms=4519
+PERF store_ops: median_ms=208
+PERF network_lookups_30nodes_60: median_ms=1866
+## callgrind, fork K3 cut, PERF_ONLY=queries PERF_QUERIES=300 (inclusive instructions)
+611,743,783 total; btree_keys 337,394,414 (55.15%); ClosestPeersIter::next 387,684,732; QueryPool::poll 419,983,654
+## fork, intermediate (btree_first_key + btree_key_after + btree_get_mut: two descents per entry)
+PERF add_addresses_5000: median_ms=7.965 min_ms=7.046 max_ms=9.727
+PERF queries_2000_and_poll: median_ms=1374.848 min_ms=1368.607 max_ms=1428.138
+PERF store_ops: median_ms=209.309 min_ms=184.026 max_ms=210.329
+PERF network_lookups_30nodes_60: median_ms=1826.734 min_ms=1810.344 max_ms=1871.676
+## fork, after P-K1 (btree_next_mut: one range_mut descent per entry)
+PERF add_addresses_5000: median_ms=7.785 min_ms=6.734 max_ms=10.567
+PERF queries_2000_and_poll: median_ms=1180.349 min_ms=1170.343 max_ms=1232.388
+PERF store_ops: median_ms=210.645 min_ms=187.670 max_ms=212.067
+PERF network_lookups_30nodes_60: median_ms=1754.765 min_ms=1711.227 max_ms=1811.364
+## upstream, run 2 (same session as the fork run above)
+PERF add_addresses_5000: median_ms=7.680 min_ms=6.648 max_ms=12.424
+PERF queries_2000_and_poll: median_ms=754.827 min_ms=742.862 max_ms=793.986
+PERF store_ops: median_ms=200.148 min_ms=182.230 max_ms=210.640
+PERF network_lookups_30nodes_60: median_ms=1669.609 min_ms=1550.258 max_ms=1779.081
+## callgrind, PERF_ONLY=queries PERF_QUERIES=800 (inclusive instructions), fork after P-K1 vs upstream
+fork:     total 876,337,108; get_closest_peers_inner 444,946,373; QueryPool::poll 406,983,115; ClosestPeersIter::next 181,756,000 (btree_next_mut 111,162,000); HashMap::get_mut 70,459,600
+upstream: total 757,360,069; get_closest_peers_inner 515,711,648; QueryPool::poll 217,476,284; ClosestPeersIter::next 104,119,200
+## after P-K1: fidelity re-checked
+cargo test -p libp2p-kad on the fork: 73 + 4 passed; witnesses.sh: all 7 groups same; first-cut witnesses (prepare.py --fork): 82 lines, identical
+Verus (pinned): 639 verified, 0 errors (the kad module list)

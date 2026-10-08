@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build the pinned upstream crate or its auditable private correctness fork.
 
-[K5] --fork DIR builds the witness crate from DIR's kad crate instead (DIR a rust-libp2p tree made by
-fork/make_fork.sh, whose kad crate is the verified port), into target/integration-port.
+[K5] --fork DIR builds the witness crate from DIR's kad crate instead, into target/integration-port: DIR is a
+rust-libp2p tree, the fork made by fork/make_fork.sh (whose kad crate is the verified port) or an exported upstream
+revision or release.
 
 All generated copies stay under target/. Access-only adapters are appended;
 --corrected additionally applies the tracked private-fork patch before adapters.
@@ -97,7 +98,7 @@ def main():
         ("query/peers/closest/disjoint.rs", "disjoint_source.rs"),
     ]:
         text = (HERE / adapter).read_text()
-        if FORK and adapter == "fixed_source.rs":
+        if FORK and adapter == "fixed_source.rs" and "gmembers" in (src / "query/peers/fixed.rs").read_text():
             # [K5] the port's `FixedPeersIter` carries a ghost field (zero-sized under plain cargo)
             text = text.replace("            iter: iter.iter.clone(),\n", "            iter: iter.iter.clone(),\n            gmembers: vstd::prelude::Ghost::assume_new(),\n", 1)
         with (OUT / "src" / source).open("a") as file:

@@ -85,7 +85,7 @@ protobuf codec, upgrade negotiation). In the K5 fork both kinds are replaced by 
 | `tracing` | the logging macros, `Level`, `enabled!` | faithful (no-op) | outside the proof |
 | `thiserror` | the `Error` derive | macro-namespace placeholder | the derive is dropped (T9-derive); the name exists so `use thiserror::Error` resolves |
 | `serde` | `Serialize`, `Deserialize` | marker traits | used only under the crate's optional `serde` feature |
-| `uint` | `construct_uint!` | faithful | the one type declared, `U256`: little-endian limbs, `from_big_endian` / `to_big_endian`, `bit`, `leading_zeros`, `overflowing_add`, `checked_pow` / `pow`, panicking `+` / `-`, `^`, the order |
+| `uint` | `construct_uint!` | faithful | the one type declared, `U256`: little-endian limbs, `from_big_endian` / `to_big_endian`, `bit`, `leading_zeros`, `overflowing_add`, `checked_pow` / `pow`, panicking `+` / `-`, `^`, the order; `Display` prints hex (uint prints decimal; display only) |
 | `sha2` | `Sha256::digest`, `Array<u8, U32>` | faithful | SHA-256 per FIPS 180-4; the digest is a 32-byte array behind the crate's type names |
 | `bytes` | `Bytes`, `BytesMut` | faithful | owned byte vectors; reference counting is representation |
 | `smallvec` | `SmallVec<[T; N]>` | faithful (T10) | a `Vec`; `inline_size` reports `N` |
@@ -98,7 +98,7 @@ protobuf codec, upgrade negotiation). In the K5 fork both kinds are replaced by 
 | `futures_bounded` | `FuturesTupleSet`, `Delay`, `Timeout` | faithful in shape | the capacity bound is kept; timeouts are not enforced inside this crate |
 | `asynchronous_codec` | `Encoder`, `Decoder`, `Framed` | signature level | the byte stream (KG7) |
 | `prost`, `prost_codec` | the `alloc` paths, `TryFrom<i32>` / `Default` for the two generated enums, `Codec` | `prost`: faithful; `prost_codec`: signature level | encoding is KG7 |
-| `libp2p_identity` | `PeerId` | faithful | a multihash under the identity or SHA-256 code, byte encoding as the crate's |
+| `libp2p_identity` | `PeerId` | faithful | a multihash under the identity or SHA-256 code, byte encoding as the crate's; `to_base58` and `Display` print hex (display only) |
 | `libp2p_core` | `Multiaddr`, `multihash::Multihash`, `ConnectedPoint`, `Endpoint`, `PortUse`, the upgrade traits, `DeniedUpgrade`, `util::unreachable` | mostly faithful | `Multiaddr` is held as its byte encoding; `with_p2p` appends the `/p2p` component unless the address already ends with this peer's (it does not detect a different peer's trailing `/p2p`, which needs the component parser); `iter` and `with` are signature level |
 | `libp2p_swarm` | `NetworkBehaviour`, `ConnectionHandler`, the swarm and handler events, `ToSwarm`, `DialOpts`, `DialError`, `StreamProtocol`, `ConnectionId`, `ExternalAddresses`, `ListenAddresses`, `SupportedProtocols`, `SubstreamProtocol`, `StreamUpgradeError` | faithful in shape | the two traits have the crate's method signatures, so the ported `impl` blocks are verbatim; `ConnectionHandler`'s protocol bounds are the upgrade traits over `Stream` directly instead of the crate's `*UpgradeSend` aliases |
 
@@ -322,6 +322,7 @@ K3 adds ghost state and proof only (`coupling.md` §5); these rows record what i
 | K3-2b | `record/store/memory.rs`, `record/store.rs`, `record.rs` | `MemoryStore` proved against the `RecordStore` contract (KG5 for this store): inherent views `records_view_m` (`rv`, with `lemma_rv_insert`, `lemma_rv_remove`, `lemma_rv_get`) and `providers_view_m` (a ghost record by class, `gpv`), the trait impl's views defined as these; the store's invariant `wf_m` (`wf_parts`; kept through `lemma_wf_new_list`, `lemma_wf_update`, `lemma_wf_push`, `lemma_wf_remove`, `lemma_wf_drop_empty`, `lemma_class_of_key`); `get`, `put`, `remove`, `add_provider`, `providers`, `remove_provider` verified with the contract's clauses, `with_config` enters `verus!` and establishes `wf_m`; `lemma_provided_conforms`; `has_resolved` for the dropped map entries; trusted: `Key` obeys vstd's key model and `key_view` is injective on keys (`axiom_key_key_model`, `axiom_key_view_injective`, KG1), `pset` (std's `HashSet` under `ProviderRecord`'s class-only `Eq`/`Hash`) with `pset_remove_k3`, `pset_insert_k3`, `pset_new_k3`; gate KG12 at the store (`axiom_own_record_room`, failure-log #35) | `self.records.get(k).map(Cow::Borrowed)` in the trait's `get` → the inherent `get` (T13-shell), a `match` (T3: a function as a value); `.or_insert_with(Default::default)` → `.or_insert(Default::default())` (T3: vstd specifies `or_insert`; the default is pure); `self.provided.remove(..)`, `self.provided.insert(..)`, `HashSet::default()` → `pset_remove_k3`, `pset_insert_k3`, `pset_new_k3` (T9-call); `HashMap::default()` → `HashMap::new()` (T9-call, the same empty map); `remove_provider`'s `if let Occupied(mut e) = ..` → a `match` whose vacant arm only resolves the entry (T3), with an `else` for the non-empty list that only resolves it (I); `ProviderRecord`'s derived `Clone` written out with its contract (T9-derive); `add_provider`'s loop not isolated, `remove_provider`'s loop gains an `ensures` (ghost) |
 | K3-9 | `behaviour.rs` | `handle_pending_outbound_connection` verified as `handle_pending_outbound_connection_k3`: the table lookup's maintenance logged (`log_lookup`), the address books only read | the trait method's body → `handle_pending_outbound_connection_k3` (T13-shell); `if let Some(Entry::Present(mut entry, _)) = self.kbuckets.entry(&key) { .. } else { Vec::new() }` → a match whose other arms give the empty vector (T3); `entry.value().iter().cloned().collect()` → `addrs_vec_k3`, `peer_addrs.extend(addrs.iter().cloned())` → `extend_addrs_k3`, `debug_assert!(..)` → `debug_assert_k3` (T9-call); `for query in self.queries.iter()` → a loop over `ids_k3()` with `get` (T3) |
 | K4 | `behaviour.rs`; spec `compose.rs` (new), `mod.rs` | ghost only: `Behaviour::log_of`, `cfg_of`, `theorem_port_compose`; the spec's composition (`boundaries`, `lemma_bnd_basic`, `lemma_bnd_gap`, `lemma_seg`, `ds_at`, `ds_props`, `lemma_tick_next`, `lemma_node_next`, `theorem_compose` and two corollaries) | none |
+| K5 (P-K1) | `query/peers/closest.rs`, `shims/std_specs.rs` | `lemma_walk_step` (the least key above `ks[i]` is `ks[i + 1]`); the keys in order as a ghost value (`btree_keys_ghost`, trusted like the forward it replaces) | `next`'s loop over `values_mut()`: the K3 key snapshot (`btree_keys`, then `btree_get_mut` per key) → one `range_mut` descent per entry after the previous key (the forward `btree_next_mut`, T9-call; the same entries in the same order, the same `break`s); `btree_keys` removed (§6, P-K1) |
 
 ### 4.4 The port's own files
 
@@ -382,3 +383,49 @@ the code the findings are about. The first cut's witnesses (KAD-01 to KAD-10) bu
 (`integration/prepare.py --fork DIR`; one adapter's struct literal gains the port's ghost field `gmembers`, zero-sized
 under `cargo`) and print the same 82 lines as on the original: all 18 findings reproduce on the verified code.
 
+**As built, step 2b (2026-10-08): the lifecycle differential.** The first cut's trace generators (`lifecycle.py`)
+run on the witness crate built from the port (`scripts/bench/libp2p-kad/fork/lifecycle_diff.py`), each against the
+original crate: closest 1,348 traces (119,080 observations), fixed 520 (45,940), disjoint 743 (69,619), bucket 705
+(71,432), geometry 408 and expiry 64, all equal step for step (the first cut compared its own ports, and the last
+four against its corrected source; here every surface is the verified code against the unmodified original).
+
+**As built, step 3 (2026-10-08): benchmarks.** `scripts/bench/libp2p-kad/perf/` (`run.sh`, `main.rs`) builds one
+release binary per tree against its kad crate and times four workloads, 7 runs each, median wall time
+([evidence/k5-perf.txt](evidence/k5-perf.txt); a shared 128-core machine at load ≈ 25, so a few percent is noise):
+
+| Workload | Upstream (ms) | Port, K3 cut (ms) | Port, after P-K1 (ms) |
+|---|---|---|---|
+| `add_addresses_5000`: routing-table inserts | 7.3 / 7.7 | 8.1 | 7.8 |
+| `queries_2000_and_poll`: 2000 lookups over a 1000-peer table, `Behaviour::poll` until idle (no network) | 746 / 755 | 4519 | 1180 |
+| `store_ops`: `MemoryStore`, 100,000 record puts/gets/removes, 10,000 provider adds and lookups | 210 / 200 | 208 | 211 |
+| `network_lookups_30nodes_60`: 30 swarms over the memory transport, 60 lookups | 1621 / 1670 | 1866 | 1755 |
+
+(upstream: two runs, before and after the fix.) Two performance findings, both from the T3 rewrite of a mutable
+iteration (vstd has no model of `iter_mut`/`values_mut`), the analogue of the Timely port's P-1:
+
+- **P-K1 (fixed).** `ClosestPeersIter::next` collected all of `closest_peers`' keys into a `Vec` (`btree_keys`) and
+  looked each up again (`btree_get_mut`), on every call; the original walks `values_mut()` and usually stops after
+  a few entries (a contact, or a waited-for peer at capacity). Under the query workload that collection was 55% of
+  all instructions (callgrind). The fix keeps the walk's order and exits and replaces the snapshot with one
+  `range_mut` descent per entry after the previous key (`btree_next_mut`); the proof follows a ghost list of the keys
+  (`btree_keys_ghost`, the old forward's contract with nothing collected) and `lemma_walk_step` ties each step to it.
+  The query workload drops from 6.0× to 1.6× the original; nothing else changed (639 verified, the suite and all
+  witnesses as before).
+- **P-K2 (recorded).** What remains of the 1.6×: `QueryPool::poll` still snapshots the pool's ids (`hash_keys`, a
+  pass over the hash table and an allocation per call) where the original's `iter_mut` stops at the first query with
+  something to report, and each step of `next` is a tree descent (O(log n)) where the original's iterator step is
+  O(1). callgrind at 800 queries: `QueryPool::poll` 407M instructions vs 217M, of which `next` 182M vs 104M. A hash
+  map has no "next key after" to step by, so removing the snapshot needs a specification of mutable iteration
+  (a trusted `IterMut` wrapper with a prophecy for the values left behind), which we do not write. The realistic
+  workload (`network_lookups`) is within 5–8% of the original.
+
+**As built, step 4 (2026-10-08): the shims' known-answer tests (item 2).** `scripts/bench/libp2p-kad/shim_kat/run.sh`
+compiles the faithful shims of `src/ports/kad/shims` with plain `cargo` (ghost imports guarded as in the fork) next to
+the real crates at the pin's versions and compares them on a fixed-seed random stream
+([evidence/k5-shim-kat.txt](evidence/k5-shim-kat.txt)): `sha2` (1,001 inputs up to 5,000 bytes), `fnv` (2,000
+hashes and a 5,000-operation map's iteration order), `uint`'s `U256` (220,000 checks: the byte conversions, `^`,
+`leading_zeros`, `bit`, the order, overflowing `+`/`-`/`*`, `checked_pow`), `Multihash<64>` and `PeerId` (65,000:
+encodings, `from_bytes` on valid, mutated and arbitrary bytes, equality and order) and `Multiaddr::with_p2p`
+(3,343): no mismatch. The deviations it shows are the ones listed in §3.2: `Display` of `U256` and `PeerId` prints
+hex, and `with_p2p` appends to an address ending with another peer's `/p2p` where the crate refuses (1,657 cases).
+None reaches the fork, which links the real crates; they bound what the in-repo shims' trusted contracts rest on.

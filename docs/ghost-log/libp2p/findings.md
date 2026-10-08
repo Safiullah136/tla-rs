@@ -313,7 +313,8 @@ the non-owner callback returning `false` and the cache left at `W`. The release 
 the defects are in the version users install, not only on the development branch.
 
 The replay used a copy of `integration/prepare.py` pointed at an exported tree instead of
-`third_party/rust-libp2p`; that option is not in the tracked script yet (roadmap K5).
+`third_party/rust-libp2p`; the tracked script now takes such a tree (`--fork DIR`, added for K5, which runs the
+same witnesses on the verified port).
 
 ## 3. Weighing the findings
 

@@ -282,6 +282,33 @@ spec fn key_order(m: Map<Distance, Peer>, ks: Seq<Distance>) -> bool {
     &&& forall|a: int, b: int| 0 <= a < b < ks.len() ==> dist_val(#[trigger] ks[a]) < dist_val(#[trigger] ks[b])
 }
 
+/// [port, K5] The least key above `ks[i]` (the least key when `i == -1`) is `ks[i + 1]`, if there is one.
+proof fn lemma_walk_step(m: Map<Distance, Peer>, ks: Seq<Distance>, i: int, r: Option<Distance>)
+    requires
+        key_order(m, ks), -1 <= i < ks.len(),
+        r matches Some(n) ==> m.dom().contains(n) && (i >= 0 ==> dist_val(ks[i]) < dist_val(n))
+            && forall|d: Distance| #[trigger] m.dom().contains(d) && (i >= 0 ==> dist_val(ks[i]) < dist_val(d))
+                ==> !(dist_val(d) < dist_val(n)),
+        r is None ==> forall|d: Distance| #[trigger] m.dom().contains(d) ==> !(i >= 0 ==> dist_val(ks[i]) < dist_val(d)),
+    ensures r == if i + 1 < ks.len() { Some(ks[i + 1]) } else { None },
+{
+    if i + 1 < ks.len() {
+        assert(ks.to_set().contains(ks[i + 1]));
+        assert(m.dom().contains(ks[i + 1]));
+        if i >= 0 { assert(dist_val(ks[i]) < dist_val(ks[i + 1])); }
+        if let Some(n) = r {
+            assert(ks.to_set().contains(n));
+            let j = choose|j: int| 0 <= j < ks.len() && #[trigger] ks[j] == n;
+            if j < i { assert(dist_val(ks[j]) < dist_val(ks[i])); }
+            if j > i + 1 { assert(dist_val(ks[i + 1]) < dist_val(ks[j])); }
+        }
+    } else if let Some(n) = r {
+        assert(ks.to_set().contains(n));
+        let j = choose|j: int| 0 <= j < ks.len() && #[trigger] ks[j] == n;
+        if j < i { assert(dist_val(ks[j]) < dist_val(ks[i])); }
+    }
+}
+
 /// [port, K3] The answered entries among the first `i` in distance order.
 spec fn answered_upto(m: Map<Distance, Peer>, ks: Seq<Distance>, i: int) -> Set<Distance> {
     ks.take(i).to_set().filter(|e: Distance| m[e].state is Succeeded)
@@ -1029,16 +1056,16 @@ impl ClosestPeersIter {
         // Check if the iterator is at capacity w.r.t. the allowed parallelism.
         let at_capacity = self.at_capacity();
 
-        // [port, K2, T3] `for peer in self.closest_peers.values_mut()` -> a loop over a snapshot of the
-        // keys (in the same increasing order) that reaches each value through `get_mut` (vstd has no model
-        // of mutable iteration; the raft-rs port's key-snapshot loops). The loop changes no key, so it
-        // visits the same values in the same order. The one branch that returns a borrow of the value
-        // records its key and leaves the loop, and the borrow is taken again below (a borrow returned
-        // from inside a `get_mut` loop is rejected by the borrow checker).
+        // [port, K2, T3] `for peer in self.closest_peers.values_mut()` -> a loop over the entries in increasing key
+        // order, each reached through `range_mut` after the previous key (vstd has no model of mutable iteration).
+        // [port, K5] One descent of the tree per entry (`btree_next_mut`); the K3 cut collected all the keys first and
+        // then looked each up (`btree_keys` + `get_mut`), a pass over the map and an allocation on every call
+        // (finding P-K1). The loop changes no key, so it visits the same values in the same order. The one branch that
+        // returns a borrow of the value records its key and leaves the loop, and the borrow is taken again below (a
+        // borrow returned from inside the loop is rejected by the borrow checker).
         let ghost orig = self.closest_peers@; // [port, K3]
-        // [port, K3, T9-call] the collection loop over `self.closest_peers.keys()` -> the forward `btree_keys` (the same
-        // loop, with the order of `keys` as its contract)
-        let mut keys: Vec<Distance> = crate::ports::kad::shims::std_specs::btree_keys(&self.closest_peers);
+        // [port, K5] the keys in order, as a ghost value: the order the walk follows
+        let keys: Ghost<Seq<Distance>> = crate::ports::kad::shims::std_specs::btree_keys_ghost(&self.closest_peers);
         proof { // [port, K3]
             assert(key_order(orig, keys@));
             assert(answered_upto(orig, keys@, 0) =~= Set::<Distance>::empty()) by {
@@ -1046,8 +1073,9 @@ impl ClosestPeersIter {
             }
         }
         let mut contacted: Option<Distance> = None;
-        let mut ki: usize = 0;
-        while ki < keys.len()
+        let mut after: Option<Distance> = None; // [port, K5] the last key visited
+        let ghost mut ki: int = 0; // [port, K5] the number of keys visited
+        loop
             invariant_except_break
                 contacted is None,
                 self.num_waiting <= old(self).num_waiting,
@@ -1055,9 +1083,10 @@ impl ClosestPeersIter {
                 // and the counter is the answered ones
                 forall|j: int| 0 <= j < ki ==> !(self.closest_peers@[#[trigger] keys@[j]].state is NotContacted),
                 result_counter matches Some(c) ==> (forall|j: int| 0 <= j < ki ==> resolved_state(self.closest_peers@[#[trigger] keys@[j]].state))
-                    && answered_upto(self.closest_peers@, keys@, ki as int).len() == c,
+                    && answered_upto(self.closest_peers@, keys@, ki).len() == c,
             invariant
-                ki <= keys@.len(),
+                0 <= ki <= keys@.len(),
+                after == if ki == 0 { None } else { Some(keys@[ki - 1]) }, // [port, K5]
                 self.wf(),
                 crate::ports::kad::shims::web_time::clock_reading(now),
                 self.state != State::Finished,
@@ -1080,20 +1109,25 @@ impl ClosestPeersIter {
             decreases keys@.len() - ki,
         {
             let ghost before = self.closest_peers@;
-            let ghost i0 = ki as int; // [port, K3]
-            let k = keys[ki];
-            ki += 1;
+            let ghost i0 = ki; // [port, K3]
+            // [port, K5, T9-call] the next entry: the least key above the last one visited, with its value (the forward
+            // `btree_next_mut`, one descent of the tree)
+            let (k, peer) = match crate::ports::kad::shims::std_specs::btree_next_mut(&mut self.closest_peers, after) {
+                Some(e) => e,
+                None => {
+                    proof { lemma_walk_step(orig, keys@, i0 - 1, None); } // [port, K5] every key visited
+                    break
+                }
+            };
+            proof {
+                lemma_walk_step(orig, keys@, i0 - 1, Some(k)); // [port, K5] it is the next key in order
+                ki = ki + 1;
+            }
+            after = Some(k);
             proof { // [port, K3] the visited entries before this one are untouched by this iteration's write
                 assert(keys@.to_set().contains(keys@[i0]));
                 assert forall|j: int| 0 <= j < i0 implies #[trigger] keys@[j] != keys@[i0] by {}
             }
-            let peer = match crate::ports::kad::shims::std_specs::btree_get_mut(&mut self.closest_peers, &k) { // [port, K2, T9-call]
-                Some(peer) => peer,
-                None => {
-                    proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
-                    continue
-                }
-            };
             match peer.state {
                 PeerState::Waiting(timeout) => {
                     if now >= timeout {

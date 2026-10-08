@@ -61,20 +61,38 @@ pub assume_specification[ std::time::Duration::as_secs ](d: &std::time::Duration
 // `HashMap::get_mut` is specified once for the crate, in `ports::raftrs::shims` (an
 // `assume_specification` is global); the kad port uses that one and its `axiom_key_of`.
 
-/// [K3] The keys of a `BTreeMap`, collected in order (`let mut it = m.keys(); while let Some(k) = it.next() {
-/// out.push(*k) }`): std's `keys` yields each key once, increasing (the call sites use this forward, T9-call).
+/// [K5] The keys of a `BTreeMap` in order, as a ghost value only: nothing is
+/// collected (std's `keys` yields each key once, increasing). [K5] It replaces the K3 forward `btree_keys`, which
+/// collected them (finding P-K1).
 #[verifier::external_body]
-pub fn btree_keys<Key: Ord + Copy, Value>(m: &std::collections::BTreeMap<Key, Value>) -> (out: Vec<Key>)
+pub fn btree_keys_ghost<Key: Ord + Copy, Value>(m: &std::collections::BTreeMap<Key, Value>) -> (out: Ghost<Seq<Key>>)
     ensures
         out@.to_set() == m@.dom(), out@.no_duplicates(),
         forall|i: int, j: int| 0 <= i < j < out@.len() ==> (#[trigger] out@[i]).cmp_spec(#[trigger] &out@[j]) is Less,
 {
-    let mut out = Vec::new();
-    let mut it = m.keys();
-    while let Some(k) = it.next() {
-        out.push(*k);
-    }
-    out
+    Ghost::assume_new()
+}
+
+/// [K5] The entry with the least key above `after` (the least key when `after` is `None`), its value lent mutably:
+/// `m.range_mut((Excluded(k) or Unbounded, Unbounded)).next().map(|(n, v)| (*n, v))` (one descent of the tree; the
+/// call sites use this forward, T9-call).
+#[verifier::external_body]
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn btree_next_mut<'a, Key: Ord + Copy, Value>(m: &'a mut std::collections::BTreeMap<Key, Value>, after: Option<Key>)
+    -> (r: Option<(Key, &'a mut Value)>)
+    ensures
+        vstd::laws_cmp::obeys_cmp::<Key>() ==> match r {
+            Some((n, v)) => old(m)@.contains_key(n) && (after matches Some(k) ==> k.cmp_spec(&n) is Less)
+                && (forall|d: Key| #[trigger] old(m)@.dom().contains(d) && (after matches Some(k) ==> k.cmp_spec(&d) is Less)
+                    ==> !(d.cmp_spec(&n) is Less))
+                && *v == old(m)@[n] && final(m)@ == old(m)@.insert(n, *final(v)),
+            None => (forall|d: Key| #[trigger] old(m)@.dom().contains(d) ==> !(after matches Some(k) ==> k.cmp_spec(&d) is Less))
+                && final(m)@ == old(m)@,
+        },
+{
+    use std::ops::Bound::{Excluded, Unbounded};
+    let lower = match after { Some(k) => Excluded(k), None => Unbounded };
+    m.range_mut((lower, Unbounded)).next().map(|(n, v)| (*n, v))
 }
 
 /// [K3] Trusted: `QueryId`'s `Eq` and `Hash` are those of the `usize` it wraps (derived), so it obeys vstd's key
