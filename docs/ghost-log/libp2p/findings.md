@@ -344,6 +344,11 @@ worth fixing is a separate question.
 | | KAD-13 | an overflowing record or provider TTL passed to `Config::set_record_ttl` / `set_provider_record_ttl` lets any remote peer panic the node with an ordinary PUT_VALUE or ADD_PROVIDER request (§5). The heaviest of the K2 findings; no prior record found |
 | Latent, not reachable in practice | KAD-08 | routing-table keys are SHA-256 hashes; a peer at XOR distance one from the local key needs a hash that differs from ours in the last bit only. The witness uses constructed keys |
 
+**Seen on the public network (K8-3, `port-audit.md` §7).** An instrumented copy of upstream on the public IPFS
+DHT, three 10-minute runs: KAD-18's condition about 225 times a run (87–122 of them reported to the application),
+KAD-16's in about 39,000 GET_PROVIDERS replies a run, KAD-02's a conservative 10–31 times a run (bootstrap phases),
+KAD-01's never (no dishonest peer met).
+
 For a paper: KAD-01, -02, -04, -05 and -06 as the main findings, KAD-09, -10 and -03 as minor ones,
 KAD-07 as an API-contract inconsistency, and KAD-08 as a latent defect, stated as unreachable.
 

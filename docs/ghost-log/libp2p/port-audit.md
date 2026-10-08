@@ -473,3 +473,26 @@ record without addresses (`handlers.go`, "no valid addresses for provider"), yet
 `StartProviding(Ok)`: ADD_PROVIDER has no response, so it cannot know. The spec allows any announced address set
 (failure-log #25), so the proof says nothing here. Upstream behaves the same. An application must confirm an
 external address (identify, AutoNAT) before providing. No public issue was found under the obvious searches.
+
+**K8-3 (2026-10-08): the findings on the public network.** Do the trigger conditions of the findings occur on a real
+network? A copy of upstream with log-only counters (`scripts/bench/libp2p-kad/wild/instrument.py`: read-only hooks
+and a counter module, no decision changed) ran on the public IPFS DHT for three 10-minute runs, under the default
+configuration. Each second it started a query (closest peers of a random id, a `/pk/` record of a random id, or the
+providers of four popular CIDs), with at most 24 at once, and it ran a bootstrap every minute
+([evidence/k8-wild-counts.txt](evidence/k8-wild-counts.txt)). Per run, about 230,000 requests and 180,000 responses:
+
+| Finding | Condition counted | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|---|
+| KAD-18 | a reply from a peer the query counts as failed (a dial failure or a closed connection failed it while its request was out) | 228 | 223 | 228 |
+| | of these, a record or providers reported to the application | 87 | 94 | 122 |
+| KAD-02 | a reply while the oldest request to that peer still out is from an earlier phase of the query (bootstrap) | 608 | 447 | 240 |
+| | of these, taken by the current phase, which waits for that peer | 31 | 12 | 10 |
+| KAD-16 | GET_PROVIDERS replies whose providers, not among the closer peers, become lookup candidates | 38,418 | 39,359 | 39,757 |
+| | providers learned as candidates | 402,088 | 423,509 | 417,573 |
+| KAD-01 | a reply of another kind, a record for another key, a PUT echo of another key or value | 0 | 0 | 0 |
+
+KAD-18 and KAD-16 occur all the time. KAD-02 occurs every few minutes, and the count is conservative. A reply names
+its query, not the request it answers, so the counter assumes that a peer answers a query's requests in order. It
+also forgets a peer's outstanding requests when a dial to that peer fails or its last connection closes, so a dropped
+request is never taken for the one a later reply answers. KAD-01 needs a peer that answers dishonestly, and the
+honest public network shows none.
