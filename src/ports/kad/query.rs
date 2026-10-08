@@ -1223,9 +1223,10 @@ impl Query {
     /// possibly resulting in new peers that should be incorporated into
     /// the query, if applicable.
     // [port, K3, T13-shell] the body over the collected `new_peers` (the generic shell is below, outside `verus!`)
-    pub(crate) fn on_success_collected(&mut self, peer: &PeerId, new_peers: Vec<PeerId>)
+    pub(crate) fn on_success_collected(&mut self, peer: &PeerId, new_peers: Vec<PeerId>) -> (r: bool)
         requires old(self).wf(), // [port, K3] contract: a lookup learns from the reply of a candidate it waited for
         ensures
+            r == takes(*old(self), peer_rank(*peer)), // [fix, KAD-18] whether the query took the reply
             self.wf(), self.keeps(old(self)), self.spec_finished() == old(self).spec_finished(),
             !old(self).looks_up() ==> self.cands() == old(self).cands(),
             self.cands() == old(self).cands()
@@ -1248,9 +1249,17 @@ impl Query {
             success_paths(*old(self), *self, peer_rank(*peer), new_peers@.map_values(|p: PeerId| peer_rank(p))),
     {
         let ghost cl = new_peers@.map_values(|p: PeerId| peer_rank(p)); // [port, K7-2, I]
+        // [fix, KAD-18] whether the query takes the reply: the callers report a reply's record or providers only then
+        // (for disjoint paths it is not `updated`, which says whether the owning path took it)
+        let mut taken = false;
         let updated = match &mut self.peers.peer_iter {
-            QueryPeerIter::Closest(iter) => iter.on_success_collected(peer, new_peers), // [port, K3, T13-shell]
+            QueryPeerIter::Closest(iter) => { // [port, K3, T13-shell]
+                let u = iter.on_success_collected(peer, new_peers);
+                taken = u; // [fix, KAD-18]
+                u
+            }
             QueryPeerIter::ClosestDisjoint(iter) => { // [port, K7-2] verified
+                taken = iter.awaits(peer); // [fix, KAD-18]
                 let ghost d0 = *iter; // [port, K7-2, I]
                 let r = iter.on_success_collected(peer, new_peers);
                 proof {
@@ -1265,6 +1274,7 @@ impl Query {
             proof { axiom_query_stats_bounded(self.stats); } // [port, K3, KG17]
             self.stats.success += 1;
         }
+        taken // [fix, KAD-18]
     }
 
     /// Advances the state of the underlying peer iterator.
@@ -1382,7 +1392,7 @@ impl Query { // [port, K3, T13-shell]
         I: IntoIterator<Item = PeerId>,
     {
         let new_peers = new_peers.into_iter().collect::<Vec<_>>();
-        self.on_success_collected(peer, new_peers)
+        self.on_success_collected(peer, new_peers);
     }
 
     /// Tries to (gracefully) finish the query prematurely, providing the peers

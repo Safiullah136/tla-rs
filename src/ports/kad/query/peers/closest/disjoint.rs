@@ -310,6 +310,24 @@ impl ClosestDisjointPeersIter {
             self.rank_cache(y) } else { spec::Cand::NotContacted })
     }
 
+    /// [fix, KAD-18] Whether the iterator waits for a reply from `peer`: some path contacted it and its outcome is not
+    /// recorded yet (the union view's state, `Waiting`).
+    pub(crate) fn awaits(&self, peer: &PeerId) -> (r: bool)
+        ensures
+            r == (self.is_contacted(*peer) && self.cache_of(*peer) == spec::Cand::Waiting),
+            r == (self.ucands().contains_key(peer_rank(*peer))
+                && crate::protocol::Kademlia::lookup::awaiting(self.ucands()[peer_rank(*peer)])),
+    {
+        proof {
+            self.lemma_rank_of(*peer);
+            self.lemma_udom(peer_rank(*peer));
+        }
+        match self.contacted_peers.get(peer) {
+            Some(ps) => if let ResponseState::Waiting = ps.response { true } else { false },
+            None => false,
+        }
+    }
+
     /// [fix, KAD-10] The peers learned from recorded replies.
     pub(crate) closed spec fn glearned(&self) -> Set<spec::PeerId> { self.glearned@ }
 

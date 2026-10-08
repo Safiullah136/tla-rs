@@ -1832,3 +1832,83 @@ fn providers_are_not_lookup_candidates() {
     assert!(found, "Y's reply reports P as a provider");
     assert!(!p_asked, "P, a provider and no closer peer, is not a lookup candidate");
 }
+
+// [fix, KAD-18] a regression test (the `late_reply` witness as a test): a GET_VALUE reply that arrives after a dial
+// failure has failed its peer in the query is not reported. X asks Y and Z; while Y's request is in flight, a dial to
+// Y at an unreachable address fails, which fails Y in every query; then Y answers. Z, never polled, keeps the query
+// running. Before the fix X reported `FoundRecord` from Y although the query counts Y as failed.
+#[tokio::test]
+async fn late_reply_from_failed_peer_is_not_reported() {
+    use crate::ports::kad::shims::libp2p_swarm::dial_opts::{DialOpts, PeerCondition};
+    use libp2p_swarm_test::SwarmExt;
+
+    fn kad(k: identity::Keypair) -> Behaviour<MemoryStore> {
+        let local = k.public().to_peer_id();
+        let mut cfg = Config::new(PROTOCOL_NAME);
+        cfg.set_periodic_bootstrap_interval(None);
+        Behaviour::with_config(local, MemoryStore::new(local), cfg)
+    }
+    async fn drive_one(s: &mut Swarm<Behaviour<MemoryStore>>, d: Duration) -> Vec<SwarmEvent<Event>> {
+        let mut evs = vec![];
+        let deadline = tokio::time::sleep(d);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                _ = &mut deadline => return evs,
+                ev = s.next_swarm_event() => evs.push(ev),
+            }
+        }
+    }
+
+    let mut x = Swarm::new_ephemeral_tokio(kad);
+    let mut y = Swarm::new_ephemeral_tokio(kad);
+    let mut z = Swarm::new_ephemeral_tokio(kad);
+    let (zaddr, _) = z.listen().with_memory_addr_external().await;
+    z.behaviour_mut().set_mode(Some(Mode::Server));
+    let zid = *z.local_peer_id();
+    let (yaddr, _) = y.listen().with_memory_addr_external().await;
+    x.listen().with_memory_addr_external().await;
+    x.behaviour_mut().set_mode(Some(Mode::Server));
+    y.behaviour_mut().set_mode(Some(Mode::Server));
+    let yid = *y.local_peer_id();
+    let key = Key::new(&b"late-reply".to_vec());
+    y.behaviour_mut().store.put(Record::new(key.clone(), b"v".to_vec())).unwrap();
+    x.behaviour_mut().add_address(&yid, yaddr);
+    x.behaviour_mut().add_address(&zid, zaddr);
+    x.connect(&mut y).await;
+    x.connect(&mut z).await;
+
+    let qid = x.behaviour_mut().get_record(key);
+    let _ = drive_one(&mut x, Duration::from_millis(300)).await;
+    let r = x.dial(
+        DialOpts::peer_id(yid)
+            .addresses(vec!["/memory/4242424242".parse().unwrap()])
+            .condition(PeerCondition::Always)
+            .build(),
+    );
+    let evs = drive_one(&mut x, Duration::from_millis(300)).await;
+    let dial_failed = r.is_err()
+        || evs.iter().any(|e| matches!(e, SwarmEvent::OutgoingConnectionError { peer_id: Some(p), .. } if *p == yid));
+    assert!(dial_failed, "the dial to Y at an unreachable address failed");
+
+    let mut found_from_y = false;
+    let deadline = tokio::time::sleep(Duration::from_secs(2));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            ev = x.next_swarm_event() => {
+                if let SwarmEvent::Behaviour(Event::OutboundQueryProgressed {
+                    id, result: QueryResult::GetRecord(Ok(GetRecordOk::FoundRecord(pr))), ..
+                }) = ev {
+                    if id == qid && pr.peer == Some(yid) {
+                        found_from_y = true;
+                        break;
+                    }
+                }
+            }
+            _ = y.next_swarm_event() => {}
+        }
+    }
+    assert!(!found_from_y, "Y's reply, after the query failed Y, is not reported");
+}

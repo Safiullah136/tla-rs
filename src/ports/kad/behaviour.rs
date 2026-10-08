@@ -1754,8 +1754,9 @@ proof fn lemma_job_expires(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry
 
 /// [port, K3-4b] A response arm pushes an application event (`OutboundQueryProgressed`) for query `qid` of pool `p0`: a
 /// GET_VALUE reply with a record, for a record query; a GET_PROVIDERS reply, for a providers query.
-pub(crate) open spec fn reports_output(p0: QueryPool, qid: QueryId, body: spec::Body, record: Option<Record>) -> bool {
-    p0.pool().contains_key(qid) && match (p0.pool()[qid].spec_info(), body) {
+/// [fix, KAD-18] Only for a reply the query takes (`takes`): the arms report nothing else.
+pub(crate) open spec fn reports_output(p0: QueryPool, qid: QueryId, src: spec::PeerId, body: spec::Body, record: Option<Record>) -> bool {
+    p0.pool().contains_key(qid) && crate::ports::kad::query::takes(p0.pool()[qid], src) && match (p0.pool()[qid].spec_info(), body) {
         (QueryInfo::GetRecord { .. }, spec::Body::GetValueResp { .. }) => record is Some,
         (QueryInfo::GetProviders { .. }, spec::Body::GetProvidersResp { .. }) => true,
         _ => false,
@@ -5332,14 +5333,14 @@ where
     {
         let peers: Vec<&KadPeer> = peers.collect();
         let candidates = peers.len(); // [fix, KAD-16] all of them
-        self.discovered_k3(query_id, source, peers, candidates)
+        self.discovered_k3(query_id, source, peers, candidates);
     }
 
     /// [port, K3-5, T13-shell] The body of `discovered` over the reported peers, collected. [T3] The filtered iterator,
     /// walked twice (the addresses, then `on_success`), becomes one loop that files the addresses and collects the
     /// other peers, in the same order. [fix, KAD-16] Only the first `candidates` peers become lookup candidates; the
     /// addresses of all are filed, so a GET_PROVIDERS reply's providers stay dialable while the query runs.
-    fn discovered_k3(&mut self, query_id: &QueryId, source: &PeerId, peers: Vec<&KadPeer>, candidates: usize)
+    fn discovered_k3(&mut self, query_id: &QueryId, source: &PeerId, peers: Vec<&KadPeer>, candidates: usize) -> (r: bool)
         requires
             old(self).queries.wf(),
             old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
@@ -5348,6 +5349,9 @@ where
             *self == (Behaviour { queries: self.queries, ..*old(self) }),
             Self::learnt(old(self).queries, self.queries, *query_id, *source,
                 reported(peers@.take(candidates as int), old(self).local_peer_id)), // [fix, KAD-16] the candidates
+            // [fix, KAD-18] whether the query took the reply
+            r == (old(self).queries.pool().contains_key(*query_id)
+                && crate::ports::kad::query::takes(old(self).queries.pool()[*query_id], peer_rank(*source))),
     {
         let local_id = self.kbuckets.local_key().preimage();
         let ghost me = self.local_peer_id;
@@ -5470,7 +5474,7 @@ where
             // [port, K3-5, T13-shell] `query.on_success(source, others_iter.map(|kp| kp.node_id))` -> over the collected peers
             let ghost cl2 = others@.map_values(|p: PeerId| peer_rank(p)); // [port, K7-2, I]
             let ghost qp = *query;
-            query.on_success_collected(source, others);
+            let taken = query.on_success_collected(source, others); // [fix, KAD-18]
             proof { // [port, K7-2] the paths: the spec's `learn_paths`
                 assert(cl2 == cl);
                 let rk = peer_rank(*source);
@@ -5478,6 +5482,9 @@ where
                 let aw = crate::ports::kad::query::takes(qp, rk);
                 lemma_learnt_transfer(qp, q0, *query, *query, rk, reported(pc, me), aw);
             }
+            taken
+        } else {
+            false
         }
     }
 
@@ -6888,7 +6895,7 @@ where
                             ..
                         } = &query.info
                         {
-                            query.on_success_collected(&peer_id, vec![]) // [port, K3, T13-shell] `on_success` over no peers
+                            query.on_success_collected(&peer_id, vec![]); // [port, K3, T13-shell] `on_success` over no peers
                         }
                         let ghost q1 = *query; // [port, K3, I]
 
@@ -7494,7 +7501,7 @@ where
             waits_ok(p1, r.1), // [port, K3-4b]
             // [port, K3-4b] the application events the arm pushes, one spec output each (coupling.md §2: an output next to
             // each `GenerateEvent`)
-            r.3.len() == b0.node_view().outputs.len() + (if reports_output(b0.queries, qid, body, record) { 1int } else { 0int }),
+            r.3.len() == b0.node_view().outputs.len() + (if reports_output(b0.queries, qid, peer_rank(src), body, record) { 1int } else { 0int }),
             r.3.subrange(0, b0.node_view().outputs.len() as int) == b0.node_view().outputs,
     {
         let c = b0.gcfg@;
@@ -7613,7 +7620,7 @@ where
             }
             lemma_waits(p0, p1, v0.pending, s2.pending);
             // [port, K3-4b] the output the arm's event stands for
-            assert(s2.outputs.len() == v0.outputs.len() + (if reports_output(p0, qid, body, record) { 1int } else { 0int }));
+            assert(s2.outputs.len() == v0.outputs.len() + (if reports_output(p0, qid, rk, body, record) { 1int } else { 0int }));
             assert(s2.outputs.subrange(0, v0.outputs.len() as int) =~= v0.outputs);
             (gl::full_seg(b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvResponse), s2.pending, meta1, s2.outputs)
         } else if p0.pool().contains_key(qid) && p0.pool()[qid].looks_up() {
@@ -7639,11 +7646,10 @@ where
             assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q)
                 && shrinks(p0.pool()[q], p1.pool()[q]) by {}
             lemma_waits(p0, p1, v0.pending, v0.pending);
-            // the arm's event (a record found, providers found) has no spec step: a code violation (failure-log #31,
-            // KAD-18), gated by KG30
+            // [fix, KAD-18] the arms report nothing for a reply the query does not take (formerly KG30's axiom: the code
+            // reported it)
             assert(v0.queries[m].cands =~= q0.cands());
-            crate::ports::kad::transport::axiom_late_reply_gate(v0, src, m, body, record);
-            assert(!reports_output(p0, qid, body, record));
+            assert(!reports_output(p0, qid, rk, body, record));
             assert(v0.outputs.subrange(0, v0.outputs.len() as int) =~= v0.outputs);
             (b0.glog@, v0.pending, meta, v0.outputs)
         } else if p0.pool().contains_key(qid) {
@@ -8223,48 +8229,54 @@ where
                 // addresses are still filed in the query, so they can be dialed while it runs
                 let candidates = closer_peers.len();
                 let ghost cs = reported(peers@.take(candidates as int), self.local_peer_id);
-                self.discovered_k3(&query_id, &source, peers, candidates);
+                let taken = self.discovered_k3(&query_id, &source, peers, candidates); // [fix, KAD-18]
                 let ghost p_mid = self.queries; // [port, K3-5, I]
                 proof { Self::lemma_learnt_responded(b0.queries, b0.queries, p_mid, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
-                if let Some(query) = self.queries.get_mut(&query_id) {
-                    proof { lemma_pool_pq_ok(b0.queries, b0.gqueries@, b0.gcfg@, query_id); } // [port, K3-5, I]
-                    let stats = *query.stats();
-                    // [port, K3-5, T3] `ref key, ref mut providers_found, ref mut step` -> the same bindings through `&mut`
-                    if let QueryInfo::GetProviders {
-                        key,
-                        providers_found,
-                        step,
-                        ..
-                    } = &mut query.info
-                    {
-                        proof { axiom_count_bounded(*providers_found, provider_peers@.len()); } // [port, K3-5, KG17]
-                        *providers_found += provider_peers.len();
-                        // [port, K3-5, T9-call] `provider_peers.iter().map(|p| p.node_id).collect()` -> `node_ids_k3`
-                        let providers = crate::ports::kad::shims::std_specs::node_ids_k3(&provider_peers);
+                // [fix, KAD-18] the providers are reported only if the query took the reply (upstream reported them also
+                // when the query counts the peer as failed)
+                if taken {
+                    if let Some(query) = self.queries.get_mut(&query_id) {
+                        proof { lemma_pool_pq_ok(b0.queries, b0.gqueries@, b0.gcfg@, query_id); } // [port, K3-5, I]
+                        let stats = *query.stats();
+                        // [port, K3-5, T3] `ref key, ref mut providers_found, ref mut step` -> the same bindings through `&mut`
+                        if let QueryInfo::GetProviders {
+                            key,
+                            providers_found,
+                            step,
+                            ..
+                        } = &mut query.info
+                        {
+                            proof { axiom_count_bounded(*providers_found, provider_peers@.len()); } // [port, K3-5, KG17]
+                            *providers_found += provider_peers.len();
+                            // [port, K3-5, T9-call] `provider_peers.iter().map(|p| p.node_id).collect()` -> `node_ids_k3`
+                            let providers = crate::ports::kad::shims::std_specs::node_ids_k3(&provider_peers);
 
-                        self.queued_events.push_back(ToSwarm::GenerateEvent(
-                            Event::OutboundQueryProgressed {
-                                id: query_id,
-                                result: QueryResult::GetProviders(Ok(
-                                    GetProvidersOk::FoundProviders {
-                                        key: key.clone(),
-                                        providers,
-                                    },
-                                )),
-                                step: *step,
-                                stats,
-                            },
-                        ));
-                        proof { axiom_step_bounded(*step); } // [port, K3-5, KG17]
-                        *step = step.next();
+                            self.queued_events.push_back(ToSwarm::GenerateEvent(
+                                Event::OutboundQueryProgressed {
+                                    id: query_id,
+                                    result: QueryResult::GetProviders(Ok(
+                                        GetProvidersOk::FoundProviders {
+                                            key: key.clone(),
+                                            providers,
+                                        },
+                                    )),
+                                    step: *step,
+                                    stats,
+                                },
+                            ));
+                            proof { axiom_step_bounded(*step); } // [port, K3-5, KG17]
+                            *step = step.next();
+                        }
                     }
                 }
                 // [port, K3-5, I] one segment: `RecvResponse` (GET_PROVIDERS)
                 let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
                 let ghost provs = provider_peers@.map_values(|p: KadPeer| peer_rank(p.node_id)).to_set();
                 proof {
-                    assert(Self::info_changed(p_mid, self.queries, query_id));
-                    Self::lemma_info_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@);
+                    if taken { // [fix, KAD-18] otherwise the pool is as learning left it
+                        assert(Self::info_changed(p_mid, self.queries, query_id));
+                        Self::lemma_info_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@);
+                    }
                 }
                 proof { // [fix, KAD-16] the peers learnt are the closer peers
                     let pc = peers_v.take(candidates as int);
@@ -8408,66 +8420,78 @@ where
                     lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
                     self.queries.lemma_wf_ids();
                 }
-                if let Some(query) = self.queries.get_mut(&query_id) {
-                    proof { lemma_pool_pq_ok(b0.queries, b0.gqueries@, b0.gcfg@, query_id); } // [port, K3-5, I]
-                    let stats = *query.stats();
-                    if let QueryInfo::GetRecord {
-                        key,
-                        step,
-                        found_a_record,
-                        cache_candidates,
-                    } = &mut query.info
-                    {
-                        if let Some(record) = record {
-                            *found_a_record = true;
-                            let record = PeerRecord {
-                                peer: Some(source),
-                                record,
-                            };
+                // [fix, KAD-18] The reply is learnt first, and the query's progress (a record found, or a caching
+                // candidate) is recorded and reported only if the query took the reply. Upstream did that first, so also
+                // for a peer the query already counts as failed. The statistics reported are those from before the reply,
+                // as upstream reports them.
+                let stats = match self.queries.get(&query_id) {
+                    Some(query) => *query.stats(),
+                    None => QueryStats::empty(),
+                };
+                // [port, K3-5, T9-call] `closer_peers.iter()` -> the references, collected (`refs_k3`)
+                let peers = crate::ports::kad::shims::std_specs::refs_k3(&closer_peers);
+                let ghost peers_v = peers@;
+                let ghost cs = reported(peers@, self.local_peer_id);
+                let candidates = peers.len(); // [fix, KAD-16] all of them
+                let taken = self.discovered_k3(&query_id, &source, peers, candidates);
+                proof { assert(peers_v.take(candidates as int) =~= peers_v); }
+                let ghost p_mid = self.queries; // [port, K3-5, I]
+                proof { Self::lemma_learnt_responded(b0.queries, b0.queries, p_mid, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
+                if taken {
+                    if let Some(query) = self.queries.get_mut(&query_id) {
+                        proof { lemma_pool_pq_ok(b0.queries, b0.gqueries@, b0.gcfg@, query_id); } // [port, K3-5, I]
+                        if let QueryInfo::GetRecord {
+                            key,
+                            step,
+                            found_a_record,
+                            cache_candidates,
+                        } = &mut query.info
+                        {
+                            if let Some(record) = record {
+                                *found_a_record = true;
+                                let record = PeerRecord {
+                                    peer: Some(source),
+                                    record,
+                                };
 
-                            self.queued_events.push_back(ToSwarm::GenerateEvent(
-                                Event::OutboundQueryProgressed {
-                                    id: query_id,
-                                    result: QueryResult::GetRecord(Ok(GetRecordOk::FoundRecord(
-                                        record,
-                                    ))),
-                                    step: *step,
-                                    stats,
-                                },
-                            ));
+                                self.queued_events.push_back(ToSwarm::GenerateEvent(
+                                    Event::OutboundQueryProgressed {
+                                        id: query_id,
+                                        result: QueryResult::GetRecord(Ok(GetRecordOk::FoundRecord(
+                                            record,
+                                        ))),
+                                        step: *step,
+                                        stats,
+                                    },
+                                ));
 
-                            proof { axiom_step_bounded(*step); } // [port, K3-5, KG17]
-                            *step = step.next();
-                        } else {
-                            crate::ports::kad::shims::tracing::trace!(record=?key, %source, "Record not found at source");
-                            if let Caching::Enabled { max_peers } = self.caching {
-                                let source_key = kbucket::Key::from(source);
-                                // [port, K3-5, T9-call] `kbucket::Key::from(key.clone())` -> the `From` impl's body, `Key::new`
-                                let target_key = kbucket::Key::new(key.clone());
-                                let distance = source_key.distance(&target_key);
-                                // [port, K3-5, T9-call] the `BTreeMap`'s `insert`, `len`, `pop_last` -> forwards
-                                crate::ports::kad::shims::std_specs::btree_insert_k3(cache_candidates, distance, source);
-                                if crate::ports::kad::shims::std_specs::btree_len_k3(cache_candidates) > max_peers as usize {
-                                    crate::ports::kad::shims::std_specs::btree_pop_last_k3(cache_candidates);
+                                proof { axiom_step_bounded(*step); } // [port, K3-5, KG17]
+                                *step = step.next();
+                            } else {
+                                crate::ports::kad::shims::tracing::trace!(record=?key, %source, "Record not found at source");
+                                if let Caching::Enabled { max_peers } = self.caching {
+                                    let source_key = kbucket::Key::from(source);
+                                    // [port, K3-5, T9-call] `kbucket::Key::from(key.clone())` -> the `From` impl's body, `Key::new`
+                                    let target_key = kbucket::Key::new(key.clone());
+                                    let distance = source_key.distance(&target_key);
+                                    // [port, K3-5, T9-call] the `BTreeMap`'s `insert`, `len`, `pop_last` -> forwards
+                                    crate::ports::kad::shims::std_specs::btree_insert_k3(cache_candidates, distance, source);
+                                    if crate::ports::kad::shims::std_specs::btree_len_k3(cache_candidates) > max_peers as usize {
+                                        crate::ports::kad::shims::std_specs::btree_pop_last_k3(cache_candidates);
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                let ghost p_mid = self.queries; // [port, K3-5, I]
-                proof { assert(Self::info_changed(b0.queries, p_mid, query_id)); }
-
-                // [port, K3-5, T9-call] `closer_peers.iter()` -> the references, collected (`refs_k3`)
-                let peers = crate::ports::kad::shims::std_specs::refs_k3(&closer_peers);
-                let ghost peers_v = peers@;
-                let ghost cs = reported(peers@, self.local_peer_id);
-                proof { Self::lemma_info_changed_wf(b0.queries, p_mid, query_id, b0.gqueries@, b0.gcfg@); }
-                let candidates = peers.len(); // [fix, KAD-16] all of them
-                self.discovered_k3(&query_id, &source, peers, candidates);
-                proof { assert(peers_v.take(candidates as int) =~= peers_v); }
+                proof {
+                    if taken { // [fix, KAD-18] otherwise the pool is as learning left it
+                        assert(Self::info_changed(p_mid, self.queries, query_id));
+                        Self::lemma_info_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@);
+                    }
+                }
                 // [port, K3-5, I] one segment: `RecvResponse` (GET_VALUE)
                 let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
-                proof { Self::lemma_learnt_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
                 proof { lemma_reported_refs(peers_v, closer_peers@, self.local_peer_id, Seq::empty()); }
                 self.log_response(Ghost(b0), Ghost(query_id), Ghost(source),
                     Ghost(spec::Body::GetValueResp { record: None, closer }), Ghost(rec), Ghost(cs), Ghost(closer));

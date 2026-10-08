@@ -135,18 +135,6 @@ pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: Pe
         },
 { admit(); arbitrary() }
 
-/// [K3-4b] Gate of a code violation (KG30, KAD-18; failure-log #31): a response for lookup `m` from `source` that the
-/// lookup no longer waits for (a connection's failure failed `source` while the request was in flight on another
-/// connection, or parked in `pending_rpcs` and sent later) reports neither a record nor providers. The code reports
-/// what such a reply carries (`FoundRecord`, `FoundProviders`) although the query counts `source` as failed.
-pub proof fn axiom_late_reply_gate(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat, body: spec::Body,
-    record: Option<Record>)
-    ensures
-        !(v.queries.contains_key(m) && v.queries[m].cands.contains_key(peer_rank(source))
-            && crate::protocol::Kademlia::lookup::awaiting(v.queries[m].cands[peer_rank(source)]))
-        ==> !(body is GetProvidersResp) && !(body is GetValueResp && record is Some),
-{ admit(); }
-
 /// [K7-1] Gate of a code violation (KG37, KAD-02; failure-log #36): a response for lookup `m` from a peer its current
 /// phase waits for answers the request of that phase. The code matches a reply to its query by the query identifier
 /// alone, which a bootstrap keeps across its phases (`continue_iter_closest`); the requests of an ended phase are not

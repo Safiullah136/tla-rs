@@ -58,6 +58,7 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-03 (KG21) | 3bc04227 | `behaviour.rs` `put_record_to`: the destinations are collected and repeats dropped (first occurrence kept, the caller's order) before the quorum is evaluated and the query built; a regression test | `put_record_to`'s `requires` "the destinations are distinct" deleted; a loop invariant proves the list it builds is duplicate-free with the same peers | [fix-kad03.txt](evidence/fix-kad03.txt) |
 | KAD-05 (KG25) | 60397a2a | `protocol.rs` `record_to_proto`: the seconds left are rounded up and saturate at `u32::MAX` (1 site); a regression test | `transport::axiom_encoded_with_lifetime` (a timing assumption) becomes `lemma_encoded_with_lifetime`; `proto_ttl`, the trusted description of what `record_to_proto` writes, follows the code; `lemma_proto_ttl_le` reproved; new trusted facts: a second is a positive number of ticks (`view::axiom_ticks_per_sec_pos`, KG3) and `Duration::subsec_nanos` is below a second (std) | [fix-kad05.txt](evidence/fix-kad05.txt) |
 | KAD-16 (KG29) | 4b65347b | `behaviour.rs`: the `GetProvidersRes` arm makes only the reply's closer peers lookup candidates; the providers' addresses are still filed in the query (`discovered_k3` takes how many leading peers are candidates; the other arms pass all); a regression test | KG29's half of `transport::axiom_response_gate` deleted; `log_response` / `lemma_response` take the closer peers as the peers learnt, as for the other replies, and the providers' subset proof is gone | [fix-kad16.txt](evidence/fix-kad16.txt) |
+| KAD-18 (KG30) | (this commit) | `behaviour.rs`: the `GetRecordRes` arm learns the reply first and records and reports its record (or caching candidate) only if the query took the reply, with the statistics from before it; the `GetProvidersRes` arm reports providers only if taken; `Query::on_success_collected` and `discovered_k3` return whether the query took the reply (`ClosestDisjointPeersIter::awaits` for disjoint paths); a regression test | `transport::axiom_late_reply_gate` deleted; `reports_output` holds only for a reply the query takes, so the branch for a reply it does not take needs no axiom | [fix-kad18.txt](evidence/fix-kad18.txt) |
 
 ## 4. How each fix was made
 
@@ -390,3 +391,59 @@ The spec is unchanged. Result: 748 items, 0 errors, no automatically chosen trig
 - The finding's witness (`kad16`, `k3_witnesses/run.sh`) now prints `p_sent_get_providers=false` where upstream
   prints `true`.
 - The first cut's witnesses and the lifecycle differential are the same as after KAD-05; neither reaches this arm.
+
+### KAD-18 (KG30): a reply reported after its peer failed
+
+**The bug.** A dial failure, or the close of a peer's last connection, fails the peer in every query
+(`on_failure`), even while a request to it is still in flight on another connection or parked for a dial. When the
+reply arrives, the query no longer waits for that peer and ignores what it says for the lookup. But the GET_VALUE arm
+has already reported the reply's record (`FoundRecord`) and advanced the query's step, because it reports before it
+hands the reply to the query. The GET_PROVIDERS arm reports the providers after the query has ignored the reply. In
+both, the application gets a result from a peer the query's statistics count as failed.
+
+**The code** (`behaviour.rs`, both reply arms; `query.rs`; `disjoint.rs`):
+
+```rust
+// GET_VALUE arm: before   1. record a found record (or a caching candidate), report it    2. self.discovered(..)
+//                after:
+let stats = match self.queries.get(&query_id) { Some(query) => *query.stats(), None => QueryStats::empty() };
+let taken = self.discovered_k3(&query_id, &source, peers, candidates);   // learn first
+if taken {
+    // upstream's step 1, unchanged, with `stats` from before the reply
+}
+
+// GET_PROVIDERS arm: `let taken = self.discovered_k3(..); if taken { report the providers, as before }`
+```
+
+`discovered` already passes the reply to the query; it now also returns whether the query took it.
+`Query::on_success_collected` computes that: for a lookup without disjoint paths it is what the iterator's
+`on_success` returns; for disjoint paths it is a new check on the iterator, `awaits`, "the peer's outcome is still
+`Waiting`". This is not the iterator's own return value: since KAD-10's fix, a reply nobody's path takes is still
+recorded, and the spec counts it as taken. A fixed-peers query never takes a reply here.
+
+The events the application sees are unchanged in every other case, statistics included: they are captured before the
+reply, as upstream reports them. The witness's control run prints the same statistics on both.
+
+**The proof.** The gate was `transport::axiom_late_reply_gate`: a reply for a lookup that no longer waits for its
+peer reports neither a record nor providers. The code did not ensure that. The changes:
+1. `ClosestDisjointPeersIter::awaits` is proved to equal the union view's "awaiting" for the peer.
+2. `Query::on_success_collected` ensures its result equals `takes(query, peer)`, the predicate KAD-10's fix
+   introduced; `discovered_k3` passes it on.
+3. The GET_VALUE arm learns first, then changes the info, which is the order the GET_PROVIDERS arm's proof already
+   used (`lemma_learnt_responded`, then `lemma_info_responded` only if the reply was taken).
+4. `reports_output`, the ghost count of the outputs an arm's events stand for, holds only for a taken reply. In
+   `lemma_response`'s branch for a reply the query does not take, it is false by definition and the axiom call is
+   gone.
+
+The spec is unchanged. Result: 748 items, 0 errors, no automatically chosen triggers. The KG30 row is gone.
+
+**The checks.**
+- A regression test (`late_reply_from_failed_peer_is_not_reported`, the `late_reply` witness as an async test in the
+  port's behaviour tests): X asks Y and Z; a dial to Y at an unreachable address fails while Y's request is in
+  flight; Y answers. On unmodified upstream X reports `FoundRecord` from Y and the test fails. On the fixed port
+  nothing from Y is reported (also in 5 repeated runs).
+- Upstream's suite passes with the seven regression tests (80 + 4).
+- The finding's witness (`late_reply/run.sh`): the bug case now prints `found_from_y=false`; the control run is the
+  same as upstream's, statistics included.
+- The first cut's witnesses and the lifecycle differential are the same as after KAD-16. The first cut's
+  `DISJOINT_GET` line, a record from a peer the union view still waits for, is still delivered.

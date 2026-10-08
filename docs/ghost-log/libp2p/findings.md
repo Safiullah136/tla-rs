@@ -686,7 +686,12 @@ obligation first and the witness second, in the order they happened.
 - **Weight.** Minor: the record is genuine and the peer was asked; the inconsistency is between the query's account
   of the peer (failed, already replaced in the lookup) and what it reports. Same family as KAD-02 (a late reply
   accepted), within one step.
-- **Prior record.** Not checked yet.
+- **Prior record (checked 2026-10-08).** No issue or PR about it found. The arm has taken a reply's record before
+  handing the reply to the query since at least before [#2712](https://github.com/libp2p/rust-libp2p/pull/2712)
+  (2022), when it also counted the record toward the quorum.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-08).** The arms report only what the query takes, KG30's
+  axiom is gone, and a regression test that fails on upstream passes ([fixes.md](fixes.md) §4,
+  [evidence/fix-kad18.txt](evidence/fix-kad18.txt)).
 - **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user, 2026-10-07);
   the witness was written after.
 
