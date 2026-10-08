@@ -302,6 +302,36 @@ impl<TStore: RecordStore> Behaviour<TStore> {
 }
 
 impl<TStore: RecordStore> Behaviour<TStore> {
+    /// [port, K4] The node's ghost log.
+    pub closed spec fn log_of(&self) -> Seq<gl::Entry> { self.glog@ }
+
+    /// [port, K4] The node's configuration (the model's).
+    pub closed spec fn cfg_of(&self) -> spec::Config { self.gcfg@ }
+
+    /// [K4] THE PORT'S COMPOSITION: N behaviours (the unmodified rust-libp2p Kademlia code, ported), each with its
+    /// invariant (which every verified entry point keeps), the identities the model's index space (KG1: the nodes'
+    /// ranks are 0..N), one configuration, run under a schedule whose clock never goes back and under which every
+    /// consumed packet had been sent in time: their ghost logs form a behavior of the distributed Kademlia model, so
+    /// the spec's distributed theorems (`protocol::Kademlia::compose`) hold of them.
+    pub proof fn theorem_port_compose(c: spec::Config, bs: Seq<Self>, sched: Seq<int>)
+        requires
+            bs.len() == c.n,
+            forall|i: int| 0 <= i < c.n ==> (#[trigger] bs[i]).inv() && bs[i].gid() == i as nat && bs[i].cfg_of() == c,
+            crate::protocol::Kademlia::compose::sched_ok(c, bs.map_values(|b: Self| b.log_of()), sched),
+            crate::protocol::Kademlia::compose::causal(c, bs.map_values(|b: Self| b.log_of()), sched),
+        ensures ({
+            let logs = bs.map_values(|b: Self| b.log_of());
+            crate::protocol::Kademlia::dist::is_behavior(c, crate::protocol::Kademlia::compose::behavior_of(c, logs, sched),
+                crate::protocol::Kademlia::compose::steps_of(logs, sched))
+        }),
+    {
+        let logs = bs.map_values(|b: Self| b.log_of());
+        assert forall|i: int| 0 <= i < c.n implies gl::log_inv(c, i as nat, #[trigger] logs[i]) && gl::fully_closed(logs[i]) by {
+            assert(bs[i].inv());
+        }
+        crate::protocol::Kademlia::compose::theorem_compose(c, logs, sched);
+    }
+
     /// [port, K3-7] The periodic jobs are well formed, and a provider job's snapshot holds copies of the node's own
     /// provider records (which never expire, `own_ok`).
     #[verifier::prophetic]
