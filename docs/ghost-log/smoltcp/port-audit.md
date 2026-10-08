@@ -252,7 +252,29 @@ minimum MTU.
 - `random_seq_no` keeps `ctx_ok`.
 - T7: `Result::unwrap_or`.
 
-## 5.9 N2: the expected rewrites still to apply
+### 5.9 Ledger, part 8 (2026-10-08): send and receive
+
+All port modules: 319 items verified, 0 errors.
+
+**Verified.** `send_impl`, `send`, `send_slice`, `recv_error_check`, `recv_impl`, `recv`,
+`recv_slice`, `peek`, `peek_slice`.
+
+**Contracts.**
+- **NG-app.** The application's closures for `send` / `recv` return at most the slice's length;
+  the original asserts this in `enqueue_many_with` / `dequeue_many_with`.
+- **Closure contracts** (added lines) on the internal closures `send` and `recv` pass to
+  `send_impl` / `recv_impl`.
+- **The receive-window relation survives a read:** `remote_seq_no += size` moves `size` octets from
+  the buffer's length into its start, by `lemma_wrap32_shift`.
+- `RingBuffer::lemma_len_bound` exports `len <= capacity <= isize::MAX`.
+
+**Changes.**
+- **T3.** `recv_slice` passes `recv_impl` a closure that dequeues into a captured `&mut data`, which
+  Verus rejects. `recv_impl`'s body is inlined with that closure: `recv_error_check`,
+  `dequeue_slice`, `remote_seq_no += size`. The original's `cfg(verbose)` trace is compiled out.
+- These functions use Verus's new mutable-reference style (`final(..)`).
+
+## 5.10 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
 - NT1 for `TcpTimestampGenerator`;

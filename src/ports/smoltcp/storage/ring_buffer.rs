@@ -61,6 +61,13 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         &&& self.length <= self.storage@.len()
         &&& if self.storage@.len() == 0 { self.read_at == 0 } else { self.read_at < self.storage@.len() }
     }
+
+    /// [N2] What `wf` says about the length, for users of the buffer (`wf` is closed).
+    pub proof fn lemma_len_bound(&self)
+        requires self.wf(),
+        ensures self.spec_len() <= self.spec_capacity() <= isize::MAX,
+    {
+    }
 }
 
 impl<'a, T: 'a> RingBuffer<'a, T> {

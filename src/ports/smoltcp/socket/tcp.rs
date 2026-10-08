@@ -773,6 +773,14 @@ pub open spec fn ctx_ok(cx: &Context) -> bool {
     now_ok(cx.now) && 68 <= cx.ip_mtu <= 0xFFFF && 68 <= cx.max_transmission_unit <= 0xFFFF
 }
 
+/// [N2] Moving `s` octets from the buffer's length into its start sequence number leaves the end
+/// (`start + len`) where it was, modulo 2^32.
+pub proof fn lemma_wrap32_shift(a: int, s: int, l_after: int)
+    requires i32::MIN <= a <= i32::MAX, 0 <= s <= i32::MAX, 0 <= l_after <= i32::MAX,
+    ensures wrap32(wrap32(a + s) + l_after) == wrap32(a + (s + l_after)),
+{
+}
+
 /// [N2, NG-codec] What the packet codec guarantees about a segment it parsed (`wire/tcp.rs`
 /// `Repr::parse`, not carried): a window scale above 14 is clamped to 14, and the payload fits an IP
 /// datagram.
@@ -1572,10 +1580,16 @@ impl<'a> Socket<'a> {
         !self.rx_buffer.is_empty()
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn send_impl<'b, F, R>(&'b mut self, f: F) -> Result<R, SendError>
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn send_impl<'b, F, R>(&'b mut self, f: F) -> (r: Result<R, SendError>)
     where
         F: FnOnce(&'b mut SocketBuffer<'a>) -> (usize, R),
+        // [N2] `f` enqueues into the transmit buffer: it keeps the buffer well-formed and its capacity
+        requires old(self).wf(),
+            forall|b: &'b mut SocketBuffer<'a>| b.wf() ==> #[trigger] f.requires((b,)),
+            forall|b: &'b mut SocketBuffer<'a>, x: (usize, R)| #[trigger] f.ensures((b,), x)
+                ==> final(b).wf() && final(b).spec_capacity() == b.spec_capacity(),
+        ensures final(self).wf(),
     {
         if !self.may_send() {
             return Err(SendError::InvalidState);
@@ -1617,12 +1631,20 @@ impl<'a> Socket<'a> {
     ///
     /// This function returns `Err(Error::Illegal)` if the transmit half of
     /// the connection is not open; see [may_send](#method.may_send).
-    #[verifier::external_body] // [N2 R1]
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn send<'b, F, R>(&'b mut self, f: F) -> Result<R, SendError>
     where
         F: FnOnce(&'b mut [u8]) -> (usize, R),
+        // [N2, NG-app] the application's `f` takes any slice and returns at most its length (the
+        // original asserts it in `enqueue_many_with`)
+        requires old(self).wf(), forall|s: &'b mut [u8]| #[trigger] f.requires((s,)),
+            forall|s: &'b mut [u8], x: (usize, R)| #[trigger] f.ensures((s,), x) ==> x.0 <= s@.len(),
+        ensures final(self).wf(),
     {
-        self.send_impl(|tx_buffer| tx_buffer.enqueue_many_with(f))
+        self.send_impl(|tx_buffer: &'b mut SocketBuffer<'a>| -> (x: (usize, R))
+            requires old(tx_buffer).wf(), // [N2] the closure's contract
+            ensures final(tx_buffer).wf(), final(tx_buffer).spec_capacity() == old(tx_buffer).spec_capacity(),
+        { tx_buffer.enqueue_many_with(f) })
     }
 
     /// Enqueue a sequence of octets to be sent, and fill it from a slice.
@@ -1631,16 +1653,24 @@ impl<'a> Socket<'a> {
     /// by the amount of free space in the transmit buffer; down to zero.
     ///
     /// See also [send](#method.send).
-    #[verifier::external_body] // [N2 R1]
-    pub fn send_slice(&mut self, data: &[u8]) -> Result<usize, SendError> {
-        self.send_impl(|tx_buffer| {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn send_slice(&mut self, data: &[u8]) -> Result<usize, SendError>
+        requires old(self).wf(), // [N2]
+        ensures final(self).wf(),
+    {
+        self.send_impl(|tx_buffer: &mut SocketBuffer<'a>| -> (x: (usize, usize))
+            requires old(tx_buffer).wf(), // [N2] the closure's contract
+            ensures final(tx_buffer).wf(), final(tx_buffer).spec_capacity() == old(tx_buffer).spec_capacity(),
+        {
             let size = tx_buffer.enqueue_slice(data);
             (size, size)
         })
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn recv_error_check(&mut self) -> Result<(), RecvError> {
+    fn recv_error_check(&mut self) -> (r: Result<(), RecvError>)
+        requires old(self).wf(), // [N2]
+        ensures *self == *old(self),
+    {
         // We may have received some data inside the initial SYN, but until the connection
         // is fully open we must not dequeue any data, as it may be overwritten by e.g.
         // another (stale) SYN. (We do not support TCP Fast Open.)
@@ -1654,15 +1684,23 @@ impl<'a> Socket<'a> {
         Ok(())
     }
 
-    #[verifier::external_body] // [N2 R1]
-    fn recv_impl<'b, F, R>(&'b mut self, f: F) -> Result<R, RecvError>
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn recv_impl<'b, F, R>(&'b mut self, f: F) -> (r: Result<R, RecvError>)
     where
         F: FnOnce(&'b mut SocketBuffer<'a>) -> (usize, R),
+        // [N2] `f` dequeues `x.0` octets from the receive buffer and nothing else
+        requires old(self).wf(),
+            forall|b: &'b mut SocketBuffer<'a>| b.wf() ==> #[trigger] f.requires((b,)),
+            forall|b: &'b mut SocketBuffer<'a>, x: (usize, R)| #[trigger] f.ensures((b,), x)
+                ==> final(b).wf() && final(b).spec_capacity() == b.spec_capacity()
+                    && x.0 <= b.spec_len() && final(b).spec_len() == b.spec_len() - x.0,
+        ensures final(self).wf(),
     {
         self.recv_error_check()?;
 
         let _old_length = self.rx_buffer.len();
         let (size, result) = f(&mut self.rx_buffer);
+        proof { lemma_wrap32_shift(self.remote_seq_no.0 as int, size as int, _old_length - size); } // [N2]
         self.remote_seq_no += size;
         if size > 0 {
             #[cfg(any(test, feature = "verbose"))]
@@ -1685,12 +1723,20 @@ impl<'a> Socket<'a> {
     ///
     /// In all other cases, `Err(Error::Illegal)` is returned and previously received data (if any)
     /// may be incomplete (truncated).
-    #[verifier::external_body] // [N2 R1]
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn recv<'b, F, R>(&'b mut self, f: F) -> Result<R, RecvError>
     where
         F: FnOnce(&'b mut [u8]) -> (usize, R),
+        // [N2, NG-app] as for `send`
+        requires old(self).wf(), forall|s: &'b mut [u8]| #[trigger] f.requires((s,)),
+            forall|s: &'b mut [u8], x: (usize, R)| #[trigger] f.ensures((s,), x) ==> x.0 <= s@.len(),
+        ensures final(self).wf(),
     {
-        self.recv_impl(|rx_buffer| rx_buffer.dequeue_many_with(f))
+        self.recv_impl(|rx_buffer: &'b mut SocketBuffer<'a>| -> (x: (usize, R))
+            requires old(rx_buffer).wf(), // [N2] the closure's contract
+            ensures final(rx_buffer).wf(), final(rx_buffer).spec_capacity() == old(rx_buffer).spec_capacity(),
+                x.0 <= old(rx_buffer).spec_len(), final(rx_buffer).spec_len() == old(rx_buffer).spec_len() - x.0,
+        { rx_buffer.dequeue_many_with(f) })
     }
 
     /// Dequeue a sequence of received octets, and fill a slice from it.
@@ -1699,20 +1745,28 @@ impl<'a> Socket<'a> {
     /// by the amount of occupied space in the receive buffer; down to zero.
     ///
     /// See also [recv](#method.recv).
-    #[verifier::external_body] // [N2 R1]
-    pub fn recv_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError> {
-        self.recv_impl(|rx_buffer| {
-            let size = rx_buffer.dequeue_slice(data);
-            (size, size)
-        })
+    pub fn recv_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError>
+        requires old(self).wf(), // [N2]
+        ensures self.wf(),
+    {
+        // [port, T3] The original passes `recv_impl` a closure that dequeues into the captured
+        // `&mut data`, which a Verus closure may not capture mutably; `recv_impl`'s body with that
+        // closure inlined (its `cfg(verbose)` trace omitted, as it is compiled out).
+        self.recv_error_check()?;
+        proof { self.rx_buffer.lemma_len_bound(); }
+        let size = self.rx_buffer.dequeue_slice(data);
+        proof { lemma_wrap32_shift(self.remote_seq_no.0 as int, size as int, self.rx_buffer.spec_len() as int); }
+        self.remote_seq_no += size;
+        Ok(size)
     }
 
     /// Peek at a sequence of received octets without removing them from
     /// the receive buffer, and return a pointer to it.
     ///
     /// This function otherwise behaves identically to [recv](#method.recv).
-    #[verifier::external_body] // [N2 R1]
-    pub fn peek(&mut self, size: usize) -> Result<&[u8], RecvError> {
+    pub fn peek(&mut self, size: usize) -> Result<&[u8], RecvError>
+        requires old(self).wf(), // [N2]
+    {
         self.recv_error_check()?;
 
         let buffer = self.rx_buffer.get_allocated(0, size);
@@ -1727,8 +1781,10 @@ impl<'a> Socket<'a> {
     /// the receive buffer, and fill a slice from it.
     ///
     /// This function otherwise behaves identically to [recv_slice](#method.recv_slice).
-    #[verifier::external_body] // [N2 R1]
-    pub fn peek_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError> {
+    pub fn peek_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError>
+        requires old(self).wf(), old(data)@.len() <= isize::MAX, // [N2] (a `u8` slice: Rust's bound)
+        ensures self.wf(),
+    {
         Ok(self.rx_buffer.read_allocated(0, data))
     }
 
