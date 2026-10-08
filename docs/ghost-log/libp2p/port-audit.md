@@ -417,7 +417,12 @@ iteration (vstd has no model of `iter_mut`/`values_mut`), the analogue of the Ti
   O(1). callgrind at 800 queries: `QueryPool::poll` 407M instructions vs 217M, of which `next` 182M vs 104M. A hash
   map has no "next key after" to step by, so removing the snapshot needs a specification of mutable iteration
   (a trusted `IterMut` wrapper with a prophecy for the values left behind), which we do not write. The realistic
-  workload (`network_lookups`) is within 5–8% of the original.
+  workload (`network_lookups`) is within 5–8% of the original. Tried and withdrawn: keeping the snapshot's buffer
+  in the pool between calls (a field `ids_k5`, filled by `clear` + `extend`; verified) left the query workload
+  unchanged (1218 ms vs 1180 ms), so the allocation is not the cost. With the cache simulated (callgrind,
+  800 queries), the pool's extra work is the per-identifier `get_mut` (70M instructions) and the snapshot's pass,
+  and `next`'s is the `range_mut` descent per entry (112M): both are what the original's iterators avoid, and
+  only a specification of mutable iteration removes them.
 
 **As built, step 4 (2026-10-08): the shims' known-answer tests (item 2).** `scripts/bench/libp2p-kad/shim_kat/run.sh`
 compiles the faithful shims of `src/ports/kad/shims` with plain `cargo` (ghost imports guarded as in the fork) next to

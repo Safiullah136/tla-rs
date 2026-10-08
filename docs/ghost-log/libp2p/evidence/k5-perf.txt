@@ -36,3 +36,11 @@ upstream: total 757,360,069; get_closest_peers_inner 515,711,648; QueryPool::pol
 ## after P-K1: fidelity re-checked
 cargo test -p libp2p-kad on the fork: 73 + 4 passed; witnesses.sh: all 7 groups same; first-cut witnesses (prepare.py --fork): 82 lines, identical
 Verus (pinned): 639 verified, 0 errors (the kad module list)
+## P-K2 attempt (withdrawn): the pool keeps the id snapshot's buffer between calls (field ids_k5, hash_keys_into)
+PERF add_addresses_5000: median_ms=7.580 min_ms=6.788 max_ms=9.488
+PERF queries_2000_and_poll: median_ms=1217.589 min_ms=1205.600 max_ms=1234.836
+PERF store_ops: median_ms=199.576 min_ms=172.596 max_ms=200.357
+PERF network_lookups_30nodes_60: median_ms=1683.472 min_ms=1659.058 max_ms=1713.529
+## callgrind --cache-sim=yes, PERF_ONLY=queries PERF_QUERIES=800 (inclusive Ir, D1 read misses), with the attempt
+fork:     total 884,667,102 Ir, 13,516,964 D1mr; QueryPool::poll 425,491,775 Ir (12,473,308 D1mr); next 182,302,400 (btree_next_mut 111,622,800); HashMap::get_mut 70,459,600
+upstream: total 756,740,636 Ir,  8,770,237 D1mr; QueryPool::poll 217,476,284 Ir (7,698,848 D1mr); next 104,119,200
