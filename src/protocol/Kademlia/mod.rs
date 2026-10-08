@@ -14,3 +14,4 @@ pub mod global;
 pub mod ghost_log;
 pub mod node_inv;
 pub mod compose;
+pub mod paths;
