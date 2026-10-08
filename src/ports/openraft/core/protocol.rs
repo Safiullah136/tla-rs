@@ -605,7 +605,7 @@ impl CoreProtocol
         self.pending_read_deadline_notifier.set_deadline(deadline);
     }
 
-    pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx)
+    pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx, Ghost(x): Ghost<int>)   // [O4-7] the request's read context (ghost, from the host: K row 36)
         requires self.engine.inv(), self.engine.state.has_room(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }), req.vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&req.vote.leader_id) != self.engine.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.engine.ae_req_ok(req.vote, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
         ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
@@ -626,6 +626,7 @@ impl CoreProtocol
         let committed = LogIOId::new(req.vote.to_committed(), req.leader_commit);
         self.engine.state.update_committed(committed);
         self.engine.ghost_learn_commit(Ghost(pre_c), Ghost(req.vote), Ghost(req.leader_commit));   // [O4-4 (d)] LLearnCommit when the commit moves (coupling.md §2.9)
+        self.engine.ghost_ae_echo(Ghost(req.vote), Ghost(x));   // [O4-7] the echo of the request's read context (coupling.md §2.11)
     }
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>

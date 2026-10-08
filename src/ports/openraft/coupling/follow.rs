@@ -1013,6 +1013,7 @@ pub proof fn lemma_present(st: RaftState, x: LogIdOf)
 impl Engine {
     /// [O4-4] What an accepted request needs of the spec (`comps_ok`), read off the code's checks: the prev matched
     /// (`ensure_log_consecutive`), the entries before the first conflict are present, the conflicting one is not.
+    #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_accept_comps(mid: Engine, v: VoteOf, seg: LogSegment)
         requires
             mid.inv(),

@@ -1106,6 +1106,10 @@ O4 = {
          ')) {\n            proof { crate::ports::openraft::shims::verus_glue::boundary_row(48, false); }   // [O4-7, K row 48] ReadIndex (age 0) and a monotone clock: no acknowledgement the leader recorded lies after `now`, so this lease path is not taken (outside the gate)\n            tx.send(Ok(linearizer)).ok();\n            return;\n        }\n\n        let min_quorum_acked_at', 'O4 recording (ghost-op calls and their proof blocks)'),
         ('        self.pending_reads.push(min_quorum_acked_at, pending_read);\n',
          '        self.pending_reads.push(min_quorum_acked_at, pending_read);\n        proof { self.engine.lemma_read_index(); }\n        self.engine.ghost_read_request(Ghost(rl.index as int));   // [O4-7] LReadRequest\n', 'O4 recording (ghost-op calls and their proof blocks)'),
+        ('    pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx)\n',
+         "    pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx, Ghost(x): Ghost<int>)   // [O4-7] the request's read context (ghost, from the host: K row 36)\n", 'O4 contract (the coupling invariant at an entry point: requires/ensures)'),
+        ('        self.engine.ghost_learn_commit(Ghost(pre_c), Ghost(req.vote), Ghost(req.leader_commit));   // [O4-4 (d)] LLearnCommit when the commit moves (coupling.md §2.9)\n',
+         "        self.engine.ghost_learn_commit(Ghost(pre_c), Ghost(req.vote), Ghost(req.leader_commit));   // [O4-4 (d)] LLearnCommit when the commit moves (coupling.md §2.9)\n        self.engine.ghost_ae_echo(Ghost(req.vote), Ghost(x));   // [O4-7] the echo of the request's read context (coupling.md §2.11)\n", 'O4 recording (ghost-op calls and their proof blocks)'),
     ],
 }
 

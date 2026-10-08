@@ -4,13 +4,14 @@
 use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
 use crate::protocol::RaftOR::read_index::{LReadRequest, read_index_ok, read_ctxs, lemma_read_ctxs_contains};
+use crate::protocol::RaftOR::raft::LFollowerHeartbeat;
 use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay};
 use crate::ports::openraft::coupling::rank::*;
 use crate::ports::openraft::coupling::view::*;
 use crate::ports::openraft::coupling::segment::*;
 use crate::ports::openraft::engine::Engine;
 use crate::ports::openraft::raft_state::RaftState;
-use crate::ports::openraft::type_config::alias::LogIdOf;
+use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf};
 
 verus! {
 
@@ -78,7 +79,92 @@ pub open spec fn read_lid(n: LogIdOf, committed: Option<LogIdOf>) -> LogIdOf {
     }
 }
 
+/// [O4-7] A request's heartbeat component carrying its read context `x` (K row 36: the context of a read pending at
+/// the sender when it sent the request, or 0): prev 0, no entry, commit 0.
+pub open spec fn echo_msg(u: Set<u64>, v: VoteOf, x: int) -> LRaftMessage {
+    LRaftMessage::AppendEntries {
+        term: enc(u, v.leader_id.term, v.leader_id.node_id),
+        leader: rank(u, v.leader_id.node_id),
+        prev_index: 0int, prev_term: 0int, entry_term: 0int, value: 0int, entry_change: LConfChange::NoChange,
+        has_entry: false, leader_commit: 0int, read_ctx: x,
+    }
+}
+
+/// [O4-7] The echo: a success at the receiver's term, no match claimed, the context returned.
+pub open spec fn echo_resp(s: LState, c: LConstants, x: int) -> LRaftMessage {
+    LRaftMessage::AppendResponse { term: s.current_term, success: true, match_index: 0int, follower: c.my_id, read_ctx: x }
+}
+
+/// [O4-7] `LFollowerHeartbeat`'s writes at the receiver's own term.
+pub open spec fn echo_sets() -> Seq<(LogField, LogValue)> {
+    seq![
+        (LogField::SentLen, LogValue::VInt(0int)),
+        (LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty())),
+        (LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty())),
+    ]
+}
+
+pub proof fn lemma_echo_sets(s: LState)
+    ensures apply_sets(s, echo_sets()) == (LState { sent_len: 0int, pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s }),
+{
+    let q = echo_sets();
+    assert(q.take(3) =~= q);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 0);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 1);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 2);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 3);
+}
+
 impl Engine {
+    /// [O4-7] After a request at vote `v` carrying the read context `x` (§2.11): a follower standing at `v` answers the
+    /// request's heartbeat component, `LFollowerHeartbeat`, which echoes `x` (openraft acknowledges the leader's read
+    /// clock on any reply at the leader's vote, a success or a conflict). Nothing is recorded for `x == 0` or when this
+    /// node stands at another vote (a higher one: the reply is a refusal).
+    pub(crate) fn ghost_ae_echo(&mut self, Ghost(v): Ghost<VoteOf>, Ghost(x): Ghost<int>)
+        requires
+            old(self).inv(),
+        ensures
+            self.inv(),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+    {
+        let ghost pre = *self;
+        let ghost u = self.state.universe();
+        let ghost c = self.state.gc();
+        let ghost s = replay(self.state.glog());
+        let ghost echo = x != 0 && self.state.vote.data == v && v.committed && v.leader_id.node_id != self.config.id;
+        let ghost src = rank(u, v.leader_id.node_id);
+        let ghost m = echo_msg(u, v, x);
+        let ghost sets = echo_sets();
+        let ghost sends = seq![(src, echo_resp(s, c, x))];
+        let ghost label = ActionLabel::FollowerHeartbeat { ae_term: s.current_term, ae_leader_commit: 0int, ae_read_ctx: x };
+        proof {
+            if echo {
+                reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf);
+                assert(s == pre.alpha());
+                assert(pre.leader is None);
+                assert(pre.candidate is None);
+                assert(s.role is Follower);
+                lemma_echo_sets(s);
+                crate::ports::openraft::coupling::vote::lemma_send_one((src, echo_resp(s, c, x)));
+                lemma_rank_bounds(u, v.leader_id.node_id);
+                assert(LFollowerHeartbeat(s, apply_sets(s, sets), c, s.current_term, 0int, x, send_msgs(sends)));
+                assert(segment_ok(s, c, Entry::Recv(src, m), sets, sends, label));
+            }
+        }
+        self.state.record_segment_if(Ghost(echo), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label));
+        let ghost g0 = self.state.gs;
+        self.state.gs.sent_g = Ghost(if echo { 0int } else { g0.sent_g@ });
+        self.state.gs.reads_g = Ghost(if echo { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
+        self.state.gs.served_g = Ghost(if echo { Set::<int>::empty() } else { g0.served_g@ });
+        proof {
+            Engine::lemma_wf_ghost_only(&pre, self);
+            assert(self.alpha() == replay(self.state.glog()));
+            Engine::lemma_out_frame_refl(pre.output);
+            Engine::lemma_wire_ok_frame(pre, *self);
+            crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
+        }
+    }
+
     /// [O4-7] A committed id above the leader's blank entry is of the leader's own vote: its leader is at most the
     /// current term's (it is a log id of the log) and at least the blank entry's, which is the vote's. (Discharges the
     /// boundary row `handle_get_linearizer` carried since O3.)
@@ -205,11 +291,24 @@ impl Engine {
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label));
         self.state.gs.reads_g = Ghost(reads);
         self.state.gs.next_ctx_g = Ghost(ctx + 1);
+        let ghost mid = *self;
         proof {
             Engine::lemma_wf_ghost_only(&pre, self);
             assert(self.alpha() == replay(self.state.glog()));
+            lemma_rank_bounds(self.state.universe(), self.config.id);
+            let rs = replay(self.state.glog());
+            assert(rs.log == self.state.gs.log_g@);
+            assert(rs.commit_index == self.state.commit_view());
+            if let Some(x) = self.state.io_state.apply_progress.accepted { assert(self.state.lid_in(x)); }
+            assert(crate::ports::openraft::coupling::sends::plain_log(rs));
+        }
+        self.state.ghost_send_all();   // [O4-7] the eager sends again: the new read's probes (§2.11)
+        proof {
+            Engine::lemma_wf_ghost_only(&mid, self);
+            assert(self.alpha() == replay(self.state.glog()));
+            lemma_prefix_trans(pre.state.glog(), mid.state.glog(), self.state.glog());
+            Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
-            crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
             assert forall|j: int| #![trigger reads[j]] 0 <= j < reads.len() implies 1 <= reads[j].ctx < ctx + 1 by {
                 if j < s.pending_reads.len() { assert(reads[j] == pre.state.gs.reads_g@[j]); }
             }

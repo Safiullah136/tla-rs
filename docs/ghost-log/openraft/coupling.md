@@ -377,11 +377,17 @@ acknowledgers are a quorum.
   read's key (its instant). With a monotone clock (K row 48) key order is queue order.
 - *Probes.* An RPC sent at instant `T` reads as the probe of `ctx(T)`, the newest pending read keyed below `T` (or
   carries no context). The eager sends (§2.7) record every component with each pending read's context too
-  (`sends_ok` gains the clause), so whatever a stream or the heartbeat worker sends after a read was queued is a
-  recorded probe of it.
-- *Echoes.* The follower's request view carries the context the host hands in with the request (K row 36 gains
-  it: the request is the probe of the context of the newest read its sender had queued when it sent it); the reply
-  echoes it.
+  (`sends_ok`'s AppendEntries clauses quantify over the context: 0 or a pending read's, `probe_ctx`), so whatever a
+  stream or the heartbeat worker sends after a read was queued is a recorded probe of it. A new read is followed by
+  the eager sends again; a step that adds no context keeps them (`same_msgs`).
+- *Echoes.* openraft's requests carry no read context on the wire, and a context cannot be a function of the
+  request's content (two identical heartbeats sent before and after a read was queued probe different reads). The
+  carrier's `handle_append_entries_request` therefore takes the context as a ghost argument from the host (K row 36
+  gains it: 0, or the context of a read pending at the sender at the request's vote when it sent the request). After
+  the request, a follower standing at the request's vote answers the request's heartbeat component (prev 0, no
+  entry, commit 0, the context): `LFollowerHeartbeat`, whose reply echoes the context. This holds for a success and a
+  conflict alike, as openraft's heartbeat worker credits the read clock on any reply at the leader's vote; a
+  follower at a higher vote echoes nothing (its reply is a refusal, the leader's `HigherVote`).
 - *Acknowledgements.* `HeartbeatProgress(target, T)` is `LReadRecvAck(term, ctx(T), target, 0)`. K row 49: the
   target answered, at this leader's term, the RPC this leader sent at `T`. **F-O3 breaks K row 49**: with a
   pipelined stream, `drain_acked` credits the reply to an earlier request with the sending time of a later
@@ -927,6 +933,16 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   `update_conflicting`, `transfer_leader`, the same-leader cases of `update_vote`, `update_internal_server_state`,
   `become_leader`. 940 verified.
 
+- **O4-7 reads, step R2: the probes and the echo (2026-10-08).** `coupling/sends.rs`: `ae_msg`, `ae_label`,
+  `send_seg`, `flog`, `alog` take the read context; `xlog` runs every follower's messages once per context the
+  eager sends go through (`pctxs`: none, then each pending read's); `sends_ok`'s two AppendEntries clauses hold for
+  every `probe_ctx`; the frame lemmas share `lemma_ae_sent_frame` and require no new context (`same_msgs`).
+  `ghost_read_request` runs the eager sends after recording the read. `coupling/read.rs`: `ghost_ae_echo`
+  (`LFollowerHeartbeat` on `echo_msg`, the request's heartbeat component with its context), called at the end of
+  the carrier's `handle_append_entries_request`, which takes the context as a ghost argument (K row 36).
+  `lemma_accept_comps` is a spinoff (the rolling release's resource limit, after `sends_ok` grew a quantifier).
+  947 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -980,6 +996,7 @@ requires it. O4 ends with none.
 | K row 45 | `refresh_server_state`: this node is a member of its membership (static voters), and its vote is not `initialize`'s term-0 committed vote (§7) | `refresh_server_state` |
 | S row 43 | with K8 (no log reversion), the conflict updater (a `&mut` handle Verus cannot follow) keeps the entry's id and matching; only the search bounds and inflight data move | `update_conflicting` |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
+| K row 36 (O4-7 extension) | the request's ghost read context (the carrier's argument `x`) is 0, or the context of a read pending at the sender, at the request's vote, when it sent the request (so the sender's eager sends recorded the request's heartbeat component with it) | carrier `handle_append_entries_request` |
 | K row 48 | reads are ReadIndex (`max_quorum_ack_age == 0`; a lease read, a positive age, is outside the gate) and the clock is monotone: no acknowledgement the leader recorded lies after `now`, so the lease path (`now < acked + age`) is not taken | carrier `handle_get_linearizer` |
 | ~~O3 B row (read path)~~ | ~~a committed id past the leader's blank entry is the leader's own~~ | proved in O4-7 R1 (`lemma_committed_above_noop`); removed from `handle_get_linearizer`'s `requires` |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
