@@ -315,7 +315,7 @@ impl RaftState
             self.io_state.log_progress.accepted == Some(accepted) || self.io_state.log_progress.accepted == old(self).io_state.log_progress.accepted,
             self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.membership_state == old(self).membership_state,
             self.io_state.apply_progress == old(self).io_state.apply_progress, self.io_state.snapshot == old(self).io_state.snapshot,
-            self.io_state.log_progress.accepted == (if <Option<IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(accepted), &old(self).io_state.log_progress.accepted) == Some(core::cmp::Ordering::Greater) { Some(accepted) } else { old(self).io_state.log_progress.accepted }),   // [O4-4] the greater io
+            self.io_state.log_progress.accepted == (if <Option<IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(accepted), &old(self).io_state.log_progress.accepted) == Some(core::cmp::Ordering::Greater) { Some(accepted) } else { old(self).io_state.log_progress.accepted }), self.io_state.cluster_committed == old(self).io_state.cluster_committed,   // [O4-4] the greater io
     {
         let curr_accepted = self.log_progress().accepted().cloned();
 
@@ -378,7 +378,10 @@ impl RaftState
     /// This method first updates the cluster committed log ID, then uses it to calculate and
     /// update the local committed log ID.
     pub(crate) fn update_committed(&mut self, cluster_committed: LogIOId)
-        ensures self.gs == old(self).gs,
+        ensures self.gs == old(self).gs, // [O4-4] the cluster commit keeps the greater value; the local commit moves up to the computed one
+            self.io_state.cluster_committed.value == crate::ports::openraft::coupling::fcommit::cc_after(old(self).io_state.cluster_committed.value, cluster_committed),
+            self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(crate::ports::openraft::coupling::fcommit::local_commit_spec(self.io_state.cluster_committed.value, self.io_state.log_progress.accepted), old(self).io_state.apply_progress.accepted) { crate::ports::openraft::coupling::fcommit::local_commit_spec(self.io_state.cluster_committed.value, self.io_state.log_progress.accepted) } else { old(self).io_state.apply_progress.accepted }),
+            self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.io_state.log_progress == old(self).io_state.log_progress,
     {
         crate::ports::openraft::shims::tracing::debug!(
             "{}: leader_committed: {}, my_accepted: {}, my_committed: {}",
@@ -648,6 +651,7 @@ impl RaftState
         &&& self.log_ids.wf()
         &&& crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, IOId::of_vote_spec(self.vote.data))
         &&& self.log_below_vote()
+        &&& self.cc_le()   // [O4-4 (d)] the cluster commit's vote is at most the vote (every write is at the current vote, which only grows)
     }
 
     /// [O3] `is_leading`/`is_leader` in specifications (the node is in the effective membership or a committed voter, and holds the vote)

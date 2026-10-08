@@ -296,6 +296,14 @@ impl<'x> ReplicationHandler<'x>
 
         let committed = LogIOId::new(state.vote_ref().to_committed(), granted.clone());
         state.io_state.cluster_committed.try_update(committed).ok();   // [O3, T3] a `&mut` accessor has no contract: the field is named
+        proof {   // [O4-4 (d)] the leader's cluster commit is at its vote
+            reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf);
+            assert(state.vote.data.committed && committed.committed_vote.leader_id == state.vote.data.leader_id);
+            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(state.vote.data.leader_id, true);
+            assert(<Option<crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId> as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec());
+            assert(old(state).cc_le()) by { reveal(crate::ports::openraft::raft_state::RaftState::wf); }
+            assert(state.cc_le());
+        }
 
         // Advance the local apply ceiling regardless; it is a no-op when nothing changed.
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(12, state.commit_ok(granted)); }   // [O3, B row 12]

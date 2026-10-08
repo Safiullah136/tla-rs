@@ -257,7 +257,9 @@ impl IOState
     ///
     /// **For detailed explanation** with timeline examples, see:
     /// [Cluster-Committed vs Local Committed](crate::ports::openraft::docs::protocol::commit)
-    pub(crate) fn calculate_local_committed(&mut self) -> Option<LogIdOf> {
+    pub(crate) fn calculate_local_committed(&mut self) -> (r: Option<LogIdOf>)
+        ensures *self == *old(self), r == crate::ports::openraft::coupling::fcommit::local_commit_spec(self.cluster_committed.value, self.log_progress.accepted),   // [O4-4]
+    {
         let local_committed = self.do_calculate_local_committed();
 
         crate::ports::openraft::shims::tracing::debug!(
@@ -271,7 +273,10 @@ impl IOState
         local_committed
     }
 
-    pub(crate) fn do_calculate_local_committed(&mut self) -> Option<LogIdOf> {
+    pub(crate) fn do_calculate_local_committed(&mut self) -> (r: Option<LogIdOf>)
+        ensures *self == *old(self), r == crate::ports::openraft::coupling::fcommit::local_commit_spec(self.cluster_committed.value, self.log_progress.accepted),   // [O4-4]
+    {
+        proof { crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id(); }   // [O4-4] `min`'s order
         let cluster_committed = self.cluster_committed.value()?.clone();
         let accepted = self.log_progress.accepted()?.clone();
 

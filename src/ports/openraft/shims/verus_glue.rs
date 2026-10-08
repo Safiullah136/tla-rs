@@ -299,7 +299,10 @@ pub assume_specification<T: Ord>[ core::cmp::max::<T> ](a: T, b: T) -> (r: T)
         <T as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec() ==> (if <T as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&a, &b) == core::cmp::Ordering::Greater { r == a } else { r == b });
 
 pub assume_specification<T: Ord>[ core::cmp::min::<T> ](a: T, b: T) -> (r: T)
-    ensures r == a || r == b;
+    ensures
+        r == a || r == b,
+        // [O4-4] std: `min(a, b)` is `b` when `a > b`, else `a`
+        <T as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec() ==> (if <T as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&a, &b) == core::cmp::Ordering::Greater { r == b } else { r == a });
 
 pub assume_specification<T>[ core::mem::replace::<T> ](dest: &mut T, src: T) -> (r: T)
     ensures *dest == src, r == *old(dest);

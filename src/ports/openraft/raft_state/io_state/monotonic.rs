@@ -29,7 +29,9 @@ where T: PartialOrd + fmt::Debug
     }
 
     /// Returns a reference to the current value.
-    pub(crate) fn value(&self) -> Option<&T> {
+    pub(crate) fn value(&self) -> (r: Option<&T>)
+        ensures match r { Some(x) => self.value == Some(*x), None => self.value is None },   // [O4-4]
+    {
         self.value.as_ref()
     }
 
@@ -37,7 +39,9 @@ where T: PartialOrd + fmt::Debug
     ///
     /// Returns `Ok(Option<T>)` with the old value on success,
     /// or `Err(Option<&T>)` with a reference to the current stored value if rejected.
-    pub(crate) fn try_update(&mut self, new_value: T) -> Result<Option<T>, Option<&T>> {
+    pub(crate) fn try_update(&mut self, new_value: T) -> Result<Option<T>, Option<&T>>
+        ensures <Option<T> as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() ==> self.value == (if <Option<T> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(new_value), &old(self).value) == Some(core::cmp::Ordering::Greater) { Some(new_value) } else { old(self).value }),   // [O4-4] the greater value
+    {
         self.try_update_option(Some(new_value))
     }
 
@@ -45,7 +49,9 @@ where T: PartialOrd + fmt::Debug
     ///
     /// Compares `new_value` with the stored value. If greater, updates and returns the old value.
     /// Otherwise returns `Err(Option<&T>)` with a reference to the current stored value.
-    pub(crate) fn try_update_option(&mut self, new_value: Option<T>) -> Result<Option<T>, Option<&T>> {
+    pub(crate) fn try_update_option(&mut self, new_value: Option<T>) -> Result<Option<T>, Option<&T>>
+        ensures <Option<T> as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() ==> self.value == (if <Option<T> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&new_value, &old(self).value) == Some(core::cmp::Ordering::Greater) { new_value } else { old(self).value }),   // [O4-4] the greater value
+    {
         if new_value > self.value {
             Ok(std::mem::replace(&mut self.value, new_value))
         } else {

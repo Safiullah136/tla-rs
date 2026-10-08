@@ -63,10 +63,10 @@ impl Engine {
                 && !(seg.entries@[i].payload is Membership)
         // [K2] index 0 holds the one initialization entry; [B row 37] what the request says at or below this node's
         // commit is this node's log (the committed prefix is in every leader's log)
-        &&& seg.prev_log_id matches Some(p) ==> self.state.ids_agree_at(p) && self.state.acc_agree_at(v, p)
+        &&& seg.prev_log_id matches Some(p) ==> self.state.ids_agree_at(p) && self.state.acc_agree_at(v, p) && self.state.cc_agree_at(v, p) && self.state.cc_prev_at(v, p)
         // the entries do not go below the prev's leader (the leader's log ascends; the B row orders the entries only)
         &&& seg.prev_log_id matches Some(p) ==> seg.entries.len() > 0 ==> enc(u, p.leader_id.term, p.leader_id.node_id) <= enc(u, seg.entries@[0].log_id.leader_id.term, seg.entries@[0].log_id.leader_id.node_id)
-        &&& forall|i: int| #![trigger seg.entries@[i]] 0 <= i < seg.entries.len() ==> self.state.ids_agree_at(seg.entries@[i].log_id) && self.state.acc_agree_at(v, seg.entries@[i].log_id)
+        &&& forall|i: int| #![trigger seg.entries@[i]] 0 <= i < seg.entries.len() ==> self.state.ids_agree_at(seg.entries@[i].log_id) && self.state.acc_agree_at(v, seg.entries@[i].log_id) && self.state.cc_agree_at(v, seg.entries@[i].log_id)
     }
 
     /// [O4-4] The vote of a request adopted (`update_vote` succeeded): `LStepDown` to its term when it rises; the same
@@ -90,6 +90,7 @@ impl Engine {
             old(self).state.log_ids == pre.state.log_ids,
             old(self).state.io_state.apply_progress == pre.state.io_state.apply_progress,
             old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(v)) } else { pre.state.io_state.log_progress.accepted }),
+            old(self).state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
         ensures
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -327,6 +328,38 @@ impl RaftState {
         &&& (x.index as int) <= self.gs.log_g@.len()
         &&& self.gs.log_g@[x.index - 1].term == enc(self.universe(), x.leader_id.term, x.leader_id.node_id)
         &&& self.log_ids.holds_index(x.index as int) ==> self.log_ids.at_view(x.index as int) == Some(x)
+    }
+
+    /// [O4-4 (d)] The cluster commit's vote is at most `v`.
+    pub open spec fn cc_at_most(&self, v: VoteOf) -> bool {
+        match self.io_state.cluster_committed.value {
+            Some(c) => crate::ports::openraft::shims::verus_glue::is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(c.committed_vote.leader_id, true, v.leader_id, v.committed)),
+            None => true,
+        }
+    }
+
+    /// [O4-4 (d), B row 40] A log id of a request at a vote at least the cluster commit's lies in one log with the
+    /// cluster commit's log id (a committed id is in every later leader's log, which ascends).
+    #[verifier::opaque]
+    pub open spec fn cc_agree_at(&self, v: VoteOf, x: LogIdOf) -> bool {
+        match self.cc_lid() {
+            Some(c) => self.cc_at_most(v) ==> {
+                &&& x.index == c.index ==> x == c
+                &&& x.index < c.index ==> enc(self.universe(), x.leader_id.term, x.leader_id.node_id) <= enc(self.universe(), c.leader_id.term, c.leader_id.node_id)
+                &&& x.index > c.index ==> enc(self.universe(), x.leader_id.term, x.leader_id.node_id) >= enc(self.universe(), c.leader_id.term, c.leader_id.node_id)
+            },
+            None => true,
+        }
+    }
+
+    /// [O4-4 (d), B row 40] Where this node holds the prev of a request at a vote at least the cluster commit's, this
+    /// log holds the cluster commit's log id at or below it (log matching: the logs agree below a common id).
+    #[verifier::opaque]
+    pub open spec fn cc_prev_at(&self, v: VoteOf, p: LogIdOf) -> bool {
+        match self.cc_lid() {
+            Some(c) => (self.cc_at_most(v) && present_at(*self, p) && 1 <= c.index && c.index <= p.index) ==> self.id_here(c),
+            None => true,
+        }
     }
 
     /// [O4-4] The accepted log id at the committed vote `v`: the accepted io's log id when the io is `v`'s.
@@ -1381,9 +1414,10 @@ impl Engine {
             old(self).config == mid.config, old(self).leader == mid.leader, old(self).candidate == mid.candidate,
             old(self).pre_candidate == mid.pre_candidate,
             out_frame(mid.output, old(self).output),
+            old(self).state.io_state.cluster_committed == mid.state.io_state.cluster_committed,
             old(self).state.io_state.log_progress.accepted == acc_io_after(mid.state.io_state.log_progress.accepted, crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, seg.prev_log_id, seg.entries@),
         ensures
-            self.inv(),
+            self.inv_owed(v),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost st = mid.state;
@@ -1402,6 +1436,7 @@ impl Engine {
             Engine::lemma_acc_mono(mid, v, seg, post);
             Engine::lemma_acc_commit(mid, v, seg, post);
             Engine::lemma_acc_acc(mid, v, seg, post);
+            Engine::lemma_acc_cc(mid, v, seg, post);
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
             reveal(crate::ports::openraft::raft_state::RaftState::wf);
             assert(self.wf());
@@ -1652,6 +1687,152 @@ impl Engine {
                             lemma_lid_gt(u, a, l);
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+
+impl Engine {
+    /// [O4-4 (d)] A log id of the log before the accept below its first conflict stays one after it.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_acc_kept_here(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState, x: LogIdOf)
+        requires
+            acc_state(mid, v, seg, post),
+            x.index >= 1,
+            mid.state.id_here(x),
+            first_conflict(mid.state, seg.entries@, 0) < seg.entries.len() ==> (x.index as int) < seg.entries@[first_conflict(mid.state, seg.entries@, 0)].log_id.index,
+        ensures
+            post.id_here(x),
+    {
+        reveal(crate::ports::openraft::engine::LogIdList::wf); reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+        Engine::lemma_accept_comps(mid, v, seg);
+        Engine::lemma_acc_log(mid, v, seg, post.log_ids);
+        let st = mid.state;
+        let k = seg.entries.len() as int;
+        let t0 = acc_t0(seg);
+        let scc = first_conflict(st, seg.entries@, 0);
+        let ids = post.log_ids;
+        let pre_ids = st.log_ids;
+        if scc < k {
+            if scc < t0 { assert(st.gs.log_g@.len() == 0); }
+            assert(post.gs.log_g@[x.index - 1] == st.gs.log_g@[x.index - 1]);
+            if ids.holds_index(x.index as int) {
+                lemma_at_view_holds(ids, x.index as int);
+                lemma_at_view_holds(pre_ids, x.index as int);
+            }
+        }
+    }
+
+    /// [O4-4 (d)] After the accept, the cluster commit lies in one log with the accepted id (B row 40: the request's
+    /// ids lie in one log with the cluster commit, which this log holds below a matched prev).
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_acc_cc(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
+        requires
+            acc_state(mid, v, seg, post),
+            post.io_state.log_progress.accepted == acc_io_after(mid.state.io_state.log_progress.accepted, crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, seg.prev_log_id, seg.entries@),
+            post.io_state.cluster_committed == mid.state.io_state.cluster_committed,
+        ensures
+            post.cc_ok(),
+    {
+        reveal(RaftState::cc_agree_at); reveal(RaftState::cc_prev_at);
+        reveal(crate::ports::openraft::engine::LogIdList::wf); reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+        broadcast use vstd::laws_cmp::group_laws_cmp;
+        crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
+        Engine::lemma_accept_comps(mid, v, seg);
+        Engine::lemma_acc_log(mid, v, seg, post.log_ids);
+        let st = mid.state;
+        let u = st.universe();
+        let es = seg.entries@;
+        let k = es.len() as int;
+        let t0 = acc_t0(seg);
+        let sc = acc_sc(st, seg);
+        let scc = first_conflict(st, es, 0);
+        let cut = acc_cut(mid, seg);
+        lemma_first_conflict(st, es, 0);
+        let l_opt = acc_last(seg.prev_log_id, es);
+        // the accept's last log id (as in `lemma_acc_acc`)
+        if k > 0 {
+            let e = es[k - 1].log_id;
+            if let Some(p) = seg.prev_log_id {
+                lemma_es_index(es, 0, k - 1);
+                assert(log_id_wf(u, Some(seg.entries@[0].log_id)) && log_id_wf(u, Some(seg.entries@[k - 1].log_id)));
+                Engine::lemma_es_terms(u, seg, 0, k - 1);
+                lemma_lid_gt(u, e, p);
+            }
+            assert(l_opt == Some(e));
+        } else {
+            assert(l_opt == seg.prev_log_id);
+        }
+        assert(st.cc_at_most(v)) by {
+            if let Some(cc) = st.io_state.cluster_committed.value {
+                assert(st.cc_le());
+            }
+        }
+        if let (Some(r), Some(c)) = (post.acc_lid(), post.cc_lid()) {
+            assert(st.cc_lid() == Some(c));
+            let a_opt = st.acc_lid();
+            // the entries before the first conflict are present; the first conflict lies above the accepted id
+            if let Some(a) = a_opt {
+                assert(st.acc_at(v) == Some(a));
+            }
+            if c.index >= 1 && c.index <= r.index {
+                if a_opt is Some && c.index <= a_opt.unwrap().index {
+                    let a = a_opt.unwrap();
+                    assert(st.agree_with(a, c));
+                    if scc < k && scc >= t0 {
+                        let x = es[scc].log_id;
+                        assert(st.acc_agree_at(v, seg.entries@[scc].log_id));
+                        if x.index >= 1 && x.index <= a.index {
+                            assert(st.id_here(x));
+                            if let Some(pp) = st.log_ids.purged { assert(pp.index as int <= st.commit_view()); }
+                            lemma_at_view_holds(st.log_ids, x.index as int);
+                            assert(present_at(st, x));
+                            assert(false);
+                        }
+                    }
+                    Engine::lemma_acc_kept_here(mid, v, seg, post, c);
+                } else if seg.prev_log_id is Some && c.index <= seg.prev_log_id.unwrap().index {
+                    let p = seg.prev_log_id.unwrap();
+                    assert(st.cc_prev_at(v, p));
+                    assert(present_at(st, p));
+                    if scc < k { lemma_es_index(es, 0, scc); }
+                    Engine::lemma_acc_kept_here(mid, v, seg, post, c);
+                } else {
+                    // an entry of the request sits at the cluster commit's index, and is it (B row 40)
+                    assert(k > 0) by { if k == 0 { assert(r == seg.prev_log_id.unwrap() || a_opt == Some(r)); } }
+                    let t = c.index - es[0].log_id.index;
+                    assert(0 <= t);
+                    lemma_es_index(es, 0, k - 1);
+                    assert(t < k) by {
+                        if a_opt == Some(r) { } else { assert(r == es[k - 1].log_id); }
+                    }
+                    lemma_es_index(es, 0, t);
+                    assert(st.cc_agree_at(v, seg.entries@[t].log_id));
+                    assert(es[t].log_id == c);
+                    if t >= sc && scc < k {
+                        let q = c.index - 1;
+                        lemma_es_index(es, sc, t);
+                        assert(q >= cut);
+                        assert(post.gs.log_g@[q] == ent_view(u, es[sc + (q - cut)]));
+                        assert(sc + (q - cut) == t);
+                        lemma_at_view_holds(post.log_ids, c.index as int);
+                    } else {
+                        assert(present_at(st, es[t].log_id));
+                        assert(st.ids_agree_at(seg.entries@[t].log_id));
+                        lemma_present(st, c);
+                        if scc < k { lemma_es_index(es, t, scc); }
+                        Engine::lemma_acc_kept_here(mid, v, seg, post, c);
+                    }
+                }
+            } else if c.index > r.index {
+                if a_opt == Some(r) {
+                    assert(st.agree_with(r, c));
+                } else {
+                    let x = if k > 0 { seg.entries@[k - 1].log_id } else { seg.prev_log_id.unwrap() };
+                    assert(x == r);
+                    assert(st.cc_agree_at(v, x));
                 }
             }
         }

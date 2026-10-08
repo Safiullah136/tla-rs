@@ -77,6 +77,19 @@ is small: read the commit before the leader check, or drop a commit whose leader
   Not a safety defect: by the same log-matching argument the dropped entries are in no log that shares the leader's
   index-0 id, so none of them is committed (a committed entry is in every later leader's log). No witness has been
   built. K2 stays the contract; lifting it needs the initialization entry in the view.
+- **A new leader takes a commit from a refused older request (spec too strict; a spec action to add).** The carrier
+  calls `update_committed(LogIOId(V, c))` after every AppendEntries request, also one the vote check refused
+  (`core/raft_core.rs`, `handle_append_entries_request`). A leader at vote `W` that has not committed at `W` yet still
+  holds the cluster commit it had as a follower; a request from an older leader `V` above that cluster commit's vote
+  replaces it with `(V, c)`, and since the leader's accepted io's vote `W` is at least `V`, the local commit becomes
+  `min(last, c)`. Example: a node follows `V1`, campaigns and wins at `W`; before its blank entry is committed, a
+  heartbeat from `V2` (`V1 < V2 < W`, a leader the node never followed) arrives with `c = 9`, above the node's
+  commit 8; the node commits 9. Not a defect: `c` is committed (a leader's published commit), so by leader
+  completeness it is in `W`'s log at its index, and the node commits a committed prefix. The spec cannot follow:
+  a leader's commit index moves only by `LAdvanceCommitIndex` (a quorum at its own term), and a follower's only on
+  a message of its term. The fix is a spec action: a node may raise its commit index on an AppendEntries of a lower
+  term, up to the smaller of the message's commit and its accepted prefix (safe by `LeaderCompletenessGhost` and
+  `AcceptedAgrees`). Found while specifying the carrier's commit step (O4-4 (d), `coupling.md` §2.9).
 - **The candidate's own vote arrives as a vote response from itself** (`raft_core.rs` `run_save_vote`). K row 32 first
   said "from another node"; the contract was wrong, not the code (O4-Q, `coupling.md` §10).
 

@@ -59,7 +59,9 @@ impl LogIOId
         &self.committed_vote
     }
 
-    pub(crate) fn to_committed_vote(&self) -> CommittedVoteOf {
+    pub(crate) fn to_committed_vote(&self) -> (r: CommittedVoteOf)
+        ensures r == self.committed_vote,   // [O4-4]
+    {
         self.committed_vote.clone()
     }
 
@@ -68,7 +70,9 @@ impl LogIOId
     }
 
     /// Return the last log id included in this io operation.
-    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf> {
+    pub(crate) fn last_log_id(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.log_id == Some(*x), None => self.log_id is None },   // [O4-4]
+    {
         self.log_id.as_ref()
     }
 

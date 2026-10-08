@@ -244,6 +244,7 @@ impl Engine
     /// [precondition]: crate::ports::openraft::docs::cluster_control::cluster_formation#preconditions-for-initialization
     pub(crate) fn initialize(&mut self, membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) -> Result<(), InitializeError>
         requires self.wf(), self.state.has_room(), self.leader is None, self.state.io_state.log_progress.accepted is None, (*self.state.membership_state.effective).log_id is None,   // [K2] one node initializes, before any leader, on a fresh store (no accepted io, no membership entry)
+            self.state.io_state.cluster_committed.value is None,   // [O4-4 (d), K2] nor a cluster commit
         ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -723,7 +724,7 @@ impl Engine
     pub(crate) fn handle_append_entries(&mut self, vote: &VoteOf, segment: LogSegment, tx: AppendEntriesTx)
         requires self.inv(), self.state.has_room(), Self::append_request_ok(self.state, segment), vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.ae_req_ok(*vote, segment),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
-        ensures self.inv(), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),   // [O4-4]
+        ensures self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),   // [O4-4] the commit step owed (coupling.md §2.9)
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!(
@@ -763,19 +764,19 @@ impl Engine
         requires self.inv(), self.state.has_room(), Self::append_request_ok(self.state, segment), vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.ae_req_ok(*vote, segment),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
         ensures r is Ok ==> self.state.io_state.log_progress.accepted is Some,
-            self.inv(), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),   // [O4-4]
+            self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),   // [O4-4] the commit step at the request's vote is owed (coupling.md §2.9)
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4-4]
         let ghost seg = segment;   // [O4-4]
         match VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, vote) {   // [O4-4, T3] `?` written out: the early return carries the refusal's record
             Ok(()) => {}   // [O4-4, T3]
-            Err(e) => { self.ghost_ae_low_vote(Ghost(pre), Ghost(*vote), Ghost(seg)); return Err(From::from(e)); }   // [O4-4, T3] LRejectAppendEntries: a lower term
+            Err(e) => { self.ghost_ae_low_vote(Ghost(pre), Ghost(*vote), Ghost(seg)); proof { self.lemma_inv_owed(*vote); } return Err(From::from(e)); }   // [O4-4, T3] LRejectAppendEntries: a lower term
         }
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         self.ghost_ae_vote(Ghost(pre), Ghost(*vote), Ghost(crate::ports::openraft::coupling::follow::first_comp(pre.state.universe(), *vote, seg)));   // [O4-4] LStepDown when the term rises
         let ghost mid = *self;   // [O4-4]
-        proof { reveal(RaftState::wf); assert(Self::append_request_ok(mid.state, seg) && mid.ae_req_ok(*vote, seg) && mid.state.reader_ok()); assert(mid.state.io_state.apply_progress.accepted matches Some(c) ==> (c.index as int) < u64::MAX); }   // [O4-4] the request against the state that follows its vote
+        proof { reveal(RaftState::wf); reveal(RaftState::cc_agree_at); reveal(RaftState::cc_prev_at); assert(Self::append_request_ok(mid.state, seg) && mid.ae_req_ok(*vote, seg) && mid.state.reader_ok()); assert(mid.state.io_state.apply_progress.accepted matches Some(c) ==> (c.index as int) < u64::MAX); }   // [O4-4] the request against the state that follows its vote
 
         // Vote is legal.
 
@@ -784,7 +785,7 @@ impl Engine
         let leader_vote = self.following_leader_vote();
         match FollowingHandler::ensure_log_consecutive(&leader_vote, &mut self.config, &mut self.state, &mut self.output, segment.prev_log_id.as_ref()) {   // [O4-4, T3] `?` written out: the early return carries the refusal's record
             Ok(()) => {}   // [O4-4, T3]
-            Err(e) => { self.ghost_ae_conflict(Ghost(mid), Ghost(*vote), Ghost(seg)); proof { Engine::lemma_out_frame_trans(pre.output, mid.output, self.output); } return Err(e); }   // [O4-4, T3] LRejectAppendEntries: the prev conflicts
+            Err(e) => { self.ghost_ae_conflict(Ghost(mid), Ghost(*vote), Ghost(seg)); proof { Engine::lemma_out_frame_trans(pre.output, mid.output, self.output); self.lemma_inv_owed(*vote); } return Err(e); }   // [O4-4, T3] LRejectAppendEntries: the prev conflicts
         }
         let ghost o1 = self.output;   // [O4-4]
         proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); } }   // [O3] the accepted io is at most the (committed) vote

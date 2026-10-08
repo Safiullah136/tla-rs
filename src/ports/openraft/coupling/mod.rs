@@ -22,3 +22,4 @@ pub mod quorum;
 pub mod sends;
 pub mod commit;
 pub mod follow;
+pub mod fcommit;

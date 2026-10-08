@@ -13,7 +13,7 @@ use crate::ports::openraft::coupling::gstate::{GhostState, recorded, lemma_recor
 use crate::ports::openraft::engine::EngineOutput;
 use crate::ports::openraft::engine::Command;
 use crate::ports::openraft::raft::message::{VoteRequest, VoteResponse};
-use crate::ports::openraft::type_config::alias::LogIdOf;
+use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf};
 use crate::ports::openraft::raft_state::RaftState;
 use crate::ports::openraft::engine::Engine;
 use crate::ports::openraft::engine::LogIdList;
@@ -668,6 +668,43 @@ impl RaftState {
         }
     }
 
+    /// [O4-4 (d)] The accepted io's log id, and the cluster commit's.
+    pub open spec fn acc_lid(&self) -> Option<LogIdOf> {
+        match self.io_state.log_progress.accepted { Some(io) => io.last_log_id_spec(), None => None }
+    }
+
+    pub open spec fn cc_lid(&self) -> Option<LogIdOf> {
+        match self.io_state.cluster_committed.value { Some(c) => c.log_id, None => None }
+    }
+
+    /// [O4-4 (d)] `x` lies in one log with the accepted log id `a`: this log's at or below it, of a leader at least its
+    /// above it.
+    pub open spec fn agree_with(&self, a: LogIdOf, x: LogIdOf) -> bool {
+        &&& (x.index >= 1 && x.index <= a.index) ==> self.id_here(x)
+        &&& x.index > a.index ==> enc(self.universe(), x.leader_id.term, x.leader_id.node_id) >= enc(self.universe(), a.leader_id.term, a.leader_id.node_id)
+    }
+
+    /// [O4-4 (d)] The cluster commit's vote is at most the current vote.
+    pub open spec fn cc_le(&self) -> bool {
+        match self.io_state.cluster_committed.value {
+            Some(c) => crate::ports::openraft::shims::verus_glue::is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(c.committed_vote.leader_id, true, self.vote.data.leader_id, self.vote.data.committed)),
+            None => true,
+        }
+    }
+
+    pub open spec fn cc_ok(&self) -> bool {
+        (self.acc_lid() matches Some(a) && self.cc_lid() matches Some(c)) ==> self.agree_with(self.acc_lid().unwrap(), self.cc_lid().unwrap())
+    }
+
+    pub open spec fn cc_vote_ok(&self) -> bool {
+        match (self.io_state.log_progress.accepted, self.io_state.cluster_committed.value) {
+            (Some(crate::ports::openraft::raft_state::IOId::Log(al)), Some(c)) =>
+                (<crate::ports::openraft::type_config::alias::CommittedVoteOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c.committed_vote, &al.committed_vote) == Some(core::cmp::Ordering::Less)
+                    && al.log_id is Some) ==> al.log_id.unwrap().index as int <= self.commit_view(),
+            _ => true,
+        }
+    }
+
     pub open spec fn commit_view(&self) -> int {
         match self.io_state.apply_progress.accepted { Some(l) => l.index as int, None => 0 }
     }
@@ -785,6 +822,27 @@ impl Engine {
 
     /// The invariant's ghost part but the streams' sends (it holds between a leader's change and its eager sends).
     pub(crate) open spec fn inv_g0(&self) -> bool {
+        &&& self.inv_g1()
+        &&& self.cc_vote_e(None)   // [O4-4 (d)] an older cluster commit leaves no commit owed
+    }
+
+    /// [O4-4 (d)] The invariant between `append_entries` and the carrier's commit step at the request's vote `v`.
+    pub(crate) open spec fn inv_owed(&self, v: VoteOf) -> bool {
+        &&& self.wf()
+        &&& self.inv_g1()
+        &&& self.cc_vote_e(Some(v))
+        &&& crate::ports::openraft::coupling::sends::sends_ok(self.state.glog(), self.state.gc())
+    }
+
+    /// [O4-4 (d)] Nothing owed is less than something owed.
+    pub(crate) proof fn lemma_inv_owed(&self, v: VoteOf)
+        requires self.inv(),
+        ensures self.inv_owed(v),
+    {
+    }
+
+    /// The ghost invariant but the owed commit step.
+    pub(crate) open spec fn inv_g1(&self) -> bool {
         &&& self.universe_ok()
         &&& self.state.log_ok()
         &&& fully_closed(self.state.glog())
@@ -800,6 +858,19 @@ impl Engine {
         &&& self.state.log_mono()
         &&& self.state.commit_in()
         &&& self.acc_ok_e()   // [O4-4] the accepted io (S6)
+        &&& self.cc_e()   // [O4-4 (d)] the cluster commit lies in one log with the accepted id
+    }
+
+    /// [O4-4 (d)] Not a leader: the cluster commit lies in one log with the accepted id (coupling.md §2.9).
+    pub(crate) open spec fn cc_e(&self) -> bool {
+        self.leader is None ==> self.state.cc_ok()
+    }
+
+    /// [O4-4 (d)] Not a leader: a cluster commit of a vote below the accepted io's leaves the accepted id at most the
+    /// local commit, unless a commit step at the request's vote `owed` is still to come (between `append_entries` and
+    /// the carrier's `update_committed`).
+    pub(crate) open spec fn cc_vote_e(&self, owed: Option<VoteOf>) -> bool {
+        self.leader is None ==> (self.state.cc_vote_ok() || owed == Some(self.state.vote.data))
     }
 
     /// [O4-4] A leader's accepted prefix is its log (`LBecomeLeader`, `LClientRequest`; its accepted io follows a step
@@ -946,6 +1017,7 @@ impl Engine {
             old(self).state.log_ids.last_spec() is None,
             old(self).state.io_state.apply_progress.accepted is None,
             old(self).state.io_state.log_progress.accepted is None,
+            old(self).state.io_state.cluster_committed.value is None,   // [O4-4 (d)]
             old(self).output.commands@ == Seq::<Command>::empty(),
         ensures
             self.inv(),

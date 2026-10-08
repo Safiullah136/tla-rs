@@ -648,6 +648,19 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   id's leader's, and the log ids name it where they hold the index (`id_here`); that is all the accept used.
   886 verified.
 
+- **O4-4, eighth part: the follower's commit, groundwork (2026-10-08).** The code side of the carrier's commit step
+  is specified: `MonotonicIncrease::try_update` keeps the greater value, `do_calculate_local_committed` is
+  `local_commit_spec`, `update_committed` states the new cluster commit and local commit (`fcommit.rs`); std's
+  `min` gains its documented result (trusted std spec, as `max`). `RaftState::wf` gains `cc_le` (the cluster commit's
+  vote is at most the vote: every write is at the current vote, which only grows). `inv` gains `cc_e` (not a leader:
+  the cluster commit lies in one log with the accepted id) and `cc_vote_e` (an older cluster commit leaves the
+  accepted id at most the commit), the latter owed between `append_entries` and the carrier's commit step
+  (`inv_owed`, §2.9). B row 40 is added to K row 36 (a request at a vote at least the cluster commit's lies in one
+  log with it; this log holds the cluster commit below a matched prev). K2 gains "no cluster commit" on a fresh
+  store (`initialize`, `ghost_init`). The commit step itself is not recorded yet: a leader can take a commit from a
+  refused older request, which no spec step allows (`findings.md`), and the spec gains an action for it first.
+  889 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -682,5 +695,7 @@ requires it. O4 ends with none.
 | K row 36 | an AppendEntries request from the network is well formed: a committed vote above term 0 of another node of the universe; its log ids well formed (index 0 exactly at term 0, the leader in the universe), at most the vote's leader; no membership entry (the static gate); the entries not below the prev's leader (the leader's log ascends). K2 (the roadmap's caller contract: exactly one node calls `initialize`): a request's index-0 id is this node's when this node holds one | `Engine::append_entries`, `handle_append_entries`, the carrier's `handle_append_entries_request` |
 | B row 37 | what a request says at or below this node's commit is this node's log: the shadow log's term at the index is the id's leader's, and the log ids name it where they hold the index (the committed prefix is in every later leader's log). Restated in O4-4 part 7: the first form required the log ids to name it below the purged id too | with K row 36 (`ids_agree_at`, `id_here`) |
 | B row 38 | what a request at the vote of this node's accepted io says at or below the accepted log id is this node's log; above it, its leaders are at least the accepted id's (the accepted prefix agrees with the leader's log, S6's `AcceptedAgrees`; the leader's log ascends) | with K row 36 (`acc_agree_at`) |
+| B row 40 | a request at a vote at least this node's cluster commit's: its log ids lie in one log with the cluster commit's (at its index, the same id; below it, a leader at most its; above it, at least its), and where this node holds the request's prev, this log holds the cluster commit at or below it (a committed id is in every later leader's log; log matching below a common id) | with K row 36 (`cc_agree_at`, `cc_prev_at`, opaque) |
+| trusted std spec | `min(a, b)` is `b` when `a > b`, else `a` (std's documented result, as `max`) | `shims/verus_glue.rs`; `do_calculate_local_committed` |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

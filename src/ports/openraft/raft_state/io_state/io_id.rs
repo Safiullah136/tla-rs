@@ -148,7 +148,9 @@ impl IOId
     }
 
     /// Return the CommittedVote that represent a leader, if it contains.
-    pub(crate) fn to_committed_vote(&self) -> Option<CommittedVoteOf> {
+    pub(crate) fn to_committed_vote(&self) -> (r: Option<CommittedVoteOf>)
+        ensures r == (match *self { IOId::Vote(_) => None, IOId::Log(l) => Some(l.committed_vote) }),   // [O4-4]
+    {
         match self {
             Self::Vote(_) => None,
             Self::Log(log_io_id) => Some(log_io_id.to_committed_vote()),
