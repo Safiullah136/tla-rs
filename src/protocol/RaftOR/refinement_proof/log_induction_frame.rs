@@ -25,6 +25,13 @@ verus! {
     pub open spec fn st_s(ds: RaftDistributedState, st: Step) -> LState { ds.server_states[st.server_id] }
     pub open spec fn st_c(ds: RaftDistributedState, st: Step) -> LConstants { ds.server_constants[st.server_id] }
 
+    /// [S11] The install step is a stale refusal: nothing changes, one failure reply at the receiver's term.
+    #[verifier::opaque]
+    pub open spec fn stale_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step) -> bool {
+        &&& st.kind is InstallSnapshot
+        &&& install_stale(st_s(ds, st), ds_.server_states[st.server_id], st_c(ds, st), st.kind->InstallSnapshot_term, st.sent)
+    }
+
     /// The granted-vote classification of the step's sends.
     pub proof fn lemma_granted_vote_term(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires step_ok(ds, ds_, st)
@@ -141,7 +148,7 @@ verus! {
             StepKind::ShareCommit { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             // [A10] a snapshot send changes nothing; an install is a follower's step
             StepKind::SendSnapshot { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); }, // [S8] the sent prefix moves
-            StepKind::InstallSnapshot { .. } => { assert(false); },
+            StepKind::InstallSnapshot { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },   // [S11] only a stale refusal at a leader
             StepKind::LearnCommit { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },   // [S10]
             StepKind::Timeout => { assert(false); },
             StepKind::StepAside => { assert(false); },

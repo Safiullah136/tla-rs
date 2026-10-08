@@ -273,6 +273,7 @@ verus! {
                     StepKind::Flush { .. } => {},
                     StepKind::Restart { .. } => {}, // [S8-2] a resume keeps all three
                     StepKind::LearnCommit { .. } => {}, // [S10] a leader learns a commit position
+                    StepKind::InstallSnapshot { .. } => { assert(s_ == s); }, // [S11] a stale refusal
                     _ => { assert(false); },
                 }
             }
@@ -485,7 +486,7 @@ verus! {
             match st.kind {
                 StepKind::FollowerAppend { .. } => { lemma_vouched_kept_by_accept(ds, ds_, st, t); },
                 StepKind::RejectAppend { .. } => { lemma_vouched_kept_by_reject(ds, ds_, st, t); },
-                StepKind::InstallSnapshot { .. } => { lemma_vouched_kept_by_install(ds, ds_, st, t); },
+                StepKind::InstallSnapshot { .. } if !stale_install(ds, ds_, st) => { lemma_vouched_kept_by_install(ds, ds_, st, t); },
                 _ => {
                     // every other kind keeps the durable prefix or lets it grow
                     assert(s_.durable_len >= s.durable_len) by {
@@ -516,6 +517,7 @@ verus! {
                             StepKind::ApplyConfChange { .. } => {},
                             StepKind::Flush { .. } => {},
                             StepKind::Restart { .. } => {}, // [S8-2]
+                            StepKind::InstallSnapshot { .. } => { reveal(stale_install); assert(s_ == s); }, // [S11] a stale refusal
                             _ => { assert(false); },
                         }
                     }
@@ -646,6 +648,7 @@ verus! {
     /// matches the log (both are the committed log), so it does not replace it.
     pub proof fn lemma_vouched_kept_by_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
         requires
+            !stale_install(ds, ds_, st),   // [S11]
             step_facts(ds, ds_, st),
             VouchedDurable(ds),
             TermLogsWellFormed(ds),
@@ -661,6 +664,7 @@ verus! {
             ds.term_vouched[t] <= ds_.server_states[st.server_id].durable_len,
             prefix_eq(ds_.server_states[st.server_id].log, st_s(ds, st).log, ds.term_vouched[t]),
     {
+        reveal(stale_install);   // [S11] the install at the receiver's term
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
@@ -847,7 +851,7 @@ verus! {
         match st.kind {
             StepKind::FollowerAppend { .. } => { lemma_vouched_kept_by_accept(ds, ds_, st, t); },
             StepKind::RejectAppend { .. } => { lemma_vouched_kept_by_reject(ds, ds_, st, t); },
-            StepKind::InstallSnapshot { .. } => { lemma_vouched_kept_by_install(ds, ds_, st, t); },
+            StepKind::InstallSnapshot { .. } if !stale_install(ds, ds_, st) => { lemma_vouched_kept_by_install(ds, ds_, st, t); },
             StepKind::Restart { .. } => {
                 // [S8-2] the durable prefix holds the vouched one
                 assert(s_.log == s.log.take(s.durable_len));
@@ -860,6 +864,7 @@ verus! {
                         assert(s_.log.len() == s.log.len() + 1);
                         assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < s.log.len() implies s_.log[k] == s.log[k] by {}
                     } else {
+                        if st.kind is InstallSnapshot { reveal(stale_install); }   // [S11] a stale refusal
                         assert(s_.log == s.log);
                     }
                 }

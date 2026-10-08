@@ -1521,12 +1521,13 @@ verus! {
             !(st.kind is ProposeConfChange),
             !(st.kind is FollowerHeartbeat),
             !(st.kind is FollowerAppend),
-            !(st.kind is InstallSnapshot),
+            st.kind is InstallSnapshot ==> stale_install(ds, ds_, st),   // [S11] only a stale refusal
             !(st.kind is RejectAppend),
             !(st.kind is Restart), // [S8-2]
         ensures
             log_change(ds, ds_, st),
     {
+        reveal(stale_install);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
@@ -1555,6 +1556,7 @@ verus! {
                 StepKind::TakeReadAnswer { .. } => {}, // [A13] no change
                 StepKind::SendSnapshot { .. } => {},
                 StepKind::Flush { .. } => {}, // [S8]
+                StepKind::InstallSnapshot { .. } => { reveal(stale_install); assert(s_ == s); }, // [S11] a stale refusal
                 _ => { assert(false); },
             }
         }
@@ -1634,12 +1636,14 @@ verus! {
     /// [A10] An install: the log is the packet's prefix, or (not installed) unchanged.
     proof fn lemma_log_change_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            !stale_install(ds, ds_, st),   // [S11]
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
             st.kind is InstallSnapshot,
         ensures
             log_change(ds, ds_, st),
     {
+        reveal(stale_install);   // [S11] the install at the receiver's term
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
@@ -1673,7 +1677,7 @@ verus! {
             lemma_log_change_client_request(ds, ds_, st);
         } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
             lemma_log_change_accept(ds, ds_, st);
-        } else if st.kind is InstallSnapshot {
+        } else if st.kind is InstallSnapshot && !stale_install(ds, ds_, st) {
             lemma_log_change_install(ds, ds_, st);
         } else if st.kind is RejectAppend {
             lemma_log_change_reject(ds, ds_, st);

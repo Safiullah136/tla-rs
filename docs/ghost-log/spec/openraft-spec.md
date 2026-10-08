@@ -430,6 +430,29 @@ rules the learned commit out (no configuration entry); the frame and durable cas
 
 **Model checking.** The leader's learn is one more choice per shared position, bounded as for a follower.
 
+### S11 — a stale snapshot is refused with the receiver's term (2026-10-08, O4-5)
+
+**Change.** `LInstallSnapshot` gains a branch, `install_stale`: a snapshot of a term below the receiver's, at any
+role, changes nothing and is answered by `AppendResponse { term: current_term, success: false, match_index: 0 }`,
+the same reply as a stale append's refusal. The at-term install is the old body, now `install_at_term`.
+
+**Why openraft needs it.** `handle_install_full_snapshot` checks the vote first (`accept_vote`); a lower vote is
+answered with the receiver's vote, and the sender's snapshot task reports it as `HigherVote`, which the leader adopts
+(O4-7 part 2, K row 44: the report stands for a refusal at the target's term). The spec dropped a stale snapshot
+without a reply, so the leader's step down had no message to receive. The Raft paper's InstallSnapshot rule 1 is the
+same reply ("reply immediately if term < currentTerm").
+
+**Why it is a widening, and safe.** A new disjunct of the guard; the at-term install is unchanged. The stale branch
+is a stutter of the receiver's state with one failure reply at its term, which every invariant already admits from
+a stale append's refusal (`LRejectAppendEntries` at a lower term, at any role).
+
+**Proof impact.** `stale_install` (opaque) names the branch at a step; the install lemmas take its negation, and the
+dispatchers send the stale refusal to the cases of the steps that change nothing (`lemma_scp_other`,
+`lemma_accepted_other`, `lemma_log_change_other`, the durable and frame case lists). `lemma_append_sends` states the
+stale reply. `lemma_commit_log_ok_inductive` is isolated with `spinoff_prover` (resource limit), not raised.
+
+**Model checking.** No new choice: the branch is fixed by the message's term.
+
 ## 2. Verification status
 
 | Date | Change | Items | Errors | Time |
@@ -447,3 +470,4 @@ rules the learned commit out (no configuration entry); the frame and durable cas
 | 2026-10-07 | S6' | 530 | 0 | pinned and rolling clean; two untouched lemmas crossed the resource limit as the step context grew (`lemma_install_log_prefix` on pinned, `lemma_term_commit_config_rec_new` on the rolling release) and are isolated with `spinoff_prover`, not raised |
 | 2026-10-07 | S3' | 530 | 0 | pinned and rolling clean; `lemma_read_leader_ahead` (pinned) and `lemma_accept_any` (rolling) isolated with `spinoff_prover` at the resource limit's edge, not raised |
 | 2026-10-08 | S10 | 530 | 0 | pinned and rolling clean; `lemma_lotl_same_leader` isolated with `spinoff_prover` (resource limit), not raised |
+| 2026-10-08 | S11 | 530 | 0 | pinned and rolling clean; `lemma_commit_log_ok_inductive` isolated with `spinoff_prover` (resource limit), not raised |

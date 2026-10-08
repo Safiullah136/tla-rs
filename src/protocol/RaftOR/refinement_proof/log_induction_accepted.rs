@@ -111,7 +111,7 @@ verus! {
         match st.kind {
             StepKind::FollowerAppend { .. } => { lemma_accepted_append(ds, ds_, st); },
             StepKind::FollowerHeartbeat { .. } => { lemma_accepted_heartbeat(ds, ds_, st); },
-            StepKind::InstallSnapshot { .. } => { lemma_accepted_install(ds, ds_, st); },
+            StepKind::InstallSnapshot { .. } if !stale_install(ds, ds_, st) => { lemma_accepted_install(ds, ds_, st); },   // [S11] a stale refusal is another step
             StepKind::RejectAppend { .. } => { lemma_accepted_reject(ds, ds_, st); },
             StepKind::ClientRequest { .. } => { lemma_accepted_leader_append(ds, ds_, st); },
             StepKind::ProposeConfChange { .. } => { lemma_accepted_leader_append(ds, ds_, st); },
@@ -154,7 +154,7 @@ verus! {
             AcceptedAgrees(ds),
             !(st.kind is FollowerAppend),
             !(st.kind is FollowerHeartbeat),
-            !(st.kind is InstallSnapshot),
+            st.kind is InstallSnapshot ==> stale_install(ds, ds_, st),   // [S11] only a stale refusal
             !(st.kind is RejectAppend),
             !(st.kind is ClientRequest),
             !(st.kind is ProposeConfChange),
@@ -162,6 +162,7 @@ verus! {
             !(st.kind is Restart), // [S8-2]
         ensures accepted_goal(ds_, st.server_id),
     {
+        reveal(stale_install);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
@@ -188,6 +189,7 @@ verus! {
                 StepKind::TakeReadAnswer { .. } => {},
                 StepKind::SendSnapshot { .. } => {},
                 StepKind::Flush { .. } => {}, // [S8]
+                StepKind::InstallSnapshot { .. } => { reveal(stale_install); assert(s_ == s); }, // [S11] a stale refusal
                 _ => { assert(false); },
             }
         }
@@ -407,6 +409,7 @@ verus! {
     /// would agree with the snapshot there, which the installed case denies).
     proof fn lemma_accepted_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            !stale_install(ds, ds_, st),   // [S11]
             step_facts(ds, ds_, st),
             AcceptedAgrees(ds),
             TermLogsWellFormed(ds),
@@ -418,6 +421,7 @@ verus! {
             st.kind is InstallSnapshot,
         ensures accepted_goal(ds_, st.server_id),
     {
+        reveal(stale_install);   // [S11] the install at the receiver's term
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);

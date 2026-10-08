@@ -935,7 +935,7 @@ verus! {
                         StepKind::ReadAnswer { .. } => {},
                         StepKind::TakeReadAnswer { .. } => {}, // [A13]
                         StepKind::SendSnapshot { .. } => {},
-                        StepKind::InstallSnapshot { .. } => { assert(false); }, // [A10] a follower's step
+                        StepKind::InstallSnapshot { .. } => { assert(s_ == s); }, // [A10] a follower's step; [S11] else a stale refusal
                         StepKind::Flush { .. } => {}, // [S8]
                         StepKind::Restart { .. } => { assert(false); }, // [S8-2] handled above
                     }

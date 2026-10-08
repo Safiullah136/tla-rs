@@ -427,6 +427,27 @@ verus! {
         term: int, index: int, snap_term: int, prefix: Seq<LLogEntry>,
         sent_packets: Seq<LRaftMessage>,
     ) -> bool {
+        ||| install_stale(s, s_, c, term, sent_packets)   // [S11, RaftOR]
+        ||| install_at_term(s, s_, c, term, index, snap_term, prefix, sent_packets)
+    }
+
+    /// [S11, RaftOR] A snapshot of a lower term is refused with the receiver's term (the Raft paper's InstallSnapshot
+    /// rule 1; openraft's `accept_vote` answers with its vote, which the sender reads as a higher term): the same
+    /// reply as a stale append's refusal, nothing else changes.
+    pub open spec fn install_stale(s: LState, s_: LState, c: LConstants, term: int, sent_packets: Seq<LRaftMessage>) -> bool {
+        &&& term < s.current_term
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: s.current_term, success: false, match_index: 0int, follower: c.my_id, read_ctx: 0int,
+        }]
+    }
+
+    /// [A10] The install at the receiver's term (the three outcomes above).
+    pub open spec fn install_at_term(
+        s: LState, s_: LState, c: LConstants,
+        term: int, index: int, snap_term: int, prefix: Seq<LLogEntry>,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
         &&& term == s.current_term
         &&& s.role is Follower
         &&& prefix.len() == index

@@ -139,7 +139,8 @@ verus! {
                             snap_term: s.log[st.kind->SendSnapshot_snap_index - 1].term,
                             prefix: s.log.take(st.kind->SendSnapshot_snap_index),
                         })
-                &&& (st.kind is InstallSnapshot ==> {
+                &&& (stale_install(ds, ds_, st) ==> s_ == s && st.sent == seq![LRaftMessage::AppendResponse { term: s.current_term, success: false, match_index: 0int, follower: st.server_id, read_ctx: 0int }])   // [S11]
+                &&& ((st.kind is InstallSnapshot && !stale_install(ds, ds_, st)) ==> {
                         &&& s_.current_term == s.current_term
                         &&& s_.commit_index >= s.commit_index
                         // [S5] the reply claims the commit index or the snapshot's position within it
@@ -164,6 +165,7 @@ verus! {
                     })
             }),
     {
+        reveal(stale_install);   // [S11]
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
@@ -187,12 +189,15 @@ verus! {
                 assert(LSendSnapshot(s, s_, c, follower, snap_index, st.sent));
             },
             StepKind::InstallSnapshot { pkt, term, index, snap_term, prefix } => {
+                reveal(stale_install);
                 assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, st.sent));
                 assert(st.sent.len() == 1);
-                // [S5] the reply's match is read off the packet; rebuild the literal shape
-                let m = st.sent[0]->AppendResponse_match_index;
-                assert(st.sent[0] == LRaftMessage::AppendResponse { term: s.current_term, success: m > 0, match_index: m, follower: c.my_id, read_ctx: 0int });
-                assert(st.sent =~= seq![st.sent[0]]);
+                if !install_stale(s, s_, c, term, st.sent) {
+                    // [S5] the reply's match is read off the packet; rebuild the literal shape
+                    let m = st.sent[0]->AppendResponse_match_index;
+                    assert(st.sent[0] == LRaftMessage::AppendResponse { term: s.current_term, success: m > 0, match_index: m, follower: c.my_id, read_ctx: 0int });
+                    assert(st.sent =~= seq![st.sent[0]]);
+                }
             },
             // [A8] the read kinds send read messages only
             StepKind::ReadRequest { ctx, read_index, has_origin, origin } => {
@@ -668,6 +673,7 @@ verus! {
     // CommitLogOk
     // =========================================================================
 
+    #[verifier::spinoff_prover]   // [S11] isolated: the install step grew a stale branch
     pub proof fn lemma_commit_log_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
@@ -843,7 +849,7 @@ verus! {
             StepKind::FollowerHeartbeat { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
             StepKind::FollowerAppend { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
             StepKind::LearnCommit { .. } => { lemma_scp_commit_by_vote(ds, ds_, st); },
-            StepKind::InstallSnapshot { .. } => { lemma_scp_install(ds, ds_, st); }, // [A10]
+            StepKind::InstallSnapshot { .. } if !stale_install(ds, ds_, st) => { lemma_scp_install(ds, ds_, st); }, // [A10]; [S11] a stale refusal is another step
             StepKind::Restart { .. } => { lemma_scp_restart(ds, ds_, st); }, // [S8-2]
             _ => { lemma_scp_other(ds, ds_, st); },
         }
@@ -855,6 +861,7 @@ verus! {
     /// committed whole. The commit witness is the snapshot's (SnapshotPrefixOk).
     proof fn lemma_scp_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            !stale_install(ds, ds_, st),   // [S11]
             step_facts(ds, ds_, st),
             ServerCommitPrefix(ds),
             ServerLogsFromLeaders(ds),
@@ -865,6 +872,7 @@ verus! {
             st.kind is InstallSnapshot,
         ensures scp_goal(ds_, st.server_id),
     {
+        reveal(stale_install);   // [S11] the install at the receiver's term
         // [S8-2] the committed-prefix facts of an install, from the agreement file
         // (kept light for the rolling release's limit)
         lemma_install_commit_prefix(ds, ds_, st);
@@ -1235,10 +1243,11 @@ verus! {
             !(st.kind is FollowerHeartbeat),
             !(st.kind is FollowerAppend),
             !(st.kind is LearnCommit),
-            !(st.kind is InstallSnapshot),
+            st.kind is InstallSnapshot ==> stale_install(ds, ds_, st),   // [S11] only a stale refusal
             !(st.kind is Restart), // [S8-2]
         ensures scp_goal(ds_, st.server_id),
     {
+        reveal(stale_install);
         lemma_scp_old_witness(ds, ds_, st);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
@@ -1270,6 +1279,7 @@ verus! {
                 StepKind::TakeReadAnswer { .. } => {}, // [A13] no change
                 StepKind::SendSnapshot { .. } => {},
                 StepKind::Flush { .. } => {}, // [S8]
+                StepKind::InstallSnapshot { .. } => { reveal(stale_install); assert(s_ == s); }, // [S11] a stale refusal
                 _ => { assert(false); },
             }
         }

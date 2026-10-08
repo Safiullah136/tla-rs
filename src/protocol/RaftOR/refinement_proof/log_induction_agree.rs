@@ -734,6 +734,7 @@ verus! {
     #[verifier::spinoff_prover]   // [S6'] isolated: the step context grew and pushed it past the limit
     proof fn lemma_install_log_prefix(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            !stale_install(ds, ds_, st),   // [S11]
             step_facts(ds, ds_, st),
             ServerCommitPrefix(ds),
             ServerLogsFromLeaders(ds),
@@ -754,6 +755,7 @@ verus! {
                 &&& prefix_eq(s_.log, ds.commit_log, s_.commit_index)
             }),
     {
+        reveal(stale_install);   // [S11] the install at the receiver's term
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let pkt = kind_pkt(st.kind).unwrap();
@@ -785,6 +787,7 @@ verus! {
     /// its commit index, and some term at or below the sender's committed that position.
     pub proof fn lemma_install_commit_prefix(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            !stale_install(ds, ds_, st),   // [S11]
             step_facts(ds, ds_, st),
             ServerCommitPrefix(ds),
             ServerLogsFromLeaders(ds),
@@ -805,6 +808,7 @@ verus! {
                         ds.term_log.dom().contains(ti) && ti <= s.current_term && s_.commit_index <= ds.term_commit[ti]
             }),
     {
+        reveal(stale_install);   // [S11] the install at the receiver's term
         lemma_install_log_prefix(ds, ds_, st);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
@@ -829,6 +833,7 @@ verus! {
     /// completeness.
     pub proof fn lemma_responses_agree_new_success_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
         requires
+            !stale_install(ds, ds_, st),   // [S11]
             step_facts(ds, ds_, st),
             DurableOk(ds), // [S8-2]
             ServerCommitPrefix(ds),
@@ -856,6 +861,7 @@ verus! {
                                          ds_.server_states[follower].current_term, false) // [S8-2] on the durable prefix
             }),
     {
+        reveal(stale_install);   // [S11] the install at the receiver's term
         lemma_append_sends(ds, ds_, st);
         lemma_install_commit_prefix(ds, ds_, st);
         let s = st_s(ds, st);
@@ -892,11 +898,13 @@ verus! {
             ServerCommitPrefix(ds),
             DurableOk(ds),
             st.kind is InstallSnapshot,
+            !stale_install(ds, ds_, st),   // [S11]
         ensures ({
             let s_ = ds_.server_states[st.server_id];
             0 <= s_.commit_index <= s_.durable_len <= s_.log.len()
         }),
     {
+        reveal(stale_install);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
@@ -1318,7 +1326,10 @@ verus! {
         // a dispatcher: the three producers of a success response (kept light for
         // the rolling release's resource limit, 2026-10-05)
         lemma_append_sends(ds, ds_, st);
-        if st.kind is InstallSnapshot {
+        if stale_install(ds, ds_, st) {
+            reveal(stale_install);
+            assert(st.sent[0]->AppendResponse_success == false);   // [S11] a stale refusal sends no success
+        } else if st.kind is InstallSnapshot {
             lemma_responses_agree_new_success_install(ds, ds_, st, p); // [A10]
         } else if st.kind is StaleAppend {
             lemma_responses_agree_new_success_stale(ds, ds_, st, p);
