@@ -22,7 +22,10 @@ upstream. Every first-cut witness line of a fixed finding prints the first cut's
 differential agrees with upstream except where KAD-10 and KAD-08 change behaviour, every difference explained. The
 disjoint network lookups that stalled for 10 s on upstream (O-K1) run without a stall, about 1.9 s per 60 lookups
 instead of 10.9 s to 20.8 s ([evidence/fix-perf.txt](evidence/fix-perf.txt)); the other workloads are as on the main
-line. Interoperability with go-libp2p-kad-dht is as upstream's ([evidence/fix-interop.txt](evidence/fix-interop.txt)).
+line. Interoperability with go-libp2p-kad-dht is as upstream's ([evidence/fix-interop.txt](evidence/fix-interop.txt)). The repository gate
+(`scripts/ci_local.sh format test lint rolling drift`, rolling Verus 1004) is at its baseline: format, test, lint and
+drift pass; rolling has the two known errors (`membership_induction.rs:230`, `libp2p_kad/disjoint.rs:685`), and its
+automatically chosen triggers are all in `ports/libp2p_kad/`, none in `ports/kad` or the spec.
 
 New trusted facts the fixes rely on, each small: a second is a positive number of ticks (KAD-05, KG3);
 `Duration::subsec_nanos` and `Duration::is_zero` as std documents them (KAD-05, KAD-11); key equality is byte
