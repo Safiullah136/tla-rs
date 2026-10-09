@@ -34,6 +34,9 @@ impl Rng {
 struct Knobs {
     drop_pct: u64,
     cut_pct: u64,
+    crash_pct: u64,
+    read_pct: u64,
+    ext_pct: u64,
     write_pct: u64,
     pre_vote: bool,
     max_entries: u64,
@@ -41,7 +44,7 @@ struct Knobs {
 }
 
 fn knobs(cfg: u64) -> Knobs {
-    let k = Knobs { drop_pct: 0, cut_pct: 0, write_pct: 15, pre_vote: false, max_entries: 3, tick_ms: 8 };
+    let k = Knobs { drop_pct: 0, cut_pct: 0, crash_pct: 0, read_pct: 30, ext_pct: 0, write_pct: 15, pre_vote: false, max_entries: 3, tick_ms: 8 };
     match cfg {
         0 => k,
         1 => Knobs { drop_pct: 5, ..k },
@@ -49,7 +52,12 @@ fn knobs(cfg: u64) -> Knobs {
         3 => Knobs { cut_pct: 40, pre_vote: true, ..k },
         4 => Knobs { drop_pct: 10, cut_pct: 30, pre_vote: true, write_pct: 25, ..k },
         5 => Knobs { cut_pct: 40, max_entries: 1, write_pct: 25, ..k },
-        _ => Knobs { drop_pct: 20, cut_pct: 50, tick_ms: 30, ..k },
+        6 => Knobs { drop_pct: 20, cut_pct: 50, tick_ms: 30, ..k },
+        7 => Knobs { crash_pct: 60, ..k },
+        8 => Knobs { crash_pct: 60, cut_pct: 40, pre_vote: true, ..k },
+        9 => Knobs { crash_pct: 90, drop_pct: 10, cut_pct: 40, write_pct: 25, ..k },
+        10 => Knobs { ext_pct: 60, ..k },
+        _ => Knobs { ext_pct: 60, crash_pct: 60, cut_pct: 40, pre_vote: true, drop_pct: 5, ..k },
     }
 }
 
@@ -65,9 +73,11 @@ enum Msg {
     VoteResp { from: u64, to: u64, resp: VResp, cand: UncommittedVote, pre: bool },
     AeReq { from: u64, to: u64, req: AeReq, ctx: AeCtx },
     AeResp { from: u64, to: u64, res: AeRes, ctx: AeCtx },
+    Transfer { from: u64, to: u64, req: TransferReq },
 }
 
 enum Wait {
+    Read { node: u64, rid: u64, rx: Rx<ReadRes> },
     Vote { node: u64, to: u64, rx: Rx<VResp>, cand: UncommittedVote, pre: bool },
     Ae { node: u64, to: u64, rx: Rx<AeRes>, ctx: AeCtx },
 }
@@ -82,7 +92,8 @@ struct Stream {
 }
 
 enum Io {
-    Log(IOId, u64),
+    /// a log write: its IO id and the entries, durable once flushed
+    Log(IOId, Vec<Entry>),
 }
 
 struct Node {
@@ -93,6 +104,8 @@ struct Node {
     purged: Option<LogId>,
     vote: Option<Vote>,
     committed: Option<LogId>,
+    /// the durable log: what survives a crash (flushed appends; truncations and purges are synchronous)
+    durable: Vec<Entry>,
     /// submitted log writes, flushed in order
     io: VecDeque<Io>,
     /// state-machine commands, run in order
@@ -113,6 +126,7 @@ struct Sim {
     now_us: u64,
     ticks: u64,
     next_val: u64,
+    next_read: u64,
     cut: Vec<bool>,
     stats: BTreeMap<String, u64>,
     out: String,
@@ -191,6 +205,7 @@ impl Sim {
                 let io_id = IOId::new_log_io(committed_vote, Some(last.clone()));
                 self.nodes[i].core.engine.state.log_progress_mut().submit(io_id.clone());
                 let n = &mut self.nodes[i];
+                let written: Vec<Entry> = entries.iter().cloned().collect();
                 for e in entries.into_iter() {
                     let base = match &n.purged {
                         None => 0,
@@ -201,7 +216,7 @@ impl Sim {
                     n.log.truncate(at);
                     n.log.push(e);
                 }
-                n.io.push_back(Io::Log(io_id, last.index));
+                n.io.push_back(Io::Log(io_id, written));
             }
             Command::SaveVote { vote } => {
                 let io_id = IOId::new(&vote);
@@ -227,6 +242,7 @@ impl Sim {
                         break;
                     }
                 }
+                n.durable.retain(|e| e.log_id().index > upto.index);
                 n.purged = Some(upto.clone());
                 update_purged(&mut self.nodes[i].core, upto);
             }
@@ -243,6 +259,7 @@ impl Sim {
                     }
                 };
                 n.log.truncate(keep);
+                n.durable.truncate(keep);
             }
             Command::SendVote { vote_req } => self.send_vote(i, vote_req, false),
             Command::SendPreVote { vote_req } => self.send_vote(i, vote_req, true),
@@ -279,7 +296,13 @@ impl Sim {
                 }
             }
             Command::ReplicateSnapshot { .. } => panic!("snapshot replication is outside the scenarios"),
-            Command::BroadcastTransferLeader { .. } => {}
+            Command::BroadcastTransferLeader { req } => {
+                for to in effective_voters(&self.nodes[i].core) {
+                    if to != id {
+                        self.net.push(Msg::Transfer { from: id, to, req: req.clone() });
+                    }
+                }
+            }
             Command::CloseReplicationStreams => {
                 self.nodes[i].streams.clear();
             }
@@ -403,6 +426,19 @@ impl Sim {
     fn poll_waits(&mut self) {
         let mut k = 0;
         while k < self.waits.len() {
+            if let Wait::Read { node, rid, rx } = &mut self.waits[k] {
+                let (node, rid) = (*node, *rid);
+                match try_recv(rx) {
+                    Some(r) => {
+                        let line = format!("  read #{} at n{}: {}", rid, node, read_res_str(&r));
+                        self.stat(if r.is_ok() { "read.ok" } else { "read.err" });
+                        self.waits.remove(k);
+                        self.log(line);
+                    }
+                    None => k += 1,
+                }
+                continue;
+            }
             let got = match &mut self.waits[k] {
                 Wait::Vote { node, to, rx, cand, pre } => {
                     try_recv(rx).map(|resp| Msg::VoteResp { from: *node, to: *to, resp, cand: cand.clone(), pre: *pre })
@@ -410,6 +446,7 @@ impl Sim {
                 Wait::Ae { node, to, rx, ctx } => {
                     try_recv(rx).map(|res| Msg::AeResp { from: *node, to: *to, res, ctx: ctx.clone() })
                 }
+                Wait::Read { .. } => unreachable!(),
             };
             match got {
                 Some(m) => {
@@ -452,6 +489,12 @@ impl Sim {
                 let (tx, rx) = oneshot();
                 core_ae(&mut self.nodes[i].core, req, tx);
                 self.waits.push(Wait::Ae { node: to, to: from, rx, ctx });
+                self.run_commands(i);
+            }
+            Msg::Transfer { from, to, req } => {
+                let i = self.idx(to);
+                let r = core_handle_transfer_leader(&mut self.nodes[i].core, &req);
+                self.log(format!("deliver transfer_leader {}->{}: {}: {}", from, to, req, r));
                 self.run_commands(i);
             }
             Msg::AeResp { from, to, res, ctx } => {
@@ -529,6 +572,57 @@ impl Sim {
         }
     }
 
+    /// A node crashes and restarts at once, from its durable store (`RaftCore` rebuilt by `Raft::new`:
+    /// `get_initial_state`, `Engine::new`, `startup`). Only a node whose log writes are all flushed
+    /// crashes (no entry is lost: the lossy case is outside the storage contract the port assumes).
+    fn crash_restart(&mut self) {
+        let Some(i) = self.pick(|nd| nd.io.is_empty()) else { return };
+        let id = self.nodes[i].id;
+        let nd = &mut self.nodes[i];
+        assert!(nd.durable.len() == nd.log.len() && nd.purged.is_none());
+        let mut keys = vec![];
+        for k in 0..nd.durable.len() {
+            let last = k + 1 == nd.durable.len();
+            if last || nd.durable[k + 1].log_id().leader_id != nd.durable[k].log_id().leader_id {
+                keys.push(nd.durable[k].log_id());
+            }
+        }
+        let cidx = nd.committed.as_ref().map(|c| c.index);
+        let mut mem_c: (Option<LogId>, Option<Membership0>) = (None, None);
+        let mut mem_log: Vec<(Option<LogId>, Option<Membership0>)> = vec![];
+        for e in nd.durable.iter() {
+            if let EntryPayload::Membership(m) = &e.payload {
+                if cidx.is_some_and(|c| e.log_id().index <= c) {
+                    mem_c = (Some(e.log_id()), Some(m.clone()));
+                } else {
+                    mem_log.push((Some(e.log_id()), Some(m.clone())));
+                }
+            }
+        }
+        let (mc, me) = match mem_log.len() {
+            0 => (mem_c.clone(), mem_c),
+            1 => (mem_c, mem_log[0].clone()),
+            k => (mem_log[k - 2].clone(), mem_log[k - 1].clone()),
+        };
+        let applied = nd.committed.clone();
+        nd.applied = nd.durable.iter().filter(|e| cidx.is_some_and(|c| e.log_id().index <= c)).cloned().collect();
+        nd.sm.clear();
+        nd.noti.clear();
+        nd.streams.clear();
+        nd.bcast_committed = None;
+        let st = restart_state(id, nd.vote.clone(), keys, mc, me, applied);
+        let et = 150 + 37 * id;
+        let config = nd.core.config.clone();
+        nd.core = new_core(id, config, st, et);
+        self.waits.retain(|w| match w {
+            Wait::Vote { node, .. } | Wait::Ae { node, .. } | Wait::Read { node, .. } => *node != id,
+        });
+        self.log(format!("crash+restart n{}", id));
+        self.stat("crash");
+        core_startup(&mut self.nodes[i].core);
+        self.run_commands(i);
+    }
+
     fn stat(&mut self, k: &str) {
         *self.stats.entry(String::from(k)).or_insert(0) += 1;
     }
@@ -556,6 +650,9 @@ impl Sim {
             self.log(format!("tick n{} t={}us", self.nodes[i].id, self.now_us));
             core_notify(&mut self.nodes[i].core, Notification::Tick { i: t });
             self.run_commands(i);
+            if read_deadline_due(&self.nodes[i].core) {
+                self.nodes[i].noti.push_back(Notification::PendingReadDeadlineReached);
+            }
         } else if r < 47 {
             if self.net.is_empty() {
                 return;
@@ -563,7 +660,7 @@ impl Sim {
             let k = self.rng.below(self.net.len() as u64) as usize;
             let m = self.net.remove(k);
             let (from, to) = match &m {
-                Msg::VoteReq { from, to, .. } | Msg::VoteResp { from, to, .. } | Msg::AeReq { from, to, .. } | Msg::AeResp { from, to, .. } => (*from, *to),
+                Msg::VoteReq { from, to, .. } | Msg::VoteResp { from, to, .. } | Msg::AeReq { from, to, .. } | Msg::AeResp { from, to, .. } | Msg::Transfer { from, to, .. } => (*from, *to),
             };
             if self.cut[self.idx(from)] || self.cut[self.idx(to)] {
                 self.log(format!("cut {}->{}", from, to));
@@ -584,8 +681,16 @@ impl Sim {
             self.run_commands(i);
         } else if r < 76 {
             let Some(i) = self.pick(|nd| !nd.io.is_empty()) else { return };
-            let Io::Log(io_id, _) = self.nodes[i].io.pop_front().unwrap();
+            let Io::Log(io_id, written) = self.nodes[i].io.pop_front().unwrap();
             self.log(format!("flush n{}: {}", self.nodes[i].id, io_id));
+            let nd = &mut self.nodes[i];
+            for e in written {
+                let at = e.log_id().index as usize;
+                if at <= nd.durable.len() {
+                    nd.durable.truncate(at);
+                    nd.durable.push(e);
+                }
+            }
             self.nodes[i].noti.push_back(Notification::LocalIO { io_id });
         } else if r < 82 {
             let Some(i) = self.pick(|nd| !nd.sm.is_empty()) else { return };
@@ -597,12 +702,44 @@ impl Sim {
             }
             let nt = sm_apply_result(first.index, last.index + 1, last);
             self.nodes[i].noti.push_back(nt);
+        } else if r == 92 {
+            if !self.rng.chance(self.k.ext_pct) {
+                return;
+            }
+            let i = self.rng.below(n) as usize;
+            let which = self.rng.below(4);
+            let arg = self.rng.below(n);
+            let r = core_external(&mut self.nodes[i].core, which, arg);
+            self.log(format!("external n{}: {}", self.nodes[i].id, r));
+            self.stat(&format!("ext.{}", which));
+            self.run_commands(i);
         } else if r < 93 {
             let Some(i) = self.pick(|nd| nd.streams.values().any(|s| s.payload.is_some())) else { return };
             let targets: Vec<u64> = self.nodes[i].streams.iter().filter(|(_, s)| s.payload.is_some()).map(|(t, _)| *t).collect();
             let t = targets[self.rng.below(targets.len() as u64) as usize];
             self.pump_stream(i, t);
+        } else if r == 93 {
+            if self.rng.chance(self.k.crash_pct) {
+                self.crash_restart();
+            }
         } else if r < 98 {
+            if self.rng.chance(self.k.read_pct) {
+                let lead = self.pick(|nd| is_leader(&nd.core));
+                let i = match lead {
+                    Some(i) if self.rng.chance(80) => i,
+                    _ => self.rng.below(n) as usize,
+                };
+                self.next_read += 1;
+                let rid = self.next_read;
+                let kind = self.rng.below(3);
+                self.log(format!("read #{} at n{} kind={}", rid, self.nodes[i].id, kind));
+                self.stat("read");
+                let rx = core_read(&mut self.nodes[i].core, kind);
+                let id = self.nodes[i].id;
+                self.waits.push(Wait::Read { node: id, rid, rx });
+                self.run_commands(i);
+                return;
+            }
             if !self.rng.chance(self.k.write_pct * 4) {
                 return;
             }
@@ -689,6 +826,7 @@ pub(crate) fn main() {
             purged: None,
             vote: None,
             committed: None,
+            durable: vec![],
             io: VecDeque::new(),
             sm: VecDeque::new(),
             applied: vec![],
@@ -706,6 +844,7 @@ pub(crate) fn main() {
         now_us: 0,
         ticks: 0,
         next_val: 0,
+        next_read: 0,
         cut: vec![false; n as usize],
         stats: BTreeMap::new(),
         out: String::new(),

@@ -366,3 +366,112 @@ pub(crate) fn config_line(c: &Config) -> String {
 pub(crate) fn is_leader(core: &Core) -> bool {
     core.engine.leader_ref().is_some()
 }
+
+/// `StorageHelper::get_initial_state` after a restart (no snapshot, nothing purged): the stored vote, the
+/// stored log's key log ids, the two membership configs `get_membership` reads, and the state machine
+/// re-applied up to the stored committed log id.
+pub(crate) fn restart_state(
+    id: u64,
+    vote: Option<Vote>,
+    key_log_ids: Vec<LogId>,
+    mem_committed: (Option<LogId>, Option<Membership0>),
+    mem_effective: (Option<LogId>, Option<Membership0>),
+    applied: Option<LogId>,
+) -> RaftState<DC> {
+    let vote = vote.unwrap_or_else(|| Vote::from_leader_id(crate::type_config::alias::LeaderIdOf::<DC>::new(0, id), false));
+    let io_state = IOState::new(&id.to_string(), &vote, applied, None, None);
+    let sm = |(l, m): (Option<LogId>, Option<Membership0>)| match m {
+        None => Arc::new(crate::type_config::alias::StoredMembershipOf::<DC>::default()),
+        Some(m) => Arc::new(crate::type_config::alias::StoredMembershipOf::<DC>::new(l, m)),
+    };
+    RaftState {
+        vote: Leased::new(DC::now(), std::time::Duration::default(), vote),
+        log_ids: crate::engine::LogIdList::new(None, key_log_ids),
+        membership_state: crate::type_config::alias::MembershipStateOf::<DC>::new(sm(mem_committed), sm(mem_effective)),
+        snapshot_meta: Default::default(),
+        last_inflight_id: 0,
+        server_state: Default::default(),
+        io_state: validit::Valid::new(io_state),
+        purge_upto: None,
+        progress_id_gen: Default::default(),
+    }
+}
+
+pub(crate) type ReadRes = Result<crate::raft::linearizable_read::Linearizer<DC>, crate::errors::LinearizableReadError<DC>>;
+
+/// `RaftCore::handle_get_linearizer` (lifted): a linearizable read with one of three options.
+pub(crate) fn core_read(core: &mut Core, kind: u64) -> Rx<ReadRes> {
+    let opt = match kind {
+        0 => crate::raft::linearizable_read::LinearizerOption::new(None, false),
+        1 => crate::raft::linearizable_read::LinearizerOption::new(Some(std::time::Duration::from_millis(20)), true),
+        _ => crate::raft::linearizable_read::LinearizerOption::new(Some(std::time::Duration::from_millis(0)), true).with_wait_timeout(std::time::Duration::from_millis(40)),
+    };
+    let (tx, rx) = oneshot();
+    core.handle_get_linearizer(opt, tx);
+    rx
+}
+
+pub(crate) fn read_res_str(r: &ReadRes) -> String {
+    use display_more::DisplayOptionExt;
+    match r {
+        Ok(l) => format!("Ok(node={}, read_log_id={}, applied={})", l.node_id(), l.read_log_id(), l.applied().display()),
+        Err(e) => format!("Err({})", e),
+    }
+}
+
+/// The read-deadline notifier's job (`PendingReadDeadlineNotifier`): whether the earliest pending-read
+/// deadline has passed.
+pub(crate) fn read_deadline_due(core: &Core) -> bool {
+    match core.pending_reads.earliest_deadline() {
+        None => false,
+        Some(d) => DC::now() >= d,
+    }
+}
+
+/// `RaftCore::handle_external_command` (host text): `Elect`, `Heartbeat`, `TriggerTransferLeader`.
+pub(crate) fn core_external(core: &mut Core, which: u64, arg: u64) -> String {
+    match which {
+        0 | 1 => {
+            let pre_vote = which == 1;
+            if core.engine.leader.is_some() {
+                String::from("elect: already a leader")
+            } else if core.engine.state.membership_state.is_voter_in_effective_or_committed(&core.id) {
+                if pre_vote {
+                    core.engine.pre_elect();
+                } else {
+                    core.engine.elect();
+                }
+                format!("elect pre_vote={}", pre_vote)
+            } else {
+                String::from("elect: not a voter")
+            }
+        }
+        2 => {
+            let sent = core.send_heartbeat("ExternalCommand");
+            format!("heartbeat sent={}", sent)
+        }
+        _ => {
+            core.engine.trigger_transfer_leader(arg);
+            format!("transfer_leader to={}", arg)
+        }
+    }
+}
+
+pub(crate) type TransferReq = crate::raft::message::TransferLeaderRequest<DC>;
+
+/// `RaftMsg::HandleTransferLeader` (host text).
+pub(crate) fn core_handle_transfer_leader(core: &mut Core, req: &TransferReq) -> String {
+    use display_more::DisplayOptionExt;
+    if core.engine.state.vote_ref() == &req.from_leader {
+        core.engine.state.vote.disable_lease();
+        if core.id == req.to_node_id {
+            if req.last_log_id.as_ref() > core.engine.state.last_log_id() {
+                return String::from("ignore transfer: local log not up to date");
+            }
+            core.engine.elect_by_leadership_transfer();
+            return String::from("elect by leadership transfer");
+        }
+        return String::from("lease disabled");
+    }
+    String::from("vote changed: ignored")
+}
