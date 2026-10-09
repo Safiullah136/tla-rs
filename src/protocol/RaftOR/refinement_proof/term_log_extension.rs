@@ -523,6 +523,7 @@ verus! {
         ensures
             WellFormedRaftDistributed(ds), TermLogsWellFormed(ds), TermVotersOk(ds), VoteLogsOk(ds), VotesAgree(ds),
             TermConfigOk(ds), TermConfCertsOk(ds), CommitQuorumsOk(ds), TermCommitConfigOk(ds), CommitLogOk(ds),
+            CommitLogLegal(ds),
     {
         reveal(transfer_inv);
     }
@@ -597,7 +598,18 @@ verus! {
         lemma_ext_extend(ds, t0, log);
         lemma_ext_part1(ds, t0, log);
         lemma_ext_part2(ds, t0, log);
+        lemma_ext_commit_log_legal(ds, t0, log);
         lemma_transfer_inv_of(ext_state(ds, t0, log));
+    }
+
+    /// [S9] commit_log and the constants are untouched.
+    pub proof fn lemma_ext_commit_log_legal(ds: RaftDistributedState, t0: int, log: Seq<LLogEntry>)
+        requires CommitLogLegal(ds),
+        ensures CommitLogLegal(ext_state(ds, t0, log)),
+    {
+        reveal(CommitLogLegal);
+        lemma_ext_fields(ds, t0, log);
+        assert(init_config_of(ext_state(ds, t0, log)) == init_config_of(ds));
     }
 
     /// [S9] The records grow under the extension.

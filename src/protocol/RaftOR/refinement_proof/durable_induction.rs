@@ -664,36 +664,96 @@ verus! {
             ds.term_vouched[t] <= ds_.server_states[st.server_id].durable_len,
             prefix_eq(ds_.server_states[st.server_id].log, st_s(ds, st).log, ds.term_vouched[t]),
     {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        lemma_vouched_install_outcome(ds, ds_, st);
+        if s_.log != s.log {
+            lemma_vouched_install_replaced(ds, ds_, st, t);
+        }
+    }
+
+    /// [S9] The install's outcome on the log and the durable prefix (split out for the rolling release's limit:
+    /// the install's configuration update grew the step context).
+    #[verifier::spinoff_prover]
+    proof fn lemma_vouched_install_outcome(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            !stale_install(ds, ds_, st),   // [S11]
+            step_facts(ds, ds_, st),
+            st.kind is InstallSnapshot,
+        ensures ({
+            let s = st_s(ds, st);
+            let s_ = ds_.server_states[st.server_id];
+            let index = st.kind->InstallSnapshot_index;
+            let snap_term = st.kind->InstallSnapshot_snap_term;
+            &&& s_.log == s.log ==> s_.durable_len >= s.durable_len
+            &&& s_.log != s.log ==> s_.durable_len == index && s_.log == st.kind->InstallSnapshot_prefix
+                    && !(index <= s.log.len() && s.log[index - 1].term == snap_term)
+            &&& ds.network.contains(kind_pkt(st.kind).unwrap())
+            &&& kind_pkt(st.kind).unwrap().msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix }
+        }),
+    {
         reveal(stale_install);   // [S11] the install at the receiver's term
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
-        let v = ds.term_vouched[t];
         let pkt = kind_pkt(st.kind).unwrap();
         let index = st.kind->InstallSnapshot_index;
         let snap_term = st.kind->InstallSnapshot_snap_term;
         assert(ds.network.contains(pkt));
         assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix });
-        assert(LInstallSnapshot(s, s_, c, st.kind->InstallSnapshot_term, index, snap_term, st.kind->InstallSnapshot_prefix, st.sent));
+        assert(install_at_term(s, s_, c, st.kind->InstallSnapshot_term, index, snap_term, st.kind->InstallSnapshot_prefix, st.sent));
+    }
+
+    /// The replaced case: a snapshot within the vouched prefix would match the log.
+    #[verifier::spinoff_prover]
+    proof fn lemma_vouched_install_replaced(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
+        requires
+            !stale_install(ds, ds_, st),   // [S11]
+            step_facts(ds, ds_, st),
+            VouchedDurable(ds),
+            TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds), DurableOk(ds), // [S8]
+            LeaderSelfAgrees(ds),
+            LeaderCompletenessGhost(ds),
+            CommitLogOk(ds),
+            SnapshotPrefixOk(ds),
+            ds.term_log.dom().contains(t),
+            ds.term_leader[t] == st.server_id,
+            st.kind is InstallSnapshot,
+            ds_.server_states[st.server_id].log != st_s(ds, st).log,
+            ({
+                let s = st_s(ds, st);
+                let s_ = ds_.server_states[st.server_id];
+                let index = st.kind->InstallSnapshot_index;
+                let snap_term = st.kind->InstallSnapshot_snap_term;
+                &&& s_.durable_len == index && s_.log == st.kind->InstallSnapshot_prefix
+                &&& !(index <= s.log.len() && s.log[index - 1].term == snap_term)
+                &&& ds.network.contains(kind_pkt(st.kind).unwrap())
+                &&& kind_pkt(st.kind).unwrap().msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix }
+            }),
+        ensures
+            ds.term_vouched[t] <= ds_.server_states[st.server_id].durable_len,
+            prefix_eq(ds_.server_states[st.server_id].log, st_s(ds, st).log, ds.term_vouched[t]),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let v = ds.term_vouched[t];
+        let pkt = kind_pkt(st.kind).unwrap();
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
         assert(ds.server_states[st.server_id] == s);
         assert(v <= s.durable_len <= s.log.len());
-        if s_.log == s.log {
-            assert(s_.durable_len >= s.durable_len); // [S8-2] the reply's position is made durable
-        } else {
-            assert(s_.durable_len == index);
-            assert(!(index <= s.log.len() && s.log[index - 1].term == snap_term));
-            if index < v {
-                lemma_leader_holds_vouched(ds, t, index - 1);
-                assert(s.log[index - 1] == ds.commit_log[index - 1]);
-                assert(snap_term == ds.commit_log[index - 1].term);
-                assert(false);
-            }
-            // the installed prefix is the committed log's, which the vouched prefix is too
-            assert(s_.log == ds.commit_log.take(index));
-            assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < v implies s_.log[k] == s.log[k] by {
-                lemma_leader_holds_vouched(ds, t, k);
-                assert(s_.log[k] == ds.commit_log[k]);
-            }
+        if index < v {
+            lemma_leader_holds_vouched(ds, t, index - 1);
+            assert(s.log[index - 1] == ds.commit_log[index - 1]);
+            assert(snap_term == ds.commit_log[index - 1].term);
+            assert(false);
+        }
+        // the installed prefix is the committed log's, which the vouched prefix is too
+        assert(s_.log == ds.commit_log.take(index));
+        assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < v implies s_.log[k] == s.log[k] by {
+            lemma_leader_holds_vouched(ds, t, k);
+            assert(s_.log[k] == ds.commit_log[k]);
         }
     }
 

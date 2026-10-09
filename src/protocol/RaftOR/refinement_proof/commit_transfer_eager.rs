@@ -74,7 +74,7 @@ verus! {
 
     /// A configuration entry is one legal step from its parent (the chain step on any log).
     pub proof fn lemma_parent_step(cfg0: Set<int>, log: Seq<LLogEntry>, k: int)
-        requires is_conf_entry(log, k),
+        requires is_conf_entry(log, k), entry_legal(cfg0, log, k),
         ensures ({
             let p = conf_parent(log, k);
             phase_step(fold_config(cfg0, log, p), fold_outgoing(cfg0, log, p), fold_config(cfg0, log, k), fold_outgoing(cfg0, log, k))
@@ -176,7 +176,7 @@ verus! {
     /// A configuration entry's quorums meet its parent's.
     pub proof fn lemma_parent_meets(cfg0: Set<int>, log: Seq<LLogEntry>, k: int, n: int)
         requires
-            is_conf_entry(log, k),
+            is_conf_entry(log, k), entry_legal(cfg0, log, k),
             cfg0.subset_of(Set::<int>::range(0, n)),
             conf_entries_in_universe(log, n),
         ensures ({

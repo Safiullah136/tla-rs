@@ -45,6 +45,13 @@ verus! {
             assert(chain(ds, 0) == init_config_of(ds));
             assert(ds.server_constants[0].init_config.subset_of(Set::<int>::range(0, ds.num_servers)));
         }
+        // [S9] no term log, no leader, an empty commit_log
+        reveal(TermLogsLegal);
+        reveal(LeadersLegal);
+        reveal(CommitLogLegal);
+        assert forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers implies !(ds.server_states[i].role is Leader) by {
+            assert(LInit(ds.server_states[i], ds.server_constants[i]));
+        }
     }
 
     // =====================================================================
@@ -2193,6 +2200,7 @@ verus! {
         lemma_conf_certs_ok_inductive(ds, ds_, st);
         lemma_term_conf_certs_ok_inductive(ds, ds_, st);
         lemma_eager_ok_inductive(ds, ds_, st); // [S9]
+        crate::protocol::RaftOR::refinement_proof::legal_induction::lemma_legal_ok_inductive(ds, ds_, st); // [S9]
     }
 
 } // verus!

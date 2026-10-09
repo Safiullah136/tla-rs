@@ -126,6 +126,7 @@ verus! {
     /// Adjacent chain points differ by at most one server.
     pub proof fn lemma_chain_adjacent_configs(ds: RaftDistributedState, k1: int, k2: int)
         requires
+            CommitLogLegal(ds),
             0 <= k1 <= k2 <= ds.commit_log.len(),
             chain_adjacent(ds, k1, k2),
         ensures phase_step(chain(ds, k1), chain_out(ds, k1), chain(ds, k2), chain_out(ds, k2)),
@@ -172,6 +173,15 @@ verus! {
         &&& CommitQuorumsOk(ds)
         &&& TermCommitConfigOk(ds)
         &&& CommitLogOk(ds)
+        &&& CommitLogLegal(ds)   // [S9] SetConfig's legality, for the chain steps
+    }
+
+    /// [S9] commit_log's legality, out of the folded bundle.
+    pub proof fn lemma_commit_log_legal_of(ds: RaftDistributedState)
+        requires transfer_inv(ds),
+        ensures CommitLogLegal(ds),
+    {
+        reveal(transfer_inv);
     }
 
     /// The folded bundle from its conjuncts (so that callers with a large
@@ -180,6 +190,7 @@ verus! {
         requires
             WellFormedRaftDistributed(ds), TermLogsWellFormed(ds), TermVotersOk(ds), VoteLogsOk(ds), VotesAgree(ds),
             TermConfigOk(ds), TermConfCertsOk(ds), CommitQuorumsOk(ds), TermCommitConfigOk(ds), CommitLogOk(ds),
+            CommitLogLegal(ds),
         ensures transfer_inv(ds),
     {
         reveal(transfer_inv);

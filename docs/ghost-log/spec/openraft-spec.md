@@ -773,6 +773,37 @@ Files: `commit_transfer_eager.rs` (the transfer and the sibling lemmas), `electi
 `eager_records.rs`, `eager_induction.rs` (the records' induction, `EagerOk`); the at-commit lemmas carry
 `!conf_eager_of(ds)` and the callers dispatch on the discipline.
 
+#### 4d. Revised at O8-3: a `SetConfig` entry applies unchecked (2026-10-09)
+
+Until O8-3, `change_applies` included `change_legal`, so a `SetConfig` entry whose quorums did not meet its
+parent's left the configuration alone wherever it was folded or activated. The port coupling cannot match that:
+openraft's follower installs every membership entry it appends (`FollowingHandler::append_membership`), and a
+single node cannot tell whether a received entry meets its parent. Legality is a property of how the entry was
+proposed, not of the receiving node.
+
+So the spec now separates the two:
+- **`change_applies(SetConfig) = true`.** A whole configuration is installed as it is, at every fold, activation and
+  cut. The other changes keep raft-rs's `Changer` checks.
+- **Legality stays in the proposal guard** (`LProposeConfChange` still requires `change_legal`), and is carried by
+  the logs as a new invariant, `LegalOk` (`membership_invariants.rs`, both disciplines):
+  - every own configuration entry of a term log is legal against its parent (`entry_legal`: `change_legal` on
+    the fold at `conf_parent`);
+  - so is every own entry of a leader's log;
+  - so is every configuration entry of `commit_log` (`CommitLogLegal`, also a conjunct of `transfer_inv`).
+
+  The induction is `legal_induction.rs`. The proposal case uses `confs_applied`: the active entry is then the
+  last configuration entry of the leader's log, hence the new entry's parent. The other cases copy the entry
+  with its prefix, and legality reads only the first `j` entries.
+- **The eager discipline's `entry_ok` gains `entry_legal`.** Every place that recorded or transported an
+  `entry_ok` already agreed on the fold at the entry and at its parent, so the legality comes along unchanged.
+- **The chain steps (`lemma_chain_step`, `lemma_parent_step`) take the legality as a precondition**:
+  `CommitLogLegal` for the at-commit chain, and `entry_legal` from `entry_ok` for the eager parents.
+
+No theorem's statement changed. The guard is not weakened: a step that was legal before is legal now, and an
+illegal entry can no longer exist in any log, so nothing is ever folded through one. Cost: one new file, three
+opaque predicates, and two splits for the resource limit (`lemma_legal_stepping_leader` into the proposal and
+keep cases; `lemma_accepted_install_moved` into the kept and replaced cases), none raised.
+
 #### 5. The two implementations as instances
 
 - **raft-rs (O9).** Every entry `eager = false`. `LActivateConf` is then exactly `LApplyConfChange`, the
@@ -807,3 +838,4 @@ Files: `commit_transfer_eager.rs` (the transfer and the sibling lemmas), `electi
 | 2026-10-08 | S10 | 530 | 0 | pinned and rolling clean; `lemma_lotl_same_leader` isolated with `spinoff_prover` (resource limit), not raised |
 | 2026-10-08 | S11 | 530 | 0 | pinned and rolling clean; `lemma_commit_log_ok_inductive` isolated with `spinoff_prover` (resource limit), not raised |
 | 2026-10-09 | S9 (O8-1, O8-2: one discipline per cluster, eager records, transfer, election safety, reads) | 674 | 0 | pinned and rolling 0.2026.10.04 clean (0.2026.10.08 fails earlier, on the raft-rs port's shims); no trigger notes; two install lemmas isolated with `spinoff_prover`, the rest split |
+| 2026-10-09 | S9 §4d (O8-3a: `SetConfig` applies unchecked, legality as the invariant `LegalOk`) | 693 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4204); no trigger notes; three lemmas split for the limit (`lemma_legal_stepping_leader`, `lemma_accepted_install_moved`, `lemma_vouched_kept_by_install`), none raised |

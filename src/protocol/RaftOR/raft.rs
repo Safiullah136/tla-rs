@@ -1328,16 +1328,24 @@ verus! {
     /// adds and removes. An entry it refuses leaves the configuration as it
     /// is (raft-rs returns the error to the host; a host under the certificate
     /// never applies such an entry, `apply_pre`).
+    /// [S9, RaftOR] A whole configuration (`SetConfig`) applies as it is: openraft's
+    /// follower installs a membership entry unchecked. Its legality is the leader's
+    /// proposal guard (`change_legal`), carried by the logs as an invariant (LegalOk).
     pub open spec fn change_applies(config: Set<int>, outgoing: Set<int>, change: LConfChange) -> bool {
-        &&& change_legal(config, outgoing, change)
-        &&& match change {
-            LConfChange::RemoveVoter { node } => !(config.remove(node) =~= Set::<int>::empty()),
-            LConfChange::EnterJoint { adds, removes } => {
-                &&& !(config =~= Set::<int>::empty())
-                &&& adds.disjoint(removes)
-                &&& !(config.difference(removes).union(adds) =~= Set::<int>::empty())
+        match change {
+            LConfChange::SetConfig { incoming, outgoing: new_out } => true,
+            _ => {
+                &&& change_legal(config, outgoing, change)
+                &&& match change {
+                    LConfChange::RemoveVoter { node } => !(config.remove(node) =~= Set::<int>::empty()),
+                    LConfChange::EnterJoint { adds, removes } => {
+                        &&& !(config =~= Set::<int>::empty())
+                        &&& adds.disjoint(removes)
+                        &&& !(config.difference(removes).union(adds) =~= Set::<int>::empty())
+                    },
+                    _ => true,
+                }
             },
-            _ => true,
         }
     }
 

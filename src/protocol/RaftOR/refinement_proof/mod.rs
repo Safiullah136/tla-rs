@@ -9,6 +9,7 @@ pub mod election_eager; // [S9, RaftOR]
 pub mod eager_records; // [S9, RaftOR]
 pub mod eager_induction; // [S9, RaftOR]
 pub mod read_eager; // [S9, RaftOR]
+pub mod legal_induction; // [S9, RaftOR]
 pub mod log_induction_frame;
 pub mod log_induction;
 pub mod log_induction_terms;

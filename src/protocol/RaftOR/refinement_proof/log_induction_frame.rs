@@ -652,6 +652,8 @@ verus! {
         let vq = term_voters_q(ds, t);
         lemma_candidate_quorum(ds, sid);
         lemma_election_quorum_facts(ds, t);
+        lemma_transfer_inv_from_election_inv(ds);
+        lemma_commit_log_legal_of(ds);
         assert(exists |w: int| #![auto] cq.contains(w) && vq.contains(w)) by {
             if ka <= ku {
                 lemma_chain_adjacent_configs(ds, ka, ku);
@@ -807,6 +809,8 @@ verus! {
         let nc = cert.commit;
         lemma_term_cert_entries(ds, ts, j2, j1);
         assert(0 <= ka <= kc <= ds.commit_log.len());
+        lemma_transfer_inv_from_election_inv(ds);
+        lemma_commit_log_legal_of(ds);
         lemma_chain_adjacent_configs(ds, ka, kc);
         let cq = cv.intersect(voters_of(s));
         lemma_adjacent_quorums_meet(chain(ds, ka), chain_out(ds, ka), chain(ds, kc), chain_out(ds, kc), cq, cert.quorum);

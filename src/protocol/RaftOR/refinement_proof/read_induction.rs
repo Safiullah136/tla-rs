@@ -744,6 +744,15 @@ verus! {
         &&& ServerCommitPrefix(ds)
     }
 
+    /// [S9] commit_log's legality, out of the folded bundle.
+    pub proof fn lemma_read_inv_legal(ds: RaftDistributedState)
+        requires read_inv(ds),
+        ensures CommitLogLegal(ds),
+    {
+        reveal(read_inv);
+        lemma_commit_log_legal_of(ds);
+    }
+
     pub proof fn lemma_read_inv_from_log_invariants(ds: RaftDistributedState)
         requires WellFormedRaftDistributed(ds), LogInvariants(ds),
         ensures read_inv(ds),
@@ -870,6 +879,7 @@ verus! {
         lemma_acks_majority(s, acks);
         lemma_read_leader_facts(ds, i);
         lemma_read_election_facts(ds, b);
+        lemma_read_inv_legal(ds);
         assert(exists |w: int| #![auto] aq.contains(w) && vq.contains(w)) by {
             if kt <= kb {
                 lemma_chain_adjacent_configs(ds, kt, kb);
@@ -928,6 +938,7 @@ verus! {
         if tf > t {
             // the certifying quorum meets the acknowledgers
             assert(0 <= kt <= kc <= ds.commit_log.len());
+            lemma_read_inv_legal(ds);
             lemma_chain_adjacent_configs(ds, kt, kc);
             let aq = acks.intersect(voters_of(s));
             lemma_adjacent_quorums_meet(chain(ds, kt), chain_out(ds, kt), chain(ds, kc), chain_out(ds, kc), aq, cert.quorum);

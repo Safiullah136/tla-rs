@@ -414,6 +414,58 @@ verus! {
         &&& ConfCertsOk(ds)
         &&& TermConfCertsOk(ds)
         &&& EagerOk(ds)   // [S9]
+        &&& LegalOk(ds)   // [S9]
+    }
+
+    // =====================================================================
+    // [S9] Legality: the proposal guard, read on the logs
+    // =====================================================================
+
+    /// The configuration entry `j` of `log` passes the proposal guard against its parent
+    /// (`change_legal`). A `SetConfig` entry applies whatever it carries (`change_applies`),
+    /// so the meeting of its quorums with its parent's lives here.
+    pub open spec fn entry_legal(cfg0: Set<int>, log: Seq<LLogEntry>, j: int) -> bool {
+        let p = conf_parent(log, j);
+        change_legal(fold_config(cfg0, log, p), fold_outgoing(cfg0, log, p), log[j - 1].change)
+    }
+
+    /// Every configuration entry of `log` is legal.
+    pub open spec fn entries_legal(cfg0: Set<int>, log: Seq<LLogEntry>) -> bool {
+        forall |j: int| #![trigger is_conf_entry(log, j)] is_conf_entry(log, j) ==> entry_legal(cfg0, log, j)
+    }
+
+    /// Every configuration entry of term `t` in `log` is legal.
+    pub open spec fn own_entries_legal(cfg0: Set<int>, log: Seq<LLogEntry>, t: int) -> bool {
+        forall |j: int| #![trigger is_conf_entry(log, j)] is_conf_entry(log, j) && log[j - 1].term == t ==> entry_legal(cfg0, log, j)
+    }
+
+    /// commit_log's configuration entries are legal.
+    #[verifier::opaque]
+    pub open spec fn CommitLogLegal(ds: RaftDistributedState) -> bool {
+        entries_legal(init_config_of(ds), ds.commit_log)
+    }
+
+    /// LegalOk (both disciplines): a leader's own entries passed its proposal guard, so do
+    /// the term logs' (published from the leaders), and so commit_log's (taken from them).
+    pub open spec fn LegalOk(ds: RaftDistributedState) -> bool {
+        &&& TermLogsLegal(ds)
+        &&& LeadersLegal(ds)
+        &&& CommitLogLegal(ds)
+    }
+
+    #[verifier::opaque]
+    pub open spec fn TermLogsLegal(ds: RaftDistributedState) -> bool {
+        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>
+            own_entries_legal(init_config_of(ds), ds.term_log[t], t)
+    }
+
+    #[verifier::opaque]
+    pub open spec fn LeadersLegal(ds: RaftDistributedState) -> bool {
+        forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==> {
+            let s = ds.server_states[i];
+            s.role is Leader && ds.term_log.dom().contains(s.current_term) ==>
+                own_entries_legal(init_config_of(ds), s.log, s.current_term)
+        }
     }
 
     // =====================================================================
@@ -447,13 +499,14 @@ verus! {
         fold_outgoing(cfg0, log, last_conf_index(log))
     }
 
-    /// The legality of the configuration entry `j` of `log` in the eager discipline: its
-    /// quorums are quorums of its parent's, or its term's barrier came before it (the
-    /// proposal guard, `LProposeConfChange`).
+    /// The legality of the configuration entry `j` of `log` in the eager discipline: it
+    /// passed the guard against its parent, and its quorums are quorums of its parent's, or
+    /// its term's barrier came before it (the proposal guard, `LProposeConfChange`).
     pub open spec fn entry_ok(ds: RaftDistributedState, log: Seq<LLogEntry>, j: int) -> bool {
         let tau = log[j - 1].term;
-        ||| entry_refines(ds, log, j)
-        ||| (ds.term_barrier.dom().contains(tau) && ds.term_barrier[tau].commit < j)
+        &&& entry_legal(init_config_of(ds), log, j)
+        &&& (entry_refines(ds, log, j)
+            || (ds.term_barrier.dom().contains(tau) && ds.term_barrier[tau].commit < j))
     }
 
     /// The configuration entry `j` of `log` refines its parent's quorums.
@@ -953,6 +1006,7 @@ verus! {
     /// Consecutive chain points are one legal step apart.
     pub proof fn lemma_chain_step(ds: RaftDistributedState, k1: int, k2: int)
         requires
+            CommitLogLegal(ds),
             0 <= k1 < k2 <= ds.commit_log.len(),
             is_conf_entry(ds.commit_log, k2),
             forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)] k1 < j < k2 ==> !is_conf_entry(ds.commit_log, j),
@@ -973,6 +1027,11 @@ verus! {
                 LConfChange::LeaveJoint => { assert(chain(ds, k2) == c1); },
                 LConfChange::SetConfig { incoming, outgoing } => {   // [S9] legal: its quorums meet the parent's
                     assert(chain(ds, k2) == incoming && chain_out(ds, k2) == outgoing);
+                    reveal(CommitLogLegal);
+                    assert(entry_legal(init_config_of(ds), ds.commit_log, k2));
+                    let p = conf_parent(ds.commit_log, k2);
+                    crate::protocol::RaftOR::refinement_proof::commit_transfer_eager::lemma_conf_parent_facts(ds.commit_log, k2);
+                    lemma_fold_config_flat(init_config_of(ds), ds.commit_log, p, k2 - 1);
                     assert(quorums_meet(incoming, outgoing, c1, o1));
                 },
             }

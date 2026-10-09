@@ -475,6 +475,33 @@ verus! {
             ds_.server_states[st.server_id] != (LState { durable_len: durable_covering(st_s(ds, st), st_s(ds, st).commit_index), ..st_s(ds, st) }),
         ensures accepted_goal(ds_, st.server_id),
     {
+        let s = st_s(ds, st);
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
+        if index <= s.log.len() && s.log[index - 1].term == snap_term {
+            lemma_accepted_install_kept(ds, ds_, st);
+        } else {
+            lemma_accepted_install_replaced(ds, ds_, st);
+        }
+    }
+
+    #[verifier::spinoff_prover]   // [S9] isolated: the install's configuration update grew the step context
+    proof fn lemma_accepted_install_kept(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            !stale_install(ds, ds_, st),   // [S11]
+            step_facts(ds, ds_, st),
+            AcceptedAgrees(ds),
+            TermLogsWellFormed(ds),
+            ServerLogsFromLeaders(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            SnapshotPrefixOk(ds),
+            LeadersOwnTermLogs(ds), // [S8]
+            st.kind is InstallSnapshot,
+            ds_.server_states[st.server_id] != (LState { durable_len: durable_covering(st_s(ds, st), st_s(ds, st).commit_index), ..st_s(ds, st) }),
+            st.kind->InstallSnapshot_index <= st_s(ds, st).log.len() && st_s(ds, st).log[st.kind->InstallSnapshot_index - 1].term == st.kind->InstallSnapshot_snap_term,
+        ensures accepted_goal(ds_, st.server_id),
+    {
         reveal(stale_install);   // [S11] the install at the receiver's term
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
@@ -503,41 +530,85 @@ verus! {
         lemma_commit_log_in_term_log(ds, t, index);
         assert(prefix_eq(cl, tl, index));
         assert(ds.server_states[st.server_id] == s);
-        if index <= s.log.len() && s.log[index - 1].term == snap_term {
-            assert(s_.log == s.log && s_.current_term == t);
-            assert(s_.accepted == install_accepted_after(s, index));
-            if index >= s.accepted {
-                assert(s_.accepted == index);
-                assert(log_from_leaders(ds, s.log));
-                assert(log_from_leaders(ds, cl));
-                lemma_lfl_pair_agree(ds, s.log, cl, index - 1);
-                assert forall |j: int| #![trigger s_.log[j]] #![trigger tl[j]] 0 <= j < index implies s_.log[j] == tl[j] by {
-                    assert(s.log[j] == cl[j]);
-                    assert(cl[j] == tl[j]);
-                }
-                assert(prefix_eq(s_.log, tl, index));
-                lemma_prefix_eq_extend_both(s_.log, tl, s_.log, ds_.term_log[t], index);
-            } else {
-                assert(s_.accepted == s.accepted);
-                lemma_accepted_carry(ds, ds_, st);
-            }
-        } else {
-            assert(s_.log == prefix && s_.current_term == t);
-            assert(s_.accepted == install_accepted_after(s, index));
-            if s.accepted > index {
-                assert(index <= s.log.len());
-                assert(prefix_eq(s.log, tl, s.accepted));
-                assert(s.log[index - 1] == tl[index - 1]);
-                assert(tl[index - 1] == cl[index - 1]);
-                assert(false);
-            }
+        assert(s_.log == s.log && s_.current_term == t);
+        assert(s_.accepted == install_accepted_after(s, index));
+        if index >= s.accepted {
             assert(s_.accepted == index);
-            assert(s_.log.len() == index);
+            assert(log_from_leaders(ds, s.log));
+            assert(log_from_leaders(ds, cl));
+            lemma_lfl_pair_agree(ds, s.log, cl, index - 1);
             assert forall |j: int| #![trigger s_.log[j]] #![trigger tl[j]] 0 <= j < index implies s_.log[j] == tl[j] by {
-                assert(s_.log[j] == cl[j]);
+                assert(s.log[j] == cl[j]);
+                assert(cl[j] == tl[j]);
             }
             assert(prefix_eq(s_.log, tl, index));
             lemma_prefix_eq_extend_both(s_.log, tl, s_.log, ds_.term_log[t], index);
+        } else {
+            assert(s_.accepted == s.accepted);
+            lemma_accepted_carry(ds, ds_, st);
         }
+    }
+
+    #[verifier::spinoff_prover]   // [S9] isolated: the install's configuration update grew the step context
+    proof fn lemma_accepted_install_replaced(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            !stale_install(ds, ds_, st),   // [S11]
+            step_facts(ds, ds_, st),
+            AcceptedAgrees(ds),
+            TermLogsWellFormed(ds),
+            ServerLogsFromLeaders(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            SnapshotPrefixOk(ds),
+            LeadersOwnTermLogs(ds), // [S8]
+            st.kind is InstallSnapshot,
+            ds_.server_states[st.server_id] != (LState { durable_len: durable_covering(st_s(ds, st), st_s(ds, st).commit_index), ..st_s(ds, st) }),
+            !(st.kind->InstallSnapshot_index <= st_s(ds, st).log.len() && st_s(ds, st).log[st.kind->InstallSnapshot_index - 1].term == st.kind->InstallSnapshot_snap_term),
+        ensures accepted_goal(ds_, st.server_id),
+    {
+        reveal(stale_install);   // [S11] the install at the receiver's term
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let pkt = kind_pkt(st.kind).unwrap();
+        let term = st.kind->InstallSnapshot_term;
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
+        let prefix = st.kind->InstallSnapshot_prefix;
+        assert(ds.network.contains(pkt));
+        assert(pkt.msg == LRaftMessage::Snapshot { term, index, snap_term, prefix });
+        assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, st.sent));
+        let cl = ds.commit_log;
+        let t = s.current_term;
+        assert(term == t);
+        assert(ds.term_log.dom().contains(t));
+        // [S8, T1] the snapshot went to this server, which is not the leader of its term
+        assert(pkt.dst == st.server_id && pkt.dst != ds.term_leader[term]);
+        assert(!(s.role is Leader)) by {
+            if s.role is Leader { assert(ds.server_states[st.server_id] == s); assert(ds.term_leader[t] == st.server_id); }
+        }
+        let tl = ds.term_log[t];
+        assert(1 <= index <= cl.len());
+        assert(prefix == cl.take(index));
+        assert(snap_term == cl[index - 1].term);
+        lemma_commit_log_in_term_log(ds, t, index);
+        assert(prefix_eq(cl, tl, index));
+        assert(ds.server_states[st.server_id] == s);
+        assert(s_.log == prefix && s_.current_term == t);
+        assert(s_.accepted == install_accepted_after(s, index));
+        if s.accepted > index {
+            assert(index <= s.log.len());
+            assert(prefix_eq(s.log, tl, s.accepted));
+            assert(s.log[index - 1] == tl[index - 1]);
+            assert(tl[index - 1] == cl[index - 1]);
+            assert(false);
+        }
+        assert(s_.accepted == index);
+        assert(s_.log.len() == index);
+        assert forall |j: int| #![trigger s_.log[j]] #![trigger tl[j]] 0 <= j < index implies s_.log[j] == tl[j] by {
+            assert(s_.log[j] == cl[j]);
+        }
+        assert(prefix_eq(s_.log, tl, index));
+        lemma_prefix_eq_extend_both(s_.log, tl, s_.log, ds_.term_log[t], index);
     }
 }
