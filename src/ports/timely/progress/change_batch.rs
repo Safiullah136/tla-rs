@@ -559,9 +559,12 @@ where
                     // original wraps in release and panics in debug); the wrap is made
                     // explicit, so the port's release behaviour is the original's. A bound
                     // that rules the overflow out is the coupling's (D3), not this module's.
-                    self.updates[i+1].1 = crate::ports::timely::shims::num::wrapping_add_i64(self.updates[i+1].1, self.updates[i].1);
+                    // [port, P-2, T34] `self.updates[k].1 = d` through `DerefMut` as `set_delta(k, d)`
+                    // (the inline representation has no `DerefMut` to a `Vec`)
+                    let d = crate::ports::timely::shims::num::wrapping_add_i64(self.updates[i+1].1, self.updates[i].1);
+                    self.updates.set_delta(i+1, d);
                     let ghost mid = self.updates@;
-                    self.updates[i].1 = 0;
+                    self.updates.set_delta(i, 0);
                     proof {
                         let fin = self.updates@;
                         assert(mid == cur.update(i + 1, mid[i + 1]));

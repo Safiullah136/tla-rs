@@ -76,7 +76,7 @@ the operator library, the transport) scores low on finding defects for its cost.
   verifier at the contract level; not a refinement or safety failure. Historical bugs: #654 (T-E1) and
   #383 (T-E2, synthetic analogue) fail the output-summary contract; #360 (T-E3) witnessed on the
   original, while the port verifies under route B (the defect sits in premise G16). Port-introduced:
-  P-1 (quadratic `summarize_outputs`, fixed), P-2 (T10's allocation under several workers, recorded).
+  P-1 (quadratic `summarize_outputs`, fixed), P-2 (T10's allocation under several workers; addressed 2026-10-09 by a verified inline `SmallVec`: `barrier` from up to +36% to +4–10%, `port-audit.md` §6.4).
   No refinement-level defect was found in the progress core, and the probe (`port-audit.md` §6.4) saw
   none in the operator library or the transport.
 - **Fidelity** (`port-audit.md` §6): the module harness (56/56 identical traces), and on a fork of
@@ -88,7 +88,7 @@ the operator library, the transport) scores low on finding defects for its cost.
   days, low odds of a defect: #813 changed only the stamp layer, which is covered); D7 route A (the
   joint behavior discharging G16 and H, 1–2 weeks; would catch T-E3 in the proof); D7 3c (the parent's
   gate admitting non-local children); T-E4 (#186, needs D6); D8's Differential / Materialize runs; the
-  fix of P-2 (inline storage for the shim `SmallVec`).
+  rest of P-2 (a stored length, blocked by Verus's type-invariant rule, or `unsafe` inline storage).
 
 ## 1. Progress
 

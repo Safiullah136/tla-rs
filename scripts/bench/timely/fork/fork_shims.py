@@ -112,13 +112,13 @@ s = insert_at_module_end(s, "smallvec", '''
     // [D5 fork] smallvec's serde encoding (a sequence), for the port's `Vec`-backed SmallVec.
     impl<A: Array> ::serde::Serialize for SmallVec<A> where A::Item: ::serde::Serialize {
         fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            ::serde::Serialize::serialize(&self.v, serializer)
+            ::serde::Serialize::serialize(self.as_slice(), serializer)
         }
     }
     impl<'de, A: Array> ::serde::Deserialize<'de> for SmallVec<A> where A::Item: ::serde::Deserialize<'de> {
         fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             let v: Vec<A::Item> = ::serde::Deserialize::deserialize(deserializer)?;
-            Ok(SmallVec { v })
+            Ok(SmallVec::from_vec(v))
         }
     }
 ''')

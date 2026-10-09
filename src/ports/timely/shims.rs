@@ -875,7 +875,7 @@ pub mod num {
 // are the one-line std calls and are trusted (`external_body`), listed in
 // docs/ghost-log/timely/port-audit.md §3.2.
 pub mod smallvec {
-    use std::ops::{Deref, DerefMut, RangeBounds};
+    use std::ops::{Deref, RangeBounds};
     use vstd::prelude::*;
     use vstd::std_specs::iter::IteratorSpec;
     use vstd::std_specs::cmp::OrdSpec;
@@ -891,25 +891,60 @@ pub mod smallvec {
         type Item = T;
     }
 
-    /// `smallvec::SmallVec<A>`, as a `Vec<A::Item>` (the inline storage is
-    /// the one thing lost: T10).
+    // [P-2] Two std facts the inline representation reads through (std's own behaviour, stated
+    // as vstd states the rest of std): a reference is a one-element slice; an array converts to
+    // the vector of its elements.
+    pub assume_specification<T>[ core::slice::from_ref ](s: &T) -> (r: &[T])
+        ensures r@ == seq![*s];
+
+    pub assume_specification<T, const N: usize>[ <Vec<T> as core::convert::From<[T; N]>>::from ](a: [T; N]) -> (r: Vec<T>)
+        ensures r@ == a@;
+
+    /// [P-2] The representation: up to two elements inline (`One`, `Two`, contiguous, so the
+    /// vector is a slice without allocating), more on the heap. timely's `SmallVec`s hold one
+    /// (`Antichain`, `Stamp`) or two (`ChangeBatch`) elements inline; this one holds two for all.
+    pub enum Repr<T> {
+        Empty,
+        One(T),
+        Two([T; 2]),
+        Heap(Vec<T>),
+    }
+
+    /// `smallvec::SmallVec<A>`. [P-2] Since 2026-10-09 with inline storage for up to two
+    /// elements (T10 kept the interface and gave up the inline storage, which cost an allocation
+    /// per progress message, finding P-2); the view is the element sequence, as before.
     pub struct SmallVec<A: Array> {
-        v: Vec<A::Item>,
+        repr: Repr<A::Item>,
     }
 
     impl<A: Array> View for SmallVec<A> {
         type V = Seq<A::Item>;
         closed spec fn view(&self) -> Seq<A::Item> {
-            self.v@
+            match self.repr {
+                Repr::Empty => Seq::empty(),
+                Repr::One(a) => seq![a],
+                Repr::Two(arr) => arr@,
+                Repr::Heap(v) => v@,
+            }
         }
     }
 
-    /// `smallvec::Drain`: wraps std's, opaque to the verifier; the iterator
-    /// spec below is what callers see, and `next` is trusted to follow it.
+    /// [P-2] The two elements of an inline pair, moved out (a slice pattern, which Verus does
+    /// not accept: trusted, one line).
+    #[verifier::external_body]
+    pub fn split2<T>(arr: [T; 2]) -> (r: (T, T))
+        ensures r.0 == arr@[0], r.1 == arr@[1],
+    {
+        let [a, b] = arr;
+        (a, b)
+    }
+
+    /// `smallvec::Drain`: opaque to the verifier; the iterator spec below is what callers see,
+    /// and `next` is trusted to follow it (as since D2).
     #[verifier::external_body]
     #[verifier::reject_recursive_types(A)]
     pub struct Drain<'a, A: Array> {
-        inner: std::vec::Drain<'a, A::Item>,
+        inner: DrainInner<'a, A::Item>,
     }
 
     impl<'a, A: Array> vstd::std_specs::iter::IteratorSpecImpl for Drain<'a, A> {
@@ -936,7 +971,7 @@ pub mod smallvec {
     #[verifier::external_body]
     #[verifier::reject_recursive_types(A)]
     pub struct IntoIter<A: Array> {
-        inner: std::vec::IntoIter<A::Item>,
+        inner: IntoIterInner<A::Item>,
     }
 
     impl<A: Array> vstd::std_specs::iter::IteratorSpecImpl for IntoIter<A> {
@@ -965,25 +1000,123 @@ pub mod smallvec {
     }
 
     impl<A: Array> SmallVec<A> {
+        #[inline]
         pub fn new() -> (r: Self)
             ensures r@ == Seq::<A::Item>::empty(),
         {
-            SmallVec { v: Vec::new() }
+            SmallVec { repr: Repr::Empty }
         }
 
         pub fn with_capacity(capacity: usize) -> (r: Self)
             ensures r@ == Seq::<A::Item>::empty(),
         {
-            SmallVec { v: Vec::with_capacity(capacity) }
+            if capacity > 2 { SmallVec { repr: Repr::Heap(Vec::with_capacity(capacity)) } } else { SmallVec { repr: Repr::Empty } }
+        }
+
+        /// The number of elements.
+        #[inline]
+        pub fn len(&self) -> (n: usize)
+            ensures n == self@.len(),
+        {
+            match &self.repr {
+                Repr::Empty => 0,
+                Repr::One(_) => 1,
+                Repr::Two(_) => 2,
+                Repr::Heap(v) => v.len(),
+            }
+        }
+
+        #[inline]
+        pub fn is_empty(&self) -> (r: bool)
+            ensures r == (self@.len() == 0),
+        {
+            self.len() == 0
+        }
+
+        /// The elements as a slice.
+        #[inline]
+        pub fn as_slice(&self) -> (r: &[A::Item])
+            ensures r@ == self@,
+        {
+            match &self.repr {
+                Repr::Empty => &[],
+                Repr::One(a) => core::slice::from_ref(a),
+                Repr::Two(arr) => arr.as_slice(),
+                Repr::Heap(v) => v.as_slice(),
+            }
+        }
+
+        /// Appends `x`: inline while there are at most two elements.
+        #[inline]
+        pub fn push(&mut self, x: A::Item)
+            ensures self@ == old(self)@.push(x),
+        {
+            // in place on the heap (the common case for a longer batch); the representation
+            // changes only from empty to one, one to two, two to the heap (spilled once, at
+            // smallvec's growth: capacity four)
+            if let Repr::Heap(v) = &mut self.repr { v.push(x); return; }
+            if let Repr::Empty = &self.repr { self.repr = Repr::One(x); return; }
+            let mut r = Repr::Empty;
+            core::mem::swap(&mut self.repr, &mut r);
+            self.repr = match r {
+                Repr::Empty => Repr::One(x),
+                Repr::One(a) => {
+                    let arr = [a, x];
+                    proof { assert(arr@ =~= seq![a].push(x)); }
+                    Repr::Two(arr)
+                }
+                Repr::Two(arr) => {
+                    let ghost a0 = arr@;
+                    let (a, b) = split2(arr);
+                    let mut v = Vec::with_capacity(4);
+                    v.push(a);
+                    v.push(b);
+                    v.push(x);
+                    proof { assert(v@ =~= a0.push(x)); }
+                    Repr::Heap(v)
+                }
+                Repr::Heap(mut v) => { v.push(x); Repr::Heap(v) }
+            };
+        }
+
+        /// Empties the vector (a heap buffer keeps its capacity).
+        #[inline]
+        pub fn clear(&mut self)
+            ensures self@ == Seq::<A::Item>::empty(),
+        {
+            if let Repr::Heap(v) = &mut self.repr { v.clear(); } else { self.repr = Repr::Empty; }
+        }
+
+        /// Reserves room (a no-op inline).
+        pub fn reserve(&mut self, additional: usize)
+            ensures self@ == old(self)@,
+        {
+            if let Repr::Heap(v) = &mut self.repr { v.reserve(additional); }
+        }
+
+        /// The elements as a `Vec` (allocating for the inline cases), leaving the vector empty.
+        fn take_vec(&mut self) -> (v: Vec<A::Item>)
+            ensures v@ == old(self)@, self@ == Seq::<A::Item>::empty(),
+        {
+            let mut r = Repr::Empty;
+            core::mem::swap(&mut self.repr, &mut r);
+            match r {
+                Repr::Empty => Vec::new(),
+                Repr::One(a) => { let mut v = Vec::new(); v.push(a); proof { assert(v@ =~= seq![a]); } v }
+                Repr::Two(arr) => Vec::from(arr),
+                Repr::Heap(v) => v,
+            }
         }
 
         pub fn into_vec(self) -> (r: Vec<A::Item>)
             ensures r@ == self@,
         {
-            self.v
+            let mut s = self;
+            s.take_vec()
         }
 
-        /// `drain(..)`: hands out every element and leaves the vector empty.
+        /// `drain(..)`: hands out every element and leaves the vector empty (a heap buffer keeps
+        /// its capacity; the inline elements are handed out without allocating).
         #[verifier::external_body]
         pub fn drain<'a>(&'a mut self, range: core::ops::RangeFull) -> (d: Drain<'a, A>)
             ensures
@@ -991,7 +1124,16 @@ pub mod smallvec {
                 vstd::std_specs::iter::IteratorSpec::remaining(&d) == old(self)@,
                 vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
         {
-            Drain { inner: self.v.drain(range) }
+            let inner = match std::mem::replace(&mut self.repr, Repr::Empty) {
+                Repr::Empty => DrainInner::Inline(None, None),
+                Repr::One(a) => DrainInner::Inline(Some(a), None),
+                Repr::Two([a, b]) => DrainInner::Inline(Some(a), Some(b)),
+                Repr::Heap(v) => {
+                    self.repr = Repr::Heap(v);
+                    match &mut self.repr { Repr::Heap(v) => DrainInner::Heap(v.drain(range)), _ => unreachable!() }
+                }
+            };
+            Drain { inner }
         }
 
         /// `extend` of an arbitrary iterator: appends whatever it yields. For
@@ -1018,7 +1160,7 @@ pub mod smallvec {
             {
                 let r = iterator.next();
                 match r {
-                    Some(x) => { self.v.push(x); }
+                    Some(x) => { self.push(x); }
                     None => {
                         proof {
                             if it0.obeys_prophetic_iter_laws() {
@@ -1041,7 +1183,7 @@ pub mod smallvec {
                 self@.to_multiset() == old(self)@.to_multiset(),
                 forall|i: int| 0 <= i < self@.len() ==> old(self)@.contains(#[trigger] self@[i]),
         {
-            self.v.sort_unstable_by(compare);
+            self.as_mut_slice_ext().sort_unstable_by(compare);
         }
 
         /// `sort_unstable_by(|x, y| x.0.cmp(&y.0))` on pairs: a permutation, sorted by the
@@ -1056,7 +1198,7 @@ pub mod smallvec {
                 K::obeys_cmp_spec() ==> forall|i: int, j: int| 0 <= i < j < self@.len()
                     ==> (#[trigger] self@[i]).0.cmp_spec(&(#[trigger] self@[j]).0) != core::cmp::Ordering::Greater,
         {
-            self.v.sort_unstable_by(|x, y| x.0.cmp(&y.0));
+            self.as_mut_slice_ext().sort_unstable_by(|x, y| x.0.cmp(&y.0));
         }
 
         /// `retain(|x| x.1 != 0)` on `(T, i64)` pairs: exactly the non-zero entries, in order.
@@ -1066,7 +1208,7 @@ pub mod smallvec {
             ensures
                 self@ == old(self)@.filter(nonzero_delta::<T>()),
         {
-            self.v.retain(|x| x.1 != 0);
+            self.retain_ext(|x| x.1 != 0);
         }
 
         /// `sort`: a permutation, as above.
@@ -1078,7 +1220,7 @@ pub mod smallvec {
                 self@.to_multiset() == old(self)@.to_multiset(),
                 forall|i: int| 0 <= i < self@.len() ==> old(self)@.contains(#[trigger] self@[i]),
         {
-            self.v.sort();
+            self.as_mut_slice_ext().sort();
         }
 
         /// [D4] `retain(|x| !element.less_equal(x))`: exactly the entries the element does not
@@ -1090,7 +1232,7 @@ pub mod smallvec {
                 <A::Item as crate::ports::timely::order::PartialOrder>::obeys_order_spec()
                     ==> self@ == old(self)@.filter(|x: A::Item| !<A::Item as crate::ports::timely::order::PartialOrder>::spec_less_equal(element, &x)),
         {
-            self.v.retain(|x| !crate::ports::timely::order::PartialOrder::less_equal(element, x));
+            self.retain_ext(|x| !crate::ports::timely::order::PartialOrder::less_equal(element, x));
         }
 
         /// `retain`: keeps a subsequence (which one is the predicate's business).
@@ -1100,7 +1242,7 @@ pub mod smallvec {
                 self@.len() <= old(self)@.len(),
                 forall|i: int| 0 <= i < self@.len() ==> old(self)@.contains(#[trigger] self@[i]),
         {
-            self.v.retain(f);
+            self.retain_ext(f);
         }
 
         /// `partition_point`: an index within bounds (where the predicate
@@ -1109,7 +1251,54 @@ pub mod smallvec {
         pub fn partition_point<F: FnMut(&A::Item) -> bool>(&self, pred: F) -> (r: usize)
             ensures r <= self@.len(),
         {
-            self.v.partition_point(pred)
+            self.as_slice().partition_point(pred)
+        }
+
+        /// `pop`: the last element, if any.
+        pub fn pop(&mut self) -> (r: Option<A::Item>)
+            ensures
+                old(self)@.len() == 0 ==> r is None && self@ == old(self)@,
+                old(self)@.len() > 0 ==> r == Some(old(self)@.last()) && self@ == old(self)@.drop_last(),
+        {
+            let mut v = self.take_vec();
+            let r = v.pop();
+            *self = Self::from_vec(v);
+            r
+        }
+
+        /// `insert(index, x)`: `x` at `index`, the rest shifted.
+        pub fn insert(&mut self, index: usize, x: A::Item)
+            requires index <= old(self)@.len(),
+            ensures self@ == old(self)@.insert(index as int, x),
+        {
+            let mut v = self.take_vec();
+            v.insert(index, x);
+            *self = Self::from_vec(v);
+        }
+
+        /// The vector holding `v`'s elements (inline when there are at most two).
+        pub fn from_vec(v: Vec<A::Item>) -> (r: Self)
+            ensures r@ == v@,
+        {
+            let mut v = v;
+            let n = v.len();
+            if n == 0 {
+                SmallVec { repr: Repr::Empty }
+            } else if n == 1 {
+                let ghost v0 = v@;
+                let a = v.pop().unwrap();
+                proof { assert(v0 =~= seq![a]); }
+                SmallVec { repr: Repr::One(a) }
+            } else if n == 2 {
+                let ghost v0 = v@;
+                let b = v.pop().unwrap();
+                let a = v.pop().unwrap();
+                let arr = [a, b];
+                proof { assert(arr@ =~= v0); }
+                SmallVec { repr: Repr::Two(arr) }
+            } else {
+                SmallVec { repr: Repr::Heap(v) }
+            }
         }
 
         /// `SmallVec::from(&[T])` (the `From` impl is outside `verus!`).
@@ -1118,7 +1307,7 @@ pub mod smallvec {
             where A::Item: Clone,
             ensures r@.len() == s@.len(),
         {
-            SmallVec { v: s.to_vec() }
+            Self::from_vec(s.to_vec())
         }
     }
 
@@ -1161,32 +1350,50 @@ pub mod smallvec {
     }
 
     impl<T, const N: usize> SmallVec<[T; N]> {
-        /// `SmallVec::from_buf([x])`: the array's elements, in order.
+        /// `SmallVec::from_buf(buf)`: the array's elements, in order. [P-2] Inline without a
+        /// `Vec` for one or two elements (a message's stamp is built this way, once per
+        /// message); trusted, as since D2 (the array is moved out element by element).
         #[verifier::external_body]
+        #[inline]
         pub fn from_buf(buf: [T; N]) -> (r: Self)
             ensures r@ == buf@,
         {
-            SmallVec { v: Vec::from(buf) }
+            let mut it = buf.into_iter();
+            let repr = match N {
+                0 => Repr::Empty,
+                1 => Repr::One(it.next().unwrap()),
+                2 => { let a = it.next().unwrap(); let b = it.next().unwrap(); Repr::Two([a, b]) }
+                _ => Repr::Heap(it.collect()),
+            };
+            SmallVec { repr }
+        }
+    }
+
+    impl<K, const N: usize> SmallVec<[(K, i64); N]> {
+        /// [P-2] `self[i].1 = d` (what `ChangeBatch::compact` wrote through `DerefMut` to the `Vec`).
+        #[inline]
+        pub fn set_delta(&mut self, i: usize, d: i64)
+            requires i < old(self)@.len(),
+            ensures self@ == old(self)@.update(i as int, (old(self)@[i as int].0, d)),
+        {
+            // in place
+            match &mut self.repr {
+                Repr::Empty => {}
+                Repr::One(a) => { a.1 = d; }
+                Repr::Two(arr) => { arr[i].1 = d; }
+                Repr::Heap(v) => { v[i].1 = d; }
+            }
+            proof { assert(self@ =~= old(self)@.update(i as int, (old(self)@[i as int].0, d))); }
         }
     }
 
     impl<A: Array> Deref for SmallVec<A> {
-        type Target = Vec<A::Item>;
-        fn deref(&self) -> (r: &Vec<A::Item>)
+        type Target = [A::Item];
+        #[inline]
+        fn deref(&self) -> (r: &[A::Item])
             ensures r@ == self@,
         {
-            &self.v
-        }
-    }
-
-    impl<A: Array> DerefMut for SmallVec<A> {
-        #[verifier::deprecated_postcondition_mut_ref_style(false)]
-        fn deref_mut(&mut self) -> (r: &mut Vec<A::Item>)
-            ensures
-                r@ == old(self)@,
-                final(self)@ == final(r)@,
-        {
-            &mut self.v
+            self.as_slice()
         }
     }
 
@@ -1206,22 +1413,102 @@ pub mod smallvec {
                 r@.len() == self@.len(),
                 forall|i: int| 0 <= i < self@.len() ==> cloned::<T>(self@[i], #[trigger] r@[i]),
         {
-            SmallVec { v: self.v.clone() }
+            match &self.repr {
+                Repr::Empty => SmallVec { repr: Repr::Empty },
+                Repr::One(a) => {
+                    let c = a.clone();
+                    let r = SmallVec { repr: Repr::One(c) };
+                    proof { assert(r@ =~= seq![c]); }
+                    r
+                }
+                Repr::Two(arr) => {
+                    let c0 = arr[0].clone();
+                    let c1 = arr[1].clone();
+                    let out = [c0, c1];
+                    let r = SmallVec { repr: Repr::Two(out) };
+                    proof {
+                        assert(out@[0] == c0 && out@[1] == c1);
+                        assert forall|i: int| 0 <= i < self@.len() implies cloned::<T>(self@[i], #[trigger] r@[i]) by {
+                            if i == 0 { assert(r@[0] == c0); } else { assert(r@[1] == c1); }
+                        }
+                    }
+                    r
+                }
+                Repr::Heap(v) => SmallVec { repr: Repr::Heap(v.clone()) },
+            }
         }
     }
 
     } // verus!
 
+    // [P-2] The iterators' runtime state and the in-place helpers the trusted bodies above use.
+    enum DrainInner<'a, T> {
+        Inline(Option<T>, Option<T>),
+        Heap(std::vec::Drain<'a, T>),
+    }
+
+    impl<'a, T> DrainInner<'a, T> {
+        fn next(&mut self) -> Option<T> {
+            match self {
+                DrainInner::Inline(a, b) => if a.is_some() { a.take() } else { b.take() },
+                DrainInner::Heap(d) => d.next(),
+            }
+        }
+    }
+
+    enum IntoIterInner<T> {
+        Inline(Option<T>, Option<T>),
+        Heap(std::vec::IntoIter<T>),
+    }
+
+    impl<T> IntoIterInner<T> {
+        fn next(&mut self) -> Option<T> {
+            match self {
+                IntoIterInner::Inline(a, b) => if a.is_some() { a.take() } else { b.take() },
+                IntoIterInner::Heap(d) => d.next(),
+            }
+        }
+    }
+
+    impl<A: Array> SmallVec<A> {
+        fn as_mut_slice_ext(&mut self) -> &mut [A::Item] {
+            match &mut self.repr {
+                Repr::Empty => &mut [],
+                Repr::One(a) => core::slice::from_mut(a),
+                Repr::Two(arr) => &mut arr[..],
+                Repr::Heap(v) => &mut v[..],
+            }
+        }
+
+        fn retain_ext<F: FnMut(&A::Item) -> bool>(&mut self, mut f: F) {
+            if let Repr::Heap(v) = &mut self.repr { v.retain(|x| f(x)); return; }
+            match std::mem::replace(&mut self.repr, Repr::Empty) {
+                Repr::Empty => {}
+                Repr::One(a) => { if f(&a) { self.repr = Repr::One(a); } }
+                Repr::Two([a, b]) => {
+                    self.repr = match (f(&a), f(&b)) {
+                        (true, true) => Repr::Two([a, b]),
+                        (true, false) => Repr::One(a),
+                        (false, true) => Repr::One(b),
+                        (false, false) => Repr::Empty,
+                    };
+                }
+                Repr::Heap(mut v) => { v.retain(|x| f(x)); self.repr = Repr::Heap(v); }
+            }
+        }
+    }
+
     // The remaining trait surface the ported sources use outside the
     // verified region (equality, comparison, hashing, construction from
-    // iterators and slices, iteration by value). Each delegates to Vec.
+    // iterators and slices, iteration by value). Each compares or hashes
+    // the elements as a slice, as `Vec` does.
 
     impl<A: Array> std::fmt::Debug for SmallVec<A>
     where
         A::Item: std::fmt::Debug,
     {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            self.v.fmt(f)
+            self.as_slice().fmt(f)
         }
     }
 
@@ -1230,7 +1517,7 @@ pub mod smallvec {
         A::Item: PartialEq,
     {
         fn eq(&self, other: &Self) -> bool {
-            self.v == other.v
+            self.as_slice() == other.as_slice()
         }
     }
 
@@ -1241,7 +1528,7 @@ pub mod smallvec {
         A::Item: PartialOrd,
     {
         fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-            self.v.partial_cmp(&other.v)
+            self.as_slice().partial_cmp(other.as_slice())
         }
     }
 
@@ -1250,7 +1537,7 @@ pub mod smallvec {
         A::Item: Ord,
     {
         fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-            self.v.cmp(&other.v)
+            self.as_slice().cmp(other.as_slice())
         }
     }
 
@@ -1259,13 +1546,13 @@ pub mod smallvec {
         A::Item: std::hash::Hash,
     {
         fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-            self.v.hash(state)
+            self.as_slice().hash(state)
         }
     }
 
     impl<A: Array> std::iter::FromIterator<A::Item> for SmallVec<A> {
         fn from_iter<I: IntoIterator<Item = A::Item>>(iter: I) -> Self {
-            SmallVec { v: Vec::from_iter(iter) }
+            Self::from_vec(Vec::from_iter(iter))
         }
     }
 
@@ -1274,7 +1561,7 @@ pub mod smallvec {
         A::Item: Clone,
     {
         fn from(s: &'a [A::Item]) -> Self {
-            SmallVec { v: s.to_vec() }
+            Self::from_vec(s.to_vec())
         }
     }
 
@@ -1282,7 +1569,13 @@ pub mod smallvec {
         type Item = A::Item;
         type IntoIter = IntoIter<A>;
         fn into_iter(self) -> IntoIter<A> {
-            IntoIter { inner: self.v.into_iter() }
+            let inner = match self.repr {
+                Repr::Empty => IntoIterInner::Inline(None, None),
+                Repr::One(a) => IntoIterInner::Inline(Some(a), None),
+                Repr::Two([a, b]) => IntoIterInner::Inline(Some(a), Some(b)),
+                Repr::Heap(v) => IntoIterInner::Heap(v.into_iter()),
+            };
+            IntoIter { inner }
         }
     }
 
@@ -1290,7 +1583,7 @@ pub mod smallvec {
         type Item = &'a A::Item;
         type IntoIter = std::slice::Iter<'a, A::Item>;
         fn into_iter(self) -> Self::IntoIter {
-            self.v.iter()
+            self.as_slice().iter()
         }
     }
 }
