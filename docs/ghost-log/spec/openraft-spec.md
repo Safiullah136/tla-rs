@@ -453,6 +453,127 @@ stale reply. `lemma_commit_log_ok_inductive` is isolated with `spinoff_prover` (
 
 **Model checking.** No new choice: the branch is fixed by the message's term.
 
+### S9 — membership changes: eager configurations and the proposal guard (design, 2026-10-09, O8-0)
+
+**Status.** Design only, written at O8-0 (roadmap §4 O8). Nothing here is in `src/protocol/RaftOR/` yet. The
+proof sketch (part 4) is the plan for O8-2, not a result.
+
+**Why the spec widens.** RaftOR inherits raft-rs's membership model (`raft-spec.md` §7–§8):
+- a node's quorum configuration is its *applied* one (`config`, `outgoing`, `conf_index`);
+- `LApplyConfChange` moves it to a configuration entry only after that entry is committed;
+- elections and commits count the applied configuration.
+
+openraft's configuration is *use-at-once*:
+- a membership entry takes effect when it is appended, at the leader and at the followers;
+- it reverts when the entry is truncated;
+- candidates campaign under it before it is committed.
+
+No view maps an openraft run onto applied-configuration steps. A follower that switched to an uncommitted
+entry elects and votes under a configuration raft-rs would not yet use. So the configuration rule itself widens.
+
+The widening keeps raft-rs's runs as a special case (the O9 obligation). It is stated in terms of quorums,
+not of openraft's API, and it is chosen so that the one unsafe path the 2026-10-09 survey found (F-O4) violates a
+guard instead of being absorbed.
+
+#### 1. What is safe, and what is not
+
+Two configurations that can both decide (elect or commit) in overlapping terms need intersecting quorums. raft-rs
+gets this for free: an uncommitted configuration entry is never applied anywhere. Two children of one committed
+parent, proposed by leaders of different terms, therefore never both decide; at most one of them commits, by
+log matching under the parent's quorum.
+
+With eager activation both children can decide: each is active at its holders before it commits. Two
+conditions restore safety, the second being Ongaro's 2015 fix for single-server changes.
+1. **Quorum refinement.** Every quorum of the child is a quorum of the parent. Then the child's quorums meet
+   every quorum of any configuration that meets the parent's, in particular every sibling.
+   - It holds for entering joint consensus (`[C]` → `[C, D]`: a quorum holds a majority of `C`) and for a
+     change that leaves the voter sets alone (learners only).
+   - It holds for adding a voter to an odd-sized set (`|C| = 3` → 4: three of four hold two of three).
+   - It fails for leaving joint consensus (`[C1, C2]` → `[C2]`), for a rollback (`[C1, C2]` → `[C1]`), for
+     removing a voter, and for adding one to an even-sized set (Ongaro's counterexample: `{a,b,c,d}` with `u`
+     added in one term and `v` in another).
+2. **The own-term barrier.** The proposer has committed an entry of its own term. Any child proposed in an
+   earlier term then has holders that cannot be elected again: the barrier entry sits on a quorum of the
+   parent, which meets every quorum of that child, so those holders' logs are behind.
+   - A child proposed in a *later* term is ordered after this one by the same argument, applied to its own
+     barrier.
+   - It is only safe if that later child takes the barrier too, or refines the parent's quorums. A later child
+     that does neither is F-O4.
+
+So the rule is: **an eager configuration entry may be proposed only if its parent is committed, and either it
+refines the parent's quorums or its proposer has committed an entry of its own term.** A configuration that is
+activated only once committed (raft-rs) needs neither.
+
+#### 2. Types
+
+| Item | Change |
+|---|---|
+| `LConfChange` | One new variant, `SetConfig { incoming: Set<int>, outgoing: Set<int> }`. It names the whole voter configuration, uniform when `outgoing` is empty, joint otherwise (`incoming` the new half, `outgoing` the old). openraft's entries carry the whole membership, not a delta. The delta variants (`AddVoter`, `RemoveVoter`, `EnterJoint`, `LeaveJoint`) stay for raft-rs; `config_after`/`outgoing_after` gain the obvious case |
+| `LLogEntry` | New `eager: bool`: whether the entry may be activated before it is committed. A property of how the entry was proposed, carried with it (also in `AppendEntries` and in a snapshot's prefix) |
+| `LState` | Unchanged fields: `config`/`outgoing`/`conf_index` now mean the **active** configuration and the position of the entry it came from. New invariant: they are the fold of the log up to `conf_index` (now part of the safety invariant, where raft-rs's model kept it implicit) |
+| `LConstants` | `servers` stays the fixed universe (K1 relaxed: every node id ever named belongs to it; `init_config ⊆ servers` as now) |
+
+Learners stay outside the model as in raft-rs's A9-2: a learner takes part in no quorum. A change that moves
+only learners is a `SetConfig` with the same voter sets, which refines its parent trivially.
+
+#### 3. Actions
+
+| Action | Guard / effect |
+|---|---|
+| `LProposeConfChange(change, eager)` | As now, plus: when `eager`, `quorum_refines(change, parent) ∨ committed_at_current_term(s)`. `quorum_refines` means every `q` with `quorum_ok` for the new configuration has `quorum_ok` for the active one. The existing guard "the previous configuration entry is committed" is relaxed from *applied* to *committed* for eager entries (`conf_index` may now point at an uncommitted entry); non-eager entries keep `confs_applied`. The appended entry carries `eager` |
+| `LApplyConfChange` → `LActivateConf(i)` | Renamed and widened. Any role may move `conf_index` to the next configuration entry `i` of its own log if `i <= commit_index` (raft-rs's rule, unchanged) **or** `log[i-1].eager`. The fold gives `config`/`outgoing`. `match_shrunk` as now |
+| Truncation (`LReceiveAppendEntries` accept and refusal with S3's dropped suffix, `LInstallSnapshot` (iii), `LRestart`) | When `conf_index` falls beyond the new log, the active configuration reverts to the last configuration entry of the remaining log that is committed or eager, refolded. raft-rs never truncates below its commit index, so for it the rule never fires |
+| `LTimeout` | `committed_confs_applied` stays: the node has activated every committed configuration entry, raft-rs's `hup` guard and L1's premise. Membership of the active configuration: kept as raft-rs's `promotable`, or widened to "a voter of the active or of the last committed configuration" (openraft's `is_voter_in_effective_or_committed`, the #2091 fix). O8-2 decides by whether the proof needs it, per the rule that a guard no theorem needs is widened |
+| Elections, commits, reads | Unchanged in form: they count `quorum_ok(_, config, outgoing)` of the active configuration |
+| `LRestart` | The active configuration is the last configuration entry of the durable log that is eager, or at or below the saved committed index; refolded. This replaces K13's `superseded_conf_committed` side condition for eager entries |
+| `LInstallSnapshot` | As now: (iii) refolds from the prefix (every entry of a snapshot is committed, so eagerness does not matter there); (ii) keeps the log and the active configuration |
+
+The branch count of `LNextAtomic` stays 26: `LActivateConf` replaces `LApplyConfChange`.
+
+#### 4. The safety proof (plan for O8-2)
+
+The A9 argument (`raft-spec.md` §7.3, §8.3) runs over the chain of *committed* configurations, with the two "at
+most one step behind" facts L1/L2 and ConfCommitted, and splits commit transfer into three cases by the positions
+of the committing and the electing configurations on the chain.
+
+S9 adds one position class: an **eager child off the chain**, the active configuration of a node whose last
+configuration entry is uncommitted, possibly never to be committed. Two facts carry it:
+- **ConfCommitted is unchanged.** A log holding two configuration entries `j1 < j2` has its holder knowing `j1`
+  committed. A node's active configuration is therefore the chain configuration at its committed position or one
+  eager child of it, never further.
+- **Sibling intersection (new).** For a committed parent `P` and two children `X`, `Y` of `P`, eager and proposed
+  in terms `t_X < t_Y`, any electing or committing quorum of `X` meets any of `Y`, or `X` never decides after
+  term `t_Y`.
+  - If `Y` refines `P`'s quorums, the quorums meet (part 1, condition 1).
+  - If `Y`'s proposer took the barrier, `X` cannot decide after `t_Y` (part 1, condition 2). The holders of
+    `X` that would elect are behind a quorum of `P` holding the barrier entry, and `X`'s quorums meet `P`'s
+    because every legal child meets its parent.
+
+  New ghost: per committed configuration position, the record of its eager children and their proposal terms
+  (`term_conf_children`), next to the A9 certificates.
+
+Commit transfer gains a fourth case, "the electing configuration is an eager sibling of the committing one",
+discharged by sibling intersection. The read side's `ack_ok` (A9's `read_blocked`) gains the same case. Election
+safety stays a consequence of `LeadersOwnTermLogs`.
+
+Files: `membership_invariants.rs`, `membership_induction.rs`, the configuration cases of `commit_transfer.rs`,
+`read_induction.rs`'s certificate clause.
+
+#### 5. The two implementations as instances
+
+- **raft-rs (O9).** Every entry `eager = false`. `LActivateConf` is then exactly `LApplyConfChange`, the
+  proposal guard is the current one, and truncation never reverts the configuration. The mapping is the
+  identity on states plus `eager = false`.
+- **openraft (O8-3).** Every membership entry `eager = true`. Its `SetConfig` is the view of
+  `Membership.configs`: `[A]` ↦ `{A, ∅}` and `[old, new]` ↦ `{new, old}` (`bridge_to` returns `[last, goal]`).
+  - `append_membership` takes the barrier (`ensure_leader_log_committed`), which is the guard's second
+    disjunct.
+  - `change_membership` from a uniform parent enters joint (or changes learners only), which is the first
+    disjunct.
+  - `change_membership` from a committed joint parent proposes `[C2]` or `[C1]` with neither: the guard fails,
+    and the coupling records a finding row there. That is F-O4 (`../openraft/findings.md`), which this design
+    is built to surface, not to absorb.
+
 ## 2. Verification status
 
 | Date | Change | Items | Errors | Time |

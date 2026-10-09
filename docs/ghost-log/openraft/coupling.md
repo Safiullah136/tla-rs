@@ -466,6 +466,39 @@ is F-O1: the node stepped down, led again at a later vote and published there, a
 under its old vote. A finding row (3) states the missing fact, as finding rows 1 and 2 do for F-O2; the stream
 verifies under it, and F-O1 is a run that violates it.
 
+
+### 2.13 Membership changes (O8, draft of 2026-10-09)
+
+Draft at O8-0; the spec side is `../spec/openraft-spec.md` S9.
+
+**Views.**
+- A membership entry's spec entry is `SetConfig { incoming, outgoing }` with `eager = true`, read off
+  `Membership.configs` (`[A]` ↦ `{A, ∅}`, `[old, new]` ↦ `{new, old}`, ranks over the universe as for votes).
+- The node's active configuration is `MembershipState.effective` (its log id is `conf_index`).
+- `committed` is the last configuration entry at or below the commit (a coupling clause, `conf_ok`).
+- The fold invariant (S9 part 2) is a clause of `inv_g`.
+
+**Steps.**
+
+| Code | Spec steps |
+|---|---|
+| leader appends a membership entry (`ReplicationHandler::append_membership`, from `LeaderHandler::leader_append_entries`) | `LProposeConfChange(SetConfig, eager)` then `LActivateConf` (the leader switches at once); the guard's disjunct is a precondition of the carrier's call |
+| `rebuild_progresses` | no spec step; the progress vector's quorum set becomes the effective membership's (`VecProgress`'s O4-Q invariant over a joint `LeaderQuorumSet`) |
+| follower append (`FollowingHandler::do_append_entries`, `MembershipState::append`) | the accept step, then `LActivateConf` for each membership entry appended (eager) |
+| follower truncation (`truncate_logs`, `MembershipState::truncate`) | the accept or refusal step's truncation; the reversion is S9's truncation rule, matched by `truncate` reverting `effective` to `committed` |
+| snapshot install (`install_membership_snapshot`, the #1808 fix) | `LInstallSnapshot` (ii) or (iii) |
+| commit of a membership entry (`MembershipState::commit`) | no spec step (the commit's own step); `conf_ok` follows |
+| restart (`startup` over the rebuilt state; `StorageHelper::get_membership` is host, K row) | `LRestart`'s refold |
+| carrier `change_membership` / `append_membership` | admission: `ensure_committed` gives "the parent is committed"; `ensure_leader_log_committed` gives the barrier on the single-step path; on the joint-parent path of `change_membership` neither disjunct holds: **finding row (F-O4)** |
+
+**Retired.** `static_ok`'s universe configuration and boundary row 30 (static voters).
+
+**Kept.**
+- K1 is narrowed to the fixed universe.
+- K13 is narrowed to non-eager entries (none in openraft).
+- The new host contract (a K row) is restart's membership: `get_membership` returns the last two membership
+  entries of the durable log, as `storage/helper.rs:351-377` does.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
