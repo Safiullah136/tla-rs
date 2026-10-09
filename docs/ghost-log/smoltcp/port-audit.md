@@ -566,4 +566,69 @@ These are the N1 spike's findings (roadmap §7.1), to be applied as each module 
 
 ## 6. Fidelity and performance (N6)
 
-Not started. Plan: roadmap §8.
+Plan: roadmap §8. Performance is done (2026-10-09). The fidelity items are not yet done: the fork with
+smoltcp's own tests, the differential traces and the examples.
+
+### 6.1 Performance
+
+**Setup** (`scripts/bench/smoltcp/perf/`, `run.sh`). One body (`bench_common.rs`) is compiled three
+times:
+- **original**: an unmodified copy of `third_party/smoltcp` at the pin, with one benchmark module
+  appended to `src/socket/tcp.rs` and one example calling it; cargo release, with the port's feature
+  set (`std alloc medium-ip proto-ipv4 proto-ipv6 socket-tcp socket-tcp-reno socket-tcp-cubic
+  socket-tcp-pause-synack`).
+- **original+NT2**: the same, with only the port's NT2 change to `congestion.rs` applied
+  (`patch_nt2.py`): the congestion controller dispatched by `match` instead of `&mut dyn Controller`.
+- **port**: `src/ports/smoltcp` through `verus --compile --no-verify -C opt-level=3`, which erases the
+  ghost code.
+
+The body drives two sockets through `accepts`, `process` and `dispatch`, copying each emitted segment
+to the other socket, so what is timed is the TCP socket and its buffers, with no interface or device.
+The clock stays fixed: the original's `InterfaceInner` exposes no setter outside its test build, and
+no timer fires in these workloads. Congestion control is Cubic on both sides (smoltcp's default when
+the feature is on). The binaries run pinned to one core of an AMD EPYC 7702P; every figure is the
+median of 5 runs.
+
+**Results** (one representative run):
+
+| Workload | Metric | original | original+NT2 | port |
+|---|---|---|---|---|
+| — | `size_of::<Socket>()` | 552 B | 552 B | 552 B |
+| bulk, MTU 1500 (256 MiB) | throughput | 504 MB/s | 505 MB/s | 510 MB/s |
+| | `process` per segment | 171 ns | 170 ns | 159 ns |
+| | `dispatch` per segment | 250 ns | 241 ns | 233 ns |
+| bulk, MTU 9000 | throughput | 590 MB/s | 590 MB/s | 589 MB/s |
+| | `process` per segment | 288 ns | 294 ns | 302 ns |
+| | `dispatch` per segment | 401 ns | 400 ns | 390 ns |
+| request/response, 64 octets | per round trip | 1746 ns | 1743 ns | 1590 ns |
+
+Both sides emit the same number of segments (188,254 and 35,589) and read the same stream (the
+checksums agree), so on these workloads the port behaves identically.
+
+**Variation.**
+- Repeated runs of one binary vary by under 1% (3% for one metric).
+- Rebuilding moves the per-call figures by up to about 5% (code layout). One earlier build of
+  original+NT2 measured `dispatch` 243 ns and the round trip 1656 ns.
+- Building both sides with `codegen-units=1` leaves the picture unchanged.
+
+**Attribution.**
+- **Throughput is equal within 2%.**
+- **The port is up to about 10% faster per call** in `dispatch` at MTU 1500 and in the round trip.
+  Most of this is NT2: original+NT2 recovers part or all of the gap, depending on the build.
+  smoltcp's `AnyController::inner_mut()` returns `&mut dyn Controller`, so every congestion-control
+  call (several per segment) is an indirect call. The port dispatches by `match`.
+- **`process` at MTU 9000 is 3–8% slower in the port**, across builds. Callgrind on the 9000-octet
+  workload counts the same instructions on both sides: `process` inclusive 39.47 M (original+NT2)
+  against 39.65 M (port), +0.5%; `write_unallocated` and `memcpy` identical; program totals within
+  0.1%. The difference is therefore not extra work (no ghost residue, no transformation adding code);
+  it is code layout. Recorded, not fixed.
+- No transformation makes the port slower in instructions executed.
+
+**Code size** (x86-64, the reached TCP socket, storage and congestion functions that were not
+inlined): 13,147 bytes in 38 functions (original) against 12,459 bytes in 18 functions (port).
+- `process`: 4,674 bytes against 4,737.
+- `dispatch`: 3,811 bytes against 4,136. NT7's `dispatch_decide`/`dispatch_send` are inlined back.
+
+The Cortex-M `no_std` build of roadmap §8 is not done: the toolchain on this host has only the
+x86-64 target, and the port's build path is Verus's compiler.
+
