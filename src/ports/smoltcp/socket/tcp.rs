@@ -33,8 +33,9 @@ use vstd::prelude::*;
 use crate::ports::smoltcp::wire::tcp::wrap32; // [N2]
 use crate::protocol::Tcp::types::range; // [N3] the endpoint spec and its ghost log (coupling.md)
 use crate::protocol::Tcp::endpoint::{Endpoint, Open};
-use crate::protocol::Tcp::ghost_log::{Rec, replay, log_inv};
-use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked};
+use crate::protocol::Tcp::ghost_log::{Rec, replay, log_inv, last_now, lemma_push, chain_ok, lemma_push_chain};
+use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
+use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok};
 use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT; // [port, T3] the SACK loops
 
 // [port, N2] The module is inside `verus!` (formatting and `Error` impls outside, the code unmoved).
@@ -847,35 +848,142 @@ impl<'a> Socket<'a> {
         let e = self.ep();
         &&& (self.state == State::Closed) == (e.open == Open::Closed)
         &&& (self.state == State::Listen) == (e.open == Open::Listen)
+        &&& e.peer_fin.is_some() == self.rx_fin_received
+        &&& self.rel_recv(e)
         &&& e.open == Open::Active ==> self.rel_active(e)
     }
 
-    /// An open connection: the states, the send side, the receive side.
-    pub closed spec fn rel_active(&self, e: Endpoint) -> bool {
-        &&& e.peer_syn == (self.state != State::SynSent)
-        &&& e.fin_queued == fin_state(self.state)
-        &&& e.passive == (self.state == State::CloseWait || self.state == State::LastAck)
-        &&& e.peer_fin.is_some() == self.rx_fin_received
-        // SND.UNA, SND.NXT (never past what was ever sent), the unacknowledged text, the peer's window
-        &&& self.local_seq_no.0 == wrapm(self.gh.iss@ + e.una)
-        &&& e.una + wrap32(self.remote_last_seq.0 - self.local_seq_no.0) <= e.max_sent
-        &&& self.tx_buffer.spec_content() =~= unacked(e)
-        &&& self.remote_win_len == 0 || e.una + self.remote_win_len <= e.snd_edge
-        // RCV.NXT and what the application has not read; the reassembler's text is what was received
-        &&& e.peer_syn ==> {
+    /// The receive side, in every state (the application may read what is left after a reset):
+    /// RCV.NXT and what the application has not read; the reassembler's text is what was received.
+    /// Before the peer's SYN nothing is buffered.
+    pub closed spec fn rel_recv(&self, e: Endpoint) -> bool {
+        if e.peer_syn {
             &&& self.remote_seq_no.0 == wrapm(self.gh.irs@ + 1 + e.consumed + (if e.peer_fin.is_some() { 1int } else { 0int }))
             &&& e.rcv_nxt == e.consumed + self.rx_buffer.spec_len()
             &&& self.rx_buffer.spec_content() =~= range(e.rcvd, e.consumed, self.rx_buffer.spec_len())
             &&& forall|k: nat| #[trigger] self.assembler.spec_has(k as int) ==> e.rcvd.contains_key(e.rcv_nxt + k)
                     && self.rx_buffer.spec_free(k) == e.rcvd[e.rcv_nxt + k]
             &&& e.peer_fin matches Some(f) ==> f == e.rcv_nxt
+        } else {
+            self.rx_buffer.spec_len() == 0 && self.assembler.spec_extent() == 0
         }
+    }
+
+    /// An open connection: the states and the send side.
+    pub closed spec fn rel_active(&self, e: Endpoint) -> bool {
+        &&& e.peer_syn == (self.state != State::SynSent)
+        &&& e.fin_queued == fin_state(self.state)
+        &&& e.passive == (self.state == State::CloseWait || self.state == State::LastAck)
+        // SND.UNA, SND.NXT (never past what was ever sent), the unacknowledged text, the peer's window
+        &&& self.local_seq_no.0 == wrapm(self.gh.iss@ + e.una)
+        &&& e.una + wrap32(self.remote_last_seq.0 - self.local_seq_no.0) <= e.max_sent
+        &&& self.tx_buffer.spec_content() =~= unacked(e)
+        &&& self.remote_win_len == 0 || e.una + self.remote_win_len <= e.snd_edge
     }
 
     pub closed spec fn coupled(&self) -> bool {
         &&& log_inv(tcp_cfg(), self.gh.log@)
+        &&& ep_ok(self.ep())
         &&& self.rel()
     }
+}
+
+impl<'a> Socket<'a> {
+    /// [N3] Close one segment of the ghost log: the spec step `r` from the current endpoint. Ghost
+    /// only (compiles to nothing).
+    fn log_step(&mut self, Ghost(r): Ghost<Rec>)
+        requires log_inv(tcp_cfg(), old(self).gh.log@), ep_ok(old(self).ep()), last_now(old(self).gh.log@) <= r.now,
+            endpoint_step(tcp_cfg(), r.now, old(self).ep(), r.post, r.recv, r.sent, r.step),
+        ensures *self == (Socket { gh: SocketGhost { log: Ghost(old(self).gh.log@.push(r)), ..old(self).gh }, ..*old(self) }),
+            log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()), self.ep() == r.post, last_now(self.gh.log@) == r.now,
+    {
+        proof {
+            lemma_push(tcp_cfg(), self.gh.log@, r);
+            crate::protocol::Tcp::view::lemma_ep_ok_step(tcp_cfg(), r.now, self.ep(), r.post, r.recv, r.sent, r.step);
+        }
+        self.gh.log = Ghost(self.gh.log@.push(r));
+    }
+
+    /// [N3] Close a run of segments (possibly none). Ghost only.
+    fn log_steps(&mut self, Ghost(rs): Ghost<Seq<Rec>>)
+        requires log_inv(tcp_cfg(), old(self).gh.log@), ep_ok(old(self).ep()),
+            chain_ok(tcp_cfg(), old(self).ep(), old(self).log_now(), rs),
+        ensures *self == (Socket { gh: SocketGhost { log: Ghost(old(self).gh.log@ + rs), ..old(self).gh }, ..*old(self) }),
+            log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()),
+            self.ep() == (if rs.len() == 0 { old(self).ep() } else { rs.last().post }),
+            self.log_now() == (if rs.len() == 0 { old(self).log_now() } else { rs.last().now }),
+    {
+        proof {
+            lemma_push_chain(tcp_cfg(), self.gh.log@, rs);
+            crate::protocol::Tcp::view::lemma_ep_ok_chain(tcp_cfg(), self.ep(), self.log_now(), rs);
+        }
+        self.gh.log = Ghost(self.gh.log@ + rs);
+    }
+
+    /// [N3] Leaving TIME-WAIT early for a new open is the application's `Abort` (the spec's `Listen`
+    /// and `Connect` start from CLOSED); from CLOSED there is nothing to close first.
+    pub closed spec fn reopen_prefix(&self) -> Seq<Rec> {
+        if self.state == State::TimeWait { seq![self.abort_rec()] } else { Seq::empty() }
+    }
+
+    pub closed spec fn reopen_from(&self) -> Endpoint {
+        if self.state == State::TimeWait { self.abort_rec().post } else { self.ep() }
+    }
+
+    /// [N3] The run `open_recs` is a chain from the current endpoint, when the socket is not open.
+    proof fn lemma_open_recs(&self, step: Step, open: Open)
+        requires self.coupled(), self.state == State::Closed || self.state == State::TimeWait,
+            step == Step::Listen || step == Step::Connect, step == Step::Listen <==> open == Open::Listen,
+            step == Step::Connect <==> open == Open::Active,
+        ensures chain_ok(tcp_cfg(), self.ep(), self.log_now(), self.open_recs(step, open)),
+    {
+        reveal_with_fuel(chain_ok, 3);
+        let rs = self.open_recs(step, open);
+        if self.state == State::TimeWait {
+            assert(rs.drop_first() =~= seq![rs[1]]);
+            assert(rs.drop_first().drop_first() =~= Seq::<Rec>::empty());
+        } else {
+            assert(rs.drop_first() =~= Seq::<Rec>::empty());
+        }
+    }
+
+    /// [N3] `Listen` or `Connect` after `reopen_prefix`.
+    pub closed spec fn open_recs(&self, step: Step, open: Open) -> Seq<Rec> {
+        self.reopen_prefix().push(Rec { step, now: self.log_now(), recv: None, sent: None,
+            post: fresh(self.reopen_from().incarnation + 1, open) })
+    }
+
+    /// [N3] The time of the last closed segment (an application call, which has no clock, reuses it).
+    pub closed spec fn log_now(&self) -> nat {
+        last_now(self.gh.log@)
+    }
+
+    /// [N3] The spec's `Abort` from the current endpoint.
+    pub closed spec fn abort_rec(&self) -> Rec {
+        Rec { step: Step::Abort, now: self.log_now(), recv: None, sent: None,
+            post: Endpoint { open: Open::Closed, reset: true, ..self.ep() } }
+    }
+
+    /// [N3] The spec's `Close` from the current endpoint.
+    pub closed spec fn close_rec(&self) -> Rec {
+        Rec { step: Step::Close, now: self.log_now(), recv: None, sent: None,
+            post: Endpoint { fin_queued: true, ..self.ep() } }
+    }
+}
+
+/// [N3] The code's 32-bit `+` (one wrap at most) is addition modulo 2^32 on the spec's offsets.
+pub proof fn lemma_wrapm_add(x: int, n: int)
+    requires 0 <= n < 0x8000_0000,
+    ensures wrap32(wrapm(x) + n) == wrapm(x + n),
+{
+    let d = 0x1_0000_0000int;
+    vstd::arithmetic::div_mod::lemma_add_mod_noop(x, n, d);
+    vstd::arithmetic::div_mod::lemma_small_mod(n as nat, d as nat);
+    vstd::arithmetic::div_mod::lemma_mod_bound(x, d);
+    let m = x % d;
+    if m + n < d { vstd::arithmetic::div_mod::lemma_small_mod((m + n) as nat, d as nat); }
+    else { vstd::arithmetic::div_mod::lemma_mod_sub_multiples_vanish(m + n, d);
+        vstd::arithmetic::div_mod::lemma_small_mod((m + n - d) as nat, d as nat); }
 }
 
 /// [N3] The states after the application closed its side (a FIN is queued).
@@ -1007,13 +1115,14 @@ impl<'a> Socket<'a> {
         // arithmetic (failure-log.md #3), so the same bound is the application's contract (NG-config).
         requires call_requires(T::into, (rx_buffer,)), call_requires(T::into, (tx_buffer,)),
             forall|b: SocketBuffer<'a>| #[trigger] call_ensures(T::into, (rx_buffer,), b)
-                ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
+                ==> b.wf() && b.spec_capacity() <= 0x4000_0000
+                    && b.spec_len() == 0, // [N3, NG-app] the receive buffer starts empty
             forall|b: SocketBuffer<'a>| #[trigger] call_ensures(T::into, (tx_buffer,), b)
                 ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
         ensures r.wf(), r.spec_state() == State::Closed, r.coupled(), // [N3]
     {
         let (rx_buffer, tx_buffer) = (rx_buffer.into(), tx_buffer.into());
-        proof { rx_buffer.lemma_len_bound(); } // [N2]
+        proof { rx_buffer.lemma_len_bound(); crate::protocol::Tcp::view::lemma_ep_ok_init(); } // [N2], [N3]
         let rx_capacity = rx_buffer.capacity();
         proof { assert(1usize << 30usize == 0x4000_0000) by (bit_vector); } // [N2] the bound the check below compares with
 
@@ -1449,6 +1558,10 @@ impl<'a> Socket<'a> {
     fn reset(&mut self)
         requires old(self).wf(), // [N2]
         ensures self.wf(), self.spec_state() == State::Closed, !self.rx_fin_received, self.remote_last_ack.is_none(),
+            // [N3] everything the coupling reads is cleared; the ghost part is untouched
+            self.tx_buffer.spec_content() =~= Seq::<u8>::empty(), self.rx_buffer.spec_len() == 0,
+            self.assembler.spec_extent() == 0, self.remote_win_len == 0, self.gh == old(self).gh,
+            self.local_seq_no.0 == 0, self.remote_last_seq.0 == 0,
     {
         let rx_cap_log2 =
             mem::size_of::<usize>() * 8 - self.rx_buffer.capacity().leading_zeros() as usize;
@@ -1490,8 +1603,8 @@ impl<'a> Socket<'a> {
     pub fn listen<T>(&mut self, local_endpoint: T) -> Result<(), ListenError>
     where
         T: Into<IpListenEndpoint>,
-        requires old(self).wf(), call_requires(T::into, (local_endpoint,)), // [N2]
-        ensures self.wf(),
+        requires old(self).wf(), call_requires(T::into, (local_endpoint,)), old(self).coupled(), // [N2], [N3]
+        ensures self.wf(), self.coupled(),
     {
         let local_endpoint = local_endpoint.into();
         if local_endpoint.port == 0 {
@@ -1518,6 +1631,8 @@ impl<'a> Socket<'a> {
         self.listen_endpoint = local_endpoint;
         self.tuple = None;
         self.set_state(State::Listen);
+        proof { old(self).lemma_open_recs(Step::Listen, Open::Listen); }
+        self.log_steps(Ghost(old(self).open_recs(Step::Listen, Open::Listen))); // [N3] ⇒ (Abort,) Listen
         Ok(())
     }
 
@@ -1569,9 +1684,9 @@ impl<'a> Socket<'a> {
     where
         T: Into<IpEndpoint>,
         U: Into<IpListenEndpoint>,
-        requires old(self).wf(), ctx_ok(old(cx)), // [N2]
+        requires old(self).wf(), ctx_ok(old(cx)), old(self).coupled(), // [N2], [N3]
             call_requires(T::into, (remote_endpoint,)), call_requires(U::into, (local_endpoint,)),
-        ensures self.wf(), ctx_ok(cx),
+        ensures self.wf(), ctx_ok(cx), self.coupled(),
     {
         let remote_endpoint: IpEndpoint = remote_endpoint.into();
         let local_endpoint: IpListenEndpoint = local_endpoint.into();
@@ -1616,6 +1731,9 @@ impl<'a> Socket<'a> {
         let seq = Self::random_seq_no(cx);
         self.local_seq_no = seq;
         self.remote_last_seq = seq;
+        self.gh.iss = Ghost(seq.0 as int); // [N3] the ISS is the spec's offset 0
+        proof { old(self).lemma_open_recs(Step::Connect, Open::Active); crate::protocol::Tcp::view::lemma_wrapm_id(seq.0 as int); }
+        self.log_steps(Ghost(old(self).open_recs(Step::Connect, Open::Active))); // [N3] ⇒ (Abort,) Connect
         Ok(())
     }
 
@@ -1639,19 +1757,19 @@ impl<'a> Socket<'a> {
     /// connection; only the remote end can close it. If you no longer wish to receive any
     /// data and would like to reuse the socket right away, use [abort](#method.abort).
     pub fn close(&mut self)
-        requires old(self).wf(), // [N2]
-        ensures self.wf(),
+        requires old(self).wf(), old(self).coupled(), // [N2], [N3]
+        ensures self.wf(), self.coupled(),
     {
         match self.state {
             // In the LISTEN state there is no established connection.
-            State::Listen => self.set_state(State::Closed),
+            State::Listen => { self.set_state(State::Closed); self.log_step(Ghost(old(self).abort_rec())); } // [N3] ⇒ Abort
             // In the SYN-SENT state the remote endpoint is not yet synchronized and, upon
             // receiving an RST, will abort the connection.
-            State::SynSent => self.set_state(State::Closed),
+            State::SynSent => { self.set_state(State::Closed); self.log_step(Ghost(old(self).abort_rec())); } // [N3] ⇒ Abort
             // In the SYN-RECEIVED, ESTABLISHED and CLOSE-WAIT states the transmit half
             // of the connection is open, and needs to be explicitly closed with a FIN.
-            State::SynReceived | State::Established => self.set_state(State::FinWait1),
-            State::CloseWait => self.set_state(State::LastAck),
+            State::SynReceived | State::Established => { self.set_state(State::FinWait1); self.log_step(Ghost(old(self).close_rec())); } // [N3] ⇒ Close
+            State::CloseWait => { self.set_state(State::LastAck); self.log_step(Ghost(old(self).close_rec())); } // [N3] ⇒ Close
             // In the FIN-WAIT-1, FIN-WAIT-2, CLOSING, LAST-ACK, TIME-WAIT and CLOSED states,
             // the transmit half of the connection is already closed, and no further
             // action is needed.
@@ -1672,10 +1790,11 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket may be in any state and is moved to
     /// the `CLOSED` state.
     pub fn abort(&mut self)
-        requires old(self).wf(), // [N2]
-        ensures self.wf(),
+        requires old(self).wf(), old(self).coupled(), // [N2], [N3]
+        ensures self.wf(), self.coupled(),
     {
         self.set_state(State::Closed);
+        self.log_step(Ghost(old(self).abort_rec())); // [N3] ⇒ Abort
     }
 
     /// Return whether the socket is passively listening for incoming connections.
@@ -1698,7 +1817,9 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must not be in the `CLOSED`
     /// or `TIME-WAIT` states.
     #[inline]
-    pub fn is_open(&self) -> bool {
+    pub fn is_open(&self) -> (r: bool)
+        ensures r == !(self.spec_state() == State::Closed || self.spec_state() == State::TimeWait), // [N3]
+    {
         match self.state {
             State::Closed => false,
             State::TimeWait => false,
@@ -2079,6 +2200,7 @@ impl<'a> Socket<'a> {
             self.nagle == old(self).nagle,
             self.congestion_controller == old(self).congestion_controller,
             self.tsval_generator == old(self).tsval_generator,
+            self.gh == old(self).gh, // [N3]
     {
         if self.state != state {
             tcp_trace!("state={}=>{}", self.state, state);

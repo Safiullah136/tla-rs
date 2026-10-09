@@ -481,6 +481,30 @@ This part is contracts and proofs (`coupling.md` §7.1), plus one transformation
 
 The result: 384 items verified, 0 errors.
 
+## 5.16 Ledger, N3-4 part 1 (2026-10-09): `Assembler::add` split (NT7); the first application calls
+
+**`Assembler::add` (NT7).** N2 verified `add` at `rlimit(100)`. In N3, adding one unrelated lemma to
+the module pushed it over that limit: the proof sat on the edge. Hiding the coverage definitions did
+not help. So `add` is split at its own top-level statement boundaries, by the same rule as `process`
+and `dispatch`:
+- `add_find`: the loop that finds the contig the range starts in, with the append past all data. It
+  verifies at the default rlimit.
+- `add_at`: the insertion into a hole, or the merge. It passes at 60 and carries `rlimit(100)` for
+  margin.
+
+The statements are the original ones. The two early returns inside the loop become `return Err(..)`.
+`add` itself is three statements and verifies at the default.
+
+**Application calls.** `abort`, `close`, `listen` and `connect` keep `coupled()` and close their
+spec actions (`coupling.md` §1.2):
+- leaving TIME-WAIT for a new open is `Abort` first;
+- `close` in LISTEN or SYN-SENT is `Abort`.
+
+They use two ghost-only helpers, `log_step` and `log_steps`, which compile to nothing.
+`Socket::is_open` gains a contract.
+
+The result: 426 items verified (port and TCP spec), 0 errors.
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:

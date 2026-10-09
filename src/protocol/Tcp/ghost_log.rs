@@ -68,4 +68,33 @@ pub proof fn lemma_push(c: Config, log: Seq<Rec>, r: Rec)
     }
 }
 
+/// `rs` is a run of steps from `s` at time `t0` or later.
+pub open spec fn chain_ok(c: Config, s: Endpoint, t0: nat, rs: Seq<Rec>) -> bool
+    decreases rs.len(),
+{
+    if rs.len() == 0 { true } else {
+        &&& t0 <= rs[0].now
+        &&& endpoint_step(c, rs[0].now, s, rs[0].post, rs[0].recv, rs[0].sent, rs[0].step)
+        &&& chain_ok(c, rs[0].post, rs[0].now, rs.drop_first())
+    }
+}
+
+/// Closing a run of segments: the log grows by `rs`.
+pub proof fn lemma_push_chain(c: Config, log: Seq<Rec>, rs: Seq<Rec>)
+    requires log_inv(c, log), chain_ok(c, replay(log), last_now(log), rs),
+    ensures log_inv(c, log + rs), replay(log + rs) == (if rs.len() == 0 { replay(log) } else { rs.last().post }),
+        rs.len() > 0 ==> last_now(log + rs) == rs.last().now, rs.len() == 0 ==> log + rs == log,
+    decreases rs.len(),
+{
+    if rs.len() == 0 {
+        assert(log + rs =~= log);
+    } else {
+        lemma_push(c, log, rs[0]);
+        let l1 = log.push(rs[0]);
+        lemma_push_chain(c, l1, rs.drop_first());
+        assert(l1 + rs.drop_first() =~= log + rs);
+        if rs.len() > 1 { assert(rs.drop_first().last() == rs.last()); }
+    }
+}
+
 } // verus!

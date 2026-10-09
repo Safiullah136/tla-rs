@@ -214,6 +214,14 @@ impl Assembler {
         &&& forall|k: int| 0 <= k ==> (self.spec_has(k) == (old.spec_has(k + n) || offset <= k + n < offset + size))
     }
 
+    /// [N3] Data sits below the extent.
+    pub proof fn lemma_has_below_extent(&self, k: int)
+        requires self.wf(), self.spec_has(k),
+        ensures 0 <= k < self.spec_extent(),
+    {
+        reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5);
+    }
+
     /// [N2] Contigs only add to the offset.
     pub proof fn lemma_start_mono(&self, a: int, b: int)
         requires 0 <= a <= b,
@@ -607,14 +615,47 @@ impl Assembler {
 
     /// Add a new contiguous range to the assembler,
     /// or return `Err(TooManyHolesError)` if too many discontinuities are already recorded.
-    #[verifier::deprecated_postcondition_mut_ref_style(false)]
-    #[verifier::rlimit(100)] // [N2] three paths, each closed by a lemma
+    // [port, NT7] `add` is split at its own top-level statement boundaries into two private helpers:
+    // `add_find` (the loop that finds the contig the range starts in, with the append) and `add_at`
+    // (the insertion into a hole, or the merge). No statement changed; an early `return r` in the
+    // first is `return Err(r)`, which `add` returns. As one body the proof did not stay below the
+    // rlimit (port-audit.md §5.16).
     pub fn add(&mut self, mut offset: usize, size: usize) -> (r: Result<(), TooManyHolesError>)
         requires old(self).wf(), offset + size <= isize::MAX, // [N2]
         ensures // [N2] on success `[offset, offset + size)` is added; on failure nothing changes
-            r is Err ==> *final(self) == *old(self),
-            r is Ok ==> final(self).wf() && final(self).spec_added(old(self), 0, offset as int, size as int)
-                && final(self).spec_extent() == (if size == 0 || old(self).spec_extent() >= offset + size { old(self).spec_extent() } else { offset + size }),
+            r is Err ==> *self == *old(self),
+            r is Ok ==> self.wf() && self.spec_added(old(self), 0, offset as int, size as int)
+                && self.spec_extent() == (if size == 0 || old(self).spec_extent() >= offset + size { old(self).spec_extent() } else { offset + size }),
+    {
+        if size == 0 {
+            return Ok(());
+        }
+
+        let (i, offset) = match self.add_find(offset, size) { // [port, NT7]
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        self.add_at(i, offset, size) // [port, NT7]
+    }
+
+    /// [port, NT7] `add`, part 1: find the contig the range starts in (appending it after the last
+    /// one, if it starts past all data).
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn add_find(&mut self, mut offset: usize, size: usize) -> (r: Result<(usize, usize), Result<(), TooManyHolesError>>)
+        requires old(self).wf(), offset + size <= isize::MAX, size > 0, // [N2]
+        ensures
+            match r {
+                Err(Err(_)) => *final(self) == *old(self),
+                Err(Ok(())) => final(self).wf() && final(self).spec_added(old(self), 0, offset as int, size as int)
+                    && final(self).spec_extent() == offset + size && old(self).spec_extent() < offset + size,
+                Ok((i, off)) => {
+                    &&& *final(self) == *old(self) && i < ASSEMBLER_MAX_SEGMENT_COUNT && old(self).contigs[i as int].data_size != 0
+                    &&& off == offset - old(self).spec_start(i as int)
+                    &&& off <= old(self).contigs[i as int].hole_size + old(self).contigs[i as int].data_size
+                    &&& (i > 0 ==> off > 0)
+                    &&& forall|x: int| 0 <= x < i ==> #[trigger] old(self).contigs[x].data_size != 0
+                },
+            },
     {
         let ghost o = *self; // [N2] the assembler on entry, and the range's absolute offset
         let ghost offset0 = offset as int;
@@ -622,9 +663,6 @@ impl Assembler {
             assert forall|z: int| 0 <= z <= ASSEMBLER_MAX_SEGMENT_COUNT implies 0 <= #[trigger] o.spec_start(z) <= o.spec_start(ASSEMBLER_MAX_SEGMENT_COUNT as int) by {
                 o.lemma_start_mono(0, z); o.lemma_start_mono(z, ASSEMBLER_MAX_SEGMENT_COUNT as int);
             }
-        }
-        if size == 0 {
-            return Ok(());
         }
 
         let mut i = 0;
@@ -645,7 +683,7 @@ impl Assembler {
         {
             if i == self.contigs.len() {
                 // The new range is after all the previous ranges, but there/s no space to add it.
-                return Err(TooManyHolesError);
+                return Err(Err(TooManyHolesError)); // [port, NT7]
             }
             proof { assert(o.spec_start(i as int + 1) <= o.spec_start(ASSEMBLER_MAX_SEGMENT_COUNT as int)); } // [N2]
             let contig = &mut self.contigs[i];
@@ -653,7 +691,7 @@ impl Assembler {
                 // The new range is after all the previous ranges. Add it.
                 *contig = Contig::hole_and_data(offset, size);
                 proof { Self::lemma_append(o, *self, i as int, offset as int, size as int); } // [N2]
-                return Ok(());
+                return Err(Ok(())); // [port, NT7]
             }
             if offset <= contig.total_size() {
                 proof { assert(self.contigs =~= o.contigs); } // [N2] the contig was only read
@@ -662,6 +700,37 @@ impl Assembler {
             offset -= contig.total_size();
             proof { assert(self.contigs =~= o.contigs); } // [N2]
             i += 1;
+        }
+
+        Ok((i, offset)) // [port, NT7]
+    }
+
+    /// [port, NT7] `add`, part 2: the range starts in contig `i`, at `offset` past its start: insert
+    /// it into the hole, or merge it with the data and what it reaches.
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::rlimit(100)] // [N2] passes at 60; the margin keeps it off the edge
+    fn add_at(&mut self, i: usize, offset: usize, size: usize) -> (r: Result<(), TooManyHolesError>)
+        requires old(self).wf(), i < ASSEMBLER_MAX_SEGMENT_COUNT, size > 0, old(self).contigs[i as int].data_size != 0, // [N2]
+            offset <= old(self).contigs[i as int].hole_size + old(self).contigs[i as int].data_size,
+            i > 0 ==> offset > 0, forall|x: int| 0 <= x < i ==> #[trigger] old(self).contigs[x].data_size != 0,
+            old(self).spec_start(i as int) + offset + size <= isize::MAX,
+        ensures
+            r is Err ==> *final(self) == *old(self),
+            r is Ok ==> {
+                let a = old(self).spec_start(i as int) + offset;
+                &&& final(self).wf() && final(self).spec_added(old(self), 0, a, size as int)
+                &&& final(self).spec_extent() == (if old(self).spec_extent() >= a + size { old(self).spec_extent() } else { a + size })
+            },
+    {
+        hide(Assembler::has_upto); // [N2] the coverage is the lemmas' business, not this body's
+        hide(Assembler::spec_has);
+        let ghost o = *self; // [N2]
+        let ghost offset0 = o.spec_start(i as int) + offset;
+        proof {
+            o.lemma_start_mono(i as int + 1, ASSEMBLER_MAX_SEGMENT_COUNT as int);
+            assert forall|z: int| 0 <= z <= ASSEMBLER_MAX_SEGMENT_COUNT implies 0 <= #[trigger] o.spec_start(z) <= o.spec_start(ASSEMBLER_MAX_SEGMENT_COUNT as int) by {
+                o.lemma_start_mono(0, z); o.lemma_start_mono(z, ASSEMBLER_MAX_SEGMENT_COUNT as int);
+            }
         }
 
         let contig = &mut self.contigs[i];
