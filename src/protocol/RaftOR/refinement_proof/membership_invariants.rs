@@ -85,8 +85,10 @@ verus! {
             is_conf_entry(log, j1) && is_conf_entry(log, j2) && j1 < j2 ==> commit_index >= j1
     }
 
+    /// [S9] At commit only: an eager node learns no commit from an append (EagerCommitted
+    /// states the cluster's version).
     pub open spec fn ConfCommitted(ds: RaftDistributedState) -> bool {
-        forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==>
+        !conf_eager_of(ds) ==> forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==>
             conf_committed_log(ds.server_states[i].log, ds.server_states[i].commit_index)
     }
 
@@ -352,7 +354,7 @@ verus! {
     /// the sender's term log (the sender's ConfCommitted, sent along: an append
     /// with an entry carries the sender's commit index itself).
     pub open spec fn AppendConfCommitted(ds: RaftDistributedState) -> bool {
-        forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
+        !conf_eager_of(ds) ==> forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
             ds.network.contains(p)
             && p.msg is AppendEntries
             && p.msg->AppendEntries_has_entry
@@ -627,7 +629,21 @@ verus! {
                                     ds.term_config[t], ds.term_outgoing[t])))
                     }
                 })
+            &&& EagerCommitted(ds)
         }
+    }
+
+    /// [S9, eager] Every configuration entry but the last of a term log, or of a leader's log, was
+    /// committed by a term at or below that term (the cluster's knowledge; an eager node's own commit
+    /// index may lag it, ConfCommitted holds at commit only).
+    #[verifier::opaque]
+    pub open spec fn EagerCommitted(ds: RaftDistributedState) -> bool {
+        &&& (forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>
+                conf_committed_by(ds, t, ds.term_log[t]))
+        &&& (forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==> {
+                let s = ds.server_states[i];
+                s.role is Leader && ds.term_log.dom().contains(s.current_term) ==> conf_committed_by(ds, s.current_term, s.log)
+            })
     }
 
     /// The eager certificate of the configuration entry `j` of term_log[t]: the step at
@@ -832,15 +848,15 @@ verus! {
         }
     }
 
-    /// The same for the (term, index)-keyed map.
+    /// The same for the (term, index)-keyed map ([S9] the entries at or above the certificate's own).
     pub proof fn lemma_add_term_conf_certs(m: Map<(int, int), LConfCert>, log: Seq<LLogEntry>, lo: int, hi: int, cert: LConfCert)
         requires 0 <= lo <= hi <= log.len(),
         ensures
             forall |t: int, j: int| #![trigger add_term_conf_certs(m, log, lo, hi, cert).dom().contains((t, j))]
                 add_term_conf_certs(m, log, lo, hi, cert).dom().contains((t, j))
-                <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi && is_conf_entry(log, j))),
+                <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi && is_conf_entry(log, j) && j >= cert.conf_index)),
             forall |j: int| #![trigger add_term_conf_certs(m, log, lo, hi, cert)[(cert.term, j)]]
-                lo < j <= hi && is_conf_entry(log, j) ==> add_term_conf_certs(m, log, lo, hi, cert)[(cert.term, j)] == cert,
+                lo < j <= hi && is_conf_entry(log, j) && j >= cert.conf_index ==> add_term_conf_certs(m, log, lo, hi, cert)[(cert.term, j)] == cert,
             forall |t: int, j: int| #![trigger add_term_conf_certs(m, log, lo, hi, cert)[(t, j)]]
                 m.dom().contains((t, j)) && !(t == cert.term && lo < j <= hi) ==> add_term_conf_certs(m, log, lo, hi, cert)[(t, j)] == m[(t, j)],
         decreases hi - lo,
@@ -849,15 +865,15 @@ verus! {
             lemma_add_term_conf_certs(m, log, lo, hi - 1, cert);
             let m2 = add_term_conf_certs(m, log, lo, hi - 1, cert);
             let r = add_term_conf_certs(m, log, lo, hi, cert);
-            if 0 < hi <= log.len() && !(log[hi - 1].change is NoChange) {
+            if 0 < hi <= log.len() && !(log[hi - 1].change is NoChange) && hi >= cert.conf_index {
                 assert(r == m2.insert((cert.term, hi), cert));
                 assert(is_conf_entry(log, hi));
                 assert forall |t: int, j: int| #![trigger r.dom().contains((t, j))]
-                    r.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi && is_conf_entry(log, j))) by {
+                    r.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi && is_conf_entry(log, j) && j >= cert.conf_index)) by {
                     assert(r.dom().contains((t, j)) <==> ((t, j) == (cert.term, hi) || m2.dom().contains((t, j))));
-                    assert(m2.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi - 1 && is_conf_entry(log, j))));
+                    assert(m2.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi - 1 && is_conf_entry(log, j) && j >= cert.conf_index)));
                 }
-                assert forall |j: int| #![trigger r[(cert.term, j)]] lo < j <= hi && is_conf_entry(log, j) implies r[(cert.term, j)] == cert by {
+                assert forall |j: int| #![trigger r[(cert.term, j)]] lo < j <= hi && is_conf_entry(log, j) && j >= cert.conf_index implies r[(cert.term, j)] == cert by {
                     if j != hi { assert(r[(cert.term, j)] == m2[(cert.term, j)]); assert(m2[(cert.term, j)] == cert); }
                 }
                 assert forall |t: int, j: int| #![trigger r[(t, j)]] m.dom().contains((t, j)) && !(t == cert.term && lo < j <= hi) implies r[(t, j)] == m[(t, j)] by {
@@ -866,10 +882,10 @@ verus! {
                 }
             } else {
                 assert(r == m2);
-                assert(!is_conf_entry(log, hi));
+                assert(!(is_conf_entry(log, hi) && hi >= cert.conf_index));
                 assert forall |t: int, j: int| #![trigger r.dom().contains((t, j))]
-                    r.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi && is_conf_entry(log, j))) by {
-                    assert(m2.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi - 1 && is_conf_entry(log, j))));
+                    r.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi && is_conf_entry(log, j) && j >= cert.conf_index)) by {
+                    assert(m2.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi - 1 && is_conf_entry(log, j) && j >= cert.conf_index)));
                 }
             }
         }

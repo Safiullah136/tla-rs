@@ -1186,6 +1186,8 @@ verus! {
                 &&& ds.commit_log[commit - 1].term == commit_term
                 &&& s.log[commit - 1].term == commit_term
                 &&& ds_.commit_log == ds.commit_log
+                &&& (s.role is Leader ==> commit_term < s.current_term)   // [S10]
+                &&& commit <= s.log.len()
             }),
     {
         let s = st_s(ds, st);
@@ -1202,6 +1204,8 @@ verus! {
         assert(ds.commit_log[commit - 1].term == commit_term);
         assert(s.log[commit - 1].term == commit_term);
         assert(ds_.commit_log == ds.commit_log);
+        assert(s.role is Leader ==> commit_term < s.current_term);
+        assert(commit <= s.log.len());
     }
 
     proof fn lemma_scp_commit_by_vote(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
@@ -1218,12 +1222,42 @@ verus! {
     {
         lemma_commit_by_vote_facts(ds, ds_, st);
         let s = st_s(ds, st);
-        let s_ = ds_.server_states[st.server_id];
-        let sid = st.server_id;
+        assert(ds.server_states[st.server_id] == s);
+        assert(forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>
+            ds_.term_log.dom().contains(t) && ds_.term_commit[t] >= ds.term_commit[t]);
+        lemma_scp_commit_by_vote_core(ds, ds_, st.server_id, st.kind->LearnCommit_term, st.kind->LearnCommit_commit, st.kind->LearnCommit_commit_term);
+    }
+
+    /// [S9] The previous lemma's argument without the step (split out for the rolling release's limit).
+    #[verifier::spinoff_prover]
+    proof fn lemma_scp_commit_by_vote_core(ds: RaftDistributedState, ds_: RaftDistributedState, sid: int, term: int, commit: int, commit_term: int)
+        requires
+            ServerLogsFromLeaders(ds),
+            CommitInfoOk(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeadersOwnTermLogs(ds),
+            0 <= sid < ds.num_servers,
+            ({
+                let s = ds.server_states[sid];
+                let s_ = ds_.server_states[sid];
+                &&& s_.log == s.log && s_.commit_index == commit && s_.current_term == s.current_term
+                &&& commit_info_ok(ds, term, commit, commit_term)
+                &&& term <= s.current_term
+                &&& commit > 0
+                &&& ds.commit_log[commit - 1].term == commit_term
+                &&& s.log[commit - 1].term == commit_term
+                &&& ds_.commit_log == ds.commit_log
+                &&& (s.role is Leader ==> commit_term < s.current_term)   // [S10]
+                &&& commit <= s.log.len()
+            }),
+            forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>
+                ds_.term_log.dom().contains(t) && ds_.term_commit[t] >= ds.term_commit[t],
+        ensures scp_goal(ds_, sid),
+    {
+        let s = ds.server_states[sid];
+        let s_ = ds_.server_states[sid];
         let cl = ds.commit_log;
-        let term = st.kind->LearnCommit_term;
-        let commit = st.kind->LearnCommit_commit;
-        let commit_term = st.kind->LearnCommit_commit_term;
         assert(log_from_leaders(ds, cl));
         if s.role is Leader {
             // [S10] a leader learns a position of an earlier term: within its published prefix (its tail is its own term's)

@@ -654,6 +654,7 @@ verus! {
     /// are legal.
     pub proof fn lemma_ext_eager_ok(ds: RaftDistributedState, t0: int, log: Seq<LLogEntry>)
         requires EagerOk(ds), ext_pre(ds, t0, log), conf_eager_of(ds) ==> own_entries_ok(ds, log, t0),
+            conf_eager_of(ds) ==> conf_committed_by(ds, t0, log),   // [S9]
         ensures EagerOk(ext_state(ds, t0, log)),
     {
         let dsE = ext_state(ds, t0, log);
@@ -662,6 +663,27 @@ verus! {
         lemma_ext_grow(ds, t0, log);
         if conf_eager_of(ds) {
             assert(conf_eager_of(dsE));
+            // [S9] the committed parents
+            assert(EagerCommitted(dsE)) by {
+                reveal(EagerCommitted);
+                assert forall |t: int| #![trigger dsE.term_log.dom().contains(t)] dsE.term_log.dom().contains(t) implies
+                    conf_committed_by(dsE, t, dsE.term_log[t]) by {
+                    assert(ds.term_log.dom().contains(t));
+                    if t == t0 { lemma_conf_committed_by_grow(ds, dsE, t0, log); }
+                    else { lemma_conf_committed_by_grow(ds, dsE, t, ds.term_log[t]); }
+                }
+                assert forall |i: int| #![trigger dsE.server_states[i]] 0 <= i < dsE.num_servers implies {
+                    let s = dsE.server_states[i];
+                    s.role is Leader && dsE.term_log.dom().contains(s.current_term) ==> conf_committed_by(dsE, s.current_term, s.log)
+                } by {
+                    let s = ds.server_states[i];
+                    assert(dsE.server_states[i] == s);
+                    if s.role is Leader && dsE.term_log.dom().contains(s.current_term) {
+                        assert(ds.term_log.dom().contains(s.current_term));
+                        lemma_conf_committed_by_grow(ds, dsE, s.current_term, s.log);
+                    }
+                }
+            }
             assert forall |t: int| #![trigger dsE.term_log.dom().contains(t)] dsE.term_log.dom().contains(t) implies
                 own_entries_ok(dsE, dsE.term_log[t], t)
                 && (dsE.term_barrier.dom().contains(t) <==> dsE.term_commit[t] > 0)
@@ -738,6 +760,7 @@ verus! {
         requires
             transfer_inv_e(ds), ResponsesAgree(ds), ext_pre(ds, t0, log),
             own_entries_ok(ds, log, t0), conf_entries_in_universe(log, ds.num_servers),
+            conf_committed_by(ds, t0, log),   // [S9]
         ensures transfer_inv_e(ext_state(ds, t0, log)),
     {
         reveal(crate::protocol::RaftOR::refinement_proof::commit_transfer_eager::transfer_inv_e);

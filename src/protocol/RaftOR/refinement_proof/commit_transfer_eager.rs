@@ -947,12 +947,7 @@ verus! {
             assert(ds.server_states[i].log[j].term <= ds.server_states[i].log[k].term);
         }
         lemma_from_leaders_ok(ds, s.log);
-        assert(conf_committed_log(s.log, s.commit_index));
-        assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
-        assert forall |j1: int, j2: int| #![trigger is_conf_entry(s.log, j1), is_conf_entry(s.log, j2)]
-            is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2) && j1 < j2 implies committed_in(ds, s.current_term, s.log, j1) by {
-            assert(s.commit_index >= j1);
-        }
+        crate::protocol::RaftOR::refinement_proof::election_eager::lemma_server_conf_committed(ds, i);   // [S9]
     }
 
     /// The voter argument for a witness. A candidate's needs the prefix at `u` itself (its

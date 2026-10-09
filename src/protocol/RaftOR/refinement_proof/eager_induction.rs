@@ -15,7 +15,7 @@ use crate::protocol::RaftOR::refinement_proof::log_induction_frame::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_induction::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer_eager::{lemma_agree_conf, lemma_conf_parent_facts, lemma_last_config_whole};
-use crate::protocol::RaftOR::refinement_proof::election_eager::{lemma_leader_event_facts, lemma_election_inv_eager_facts, lemma_election_inv_misc, lemma_ei_terms};
+use crate::protocol::RaftOR::refinement_proof::election_eager::{lemma_leader_event_facts, lemma_election_inv_eager_facts, lemma_election_inv_misc, lemma_ei_terms, lemma_server_conf_committed, lemma_ei_lot};
 use crate::protocol::RaftOR::refinement_proof::eager_records::*;
 use vstd::prelude::*;
 
@@ -93,15 +93,17 @@ verus! {
         assert(conf_srv_ok(cfg0, true, s));
         assert(loaded(s));
         lemma_quorum_of_votes(s.votes_granted, s.config, s.outgoing);
-        // the configuration entries but the last were committed by earlier terms
-        assert(conf_committed_log(s.log, s.commit_index));
-        assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
+        // the configuration entries but the last were committed by earlier terms (EagerCommitted)
+        assert(ds.server_states[sid] == s);
+        lemma_server_conf_committed(ds, sid);
         assert forall |j1: int, j2: int| #![trigger is_conf_entry(s.log, j1), is_conf_entry(s.log, j2)]
             is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2) && j1 < j2 implies committed_in(ds, t - 1, s.log, j1) by {
-            assert(s.commit_index >= j1);
-            let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
-                ds.term_log.dom().contains(tc) && tc <= s.current_term && s.commit_index <= ds.term_commit[tc];
-            assert(tc != t);
+            assert(committed_in(ds, t, s.log, j1));
+            if j1 > 0 {
+                let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+                    ds.term_log.dom().contains(tc) && tc <= t && j1 <= ds.term_commit[tc];
+                assert(tc != t);
+            }
         }
         lemma_conf_committed_by_grow(ds, ds_, t - 1, s.log);
         assert(ds_.term_log[t] == s.log);
@@ -385,6 +387,7 @@ verus! {
             election_inv(ds), conf_eager_of(ds),
             st_s(ds, st).commit_index < j <= ds_.server_states[st.server_id].commit_index,
             is_conf_entry(ds_.server_states[st.server_id].log, j),
+            j >= st_s(ds, st).conf_index || j > ds.commit_log.len(),
         ensures last_conf_index(st_s(ds, st).log) == j, st_s(ds, st).conf_index == j,
             ds_.server_states[st.server_id].log == st_s(ds, st).log,
     {
@@ -393,11 +396,80 @@ verus! {
         assert(ds.server_states[sid] == s);
         lemma_leader_event_facts(ds, sid);
         lemma_election_inv_eager_facts(ds);
-        assert(conf_committed_log(s.log, s.commit_index));
         assert(ds_.server_states[sid].log == s.log);
         lemma_last_conf_index_facts(s.log);
         let lk = last_conf_index(s.log);
-        if lk > j { assert(is_conf_entry(s.log, lk)); assert(s.commit_index >= j); }
+        if lk > j {
+            // an earlier entry was committed by the cluster (EagerCommitted), so lies within commit_log
+            assert(is_conf_entry(s.log, lk));
+            assert(committed_in(ds, s.current_term, s.log, j));
+        }
+    }
+
+    /// [S9] A configuration entry below the leader's own one that its commit step passes was
+    /// committed by an earlier term already (EagerCommitted), which certified it.
+    #[verifier::spinoff_prover]
+    pub proof fn lemma_eager_old_certified(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, j: int)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
+            leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
+            election_inv(ds), conf_eager_of(ds), TermConfCertsOk(ds),
+            st_s(ds, st).commit_index < j < st_s(ds, st).conf_index,
+            is_conf_entry(st_s(ds, st).log, j),
+        ensures cert_before(ds_, ds_.server_states[st.server_id].current_term, j),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        let tn = s_.current_term;
+        assert(ds.server_states[sid] == s);
+        lemma_election_inv_misc(ds);
+        lemma_election_inv_eager_facts(ds);
+        lemma_commit_step_facts(ds, ds_, st);
+        lemma_old_committed_by_earlier(ds, sid, j);
+        let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+            ds.term_log.dom().contains(tc) && tc < tn && j <= ds.term_commit[tc] && is_conf_entry(ds.commit_log, j);
+        assert(cert_before(ds, tc, j));
+        reveal(cert_before);
+        let t2 = choose |t2: int| #![trigger ds.term_conf_certs.dom().contains((t2, j))]
+            t2 <= tc && ds.term_conf_certs.dom().contains((t2, j));
+        lemma_add_term_conf_certs(ds.term_conf_certs, s_.log, s.commit_index, s_.commit_index, step_cert(ds, ds_, st));
+        assert(ds_.term_conf_certs.dom().contains((t2, j)));
+    }
+
+    /// [S9] A leader's configuration entry below its active one and above its commit index was
+    /// committed by an earlier term.
+    #[verifier::spinoff_prover]
+    proof fn lemma_old_committed_by_earlier(ds: RaftDistributedState, i: int, j: int)
+        requires
+            election_inv(ds), conf_eager_of(ds),
+            0 <= i < ds.num_servers,
+            ds.server_states[i].role is Leader,
+            ds.server_states[i].commit_index < j < ds.server_states[i].conf_index,
+            is_conf_entry(ds.server_states[i].log, j),
+        ensures exists |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+            ds.term_log.dom().contains(tc) && tc < ds.server_states[i].current_term && j <= ds.term_commit[tc]
+            && is_conf_entry(ds.commit_log, j),
+    {
+        let s = ds.server_states[i];
+        let t = s.current_term;
+        lemma_election_inv_eager_facts(ds);
+        lemma_ei_lot(ds);
+        assert(conf_srv_ok(init_config_of(ds), true, s));
+        assert(ds.term_log.dom().contains(t));
+        reveal(EagerCommitted);
+        assert(conf_committed_by(ds, t, s.log));
+        lemma_last_conf_index_facts(s.log);
+        assert(is_conf_entry(s.log, s.conf_index));
+        assert(committed_in(ds, t, s.log, j));
+        let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+            ds.term_log.dom().contains(tc) && tc <= t && j <= ds.term_commit[tc];
+        // the term's own record is the leader's commit index, below `j`
+        assert(ds.term_commit[t] <= s.commit_index) by {
+            lemma_leader_event_facts(ds, i);
+        }
+        assert(tc != t);
+        assert(is_conf_entry(ds.commit_log, j)) by { assert(ds.commit_log[j - 1] == s.log[j - 1]); }
     }
 
     /// A leader's commit step: its term log after the step is the published prefix past the
@@ -440,6 +512,7 @@ verus! {
             election_inv(ds), conf_eager_of(ds), CommitLogOk(ds_),
             st_s(ds, st).commit_index < j <= ds_.server_states[st.server_id].commit_index,
             is_conf_entry(ds_.server_states[st.server_id].log, j),
+            j >= st_s(ds, st).conf_index || j > ds.commit_log.len(),
         ensures ({
             let s = st_s(ds, st);
             let s_ = ds_.server_states[st.server_id];
@@ -537,6 +610,7 @@ verus! {
             election_inv(ds), conf_eager_of(ds), CommitLogOk(ds_), TermLogsWellFormed(ds_),
             st_s(ds, st).commit_index < j <= ds_.server_states[st.server_id].commit_index,
             is_conf_entry(ds_.server_states[st.server_id].log, j),
+            j >= st_s(ds, st).conf_index || j > ds.commit_log.len(),
         ensures cert_ok_e(ds_, ds_.server_states[st.server_id].current_term, j, step_cert(ds, ds_, st)),
     {
         let s = st_s(ds, st);
@@ -900,6 +974,7 @@ verus! {
         lemma_election_inv_eager_facts(ds);
         assert(conf_eager_of(ds_));
         lemma_eager_leaders(ds, ds_, st);
+        lemma_eager_committed_inductive(ds, ds_, st);   // [S9] the cluster's committed parents
         assert forall |t: int| #![trigger ds_.term_barrier.dom().contains(t)] ds_.term_barrier.dom().contains(t) implies
             ds_.term_log.dom().contains(t) by {
             if ds.term_barrier.dom().contains(t) { assert(ds.term_log.dom().contains(t)); }
@@ -910,6 +985,234 @@ verus! {
             && (ds_.term_barrier.dom().contains(t) ==> barrier_rec(ds_, t)) by {
             lemma_eager_term_log(ds, ds_, st, t);
             lemma_eager_barrier(ds, ds_, st, t);
+        }
+    }
+
+    // ---- EagerCommitted --------------------------------------------------
+
+    /// A prefix keeps the committed parents.
+    pub proof fn lemma_cc_take(ds: RaftDistributedState, t: int, lg: Seq<LLogEntry>, m: int)
+        requires conf_committed_by(ds, t, lg), 0 <= m <= lg.len(),
+        ensures conf_committed_by(ds, t, lg.take(m)),
+    {
+        let lt = lg.take(m);
+        assert forall |j1: int, j2: int| #![trigger is_conf_entry(lt, j1), is_conf_entry(lt, j2)]
+            is_conf_entry(lt, j1) && is_conf_entry(lt, j2) && j1 < j2 implies committed_in(ds, t, lt, j1) by {
+            assert(lt[j1 - 1] == lg[j1 - 1] && lt[j2 - 1] == lg[j2 - 1]);
+            assert(is_conf_entry(lg, j1) && is_conf_entry(lg, j2));
+            assert(committed_in(ds, t, lg, j1));
+            assert forall |k: int| #![trigger lt[k]] 0 <= k < j1 implies lt[k] == ds.commit_log[k] by { assert(lt[k] == lg[k]); }
+        }
+    }
+
+    /// The stepping leader's log after the step.
+    proof fn lemma_eager_committed_stepping(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st), records_grow(ds, ds_),
+            election_inv(ds), conf_eager_of(ds),
+            ds_.server_states[st.server_id].role is Leader,
+        ensures conf_committed_by(ds_, ds_.server_states[st.server_id].current_term, ds_.server_states[st.server_id].log),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        let t = s_.current_term;
+        lemma_leader_frame(ds, ds_, st);
+        assert(ds.server_states[sid] == s);
+        if became_leader(s, s_) {
+            lemma_server_conf_committed(ds, sid);
+            lemma_conf_committed_by_grow(ds, ds_, t, s.log);
+        } else {
+            lemma_eager_committed_leader_step(ds, ds_, st);
+            lemma_conf_committed_by_grow(ds, ds_, t, s_.log);
+        }
+    }
+
+    /// A leader's step: its log as it was, with a command, or with a proposed entry whose parent,
+    /// the active one, is committed.
+    proof fn lemma_eager_committed_leader_step(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            election_inv(ds), conf_eager_of(ds),
+            st_s(ds, st).role is Leader,
+            ds_.server_states[st.server_id].role is Leader,
+            !became_leader(st_s(ds, st), ds_.server_states[st.server_id]),
+        ensures conf_committed_by(ds, st_s(ds, st).current_term, ds_.server_states[st.server_id].log),
+    {
+        let s = st_s(ds, st);
+        let sid = st.server_id;
+        let t = s.current_term;
+        lemma_leader_frame(ds, ds_, st);
+        assert(ds.server_states[sid] == s);
+        lemma_election_inv_eager_facts(ds);
+        lemma_ei_lot(ds);
+        assert(ds.term_log.dom().contains(t));
+        reveal(EagerCommitted);
+        assert(conf_committed_by(ds, t, s.log));
+        if st.kind is ProposeConfChange {
+            lemma_eager_committed_propose(ds, ds_, st);
+        } else {
+            lemma_eager_committed_keep(ds, ds_, st);
+        }
+    }
+
+    /// `committed_in` reads only the first `j` entries.
+    pub proof fn lemma_committed_in_prefix(ds: RaftDistributedState, t: int, a: Seq<LLogEntry>, b: Seq<LLogEntry>, j: int)
+        requires committed_in(ds, t, a, j), prefix_eq(b, a, j),
+        ensures committed_in(ds, t, b, j),
+    {
+        assert forall |k: int| #![trigger b[k]] 0 <= k < j implies b[k] == ds.commit_log[k] by { assert(b[k] == a[k]); }
+    }
+
+    /// The log as it was, a prefix of it (a resume), or with a command pushed.
+    #[verifier::spinoff_prover]
+    proof fn lemma_eager_committed_keep(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            !(st.kind is ProposeConfChange),
+            st_s(ds, st).role is Leader,
+            ds_.server_states[st.server_id].role is Leader,
+            !became_leader(st_s(ds, st), ds_.server_states[st.server_id]),
+            conf_committed_by(ds, st_s(ds, st).current_term, st_s(ds, st).log),
+        ensures conf_committed_by(ds, st_s(ds, st).current_term, ds_.server_states[st.server_id].log),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let t = s.current_term;
+        lemma_leader_frame(ds, ds_, st);
+        if st.kind is Restart {
+            lemma_cc_take(ds, t, s.log, s.durable_len);
+            return;
+        }
+        let n = s.log.len() as int;
+        assert(s_.log == s.log || (st.kind is ClientRequest && s_.log.len() == n + 1 && s_.log[n].change is NoChange));
+        assert forall |j1: int, j2: int| #![trigger is_conf_entry(s_.log, j1), is_conf_entry(s_.log, j2)]
+            is_conf_entry(s_.log, j1) && is_conf_entry(s_.log, j2) && j1 < j2 implies committed_in(ds, t, s_.log, j1) by {
+            assert(j2 <= n);
+            assert(s_.log[j1 - 1] == s.log[j1 - 1] && s_.log[j2 - 1] == s.log[j2 - 1]);
+            assert(is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2));
+            assert(prefix_eq(s_.log, s.log, j1)) by {
+                assert forall |k: int| #![trigger s_.log[k]] 0 <= k < j1 implies s_.log[k] == s.log[k] by {}
+            }
+            lemma_committed_in_prefix(ds, t, s.log, s_.log, j1);
+        }
+    }
+
+    /// A leader whose active entry is committed: every configuration entry of its log is.
+    #[verifier::spinoff_prover]
+    proof fn lemma_all_conf_committed(ds: RaftDistributedState, i: int)
+        requires
+            conf_eager_of(ds), ConfIndexOk(ds), ServerCommitPrefix(ds),
+            0 <= i < ds.num_servers,
+            ds.server_states[i].role is Leader,
+            ds.server_states[i].conf_index <= ds.server_states[i].commit_index,
+            conf_committed_by(ds, ds.server_states[i].current_term, ds.server_states[i].log),
+        ensures forall |j1: int| #![trigger is_conf_entry(ds.server_states[i].log, j1)]
+            is_conf_entry(ds.server_states[i].log, j1) ==> committed_in(ds, ds.server_states[i].current_term, ds.server_states[i].log, j1),
+    {
+        let s = ds.server_states[i];
+        let t = s.current_term;
+        assert(conf_srv_ok(init_config_of(ds), true, s));
+        lemma_last_conf_index_facts(s.log);
+        assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
+        assert forall |j1: int| #![trigger is_conf_entry(s.log, j1)] is_conf_entry(s.log, j1) implies committed_in(ds, t, s.log, j1) by {
+            if j1 < s.conf_index {
+                assert(is_conf_entry(s.log, s.conf_index));
+            } else {
+                assert(j1 <= s.conf_index);
+                if s.commit_index > 0 {
+                    let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+                        ds.term_log.dom().contains(tc) && tc <= s.current_term && s.commit_index <= ds.term_commit[tc];
+                    assert(j1 <= ds.term_commit[tc]);
+                }
+            }
+        }
+    }
+
+    /// A proposed entry: its parent, the active one, is committed.
+    #[verifier::spinoff_prover]
+    proof fn lemma_eager_committed_propose(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            election_inv(ds), conf_eager_of(ds),
+            st.kind is ProposeConfChange,
+            st_s(ds, st).role is Leader,
+            ds.server_states[st.server_id] == st_s(ds, st),
+            conf_committed_by(ds, st_s(ds, st).current_term, st_s(ds, st).log),
+        ensures conf_committed_by(ds, st_s(ds, st).current_term, ds_.server_states[st.server_id].log),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let t = s.current_term;
+        let ch = st.kind->ProposeConfChange_change;
+        assert(LProposeConfChange(s, s_, c, ch, st.sent));
+        lemma_election_inv_eager_facts(ds);
+        lemma_all_conf_committed(ds, st.server_id);
+        let n = s.log.len() as int;
+        assert(s_.log == s.log.push(LLogEntry { term: s.current_term, value: 0int, change: ch }));
+        assert forall |j1: int, j2: int| #![trigger is_conf_entry(s_.log, j1), is_conf_entry(s_.log, j2)]
+            is_conf_entry(s_.log, j1) && is_conf_entry(s_.log, j2) && j1 < j2 implies committed_in(ds, t, s_.log, j1) by {
+            assert(s_.log[j1 - 1] == s.log[j1 - 1]);
+            assert(is_conf_entry(s.log, j1));
+            assert(prefix_eq(s_.log, s.log, j1)) by {
+                assert forall |k: int| #![trigger s_.log[k]] 0 <= k < j1 implies s_.log[k] == s.log[k] by {}
+            }
+            lemma_committed_in_prefix(ds, t, s.log, s_.log, j1);
+        }
+    }
+
+    /// EagerCommitted is inductive.
+    proof fn lemma_eager_committed_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), records_grow(ds, ds_),
+            election_inv(ds), conf_eager_of(ds),
+        ensures EagerCommitted(ds_),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        lemma_election_inv_misc(ds);
+        lemma_election_inv_eager_facts(ds);
+        reveal(EagerCommitted);
+        assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies {
+            let si = ds_.server_states[i];
+            si.role is Leader && ds_.term_log.dom().contains(si.current_term) ==> conf_committed_by(ds_, si.current_term, si.log)
+        } by {
+            let si = ds_.server_states[i];
+            if si.role is Leader && ds_.term_log.dom().contains(si.current_term) {
+                if i == sid {
+                    lemma_eager_committed_stepping(ds, ds_, st);
+                } else {
+                    assert(si == ds.server_states[i]);
+                    assert(ds.term_log.dom().contains(si.current_term));
+                    lemma_conf_committed_by_grow(ds, ds_, si.current_term, si.log);
+                }
+            }
+        }
+        assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies
+            conf_committed_by(ds_, t, ds_.term_log[t]) by {
+            let tl_ = ds_.term_log[t];
+            if !ds.term_log.dom().contains(t) {
+                // a new election: the candidate's log
+                lemma_new_term_is_election(ds, ds_, st, t);
+                assert(tl_ == s.log);
+                assert(ds.server_states[sid] == s && s.role is Candidate) by { lemma_leader_frame(ds, ds_, st); }
+                lemma_server_conf_committed(ds, sid);
+                lemma_conf_committed_by_grow(ds, ds_, t, s.log);
+            } else if tl_ == ds.term_log[t] {
+                lemma_conf_committed_by_grow(ds, ds_, t, tl_);
+            } else if s_.role is Leader && t == s_.current_term && tl_ == s_.log.take(tl_.len() as int) && tl_.len() <= s_.log.len() {
+                // the published prefix of the leader's log
+                lemma_eager_committed_stepping(ds, ds_, st);
+                lemma_cc_take(ds_, t, s_.log, tl_.len() as int);
+            } else {
+                // the leaving leader's whole log
+                assert(!(s_.role is Leader) && tl_ == s.log);
+                assert(s.role is Leader && s.current_term == t);
+                assert(ds.server_states[sid] == s);
+                lemma_conf_committed_by_grow(ds, ds_, t, s.log);
+            }
         }
     }
 

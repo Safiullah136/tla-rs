@@ -547,7 +547,10 @@ verus! {
         // itself (membership safety reads it there); another entry may carry any
         // committed position, like a heartbeat (openraft's streams pair entries
         // with the commit they last saw, which may lag)
-        &&& (has_entry && !(entry_change is NoChange) ==> leader_commit == s.commit_index)
+        // [S9, RaftOR] only at commit: an eager configuration is never applied from the
+        // commit index, and its parent is committed by the cluster, which the proof reads
+        // off the records instead (openraft-spec.md S9 §4e)
+        &&& (has_entry && !(entry_change is NoChange) && !c.conf_eager ==> leader_commit == s.commit_index)
         // [S6, RaftOR] a heartbeat carries any committed position (openraft sends
         // its commit index; raft-rs's min(matched, committed) is a special case):
         // the follower bounds what it commits by its accepted prefix instead
@@ -724,7 +727,7 @@ verus! {
         // one is committed); otherwise the commit only does not move back
         // (openraft commits after the append, in a separate step, and a request's
         // commit may lag the leader's)
-        &&& follower_commit_ok(s, s_.commit_index, ae_leader_commit, commit_reach(ae_has_entry, ae_change, last_new_index), ae_accepted_after(s, ae_term, last_new_index))
+        &&& follower_commit_ok(s, s_.commit_index, ae_leader_commit, commit_reach(c.conf_eager, ae_has_entry, ae_change, last_new_index), ae_accepted_after(s, ae_term, last_new_index))
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: ae_term,
             success: true,
@@ -1030,8 +1033,9 @@ verus! {
 
     /// [S6', RaftOR] The payload end the follower's commit must reach: a
     /// configuration entry's, or nothing (0: the commit only does not move back).
-    pub open spec fn commit_reach(ae_has_entry: bool, ae_change: LConfChange, last_new_index: int) -> int {
-        if ae_has_entry && !(ae_change is NoChange) { last_new_index } else { 0int }
+    /// [S9, RaftOR] Only at commit: an eager follower commits nothing on an append.
+    pub open spec fn commit_reach(eager: bool, ae_has_entry: bool, ae_change: LConfChange, last_new_index: int) -> int {
+        if !eager && ae_has_entry && !(ae_change is NoChange) { last_new_index } else { 0int }
     }
 
     /// [S6, RaftOR] The follower's commit index after an accept whose payload
@@ -1138,7 +1142,7 @@ verus! {
         &&& 0 <= s.durable_len <= s.log.len()
         &&& 0 <= new_commit <= s.commit_index
         &&& new_commit <= s.durable_len
-        &&& superseded_conf_committed(dlog, new_commit) // K13
+        &&& (!c.conf_eager ==> superseded_conf_committed(dlog, new_commit)) // K13; [S9] at commit only (an eager restart takes the last configuration entry of the durable log)
         &&& (resume ==> s.role is Leader && s.sent_len <= s.durable_len && s.commit_index <= s.durable_len
                 && new_commit == s.commit_index)
         &&& s_ == (LState {

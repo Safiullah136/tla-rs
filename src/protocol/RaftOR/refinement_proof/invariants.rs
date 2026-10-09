@@ -1469,6 +1469,7 @@ verus! {
     }
 
     /// Helper: new RequestVote packet satisfies last_log_term < term.
+    #[verifier::spinoff_prover]   // [S9] isolated: the step context grew (eager knowledge rule)
     proof fn lemma_rv_last_log_term_bound_new_packet(
         ds: RaftDistributedState, ds_: RaftDistributedState, p: LRaftPacket
     )

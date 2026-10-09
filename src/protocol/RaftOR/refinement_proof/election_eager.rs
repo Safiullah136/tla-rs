@@ -737,6 +737,57 @@ verus! {
     }
 
     /// A leader's log, in the eager discipline: the facts a commit event reads.
+    /// [S9] A log from leaders whose entries are of terms at most `t`: every configuration entry
+    /// but the last was committed by a term at or below `t` (EagerCommitted on the term logs).
+    pub proof fn lemma_lfl_conf_committed(ds: RaftDistributedState, log: Seq<LLogEntry>, t: int)
+        requires
+            conf_eager_of(ds), EagerOk(ds),
+            log_from_leaders(ds, log),
+            forall |k: int| #![trigger log[k]] 0 <= k < log.len() ==> log[k].term <= t,
+        ensures conf_committed_by(ds, t, log),
+    {
+        reveal(EagerCommitted);
+        assert forall |j1: int, j2: int| #![trigger is_conf_entry(log, j1), is_conf_entry(log, j2)]
+            is_conf_entry(log, j1) && is_conf_entry(log, j2) && j1 < j2 implies committed_in(ds, t, log, j1) by {
+            let tau = log[j2 - 1].term;
+            let tl = ds.term_log[tau];
+            assert(ds.term_log.dom().contains(tau) && tl.len() > j2 - 1 && prefix_eq(log, tl, j2));
+            assert(tl[j1 - 1] == log[j1 - 1] && tl[j2 - 1] == log[j2 - 1]);
+            assert(is_conf_entry(tl, j1) && is_conf_entry(tl, j2));
+            assert(conf_committed_by(ds, tau, tl));
+            assert(committed_in(ds, tau, tl, j1));
+            assert(prefix_eq(log, ds.commit_log, j1)) by {
+                assert forall |k: int| #![trigger log[k]] 0 <= k < j1 implies log[k] == ds.commit_log[k] by {
+                    assert(log[k] == tl[k]);
+                }
+            }
+            if j1 > 0 {
+                let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+                    ds.term_log.dom().contains(tc) && tc <= tau && j1 <= ds.term_commit[tc];
+                assert(tc <= t);
+            }
+        }
+    }
+
+    /// [S9] A server that is not a leader: its log's configuration entries but the last were
+    /// committed by a term at or below its current term.
+    pub proof fn lemma_server_conf_committed(ds: RaftDistributedState, i: int)
+        requires
+            election_inv(ds), conf_eager_of(ds),
+            0 <= i < ds.num_servers,
+            !(ds.server_states[i].role is Leader),
+        ensures conf_committed_by(ds, ds.server_states[i].current_term, ds.server_states[i].log),
+    {
+        reveal(election_inv);
+        let s = ds.server_states[i];
+        assert(visible_log(ds, i) == s.log);
+        assert(log_from_leaders(ds, s.log));
+        assert forall |k: int| #![trigger s.log[k]] 0 <= k < s.log.len() implies s.log[k].term <= s.current_term by {
+            assert(ds.server_states[i].log[k].term <= ds.server_states[i].current_term);
+        }
+        lemma_lfl_conf_committed(ds, s.log, s.current_term);
+    }
+
     pub proof fn lemma_leader_event_facts(ds: RaftDistributedState, i: int)
         requires
             election_inv(ds), conf_eager_of(ds),
@@ -807,12 +858,8 @@ verus! {
         }
         assert(own_entries_ok(ds, s.log, t));
         lemma_entries_ok_mixed(ds, s.log, t);
-        assert(conf_committed_log(s.log, s.commit_index));
-        assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
-        assert forall |j1: int, j2: int| #![trigger is_conf_entry(s.log, j1), is_conf_entry(s.log, j2)]
-            is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2) && j1 < j2 implies committed_in(ds, t, s.log, j1) by {
-            assert(s.commit_index >= j1);
-        }
+        reveal(EagerCommitted);   // [S9] the leader's clause
+        assert(conf_committed_by(ds, t, s.log));
         lemma_last_conf_index_facts(s.log);
         lemma_fold_config_flat(cfg0, s.log, s.conf_index, s.log.len() as int);
         lemma_last_config_whole(cfg0, s.log);
@@ -874,6 +921,7 @@ verus! {
         let dsE = ext_state(ds, t, pub_log);
         lemma_ext_fields(ds, t, pub_log);
         lemma_ext_extend(ds, t, pub_log);
+        crate::protocol::RaftOR::refinement_proof::eager_induction::lemma_cc_take(ds, t, s.log, pub_log.len() as int);   // [S9]
         lemma_ext_transfer_inv_e(ds, t, pub_log);
         lemma_advance_event_e(ds, i, nci, q, pub_log);
         assert forall |u: int| #![trigger ds.term_log.dom().contains(u)]

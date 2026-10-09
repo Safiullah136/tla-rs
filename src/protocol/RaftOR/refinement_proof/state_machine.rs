@@ -121,7 +121,9 @@ verus! {
         }
     }
 
-    /// [A9] The same, keyed by (cert.term, index).
+    /// [A9] The same, keyed by (cert.term, index). [S9] Only the entries at or above the step's
+    /// active one: always so at commit; in the eager discipline an earlier one was committed by an
+    /// earlier term, which certified it (EagerCommitted).
     pub open spec fn add_term_conf_certs(m: Map<(int, int), LConfCert>, log: Seq<LLogEntry>, lo: int, hi: int, cert: LConfCert) -> Map<(int, int), LConfCert>
         decreases hi - lo,
     {
@@ -129,7 +131,7 @@ verus! {
             m
         } else {
             let m2 = add_term_conf_certs(m, log, lo, hi - 1, cert);
-            if 0 < hi <= log.len() && !(log[hi - 1].change is NoChange) { m2.insert((cert.term, hi), cert) } else { m2 }
+            if 0 < hi <= log.len() && !(log[hi - 1].change is NoChange) && hi >= cert.conf_index { m2.insert((cert.term, hi), cert) } else { m2 }
         }
     }
 

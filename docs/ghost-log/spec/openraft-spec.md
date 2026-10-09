@@ -387,6 +387,9 @@ layer (`raft_refinement.rs`) commits the old value, which lies in the narrower r
 **Model checking.** No new choice for the follower; the sender's committed position for a plain entry is a
 bounded choice (at most the commit index), as for a heartbeat.
 
+**Narrowed at O8-3 (S9 §4e).** Both clauses now bind the at-commit discipline only; an eager cluster reads the
+committed parent off the records instead.
+
 ### S3' — a refusal at prev 0, with or without an entry (2026-10-07, O4-4)
 
 **Change.** `LRejectAppendEntries`'s reasons gain `ae_prev_index == 0` (it had `ae_prev_index == 0 && !ae_has_entry`,
@@ -804,6 +807,37 @@ illegal entry can no longer exist in any log, so nothing is ever folded through 
 opaque predicates, and two splits for the resource limit (`lemma_legal_stepping_leader` into the proposal and
 keep cases; `lemma_accepted_install_moved` into the kept and replaced cases), none raised.
 
+#### 4e. Revised at O8-3: the knowledge rule binds the at-commit discipline only (2026-10-09)
+
+S6' kept one clause of raft-rs's commit rule for configuration entries: an append carrying one carries the
+leader's commit index itself, and the follower commits at least to the entry. K13 kept the same knowledge across a
+restart. Both serve `ConfCommitted`: whoever holds two configuration entries has *locally* committed the earlier
+one, which the at-commit discipline needs because it applies a configuration from the commit index.
+
+openraft cannot meet either clause. A replication stream pairs entries with the commit it last saw on a separate
+watch channel, which may lag; the follower commits in a separate step after the append; and a restart takes the
+last two membership entries of the log whatever the saved commit is. So an openraft follower routinely holds a
+membership entry whose parent it has not committed locally.
+
+The eager discipline does not need the local fact: it never applies a configuration from the commit index. What
+its proof reads is the cluster's fact, that the parent was committed by some term (`conf_committed_by`, from the
+records). So:
+- **`LSendAppendEntries`**, **`LFollowerAppendEntries`** (`commit_reach` takes the discipline) and **`LRestart`**
+  (K13) keep the clause only when `!c.conf_eager`. This is a widening: every at-commit instance is unchanged, and
+  an eager step loses a constraint.
+- **`ConfCommitted`** and **`AppendConfCommitted`** hold at commit only. Their inductions return at once in the
+  eager discipline; `ConfLag` is proved there directly (the active entry is the last one of the log).
+- **`EagerCommitted`** (new, opaque, a conjunct of `EagerOk`) states the cluster's version: every configuration
+  entry but the last of a term log, and of a leader's log, was committed by a term at or below that term. A
+  proposal keeps it because the guard asks that the active entry be committed. A follower's log inherits it from
+  the term logs (`lemma_lfl_conf_committed`, over `log_from_leaders`). The four places that read the local fact in
+  eager mode now read this one: the election record, the candidate's and the leader's facts, and the certificate
+  lemma.
+- **Certificates.** A commit step certifies, in its term's record, only the configuration entries at or above its
+  own active one (`add_term_conf_certs`). At commit this is every entry in range, since the active entry is
+  committed. In the eager discipline it is the last one only. An earlier entry the step passes was already
+  committed by an earlier term, which certified it (`lemma_eager_old_certified`).
+
 #### 5. The two implementations as instances
 
 - **raft-rs (O9).** Every entry `eager = false`. `LActivateConf` is then exactly `LApplyConfChange`, the
@@ -839,3 +873,4 @@ keep cases; `lemma_accepted_install_moved` into the kept and replaced cases), no
 | 2026-10-08 | S11 | 530 | 0 | pinned and rolling clean; `lemma_commit_log_ok_inductive` isolated with `spinoff_prover` (resource limit), not raised |
 | 2026-10-09 | S9 (O8-1, O8-2: one discipline per cluster, eager records, transfer, election safety, reads) | 674 | 0 | pinned and rolling 0.2026.10.04 clean (0.2026.10.08 fails earlier, on the raft-rs port's shims); no trigger notes; two install lemmas isolated with `spinoff_prover`, the rest split |
 | 2026-10-09 | S9 §4d (O8-3a: `SetConfig` applies unchecked, legality as the invariant `LegalOk`) | 693 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4204); no trigger notes; three lemmas split for the limit (`lemma_legal_stepping_leader`, `lemma_accepted_install_moved`, `lemma_vouched_kept_by_install`), none raised |
+| 2026-10-09 | S9 §4e (O8-3a': the knowledge rule and K13 at commit only, `EagerCommitted`) | 705 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4217); no trigger notes; `lemma_term_records_extend_same_leader` and `lemma_rv_last_log_term_bound_new_packet` isolated with `spinoff_prover`, `lemma_scp_commit_by_vote` split into a step-free core; the new eager lemmas split by case, none raised |

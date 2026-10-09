@@ -46,6 +46,7 @@ verus! {
             assert(ds.server_constants[0].init_config.subset_of(Set::<int>::range(0, ds.num_servers)));
         }
         // [S9] no term log, no leader, an empty commit_log
+        reveal(EagerCommitted);
         reveal(TermLogsLegal);
         reveal(LeadersLegal);
         reveal(CommitLogLegal);
@@ -107,7 +108,7 @@ verus! {
                         && s_.conf_index == restart_conf_index(st_c(ds, st), s.log.take(s.durable_len), nc)
                         && s_.config == prefix_config(st_c(ds, st), s.log.take(s.durable_len).take(s_.conf_index)).0
                         && s_.outgoing == prefix_config(st_c(ds, st), s.log.take(s.durable_len).take(s_.conf_index)).1)
-                &&& conf_committed_log(s_.log, nc)
+                &&& (!st_c(ds, st).conf_eager ==> conf_committed_log(s_.log, nc))   // [S9] K13, at commit
             })
         // [S9] an accept or a refusal may cut the log at or above the commit index, which reverts
         // the active configuration when its entry is cut away
@@ -219,10 +220,12 @@ verus! {
                 // [S8-2] K13 in the proof's terms
                 assert(LRestart(s, s_, c, resume, new_commit, st.sent));
                 let dlog = s.log.take(s.durable_len);
+                if !c.conf_eager {
                 assert(superseded_conf_committed(dlog, new_commit));
                 assert forall |j1: int, j2: int| #![trigger is_conf_entry(dlog, j1), is_conf_entry(dlog, j2)]
                     is_conf_entry(dlog, j1) && is_conf_entry(dlog, j2) && j1 < j2 implies new_commit >= j1 by {
                     assert(conf_entry(dlog, j1) && conf_entry(dlog, j2));
+                }
                 }
             },
         }
@@ -910,6 +913,8 @@ verus! {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
+        if conf_eager_of(ds) { assert(conf_eager_of(ds_)); return; }   // [S9] at commit only
+        assert(!c.conf_eager);
         lemma_conf_change_facts(ds, ds_, st);
         assert(conf_committed_log(s.log, s.commit_index));
         assert(conf_committed_log(s_.log, s_.commit_index)) by {
@@ -1013,6 +1018,8 @@ verus! {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
+        if conf_eager_of(ds) { assert(conf_eager_of(ds_)); return; }   // [S9] at commit only
+        assert(!c.conf_eager);
         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)]
             ds_.network.contains(p)
             && p.msg is AppendEntries
@@ -1104,11 +1111,29 @@ verus! {
 
     proof fn lemma_conf_lag_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires step_facts(ds, ds_, st), ConfLag(ds), ConfCommitted(ds), ConfIndexOk(ds),
+            conf_eager_of(ds) ==> ConfIndexOk(ds_),   // [S9]
         ensures ConfLag(ds_),
     {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
+        if conf_eager_of(ds) {
+            // [S9] the active entry is the last one of the log
+            assert(init_config_of(ds_) == init_config_of(ds) && conf_eager_of(ds_));
+            assert forall |i: int| #![trigger ds_.server_states[i]]
+                0 <= i < ds_.num_servers && !(ds_.server_states[i].role is Follower) implies
+                conf_lag_log(ds_.server_states[i].log, ds_.server_states[i].conf_index) by {
+                let si = ds_.server_states[i];
+                assert(conf_srv_ok(init_config_of(ds_), true, si));
+                lemma_last_conf_index_facts(si.log);
+                assert forall |j1: int, j2: int| #![trigger is_conf_entry(si.log, j1), is_conf_entry(si.log, j2)]
+                    is_conf_entry(si.log, j1) && is_conf_entry(si.log, j2) && j1 < j2 implies si.conf_index >= j1 by {
+                    if j2 > si.conf_index { assert(!is_conf_entry(si.log, j2)); }
+                }
+            }
+            return;
+        }
+        assert(!c.conf_eager);
         lemma_conf_change_facts(ds, ds_, st);
         assert(!(s_.role is Follower) ==> conf_lag_log(s_.log, s_.conf_index)) by {
             if s_.role is Follower {}
@@ -1733,6 +1758,7 @@ verus! {
             st_s(ds, st).commit_index < j <= ds_.server_states[st.server_id].commit_index,
             is_conf_entry(ds_.server_states[st.server_id].log, j),
             conf_eager_of(ds) ==> election_inv(ds) && CommitLogOk(ds_),   // [S9]
+            conf_eager_of(ds) ==> j >= st_s(ds, st).conf_index || j > ds.commit_log.len(),   // [S9] the step's own entry, or one not committed yet
         ensures cert_ok(ds_, ds_.server_states[st.server_id].current_term, j, step_cert(ds, ds_, st)),
     {
         reveal(cert_ok);
@@ -2004,7 +2030,7 @@ verus! {
                 assert(ds_.term_conf_certs[(t, j)] == ct);
                 lemma_cert_ok_persists(ds, ds_, st, t, j, ct);
             } else {
-                assert(t == tn && lo < j <= nci && is_conf_entry(s_.log, j));
+                assert(t == tn && lo < j <= nci && is_conf_entry(s_.log, j) && j >= cert.conf_index);
                 assert(ds_.term_conf_certs[(t, j)] == cert);
                 lemma_new_cert_ok(ds, ds_, st, j);
             }
@@ -2015,6 +2041,7 @@ verus! {
     /// term or an earlier one, after a leader commit.
     proof fn lemma_term_conf_certs_commit_exists(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds),   // [S9]
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
             TermConfCertsOk(ds), ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_), CommitLogOk(ds),
@@ -2038,7 +2065,7 @@ verus! {
     }
 
     /// The facts of a leader commit step the certificate proofs read.
-    proof fn lemma_commit_step_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+    pub proof fn lemma_commit_step_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             ServerCommitPrefix(ds),
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
@@ -2110,6 +2137,7 @@ verus! {
     /// term that made that commit.
     proof fn lemma_term_conf_certs_commit_exists_own(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, j: int)
         requires
+            election_inv(ds),   // [S9]
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
             TermConfCertsOk(ds), ConfIndexOk(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_), CommitLogOk(ds),
@@ -2130,6 +2158,20 @@ verus! {
                 ds.term_log.dom().contains(tc) && tc <= s.current_term && s.commit_index <= ds.term_commit[tc]
         } else { tn };
         assert(ds.term_log.dom().contains(tc) && tc <= tn && s.commit_index <= ds.term_commit[tc]);
+        // [S9] an entry below the step's own one: at commit there is none (the active entry is
+        // committed); eager, it was certified by the earlier term that committed it
+        assert forall |j2: int| #![trigger is_conf_entry(ds_.commit_log, j2)]
+            s.commit_index < j2 <= s_.commit_index && j2 < s.conf_index && is_conf_entry(ds_.commit_log, j2)
+            implies cert_before(ds_, tn, j2) by {
+            assert(ds.server_states[st.server_id] == s);
+            if !conf_eager_of(ds) {
+                assert(conf_srv_ok(init_config_of(ds), false, s));
+            } else {
+                assert(prefix_eq(s_.log, ds_.commit_log, s_.commit_index));
+                assert(s_.log[j2 - 1] == ds_.commit_log[j2 - 1]);
+                crate::protocol::RaftOR::refinement_proof::eager_induction::lemma_eager_old_certified(ds, ds_, st, j2);
+            }
+        }
         lemma_term_conf_certs_exists_own_core(ds, ds_, s.log, tn, s.commit_index, s_.commit_index, step_cert(ds, ds_, st), ds.term_commit[tn], tc, j);
     }
 
@@ -2152,6 +2194,8 @@ verus! {
             ds.term_log.dom().contains(tc), tc <= tn, lo <= ds.term_commit[tc],
             is_conf_entry(ds_.commit_log, j),
             j <= nci,
+            forall |j2: int| #![trigger is_conf_entry(ds_.commit_log, j2)]   // [S9]
+                lo < j2 <= nci && j2 < cert.conf_index && is_conf_entry(ds_.commit_log, j2) ==> cert_before(ds_, tn, j2),
         ensures cert_before(ds_, tn, j),
     {
         lemma_add_term_conf_certs(ds.term_conf_certs, log, lo, nci, cert);
@@ -2165,7 +2209,7 @@ verus! {
                 t2 <= tn && ds.term_conf_certs.dom().contains((t2, j));
             assert(ds_.term_conf_certs.dom().contains((t2, j)));
         } else if j > lo {
-            assert(ds_.term_conf_certs.dom().contains((tn, j)));
+            if j >= cert.conf_index { assert(ds_.term_conf_certs.dom().contains((tn, j))); }
         } else {
             assert(j <= ds.commit_log.len());
             assert(is_conf_entry(ds.commit_log, j)) by { assert(ds_.commit_log[j - 1] == ds.commit_log[j - 1]); }

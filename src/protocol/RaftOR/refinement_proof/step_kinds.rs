@@ -116,7 +116,7 @@ verus! {
                 &&& (read_ctx != 0 ==> read_ctxs(s.pending_reads).contains(read_ctx))
                 &&& leader_commit <= s.commit_index
                 &&& (leader_commit == s.commit_index || 0 <= leader_commit)
-                &&& (has_entry && !(entry_change is NoChange) ==> leader_commit == s.commit_index) // [A9; S6']
+                &&& (has_entry && !(entry_change is NoChange) && !c.conf_eager ==> leader_commit == s.commit_index) // [A9; S6'; S9 at commit]
                 &&& s_.sent_len == sent_after(s, prev + ae_entry_count(has_entry)) // [S8]
                 &&& s_ == (LState { next_index: s_.next_index, sent_len: s_.sent_len, ..s })
                 &&& sent == seq![LRaftMessage::AppendEntries {
