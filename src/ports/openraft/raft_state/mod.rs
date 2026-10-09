@@ -589,6 +589,7 @@ impl RaftState
             forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-6] a new leader's voters match nothing
             self.log_ids.last_spec() is Some ==> crate::ports::openraft::coupling::read::noop_new(*self, r.noop_log_id),   // [O4-7] the blank entry
             r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7] the read clock counts the same voters
+            crate::ports::openraft::coupling::member::mem_same(*r.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(*self)),   // [O8-3c] the leader counts the effective membership
             forall|q: InstantOf, x: u64| #[trigger] r.clock_progress.at_least(Some(q)).contains(x) ==> x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id),   // [O4-7] a new clock: only the leader own
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }

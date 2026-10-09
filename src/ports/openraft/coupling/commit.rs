@@ -81,7 +81,8 @@ impl Engine {
         requires
             self.leader is Some,
             self.leader.unwrap().progress.inv(),
-            qs_static(self.leader.unwrap().progress.quorum_set, self.state.universe()),
+            crate::ports::openraft::coupling::member::mem_wf(self.state.universe(), crate::ports::openraft::coupling::member::qs_mem(self.leader.unwrap().progress.quorum_set)),   // [O8-3c] a membership (was static voters)
+            self.state.universe().finite(),
             self.state.universe().contains(self.config.id),
             forall|j: int| 0 <= j < self.leader.unwrap().progress.voter_count ==> (#[trigger] self.leader.unwrap().progress.entries@[j]).matching is None,
         ensures
@@ -101,11 +102,8 @@ impl Engine {
                     }
                 }
             }
-            let i = choose|i: int| 0 <= i < (*vp.quorum_set).configs.len() && (#[trigger] (*vp.quorum_set).configs[i])@ == u;
-            assert(u.len() > 0) by { vstd::set_lib::lemma_set_empty_equivalency_len(u); }
-            assert(!(*vp.quorum_set).configs[i].is_quorum_spec(Set::<u64>::empty())) by {
-                assert(Set::<u64>::empty().intersect(u) =~= Set::<u64>::empty());
-            }
+            // [O8-3c] no quorum of a membership is empty
+            if vp.quorum_set.is_quorum_spec(Set::<u64>::empty()) { crate::ports::openraft::coupling::member::lemma_mem_quorum_any(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set), Set::<u64>::empty()); }
             assert(!vp.quorum_set.is_quorum_spec(vp.voters_ge_with(-1, q, q)));
             assert(false);
         }
@@ -309,21 +307,23 @@ impl Engine {
         assert(ids.holds_index(n));
         assert(gl[n - 1].term == enc(u, g.leader_id.term, g.leader_id.node_id));
         assert(s.log[n - 1].term == s.current_term);
-        // the quorum: the voters at or above `g`, a majority of the universe (static voters)
+        // [O8-3c] the quorum: the voters at or above `g`, a quorum of the effective membership, in ranks a quorum of
+        // the active configuration
         let q = Some(g);
         assert(!p_ge(None::<LogIdOf>, q));
         let sv = vp.voters_ge_with(-1, q, q);
         assert(vp.quorum_set.is_quorum_spec(sv));
-        let i = choose|i: int| 0 <= i < (*vp.quorum_set).configs.len() && (#[trigger] (*vp.quorum_set).configs[i])@ == u;
-        assert((*vp.quorum_set).configs[i].is_quorum_spec(sv));
+        st.lemma_qs_conf(vp.quorum_set);
+        crate::ports::openraft::coupling::member::lemma_mem_quorum_any(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set), sv);
+        crate::ports::openraft::coupling::member::lemma_mem_view_finite(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set));
         let su = sv.intersect(u);
-        assert(2 * su.len() > u.len());
         let r = idx_view(u, su);
-        lemma_idx_view_len(u, su);
+        let vs = s.config.union(s.outgoing);
+        crate::ports::openraft::coupling::member::lemma_quorum_restrict(r, s.config, s.outgoing);
         let rep = replicator_set(s, c, n);
-        assert(r.subset_of(rep)) by {
+        assert(r.intersect(vs).subset_of(rep)) by {
             broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
-            assert forall|x: int| #[trigger] r.contains(x) implies rep.contains(x) by {
+            assert forall|x: int| #[trigger] r.intersect(vs).contains(x) implies rep.contains(x) by {
                 let v = choose|v: u64| #[trigger] su.contains(v) && x == rank(u, v);
                 lemma_rank_bounds(u, v);
                 let fs = Set::<int>::range(0, vp.voter_count as int).filter(|j: int| p_ge(vp.pw(-1, q, j), q));
@@ -339,15 +339,7 @@ impl Engine {
                 }
             }
         }
-        vstd::set_lib::lemma_len_subset(r, rep.intersect(s.config));
-        assert(s.config == c.init_config);
-        assert(r.subset_of(rep.intersect(s.config))) by {
-            assert forall|x: int| #[trigger] r.contains(x) implies rep.intersect(s.config).contains(x) by {
-                assert(rep.contains(x));
-            }
-        }
-        vstd::set_lib::lemma_int_range(0, u.len() as int);
-        assert(s.outgoing =~= Set::<int>::empty());
+        crate::ports::openraft::coupling::member::lemma_quorum_mono(r.intersect(vs), rep, s.config, s.outgoing);
         assert(commit_quorum_ok(s, c, n));
     }
 }

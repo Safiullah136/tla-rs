@@ -18,6 +18,10 @@ O8 = {
          "            assert(" + MS + "back_mems(es, 0) =~= seq![0int]);\n"
          "            " + MS + "lemma_mem_same(self.state.universe(), " + MS + "eff_mem(self.state), " + MS + "entry_mem(es[0]));\n", L_SPEC),
     ],
+    ("openraft", "raft_state/mod.rs"): [
+        ("            r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7] the read clock counts the same voters\n",
+         "            r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7] the read clock counts the same voters\n            " + MS + "mem_same(*r.progress.quorum_set, " + MS + "eff_mem(*self)),   // [O8-3c] the leader counts the effective membership\n", L_SPEC),
+    ],
     ("openraft", "raft_state/membership_state/mod.rs"): [
         ("                ==> <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(committed_log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),\n    {\n",
          "                ==> <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(committed_log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),\n        ensures self.effective == old(self).effective, self.committed == old(self).committed || self.committed == old(self).effective,   // [O8-3] the effective membership stays\n    {\n", L_SPEC),
@@ -26,6 +30,7 @@ O8 = {
          "        ensures   // [O8-3] a purged effective membership is replaced by the snapshot's; else each is kept or becomes the snapshot's\n"
          "            ((*old(self).effective).log_id is None || (*old(self).effective).log_id.unwrap().index <= snapshot_last_log_index) ==> self.committed == membership_snapshot && self.effective == membership_snapshot,\n"
          "            (self.effective == old(self).effective || self.effective == membership_snapshot) && (self.committed == old(self).committed || self.committed == membership_snapshot),\n"
+         "            (*self.effective).log_id is None ==> self.committed == self.effective,\n"
          "    {\n", L_SPEC),
         ("            <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*m).log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) == Some(core::cmp::Ordering::Greater),\n    {\n",
          "            <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*m).log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) == Some(core::cmp::Ordering::Greater),\n        ensures self.committed == old(self).effective, self.effective == m,   // [O8-3] the new entry is effective, the previous one committed\n    {\n", L_SPEC),
@@ -39,7 +44,7 @@ O8 = {
     ],
     ("openraft", "membership/membership.rs"): [
         ("    fn clone(&self) -> (r: Self)\n        ensures r.configs.len() == self.configs.len(),\n    {\n",
-         "    fn clone(&self) -> (r: Self)\n        ensures r.configs.len() == self.configs.len(),\n            forall|i: int| 0 <= i < r.configs.len() ==> (#[trigger] r.configs[i])@ == self.configs[i]@,   // [O8-3] the configurations are cloned\n    {\n", L_SPEC),
+         "    fn clone(&self) -> (r: Self)\n        ensures r.configs.len() == self.configs.len(),\n            forall|i: int| 0 <= i < r.configs.len() ==> (#[trigger] r.configs[i])@ == self.configs[i]@, r.nodes@ == self.nodes@,   // [O8-3] the configurations and the nodes are cloned\n    {\n", L_SPEC),
     ],
     ("openraft", "membership/stored_membership.rs"): [
         ("#[derive(Clone, Debug)]\n#[derive(PartialEq, Eq)]\n#[cfg_attr(feature = \"serde\", derive(serde::Deserialize, serde::Serialize), serde(bound = \"\"))]\npub struct StoredMembership<CLID, NID, N>\n",
@@ -153,7 +158,7 @@ O8 = {
         ("*config == *old(config),   // [O4-5] the membership and the server state only\n",
          "*config == *old(config),   // [O4-5] the membership and the server state only\n            " + MS + "mem_snap(old(state).membership_state, state.membership_state, membership),   // [O8-3]\n", L_SPEC),
         ("            r is None ==> *state == *old(state),   // [O4-5] declined\n",
-         "            r is None ==> *state == *old(state),   // [O4-5] declined\n            " + MS + "mem_snap(old(state).membership_state, state.membership_state, snapshot.meta.last_membership),   // [O8-3]\n", L_SPEC),
+         "            r is None ==> *state == *old(state),   // [O4-5] declined\n            r is Some ==> " + MS + "mem_snap(old(state).membership_state, state.membership_state, snapshot.meta.last_membership),   // [O8-3]\n", L_SPEC),
         # append_entries (follower): a revert at most when no entry carries a membership
         ("        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,\n",
          "        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,\n            (forall|i: int| 0 <= i < entries@.len() ==> !(#[trigger] entries@[i]).has_membership_spec()) ==> " + MS + "mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]\n", L_SPEC),

@@ -403,7 +403,7 @@ impl FollowingHandler<'_>
             *config == *old(config),
             (r is None || crate::ports::openraft::coupling::purge::install_pre(*old(state), snapshot.meta.last_log_id.unwrap())) ==> state.wf(),   // [O4-5]
             r is None ==> *state == *old(state),   // [O4-5] declined
-            crate::ports::openraft::coupling::member::mem_snap(old(state).membership_state, state.membership_state, snapshot.meta.last_membership),   // [O8-3]
+            r is Some ==> crate::ports::openraft::coupling::member::mem_snap(old(state).membership_state, state.membership_state, snapshot.meta.last_membership),   // [O8-3]
             r is None ==> (snapshot.meta.last_log_id is None || !crate::ports::openraft::coupling::quorum::p_gt(snapshot.meta.last_log_id, old(state).io_state.apply_progress.accepted) || !crate::ports::openraft::coupling::quorum::p_gt(snapshot.meta.last_log_id, old(state).snapshot_meta.last_log_id)),   // why
             r is Some ==> (snapshot.meta.last_log_id is Some   // [O4-5] installed
                 && crate::ports::openraft::coupling::quorum::p_gt(snapshot.meta.last_log_id, old(state).io_state.apply_progress.accepted)

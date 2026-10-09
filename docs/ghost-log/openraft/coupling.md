@@ -541,6 +541,14 @@ The port side then goes in three steps:
   A restart's rebuilt membership satisfies `mem_ok` against the durable shadow log (K row 52, `get_membership`).
   Under the gate, a snapshot's membership is the initialization entry's or none (`snap_req_ok`).
 
+**As built at O8-3c, part 1: the quorum sets (2026-10-09).** `static_ok` is now `qs_inv`: a candidate's and a
+leader's quorum set is (a copy of) the effective membership, which has a log id (`qs_ok`). The election tally,
+the commit quorum and the read clock count a quorum of the membership: in ranks, a quorum of its view, the active
+configuration (`lemma_mem_quorum_any`, joint configurations included). Boundary row 30 (static voters) is retired:
+`new_candidate` and `RaftState::new_leader` state that they copy the effective membership, and the campaigner's
+membership row (B row 24, K row 42 at a restart) gives it a log id. `mem_ok` gains that a membership without a log
+id is the default one (no configuration, no node), and `Membership::clone` keeps the nodes too.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

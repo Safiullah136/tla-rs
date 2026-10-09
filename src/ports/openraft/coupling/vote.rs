@@ -92,13 +92,15 @@ impl Engine {
             recorded(post.state.glog(), request_vote_of(
                 LState { durable_len: replay(self.state.glog()).log.len() as int, ..replay(self.state.glog()) },
                 self.state.gc(), enc(self.state.universe(), t_new, self.config.id))),
-            // [O4-3] the static voters (boundary row 30, at `new_candidate`)
-            qs_static(post.candidate.unwrap().progress.quorum_set, post.state.universe()),
+            // [O8-3c] the candidate counts the effective membership (`new_candidate`); the campaigner is a member (B row)
+            crate::ports::openraft::coupling::member::mem_same(*post.candidate.unwrap().progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(post.state)),
+            self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),
             post.candidate.unwrap().quorum_set == post.candidate.unwrap().progress.quorum_set,
         ensures
             post.inv(),
     {
         RaftState::lemma_mem_kept(self.state, post.state);   // [O8-3]
+        self.state.lemma_member_eff_some(self.config.id);   // [O8-3c] the effective membership is an entry's
         assert(post.alpha() == replay(post.state.glog()));
         let u = self.state.universe();
         let c = self.state.gc();
@@ -1044,22 +1046,18 @@ impl Engine {
                 =~= Set::<int>::range(0, vp.voter_count as int).filter(|j: int| p_ge(vp.entries[j].progress_spec(), true)));
         }
         assert(vp.quorum_set.is_quorum_spec(a));
-        let i = choose|i: int| 0 <= i < (*vp.quorum_set).configs.len() && (#[trigger] (*vp.quorum_set).configs[i])@ == u;
-        assert((*vp.quorum_set).configs[i].is_quorum_spec(a));
-        assert(2 * a.intersect(u).len() > u.len());
+        // [O8-3c] a quorum of the effective membership is, in ranks, a quorum of the active configuration
         assert(a.subset_of(u));
-        assert(a.intersect(u) =~= a);
-        // the ranks of the granted voters are granted votes, and server indices
-        let iv = idx_view(u, a);
-        lemma_idx_view_len(u, a);
-        assert(iv.subset_of(votes.intersect(servers))) by {
-            assert forall|r: int| #[trigger] iv.contains(r) implies votes.intersect(servers).contains(r) by {
+        self.state.lemma_qs_conf(vp.quorum_set);
+        crate::ports::openraft::coupling::member::lemma_mem_quorum(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set), a);
+        crate::ports::openraft::coupling::member::lemma_mem_view_finite(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set));
+        // the ranks of the granted voters are granted votes
+        assert(idx_view(u, a).subset_of(votes)) by {
+            assert forall|r: int| #[trigger] idx_view(u, a).contains(r) implies votes.contains(r) by {
                 let n = choose|n: u64| #[trigger] a.contains(n) && r == rank(u, n);
-                lemma_rank_bounds(u, n);
             }
         }
-        vstd::set_lib::lemma_len_subset(iv, votes.intersect(servers));
-        vstd::set_lib::lemma_int_range(0, u.len() as int);
+        crate::ports::openraft::coupling::member::lemma_quorum_mono(idx_view(u, a), votes, self.state.active_conf().0, self.state.active_conf().1);
     }
 }
 

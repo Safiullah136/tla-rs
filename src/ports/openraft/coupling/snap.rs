@@ -73,8 +73,8 @@ impl Engine {
         &&& forall|k: int| #![trigger p[k]] 0 <= k < p.len() ==> p[k].change is NoChange && 1 <= p[k].term <= tv
         &&& forall|i: int, j: int| #![trigger p[i], p[j]] 0 <= i < j < p.len() ==> p[i].term <= p[j].term
         // [O8-3] the snapshot's membership is the initialization entry's, or none (the static gate)
-        &&& sn.meta.last_membership.log_id matches Some(l) ==> l.index == 0
-        &&& sn.meta.last_membership.log_id is Some ==> crate::ports::openraft::coupling::member::mem_wf(u, sn.meta.last_membership.membership)
+        &&& sn.meta.last_membership.log_id matches Some(l) && l.index == 0
+        &&& crate::ports::openraft::coupling::member::mem_wf(u, sn.meta.last_membership.membership)
                 && crate::ports::openraft::coupling::member::mem_view(u, sn.meta.last_membership.membership) == (self.state.gc().init_config, Set::<int>::empty())
     }
 

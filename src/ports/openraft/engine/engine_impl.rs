@@ -135,7 +135,7 @@ impl Engine
     /// [`RaftState`]
     pub(crate) fn new_candidate(&mut self, vote: VoteOf)   // [O3, T3] no `&mut` return (it has no contract): callers read `self.candidate`
         ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.config == old(self).config, self.output == old(self).output, self.leader == old(self).leader, self.pre_candidate == old(self).pre_candidate, self.candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf() && c.progress.at_least(true) == Set::<u64>::empty(),   // [O4-Q] an empty tally
-            self.candidate matches Some(c) && crate::ports::openraft::coupling::view::qs_static(c.progress.quorum_set, self.state.universe()) && c.quorum_set == c.progress.quorum_set,   // [O4-3] the static voters
+            self.candidate matches Some(c) && crate::ports::openraft::coupling::member::mem_same(*c.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(self.state)) && c.quorum_set == c.progress.quorum_set,   // [O8-3c] the effective membership (was static voters, boundary row 30)
     {
         let now = crate::ports::openraft::shims::verus_glue::now();
         let last_log_id = self.state.last_log_id().cloned();
@@ -150,7 +150,7 @@ impl Engine
             membership.learner_ids(),
             self.state.progress_id_gen.clone(),
         ));
-        proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); crate::ports::openraft::shims::verus_glue::boundary_row(30, crate::ports::openraft::coupling::view::qs_static(self.candidate.unwrap().progress.quorum_set, self.state.universe())); }   // [O4, boundary row 30] static voters: the effective membership has a configuration that is the universe
+        proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); }   // [O8-3c] the candidate counts the effective membership (boundary row 30 retired)
 
     }
 

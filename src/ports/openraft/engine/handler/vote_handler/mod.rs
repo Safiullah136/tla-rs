@@ -267,7 +267,6 @@ impl VoteHandler<'_>
         // Re-create a new Leader instance.
 
         let new_leader = state.new_leader();
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(30, crate::ports::openraft::coupling::view::qs_static(new_leader.progress.quorum_set, state.universe())); }   // [O4-6, boundary row 30] static voters (as at `new_candidate`)
         let ghost p0 = new_leader.progress;   // [O4-6]
         let leader_vote = new_leader.committed_vote_ref().clone();
         *leader = Some(Box::new(new_leader));

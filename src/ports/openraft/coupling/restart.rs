@@ -281,6 +281,7 @@ impl Engine {
             replay(st.glog()).commit_index == st.commit_view(),
             st.glog().is_prefix_of(post.state.glog()),
             st.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 52]
+            st.membership_state.contains_spec(post.config.id) || (*st.membership_state.committed).membership.is_voter_spec(post.config.id),   // [K row 42]
         ensures
             post.inv_resume(),
     {
@@ -294,6 +295,7 @@ impl Engine {
         assert(q.gs.log_g@ == p.gs.log_g@.take(p.gs.durable_g@));   // [O8-3] the durable prefix
         assert(q.mem_ok());
         q.lemma_gate_conf();
+        q.lemma_member_eff_some(post.config.id);   // [O8-3c]
         assert(replay(q.glog()) == view_with_role(q, LServerRole::Leader));
         Engine::lemma_wire_ok_frame(post, post);
         // the durable prefix holds a log id: the crashed leader held one, and the rebuilt list keeps index 0
@@ -323,6 +325,7 @@ impl Engine {
         &&& self.state.log_ids_agree()
         &&& self.state.gate_log()
         &&& self.state.mem_ok()   // [O8-3]
+        &&& (*self.state.membership_state.effective).log_id is Some   // [O8-3c] a member (K row 42) has a membership entry
         &&& self.state.grant_ok()
         &&& self.wire_ok()
         &&& self.state.log_mono()
@@ -347,7 +350,7 @@ impl Engine {
             e.candidate is None && e.pre_candidate is None,
             e.leader matches Some(l) && l.progress.inv()
                 && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
-                && qs_static(l.progress.quorum_set, e.state.universe())
+                && crate::ports::openraft::coupling::member::mem_same(*l.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(e.state))   // [O8-3c]
                 && l.clock_progress.quorum_set == l.progress.quorum_set   // [O4-7]
                 && crate::ports::openraft::coupling::read::noop_new(pre.state, l.noop_log_id)   // [O4-7]
                 && (forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| #[trigger] l.clock_progress.at_least(Some(q)).contains(x)
@@ -370,6 +373,7 @@ impl Engine {
     {
         e.lemma_fresh_leader_ok();
         RaftState::lemma_mem_kept(pre.state, e.state);   // [O8-3]
+        e.state.lemma_qs_conf(e.leader.unwrap().progress.quorum_set);   // [O8-3c]
         assert(e.alpha() == replay(e.state.glog()));
         Engine::lemma_wire_ok_frame(pre, e);
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
@@ -393,7 +397,7 @@ pub open spec fn blank_ext(st0: RaftState, st1: RaftState) -> bool {
 /// the log ids are kept or grown by the blank entry.
 pub open spec fn fresh_lead(st0: RaftState, st1: RaftState, leader: Option<Box<crate::ports::openraft::proposer::Leader<crate::ports::openraft::proposer::LeaderQuorumSet>>>) -> bool {
     &&& leader matches Some(l) && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
-            && qs_static(l.progress.quorum_set, st1.universe())
+            && crate::ports::openraft::coupling::member::mem_same(*l.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(st1))   // [O8-3c] the effective membership
             && l.clock_progress.quorum_set == l.progress.quorum_set   // [O4-7]
     &&& st1.gs == st0.gs
     &&& st1.vote == st0.vote

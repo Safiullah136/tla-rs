@@ -688,7 +688,7 @@ pub open spec fn answer_sets(rs: Seq<LReadReq>, served: Set<int>, k: int) -> Seq
 impl Engine {
     /// [O4-7] The read clock's quorum: the last pending read keyed before the clock's quorum value is acknowledged by a
     /// majority. The voters whose clock is at least that value form a quorum of the leader's membership (O4-Q), one of
-    /// whose configurations is the universe (static voters), and each acknowledged that read (`clock_ok`).
+    /// whose view is the active configuration ([O8-3c]), and each acknowledged that read (`clock_ok`).
     pub(crate) proof fn lemma_clock_quorum(&self, qv: InstantOf, k: int)
         requires
             self.inv(),
@@ -717,23 +717,22 @@ impl Engine {
                 =~= Set::<int>::range(0, cp.voter_count as int).filter(|j: int| crate::ports::openraft::coupling::quorum::p_ge(cp.entries[j].progress_spec(), qa)));
         }
         assert(cp.quorum_set.is_quorum_spec(a));
-        assert(qs_static(l.progress.quorum_set, u));
-        let i = choose|i: int| 0 <= i < (*cp.quorum_set).configs.len() && (#[trigger] (*cp.quorum_set).configs[i])@ == u;
-        assert((*cp.quorum_set).configs[i].is_quorum_spec(a));
+        // [O8-3c] a quorum of the effective membership (the clock counts the progress's quorum set): in ranks a
+        // quorum of the active configuration
+        assert(cp.quorum_set == l.progress.quorum_set);
+        self.state.lemma_qs_conf(cp.quorum_set);
+        crate::ports::openraft::coupling::member::lemma_mem_quorum_any(u, crate::ports::openraft::coupling::member::qs_mem(cp.quorum_set), a);
+        crate::ports::openraft::coupling::member::lemma_mem_view_finite(u, crate::ports::openraft::coupling::member::qs_mem(cp.quorum_set));
         let b = a.intersect(u);
-        assert(2 * b.len() > u.len());
         // the ranks of those voters acknowledged the read
         let iv = idx_view(u, b);
-        lemma_idx_view_len(u, b);
-        assert(iv.subset_of(acks.intersect(servers))) by {
-            assert forall|r: int| #[trigger] iv.contains(r) implies acks.intersect(servers).contains(r) by {
+        assert(iv.subset_of(acks)) by {
+            assert forall|r: int| #[trigger] iv.contains(r) implies acks.contains(r) by {
                 let n = choose|n: u64| #[trigger] b.contains(n) && r == rank(u, n);
-                lemma_rank_bounds(u, n);
                 assert(cp.at_least(Some(qv)).contains(n));
             }
         }
-        vstd::set_lib::lemma_len_subset(iv, acks.intersect(servers));
-        vstd::set_lib::lemma_int_range(0, u.len() as int);
+        crate::ports::openraft::coupling::member::lemma_quorum_mono(iv, acks, self.state.active_conf().0, self.state.active_conf().1);
     }
 
     /// [O4-7] The reads up to `k` answered (`drain_satisfied`, or a single voter's read at once): `LReadAnswer`. They

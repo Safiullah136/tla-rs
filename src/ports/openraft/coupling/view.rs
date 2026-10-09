@@ -647,11 +647,6 @@ pub open spec fn log_id_wf(u: Set<u64>, l: Option<LogIdOf>) -> bool {
     match l { Some(x) => (x.index > 0 <==> x.leader_id.term > 0) && u.contains(x.leader_id.node_id), None => true }
 }
 
-/// [O4-3] The static-voters gate on a quorum set: one of its configurations is the universe.
-pub open spec fn qs_static(qs: crate::ports::openraft::proposer::LeaderQuorumSet, u: Set<u64>) -> bool {
-    exists|i: int| 0 <= i < (*qs).configs.len() && (#[trigger] (*qs).configs[i])@ == u
-}
-
 /// A vote response as the spec's `VoteResponse` (the voter is the responder: openraft's reply names no sender).
 pub open spec fn vote_resp_view(u: Set<u64>, resp: VoteResponse, voter: int) -> LRaftMessage {
     LRaftMessage::VoteResponse { term: enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id), granted: resp.vote_granted, voter }
@@ -1037,7 +1032,7 @@ impl Engine {
         &&& self.wire_ok()
         &&& self.roles_ok()
         &&& self.tally_ok()
-        &&& self.static_ok()
+        &&& self.qs_inv()   // [O8-3c]
         &&& self.leader_ok()
         &&& self.state.log_mono()
         &&& self.state.commit_in()
@@ -1104,12 +1099,12 @@ impl Engine {
         }
     }
 
-    /// [O4-3] The static voters (boundary row 30, at the campaign): the candidate's and the leader's quorum sets have
-    /// a configuration that is the universe; the candidate's two copies of its quorum set are the same.
-    pub(crate) open spec fn static_ok(&self) -> bool {
-        &&& self.candidate is Some ==> qs_static(self.candidate.unwrap().progress.quorum_set, self.state.universe())
+    /// [O8-3c] The quorum sets (was the static voters of boundary row 30): the candidate's and the leader's are the
+    /// effective membership; the candidate's two copies of its quorum set are the same.
+    pub(crate) open spec fn qs_inv(&self) -> bool {
+        &&& self.candidate is Some ==> crate::ports::openraft::coupling::member::qs_ok(self.candidate.unwrap().progress.quorum_set, self.state)
                 && self.candidate.unwrap().quorum_set == self.candidate.unwrap().progress.quorum_set
-        &&& self.leader is Some ==> qs_static(self.leader.unwrap().progress.quorum_set, self.state.universe())
+        &&& self.leader is Some ==> crate::ports::openraft::coupling::member::qs_ok(self.leader.unwrap().progress.quorum_set, self.state)
         &&& self.leader is Some ==> self.leader.unwrap().clock_progress.quorum_set == self.leader.unwrap().progress.quorum_set   // [O4-7] the read clock counts the same voters
     }
 
@@ -1391,6 +1386,8 @@ impl Engine {
             old(self).state.io_state.log_progress.accepted is None,
             old(self).state.io_state.cluster_committed.value is None,   // [O4-4 (d)]
             (*old(self).state.membership_state.effective).log_id is None, (*old(self).state.membership_state.committed).log_id is None,   // [O8-3] no membership entry yet
+            crate::ports::openraft::coupling::member::mem_empty((*old(self).state.membership_state.effective).membership),   // [O8-3c] the default membership
+            crate::ports::openraft::coupling::member::mem_empty((*old(self).state.membership_state.committed).membership),
             old(self).output.commands@ == Seq::<Command>::empty(),
         ensures
             self.inv(),

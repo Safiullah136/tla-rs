@@ -265,6 +265,7 @@ where
         ensures   // [O8-3] a purged effective membership is replaced by the snapshot's; else each is kept or becomes the snapshot's
             ((*old(self).effective).log_id is None || (*old(self).effective).log_id.unwrap().index <= snapshot_last_log_index) ==> self.committed == membership_snapshot && self.effective == membership_snapshot,
             (self.effective == old(self).effective || self.effective == membership_snapshot) && (self.committed == old(self).committed || self.committed == membership_snapshot),
+            (*self.effective).log_id is None ==> self.committed == self.effective,
     {
         // Snapshot install purges every log entry up to snapshot_last_log_index.
         let effective_is_purged = self.effective.log_id().index() <= Some(snapshot_last_log_index);
