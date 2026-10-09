@@ -60,7 +60,7 @@ verus! {
         // parent's quorums or comes after an entry of the leader's own term is committed
         // (Ongaro's barrier); see openraft-spec.md S9 part 1
         &&& s.conf_index <= s.commit_index
-        &&& (change_eager(change) ==>
+        &&& (c.conf_eager ==>
                 quorum_refines(config_after(s.config, s.outgoing, change), outgoing_after(s.config, s.outgoing, change), s.config, s.outgoing)
                 || committed_at_current_term_of(s))
         // raft-rs does not wait for an entry of its own term to be committed
@@ -71,6 +71,10 @@ verus! {
             log: s.log.push(LLogEntry { term: s.current_term, value: 0int, change: change }),
             accepted: s.log.len() as int + 1,   // [S6] the leader accepts its own entry
             durable_len: s.durable_len,   // [S8] not yet durable (LFlush)
+            // [S9, RaftOR] in the eager discipline the leader switches at once
+            config: if c.conf_eager { config_after(s.config, s.outgoing, change) } else { s.config },
+            outgoing: if c.conf_eager { outgoing_after(s.config, s.outgoing, change) } else { s.outgoing },
+            conf_index: if c.conf_eager { s.log.len() as int + 1 } else { s.conf_index },
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -95,9 +99,7 @@ verus! {
     pub open spec fn LApplyConfChange(
         s: LState, s_: LState, c: LConstants, i: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
-        // [S9, RaftOR] a committed entry, or an eager one at once (openraft's use-at-once)
-        &&& s.conf_index < i <= s.log.len()
-        &&& (i <= s.commit_index || change_eager(s.log[i - 1].change))
+        &&& s.conf_index < i <= s.commit_index
         &&& conf_entry_at(s, i)
         &&& no_conf_entry_in(s, s.conf_index, i - 1)
         &&& (s.conf_index == 0 ==> s.config == c.init_config && stable(s.outgoing))   // the configuration has been loaded (raft-rs: at construction)

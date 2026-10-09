@@ -695,6 +695,8 @@ verus! {
         // in every leader's log, so it matches anyway (lemma_prev_below_commit_ok)
         &&& (prev_log_ok(s, ae_prev_index, ae_prev_term) || ae_prev_index < s.commit_index)
         &&& truncate_ok(s, ae_prev_index, ae_entry_term, ae_has_entry)
+        // [S9, RaftOR] an eager node activates entries as it appends them, from its loaded configuration
+        &&& (c.conf_eager ==> conf_loaded(s))
         &&& s_ == (LState {
             current_term: ae_term,
             role: LServerRole::Follower,
@@ -708,10 +710,11 @@ verus! {
             sent_len: 0int,
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
-            // [S9, RaftOR] a cut below the active configuration entry reverts it
-            config: conf_after_cut(c, s, ae_kept(s, ae_prev_index, ae_entry_term, ae_has_entry)).0,
-            outgoing: conf_after_cut(c, s, ae_kept(s, ae_prev_index, ae_entry_term, ae_has_entry)).1,
-            conf_index: conf_after_cut(c, s, ae_kept(s, ae_prev_index, ae_entry_term, ae_has_entry)).2,
+            // [S9, RaftOR] a cut below the active configuration entry reverts it; an eager entry placed
+            // by the step becomes active
+            config: ae_conf_after(c, s, ae_prev_index, ae_entry_term, ae_change, ae_has_entry).0,
+            outgoing: ae_conf_after(c, s, ae_prev_index, ae_entry_term, ae_change, ae_has_entry).1,
+            conf_index: ae_conf_after(c, s, ae_prev_index, ae_entry_term, ae_change, ae_has_entry).2,
             ..s
         })
         // [S6, RaftOR] the commit index moves within [the payload's reach, the
@@ -1151,12 +1154,11 @@ verus! {
             pending_reads: if resume { s.pending_reads } else { Seq::<LReadReq>::empty() },
             served_ctxs: if resume { s.served_ctxs } else { Set::<int>::empty() },
             // [S9, RaftOR] a resuming leader keeps its configuration unless its active entry was
-            // not durable; a follower's is the last entry of the durable log that may be active
-            // (committed at the saved index, or eager); for non-eager logs this is the last
-            // configuration entry of the saved committed prefix, as before
-            config: if resume { conf_after_cut(c, s, s.durable_len).0 } else { prefix_config(c, dlog.take(last_active_conf_index(dlog, new_commit))).0 },
-            outgoing: if resume { conf_after_cut(c, s, s.durable_len).1 } else { prefix_config(c, dlog.take(last_active_conf_index(dlog, new_commit))).1 },
-            conf_index: if resume { conf_after_cut(c, s, s.durable_len).2 } else { last_active_conf_index(dlog, new_commit) },
+            // not durable; a follower's is the last configuration entry of the durable log (eager)
+            // or of the saved committed prefix (at commit, as before)
+            config: if resume { conf_after_cut(c, s, s.durable_len).0 } else { prefix_config(c, dlog.take(restart_conf_index(c, dlog, new_commit))).0 },
+            outgoing: if resume { conf_after_cut(c, s, s.durable_len).1 } else { prefix_config(c, dlog.take(restart_conf_index(c, dlog, new_commit))).1 },
+            conf_index: if resume { conf_after_cut(c, s, s.durable_len).2 } else { restart_conf_index(c, dlog, new_commit) },
             accepted: if resume { s.durable_len } else { 0int },
             durable_len: s.durable_len,
             sent_len: if resume { s.sent_len } else { 0int },
@@ -1251,7 +1253,7 @@ verus! {
             LConfChange::NoChange => false,
             LConfChange::LeaveJoint => !stable(outgoing),
             // [S9, RaftOR] any non-empty configuration whose quorums meet the active one's
-            LConfChange::SetConfig { incoming, outgoing: new_out, eager } =>
+            LConfChange::SetConfig { incoming, outgoing: new_out } =>
                 !(incoming =~= Set::<int>::empty()) && quorums_meet(incoming, new_out, config, outgoing),
             _ => stable(outgoing),
         }
@@ -1270,38 +1272,43 @@ verus! {
         forall |q: Set<int>| #[trigger] quorum_ok(q, c1, o1) ==> quorum_ok(q, c2, o2)
     }
 
-    /// [S9, RaftOR] The change may be activated before it is committed.
-    pub open spec fn change_eager(change: LConfChange) -> bool {
-        match change {
-            LConfChange::SetConfig { incoming, outgoing, eager } => eager,
-            _ => false,
-        }
-    }
-
-    /// [S9, RaftOR] The position of the last configuration entry of `log` that may be
-    /// active: committed (at or below `commit`) or eager (0 if none).
-    pub open spec fn last_active_conf_index(log: Seq<LLogEntry>, commit: int) -> int
-        decreases log.len(),
-    {
-        if log.len() == 0 {
-            0int
-        } else if !(log.last().change is NoChange) && (log.len() <= commit || change_eager(log.last().change)) {
-            log.len() as int
-        } else {
-            last_active_conf_index(log.drop_last(), commit)
-        }
-    }
-
     /// [S9, RaftOR] The active configuration after the log is cut to its first `kept`
-    /// entries: unchanged when the active entry survives, otherwise the last entry of
-    /// the remaining log that may be active, refolded. raft-rs never cuts below its
-    /// commit index, where its active (applied) entry lies, so this never moves it.
+    /// entries: unchanged when the active entry survives, otherwise the last configuration
+    /// entry of the remaining log, refolded (only the eager discipline gets there: raft-rs
+    /// never cuts below its commit index, where its active, applied entry lies).
     pub open spec fn conf_after_cut(c: LConstants, s: LState, kept: int) -> (Set<int>, Set<int>, int) {
         if s.conf_index <= kept {
             (s.config, s.outgoing, s.conf_index)
         } else {
-            let k = last_active_conf_index(s.log.take(kept), s.commit_index);
+            let k = last_conf_index(s.log.take(kept));
             (prefix_config(c, s.log.take(k)).0, prefix_config(c, s.log.take(k)).1, k)
+        }
+    }
+
+    /// [S9, RaftOR] The active configuration entry after a follower's restart: the last
+    /// configuration entry of the durable log (eager) or of the saved committed prefix.
+    pub open spec fn restart_conf_index(c: LConstants, dlog: Seq<LLogEntry>, new_commit: int) -> int {
+        if c.conf_eager { last_conf_index(dlog) } else { last_conf_index(dlog.take(new_commit)) }
+    }
+
+    /// [S9, RaftOR] The configuration has been loaded (LLoadConfig).
+    pub open spec fn conf_loaded(s: LState) -> bool {
+        s.conf_index > 0 || s.config != Set::<int>::empty()
+    }
+
+    /// [S9, RaftOR] The active configuration after an accepted AppendEntries: the cut rule on
+    /// the kept prefix, then, in the eager discipline, the configuration entry the step places
+    /// in the log becomes active at once (openraft's follower switches when it appends).
+    pub open spec fn ae_conf_after(
+        c: LConstants, s: LState, ae_prev_index: int, ae_entry_term: int, ae_change: LConfChange, ae_has_entry: bool,
+    ) -> (Set<int>, Set<int>, int) {
+        let base = conf_after_cut(c, s, ae_kept(s, ae_prev_index, ae_entry_term, ae_has_entry));
+        let placed = ae_has_entry && (ae_prev_index == s.log.len()
+            || (ae_prev_index < s.log.len() && s.log[ae_prev_index].term != ae_entry_term));
+        if c.conf_eager && placed && !(ae_change is NoChange) {
+            (config_after(base.0, base.1, ae_change), outgoing_after(base.0, base.1, ae_change), ae_prev_index + 1)
+        } else {
+            base
         }
     }
 
@@ -1339,7 +1346,7 @@ verus! {
         match change {
             LConfChange::AddVoter { node } => c.servers.contains(node),
             LConfChange::EnterJoint { adds, removes } => adds.subset_of(c.servers),
-            LConfChange::SetConfig { incoming, outgoing, eager } => incoming.subset_of(c.servers) && outgoing.subset_of(c.servers),
+            LConfChange::SetConfig { incoming, outgoing } => incoming.subset_of(c.servers) && outgoing.subset_of(c.servers),
             _ => true,
         }
     }
@@ -1357,7 +1364,7 @@ verus! {
                 LConfChange::RemoveVoter { node } => config.remove(node),
                 LConfChange::EnterJoint { adds, removes } => config.difference(removes).union(adds),
                 LConfChange::LeaveJoint => config,
-                LConfChange::SetConfig { incoming, outgoing: new_out, eager } => incoming,
+                LConfChange::SetConfig { incoming, outgoing: new_out } => incoming,
             }
         }
     }
@@ -1371,7 +1378,7 @@ verus! {
             match change {
                 LConfChange::EnterJoint { adds, removes } => config,
                 LConfChange::LeaveJoint => Set::<int>::empty(),
-                LConfChange::SetConfig { incoming, outgoing: new_out, eager } => new_out,
+                LConfChange::SetConfig { incoming, outgoing: new_out } => new_out,
                 _ => outgoing,
             }
         }

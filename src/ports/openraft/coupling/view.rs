@@ -1384,7 +1384,7 @@ impl Engine {
     {
         let ghost id = self.config.id;
         let ghost servers = Set::<int>::range(0, u.len() as int);
-        let ghost c = LConstants { servers, init_config: servers, my_id: rank(u, id) };
+        let ghost c = LConstants { servers, init_config: servers, my_id: rank(u, id), conf_eager: true };   // [S9] use-at-once
         self.state.gs.universe = Ghost(u);
         self.state.gs.c = Ghost(c);
         proof {

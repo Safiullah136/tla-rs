@@ -149,6 +149,8 @@ verus! {
             &&& ds.server_constants[i].init_config == ds.server_constants[0].init_config
             &&& ds.server_constants[i].init_config.subset_of(Set::<int>::range(0, ds.num_servers))
             &&& ds.server_constants[i].init_config.len() > 0
+            // [S9] one activation discipline for the cluster
+            &&& ds.server_constants[i].conf_eager == ds.server_constants[0].conf_eager
         })
     }
 

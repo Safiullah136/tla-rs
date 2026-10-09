@@ -28,10 +28,8 @@ verus! {
         LeaveJoint,
         /// [S9, RaftOR] Set the whole voter configuration: `incoming`, and in a joint
         /// configuration the old half `outgoing` (empty for a uniform one). openraft's
-        /// membership entries carry the whole membership, not a delta. `eager`: the entry
-        /// may be activated before it is committed (openraft's use-at-once); a non-eager
-        /// entry is activated only once committed, as raft-rs's changes are.
-        SetConfig { incoming: Set<int>, outgoing: Set<int>, eager: bool },
+        /// membership entries carry the whole membership, not a delta.
+        SetConfig { incoming: Set<int>, outgoing: Set<int> },
     }
 
     /// A log entry: term in which the entry was created, and the command value
@@ -157,6 +155,11 @@ verus! {
     pub struct LConstants {
         pub servers: Set<int>,          // [A9] The universe of server IDs (static; the composition's index space)
         pub init_config: Set<int>,      // [A9] The initial voter set (non-empty, a subset of `servers`; the same at every server)
+        // [S9, RaftOR] The activation discipline of configuration entries, the same at every server:
+        // eager (openraft's use-at-once: an entry is active from the step that places it in the log)
+        // or at commit (raft-rs: activated by LApplyConfChange once committed). Not mixed: an eager
+        // child of a configuration a lagging node still holds would let two quorums two steps apart decide.
+        pub conf_eager: bool,
         pub my_id: int,                 // This server's own ID
     }
 }

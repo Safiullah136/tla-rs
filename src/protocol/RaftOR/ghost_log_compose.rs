@@ -54,7 +54,7 @@ verus! {
 /// The constants of server `i` in an `n`-server cluster: the distributed
 /// model's index space (`WellFormedRaftDistributed`).
 pub open spec fn cluster_c(n: int, cfg0: Set<int>, i: int) -> LConstants {
-    LConstants { servers: Set::<int>::range(0, n), init_config: cfg0, my_id: i }
+    LConstants { servers: Set::<int>::range(0, n), init_config: cfg0, my_id: i, conf_eager: true }   // [S9] openraft's discipline
 }
 
 /// What a verified node certifies about its ghost log (raft-rs: `Raft::inv`
