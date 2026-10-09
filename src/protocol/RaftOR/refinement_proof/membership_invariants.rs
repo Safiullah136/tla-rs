@@ -108,17 +108,125 @@ verus! {
     /// ConfIndexOk: the applied index is a committed configuration entry (or
     /// 0), and the applied configuration is that point of the chain (or empty
     /// before the load).
+    /// [S9] The configuration entry before position `k` of `log` (0: the initial configuration).
+    pub open spec fn conf_parent(log: Seq<LLogEntry>, k: int) -> int {
+        last_conf_index(log.take(k - 1))
+    }
+
+    /// [S9] An eager point: the active configuration entry `k` lies beyond the commit index;
+    /// it is eager and its parent is committed (ConfCommitted), so the configuration is one
+    /// legal step from a chain point.
+    pub open spec fn eager_point(log: Seq<LLogEntry>, k: int, commit: int) -> bool {
+        &&& commit < k <= log.len()
+        &&& is_conf_entry(log, k)
+        &&& change_eager(log[k - 1].change)
+        &&& 0 <= conf_parent(log, k) <= commit
+    }
+
+    /// [S9] The per-server part of ConfIndexOk: local to the server's log and the initial
+    /// configuration. The active entry is committed, or an eager point beyond the commit;
+    /// the configuration is the fold of the log up to it. (On a committed prefix the fold is
+    /// the chain: `lemma_conf_chain_point`.)
+    pub open spec fn conf_srv_ok(cfg0: Set<int>, s: LState) -> bool {
+        &&& 0 <= s.conf_index <= s.log.len()
+        &&& (s.conf_index > 0 ==> is_conf_entry(s.log, s.conf_index))
+        &&& (s.conf_index > s.commit_index ==> eager_point(s.log, s.conf_index, s.commit_index) && loaded(s))
+        &&& (loaded(s) ==> s.config == fold_config(cfg0, s.log, s.conf_index) && s.outgoing == fold_outgoing(cfg0, s.log, s.conf_index))
+        &&& (!loaded(s) ==> s.config == Set::<int>::empty() && s.outgoing == Set::<int>::empty() && s.conf_index == 0)
+    }
+
     pub open spec fn ConfIndexOk(ds: RaftDistributedState) -> bool {
         forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==> {
             let s = ds.server_states[i];
-            &&& 0 <= s.conf_index <= s.commit_index
-            &&& (s.conf_index > 0 ==> is_conf_entry(s.log, s.conf_index))
-            &&& (loaded(s) ==> s.config == chain(ds, s.conf_index) && s.outgoing == chain_out(ds, s.conf_index))
-            &&& (!loaded(s) ==> s.config == Set::<int>::empty() && s.outgoing == Set::<int>::empty() && s.conf_index == 0)
+            &&& conf_srv_ok(init_config_of(ds), s)
             // a leader's applied index never falls below its election point
             &&& (s.role is Leader && ds.term_log.dom().contains(s.current_term)
                     ==> ds.term_conf_index[s.current_term] <= s.conf_index)
         }
+    }
+
+    /// [S9] A committed active entry is a chain point: the server's committed prefix is the
+    /// committed log's (ServerCommitPrefix).
+    pub proof fn lemma_conf_chain_point(ds: RaftDistributedState, s: LState)
+        requires
+            conf_srv_ok(init_config_of(ds), s), loaded(s), s.conf_index <= s.commit_index,
+            prefix_eq(s.log, ds.commit_log, s.commit_index),
+        ensures
+            s.config == chain(ds, s.conf_index), s.outgoing == chain_out(ds, s.conf_index),
+            s.conf_index <= ds.commit_log.len(),
+    {
+        assert forall |i: int| 0 <= i < s.conf_index implies s.log[i] == ds.commit_log[i] by {}
+        lemma_fold_config_prefix(init_config_of(ds), s.log, ds.commit_log, s.conf_index);
+    }
+
+    /// [S9] `last_conf_index` of a prefix that ends after the configuration entry `k` with no
+    /// configuration entry beyond it.
+    pub proof fn lemma_last_conf_index_take(log: Seq<LLogEntry>, k: int, m: int)
+        requires
+            0 <= k <= m <= log.len(),
+            k == 0 || is_conf_entry(log, k),
+            forall |j: int| #![trigger is_conf_entry(log, j)] k < j <= m ==> !is_conf_entry(log, j),
+        ensures last_conf_index(log.take(m)) == k,
+        decreases m,
+    {
+        if m > k {
+            assert(!is_conf_entry(log, m));
+            assert(log.take(m).drop_last() =~= log.take(m - 1));
+            lemma_last_conf_index_take(log, k, m - 1);
+        } else if m > 0 {
+            assert(log.take(m).last() == log[m - 1]);
+        }
+    }
+
+    /// [S9] `last_active_conf_index` of a prefix that ends after the active configuration entry
+    /// `k` (committed or eager, or 0) with no configuration entry beyond it.
+    pub proof fn lemma_last_active_take(log: Seq<LLogEntry>, commit: int, k: int, m: int)
+        requires
+            0 <= k <= m <= log.len(),
+            k == 0 || (is_conf_entry(log, k) && (k <= commit || change_eager(log[k - 1].change))),
+            forall |j: int| #![trigger is_conf_entry(log, j)] k < j <= m ==> !is_conf_entry(log, j),
+        ensures last_active_conf_index(log.take(m), commit) == k,
+        decreases m,
+    {
+        if m > k {
+            assert(!is_conf_entry(log, m));
+            assert(log.take(m).drop_last() =~= log.take(m - 1));
+            lemma_last_active_take(log, commit, k, m - 1);
+        } else if m > 0 {
+            assert(log.take(m).last() == log[m - 1]);
+        }
+    }
+
+    /// [S9] The facts of `last_active_conf_index`.
+    pub proof fn lemma_last_active_facts(log: Seq<LLogEntry>, commit: int)
+        ensures
+            0 <= last_active_conf_index(log, commit) <= log.len(),
+            last_active_conf_index(log, commit) > 0 ==> is_conf_entry(log, last_active_conf_index(log, commit))
+                && (last_active_conf_index(log, commit) <= commit || change_eager(log[last_active_conf_index(log, commit) - 1].change)),
+            forall |j: int| #![trigger is_conf_entry(log, j)] last_active_conf_index(log, commit) < j <= log.len() && is_conf_entry(log, j)
+                ==> !(j <= commit || change_eager(log[j - 1].change)),
+        decreases log.len(),
+    {
+        if log.len() > 0 {
+            lemma_last_active_facts(log.drop_last(), commit);
+            let r = last_active_conf_index(log, commit);
+            assert forall |j: int| #![trigger is_conf_entry(log, j)] r < j <= log.len() && is_conf_entry(log, j)
+                implies !(j <= commit || change_eager(log[j - 1].change)) by {
+                if j < log.len() { assert(log.drop_last()[j - 1] == log[j - 1]); assert(is_conf_entry(log.drop_last(), j)); }
+            }
+            if r > 0 && r < log.len() { assert(log.drop_last()[r - 1] == log[r - 1]); }
+        }
+    }
+
+    /// [S9] `prefix_config` of a prefix is the fold of the whole log to its end.
+    pub proof fn lemma_prefix_config_take(c: LConstants, log: Seq<LLogEntry>, k: int)
+        requires 0 <= k <= log.len(),
+        ensures
+            prefix_config(c, log.take(k)).0 == fold_config(c.init_config, log, k),
+            prefix_config(c, log.take(k)).1 == fold_outgoing(c.init_config, log, k),
+    {
+        lemma_prefix_config_is_fold(c, log.take(k));
+        lemma_fold_config_prefix(c.init_config, log.take(k), log, k);
     }
 
     // =====================================================================

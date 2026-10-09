@@ -1346,7 +1346,11 @@ verus! {
                  && s.log[kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1].term
                         != kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_term
                  && kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1 >= s.commit_index
-                 && s_ == (LState { log: s.log.take(kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1), durable_len: s_.durable_len, ..s }))
+                 && s_ == (LState { log: s.log.take(kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1), durable_len: s_.durable_len,
+                        // [S9] the cut may revert the active configuration
+                        config: conf_after_cut(c, s, kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1).0,
+                        outgoing: conf_after_cut(c, s, kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1).1,
+                        conf_index: conf_after_cut(c, s, kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1).2, ..s }))
             // [A10] an installed snapshot: the follower's log becomes the prefix the
             // packet carries (a committed prefix, SnapshotPrefixOk), committed whole
             ||| (st.kind is InstallSnapshot && s_.log != s.log
@@ -1618,7 +1622,9 @@ verus! {
             &&& 0 <= k < s.log.len()
             &&& s.log[k].term != m->AppendEntries_prev_term
             &&& k >= s.commit_index
-            &&& s_ == (LState { log: s.log.take(k), durable_len: s_.durable_len, ..s })
+            &&& s_ == (LState { log: s.log.take(k), durable_len: s_.durable_len,
+                    config: conf_after_cut(st_c(ds, st), s, k).0, outgoing: conf_after_cut(st_c(ds, st), s, k).1,
+                    conf_index: conf_after_cut(st_c(ds, st), s, k).2, ..s })   // [S9] the cut may revert the configuration
             &&& s_.log.len() == k
             &&& forall |j: int| #![trigger s_.log[j]] 0 <= j < s_.log.len() ==> s_.log[j] == s.log[j]
         }),
@@ -1627,7 +1633,8 @@ verus! {
         let s_ = ds_.server_states[st.server_id];
         let m = kind_pkt(st.kind).unwrap().msg;
         let k = m->AppendEntries_prev_index - 1;
-        assert(s_ == (LState { log: s.log.take(k), durable_len: s_.durable_len, ..s }));
+        let cc = conf_after_cut(st_c(ds, st), s, k);
+        assert(s_ == (LState { log: s.log.take(k), durable_len: s_.durable_len, config: cc.0, outgoing: cc.1, conf_index: cc.2, ..s }));
         assert forall |j: int| #![trigger s_.log[j]] 0 <= j < s_.log.len() implies s_.log[j] == s.log[j] by {
             assert(s_.log[j] == s.log.take(k)[j]);
         }

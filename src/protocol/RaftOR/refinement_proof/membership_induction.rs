@@ -59,7 +59,9 @@ verus! {
                 && s_ == (LState { config: st_c(ds, st).init_config, ..s }))
         &&& (st.kind is ApplyConfChange ==> {
                 let i = st.kind->ApplyConfChange_conf_index;
-                &&& s.conf_index < i <= s.commit_index
+                // [S9] a committed entry, or an eager one at once
+                &&& s.conf_index < i <= s.log.len()
+                &&& (i <= s.commit_index || change_eager(s.log[i - 1].change))
                 &&& conf_entry_at(s, i)
                 &&& no_conf_entry_in(s, s.conf_index, i - 1)
                 &&& s_ == (LState { config: config_after(s.config, s.outgoing, s.log[i - 1].change),
@@ -90,16 +92,43 @@ verus! {
                 &&& s_.log == s.log.take(s.durable_len)
                 &&& s_.commit_index == nc
                 &&& s_.current_term == s.current_term
+                // [S9] a resumed leader cuts its configuration at its durable prefix; a follower
+                // takes the last active entry of its durable log
                 &&& (st.kind->Restart_resume ==> s.role is Leader && s_.role is Leader && nc == s.commit_index
-                        && s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index)
+                        && (s_.config, s_.outgoing, s_.conf_index) == conf_after_cut(st_c(ds, st), s, s.durable_len))
                 &&& (!st.kind->Restart_resume ==> s_.role is Follower
-                        && s_.config == prefix_config(st_c(ds, st), clog).0
-                        && s_.outgoing == prefix_config(st_c(ds, st), clog).1
-                        && s_.conf_index == last_conf_index(clog))
+                        && s_.conf_index == last_active_conf_index(s.log.take(s.durable_len), nc)
+                        && s_.config == prefix_config(st_c(ds, st), s.log.take(s.durable_len).take(s_.conf_index)).0
+                        && s_.outgoing == prefix_config(st_c(ds, st), s.log.take(s.durable_len).take(s_.conf_index)).1)
                 &&& conf_committed_log(s_.log, nc)
             })
+        // [S9] an accept or a refusal may cut the log at or above the commit index, which reverts
+        // the active configuration when its entry is cut away
+        &&& ((st.kind is FollowerAppend || st.kind is RejectAppend) ==> {
+                let kept = cut_kept(ds, ds_, st);
+                &&& (s_.config, s_.outgoing, s_.conf_index) == conf_after_cut(st_c(ds, st), s, kept)
+                // (given the commit index within the log, as ServerCommitPrefix has it)
+                &&& (s.commit_index <= s.log.len() ==> {
+                        &&& (kept == s.log.len() || s.commit_index <= kept)
+                        &&& 0 <= kept <= s.log.len()
+                        &&& kept <= s_.log.len()
+                        &&& (forall |j: int| #![trigger s_.log[j]] 0 <= j < kept ==> s_.log[j] == s.log[j])
+                    })
+            })
         &&& (!(st.kind is LoadConfig) && !(st.kind is ApplyConfChange) && !(st.kind is InstallSnapshot) && !(st.kind is Restart)
-                ==> s_.config == s.config && s_.conf_index == s.conf_index)
+                && !(st.kind is FollowerAppend) && !(st.kind is RejectAppend)
+                ==> s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index)
+    }
+
+    /// [S9] The prefix of the log a cut keeps: the accept's `ae_kept`, the refusal's new log.
+    pub open spec fn cut_kept(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step) -> int {
+        let s = st_s(ds, st);
+        let m = kind_pkt(st.kind).unwrap().msg;
+        if st.kind is FollowerAppend {
+            ae_kept(s, m->AppendEntries_prev_index, m->AppendEntries_entry_term, m->AppendEntries_has_entry)
+        } else {
+            ds_.server_states[st.server_id].log.len() as int
+        }
     }
 
     pub proof fn lemma_conf_change_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
@@ -127,8 +156,39 @@ verus! {
             StepKind::LearnCommit { .. } => {},
             StepKind::ReceiveVoteGranted { .. } => {},
             StepKind::FollowerHeartbeat { .. } => {},
-            StepKind::FollowerAppend { .. } => {},
-            StepKind::RejectAppend { .. } => {},
+            StepKind::FollowerAppend { .. } => {
+                // [S9] the kept prefix
+                let m = kind_pkt(st.kind).unwrap().msg;
+                let prev = m->AppendEntries_prev_index;
+                let et = m->AppendEntries_entry_term;
+                let he = m->AppendEntries_has_entry;
+                assert(truncate_ok(s, prev, et, he));
+                assert(s_.log == ae_log_after(s, prev, et, m->AppendEntries_value, m->AppendEntries_entry_change, he));
+                let kept = ae_kept(s, prev, et, he);
+                assert(LFollowerAppendEntries(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader, prev, m->AppendEntries_prev_term, et,
+                    m->AppendEntries_value, m->AppendEntries_entry_change, he, m->AppendEntries_leader_commit, st.sent));
+                if s.commit_index > s.log.len() {
+                } else if !he {
+                    assert(s_.log == s.log);
+                } else if prev == s.log.len() {
+                    assert forall |j: int| #![trigger s_.log[j]] 0 <= j < kept implies s_.log[j] == s.log[j] by {
+                        assert(s_.log == s.log.push(LLogEntry { term: et, value: m->AppendEntries_value, change: m->AppendEntries_entry_change }));
+                    }
+                } else if s.log[prev].term == et {
+                    assert(s_.log == s.log);
+                } else {
+                    assert(prev < s.log.len());
+                    assert(kept == prev);
+                    assert forall |j: int| #![trigger s_.log[j]] 0 <= j < kept implies s_.log[j] == s.log[j] by {
+                        assert(s_.log == s.log.take(prev).push(LLogEntry { term: et, value: m->AppendEntries_value, change: m->AppendEntries_entry_change }));
+                    }
+                }
+            },
+            StepKind::RejectAppend { .. } => {
+                if s_.log != s.log {
+                    lemma_reject_truncation_facts(ds, ds_, st);
+                }
+            },
             StepKind::StaleAppend { .. } => {},
             StepKind::HandleAppendResponse { .. } => {},
             StepKind::HandleAppendReject { .. } => {},
@@ -336,23 +396,30 @@ verus! {
             assert(conf_entries_in_universe(s_.log, n));
             assert(c.init_config == init_config_of(ds));
             lemma_fold_config_in_universe(c.init_config, s_.log, s_.log.len() as int, n);
-        } else if st.kind is Restart && !st.kind->Restart_resume {
-            // [S8-2] a follower's restart recomputes the configuration from the saved
-            // committed prefix, whose entries name servers
-            let nc = st.kind->Restart_new_commit;
-            let clog = s.log.take(nc);
-            assert(s_.config == prefix_config(c, clog).0 && s_.outgoing == prefix_config(c, clog).1);
-            lemma_prefix_config_is_fold(c, clog);
+        } else if st.kind is Restart || st.kind is FollowerAppend || st.kind is RejectAppend {
+            // [S9] unchanged, or the fold of a prefix of the server's log, whose entries name servers
             assert(conf_entries_in_universe(s.log, n));
-            assert(conf_entries_in_universe(clog, n)) by {
-                assert forall |k: int| #![trigger clog[k]] 0 <= k < clog.len() implies change_in_universe_n(clog[k].change, n) by {
-                    assert(clog[k] == s.log[k]);
-                }
-            }
             assert(c.init_config == init_config_of(ds));
-            lemma_fold_config_in_universe(c.init_config, clog, clog.len() as int, n);
-        } else if st.kind is Restart {
-            assert(s_.config == s.config && s_.outgoing == s.outgoing);
+            if s_.config != s.config || s_.outgoing != s.outgoing {
+                let k = s_.conf_index;
+                let base = if st.kind is Restart && !st.kind->Restart_resume { s.log.take(s.durable_len) } else { s.log };
+                assert(0 <= k <= base.len()) by {
+                    if st.kind is Restart && !st.kind->Restart_resume {
+                        lemma_last_active_facts(s.log.take(s.durable_len), st.kind->Restart_new_commit);
+                    } else {
+                        let kept = if st.kind is Restart { s.durable_len } else { cut_kept(ds, ds_, st) };
+                        lemma_last_active_facts(s.log.take(kept), s.commit_index);
+                    }
+                }
+                assert(s_.config == prefix_config(c, base.take(k)).0 && s_.outgoing == prefix_config(c, base.take(k)).1);
+                lemma_prefix_config_take(c, base, k);
+                assert(conf_entries_in_universe(base, n)) by {
+                    assert forall |j: int| #![trigger base[j]] 0 <= j < base.len() implies change_in_universe_n(base[j].change, n) by {
+                        assert(base[j] == s.log[j]);
+                    }
+                }
+                lemma_fold_config_in_universe(c.init_config, base, k, n);
+            }
         } else {
             assert(s_.config == s.config && s_.outgoing == s.outgoing);
         }
@@ -401,206 +468,277 @@ verus! {
     // ConfIndexOk
     // =====================================================================
 
+    /// [S9] A step that leaves the configuration and the log up to its entry alone, with a
+    /// commit index that does not move back, keeps the per-server facts.
+    pub proof fn lemma_conf_srv_frame(cfg0: Set<int>, s: LState, s_: LState)
+        requires
+            conf_srv_ok(cfg0, s),
+            s_.config == s.config, s_.outgoing == s.outgoing, s_.conf_index == s.conf_index,
+            s.conf_index <= s_.log.len(),
+            forall |j: int| #![trigger s_.log[j]] 0 <= j < s.conf_index ==> s_.log[j] == s.log[j],
+            s_.commit_index >= s.commit_index,
+        ensures conf_srv_ok(cfg0, s_),
+    {
+        let k = s.conf_index;
+        assert forall |j: int| 0 <= j < k implies s_.log[j] == s.log[j] by {}
+        lemma_fold_config_prefix(cfg0, s_.log, s.log, k);
+        if k > 0 {
+            assert(s_.log[k - 1] == s.log[k - 1]);
+            assert(s_.log.take(k - 1) =~= s.log.take(k - 1));
+        }
+        assert(loaded(s_) == loaded(s));
+    }
+
+    /// [S9] Activating the next configuration entry `i` (committed, or eager at once).
+    pub proof fn lemma_conf_srv_activate(cfg0: Set<int>, s: LState, s_: LState, i: int)
+        requires
+            conf_srv_ok(cfg0, s), loaded(s),
+            conf_committed_log(s.log, s.commit_index),
+            s.conf_index < i <= s.log.len(),
+            i <= s.commit_index || change_eager(s.log[i - 1].change),
+            conf_entry_at(s, i),
+            no_conf_entry_in(s, s.conf_index, i - 1),
+            s_.log == s.log, s_.commit_index == s.commit_index,
+            s_.config == config_after(s.config, s.outgoing, s.log[i - 1].change),
+            s_.outgoing == outgoing_after(s.config, s.outgoing, s.log[i - 1].change),
+            s_.conf_index == i,
+        ensures conf_srv_ok(cfg0, s_),
+    {
+        let k = s.conf_index;
+        assert forall |j: int| #![trigger is_conf_entry(s.log, j)] k < j <= i - 1 implies !is_conf_entry(s.log, j) by {
+            assert(!conf_entry_at(s, j));
+        }
+        lemma_fold_config_flat(cfg0, s.log, k, i - 1);
+        assert(s_.config == fold_config(cfg0, s.log, i) && s_.outgoing == fold_outgoing(cfg0, s.log, i));
+        assert(is_conf_entry(s_.log, i));
+        if i > s.commit_index {
+            // the parent is the active entry, committed (ConfCommitted: two configuration entries)
+            lemma_last_conf_index_take(s.log, k, i - 1);
+            if k > 0 {
+                assert(is_conf_entry(s.log, k) && is_conf_entry(s.log, i) && k < i);
+                assert(s.commit_index >= k);
+            }
+            assert(conf_parent(s_.log, i) == k);
+            assert(eager_point(s_.log, i, s_.commit_index));
+        }
+        assert(loaded(s_));
+    }
+
+    /// [S9] A cut at `kept`, at or above the commit index: the configuration is unchanged when its
+    /// entry survives, otherwise (an eager point) it reverts to the parent, a committed entry.
+    pub proof fn lemma_conf_srv_cut(c: LConstants, s: LState, s_: LState, kept: int)
+        requires
+            conf_srv_ok(c.init_config, s),
+            c.init_config.len() > 0,
+            conf_committed_log(s.log, s.commit_index),
+            s.commit_index <= kept || s.conf_index <= kept,
+            kept <= s.log.len(), kept <= s_.log.len(),
+            forall |j: int| #![trigger s_.log[j]] 0 <= j < kept ==> s_.log[j] == s.log[j],
+            (s_.config, s_.outgoing, s_.conf_index) == conf_after_cut(c, s, kept),
+            s_.commit_index >= s.commit_index,
+        ensures conf_srv_ok(c.init_config, s_),
+            s_.conf_index <= s.conf_index,
+            s.conf_index <= kept ==> s_.conf_index == s.conf_index,
+            // a reverted configuration is the last configuration entry of the kept prefix
+            s_.conf_index != s.conf_index ==> s_.conf_index <= kept
+                && (forall |j: int| #![trigger is_conf_entry(s.log, j)] s_.conf_index < j <= kept ==> !is_conf_entry(s.log, j)),
+    {
+        let cfg0 = c.init_config;
+        let k = s.conf_index;
+        if k <= kept {
+            assert(s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index);
+            lemma_conf_srv_frame(cfg0, s, s_);
+        } else {
+            assert(eager_point(s.log, k, s.commit_index));
+            let p = conf_parent(s.log, k);
+            lemma_last_conf_index_facts(s.log.take(k - 1));
+            assert forall |j: int| #![trigger is_conf_entry(s.log, j)] p < j <= kept implies !is_conf_entry(s.log, j) by {
+                assert(s.log.take(k - 1)[j - 1] == s.log[j - 1]);
+                assert(!is_conf_entry(s.log.take(k - 1), j));
+            }
+            if p > 0 {
+                assert(is_conf_entry(s.log.take(k - 1), p));
+                assert(s.log.take(k - 1)[p - 1] == s.log[p - 1]);
+            }
+            lemma_last_active_take(s.log, s.commit_index, p, kept);
+            assert(s_.conf_index == p);
+            lemma_prefix_config_take(c, s.log, p);
+            assert forall |j: int| 0 <= j < p implies s_.log[j] == s.log[j] by {}
+            lemma_fold_config_prefix(cfg0, s_.log, s.log, p);
+            assert(s_.config == fold_config(cfg0, s_.log, p) && s_.outgoing == fold_outgoing(cfg0, s_.log, p));
+            if p > 0 {
+                assert(s_.log[p - 1] == s.log[p - 1]);
+                assert(is_conf_entry(s_.log, p));
+            } else {
+                assert(s_.config == cfg0);
+            }
+            assert(loaded(s_));
+        }
+    }
+
+    /// [S9] A follower's restart: the last active entry of the durable log, with the saved
+    /// committed index; an eager point's parent is committed by K13.
+    pub proof fn lemma_conf_srv_restart(c: LConstants, s_: LState, dlog: Seq<LLogEntry>, nc: int)
+        requires
+            c.init_config.len() > 0,
+            s_.log == dlog, s_.commit_index == nc, 0 <= nc <= dlog.len(),
+            s_.conf_index == last_active_conf_index(dlog, nc),
+            s_.config == prefix_config(c, dlog.take(s_.conf_index)).0,
+            s_.outgoing == prefix_config(c, dlog.take(s_.conf_index)).1,
+            conf_committed_log(dlog, nc),
+        ensures conf_srv_ok(c.init_config, s_),
+    {
+        let k = s_.conf_index;
+        lemma_last_active_facts(dlog, nc);
+        lemma_prefix_config_take(c, dlog, k);
+        if k > nc {
+            let p = conf_parent(dlog, k);
+            lemma_last_conf_index_facts(dlog.take(k - 1));
+            if p > 0 {
+                assert(is_conf_entry(dlog.take(k - 1), p));
+                assert(dlog.take(k - 1)[p - 1] == dlog[p - 1]);
+                assert(is_conf_entry(dlog, p) && is_conf_entry(dlog, k) && p < k);
+            }
+            assert(eager_point(s_.log, k, nc));
+        }
+        if k == 0 { assert(s_.config == c.init_config); }
+        assert(loaded(s_));
+    }
+
+    /// [S9] The stepping server keeps the per-server facts.
+    #[verifier::rlimit(30)]
+    proof fn lemma_conf_srv_step(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires step_facts(ds, ds_, st), ConfIndexOk(ds), ConfCommitted(ds),
+            ServerCommitPrefix(ds), SnapshotPrefixOk(ds),
+        ensures conf_srv_ok(init_config_of(ds_), ds_.server_states[st.server_id]),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let cfg0 = init_config_of(ds);
+        lemma_conf_change_facts(ds, ds_, st);
+        assert(init_config_of(ds_) == cfg0);
+        assert(c.init_config == cfg0);
+        assert(cfg0.len() > 0);
+        assert(conf_srv_ok(cfg0, s));
+        assert(conf_committed_log(s.log, s.commit_index));
+        assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
+        assert(s.commit_index <= s.log.len());
+        if st.kind is LoadConfig {
+            assert(s_.conf_index == 0 && s_.config == cfg0 && s_.outgoing == s.outgoing);
+            assert(loaded(s_));
+        } else if st.kind is ApplyConfChange {
+            let i = st.kind->ApplyConfChange_conf_index;
+            assert(loaded(s)) by { if !loaded(s) { assert(s.config == c.init_config); } }
+            lemma_conf_srv_activate(cfg0, s, s_, i);
+        } else if st.kind is InstallSnapshot && s_.log != s.log {
+            // the installed log is committed whole: the configuration is its last entry's
+            let lci = last_conf_index(s_.log);
+            lemma_last_conf_index_facts(s_.log);
+            lemma_prefix_config_is_fold(c, s_.log);
+            lemma_fold_config_flat(cfg0, s_.log, lci, s_.log.len() as int);
+            assert(s_.conf_index == lci && s_.commit_index == s_.log.len());
+            if lci == 0 { assert(s_.config == cfg0); }
+            assert(loaded(s_));
+        } else if st.kind is Restart {
+            let nc = st.kind->Restart_new_commit;
+            let dlog = s.log.take(s.durable_len);
+            if st.kind->Restart_resume {
+                assert forall |j: int| #![trigger s_.log[j]] 0 <= j < s.durable_len implies s_.log[j] == s.log[j] by {}
+                lemma_conf_srv_cut(c, s, s_, s.durable_len);
+            } else {
+                lemma_conf_srv_restart(c, s_, dlog, nc);
+            }
+        } else if st.kind is FollowerAppend || st.kind is RejectAppend {
+            lemma_conf_srv_cut(c, s, s_, cut_kept(ds, ds_, st));
+        } else {
+            // the log is unchanged, or grows by one entry; the commit does not move back
+            assert(s_.log == s.log || (s_.log.len() == s.log.len() + 1 && forall |j: int| #![trigger s_.log[j]] 0 <= j < s.log.len() ==> s_.log[j] == s.log[j])) by {
+                if st.kind is ClientRequest || st.kind is ProposeConfChange {
+                    assert forall |j: int| #![trigger s_.log[j]] 0 <= j < s.log.len() implies s_.log[j] == s.log[j] by {}
+                } else if st.kind is FollowerHeartbeat {
+                    let m = kind_pkt(st.kind).unwrap().msg;
+                    assert(LFollowerHeartbeat(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader_commit, m->AppendEntries_read_ctx, st.sent));
+                }
+            }
+            lemma_conf_srv_frame(cfg0, s, s_);
+        }
+    }
+
     #[verifier::rlimit(30)]
     proof fn lemma_conf_index_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), LeadersOwnTermLogs(ds),
-            ConfIndexOk(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_),
+            TermConfigOk(ds), TermVotersOk(ds), PublishedBound(ds),
+            ConfIndexOk(ds), ConfCommitted(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_),
             SnapshotPrefixOk(ds), // [A10] an installed prefix is committed
         ensures ConfIndexOk(ds_),
     {
         lemma_conf_index_leader_inductive(ds, ds_, st);
+        lemma_conf_srv_step(ds, ds_, st);
+        let sid = st.server_id;
+        assert(init_config_of(ds_) == init_config_of(ds));
+        assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies
+            conf_srv_ok(init_config_of(ds_), ds_.server_states[i]) by {
+            if i != sid { assert(ds_.server_states[i] == ds.server_states[i]); }
+        }
+    }
+
+    /// [S9] A cut at `kept`, at or above the commit index, keeps an active entry `ke` at or below
+    /// the configuration and within the kept prefix.
+    pub proof fn lemma_cut_keeps_point(c: LConstants, s: LState, kept: int, ke: int)
+        requires
+            conf_srv_ok(c.init_config, s),
+            0 <= ke <= s.conf_index, ke == 0 || is_conf_entry(s.log, ke),
+            ke <= kept <= s.log.len(), s.commit_index <= kept,
+        ensures conf_after_cut(c, s, kept).2 >= ke,
+    {
+        let k = s.conf_index;
+        lemma_last_active_facts(s.log.take(kept), s.commit_index);
+        if k > kept && ke > 0 {
+            let r = last_active_conf_index(s.log.take(kept), s.commit_index);
+            if ke > r {
+                // ke lies below the eager point k, so at or below its committed parent
+                assert(eager_point(s.log, k, s.commit_index));
+                let p = conf_parent(s.log, k);
+                lemma_last_conf_index_facts(s.log.take(k - 1));
+                assert(s.log.take(k - 1)[ke - 1] == s.log[ke - 1]);
+                assert(is_conf_entry(s.log.take(k - 1), ke));
+                assert(ke <= p);
+                assert(s.log.take(kept)[ke - 1] == s.log[ke - 1]);
+                assert(is_conf_entry(s.log.take(kept), ke));
+                assert(false);
+            }
+        }
+    }
+
+    /// [S9] A resumed leader's cut keeps its election point.
+    proof fn lemma_resume_keeps_election_point(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires step_facts(ds, ds_, st), LeadersOwnTermLogs(ds), ConfIndexOk(ds), TermConfigOk(ds), TermVotersOk(ds), PublishedBound(ds),
+            st.kind is Restart, st_s(ds, st).role is Leader, ds_.server_states[st.server_id].role is Leader,
+            ds_.term_conf_index == ds.term_conf_index,
+        ensures ds.term_conf_index[st_s(ds, st).current_term] <= ds_.server_states[st.server_id].conf_index,
+    {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
-        let sid = st.server_id;
+        let t = s.current_term;
         lemma_conf_change_facts(ds, ds_, st);
-        assert(init_config_of(ds_) == init_config_of(ds));
-        assert(c.init_config == init_config_of(ds));
-        // the chain is stable on the old committed prefix
-        assert forall |k: int| 0 <= k <= ds.commit_log.len() implies #[trigger] chain(ds_, k) == chain(ds, k) && chain_out(ds_, k) == chain_out(ds, k) by {
-            lemma_chain_stable(ds, ds_, k);
+        assert(st.kind->Restart_resume);
+        assert(ds.term_log.dom().contains(t) && ds.term_leader[t] == st.server_id);
+        assert(term_config_rec(ds, t));
+        let ke = ds.term_conf_index[t];
+        let elog = ds.vote_log[(st.server_id, t)];
+        assert(prefix_eq(ds.term_log[t], elog, elog.len() as int));
+        assert(prefix_eq(s.log, ds.term_log[t], ds.term_log[t].len() as int));
+        assert(published_bound_at(ds, t));
+        assert(elog.len() <= s.durable_len);
+        assert(conf_srv_ok(c.init_config, s)) by { assert(c.init_config == init_config_of(ds)); }
+        if ke > 0 {
+            assert(s.log[ke - 1] == ds.term_log[t][ke - 1]);
+            assert(ds.term_log[t][ke - 1] == elog[ke - 1]);
+            assert(is_conf_entry(s.log, ke));
         }
-        // the stepping server
-        assert({
-            &&& 0 <= s_.conf_index <= s_.commit_index
-            &&& (s_.conf_index > 0 ==> is_conf_entry(s_.log, s_.conf_index))
-            &&& (loaded(s_) ==> s_.config == chain(ds_, s_.conf_index) && s_.outgoing == chain_out(ds_, s_.conf_index))
-            &&& (!loaded(s_) ==> s_.config == Set::<int>::empty() && s_.outgoing == Set::<int>::empty() && s_.conf_index == 0)
-            &&& (s_.role is Leader && ds_.term_log.dom().contains(s_.current_term)
-                    ==> ds_.term_conf_index[s_.current_term] <= s_.conf_index)
-        }) by {
-            assert(0 <= s.conf_index <= s.commit_index <= ds.commit_log.len());
-            if st.kind is LoadConfig {
-                assert(s_.conf_index == 0 && s_.config == c.init_config);
-                assert(chain(ds_, 0) == init_config_of(ds_));
-                assert(chain_out(ds_, 0) =~= Set::<int>::empty());
-                assert(s_.outgoing == s.outgoing);
-                assert(init_config_of(ds).len() > 0);
-                assert(loaded(s_));
-            } else if st.kind is ApplyConfChange {
-                let i = st.kind->ApplyConfChange_conf_index;
-                let k = s.conf_index;
-                assert(loaded(s)) by { if !loaded(s) { assert(s.config == c.init_config); assert(c.init_config.len() > 0); } }
-                assert(s.config == chain(ds, k) && s.outgoing == chain_out(ds, k));
-                // s.log agrees with commit_log up to commit_index >= i
-                assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
-                assert(is_conf_entry(ds.commit_log, i)) by { assert(ds.commit_log[i - 1] == s.log[i - 1]); }
-                assert forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)] k < j < i implies !is_conf_entry(ds.commit_log, j) by {
-                    assert(!conf_entry_at(s, j));
-                    if is_conf_entry(ds.commit_log, j) { assert(ds.commit_log[j - 1] == s.log[j - 1]); }
-                }
-                lemma_fold_config_flat(init_config_of(ds), ds.commit_log, k, i - 1);
-                assert(chain(ds, i) == config_after(chain(ds, i - 1), chain_out(ds, i - 1), ds.commit_log[i - 1].change));
-                assert(chain_out(ds, i) == outgoing_after(chain(ds, i - 1), chain_out(ds, i - 1), ds.commit_log[i - 1].change));
-                assert(ds.commit_log[i - 1] == s.log[i - 1]);
-                assert(s_.config == chain(ds, i));
-                assert(s_.outgoing == chain_out(ds, i));
-                assert(chain(ds_, i) == chain(ds, i) && chain_out(ds_, i) == chain_out(ds, i));
-                assert(is_conf_entry(s_.log, i));
-                assert(loaded(s_));
-            } else if st.kind is InstallSnapshot && s_.log != s.log {
-                // [A10] the installed log is a committed prefix (SnapshotPrefixOk): its
-                // configuration is the chain at its last configuration entry
-                let pkt = kind_pkt(st.kind).unwrap();
-                let index = st.kind->InstallSnapshot_index;
-                assert(ds.network.contains(pkt));
-                assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index,
-                    snap_term: st.kind->InstallSnapshot_snap_term, prefix: st.kind->InstallSnapshot_prefix });
-                assert(s_.log == st.kind->InstallSnapshot_prefix);
-                assert(s_.log == ds.commit_log.take(index));
-                assert(1 <= index <= ds.commit_log.len());
-                assert(s_.commit_index == index && s_.log.len() == index);
-                let lci = last_conf_index(s_.log);
-                lemma_last_conf_index_facts(s_.log);
-                lemma_prefix_config_is_fold(c, s_.log);
-                assert(s_.config == fold_config(c.init_config, s_.log, index) && s_.outgoing == fold_outgoing(c.init_config, s_.log, index));
-                assert forall |j: int| 0 <= j < index implies s_.log[j] == ds.commit_log[j] by {}
-                lemma_fold_config_prefix(c.init_config, s_.log, ds.commit_log, index);
-                assert forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)] lci < j <= index implies !is_conf_entry(ds.commit_log, j) by {
-                    assert(ds.commit_log[j - 1] == s_.log[j - 1]);
-                    assert(!is_conf_entry(s_.log, j));
-                }
-                lemma_fold_config_flat(c.init_config, ds.commit_log, lci, index);
-                assert(s_.config == chain(ds, lci) && s_.outgoing == chain_out(ds, lci));
-                assert(chain(ds_, lci) == chain(ds, lci) && chain_out(ds_, lci) == chain_out(ds, lci));
-                assert(s_.conf_index == lci);
-                if lci > 0 {
-                    assert(is_conf_entry(s_.log, lci));
-                }
-                assert(loaded(s_)) by {
-                    if lci == 0 {
-                        assert(s_.config == chain(ds, 0));
-                        assert(chain(ds, 0) == init_config_of(ds));
-                        assert(init_config_of(ds).len() > 0);
-                    }
-                }
-            } else if st.kind is Restart && !st.kind->Restart_resume {
-                // [S8-2] a follower's restart recomputes the configuration from the saved
-                // committed prefix, a prefix of the committed log (ServerCommitPrefix): the
-                // chain at its last configuration entry, as after an installed snapshot
-                let nc = st.kind->Restart_new_commit;
-                let clog = s.log.take(nc);
-                assert(0 <= nc <= s.commit_index && s.commit_index <= ds.commit_log.len());
-                assert(s_.commit_index == nc && s_.log == s.log.take(s.durable_len) && nc <= s.durable_len);
-                assert(clog.len() == nc);
-                assert forall |j: int| #![trigger clog[j]] 0 <= j < nc implies clog[j] == ds.commit_log[j] by { assert(clog[j] == s.log[j]); }
-                let lci = last_conf_index(clog);
-                lemma_last_conf_index_facts(clog);
-                lemma_prefix_config_is_fold(c, clog);
-                assert(s_.config == fold_config(c.init_config, clog, nc) && s_.outgoing == fold_outgoing(c.init_config, clog, nc));
-                lemma_fold_config_prefix(c.init_config, clog, ds.commit_log, nc);
-                assert forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)] lci < j <= nc implies !is_conf_entry(ds.commit_log, j) by {
-                    assert(ds.commit_log[j - 1] == clog[j - 1]);
-                    assert(!is_conf_entry(clog, j));
-                }
-                lemma_fold_config_flat(c.init_config, ds.commit_log, lci, nc);
-                assert(s_.config == chain(ds, lci) && s_.outgoing == chain_out(ds, lci));
-                assert(chain(ds_, lci) == chain(ds, lci) && chain_out(ds_, lci) == chain_out(ds, lci));
-                assert(s_.conf_index == lci);
-                if lci > 0 {
-                    assert(is_conf_entry(clog, lci));
-                    assert(s_.log[lci - 1] == clog[lci - 1]);
-                    assert(is_conf_entry(s_.log, lci));
-                }
-                assert(loaded(s_)) by {
-                    if lci == 0 {
-                        assert(s_.config == chain(ds, 0));
-                        assert(chain(ds, 0) == init_config_of(ds));
-                        assert(init_config_of(ds).len() > 0);
-                    }
-                }
-            } else if st.kind is Restart {
-                // [S8-2] a resumed leader keeps its applied configuration; its entry lies
-                // within the committed, hence the durable, prefix
-                assert(s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index);
-                assert(s_.commit_index == s.commit_index && s.commit_index <= s.durable_len);
-                assert(s_.log == s.log.take(s.durable_len));
-                if s.conf_index > 0 {
-                    assert(s_.log[s.conf_index - 1] == s.log[s.conf_index - 1]);
-                    assert(is_conf_entry(s_.log, s.conf_index));
-                }
-                assert(chain(ds_, s.conf_index) == chain(ds, s.conf_index) && chain_out(ds_, s.conf_index) == chain_out(ds, s.conf_index));
-            } else {
-                assert(s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index);
-                assert(s_.commit_index >= s.commit_index);
-                if s.conf_index > 0 {
-                    // the entry at conf_index survives every log change (all changes
-                    // happen at or beyond the commit index)
-                    assert(is_conf_entry(s_.log, s.conf_index)) by {
-                        let k = s.conf_index;
-                        if st.kind is ClientRequest || st.kind is ProposeConfChange {
-                            assert(s_.log[k - 1] == s.log[k - 1]);
-                        } else if st.kind is FollowerAppend {
-                            let m = kind_pkt(st.kind).unwrap().msg;
-                            let prev = m->AppendEntries_prev_index;
-                            let et = m->AppendEntries_entry_term;
-                            assert(s_.log == ae_log_after(s, prev, et, m->AppendEntries_value, m->AppendEntries_entry_change, m->AppendEntries_has_entry));
-                            assert(truncate_ok(s, prev, et, m->AppendEntries_has_entry));
-                            if !m->AppendEntries_has_entry { assert(s_.log == s.log); }
-                            else if prev == s.log.len() { assert(s_.log[k - 1] == s.log[k - 1]); }
-                            else if s.log[prev].term == et { assert(s_.log == s.log); }
-                            else { assert(prev >= s.commit_index >= k); assert(s_.log[k - 1] == s.log[k - 1]); }
-                        } else if st.kind is RejectAppend && s_.log != s.log {
-                            // [S3] the cut is at or above the commit index, above the configuration entry
-                            lemma_reject_truncation_facts(ds, ds_, st);
-                            assert(s_.log.len() >= s.commit_index >= k);
-                            assert(s_.log[k - 1] == s.log[k - 1]);
-                        } else {
-                            assert(s_.log == s.log) by {
-                                if st.kind is FollowerHeartbeat {
-                                    let m = kind_pkt(st.kind).unwrap().msg;
-                                    assert(LFollowerHeartbeat(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader_commit, m->AppendEntries_read_ctx, st.sent));
-                                }
-                            }
-                        }
-                    }
-                }
-                if loaded(s) {
-                    assert(loaded(s_));
-                    assert(s_.config == chain(ds_, s_.conf_index));
-                    assert(s_.outgoing == chain_out(ds_, s_.conf_index));
-                } else { assert(!loaded(s_)); }
-            }
-        }
-        assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies {
-            let x = ds_.server_states[i];
-            &&& 0 <= x.conf_index <= x.commit_index
-            &&& (x.conf_index > 0 ==> is_conf_entry(x.log, x.conf_index))
-            &&& (loaded(x) ==> x.config == chain(ds_, x.conf_index) && x.outgoing == chain_out(ds_, x.conf_index))
-            &&& (!loaded(x) ==> x.config == Set::<int>::empty() && x.outgoing == Set::<int>::empty() && x.conf_index == 0)
-            &&& (x.role is Leader && ds_.term_log.dom().contains(x.current_term)
-                    ==> ds_.term_conf_index[x.current_term] <= x.conf_index)
-        } by {
-            if i != sid {
-                assert(ds_.server_states[i] == ds.server_states[i]);
-                let x = ds.server_states[i];
-                assert(0 <= x.conf_index <= x.commit_index <= ds.commit_log.len());
-                if loaded(x) {
-                    lemma_chain_stable(ds, ds_, x.conf_index);
-                    assert(chain(ds_, x.conf_index) == chain(ds, x.conf_index) && chain_out(ds_, x.conf_index) == chain_out(ds, x.conf_index));
-                }
-            }
-        }
+        lemma_cut_keeps_point(c, s, s.durable_len, ke);
     }
 
     /// The leader conjunct of ConfIndexOk: the stepping server's election
@@ -609,6 +747,7 @@ verus! {
     /// is impossible).
     proof fn lemma_conf_index_leader_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), LeadersOwnTermLogs(ds), ConfIndexOk(ds),
+            ConfCommitted(ds), TermConfigOk(ds), TermVotersOk(ds), PublishedBound(ds),   // [S9] a resume's cut stays above the election point
         ensures forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers ==> {
             let x = ds_.server_states[i];
             x.role is Leader && ds_.term_log.dom().contains(x.current_term)
@@ -637,7 +776,13 @@ verus! {
                         assert(ds.term_log.dom().contains(t));
                         assert(ds_.term_conf_index == ds.term_conf_index);
                         assert(ds.term_conf_index[t] <= s.conf_index);
-                        assert(s_.conf_index >= s.conf_index);
+                        if st.kind is Restart {
+                            // [S9] a resume cuts the configuration at the durable prefix, which holds
+                            // the election log and so the election point, an active entry
+                            lemma_resume_keeps_election_point(ds, ds_, st);
+                        } else {
+                            assert(s_.conf_index >= s.conf_index);
+                        }
                     }
                 } else {
                     assert(x == ds.server_states[i]);
@@ -898,12 +1043,19 @@ verus! {
             } else if st.kind is Restart {
                 // [S8-2] a resumed leader keeps its applied index and the durable prefix of its log
                 assert(st.kind->Restart_resume && s.role is Leader);
-                assert(s_.log == s.log.take(s.durable_len) && s_.conf_index == s.conf_index);
+                assert(s_.log == s.log.take(s.durable_len));
                 assert(conf_lag_log(s.log, s.conf_index));
+                // [S9] the cut keeps the configuration, or reverts it to the last configuration
+                // entry of the durable prefix
+                assert(conf_srv_ok(c.init_config, s)) by { assert(c.init_config == init_config_of(ds)); }
+                assert forall |j: int| #![trigger s_.log[j]] 0 <= j < s.durable_len implies s_.log[j] == s.log[j] by {}
+                assert(conf_committed_log(s.log, s.commit_index));
+                lemma_conf_srv_cut(c, s, s_, s.durable_len);
                 assert forall |j1: int, j2: int| #![trigger is_conf_entry(s_.log, j1), is_conf_entry(s_.log, j2)]
                     is_conf_entry(s_.log, j1) && is_conf_entry(s_.log, j2) && j1 < j2 implies s_.conf_index >= j1 by {
                     assert(s_.log[j1 - 1] == s.log[j1 - 1] && s_.log[j2 - 1] == s.log[j2 - 1]);
                     assert(is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2));
+                    if s_.conf_index != s.conf_index { assert(j2 <= s_.conf_index); }
                 }
             } else {
                 // every other kind that leaves the server a candidate or a leader
