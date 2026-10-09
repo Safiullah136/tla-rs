@@ -1,0 +1,752 @@
+// [O6] Differential test of the openraft port (port-audit.md §12). One deterministic cluster simulation,
+// compiled twice: against the pinned original (make_orig.py) and against the port (make_port.py). Only
+// `super::prelude` differs. The simulation is the host: it plays `RaftCore`'s command executor, the log
+// store, the state-machine worker, the replication streams, the heartbeat workers and the network, and
+// it calls the protocol code at the boundary `RaftCore` calls it (the Engine and the lifted `RaftCore`
+// methods). Every command the protocol code emits, every message and every notification is printed, and
+// each node's state after every step; the two traces must be byte-identical.
+use super::prelude::*;
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::time::Duration;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn chance(&mut self, pct: u64) -> bool {
+        self.below(100) < pct
+    }
+}
+
+/// The scenario knobs, one row per `DIFF_CFG`.
+#[derive(Clone, Copy)]
+struct Knobs {
+    drop_pct: u64,
+    cut_pct: u64,
+    write_pct: u64,
+    pre_vote: bool,
+    max_entries: u64,
+    tick_ms: u64,
+}
+
+fn knobs(cfg: u64) -> Knobs {
+    let k = Knobs { drop_pct: 0, cut_pct: 0, write_pct: 15, pre_vote: false, max_entries: 3, tick_ms: 8 };
+    match cfg {
+        0 => k,
+        1 => Knobs { drop_pct: 5, ..k },
+        2 => Knobs { cut_pct: 40, ..k },
+        3 => Knobs { cut_pct: 40, pre_vote: true, ..k },
+        4 => Knobs { drop_pct: 10, cut_pct: 30, pre_vote: true, write_pct: 25, ..k },
+        5 => Knobs { cut_pct: 40, max_entries: 1, write_pct: 25, ..k },
+        _ => Knobs { drop_pct: 20, cut_pct: 50, tick_ms: 30, ..k },
+    }
+}
+
+/// What an AppendEntries request was sent for, so its reply reaches the right worker.
+#[derive(Clone)]
+enum AeCtx {
+    Stream { stream_id: StreamId, inflight_id: Option<InflightId>, time: Instant },
+    Heartbeat { stream_id: StreamId, time: Instant, matching: Option<LogId> },
+}
+
+enum Msg {
+    VoteReq { from: u64, to: u64, req: VReq, pre: bool },
+    VoteResp { from: u64, to: u64, resp: VResp, cand: UncommittedVote, pre: bool },
+    AeReq { from: u64, to: u64, req: AeReq, ctx: AeCtx },
+    AeResp { from: u64, to: u64, res: AeRes, ctx: AeCtx },
+}
+
+enum Wait {
+    Vote { node: u64, to: u64, rx: Rx<VResp>, cand: UncommittedVote, pre: bool },
+    Ae { node: u64, to: u64, rx: Rx<AeRes>, ctx: AeCtx },
+}
+
+/// A replication stream (`ReplicationCore` + `StreamState`), reduced to what reaches the Engine.
+struct Stream {
+    stream_id: StreamId,
+    leader_vote: CommittedVote,
+    payload: Option<Pay>,
+    inflight_id: Option<InflightId>,
+    remote_matched: Option<LogId>,
+}
+
+enum Io {
+    Log(IOId, u64),
+}
+
+struct Node {
+    id: u64,
+    core: Core,
+    /// the log store: entries by index (visible on submission, as openraft's stores are)
+    log: Vec<Entry>,
+    purged: Option<LogId>,
+    vote: Option<Vote>,
+    committed: Option<LogId>,
+    /// submitted log writes, flushed in order
+    io: VecDeque<Io>,
+    /// state-machine commands, run in order
+    sm: VecDeque<(LogId, LogId)>,
+    applied: Vec<Entry>,
+    noti: VecDeque<Noti>,
+    streams: BTreeMap<u64, Stream>,
+    /// the committed log id the replication streams last saw (`io_broadcast.committed`)
+    bcast_committed: Option<LogId>,
+}
+
+struct Sim {
+    rng: Rng,
+    k: Knobs,
+    nodes: Vec<Node>,
+    net: Vec<Msg>,
+    waits: Vec<Wait>,
+    now_us: u64,
+    ticks: u64,
+    next_val: u64,
+    cut: Vec<bool>,
+    stats: BTreeMap<String, u64>,
+    out: String,
+}
+
+fn ent(e: &Entry) -> String {
+    format!("{}", e)
+}
+
+impl Sim {
+    fn log(&mut self, s: String) {
+        self.out.push_str(&s);
+        self.out.push('\n');
+    }
+
+    fn node_entry(n: &Node, index: u64) -> Option<Entry> {
+        let base = match &n.purged {
+            None => 0,
+            Some(p) => p.index + 1,
+        };
+        if index < base {
+            return None;
+        }
+        n.log.get((index - base) as usize).cloned()
+    }
+
+    fn last_log_id(n: &Node) -> Option<LogId> {
+        match n.log.last() {
+            Some(e) => Some(e.log_id()),
+            None => n.purged.clone(),
+        }
+    }
+
+    // ---- the command executor (`RaftCore::run_engine_commands`) ----
+
+    fn run_commands(&mut self, i: usize) {
+        for r in send_satisfied_responds(&mut self.nodes[i].core) {
+            self.log(format!("  n{} respond {}", self.nodes[i].id, r));
+        }
+        loop {
+            let cfg = self.nodes[i].core.config.clone();
+            self.nodes[i].core.engine.output.sched_commands(&cfg);
+            let Some(cmd) = self.nodes[i].core.engine.output.pop_command() else {
+                break;
+            };
+            if let Some(c) = cmd.condition() {
+                if !c.is_met(&self.nodes[i].core.engine.state.io_state) {
+                    self.log(format!("  n{} postpone {}", self.nodes[i].id, cmd));
+                    if self.nodes[i].core.engine.output.postpone_command(cmd).is_ok() {
+                        continue;
+                    }
+                    break;
+                }
+            }
+            self.run_command(i, cmd);
+        }
+        while let Some(cmd) = self.nodes[i].core.engine.next_progress_driven_command() {
+            self.run_command(i, cmd);
+        }
+        self.poll_waits();
+    }
+
+    fn run_command(&mut self, i: usize, cmd: Cmd) {
+        let id = self.nodes[i].id;
+        let line = format!("{}", cmd);
+        let kind = String::from(line.split(|c: char| c == ':' || c == ' ').next().unwrap_or(""));
+        self.stat(&format!("cmd.{}", kind));
+        self.log(format!("  n{} cmd {}", id, line));
+        match cmd {
+            Command::UpdateIOProgress { io_id, .. } => {
+                self.nodes[i].core.engine.state.log_progress_mut().submit(io_id.clone());
+                self.nodes[i].noti.push_back(Notification::LocalIO { io_id });
+            }
+            Command::AppendEntries { committed_vote, entries } => {
+                let last = entries.last().unwrap().log_id();
+                let io_id = IOId::new_log_io(committed_vote, Some(last.clone()));
+                self.nodes[i].core.engine.state.log_progress_mut().submit(io_id.clone());
+                let n = &mut self.nodes[i];
+                for e in entries.into_iter() {
+                    let base = match &n.purged {
+                        None => 0,
+                        Some(p) => p.index + 1,
+                    };
+                    let at = (e.log_id().index - base) as usize;
+                    assert!(at <= n.log.len(), "append leaves a hole");
+                    n.log.truncate(at);
+                    n.log.push(e);
+                }
+                n.io.push_back(Io::Log(io_id, last.index));
+            }
+            Command::SaveVote { vote } => {
+                let io_id = IOId::new(&vote);
+                self.nodes[i].core.engine.state.log_progress_mut().submit(io_id.clone());
+                self.nodes[i].vote = Some(vote.clone());
+                self.nodes[i].noti.push_back(Notification::LocalIO { io_id });
+                {
+                    if let Some(cand) = pending_vote(&vote) {
+                        self.nodes[i].noti.push_back(Notification::VoteResponse {
+                            target: id,
+                            resp: VoteResponse::new(&vote, None, true),
+                            candidate_vote: cand,
+                        });
+                    }
+                }
+            }
+            Command::PurgeLog { upto } => {
+                let n = &mut self.nodes[i];
+                while let Some(e) = n.log.first() {
+                    if e.log_id().index <= upto.index {
+                        n.log.remove(0);
+                    } else {
+                        break;
+                    }
+                }
+                n.purged = Some(upto.clone());
+                update_purged(&mut self.nodes[i].core, upto);
+            }
+            Command::TruncateLog { after } => {
+                let n = &mut self.nodes[i];
+                let keep = match &after {
+                    None => 0,
+                    Some(a) => {
+                        let base = match &n.purged {
+                            None => 0,
+                            Some(p) => p.index + 1,
+                        };
+                        (a.index + 1 - base) as usize
+                    }
+                };
+                n.log.truncate(keep);
+            }
+            Command::SendVote { vote_req } => self.send_vote(i, vote_req, false),
+            Command::SendPreVote { vote_req } => self.send_vote(i, vote_req, true),
+            Command::ReplicateCommitted { committed } => {
+                let n = &mut self.nodes[i];
+                if committed > n.bcast_committed {
+                    n.bcast_committed = committed;
+                    for s in n.streams.values_mut() {
+                        if s.payload.is_none() {
+                            let m = s.remote_matched.clone();
+                            s.inflight_id = None;
+                            s.payload = Some(Payload::Probe { log_id_range: LogIdRange::new(m.clone(), m) });
+                        }
+                    }
+                }
+            }
+            Command::BroadcastHeartbeat { session_id, bypass_min_interval } => {
+                self.broadcast_heartbeat(i, session_id, bypass_min_interval)
+            }
+            Command::SaveCommittedAndApply { already_applied, upto } => {
+                self.nodes[i].core.engine.state.apply_progress_mut().submit(upto.clone());
+                self.nodes[i].committed = Some(upto.clone());
+                let first_index = match &already_applied {
+                    None => 0,
+                    Some(a) => a.index + 1,
+                };
+                let first = self.nodes[i].core.engine.state.get_log_id(first_index).unwrap();
+                self.nodes[i].sm.push_back((first, upto));
+            }
+            Command::Replicate { target, req } => {
+                if let Some(s) = self.nodes[i].streams.get_mut(&target) {
+                    s.inflight_id = Some(req.inflight_id);
+                    s.payload = Some(req.payload);
+                }
+            }
+            Command::ReplicateSnapshot { .. } => panic!("snapshot replication is outside the scenarios"),
+            Command::BroadcastTransferLeader { .. } => {}
+            Command::CloseReplicationStreams => {
+                self.nodes[i].streams.clear();
+            }
+            Command::FailPendingReads => fail_pending_reads(&mut self.nodes[i].core),
+            Command::RebuildReplicationStreams { leader_vote, targets, close_old_streams } => {
+                let n = &mut self.nodes[i];
+                let mut old = std::mem::take(&mut n.streams);
+                for t in targets.iter() {
+                    let kept = if close_old_streams { None } else { old.remove(&t.target) };
+                    let s = match kept {
+                        Some(s) => s,
+                        None => Stream {
+                            stream_id: t.progress.data.stream_id,
+                            leader_vote: leader_vote.clone(),
+                            payload: None,
+                            inflight_id: None,
+                            remote_matched: t.progress.matching.clone(),
+                        },
+                    };
+                    n.streams.insert(t.target, s);
+                }
+            }
+            Command::StateMachine { command } => panic!("state-machine command outside the scenarios: {:?}", command),
+            Command::Respond { resp, .. } => resp.send(),
+        }
+    }
+
+    fn send_vote(&mut self, i: usize, req: VReq, pre: bool) {
+        let id = self.nodes[i].id;
+        for to in effective_voters(&self.nodes[i].core) {
+            if to != id {
+                self.net.push(Msg::VoteReq { from: id, to, req: req.clone(), pre });
+            }
+        }
+    }
+
+    /// `RaftCore::broadcast_heartbeat` with the heartbeat workers' requests.
+    fn broadcast_heartbeat(&mut self, i: usize, session_id: SessionId, bypass: bool) {
+        let id = self.nodes[i].id;
+        let Some(cur) = session_id_of(&self.nodes[i].core) else { return };
+        if cur != session_id {
+            return;
+        }
+        let committed = self.nodes[i].core.engine.state.cluster_committed().cloned();
+        let now = now();
+        let min_interval = Duration::from_millis(heartbeat_min_interval(&self.nodes[i].core));
+        let vote = leader_vote(&self.nodes[i].core).unwrap();
+        for (t, matching, stream_id) in leader_targets(&self.nodes[i].core) {
+            if t == id {
+                continue;
+            }
+            if !(bypass || leader_need_heartbeat(&self.nodes[i].core, t, now, min_interval)) {
+                continue;
+            }
+            let req = AppendEntriesRequest {
+                vote: vote.clone().into_vote(),
+                prev_log_id: matching.clone(),
+                leader_commit: committed.clone(),
+                entries: vec![],
+            };
+            self.net.push(Msg::AeReq { from: id, to: t, req, ctx: AeCtx::Heartbeat { stream_id, time: now, matching } });
+        }
+    }
+
+    /// One AppendEntries request from a stream (`StreamState::next_request`).
+    fn pump_stream(&mut self, i: usize, target: u64) {
+        let id = self.nodes[i].id;
+        let max = self.k.max_entries;
+        let last_local = Self::last_log_id(&self.nodes[i]);
+        let committed = self.nodes[i].bcast_committed.clone();
+        let n = &self.nodes[i];
+        let Some(s) = n.streams.get(&target) else { return };
+        let Some(payload) = s.payload.clone() else { return };
+        let (prev, last) = match &payload {
+            Payload::Probe { log_id_range } => (log_id_range.prev.clone(), log_id_range.last.clone()),
+            Payload::LogsSince { prev } => {
+                if *prev >= last_local {
+                    return;
+                }
+                (prev.clone(), last_local.clone())
+            }
+        };
+        let start = match &prev {
+            None => 0,
+            Some(p) => p.index + 1,
+        };
+        let end = match &last {
+            None => 0,
+            Some(l) => l.index + 1,
+        };
+        let mut entries = vec![];
+        let mut idx = start;
+        while idx < end && (entries.len() as u64) < max {
+            match Self::node_entry(n, idx) {
+                Some(e) => entries.push(e),
+                None => break,
+            }
+            idx += 1;
+        }
+        let sent_last = match entries.last() {
+            Some(e) => Some(e.log_id()),
+            None => prev.clone(),
+        };
+        let req = AppendEntriesRequest {
+            vote: s.leader_vote.clone().into_vote(),
+            prev_log_id: prev.clone(),
+            leader_commit: committed,
+            entries,
+        };
+        let ctx = AeCtx::Stream { stream_id: s.stream_id, inflight_id: s.inflight_id, time: now() };
+        let s = self.nodes[i].streams.get_mut(&target).unwrap();
+        s.payload = match payload {
+            Payload::Probe { .. } => None,
+            Payload::LogsSince { .. } => Some(Payload::LogsSince { prev: sent_last }),
+        };
+        self.net.push(Msg::AeReq { from: id, to: target, req, ctx });
+    }
+
+    // ---- replies ----
+
+    fn poll_waits(&mut self) {
+        let mut k = 0;
+        while k < self.waits.len() {
+            let got = match &mut self.waits[k] {
+                Wait::Vote { node, to, rx, cand, pre } => {
+                    try_recv(rx).map(|resp| Msg::VoteResp { from: *node, to: *to, resp, cand: cand.clone(), pre: *pre })
+                }
+                Wait::Ae { node, to, rx, ctx } => {
+                    try_recv(rx).map(|res| Msg::AeResp { from: *node, to: *to, res, ctx: ctx.clone() })
+                }
+            };
+            match got {
+                Some(m) => {
+                    self.waits.remove(k);
+                    self.net.push(m);
+                }
+                None => k += 1,
+            }
+        }
+    }
+
+    fn idx(&self, id: u64) -> usize {
+        self.nodes.iter().position(|n| n.id == id).unwrap()
+    }
+
+    fn deliver(&mut self, m: Msg) {
+        match m {
+            Msg::VoteReq { from, to, req, pre } => {
+                self.log(format!("deliver vote_req{} {}->{}: {}", if pre { "(pre)" } else { "" }, from, to, req));
+                let i = self.idx(to);
+                let (tx, rx) = oneshot();
+                core_vote_req(&mut self.nodes[i].core, req.clone(), tx, pre);
+                let cand = to_non_committed(&req.vote);
+                self.waits.push(Wait::Vote { node: to, to: from, rx, cand, pre });
+                self.run_commands(i);
+            }
+            Msg::VoteResp { from, to, resp, cand, pre } => {
+                self.log(format!("deliver vote_resp{} {}->{}: {}", if pre { "(pre)" } else { "" }, from, to, resp));
+                let i = self.idx(to);
+                let n = if pre {
+                    Notification::PreVoteResponse { target: from, resp, candidate_vote: cand }
+                } else {
+                    Notification::VoteResponse { target: from, resp, candidate_vote: cand }
+                };
+                self.nodes[i].noti.push_back(n);
+            }
+            Msg::AeReq { from, to, req, ctx } => {
+                self.log(format!("deliver ae_req {}->{}: {}", from, to, req));
+                let i = self.idx(to);
+                let (tx, rx) = oneshot();
+                core_ae(&mut self.nodes[i].core, req, tx);
+                self.waits.push(Wait::Ae { node: to, to: from, rx, ctx });
+                self.run_commands(i);
+            }
+            Msg::AeResp { from, to, res, ctx } => {
+                self.log(format!("deliver ae_resp {}->{}: {}", from, to, res_str(&res)));
+                let i = self.idx(to);
+                self.on_ae_resp(i, from, res, ctx);
+            }
+        }
+    }
+
+    /// The replication stream / heartbeat worker receiving a reply (`handle_response_stream`,
+    /// `HeartbeatWorker::handle_stream_result`).
+    fn on_ae_resp(&mut self, i: usize, target: u64, res: AeRes, ctx: AeCtx) {
+        match ctx {
+            AeCtx::Stream { stream_id, inflight_id, time } => {
+                let Some(s) = self.nodes[i].streams.get_mut(&target) else { return };
+                if s.stream_id != stream_id {
+                    return;
+                }
+                let leader_vote = s.leader_vote.clone();
+                match res {
+                    Ok(matching) => {
+                        s.remote_matched = matching.clone();
+                        let mut ns = vec![Notification::HeartbeatProgress { stream_id, sending_time: time, target }];
+                        if !(matching.is_none() && inflight_id.is_none()) {
+                            ns.push(Notification::ReplicationProgress {
+                                stream_id,
+                                progress: Progress { target, result: Ok(rep_result(Ok(matching))) },
+                                inflight_id,
+                            });
+                        }
+                        self.nodes[i].noti.extend(ns);
+                    }
+                    Err(StreamAppendError::Conflict(c)) => {
+                        s.payload = None;
+                        self.nodes[i].noti.push_back(Notification::HeartbeatProgress { stream_id, sending_time: time, target });
+                        self.nodes[i].noti.push_back(Notification::ReplicationProgress {
+                            stream_id,
+                            progress: Progress { target, result: Ok(rep_result(Err(c))) },
+                            inflight_id,
+                        });
+                    }
+                    Err(StreamAppendError::HigherVote(v)) => {
+                        s.payload = None;
+                        self.nodes[i].noti.push_back(Notification::HigherVote { target, higher: v, leader_vote });
+                    }
+                }
+            }
+            AeCtx::Heartbeat { stream_id, time, matching } => {
+                let Some(leader_vote) = leader_vote(&self.nodes[i].core) else { return };
+                match res {
+                    Ok(_) => self.nodes[i].noti.push_back(Notification::HeartbeatProgress { stream_id, sending_time: time, target }),
+                    Err(StreamAppendError::Conflict(_)) => {
+                        self.nodes[i].noti.push_back(Notification::ReplicationProgress {
+                            stream_id,
+                            progress: Progress { target, result: Ok(rep_result(Err(matching.unwrap()))) },
+                            inflight_id: None,
+                        });
+                        self.nodes[i].noti.push_back(Notification::HeartbeatProgress { stream_id, sending_time: time, target });
+                    }
+                    Err(StreamAppendError::HigherVote(v)) => {
+                        self.nodes[i].noti.push_back(Notification::HigherVote { target, higher: v, leader_vote })
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- the event loop ----
+
+    fn state_lines(&mut self) {
+        for k in 0..self.nodes.len() {
+            let l = format!("  n{} {}", self.nodes[k].id, state_line(&self.nodes[k].core));
+            self.log(l);
+        }
+    }
+
+    fn stat(&mut self, k: &str) {
+        *self.stats.entry(String::from(k)).or_insert(0) += 1;
+    }
+
+    /// A random node among those `ok` accepts.
+    fn pick(&mut self, ok: impl Fn(&Node) -> bool) -> Option<usize> {
+        let c: Vec<usize> = (0..self.nodes.len()).filter(|&i| ok(&self.nodes[i])).collect();
+        if c.is_empty() {
+            return None;
+        }
+        Some(c[self.rng.below(c.len() as u64) as usize])
+    }
+
+    fn step(&mut self, step: u64) {
+        let n = self.nodes.len() as u64;
+        let r = self.rng.below(100);
+        self.log(format!("step {} r={}", step, r));
+        if r < 12 {
+            // time passes; a node's tick fires
+            self.now_us += self.rng.below(self.k.tick_ms * 1000) + 1;
+            vclock_set_us(self.now_us);
+            let i = self.rng.below(n) as usize;
+            self.ticks += 1;
+            let t = self.ticks;
+            self.log(format!("tick n{} t={}us", self.nodes[i].id, self.now_us));
+            core_notify(&mut self.nodes[i].core, Notification::Tick { i: t });
+            self.run_commands(i);
+        } else if r < 47 {
+            if self.net.is_empty() {
+                return;
+            }
+            let k = self.rng.below(self.net.len() as u64) as usize;
+            let m = self.net.remove(k);
+            let (from, to) = match &m {
+                Msg::VoteReq { from, to, .. } | Msg::VoteResp { from, to, .. } | Msg::AeReq { from, to, .. } | Msg::AeResp { from, to, .. } => (*from, *to),
+            };
+            if self.cut[self.idx(from)] || self.cut[self.idx(to)] {
+                self.log(format!("cut {}->{}", from, to));
+                self.stat("net.cut");
+                return;
+            }
+            if self.rng.chance(self.k.drop_pct) {
+                self.log(String::from("drop a message"));
+                self.stat("net.drop");
+                return;
+            }
+            self.deliver(m);
+        } else if r < 67 {
+            let Some(i) = self.pick(|nd| !nd.noti.is_empty()) else { return };
+            let nt = self.nodes[i].noti.pop_front().unwrap();
+            self.log(format!("notify n{}: {}", self.nodes[i].id, noti_str(&nt)));
+            core_notify(&mut self.nodes[i].core, nt);
+            self.run_commands(i);
+        } else if r < 76 {
+            let Some(i) = self.pick(|nd| !nd.io.is_empty()) else { return };
+            let Io::Log(io_id, _) = self.nodes[i].io.pop_front().unwrap();
+            self.log(format!("flush n{}: {}", self.nodes[i].id, io_id));
+            self.nodes[i].noti.push_back(Notification::LocalIO { io_id });
+        } else if r < 82 {
+            let Some(i) = self.pick(|nd| !nd.sm.is_empty()) else { return };
+            let (first, last) = self.nodes[i].sm.pop_front().unwrap();
+            self.log(format!("apply n{}: {}..={}", self.nodes[i].id, first, last));
+            for idx in first.index..=last.index {
+                let e = Self::node_entry(&self.nodes[i], idx).expect("an applied entry is in the log");
+                self.nodes[i].applied.push(e);
+            }
+            let nt = sm_apply_result(first.index, last.index + 1, last);
+            self.nodes[i].noti.push_back(nt);
+        } else if r < 93 {
+            let Some(i) = self.pick(|nd| nd.streams.values().any(|s| s.payload.is_some())) else { return };
+            let targets: Vec<u64> = self.nodes[i].streams.iter().filter(|(_, s)| s.payload.is_some()).map(|(t, _)| *t).collect();
+            let t = targets[self.rng.below(targets.len() as u64) as usize];
+            self.pump_stream(i, t);
+        } else if r < 98 {
+            if !self.rng.chance(self.k.write_pct * 4) {
+                return;
+            }
+            // clients mostly find the leader
+            let lead = self.pick(|nd| is_leader(&nd.core));
+            let i = match lead {
+                Some(i) if self.rng.chance(80) => i,
+                _ => self.rng.below(n) as usize,
+            };
+            self.next_val += 1;
+            let v = self.next_val;
+            let ok = core_write(&mut self.nodes[i].core, vec![EntryPayload::Normal(v)]);
+            self.log(format!("write n{} v={} accepted={}", self.nodes[i].id, v, ok));
+            self.stat(if ok { "write.accepted" } else { "write.refused" });
+            self.run_commands(i);
+        } else {
+            // a partition: heal a cut node, or cut one off (the leader half of the time; a minority
+            // stays cut at most). Cuts last hundreds of steps, longer than an election timeout.
+            let cut_now = self.cut.iter().filter(|c| **c).count() as u64;
+            if cut_now > 0 && self.rng.chance(20) {
+                let Some(i) = self.pick(|nd| true) else { return };
+                if self.cut[i] {
+                    self.cut[i] = false;
+                    self.log(format!("heal n{}", self.nodes[i].id));
+                    self.stat("partition.heal");
+                }
+            } else if (cut_now + 1) * 2 < n && self.rng.chance(self.k.cut_pct) {
+                let lead = self.pick(|nd| is_leader(&nd.core));
+                let i = match lead {
+                    Some(i) if self.rng.chance(50) => i,
+                    _ => self.rng.below(n) as usize,
+                };
+                if !self.cut[i] {
+                    self.cut[i] = true;
+                    self.log(format!("cut n{}", self.nodes[i].id));
+                    self.stat("partition.cut");
+                }
+            }
+        }
+    }
+}
+
+/// A notification as text, with its instant (wall-clock formatted by the host's display shim, which the
+/// port replaced) as microseconds of the virtual clock.
+fn noti_str(n: &Noti) -> String {
+    match n {
+        Notification::HeartbeatProgress { stream_id, sending_time, target } => {
+            format!("HeartbeatProgress: target={}, stream_id: {}, sending_time: {}us", target, stream_id, instant_us(sending_time))
+        }
+        _ => format!("{}", n),
+    }
+}
+
+fn res_str(r: &AeRes) -> String {
+    match r {
+        Ok(m) => match m {
+            Some(m) => format!("Ok({})", m),
+            None => String::from("Ok(None)"),
+        },
+        Err(e) => format!("Err({})", e),
+    }
+}
+
+fn env_u64(k: &str, d: u64) -> u64 {
+    std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+}
+
+pub(crate) fn main() {
+    let n = env_u64("DIFF_N", 3);
+    let cfg = env_u64("DIFF_CFG", 0);
+    let seed = env_u64("DIFF_SEED", 1);
+    let steps = env_u64("DIFF_STEPS", 2000);
+    let k = knobs(cfg);
+    vclock_set_us(0);
+    let config = make_config(k.max_entries, k.pre_vote);
+    let mut nodes = vec![];
+    for id in 0..n {
+        let st = fresh_state(id);
+        let core = new_core(id, config.clone(), st, 150 + 37 * id);
+        nodes.push(Node {
+            id,
+            core,
+            log: vec![],
+            purged: None,
+            vote: None,
+            committed: None,
+            io: VecDeque::new(),
+            sm: VecDeque::new(),
+            applied: vec![],
+            noti: VecDeque::new(),
+            streams: BTreeMap::new(),
+            bcast_committed: None,
+        });
+    }
+    let mut sim = Sim {
+        rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
+        k,
+        nodes,
+        net: vec![],
+        waits: vec![],
+        now_us: 0,
+        ticks: 0,
+        next_val: 0,
+        cut: vec![false; n as usize],
+        stats: BTreeMap::new(),
+        out: String::new(),
+    };
+    sim.log(config_line(&config));
+    for i in 0..n as usize {
+        core_startup(&mut sim.nodes[i].core);
+        sim.run_commands(i);
+    }
+    let voters = (0..n).collect();
+    let ok = core_initialize(&mut sim.nodes[0].core, voters);
+    sim.log(format!("initialize n0: {}", ok));
+    sim.run_commands(0);
+    for s in 0..steps {
+        sim.step(s);
+        sim.state_lines();
+    }
+    // the applied sequences agree (a prefix of one another)
+    let mut longest: Vec<String> = vec![];
+    for nd in sim.nodes.iter() {
+        let a: Vec<String> = nd.applied.iter().map(ent).collect();
+        if a.len() > longest.len() {
+            longest = a;
+        }
+    }
+    let mut agree = true;
+    for nd in sim.nodes.iter() {
+        for (j, e) in nd.applied.iter().enumerate() {
+            if ent(e) != longest[j] {
+                agree = false;
+            }
+        }
+    }
+    let mut summary = String::new();
+    let _ = write!(summary, "summary:");
+    for nd in sim.nodes.iter() {
+        let _ = write!(summary, " n{}(applied={},log={})", nd.id, nd.applied.len(), nd.log.len());
+    }
+    let _ = write!(summary, " agree={}", agree);
+    sim.log(summary);
+    let st: Vec<String> = sim.stats.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+    sim.log(format!("stats: {}", st.join(" ")));
+    print!("{}", sim.out);
+}
