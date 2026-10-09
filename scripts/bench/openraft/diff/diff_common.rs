@@ -478,10 +478,8 @@ impl Sim {
         };
         let ctx = AeCtx::Stream { stream_id: s.stream_id, inflight_id: s.inflight_id, time: now() };
         let s = self.nodes[i].streams.get_mut(&target).unwrap();
-        s.payload = match payload {
-            Payload::Probe { .. } => None,
-            Payload::LogsSince { .. } => Some(Payload::LogsSince { prev: sent_last }),
-        };
+        // `StreamState::update_sent`: the payload's own completion rule (verified code in the port)
+        s.payload = payload.update_sent(sent_last);
         self.net.push(Msg::AeReq { from: id, to: target, req, ctx });
     }
 
