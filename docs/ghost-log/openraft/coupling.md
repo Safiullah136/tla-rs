@@ -450,7 +450,8 @@ glue. Their contracts are host rows.
 **The commit.** A ghost predicate `published(v, c)`: the core sent `c` on the committed channel while this node led
 at vote `v`. The Engine pushes `ReplicateCommitted { committed: c }` only in `try_commit_quorum_accepted`, at the
 leader's vote, with `c` its cluster commit, at a step after which the share of `c` is recorded in the ghost log
-(`sends_ok`, `LShareCommit`): so `published(v, c)` gives a recorded commit of the leader of `v`. Host rows: the core
+(`sends_ok`, `LShareCommit`; proved, the postcondition of `try_commit_quorum_accepted`): so `published(v, c)`
+gives a recorded commit of the leader of `v`. Host rows: the core
 sends a pushed `ReplicateCommitted` on the channel, and a receiver reads only values sent on it (a watch channel).
 So a read gives `published(v', c)` for some `v'`, nothing about which.
 
@@ -1051,9 +1052,12 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   returns carries a commit the leader of its vote published (`coupling/stream.rs`, `stream_commit_ok`). Without a
   further fact the postcondition fails at the end of the body: the commit read gives only that some vote's leader
   published it (K row 52). Finding row 3 states the missing fact at the read; F-O1 is a run that violates it. The
-  Engine side of `published` (the leader's own cluster commit, which `ReplicateCommitted` publishes, is a share
-  recorded at its term) is not proved yet: it needs the cluster commit's index at most the local commit at the push.
-  980 verified.
+  Engine side of `published` is proved (2026-10-09): `try_commit_quorum_accepted` ensures that a new cluster commit,
+  the value `ReplicateCommitted` publishes, is a share recorded at the leader's term (`sends_ok`'s share clause, with
+  `lemma_own_commit_index`: the granted id is this leader's and at most the local commit in log-id order, so at most
+  it in index). So `published(v, c)` holds only for a recorded share of the leader of `v` (K row 52 adds that the
+  channel delivers only what the core sent), and the commit half of K5 is replaced by that channel contract and
+  finding row 3. 980 verified.
 
 ## 9. Pending rows
 

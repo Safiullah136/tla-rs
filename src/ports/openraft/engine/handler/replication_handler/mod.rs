@@ -286,6 +286,9 @@ impl<'x> ReplicationHandler<'x>
     pub(crate) fn try_commit_quorum_accepted(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, granted: Option<LogIdOf>)
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), granted == old(leader).progress.quorum_accepted,   // [O4-3]
         ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
+            // [O4-8] a new cluster commit (what `ReplicateCommitted` publishes) is a share recorded at the leader's term
+            state.io_state.cluster_committed != old(state).io_state.cluster_committed ==> (state.io_state.cluster_committed.value matches Some(cc)
+                && (cc.log_id matches Some(c) ==> crate::ports::openraft::coupling::sends::sent_to(state.glog(), 0, crate::ports::openraft::coupling::sends::ci_msg(crate::protocol::RaftOR::ghost_log::replay(state.glog()), c.index as int)))),
     {
         let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output));   // [O4-3]
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
@@ -333,6 +336,20 @@ impl<'x> ReplicationHandler<'x>
             });
         }
         proof { RaftState::lemma_wf_gs(&st_mid, &*state); crate::ports::openraft::engine::Engine::lemma_after_commit(e0, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output), if adv { granted.unwrap() } else { arbitrary() }, adv); }   // [O4-3]
+        proof {   // [O4-8] the new cluster commit is the granted id, of this leader, at or below the local commit: its share is recorded
+            if state.io_state.cluster_committed != old(state).io_state.cluster_committed {
+                reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf);
+                crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+                broadcast use vstd::laws_cmp::group_laws_cmp;
+                let e1 = crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output);
+                assert(e1.alpha() == crate::protocol::RaftOR::ghost_log::replay(state.glog()));
+                if let Some(c) = granted {
+                    crate::ports::openraft::shims::verus_glue::lemma_log_id_order(c, c);
+                    if let Some(a0) = e0.state.io_state.apply_progress.accepted { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(c, a0); }
+                    crate::ports::openraft::coupling::stream::lemma_own_commit_index(*state, c);
+                }
+            }
+        }
     }
 
     /// Update progress when replicated data(logs or snapshot) does not match the follower/learner
