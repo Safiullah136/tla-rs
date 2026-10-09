@@ -23,6 +23,7 @@ G = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(G, "../../../.."))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import port_seed_openraft as seed  # noqa: E402
+sys.path.insert(0, G)
 from port_openraft_expansions import LIFTS  # noqa: E402
 
 OUT = os.path.abspath(sys.argv[1])
@@ -122,49 +123,7 @@ for rel in sorted(carried):
     n_reexp += 1
 
 # ---- (3) the runtime, monomorphized to C (SM stays generic outside the port's own types) ----
-PORT_SM_HEADS = {"Command", "CommandScheduler", "Engine", "EngineOutput", "FollowingHandler", "LeaderHandler",
-                 "LogHandler", "ReplicationHandler", "SmSnapshotOf", "SnapshotDataOf", "SnapshotHandler",
-                 "VoteHandler"}
-C_ONLY = re.compile(r"^\s*C\s*(:\s*RaftTypeConfig\b.*)?$")
-SM_ELEM = re.compile(r"^\s*SM\s*(=\s*\(\)|:\s*RaftStateMachine\b.*)?$")
-
-def mono_rt(s):
-    out = s; i = 0
-    while True:
-        k = out.find("<", i)
-        if k < 0:
-            break
-        prev = out[k - 1] if k > 0 else " "
-        if not (prev.isalnum() or prev == "_" or out[max(0, k - 2):k] == "::"):
-            i = k + 1; continue
-        j = seed._matching_gt(out, k)
-        if j < 0:
-            i = k + 1; continue
-        head = re.search(r"([A-Za-z_][A-Za-z_0-9]*)(::)?$", out[:k])
-        head = head.group(1) if head else ""
-        inner = mono_rt(out[k + 1:j])
-        parts = seed._split_top(inner)
-        alias = re.search(r"[A-Za-z]Of(::)?$", out[:k]) is not None
-        kept = [q for q in parts if not C_ONLY.match(q) and not (alias and q.strip() == "Self")
-                and not (head in PORT_SM_HEADS and SM_ELEM.match(q))]
-        if len(kept) != len(parts):
-            if not kept and out[:k].endswith("PhantomData"):
-                kept = ["()"]
-            if not kept:
-                pre = out[:k]
-                if pre.endswith("::"):
-                    pre = pre[:-2]
-                out = pre + out[j + 1:]
-                i = len(pre)
-            else:
-                ni = ", ".join(q.strip() for q in kept)
-                out = out[:k + 1] + ni + out[j:]
-                i = k + 1 + len(ni) + 1
-        else:
-            if inner != out[k + 1:j]:
-                out = out[:k + 1] + inner + out[j:]
-            i = k + 1 + len(inner) + 1
-    return out
+from make_fork_mono import mono_rt, PORT_SM_HEADS  # noqa: E402
 
 C_BOUND_LINE = re.compile(r"^\s*(where\s+)?C\s*:\s*RaftTypeConfig(<[^>]*>)?\s*,?\s*$")
 C_BOUND_INLINE = re.compile(r"\s*\bwhere\s+C\s*:\s*RaftTypeConfig(<[^>]*>)?\s*,\s*")
