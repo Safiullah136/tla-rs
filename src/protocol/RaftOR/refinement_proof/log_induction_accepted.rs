@@ -372,7 +372,8 @@ verus! {
         assert(LRejectAppendEntries(s, s_, c, m->AppendEntries_term, m->AppendEntries_prev_index,
             m->AppendEntries_prev_term, m->AppendEntries_has_entry, m->AppendEntries_read_ctx,
             st.kind->RejectAppend_reply_ctx, st.sent));
-        assert(s_ == (LState { log: s_.log, durable_len: s_.durable_len, ..s }));
+        assert(s_ == (LState { log: s_.log, durable_len: s_.durable_len,
+            config: s_.config, outgoing: s_.outgoing, conf_index: s_.conf_index, ..s }));   // [S9] a cut may revert the configuration
         if s_.log == s.log {
             lemma_accepted_carry(ds, ds_, st);
         } else {
@@ -407,6 +408,7 @@ verus! {
     /// this term contains; installed, the log becomes that committed prefix,
     /// and the old accepted prefix cannot reach the snapshot's position (it
     /// would agree with the snapshot there, which the installed case denies).
+    #[verifier::spinoff_prover]   // [S9] isolated: the install's configuration update grew the step context
     proof fn lemma_accepted_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             !stale_install(ds, ds_, st),   // [S11]

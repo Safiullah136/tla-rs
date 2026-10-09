@@ -60,7 +60,7 @@ verus! {
 
     /// A configuration entry `j` committed by a term at or below `t`, of an older term: it is
     /// in the election log of `t`.
-    proof fn lemma_elog_has_committed(ds: RaftDistributedState, t: int, j: int)
+    pub proof fn lemma_elog_has_committed(ds: RaftDistributedState, t: int, j: int)
         requires
             transfer_inv_e(ds), ds.term_log.dom().contains(t),
             0 < j <= ds.commit_log.len(),
@@ -97,7 +97,7 @@ verus! {
 
     /// The facts of a configuration entry `k` of a log from leaders (of term `tau`): the log
     /// holds `tau`'s election log, and only `tau`'s entries between it and `k`.
-    proof fn lemma_lfl_run(ds: RaftDistributedState, lw: Seq<LLogEntry>, k: int)
+    pub proof fn lemma_lfl_run(ds: RaftDistributedState, lw: Seq<LLogEntry>, k: int)
         requires
             transfer_inv_e(ds), log_from_leaders(ds, lw), 1 <= k <= lw.len(),
         ensures ({
@@ -705,6 +705,15 @@ verus! {
             ConfigsInUniverse(ds),
     {
         reveal(election_inv);
+    }
+
+    /// The leaders' term logs and the committed log, unfolded.
+    pub proof fn lemma_ei_lot(ds: RaftDistributedState)
+        requires election_inv(ds),
+        ensures LeadersOwnTermLogs(ds), CommitLogOk(ds), TermLogsWellFormed(ds),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
     }
 
     /// More of the bundle, unfolded.

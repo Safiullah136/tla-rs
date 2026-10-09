@@ -15,6 +15,9 @@ use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction_frame::*;
 use crate::protocol::RaftOR::refinement_proof::read_invariants::*;
+use crate::protocol::RaftOR::refinement_proof::commit_transfer_eager::{lemma_from_leaders_ok, lemma_agree_conf, lemma_conf_parent_facts};
+use crate::protocol::RaftOR::refinement_proof::eager_induction::lemma_step_grow;
+use crate::protocol::RaftOR::refinement_proof::read_eager::lemma_blocked_read_no_quorum_e;
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*, set_lib::*};
 
@@ -271,6 +274,53 @@ verus! {
         assert(ghost_step(ds, ds_, st.server_id, s, s_, st_c(ds, st), st.sent));
     }
 
+    /// [S9] What the eager clause of `ack_ok` reads.
+    pub open spec fn read_eager_pre(ds: RaftDistributedState) -> bool {
+        conf_eager_of(ds) ==> EagerOk(ds) && ConfEntriesInUniverse(ds) && TermLogsWellFormed(ds) && CommitLogOk(ds)
+    }
+
+    /// [S9] A committed configuration entry that does not refine its parent came after its
+    /// term's barrier.
+    pub proof fn lemma_commit_log_barrier(ds: RaftDistributedState, j: int)
+        requires
+            read_eager_pre(ds), conf_eager_of(ds),
+            is_conf_entry(ds.commit_log, j), !entry_refines(ds, ds.commit_log, j),
+        ensures ({
+            let tau = ds.commit_log[j - 1].term;
+            &&& ds.term_barrier.dom().contains(tau)
+            &&& ds.term_log.dom().contains(tau)
+            &&& barrier_rec(ds, tau)
+        }),
+    {
+        lemma_from_leaders_ok(ds, ds.commit_log);
+        assert(entry_ok(ds, ds.commit_log, j));
+        let tau = ds.commit_log[j - 1].term;
+        assert(ds.term_log.dom().contains(tau));
+    }
+
+    /// [S9] A member of a barrier's quorum has reached the barrier's term.
+    pub proof fn lemma_barrier_member_term(ds: RaftDistributedState, tau: int, w: int)
+        requires
+            ResponsesAgree(ds), LeadersOwnTermLogs(ds),
+            ds.term_log.dom().contains(tau), barrier_rec(ds, tau),
+            ds.term_barrier[tau].quorum.contains(w),
+        ensures ds.server_states[w].current_term >= tau,
+    {
+        let b = ds.term_barrier[tau];
+        assert(replicated_rec(ds, tau, b.commit, w));
+        if w == ds.term_leader[tau] && b.commit <= ds.term_vouched[tau] {
+            assert(ds.server_states[w].current_term >= tau);
+        } else {
+            let m = choose |m: int| #![trigger success_response(ds, tau, m, w)] m >= b.commit && success_response(ds, tau, m, w);
+            let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+                &&& ds.network.contains(p)
+                &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
+                &&& success && term == tau && follower == w && match_index == m
+            };
+            assert(ds.server_states[w].current_term >= tau);
+        }
+    }
+
     /// A voter of a led term has reached that term.
     pub proof fn lemma_voter_term(ds: RaftDistributedState, b: int, w: int)
         requires TermVotersOk(ds), VoteLogsOk(ds), ds.term_log.dom().contains(b), ds.term_voters[b].contains(w),
@@ -285,6 +335,7 @@ verus! {
     /// leader at its term (or is that leader).
     pub proof fn lemma_server_ack_ok(ds: RaftDistributedState, w: int, snap: int, b: int)
         requires
+            read_eager_pre(ds), // [S9]
             TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds), LeadersOwnTermLogs(ds),
             0 <= w < ds.num_servers,
             ds.term_log.dom().contains(b), b > ds.server_states[w].current_term,
@@ -299,6 +350,18 @@ verus! {
             implies !ds.conf_certs[j].quorum.contains(w) by {
             if ds.conf_certs[j].quorum.contains(w) {
                 lemma_cert_member_term(ds, j, w);
+            }
+        }
+        if conf_eager_of(ds) {
+            assert forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)]
+                is_conf_entry(ds.commit_log, j) && j <= snap && ds.commit_log[j - 1].term > t
+                && !entry_refines(ds, ds.commit_log, j)
+                implies !ds.term_barrier[ds.commit_log[j - 1].term].quorum.contains(w) by {
+                let tau = ds.commit_log[j - 1].term;
+                lemma_commit_log_barrier(ds, j);
+                if ds.term_barrier[tau].quorum.contains(w) {
+                    lemma_barrier_member_term(ds, tau, w);
+                }
             }
         }
     }
@@ -389,6 +452,7 @@ verus! {
     /// certifying quorum, sent it (`ack_ok` weakens as the term rises).
     pub proof fn lemma_new_ack_ok(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket, snap: int, b: int)
         requires
+            read_eager_pre(ds), // [S9]
             step_facts(ds, ds_, st), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds), LeadersOwnTermLogs(ds),
             ds_.network.contains(p), !ds.network.contains(p),
             p.msg is AppendResponse, p.msg->AppendResponse_read_ctx != 0,
@@ -436,6 +500,7 @@ verus! {
     /// snapshot are unchanged.
     pub proof fn lemma_ack_ok_persists(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int, snap: int, b: int, w: int)
         requires
+            read_eager_pre(ds), // [S9]
             step_facts(ds, ds_, st), ConfCertsOk(ds),
             ds.term_log.dom().contains(b),
             snap <= ds.commit_log.len(),
@@ -451,14 +516,53 @@ verus! {
             assert(is_conf_entry(ds.commit_log, j));
             lemma_cert_persists(ds, ds_, st, j);
         }
+        if conf_eager_of(ds) {
+            lemma_step_grow(ds, ds_, st);
+            assert(init_config_of(ds_) == init_config_of(ds));
+            assert forall |j: int| #![trigger is_conf_entry(ds_.commit_log, j)]
+                is_conf_entry(ds_.commit_log, j) && j <= snap && ds_.commit_log[j - 1].term > t
+                && !entry_refines(ds_, ds_.commit_log, j)
+                implies !ds_.term_barrier[ds_.commit_log[j - 1].term].quorum.contains(w) by {
+                assert(ds_.commit_log[j - 1] == ds.commit_log[j - 1]);
+                assert(is_conf_entry(ds.commit_log, j));
+                assert(prefix_eq(ds_.commit_log, ds.commit_log, j)) by {
+                    assert forall |k: int| #![trigger ds_.commit_log[k]] 0 <= k < j implies ds_.commit_log[k] == ds.commit_log[k] by {}
+                }
+                lemma_agree_conf(init_config_of(ds), ds_.commit_log, ds.commit_log, j);
+                lemma_conf_parent_facts(ds_.commit_log, j);
+                lemma_agree_conf(init_config_of(ds), ds_.commit_log, ds.commit_log, conf_parent(ds_.commit_log, j));
+                assert(!entry_refines(ds, ds.commit_log, j));
+                lemma_commit_log_barrier(ds, j);
+            }
+        }
     }
 
     /// The election point of a led term lies within the committed prefix.
     pub proof fn lemma_election_point_committed(ds: RaftDistributedState, b: int)
         requires TermConfigOk(ds), ds.term_log.dom().contains(b),
+            TermVotersOk(ds), TermLogsWellFormed(ds), CommitLogOk(ds), VoteLogsOk(ds),
+            ds.term_commit[b] > 0,   // [S9] eager: the term committed past its election log
         ensures 0 <= ds.term_conf_index[b] <= ds.commit_log.len(),
     {
-        assert(term_config_rec(ds, b));
+        if conf_eager_of(ds) {
+            // [S9] the election point lies within the election log, below the term's own commit
+            assert(term_config_rec_e(ds, b));
+            let el = ds.vote_log[(ds.term_leader[b], b)];
+            let tl = ds.term_log[b];
+            let n = ds.term_commit[b];
+            lemma_last_conf_index_facts(el);
+            assert(tl[n - 1].term == b);
+            assert(el.len() < n) by {
+                if el.len() >= n {
+                    assert(tl[n - 1] == el[n - 1]);
+                    assert(terms_monotone(el));
+                    assert(el[n - 1].term <= el[el.len() - 1].term);
+                }
+            }
+            assert(n <= ds.commit_log.len());
+        } else {
+            assert(term_config_rec(ds, b));
+        }
     }
 
 
@@ -662,6 +766,7 @@ verus! {
     pub proof fn lemma_blocked_read_no_quorum(ds: RaftDistributedState, i: int, snap: int, b: int, acks: Set<int>)
         requires
             read_inv(ds),
+            conf_eager_of(ds) ==> election_inv(ds) && ConfCertsOk(ds) && 0 < snap <= ds.term_commit[b],   // [S9]
             0 <= i < ds.num_servers,
             ds.server_states[i].role is Leader,
             ds.term_log.dom().contains(b), b > ds.server_states[i].current_term,
@@ -670,6 +775,10 @@ verus! {
             quorum_ok(acks, ds.server_states[i].config, ds.server_states[i].outgoing),
         ensures false,
     {
+        if conf_eager_of(ds) {
+            lemma_blocked_read_no_quorum_e(ds, i, snap, b, acks);
+            return;
+        }
         let s = ds.server_states[i];
         let t = s.current_term;
         let kt = s.conf_index;
@@ -687,7 +796,7 @@ verus! {
 
     /// The leader's configuration facts.
     proof fn lemma_read_leader_facts(ds: RaftDistributedState, i: int)
-        requires
+        requires !conf_eager_of(ds),
             read_inv(ds),
             0 <= i < ds.num_servers,
             ds.server_states[i].role is Leader,
@@ -712,12 +821,14 @@ verus! {
     {
         reveal(read_inv);
         let s = ds.server_states[i];
-        assert(loaded(s));
+        assert(conf_srv_ok(init_config_of(ds), false, s));
+        assert(loaded(s)) by { if !loaded(s) { assert(s.config == Set::<int>::empty()); } }
+        lemma_conf_chain_point(ds, false, s);
     }
 
     /// The election record of the blocker, unfolded.
     proof fn lemma_read_election_facts(ds: RaftDistributedState, b: int)
-        requires read_inv(ds), ds.term_log.dom().contains(b),
+        requires !conf_eager_of(ds), read_inv(ds), ds.term_log.dom().contains(b),
         ensures
             0 <= ds.term_conf_index[b] <= ds.commit_log.len(),
             ds.term_config[b] == chain(ds, ds.term_conf_index[b]),
@@ -739,7 +850,7 @@ verus! {
     }
 
     proof fn lemma_read_adjacent(ds: RaftDistributedState, i: int, snap: int, b: int, acks: Set<int>)
-        requires
+        requires !conf_eager_of(ds),
             read_inv(ds),
             0 <= i < ds.num_servers,
             ds.server_states[i].role is Leader,
@@ -774,7 +885,7 @@ verus! {
     }
 
     proof fn lemma_read_blocker_ahead(ds: RaftDistributedState, i: int, snap: int, b: int, acks: Set<int>)
-        requires
+        requires !conf_eager_of(ds),
             read_inv(ds),
             0 <= i < ds.num_servers,
             ds.server_states[i].role is Leader,
@@ -851,7 +962,7 @@ verus! {
 
     #[verifier::spinoff_prover]   // [S3'] isolated: at the resource limit's edge as the spec's context changes
     proof fn lemma_read_leader_ahead(ds: RaftDistributedState, i: int, snap: int, b: int, acks: Set<int>)
-        requires
+        requires !conf_eager_of(ds),
             read_inv(ds),
             0 <= i < ds.num_servers,
             ds.server_states[i].role is Leader,
@@ -1119,6 +1230,7 @@ verus! {
     /// gained the stepping server's echo.
     proof fn lemma_blocked_persists(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, i: int, s: LState, s_: LState, j: int)
         requires
+            read_eager_pre(ds), // [S9]
             step_facts(ds, ds_, st), TermVotersOk(ds), VoteLogsOk(ds),
             ConfCertsOk(ds), ResponsesAgree(ds), LeadersOwnTermLogs(ds),
             read_blocked(ds, i, s, j),
@@ -1238,6 +1350,7 @@ verus! {
     /// term is below any blocker; no echo of a fresh context is in flight).
     proof fn lemma_blocked_read_request_old(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, j: int)
         requires
+            read_eager_pre(ds), // [S9]
             step_facts(ds, ds_, st),
             LeadersOwnTermLogs(ds), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds),
             ReadsWellFormed(ds), ReadsBlocked(ds), ReadProbesOk(ds), ReadAcksOk(ds),
@@ -1304,6 +1417,7 @@ verus! {
     /// term that the leader alone has not voted in.
     proof fn lemma_blocked_read_request_new(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            read_eager_pre(ds), // [S9]
             step_facts(ds, ds_, st),
             LeadersOwnTermLogs(ds), TermLogsWellFormed(ds), ServerCommitPrefix(ds), LeaderCompletenessGhost(ds),
             CommitLogOk(ds), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds), TermConfigOk(ds),
@@ -1364,6 +1478,7 @@ verus! {
 
     proof fn lemma_blocked_read_request(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, j: int)
         requires
+            read_eager_pre(ds), // [S9]
             step_facts(ds, ds_, st),
             LeadersOwnTermLogs(ds), TermLogsWellFormed(ds), ServerCommitPrefix(ds), LeaderCompletenessGhost(ds),
             CommitLogOk(ds), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds), TermConfigOk(ds),
@@ -1470,6 +1585,7 @@ verus! {
 
     proof fn lemma_blocked_read_recv_ack(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, j: int)
         requires
+            read_eager_pre(ds), // [S9]
             step_facts(ds, ds_, st), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds),
             ReadsWellFormed(ds), ReadsBlocked(ds),
             st.kind is ReadRecvAck,
@@ -1542,6 +1658,7 @@ verus! {
     /// entry, with their acknowledgements; nothing else moved.
     proof fn lemma_blocked_read_answer(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, j: int)
         requires
+            read_eager_pre(ds), // [S9]
             step_facts(ds, ds_, st), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds), LeadersOwnTermLogs(ds),
             WellFormedRaftDistributed(ds), ReadsWellFormed(ds), ReadsBlocked(ds),
             st.kind is ReadAnswer,
@@ -1610,6 +1727,7 @@ verus! {
 
     pub proof fn lemma_reads_blocked_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            read_eager_pre(ds), // [S9]
             step_facts(ds, ds_, st),
             LeadersOwnTermLogs(ds), TermLogsWellFormed(ds), ServerCommitPrefix(ds), LeaderCompletenessGhost(ds),
             CommitLogOk(ds), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds), TermConfigOk(ds),
@@ -1967,7 +2085,8 @@ verus! {
     proof fn lemma_ready_pending_covered(
         ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, e: LReadyRead, k: int, y: int,
     )
-        requires
+        requires election_inv(ds), // [S9]
+            
             step_facts(ds, ds_, st), LogInvariants(ds),
             ReadsWellFormed(ds), ReadsBlocked(ds),
             ready_shape(ds, ds_, st, e, k, y),
@@ -1996,6 +2115,7 @@ verus! {
     proof fn lemma_new_ready_read(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, e: LReadyRead)
         requires
             step_facts(ds, ds_, st), LogInvariants(ds),
+            election_inv(ds), // [S9]
             ready_of(ds, st.server_id, st_s(ds, st), ds_.server_states[st.server_id]).contains(e),
         ensures
             e.snap <= e.index,
@@ -2042,7 +2162,8 @@ verus! {
     }
 
     pub proof fn lemma_ready_reads_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
-        requires
+        requires election_inv(ds), // [S9]
+            
             step_facts(ds, ds_, st), LogInvariants(ds),
             ReadyReadsOk(ds),
         ensures ReadyReadsOk(ds_),
@@ -2135,7 +2256,8 @@ verus! {
     // =====================================================================
 
     pub proof fn lemma_read_invariants_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
-        requires step_facts(ds, ds_, st), LogInvariants(ds),
+        requires election_inv(ds), // [S9]
+             step_facts(ds, ds_, st), LogInvariants(ds),
         ensures ReadInvariants(ds_),
     {
         lemma_reads_well_formed_inductive(ds, ds_, st);

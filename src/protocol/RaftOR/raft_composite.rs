@@ -99,9 +99,11 @@ verus! {
         &&& s_.next_index == s.next_index
         &&& s_.pending_reads == Seq::<LReadReq>::empty()
         &&& s_.served_ctxs == Set::<int>::empty()
-        &&& s_.config == s.config
-        &&& s_.outgoing == s.outgoing
-        &&& s_.conf_index == s.conf_index
+        // [S9, RaftOR] an eager node activates the configuration entry it appends
+        &&& (c.conf_eager ==> conf_loaded(s))
+        &&& s_.config == ae_conf_after(c, s, s.log.len() as int, ae_term, ae_change, ae_has_entry).0
+        &&& s_.outgoing == ae_conf_after(c, s, s.log.len() as int, ae_term, ae_change, ae_has_entry).1
+        &&& s_.conf_index == ae_conf_after(c, s, s.log.len() as int, ae_term, ae_change, ae_has_entry).2
         // [S6] the accepted prefix: the entry's position (max with the current
         // one), or, for a heartbeat, the current one (reset by a step-down)
         &&& s_.accepted == (if ae_has_entry { ae_accepted_after(s, ae_term, s.log.len() as int + 1) } else { accepted_after_step_down(s, ae_term) })

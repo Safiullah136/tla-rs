@@ -69,6 +69,13 @@ verus! {
         &&& (forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)]
                 is_conf_entry(ds.commit_log, j) && j <= snap && ds.conf_certs[j].term > t
                 ==> !ds.conf_certs[j].quorum.contains(w))
+        // [S9, eager] nor in the barrier, at a term above `t`, of a committed configuration
+        // entry within the snapshot that does not refine its parent (the barrier came before
+        // that entry, hence before the read was queued)
+        &&& (conf_eager_of(ds) ==> forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)]
+                is_conf_entry(ds.commit_log, j) && j <= snap && ds.commit_log[j - 1].term > t
+                && !entry_refines(ds, ds.commit_log, j)
+                ==> !ds.term_barrier[ds.commit_log[j - 1].term].quorum.contains(w))
     }
 
     /// The read at position `j` of leader `i` has a blocker: a later term,
@@ -85,6 +92,8 @@ verus! {
         &&& ds.term_log.dom().contains(b)
         &&& ds.term_conf_index[b] <= snap
         &&& snap <= ds.commit_log.len()
+        // [S9] the blocker had committed past the snapshot (its election log is committed)
+        &&& 0 < snap <= ds.term_commit[b]
         &&& (forall |m: int, w: int| #![trigger s.pending_reads[m].acks.contains(w)]
                 j <= m < s.pending_reads.len() && s.pending_reads[m].acks.contains(w)
                 ==> ack_ok(ds, s.current_term, snap, b, w))

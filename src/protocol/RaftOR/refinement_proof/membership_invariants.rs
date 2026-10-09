@@ -451,11 +451,16 @@ verus! {
     /// quorums are quorums of its parent's, or its term's barrier came before it (the
     /// proposal guard, `LProposeConfChange`).
     pub open spec fn entry_ok(ds: RaftDistributedState, log: Seq<LLogEntry>, j: int) -> bool {
+        let tau = log[j - 1].term;
+        ||| entry_refines(ds, log, j)
+        ||| (ds.term_barrier.dom().contains(tau) && ds.term_barrier[tau].commit < j)
+    }
+
+    /// The configuration entry `j` of `log` refines its parent's quorums.
+    pub open spec fn entry_refines(ds: RaftDistributedState, log: Seq<LLogEntry>, j: int) -> bool {
         let cfg0 = init_config_of(ds);
         let p = conf_parent(log, j);
-        let tau = log[j - 1].term;
-        ||| quorum_refines(fold_config(cfg0, log, j), fold_outgoing(cfg0, log, j), fold_config(cfg0, log, p), fold_outgoing(cfg0, log, p))
-        ||| (ds.term_barrier.dom().contains(tau) && ds.term_barrier[tau].commit < j)
+        quorum_refines(fold_config(cfg0, log, j), fold_outgoing(cfg0, log, j), fold_config(cfg0, log, p), fold_outgoing(cfg0, log, p))
     }
 
     /// Every configuration entry of `log` is legal.
