@@ -322,3 +322,68 @@ spec modules give 412 items verified, 0 errors.
 
 The result: 426 items verified, 0 errors (da95ca4a says 428 in error).
 
+### 7.4 N3-5: `dispatch` (2026-10-09)
+
+**What closes where.**
+
+| Path | Spec action |
+|---|---|
+| `dispatch_decide`: source address gone (`reset()`) | `Abort` |
+| `dispatch_decide`: `timed_out` | `Abort`; the RST that follows is an `Emit` |
+| `dispatch_decide`: TIME-WAIT expiry | `Finish` at `now`; fails on time (failure-log #9, P4), premise `ng_tw` |
+| `dispatch_send`: LISTEN, or `emit` fails | stutter |
+| `dispatch_send`: a segment emitted | `Emit` of `out_seg(repr)` at the clock read before `emit` |
+
+**The segment view (`out_seg`).** The sequence number is an offset from SND.UNA:
+`una + wrap32(seq − local_seq_no)`. The acknowledgment is an offset from RCV.NXT:
+`rcv_point + wrap32(ack − wrapm(irs + rcv_point))`. The lemma shows the code's acknowledgment is
+exactly RCV.NXT, so this is `rcv_point`. The window and the payload are copied.
+
+**The proof's shape.** `dispatch_send` builds the segment while it borrows the transmit buffer. That
+borrow lasts until after `emit`, so the function cannot call a `&mut self` helper in between.
+- The body hides `coupled` and `wrap32`. It establishes only `built(..)`, a field-by-field description
+  of what it built: the offset into the buffer, whether the segment is a fast retransmission, a probe
+  or a keep-alive, and the sequence number and payload before a keep-alive rewrote them.
+- `lemma_emit_ok` derives `emit_ok` from `built`, `wf`, `coupled` and the premise, case by case: RST,
+  SYN, FIN-WAIT-2/TIME-WAIT, and the data states with and without SND.UNA past the SYN.
+- `lemma_emit_step` closes the `Emit` record.
+- A free function `log_push` appends to the ghost field alone, which the borrow allows.
+- `lemma_send_post` re-establishes `coupled` after SND.NXT moves (`max(rls, seq + len)`, by
+  `lemma_wrap32_max`), at each of the three exits: probe, keep-alive, and the end.
+- `dispatch_send` carries `rlimit(120)` and passes at 60.
+
+**New invariant clauses in `rel_active`.**
+- In SYN-SENT and SYN-RECEIVED, SND.UNA is at the ISN. With SND.UNA at the ISN nothing is written,
+  and the state is SYN-SENT, SYN-RECEIVED or FIN-WAIT-1 (after a close in SYN-RECEIVED).
+- The FIN is acknowledged exactly in FIN-WAIT-2 and TIME-WAIT.
+- While SND.NXT is not past the text, it lies within the largest window the peer advertised
+  (`una + d <= max(snd_edge, una)`). This is what makes the zero-window probe's octet allowed.
+
+All the N2 and N3-4 entry points keep these clauses without new proof.
+
+**Predictions against the outcome.**
+- The probe needs no premise. Successive probes do not move SND.NXT (the probe returns before
+  `remote_last_seq` is updated), so they resend the same octet, which `max_sent` already covers.
+- The keep-alive is not always "wholly below `una`", as §4.2 expected (failure-log #12).
+- Two more obligations fail that §5 did not predict: the FIN on the SYN's sequence number (#10) and
+  the fast retransmission past the window (#11).
+- §5's P6 (the acknowledgment within RCV.NXT) goes through for `dispatch`, as predicted. The replies
+  sent from `process` are N3-6.
+
+**Premise.** `ng_send(now)` holds clauses #10 to #12. It is stated on the socket as `dispatch` finds
+it, before its timers fire at `now`:
+- an RTO due rewinds SND.NXT;
+- a fast retransmission due becomes pending;
+- the timer then goes `Idle`.
+
+`dispatch_decide` passes it on to `dispatch_send`.
+
+**Contracts added.** These are ensures only, with no code change:
+- `TcpRepr::is_empty`;
+- `Timer::should_keep_alive`, `should_retransmit` and `should_zero_window_probe`;
+- `Timer::set_for_idle` (the timer is `Idle`).
+
+**One T3.** The keep-alive payload `b"\x00"` is written as the array literal `&[0u8]`, the same
+byte. Verus does not know a byte-string literal's contents (`port-audit.md` §5.17).
+
+The result: 435 items verified (port and TCP spec), 0 errors, no trigger notes.

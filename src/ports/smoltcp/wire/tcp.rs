@@ -343,7 +343,9 @@ impl<'a> Repr<'a> {
     }
 
     /// Return whether the segment has no flags set (except PSH) and no data.
-    pub const fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> (r: bool)
+        ensures r == (self.payload@.len() == 0 && (self.control == Control::None || self.control == Control::Psh)), // [N3]
+    {
         match self.control {
             _ if !self.payload.is_empty() => false,
             Control::Syn | Control::Fin | Control::Rst => false,

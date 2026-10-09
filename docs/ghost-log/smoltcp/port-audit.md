@@ -505,6 +505,28 @@ They use two ghost-only helpers, `log_step` and `log_steps`, which compile to no
 
 The result: 426 items verified (port and TCP spec), 0 errors.
 
+## 5.17 Ledger, N3-5 (2026-10-09): `dispatch`
+
+**T3: one change.** In `dispatch_send`, the keep-alive payload `b"\x00"` becomes `&[0u8]`. It is
+the same single zero octet with the same `'static` lifetime. Verus gives a byte-string literal no
+view, so without the rewrite nothing can be said about what the keep-alive carries.
+
+**Contracts only** (ensures added, bodies unchanged):
+- `TcpRepr::is_empty`;
+- `Timer::should_keep_alive`, `Timer::should_retransmit` and `Timer::should_zero_window_probe`;
+- `Timer::set_for_idle` (now ensures `Idle`, which implies the old ensures).
+
+**Ghost only.**
+- A free function `log_push(&mut SocketGhost, ..)`. `dispatch_send` cannot call `&mut self` methods
+  while the segment borrows the transmit buffer.
+- Ghost snapshots and the spec views `out_seg`, `emit_rec` and `built`.
+- `hide(coupled)` and `hide(wrap32)` in `dispatch_send`, with one `reveal(wrap32)` before its last
+  `wf`.
+
+**rlimit.** `dispatch_send` carries `rlimit(120)` and passes at 60. `dispatch_decide` keeps
+`rlimit(60)`. No new NT7 split: the borrow above rules out separating the construction from `emit`,
+and splitting after `emit` would change what the helpers receive.
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
