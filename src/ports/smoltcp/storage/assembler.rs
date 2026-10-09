@@ -224,6 +224,94 @@ impl Assembler {
         if a < b { self.lemma_start_mono(a, b - 1); }
     }
 
+    /// [N2, `add`] Appending: the first empty contig `i` gets `(off, sz)`.
+    proof fn lemma_append(o: Assembler, n: Assembler, i: int, off: int, sz: int)
+        requires o.wf(), 0 <= i < ASSEMBLER_MAX_SEGMENT_COUNT, 0 < sz, 0 <= off, i > 0 ==> off > 0,
+            forall|x: int| 0 <= x < i ==> #[trigger] o.contigs[x].data_size != 0,
+            o.contigs[i].data_size == 0,
+            n.contigs[i].hole_size == off && n.contigs[i].data_size == sz,
+            forall|x: int| 0 <= x < ASSEMBLER_MAX_SEGMENT_COUNT && x != i ==> #[trigger] n.contigs[x] == o.contigs[x],
+            o.spec_start(i) + off + sz <= isize::MAX,
+        ensures n.wf(), o.spec_extent() == o.spec_start(i), n.spec_extent() == o.spec_start(i) + off + sz,
+            forall|k: int| 0 <= k ==> n.spec_has(k) == (o.spec_has(k) || o.spec_start(i) + off <= k < o.spec_start(i) + off + sz),
+    {
+        reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5);
+        assert forall|x: int| i <= x < ASSEMBLER_MAX_SEGMENT_COUNT implies #[trigger] o.contigs[x].data_size == 0 && o.contigs[x].hole_size == 0 by {
+            if o.contigs[x].data_size != 0 { assert(o.contigs[i].data_size != 0); }
+        }
+        assert forall|x: int| 0 <= x < i implies #[trigger] n.contigs[x].data_size != 0 by { assert(n.contigs[x] == o.contigs[x]); }
+    }
+
+    /// [N2, `add`] Inserting: `(off, sz)` falls strictly inside contig `i`'s hole; a new contig goes
+    /// in at `i`, the rest move up (the last one was empty).
+    proof fn lemma_insert(o: Assembler, n: Assembler, i: int, off: int, sz: int)
+        requires o.wf(), 0 <= i < ASSEMBLER_MAX_SEGMENT_COUNT, 0 < sz, 0 <= off, i > 0 ==> off > 0,
+            o.contigs[i].data_size != 0, off + sz < o.contigs[i].hole_size,
+            o.contigs[ASSEMBLER_MAX_SEGMENT_COUNT - 1].data_size == 0,
+            forall|x: int| 0 <= x < i ==> #[trigger] n.contigs[x] == o.contigs[x],
+            n.contigs[i].hole_size == off && n.contigs[i].data_size == sz,
+            n.contigs[i + 1].hole_size == o.contigs[i].hole_size - off - sz,
+            n.contigs[i + 1].data_size == o.contigs[i].data_size,
+            forall|x: int| i + 1 < x < ASSEMBLER_MAX_SEGMENT_COUNT ==> #[trigger] n.contigs[x] == o.contigs[x - 1],
+        ensures n.wf(), n.spec_extent() == o.spec_extent(),
+            forall|k: int| 0 <= k ==> n.spec_has(k) == (o.spec_has(k) || o.spec_start(i) + off <= k < o.spec_start(i) + off + sz),
+    {
+        reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5);
+    }
+
+    /// [N2, `add`] Merging: `(off, sz)` starts within or right after contig `i`'s data (or in its
+    /// hole and reaches the data); contigs `i + 1 .. m` are absorbed into `i`, whose data then reaches
+    /// `max(start(m), end)`; contigs `m ..` move down to `i + 1 ..`, the first losing what the data
+    /// grew past `start(m)` from its hole. `merge_pre` states the two states, `merge_post` the result.
+    closed spec fn merge_pre(o: Assembler, n: Assembler, i: int, m: int, off: int, sz: int) -> bool {
+        &&& o.wf() && 0 <= i < m <= ASSEMBLER_MAX_SEGMENT_COUNT && 0 < sz && 0 <= off <= o.contigs[i].hole_size + o.contigs[i].data_size
+        &&& (i > 0 ==> off > 0) && o.contigs[i].data_size != 0 && (o.spec_start(i) + off + sz) <= isize::MAX
+        &&& off < o.contigs[i].hole_size ==> off + sz >= o.contigs[i].hole_size
+        &&& forall|x: int| i < x < m ==> #[trigger] o.contigs[x].data_size != 0 && (o.spec_start(i) + off + sz) >= o.spec_lo(x)
+        &&& m < ASSEMBLER_MAX_SEGMENT_COUNT ==> (o.contigs[m].data_size == 0 || (o.spec_start(i) + off + sz) < o.spec_lo(m))
+        &&& forall|x: int| 0 <= x < i ==> #[trigger] n.contigs[x] == o.contigs[x]
+        &&& n.contigs[i].hole_size == (if off < o.contigs[i].hole_size { off } else { o.contigs[i].hole_size as int })
+        &&& n.contigs[i].hole_size + n.contigs[i].data_size == (if (o.spec_start(i) + off + sz) > o.spec_start(m) { (o.spec_start(i) + off + sz) } else { o.spec_start(m) }) - o.spec_start(i)
+        &&& forall|x: int| i < x < ASSEMBLER_MAX_SEGMENT_COUNT ==> #[trigger] n.contigs[x] == (if x - i - 1 + m < ASSEMBLER_MAX_SEGMENT_COUNT {
+                Contig { hole_size: (o.contigs[x - i - 1 + m].hole_size - (if x == i + 1 && o.contigs[m].data_size != 0 && (o.spec_start(i) + off + sz) > o.spec_start(m)
+                        { (o.spec_start(i) + off + sz) - o.spec_start(m) } else { 0 })) as usize,
+                    data_size: o.contigs[x - i - 1 + m].data_size }
+            } else { Contig::spec_empty() })
+    }
+
+    closed spec fn merge_post(o: Assembler, n: Assembler, i: int, off: int, sz: int) -> bool {
+        &&& n.wf()
+        &&& n.spec_extent() == (if (o.spec_start(i) + off + sz) > o.spec_extent() { (o.spec_start(i) + off + sz) } else { o.spec_extent() })
+        &&& forall|k: int| 0 <= k ==> n.spec_has(k) == (o.spec_has(k) || o.spec_start(i) + off <= k < (o.spec_start(i) + off + sz))
+    }
+
+    #[verifier::rlimit(60)] // [N2] ten cases over four contigs
+    proof fn lemma_merge(o: Assembler, n: Assembler, i: int, m: int, off: int, sz: int)
+        requires Self::merge_pre(o, n, i, m, off, sz),
+        ensures Self::merge_post(o, n, i, off, sz),
+    {
+        reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5);
+        assert forall|x: int| #![trigger o.contigs[x]] m <= x < ASSEMBLER_MAX_SEGMENT_COUNT && o.contigs[m].data_size == 0 implies
+            o.contigs[x].data_size == 0 && o.contigs[x].hole_size == 0 by {
+            if o.contigs[x].data_size != 0 { assert(o.contigs[m].data_size != 0); }
+        }
+        if i == 0 {
+            if m == 1 { assert(Self::merge_post(o, n, 0, off, sz)); }
+            else if m == 2 { assert(Self::merge_post(o, n, 0, off, sz)); }
+            else if m == 3 { assert(Self::merge_post(o, n, 0, off, sz)); }
+            else { assert(Self::merge_post(o, n, 0, off, sz)); }
+        } else if i == 1 {
+            if m == 2 { assert(Self::merge_post(o, n, 1, off, sz)); }
+            else if m == 3 { assert(Self::merge_post(o, n, 1, off, sz)); }
+            else { assert(Self::merge_post(o, n, 1, off, sz)); }
+        } else if i == 2 {
+            if m == 3 { assert(Self::merge_post(o, n, 2, off, sz)); }
+            else { assert(Self::merge_post(o, n, 2, off, sz)); }
+        } else {
+            assert(Self::merge_post(o, n, 3, off, sz));
+        }
+    }
+
     /// The data at the very front (none if the front contig has a hole).
     pub closed spec fn spec_front_data(&self) -> int {
         if self.contigs[0].hole_size == 0 { self.contigs[0].data_size as int } else { 0 }
@@ -339,13 +427,33 @@ impl Assembler {
     }
 
     /// Add a contig at the given index, and return a pointer to it.
-    #[verifier::external_body] // [N2 R1]
-    fn add_contig_at(&mut self, at: usize) -> Result<&mut Contig, TooManyHolesError> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn add_contig_at(&mut self, at: usize) -> (r: Result<&mut Contig, TooManyHolesError>)
+        requires at < ASSEMBLER_MAX_SEGMENT_COUNT, // [N2]
+        ensures // [N2] the contigs from `at` move up by one, unless the last one is in use
+            old(self).contigs[ASSEMBLER_MAX_SEGMENT_COUNT - 1].data_size != 0 ==> r is Err && *final(self) == *old(self),
+            old(self).contigs[ASSEMBLER_MAX_SEGMENT_COUNT - 1].data_size == 0 ==> (r matches Ok(c) && {
+                &&& *c == Contig::spec_empty()
+                &&& final(self).contigs[at as int] == *final(c)
+                &&& forall|j: int| 0 <= j < at ==> final(self).contigs[j] == old(self).contigs[j]
+                &&& forall|j: int| at < j < ASSEMBLER_MAX_SEGMENT_COUNT ==> final(self).contigs[j] == old(self).contigs[j - 1]
+            }),
+    {
         if self.back().has_data() {
             return Err(TooManyHolesError);
         }
 
-        for i in (at + 1..self.contigs.len()).rev() {
+        // [port, T3] `for i in (at + 1..self.contigs.len()).rev() { .. }` as a descending `while` over
+        // the same indices (Verus's for-loop over a reversed range exposes no position)
+        let mut i = self.contigs.len();
+        while i > at + 1
+            invariant // [N2]
+                at + 1 <= i <= ASSEMBLER_MAX_SEGMENT_COUNT,
+                forall|j: int| 0 <= j < i ==> self.contigs[j] == old(self).contigs[j],
+                forall|j: int| i <= j < ASSEMBLER_MAX_SEGMENT_COUNT ==> self.contigs[j] == old(self).contigs[j - 1],
+            decreases i,
+        {
+            i -= 1;
             self.contigs[i] = self.contigs[i - 1];
         }
 
