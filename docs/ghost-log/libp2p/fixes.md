@@ -34,6 +34,11 @@ equality (KAD-04); `store.provided()` yields the owner's records (KAD-04, KG5); 
 stays below `usize::MAX` (KAD-02, KG17). The spec's model is unchanged; its proof gained one invariant clause
 (`step_ok`, KAD-01).
 
+Performance after the fixes, against upstream: the disjoint network lookups are 5-10× faster (KAD-10); the local query
+workloads were 30-50% slower, the port's known overhead P-K2, which branch `libp2p-kad-perf` removes (std's mutable
+iterators through trusted forwards with a prophecy): the query workloads are then at upstream's speed
+(`port-audit.md` §6, [evidence/perf-pk2.txt](evidence/perf-pk2.txt)).
+
 Design choices to review: a zero job interval disables the job and durations are capped at `u32::MAX` seconds
 (KAD-11/12/13); a new error variant, `Error::MaxProvidersPerKey` (KAD-07); without identify, a server-mode peer that
 only opens streams to the node is no longer inserted (KAD-17).

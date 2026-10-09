@@ -17,5 +17,7 @@ cp "$ROOT/third_party/rust-libp2p/protocols/kad/src/generated/dht.pb.rs" "$K/src
 python3 "$G/fork_derives.py" "$ROOT/third_party/rust-libp2p/protocols/kad/src" "$K/src" behaviour.rs record/store.rs
 # `#[verifier::loop_isolation(..)]` on a loop is Verus's only
 grep -rl 'verifier::loop_isolation' "$K/src" | xargs -r sed -i '/#\[verifier::loop_isolation(false)\]/d'
+# [perf, P-K2] so is `#[verifier::allow_complex_invariants]` on a loop
+grep -rl 'verifier::allow_complex_invariants' "$K/src" | xargs -r sed -i '/#\[verifier::allow_complex_invariants\]/d'
 grep -rl '^#\[verifier::external\]$' "$K/src" | xargs -r sed -i 's/^#\[verifier::external\]$/#[cfg_attr(verus_keep_ghost, verifier::external)]/'
 echo "fork ready: $K"

@@ -426,6 +426,18 @@ iteration (vstd has no model of `iter_mut`/`values_mut`), the analogue of the Ti
   800 queries), the pool's extra work is the per-identifier `get_mut` (70M instructions) and the snapshot's pass,
   and `next`'s is the `range_mut` descent per entry (112M): both are what the original's iterators avoid, and
   only a specification of mutable iteration removes them.
+- **P-K2 fixed (branch `libp2p-kad-perf`, 2026-10-09).** Both loops now walk std's own iterators through trusted
+  forwards with a prophecy (`shims/std_specs.rs`: `BTreeIterMutK` / `btree_iter_mut` for `ClosestPeersIter::next`,
+  `HashIterMutK` / `hash_iter_mut` for `QueryPool::poll`). Each step lends one value mutably; `fin`, a prophetic
+  view, is the map when the loan ends; a lent value ends as its loan does, and `finish` (the iterator's drop, marked
+  in the code) says the values not reached keep theirs. The proofs follow the map through a ghost copy while it is
+  lent and take it back after `finish` (`lemma_walk_ended`). A prototype first checked, under both the pinned and
+  the rolling Verus, that this style verifies: writes through the loans, an early exit, and the map read again
+  mid-function once the loan has ended. The forwards `btree_keys_ghost` and `btree_next_mut` are gone. 759 items
+  verified, 0 errors; the fork passes upstream's suite (90 + 4) and the witnesses and the lifecycle differential are
+  as on the fixes branch. The query workload is at upstream's speed: 769 / 786 ms vs 756 / 772 ms, its disjoint
+  variant 1715 / 1722 ms vs 1702 / 1725 ms ([evidence/perf-pk2.txt](evidence/perf-pk2.txt)). `make_fork.sh` strips
+  `#[verifier::allow_complex_invariants]` on a loop, as it does `loop_isolation`.
 
 **As built, step 4 (2026-10-08): the shims' known-answer tests (item 2).** `scripts/bench/libp2p-kad/shim_kat/run.sh`
 compiles the faithful shims of `src/ports/kad/shims` with plain `cargo` (ghost imports guarded as in the fork) next to

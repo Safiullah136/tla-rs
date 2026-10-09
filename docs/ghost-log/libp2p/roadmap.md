@@ -117,7 +117,7 @@ not turned up a defect in the survey or in the bug-link runs. What stands:
   - Caching needs nothing: the write-back is the application's `put_record_to`, already verified (K7
     row).
   - The rest of KG34 (the constructor and direct store access).
-  - The fix of P-K2, which needs a specification of mutable iteration over hash maps.
+  - The fix of P-K2, which needs a specification of mutable iteration over hash maps. **Done on branch `libp2p-kad-perf` (2026-10-09)**: trusted forwards over std's `iter_mut` with a prophecy; the query workloads at upstream's speed (`port-audit.md` §6).
 
 ## 1. Progress
 

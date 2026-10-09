@@ -282,33 +282,6 @@ spec fn key_order(m: Map<Distance, Peer>, ks: Seq<Distance>) -> bool {
     &&& forall|a: int, b: int| 0 <= a < b < ks.len() ==> dist_val(#[trigger] ks[a]) < dist_val(#[trigger] ks[b])
 }
 
-/// [port, K5] The least key above `ks[i]` (the least key when `i == -1`) is `ks[i + 1]`, if there is one.
-proof fn lemma_walk_step(m: Map<Distance, Peer>, ks: Seq<Distance>, i: int, r: Option<Distance>)
-    requires
-        key_order(m, ks), -1 <= i < ks.len(),
-        r matches Some(n) ==> m.dom().contains(n) && (i >= 0 ==> dist_val(ks[i]) < dist_val(n))
-            && forall|d: Distance| #[trigger] m.dom().contains(d) && (i >= 0 ==> dist_val(ks[i]) < dist_val(d))
-                ==> !(dist_val(d) < dist_val(n)),
-        r is None ==> forall|d: Distance| #[trigger] m.dom().contains(d) ==> !(i >= 0 ==> dist_val(ks[i]) < dist_val(d)),
-    ensures r == if i + 1 < ks.len() { Some(ks[i + 1]) } else { None },
-{
-    if i + 1 < ks.len() {
-        assert(ks.to_set().contains(ks[i + 1]));
-        assert(m.dom().contains(ks[i + 1]));
-        if i >= 0 { assert(dist_val(ks[i]) < dist_val(ks[i + 1])); }
-        if let Some(n) = r {
-            assert(ks.to_set().contains(n));
-            let j = choose|j: int| 0 <= j < ks.len() && #[trigger] ks[j] == n;
-            if j < i { assert(dist_val(ks[j]) < dist_val(ks[i])); }
-            if j > i + 1 { assert(dist_val(ks[i + 1]) < dist_val(ks[j])); }
-        }
-    } else if let Some(n) = r {
-        assert(ks.to_set().contains(n));
-        let j = choose|j: int| 0 <= j < ks.len() && #[trigger] ks[j] == n;
-        if j < i { assert(dist_val(ks[j]) < dist_val(ks[i])); }
-    }
-}
-
 /// [port, K3] The answered entries among the first `i` in distance order.
 spec fn answered_upto(m: Map<Distance, Peer>, ks: Seq<Distance>, i: int) -> Set<Distance> {
     ks.take(i).to_set().filter(|e: Distance| m[e].state is Succeeded)
@@ -1024,6 +997,8 @@ impl ClosestPeersIter {
 
     /// Advances the state of the iterator, potentially getting a new peer to contact.
     #[verifier::exec_allows_no_decreases_clause] // [port, K2] the key iterator is unmeasured here
+    #[verifier::spinoff_prover] // [perf, P-K2] a separate solver
+    #[verifier::rlimit(40)]
     pub fn next(&mut self, now: Instant) -> (r: PeersIterState<'_>)
         requires old(self).wf(), crate::ports::kad::shims::web_time::clock_reading(now), // [port, K2] contract
         ensures
@@ -1061,77 +1036,81 @@ impl ClosestPeersIter {
         // Check if the iterator is at capacity w.r.t. the allowed parallelism.
         let at_capacity = self.at_capacity();
 
-        // [port, K2, T3] `for peer in self.closest_peers.values_mut()` -> a loop over the entries in increasing key
-        // order, each reached through `range_mut` after the previous key (vstd has no model of mutable iteration).
-        // [port, K5] One descent of the tree per entry (`btree_next_mut`); the K3 cut collected all the keys first and
-        // then looked each up (`btree_keys` + `get_mut`), a pass over the map and an allocation on every call
-        // (finding P-K1). The loop changes no key, so it visits the same values in the same order. The one branch that
-        // returns a borrow of the value records its key and leaves the loop, and the borrow is taken again below (a
-        // borrow returned from inside the loop is rejected by the borrow checker).
+        // [port, K2, T3] `for peer in self.closest_peers.values_mut()` -> a loop over the same iterator's entries
+        // (`iter_mut`, through the trusted forward `btree_iter_mut`: std's iterator, its loans and their prophecy, finding
+        // P-K2), in increasing key order. The one branch that returns a borrow of the value records its key and leaves
+        // the loop, and the borrow is taken again below, once the walk has ended (`finish`). [perf, P-K2] The K5 cut
+        // reached each entry by one descent of the tree after the previous key (`btree_next_mut`); the iterator steps in
+        // constant time, as the original's. The proof follows the map through a ghost copy (`cur`) while it is lent.
         let ghost orig = self.closest_peers@; // [port, K3]
-        // [port, K5] the keys in order, as a ghost value: the order the walk follows
-        let keys: Ghost<Seq<Distance>> = crate::ports::kad::shims::std_specs::btree_keys_ghost(&self.closest_peers);
+        let mut it = crate::ports::kad::shims::std_specs::btree_iter_mut(&mut self.closest_peers); // [perf, P-K2]
+        let ghost keys = it.remaining(); // the keys in order: the order the walk follows
+        let ghost fin = it.fin(); // the map when the walk ends
+        let ghost mut cur = orig; // [perf, P-K2] the map as the walk has left it so far
         proof { // [port, K3]
-            assert(key_order(orig, keys@));
-            assert(answered_upto(orig, keys@, 0) =~= Set::<Distance>::empty()) by {
-                assert(keys@.take(0) =~= Seq::<Distance>::empty());
+            assert(key_order(orig, keys));
+            assert(answered_upto(orig, keys, 0) =~= Set::<Distance>::empty()) by {
+                assert(keys.take(0) =~= Seq::<Distance>::empty());
             }
         }
         let mut contacted: Option<Distance> = None;
-        let mut after: Option<Distance> = None; // [port, K5] the last key visited
         let ghost mut ki: int = 0; // [port, K5] the number of keys visited
+        #[verifier::loop_isolation(false)] // [perf, P-K2] the loan's prophecy, from before the loop, holds throughout
+        #[verifier::allow_complex_invariants]
         loop
             invariant_except_break
                 contacted is None,
                 self.num_waiting <= old(self).num_waiting,
                 // [port, K3] no entry visited is left not contacted; while counting, every entry visited is resolved,
                 // and the counter is the answered ones
-                forall|j: int| 0 <= j < ki ==> !(self.closest_peers@[#[trigger] keys@[j]].state is NotContacted),
-                result_counter matches Some(c) ==> (forall|j: int| 0 <= j < ki ==> resolved_state(self.closest_peers@[#[trigger] keys@[j]].state))
-                    && answered_upto(self.closest_peers@, keys@, ki).len() == c,
+                forall|j: int| 0 <= j < ki ==> !(cur[#[trigger] keys[j]].state is NotContacted),
+                result_counter matches Some(c) ==> (forall|j: int| 0 <= j < ki ==> resolved_state(cur[#[trigger] keys[j]].state))
+                    && answered_upto(cur, keys, ki).len() == c,
             invariant
-                0 <= ki <= keys@.len(),
-                after == if ki == 0 { None } else { Some(keys@[ki - 1]) }, // [port, K5]
-                self.wf(),
+                0 <= ki <= keys.len(),
+                // [perf, P-K2] the walk: the keys still to come, the values lent so far ended as `cur` has them, the
+                // others as they were
+                it.orig() == orig, it.fin() == fin, it.remaining() == keys.skip(ki), fin.dom() == orig.dom(),
+                forall|j: int| 0 <= j < ki ==> fin[#[trigger] keys[j]] == cur[keys[j]],
+                forall|j: int| ki <= j < keys.len() ==> cur[#[trigger] keys[j]] == orig[keys[j]],
+                // [port, K2] the counters' invariant (`wf`) over the map as the walk has left it
+                self.num_waiting == waiting_set(cur).len(),
+                forall|d: Distance| #[trigger] cur.contains_key(d) ==> entry_ok(d, cur[d], self.target),
                 crate::ports::kad::shims::web_time::clock_reading(now),
                 self.state != State::Finished,
                 !at_capacity ==> old(self).num_waiting < usize::MAX,
                 self.state == old(self).state, self.config == old(self).config,
                 result_counter matches Some(c) ==> c < self.config.num_results.get(),
-                contacted matches Some(k) ==> self.closest_peers@.contains_key(k),
+                contacted matches Some(k) ==> cur.contains_key(k),
                 // [port, K3] the entries keep their keys; a state changes only by a timeout, or by the contact
-                self.target == old(self).target, orig == old(self).closest_peers@,
-                self.closest_peers@.dom() == orig.dom(),
-                forall|d: Distance| #[trigger] self.closest_peers@.contains_key(d) ==> self.closest_peers@[d].key == orig[d].key
-                    && (cand_of(self.closest_peers@[d].state) == cand_of(orig[d].state)
-                        || (orig[d].state is Waiting && self.closest_peers@[d].state is Unresponsive)
-                        || (contacted == Some(d) && orig[d].state is NotContacted && self.closest_peers@[d].state is Waiting)),
-                contacted matches Some(k) ==> orig[k].state is NotContacted && self.closest_peers@[k].state is Waiting,
-                key_order(orig, keys@),
+                self.target == old(self).target,
+                cur.dom() == orig.dom(),
+                forall|d: Distance| #[trigger] cur.contains_key(d) ==> cur[d].key == orig[d].key
+                    && (cand_of(cur[d].state) == cand_of(orig[d].state)
+                        || (orig[d].state is Waiting && cur[d].state is Unresponsive)
+                        || (contacted == Some(d) && orig[d].state is NotContacted && cur[d].state is Waiting)),
+                contacted matches Some(k) ==> orig[k].state is NotContacted && cur[k].state is Waiting,
+                key_order(orig, keys),
             ensures // [port, K3] leaving without a contact, every entry was visited and none is left not contacted
-                contacted is None ==> ki == keys@.len()
-                    && forall|j: int| 0 <= j < keys@.len() ==> !(self.closest_peers@[#[trigger] keys@[j]].state is NotContacted),
-            decreases keys@.len() - ki,
+                contacted is None ==> ki == keys.len()
+                    && forall|j: int| 0 <= j < keys.len() ==> !(cur[#[trigger] keys[j]].state is NotContacted),
+            decreases keys.len() - ki,
         {
-            let ghost before = self.closest_peers@;
+            let ghost before = cur;
             let ghost i0 = ki; // [port, K3]
-            // [port, K5, T9-call] the next entry: the least key above the last one visited, with its value (the forward
-            // `btree_next_mut`, one descent of the tree)
-            let (k, peer) = match crate::ports::kad::shims::std_specs::btree_next_mut(&mut self.closest_peers, after) {
+            let (kr, peer) = match it.next() {
                 Some(e) => e,
-                None => {
-                    proof { lemma_walk_step(orig, keys@, i0 - 1, None); } // [port, K5] every key visited
-                    break
-                }
+                None => break,
             };
+            let k = *kr;
             proof {
-                lemma_walk_step(orig, keys@, i0 - 1, Some(k)); // [port, K5] it is the next key in order
+                assert(keys.skip(i0)[0] == keys[i0]);
+                assert(keys.skip(i0).drop_first() =~= keys.skip(i0 + 1));
                 ki = ki + 1;
-            }
-            after = Some(k);
-            proof { // [port, K3] the visited entries before this one are untouched by this iteration's write
-                assert(keys@.to_set().contains(keys@[i0]));
-                assert forall|j: int| 0 <= j < i0 implies #[trigger] keys@[j] != keys@[i0] by {}
+                assert(keys.to_set().contains(keys[i0]));
+                assert forall|j: int| 0 <= j < i0 implies #[trigger] keys[j] != keys[i0] by {}
+                assert(orig.contains_key(k) && before.contains_key(k));
+                assert(*peer == before[k]);
             }
             match peer.state {
                 PeerState::Waiting(timeout) => {
@@ -1144,12 +1123,13 @@ impl ClosestPeersIter {
                         if !(self.num_waiting > 0) { abort("assertion failed: self.num_waiting > 0"); }
                         self.num_waiting -= 1;
                         peer.state = PeerState::Unresponsive;
-                        proof { assert(self.closest_peers@ == before.insert(k, Peer { key: before[k].key, state: PeerState::Unresponsive })); } // [port, K2]
-                        proof { lemma_answered_step(before, self.closest_peers@, keys@, i0); } // [port, K3]
+                        proof { cur = before.insert(k, *peer); } // [perf, P-K2]
+                        proof { lemma_answered_step(before, cur, keys, i0); } // [port, K3]
                     } else if at_capacity {
                         // The iterator is still waiting for a result from a peer and is
                         // at capacity w.r.t. the maximum number of peers being waited on.
-                        proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
+                        it.finish(); // [perf, P-K2] the walk ends here
+                        proof { self.lemma_walk_ended(orig, keys, fin, cur, ki); } // [perf, P-K2]
                         proof { self.lemma_next_cands(orig, None); } // [port, K3]
                         return PeersIterState::WaitingAtCapacity;
                     } else {
@@ -1158,22 +1138,22 @@ impl ClosestPeersIter {
                         // the iterator is not yet done, regardless of already successful
                         // queries to peers farther from the target.
                         result_counter = None;
-                        proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
                     }
                 }
 
                 PeerState::Succeeded => {
-                    proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
-                    proof { lemma_answered_step(before, self.closest_peers@, keys@, i0); } // [port, K3]
+                    proof { lemma_answered_step(before, cur, keys, i0); } // [port, K3]
                     if let Some(ref mut cnt) = result_counter {
                         *cnt += 1;
                         // If `num_results` successful results have been delivered for the
                         // closest peers, the iterator is done.
                         if *cnt >= self.config.num_results.get() {
                             self.state = State::Finished;
+                            it.finish(); // [perf, P-K2] the walk ends here
                             proof { // [port, K3]
+                                self.lemma_walk_ended(orig, keys, fin, cur, ki);
                                 self.lemma_next_cands(orig, None);
-                                lemma_ready_counted(self.closest_peers@, self.target, keys@, i0, self.config.num_results.get() as nat);
+                                lemma_ready_counted(self.closest_peers@, self.target, keys, i0, self.config.num_results.get() as nat);
                             }
                             return PeersIterState::Finished;
                         }
@@ -1185,14 +1165,15 @@ impl ClosestPeersIter {
                         let timeout = now + self.config.peer_timeout;
                         proof { lemma_waited(before, k, Peer { key: peer.key, state: PeerState::Waiting(timeout) }); }
                         peer.state = PeerState::Waiting(timeout);
-                        proof { assert(self.closest_peers@ == before.insert(k, Peer { key: before[k].key, state: PeerState::Waiting(timeout) })); } // [port, K2]
+                        proof { cur = before.insert(k, *peer); assert(cur.dom() =~= orig.dom()); } // [perf, P-K2]
                         self.num_waiting += 1;
                         // [port, K2, T3] `return PeersIterState::Waiting(Some(Cow::Borrowed(peer.key.preimage())))`
                         // -> leave with the key; the same return follows the loop
                         contacted = Some(k);
                         break;
                     } else {
-                        proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
+                        it.finish(); // [perf, P-K2] the walk ends here
+                        proof { self.lemma_walk_ended(orig, keys, fin, cur, ki); } // [perf, P-K2]
                         proof { self.lemma_next_cands(orig, None); } // [port, K3]
                         return PeersIterState::WaitingAtCapacity;
                     }
@@ -1200,11 +1181,12 @@ impl ClosestPeersIter {
 
                 PeerState::Unresponsive | PeerState::Failed => {
                     // Skip over unresponsive or failed peers.
-                    proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
-                    proof { lemma_answered_step(before, self.closest_peers@, keys@, i0); } // [port, K3]
+                    proof { lemma_answered_step(before, cur, keys, i0); } // [port, K3]
                 }
             }
         }
+        it.finish(); // [perf, P-K2] the walk ends here
+        proof { self.lemma_walk_ended(orig, keys, fin, cur, ki); } // [perf, P-K2]
         if let Some(k) = contacted {
             match self.closest_peers.get(&k) {
                 Some(peer) => {
@@ -1230,15 +1212,35 @@ impl ClosestPeersIter {
                 vstd::set_lib::lemma_set_empty_equivalency_len(waiting_set(m));
                 assert forall|e: Distance| #[trigger] m.contains_key(e) implies entry_ok(e, m[e], self.target)
                     && resolved_state(m[e].state) by {
-                    assert(keys@.to_set().contains(e));
-                    let j = choose|j: int| 0 <= j < keys@.len() && #[trigger] keys@[j] == e;
-                    assert(!(m[keys@[j]].state is NotContacted));
+                    assert(keys.to_set().contains(e));
+                    let j = choose|j: int| 0 <= j < keys.len() && #[trigger] keys[j] == e;
+                    assert(!(m[keys[j]].state is NotContacted));
                     if m[e].state is Waiting { assert(waiting_set(m).contains(e)); }
                 }
                 lemma_ready_all(m, self.target, self.config.num_results.get() as nat);
             }
             PeersIterState::Finished
         }
+    }
+
+    /// [perf, P-K2] When `next`'s walk has ended, the map is as the walk left it (`cur`): the values it lent ended as
+    /// `cur` has them (`fin`, the loan's prophecy), the others kept their values (`finish`).
+    proof fn lemma_walk_ended(&self, orig: Map<Distance, Peer>, keys: Seq<Distance>, fin: Map<Distance, Peer>,
+        cur: Map<Distance, Peer>, ki: int)
+        requires
+            self.closest_peers@ == fin, key_order(orig, keys), 0 <= ki <= keys.len(),
+            fin.dom() == orig.dom(), cur.dom() == orig.dom(),
+            forall|j: int| 0 <= j < ki ==> fin[#[trigger] keys[j]] == cur[keys[j]],
+            forall|j: int| ki <= j < keys.len() ==> cur[#[trigger] keys[j]] == orig[keys[j]],
+            forall|i: int| 0 <= i < keys.skip(ki).len() ==> fin[#[trigger] keys.skip(ki)[i]] == orig[keys.skip(ki)[i]],
+        ensures self.closest_peers@ == cur,
+    {
+        assert forall|d: Distance| #[trigger] fin.contains_key(d) implies fin[d] == cur[d] by {
+            assert(keys.to_set().contains(d));
+            let j = choose|j: int| 0 <= j < keys.len() && keys[j] == d;
+            if j >= ki { assert(keys.skip(ki)[j - ki] == d); }
+        }
+        assert(fin =~= cur);
     }
 
     /// [port, K3] What `next`'s walk did to the candidates: the same peers, each in its old state, timed out, or (the

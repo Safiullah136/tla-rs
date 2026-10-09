@@ -69,38 +69,125 @@ pub assume_specification[ std::time::Duration::subsec_nanos ](d: &std::time::Dur
 // `HashMap::get_mut` is specified once for the crate, in `ports::raftrs::shims` (an
 // `assume_specification` is global); the kad port uses that one and its `axiom_key_of`.
 
-/// [K5] The keys of a `BTreeMap` in order, as a ghost value only: nothing is
-/// collected (std's `keys` yields each key once, increasing). [K5] It replaces the K3 forward `btree_keys`, which
-/// collected them (finding P-K1).
+/// [perf, P-K2] Trusted (std's `BTreeMap::iter_mut`): the entries in increasing key order, each value lent mutably once.
+/// `remaining` are the keys still to come, `orig` the map when the walk began, `fin` the map when the loan ends (a
+/// prophecy): a value lent ends as its loan does, a value not lent keeps its value (`finish`). It replaces the
+/// one-descent-per-entry forward `btree_next_mut` (finding P-K2: a tree descent per step where std's iterator steps in
+/// constant time).
 #[verifier::external_body]
-pub fn btree_keys_ghost<Key: Ord + Copy, Value>(m: &std::collections::BTreeMap<Key, Value>) -> (out: Ghost<Seq<Key>>)
-    ensures
-        out@.to_set() == m@.dom(), out@.no_duplicates(),
-        forall|i: int, j: int| 0 <= i < j < out@.len() ==> (#[trigger] out@[i]).cmp_spec(#[trigger] &out@[j]) is Less,
-{
-    Ghost::assume_new()
+#[verifier::reject_recursive_types(Key)]
+#[verifier::reject_recursive_types(Value)]
+pub struct BTreeIterMutK<'a, Key, Value> { it: std::collections::btree_map::IterMut<'a, Key, Value> }
+
+impl<'a, Key, Value> BTreeIterMutK<'a, Key, Value> {
+    pub uninterp spec fn remaining(&self) -> Seq<Key>;
+    pub uninterp spec fn orig(&self) -> Map<Key, Value>;
+    #[verifier::prophetic]
+    pub uninterp spec fn fin(&self) -> Map<Key, Value>;
+
+    /// `it.next()`: the next entry in key order.
+    #[verifier::external_body]
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn next(&mut self) -> (r: Option<(&'a Key, &'a mut Value)>)
+        ensures
+            final(self).orig() == old(self).orig(), final(self).fin() == old(self).fin(),
+            match r {
+                Some((k, v)) => old(self).remaining().len() > 0 && *k == old(self).remaining()[0]
+                    && final(self).remaining() == old(self).remaining().drop_first()
+                    && *v == old(self).orig()[*k] && *final(v) == old(self).fin()[*k],
+                None => old(self).remaining().len() == 0 && final(self).remaining() == old(self).remaining(),
+            },
+    {
+        self.it.next()
+    }
+
+    /// The end of the walk (the iterator is dropped): the values not lent keep their values.
+    #[verifier::external_body]
+    pub fn finish(self)
+        ensures forall|i: int| 0 <= i < self.remaining().len() ==>
+            self.fin()[#[trigger] self.remaining()[i]] == self.orig()[self.remaining()[i]],
+    {}
 }
 
-/// [K5] The entry with the least key above `after` (the least key when `after` is `None`), its value lent mutably:
-/// `m.range_mut((Excluded(k) or Unbounded, Unbounded)).next().map(|(n, v)| (*n, v))` (one descent of the tree; the
-/// call sites use this forward, T9-call).
+/// [perf, P-K2] Trusted (std's `HashMap::iter_mut`): the entries in the map's iteration order, each value lent mutably
+/// once; `remaining`, `orig`, `fin` as for `BTreeIterMutK`. It replaces the K3 forward `hash_keys` in `QueryPool::poll`
+/// (a pass over the map, an allocation and a hash lookup per entry on every call: finding P-K2).
+#[verifier::external_body]
+#[verifier::reject_recursive_types(Key)]
+#[verifier::reject_recursive_types(Value)]
+pub struct HashIterMutK<'a, Key, Value> { it: std::collections::hash_map::IterMut<'a, Key, Value> }
+
+impl<'a, Key, Value> HashIterMutK<'a, Key, Value> {
+    pub uninterp spec fn remaining(&self) -> Seq<Key>;
+    pub uninterp spec fn orig(&self) -> Map<Key, Value>;
+    #[verifier::prophetic]
+    pub uninterp spec fn fin(&self) -> Map<Key, Value>;
+
+    /// `it.next()`: the next entry in the map's iteration order.
+    #[verifier::external_body]
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn next(&mut self) -> (r: Option<(&'a Key, &'a mut Value)>)
+        ensures
+            final(self).orig() == old(self).orig(), final(self).fin() == old(self).fin(),
+            match r {
+                Some((k, v)) => old(self).remaining().len() > 0 && *k == old(self).remaining()[0]
+                    && final(self).remaining() == old(self).remaining().drop_first()
+                    && *v == old(self).orig()[*k] && *final(v) == old(self).fin()[*k],
+                None => old(self).remaining().len() == 0 && final(self).remaining() == old(self).remaining(),
+            },
+    {
+        self.it.next()
+    }
+
+    /// The end of the walk (the iterator is dropped): the values not lent keep their values.
+    #[verifier::external_body]
+    pub fn finish(self)
+        ensures forall|i: int| 0 <= i < self.remaining().len() ==>
+            self.fin()[#[trigger] self.remaining()[i]] == self.orig()[self.remaining()[i]],
+    {}
+}
+
+/// [perf, P-K2] `m.iter_mut()` (T9-call): see `HashIterMutK`.
 #[verifier::external_body]
 #[verifier::deprecated_postcondition_mut_ref_style(false)]
-pub fn btree_next_mut<'a, Key: Ord + Copy, Value>(m: &'a mut std::collections::BTreeMap<Key, Value>, after: Option<Key>)
-    -> (r: Option<(Key, &'a mut Value)>)
+pub fn hash_iter_mut<'a, Key: Eq + std::hash::Hash, Value, S: std::hash::BuildHasher>(m: &'a mut std::collections::HashMap<Key, Value, S>)
+    -> (r: HashIterMutK<'a, Key, Value>)
     ensures
-        vstd::laws_cmp::obeys_cmp::<Key>() ==> match r {
-            Some((n, v)) => old(m)@.contains_key(n) && (after matches Some(k) ==> k.cmp_spec(&n) is Less)
-                && (forall|d: Key| #[trigger] old(m)@.dom().contains(d) && (after matches Some(k) ==> k.cmp_spec(&d) is Less)
-                    ==> !(d.cmp_spec(&n) is Less))
-                && *v == old(m)@[n] && final(m)@ == old(m)@.insert(n, *final(v)),
-            None => (forall|d: Key| #[trigger] old(m)@.dom().contains(d) ==> !(after matches Some(k) ==> k.cmp_spec(&d) is Less))
-                && final(m)@ == old(m)@,
-        },
+        r.orig() == old(m)@, final(m)@ == r.fin(), r.fin().dom() == old(m)@.dom(),
+        r.remaining().to_set() == old(m)@.dom(), r.remaining().no_duplicates(),
 {
-    use std::ops::Bound::{Excluded, Unbounded};
-    let lower = match after { Some(k) => Excluded(k), None => Unbounded };
-    m.range_mut((lower, Unbounded)).next().map(|(n, v)| (*n, v))
+    HashIterMutK { it: m.iter_mut() }
+}
+
+/// [perf, P-K2] When a walk over a map has ended, the map (`fin`, the loan's prophecy) is as the walk left it (`cur`):
+/// the values lent (`keys` before `k`) ended as `cur` has them, the others kept their values.
+pub proof fn lemma_walk_ended<Key, Value>(keys: Seq<Key>, orig: Map<Key, Value>, fin: Map<Key, Value>, cur: Map<Key, Value>, k: int)
+    requires
+        keys.to_set() == orig.dom(), 0 <= k <= keys.len(), fin.dom() == orig.dom(), cur.dom() == orig.dom(),
+        forall|j: int| 0 <= j < k ==> fin[#[trigger] keys[j]] == cur[keys[j]],
+        forall|j: int| k <= j < keys.len() ==> cur[#[trigger] keys[j]] == orig[keys[j]],
+        forall|i: int| 0 <= i < keys.skip(k).len() ==> fin[#[trigger] keys.skip(k)[i]] == orig[keys.skip(k)[i]],
+    ensures fin == cur,
+{
+    assert forall|d: Key| #[trigger] fin.contains_key(d) implies fin[d] == cur[d] by {
+        assert(keys.to_set().contains(d));
+        let j = choose|j: int| 0 <= j < keys.len() && keys[j] == d;
+        if j >= k { assert(keys.skip(k)[j - k] == d); }
+    }
+    assert(fin =~= cur);
+}
+
+/// [perf, P-K2] `m.iter_mut()` (T9-call): see `BTreeIterMutK`.
+#[verifier::external_body]
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn btree_iter_mut<'a, Key: Ord, Value>(m: &'a mut std::collections::BTreeMap<Key, Value>) -> (r: BTreeIterMutK<'a, Key, Value>)
+    ensures
+        r.orig() == old(m)@, final(m)@ == r.fin(), r.fin().dom() == old(m)@.dom(),
+        r.remaining().to_set() == old(m)@.dom(), r.remaining().no_duplicates(),
+        forall|i: int, j: int| 0 <= i < j < r.remaining().len()
+            ==> (#[trigger] r.remaining()[i]).cmp_spec(#[trigger] &r.remaining()[j]) is Less,
+{
+    BTreeIterMutK { it: m.iter_mut() }
 }
 
 /// [K7-1] `it.len()` for the bootstrap's targets (`ExactSizeIterator::len` of a `vec::IntoIter`); the count only goes
