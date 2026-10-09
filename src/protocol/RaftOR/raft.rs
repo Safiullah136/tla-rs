@@ -338,7 +338,8 @@ verus! {
         // quorum count), and no configuration entry (the membership proof reads a leader's commit of one as its own
         // quorum count)
         &&& s.role is Leader ==> commit_term < s.current_term
-                && (forall |j: int| #![trigger s.log[j]] s.commit_index <= j < commit ==> s.log[j].change is NoChange)
+                // [S9, RaftOR] at commit only: an eager configuration is never applied from the commit index
+                && (!c.conf_eager ==> forall |j: int| #![trigger s.log[j]] s.commit_index <= j < commit ==> s.log[j].change is NoChange)
         &&& commit > s.commit_index
         &&& commit <= s.log.len()
         &&& s.log[commit - 1].term == commit_term

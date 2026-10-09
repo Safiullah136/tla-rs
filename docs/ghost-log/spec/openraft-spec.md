@@ -433,6 +433,8 @@ rules the learned commit out (no configuration entry); the frame and durable cas
 
 **Model checking.** The leader's learn is one more choice per shared position, bounded as for a follower.
 
+**Narrowed at O8-3 (S9 §4e).** The configuration-entry clause binds the at-commit discipline only.
+
 ### S11 — a stale snapshot is refused with the receiver's term (2026-10-08, O4-5)
 
 **Change.** `LInstallSnapshot` gains a branch, `install_stale`: a snapshot of a term below the receiver's, at any
@@ -833,6 +835,11 @@ records). So:
   the term logs (`lemma_lfl_conf_committed`, over `log_from_leaders`). The four places that read the local fact in
   eager mode now read this one: the election record, the candidate's and the leader's facts, and the certificate
   lemma.
+- **S10's leader clause** (a leader learns no configuration entry, `LLearnCommit`) also binds the at-commit
+  discipline only: a learned position is no commit step of the leader's (`leader_committed` excludes it), so no
+  record or certificate is written, and an eager leader never applies a configuration from its commit index. The
+  proof needed no change. openraft needs the widening: a new leader whose log holds an earlier term's membership
+  entry above its commit learns the cluster commit past it.
 - **Certificates.** A commit step certifies, in its term's record, only the configuration entries at or above its
   own active one (`add_term_conf_certs`). At commit this is every entry in range, since the active entry is
   committed. In the eager discipline it is the last one only. An earlier entry the step passes was already
@@ -874,3 +881,4 @@ records). So:
 | 2026-10-09 | S9 (O8-1, O8-2: one discipline per cluster, eager records, transfer, election safety, reads) | 674 | 0 | pinned and rolling 0.2026.10.04 clean (0.2026.10.08 fails earlier, on the raft-rs port's shims); no trigger notes; two install lemmas isolated with `spinoff_prover`, the rest split |
 | 2026-10-09 | S9 §4d (O8-3a: `SetConfig` applies unchecked, legality as the invariant `LegalOk`) | 693 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4204); no trigger notes; three lemmas split for the limit (`lemma_legal_stepping_leader`, `lemma_accepted_install_moved`, `lemma_vouched_kept_by_install`), none raised |
 | 2026-10-09 | S9 §4e (O8-3a': the knowledge rule and K13 at commit only, `EagerCommitted`) | 705 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4217); no trigger notes; `lemma_term_records_extend_same_leader` and `lemma_rv_last_log_term_bound_new_packet` isolated with `spinoff_prover`, `lemma_scp_commit_by_vote` split into a step-free core; the new eager lemmas split by case, none raised |
+| 2026-10-09 | S9 §4e, S10's leader clause at commit only | 706 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4218); no trigger notes; `lemma_install_log_prefix`'s outcome split out, `lemma_term_records_extend_become_leader` and `lemma_agree_after_install_setup_core` isolated, none raised |

@@ -756,32 +756,68 @@ verus! {
                 &&& prefix_eq(s_.log, ds.commit_log, s_.commit_index)
             }),
     {
-        reveal(stale_install);   // [S11] the install at the receiver's term
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let pkt = kind_pkt(st.kind).unwrap();
-        assert(ds.network.contains(pkt));
+        lemma_install_outcome3(ds, ds_, st);
         let index = st.kind->InstallSnapshot_index;
         let snap_term = st.kind->InstallSnapshot_snap_term;
-        assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix });
         let cl = ds.commit_log;
         assert(1 <= index <= cl.len());
         assert(cl[index - 1].term == snap_term);
-        if s_ == (LState { durable_len: durable_covering(s, s.commit_index), ..s }) {
+        if s_.log == s.log && s_.commit_index == s.commit_index {
             // [S8-2] declined: the log and the commit index are kept
-            assert(s_.log == s.log && s_.commit_index == s.commit_index);
         } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
             assert(s_.log == s.log && s_.commit_index == index);
-            // [S8, T1] the snapshot went to this server, which is not its term's leader
-            assert(visible_log(ds, st.server_id) == s.log) by {
-                assert(pkt.dst == st.server_id && pkt.dst != ds.term_leader[st.kind->InstallSnapshot_term]);
-            }
+            // the receiver is a follower
+            assert(ds.server_states[st.server_id] == s);
+            assert(visible_log(ds, st.server_id) == s.log);
             assert(log_from_leaders(ds, s.log));
             assert(log_from_leaders(ds, cl));
             lemma_lfl_pair_agree(ds, s.log, cl, index - 1);
         } else {
             assert(s_.log == cl.take(index) && s_.commit_index == index);
         }
+    }
+
+    /// [S9] The install's three outcomes on the log and the commit index (split out of
+    /// `lemma_install_log_prefix` for the rolling release's limit).
+    #[verifier::spinoff_prover]
+    proof fn lemma_install_outcome3(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            !stale_install(ds, ds_, st),
+            step_facts(ds, ds_, st),
+            SnapshotPrefixOk(ds),
+            st.kind is InstallSnapshot,
+        ensures ({
+            let s = st_s(ds, st);
+            let s_ = ds_.server_states[st.server_id];
+            let pkt = kind_pkt(st.kind).unwrap();
+            let index = st.kind->InstallSnapshot_index;
+            let snap_term = st.kind->InstallSnapshot_snap_term;
+            &&& kind_pkt(st.kind) is Some && ds.network.contains(pkt) && pkt.dst == st.server_id
+            &&& pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix }
+            &&& s_.current_term == s.current_term
+            &&& st.kind->InstallSnapshot_term == s.current_term
+            &&& s.role is Follower && !(s_.role is Leader)
+            &&& 1 <= index <= ds.commit_log.len()
+            &&& st.kind->InstallSnapshot_prefix == ds.commit_log.take(index)
+            &&& ((s_.log == s.log && s_.commit_index == s.commit_index)
+                || (s.commit_index <= index <= s.log.len() && s.log[index - 1].term == snap_term && s_.log == s.log && s_.commit_index == index)
+                || (s.commit_index <= index && !(index <= s.log.len() && s.log[index - 1].term == snap_term)
+                    && s_.log == st.kind->InstallSnapshot_prefix && s_.commit_index == index))
+        }),
+    {
+        reveal(stale_install);   // [S11] the install at the receiver's term
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let pkt = kind_pkt(st.kind).unwrap();
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
+        assert(ds.network.contains(pkt));
+        assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix });
+        assert(install_at_term(s, s_, c, st.kind->InstallSnapshot_term, index, snap_term, st.kind->InstallSnapshot_prefix, st.sent));
     }
 
     /// [A10] After an install the follower's log agrees with the committed log up to
@@ -1118,6 +1154,7 @@ verus! {
     /// from explicit facts (the packet's SnapshotPrefixOk instance and the step's
     /// outcome): the step's context pushed the one-piece lemma over its resource
     /// limit once the follower accept carried the commit range.
+    #[verifier::spinoff_prover]   // [S9] isolated: at the limit's edge on the pinned release
     proof fn lemma_agree_after_install_setup_core(
         ds: RaftDistributedState, s: LState, s_: LState, index: int, snap_term: int, t: int,
     ) -> (ti: int)

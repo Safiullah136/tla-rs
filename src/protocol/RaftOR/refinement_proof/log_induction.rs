@@ -165,6 +165,7 @@ verus! {
     /// The election case of `lemma_term_records_extend`, on its own (a
     /// pinned-release rlimit cliff once the kind analysis changed shape with
     /// the CommitInfo actions, 2026-09-24).
+    #[verifier::spinoff_prover]   // [S9] isolated: the step context grew (rolling)
     proof fn lemma_term_records_extend_become_leader(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             election_inv(ds), // [A9] lemma_no_second_election
