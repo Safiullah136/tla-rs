@@ -964,6 +964,20 @@ impl<'a> Socket<'a> {
             post: Endpoint { open: Open::Closed, reset: true, ..self.ep() } }
     }
 
+    /// [N3] The spec's `Write` of `bytes` from the current endpoint.
+    pub closed spec fn write_rec(&self, bytes: Seq<u8>) -> Rec {
+        Rec { step: Step::Write { bytes }, now: self.log_now(), recv: None, sent: None,
+            post: Endpoint { out: self.ep().out + bytes, ..self.ep() } }
+    }
+
+    /// [N3] The spec's `Read` of the next `n` bytes from the current endpoint.
+    pub closed spec fn read_rec(&self, n: nat) -> Rec {
+        let e = self.ep();
+        let bytes = range(e.rcvd, e.consumed, n);
+        Rec { step: Step::Read { n, bytes }, now: self.log_now(), recv: None, sent: None,
+            post: Endpoint { consumed: e.consumed + n, app_in: e.app_in + bytes, ..e } }
+    }
+
     /// [N3] The spec's `Close` from the current endpoint.
     pub closed spec fn close_rec(&self) -> Rec {
         Rec { step: Step::Close, now: self.log_now(), recv: None, sent: None,
@@ -1186,7 +1200,8 @@ impl<'a> Socket<'a> {
     /// Enable or disable TCP Timestamp.
     pub fn set_tsval_generator(&mut self, generator: Option<TcpTimestampGenerator>)
         requires old(self).wf(), // [N2]
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         self.tsval_generator = generator;
     }
@@ -1218,7 +1233,8 @@ impl<'a> Socket<'a> {
     /// In all these cases, `CongestionControl::Reno` is a better choice of congestion control algorithm.
     pub fn set_congestion_control(&mut self, congestion_control: CongestionControl)
         requires old(self).wf(), // [N2]
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         use congestion::*;
 
@@ -1327,7 +1343,8 @@ impl<'a> Socket<'a> {
     /// proxy usecases.
     pub fn pause_synack(&mut self, pause: bool)
         requires old(self).wf(), // [N2]
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         self.synack_paused = pause;
     }
@@ -1392,7 +1409,8 @@ impl<'a> Socket<'a> {
     ///     the specified duration between any two packets it sends.
     pub fn set_timeout(&mut self, duration: Option<Duration>)
         requires old(self).wf(), opt_duration_ok(duration), // [N2, NG-config] failure-log.md #2
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         self.timeout = duration
     }
@@ -1402,7 +1420,8 @@ impl<'a> Socket<'a> {
     /// By default, the ACK delay is set to 10ms.
     pub fn set_ack_delay(&mut self, duration: Option<Duration>)
         requires old(self).wf(), opt_duration_ok(duration), // [N2, NG-config] failure-log.md #2
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         self.ack_delay = duration
     }
@@ -1425,7 +1444,8 @@ impl<'a> Socket<'a> {
     /// Lowering it takes effect at the next RTT measurement.
     pub fn set_min_rto(&mut self, duration: Duration)
         requires old(self).wf(), // [N2]
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         self.rtte.min_rto = rto_millis(duration);
         self.rtte.rto = self.rtte.rto.max(self.rtte.min_rto);
@@ -1442,7 +1462,8 @@ impl<'a> Socket<'a> {
     /// retransmit timer has not backed off.
     pub fn set_initial_rto(&mut self, duration: Duration)
         requires old(self).wf(), // [N2]
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         let initial_rto = rto_millis(duration);
         if !self.rtte.have_measurement && self.rtte.rto == self.rtte.initial_rto {
@@ -1465,7 +1486,8 @@ impl<'a> Socket<'a> {
     /// has ACK delay enabled.
     pub fn set_nagle_enabled(&mut self, enabled: bool)
         requires old(self).wf(), // [N2]
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         self.nagle = enabled
     }
@@ -1491,7 +1513,8 @@ impl<'a> Socket<'a> {
     /// to these error conditions.
     pub fn set_keep_alive(&mut self, interval: Option<Duration>)
         requires old(self).wf(), opt_duration_ok(interval), // [N2, NG-config] failure-log.md #2
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         self.keep_alive = interval;
         if self.keep_alive.is_some() {
@@ -1521,7 +1544,8 @@ impl<'a> Socket<'a> {
     /// [RFC 1122 § 3.2.1.7]: https://tools.ietf.org/html/rfc1122#section-3.2.1.7
     pub fn set_hop_limit(&mut self, hop_limit: Option<u8>)
         requires old(self).wf(), hop_limit != Some(0u8), // [N2] the original panics on a hop limit of 0
-        ensures self.wf(),
+        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.wf(),
     {
         // A host MUST NOT send a datagram with a hop limit value of 0
         if let Some(0) = hop_limit {
@@ -1859,7 +1883,9 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket must be in the `ESTABLISHED` or
     /// `CLOSE-WAIT` state.
     #[inline]
-    pub fn may_send(&self) -> bool {
+    pub fn may_send(&self) -> (r: bool)
+        ensures r == (self.spec_state() == State::Established || self.spec_state() == State::CloseWait), // [N3]
+    {
         match self.state {
             State::Established => true,
             // In CLOSE-WAIT, the remote endpoint has closed our receive half of the connection
@@ -1997,19 +2023,45 @@ impl<'a> Socket<'a> {
     /// by the amount of free space in the transmit buffer; down to zero.
     ///
     /// See also [send](#method.send).
-    #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn send_slice(&mut self, data: &[u8]) -> Result<usize, SendError>
-        requires old(self).wf(), // [N2]
-        ensures final(self).wf(),
+        requires old(self).wf(), old(self).coupled(), // [N2], [N3]
+        ensures self.wf(), self.coupled(),
     {
-        self.send_impl(|tx_buffer: &mut SocketBuffer<'a>| -> (x: (usize, usize))
-            requires old(tx_buffer).wf(), // [N2] the closure's contract
-            ensures final(tx_buffer).wf(), final(tx_buffer).spec_capacity() == old(tx_buffer).spec_capacity(),
-                final(tx_buffer).spec_len() >= old(tx_buffer).spec_len(),
-        {
-            let size = tx_buffer.enqueue_slice(data);
-            (size, size)
-        })
+        // [port, T3] The original passes `send_impl` the closure
+        // `|tx_buffer| { let size = tx_buffer.enqueue_slice(data); (size, size) }`. `send_impl` lends
+        // the transmit buffer to its closure for the socket's whole borrow, after which the proof
+        // cannot read it; `send_impl`'s body with that closure inlined, as `recv_slice` does with
+        // `recv_impl` (its `cfg(verbose)` trace omitted, as it is compiled out).
+        if !self.may_send() {
+            return Err(SendError::InvalidState);
+        }
+
+        let old_length = self.tx_buffer.len();
+        let size = self.tx_buffer.enqueue_slice(data);
+        if size > 0 {
+            // The connection might have been idle for a long time, and so remote_last_ts
+            // would be far in the past. Unless we clear it here, we'll abort the connection
+            // down over in dispatch() by erroneously detecting it as timed out.
+            if old_length == 0 {
+                self.remote_last_ts = None
+            }
+
+            // if remote win is zero and we go from having no data to some data pending to
+            // send, start the zero window probe timer.
+            if self.remote_win_len == 0 && self.timer.is_idle() {
+                let delay = self.rtte.retransmission_timeout();
+                tcp_trace!("starting zero-window-probe timer for t+{}", delay);
+
+                // We don't have access to the current time here, so use Instant::ZERO instead.
+                // this will cause the first ZWP to be sent immediately, but that's okay.
+                self.timer.set_for_zero_window_probe(Instant::ZERO, delay);
+            }
+        }
+        proof { // [N3] what was written follows what is not yet acknowledged
+            crate::protocol::Tcp::view::lemma_unacked_write(old(self).ep(), data@.subrange(0, size as int));
+        }
+        self.log_step(Ghost(old(self).write_rec(data@.subrange(0, size as int)))); // [N3] ⇒ Write
+        Ok(size)
     }
 
     fn recv_error_check(&mut self) -> (r: Result<(), RecvError>)
@@ -2090,9 +2142,10 @@ impl<'a> Socket<'a> {
     /// by the amount of occupied space in the receive buffer; down to zero.
     ///
     /// See also [recv](#method.recv).
-    pub fn recv_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError>
-        requires old(self).wf(), // [N2]
-        ensures self.wf(),
+    pub fn recv_slice(&mut self, data: &mut [u8]) -> (r: Result<usize, RecvError>)
+        requires old(self).wf(), old(self).coupled(), // [N2], [N3]
+        ensures self.wf(), self.coupled(),
+            r matches Ok(n) ==> data@.subrange(0, n as int) == range(old(self).ep().rcvd, old(self).ep().consumed, n as nat), // [N3]
     {
         // [port, T3] The original passes `recv_impl` a closure that dequeues into the captured
         // `&mut data`, which a Verus closure may not capture mutably; `recv_impl`'s body with that
@@ -2102,6 +2155,18 @@ impl<'a> Socket<'a> {
         let size = self.rx_buffer.dequeue_slice(data);
         proof { lemma_wrap32_shift(self.remote_seq_no.0 as int, size as int, self.rx_buffer.spec_len() as int); }
         self.remote_seq_no += size;
+        proof { // [N3] RCV.NXT stays; the application's read moves the start of the unread range
+            let e = old(self).ep();
+            crate::protocol::Tcp::view::lemma_range_skip(e.rcvd, e.consumed, old(self).rx_buffer.spec_len(), size as nat);
+            if e.peer_syn {
+                lemma_wrapm_add(self.gh.irs@ + 1 + e.consumed + (if e.peer_fin.is_some() { 1int } else { 0int }), size as int);
+                assert forall|k: nat| #[trigger] self.assembler.spec_has(k as int) implies
+                    k < old(self).rx_buffer.spec_capacity() - old(self).rx_buffer.spec_len() by {
+                    self.assembler.lemma_has_below_extent(k as int);
+                }
+            }
+        }
+        self.log_step(Ghost(old(self).read_rec(size as nat))); // [N3] ⇒ Read
         Ok(size)
     }
 
@@ -2111,6 +2176,7 @@ impl<'a> Socket<'a> {
     /// This function otherwise behaves identically to [recv](#method.recv).
     pub fn peek(&mut self, size: usize) -> Result<&[u8], RecvError>
         requires old(self).wf(), // [N2]
+        ensures *self == *old(self), // [N3] a stutter
     {
         self.recv_error_check()?;
 
@@ -2128,7 +2194,7 @@ impl<'a> Socket<'a> {
     /// This function otherwise behaves identically to [recv_slice](#method.recv_slice).
     pub fn peek_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError>
         requires old(self).wf(), old(data)@.len() <= isize::MAX, // [N2] (a `u8` slice: Rust's bound)
-        ensures self.wf(),
+        ensures self.wf(), *self == *old(self), // [N3] a stutter
     {
         Ok(self.rx_buffer.read_allocated(0, data))
     }

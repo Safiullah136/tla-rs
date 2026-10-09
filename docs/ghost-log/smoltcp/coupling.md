@@ -290,3 +290,35 @@ bodies:
 N3-6); until then, a function that does not mention it is unaffected. The whole port and the TCP
 spec modules give 412 items verified, 0 errors.
 
+### 7.3 N3-4: the application calls (2026-10-09)
+
+**Entry points that keep `coupled()` and close their spec actions.**
+
+| Entry point | Spec action |
+|---|---|
+| `listen` | `Listen`, preceded by `Abort` from TIME-WAIT |
+| `connect` | `Connect`, preceded by `Abort` from TIME-WAIT; the random ISN becomes the ghost `iss` |
+| `close` | `Close` in SYN-RECEIVED, ESTABLISHED and CLOSE-WAIT; `Abort` in LISTEN and SYN-SENT; nothing elsewhere |
+| `abort` | `Abort` |
+| `send_slice` | `Write { data[..size] }` |
+| `recv_slice` | `Read { n, rcvd[consumed .. consumed + n] }`, and its `ensures` states that the application's slice holds exactly those bytes |
+| `peek`, `peek_slice` | stutters (the socket is unchanged) |
+| every setter | stutter; it reads no field the coupling reads |
+
+**Supporting changes.**
+- `send_slice` is a T3 inline of `send_impl` with its closure, as `recv_slice` already was in N2.
+  `send_impl` lends the transmit buffer for the socket's whole borrow, after which the proof cannot
+  read it.
+- `rel` now holds the receive side in every state, keyed on the peer's SYN: after a reset the
+  application may still read what is buffered.
+- `ep_ok` (`robust::inv`, plus nothing sent past the bytes written, the SYN and the FIN) is part of
+  `coupled`.
+
+**Premises and gate.**
+- **NG-app (new):** `Socket::new` requires an empty receive buffer. Without it, a never-connected
+  socket would deliver whatever the caller pre-filled, and the spec's `Read` forbids that. The usual
+  `SocketBuffer::new(vec![..])` is empty.
+- **Gate:** the closure APIs `send(f)` and `recv(f)` are outside (§7.1).
+
+The result: 428 items verified, 0 errors.
+
