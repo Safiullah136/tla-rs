@@ -66,6 +66,9 @@ mean the defect is absent.
   reported ([failure-log](failure-log.md) #27, #28, [evidence/k3-5-f27-f29-raw.txt](evidence/k3-5-f27-f29-raw.txt)); and the
   publication's acknowledgement fails on the echo: it may echo another key or value, or answer the lookup's
   FIND_NODE request of the earlier step (#30, [evidence/k3-5-f30-raw.txt](evidence/k3-5-f30-raw.txt)); gate KG28.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-09).** A reply is checked against its request (kind, key,
+  value) and a mismatch fails the request, KG28's axiom is gone, and a regression test that fails on upstream passes
+  ([fixes.md](fixes.md) §4, [evidence/fix-kad01.txt](evidence/fix-kad01.txt)).
 
 ### KAD-02 — A reply from an earlier query phase is accepted by its successor
 

@@ -2076,3 +2076,54 @@ fn reply_of_an_ended_phase_is_dropped() {
     assert_eq!(node.query(&id).unwrap().stats().num_successes(), 0,
         "the reply to the ended phase's request is not taken by the next phase");
 }
+
+// [fix, KAD-01] a regression test (the first cut's `GET_VALUE wrong_response_kind` witness, and a record for another
+// key): a reply that does not answer its request is the request's failure, not its answer.
+#[test]
+fn reply_that_does_not_answer_its_request_fails_it() {
+    use crate::ports::kad::shims::libp2p_swarm::{ConnectionId, NetworkBehaviour, ToSwarm};
+    fn drain(node: &mut Behaviour<MemoryStore>) -> Vec<Event> {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut events = Vec::new();
+        for _ in 0..64 {
+            match NetworkBehaviour::poll(node, &mut cx) {
+                Poll::Ready(ToSwarm::GenerateEvent(e)) => events.push(e),
+                Poll::Ready(_) => {}
+                Poll::Pending => return events,
+            }
+        }
+        panic!("the behaviour did not reach idle");
+    }
+    fn fresh_node() -> (Behaviour<MemoryStore>, PeerId) {
+        let local = PeerId::random();
+        let mut cfg = Config::new(PROTOCOL_NAME);
+        cfg.set_replication_interval(None)
+            .set_publication_interval(None)
+            .set_provider_publication_interval(None)
+            .set_periodic_bootstrap_interval(None);
+        let mut node = Behaviour::with_config(local, MemoryStore::new(local), cfg);
+        let remote = PeerId::random();
+        node.add_address(&remote, "/memory/777".parse().unwrap());
+        (node, remote)
+    }
+    // a FIND_NODE reply to a GET_VALUE request
+    let (mut node, remote) = fresh_node();
+    let id = node.get_record(Key::new(&b"wrong-kind"));
+    drain(&mut node);
+    let token = node.queries.get(&id).unwrap().request_id();
+    let event = HandlerEvent::FindNodeRes { closer_peers: vec![], query_id: token };
+    NetworkBehaviour::on_connection_handler_event(&mut node, remote, ConnectionId::new_unchecked(1), event);
+    let stats = *node.query(&id).unwrap().stats();
+    assert_eq!((stats.num_successes(), stats.num_failures()), (0, 1), "a reply of another kind fails the request");
+    // a GET_VALUE reply with a record for another key
+    let (mut node, remote) = fresh_node();
+    let id = node.get_record(Key::new(&b"asked"));
+    drain(&mut node);
+    let token = node.queries.get(&id).unwrap().request_id();
+    let other = Record::new(Key::new(&b"other"), vec![1]);
+    let event = HandlerEvent::GetRecordRes { record: Some(other), closer_peers: vec![], query_id: token };
+    NetworkBehaviour::on_connection_handler_event(&mut node, remote, ConnectionId::new_unchecked(1), event);
+    let found = drain(&mut node).into_iter().any(|e| matches!(e,
+        Event::OutboundQueryProgressed { result: QueryResult::GetRecord(Ok(GetRecordOk::FoundRecord(_))), .. }));
+    assert!(!found, "a record for another key is not reported");
+}

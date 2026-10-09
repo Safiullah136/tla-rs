@@ -63,7 +63,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-04 A/B/D (KG31–KG33) | b406caa6 | `jobs.rs`: the record job removes a key only if the record stored under it has expired too (A), and hands out a copy only if it is still the stored record (D, `is_still_stored`); the provider job hands out a copy only while the node still provides the key (B, `provides_k3`); three regression tests | the three job axioms deleted; `job_removed` states that the stored record had expired when its key was removed, and `lemma_job_expires` proves `Expire`'s guard from it; `lemma_still_stored` proves `query_record_source`; `own_snapshot` records that the copies are the node's; new trusted: `record::key_eq`, and `provided_owned_k3` states the owner as provider | [fix-kad04.txt](evidence/fix-kad04.txt) |
 | KAD-07 (KG12) | ccfee1e1 | `record/store/memory.rs` `add_provider`: when the key's provider list is full, the local node's own record is refused with a new `Error::MaxProvidersPerKey` (a remote one is still ignored with `Ok`); `start_providing` passes the error on; a regression test | `record::store::axiom_own_record_room` deleted; `MemoryStore::add_provider` meets the trait's "the owner's record is kept on success" without it | [fix-kad07.txt](evidence/fix-kad07.txt) |
 | KAD-11/12/13 (KG10) | 1a60e500 | `behaviour.rs` `Config`: the eight setters of the fields `with_config` relies on cap a duration at `u32::MAX` seconds, and a zero job interval disables the job; their bodies are verified functions; two regression tests | `with_config`'s precondition `config.wf()` deleted: `wf` is `Config`'s type invariant, kept by the setters; `KBucketConfig`'s setters get contracts; trusted: `Config::new`'s defaults meet `wf` (by inspection), the field-wise `Clone`, `Duration::is_zero` | [fix-kad11-12-13.txt](evidence/fix-kad11-12-13.txt) |
-| KAD-02 (KG37) | (this commit) | `query.rs`: a `Query` has a phase (0, then one more at each continuation) and requests carry `QueryPhaseId` (the query and its phase) through the handler instead of `QueryId`; `behaviour.rs`: the dispatcher drops the outcome of a request whose phase is not the query's; a regression test | `transport::axiom_phase_reply_gate` deleted; `pq_ok` makes a lookup's phase its step; `axiom_response` states the request's step is the token's phase (handler echo, KG2); `keeps` and the pool relations carry the phase; trusted: `axiom_phase_bounded` (KG17) | [fix-kad02.txt](evidence/fix-kad02.txt) |
+| KAD-02 (KG37) | 7fd9fd08 | `query.rs`: a `Query` has a phase (0, then one more at each continuation) and requests carry `QueryPhaseId` (the query and its phase) through the handler instead of `QueryId`; `behaviour.rs`: the dispatcher drops the outcome of a request whose phase is not the query's; a regression test | `transport::axiom_phase_reply_gate` deleted; `pq_ok` makes a lookup's phase its step; `axiom_response` states the request's step is the token's phase (handler echo, KG2); `keeps` and the pool relations carry the phase; trusted: `axiom_phase_bounded` (KG17) | [fix-kad02.txt](evidence/fix-kad02.txt) |
+| KAD-01 (KG28) | (this commit) | `behaviour.rs`: `QueryInfo::matches_response` checks a reply against the query's current phase (kind; a GET_VALUE record's key; a PUT_VALUE echo's key and value); the dispatcher turns a reply that does not match into the request's failure (`QueryError`); a regression test | `transport::axiom_response_gate` deleted; the spec proof's `step_ok` gains "a request of the current step has the step's kind" (`step_kind`); `lemma_reply_kind` proves the match from `pq_ok` and the check; `pq_ok`'s phase clause covers record publications too | [fix-kad01.txt](evidence/fix-kad01.txt) |
 
 ## 4. How each fix was made
 
@@ -738,3 +739,61 @@ The spec is unchanged. Result: 759 items, 0 errors, no automatically chosen trig
   matching acknowledgement still succeeds. `BOOTSTRAP_TIMEOUT` (a timeout ends the phase, no `finish`), compared by
   hand because it depends on timing: `previous_phase_response_accepted=false` in 3 of 3 runs, `true` on upstream.
 - The lifecycle differential is the same as after KAD-11/12/13.
+
+### KAD-01 (KG28): a reply not checked against its request
+
+**The bug.** The handler hands every reply to the behaviour with the token of the request whose stream it came on,
+and upstream says what is missing: `process_kad_response`, "TODO: must check that the response corresponds to the
+request". The behaviour does not check either. A reply of another kind is taken as the answer (a FIND_NODE reply to
+a GET_VALUE request counts as a success); a GET_VALUE reply's record for another key is reported as found; a
+PUT_VALUE echo of another key or value counts toward the publication's quorum.
+
+**The code** (`behaviour.rs`, `QueryInfo::matches_response` and the dispatcher):
+
+```rust
+fn matches_response(&self, event: &HandlerEvent) -> bool {
+    match (self, event) {
+        (QueryInfo::GetRecord { key, .. }, HandlerEvent::GetRecordRes { record, .. }) =>
+            match record { Some(r) => key_eq(&r.key, key), None => true },
+        (QueryInfo::GetProviders { .. }, HandlerEvent::GetProvidersRes { .. }) => true,
+        (QueryInfo::PutRecord { record, phase: PutRecordPhase::PutRecord { .. }, .. }, HandlerEvent::PutRecordRes { key, value, .. }) =>
+            key_eq(key, &record.key) && *value == record.value,
+        // the lookups (a node lookup, a bootstrap phase, a publication's lookup phase): a FIND_NODE reply
+        (QueryInfo::GetClosestPeers { .. } | .., HandlerEvent::FindNodeRes { .. }) => true,
+        (_, HandlerEvent::QueryError { .. }) => true,
+        _ => false,
+    }
+}
+
+// the dispatcher, after KAD-02's phase check: a reply that does not match is the request's failure
+let event = if mismatch { HandlerEvent::QueryError { error: HandlerQueryErr::UnexpectedMessage, query_id: id } } else { event };
+```
+
+The check is made against the query in its current phase, which KAD-02's phase check guarantees is the phase of the
+request answered. A mismatched reply is then handled exactly as an unexpected message from the handler is: the
+request fails (`on_failure`), which is also the spec's `RecvMismatch`. The first cut checked in the behaviour too.
+
+**The proof.** The gate was `transport::axiom_response_gate`'s remaining half: a reply matches the request it answers
+(`request_matches`). It is deleted. The match now follows from the check, in three parts:
+1. *The spec's own invariant.* `node_inv::step_ok`, part of the spec's proof (not of its model), gains a clause: a
+   request of its query's current step has the kind the query sends at that step (`step_kind`, `request_for`'s). It is
+   proved for every node step: most keep a query's kind and step (`lemma_step_frame`), a send issues a request of the
+   step's kind, and `Continue` moves the query to the next step.
+2. *The code's side.* `lemma_reply_kind`: from `pq_ok` (the code's query info and the spec query's kind) and the
+   check's spec form (`body_matches`, which the response lemmas now require), the reply matches `step_kind`.
+3. *The step.* KAD-02 made the answered request's step the query's current step (for lookups). A record publication's
+   store phase needs it too, so `pq_ok`'s phase clause now covers record publications (their phase is 0, then 1, as
+   their step).
+
+A mismatched reply goes the way of a `QueryError`, whose proof (the spec's `RequestFailed`) is unchanged. The spec's
+model is unchanged. Result: 760 items, 0 errors, no automatically chosen triggers. The KG28 row is gone.
+
+**The checks.**
+- A regression test (`reply_that_does_not_answer_its_request_fails_it`): a FIND_NODE reply to a GET_VALUE request
+  must count as a failure, and a GET_VALUE reply with a record for another key must not be reported. On unmodified
+  upstream the first already fails (one success, no failure). On the fixed port both hold.
+- Upstream's suite passes with the sixteen regression tests (89 + 4).
+- The first cut's witnesses: `GET_VALUE matching_key=false: FoundRecord=false`; the three mismatched `PUT_VALUE`
+  echoes no longer meet a quorum of one; `GET_VALUE wrong_response_kind success=0 failure=1`. The matching controls are
+  unchanged. Every first-cut witness line of a fixed finding now prints the first cut's corrected outcome.
+- The lifecycle differential is the same as after KAD-02.

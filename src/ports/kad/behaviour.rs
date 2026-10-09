@@ -60,7 +60,7 @@ use crate::ports::kad::{
     K_VALUE,
     addresses::Addresses,
     bootstrap,
-    handler::{Handler, HandlerEvent, HandlerIn, RequestId},
+    handler::{Handler, HandlerEvent, HandlerIn, HandlerQueryErr, RequestId}, // [fix, KAD-01] `HandlerQueryErr`
     jobs::*,
     kbucket::{self, Distance, KBucketConfig, KBucketsTable, NodeStatus},
     protocol,
@@ -377,7 +377,8 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     // (in the gate's scope only `next` finishes a lookup's path: `finish` and `try_finish` are not called on a lookup)
     // (a publication's second phase keeps its lookup's record, paths included: the spec publishes to their results)
     &&& pq.looks_up() ==> pq.is_disjoint() == (mq.paths.len() > 0)
-    &&& pq.looks_up() ==> pq.spec_phase() == mq.step // [fix, KAD-02] a lookup's phase is its step
+    &&& (pq.looks_up() || pq.spec_info() is PutRecord) ==> pq.spec_phase() == mq.step // [fix, KAD-02, KAD-01] a lookup's,
+                                                                                      // a record publication's phase is its step
     &&& pq.is_disjoint() ==> mq.paths.len() == pq.npaths()
     &&& paths_ready(pq)
     // [port, K7-1] a bootstrap phase is a node lookup of its iterator's target, for the replication parameter's number
@@ -1714,6 +1715,20 @@ proof fn lemma_still_stored(st: Map<spec::Key, Record>, g: Map<spec::Key, (Optio
     assert(record_view(r, g[k]) == (spec::Record { expires: record_view(r, g[k]).expires, ..sv[k] }));
 }
 
+/// [fix, KAD-01] A reply the dispatcher let through (`body_matches`) matches the kind of the requests its query sends
+/// at its current step (`step_kind`, which `step_ok` gives every request of that step): what KG28 assumed.
+proof fn lemma_reply_kind(pq: Query, mq: spec::Query, body: spec::Body, record: Option<Record>, pkt: spec::Packet)
+    requires
+        pq_ok(pq, mq), body_matches(pq.spec_info(), body, record),
+        match body {
+            spec::Body::GetValueResp { closer, .. } => pkt.body matches spec::Body::GetValueResp { record: rec, closer: cl }
+                && cl == closer && crate::ports::kad::transport::delivers_reply_record(pkt, rec, record),
+            _ => pkt.body == body,
+        },
+    ensures spec::request_matches(crate::protocol::Kademlia::node_inv::step_kind(mq), pkt.body),
+{
+}
+
 /// [port, K3-4b] A response arm pushes an application event (`OutboundQueryProgressed`) for query `qid` of pool `p0`: a
 /// GET_VALUE reply with a record, for a record query; a GET_PROVIDERS reply, for a providers query.
 /// [fix, KAD-18] Only for a reply the query takes (`takes`): the arms report nothing else.
@@ -2119,6 +2134,44 @@ pub(crate) proof fn lemma_meta_update(pool: QueryPool, meta: Map<spec::QueryId, 
         assert(m2 != m);
     }
     assert(queries_view(pool, meta2) =~= queries_view(pool, meta).insert(m, nq));
+}
+
+/// [fix, KAD-01] `matches_response`: the reply answers a request of the query's current phase.
+pub(crate) open spec fn reply_matches(info: QueryInfo, ev: HandlerEvent) -> bool {
+    match (info, ev) {
+        (QueryInfo::GetRecord { key, .. }, HandlerEvent::GetRecordRes { record, .. }) => match record {
+            Some(r) => r.key@ == key@,
+            None => true,
+        },
+        (QueryInfo::GetProviders { .. }, HandlerEvent::GetProvidersRes { .. }) => true,
+        (QueryInfo::PutRecord { record, phase: PutRecordPhase::PutRecord { .. }, .. }, HandlerEvent::PutRecordRes { key, value, .. }) =>
+            key@ == record.key@ && value@ == record.value@,
+        (QueryInfo::GetClosestPeers { .. }, HandlerEvent::FindNodeRes { .. }) => true,
+        (QueryInfo::Bootstrap { .. }, HandlerEvent::FindNodeRes { .. }) => true,
+        (QueryInfo::PutRecord { phase: PutRecordPhase::GetClosestPeers, .. }, HandlerEvent::FindNodeRes { .. }) => true,
+        (QueryInfo::AddProvider { phase: AddProviderPhase::GetClosestPeers, .. }, HandlerEvent::FindNodeRes { .. }) => true,
+        (_, HandlerEvent::QueryError { .. }) => true,
+        _ => false,
+    }
+}
+
+/// [fix, KAD-01] The same on the spec's reply body (a GET_VALUE reply's record given by `record`), as the response arms
+/// log it.
+pub(crate) open spec fn body_matches(info: QueryInfo, body: spec::Body, record: Option<Record>) -> bool {
+    match (info, body) {
+        (QueryInfo::GetRecord { key, .. }, spec::Body::GetValueResp { .. }) => match record {
+            Some(r) => crate::ports::kad::view::key_view(r.key) == crate::ports::kad::view::key_view(key),
+            None => true,
+        },
+        (QueryInfo::GetProviders { .. }, spec::Body::GetProvidersResp { .. }) => true,
+        (QueryInfo::PutRecord { record, phase: PutRecordPhase::PutRecord { .. }, .. }, spec::Body::PutValueResp { key, value }) =>
+            key == crate::ports::kad::view::key_view(record.key) && value == crate::ports::kad::view::value_of(record.value@),
+        (QueryInfo::GetClosestPeers { .. }, spec::Body::FindNodeResp { .. }) => true,
+        (QueryInfo::Bootstrap { .. }, spec::Body::FindNodeResp { .. }) => true,
+        (QueryInfo::PutRecord { phase: PutRecordPhase::GetClosestPeers, .. }, spec::Body::FindNodeResp { .. }) => true,
+        (QueryInfo::AddProvider { phase: AddProviderPhase::GetClosestPeers, .. }, spec::Body::FindNodeResp { .. }) => true,
+        _ => false,
+    }
 }
 
 /// [port, K3] The request `to_request` builds for a query with info `info` and identifier `query_id` ([fix, KAD-02] the
@@ -7557,6 +7610,7 @@ where
         cs: Set<spec::PeerId>, rs: Seq<spec::PeerId>, ph: usize) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
         requires
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
+            b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, record), // [fix, KAD-01]
             b0.inv(), Self::responded(b0.queries, p1, qid, src, cs), cs == rs.to_set().remove(b0.gid()),
             // the peers the code learnt from: a reply's closer peers ([fix, KAD-16] a GET_PROVIDERS reply's too, not its
             // providers)
@@ -7601,12 +7655,16 @@ where
             // pending (`waits_ok`), and it is that one (no lookup contacts a peer twice within a step)
             let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, ph as nat, body, record);
             let seq = pkt.rpc.seq;
-            crate::ports::kad::transport::axiom_response_gate(v0, pkt);
             assert(mq.active); // [port, K7-1] at any step (a bootstrap's later phases are later steps)
             // [port, K7-1] the request answered is of the query's current step ([fix, KAD-02] its token's phase is the
             // query's: the dispatcher drops the outcome of another phase's request; KG37 before); with the pending one
             // (of the current step, `step_ok`) to the same peer, it is that one (no recontact within a step)
             assert(v0.issued[seq].step == v0.queries[m].step);
+            // [fix, KAD-01] the reply matches that request's kind: the dispatcher let it through (`body_matches`), and a
+            // request of the current step has the step's kind (`step_ok`); KG28 assumed it
+            lemma_reply_kind(q0, mq, body, record, pkt);
+            assert(v0.issued[seq].kind == crate::protocol::Kademlia::node_inv::step_kind(v0.queries[m]));
+            assert(spec::request_matches(v0.issued[seq].kind, pkt.body));
             assert(crate::protocol::Kademlia::lookup_defs::lookup_kind(v0.issued[seq].kind));
             reveal(waits_ok);
             assert(waits_q(q0, m, v0.pending));
@@ -7868,6 +7926,7 @@ where
         -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>))
         requires
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02]
+            b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, None), // [fix, KAD-01]
             b0.inv(), Self::put_responded(b0.queries, p1, qid, src), body is PutValueResp,
             b0.queries.pool().contains_key(qid),
             b0.queries.pool()[qid].spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. },
@@ -7901,9 +7960,13 @@ where
         // the echo answers a PUT_VALUE request (KG28): one of the publication step's, so the pending one to `src`
         let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, ph as nat, body, None);
         let seq = pkt.rpc.seq;
-        // the echo matches the request it answers (KG28, KAD-01: failure-log #30)
-        crate::ports::kad::transport::axiom_response_gate(v0, pkt);
+        // the echo matches the request it answers ([fix, KAD-01] the dispatcher checked it, and a request of the current
+        // step has the step's kind, `step_ok`; KG28 before)
+        crate::protocol::Kademlia::node_inv::lemma_log_node_ok(b0.gcfg@, b0.gid(), b0.glog@);
+        lemma_reply_kind(q0, mq, body, None, pkt);
+        assert(v0.queries[m].step == mq.step && v0.queries[m].kind == mq.kind);
         let req = v0.issued[seq];
+        assert(req.kind == crate::protocol::Kademlia::node_inv::step_kind(v0.queries[m]));
         assert(req.kind is Put);
         assert(spec::request_matches(req.kind, pkt.body));
         assert(!crate::protocol::Kademlia::lookup_defs::lookup_kind(req.kind));
@@ -8001,6 +8064,7 @@ where
         -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
         requires b0.inv(), Self::put_responded(b0.queries, p1, qid, src), body is PutValueResp,
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
+            b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, None), // [fix, KAD-01]
         ensures
             query_inv(p1, r.2, b0.gcfg@), puts_ok(p1, r.1, b0.gissued@),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
@@ -8035,6 +8099,7 @@ where
         Ghost(body): Ghost<spec::Body>, Ghost(ph): Ghost<usize>)
         requires
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
+            b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, None), // [fix, KAD-01]
             b0.inv(),
             *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
             Self::put_responded(b0.queries, old(self).queries, qid, src), body is PutValueResp,
@@ -8074,6 +8139,7 @@ where
         Ghost(rs): Ghost<Seq<spec::PeerId>>, Ghost(ph): Ghost<usize>)
         requires
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
+            b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, record), // [fix, KAD-01]
             b0.inv(),
             *old(self) == (Behaviour { queries: old(self).queries, queued_events: old(self).queued_events, ..b0 }),
             Self::responded(b0.queries, old(self).queries, qid, src, cs), cs == rs.to_set().remove(b0.gid()),
@@ -8140,7 +8206,6 @@ where
         requires old(self).inv(),
         ensures self.inv(),
     {
-        let ghost ev = event; // [port, K3-5, I] the event, for ghost code in the arms
         // [fix, KAD-02] The outcome of a request is taken only by the phase of the query that sent it; the outcome of a
         // request of a phase that has ended (a bootstrap's earlier phase, a publication's lookup) is dropped. Upstream
         // matched an outcome to its query by the query's identifier alone, which a query keeps across its phases.
@@ -8159,6 +8224,21 @@ where
                 }
             }
         }
+        // [fix, KAD-01] A reply that does not answer the request it is for (a reply of another kind, a GET_VALUE record
+        // for another key, a PUT_VALUE echo of another record) is that request's failure, as an unexpected message
+        // from the handler is. Upstream took it as the answer.
+        let mismatch = match response_id {
+            Some(id) => match self.queries.get(&id.query) {
+                Some(query) => !query.info.matches_response(&event),
+                None => false,
+            },
+            None => false,
+        };
+        let event = match response_id {
+            Some(id) => if mismatch { HandlerEvent::QueryError { error: HandlerQueryErr::UnexpectedMessage, query_id: id } } else { event },
+            None => event,
+        };
+        let ghost ev = event; // [fix, KAD-01] the event as the arms take it
         match event {
             HandlerEvent::ProtocolConfirmed { endpoint } => {
                 // [port, K3-5, T9-call] `debug_assert!(..)` -> the forward `debug_assert_k3`
@@ -9965,6 +10045,33 @@ impl QueryInfo {
                     query_id,
                 },
             },
+        }
+    }
+
+    /// [fix, KAD-01] Whether a reply answers a request of this query in its current phase: a reply of the kind the
+    /// phase's requests ask for, and a GET_VALUE record for the key, a PUT_VALUE echo of the record (upstream: "TODO:
+    /// must check that the response corresponds to the request"). An error is always the request's own.
+    fn matches_response(&self, event: &HandlerEvent) -> (r: bool)
+        ensures r == reply_matches(*self, *event),
+    {
+        match (self, event) {
+            (QueryInfo::GetRecord { key, .. }, HandlerEvent::GetRecordRes { record, .. }) => match record {
+                Some(r) => record::key_eq(&r.key, key),
+                None => true,
+            },
+            (QueryInfo::GetProviders { .. }, HandlerEvent::GetProvidersRes { .. }) => true,
+            (QueryInfo::PutRecord { record, phase: PutRecordPhase::PutRecord { .. }, .. }, HandlerEvent::PutRecordRes { key, value, .. }) => {
+                let same_key = record::key_eq(key, &record.key);
+                let same_value = *value == record.value;
+                proof { if same_value { assert(value@ == record.value@); } }
+                same_key && same_value
+            }
+            (QueryInfo::GetClosestPeers { .. }, HandlerEvent::FindNodeRes { .. }) => true,
+            (QueryInfo::Bootstrap { .. }, HandlerEvent::FindNodeRes { .. }) => true,
+            (QueryInfo::PutRecord { phase: PutRecordPhase::GetClosestPeers, .. }, HandlerEvent::FindNodeRes { .. }) => true,
+            (QueryInfo::AddProvider { phase: AddProviderPhase::GetClosestPeers, .. }, HandlerEvent::FindNodeRes { .. }) => true,
+            (_, HandlerEvent::QueryError { .. }) => true,
+            _ => false,
         }
     }
 }

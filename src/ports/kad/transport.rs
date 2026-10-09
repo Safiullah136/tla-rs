@@ -139,17 +139,6 @@ pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: Pe
         },
 { admit(); arbitrary() }
 
-/// [K3-5b] Trusted (KG28, KAD-01; failure-log #27, #28): a response the handler delivers matches the request it
-/// answers (pending or not): a reply of the request's kind, a GET_VALUE reply's record for the requested key, a PUT_VALUE echo of the
-/// requested key and value (`request_matches`). The code does not check this (`process_kad_response`: "TODO: must
-/// check that the response corresponds to the request").
-/// ([fix, KAD-16] Its second half, KG29, is gone: a GET_PROVIDERS reply's providers were assumed among its closer peers
-/// because the code learnt them as lookup candidates; it now learns the closer peers only.)
-pub proof fn axiom_response_gate(v: crate::protocol::Kademlia::node::Node, pkt: spec::Packet)
-    ensures
-        v.issued.contains_key(pkt.rpc.seq) ==> spec::request_matches(v.issued[pkt.rpc.seq].kind, pkt.body),
-{ admit(); }
-
 /// [K3-5] Gate of a code violation (KG27, KAD-17): a peer that confirms the protocol on a connection the node dialed
 /// runs in server mode. The handler does not ensure it: it also confirms on the first inbound stream, so a
 /// client-mode peer the node dialed that opens a stream is reported too (failure-log #26).
