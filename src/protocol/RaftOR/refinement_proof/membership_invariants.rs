@@ -552,6 +552,8 @@ verus! {
     /// configuration it was elected under.
     pub open spec fn EagerOk(ds: RaftDistributedState) -> bool {
         conf_eager_of(ds) ==> {
+            &&& (forall |t: int| #![trigger ds.term_barrier.dom().contains(t)] ds.term_barrier.dom().contains(t) ==>
+                    ds.term_log.dom().contains(t))
             &&& (forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>
                     own_entries_ok(ds, ds.term_log[t], t)
                     && (ds.term_barrier.dom().contains(t) <==> ds.term_commit[t] > 0)
@@ -588,6 +590,7 @@ verus! {
         &&& (forall |j2: int| #![trigger is_conf_entry(ds.term_log[t], j2)]
                 j < j2 <= cert.commit ==> !is_conf_entry(ds.term_log[t], j2))
         &&& event_shape(ds, t, cert.commit, cert.quorum, ds.term_log[t].take(cert.commit))
+        &&& ds.term_barrier.dom().contains(t)   // the term has committed an own entry
         &&& is_quorum_of(cert.quorum, cert.config, cert.outgoing)
         &&& (forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
                 0 <= w < ds.num_servers && replicated_rec(ds, t, cert.commit, w))

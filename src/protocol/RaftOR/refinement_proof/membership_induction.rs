@@ -16,6 +16,7 @@ use crate::protocol::RaftOR::refinement_proof::log_induction_frame::*;
 use crate::protocol::RaftOR::refinement_proof::invariants::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
+use crate::protocol::RaftOR::refinement_proof::eager_induction::*; // [S9]
 use vstd::prelude::*;
 
 verus! {
@@ -805,9 +806,16 @@ verus! {
         lemma_conf_change_facts(ds, ds_, st);
         assert(st.kind->Restart_resume);
         assert(ds.term_log.dom().contains(t) && ds.term_leader[t] == st.server_id);
-        assert(term_config_rec(ds, t));
         let ke = ds.term_conf_index[t];
         let elog = ds.vote_log[(st.server_id, t)];
+        // [S9] either discipline's record: the election point is a configuration entry of the election log
+        if conf_eager_of(ds) {
+            assert(term_config_rec_e(ds, t));
+            lemma_last_conf_index_facts(elog);
+        } else {
+            assert(term_config_rec(ds, t));
+        }
+        assert(0 <= ke <= elog.len() && (ke > 0 ==> is_conf_entry(elog, ke)));
         assert(prefix_eq(ds.term_log[t], elog, elog.len() as int));
         assert(prefix_eq(s.log, ds.term_log[t], ds.term_log[t].len() as int));
         assert(published_bound_at(ds, t));
@@ -1235,6 +1243,14 @@ verus! {
                 && s_.log == s.log && s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index && ds.term_log.dom().contains(t)
                 && ds.term_leader[t] == st.server_id && s.current_term == t)
         &&& (ds_.vote_log.dom().contains((st.server_id, t)) && became_leader(s, s_) ==> ds_.vote_log[(st.server_id, t)] == s.log)
+        // [S9] the log behind the commit record, and the barrier
+        &&& ds_.term_commit_log == (if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_log.insert(t, s.log) } else { ds.term_commit_log })
+        &&& ds_.term_barrier == (if leader_committed(s, s_) && !ds.term_barrier.dom().contains(t) {
+                ds.term_barrier.insert(t, step_cert(ds, ds_, st))
+            } else { ds.term_barrier })
+        &&& ds_.term_barrier_log == (if leader_committed(s, s_) && !ds.term_barrier.dom().contains(t) {
+                ds.term_barrier_log.insert(t, s.log)
+            } else { ds.term_barrier_log })
     }
 
     /// The certificate a leader commit writes.
@@ -1276,7 +1292,7 @@ verus! {
     }
 
     /// A term that appears in the records is the stepping server's election.
-    proof fn lemma_new_term_is_election(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
+    pub proof fn lemma_new_term_is_election(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
         requires
             step_facts(ds, ds_, st), LeadersOwnTermLogs(ds),
             ds_.term_log.dom().contains(t), !ds.term_log.dom().contains(t),
@@ -1302,6 +1318,7 @@ verus! {
     /// The new election record of the step (the term the server just won).
     proof fn lemma_term_config_rec_new(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            !conf_eager_of(ds),
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             became_leader(st_s(ds, st), ds_.server_states[st.server_id]),
             ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), CommitIndexBounded(ds),
@@ -1361,6 +1378,7 @@ verus! {
     /// extended commit_log.
     proof fn lemma_term_config_rec_old(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
         requires
+            !conf_eager_of(ds),
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             ds.term_log.dom().contains(t),
             term_config_rec(ds, t),
@@ -1421,11 +1439,16 @@ verus! {
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             TermConfigOk(ds), ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), CommitIndexBounded(ds),
             TermLogsWellFormed(ds_), TermVotersOk(ds), LeadersOwnTermLogs(ds),
+            election_inv(ds), // [S9]
         ensures TermConfigOk(ds_),
     {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let tn = s_.current_term;
+        if conf_eager_of(ds) {
+            lemma_term_config_ok_inductive_e(ds, ds_, st);
+            return;
+        }
         assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t)
             implies term_config_rec(ds_, t) by {
             if ds.term_log.dom().contains(t) {
@@ -1443,6 +1466,7 @@ verus! {
     #[verifier::spinoff_prover]   // [S6'] isolated: the step context grew and pushed it past the rolling release's limit
     proof fn lemma_term_commit_config_rec_new(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            !conf_eager_of(ds),
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             became_leader(st_s(ds, st), ds_.server_states[st.server_id])
                 || leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
@@ -1514,6 +1538,7 @@ verus! {
     /// A commit record that the step does not rewrite: the term log only grew.
     proof fn lemma_term_commit_config_rec_old(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
         requires
+            !conf_eager_of(ds),
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             ds.term_log.dom().contains(t),
             term_commit_config_rec(ds, t),
@@ -1550,11 +1575,16 @@ verus! {
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             TermCommitConfigOk(ds), ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), CommitIndexBounded(ds),
             TermLogsWellFormed(ds), TermLogsWellFormed(ds_), LeadersOwnTermLogs(ds),
+            election_inv(ds), // [S9]
         ensures TermCommitConfigOk(ds_),
     {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let tn = s_.current_term;
+        if conf_eager_of(ds) {
+            lemma_term_commit_config_ok_inductive_e(ds, ds_, st);
+            return;
+        }
         assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t)
             implies term_commit_config_rec(ds_, t) by {
             if (became_leader(s, s_) || leader_committed(s, s_)) && t == tn {
@@ -1570,7 +1600,7 @@ verus! {
 
     /// `replicated` persists across a step (the leader records are stable and
     /// the network only grows).
-    proof fn lemma_replicated_persists(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, tt: int, j: int, w: int)
+    pub proof fn lemma_replicated_persists(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, tt: int, j: int, w: int)
         requires
             step_facts(ds, ds_, st),
             ds.term_log.dom().contains(tt),
@@ -1598,6 +1628,10 @@ verus! {
         ensures cert_ok(ds_, t, j, cert),
     {
         reveal(cert_ok);
+        if conf_eager_of(ds) {
+            lemma_cert_ok_e_persists(ds, ds_, st, t, j, cert);
+            return;
+        }
         assert(init_config_of(ds_) == init_config_of(ds));
         assert(ds_.term_log.dom().contains(t));
         assert(prefix_eq(ds_.term_log[t], ds.term_log[t], ds.term_log[t].len() as int));
@@ -1687,9 +1721,14 @@ verus! {
             ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_), TermLogsWellFormed(ds_),
             st_s(ds, st).commit_index < j <= ds_.server_states[st.server_id].commit_index,
             is_conf_entry(ds_.server_states[st.server_id].log, j),
+            conf_eager_of(ds) ==> election_inv(ds) && CommitLogOk(ds_),   // [S9]
         ensures cert_ok(ds_, ds_.server_states[st.server_id].current_term, j, step_cert(ds, ds_, st)),
     {
         reveal(cert_ok);
+        if conf_eager_of(ds) {
+            lemma_new_cert_ok_e(ds, ds_, st, j);
+            return;
+        }
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);

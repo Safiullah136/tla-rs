@@ -7,6 +7,7 @@ pub mod commit_transfer;
 pub mod commit_transfer_eager; // [S9, RaftOR]
 pub mod election_eager; // [S9, RaftOR]
 pub mod eager_records; // [S9, RaftOR]
+pub mod eager_induction; // [S9, RaftOR]
 pub mod log_induction_frame;
 pub mod log_induction;
 pub mod log_induction_terms;

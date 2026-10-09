@@ -367,13 +367,13 @@ pub open spec fn hist_step(
                 ds.term_conf_certs
             },
         term_commit_log: if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_log.insert(t, s.log) } else { ds.term_commit_log },
-        term_barrier: if leader_committed(s, s_) && ds.term_commit[t] == 0 {
+        term_barrier: if leader_committed(s, s_) && !ds.term_barrier.dom().contains(t) {
                 ds.term_barrier.insert(t, LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index,
                     quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
             } else {
                 ds.term_barrier
             },
-        term_barrier_log: if leader_committed(s, s_) && ds.term_commit[t] == 0 { ds.term_barrier_log.insert(t, s.log) } else { ds.term_barrier_log },
+        term_barrier_log: if leader_committed(s, s_) && !ds.term_barrier.dom().contains(t) { ds.term_barrier_log.insert(t, s.log) } else { ds.term_barrier_log },
         commit_log: if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
                 s_.log.take(s_.commit_index)
             } else {

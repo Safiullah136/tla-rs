@@ -90,8 +90,8 @@ verus! {
         /// the commit index and the published prefix.
         pub term_commit_log: Map<int, Seq<LLogEntry>>,
         /// [S9, RaftOR] The barrier of term T: its leader's first commit of an entry of its
-        /// own term (the step at which `term_commit[T]` first became positive), and the
-        /// leader's log at that step.
+        /// own term (written once, at the first such commit step), and the leader's log at
+        /// that step.
         pub term_barrier: Map<int, LConfCert>,
         pub term_barrier_log: Map<int, Seq<LLogEntry>>,
     }
@@ -531,13 +531,13 @@ verus! {
             } else {
                 ds.term_commit_log
             })
-        &&& ds_.term_barrier == (if leader_committed(s, s_) && ds.term_commit[t] == 0 {
+        &&& ds_.term_barrier == (if leader_committed(s, s_) && !ds.term_barrier.dom().contains(t) {
                 ds.term_barrier.insert(t, LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index,
                     quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
             } else {
                 ds.term_barrier
             })
-        &&& ds_.term_barrier_log == (if leader_committed(s, s_) && ds.term_commit[t] == 0 {
+        &&& ds_.term_barrier_log == (if leader_committed(s, s_) && !ds.term_barrier.dom().contains(t) {
                 ds.term_barrier_log.insert(t, s.log)
             } else {
                 ds.term_barrier_log
