@@ -1,0 +1,212 @@
+# Coupling design for smoltcp (N3): the ghost log, views, sites, expected failures
+
+Status: design, 2026-10-09. It replaces roadmap §4's sketch. It is written before any instrumentation,
+as the evidence protocol asks (roadmap §6): the predictions in §5 are fixed here and checked against
+the obligations that actually fail.
+
+## 0. Summary
+
+- **One endpoint, one log.** Each `Socket` carries a ghost log of the spec's actions
+  (`crate::protocol::Tcp::endpoint`). The coupling is `alpha(socket) == replay(log)`. Every closed
+  segment of the log is one `endpoint_step`.
+- **The code keeps less than the spec.** The spec state includes history: every byte written, every
+  byte received, the highest offset ever sent, everything read. The socket therefore carries ghost
+  fields for that history, and `alpha` reads them together with the concrete fields. The concrete
+  fields are tied to the ghost ones by the relation `rel` (§2), part of the invariant.
+- **Granularity.** One call of `process` closes up to five reception actions, in RFC order, plus an
+  `Emit` for its reply. One call of `dispatch` closes one `Emit`, or a timer action. The application
+  calls close one action each. The log is appended in RFC order at the end of a call, so the order in
+  which the code applies the effects (it takes a FIN before storing the text) does not matter.
+- **New proof debt below the socket.** The ring buffer needs a content view (`Seq<T>`) and contracts
+  stated with it. So far it has length and capacity only. This is N3-1.
+- **Predictions (§5).**
+  - The two first-cut findings are expected as failed obligations: #3, an ACK of unsent data, at
+    `AckIn`; and #4, text after FIN, at `DataIn`.
+  - TIME-WAIT's 10 s is expected at `Finish`.
+  - A new candidate, TCP-09: a FIN is accepted from a segment whose text the window truncated. It is
+    expected at `FinIn`.
+
+## 1. The ghost log
+
+### 1.1 Entries and segments
+
+The log is the method's (`../method/design.md` §2), instantiated for one TCP endpoint
+(`src/protocol/Tcp/ghost_log.rs`, new):
+
+```rust
+pub enum Entry {
+    Recv(Segment, nat),          // opens a reception action: the segment (spec view, §3) and `now`
+    Tick(nat),                   // opens an emission, a timer action or an application call: `now`
+    Set(Endpoint),               // the endpoint after the action's update
+    Send(Segment),               // what the action emits (at most one: `endpoint_step`'s `sent`)
+    Close(Step),                 // closes the segment with the spec action that justifies it
+}
+```
+
+**One `Set` per segment, carrying the whole `Endpoint`.** The method records `Set(field, value)`.
+For TCP the field-wise form adds no checking: `alpha` is total and the coupling compares whole
+endpoints at every call boundary. The whole-state `Set` keeps `replay` a one-line fold.
+
+**Segmentation.**
+- A segment is `opener (Set)? (Send)? Close(step)`.
+- `opener` is `Recv(seg, now)` exactly when `consumes(step)`.
+- `Send` is present exactly when `step == Emit`.
+- `log_inv` requires, for every closed segment from boundary `b` to boundary `b'`:
+  `endpoint_step(c, now, replay(log.take(b)), replay(log.take(b')), recv, sent, step)`.
+
+**Where the log lives.** `Socket` gains `ghost_log: Ghost<Seq<Entry>>` and the ghost fields of §2.2.
+These are instrumentation additions, recorded in the T ledger (port-audit) as `[N3]`. They change no
+statement, and the fields are erased at compile time.
+
+### 1.2 Who closes what
+
+| Entry point | Closes |
+|---|---|
+| `Socket::new` | nothing. The empty log replays to `init_endpoint()`, which is the base case |
+| `listen` | `Listen`; from TIME-WAIT first `Abort` (the spec's Listen needs CLOSED; leaving TIME-WAIT early is the application's abort) |
+| `connect` | `Connect` |
+| `send`, `send_slice` | `Write { bytes }` with the bytes actually enqueued (possibly none) |
+| `recv`, `recv_slice` | `Read { n, bytes }`; `peek`, `peek_slice` are stutters |
+| `close` | `Close`; from LISTEN or SYN-SENT the code goes to CLOSED, which is `Abort` |
+| `abort` | `Abort`. The RST is a later `Emit` from `dispatch` |
+| `process` | `ResetIn` \| (`SynIn`)? (`AckIn`)? (`WndIn`)? (`DataIn`)? (`FinIn`)? \| `Ignore`; then `Emit` for the returned reply, if any |
+| `dispatch` | `Emit` for the emitted segment; a timeout is `Abort` (allowed at any time); the TIME-WAIT expiry is `Finish` |
+| setters, `poll_at`, accessors | nothing (no spec state changes) |
+
+`process` returns its reply to the interface, which emits it. The `Emit` is closed when `process`
+returns the reply, under the NG-host contract that a returned reply is sent unchanged (roadmap §4).
+
+## 2. State correspondence
+
+### 2.1 The relation
+
+`alpha(socket)` is the ghost endpoint `g` itself: the socket stores the spec state in ghost form.
+The invariant then has three parts:
+
+- `coupled`: `g == replay(ghost_log)`.
+- `rel(socket, g)`: the concrete fields agree with `g` through the views below.
+- `log_inv(ghost_log)`: every closed segment is an `endpoint_step`.
+
+Storing `g` rather than computing it is what the history fields force. `rel` is where the code's
+state is checked against the spec's.
+
+### 2.2 Views
+
+| Spec field | Code side | View |
+|---|---|---|
+| `open` | `state`, `tuple` | CLOSED ↦ Closed; LISTEN ↦ Listen; every other state ↦ Active (TIME-WAIT included until `Finish`) |
+| `peer_syn` | `state` | not in {CLOSED, LISTEN, SYN-SENT} (the peer's SYN has been taken) |
+| `out` | ghost `g.out`; the TX ring buffer | the TX buffer's contents are `out[una_data ..]`, where `una_data` is the stream index at SND.UNA |
+| `fin_queued` | `state` | in {FIN-WAIT-1, FIN-WAIT-2, CLOSING, TIME-WAIT, LAST-ACK} (the application closed) |
+| `una` | `local_seq_no` | `(iss + una) mod 2^32 == local_seq_no`; ghost `iss` |
+| `max_sent` | ghost, raised at each emission | `remote_last_seq` ≤ `iss + max_sent` (modulo 2^32, as a bounded distance). The code rewinds `remote_last_seq` on RTO; the spec's `max_sent` never goes back |
+| `snd_edge` | `remote_win_len`, `local_seq_no` at the last window update | `snd_edge ≥ una + remote_win_len` (the spec keeps the largest edge) |
+| `rcvd`, `rcv_nxt` | the RX ring buffer, the assembler, `remote_seq_no`; ghost `irs` | `rcv_nxt` is the stream index at `remote_seq_no + rx_len` (minus the FIN if taken). The RX buffer holds `rcvd[consumed .. rcv_nxt]`. The assembler's data at offset `k` is `rcvd[rcv_nxt + k]`, its bytes in the RX buffer's unallocated part |
+| `consumed` | ghost, raised by `Read` | `remote_seq_no` = `irs + 1 + consumed` (+1 after the peer's FIN) |
+| `peer_fin` | `rx_fin_received` | `Some(rcv_nxt)` exactly when `rx_fin_received` |
+| `app_in` | ghost | the bytes `recv` returned, appended |
+| `passive`, `both_done_at`, `reset` | `state`, ghost time | `passive`: the FIN arrived before the application closed (CLOSE-WAIT, LAST-ACK). `both_done_at`: ghost, set when the FINs are done, moved at each emission in TIME-WAIT |
+| `incarnation` | ghost | raised by `Listen`/`Connect` |
+
+Ghost fields added to `Socket`: `g: Endpoint`, `iss: int`, `irs: int`, `ghost_log: Seq<Entry>`.
+
+**Offsets.**
+- The spec's offsets are unbounded. The code's sequence numbers are 32-bit: the view is
+  `(iss + offset) mod 2^32`.
+- `una`, `max_sent` and `rcv_nxt` grow by less than 2^31 per call (N2 bounds every buffer by 2^30),
+  so each update unwraps uniquely. The lemmas are N2's `wrap32` family, plus `types.rs`'s offset lemmas
+  from the first cut (roadmap §2).
+
+### 2.3 Not in the view (α forgets)
+
+The timers and RTT estimator, the congestion controller, Nagle, the delayed-ACK timer, SACK state,
+`remote_mss`, the timestamp generator, `hop_limit`, `listen_endpoint`, `synack_paused`,
+`challenge_ack_timer`, the assembler's contig layout (only its data enters the view).
+
+## 3. Segment views
+
+A `TcpRepr` read by `process` or emitted by `dispatch` is a spec `Segment` through the ISNs:
+
+| Segment | From `TcpRepr` |
+|---|---|
+| `syn`, `fin`, `rst` | `control` (`Psh` and `None` carry neither) |
+| `seq` | for a received segment, `unwrap(irs, seq_number)`; for an emitted one, `unwrap(iss, seq_number)` |
+| `ack` | `ack_number` unwrapped in the other space |
+| `wnd` | `window_len << scale`, the scale negotiated (RFC 7323 §2). SYN and SYN-ACK windows are unscaled |
+| `payload` | `payload` |
+
+`unwrap` picks the offset within 2^31 of the current reference point (`rcv_nxt` for received text,
+`una` for ACKs). A received segment more than 2^31 away has no view. The spec only constrains
+segments the endpoint accepts, and the code's acceptability test rejects those outside the window,
+except at the serial-arithmetic corner of failure-log #8, where premise `ng_fin_edge` already applies.
+
+**The window view is where TCP-05 meets the spec.** The spec's `WndIn` and `R4` concern the window
+this endpoint *uses*. TCP-05 concerns the window this endpoint *checks* against, which is not a spec
+quantity: the spec lets a receiver take any text. So TCP-05 stays an N2 (panic) finding, with no
+refinement obligation.
+
+## 4. Path-by-path inventory
+
+Notation: `⇒ A` = the segment closes action A; `stutter` = no segment.
+
+### 4.1 `process` (the five helpers of NT7)
+
+| Step | Code | Spec |
+|---|---|---|
+| `accepts` | 4-tuple, LISTEN without ACK/RST | no action; a rejected segment never reaches `process` (NG-host) |
+| `process_check_ack` | unacceptable ACK: drop, RST or challenge ACK | ⇒ `Ignore`; an RST or challenge ACK reply is a following `Emit` |
+| `process_check_window` | out of window: drop, ACK or challenge ACK; TIME-WAIT restarts its timer | ⇒ `Ignore` (+ `Emit`). The TIME-WAIT restart is no spec change: `both_done_at` moves at the `Emit` |
+| `process_update_state`, RST arms | CLOSED or back to LISTEN | ⇒ `ResetIn`. The return to LISTEN keeps a stale `remote_last_ack` (TCP-07); the spec's `ResetIn` closes, and the code's LISTEN then re-opens with no `Listen` action: an expected `ResetIn`/`Listen` mismatch, see §5 |
+| SYN in LISTEN / SYN-SENT | `remote_seq_no := seq + 1`, maybe ESTABLISHED | ⇒ `SynIn`; with an ACK, also `AckIn` (and `WndIn`) |
+| ACK in SYN-RECEIVED, ESTABLISHED, … | `ack_len`, dequeue, `local_seq_no := ack` | ⇒ `AckIn` when `ack_len > 0` or the ACK moves SND.UNA past a SYN/FIN, then ⇒ `WndIn` |
+| FIN arms | `remote_seq_no += 1`, `rx_fin_received` | ⇒ `FinIn`, logged **after** `DataIn` |
+| `process_payload` | text into the assembler and the RX buffer | ⇒ `DataIn { lo, hi, nxt }` with `[lo, hi)` the text kept (the overlap) and `nxt` the new RCV.NXT |
+| reply | `ack_reply` / `challenge_ack_reply` / `rst_reply` | ⇒ `Emit` |
+
+### 4.2 `dispatch`
+
+| Branch | Spec |
+|---|---|
+| no tuple, no reason to send | stutter |
+| source address gone: `reset()` | ⇒ `Abort` |
+| `timed_out` → CLOSED | ⇒ `Abort` (then the RST is the `Emit`) |
+| RTO / fast retransmit | no spec change: `remote_last_seq` rewinds, `max_sent` does not |
+| a segment emitted | ⇒ `Emit`. SYN: offset 0. Data: `out` at its offsets, `window_ok` with the zero-window probe's one octet. FIN: after the last byte. Keep-alive: `seq − 1` with one garbage octet, wholly below `una` (`emit_ok`'s keep-alive case) |
+| TIME-WAIT expiry (`should_close`) → `reset()` | ⇒ `Finish`; expected to fail on time (§5) |
+
+### 4.3 Application calls
+
+`send`/`send_slice` close `Write` with the bytes enqueued. `recv`/`recv_slice` close `Read` with the
+bytes dequeued. `close`/`abort`/`listen`/`connect` follow §1.2. Their guards are the code's own state
+checks (`may_send`, `may_recv`, `is_open`).
+
+## 5. Expected failures (predictions, before instrumentation)
+
+| # | Spec clause | Site | Why | Expected classification |
+|---|---|---|---|---|
+| P1 = first-cut #3 | `AckIn`: `a <= max_sent` | `process_update_remote`, `local_seq_no := ack` | the ACK check bounds the ACK by the queued extent (`tx_len + control_len`), not by SND.NXT; an ACK of unsent bytes dequeues them | code violates; NG row "the peer never acknowledges beyond what was sent" on S1–S3; robustness finding (R1) |
+| P2 = first-cut #4 | `DataIn`: `peer_fin.is_none()` | `process_payload` in CLOSE-WAIT and later | text after the peer's FIN is stored and readable | code violates; R2 |
+| P3 = TCP-09 (new) | `FinIn`: `data_end(seg) == rcv_nxt` | `process_update_state`'s FIN arms with `process_payload` | the FIN is taken when no hole precedes the segment, even if the window cut the segment's text short. The stream then ends before the bytes the window dropped. With window scaling the advertised right edge can move back by less than 2^shift (rounding in `ack_reply`), so an honest peer sending to the old edge can trigger it | code violates; to witness in N5 (a data loss on an honest path if confirmed) |
+| P4 = NG-tw | `Finish`: `now ≥ both_done_at + 2·MSL` | `dispatch`'s TIME-WAIT expiry | `CLOSE_DELAY` = 10 s | premise MSL ≤ 5 s, or a finding (roadmap §5) |
+| P5 = TCP-07 | `ResetIn` then LISTEN | `process_update_state`, RST in SYN-RECEIVED | the code returns to LISTEN without the application's `Listen`. In the spec a reset closes, so the next SYN finds the endpoint CLOSED | spec too strict, or a widening (`ResetIn` may return a passively opened endpoint to LISTEN, RFC 9293 §3.10.7.4 first check, SYN-RECEIVED); decide when it fails |
+| P6 | `Emit`: `ack ≤ rcv_point` | replies after TCP-08 (FIN past the right edge) | none expected: the spec takes a FIN without a window check | — |
+
+Everything else is expected to go through. In particular:
+- the RTO rewind is a view-only change;
+- the keep-alive and the zero-window probe are allowed by `emit_ok`;
+- simultaneous open and close need no extra action (roadmap §3.5).
+
+## 6. Work order
+
+| Step | Content |
+|---|---|
+| N3-1 | Ring buffer content view `RingBuffer@: Seq<T>`, every operation's contract in terms of it (the assembler already has its interval view) |
+| N3-2 | `src/protocol/Tcp/ghost_log.rs`: `Entry`, `replay`, segmentation, `log_inv`, the append lemmas; the empty-log base case |
+| N3-3 | Ghost fields on `Socket`, `rel`, the invariant; `new` and the setters/accessors keep it |
+| N3-4 | Application calls: `send*`, `recv*`, `close`, `abort`, `listen`, `connect` |
+| N3-5 | `dispatch`: `Emit` by kind (SYN, data, FIN, keep-alive, probe, RST, ACK), timers (`Abort`, `Finish`) |
+| N3-6 | `process` by helper: the ACK check, the window, the state transitions, the update, the payload; replies |
+| N3-7 | Failure log complete; NG rows for every code violation; no trigger notes; `coupling.md` §7 "as built" |
+
+Each step ends with the whole port verified, and each failed obligation goes into `failure-log.md` as
+it happens (roadmap §6 step 4).
