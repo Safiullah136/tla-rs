@@ -455,8 +455,8 @@ stale reply. `lemma_commit_log_ok_inductive` is isolated with `spinoff_prover` (
 
 ### S9 — membership changes: eager configurations and the proposal guard (design, 2026-10-09, O8-0)
 
-**Status.** O8-0 design (2026-10-09); O8-1, the spec, is in `src/protocol/RaftOR/` (2026-10-09, below). The proof
-sketch (part 4) is the plan for O8-2, not a result.
+**Status.** O8-0 design (2026-10-09); O8-1, the spec, is in `src/protocol/RaftOR/` (2026-10-09); O8-2, the safety
+proof, verifies (2026-10-09, §4b–4c: 674 items, pinned and rolling). The port is not yet coupled to it (O8-3).
 
 **Revised at O8-2 (2026-10-09): one discipline per cluster, immediate activation.** The per-entry `eager` bit
 and the delayed activation of eager entries (`LApplyConfChange` on an uncommitted entry) are gone. Mixing them is
@@ -744,6 +744,35 @@ Only the induction at terms below `u` is used, so the lemmas are one mutual recu
 4. Reads (`ack_ok`'s certificate case), then the composition's history (`ghost_log_compose`).
 5. Resource-limit splits; pinned and rolling.
 
+#### 4c. As built at O8-2 (2026-10-09)
+
+The plan of §4b held; what was added on the way:
+- **Election safety.** A candidate at a recorded term, against the recorded election, is the same kind of argument
+  between two elections (`election_eager.rs`): one entry in the other's log (the same configuration, a parent and
+  a child, or a committed child between them that the older log would then hold), two siblings (the newer refines
+  the parent, or its barrier, made under the parent, meets the older one's voters), or a committed sibling of one
+  (the sibling lemma, over a candidate). The sibling lemmas therefore take an *election witness*: the recorded
+  election or a candidate (whose voters may have voted after the term's election, so its voter argument needs the
+  transfer at the term itself).
+- **Reads.** A blocked read never collects a quorum (`read_eager.rs`). The blocker committed past its election log
+  (`read_blocked` now records `0 < snap <= term_commit[b]`), so its configuration is a chain point within the
+  snapshot. The leader's configuration is its log's last configuration entry. The cases are the transfer's; the
+  quorums that `ack_ok` excludes gain, in eager mode, the barrier of every committed configuration entry within the
+  snapshot that does not refine its parent, at a term above the leader's. A barrier is written once, and such an
+  entry was proposed after its barrier and committed before the read was queued, so these quorums are fixed when
+  the read is queued.
+- **Certificates.** An eager certificate is made under the entry itself (the leader's commit index is below the
+  entry, so any later configuration entry in its log would make it committed already), and names a term that has a
+  barrier.
+- **History.** `term_commit_log`, `term_barrier`, `term_barrier_log`. A barrier is written at the first own commit of
+  a term that has none, so the records only grow (`records_grow`).
+- **Spec adjustments.** `conf_after_cut` leaves the configuration alone when nothing is cut (a leader's refusal leaves
+  its state alone). The composite follower append (`raft_composite.rs`) activates an eager entry like the atomic one.
+
+Files: `commit_transfer_eager.rs` (the transfer and the sibling lemmas), `election_eager.rs`, `read_eager.rs`,
+`eager_records.rs`, `eager_induction.rs` (the records' induction, `EagerOk`); the at-commit lemmas carry
+`!conf_eager_of(ds)` and the callers dispatch on the discipline.
+
 #### 5. The two implementations as instances
 
 - **raft-rs (O9).** Every entry `eager = false`. `LActivateConf` is then exactly `LApplyConfChange`, the
@@ -777,3 +806,4 @@ Only the induction at terms below `u` is used, so the lemmas are one mutual recu
 | 2026-10-07 | S3' | 530 | 0 | pinned and rolling clean; `lemma_read_leader_ahead` (pinned) and `lemma_accept_any` (rolling) isolated with `spinoff_prover` at the resource limit's edge, not raised |
 | 2026-10-08 | S10 | 530 | 0 | pinned and rolling clean; `lemma_lotl_same_leader` isolated with `spinoff_prover` (resource limit), not raised |
 | 2026-10-08 | S11 | 530 | 0 | pinned and rolling clean; `lemma_commit_log_ok_inductive` isolated with `spinoff_prover` (resource limit), not raised |
+| 2026-10-09 | S9 (O8-1, O8-2: one discipline per cluster, eager records, transfer, election safety, reads) | 674 | 0 | pinned and rolling 0.2026.10.04 clean (0.2026.10.08 fails earlier, on the raft-rs port's shims); no trigger notes; two install lemmas isolated with `spinoff_prover`, the rest split |
