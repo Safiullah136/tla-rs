@@ -844,3 +844,120 @@ The runtime host is left: openraft's own `RaftCore` driving the port's Engine, w
 tests, and turmoil and Jepsen if feasible. The port is monomorphized to one type configuration, and openraft's
 runtime is generic. The host therefore needs either a fork whose type configuration is the port's (as Timely
 D5's fork replaces `timely::progress`), or a generic shell over the port.
+
+## 13. O6, the runtime host (2026-10-09): openraft's runtime over the verified port
+
+**Result: openraft's own runtime runs over the verified port, unchanged.** This runtime is `RaftCore`, the
+replication streams, the heartbeat workers, the state-machine worker, the storage helper and the `Raft` API.
+The fork forms a cluster, elects, replicates, commits and applies. On openraft's `benchmarks/minimal` workload
+it runs at 0.96–1.08 of the original's end-to-end throughput.
+
+### 13.1 The fork (`scripts/bench/openraft/fork/make_fork.py`)
+
+The fork is a copy of the pinned workspace. It builds with plain cargo against `vstd` at the revision the Timely
+fork uses, which erases the ghost code, with Verus's rustc (1.98.1, `env.sh`). Its `openraft` crate is
+assembled in seven steps.
+
+1. **The port, verbatim.** The port is mounted at `crate::ports::openraft`, the RaftOR spec it names at
+   `crate::protocol::RaftOR`, and the set lemmas at `crate::common::collections`, the same paths as in the
+   main crate. The port copy's edits:
+   - its 149 `mod` declarations are widened to `pub(crate)`, and the 19 lifted methods to `pub(crate)`
+     (visibility only);
+   - its runtime shims are mapped to the real crates (`fork_shims.py`): openraft-rt, Tokio as the host runtime,
+     rand, anyerror, futures-util, and the core's `SharedReplicateBatch`;
+   - its ghost-only imports are guarded for the plain build (`fork_ghost_imports.py`, from the Timely fork);
+   - the derives and macros the seed dropped (TO2) and the runtime needs are restored: `add_async_trait` on
+     the five storage traits (their futures must be `Send` to be spawned) and `VariantName` on the command
+     and notification names (the runtime statistics index by them);
+   - two host shims become openraft's own code: `Config` (the port carries the slice the Engine reads) and
+     the read-deadline notifier (the port's records the deadline; openraft's spawns the timer task).
+2. **The carried files.** Each of the 157 original files the port carries becomes a glob re-export of the
+   port's module. The children the port leaves out (test modules, the std leader-id mode, test helpers) are
+   not built, and neither is `testing` (the storage test suite).
+3. **The runtime.** The other 87 original files are monomorphized to the port's `C` by the seed's own
+   rule (`make_fork_mono.py`). The state machine `SM` stays generic where the runtime is generic over it,
+   and is erased only from the port's own types.
+4. **`RaftCore` runs the lifted methods** (`fork_core.py`):
+   - the 19 methods and 4 free items the port lifts are removed from `raft_core.rs`;
+   - the 7 fields they touch become one field `core: CoreProtocol` (the port's carrier);
+   - `self.<field>` becomes `self.core.<field>`, and a lifted call becomes a call on the carrier;
+   - `Raft::new` builds the carrier.
+5. **One definition per slice item** (`fork_slices.py`). Where the port carries a slice of a host file, the
+   host file keeps everything else and re-exports the port's items, the ones the verified code builds:
+   - 13 error types;
+   - `ReadPolicy`;
+   - `Linearizer` (its await half stays host code);
+   - the reply-channel aliases;
+   - `StreamAppendResult`.
+
+   `metrics::SerdeInstant`, which the port copies bare, goes the other way: the port's copy re-exports the
+   host's.
+6. **Adapter edits** (`fork_adapt.py`, 81 host edits), each at a call site whose shape the port changed:
+   - the handler call forms (TO3/TO4): `try_leader_handler` returns `Result<(), _>`, and handler methods
+     are associated functions over the Engine's fields;
+   - `voter_ids`/`learner_ids` return a `Vec` (T4);
+   - `VoteResponse::new` takes `&Vote` (T4);
+   - `as_slice` for the `Vec` batches;
+   - the ghost argument of the lifted append-entries handler;
+   - the state machine's snapshot data is `()`, as the port's configuration fixes it. Four runtime types
+     whose only use of `SM` was that data get a marker field;
+   - the storage helper builds the port's `RaftState`, with its ghost field and without `Valid`.
+7. **Host code the port leaves out, verbatim** (`fork_impls.rs`):
+   - `ReplicationClosed`'s `Display`/`Error` (a thiserror derive, TO2);
+   - `LogIdList::get_key_log_ids`, the async storage helper.
+
+**Not in the fork:**
+- The port's lifted request builder (`StreamProtocol::next_request`, O4-8). It is the synchronous rewrite
+  (TO5) of an async function whose host helpers await. The runtime keeps openraft's async `StreamState`, the
+  same text minus the TO5 rewrite.
+- `Raft::with_state_machine` (`ExternalFunc`): the port's state-machine command is over `()`.
+- The std leader-id mode.
+- The legacy v1 network crate.
+- The `serde` and `runtime-stats` features.
+
+### 13.2 The benchmark (`make_bench.py`, `bench/`, `e2e.sh`)
+
+The benchmark is openraft's `benchmarks/minimal` (in-memory log store, empty state machine, in-process
+network) over the port's type configuration. It is written once and built twice:
+- against the unchanged pinned original, with the configuration spelled over openraft's types
+  (`bench/tc_orig.rs`);
+- against the fork, with the port's `C` itself and the sources monomorphized by the fork's rule.
+
+Both builds use the same toolchain and release profile (thin LTO, one codegen unit, as `benchmarks/minimal`
+sets). The bench's own changes from upstream:
+- the payload is `u64` and the snapshot data `()`;
+- the network implements the v2 trait directly instead of going through the legacy v1 adapter (a crate
+  generic over the type configuration);
+- the stores sit behind local handles (in the fork the storage traits take no type parameter, so an impl
+  for `Arc<_>` is not allowed);
+- the arguments come from environment variables.
+
+### 13.3 Cost
+
+The workload is a 3-node cluster: `clients` concurrent clients each write their share of `n` entries to the
+leader, and the clock stops when the leader has applied all of them. Each row is the median of 5 runs that
+alternate the two builds, on a shared 128-core machine (load about 26).
+
+| Workload | Original (op/ms) | Fork (op/ms) | Fork / original | Original runs | Fork runs |
+|---|---|---|---|---|---|
+| 1 client, n = 20,000 | 10 | 10 | 1.00 | 10 10 10 9 10 | 10 10 10 10 10 |
+| 64 clients, n = 300,000 | 201 | 201 | 1.00 | 207 207 199 201 198 | 197 216 199 201 207 |
+| 256 clients, n = 1,000,000 | 325 | 313 | 0.96 | 330 328 319 318 325 | 330 309 313 320 310 |
+| 1,024 clients, n = 2,000,000 | 393 | 376 | 0.96 | 393 391 384 402 394 | 385 373 369 376 387 |
+| 1,024 clients, batch 4, n = 2,000,000 | 790 | 851 | 1.08 | 794 790 789 774 803 | 850 850 855 879 851 |
+
+Up to 64 clients the two builds are equal. At 256 and 1,024 single-entry clients the fork is about 4%
+slower: the ranges overlap at 256 and barely overlap at 1,024. With batches of 4 it is 8% faster, with no
+overlap. Neither difference has been attributed. Two candidates:
+- the erased `Valid` wrapper (the original checks the state on access), which would favour the fork;
+- the T3 rewrites on the leader's paths, which could cost.
+
+The Engine-level measurements (§12.3) put the protocol code itself at 0.90–1.07. The verified port does not
+change openraft's end-to-end cost beyond these few percent.
+
+### 13.4 What this does not show
+
+openraft's integration tests do not run on the fork. They are written against memstore's type configuration
+and the legacy crate, both generic over it, and would need the same monomorphization (roadmap O6, option B).
+The fork runs one workload: elections at start-up, then replication, commit and apply. It does not exercise
+snapshots, membership changes or failures; the differential harness (§12) covers those at the Engine boundary.
