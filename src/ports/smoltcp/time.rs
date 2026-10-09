@@ -267,6 +267,17 @@ pub struct Duration {
     pub micros: u64, // [port, NT5] public so that specifications can name it
 }
 
+// [N3, T7] `Instant`'s derived `PartialOrd` compares its one field, as `Duration`'s below (trusted:
+// Verus does not check a `*SpecImpl` against a derived impl). The coupling reads timer expiry through it.
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for Instant {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Instant) -> Option<core::cmp::Ordering> {
+        if self.micros < other.micros { Some(core::cmp::Ordering::Less) }
+        else if self.micros == other.micros { Some(core::cmp::Ordering::Equal) }
+        else { Some(core::cmp::Ordering::Greater) }
+    }
+}
+
 // [N2, T7] `Duration`'s derived `Ord` orders by its one field. Verus does not check a `*SpecImpl`
 // against a derived impl, so this states (trusted) what the derive does; `.min()` / `.max()` rely on it.
 impl vstd::std_specs::cmp::OrdSpecImpl for Duration {

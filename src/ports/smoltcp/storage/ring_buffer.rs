@@ -91,6 +91,12 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         }
     }
 
+    /// [N3] The content is as long as the queue.
+    pub broadcast proof fn lemma_content_len(&self)
+        ensures #[trigger] self.spec_content().len() == self.spec_len(),
+    {
+    }
+
     /// [N3] Distinct queue indices within the capacity sit at distinct places.
     proof fn lemma_idx_inj(&self, a: nat, b: nat)
         requires self.wf(), self.spec_capacity() > 0, a < self.spec_capacity(), b < self.spec_capacity(), a != b,

@@ -42,6 +42,8 @@ use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT; // [port,
 // [N2 R1] marks a body not yet verified: trusted until N2 removes the mark (port-audit.md §5).
 verus! {
 
+broadcast use crate::ports::smoltcp::storage::RingBuffer::lemma_content_len; // [N3]
+
 /// Error returned by [`Socket::listen`]
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -449,7 +451,7 @@ impl Timer {
     }
 
     fn new() -> (r: Timer)
-        ensures r.inv(), // [N2]
+        ensures r.inv(), !(r is Close), // [N2], [N3]
     {
         Timer::Idle {
             keep_alive_at: None,
@@ -473,7 +475,9 @@ impl Timer {
         }
     }
 
-    fn should_close(&self, timestamp: Instant) -> bool {
+    fn should_close(&self, timestamp: Instant) -> (r: bool)
+        ensures r ==> (*self matches Timer::Close { expires_at } && expires_at.micros <= timestamp.micros), // [N3]
+    {
         match *self {
             Timer::Close { expires_at } if timestamp >= expires_at => true,
             _ => false,
@@ -504,7 +508,7 @@ impl Timer {
 
     fn set_for_idle(&mut self, timestamp: Instant, interval: Option<Duration>)
         requires now_ok(timestamp), opt_duration_ok(interval), // [N2]
-        ensures self.inv(),
+        ensures self.inv(), !(*self is Close), // [N3]
     {
         *self = Timer::Idle {
             keep_alive_at: interval.map(|interval: Duration| -> (r: Instant)
@@ -516,7 +520,7 @@ impl Timer {
 
     fn set_keep_alive(&mut self)
         requires old(self).inv(), // [N2]
-        ensures self.inv(),
+        ensures self.inv(), (*self is Close) == (*old(self) is Close), // [N3]
     {
         if let Timer::Idle { keep_alive_at } = self { // [port, T3] let chain (edition 2021): `if a && let p = e` as nested `if`
             if keep_alive_at.is_none() {
@@ -526,7 +530,7 @@ impl Timer {
 
     fn rewind_keep_alive(&mut self, timestamp: Instant, interval: Option<Duration>)
         requires old(self).inv(), now_ok(timestamp), opt_duration_ok(interval), // [N2]
-        ensures self.inv(),
+        ensures self.inv(), (*self is Close) == (*old(self) is Close), // [N3]
     {
         if let Timer::Idle { keep_alive_at } = self {
             *keep_alive_at = interval.map(|interval: Duration| -> (r: Instant)
@@ -538,7 +542,7 @@ impl Timer {
 
     fn set_for_retransmit(&mut self, timestamp: Instant, delay: Duration)
         requires old(self).inv(), now_ok(timestamp), duration_ok(delay), // [N2]
-        ensures self.inv(),
+        ensures self.inv(), (*self is Close) == (*old(self) is Close), // [N3]
     {
         match *self {
             Timer::Idle { .. }
@@ -554,14 +558,14 @@ impl Timer {
     }
 
     fn set_for_fast_retransmit(&mut self)
-        ensures self.inv(), // [N2]
+        ensures self.inv(), !(*self is Close), // [N2], [N3]
     {
         *self = Timer::FastRetransmit
     }
 
     fn set_for_close(&mut self, timestamp: Instant)
         requires now_ok(timestamp), // [N2]
-        ensures self.inv(),
+        ensures self.inv(), *self is Close, // [N3]
     {
         *self = Timer::Close {
             expires_at: timestamp + CLOSE_DELAY,
@@ -570,7 +574,7 @@ impl Timer {
 
     fn set_for_zero_window_probe(&mut self, timestamp: Instant, delay: Duration)
         requires now_ok(timestamp), delay.micros <= RTTE_MAX_RTO * 1000, // [N2]
-        ensures self.inv(),
+        ensures self.inv(), !(*self is Close), // [N3]
     {
         *self = Timer::ZeroWindowProbe {
             expires_at: timestamp + delay,
@@ -580,7 +584,7 @@ impl Timer {
 
     fn rewind_zero_window_probe(&mut self, timestamp: Instant)
         requires old(self).inv(), now_ok(timestamp), // [N2]
-        ensures self.inv(),
+        ensures self.inv(), (*self is Close) == (*old(self) is Close), // [N3]
     {
         if let Timer::ZeroWindowProbe { mut delay, .. } = *self {
             delay = (delay * 2).min(Duration::from_millis(RTTE_MAX_RTO as _));
@@ -848,16 +852,23 @@ impl<'a> Socket<'a> {
         let e = self.ep();
         &&& (self.state == State::Closed) == (e.open == Open::Closed)
         &&& (self.state == State::Listen) == (e.open == Open::Listen)
-        &&& e.peer_fin.is_some() == self.rx_fin_received
+        &&& self.state != State::Closed ==> e.peer_fin.is_some() == self.rx_fin_received
+        // the close timer runs only in TIME-WAIT (or after an abort from it)
+        &&& self.timer is Close ==> self.state == State::TimeWait || self.state == State::Closed
         &&& self.rel_recv(e)
         &&& e.open == Open::Active ==> self.rel_active(e)
     }
 
     /// The receive side, in every state (the application may read what is left after a reset):
     /// RCV.NXT and what the application has not read; the reassembler's text is what was received.
-    /// Before the peer's SYN nothing is buffered.
+    /// Before the peer's SYN nothing is buffered. In CLOSED the buffer may hold less than what is
+    /// unread: `reset()` (TIME-WAIT's end, a lost source address) discards it, and the application
+    /// then reads less than the spec allows, never something else.
     pub closed spec fn rel_recv(&self, e: Endpoint) -> bool {
-        if e.peer_syn {
+        if e.peer_syn && self.state == State::Closed {
+            &&& self.rx_buffer.spec_content() =~= range(e.rcvd, e.consumed, self.rx_buffer.spec_len())
+            &&& e.consumed + self.rx_buffer.spec_len() <= e.rcv_nxt
+        } else if e.peer_syn {
             &&& self.remote_seq_no.0 == wrapm(self.gh.irs@ + 1 + e.consumed + (if e.peer_fin.is_some() { 1int } else { 0int }))
             &&& e.rcv_nxt == e.consumed + self.rx_buffer.spec_len()
             &&& self.rx_buffer.spec_content() =~= range(e.rcvd, e.consumed, self.rx_buffer.spec_len())
@@ -879,6 +890,8 @@ impl<'a> Socket<'a> {
         &&& e.una + wrap32(self.remote_last_seq.0 - self.local_seq_no.0) <= e.max_sent
         &&& self.tx_buffer.spec_content() =~= unacked(e)
         &&& self.remote_win_len == 0 || e.una + self.remote_win_len <= e.snd_edge
+        // TIME-WAIT follows both FINs
+        &&& self.state == State::TimeWait ==> e.both_done_at.is_some()
     }
 
     pub closed spec fn coupled(&self) -> bool {
@@ -976,6 +989,20 @@ impl<'a> Socket<'a> {
         let bytes = range(e.rcvd, e.consumed, n);
         Rec { step: Step::Read { n, bytes }, now: self.log_now(), recv: None, sent: None,
             post: Endpoint { consumed: e.consumed + n, app_in: e.app_in + bytes, ..e } }
+    }
+
+    /// [N3, failure-log #9, P4, NG-tw] TIME-WAIT ends `CLOSE_DELAY` (10 s) after the timer starts (at
+    /// the peer's FIN); the spec's `Finish` waits 2·MSL after the last emission. Premise: when the
+    /// close timer has expired, 2·MSL have passed since both FINs were done (and the last emission).
+    pub closed spec fn ng_tw(&self, now: int) -> bool {
+        (self.state == State::TimeWait && (self.timer matches Timer::Close { expires_at } && expires_at.micros <= now))
+            ==> (self.ep().both_done_at matches Some(t) && now >= t + 2 * crate::protocol::Tcp::view::msl())
+    }
+
+    /// [N3] The spec's `Finish` at time `now` (the end of TIME-WAIT or of LAST-ACK).
+    pub closed spec fn finish_rec(&self, now: nat) -> Rec {
+        Rec { step: Step::Finish, now, recv: None, sent: None,
+            post: Endpoint { open: Open::Closed, ..self.ep() } }
     }
 
     /// [N3] The spec's `Close` from the current endpoint.
@@ -1584,8 +1611,9 @@ impl<'a> Socket<'a> {
         ensures self.wf(), self.spec_state() == State::Closed, !self.rx_fin_received, self.remote_last_ack.is_none(),
             // [N3] everything the coupling reads is cleared; the ghost part is untouched
             self.tx_buffer.spec_content() =~= Seq::<u8>::empty(), self.rx_buffer.spec_len() == 0,
+            self.rx_buffer.spec_content() =~= Seq::<u8>::empty(),
             self.assembler.spec_extent() == 0, self.remote_win_len == 0, self.gh == old(self).gh,
-            self.local_seq_no.0 == 0, self.remote_last_seq.0 == 0,
+            self.local_seq_no.0 == 0, self.remote_last_seq.0 == 0, !(self.timer is Close),
     {
         let rx_cap_log2 =
             mem::size_of::<usize>() * 8 - self.rx_buffer.capacity().leading_zeros() as usize;
@@ -3577,6 +3605,8 @@ impl<'a> Socket<'a> {
         F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
         requires old(self).wf(), ctx_ok(old(cx)), // [N2]
             old(self).ng_synack_window(), // [N2] failure-log #5, the passive side
+            old(self).coupled(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
+            old(self).ng_tw(old(cx).now.micros as int), // [N3] failure-log #9
             // [N2, NG-host] the interface's `emit` takes any packet and keeps its context in range
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
@@ -3591,10 +3621,14 @@ impl<'a> Socket<'a> {
     }
 
     /// [port, NT7] `dispatch`, part 1: the timers, and the decision whether to send.
+    #[verifier::rlimit(60)] // [N3] passes at 30
     fn dispatch_decide<E>(&mut self, cx: &mut Context) -> (r: Result<Tuple, Result<(), E>>)
         requires old(self).wf(), ctx_ok(old(cx)), old(self).ng_synack_window(), // [N2]
+            old(self).coupled(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
+            old(self).ng_tw(old(cx).now.micros as int), // [N3] failure-log #9
         ensures self.wf(), ctx_ok(cx),
             r matches Ok(tuple) ==> self.tuple == Some(tuple) && self.ng_synack_window(),
+            self.coupled(), self.log_now() <= cx.now.micros, // [N3]
     {
         if self.tuple.is_none() {
             return Err(Ok(())); // [port, NT7]
@@ -3610,6 +3644,7 @@ impl<'a> Socket<'a> {
         if !cx.has_ip_addr(tuple.local.addr) {
             net_debug!("source IP address no longer available, closing socket");
             self.reset();
+            self.log_step(Ghost(old(self).abort_rec())); // [N3] ⇒ Abort (the address is gone)
             return Err(Ok(())); // [port, NT7]
         }
 
@@ -3633,6 +3668,7 @@ impl<'a> Socket<'a> {
             // If a timeout expires, we should abort the connection.
             net_debug!("timeout exceeded");
             self.set_state(State::Closed);
+            self.log_step(Ghost(self.abort_rec())); // [N3] ⇒ Abort (timed out)
         } else if self.timer.should_retransmit(cx.now()) {
             if let Timer::Retransmit { .. } = self.timer {
                 // If a retransmit timer expired, we should resend data starting at the last ACK.
@@ -3699,7 +3735,9 @@ impl<'a> Socket<'a> {
         } else if self.timer.should_close(cx.now()) {
             // If we have spent enough time in the TIME-WAIT state, close the socket.
             tcp_trace!("TIME-WAIT timer expired");
+            let ghost pre = *self; // [N3]
             self.reset();
+            self.log_step(Ghost(pre.finish_rec(cx.now.micros as nat))); // [N3] ⇒ Finish (TIME-WAIT is over)
             return Err(Ok(())); // [port, NT7]
         } else {
             return Err(Ok(())); // [port, NT7]
