@@ -325,6 +325,7 @@ verus! {
                         assert(s_.outgoing == s.config);
                     },
                     LConfChange::LeaveJoint => { assert(s_.config == s.config); },
+                    LConfChange::SetConfig { incoming, outgoing, eager } => { assert(s_.config == incoming); },   // [S9]
                 }
             }
         } else if st.kind is InstallSnapshot && s_.log != s.log {

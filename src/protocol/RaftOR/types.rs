@@ -26,6 +26,12 @@ verus! {
         /// [A9-2] Leave the joint configuration (raft-rs `Changer::leave_joint`,
         /// an empty ConfChangeV2): the outgoing half is dropped.
         LeaveJoint,
+        /// [S9, RaftOR] Set the whole voter configuration: `incoming`, and in a joint
+        /// configuration the old half `outgoing` (empty for a uniform one). openraft's
+        /// membership entries carry the whole membership, not a delta. `eager`: the entry
+        /// may be activated before it is committed (openraft's use-at-once); a non-eager
+        /// entry is activated only once committed, as raft-rs's changes are.
+        SetConfig { incoming: Set<int>, outgoing: Set<int>, eager: bool },
     }
 
     /// A log entry: term in which the entry was created, and the command value

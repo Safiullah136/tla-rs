@@ -708,6 +708,10 @@ verus! {
             sent_len: 0int,
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
+            // [S9, RaftOR] a cut below the active configuration entry reverts it
+            config: conf_after_cut(c, s, ae_kept(s, ae_prev_index, ae_entry_term, ae_has_entry)).0,
+            outgoing: conf_after_cut(c, s, ae_kept(s, ae_prev_index, ae_entry_term, ae_has_entry)).1,
+            conf_index: conf_after_cut(c, s, ae_kept(s, ae_prev_index, ae_entry_term, ae_has_entry)).2,
             ..s
         })
         // [S6, RaftOR] the commit index moves within [the payload's reach, the
@@ -837,7 +841,11 @@ verus! {
         })
         // [S3, RaftOR] the follower may drop the suffix that conflicts at prev
         &&& reject_truncates_ok(s, s_, ae_term, ae_prev_index, ae_prev_term)
-        &&& s_ == (LState { log: s_.log, durable_len: (if s_.log == s.log { s.durable_len } else { durable_after_cut(s, s_.log.len() as int) }), ..s })   // [S8] a cut is durable
+        &&& s_ == (LState { log: s_.log, durable_len: (if s_.log == s.log { s.durable_len } else { durable_after_cut(s, s_.log.len() as int) }),   // [S8] a cut is durable
+                config: conf_after_cut(c, s, s_.log.len() as int).0,   // [S9, RaftOR] a cut below the active entry reverts it
+                outgoing: conf_after_cut(c, s, s_.log.len() as int).1,
+                conf_index: conf_after_cut(c, s, s_.log.len() as int).2,
+                ..s })
         // [S3, RaftOR] the refusal may echo the request's read context when the
         // refusing node is at the request's term (openraft's heartbeat worker
         // acknowledges the read clock on the vote match, not on success)
@@ -1142,9 +1150,13 @@ verus! {
             next_index: Map::<u64, u64>::empty(),
             pending_reads: if resume { s.pending_reads } else { Seq::<LReadReq>::empty() },
             served_ctxs: if resume { s.served_ctxs } else { Set::<int>::empty() },
-            config: if resume { s.config } else { prefix_config(c, clog).0 },
-            outgoing: if resume { s.outgoing } else { prefix_config(c, clog).1 },
-            conf_index: if resume { s.conf_index } else { last_conf_index(clog) },
+            // [S9, RaftOR] a resuming leader keeps its configuration unless its active entry was
+            // not durable; a follower's is the last entry of the durable log that may be active
+            // (committed at the saved index, or eager); for non-eager logs this is the last
+            // configuration entry of the saved committed prefix, as before
+            config: if resume { conf_after_cut(c, s, s.durable_len).0 } else { prefix_config(c, dlog.take(last_active_conf_index(dlog, new_commit))).0 },
+            outgoing: if resume { conf_after_cut(c, s, s.durable_len).1 } else { prefix_config(c, dlog.take(last_active_conf_index(dlog, new_commit))).1 },
+            conf_index: if resume { conf_after_cut(c, s, s.durable_len).2 } else { last_active_conf_index(dlog, new_commit) },
             accepted: if resume { s.durable_len } else { 0int },
             durable_len: s.durable_len,
             sent_len: if resume { s.sent_len } else { 0int },
@@ -1238,7 +1250,68 @@ verus! {
         match change {
             LConfChange::NoChange => false,
             LConfChange::LeaveJoint => !stable(outgoing),
+            // [S9, RaftOR] any non-empty configuration whose quorums meet the active one's
+            LConfChange::SetConfig { incoming, outgoing: new_out, eager } =>
+                !(incoming =~= Set::<int>::empty()) && quorums_meet(incoming, new_out, config, outgoing),
             _ => stable(outgoing),
+        }
+    }
+
+    /// [S9, RaftOR] Every quorum of `(c1, o1)` meets every quorum of `(c2, o2)`.
+    pub open spec fn quorums_meet(c1: Set<int>, o1: Set<int>, c2: Set<int>, o2: Set<int>) -> bool {
+        forall |q1: Set<int>, q2: Set<int>| #![trigger quorum_ok(q1, c1, o1), quorum_ok(q2, c2, o2)]
+            quorum_ok(q1, c1, o1) && quorum_ok(q2, c2, o2) ==> exists |x: int| q1.contains(x) && q2.contains(x)
+    }
+
+    /// [S9, RaftOR] Every quorum of `(c1, o1)` is a quorum of `(c2, o2)`: the new
+    /// configuration only adds constraints (entering joint consensus, a change that
+    /// leaves the voter sets alone, a voter added to an odd-sized set).
+    pub open spec fn quorum_refines(c1: Set<int>, o1: Set<int>, c2: Set<int>, o2: Set<int>) -> bool {
+        forall |q: Set<int>| #[trigger] quorum_ok(q, c1, o1) ==> quorum_ok(q, c2, o2)
+    }
+
+    /// [S9, RaftOR] The change may be activated before it is committed.
+    pub open spec fn change_eager(change: LConfChange) -> bool {
+        match change {
+            LConfChange::SetConfig { incoming, outgoing, eager } => eager,
+            _ => false,
+        }
+    }
+
+    /// [S9, RaftOR] The position of the last configuration entry of `log` that may be
+    /// active: committed (at or below `commit`) or eager (0 if none).
+    pub open spec fn last_active_conf_index(log: Seq<LLogEntry>, commit: int) -> int
+        decreases log.len(),
+    {
+        if log.len() == 0 {
+            0int
+        } else if !(log.last().change is NoChange) && (log.len() <= commit || change_eager(log.last().change)) {
+            log.len() as int
+        } else {
+            last_active_conf_index(log.drop_last(), commit)
+        }
+    }
+
+    /// [S9, RaftOR] The active configuration after the log is cut to its first `kept`
+    /// entries: unchanged when the active entry survives, otherwise the last entry of
+    /// the remaining log that may be active, refolded. raft-rs never cuts below its
+    /// commit index, where its active (applied) entry lies, so this never moves it.
+    pub open spec fn conf_after_cut(c: LConstants, s: LState, kept: int) -> (Set<int>, Set<int>, int) {
+        if s.conf_index <= kept {
+            (s.config, s.outgoing, s.conf_index)
+        } else {
+            let k = last_active_conf_index(s.log.take(kept), s.commit_index);
+            (prefix_config(c, s.log.take(k)).0, prefix_config(c, s.log.take(k)).1, k)
+        }
+    }
+
+    /// [S9, RaftOR] The length of the prefix of the follower's log an accepted
+    /// AppendEntries keeps (`ae_log_after`): the whole log, or `prev` on a conflict.
+    pub open spec fn ae_kept(s: LState, ae_prev_index: int, ae_entry_term: int, ae_has_entry: bool) -> int {
+        if ae_has_entry && ae_prev_index < s.log.len() && s.log[ae_prev_index].term != ae_entry_term {
+            ae_prev_index
+        } else {
+            s.log.len() as int
         }
     }
 
@@ -1266,6 +1339,7 @@ verus! {
         match change {
             LConfChange::AddVoter { node } => c.servers.contains(node),
             LConfChange::EnterJoint { adds, removes } => adds.subset_of(c.servers),
+            LConfChange::SetConfig { incoming, outgoing, eager } => incoming.subset_of(c.servers) && outgoing.subset_of(c.servers),
             _ => true,
         }
     }
@@ -1283,6 +1357,7 @@ verus! {
                 LConfChange::RemoveVoter { node } => config.remove(node),
                 LConfChange::EnterJoint { adds, removes } => config.difference(removes).union(adds),
                 LConfChange::LeaveJoint => config,
+                LConfChange::SetConfig { incoming, outgoing: new_out, eager } => incoming,
             }
         }
     }
@@ -1296,6 +1371,7 @@ verus! {
             match change {
                 LConfChange::EnterJoint { adds, removes } => config,
                 LConfChange::LeaveJoint => Set::<int>::empty(),
+                LConfChange::SetConfig { incoming, outgoing: new_out, eager } => new_out,
                 _ => outgoing,
             }
         }

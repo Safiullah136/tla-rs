@@ -455,8 +455,37 @@ stale reply. `lemma_commit_log_ok_inductive` is isolated with `spinoff_prover` (
 
 ### S9 — membership changes: eager configurations and the proposal guard (design, 2026-10-09, O8-0)
 
-**Status.** Design only, written at O8-0 (roadmap §4 O8). Nothing here is in `src/protocol/RaftOR/` yet. The
-proof sketch (part 4) is the plan for O8-2, not a result.
+**Status.** O8-0 design (2026-10-09); O8-1, the spec, is in `src/protocol/RaftOR/` (2026-10-09, below). The proof
+sketch (part 4) is the plan for O8-2, not a result.
+
+**As built at O8-1.** Two departures from the design text below, both smaller.
+- The eagerness bit lives in the change, `SetConfig { incoming, outgoing, eager }`. `LLogEntry` and
+  `AppendEntries` keep their shape: the change already travels with the entry, and raft-rs's delta changes are
+  never eager.
+- The activation action keeps its name `LApplyConfChange`. Its guard is widened from `i <= commit_index` to
+  `i <= log.len() ∧ (i <= commit_index ∨ change_eager(log[i-1].change))`.
+
+New helpers in `raft.rs`: `quorums_meet`, `quorum_refines`, `change_eager`, `last_active_conf_index`,
+`conf_after_cut` and `ae_kept`. The cut rule is applied in three places:
+- the follower's accept (the kept prefix `ae_kept`);
+- S3's refusal cut;
+- `LRestart` (a resuming leader cuts at `durable_len`; a follower takes the last active entry of the durable
+  log).
+
+`LInstallSnapshot` (iii) already refolds from the prefix. With the old proof run against the new spec, 520 items
+verify and 11 fail, all where expected:
+- the chain's step legality (`lemma_chain_step`'s `phase_step`, `lemma_conf_change_facts`,
+  `lemma_stepping_server_config_in_universe`): A9 knows raft-rs's step kinds, and `SetConfig` steps need
+  `quorums_meet`;
+- the refusal frames (`lemma_leader_frame`, `lemma_accepted_reject`): a refusal's cut may now revert the
+  configuration;
+- `lemma_handle_append_entries_refines`: the accept's configuration is `conf_after_cut`, unchanged when the
+  active entry is at or below the commit;
+- four lemmas over the resource limit (`lemma_request_vote_sender_state_inductive`,
+  `lemma_agree_after_install_setup_core`, `lemma_responses_agree_old_self_install`,
+  `lemma_scp_commit_by_vote`), from the larger state updates.
+
+No log or vote argument fails on its logic.
 
 **Why the spec widens.** RaftOR inherits raft-rs's membership model (`raft-spec.md` §7–§8):
 - a node's quorum configuration is its *applied* one (`config`, `outgoing`, `conf_index`);

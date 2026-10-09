@@ -299,6 +299,8 @@ verus! {
         match change {
             LConfChange::AddVoter { node } => 0 <= node < n,
             LConfChange::EnterJoint { adds, removes } => adds.subset_of(Set::<int>::range(0, n)),
+            LConfChange::SetConfig { incoming, outgoing, eager } =>   // [S9]
+                incoming.subset_of(Set::<int>::range(0, n)) && outgoing.subset_of(Set::<int>::range(0, n)),
             _ => true,
         }
     }
@@ -447,6 +449,10 @@ verus! {
                     LConfChange::LeaveJoint => {
                         assert(fold_config(cfg0, log, k) == prev);
                         assert(fold_outgoing(cfg0, log, k) =~= Set::<int>::empty());
+                    },
+                    LConfChange::SetConfig { incoming, outgoing, eager } => {   // [S9]
+                        assert(fold_config(cfg0, log, k) == incoming);
+                        assert(fold_outgoing(cfg0, log, k) == outgoing);
                     },
                 }
             } else {
@@ -688,6 +694,7 @@ verus! {
                 LConfChange::RemoveVoter { node } => { assert(chain(ds, k2) == c1.remove(node)); },
                 LConfChange::EnterJoint { adds, removes } => { assert(chain_out(ds, k2) == c1); },
                 LConfChange::LeaveJoint => { assert(chain(ds, k2) == c1); },
+                LConfChange::SetConfig { incoming, outgoing, eager } => { assert(chain(ds, k2) == incoming); },   // [S9]
             }
         }
     }

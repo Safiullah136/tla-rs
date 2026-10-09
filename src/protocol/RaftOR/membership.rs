@@ -55,6 +55,14 @@ verus! {
         // (raft-rs `check_conf_change_proposals` turns any other into an empty entry)
         &&& change_legal(s.config, s.outgoing, change)
         &&& confs_applied(s)
+        // [S9, RaftOR] the active (parent) configuration entry is committed (raft-rs: its
+        // applied entry always is), and an eager entry either only adds constraints to the
+        // parent's quorums or comes after an entry of the leader's own term is committed
+        // (Ongaro's barrier); see openraft-spec.md S9 part 1
+        &&& s.conf_index <= s.commit_index
+        &&& (change_eager(change) ==>
+                quorum_refines(config_after(s.config, s.outgoing, change), outgoing_after(s.config, s.outgoing, change), s.config, s.outgoing)
+                || committed_at_current_term_of(s))
         // raft-rs does not wait for an entry of its own term to be committed
         // (`pending_conf_index` is the last index BEFORE the term's no-op); the
         // safety proof needs only `confs_applied` (the previous configuration
@@ -87,7 +95,9 @@ verus! {
     pub open spec fn LApplyConfChange(
         s: LState, s_: LState, c: LConstants, i: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
-        &&& s.conf_index < i <= s.commit_index
+        // [S9, RaftOR] a committed entry, or an eager one at once (openraft's use-at-once)
+        &&& s.conf_index < i <= s.log.len()
+        &&& (i <= s.commit_index || change_eager(s.log[i - 1].change))
         &&& conf_entry_at(s, i)
         &&& no_conf_entry_in(s, s.conf_index, i - 1)
         &&& (s.conf_index == 0 ==> s.config == c.init_config && stable(s.outgoing))   // the configuration has been loaded (raft-rs: at construction)
