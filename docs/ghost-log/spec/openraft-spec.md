@@ -588,6 +588,71 @@ safety stays a consequence of `LeadersOwnTermLogs`.
 Files: `membership_invariants.rs`, `membership_induction.rs`, the configuration cases of `commit_transfer.rs`,
 `read_induction.rs`'s certificate clause.
 
+#### 4a. The proof, refined at the start of O8-2 (2026-10-09)
+
+**Done first:** the chain's step legality. `phase_step` gains the `SetConfig` case `quorums_meet(new, parent)`,
+which the fold checks (`config_after` applies a `SetConfig` only when it is legal against the configuration it
+folds onto), and `lemma_adjacent_quorums_meet` takes it directly. `membership_invariants` verifies again
+(23 items).
+
+**Where the A9 proof assumes the chain.** Four records say "the configuration is a chain point" (`cfg ==
+chain(ds, k)` with `k <= commit_log.len()`):
+- the server state (`ConfIndexOk`);
+- the election record (`term_config_rec`);
+- the commit record (`term_commit_config_rec`);
+- the certificates (`cert_ok`).
+
+With eager activation each of them may instead hold an **eager point**: a configuration entry `k` of the
+relevant log (a server's log, the election log `vote_log[(l, t)]`, or `term_log[t]`) such that:
+- `change_eager(log[k-1].change)`;
+- its parent, the previous configuration entry `p` of that log, is a chain point (`p <= commit_log.len()`,
+  `prefix_eq(log, commit_log, p)`), and no configuration entry lies between `p` and `k`;
+- the configuration is `config_after(chain(p), log[k-1].change)`. It is legal, so its quorums meet `chain(p)`'s.
+
+ConfCommitted, unchanged, gives "at most one entry beyond the chain": a log holding `k` has committed `p`.
+
+**The generalized records.** A *configuration point* is `(p, child)`: a chain point `p`, and optionally one eager
+child entry, given by its index and its proposal term (the entry's term). Each of the four records stores a
+point. `chain_adjacent` generalizes to points:
+- two chain points as now;
+- a child and its parent are adjacent (legality);
+- two children of the same parent are **siblings**.
+
+**The sibling lemma (new).** Let `X` and `Y` be eager children of the chain point `p`, proposed in terms
+`tx < ty`. Then either their quorums meet, or no quorum of `X` elects or commits in a term `>= ty`.
+- If `Y` refines `p`'s quorums, its quorums are `p`'s, which meet `X`'s by `X`'s legality.
+- Otherwise `Y`'s proposer took the barrier: an entry `(b, ty)` committed under a quorum of `p`. A node of
+  `X`'s quorum that also holds `(b, ty)` has a last term `>= ty`. A candidate whose log holds `X` (term `tx`)
+  has a last term `< ty`:
+  - logs' terms ascend;
+  - a log of a leader of a term `> ty` holds `(b, ty)` (leader completeness) and therefore not `X`, by log
+    matching at `b`, since the term-`ty` leader's log did not hold `X` when it proposed `Y`;
+  - so such a candidate is refused. A commit under `X` in a term `>= ty` is refused by the same node, whose
+    term is `>= ty`.
+
+  The symmetric case (`X` newer, `X` not refining) is the same argument.
+
+New ghost: `conf_child_terms`, which records, per chain point and per eager child entry, the proposal term and
+whether it refined or took the barrier. It is written at `LProposeConfChange`.
+
+**Commit transfer** (`lemma_commit_transfer`, by induction on the electing term `u`) gains the sibling case.
+Take the committing point `B` of term `t` and the electing point `A` of term `u > t`:
+- If they are siblings and their quorums do not meet, the sibling lemma orders them, and `B` older is the only
+  possibility (`t` decided under `B`).
+- Then `A`'s proposer, at a term `ta` with `t < ta <= u`, holds the committed prefix by the induction
+  hypothesis at `ta`. It appended `A` after it, so the electing log, which holds `A` at the same position, holds
+  the prefix by log matching.
+
+The read side's `ack_ok` gains the same case. The parent and child case is the existing adjacent case.
+
+**Order of work.**
+1. The point type and the generalized `ConfIndexOk`, with the cut rule's reversion (a cut above the commit
+   only removes an eager point, back to its chain parent).
+2. The election and commit records and the certificates.
+3. `conf_child_terms` and the sibling lemma.
+4. Commit transfer and reads.
+5. The resource-limit splits.
+
 #### 5. The two implementations as instances
 
 - **raft-rs (O9).** Every entry `eager = false`. `LActivateConf` is then exactly `LApplyConfChange`, the

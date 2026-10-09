@@ -671,6 +671,8 @@ verus! {
                 && ((exists |x: int| c2 == c1.insert(x)) || (exists |x: int| c2 == c1.remove(x))))
         ||| (o1 =~= Set::<int>::empty() && o2 == c1)
         ||| (o2 =~= Set::<int>::empty() && c2 == c1)
+        // [S9] a whole configuration set by `SetConfig`, legal only if its quorums meet the parent's
+        ||| quorums_meet(c2, o2, c1, o1)
     }
 
     /// Consecutive chain points are one legal step apart.
@@ -694,7 +696,10 @@ verus! {
                 LConfChange::RemoveVoter { node } => { assert(chain(ds, k2) == c1.remove(node)); },
                 LConfChange::EnterJoint { adds, removes } => { assert(chain_out(ds, k2) == c1); },
                 LConfChange::LeaveJoint => { assert(chain(ds, k2) == c1); },
-                LConfChange::SetConfig { incoming, outgoing, eager } => { assert(chain(ds, k2) == incoming); },   // [S9]
+                LConfChange::SetConfig { incoming, outgoing, eager } => {   // [S9] legal: its quorums meet the parent's
+                    assert(chain(ds, k2) == incoming && chain_out(ds, k2) == outgoing);
+                    assert(quorums_meet(incoming, outgoing, c1, o1));
+                },
             }
         }
     }
@@ -761,6 +766,18 @@ verus! {
             is_quorum_of(qa, c1, o1), is_quorum_of(qb, c2, o2),
         ensures exists |w: int| #![auto] qa.contains(w) && qb.contains(w),
     {
+        // [S9] a `SetConfig` step: the quorums meet by its legality
+        if quorums_meet(c2, o2, c1, o1) {
+            assert(quorum_ok(qb, c2, o2) && quorum_ok(qa, c1, o1));
+            let w = choose |w: int| qb.contains(w) && qa.contains(w);
+            assert(qa.contains(w) && qb.contains(w));
+            return;
+        }
+        if quorums_meet(c1, o1, c2, o2) {
+            assert(quorum_ok(qa, c1, o1) && quorum_ok(qb, c2, o2));
+            let w = choose |w: int| qa.contains(w) && qb.contains(w);
+            return;
+        }
         let ma = qa.intersect(c1);
         let mb = qb.intersect(c2);
         assert(is_majority_of(ma, c1));
