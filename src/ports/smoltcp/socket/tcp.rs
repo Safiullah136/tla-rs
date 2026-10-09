@@ -31,6 +31,10 @@ macro_rules! tcp_trace {
 
 use vstd::prelude::*;
 use crate::ports::smoltcp::wire::tcp::wrap32; // [N2]
+use crate::protocol::Tcp::types::range; // [N3] the endpoint spec and its ghost log (coupling.md)
+use crate::protocol::Tcp::endpoint::{Endpoint, Open};
+use crate::protocol::Tcp::ghost_log::{Rec, replay, log_inv};
+use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked};
 use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT; // [port, T3] the SACK loops
 
 // [port, N2] The module is inside `verus!` (formatting and `Error` impls outside, the code unmoved).
@@ -726,6 +730,17 @@ pub struct Socket<'a> {
 
     /// If this is set, we will not send a SYN|ACK until this is unset.
     synack_paused: bool,
+
+    // [N3] The ghost part (coupling.md §1–§2), erased at compile time.
+    gh: SocketGhost,
+}
+
+/// [N3] The ghost log of the endpoint spec, and the two initial sequence numbers that turn the
+/// wire's sequence numbers into the spec's offsets.
+pub struct SocketGhost {
+    pub log: Ghost<Seq<Rec>>,
+    pub iss: Ghost<int>,
+    pub irs: Ghost<int>,
 }
 
 const DEFAULT_MSS: usize = 536;
@@ -818,6 +833,54 @@ impl<'a> Socket<'a> {
         // a FIN is taken only on the way to CLOSE-WAIT, CLOSING or TIME-WAIT
         &&& self.rx_fin_received ==> post_fin(self.state)
     }
+}
+
+// [N3] The coupling to the endpoint spec (coupling.md §2): the ghost log replays to the endpoint
+// `ep()`, every closed segment of it is a step of the spec (`log_inv`), and the socket's fields agree
+// with `ep()` through the views (`rel`).
+impl<'a> Socket<'a> {
+    pub closed spec fn ep(&self) -> Endpoint {
+        replay(self.gh.log@)
+    }
+
+    pub closed spec fn rel(&self) -> bool {
+        let e = self.ep();
+        &&& (self.state == State::Closed) == (e.open == Open::Closed)
+        &&& (self.state == State::Listen) == (e.open == Open::Listen)
+        &&& e.open == Open::Active ==> self.rel_active(e)
+    }
+
+    /// An open connection: the states, the send side, the receive side.
+    pub closed spec fn rel_active(&self, e: Endpoint) -> bool {
+        &&& e.peer_syn == (self.state != State::SynSent)
+        &&& e.fin_queued == fin_state(self.state)
+        &&& e.passive == (self.state == State::CloseWait || self.state == State::LastAck)
+        &&& e.peer_fin.is_some() == self.rx_fin_received
+        // SND.UNA, SND.NXT (never past what was ever sent), the unacknowledged text, the peer's window
+        &&& self.local_seq_no.0 == wrapm(self.gh.iss@ + e.una)
+        &&& e.una + wrap32(self.remote_last_seq.0 - self.local_seq_no.0) <= e.max_sent
+        &&& self.tx_buffer.spec_content() =~= unacked(e)
+        &&& self.remote_win_len == 0 || e.una + self.remote_win_len <= e.snd_edge
+        // RCV.NXT and what the application has not read; the reassembler's text is what was received
+        &&& e.peer_syn ==> {
+            &&& self.remote_seq_no.0 == wrapm(self.gh.irs@ + 1 + e.consumed + (if e.peer_fin.is_some() { 1int } else { 0int }))
+            &&& e.rcv_nxt == e.consumed + self.rx_buffer.spec_len()
+            &&& self.rx_buffer.spec_content() =~= range(e.rcvd, e.consumed, self.rx_buffer.spec_len())
+            &&& forall|k: nat| #[trigger] self.assembler.spec_has(k as int) ==> e.rcvd.contains_key(e.rcv_nxt + k)
+                    && self.rx_buffer.spec_free(k) == e.rcvd[e.rcv_nxt + k]
+            &&& e.peer_fin matches Some(f) ==> f == e.rcv_nxt
+        }
+    }
+
+    pub closed spec fn coupled(&self) -> bool {
+        &&& log_inv(tcp_cfg(), self.gh.log@)
+        &&& self.rel()
+    }
+}
+
+/// [N3] The states after the application closed its side (a FIN is queued).
+pub open spec fn fin_state(s: State) -> bool {
+    s == State::FinWait1 || s == State::FinWait2 || s == State::Closing || s == State::TimeWait || s == State::LastAck
 }
 
 /// [N2] The states after a FIN was received (or after the socket closed).
@@ -947,7 +1010,7 @@ impl<'a> Socket<'a> {
                 ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
             forall|b: SocketBuffer<'a>| #[trigger] call_ensures(T::into, (tx_buffer,), b)
                 ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
-        ensures r.wf(), r.spec_state() == State::Closed,
+        ensures r.wf(), r.spec_state() == State::Closed, r.coupled(), // [N3]
     {
         let (rx_buffer, tx_buffer) = (rx_buffer.into(), tx_buffer.into());
         proof { rx_buffer.lemma_len_bound(); } // [N2]
@@ -1006,6 +1069,8 @@ impl<'a> Socket<'a> {
             tx_waker: WakerRegistration::new(),
 
             synack_paused: false,
+
+            gh: SocketGhost { log: Ghost(Seq::empty()), iss: Ghost(0int), irs: Ghost(0int) }, // [N3]
         }
     }
 
@@ -3846,3 +3911,10 @@ verus! { // [port, T8]
 // tests in here, which I didn't had the time for at the moment.
 
 } // verus!
+
+// [N3, T8-like] The ghost part prints nothing (`Socket` derives `Debug`; `Ghost` has no `Debug`).
+impl fmt::Debug for SocketGhost {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("SocketGhost")
+    }
+}

@@ -263,3 +263,30 @@ borrowed for the socket's whole lifetime `'b`, and the closure's result may keep
   `recv_slice`, `peek` and `peek_slice` are inside. To revisit, either when Verus relates the
   prophecy, or by a premise that the closure's result holds no reference into the buffer.
 
+### 7.2 N3-2 and N3-3: the log and the invariant (2026-10-09)
+
+**The log.** `src/protocol/Tcp/ghost_log.rs`: `Rec`, `replay`, `log_inv`, `lemma_push` (§1.1).
+
+**The socket's ghost part.** `Socket` gains one field, `gh: SocketGhost`, holding the log and the
+two ISNs.
+- It is erased at compile time.
+- Its `Debug` prints nothing; `Ghost` has none, and `Socket` derives `Debug`.
+
+**The invariant.** It is defined in `tcp.rs`, next to `wf`, so that the socket's proofs see the
+bodies:
+- `ep()` is `replay(log)`.
+- `rel()` maps the open state, then, for an open connection, `rel_active` gives §2.2's views:
+  - the RFC states;
+  - SND.UNA modulo 2^32 (`wrapm`, `src/protocol/Tcp/view.rs`);
+  - SND.NXT within `max_sent`;
+  - the TX buffer as `unacked(e)`;
+  - the peer's window within `snd_edge`;
+  - RCV.NXT and the RX buffer as `rcvd[consumed .. rcv_nxt]`;
+  - the reassembler's text within `rcvd`;
+  - the peer's FIN at `rcv_nxt`.
+- `coupled()` is `log_inv && rel`.
+
+`Socket::new` establishes `coupled()`. Each entry point takes it on as it is instrumented (N3-4 to
+N3-6); until then, a function that does not mention it is unaffected. The whole port and the TCP
+spec modules give 412 items verified, 0 errors.
+
