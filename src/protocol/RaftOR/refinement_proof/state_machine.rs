@@ -84,6 +84,16 @@ verus! {
         /// step's commit index, and that commit index.
         pub conf_certs: Map<int, LConfCert>,
         pub term_conf_certs: Map<(int, int), LConfCert>,
+        /// [S9, RaftOR] The leader's log at the step that wrote `term_commit_conf_index[T]`
+        /// (its election, then each commit step): in the eager discipline the commit's
+        /// configuration is the last configuration entry of that log, which may lie beyond
+        /// the commit index and the published prefix.
+        pub term_commit_log: Map<int, Seq<LLogEntry>>,
+        /// [S9, RaftOR] The barrier of term T: its leader's first commit of an entry of its
+        /// own term (the step at which `term_commit[T]` first became positive), and the
+        /// leader's log at that step.
+        pub term_barrier: Map<int, LConfCert>,
+        pub term_barrier_log: Map<int, Seq<LLogEntry>>,
     }
 
     /// [A9] The commit certificate of a configuration entry (see `conf_certs`).
@@ -180,6 +190,9 @@ verus! {
         &&& ds.term_commit_outgoing == Map::<int, Set<int>>::empty()
         &&& ds.conf_certs == Map::<int, LConfCert>::empty()
         &&& ds.term_conf_certs == Map::<(int, int), LConfCert>::empty()
+        &&& ds.term_commit_log == Map::<int, Seq<LLogEntry>>::empty()
+        &&& ds.term_barrier == Map::<int, LConfCert>::empty()
+        &&& ds.term_barrier_log == Map::<int, Seq<LLogEntry>>::empty()
     }
 
     /// The atomic action a received message triggers, with the action's
@@ -511,6 +524,23 @@ verus! {
                     LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
             } else {
                 ds.term_conf_certs
+            })
+        // [S9] the log behind the commit record, and the term's barrier
+        &&& ds_.term_commit_log == (if became_leader(s, s_) || leader_committed(s, s_) {
+                ds.term_commit_log.insert(t, s.log)
+            } else {
+                ds.term_commit_log
+            })
+        &&& ds_.term_barrier == (if leader_committed(s, s_) && ds.term_commit[t] == 0 {
+                ds.term_barrier.insert(t, LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index,
+                    quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
+            } else {
+                ds.term_barrier
+            })
+        &&& ds_.term_barrier_log == (if leader_committed(s, s_) && ds.term_commit[t] == 0 {
+                ds.term_barrier_log.insert(t, s.log)
+            } else {
+                ds.term_barrier_log
             })
         &&& ds_.commit_log == (if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
                 s_.log.take(s_.commit_index)

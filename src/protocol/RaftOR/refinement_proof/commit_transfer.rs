@@ -188,6 +188,8 @@ verus! {
     /// The requires shared by the transfer lemmas: the invariants, the commit
     /// event `(t, n_, q, kq)`, and the later term `u`.
     pub open spec fn transfer_pre(ds: RaftDistributedState, t: int, n_: int, q: Set<int>, kq: int, u: int) -> bool {
+        &&& !conf_eager_of(ds)   // [S9] the at-commit argument (A9); eager: commit_transfer_eager
+        &&& voter_pre(ds, t, n_, q, u)
         &&& transfer_inv(ds)
         &&& ds.term_log.dom().contains(t)
         &&& ds.term_log.dom().contains(u)
@@ -202,6 +204,18 @@ verus! {
         // the lag at the commit: a configuration entry below another one at or
         // below n_ was applied
         &&& conf_lag_upto(ds.term_log[t], kq, n_)
+    }
+
+    /// [S9] What the voter argument reads of a commit event `(t, n_, q)` and a later term `u`:
+    /// either discipline's.
+    pub open spec fn voter_pre(ds: RaftDistributedState, t: int, n_: int, q: Set<int>, u: int) -> bool {
+        &&& transfer_inv(ds)
+        &&& ds.term_log.dom().contains(t)
+        &&& ds.term_log.dom().contains(u)
+        &&& t < u
+        &&& 0 <= n_ <= ds.term_log[t].len()
+        &&& (n_ > 0 ==> ds.term_log[t][n_ - 1].term == t)
+        &&& (forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, n_, w))
     }
 
     /// Every term strictly between t and u carries term_log[t]'s prefix.
@@ -273,7 +287,7 @@ verus! {
     /// A majority of a chain point adjacent to the election point of `u`
     /// meets the voters of `u`.
     proof fn lemma_adjacent_quorum_meets_election(ds: RaftDistributedState, q: Set<int>, kq: int, u: int)
-        requires
+        requires !conf_eager_of(ds),
             transfer_inv(ds),
             ds.term_log.dom().contains(u),
             0 <= kq <= ds.commit_log.len(),
@@ -337,7 +351,7 @@ verus! {
     /// itself, an earlier term (whose commit record transfers to `t` by the
     /// induction), or an intermediate term (which carries the prefix).
     proof fn lemma_overlap_from_election(ds: RaftDistributedState, t: int, n_: int, u: int, m: int)
-        requires
+        requires !conf_eager_of(ds),
             transfer_inv(ds),
             ds.term_log.dom().contains(t), ds.term_log.dom().contains(u), t < u,
             0 <= n_ <= ds.term_log[t].len(),
@@ -388,7 +402,7 @@ verus! {
 
     /// The election log of `u` reaches the committed prefix up to n_.
     proof fn lemma_election_log_covers_prefix(ds: RaftDistributedState, t: int, n_: int, u: int)
-        requires
+        requires !conf_eager_of(ds),
             TermVotersOk(ds), TermConfigOk(ds),
             ds.term_log.dom().contains(t), ds.term_log.dom().contains(u),
             0 < n_ <= ds.term_conf_index[u],
@@ -413,7 +427,7 @@ verus! {
     /// Two configuration entries of commit_log in (kq, ku], with ku < n_:
     /// both are in term_log[t] below n_, against the lag at kq.
     proof fn lemma_commit_lag_contradiction(ds: RaftDistributedState, t: int, n_: int, kq: int, u: int)
-        requires
+        requires !conf_eager_of(ds),
             TermConfigOk(ds),
             ds.term_log.dom().contains(t), ds.term_log.dom().contains(u),
             0 <= kq, ds.term_conf_index[u] < n_,
@@ -491,7 +505,7 @@ verus! {
     /// The election point of a recorded term, when positive, was committed by
     /// an earlier term.
     pub proof fn lemma_election_commit_term(ds: RaftDistributedState, t: int)
-        requires transfer_inv(ds), ds.term_log.dom().contains(t), ds.term_conf_index[t] > 0,
+        requires !conf_eager_of(ds), transfer_inv(ds), ds.term_log.dom().contains(t), ds.term_conf_index[t] > 0,
         ensures exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
             ds.term_log.dom().contains(t2) && t2 < t && ds.term_conf_index[t] <= ds.term_commit[t2],
     {
@@ -503,7 +517,7 @@ verus! {
     /// commit record of a term, has a certificate (see lemma_second_entry_cert)
     /// -- over the folded invariants.
     pub proof fn lemma_second_entry_cert_inv(ds: RaftDistributedState, tc: int, j1: int, j2: int, ku: int)
-        requires
+        requires !conf_eager_of(ds),
             transfer_inv(ds),
             ds.term_log.dom().contains(tc),
             0 <= ku < j1 < j2,
@@ -522,7 +536,7 @@ verus! {
 
     /// The clauses of a term certificate, over the folded invariants.
     pub proof fn lemma_term_cert_entries(ds: RaftDistributedState, ts: int, j2: int, j1: int)
-        requires
+        requires !conf_eager_of(ds),
             transfer_inv(ds),
             ds.term_conf_certs.dom().contains((ts, j2)),
             is_conf_entry(ds.commit_log, j1),
@@ -563,7 +577,7 @@ verus! {
 
     /// The election point of a recorded term is a point of the committed prefix.
     pub proof fn lemma_election_point_bounds(ds: RaftDistributedState, u: int)
-        requires transfer_inv(ds), ds.term_log.dom().contains(u),
+        requires !conf_eager_of(ds), transfer_inv(ds), ds.term_log.dom().contains(u),
         ensures 0 <= ds.term_conf_index[u] <= ds.commit_log.len(),
     {
         reveal(transfer_inv);
@@ -615,7 +629,7 @@ verus! {
     /// is adjacent to `chain(ku)`; a voter of `u` in it carried both entries
     /// into the election log of `u`, against its lag.
     pub proof fn lemma_election_behind_commit(ds: RaftDistributedState, tc: int, j1: int, j2: int, u: int)
-        requires
+        requires !conf_eager_of(ds),
             transfer_inv(ds),
             ds.term_log.dom().contains(tc), ds.term_log.dom().contains(u), tc < u,
             ds.term_conf_index[u] < j1 < j2,
@@ -660,7 +674,7 @@ verus! {
     /// or below `tc`, at a chain point that carries `j1` and is adjacent to
     /// `chain(ku)`.
     pub proof fn lemma_second_entry_cert(ds: RaftDistributedState, tc: int, j1: int, j2: int, ku: int)
-        requires
+        requires !conf_eager_of(ds),
             TermConfCertsOk(ds),
             ds.term_log.dom().contains(tc),
             0 <= ku < j1 < j2,
@@ -698,7 +712,7 @@ verus! {
     /// A certificate's quorum at a chain point adjacent to the election
     /// point of `u` meets the voters of `u`.
     proof fn lemma_cert_quorum_meets_election(ds: RaftDistributedState, ts: int, j: int, u: int)
-        requires
+        requires !conf_eager_of(ds),
             transfer_inv(ds),
             ds.term_log.dom().contains(u),
             ds.term_conf_certs.dom().contains((ts, j)),
@@ -729,7 +743,7 @@ verus! {
     /// A certificate is a commit event: the transfer's requires hold for it
     /// and any later recorded term.
     pub proof fn lemma_cert_transfer_pre(ds: RaftDistributedState, ts: int, j: int, u: int)
-        requires
+        requires !conf_eager_of(ds),
             transfer_inv(ds),
             ds.term_log.dom().contains(u),
             ds.term_conf_certs.dom().contains((ts, j)),
@@ -746,7 +760,7 @@ verus! {
 
     /// The same for any valid certificate.
     pub proof fn lemma_cert_ok_transfer_pre(ds: RaftDistributedState, ts: int, j: int, cert: LConfCert, u: int)
-        requires
+        requires !conf_eager_of(ds),
             transfer_inv(ds),
             ds.term_log.dom().contains(u),
             cert_ok(ds, ts, j, cert),
@@ -767,7 +781,7 @@ verus! {
     /// past the election point of `u`, whose log carries term_log[ts]'s
     /// prefix up to `nc`: the election log of `u` holds both, against its lag.
     pub proof fn lemma_election_log_two_entries_contra(ds: RaftDistributedState, ts: int, nc: int, j1: int, j2: int, u: int)
-        requires
+        requires !conf_eager_of(ds),
             transfer_inv(ds),
             ds.term_log.dom().contains(ts), ds.term_log.dom().contains(u), ts < u,
             ds.term_conf_index[u] < j1 < j2 <= nc <= ds.term_log[ts].len(),
@@ -792,11 +806,11 @@ verus! {
     /// [A9] The static core of the transfer: some voter of `u` replicated the
     /// prefix; its vote log carries it, the election log is at least as up to
     /// date, and the leader's log extends the election log.
-    proof fn lemma_commit_transfer_via_voter(
+    pub proof fn lemma_commit_transfer_via_voter(
         ds: RaftDistributedState, t: int, n_: int, q: Set<int>, kq: int, u: int,
     )
         requires
-            transfer_pre(ds, t, n_, q, kq, u),
+            voter_pre(ds, t, n_, q, u),
             n_ > 0,
             intermediate_prefixes(ds, t, n_, u),
             exists |w: int| #![auto] q.contains(w) && ds.term_voters[u].contains(w),

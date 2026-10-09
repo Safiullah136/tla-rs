@@ -458,7 +458,24 @@ stale reply. `lemma_commit_log_ok_inductive` is isolated with `spinoff_prover` (
 **Status.** O8-0 design (2026-10-09); O8-1, the spec, is in `src/protocol/RaftOR/` (2026-10-09, below). The proof
 sketch (part 4) is the plan for O8-2, not a result.
 
-**As built at O8-1.** Two departures from the design text below, both smaller.
+**Revised at O8-2 (2026-10-09): one discipline per cluster, immediate activation.** The per-entry `eager` bit
+and the delayed activation of eager entries (`LApplyConfChange` on an uncommitted entry) are gone. Mixing them is
+unsafe. Take `A = {1,2,3}` committed and a child `B = {1,2,3,4}` that refines it. A node that holds `B` but has not
+activated it still campaigns under `A`. A sibling `X = {2,3,4,5}` proposed later with the barrier meets `B`'s
+quorums but not `A`'s, so `A`-elections and `X`-commits can split. The discipline is now a cluster constant,
+`LConstants.conf_eager`:
+- **at commit** (raft-rs, `false`): a configuration entry is activated by `LApplyConfChange` once committed, as
+  before;
+- **eager** (openraft, `true`): the entry is active from the step that writes it into the log (the leader's
+  `LProposeConfChange`, the follower's accepting append), and a node's active configuration is always the last
+  configuration entry of its log (`conf_index == last_conf_index(log)`), reverted by a cut and recomputed on a
+  restart.
+
+The proposal guard is as in part 1 (parent committed, `quorums_meet`, and in eager mode `quorum_refines` or the
+own-term barrier). `restart_conf_index` picks the last configuration entry of the durable log (eager) or of the
+saved committed prefix (at commit). The text "As built at O8-1" below describes the superseded first cut.
+
+**As built at O8-1 (superseded, see above).** Two departures from the design text below, both smaller.
 - The eagerness bit lives in the change, `SetConfig { incoming, outgoing, eager }`. `LLogEntry` and
   `AppendEntries` keep their shape: the change already travels with the entry, and raft-rs's delta changes are
   never eager.
@@ -652,6 +669,80 @@ The read side's `ack_ok` gains the same case. The parent and child case is the e
 3. `conf_child_terms` and the sibling lemma.
 4. Commit transfer and reads.
 5. The resource-limit splits.
+
+#### 4b. The eager proof, re-planned after the revision (2026-10-09)
+
+The at-commit proof (A9) is kept as is: in that mode every record means what it meant for raft-rs. The eager mode
+gets its own commit-transfer argument; the records become mode-conditional.
+
+**Step 1, done (commit `1fd1e358`).** `ConfIndexOk` is per server, `conf_srv_ok(cfg0, eager, s)`: the active entry
+is a configuration entry (or 0) of the log; eager ⇒ it is the log's last configuration entry; at commit ⇒ it is
+at or below the commit index; the configuration is the fold of the log up to it; a leader has loaded one.
+`ConfigsInUniverse` now follows from it.
+
+**What eager mode gives.** With the active entry always the last one, ConfCommitted says every configuration entry
+of a log but the last is committed. So a decision (an election, or a commit step) is made under the last
+configuration entry `k` of the deciding log `L`, whose parent `conf_parent(L, k)` is committed. And the first
+commit step that passes a configuration entry `j` in a term is made under `j` itself (any later configuration
+entry in the leader's log would make `j` already committed). So an eager certificate of `j` has
+`conf_index == j`, a quorum of `chain(j)`.
+
+**New history.**
+- `term_commit_log[t]`: the leader's log at its latest commit step (beside `term_commit_*`). The commit's
+  configuration entry may lie beyond the commit index, and even beyond the published prefix. It may also be cut
+  later by a resume. So the record keeps the log it was read from.
+- `term_barrier[t]`, `term_barrier_log[t]`: the leader's first commit of an own-term entry (the barrier), written
+  when `term_commit[t]` first becomes positive. Its quorum is a quorum of the election configuration
+  `term_config[t]`: before the barrier every own configuration entry refines its parent (the guard's other
+  disjunct is false), so the leader's configuration refines the one it was elected under.
+- Entry legality (an invariant, not a variable): every own-term configuration entry `j` of a term log, or of the
+  leader's log, refines its parent or comes after the term's barrier (`term_barrier[τ].commit < j`). A log that
+  agrees with a term log up to `j` inherits it.
+
+**A commit event** `(t, n, q, L)`: `L` agrees with `term_log[t]` up to `n`, whose last entry is of term `t`; `q` is
+a quorum of `fold(L, last_conf_index(L))` that replicated `n`; every configuration entry of `L` but the last is
+committed (recorded by a term at or below `t`, and `L` agrees with `commit_log` there); entries of `L` have
+ascending terms. Three kinds are used: the latest commit record (`term_commit_log`), a barrier, and a certificate
+(`L = term_log[ts].take(commit)`).
+
+**Commit transfer (eager).** By induction on the electing term `u > t`. Let `A` be the last configuration entry
+`kA` of the election log `E` of `u` (term `τA`), with parent `a` (committed, `E` agrees with `commit_log` up to
+it, committed by a term below `u`).
+1. `E` agrees with `term_log[t]` up to `n`: done.
+2. `τA > t`: the induction at `τA < u` puts `term_log[t]`'s prefix into `term_log[τA]`, below `kA` (it ends with a
+   term-`t` entry, `A` is a term-`τA` entry beyond `τA`'s election log). So `E` carries it: done.
+3. `A` is in `L` (`E` agrees with `L` up to `kA`, `kA < n`): the commit's entry `B` is `A`, or a child of `A`
+   (quorums meet: the voter argument), or lies past a committed configuration entry `C` that is a child of `A`.
+   `C`'s certificate (term at or below `t`) is a quorum of `chain(C)`, which meets `A`'s, so `E` would hold `C`
+   past its last configuration entry: impossible.
+4. `A` is not in `L`, and `a` is not in `L`: `a` was committed by a term below `u`, so `term_log[t]` agrees with
+   `commit_log` up to `min(n, a)` (the A9 overlap lemma). `n >= a` would put `a` into `L`, so `n < a` and `E`
+   carries the prefix.
+5. `A` is not in `L`, and `a` is: `B` is `a` (meet), or a child of `a`, or lies past a committed child `C` of `a`
+   (certificate). The child in question (`B`, or `C`'s certificate) is a **sibling** `D` of `A`.
+
+**Sibling lemma.** `A` (election of `u`) and `D` (a commit event of term `td < u`, entry term `τD`), distinct
+children of the same committed `a`. Then `E` carries `term_log[td]`'s prefix up to the event's `n`, or there is a
+contradiction:
+- `τA == τD`: two children of one parent in one term log (term logs only grow, so the later one's parent is the
+  earlier one), or `E` agrees with that term log past `n`.
+- `τA < τD`: if `D` refines `a`, the quorums meet. Otherwise `τD`'s barrier comes before `D`. `a` is then `τD`'s
+  election configuration (`a`'s entry is older than `A`), so the barrier's quorum is a quorum of `a` and meets
+  `A`'s. By the voter argument `E` holds the barrier entry, and `A` below it (ascending terms). So `τD`'s log held
+  `A` before `D`, and `D`'s parent is not `a`.
+- `τD < τA`: if `td < τA`, the induction at `τA` and step 2's argument. If `A` refines `a`, the quorums meet.
+  Otherwise `τA`'s barrier precedes `A`, with a quorum of `a`. If `td > τA`, the induction at `td` puts the
+  barrier into `term_log[td]`, and `D` below it, into `τA`'s log before `A`: `A`'s parent is not `a`. If
+  `td == τA`, `D` is in `τA`'s log before `A` directly.
+
+Only the induction at terms below `u` is used, so the lemmas are one mutual recursion on `(u, rank)`.
+
+**Order of work (replaces 4a's list from step 2 on).**
+2. Records: the history variables above, the eager clauses of `term_config_rec`, `term_commit_config_rec`,
+   `cert_ok`, entry legality, the barrier's quorum fact; their induction.
+3. The eager transfer and the sibling lemma (`commit_transfer_eager.rs`); callers dispatch on the mode.
+4. Reads (`ack_ok`'s certificate case), then the composition's history (`ghost_log_compose`).
+5. Resource-limit splits; pinned and rolling.
 
 #### 5. The two implementations as instances
 

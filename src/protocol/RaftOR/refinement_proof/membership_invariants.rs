@@ -231,8 +231,10 @@ verus! {
                 elog.len() <= i < ds.term_log[t].len() ==> ds.term_log[t][i].term == t)
     }
 
+    /// [S9] In the eager discipline the election record is `term_config_rec_e`.
     pub open spec fn TermConfigOk(ds: RaftDistributedState) -> bool {
-        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> term_config_rec(ds, t)
+        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>
+            if conf_eager_of(ds) { term_config_rec_e(ds, t) } else { term_config_rec(ds, t) }
     }
 
     /// TermCommitConfigOk: the commit quorum recorded for a term is a majority
@@ -259,8 +261,10 @@ verus! {
                 is_conf_entry(ds.term_log[t], j1) && is_conf_entry(ds.term_log[t], j2) && j1 < j2 <= n ==> k >= j1)
     }
 
+    /// [S9] In the eager discipline the commit record is `term_commit_config_rec_e`.
     pub open spec fn TermCommitConfigOk(ds: RaftDistributedState) -> bool {
-        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> term_commit_config_rec(ds, t)
+        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>
+            if conf_eager_of(ds) { term_commit_config_rec_e(ds, t) } else { term_commit_config_rec(ds, t) }
     }
 
     /// Lag up to `n`: the applied index is at least every configuration entry
@@ -276,8 +280,14 @@ verus! {
     /// configuration it had applied, a point of the chain below `j` with the
     /// lag fact up to that commit.
     /// Opaque: revealed only where a certificate's clauses are read.
+    /// [S9] In the eager discipline a certificate is `cert_ok_e`.
     #[verifier::opaque]
     pub open spec fn cert_ok(ds: RaftDistributedState, t: int, j: int, cert: LConfCert) -> bool {
+        if conf_eager_of(ds) { cert_ok_e(ds, t, j, cert) } else { cert_ok_c(ds, t, j, cert) }
+    }
+
+    /// The at-commit certificate (A9).
+    pub open spec fn cert_ok_c(ds: RaftDistributedState, t: int, j: int, cert: LConfCert) -> bool {
         &&& cert.term == t
         &&& ds.term_log.dom().contains(t)
         &&& is_conf_entry(ds.term_log[t], j)
@@ -403,6 +413,184 @@ verus! {
         &&& TermCommitConfigOk(ds)
         &&& ConfCertsOk(ds)
         &&& TermConfCertsOk(ds)
+        &&& EagerOk(ds)   // [S9]
+    }
+
+    // =====================================================================
+    // [S9] The eager discipline: records (openraft-spec.md S9 §4b)
+    // =====================================================================
+
+    /// `j` (1-based) was committed by a term at or below `t`, and `log` agrees with
+    /// `commit_log` up to it.
+    pub open spec fn committed_in(ds: RaftDistributedState, t: int, log: Seq<LLogEntry>, j: int) -> bool {
+        &&& 0 <= j <= ds.commit_log.len()
+        &&& j <= log.len()
+        &&& prefix_eq(log, ds.commit_log, j)
+        &&& (j > 0 ==> exists |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+                ds.term_log.dom().contains(tc) && tc <= t && j <= ds.term_commit[tc])
+    }
+
+    /// Every configuration entry of `log` but the last was committed by a term at or below `t`
+    /// (eager: the decider's ConfCommitted, read off its commit index).
+    pub open spec fn conf_committed_by(ds: RaftDistributedState, t: int, log: Seq<LLogEntry>) -> bool {
+        forall |j1: int, j2: int| #![trigger is_conf_entry(log, j1), is_conf_entry(log, j2)]
+            is_conf_entry(log, j1) && is_conf_entry(log, j2) && j1 < j2 ==> committed_in(ds, t, log, j1)
+    }
+
+    /// The configuration of the last configuration entry of `log`: the one a decision on
+    /// `log` is made under, in the eager discipline.
+    pub open spec fn last_config(cfg0: Set<int>, log: Seq<LLogEntry>) -> Set<int> {
+        fold_config(cfg0, log, last_conf_index(log))
+    }
+
+    pub open spec fn last_outgoing(cfg0: Set<int>, log: Seq<LLogEntry>) -> Set<int> {
+        fold_outgoing(cfg0, log, last_conf_index(log))
+    }
+
+    /// The legality of the configuration entry `j` of `log` in the eager discipline: its
+    /// quorums are quorums of its parent's, or its term's barrier came before it (the
+    /// proposal guard, `LProposeConfChange`).
+    pub open spec fn entry_ok(ds: RaftDistributedState, log: Seq<LLogEntry>, j: int) -> bool {
+        let cfg0 = init_config_of(ds);
+        let p = conf_parent(log, j);
+        let tau = log[j - 1].term;
+        ||| quorum_refines(fold_config(cfg0, log, j), fold_outgoing(cfg0, log, j), fold_config(cfg0, log, p), fold_outgoing(cfg0, log, p))
+        ||| (ds.term_barrier.dom().contains(tau) && ds.term_barrier[tau].commit < j)
+    }
+
+    /// Every configuration entry of `log` is legal.
+    pub open spec fn entries_ok(ds: RaftDistributedState, log: Seq<LLogEntry>) -> bool {
+        forall |j: int| #![trigger is_conf_entry(log, j)] is_conf_entry(log, j) ==> entry_ok(ds, log, j)
+    }
+
+    /// Every configuration entry of term `t` in `log` is legal.
+    pub open spec fn own_entries_ok(ds: RaftDistributedState, log: Seq<LLogEntry>, t: int) -> bool {
+        forall |j: int| #![trigger is_conf_entry(log, j)] is_conf_entry(log, j) && log[j - 1].term == t ==> entry_ok(ds, log, j)
+    }
+
+    /// The shape of a commit event of term `t` (S9 §4b): it committed `n`, an entry of its
+    /// own term, with `q`, a quorum of the last configuration entry of the leader's log `L` at
+    /// that step; `L` agrees with the term's leader log up to `n`, its other configuration
+    /// entries were committed, its entries came from leaders and are legal, and the term's
+    /// barrier is at or below `n`. (The replication of `n` by `q` is stated separately.)
+    pub open spec fn event_shape(ds: RaftDistributedState, t: int, n: int, q: Set<int>, log: Seq<LLogEntry>) -> bool {
+        let cfg0 = init_config_of(ds);
+        &&& ds.term_log.dom().contains(t)
+        &&& 0 < n <= log.len()
+        &&& n <= ds.term_log[t].len()
+        &&& prefix_eq(log, ds.term_log[t], n)
+        &&& ds.term_log[t][n - 1].term == t
+        &&& quorum_ok(q, last_config(cfg0, log), last_outgoing(cfg0, log))
+        &&& (forall |w: int| #![trigger q.contains(w)] q.contains(w) ==> 0 <= w < ds.num_servers)
+        &&& conf_committed_by(ds, t, log)
+        &&& terms_monotone(log)
+        &&& (forall |i: int| #![trigger log[i]] 0 <= i < log.len() ==> log[i].term <= t)
+        // the entries of earlier terms are those terms' leaders' (log_from_leaders below t)
+        &&& (forall |i: int| #![trigger log[i]] 0 <= i < log.len() && log[i].term < t ==> {
+                let ti = log[i].term;
+                &&& ds.term_log.dom().contains(ti)
+                &&& ds.term_log[ti].len() > i
+                &&& prefix_eq(log, ds.term_log[ti], i + 1)
+            })
+        &&& entries_ok(ds, log)
+        &&& conf_entries_in_universe(log, ds.num_servers)
+        // the term's barrier, if any, is at or below `n` (before it, an own entry only refines)
+        &&& (ds.term_barrier.dom().contains(t) ==> ds.term_barrier[t].commit <= n)
+    }
+
+    /// The eager election record of `t`: the leader was elected under the last
+    /// configuration entry of its election log, whose other configuration entries were
+    /// committed by earlier terms.
+    pub open spec fn term_config_rec_e(ds: RaftDistributedState, t: int) -> bool {
+        let l = ds.term_leader[t];
+        let k = ds.term_conf_index[t];
+        let elog = ds.vote_log[(l, t)];
+        let cfg0 = init_config_of(ds);
+        &&& ds.term_config.dom().contains(t)
+        &&& ds.term_conf_index.dom().contains(t)
+        &&& ds.term_outgoing.dom().contains(t)
+        &&& k == last_conf_index(elog)
+        &&& ds.term_config[t] == fold_config(cfg0, elog, k)
+        &&& ds.term_outgoing[t] == fold_outgoing(cfg0, elog, k)
+        &&& is_quorum_of(term_voters_q(ds, t), ds.term_config[t], ds.term_outgoing[t])
+        &&& conf_committed_by(ds, t - 1, elog)
+        // beyond the election log, the term log holds only the term's own entries
+        &&& (forall |i: int| #![trigger ds.term_log[t][i]]
+                elog.len() <= i < ds.term_log[t].len() ==> ds.term_log[t][i].term == t)
+    }
+
+    /// The eager commit record of `t`: the configuration of the latest commit step (or the
+    /// election) is the last configuration entry of the leader's log at that step, and a
+    /// commit of an own entry is a commit event.
+    pub open spec fn term_commit_config_rec_e(ds: RaftDistributedState, t: int) -> bool {
+        let lg = ds.term_commit_log[t];
+        let cfg0 = init_config_of(ds);
+        &&& ds.term_commit_config.dom().contains(t)
+        &&& ds.term_commit_conf_index.dom().contains(t)
+        &&& ds.term_commit_outgoing.dom().contains(t)
+        &&& ds.term_commit_log.dom().contains(t)
+        &&& ds.term_commit_conf_index[t] == last_conf_index(lg)
+        &&& ds.term_commit_config[t] == last_config(cfg0, lg)
+        &&& ds.term_commit_outgoing[t] == last_outgoing(cfg0, lg)
+        &&& (ds.term_commit[t] > 0 ==> event_shape(ds, t, ds.term_commit[t], ds.term_commit_quorum[t], lg))
+    }
+
+    /// The barrier record of `t`: the first commit of an own entry, a commit event whose
+    /// quorum is also a quorum of the configuration the leader was elected under.
+    pub open spec fn barrier_rec(ds: RaftDistributedState, t: int) -> bool {
+        let b = ds.term_barrier[t];
+        &&& ds.term_barrier_log.dom().contains(t)
+        &&& b.term == t
+        &&& 0 < b.commit <= ds.term_commit[t]
+        &&& event_shape(ds, t, b.commit, b.quorum, ds.term_barrier_log[t])
+        &&& (forall |w: int| #![trigger b.quorum.contains(w)] b.quorum.contains(w) ==> replicated_rec(ds, t, b.commit, w))
+        &&& quorum_ok(b.quorum, ds.term_config[t], ds.term_outgoing[t])
+    }
+
+    /// [S9, eager] The eager discipline's own invariants: entry legality (term logs, and a
+    /// leader's own entries), the barriers, and a leader before its barrier only refining the
+    /// configuration it was elected under.
+    pub open spec fn EagerOk(ds: RaftDistributedState) -> bool {
+        conf_eager_of(ds) ==> {
+            &&& (forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>
+                    own_entries_ok(ds, ds.term_log[t], t)
+                    && (ds.term_barrier.dom().contains(t) <==> ds.term_commit[t] > 0)
+                    && (ds.term_barrier.dom().contains(t) ==> barrier_rec(ds, t)))
+            &&& (forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==> {
+                    let s = ds.server_states[i];
+                    let t = s.current_term;
+                    s.role is Leader && ds.term_log.dom().contains(t) ==> {
+                        &&& own_entries_ok(ds, s.log, t)
+                        &&& (ds.term_commit[t] == 0 ==> (forall |j: int| #![trigger is_conf_entry(s.log, j)]
+                                is_conf_entry(s.log, j) && s.log[j - 1].term == t ==>
+                                quorum_refines(fold_config(init_config_of(ds), s.log, j), fold_outgoing(init_config_of(ds), s.log, j),
+                                    ds.term_config[t], ds.term_outgoing[t])))
+                    }
+                })
+        }
+    }
+
+    /// The eager certificate of the configuration entry `j` of term_log[t]: the step at
+    /// which the leader of `t` first committed past `j` was made under `j` itself (any later
+    /// configuration entry of its log would have made `j` committed already), a commit event
+    /// on the term log's prefix up to the certified commit.
+    pub open spec fn cert_ok_e(ds: RaftDistributedState, t: int, j: int, cert: LConfCert) -> bool {
+        &&& cert.term == t
+        &&& ds.term_log.dom().contains(t)
+        &&& is_conf_entry(ds.term_log[t], j)
+        &&& j <= cert.commit <= ds.term_commit[t]
+        &&& cert.commit <= ds.term_log[t].len()
+        &&& prefix_eq(ds.term_log[t], ds.commit_log, cert.commit)
+        &&& cert.conf_index == j
+        &&& j <= ds.commit_log.len()
+        &&& cert.config == chain(ds, j)
+        &&& cert.outgoing == chain_out(ds, j)
+        &&& (forall |j2: int| #![trigger is_conf_entry(ds.term_log[t], j2)]
+                j < j2 <= cert.commit ==> !is_conf_entry(ds.term_log[t], j2))
+        &&& event_shape(ds, t, cert.commit, cert.quorum, ds.term_log[t].take(cert.commit))
+        &&& is_quorum_of(cert.quorum, cert.config, cert.outgoing)
+        &&& (forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
+                0 <= w < ds.num_servers && replicated_rec(ds, t, cert.commit, w))
     }
 
     // =====================================================================
@@ -668,7 +856,8 @@ verus! {
         }),
     {
         let elog = ds.vote_log[(ds.term_leader[t], t)];
-        assert(term_config_rec(ds, t));
+        // [S9] either discipline's record: beyond the election log only own entries
+        if conf_eager_of(ds) { assert(term_config_rec_e(ds, t)); } else { assert(term_config_rec(ds, t)); }
         if i > elog.len() {
             assert(ds.term_log[t][i - 1].term == t);
         }
@@ -706,6 +895,7 @@ verus! {
     /// certifying leader had applied `j1` (its lag).
     pub proof fn lemma_cert_entries(ds: RaftDistributedState, t: int, j2: int, cert: LConfCert, j1: int)
         requires
+            !conf_eager_of(ds),   // [S9] the at-commit certificate
             cert_ok(ds, t, j2, cert),
             is_conf_entry(ds.commit_log, j1),
             0 < j1 < j2,
