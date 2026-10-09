@@ -130,6 +130,55 @@ attribution is the replication task's, K5). F-O3 is a violation of K row 49: the
 earlier RPC, whose context is an earlier read's (or none). The coupling is proved under the row; the candidate stays
 open until a witness decides it (no witness is planned).
 
+## F-O4 (candidate, from the 2026-10-09 membership survey): `change_membership` skips the own-term barrier, and from a joint parent its two children need not intersect
+
+**Status.** Found by reading the code at `49488dd5` (a code audit of the membership paths, 2026-10-09). The key
+steps were checked by hand. Not witnessed and not in the verified region: membership changes are outside the
+first cut's gate (K1, row 30). This is the motivation of O8 (roadmap §4).
+
+**Site.**
+- `core/raft_core.rs:467-499`: `change_membership` checks leadership, the preconditions and the previous
+  membership's commit (`next_membership` → `ensure_committed`). It does not call `ensure_leader_log_committed`,
+  which `append_membership` (`:530`) does.
+- The comment at `:570-573` (and `docs/data/extended-membership.md`, "The current-term guard") says why: "its two
+  proposals share an exact constituent voter set, so every pair of quorums intersects".
+- That holds when the parent is uniform. It fails when the committed parent is joint `[C1, C2]`:
+  - `Membership::change` computes its target from the last set (`membership/membership.rs:431-433`);
+  - `next_coherent` → `bridge_to` (quorum-set 0.2.0, `quorum_intersection_impl.rs:43-52`) returns the goal
+    alone whenever the parent's quorums intersect it;
+  - so a rollback `ReplaceAllVoters(C1)` yields `[C1]`, and any voter-neutral change (`add_learner`,
+    `AddNodes`, `SetNodes`) yields `[C2]`.
+
+  Two such children of one parent, appended by leaders of different terms, share no voter set.
+
+**A run** (C1 = {a,b,c}, C2 = {d,e,f}; P = [C1, C2] committed and known committed by d):
+1. Term 1, leader a appends Y = [C2] at (1, i) (step 2 of the original change). Only a holds it; a is partitioned.
+2. Term 2, d is elected under P by b, c, d, e (none holds index i). d appends its no-op (2, i). Heartbeats keep
+   its lease valid, but e and f have not stored the no-op.
+3. An operator calls `change_membership(ReplaceAllVoters(C1))` on d. `ensure_committed` passes, and X = [C1]
+   goes in at (2, i + 1). It takes effect at once, and b and c (a quorum of [C1]) commit the no-op and X. d is
+   cut off from e and f.
+4. Term 3: a may campaign (a voter of the committed P) under its effective Y = [C2]. e and f grant it, because
+   (1, i) is ahead of their logs. a commits a no-op at (3, i + 1) on e and f, and with it Y at index i.
+
+Index i is committed as Y on {a, e, f} and as d's no-op on {b, c, d}. The state machines diverge. The mirror run
+(a term-1 rollback, then a term-2 `add_learner`, which finalizes to [C2]) works the same way. What matters is that
+the later term's proposal skips the barrier while its leader's own entry is uncommitted.
+
+**Severity if confirmed.** Two quorums, lost committed entries. It needs two different membership changes across
+a leader change, and the second must be proposed before the new leader's no-op commits.
+
+**Fix, if confirmed.** Take `ensure_leader_log_committed` in `change_membership` whenever the effective membership
+is joint, or always.
+
+**Also found (debug builds only, low severity).**
+- A removed leader that receives a membership change before it steps down hits the `debug_assert` in
+  `replication_handler/mod.rs:98-105`.
+- A snapshot-conflict truncation below a follower's inferred committed membership can trip the assertion in
+  `membership_state/mod.rs:312-315`.
+
+In release builds neither has a lasting effect.
+
 ## Not defects
 
 - **The commit a stream sends lags the leader's (benign).** At the start of a term `committed_rx` still holds the

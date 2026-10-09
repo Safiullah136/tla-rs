@@ -143,7 +143,7 @@ the runtime, replication, storage, metrics and network.
 | O5 | Composition: N node certificates + a causal schedule ⇒ safety (A4 analogue) | **Done 2026-10-08** (`src/ports/openraft/compose_bridge.rs`): `lemma_node_cert` (an Engine holding `inv` certifies its ghost log, the constants the cluster's: the static universe as the index space, all of it the initial configuration, the rank as the index); `theorem_openraft_safety` (N such Engines over one universe, any causal schedule ⇒ `RaftSafetyInvariant` after every step, from RaftOR's `theorem_compose_safety`); `theorem_openraft_read_output` (every read the leader answers names a ready read of the cluster with that context and index, linearizable: raft-rs A13 F2's local half), with `ghost_read_answer` leaving the witness segment (`local_read_seg`) and the witness surviving growth. 974 verified pinned and rolling. |
 | O6 | Fidelity and cost: differential testing, benchmarks, a runtime running the verified Engine | **First item done 2026-10-07**: openraft's own unit tests run against the port (`scripts/openraft_tests/run.sh`): of the 411 tests of the verified region, 343 run, 336 pass, 7 fail by design (they expect a run-time check the port proves instead), 68 cannot run (other type configurations, removed generic APIs, async runtime; `port-audit.md` §11). **Differential harness and cost done 2026-10-09** (`scripts/bench/openraft/diff/`, `port-audit.md` §12): one simulated cluster compiled against the pinned original and the port, at the boundary `RaftCore` calls; 224/224 runs byte-identical (3 and 5 nodes, drops, partitions, crash-restart, pre-vote, reads, external commands, transfer leader, snapshots with purge, transmission, install and restart); the port's protocol code costs 0.97–1.07 of the original's in the simulation and 0.90–0.99 on openraft's `leader_append_entries` benchmark. Not covered: membership changes, the lossy crash, the lifted request builder beyond its completion rule (§12.2). **Runtime host done 2026-10-09** (`scripts/bench/openraft/fork/`, `port-audit.md` §13): a fork of the pinned workspace whose `openraft` crate is openraft's runtime (`RaftCore`, replication, heartbeats, state-machine worker, storage helper, `Raft` API) over the verified port mounted verbatim (runtime monomorphized to `C`, 81 adapter edits at changed call sites); it runs openraft's `benchmarks/minimal` workload at 0.96–1.08 of the original's end-to-end throughput. Not done: openraft's integration tests on the fork (option B: memstore and the tests need the same monomorphization) |
 | O7 | Bug re-injection: the 2026 bugs put back, each flagged by a named obligation | **Dropped (user, 2026-10-09)**: the line found new defects instead (F-O1 flagged by the verifier, F-O2 witnessed, F-O3 at K row 49), which is the stronger evidence; the table in §4 stays as a record of what each would hit |
-| O8 | Widening the gate: membership by log (S9), log reversion | Not started |
+| O8 | Membership changes: S9 (configuration as a function of the log), the gate lifted | **Planned 2026-10-09** (§4 O8; not started): 8–11 weeks; motivated by candidate F-O4 (`change_membership` without the own-term barrier from a joint parent) |
 | O9 | Spec subsumption: every step of the raft-rs spec is a step of RaftOR (`raft-rs spec ⊑ RaftOR`) | Not started |
 
 Planning done 2026-10-05 (this file); O0's copy and O1 landed the same day.
@@ -394,9 +394,139 @@ layer each lives in decides which phase can catch it:
 Pure Engine bugs, which the refinement sees: #1802, #1808, `cecb5de8d` (progress half), #1892, #2120. Runtime: #1795, #2116.
 Storage contract: #2118. Client semantics: #2095. Liveness: #2117.
 
-### O8: widening the gate (after the first cut; 6–9 weeks)
-S9 (membership by log), which lifts the static-voter gate; then K8 (log reversion, which brings `cecb5de8d` into
-scope).
+### O8: membership changes (plan of 2026-10-09; proposed, not started)
+
+**Why now.** A survey of openraft's membership code on 2026-10-09 turned up a likely safety defect outside the
+first cut's gate. `change_membership` skips the own-term commit barrier (`ensure_leader_log_committed`) that the
+single-step `append_membership` takes. The stated reason does not hold from a committed joint parent.
+- The claim (`core/raft_core.rs:570-573`) is that both proposals are joint and share a voter set.
+- From `[C1, C2]`, `Membership::change` → `bridge_to` returns the uniform `[C1]` (a rollback) or `[C2]` (any
+  voter-neutral change, e.g. `add_learner`).
+- Two leaders of different terms can each extend the same committed parent with a different one of these. When
+  `C1` and `C2` have disjoint majorities, so do the two children.
+
+A concrete four-step run (two leader changes, an operator rollback and a pending no-op) commits two entries at
+one index. This finding is not witnessed and is recorded as candidate F-O4. The same survey counts about 31
+genuine membership bugs in openraft's history, 11 of them safety-class (most recently #1808, latent for four
+years). The new single-step path is about six weeks old.
+
+**Goal.** Bring membership changes inside the verified region, so that the verifier, not a reader, flags F-O4,
+and the proof covers what openraft deployments do (add and remove nodes, learner promotion, joint and single-step
+changes).
+
+**Scope.**
+- In: K1 relaxed to "every node id ever named is in a fixed universe" (B34's analogue; the universe stays the
+  rank space).
+- Out: K8 (log reversion) stays a gate. It is independent of membership and is deferred.
+
+#### The spec change: S9, membership as a function of the log
+
+RaftOR inherits raft-rs's model (A9): a node's quorum configuration is its *applied* configuration
+(`config`/`outgoing`/`conf_index`), moved by `LApplyConfChange` once an entry is committed and applied.
+openraft's is *use-at-once*:
+- a configuration takes effect when its entry is appended, and reverts when the entry is truncated;
+- candidates campaign under an uncommitted configuration;
+- a leave-joint entry is committed under the new quorum;
+- restart and snapshot install rebuild the configuration from the last two configuration entries.
+
+No view bridges the two, so the spec widens. Following the abstract-spec rule, the widening is general, not
+openraft-shaped:
+
+1. **Configurations.** A configuration entry carries a list of voter sets (one set is uniform, two are joint).
+   A quorum is a majority of every set. This generalizes `LConfChange` (`EnterJoint`/`LeaveJoint`/single-voter
+   changes) to "set the configuration to X", with the joint shape as data.
+2. **The active configuration is a function of the log.** It is the configuration of some configuration entry
+   of the node's log at or after its last committed one. The node may advance it over its own log's
+   configuration entries (`LActivateConf`), and truncation pulls it back.
+   - raft-rs is the case "advance only to committed and applied entries";
+   - openraft is the case "advance at once to the last entry".
+
+   This is what makes O9 possible after O8: raft-rs's `LApplyConfChange` becomes an `LActivateConf`.
+3. **The proposal guard** (the step F-O4 hits). A leader may append a configuration entry only if:
+   - its log's previous configuration entry is committed (as now); and
+   - the new configuration is a *safe successor* of that parent, or the leader has committed an entry of its
+     own term (Ongaro's barrier).
+
+   "Safe successor" is a relation on configurations such that any two safe successors of one parent have
+   intersecting quorums: entering joint from `[C]` (any `[C, D]` keeps `C`), leaving joint from `[C1, C2]` to
+   `[C2]` only, or an unchanged voter set. Any other change (a rollback, a single-voter change) needs the
+   barrier. The relation is a parameter of the spec with this one obligation, so a different system can supply
+   its own. This is the standard reconfiguration condition in the literature's form, from the public record:
+   - Ongaro's single-server barrier;
+   - Adore's (PLDI 2022) R1+ and own-term commit;
+   - MongoRaftReconfig (CPP 2022).
+4. **Elections and commits** count the active configuration's quorum, as the code does. Read leases (S7) do
+   the same.
+5. **Snapshots and restart.** A snapshot carries its last configuration (it is part of the log prefix the spec
+   already keeps). Restart recomputes the active configuration from the durable log (this replaces K13's
+   `superseded_conf_committed` side condition).
+
+**The proof.** The safety invariant gains one clause:
+- *configuration intersection*: two configurations that are active, or may become active, at any two nodes in
+  terms where both could elect or commit, have intersecting quorums.
+
+It is maintained by the proposal guard and the "previous configuration committed" knowledge step (A9's L1/L2,
+reused).
+
+What changes: `membership_invariants.rs` and `membership_induction.rs` (2,700 lines, rewritten around the active
+configuration), the configuration cases of `commit_transfer.rs` (the three-case `lemma_commit_transfer`
+becomes "the committing quorum and the electing quorum intersect"), and the read side's `ack_ok`.
+
+What stays: the rest of the log and vote proofs (they consume "the quorums intersect", which the new clause
+supplies), S5 to S8, and the ghost-log composition (the label set gains `ActivateConf`).
+
+#### The coupling
+
+The coupling (`coupling.md`, new §2.13) relates:
+- `MembershipState`'s effective membership to the active configuration (the last configuration entry of the
+  log);
+- its committed membership to the last configuration entry at or below the commit.
+
+The work splits over the code that changes the membership:
+- the leader's `append_membership` and `rebuild_progresses`;
+- the follower's append, truncate and snapshot install (`following_handler`, `MembershipState::{append,
+  truncate, install_membership_snapshot}`, the #1808 fix);
+- the carrier's `change_membership`, `append_membership` and `ensure_leader_log_committed`;
+- restart (`startup` over the rebuilt state).
+
+`VecProgress`'s quorum soundness (O4-Q) extends from the static configuration to the joint `LeaderQuorumSet`
+(`Vec<BTreeSet>`, a majority of every set). `static_ok` and boundary row 30 are retired.
+
+**Expected outcome:**
+- `change_membership` meets the proposal guard on every path but one: from a committed joint parent to a
+  non-successor without the barrier. That one becomes a finding row (F-O4), as F-O1 did at row 3.
+- The two debug-only assertions the survey found become panic obligations (O3's discipline):
+  - a removed leader's `append_membership`;
+  - a snapshot-conflict truncation below the inferred committed membership.
+
+  Each is either proved unreachable or recorded.
+
+#### Steps and schedule
+
+| Step | Content | Estimate | Exit |
+|---|---|---|---|
+| O8-0 | Design | 1 week | `../spec/openraft-spec.md` S9 written: configuration type, active configuration, the safe-successor relation and its obligation, the proposal guard, snapshot/restart rules, the raft-rs special case (checked by inspection against `LApplyConfChange`); `coupling.md` §2.13 drafted |
+| O8-1 | Spec | 1 week | S9 in `src/protocol/RaftOR/` (types, `LActivateConf`, the generalized `LProposeConfChange`, quorums from the active configuration, snapshot/restart); the old proof breaks only where expected |
+| O8-2 | Safety proof | 3–4 weeks | `RaftSafetyInvariant` with configuration intersection verifies pinned and rolling, no trigger notes |
+| O8-3 | Port coupling | 2–3 weeks | Every entry point keeps `inv` with the gate lifted; the change-membership paths coupled; F-O4 flagged at a named finding row; row 30 and `static_ok` gone |
+| O8-4 | Composition and fidelity | 1 week | `theorem_openraft_safety` re-verified; the diff harness gains membership events (`change_membership`, `add_learner`, `append_membership`, joint and single-step) and stays byte-identical; the unit tests of the membership handlers rerun |
+| O8-5 | F-O4 | ≤ 1 week, with the user's agreement | An Engine-level or router witness of the four-step run on upstream (if not possible, the finding stays verifier-flagged, as F-O1) |
+
+The total is 8–11 weeks; the core (O8-1 to O8-3) is 6–8 weeks. O9 follows O8 (1–2 weeks) and maps raft-rs's
+apply-time rule to `LActivateConf`.
+
+**Stop conditions:**
+- O8-2 over 5 weeks: the first cut stands on static voters, S9 is reported as designed but unproved, and F-O4
+  stays a survey candidate.
+- O8-0 finds no general safe-successor relation that covers openraft's accepted changes without the barrier:
+  the spec takes the barrier for every change, and the spec note records that openraft's barrier-free joint
+  changes are a widening the spec does not need. The coupling still flags F-O4, since the code then has no
+  barrier at all for `change_membership`.
+
+**Decisions for the user before O8-0:**
+1. Reopen the line on branch `openraft`.
+2. K8 deferred (recommended) or included.
+3. Witness F-O4 in O8-5 or leave it verifier-flagged.
 
 ### O9: spec subsumption (1–2 weeks; after O0, redone after O8)
 Prove `raft-rs spec ⊑ RaftOR`: for every action of the frozen spec, the same step (under a state map) is a step
