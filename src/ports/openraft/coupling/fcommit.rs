@@ -92,6 +92,7 @@ impl Engine {
         &&& e1.state.io_state.log_progress == pre.state.io_state.log_progress
         &&& e1.state.gs == pre.state.gs
         &&& !p_gt(lc, pre.state.io_state.apply_progress.accepted) ==> e1.state.membership_state == pre.state.membership_state
+        &&& crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, e1.state.membership_state)   // [O8-3] a commit keeps the effective membership
         &&& e1.config == pre.config && e1.leader == pre.leader && e1.candidate == pre.candidate && e1.pre_candidate == pre.pre_candidate
         &&& e1.output == pre.output
     }
@@ -320,6 +321,7 @@ impl Engine {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         Engine::lemma_learn_facts(pre, e1, v, c);
+        RaftState::lemma_mem_kept(pre.state, e2.state);   // [O8-3]
         broadcast use vstd::laws_cmp::group_laws_cmp;
         crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
         let st0 = pre.state;

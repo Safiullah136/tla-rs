@@ -29,7 +29,7 @@ verus! {
 ///
 /// It derives `Default` for building an uninitialized membership state, e.g., when a raft-node is
 /// just created.
-#[derive(Clone, Debug)]
+#[derive(Debug)]   // [O8-3, T16] the derived Clone written out below, with its specification
 #[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub struct StoredMembership<CLID, NID, N>
@@ -44,6 +44,19 @@ where
     /// Membership config
     pub membership: Membership<NID, N>,
 }
+
+impl<CLID, NID, N> Clone for StoredMembership<CLID, NID, N>   // [O8-3, T16]
+where   // [O8-3, T16]
+    CLID: RaftCommittedLeaderId,   // [O8-3, T16]
+    NID: NodeId,   // [O8-3, T16]
+    N: Node,   // [O8-3, T16]
+{   // [O8-3, T16]
+    fn clone(&self) -> (r: Self)   // [O8-3, T16]
+        ensures r.log_id == self.log_id, crate::ports::openraft::coupling::member::mem_same(r.membership, self.membership),
+    {   // [O8-3, T16]
+        Self { log_id: self.log_id, membership: self.membership.clone() }   // [O8-3, T16] a field-wise clone (the log id is Copy)
+    }   // [O8-3, T16]
+}   // [O8-3, T16]
 
 impl<CLID, NID, N> Default for StoredMembership<CLID, NID, N>
 where
@@ -66,7 +79,9 @@ where
     N: Node,
 {
     /// Create a new StoredMembership with the given log ID and membership configuration.
-    pub fn new(log_id: Option<LogId<CLID>>, membership: Membership<NID, N>) -> Self {
+    pub fn new(log_id: Option<LogId<CLID>>, membership: Membership<NID, N>) -> (r: Self)
+        ensures r.log_id == log_id, r.membership == membership,   // [O8-3]
+    {
         Self { log_id, membership }
     }
 

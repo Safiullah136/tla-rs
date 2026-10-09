@@ -30,7 +30,8 @@ where Self: OptionalFeatures + Debug + Display
 
     /// Create a new log entry with a log ID and configured payload.
     fn new(log_id: LogId<Self::CommittedLeaderId>, payload: Self::Payload) -> (r: Self) where Self: Sized
-        ensures <Self as RaftEntry>::log_id_spec(&r) == log_id;
+        ensures <Self as RaftEntry>::log_id_spec(&r) == log_id,
+            r.has_membership_spec() == payload.has_membership_spec(), r.membership_spec() == payload.membership_spec();   // [O8-3]
 
     /// Returns references to the components of this entry's log ID: the committed leader ID and
     /// index.
@@ -52,9 +53,15 @@ where Self: OptionalFeatures + Debug + Display
     fn set_log_id(&mut self, new: LogId<Self::CommittedLeaderId>);
 
     /// Return `Some(Membership)` if this entry contains a membership payload.
+    /// [O8-3] The entry carries a membership, and which, in specifications.
+    spec fn has_membership_spec(&self) -> bool;
+
+    spec fn membership_spec(&self) -> Membership<<Self::Payload as RaftPayload>::NodeId, <Self::Payload as RaftPayload>::Node>;
+
     fn get_membership(
         &self,
-    ) -> Option<Membership<<Self::Payload as RaftPayload>::NodeId, <Self::Payload as RaftPayload>::Node>>;
+    ) -> (r: Option<Membership<<Self::Payload as RaftPayload>::NodeId, <Self::Payload as RaftPayload>::Node>>)
+        ensures r is Some == self.has_membership_spec(), r matches Some(m) ==> crate::ports::openraft::coupling::member::mem_same(m, self.membership_spec());
 
     /// Create a new blank log entry.
     fn new_blank(log_id: LogId<Self::CommittedLeaderId>) -> Self

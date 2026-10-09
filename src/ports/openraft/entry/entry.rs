@@ -97,6 +97,7 @@ where
 
     fn new(log_id: LogId<CLID>, payload: P) -> (r: Self)
         ensures r.log_id_spec() == log_id,
+            r.has_membership_spec() == payload.has_membership_spec(), r.membership_spec() == payload.membership_spec(),   // [O8-3]
     {
         Self { log_id, payload }
     }
@@ -110,6 +111,10 @@ where
     fn set_log_id(&mut self, new: LogId<CLID>) {
         self.log_id = new;
     }
+
+    open spec fn has_membership_spec(&self) -> bool { self.payload.has_membership_spec() }   // [O8-3]
+
+    open spec fn membership_spec(&self) -> Membership<P::NodeId, P::Node> { self.payload.membership_spec() }
 
     fn get_membership(&self) -> Option<Membership<P::NodeId, P::Node>> {
         self.payload.get_membership()

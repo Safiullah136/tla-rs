@@ -916,9 +916,9 @@ pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
         next_index: g.next_g@,
         pending_reads: g.reads_g@,
         served_ctxs: g.served_g@,
-        config: state.gc().init_config,
-        outgoing: Set::<int>::empty(),
-        conf_index: 0int,
+        config: state.active_conf().0,   // [O8-3] the effective membership (coupling.md §2.13)
+        outgoing: state.active_conf().1,
+        conf_index: state.eff_index(),
         accepted: g.accepted_g@,
         durable_len: g.durable_g@,
         sent_len: g.sent_g@,
@@ -1032,6 +1032,7 @@ impl Engine {
         &&& self.coupled()
         &&& self.state.log_ids_agree()
         &&& self.state.gate_log()
+        &&& self.state.mem_ok()   // [O8-3] the membership state against the shadow log
         &&& self.state.grant_ok()
         &&& self.wire_ok()
         &&& self.roles_ok()
@@ -1281,11 +1282,13 @@ impl Engine {
                 && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id   // [O4-7]
                 && (*l2).clock_progress == (*pre.leader.unwrap()).clock_progress),   // [O4-7] the read clock
             out_frame(pre.output, post.output),
+            crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, post.state.membership_state),   // [O8-3]
         ensures
             post.inv(),
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf);
+        RaftState::lemma_mem_ok_gate(pre.state, post.state);   // [O8-3]
         assert(post.alpha() == pre.alpha());
         if let Some(l2) = post.leader {
             let l1 = *pre.leader.unwrap();
@@ -1320,11 +1323,20 @@ impl Engine {
             post.state.log_ids.last_spec() == Some(LogId { leader_id: post.state.vote.data.leader_id, index: 0u64 }),
             post.state.log_ids.at_view(0) == Some(LogId { leader_id: post.state.vote.data.leader_id, index: 0u64 }),
             out_frame(pre.output, post.output),
+            // [O8-3] the initialization entry's membership is the effective one, the initial configuration
+            post.state.membership_state.committed == pre.state.membership_state.effective,
+            (*pre.state.membership_state.effective).log_id is None,
+            (*post.state.membership_state.effective).log_id matches Some(l) && l.index == 0,
+            crate::ports::openraft::coupling::member::mem_wf(pre.state.universe(), (*post.state.membership_state.effective).membership),
+            crate::ports::openraft::coupling::member::mem_view(pre.state.universe(), (*post.state.membership_state.effective).membership) == (pre.state.gc().init_config, Set::<int>::empty()),
         ensures
             post.inv(),
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf);
+        pre.state.lemma_gate_conf();   // [O8-3]
+        assert(post.state.eff_index() == 0 && post.state.com_index() == 0);
+        assert(post.state.mem_ok());
         assert(post.state.term_view() == 0 && pre.state.term_view() == 0);
         assert(post.alpha() == pre.alpha());
         Engine::lemma_wire_ok_frame(pre, post);
@@ -1378,6 +1390,7 @@ impl Engine {
             old(self).state.io_state.apply_progress.accepted is None,
             old(self).state.io_state.log_progress.accepted is None,
             old(self).state.io_state.cluster_committed.value is None,   // [O4-4 (d)]
+            (*old(self).state.membership_state.effective).log_id is None, (*old(self).state.membership_state.committed).log_id is None,   // [O8-3] no membership entry yet
             old(self).output.commands@ == Seq::<Command>::empty(),
         ensures
             self.inv(),

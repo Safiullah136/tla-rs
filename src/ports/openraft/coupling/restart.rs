@@ -199,6 +199,7 @@ impl Engine {
             // restored vote is not `initialize`'s term-0 ballot (coupling.md §7)
             old(self).state.membership_state.contains_spec(old(self).config.id) || (*old(self).state.membership_state.committed).membership.is_voter_spec(old(self).config.id),
             old(self).resumes() ==> old(self).state.vote.data.leader_id.term > 0,
+            old(self).state.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 52] `get_membership`: the last two membership entries of the durable log
         ensures
             !old(self).resumes() ==> self.inv(),
             old(self).resumes() ==> self.inv_resume(),
@@ -279,6 +280,7 @@ impl Engine {
             replay(post.state.glog()) == restart_leader_post(replay(st.glog()), replay(st.glog()).log.take(prev.state.gs.durable_g@)),
             replay(st.glog()).commit_index == st.commit_view(),
             st.glog().is_prefix_of(post.state.glog()),
+            st.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 52]
         ensures
             post.inv_resume(),
     {
@@ -289,6 +291,9 @@ impl Engine {
         let s = replay(st.glog());
         assert(s == prev.alpha());
         Engine::lemma_restart_logs(prev, Engine { state: st, ..post }, q);
+        assert(q.gs.log_g@ == p.gs.log_g@.take(p.gs.durable_g@));   // [O8-3] the durable prefix
+        assert(q.mem_ok());
+        q.lemma_gate_conf();
         assert(replay(q.glog()) == view_with_role(q, LServerRole::Leader));
         Engine::lemma_wire_ok_frame(post, post);
         // the durable prefix holds a log id: the crashed leader held one, and the rebuilt list keeps index 0
@@ -317,6 +322,7 @@ impl Engine {
         &&& replay(self.state.glog()) == view_with_role(self.state, LServerRole::Leader)
         &&& self.state.log_ids_agree()
         &&& self.state.gate_log()
+        &&& self.state.mem_ok()   // [O8-3]
         &&& self.state.grant_ok()
         &&& self.wire_ok()
         &&& self.state.log_mono()
@@ -358,10 +364,12 @@ impl Engine {
             pre.state.glog().is_prefix_of(e.state.glog()),
             crate::ports::openraft::coupling::sends::sends_ok(e.state.glog(), e.state.gc()),
             out_frame(pre.output, e.output),
+            crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, e.state.membership_state),   // [O8-3]
         ensures
             e.inv_g(),
     {
         e.lemma_fresh_leader_ok();
+        RaftState::lemma_mem_kept(pre.state, e.state);   // [O8-3]
         assert(e.alpha() == replay(e.state.glog()));
         Engine::lemma_wire_ok_frame(pre, e);
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
@@ -389,6 +397,7 @@ pub open spec fn fresh_lead(st0: RaftState, st1: RaftState, leader: Option<Box<c
             && l.clock_progress.quorum_set == l.progress.quorum_set   // [O4-7]
     &&& st1.gs == st0.gs
     &&& st1.vote == st0.vote
+    &&& crate::ports::openraft::coupling::member::mem_frame(st0.membership_state, st1.membership_state)   // [O8-3]
     &&& st1.snapshot_meta == st0.snapshot_meta && st1.purge_upto == st0.purge_upto   // [O4-5]
     &&& st1.io_state.apply_progress == st0.io_state.apply_progress
     &&& st1.io_state.cluster_committed == st0.io_state.cluster_committed
@@ -480,6 +489,7 @@ impl Engine {
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(replay(st.glog()), replay(st.glog()).log.take(prev.state.gs.durable_g@), st.commit_view()),
             st.glog().is_prefix_of(post.state.glog()),
+            st.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 52]
         ensures
             post.inv(),
     {
@@ -492,8 +502,11 @@ impl Engine {
         let d = p.gs.durable_g@;
         let dlog = s.log.take(d);
         assert(s == prev.alpha());
-        assert(post.alpha() == replay(q.glog()));
         Engine::lemma_restart_logs(prev, Engine { state: st, ..post }, q);
+        assert(q.gs.log_g@ == p.gs.log_g@.take(d));   // [O8-3] the durable prefix
+        assert(q.mem_ok());
+        q.lemma_gate_conf();
+        assert(post.alpha() == replay(q.glog()));
         assert(q.log_ids_agree() && q.gate_log() && q.log_mono() && q.commit_in());
         assert(q.acc_ok());
         Engine::lemma_wire_ok_frame(post, post);

@@ -47,10 +47,17 @@ where Self: OptionalFeatures + Debug + Display + Sized + 'static
     ///
     /// OpenRaft calls this method for every physical membership-change entry. An implementation
     /// may preserve other application fields.
-    fn with_membership(self, membership: Membership<Self::NodeId, Self::Node>) -> Self;
+    fn with_membership(self, membership: Membership<Self::NodeId, Self::Node>) -> (r: Self)
+        ensures r.has_membership_spec(), r.membership_spec() == membership;   // [O8-3]
 
     /// Return `Some(Membership)` if the entry payload contains a membership payload.
-    fn get_membership(&self) -> Option<Membership<Self::NodeId, Self::Node>>;
+    /// [O8-3] The payload carries a membership, and which, in specifications.
+    spec fn has_membership_spec(&self) -> bool;
+
+    spec fn membership_spec(&self) -> Membership<Self::NodeId, Self::Node>;
+
+    fn get_membership(&self) -> (r: Option<Membership<Self::NodeId, Self::Node>>)
+        ensures r is Some == self.has_membership_spec(), r matches Some(m) ==> crate::ports::openraft::coupling::member::mem_same(m, self.membership_spec());
 
     /// Create a payload containing normal application data.
     fn normal(data: Self::D) -> Self {
@@ -59,7 +66,9 @@ where Self: OptionalFeatures + Debug + Display + Sized + 'static
     }
 
     /// Create a payload containing a membership.
-    fn membership(membership: Membership<Self::NodeId, Self::Node>) -> Self {
+    fn membership(membership: Membership<Self::NodeId, Self::Node>) -> (r: Self)
+        ensures r.has_membership_spec(), r.membership_spec() == membership,   // [O8-3]
+    {
         let payload = Self::blank();
         payload.with_membership(membership)
     }

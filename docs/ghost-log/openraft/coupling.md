@@ -499,6 +499,48 @@ Draft at O8-0; the spec side is `../spec/openraft-spec.md` S9.
 - The new host contract (a K row) is restart's membership: `get_membership` returns the last two membership
   entries of the durable log, as `storage/helper.rs:351-377` does.
 
+**Step plan, as revised at O8-3 (2026-10-09).** The spec side needed two more revisions before the port could be
+coupled (`../spec/openraft-spec.md` S9 §4d and §4e): a `SetConfig` entry applies unchecked (legality is an
+invariant of the logs), and the knowledge rule (S6', K13, S10's leader clause) binds the at-commit discipline only.
+The port side then goes in three steps:
+- **O8-3b, the views under the gate.** The final views and invariant, while the static gate's rows still keep every
+  membership entry above index 0 out of the log (K row 36 for requests, boundary row 33 for client batches, and the
+  snapshot and restart rows below).
+- **O8-3c, the generic proofs.** Votes, commits and reads count a quorum of the effective membership (`qs_ok`), and
+  no proof reads `gate_log`'s no-change clause.
+- **O8-3d, the sites.** One at a time, each gate row is lifted and its site recorded with configuration entries:
+  the follower's accept and truncation, the leader's append (the proposal, with F-O4's finding row), the snapshot
+  install, and the restart.
+
+**As built at O8-3b.**
+- *Views* (`coupling/member.rs`). `mem_view` maps a membership to the spec's pair: `[A]` to `(A, ∅)` and
+  `[old, new]` to `(new, old)`, over ranks. `pay_change` maps a membership payload to its `SetConfig` and any other
+  payload to `NoChange`; `ent_view` and the request components use it. α's configuration is
+  `RaftState::active_conf`: the effective membership's view above index 0, else the initial configuration.
+  `conf_index` is the effective membership's index.
+- *Invariant.* `mem_ok`, a conjunct of `inv_g1` and of `inv_resume`, ties the membership state to the shadow log:
+  - the effective membership is the last configuration entry, at its index;
+  - the committed membership is the one before it, or the same;
+  - each is well formed (one or two configurations, within the universe);
+  - at index 0, each is the initial configuration.
+- *Frames.* The seed pass that adds the ghost frame (`gs_frames`) now also adds `mem_frame` (the effective
+  membership stays; the committed one stays or becomes the effective one) to every function that can change a
+  `RaftState`, except the ten that may install a membership (`EFF_SKIP`). Those state their effect instead, in the
+  new table `scripts/port_openraft_o8.py`:
+  - `MembershipState::{append, truncate, commit, install_membership_snapshot}`;
+  - `last_two_memberships` (the last two membership entries, `back_mems`) and `append_membership`, whose `for`
+    loop is proved over the iterator's history;
+  - `do_append_entries`; `truncate_logs` and `ensure_log_consecutive` (`mem_revert`);
+  - the follower's `append_entries` (a revert at most, when no entry carries a membership);
+  - `membership_install_snapshot` and `install_full_snapshot` (`mem_snap`).
+
+  The payload's and the entry's membership are in specifications (`has_membership_spec`, `membership_spec`), with
+  `get_membership`, `with_membership`, `membership` and `Entry::new` specified. `Membership::clone` keeps the
+  configurations. `StoredMembership`'s derived `Clone` is written out with its specification (T16).
+- *Host rows.* `initialize`'s membership is the initial configuration (K2). `ghost_init` starts with no membership.
+  A restart's rebuilt membership satisfies `mem_ok` against the durable shadow log (K row 52, `get_membership`).
+  Under the gate, a snapshot's membership is the initialization entry's or none (`snap_req_ok`).
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

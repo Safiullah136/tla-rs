@@ -129,9 +129,15 @@ where
         EntryPayload::Normal(data)
     }
 
-    fn with_membership(self, membership: Membership<NID, N>) -> Self {
+    fn with_membership(self, membership: Membership<NID, N>) -> (r: Self)
+        ensures r.has_membership_spec(), r.membership_spec() == membership,   // [O8-3] the impl repeats the trait's ensures
+    {
         EntryPayload::Membership(membership)
     }
+
+    open spec fn has_membership_spec(&self) -> bool { self is Membership }   // [O8-3]
+
+    open spec fn membership_spec(&self) -> Membership<NID, N> { self->Membership_0 }
 
     fn get_membership(&self) -> (r: Option<Membership<NID, N>>)
         ensures r is Some == self is Membership,

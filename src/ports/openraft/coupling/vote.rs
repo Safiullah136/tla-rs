@@ -67,6 +67,7 @@ impl Engine {
             post.state.vote.data.leader_id.node_id == self.config.id,
             !post.state.vote.data.committed,   // [O4-6] a campaign's vote is not committed
             post.state.log_ids == self.state.log_ids,
+            crate::ports::openraft::coupling::member::mem_frame(self.state.membership_state, post.state.membership_state),   // [O8-3]
             post.state.io_state.apply_progress == self.state.io_state.apply_progress,
             post.state.io_state.log_progress.accepted == Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(post.state.vote.data)),   // [O4-4] the new vote's io
             post.state.io_state.cluster_committed == self.state.io_state.cluster_committed,   // [O4-4 (d)]
@@ -97,6 +98,7 @@ impl Engine {
         ensures
             post.inv(),
     {
+        RaftState::lemma_mem_kept(self.state, post.state);   // [O8-3]
         assert(post.alpha() == replay(post.state.glog()));
         let u = self.state.universe();
         let c = self.state.gc();
@@ -266,6 +268,7 @@ impl Engine {
             old(self).wf(),
             old(self).config.id == pre.config.id,
             old(self).state.gs == pre.state.gs,
+            crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, old(self).state.membership_state),   // [O8-3]
             old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             !granted ==> old(self).state == pre.state && old(self).leader == pre.leader && old(self).candidate == pre.candidate,
@@ -368,6 +371,7 @@ impl Engine {
             lemma_prefix_trans(l0, l1, l2);
             lemma_prefix_trans(l0, l2, self.state.glog());
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(pre, *self);
             if !granted { crate::ports::openraft::coupling::sends::lemma_sends_frame(l0, self.state.glog(), c); }   // [O4-3]
@@ -585,6 +589,7 @@ impl Engine {
             old(self).wf(),
             old(self).config.id == pre.config.id,
             old(self).state.gs == pre.state.gs,
+            crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, old(self).state.membership_state),   // [O8-3]
             old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             // the vote update's outcome, by the vote order (`update_vote`'s contract)
@@ -650,6 +655,7 @@ impl Engine {
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             if down {
@@ -770,6 +776,7 @@ impl Engine {
             old(self).wf(),
             old(self).config.id == pre.config.id,
             old(self).state.gs == pre.state.gs,
+            crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, old(self).state.membership_state),   // [O8-3]
             old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed))
@@ -832,6 +839,7 @@ impl Engine {
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             if down {
@@ -928,6 +936,7 @@ impl Engine {
             old(self).wf(),
             old(self).config == pre.config,
             old(self).state.gs == pre.state.gs,
+            crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, old(self).state.membership_state),   // [O8-3]
             old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             old(self).state.vote.data == higher,
@@ -977,6 +986,7 @@ impl Engine {
         self.state.gs.sent_g = Ghost(0int);
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             assert(rp == step_down_post(s, t));

@@ -907,6 +907,7 @@ where
 {
     fn clone(&self) -> (r: Self)
         ensures r.configs.len() == self.configs.len(),
+            forall|i: int| 0 <= i < r.configs.len() ==> (#[trigger] r.configs[i])@ == self.configs[i]@,   // [O8-3] the configurations are cloned
     {
         Membership { configs: self.configs.clone(), nodes: self.nodes.clone() }
     }

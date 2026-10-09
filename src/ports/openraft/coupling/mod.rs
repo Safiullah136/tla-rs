@@ -32,3 +32,4 @@ pub mod purge;
 pub mod snap;
 pub mod read;
 pub mod stream;
+pub mod member;   // [O8-3]

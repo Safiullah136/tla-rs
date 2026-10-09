@@ -484,11 +484,13 @@ impl Engine {
             replay(e1.state.glog()) == (LState { sent_len: e1.state.gs.sent_g@,
                 commit_index: if adv { g.index as int } else { replay(e0.state.glog()).commit_index }, ..replay(e0.state.glog()) }),
             crate::ports::openraft::coupling::sends::sends_ok(e1.state.glog(), e1.state.gc()),
+            crate::ports::openraft::coupling::member::mem_frame(e0.state.membership_state, e1.state.membership_state),   // [O8-3]
         ensures
             e1.inv(),
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         assert(e1.wf());
+        RaftState::lemma_mem_kept(e0.state, e1.state);   // [O8-3]
         assert(e1.alpha() == replay(e1.state.glog()));
         Engine::lemma_wire_ok_frame(e0, e1);
         if adv {

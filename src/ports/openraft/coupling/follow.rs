@@ -22,9 +22,10 @@ verus! {
 
 pub type EntryT = <crate::ports::openraft::type_config_impl::C as crate::ports::openraft::RaftTypeConfig>::Entry;
 
-/// An entry as the spec reads it: its leader's encoded term, its payload's value, no configuration change (gate).
+/// An entry as the spec reads it: its leader's encoded term, its payload's value, and [O8-3] a membership payload's
+/// configuration (`SetConfig`, S9).
 pub open spec fn ent_view(u: Set<u64>, e: EntryT) -> LLogEntry {
-    LLogEntry { term: enc(u, e.log_id.leader_id.term, e.log_id.leader_id.node_id), value: payload_value(e.payload), change: LConfChange::NoChange }
+    LLogEntry { term: enc(u, e.log_id.leader_id.term, e.log_id.leader_id.node_id), value: payload_value(e.payload), change: crate::ports::openraft::coupling::member::pay_change(u, e.payload) }
 }
 
 /// A component of a request at vote `v`: prev `p`, and the entry `e` if any; commit 0 (§2.8).
@@ -36,7 +37,7 @@ pub open spec fn comp_msg(u: Set<u64>, v: VoteOf, p: Option<LogIdOf>, e: Option<
         prev_term: log_id_term(u, p),
         entry_term: match e { Some(x) => ent_view(u, x).term, None => 0 },
         value: match e { Some(x) => ent_view(u, x).value, None => 0 },
-        entry_change: LConfChange::NoChange,
+        entry_change: match e { Some(x) => ent_view(u, x).change, None => LConfChange::NoChange },   // [O8-3]
         has_entry: e is Some,
         leader_commit: 0,
         read_ctx: 0,
@@ -82,6 +83,7 @@ impl Engine {
             old(self).wf(),
             old(self).config.id == pre.config.id,
             old(self).state.gs == pre.state.gs,
+            crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, old(self).state.membership_state),   // [O8-3]
             old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             // `update_vote`'s outcome
@@ -145,6 +147,7 @@ impl Engine {
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             if down {
@@ -407,6 +410,7 @@ impl Engine {
             old(self).state.vote == mid.state.vote,
             old(self).state.io_state == mid.state.io_state,
             old(self).state.gs == mid.state.gs,
+            crate::ports::openraft::coupling::member::mem_revert(mid.state.membership_state, old(self).state.membership_state),   // [O8-3] the cut may revert the effective membership
             old(self).state.snapshot_meta == mid.state.snapshot_meta, old(self).state.purge_upto == mid.state.purge_upto,   // [O4-5]
             old(self).config == mid.config, old(self).leader == mid.leader, old(self).candidate == mid.candidate,
             old(self).pre_candidate == mid.pre_candidate,
@@ -472,7 +476,6 @@ impl Engine {
                 assert(q + 1 < pi);
                 assert(g2[q] == mid.state.gs.log_g@[q]);
             }
-            assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(mid, *self);
             if cut is Some {
                 // the new last id is the old one at `pi - 1`: well formed (a held entry's, or the initialization entry's)
@@ -496,6 +499,8 @@ impl Engine {
                 }
             }
             assert(self.state.gate_log());
+            RaftState::lemma_mem_ok_gate(mid.state, self.state);   // [O8-3]
+            assert(self.alpha() == replay(self.state.glog()));
             assert(self.state.commit_in());
             Engine::lemma_conflict_acc(mid, self.state, v, seg);
         }
@@ -792,6 +797,7 @@ pub open spec fn comps_ok(s0: LState, u: Set<u64>, v: VoteOf, seg: LogSegment, s
     &&& forall|i: int, j: int| #![trigger es[i], es[j]] 0 < i < k && j == i - 1 ==> es[i].log_id.index == es[j].log_id.index + 1
     &&& k > 0 ==> es[0].log_id.index as int == log_id_index(seg.prev_log_id) + (if seg.prev_log_id is Some { 1int } else { 0int })
     &&& forall|i: int| #![trigger es[i]] 0 <= i < k ==> es[i].log_id.index < u64::MAX && (es[i].log_id.index >= 1 ==> ent_view(u, es[i]).term >= 1)
+        && !(es[i].payload is Membership)   // [O8-3] the static gate (K row 36)
     // F2: the entries before the conflict are in the base log, at their terms
     &&& forall|i: int| #![trigger es[i]] t0 <= i < sc ==> es[i].log_id.index <= base.len() && base[es[i].log_id.index - 1].term == ent_view(u, es[i]).term
     // F3: the conflicting entry lies above the commit, at most one past the base log, at another term
@@ -1343,10 +1349,18 @@ impl Engine {
     }
 
     /// [O4-4] After the accept, the shadow log's terms do not decrease and stay at most the current term.
-    #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_acc_mono(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires acc_state(mid, v, seg, post),
         ensures post.log_mono(),
+    {
+        Engine::lemma_acc_mono_order(mid, v, seg, post);   // [O8-3] split for the limit
+        Engine::lemma_acc_mono_bound(mid, v, seg, post);
+    }
+
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_acc_mono_order(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
+        requires acc_state(mid, v, seg, post),
+        ensures forall|i: int, j: int| #![trigger post.gs.log_g@[i], post.gs.log_g@[j]] 0 <= i < j < post.gs.log_g@.len() ==> post.gs.log_g@[i].term <= post.gs.log_g@[j].term,
     {
         Engine::lemma_accept_comps(mid, v, seg);
         Engine::lemma_acc_log(mid, v, seg, post.log_ids);
@@ -1376,6 +1390,26 @@ impl Engine {
                 }
             }
         }
+    }
+
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_acc_mono_bound(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
+        requires acc_state(mid, v, seg, post),
+        ensures forall|i: int| #![trigger post.gs.log_g@[i]] 0 <= i < post.gs.log_g@.len() ==> post.gs.log_g@[i].term <= post.term_view(),
+    {
+        Engine::lemma_accept_comps(mid, v, seg);
+        Engine::lemma_acc_log(mid, v, seg, post.log_ids);
+        let st = mid.state;
+        let u = st.universe();
+        let es = seg.entries@;
+        let k = es.len() as int;
+        let sc = acc_sc(st, seg);
+        let scc = first_conflict(st, es, 0);
+        let cut = acc_cut(mid, seg);
+        let base = st.gs.log_g@;
+        let g2 = post.gs.log_g@;
+        assert(st.log_mono());
+        assert(u.finite()) by { reveal(Engine::wf); }
         assert forall|i: int| #![trigger g2[i]] 0 <= i < g2.len() implies g2[i].term <= post.term_view() by {
             if scc < k && i >= cut {
                 let t = sc + (i - cut);
@@ -1480,6 +1514,7 @@ impl Engine {
             old(self).state.vote == mid.state.vote,
             old(self).state.io_state.apply_progress == mid.state.io_state.apply_progress,
             old(self).state.gs == mid.state.gs,
+            crate::ports::openraft::coupling::member::mem_revert(mid.state.membership_state, old(self).state.membership_state),   // [O8-3] no membership entry (K row 36): a revert at most
             old(self).state.snapshot_meta == mid.state.snapshot_meta, old(self).state.purge_upto == mid.state.purge_upto,   // [O4-5]
             old(self).config == mid.config, old(self).leader == mid.leader, old(self).candidate == mid.candidate,
             old(self).pre_candidate == mid.pre_candidate,
@@ -1512,6 +1547,7 @@ impl Engine {
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
             reveal(crate::ports::openraft::raft_state::RaftState::wf);
             assert(self.wf());
+            RaftState::lemma_mem_ok_gate(mid.state, self.state);   // [O8-3]
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(mid, *self);
         }

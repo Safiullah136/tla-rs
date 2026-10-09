@@ -72,6 +72,10 @@ impl Engine {
         &&& p[p.len() - 1].term == enc(u, x.leader_id.term, x.leader_id.node_id)
         &&& forall|k: int| #![trigger p[k]] 0 <= k < p.len() ==> p[k].change is NoChange && 1 <= p[k].term <= tv
         &&& forall|i: int, j: int| #![trigger p[i], p[j]] 0 <= i < j < p.len() ==> p[i].term <= p[j].term
+        // [O8-3] the snapshot's membership is the initialization entry's, or none (the static gate)
+        &&& sn.meta.last_membership.log_id matches Some(l) ==> l.index == 0
+        &&& sn.meta.last_membership.log_id is Some ==> crate::ports::openraft::coupling::member::mem_wf(u, sn.meta.last_membership.membership)
+                && crate::ports::openraft::coupling::member::mem_view(u, sn.meta.last_membership.membership) == (self.state.gc().init_config, Set::<int>::empty())
     }
 
     /// [B row 47] The snapshot lies in one log with this node's ids: at or below the commit the order of log ids is
@@ -159,6 +163,7 @@ pub open spec fn snap_installed(st0: RaftState, st1: RaftState, v: VoteOf, sn: S
     &&& st1.io_state.cluster_committed == st0.io_state.cluster_committed
     &&& st1.io_state.log_progress.accepted == (if <Option<IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(io), &st0.io_state.log_progress.accepted) == Some(core::cmp::Ordering::Greater) { Some(io) } else { st0.io_state.log_progress.accepted })
     &&& crate::ports::openraft::coupling::purge::install_ids(st0.log_ids, st1.log_ids, x)
+    &&& crate::ports::openraft::coupling::member::mem_snap(st0.membership_state, st1.membership_state, sn.meta.last_membership)   // [O8-3]
 }
 
 /// [O4-5] The install's writes: declined, the durable prefix covers the commit; held, the commit, the accepted and
@@ -334,6 +339,7 @@ impl Engine {
         lemma_at_view_beyond(l0);
         lemma_at_view_beyond(l1);
         if !installed {
+            RaftState::lemma_mem_kept(st, q);   // [O8-3]
             assert(post.alpha() == replay(q.glog()));
             Engine::lemma_wire_ok_frame(mid, post);
             assert(q.gate_log());
@@ -380,6 +386,10 @@ impl Engine {
         assert(q.log_mono());
         assert(q.commit_in());
         assert(q.snap_in());
+        assert forall|p: int| #![trigger q.gs.log_g@[p]] 0 <= p < q.gs.log_g@.len() implies q.gs.log_g@[p].change is NoChange by {   // [O8-3]
+            if held { assert(q.gs.log_g@ == st.gs.log_g@); } else { assert(q.gs.log_g@ == pf); }
+        }
+        RaftState::lemma_mem_snap_gate(st, q, sn.meta.last_membership);   // [O8-3]
         assert(post.alpha() == replay(q.glog()));
         Engine::lemma_wire_ok_frame(mid, post);
         assert(q.acc_ok());

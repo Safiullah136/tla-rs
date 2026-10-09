@@ -1241,6 +1241,13 @@ GS_SKIP = {
 SNAP_SKIP = {"update_purge_upto", "schedule_policy_based_purge", "update_snapshot", "install_full_snapshot",
              "on_building_snapshot_done", "trigger_purge_log", "handle_install_full_snapshot"}
 
+# [O8-3] The functions that may install a membership (the effective one changes): no membership frame; each states
+# its effect instead (scripts/port_openraft_o8.py).
+EFF_SKIP = {"append_entries", "do_append_entries", "truncate_logs", "append_membership", "membership_install_snapshot",
+            "install_full_snapshot", "ensure_log_consecutive", "initialize", "handle_append_entries",
+            "handle_install_full_snapshot"}
+MF = "crate::ports::openraft::coupling::member::mem_frame"
+
 FN_HEAD = re.compile(r"^(\s*)(pub(\([^)]*\))?\s+)?(const\s+)?fn\s+(\w+)")
 IMPL_HEAD = re.compile(r"^impl\b(.*)$")
 
@@ -1300,20 +1307,27 @@ def gs_frames(out, key, counts):
             params += "\n"; j += 1
         frames = []
         snap = fm.group(5) not in SNAP_SKIP
+        memf = fm.group(5) not in EFF_SKIP
         pm = re.search(r"\b(\w+): &mut RaftState\b", params)
         if pm:
             v = pm.group(1)
             frames.append(f"{v}.gs == old({v}).gs")
             if snap:
                 frames.append(f"{v}.snapshot_meta == old({v}).snapshot_meta, {v}.purge_upto == old({v}).purge_upto")
+            if memf:
+                frames.append(f"{MF}(old({v}).membership_state, {v}.membership_state)")
         elif "&mut self" in params and impl == "RaftState":
             frames.append("self.gs == old(self).gs")
             if snap:
                 frames.append("self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto")
+            if memf:
+                frames.append(f"{MF}(old(self).membership_state, self.membership_state)")
         elif "&mut self" in params and impl == "Engine":
             frames.append("self.state.gs == old(self).state.gs")
             if snap:
                 frames.append("self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto")
+            if memf:
+                frames.append(f"{MF}(old(self).state.membership_state, self.state.membership_state)")
             frames.append(f"{CP}view::out_frame(old(self).output, self.output)")
         om = re.search(r"\b(\w+): &mut EngineOutput\b", params)
         if om:
@@ -1378,7 +1392,9 @@ def apply(out, key, counts):
     """Applies the O4 entries of `key` to the lines `out` (exact text; the count must match), then the ghost frames."""
     if key[0] == "openraft":
         out = _apply_table(out, key, counts)
-        return gs_frames(out, key, counts)
+        out = gs_frames(out, key, counts)
+        import port_openraft_o8   # [O8-3] after the frames: its anchors are the final text
+        return port_openraft_o8.apply(out, key, counts)
     return _apply_table(out, key, counts)
 
 

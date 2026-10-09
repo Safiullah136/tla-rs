@@ -235,6 +235,7 @@ where
             <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(committed_log_id, &(*self.effective).log_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)
                 && <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(*self.committed).log_id, &(*self.effective).log_id) == Some(core::cmp::Ordering::Less)
                 ==> <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(committed_log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
+        ensures self.effective == old(self).effective, self.committed == old(self).committed || self.committed == old(self).effective,   // [O8-3] the effective membership stays
     {
         let current = self.committed.log_id().clone();
         let last = self.effective().log_id().clone();
@@ -261,6 +262,9 @@ where
             crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
             // [B row] the same log id carries the same membership (log matching)
             (*membership_snapshot).log_id == (*self.committed).log_id ==> (*membership_snapshot).membership == (*self.committed).membership,
+        ensures   // [O8-3] a purged effective membership is replaced by the snapshot's; else each is kept or becomes the snapshot's
+            ((*old(self).effective).log_id is None || (*old(self).effective).log_id.unwrap().index <= snapshot_last_log_index) ==> self.committed == membership_snapshot && self.effective == membership_snapshot,
+            (self.effective == old(self).effective || self.effective == membership_snapshot) && (self.committed == old(self).committed || self.committed == membership_snapshot),
     {
         // Snapshot install purges every log entry up to snapshot_last_log_index.
         let effective_is_purged = self.effective.log_id().index() <= Some(snapshot_last_log_index);
@@ -305,6 +309,7 @@ where
             // [B row] a new membership entry lies above the effective one (in the log-id order and by index)
             <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(*m).log_id, &(*self.effective).log_id) == Some(core::cmp::Ordering::Greater),
             <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*m).log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) == Some(core::cmp::Ordering::Greater),
+        ensures self.committed == old(self).effective, self.effective == m,   // [O8-3] the new entry is effective, the previous one committed
     {
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             m.log_id() > self.effective.log_id(),
@@ -344,6 +349,10 @@ where
             crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
             // [B row] the committed membership is never truncated
             since >= <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*self.committed).log_id),
+        ensures   // [O8-3] a cut at or below the effective entry reverts it to the committed one
+            self.committed == old(self).committed,
+            ((*old(self).effective).log_id matches Some(l) && since <= l.index) ==> self.effective == old(self).committed,
+            !((*old(self).effective).log_id matches Some(l) && since <= l.index) ==> self.effective == old(self).effective,
     {
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             since >= self.committed().log_id().next_index(),
