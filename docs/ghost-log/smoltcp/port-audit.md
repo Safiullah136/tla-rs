@@ -566,8 +566,8 @@ These are the N1 spike's findings (roadmap §7.1), to be applied as each module 
 
 ## 6. Fidelity and performance (N6)
 
-Plan: roadmap §8. Performance is done (2026-10-09). The fidelity items are not yet done: the fork with
-smoltcp's own tests, the differential traces and the examples.
+Plan: roadmap §8. Performance (§6.1) and fidelity (§6.2) are done (2026-10-09). Not done: the Cortex-M
+code size, and the `server`/`client` examples, which need a tap device.
 
 ### 6.1 Performance
 
@@ -631,4 +631,71 @@ inlined): 13,147 bytes in 38 functions (original) against 12,459 bytes in 18 fun
 
 The Cortex-M `no_std` build of roadmap §8 is not done: the toolchain on this host has only the
 x86-64 target, and the port's build path is Verus's compiler.
+
+### 6.2 Fidelity: the fork, smoltcp's tests, the examples, differential traces
+
+**The fork** (`scripts/bench/smoltcp/fork/make_fork.sh`, `fork_layout.py`; build with `env.sh`, Verus's
+rustc 1.98.1 and vstd at the verifier's commit `fc7d32e`). A copy of smoltcp at the pin in which:
+- the port replaces `socket/tcp.rs`, the congestion controllers and `storage/{assembler,ring_buffer}.rs`;
+- the port's environment shims are mapped back to smoltcp's own modules (`wire`, `time`, `rand`,
+  `socket::Context`, `config`, `phy`, `managed`), so the interface, the examples and the TCP socket
+  share one set of types;
+- the spec is `crate::protocol::Tcp`, needed only for the ghost fields' types.
+
+`verus!` erases the specifications and proofs in a plain build. The fork needs three mechanical
+edits:
+- imports of spec-only items move under `#[cfg(verus_only)]` (`fork_ghost_imports.py`, from Timely);
+- two loop attributes that only steer the proof are dropped;
+- `#[verifier::external]` written outside `verus!` becomes a `cfg_attr`.
+
+No exec statement of the port is edited. The original's unit-test modules are appended verbatim to
+the port files they test.
+
+**smoltcp's own tests.**
+
+| Feature set | original | fork |
+|---|---|---|
+| the port's (`std alloc medium-ip proto-ipv4 proto-ipv6 socket-tcp socket-tcp-{reno,cubic,pause-synack}`) | 435 passed | 435 passed, the same 435 tests (including the 200 TCP socket tests, verbatim) |
+| default (`cargo test`) | 678 passed + 7 doc tests | 698 passed + 7 doc tests |
+
+With the default features the fork has 20 more tests: those of the Reno and Cubic modules, which the
+port compiles unconditionally (NT3), and which pass.
+
+**A consequence of NT3.** The port resolved the feature set once, with Cubic on, so
+`AnyController::new()` is Cubic in the fork whatever the features. The original's default build has
+neither Cubic nor Reno and uses no congestion control. Under the port's feature set the two agree.
+This is the one behavioural difference the fork shows, and it comes from the feature resolution, not
+from the TCP code.
+
+**Examples.**
+- `loopback` (client and server over a loopback device, through the full interface): exit 0 on both,
+  with the same 117 lines of output (packet traces included), under the default features and under
+  the port's.
+- `loopback_benchmark` (end-to-end, with the interface, Ethernet framing and the codec; 5 runs, one
+  core):
+  - Under the port's feature set (Cubic on both sides): 7.98 Gb/s on the original against 8.17 Gb/s on
+    the fork (+2%, in line with NT2, §6.1).
+  - Under the default features: 8.19 against 7.86 Gb/s. That compares no congestion control with
+    Cubic (above), not the TCP code.
+- `server` and `client` need a tap device and root, and are not run.
+
+**Differential traces** (`fork/diff.sh`, `fork/diff/src/main.rs`).
+- The harness uses smoltcp's public API only. It joins two interfaces by an in-memory network that
+  loses (0–19%), duplicates (0–9%) and reorders (0–29%) frames, with the MTU 576, 1500 or 9000.
+- Each socket gets random buffer sizes (64 octets to 100,000), Nagle on or off, a delayed ACK, a
+  keep-alive and a timeout.
+- Each step, it advances time and lets each application send, receive, close, abort or reopen.
+- The trace holds:
+  - every emitted frame, byte for byte;
+  - every application call's result, with a digest of the bytes read;
+  - both states and queue lengths after each step.
+- The harness is built against the original and against the fork, and the per-seed trace hashes are
+  compared.
+
+**100,000 seeds of 300 steps: every trace identical, no panic on either side.** The traces cover:
+- handshakes, data with loss and reordering;
+- every closing state, TIME-WAIT, aborts and reopening.
+
+The scenarios do not include a simultaneous open (one side listens, the other connects), so TCP-06 is
+not reached by them.
 
