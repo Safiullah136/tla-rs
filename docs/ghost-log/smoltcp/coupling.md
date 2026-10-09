@@ -30,8 +30,17 @@ the obligations that actually fail.
 
 ### 1.1 Entries and segments
 
-The log is the method's (`../method/design.md` §2), instantiated for one TCP endpoint
-(`src/protocol/Tcp/ghost_log.rs`, new):
+The log is the method's (`../method/design.md` §2), instantiated for one TCP endpoint. Every segment
+the socket writes is closed within the call that opens it. The built module
+(`src/protocol/Tcp/ghost_log.rs`, N3-2) therefore stores each closed segment as one record,
+`Rec { step, now, recv, sent, post }`:
+- `recv` is the `Recv` opener's segment;
+- `sent` is the `Send`;
+- `post` is the `Set`.
+
+`replay` is the last record's `post`, or `init_endpoint()` for the empty log. `log_inv` makes every
+record one `endpoint_step` from the replay of the records before it, with time non-decreasing.
+`lemma_push` appends a record. The flat form the method describes is:
 
 ```rust
 pub enum Entry {

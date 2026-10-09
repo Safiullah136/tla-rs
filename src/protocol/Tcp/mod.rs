@@ -6,3 +6,4 @@ pub mod endpoint;
 pub mod robust;
 pub mod dist;
 pub mod stream;
+pub mod ghost_log;
