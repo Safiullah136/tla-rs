@@ -470,3 +470,63 @@ Each premise was checked by removing it: the obligation named in the failure log
 The result: 465 items verified (port and TCP spec), 0 errors, no trigger notes. Every entry point in
 the gate keeps `coupled()`. The exception is the closure APIs `send(f)` and `recv(f)`, which are
 outside the gate (§7.1).
+
+### 7.6 N3-7: the gate, the trusted base and the audit (2026-10-09)
+
+**The gate.** Every `Socket` entry point is in one of three groups.
+
+| Group | Entry points |
+|---|---|
+| Keeps `coupled()` and closes its spec actions | `new` (establishes it), `listen`, `connect`, `close`, `abort`, `send_slice`, `recv_slice`, `process`, `dispatch` |
+| Keeps `coupled()` as a stutter | `peek`, `peek_slice` (the socket is unchanged); every setter (it reads no coupled field) |
+| Reads only | every getter and predicate, `accepts`, `poll_at` |
+| Outside the gate | `send(f)`, `recv(f)` (closure APIs, §7.1); the wakers (`async` off) |
+
+**The trusted base** of the port, apart from the boundary rows of `roadmap.md` §5:
+- `shims.rs`: T7 specifications of standard functions (`min`, `max`, `unwrap_or`, `copied`,
+  `fill`, `unsigned_abs`, `leading_zeros`, `div_ceil`) and `abort`;
+- `Context::has_ip_addr` and `get_source_address` (NG-host);
+- Cubic (NG-cubic);
+- the timestamp generator, a function pointer (NT1);
+- `axiom_rtt_sample_bounded` (NG-clock, #1);
+- the iterator and the ring-buffer operations the TCP socket does not reach: `#[verifier::external]`,
+  never called from verified code.
+
+There is no `assume` in the TCP socket, the storage modules or the TCP spec.
+
+**The transition-relation audit.**
+- *What a log record can be.* Records enter the log only through `log_step`, `log_steps` and
+  `log_push`. Each requires `endpoint_step` from the endpoint the log replays to. So the log is a
+  run of the spec by construction, and every guard of every step is proved from the code's state
+  through the views.
+- *Ghost freedom.*
+  - The ghost ISNs are set to the code's values where the code picks them (`connect`, a SYN in
+    LISTEN or SYN-SENT).
+  - A record's time is `cx.now` at the call.
+  - A received segment's view is fixed by those values (`in_seg`), and so is an emitted one's
+    (`out_seg`).
+  - No step is chosen to fit: each path's records are the function of the path that `early_recs`,
+    `main_recs` and the `*_rec` functions spell out.
+- *Guards that carry the theorems.* Three guards are what R1 to R4 rest on. Each is an obligation the
+  code discharges or a numbered premise, never a hypothesis of the coupling:
+  - `Emit`'s text guard: the payload is the application's bytes at their offsets;
+  - `Read`'s byte guard: the application gets `rcvd[consumed ..]`, and `recv_slice`'s `ensures` ties
+    the slice to it;
+  - `FinIn`'s position guard.
+- *Coupling relaxations.* Two clauses of `rel_send` were relaxed in N3-6 (§7.5). They weaken the
+  relation, not the spec, so they cannot hide a spec violation. A weaker relation only makes the
+  proof harder.
+- *What the refinement covers.*
+  - Every segment `dispatch` hands to `emit` is an `Emit` record of its view.
+  - Every reply `process` returns is one, too, recorded at the return. The interface's sending it is
+    NG-host; not sending it is a loss.
+  - Every received segment that passes `accepts` closes at least one record.
+  - Every byte the application reads is a `Read` record's.
+  - Segments the device drops before `process`, and replies the interface fails to send, are network
+    loss, which the spec allows.
+- *What N4 still needs.* The two endpoints' views of one wire segment must agree:
+  - the sender's `out_seg`, relative to its SND.UNA;
+  - the receiver's `in_seg`, relative to its RCV.NXT.
+  
+  They agree while the two reference points are within 2^31 of each other, which is NG-net's
+  "fewer than 2^31 bytes per MSL".
