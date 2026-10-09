@@ -4,6 +4,37 @@
 > practice (`roadmap.md` §0.1). The branch starts from the closed line (`libp2p-kad-spec` at 8feb32cf). On this
 > branch the port is no longer upstream's code: each fix changes the code on purpose.
 
+## 0. Status (2026-10-09)
+
+Every finding in scope is fixed but one, and every fix is verified with its gate removed, except KAD-17, whose fix
+lies in the trusted handler.
+- **Fixed and proved (15):** KAD-10, KAD-06, KAD-08, KAD-03, KAD-05, KAD-16 (tier 1); KAD-18, KAD-15, KAD-04 cases A,
+  B and D, KAD-07, KAD-11, KAD-12, KAD-13 (tier 2); KAD-02, KAD-01 (tier 3). Their gate rows are gone; KG10 became a
+  trusted row (`Config::new`'s defaults). 760 items verified, 0 errors, no automatically chosen triggers.
+- **Fixed, trusted (1):** KAD-17. The fix is in the handler, outside the verified code (KG20); KG27's axiom stays and is
+  now true of the code.
+- **Held for the user (1):** KAD-14. The `K_VALUE` cut is upstream's choice (#5971); following it needs a spec change
+  (§2).
+- **Out of scope:** KAD-09 (outside the spec), KAD-04 case C (never ruled a violation).
+
+The fork of the fixed port passes upstream's suite with 17 regression tests (90 + 4), each failing on unmodified
+upstream. Every first-cut witness line of a fixed finding prints the first cut's corrected outcome. The lifecycle
+differential agrees with upstream except where KAD-10 and KAD-08 change behaviour, every difference explained. The
+disjoint network lookups that stalled for 10 s on upstream (O-K1) run without a stall, about 1.9 s per 60 lookups
+instead of 10.9 s to 20.8 s ([evidence/fix-perf.txt](evidence/fix-perf.txt)); the other workloads are as on the main
+line. Interoperability with go-libp2p-kad-dht is as upstream's ([evidence/fix-interop.txt](evidence/fix-interop.txt)).
+
+New trusted facts the fixes rely on, each small: a second is a positive number of ticks (KAD-05, KG3);
+`Duration::subsec_nanos` and `Duration::is_zero` as std documents them (KAD-05, KAD-11); key equality is byte
+equality (KAD-04); `store.provided()` yields the owner's records (KAD-04, KG5); `Config::new`'s defaults (KG10);
+`Config`'s field-wise clone; the handler hands back a request's phase token (KAD-02, KG2); a query's phase counter
+stays below `usize::MAX` (KAD-02, KG17). The spec's model is unchanged; its proof gained one invariant clause
+(`step_ok`, KAD-01).
+
+Design choices to review: a zero job interval disables the job and durations are capped at `u32::MAX` seconds
+(KAD-11/12/13); a new error variant, `Error::MaxProvidersPerKey` (KAD-07); without identify, a server-mode peer that
+only opens streams to the node is no longer inserted (KAD-17).
+
 ## 1. What a fix is here
 
 Every code violation of the K line is a gate row: an axiom, or a `requires` the code cannot meet. The proof
@@ -65,7 +96,7 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-11/12/13 (KG10) | 1a60e500 | `behaviour.rs` `Config`: the eight setters of the fields `with_config` relies on cap a duration at `u32::MAX` seconds, and a zero job interval disables the job; their bodies are verified functions; two regression tests | `with_config`'s precondition `config.wf()` deleted: `wf` is `Config`'s type invariant, kept by the setters; `KBucketConfig`'s setters get contracts; trusted: `Config::new`'s defaults meet `wf` (by inspection), the field-wise `Clone`, `Duration::is_zero` | [fix-kad11-12-13.txt](evidence/fix-kad11-12-13.txt) |
 | KAD-02 (KG37) | 7fd9fd08 | `query.rs`: a `Query` has a phase (0, then one more at each continuation) and requests carry `QueryPhaseId` (the query and its phase) through the handler instead of `QueryId`; `behaviour.rs`: the dispatcher drops the outcome of a request whose phase is not the query's; a regression test | `transport::axiom_phase_reply_gate` deleted; `pq_ok` makes a lookup's phase its step; `axiom_response` states the request's step is the token's phase (handler echo, KG2); `keeps` and the pool relations carry the phase; trusted: `axiom_phase_bounded` (KG17) | [fix-kad02.txt](evidence/fix-kad02.txt) |
 | KAD-01 (KG28) | d58ec743 | `behaviour.rs`: `QueryInfo::matches_response` checks a reply against the query's current phase (kind; a GET_VALUE record's key; a PUT_VALUE echo's key and value); the dispatcher turns a reply that does not match into the request's failure (`QueryError`); a regression test | `transport::axiom_response_gate` deleted; the spec proof's `step_ok` gains "a request of the current step has the step's kind" (`step_kind`); `lemma_reply_kind` proves the match from `pq_ok` and the check; `pq_ok`'s phase clause covers record publications too | [fix-kad01.txt](evidence/fix-kad01.txt) |
-| KAD-17 (KG27) | (this commit) | `handler.rs` `on_fully_negotiated_inbound`: an inbound stream no longer confirms the protocol (an outbound stream the remote accepted, or its advertised protocols, still do); a regression test | none in Verus: the handler is trusted (KG20). KG27's axiom stays, as a trusted fact about the handler that is now true (a code violation before) | [fix-kad17.txt](evidence/fix-kad17.txt) |
+| KAD-17 (KG27) | 93e5921d | `handler.rs` `on_fully_negotiated_inbound`: an inbound stream no longer confirms the protocol (an outbound stream the remote accepted, or its advertised protocols, still do); a regression test | none in Verus: the handler is trusted (KG20). KG27's axiom stays, as a trusted fact about the handler that is now true (a code violation before) | [fix-kad17.txt](evidence/fix-kad17.txt) |
 
 ## 4. How each fix was made
 

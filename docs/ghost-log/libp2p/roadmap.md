@@ -46,6 +46,10 @@ atomics, no shared state; `async` only in the handler (`survey.md` §1).
 
 ## 0.1 Status: the line is closed (2026-10-08)
 
+> **Fixes (branch `libp2p-kad-fixes`, 2026-10-08/09):** the confirmed code bugs are fixed in the verified port, each
+> with its gate removed and a regression test that fails on upstream; see [fixes.md](fixes.md) §0. KAD-14 is held for
+> the user; KAD-17's fix is in the trusted handler.
+
 The libp2p-kad line stops here by decision (user, 2026-10-08), after K7-2 brought the disjoint paths into
 the gate. What remains of K7 (client/server mode, provider address retention) changes no theorem and has
 not turned up a defect in the survey or in the bug-link runs. What stands:
