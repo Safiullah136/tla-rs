@@ -471,6 +471,16 @@ No assembler obligation failed on the code: nothing is added to the failure log.
   - `[T]::fill`, used by `clear`. Its elements are `cloned` from the value, which for the `Copy`
     `Contig` is the value.
 
+## 5.15 Ledger, N3-1 (2026-10-09): ring buffer contents
+
+This part is contracts and proofs (`coupling.md` §7.1), plus one transformation:
+- **T3, `enqueue_slice`.** The two closures passed to `enqueue_many_with` become two calls of a new
+  private helper, `enqueue_into`. Its body is `enqueue_many_with`'s with the closure's inlined, in the
+  same order (the `read_at` reset, `write_at`, the contiguous window, the copy, `assert!`, the length).
+  This is the `dequeue_slice` / `dequeue_into` pattern from N2.
+
+The result: 384 items verified, 0 errors.
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:

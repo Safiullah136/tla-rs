@@ -210,3 +210,47 @@ Everything else is expected to go through. In particular:
 
 Each step ends with the whole port verified, and each failed obligation goes into `failure-log.md` as
 it happens (roadmap §6 step 4).
+
+## 7. As built
+
+### 7.1 N3-1: the ring buffer's content view (2026-10-09)
+
+**The views.**
+- `spec_content()` is the queued elements, front first.
+- `spec_free(j)` is the element `j` places past the queue (the unallocated part, where `process`
+  writes out-of-order text before the assembler releases it).
+
+**Contracts in those terms.** All are proved, with 384 items in the port and 0 errors.
+
+| Operation | Socket use | Contract |
+|---|---|---|
+| `clear` | reset | the content is empty |
+| `get_allocated` | `dispatch`, `peek` | the slice is `content[offset .. offset + len]` |
+| `read_allocated` | `peek_slice` | the copied prefix is `content[offset .. offset + r]` |
+| `dequeue_allocated` | ACK | the content loses its front `count`, the free part is kept |
+| `dequeue_slice` | `recv_slice` | `data[..r]` is `content[..r]`, the content loses it, the free part is kept |
+| `enqueue_slice` | `send_slice` | the content gains `data[..r]` |
+| `enqueue_many_with` | `send` | the old content stays in front (behind it, what the application wrote) |
+| `get_unallocated`, `write_unallocated` | `process` | the content is kept; the free part holds `data[..r]` from `offset`, elsewhere unchanged |
+| `enqueue_unallocated` | `process` | the content gains `free[..count]`, and the free part shifts by `count` |
+
+**One T3.** The original `enqueue_slice` passes `enqueue_many_with` two closures that copy from
+`data`. The same two steps are now each a helper, `enqueue_into`, with the closure's body inlined, as
+the N2 port already did for `dequeue_slice` (`dequeue_into`). The proof needs to see the copy.
+
+**Open: the closure APIs `send(f)` and `recv(f)`.** Their closure receives a slice of the buffer
+borrowed for the socket's whole lifetime `'b`, and the closure's result may keep that slice.
+- **The semantics.** An application can write through the kept slice after the call returns. With
+  `recv(f)` that rewrites bytes still queued for later reads. With `send(f)` it rewrites bytes
+  already queued for sending.
+- **The proof.**
+  - For `send(f)`, the content contract above holds: the old content stays in front, and the new
+    part is whatever the application leaves there.
+  - For `recv(f)`, "the rest stays queued" needs the slice's final value, which is a prophecy that
+    outlives the call. Verus relates neither it nor `final(self)` to the storage's concatenation.
+    The NG-app premise ("the closure leaves the elements it does not dequeue alone") is
+    expressible, but the step from that premise to the storage does not go through.
+- **Status.** `dequeue_many_with` keeps its N2 contract. `recv(f)` is outside the gate for now:
+  `recv_slice`, `peek` and `peek_slice` are inside. To revisit, either when Verus relates the
+  prophecy, or by a premise that the closure's result holds no reference into the buffer.
+

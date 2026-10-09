@@ -67,6 +67,38 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         self.read_at as nat
     }
 
+    /// [N3] The queued elements, front first.
+    pub closed spec fn spec_content(&self) -> Seq<T> {
+        Seq::new(self.length as nat, |i: int| self.storage@[self.spec_idx(i as nat) as int])
+    }
+
+    /// [N3] The element `j` places past the last queued one (the unallocated part).
+    pub closed spec fn spec_free(&self, j: nat) -> T {
+        self.storage@[self.spec_idx(self.length as nat + j) as int]
+    }
+
+    /// [N3] `spec_idx` without the modulus: no wrap, or one.
+    proof fn lemma_idx(&self, i: nat)
+        requires self.wf(), self.spec_capacity() > 0, i <= self.spec_capacity(),
+        ensures self.spec_idx(i) == (if self.read_at + i < self.spec_capacity() { self.read_at + i }
+            else { self.read_at + i - self.spec_capacity() }),
+    {
+        let (x, c) = (self.read_at + i, self.storage@.len() as int);
+        if x < c { vstd::arithmetic::div_mod::lemma_small_mod(x as nat, c as nat); }
+        else {
+            vstd::arithmetic::div_mod::lemma_small_mod((x - c) as nat, c as nat);
+            vstd::arithmetic::div_mod::lemma_mod_sub_multiples_vanish(x, c);
+        }
+    }
+
+    /// [N3] Distinct queue indices within the capacity sit at distinct places.
+    proof fn lemma_idx_inj(&self, a: nat, b: nat)
+        requires self.wf(), self.spec_capacity() > 0, a < self.spec_capacity(), b < self.spec_capacity(), a != b,
+        ensures self.spec_idx(a) != self.spec_idx(b),
+    {
+        self.lemma_idx(a); self.lemma_idx(b);
+    }
+
     /// [N2] What `wf` says about the length, for users of the buffer (`wf` is closed).
     pub proof fn lemma_len_bound(&self)
         requires self.wf(),
@@ -99,6 +131,7 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     pub fn clear(&mut self)
         requires old(self).wf(), // [N2]
         ensures self.wf(), self.spec_len() == 0, self.spec_capacity() == old(self).spec_capacity(),
+            self.spec_content() =~= Seq::<T>::empty(), // [N3]
     {
         self.read_at = 0;
         self.length = 0;
@@ -266,6 +299,8 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(),
             r.0 <= old(self).spec_capacity() - old(self).spec_len(), self.spec_len() == old(self).spec_len() + r.0,
             exists|s: &'b mut [T]| #[trigger] f.ensures((s,), r),
+            // [N3] what was queued stays queued, in front (behind it, what `f` wrote)
+            self.spec_content().subrange(0, old(self).spec_len() as int) =~= old(self).spec_content(),
     {
         if self.length == 0 {
             // Ring is currently empty. Reset `read_at` to optimize
@@ -275,6 +310,21 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
 
         let write_at = self.get_idx(self.length);
         let max_size = self.contiguous_window();
+        proof { // [N3] the slice handed to `f` lies in the free part: the queued elements sit elsewhere
+            let o = *self;
+            if max_size > 0 {
+                assert forall|k: int| 0 <= k < max_size implies #[trigger] o.spec_idx((o.length + k) as nat) == write_at + k by {
+                    o.lemma_idx(o.length as nat); o.lemma_idx((o.length + k) as nat);
+                }
+                assert forall|i: nat| i < o.length implies #[trigger] o.spec_idx(i) < write_at || o.spec_idx(i) >= write_at + max_size by {
+                    if write_at <= o.spec_idx(i) < write_at + max_size {
+                        let k = o.spec_idx(i) - write_at;
+                        assert(o.spec_idx((o.length + k) as nat) == write_at + k);
+                        o.lemma_idx_inj(i, (o.length + k) as nat);
+                    }
+                }
+            }
+        }
         let (size, result) = f(&mut self.storage[write_at..write_at + max_size]);
         assert!(size <= max_size);
         self.length += size;
@@ -305,22 +355,66 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         requires old(self).wf(), // [N2]
         ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(), r <= data@.len(),
             r <= old(self).spec_capacity() - old(self).spec_len(), self.spec_len() == old(self).spec_len() + r,
+            self.spec_content() =~= old(self).spec_content() + data@.subrange(0, r as int), // [N3]
     {
-        let (size_1, data) = self.enqueue_many_with(|buf: &mut [T]| -> (r: (usize, &[T]))
-            ensures r.0 <= old(buf)@.len(), r.0 <= data@.len(), r.1@ == data@.subrange(r.0 as int, data@.len() as int), // [N2]
-        {
-            let size = cmp::min(buf.len(), data.len());
-            buf[..size].copy_from_slice(&data[..size]);
-            (size, &data[size..])
-        });
-        let (size_2, ()) = self.enqueue_many_with(|buf: &mut [T]| -> (r: (usize, ()))
-            ensures r.0 <= old(buf)@.len(), r.0 <= data@.len(), // [N2]
-        {
-            let size = cmp::min(buf.len(), data.len());
-            buf[..size].copy_from_slice(&data[..size]);
-            (size, ())
-        });
+        // [port, T3] The original passes `enqueue_many_with` two closures that copy from `data` (the
+        // second from the rest of it); the same two steps, each `enqueue_many_with` with the closure's
+        // body inlined (`enqueue_into`), as `dequeue_slice` does, so that the proof sees the copy.
+        let size_1 = self.enqueue_into(data);
+        let size_2 = self.enqueue_into(&data[size_1..]);
+        proof { assert(data@.subrange(0, (size_1 + size_2) as int) =~= data@.subrange(0, size_1 as int) + data@.subrange(size_1 as int, data@.len() as int).subrange(0, size_2 as int)); }
         size_1 + size_2
+    }
+
+    /// [port, T3] One `enqueue_many_with(|buf| { let size = min(buf.len(), data.len());
+    /// buf[..size].copy_from_slice(&data[..size]); (size, ..) })` of the original `enqueue_slice`,
+    /// with the closure inlined.
+    fn enqueue_into(&mut self, data: &[T]) -> (r: usize)
+    where
+        T: Copy,
+        requires old(self).wf(),
+        ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(), r <= data@.len(),
+            r <= old(self).spec_capacity() - old(self).spec_len(), self.spec_len() == old(self).spec_len() + r,
+            self.spec_content() =~= old(self).spec_content() + data@.subrange(0, r as int), // [N3]
+    {
+        if self.length == 0 {
+            // Ring is currently empty. Reset `read_at` to optimize
+            // for contiguous space.
+            self.read_at = 0;
+        }
+
+        let write_at = self.get_idx(self.length);
+        let max_size = self.contiguous_window();
+        proof { // [N3] the slice lies in the free part; the queued elements sit elsewhere
+            let o = *self;
+            if max_size > 0 {
+                assert forall|k: int| 0 <= k < max_size implies #[trigger] o.spec_idx((o.length + k) as nat) == write_at + k by {
+                    o.lemma_idx(o.length as nat); o.lemma_idx((o.length + k) as nat);
+                }
+                assert forall|i: nat| i < o.length implies #[trigger] o.spec_idx(i) < write_at || o.spec_idx(i) >= write_at + max_size by {
+                    if write_at <= o.spec_idx(i) < write_at + max_size {
+                        let k = o.spec_idx(i) - write_at;
+                        assert(o.spec_idx((o.length + k) as nat) == write_at + k);
+                        o.lemma_idx_inj(i, (o.length + k) as nat);
+                    }
+                }
+            }
+        }
+        let ghost o = *self;
+        let buf = &mut self.storage[write_at..write_at + max_size];
+        let size = cmp::min(buf.len(), data.len());
+        buf[..size].copy_from_slice(&data[..size]);
+        assert!(size <= max_size);
+        self.length += size;
+        proof { // [N3] the queue's new tail is the copy
+            assert forall|i: int| 0 <= i < self.length implies #[trigger] self.spec_content()[i]
+                == (o.spec_content() + data@.subrange(0, size as int))[i] by {
+                if i >= o.length {
+                    assert(o.spec_idx((o.length + (i - o.length)) as nat) == write_at + (i - o.length));
+                }
+            }
+        }
+        size
     }
 
     /// Call `f` with the largest contiguous slice of allocated buffer elements,
@@ -376,12 +470,34 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         requires old(self).wf(), // [N2]
         ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(), r <= old(data)@.len(),
             r <= old(self).spec_len(), self.spec_len() == old(self).spec_len() - r, data@.len() == old(data)@.len(),
+            data@.subrange(0, r as int) =~= old(self).spec_content().subrange(0, r as int), // [N3]
+            self.spec_content() =~= old(self).spec_content().skip(r as int),
+            forall|j: nat| j < old(self).spec_capacity() - old(self).spec_len() ==> #[trigger] self.spec_free(j) == old(self).spec_free(j),
     {
         // [port, T3] The original passes two closures to `dequeue_many_with` that copy into `data`,
         // which a Verus closure may not capture mutably. The same two steps, each one
         // `dequeue_many_with` with the closure's body inlined (`dequeue_into`).
+        let ghost c0 = self.spec_content(); // [N3]
         let size_1 = self.dequeue_into(data);
+        let ghost d1 = data@;
+        let ghost c1 = self.spec_content();
         let size_2 = self.dequeue_into(&mut data[size_1..]);
+        proof { // [N3] the two copies, side by side
+            let tail = data@.subrange(size_1 as int, data@.len() as int);
+            assert(data@.subrange(0, size_1 as int) =~= d1.subrange(0, size_1 as int));
+            assert(tail.subrange(0, size_2 as int) =~= c1.subrange(0, size_2 as int));
+            assert(c1 =~= c0.skip(size_1 as int));
+            assert forall|k: int| 0 <= k < size_1 + size_2 implies #[trigger] data@[k] == c0[k] by {
+                if k < size_1 {
+                    assert(d1.subrange(0, size_1 as int)[k] == c0.subrange(0, size_1 as int)[k]);
+                    assert(data@.subrange(0, size_1 as int)[k] == d1.subrange(0, size_1 as int)[k]);
+                } else {
+                    let j = k - size_1;
+                    assert(tail.subrange(0, size_2 as int)[j] == c1.subrange(0, size_2 as int)[j]);
+                    assert(tail[j] == data@[k]);
+                }
+            }
+        }
         size_1 + size_2
     }
 
@@ -395,9 +511,22 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(), r <= old(data)@.len(),
             data@.len() == old(data)@.len(),
             r <= old(self).spec_len(), self.spec_len() == old(self).spec_len() - r,
+            // [N3] the front `r` elements go to `data`; the rest stays queued; the free part is kept
+            data@.subrange(0, r as int) =~= old(self).spec_content().subrange(0, r as int),
+            data@.subrange(r as int, data@.len() as int) =~= old(data)@.subrange(r as int, old(data)@.len() as int),
+            self.spec_content() =~= old(self).spec_content().skip(r as int),
+            forall|j: nat| j < old(self).spec_capacity() - old(self).spec_len() ==> #[trigger] self.spec_free(j) == old(self).spec_free(j),
     {
         let capacity = self.capacity();
         let max_size = cmp::min(self.len(), capacity - self.read_at);
+        let ghost o = *self; // [N3]
+        proof { // [N3] the front `max_size` elements are contiguous from `read_at`
+            if max_size > 0 {
+                assert forall|k: int| 0 <= k < max_size implies #[trigger] o.storage@[o.read_at + k] == o.spec_content()[k] by {
+                    o.lemma_idx(k as nat);
+                }
+            }
+        }
         let buf = &self.storage[self.read_at..self.read_at + max_size];
         let size = cmp::min(buf.len(), data.len());
         data[..size].copy_from_slice(&buf[..size]);
@@ -407,6 +536,15 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
             0
         };
         self.length -= size;
+        proof { // [N3] positions move by `size` with the start, modulo the capacity
+            if o.spec_capacity() > 0 {
+                o.lemma_idx(size as nat);
+                assert forall|i: nat| i <= self.spec_capacity() implies #[trigger] self.spec_idx(i) == o.spec_idx((size + i) as nat)
+                    || size + i > o.spec_capacity() by {
+                    if size + i <= o.spec_capacity() { self.lemma_idx(i); o.lemma_idx((size + i) as nat); }
+                }
+            }
+        }
         size
     }
 }
@@ -423,6 +561,11 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         ensures r@.len() <= size, old(self).spec_len() + offset + r@.len() <= old(self).spec_capacity() || r@.len() == 0,
             final(self).wf(), final(self).spec_capacity() == old(self).spec_capacity(),
             final(self).spec_len() == old(self).spec_len(), final(self).spec_read_at() == old(self).spec_read_at(),
+            // [N3] the slice is the free part from `offset`: the queue is untouched, and what is written
+            // through the slice is the free part's new content there
+            final(self).spec_content() =~= old(self).spec_content(),
+            forall|j: nat| j < old(self).spec_capacity() - old(self).spec_len() ==> #[trigger] final(self).spec_free(j)
+                == (if offset <= j < offset + r@.len() { final(r)@[j - offset] } else { old(self).spec_free(j) }),
             // within the window, as much as fits before the end of the storage
             old(self).spec_len() + offset <= old(self).spec_capacity() ==> r@.len() == vstd::math::min(
                 vstd::math::min(size as int, old(self).spec_capacity() - old(self).spec_len() - offset),
@@ -444,6 +587,32 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
             size = until_end
         }
 
+        proof { // [N3] the slice is the free part from `offset`, contiguous in the storage
+            let o = *self;
+            if size > 0 {
+                assert forall|k: int| 0 <= k < size implies #[trigger] o.spec_idx((o.length + offset + k) as nat) == start_at + k by {
+                    o.lemma_idx((o.length + offset) as nat); o.lemma_idx((o.length + offset + k) as nat);
+                }
+                assert forall|i: nat| i < o.spec_capacity() && !(o.length + offset <= i < o.length + offset + size)
+                    implies #[trigger] o.spec_idx(i) < start_at || o.spec_idx(i) >= start_at + size by {
+                    if start_at <= o.spec_idx(i) < start_at + size {
+                        let k = o.spec_idx(i) - start_at;
+                        assert(o.spec_idx((o.length + offset + k) as nat) == start_at + k);
+                        o.lemma_idx_inj(i, (o.length + offset + k) as nat);
+                    }
+                }
+                // the same, in `spec_free`'s own terms
+                assert forall|j: nat| j < o.spec_capacity() - o.spec_len() implies
+                    (offset <= j < offset + size ==> #[trigger] o.spec_idx(o.length as nat + j) == start_at + (j - offset))
+                    && (!(offset <= j < offset + size) ==> (o.spec_idx(o.length as nat + j) < start_at || o.spec_idx(o.length as nat + j) >= start_at + size)) by {
+                    if offset <= j < offset + size {
+                        assert(o.spec_idx((o.length + offset + (j - offset)) as nat) == start_at + (j - offset));
+                    } else {
+                        assert(o.spec_idx(o.length as nat + j) < start_at || o.spec_idx(o.length as nat + j) >= start_at + size);
+                    }
+                }
+            }
+        }
         &mut self.storage[start_at..start_at + size]
     }
 
@@ -459,7 +628,13 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
             self.spec_len() == old(self).spec_len(), r <= data@.len(),
             // all of it, when it fits the window
             old(self).spec_len() + offset + data@.len() <= old(self).spec_capacity() ==> r == data@.len(),
+            // [N3] the queue is untouched; the free part holds `data[..r]` from `offset`
+            self.spec_content() =~= old(self).spec_content(),
+            forall|j: nat| j < old(self).spec_capacity() - old(self).spec_len() ==> #[trigger] self.spec_free(j)
+                == (if offset <= j < offset + r { data@[j - offset] } else { old(self).spec_free(j) }),
     {
+        let ghost o0 = *self; // [N3]
+        let ghost data0 = data@;
         let ghost (cap, len, off, n) = (self.spec_capacity() as int, self.spec_len() as int, offset as int, data@.len() as int); // [N2]
         let ghost x = self.read_at + len + off; // [N2]
         let (size_1, offset, data) = {
@@ -468,6 +643,8 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
             slice.copy_from_slice(&data[..slice_len]);
             (slice_len, offset + slice_len, &data[slice_len..])
         };
+        let ghost o1 = *self; // [N3]
+        proof { assert(data@ =~= data0.subrange(size_1 as int, data0.len() as int)); }
         let size_2 = {
             let slice = self.get_unallocated(offset, data.len());
             let slice_len = slice.len();
@@ -494,6 +671,8 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         requires old(self).wf(), count <= old(self).spec_capacity() - old(self).spec_len(), // [N2] the original asserts it
         ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(),
             self.spec_len() == old(self).spec_len() + count,
+            self.spec_content() =~= old(self).spec_content() + Seq::new(count as nat, |j: int| old(self).spec_free(j as nat)), // [N3]
+            forall|j: nat| j < self.spec_capacity() - self.spec_len() ==> #[trigger] self.spec_free(j) == old(self).spec_free((j + count) as nat),
     {
         assert!(count <= self.window());
         self.length += count;
@@ -506,6 +685,7 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         requires self.wf(), offset <= isize::MAX, // [N2]
         ensures r@.len() <= size, offset <= self.spec_len() ==> r@.len() <= self.spec_len() - offset,
             offset > self.spec_len() ==> r@.len() == 0,
+            offset <= self.spec_len() ==> r@ =~= self.spec_content().subrange(offset as int, offset + r@.len()), // [N3]
     {
         let start_at = self.get_idx(offset);
         // We can't read past the end of the allocated data.
@@ -523,6 +703,16 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
             size = until_end
         }
 
+        proof { // [N3] the slice is contiguous in the storage: element `offset + k` sits at `start_at + k`
+            let (lo, hi) = (start_at as int, (start_at + size) as int);
+            assert forall|k: int| 0 <= k < size implies #[trigger] self.storage@.subrange(lo, hi)[k]
+                == self.spec_content().subrange(offset as int, offset + size)[k] by {
+                self.lemma_idx(offset as nat); self.lemma_idx((offset + k) as nat);
+                assert(self.spec_idx((offset + k) as nat) == start_at + k);
+                assert(self.spec_content()[offset + k] == self.storage@[self.spec_idx((offset + k) as nat) as int]);
+            }
+            assert(self.storage@.subrange(lo, hi) =~= self.spec_content().subrange(offset as int, offset + size));
+        }
         &self.storage[start_at..start_at + size]
     }
 
@@ -535,15 +725,31 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         T: Copy,
         requires old(self).wf(), offset + old(data)@.len() <= isize::MAX, // [N2]
         ensures *self == *old(self), r <= old(data)@.len(),
+            data@.len() == old(data)@.len(), // [N3] the elements from `offset`, copied
+            offset <= old(self).spec_len() ==> offset + r <= old(self).spec_len()
+                && data@.subrange(0, r as int) =~= old(self).spec_content().subrange(offset as int, offset + r),
     {
+        let ghost c0 = self.spec_content(); // [N3]
+        let ghost off0 = offset as int;
+        let ghost dlen = data@.len();
         let (size_1, offset, data) = {
             let slice = self.get_allocated(offset, data.len());
             data[..slice.len()].copy_from_slice(slice);
+            proof { // [N3]
+                if off0 <= c0.len() {
+                    assert(data@.subrange(0, slice@.len() as int) =~= c0.subrange(off0, off0 + slice@.len()));
+                }
+            }
             (slice.len(), offset + slice.len(), &mut data[slice.len()..])
         };
         let size_2 = {
             let slice = self.get_allocated(offset, data.len());
             data[..slice.len()].copy_from_slice(slice);
+            proof { // [N3]
+                if off0 <= c0.len() {
+                    assert(data@.subrange(0, slice@.len() as int) =~= c0.subrange(off0 + size_1, off0 + size_1 + slice@.len()));
+                }
+            }
             slice.len()
         };
         size_1 + size_2
@@ -557,10 +763,22 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
         requires old(self).wf(), count <= old(self).spec_len(), // [N2] the original asserts it
         ensures self.wf(), self.spec_capacity() == old(self).spec_capacity(),
             self.spec_len() == old(self).spec_len() - count,
+            self.spec_content() =~= old(self).spec_content().skip(count as int), // [N3]
+            forall|j: nat| j < old(self).spec_capacity() - old(self).spec_len() ==> #[trigger] self.spec_free(j) == old(self).spec_free(j),
     {
         assert!(count <= self.len());
         self.length -= count;
         self.read_at = self.get_idx(count);
+        proof { // [N3] positions move by `count` with the start, modulo the capacity
+            let o = old(self);
+            if o.spec_capacity() > 0 {
+                o.lemma_idx(count as nat);
+                assert forall|i: nat| i <= self.spec_capacity() implies #[trigger] self.spec_idx(i) == o.spec_idx((count + i) as nat)
+                    || count + i > o.spec_capacity() by {
+                    if count + i <= o.spec_capacity() { self.lemma_idx(i); o.lemma_idx((count + i) as nat); }
+                }
+            }
+        }
     }
 }
 
