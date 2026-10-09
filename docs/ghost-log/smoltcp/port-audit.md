@@ -527,6 +527,31 @@ view, so without the rewrite nothing can be said about what the keep-alive carri
 `rlimit(60)`. No new NT7 split: the borrow above rules out separating the construction from `emit`,
 and splitting after `emit` would change what the helpers receive.
 
+## 5.18 Ledger, N3-6 (2026-10-09): `process`
+
+**One glue change, in NT7 glue.** `process`'s last statement `self.process_payload(..)` (the call is
+NT7 glue, not smoltcp's) becomes `let r = self.process_payload(..); .. r`. The result is named, so
+that the ghost log can record the reply. No smoltcp statement changed.
+
+**Contracts only** (ensures added, bodies unchanged):
+- `Socket::reply`, `rst_reply`, `ack_reply`, `challenge_ack_reply`: the reply's shape, and what each
+  changes.
+- The five `process_*` helpers: exactly what each changes (`drop_frame`, `reset_frame`, `us_post`,
+  `ur_post`, `pl_post`); the slice `process_check_window` takes; `process_check_ack`'s ACK facts.
+- `Timer::is_idle` and `Timer::is_zero_window_probe`.
+- The reassembler: `add_find`, `add_at`, `add`, `remove_front`, `add_then_remove_front`, as listed
+  in `coupling.md` §7.5. `spec_added` is now `open`.
+
+**New preconditions.**
+- `process_check_window`: the state is not CLOSED, which `accepts` already guarantees.
+- `process_update_remote`: a TIME-WAIT timer comes with everything acknowledged, which
+  `lemma_us_timer` proves.
+
+**Ghost only.** The ghost ISNs are assigned in `process_update_state`'s two SYN arms. The
+ghost-only helpers `log_early` and `log_main` compile to nothing.
+
+**rlimit.** `process` carries `rlimit(60)` and passes at 30. No helper's limit changed.
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:

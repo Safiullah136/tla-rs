@@ -209,9 +209,25 @@ impl Assembler {
 
     /// `self` is `old` with `[offset, offset + size)` added and the first `n` offsets removed (all
     /// of them held data). Named so that callers that only need the extent do not see the quantifiers.
-    pub closed spec fn spec_added(&self, old: &Self, n: int, offset: int, size: int) -> bool {
+    pub open spec fn spec_added(&self, old: &Self, n: int, offset: int, size: int) -> bool { // [N3] open: the socket's coupling reads it
         &&& forall|k: int| 0 <= k < n ==> (old.spec_has(k) || offset <= k < offset + size)
         &&& forall|k: int| 0 <= k ==> (self.spec_has(k) == (old.spec_has(k + n) || offset <= k + n < offset + size))
+    }
+
+    /// [N3] The extent is not negative.
+    pub proof fn lemma_extent_nonneg(&self)
+        ensures self.spec_extent() >= 0,
+    {
+        reveal_with_fuel(Assembler::spec_start, 1);
+        self.lemma_start_mono(0, ASSEMBLER_MAX_SEGMENT_COUNT as int);
+    }
+
+    /// [N3] Data sits at or past the front contig's hole.
+    pub proof fn lemma_has_from_front(&self, k: int)
+        requires self.wf(), self.spec_has(k),
+        ensures self.spec_lo(0) <= k,
+    {
+        reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5);
     }
 
     /// [N3] Data sits below the extent.
@@ -626,7 +642,9 @@ impl Assembler {
             r is Err ==> *self == *old(self),
             r is Ok ==> self.wf() && self.spec_added(old(self), 0, offset as int, size as int)
                 && self.spec_extent() == (if size == 0 || old(self).spec_extent() >= offset + size { old(self).spec_extent() } else { offset + size }),
+            offset == 0 && size >= old(self).spec_lo(0) ==> r is Ok, // [N3] a range from the front reaching past its hole
     {
+        proof { reveal_with_fuel(Assembler::spec_start, 1); } // [N3]
         if size == 0 {
             return Ok(());
         }
@@ -635,6 +653,7 @@ impl Assembler {
             Ok(v) => v,
             Err(r) => return r,
         };
+        proof { old(self).lemma_start_mono(0, i as int); } // [N3] offset 0 is contig 0's start
         self.add_at(i, offset, size) // [port, NT7]
     }
 
@@ -645,7 +664,7 @@ impl Assembler {
         requires old(self).wf(), offset + size <= isize::MAX, size > 0, // [N2]
         ensures
             match r {
-                Err(Err(_)) => *final(self) == *old(self),
+                Err(Err(_)) => *final(self) == *old(self) && offset > 0, // [N3] offset 0 lands in contig 0
                 Err(Ok(())) => final(self).wf() && final(self).spec_added(old(self), 0, offset as int, size as int)
                     && final(self).spec_extent() == offset + size && old(self).spec_extent() < offset + size,
                 Ok((i, off)) => {
@@ -716,6 +735,7 @@ impl Assembler {
             old(self).spec_start(i as int) + offset + size <= isize::MAX,
         ensures
             r is Err ==> *final(self) == *old(self),
+            r is Err ==> offset + size < old(self).contigs[i as int].hole_size, // [N3] only a range inside the hole needs a new contig
             r is Ok ==> {
                 let a = old(self).spec_start(i as int) + offset;
                 &&& final(self).wf() && final(self).spec_added(old(self), 0, a, size as int)
@@ -846,6 +866,7 @@ impl Assembler {
         requires old(self).wf(), // [N2]
         ensures self.wf(), self.spec_extent() + r == old(self).spec_extent(), self.spec_added(old(self), r as int, 0, 0),
             r == old(self).spec_front_data(),
+            !self.spec_has(0), // [N3] what is left starts with a hole
     {
         proof { reveal_with_fuel(Assembler::spec_start, 5); reveal_with_fuel(Assembler::has_upto, 5); } // [N2]
         let front = self.front();
@@ -884,6 +905,8 @@ impl Assembler {
                 },
                 Err(_) => *self == *old(self),
             },
+            offset == 0 ==> r is Ok, // [N3] the next expected segment is never dropped
+            r is Ok ==> !self.spec_has(0), // [N3]
     {
         // This is the only case where a segment at offset=0 would cause the
         // total amount of contigs to rise (and therefore can potentially cause
@@ -893,6 +916,7 @@ impl Assembler {
         if offset == 0 && size < self.contigs[0].hole_size {
             self.contigs[0].hole_size -= size;
             proof { Self::lemma_front_hole(o, *self, size as int); o.lemma_start_mono(1, ASSEMBLER_MAX_SEGMENT_COUNT as int); } // [N2]
+            proof { if self.spec_has(0) { self.lemma_has_from_front(0); } } // [N3] the front is still a hole
             return Ok(size);
         }
 

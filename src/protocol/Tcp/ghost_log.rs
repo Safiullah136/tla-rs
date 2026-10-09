@@ -97,4 +97,35 @@ pub proof fn lemma_push_chain(c: Config, log: Seq<Rec>, rs: Seq<Rec>)
     }
 }
 
+/// The endpoint at the end of a run from `s`.
+pub open spec fn run_end(s: Endpoint, rs: Seq<Rec>) -> Endpoint {
+    if rs.len() == 0 { s } else { rs.last().post }
+}
+
+/// Two runs, the second from where the first ends, make one.
+pub proof fn lemma_chain_concat(c: Config, s: Endpoint, t0: nat, rs1: Seq<Rec>, t1: nat, rs2: Seq<Rec>)
+    requires chain_ok(c, s, t0, rs1), chain_ok(c, run_end(s, rs1), t1, rs2),
+        rs1.len() > 0 ==> rs1.last().now <= t1, rs1.len() == 0 ==> t0 <= t1,
+    ensures chain_ok(c, s, t0, rs1 + rs2),
+    decreases rs1.len(),
+{
+    if rs1.len() == 0 {
+        assert(rs1 + rs2 =~= rs2);
+        if rs2.len() > 0 { assert(chain_ok(c, s, t1, rs2)); }
+    } else {
+        let tail = rs1.drop_first();
+        assert((rs1 + rs2).drop_first() =~= tail + rs2);
+        assert((rs1 + rs2)[0] == rs1[0]);
+        if tail.len() > 0 { assert(tail.last() == rs1.last()); } else { assert(rs1.len() == 1); }
+        lemma_chain_concat(c, rs1[0].post, rs1[0].now, tail, t1, rs2);
+    }
+}
+
+/// The log extended by a run replays to where the run ends.
+pub proof fn lemma_replay_concat(log: Seq<Rec>, rs: Seq<Rec>)
+    ensures replay(log + rs) == run_end(replay(log), rs),
+{
+    if rs.len() == 0 { assert(log + rs =~= log); } else { assert((log + rs).last() == rs.last()); }
+}
+
 } // verus!

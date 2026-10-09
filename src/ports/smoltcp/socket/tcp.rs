@@ -32,8 +32,8 @@ macro_rules! tcp_trace {
 use vstd::prelude::*;
 use crate::ports::smoltcp::wire::tcp::wrap32; // [N2]
 use crate::protocol::Tcp::types::{range, Segment, seg_len, seg_end, data_start, data_end}; // [N3] the endpoint spec and its ghost log (coupling.md)
-use crate::protocol::Tcp::endpoint::{Endpoint, Open, fin_slot, rcv_point, emit_ok, window_ok, text_end};
-use crate::protocol::Tcp::ghost_log::{Rec, replay, log_inv, last_now, lemma_push, chain_ok, lemma_push_chain};
+use crate::protocol::Tcp::endpoint::{Endpoint, Open, fin_slot, rcv_point, emit_ok, window_ok, text_end, mark_done, store};
+use crate::protocol::Tcp::ghost_log::{Rec, replay, log_inv, last_now, lemma_push, chain_ok, lemma_push_chain, run_end, lemma_chain_concat, lemma_replay_concat};
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
 use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok};
 use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT; // [port, T3] the SACK loops
@@ -602,11 +602,15 @@ impl Timer {
         }
     }
 
-    fn is_idle(&self) -> bool {
+    fn is_idle(&self) -> (r: bool)
+        ensures r == (*self is Idle), // [N3]
+    {
         matches!(self, Timer::Idle { .. })
     }
 
-    fn is_zero_window_probe(&self) -> bool {
+    fn is_zero_window_probe(&self) -> (r: bool)
+        ensures r == (*self is ZeroWindowProbe), // [N3]
+    {
         matches!(self, Timer::ZeroWindowProbe { .. })
     }
 
@@ -859,6 +863,8 @@ impl<'a> Socket<'a> {
         let e = self.ep();
         &&& (self.state == State::Closed) == (e.open == Open::Closed)
         &&& (self.state == State::Listen) == (e.open == Open::Listen)
+        // LISTEN is a fresh endpoint, with nothing queued
+        &&& self.state == State::Listen ==> e == fresh(e.incarnation, Open::Listen) && self.tx_buffer.spec_len() == 0
         &&& self.state != State::Closed ==> e.peer_fin.is_some() == self.rx_fin_received
         // the close timer runs only in TIME-WAIT (or after an abort from it)
         &&& self.timer is Close ==> self.state == State::TimeWait || self.state == State::Closed
@@ -889,28 +895,43 @@ impl<'a> Socket<'a> {
 
     /// An open connection: the states and the send side.
     pub closed spec fn rel_active(&self, e: Endpoint) -> bool {
+        self.rel_send(e) && self.rel_conn(e)
+    }
+
+    /// The send side: SND.UNA, SND.NXT (never past what was ever sent), the unacknowledged text, the
+    /// peer's window.
+    pub closed spec fn rel_send(&self, e: Endpoint) -> bool {
+        let d = wrap32(self.remote_last_seq.0 - self.local_seq_no.0);
+        &&& self.local_seq_no.0 == wrapm(self.gh.iss@ + e.una)
+        // before the SYN is acknowledged SND.NXT may count a SYN not yet emitted (`process` sets it in
+        // SYN-SENT when the peer's SYN arrives first)
+        &&& e.una + d <= e.max_sent || (e.una == 0 && d <= 1)
+        &&& self.tx_buffer.spec_content() =~= unacked(e)
+        &&& e.una >= 1 && self.remote_win_len > 0 ==> e.una + self.remote_win_len <= e.snd_edge
+        // what was sent of the text (SND.NXT, while it is not past the text) lies in the largest
+        // window the peer advertised
+        &&& d <= self.tx_buffer.spec_len() ==> e.una + d <= (if e.snd_edge >= e.una { e.snd_edge } else { e.una })
+        // until the SYN is acknowledged nothing is written (the application writes only in
+        // ESTABLISHED and CLOSE-WAIT)
+        &&& e.una == 0 ==> e.out.len() == 0
+    }
+
+    /// The connection: the states against the endpoint.
+    pub closed spec fn rel_conn(&self, e: Endpoint) -> bool {
         &&& e.peer_syn == (self.state != State::SynSent)
         &&& e.fin_queued == fin_state(self.state)
         &&& e.passive == (self.state == State::CloseWait || self.state == State::LastAck)
-        // SND.UNA, SND.NXT (never past what was ever sent), the unacknowledged text, the peer's window
-        &&& self.local_seq_no.0 == wrapm(self.gh.iss@ + e.una)
-        &&& e.una + wrap32(self.remote_last_seq.0 - self.local_seq_no.0) <= e.max_sent
-        &&& self.tx_buffer.spec_content() =~= unacked(e)
-        &&& self.remote_win_len == 0 || e.una + self.remote_win_len <= e.snd_edge
-        // TIME-WAIT follows both FINs
+        // TIME-WAIT follows both FINs; the peer's FIN is in from CLOSE-WAIT, CLOSING on
         &&& self.state == State::TimeWait ==> e.both_done_at.is_some()
+        &&& (self.state == State::CloseWait || self.state == State::LastAck || self.state == State::Closing
+                || self.state == State::TimeWait) ==> e.peer_fin is Some
         // SND.UNA is past the SYN once the SYN is acknowledged (ESTABLISHED and every later state but
-        // FIN-WAIT-1 after a close in SYN-RECEIVED); until then nothing is written (the application
-        // writes only in ESTABLISHED and CLOSE-WAIT)
-        &&& (self.state == State::SynSent || self.state == State::SynReceived) ==> e.una == 0
-        &&& e.una == 0 ==> e.out.len() == 0
-                && (self.state == State::SynSent || self.state == State::SynReceived || self.state == State::FinWait1)
+        // FIN-WAIT-1 after a close in SYN-RECEIVED); nothing is received before the handshake completes
+        &&& (self.state == State::SynSent || self.state == State::SynReceived) ==> e.una == 0 && e.rcv_nxt == 0
+                && self.assembler.spec_extent() == 0
+        &&& e.una == 0 ==> (self.state == State::SynSent || self.state == State::SynReceived || self.state == State::FinWait1)
         // the FIN is acknowledged exactly in FIN-WAIT-2 and TIME-WAIT
         &&& (e.una > fin_slot(e)) == (self.state == State::FinWait2 || self.state == State::TimeWait)
-        // what was sent of the text (SND.NXT, while it is not past the text) lies in the largest
-        // window the peer advertised
-        &&& wrap32(self.remote_last_seq.0 - self.local_seq_no.0) <= self.tx_buffer.spec_len()
-                ==> e.una + wrap32(self.remote_last_seq.0 - self.local_seq_no.0) <= (if e.snd_edge >= e.una { e.snd_edge } else { e.una })
     }
 
     pub closed spec fn coupled(&self) -> bool {
@@ -944,12 +965,64 @@ impl<'a> Socket<'a> {
             log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()),
             self.ep() == (if rs.len() == 0 { old(self).ep() } else { rs.last().post }),
             self.log_now() == (if rs.len() == 0 { old(self).log_now() } else { rs.last().now }),
+            old(self).wf() ==> self.wf(),
     {
         proof {
             lemma_push_chain(tcp_cfg(), self.gh.log@, rs);
             crate::protocol::Tcp::view::lemma_ep_ok_chain(tcp_cfg(), self.ep(), self.log_now(), rs);
         }
         self.gh.log = Ghost(self.gh.log@ + rs);
+    }
+
+    /// [N3] Close what `process` closes when it returns early (`lemma_early`). Ghost only.
+    fn log_early<'r>(&mut self, Ghost(s0): Ghost<Socket<'a>>, Ghost(sb): Ghost<Socket<'a>>, Ghost(repr): Ghost<TcpRepr<'r>>,
+        Ghost(reply): Ghost<Option<(IpRepr, TcpRepr<'static>)>>, Ghost(t): Ghost<nat>)
+        requires s0.wf(), s0.coupled(), old(self).wf(), s0.log_now() <= t, s0.state != State::Closed,
+            sb == (Socket { local_rx_last_seq: sb.local_rx_last_seq, ..s0 }),
+            old(self).drop_frame(sb, reply) || old(self).reset_frame(sb, repr, reply),
+        ensures self.wf(), self.coupled(),
+    {
+        proof { s0.lemma_early(sb, *self, repr, reply, t); s0.lemma_coupled_elim(); }
+        self.log_steps(Ghost(s0.early_recs(*self, repr, reply, t)));
+        proof { self.lemma_coupled_intro(); }
+    }
+
+    /// [N3] Close what `process`'s main path closes (`lemma_main`). Ghost only.
+    fn log_main<'r>(&mut self, Ghost(s0): Ghost<Socket<'a>>, Ghost(s_cw): Ghost<Socket<'a>>, Ghost(s_us): Ghost<Socket<'a>>,
+        Ghost(s_ur): Ghost<Socket<'a>>, Ghost(repr): Ghost<TcpRepr<'r>>, Ghost(sent_syn): Ghost<bool>, Ghost(sent_fin): Ghost<bool>,
+        Ghost(ws): Ghost<TcpSeqNumber>, Ghost(ss): Ghost<TcpSeqNumber>, Ghost(ack_len): Ghost<usize>, Ghost(payload): Ghost<Seq<u8>>,
+        Ghost(off): Ghost<int>, Ghost(reply): Ghost<Option<(IpRepr, TcpRepr<'static>)>>, Ghost(t): Ghost<nat>)
+        requires
+            s0.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
+            s_ur.state == s_us.state, s_ur.rx_buffer == s_us.rx_buffer, s_ur.assembler == s_us.assembler,
+            s_ur.remote_seq_no == s_us.remote_seq_no, s_ur.rx_fin_received == s_us.rx_fin_received,
+            old(self).pl_post(s_ur, payload, off, reply), old(self).wf(),
+            0 <= off, payload.len() > 0 ==> off <= 0x4000_0000, repr.payload@.len() <= 0xFFFF,
+            s0.state != State::Listen && s0.state != State::SynSent ==> {
+                let we = match s0.remote_last_ack { Some(a) => s0.rwin_end(a), None => ws.0 };
+                let se = wrap32(ss.0 + repr.payload@.len());
+                let os = if wrap32(ws.0 - ss.0) > 0 { ws } else { ss };
+                let oe = if wrap32(we - se) < 0 { we } else { se };
+                payload.len() == wrap32(oe - ss.0) - wrap32(os.0 - ss.0)
+            },
+            payload.len() > 0 ==> {
+                let os = if wrap32(ws.0 - ss.0) > 0 { ws } else { ss };
+                &&& s0.state != State::Listen && s0.state != State::SynSent
+                &&& off == wrap32(os.0 - ws.0)
+                &&& 0 <= wrap32(os.0 - ss.0)
+                &&& wrap32(os.0 - ss.0) + payload.len() <= repr.payload@.len()
+                &&& payload =~= repr.payload@.subrange(wrap32(os.0 - ss.0) as int, wrap32(os.0 - ss.0) + payload.len())
+            },
+            s0.ng_after_fin(repr), s0.ng_fin_text(repr),
+        ensures self.wf(), self.coupled(),
+    {
+        proof {
+            s0.lemma_main(s_cw, s_us, s_ur, *self, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t);
+            assert(s0.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t));
+            s0.lemma_ap_coupled(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t);
+        }
+        self.log_steps(Ghost(s0.main_recs(s_ur, *self, repr, ws, ss, payload, off, reply, t)));
+        proof { self.lemma_coupled_intro(); }
     }
 
     /// [N3] Leaving TIME-WAIT early for a new open is the application's `Abort` (the spec's `Listen`
@@ -1276,11 +1349,1188 @@ impl<'a> Socket<'a> {
         }
     }
 
+    /// [N3] A received segment as the spec sees it (coupling.md §3): the sequence number as an offset
+    /// from RCV.NXT in the peer's space (0 for the SYN that fixes it), the acknowledgment as an offset
+    /// from SND.UNA, the window scaled as `process` scales it.
+    pub closed spec fn in_seg(&self, repr: TcpRepr) -> Segment {
+        let e = self.ep();
+        let scale: u8 = if repr.control == TcpControl::Syn { 0 } else {
+            match self.remote_win_scale { Some(sc) => sc, None => 0 } };
+        Segment {
+            syn: repr.control == TcpControl::Syn,
+            fin: repr.control == TcpControl::Fin,
+            rst: repr.control == TcpControl::Rst,
+            seq: if e.peer_syn { rcv_point(e) + wrap32(repr.seq_number.0 - wrapm(self.gh.irs@ + rcv_point(e))) } else { 0 },
+            ack: match repr.ack_number { Some(a) => Some(e.una + wrap32(a.0 - self.local_seq_no.0)), None => None },
+            wnd: ((repr.window_len as usize) << (scale as usize)) as nat,
+            payload: repr.payload@,
+        }
+    }
+
+    /// [N3] A reply `process` returns: an RST, or an empty ACK of RCV.NXT in a synchronized state.
+    pub closed spec fn ok_reply(&self, p: TcpRepr) -> bool {
+        p.control == TcpControl::Rst
+        || (p.control == TcpControl::None && p.payload@.len() == 0
+            && p.ack_number == Some(TcpSeqNumber(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len())))
+            && self.state != State::Listen && self.state != State::SynSent && self.state != State::Closed)
+    }
+
+    /// [N3] The fields the coupling reads, but the state (and the log, in `gh`).
+    pub closed spec fn same_rel_fields(&self, o: Socket<'a>) -> bool {
+        &&& self.local_seq_no == o.local_seq_no && self.remote_last_seq == o.remote_last_seq
+        &&& self.tx_buffer == o.tx_buffer && self.rx_buffer == o.rx_buffer && self.assembler == o.assembler
+        &&& self.remote_seq_no == o.remote_seq_no && self.remote_win_len == o.remote_win_len
+        &&& self.rx_fin_received == o.rx_fin_received && self.timer == o.timer && self.gh == o.gh
+    }
+
+    /// [N3] `self` is `o` after a dropped segment: no field the coupling reads changed but the timer
+    /// in TIME-WAIT (restarted); the reply, if any, is an RST or an ACK of RCV.NXT.
+    pub closed spec fn drop_frame(&self, o: Socket<'a>, reply: Option<(IpRepr, TcpRepr)>) -> bool {
+        &&& *self == (Socket { remote_last_ack: self.remote_last_ack, remote_last_win: self.remote_last_win,
+                challenge_ack_timer: self.challenge_ack_timer, timer: self.timer, local_rx_last_seq: self.local_rx_last_seq, ..o })
+        &&& self.timer == o.timer || (self.state == State::TimeWait && self.timer is Close)
+        &&& reply matches Some(p) ==> self.ok_reply(p.1)
+    }
+
+    /// [N3] `self` is `o` after an RST: CLOSED, or LISTEN again from a passive SYN-RECEIVED.
+    pub closed spec fn reset_frame(&self, o: Socket<'a>, repr: TcpRepr, reply: Option<(IpRepr, TcpRepr)>) -> bool {
+        &&& reply is None && repr.control == TcpControl::Rst && self.same_rel_fields(o)
+        &&& self.state == State::Closed || (self.state == State::Listen && o.state == State::SynReceived)
+    }
+
+    /// [N3] The control flag `process_update_state` acts on: PSH is none, and a FIN behind a hole in
+    /// the sequence space (`ws < ss`) is disregarded.
+    pub open spec fn eff_ctl(repr: TcpRepr, ws: TcpSeqNumber, ss: TcpSeqNumber) -> TcpControl {
+        let c = if repr.control == TcpControl::Psh { TcpControl::None } else { repr.control };
+        if c == TcpControl::Fin && wrap32(ws.0 - ss.0) < 0 { TcpControl::None } else { c }
+    }
+
+    /// [N3] The octets an ACK covers past the first byte of the transmit buffer (SYN and FIN included).
+    pub closed spec fn acked(o: Socket<'a>, repr: TcpRepr, sent_syn: bool) -> int {
+        let tbs = wrap32(o.local_seq_no.0 + (if sent_syn { 1int } else { 0int }));
+        match repr.ack_number {
+            Some(a) => if repr.control != TcpControl::Rst && wrap32(a.0 - tbs) >= 0 { wrap32(a.0 - tbs) as int } else { 0 },
+            None => 0,
+        }
+    }
+
+    /// [N3] The ACK covers the FIN this endpoint sent.
+    pub closed spec fn ack_of_fin(o: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool) -> bool {
+        &&& sent_fin && repr.ack_number is Some && repr.control != TcpControl::Rst
+        &&& wrap32(repr.ack_number.unwrap().0 - wrap32(o.local_seq_no.0 + (if sent_syn { 1int } else { 0int }))) >= 0
+        &&& o.tx_buffer.spec_len() + 1 == Self::acked(o, repr, sent_syn)
+    }
+
+    /// [N3] The state `process_update_state` moves to on an accepted segment.
+    pub closed spec fn next_state(o: Socket<'a>, repr: TcpRepr, ctl: TcpControl, aof: bool) -> State {
+        if o.state == State::Listen { State::SynReceived }
+        else if o.state == State::SynSent { if repr.ack_number is Some { State::Established } else { State::SynReceived } }
+        else if o.state == State::SynReceived { if ctl == TcpControl::Fin { State::CloseWait } else { State::Established } }
+        else if o.state == State::Established { if ctl == TcpControl::Fin { State::CloseWait } else { State::Established } }
+        else if o.state == State::FinWait1 {
+            if ctl == TcpControl::Fin { if aof { State::TimeWait } else { State::Closing } }
+            else if aof { State::FinWait2 } else { State::FinWait1 }
+        }
+        else if o.state == State::FinWait2 { if ctl == TcpControl::Fin { State::TimeWait } else { State::FinWait2 } }
+        else if o.state == State::Closing { if aof { State::TimeWait } else { State::Closing } }
+        else if o.state == State::LastAck { if aof { State::Closed } else { State::LastAck } }
+        else { o.state }
+    }
+
+    /// [N3] `process_update_state`'s effect when it accepts the segment.
+    pub closed spec fn us_post(&self, o: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool,
+        ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize) -> bool
+    {
+        let ctl = Self::eff_ctl(repr, ws, ss);
+        let aof = Self::ack_of_fin(o, repr, sent_syn, sent_fin);
+        let syn_in = ctl == TcpControl::Syn;
+        let fin_in = ctl == TcpControl::Fin;
+        &&& ack_len == (if aof { Self::acked(o, repr, sent_syn) - 1 } else { Self::acked(o, repr, sent_syn) })
+        &&& self.tx_buffer == o.tx_buffer && self.rx_buffer == o.rx_buffer && self.assembler == o.assembler
+        &&& self.remote_win_len == o.remote_win_len && self.gh.log == o.gh.log
+        &&& !syn_in ==> self.remote_win_scale == o.remote_win_scale
+        &&& self.rx_fin_received == (o.rx_fin_received || fin_in)
+        &&& self.remote_seq_no == (if syn_in { TcpSeqNumber(wrap32(repr.seq_number.0 + 1)) }
+                else if fin_in { TcpSeqNumber(wrap32(o.remote_seq_no.0 + 1)) } else { o.remote_seq_no })
+        &&& self.state == Self::next_state(o, repr, ctl, aof)
+        // the arms that accept: a SYN only in LISTEN and SYN-SENT, nothing else there; a FIN only
+        // before the peer's FIN; LAST-ACK only with something acknowledged
+        &&& (o.state == State::Listen || o.state == State::SynSent) == syn_in
+        &&& fin_in ==> (o.state == State::SynReceived || o.state == State::Established || o.state == State::FinWait1
+                || o.state == State::FinWait2)
+        &&& ctl != TcpControl::Rst && o.state != State::TimeWait && o.state != State::Closed
+        &&& o.state == State::LastAck && !aof ==> ack_len > 0
+        &&& if o.state == State::Listen {
+                &&& self.remote_last_seq == self.local_seq_no
+                &&& self.gh.iss@ == self.local_seq_no.0 && self.gh.irs@ == repr.seq_number.0
+                &&& !(self.timer is Close)
+            } else {
+                &&& self.local_seq_no == o.local_seq_no
+                &&& self.remote_last_seq == (if syn_in { TcpSeqNumber(wrap32(o.local_seq_no.0 + 1)) } else { o.remote_last_seq })
+                &&& self.gh.iss == o.gh.iss && self.gh.irs@ == (if syn_in { repr.seq_number.0 as int } else { o.gh.irs@ })
+                &&& self.timer == o.timer || (self.state == State::TimeWait && self.timer is Close)
+            }
+    }
+
+    /// [N3] `process_update_remote`'s effect: the peer's window, SND.UNA moved to the ACK (and SND.NXT
+    /// with it, when the ACK passed it), the acknowledged octets dequeued.
+    pub closed spec fn ur_post(&self, o: Socket<'a>, repr: TcpRepr, ack_len: usize) -> bool {
+        let scale: u8 = if repr.control == TcpControl::Syn { 0 } else {
+            match o.remote_win_scale { Some(sc) => sc, None => 0 } };
+        &&& self.remote_win_len == ((repr.window_len as usize) << (scale as usize))
+        &&& self.tx_buffer.spec_content() =~= o.tx_buffer.spec_content().skip(ack_len as int)
+        &&& self.tx_buffer.spec_len() == o.tx_buffer.spec_len() - ack_len
+        &&& self.local_seq_no == (match repr.ack_number { Some(a) => a, None => o.local_seq_no })
+        &&& self.remote_last_seq == (match repr.ack_number {
+                Some(a) => if wrap32(o.remote_last_seq.0 - a.0) < 0 { a } else { o.remote_last_seq },
+                None => o.remote_last_seq })
+        &&& (self.timer is Close) == (o.timer is Close)
+        &&& self.gh == o.gh
+    }
+
+    /// [N3] What `process_payload` writes at receive-buffer offset `j` (past the queue): the text at
+    /// `off`, else what was there.
+    pub closed spec fn written(o: Socket<'a>, payload: Seq<u8>, off: int, j: int) -> u8 {
+        if off <= j < off + payload.len() { payload[j - off] } else { o.rx_buffer.spec_free(j as nat) }
+    }
+
+    /// [N3] `process_payload`'s effect: the text written into the receive buffer's free part at `off`,
+    /// the contiguous front (`c` octets) moved into the queue and out of the reassembler; or nothing
+    /// (no text, or too many holes). A reply is an ACK of the new RCV.NXT.
+    pub closed spec fn pl_post(&self, o: Socket<'a>, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>) -> bool {
+        let c = self.rx_buffer.spec_len() - o.rx_buffer.spec_len();
+        &&& *self == (Socket { rx_buffer: self.rx_buffer, assembler: self.assembler, ack_delay_timer: self.ack_delay_timer,
+                remote_last_ack: self.remote_last_ack, remote_last_win: self.remote_last_win, ..o })
+        &&& self.rx_buffer.spec_capacity() == o.rx_buffer.spec_capacity()
+        &&& ({
+            ||| self.rx_buffer == o.rx_buffer && self.assembler == o.assembler && reply is None
+            ||| {
+                &&& payload.len() > 0 && 0 <= c
+                &&& self.assembler.spec_added(&o.assembler, c, off, payload.len() as int)
+                &&& !self.assembler.spec_has(0)
+                &&& self.assembler.spec_extent() + c == (if o.assembler.spec_extent() >= off + payload.len() {
+                        o.assembler.spec_extent() } else { off + payload.len() })
+                    || (self.assembler.spec_extent() == 0 && c == 0)
+                &&& self.rx_buffer.spec_content() =~= o.rx_buffer.spec_content()
+                        + Seq::new(c as nat, |j: int| Self::written(o, payload, off, j))
+                &&& forall|j: nat| j < self.rx_buffer.spec_capacity() - self.rx_buffer.spec_len()
+                        ==> #[trigger] self.rx_buffer.spec_free(j) == Self::written(o, payload, off, j + c)
+            }
+        })
+        &&& reply matches Some(p) ==> p.1.control == TcpControl::None && p.1.payload@.len() == 0
+                && p.1.ack_number == Some(TcpSeqNumber(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len())))
+        // the next expected text is always stored
+        &&& payload.len() > 0 && off == 0 ==> !(self.rx_buffer == o.rx_buffer && self.assembler == o.assembler)
+    }
+
+    /// [N3, failure-log #13, P1 = first-cut #3] The peer acknowledges only what was sent: an ACK
+    /// `process` could take (within the queued extent) is not past `max_sent`.
+    pub closed spec fn ng_ack(&self, repr: TcpRepr) -> bool {
+        repr.control != TcpControl::Rst ==> (repr.ack_number matches Some(a) ==>
+            (0 <= wrap32(a.0 - self.local_seq_no.0) <= self.tx_buffer.spec_len() + 2
+                ==> self.ep().una + wrap32(a.0 - self.local_seq_no.0) <= self.ep().max_sent))
+    }
+
+    /// [N3, failure-log #10] `process`'s side of #10: FIN-WAIT-1 is not reached with the SYN
+    /// unacknowledged. There an ACK of the SYN alone is read as the ACK of the FIN (`ack_of_fin`:
+    /// `tx_len + 1 == ack_len` with an empty buffer), so the socket moves to FIN-WAIT-2 and its FIN is
+    /// never sent.
+    pub closed spec fn ng_fw1_syn(&self) -> bool {
+        !(self.state == State::FinWait1 && self.ep().una == 0)
+    }
+
+    /// [N3, failure-log #14, P2 = first-cut #4] The peer sends no text past its FIN: after it, a
+    /// segment's text ends at or before RCV.NXT.
+    pub closed spec fn ng_after_fin(&self, repr: TcpRepr) -> bool {
+        let ws = wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len());
+        self.rx_fin_received && repr.payload@.len() > 0
+            ==> wrap32(wrap32(repr.seq_number.0 + repr.payload@.len()) - ws) <= 0
+    }
+
+    /// [N3, failure-log #15, P3 = TCP-09] A FIN in order (no hole before the segment) comes with text
+    /// that ends within the window, and the reassembler holds nothing past that text: the FIN is then
+    /// taken with all of its text, and RCV.NXT lands on it.
+    pub closed spec fn ng_fin_text(&self, repr: TcpRepr) -> bool {
+        let ws = wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len());
+        let we = match self.remote_last_ack { Some(a) => self.rwin_end(a), None => ws };
+        let se = wrap32(repr.seq_number.0 + repr.payload@.len());
+        repr.control == TcpControl::Fin && wrap32(ws - repr.seq_number.0) >= 0
+            && self.state != State::Listen && self.state != State::SynSent
+            ==> wrap32(we - se) >= 0 && self.assembler.spec_extent() <= wrap32(se - ws)
+    }
+
+    /// [N3] The endpoint at the end of a run.
+    pub open spec fn after(e: Endpoint, rs: Seq<Rec>) -> Endpoint {
+        if rs.len() == 0 { e } else { rs.last().post }
+    }
+
+    /// [N3] An accepted segment's SYN, ACK and window, from the endpoint on entry.
+    pub closed spec fn ack_recs(&self, repr: TcpRepr, ctl: TcpControl, t: nat) -> Seq<Rec> {
+        let seg = self.in_seg(repr);
+        let e0 = self.ep();
+        let e1 = if ctl == TcpControl::Syn { Endpoint { peer_syn: true, open: Open::Active, ..e0 } } else { e0 };
+        let rs1 = if ctl == TcpControl::Syn {
+            seq![Rec { step: Step::SynIn, now: t, recv: Some(seg), sent: None, post: e1 }] } else { Seq::empty() };
+        match seg.ack {
+            Some(a) => {
+                let x = Endpoint { una: a as nat, ..e1 };
+                let e2 = if a > e1.una { Endpoint { both_done_at: mark_done(x, t), ..x } } else { e1 };
+                let rs2 = if a > e1.una {
+                    rs1.push(Rec { step: Step::AckIn, now: t, recv: Some(seg), sent: None, post: e2 }) } else { rs1 };
+                let e3 = Endpoint { snd_edge: if a + seg.wnd > e2.snd_edge { (a + seg.wnd) as nat } else { e2.snd_edge }, ..e2 };
+                rs2.push(Rec { step: Step::WndIn, now: t, recv: Some(seg), sent: None, post: e3 })
+            },
+            None => rs1,
+        }
+    }
+
+    /// [N3] Every step of `ack_recs` is at time `t`.
+    proof fn lemma_ack_recs_now(&self, repr: TcpRepr, ctl: TcpControl, t: nat)
+        ensures self.ack_recs(repr, ctl, t).len() > 0 ==> self.ack_recs(repr, ctl, t).last().now == t,
+    {
+    }
+
+    /// [N3] `process_update_state` and `process_update_remote` leave the log alone.
+    proof fn lemma_us_ur_log(s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr, sent_syn: bool,
+        sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize)
+        requires s_us.us_post(s_cw, repr, sent_syn, sent_fin, ws, ss, ack_len), s_ur.ur_post(s_us, repr, ack_len),
+        ensures s_ur.gh.log == s_cw.gh.log,
+    {
+    }
+
+    /// [N3] `process`'s first three steps on an accepted segment (the SYN, the ACK and the window)
+    /// close `ack_recs`; after them the send side holds against the socket `update_remote` leaves.
+    /// [N3] The requires of `lemma_ack_phase`, bundled.
+    pub closed spec fn ap_pre(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
+        sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat) -> bool {
+        &&& (self.wf())
+        &&& (self.coupled())
+        &&& (self.log_now() <= t)
+        &&& (self.state != State::Closed)
+        &&& (sent_syn == (self.state == State::SynSent || self.state == State::SynReceived))
+        &&& (sent_fin == (self.state == State::FinWait1 || self.state == State::LastAck || self.state == State::Closing))
+        &&& (self.spec_ack_ok(&repr, sent_syn, sent_fin))
+        &&& (sent_syn && repr.control != TcpControl::Rst ==>
+                (repr.ack_number matches Some(a) ==> a.0 == wrap32(self.local_seq_no.0 + 1)))
+        &&& (self.state == State::Listen ==> repr.ack_number is None)
+        &&& (self.state != State::Listen && self.state != State::SynSent && repr.control != TcpControl::Rst
+                ==> repr.ack_number is Some)
+        &&& (ws == TcpSeqNumber(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len())))
+        &&& (ss == repr.seq_number)
+        &&& (s_cw == (Socket { local_rx_last_seq: s_cw.local_rx_last_seq, ..*self }))
+        &&& (s_us.us_post(s_cw, repr, sent_syn, sent_fin, ws, ss, ack_len))
+        &&& (s_ur.ur_post(s_us, repr, ack_len))
+        &&& (s_ur.state == s_us.state)
+        &&& (self.ng_ack(repr))
+        &&& (self.ng_fw1_syn())
+    }
+
+    /// [N3] The ensures of `lemma_ack_phase`, bundled.
+    pub closed spec fn ap_post(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
+        sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat) -> bool {
+            let rs = self.ack_recs(repr, Self::eff_ctl(repr, ws, ss), t);
+            let e3 = Self::after(self.ep(), rs);
+            &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
+            &&& s_ur.rel_send(e3)
+            &&& e3 == (Endpoint { peer_syn: e3.peer_syn, open: e3.open, una: e3.una, snd_edge: e3.snd_edge,
+                    both_done_at: e3.both_done_at, ..self.ep() })
+            &&& e3.open == Open::Active && e3.peer_syn
+            &&& s_us.state != State::Closed ==> (e3.una > fin_slot(e3)) == (s_us.state == State::FinWait2 || s_us.state == State::TimeWait)
+            &&& (e3.una == 0) == (s_us.state == State::SynReceived)
+            &&& self.ep().both_done_at is Some ==> e3.both_done_at is Some
+            &&& (s_us.state == State::Closed || (s_us.state == State::TimeWait && self.state == State::Closing))
+                    ==> e3.both_done_at is Some
+}
+
+    /// [N3] The ACK phase starts from a coupled socket.
+    proof fn lemma_ap_coupled(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
+        sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat)
+        requires self.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
+        ensures log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()),
+    {
+    }
+
+    proof fn lemma_ack_phase(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
+        sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat)
+        requires self.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
+        ensures self.ap_post(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
+    {
+        hide(Socket::ap_pre); hide(Socket::ap_post);
+        if self.state == State::Listen { self.lemma_ack_listen(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t); }
+        else if self.state == State::SynSent { self.lemma_ack_synsent(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t); }
+        else { self.lemma_ack_sync(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t); }
+    }
+
+    proof fn lemma_ack_listen(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
+        sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat)
+        requires self.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t), self.state == State::Listen,
+        ensures self.ap_post(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
+    {
+        let ctl = Self::eff_ctl(repr, ws, ss);
+        let rs = self.ack_recs(repr, ctl, t);
+        let e0 = self.ep();
+        let seg = self.in_seg(repr);
+        let lsn = self.local_seq_no.0;
+        let d0 = wrap32(self.remote_last_seq.0 - lsn);
+        reveal_with_fuel(chain_ok, 4);
+        self.tx_buffer.lemma_len_bound();
+        let e3 = Self::after(e0, rs);
+            assert(ctl == TcpControl::Syn && repr.ack_number is None);
+            assert(rs.len() == 1 && rs.drop_first().len() == 0);
+            crate::protocol::Tcp::view::lemma_wrapm_id(s_ur.local_seq_no.0 as int);
+            assert(self.tx_buffer.spec_content().len() == 0);
+            assert(unacked(e3) =~= Seq::<u8>::empty());
+    }
+
+    proof fn lemma_ack_synsent(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
+        sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat)
+        requires self.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t), self.state == State::SynSent,
+        ensures self.ap_post(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
+    {
+        let ctl = Self::eff_ctl(repr, ws, ss);
+        let rs = self.ack_recs(repr, ctl, t);
+        let e0 = self.ep();
+        let seg = self.in_seg(repr);
+        let lsn = self.local_seq_no.0;
+        let d0 = wrap32(self.remote_last_seq.0 - lsn);
+        reveal_with_fuel(chain_ok, 4);
+        self.tx_buffer.lemma_len_bound();
+        let e3 = Self::after(e0, rs);
+            assert(ctl == TcpControl::Syn);
+            lemma_wrapm_add(self.gh.iss@, 1);
+            crate::protocol::Tcp::view::lemma_wrapm_id(lsn as int);
+            assert(self.tx_buffer.spec_content().len() == 0);
+            if let Some(a) = repr.ack_number {
+                assert(seg.ack == Some(1int));
+                assert(rs.len() == 3);
+                assert(rs.drop_first().drop_first().drop_first().len() == 0);
+                assert(unacked(e3) =~= Seq::<u8>::empty());
+            } else {
+                assert(rs.len() == 1 && rs.drop_first().len() == 0);
+                assert(unacked(e3) =~= Seq::<u8>::empty());
+            }
+    }
+
+    proof fn lemma_ack_sync(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
+        sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat)
+        requires self.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t), self.state != State::Listen, self.state != State::SynSent,
+        ensures self.ap_post(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
+    {
+        let ctl = Self::eff_ctl(repr, ws, ss);
+        let rs = self.ack_recs(repr, ctl, t);
+        let e0 = self.ep();
+        let seg = self.in_seg(repr);
+        let lsn = self.local_seq_no.0;
+        let d0 = wrap32(self.remote_last_seq.0 - lsn);
+        reveal_with_fuel(chain_ok, 4);
+        self.tx_buffer.lemma_len_bound();
+        let e3 = Self::after(e0, rs);
+            let a = repr.ack_number.unwrap();
+            let k = wrap32(a.0 - lsn);
+            assert(0 <= k);
+            assert(seg.ack == Some(e0.una + k));
+            let big_a = e0.una + k;
+            assert(big_a <= e0.max_sent);
+            // SND.UNA lands on the ACK
+            lemma_wrapm_add(self.gh.iss@ + e0.una, k as int);
+            lemma_wrap32_to(lsn, a.0);
+            assert(s_ur.local_seq_no.0 == wrapm(s_ur.gh.iss@ + big_a));
+            if k > 0 {
+                assert(rs.len() == 2 && rs.drop_first().len() == 1 && rs.drop_first().drop_first().len() == 0);
+            } else {
+                assert(rs.len() == 1 && rs.drop_first().len() == 0);
+            }
+            let txl0 = self.tx_buffer.spec_len() as int;
+            let aof = Self::ack_of_fin(s_cw, repr, sent_syn, sent_fin);
+            if sent_syn {
+                // SYN-RECEIVED: the ACK of the SYN
+                assert(e0.una == 0 && e0.out.len() == 0 && txl0 == 0);
+                assert(k == 1 && ack_len == 0);
+                assert(unacked(e3) =~= Seq::<u8>::empty());
+                assert(s_ur.tx_buffer.spec_content() =~= Seq::<u8>::empty());
+            } else {
+                assert(e0.una >= 1);
+                if self.state == State::FinWait2 {
+                    assert(e0.una == fin_slot(e0) + 1);
+                    assert(k == 0 && ack_len == 0);
+                    assert(unacked(e0) =~= Seq::<u8>::empty());
+                } else {
+                    assert(e0.una <= fin_slot(e0));
+                    assert(txl0 == e0.out.len() - (e0.una - 1));
+                    assert(aof == (big_a == e0.out.len() + 2));
+                    if aof {
+                        assert(ack_len == txl0);
+                    } else {
+                        assert(ack_len == k);
+                    }
+                }
+                assert(s_ur.tx_buffer.spec_content() =~= unacked(e3));
+            }
+            // SND.NXT
+            let r = self.remote_last_seq.0;
+            if wrap32(r - a.0) >= 0 {
+                lemma_sub_chain(r, lsn, a.0);
+                assert(wrap32(s_ur.remote_last_seq.0 - s_ur.local_seq_no.0) == d0 - k);
+            } else {
+                assert(wrap32(s_ur.remote_last_seq.0 - s_ur.local_seq_no.0) == 0);
+            }
+            assert(chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs));
+            assert(s_ur.local_seq_no.0 == wrapm(s_ur.gh.iss@ + e3.una));
+            assert(e3.una + wrap32(s_ur.remote_last_seq.0 - s_ur.local_seq_no.0) <= e3.max_sent);
+            assert(e3.una >= 1 && s_ur.remote_win_len > 0 ==> e3.una + s_ur.remote_win_len <= e3.snd_edge);
+            assert(s_ur.rel_send(e3));
+            assert(e3.open == Open::Active && e3.peer_syn);
+            assert(s_us.state != State::Closed ==> (e3.una > fin_slot(e3)) == (s_us.state == State::FinWait2 || s_us.state == State::TimeWait));
+            assert((e3.una == 0) == (s_us.state == State::SynReceived));
+            assert((s_us.state == State::Closed || (s_us.state == State::TimeWait && self.state == State::Closing))
+                    ==> e3.both_done_at is Some);
+    }
+
+    /// [N3] `out_seg` from a given endpoint (the reply `process` returns, after the segment's steps).
+    pub closed spec fn out_seg_e(&self, e: Endpoint, repr: TcpRepr) -> Segment {
+        Segment {
+            syn: repr.control == TcpControl::Syn,
+            fin: repr.control == TcpControl::Fin,
+            rst: repr.control == TcpControl::Rst,
+            seq: e.una + wrap32(repr.seq_number.0 - self.local_seq_no.0),
+            ack: match repr.ack_number {
+                Some(a) => Some(rcv_point(e) + wrap32(a.0 - wrapm(self.gh.irs@ + rcv_point(e)))),
+                None => None,
+            },
+            wnd: repr.window_len as nat,
+            payload: repr.payload@,
+        }
+    }
+
+    /// [N3] `emit_rec` from a given endpoint.
+    pub open spec fn emit_rec_e(s: Endpoint, seg: Segment, now: nat) -> Rec {
+        let s1 = if seg.rst || seg_len(seg) == 0 || seg_end(seg) <= s.max_sent { s } else {
+            Endpoint { max_sent: seg_end(seg) as nat, ..s }
+        };
+        Rec { step: Step::Emit, now, recv: None, sent: Some(seg),
+            post: Endpoint { both_done_at: if s.both_done_at.is_some() { Some(now) } else { None }, ..s1 } }
+    }
+
+    /// [N3] An accepted segment's text, its FIN, the end of LAST-ACK and the reply, from the endpoint
+    /// `e3` the ACK phase left. `self` is the socket on entry (the segment's view), `s_ur` the socket
+    /// before the text, `s_pl` after it.
+    pub closed spec fn data_recs(&self, e3: Endpoint, s_ur: Socket<'a>, s_pl: Socket<'a>, repr: TcpRepr,
+        fin_in: bool, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat) -> Seq<Rec>
+    {
+        let seg = self.in_seg(repr);
+        let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+        let c = s_pl.rx_buffer.spec_len() - s_ur.rx_buffer.spec_len();
+        let lo = (e3.rcv_nxt + off) as nat;
+        let hi = (lo + payload.len()) as nat;
+        let nxt = (e3.rcv_nxt + c) as nat;
+        let closing = s_pl.state == State::Closed;
+        let e6 = dr_e6(dr_e5(dr_e4(e3, seg, stored, lo, hi, nxt), fin_in, t), closing);
+        let out = match reply { Some(p) => Some(s_pl.out_seg_e(e6, p.1)), None => None };
+        data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t)
+    }
+
+    /// [N3] Where `data_recs` ends.
+    pub closed spec fn data_ef(&self, e3: Endpoint, s_ur: Socket<'a>, s_pl: Socket<'a>, repr: TcpRepr,
+        fin_in: bool, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat) -> Endpoint
+    {
+        let seg = self.in_seg(repr);
+        let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+        let c = s_pl.rx_buffer.spec_len() - s_ur.rx_buffer.spec_len();
+        let lo = (e3.rcv_nxt + off) as nat;
+        let hi = (lo + payload.len()) as nat;
+        let nxt = (e3.rcv_nxt + c) as nat;
+        let closing = s_pl.state == State::Closed;
+        let e6 = dr_e6(dr_e5(dr_e4(e3, seg, stored, lo, hi, nxt), fin_in, t), closing);
+        let out = match reply { Some(p) => Some(s_pl.out_seg_e(e6, p.1)), None => None };
+        dr_e7(e6, out, t)
+    }
+
+    /// [N3] The text: from `self` (the socket on entry, synchronized) and `e3` (its endpoint after
+    /// the ACK phase, the receive side untouched), `s_pl` after `process_payload` holds the receive
+    /// side against `e4`, the endpoint after the spec's `DataIn` (when anything was stored).
+    proof fn lemma_text_phase(&self, e3: Endpoint, s_ur: Socket<'a>, s_pl: Socket<'a>, repr: TcpRepr,
+        ws: TcpSeqNumber, ss: TcpSeqNumber, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat)
+        requires
+            self.wf(), self.coupled(), self.state != State::Closed, self.state != State::Listen,
+            self.state != State::SynSent, repr.control != TcpControl::Syn, repr.control != TcpControl::Rst,
+            e3.rcvd == self.ep().rcvd && e3.rcv_nxt == self.ep().rcv_nxt && e3.consumed == self.ep().consumed
+                && e3.peer_fin == self.ep().peer_fin && e3.open == Open::Active && e3.peer_syn,
+            s_ur.rx_buffer == self.rx_buffer && s_ur.assembler == self.assembler && s_ur.gh.irs == self.gh.irs,
+            s_pl.pl_post(s_ur, payload, off, reply), s_pl.wf(),
+            ws == TcpSeqNumber(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len())), ss == repr.seq_number,
+            0 <= off, payload.len() > 0 ==> off <= 0x4000_0000, repr.payload@.len() <= 0xFFFF,
+            payload.len() > 0 ==> {
+                let os = if wrap32(ws.0 - ss.0) > 0 { ws } else { ss };
+                &&& off == wrap32(os.0 - ws.0)
+                &&& 0 <= wrap32(os.0 - ss.0)
+                &&& wrap32(os.0 - ss.0) + payload.len() <= repr.payload@.len()
+                &&& payload =~= repr.payload@.subrange(wrap32(os.0 - ss.0) as int, wrap32(os.0 - ss.0) + payload.len())
+            },
+            self.ng_after_fin(repr), // #14
+        ensures ({
+            let e0 = self.ep();
+            let seg = self.in_seg(repr);
+            let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+            let c = s_pl.rx_buffer.spec_len() - s_ur.rx_buffer.spec_len();
+            let lo = (e3.rcv_nxt + off) as nat;
+            let hi = (lo + payload.len()) as nat;
+            let nxt = (e3.rcv_nxt + c) as nat;
+            let e4 = Endpoint { rcvd: store(e3.rcvd, seg.payload, data_start(seg), lo, hi), rcv_nxt: nxt, ..e3 };
+            let e4b = if stored { e4 } else { e3 };
+            &&& stored ==> endpoint_step(tcp_cfg(), t, e3, e4, Some(seg), None, Step::DataIn { lo, hi, nxt })
+            &&& e4b.rcv_nxt == e4b.consumed + s_pl.rx_buffer.spec_len()
+            &&& s_pl.rx_buffer.spec_content() =~= range(e4b.rcvd, e4b.consumed, s_pl.rx_buffer.spec_len())
+            &&& forall|k: nat| #[trigger] s_pl.assembler.spec_has(k as int) ==> e4b.rcvd.contains_key(e4b.rcv_nxt + k)
+                    && s_pl.rx_buffer.spec_free(k) == e4b.rcvd[e4b.rcv_nxt + k]
+            &&& seg.seq == rcv_point(e0) + wrap32(ss.0 - ws.0) && seg.payload == repr.payload@
+            &&& ws.0 == wrapm(self.gh.irs@ + rcv_point(e0))
+            &&& payload.len() > 0 ==> e0.peer_fin is None
+            &&& e0.peer_fin is Some ==> !stored
+        }),
+    {
+        let e0 = self.ep();
+        let seg = self.in_seg(repr);
+        let fin0: int = if e0.peer_fin.is_some() { 1 } else { 0 };
+        let len0 = self.rx_buffer.spec_len() as int;
+        self.rx_buffer.lemma_len_bound();
+        lemma_wrapm_add(self.gh.irs@ + 1 + e0.consumed + fin0, len0);
+        assert(ws.0 == wrapm(self.gh.irs@ + rcv_point(e0)));
+        let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+        let o = s_ur;
+        let len = payload.len() as int;
+        let big_l = repr.payload@.len() as int;
+        let delta = wrap32(ss.0 - ws.0);
+        let os = if wrap32(ws.0 - ss.0) > 0 { ws } else { ss };
+        let k = wrap32(os.0 - ss.0) as int;
+        if payload.len() > 0 {
+            // where the text taken starts in the segment (`k`) and past RCV.NXT (`off`)
+            if wrap32(ws.0 - ss.0) > 0 { assert(off == 0 && delta == -k); } else { assert(k == 0 && off == delta); }
+            assert(off - delta == k);
+            // #14: no text past the peer's FIN, so none is taken after it
+            if self.rx_fin_received {
+                lemma_wrap32_plus(ss.0, ws.0, big_l);
+                assert(false);
+            }
+        }
+        assert(e0.peer_fin is Some ==> !stored);
+        if stored {
+            let c = s_pl.rx_buffer.spec_len() - s_ur.rx_buffer.spec_len();
+            assert(payload.len() > 0 && 0 <= c);
+            assert(e0.peer_fin is None && rcv_point(e0) == 1 + e0.rcv_nxt);
+            let lo = (e3.rcv_nxt + off) as nat;
+            let hi = (lo + len) as nat;
+            let nxt = (e3.rcv_nxt + c) as nat;
+            let d0 = data_start(seg);
+            assert(d0 == e0.rcv_nxt + delta);
+            let rcvd2 = store(e3.rcvd, seg.payload, d0, lo, hi);
+            crate::protocol::Tcp::robust::lemma_store(e3.rcvd, seg.payload, d0, lo, hi);
+            assert(d0 <= lo && hi <= data_end(seg));
+            // the bytes stored are the text taken
+            assert forall|j: int| off <= j < off + len implies #[trigger] rcvd2[(e0.rcv_nxt + j) as nat] == payload[j - off]
+                && rcvd2.contains_key((e0.rcv_nxt + j) as nat) by {
+                let q = (e0.rcv_nxt + j) as nat;
+                assert(lo <= q < hi);
+                crate::protocol::Tcp::robust::lemma_store(e3.rcvd, seg.payload, d0, lo, hi);
+                assert(rcvd2.contains_key(q));
+                assert(rcvd2[q] == seg.payload[q - d0]);
+                assert(q - d0 == k + (j - off));
+                assert(payload[j - off] == repr.payload@.subrange(k, k + len)[j - off]);
+            }
+            // what lies past RCV.NXT, up to the new RCV.NXT and in the reassembler
+            assert forall|j: int| 0 <= j && !(off <= j < off + len) && #[trigger] o.assembler.spec_has(j) implies
+                rcvd2.contains_key((e0.rcv_nxt + j) as nat) && rcvd2[(e0.rcv_nxt + j) as nat] == o.rx_buffer.spec_free(j as nat) by {
+                assert(self.assembler.spec_has(j as nat as int));
+            }
+            assert forall|q: nat| e3.rcv_nxt <= q < nxt implies #[trigger] rcvd2.contains_key(q) by {
+                let j = q - e0.rcv_nxt;
+                assert(o.assembler.spec_has(j) || (off <= j < off + len));
+            }
+            assert(endpoint_step(tcp_cfg(), t, e3, Endpoint { rcvd: rcvd2, rcv_nxt: nxt, ..e3 }, Some(seg), None,
+                Step::DataIn { lo, hi, nxt }));
+            let len0 = self.rx_buffer.spec_len() as int;
+            assert forall|i: int| 0 <= i < len0 + c implies #[trigger] s_pl.rx_buffer.spec_content()[i]
+                == range(rcvd2, e0.consumed, (len0 + c) as nat)[i] by {
+                let q = (e0.consumed + i) as nat;
+                if i >= len0 {
+                    let j = i - len0;
+                    assert(q == (e0.rcv_nxt + j) as nat);
+                    assert(o.assembler.spec_has(j) || (off <= j < off + len));
+                    assert(s_pl.rx_buffer.spec_content()[i] == Self::written(o, payload, off, j));
+                } else {
+                    assert(q < e0.rcv_nxt && !(lo <= q < hi));
+                    assert(e3.rcvd.contains_key(q));
+                    assert(rcvd2.contains_key(q));
+                    assert(rcvd2[q] == e3.rcvd[q]);
+                    assert(s_pl.rx_buffer.spec_content()[i] == o.rx_buffer.spec_content()[i]);
+                    assert(o.rx_buffer.spec_content()[i] == range(e0.rcvd, e0.consumed, len0 as nat)[i]);
+                }
+            }
+            assert(s_pl.rx_buffer.spec_content() =~= range(rcvd2, e0.consumed, (len0 + c) as nat));
+            assert forall|q: nat| #[trigger] s_pl.assembler.spec_has(q as int) implies rcvd2.contains_key(nxt + q)
+                && s_pl.rx_buffer.spec_free(q) == rcvd2[nxt + q] by {
+                let j = q + c;
+                assert(o.assembler.spec_has(j) || (off <= j < off + len));
+                assert(nxt + q == (e0.rcv_nxt + j) as nat);
+                s_pl.assembler.lemma_has_below_extent(q as int);
+                assert(q < s_pl.rx_buffer.spec_capacity() - s_pl.rx_buffer.spec_len());
+                assert(s_pl.rx_buffer.spec_free(q) == Self::written(o, payload, off, j));
+            }
+        }
+    }
+
+    /// [N3] `process`'s text, FIN, end of LAST-ACK and reply close `data_recs` from the endpoint the
+    /// ACK phase left; the coupling holds after them (`log` is the log they end).
+    /// [N3] What the data phase starts from (the requires of `lemma_data_phase`, bundled).
+    pub closed spec fn dp_pre(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
+        s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>) -> bool {
+        &&& (self.wf())
+        &&& (self.coupled())
+        &&& (self.state != State::Closed)
+        &&& (sent_syn == (self.state == State::SynSent || self.state == State::SynReceived))
+        &&& (sent_fin == (self.state == State::FinWait1 || self.state == State::LastAck || self.state == State::Closing))
+        &&& (s_cw == (Socket { local_rx_last_seq: s_cw.local_rx_last_seq, ..*self }))
+        &&& (s_us.us_post(s_cw, repr, sent_syn, sent_fin, ws, ss, ack_len))
+        &&& (s_ur.ur_post(s_us, repr, ack_len))
+        &&& (s_ur.state == s_us.state)
+        &&& (s_ur.rx_buffer == s_us.rx_buffer)
+        &&& (s_ur.assembler == s_us.assembler)
+        &&& (s_ur.remote_seq_no == s_us.remote_seq_no)
+        &&& (s_ur.rx_fin_received == s_us.rx_fin_received)
+        &&& (s_pl.pl_post(s_ur, payload, off, reply))
+        &&& (s_pl.wf())
+        &&& (s_ur.rel_send(e3))
+        &&& (e3 == (Endpoint { peer_syn: e3.peer_syn, open: e3.open, una: e3.una, snd_edge: e3.snd_edge,
+                both_done_at: e3.both_done_at, ..self.ep() }))
+        &&& (e3.open == Open::Active && e3.peer_syn)
+        &&& (s_us.state != State::Closed ==> (e3.una > fin_slot(e3)) == (s_us.state == State::FinWait2 || s_us.state == State::TimeWait))
+        &&& ((e3.una == 0) == (s_us.state == State::SynReceived))
+        &&& (self.ep().both_done_at is Some ==> e3.both_done_at is Some)
+        &&& ((s_us.state == State::Closed || (s_us.state == State::TimeWait && self.state == State::Closing))
+                ==> e3.both_done_at is Some)
+        &&& (ws == TcpSeqNumber(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len())))
+        &&& (ss == repr.seq_number)
+        &&& (0 <= off)
+        &&& (payload.len() > 0 ==> off <= 0x4000_0000)
+        &&& (repr.payload@.len() <= 0xFFFF)
+        &&& (self.state != State::Listen && self.state != State::SynSent ==> {
+                let we = match self.remote_last_ack { Some(a) => self.rwin_end(a), None => ws.0 };
+                let se = wrap32(ss.0 + repr.payload@.len());
+                let os = if wrap32(ws.0 - ss.0) > 0 { ws } else { ss };
+                let oe = if wrap32(we - se) < 0 { we } else { se };
+                payload.len() == wrap32(oe - ss.0) - wrap32(os.0 - ss.0)
+            })
+        &&& (payload.len() > 0 ==> {
+                let os = if wrap32(ws.0 - ss.0) > 0 { ws } else { ss };
+                &&& self.state != State::Listen && self.state != State::SynSent
+                &&& off == wrap32(os.0 - ws.0)
+                &&& 0 <= wrap32(os.0 - ss.0)
+                &&& wrap32(os.0 - ss.0) + payload.len() <= repr.payload@.len()
+                &&& payload =~= repr.payload@.subrange(wrap32(os.0 - ss.0) as int, wrap32(os.0 - ss.0) + payload.len())
+            })
+        &&& (self.ng_after_fin(repr))
+        &&& (self.ng_fin_text(repr))
+        &&& (replay(log) == run_end(e3, self.data_recs(e3, s_ur, s_pl, repr,
+                Self::eff_ctl(repr, ws, ss) == TcpControl::Fin, payload, off, reply, t)))
+    }
+
+    pub closed spec fn dp_post(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
+        s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>) -> bool {
+        let rs = self.data_recs(e3, s_ur, s_pl, repr, Self::eff_ctl(repr, ws, ss) == TcpControl::Fin, payload, off, reply, t);
+        &&& chain_ok(tcp_cfg(), e3, t, rs)
+        &&& (Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl }).rel()
+        &&& s_pl.gh.log == self.gh.log
+    }
+
+    /// [N3] `process`'s text, FIN, end of LAST-ACK and reply close `data_recs` from the endpoint the
+    /// ACK phase left; the coupling holds after them (`log` is the log they end).
+    proof fn lemma_data_phase(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
+        s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>)
+        requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log),
+        ensures self.dp_post(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log),
+    {
+        hide(Socket::dp_pre); hide(Socket::dp_post);
+        if self.state == State::Listen || self.state == State::SynSent {
+            self.lemma_data_syn(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log);
+        } else {
+            self.lemma_data_sync(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log);
+        }
+    }
+
+    /// [N3] The data phase after a SYN in LISTEN or SYN-SENT: nothing to close.
+    proof fn lemma_data_syn(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
+        s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>)
+        requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log), self.state == State::Listen || self.state == State::SynSent,
+        ensures self.dp_post(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log),
+    {
+        let fin_in = Self::eff_ctl(repr, ws, ss) == TcpControl::Fin;
+        let rs = self.data_recs(e3, s_ur, s_pl, repr, fin_in, payload, off, reply, t);
+        let e0 = self.ep();
+        let seg = self.in_seg(repr);
+        let post = Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl };
+        let ef = run_end(e3, rs);
+        reveal_with_fuel(chain_ok, 5);
+        self.rx_buffer.lemma_len_bound();
+        s_pl.rx_buffer.lemma_len_bound();
+        let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+            assert(payload.len() == 0 && !stored && !fin_in && reply is None);
+            assert(rs.len() == 0);
+            assert(ef == e3);
+            // the receive side starts at the peer's ISN
+            assert(e0.rcv_nxt == 0 && e0.consumed == 0 && e0.peer_fin is None);
+            assert(self.rx_buffer.spec_len() == 0 && self.assembler.spec_extent() == 0);
+            lemma_wrapm_add(repr.seq_number.0 as int, 1);
+            crate::protocol::Tcp::view::lemma_wrapm_id(repr.seq_number.0 as int);
+            assert(post.remote_seq_no.0 == wrapm(post.gh.irs@ + 1 + ef.consumed + 0));
+            assert(post.rx_buffer.spec_content() =~= range(ef.rcvd, ef.consumed, 0));
+            assert forall|k: nat| #[trigger] post.assembler.spec_has(k as int) implies false by {
+                post.assembler.lemma_has_below_extent(k as int);
+            }
+            assert(post.rel_recv(ef));
+            assert(post.rel_send(ef));
+            assert(post.rel_conn(ef));
+    }
+
+    /// [N3] The data phase in a synchronized state.
+    proof fn lemma_data_sync(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
+        s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>)
+        requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log), self.state != State::Listen, self.state != State::SynSent,
+        ensures self.dp_post(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log),
+    {
+        let fin_in = Self::eff_ctl(repr, ws, ss) == TcpControl::Fin;
+        let e0 = self.ep();
+        let seg = self.in_seg(repr);
+        let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+        let c = s_pl.rx_buffer.spec_len() - s_ur.rx_buffer.spec_len();
+        let lo = (e3.rcv_nxt + off) as nat;
+        let hi = (lo + payload.len()) as nat;
+        let nxt = (e3.rcv_nxt + c) as nat;
+        let closing = s_pl.state == State::Closed;
+        let e4 = dr_e4(e3, seg, stored, lo, hi, nxt);
+        let e5 = dr_e5(e4, fin_in, t);
+        let e6 = dr_e6(e5, closing);
+        let out = match reply { Some(p) => Some(s_pl.out_seg_e(e6, p.1)), None => None };
+        self.rx_buffer.lemma_len_bound();
+        s_pl.rx_buffer.lemma_len_bound();
+        self.lemma_text_phase(e3, s_ur, s_pl, repr, ws, ss, payload, off, reply, t);
+        if fin_in {
+            self.lemma_fin_phase(s_ur, s_pl, repr, ws, ss, payload, off, reply);
+            assert(endpoint_step(tcp_cfg(), t, e4, e5, Some(seg), None, Step::FinIn));
+        }
+        if closing {
+            // LAST-ACK, its FIN acknowledged: the passive side's end (no TIME-WAIT)
+            assert(self.state == State::LastAck && !fin_in && e0.passive);
+            assert(endpoint_step(tcp_cfg(), t, e5, e6, None, None, Step::Finish));
+        }
+        if let Some(p) = reply {
+            assert(payload.len() > 0 && e0.peer_fin is None && !closing);
+            // the reply acknowledges RCV.NXT
+            let fin_f: int = if fin_in { 1 } else { 0 };
+            let x = self.gh.irs@ + 1 + e0.consumed;
+            if fin_in { lemma_wrapm_add(x, 1); }
+            assert(s_pl.remote_seq_no.0 == wrapm(x + fin_f));
+            lemma_wrapm_add(x + fin_f, s_pl.rx_buffer.spec_len() as int);
+            assert(x + fin_f + s_pl.rx_buffer.spec_len() == s_pl.gh.irs@ + rcv_point(e6));
+            assert(emit_ok(e6, s_pl.out_seg_e(e6, p.1)));
+        }
+        lemma_data_chain(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t);
+        assert(replay(log) == self.data_ef(e3, s_ur, s_pl, repr, fin_in, payload, off, reply, t));
+        self.lemma_data_rel(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log);
+    }
+
+    /// [N3] After the data phase in a synchronized state the coupling holds.
+    proof fn lemma_data_rel(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
+        s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>)
+        requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log), self.state != State::Listen, self.state != State::SynSent,
+            replay(log) == self.data_ef(e3, s_ur, s_pl, repr, Self::eff_ctl(repr, ws, ss) == TcpControl::Fin, payload, off, reply, t),
+        ensures (Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl }).rel(),
+    {
+        let fin_in = Self::eff_ctl(repr, ws, ss) == TcpControl::Fin;
+        let e0 = self.ep();
+        let seg = self.in_seg(repr);
+        let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+        let c = s_pl.rx_buffer.spec_len() - s_ur.rx_buffer.spec_len();
+        let lo = (e3.rcv_nxt + off) as nat;
+        let hi = (lo + payload.len()) as nat;
+        let nxt = (e3.rcv_nxt + c) as nat;
+        let closing = s_pl.state == State::Closed;
+        let e4 = dr_e4(e3, seg, stored, lo, hi, nxt);
+        let e5 = dr_e5(e4, fin_in, t);
+        let e6 = dr_e6(e5, closing);
+        let post = Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl };
+        let ef = post.ep();
+        self.lemma_text_phase(e3, s_ur, s_pl, repr, ws, ss, payload, off, reply, t);
+        if fin_in { self.lemma_fin_phase(s_ur, s_pl, repr, ws, ss, payload, off, reply); }
+        // the endpoint at the end: e6, and a reply's emission only moves `both_done_at`
+        assert(ef.rcvd == e6.rcvd && ef.rcv_nxt == e6.rcv_nxt && ef.consumed == e6.consumed && ef.peer_fin == e6.peer_fin
+            && ef.una == e6.una && ef.max_sent == e6.max_sent && ef.out == e6.out && ef.snd_edge == e6.snd_edge
+            && ef.fin_queued == e6.fin_queued && ef.passive == e6.passive && ef.open == e6.open && ef.peer_syn == e6.peer_syn
+            && (e6.both_done_at is Some ==> ef.both_done_at is Some));
+        // the socket's fields
+        assert(post.state == s_us.state && post.rx_fin_received == s_us.rx_fin_received
+            && post.remote_seq_no == s_us.remote_seq_no && post.gh.irs == self.gh.irs);
+        assert(post.state != State::Listen && post.state != State::SynSent && post.state != State::SynReceived);
+        assert(closing == (post.state == State::Closed));
+        // the receive side
+        let fin_f: int = if ef.peer_fin is Some { 1 } else { 0 };
+        if post.state != State::Closed {
+            let x = self.gh.irs@ + 1 + e0.consumed;
+            if fin_in { lemma_wrapm_add(x, 1); }
+            assert(post.remote_seq_no.0 == wrapm(self.gh.irs@ + 1 + ef.consumed + fin_f));
+        }
+        assert(post.rel_recv(ef));
+        if !closing {
+            assert(post.rel_send(ef));
+            assert(post.rel_conn(ef));
+        }
+    }
+
+    /// [N3, #15] An in-order FIN is taken with all of its text: RCV.NXT after the text is where the FIN
+    /// sits.
+    proof fn lemma_fin_phase(&self, s_ur: Socket<'a>, s_pl: Socket<'a>, repr: TcpRepr, ws: TcpSeqNumber,
+        ss: TcpSeqNumber, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>)
+        requires
+            self.wf(), self.coupled(), self.state != State::Closed, self.state != State::Listen,
+            self.state != State::SynSent, repr.control == TcpControl::Fin, wrap32(ws.0 - ss.0) >= 0,
+            s_ur.rx_buffer == self.rx_buffer && s_ur.assembler == self.assembler,
+            s_pl.pl_post(s_ur, payload, off, reply), s_pl.wf(), self.rx_fin_received == false,
+            ws == TcpSeqNumber(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len())), ss == repr.seq_number,
+            0 <= off, payload.len() > 0 ==> off <= 0x4000_0000, repr.payload@.len() <= 0xFFFF,
+            ({
+                let we = match self.remote_last_ack { Some(a) => self.rwin_end(a), None => ws.0 };
+                let se = wrap32(ss.0 + repr.payload@.len());
+                let os = if wrap32(ws.0 - ss.0) > 0 { ws } else { ss };
+                let oe = if wrap32(we - se) < 0 { we } else { se };
+                payload.len() == wrap32(oe - ss.0) - wrap32(os.0 - ss.0)
+            }),
+            payload.len() > 0 ==> off == wrap32((if wrap32(ws.0 - ss.0) > 0 { ws } else { ss }).0 - ws.0),
+            self.ng_fin_text(repr), // #15
+        ensures ({
+            let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+            let c = s_pl.rx_buffer.spec_len() - s_ur.rx_buffer.spec_len();
+            &&& self.ep().peer_fin is None
+            &&& data_end(self.in_seg(repr)) == self.ep().rcv_nxt + (if stored { c } else { 0 })
+        }),
+    {
+        let e0 = self.ep();
+        let seg = self.in_seg(repr);
+        let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+        let c = s_pl.rx_buffer.spec_len() - s_ur.rx_buffer.spec_len();
+        let big_l = repr.payload@.len() as int;
+        let delta = wrap32(ss.0 - ws.0);
+        self.rx_buffer.lemma_len_bound();
+        assert(e0.peer_fin is None);
+        lemma_wrapm_add(self.gh.irs@ + 1 + e0.consumed, self.rx_buffer.spec_len() as int);
+        assert(ws.0 == wrapm(self.gh.irs@ + rcv_point(e0)));
+        lemma_wrap32_plus(ss.0, ws.0, big_l);
+        lemma_wrap32_add_sub(ss.0 as int, big_l);
+        assert(delta + big_l >= 0);
+        assert(data_end(seg) == e0.rcv_nxt + delta + big_l);
+        if delta + big_l > 0 {
+            assert(payload.len() == delta + big_l && off == 0);
+            assert(stored && c >= payload.len()) by {
+                assert(!s_pl.assembler.spec_has(0));
+                assert(s_pl.assembler.spec_has(0) == (s_ur.assembler.spec_has(c) || (0 <= c < payload.len())));
+            }
+            s_pl.assembler.lemma_extent_nonneg();
+            assert(s_ur.assembler.spec_extent() <= payload.len());
+            assert(c == payload.len());
+        } else {
+            assert(payload.len() == 0 && !stored);
+        }
+    }
+
+    /// [N3] The steps of an accepted segment: its SYN, ACK and window, then its text, FIN, the end of
+    /// LAST-ACK and the reply.
+    pub closed spec fn main_recs(&self, s_ur: Socket<'a>, s_pl: Socket<'a>, repr: TcpRepr, ws: TcpSeqNumber,
+        ss: TcpSeqNumber, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat) -> Seq<Rec>
+    {
+        let rsa = self.ack_recs(repr, Self::eff_ctl(repr, ws, ss), t);
+        rsa + self.data_recs(run_end(self.ep(), rsa), s_ur, s_pl, repr, Self::eff_ctl(repr, ws, ss) == TcpControl::Fin,
+            payload, off, reply, t)
+    }
+
+    /// [N3] `process`'s main path closes `main_recs`, and the coupling holds after it.
+    proof fn lemma_main(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, s_pl: Socket<'a>, repr: TcpRepr,
+        sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, payload: Seq<u8>, off: int,
+        reply: Option<(IpRepr, TcpRepr)>, t: nat)
+        requires
+            self.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
+            s_ur.state == s_us.state, s_ur.rx_buffer == s_us.rx_buffer, s_ur.assembler == s_us.assembler,
+            s_ur.remote_seq_no == s_us.remote_seq_no, s_ur.rx_fin_received == s_us.rx_fin_received,
+            s_pl.pl_post(s_ur, payload, off, reply), s_pl.wf(),
+            0 <= off, payload.len() > 0 ==> off <= 0x4000_0000, repr.payload@.len() <= 0xFFFF,
+            self.state != State::Listen && self.state != State::SynSent ==> {
+                let we = match self.remote_last_ack { Some(a) => self.rwin_end(a), None => ws.0 };
+                let se = wrap32(ss.0 + repr.payload@.len());
+                let os = if wrap32(ws.0 - ss.0) > 0 { ws } else { ss };
+                let oe = if wrap32(we - se) < 0 { we } else { se };
+                payload.len() == wrap32(oe - ss.0) - wrap32(os.0 - ss.0)
+            },
+            payload.len() > 0 ==> {
+                let os = if wrap32(ws.0 - ss.0) > 0 { ws } else { ss };
+                &&& self.state != State::Listen && self.state != State::SynSent
+                &&& off == wrap32(os.0 - ws.0)
+                &&& 0 <= wrap32(os.0 - ss.0)
+                &&& wrap32(os.0 - ss.0) + payload.len() <= repr.payload@.len()
+                &&& payload =~= repr.payload@.subrange(wrap32(os.0 - ss.0) as int, wrap32(os.0 - ss.0) + payload.len())
+            },
+            self.ng_after_fin(repr), // #14
+            self.ng_fin_text(repr), // #15
+        ensures ({
+            let rs = self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t);
+            &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
+            &&& (Socket { gh: SocketGhost { log: Ghost(self.gh.log@ + rs), ..s_pl.gh }, ..s_pl }).rel()
+            &&& s_pl.gh.log == self.gh.log
+        }),
+    {
+        let ctl = Self::eff_ctl(repr, ws, ss);
+        let fin_in = ctl == TcpControl::Fin;
+        self.lemma_ack_phase(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t);
+        Self::lemma_us_ur_log(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len);
+        self.lemma_ack_recs_now(repr, ctl, t);
+        let rsa = self.ack_recs(repr, ctl, t);
+        let e3 = run_end(self.ep(), rsa);
+        let rsb = self.data_recs(e3, s_ur, s_pl, repr, fin_in, payload, off, reply, t);
+        let lg = self.gh.log@ + (rsa + rsb);
+        lemma_replay_concat(self.gh.log@, rsa + rsb);
+        lemma_run_end_concat(self.ep(), rsa, rsb);
+        self.lemma_data_phase(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, lg);
+        lemma_chain_concat(tcp_cfg(), self.ep(), self.log_now(), rsa, t, rsb);
+    }
+
+    /// [N3] Before `process_update_remote`: a TIME-WAIT timer comes only with everything acknowledged.
+    proof fn lemma_us_timer(&self, s_cw: Socket<'a>, s_us: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool,
+        ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize)
+        requires
+            self.wf(), self.coupled(), self.state != State::Closed,
+            sent_syn == (self.state == State::SynSent || self.state == State::SynReceived),
+            sent_fin == (self.state == State::FinWait1 || self.state == State::LastAck || self.state == State::Closing),
+            self.spec_ack_ok(&repr, sent_syn, sent_fin),
+            self.state != State::Listen && self.state != State::SynSent && repr.control != TcpControl::Rst
+                ==> repr.ack_number is Some,
+            s_cw == (Socket { local_rx_last_seq: s_cw.local_rx_last_seq, ..*self }),
+            s_us.us_post(s_cw, repr, sent_syn, sent_fin, ws, ss, ack_len),
+            self.ng_fw1_syn(), // #10
+        ensures
+            s_us.timer is Close ==> ack_len == s_us.tx_buffer.spec_len()
+                && (repr.ack_number matches Some(a) ==> wrap32(a.0 - s_us.remote_last_seq.0) >= 0),
+    {
+        let e0 = self.ep();
+        self.tx_buffer.lemma_len_bound();
+        if s_us.timer is Close {
+            assert(s_us.state == State::TimeWait);
+            let a = repr.ack_number.unwrap();
+            let lsn = self.local_seq_no.0;
+            let k = wrap32(a.0 - lsn);
+            let d0 = wrap32(self.remote_last_seq.0 - lsn);
+            assert(e0.una >= 1 && e0.una + d0 <= e0.max_sent);
+            assert(e0.max_sent <= e0.out.len() + 2);
+            if self.state == State::FinWait2 {
+                assert(k == 0 && d0 == 0);
+            } else {
+                assert(e0.una + k == e0.out.len() + 2);
+            }
+            lemma_sub_chain(a.0, lsn, self.remote_last_seq.0);
+        }
+    }
+
+    /// [N3] What `process` closes when it returns early, from `self` (the socket on entry) to `s1`
+    /// (the socket on return): the segment is ignored, or resets the connection (back to LISTEN from a
+    /// passive SYN-RECEIVED, RFC 9293 §3.10.7.4); a reply is then emitted.
+    pub closed spec fn early_recs(&self, s1: Socket<'a>, repr: TcpRepr, reply: Option<(IpRepr, TcpRepr)>, t: nat) -> Seq<Rec> {
+        let seg = self.in_seg(repr);
+        let e = self.ep();
+        let reset = Rec { step: Step::ResetIn, now: t, recv: Some(seg), sent: None,
+            post: Endpoint { open: Open::Closed, reset: true, ..e } };
+        let base = if s1.state == State::Closed { seq![reset] }
+            else if s1.state == State::Listen && self.state == State::SynReceived {
+                seq![reset, Rec { step: Step::Listen, now: t, recv: None, sent: None, post: fresh(e.incarnation + 1, Open::Listen) }]
+            } else { seq![Rec { step: Step::Ignore, now: t, recv: Some(seg), sent: None, post: e }] };
+        match reply { Some(p) => base.push(s1.emit_rec(s1.out_seg(p.1), t)), None => base }
+    }
+
+    /// [N3] A reply is a segment the spec allows.
+    proof fn lemma_reply_ok(&self, p: TcpRepr)
+        requires self.wf(), self.coupled(), self.ok_reply(p),
+        ensures emit_ok(self.ep(), self.out_seg(p)), seg_len(self.out_seg(p)) == 0 || self.out_seg(p).rst,
+    {
+        let e = self.ep();
+        if p.control != TcpControl::Rst {
+            self.rx_buffer.lemma_len_bound();
+            let x = self.gh.irs@ + 1 + e.consumed + (if e.peer_fin.is_some() { 1int } else { 0int });
+            lemma_wrapm_add(x, self.rx_buffer.spec_len() as int);
+            assert(x + self.rx_buffer.spec_len() == self.gh.irs@ + rcv_point(e));
+        }
+    }
+
+    /// [N3] The coupling from its parts (for callers that hide it).
+    proof fn lemma_coupled_intro(&self)
+        requires log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()), self.rel(),
+        ensures self.coupled(),
+    {
+    }
+
+    /// [N3] The coupling's parts.
+    proof fn lemma_coupled_elim(&self)
+        requires self.coupled(),
+        ensures log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()), self.rel(),
+    {
+    }
+
+    /// [N3] `process`'s early returns close `early_recs`, and the coupling holds after them.
+    proof fn lemma_early(&self, sb: Socket<'a>, s1: Socket<'a>, repr: TcpRepr, reply: Option<(IpRepr, TcpRepr)>, t: nat)
+        requires self.wf(), self.coupled(), s1.wf(), self.log_now() <= t, self.state != State::Closed,
+            sb == (Socket { local_rx_last_seq: sb.local_rx_last_seq, ..*self }),
+            s1.drop_frame(sb, reply) || s1.reset_frame(sb, repr, reply),
+        ensures ({ let rs = self.early_recs(s1, repr, reply, t);
+            &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
+            &&& (Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + rs), ..s1.gh }, ..s1 }).rel()
+            &&& rs.len() > 0 && s1.gh == self.gh }),
+    {
+        let rs = self.early_recs(s1, repr, reply, t);
+        let e = self.ep();
+        let s2 = Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + rs), ..s1.gh }, ..s1 };
+        reveal_with_fuel(chain_ok, 4);
+        assert(s1.ep() == e);
+        if let Some(p) = reply {
+            assert(s1.coupled());
+            s1.lemma_reply_ok(p.1);
+        }
+        assert(rs.len() > 0);
+        assert(s2.ep() == rs.last().post) by { assert((s1.gh.log@ + rs).last() == rs.last()); }
+        if rs.len() > 1 { assert(rs.drop_first().drop_first().len() == rs.len() - 2); }
+        if s1.state == State::Listen && self.state == State::SynReceived {
+            self.tx_buffer.lemma_len_bound();
+            assert(self.tx_buffer.spec_content().len() == 0);
+        }
+    }
+
     /// [N3] The spec's `Close` from the current endpoint.
     pub closed spec fn close_rec(&self) -> Rec {
         Rec { step: Step::Close, now: self.log_now(), recv: None, sent: None,
             post: Endpoint { fin_queued: true, ..self.ep() } }
     }
+}
+
+/// [N3] Moving `m` forward by its distance to `a` lands on `a`, modulo 2^32.
+pub proof fn lemma_wrap32_to(m: i32, a: i32)
+    requires 0 <= wrap32(a - m),
+    ensures wrap32(m + wrap32(a - m)) == a,
+{
+}
+
+/// [N3] The data phase of an accepted segment, at the endpoint level: the text stored (`DataIn`), the
+/// FIN (`FinIn`), the end of LAST-ACK (`Finish`), the reply (`Emit`), each at most once.
+pub open spec fn dr_e4(e3: Endpoint, seg: Segment, stored: bool, lo: nat, hi: nat, nxt: nat) -> Endpoint {
+    if stored { Endpoint { rcvd: store(e3.rcvd, seg.payload, data_start(seg), lo, hi), rcv_nxt: nxt, ..e3 } } else { e3 }
+}
+
+pub open spec fn dr_e5(e4: Endpoint, fin_in: bool, t: nat) -> Endpoint {
+    if fin_in {
+        let x5 = Endpoint { peer_fin: Some(e4.rcv_nxt), passive: !e4.fin_queued, ..e4 };
+        Endpoint { both_done_at: mark_done(x5, t), ..x5 }
+    } else { e4 }
+}
+
+pub open spec fn dr_e6(e5: Endpoint, closing: bool) -> Endpoint {
+    if closing { Endpoint { open: Open::Closed, ..e5 } } else { e5 }
+}
+
+pub open spec fn dr_e7(e6: Endpoint, out: Option<Segment>, t: nat) -> Endpoint {
+    match out { Some(o) => Socket::emit_rec_e(e6, o, t).post, None => e6 }
+}
+
+pub open spec fn opt_rec(b: bool, r: Rec) -> Seq<Rec> {
+    if b { seq![r] } else { Seq::empty() }
+}
+
+pub open spec fn data_recs_e(e3: Endpoint, seg: Segment, stored: bool, lo: nat, hi: nat, nxt: nat, fin_in: bool,
+    closing: bool, out: Option<Segment>, t: nat) -> Seq<Rec>
+{
+    let e4 = dr_e4(e3, seg, stored, lo, hi, nxt);
+    let e5 = dr_e5(e4, fin_in, t);
+    let e6 = dr_e6(e5, closing);
+    opt_rec(stored, Rec { step: Step::DataIn { lo, hi, nxt }, now: t, recv: Some(seg), sent: None, post: e4 })
+        + opt_rec(fin_in, Rec { step: Step::FinIn, now: t, recv: Some(seg), sent: None, post: e5 })
+        + opt_rec(closing, Rec { step: Step::Finish, now: t, recv: None, sent: None, post: e6 })
+        + (match out { Some(o) => seq![Socket::emit_rec_e(e6, o, t)], None => Seq::empty() })
+}
+
+/// [N3] A run's end, after two runs.
+pub proof fn lemma_run_end_concat(s: Endpoint, a: Seq<Rec>, b: Seq<Rec>)
+    ensures run_end(s, a + b) == run_end(run_end(s, a), b),
+{
+    if b.len() == 0 { assert(a + b =~= a); } else { assert((a + b).last() == b.last()); }
+}
+
+/// [N3] Extending a run by an optional step.
+pub proof fn lemma_opt_step(s: Endpoint, t0: nat, rs: Seq<Rec>, b: bool, r: Rec)
+    requires chain_ok(tcp_cfg(), s, t0, rs), b ==> endpoint_step(tcp_cfg(), r.now, run_end(s, rs), r.post, r.recv, r.sent, r.step),
+        rs.len() > 0 ==> rs.last().now <= r.now, rs.len() == 0 ==> t0 <= r.now,
+    ensures chain_ok(tcp_cfg(), s, t0, rs + opt_rec(b, r)), run_end(s, rs + opt_rec(b, r)) == (if b { r.post } else { run_end(s, rs) }),
+        (rs + opt_rec(b, r)).len() > 0 ==> (rs + opt_rec(b, r)).last().now <= r.now || !b,
+{
+    reveal_with_fuel(chain_ok, 2);
+    if b {
+        lemma_chain_concat(tcp_cfg(), s, t0, rs, r.now, seq![r]);
+        assert((rs + seq![r]).last() == r);
+    } else {
+        assert(rs + opt_rec(b, r) =~= rs);
+    }
+}
+
+/// [N3] The data phase is a run of the spec when each step it takes is one.
+pub proof fn lemma_data_chain(e3: Endpoint, seg: Segment, stored: bool, lo: nat, hi: nat, nxt: nat, fin_in: bool,
+    closing: bool, out: Option<Segment>, t: nat)
+    requires ({
+        let e4 = dr_e4(e3, seg, stored, lo, hi, nxt);
+        let e5 = dr_e5(e4, fin_in, t);
+        let e6 = dr_e6(e5, closing);
+        &&& stored ==> endpoint_step(tcp_cfg(), t, e3, e4, Some(seg), None, Step::DataIn { lo, hi, nxt })
+        &&& fin_in ==> endpoint_step(tcp_cfg(), t, e4, e5, Some(seg), None, Step::FinIn)
+        &&& closing ==> endpoint_step(tcp_cfg(), t, e5, e6, None, None, Step::Finish)
+        &&& out matches Some(o) ==> emit_ok(e6, o)
+    }),
+    ensures chain_ok(tcp_cfg(), e3, t, data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t)),
+        run_end(e3, data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t))
+            == dr_e7(dr_e6(dr_e5(dr_e4(e3, seg, stored, lo, hi, nxt), fin_in, t), closing), out, t),
+{
+    let e4 = dr_e4(e3, seg, stored, lo, hi, nxt);
+    let e5 = dr_e5(e4, fin_in, t);
+    let e6 = dr_e6(e5, closing);
+    let r4 = Rec { step: Step::DataIn { lo, hi, nxt }, now: t, recv: Some(seg), sent: None, post: e4 };
+    let r5 = Rec { step: Step::FinIn, now: t, recv: Some(seg), sent: None, post: e5 };
+    let r6 = Rec { step: Step::Finish, now: t, recv: None, sent: None, post: e6 };
+    let a0 = Seq::<Rec>::empty();
+    assert(chain_ok(tcp_cfg(), e3, t, a0));
+    lemma_opt_step(e3, t, a0, stored, r4);
+    let a1 = a0 + opt_rec(stored, r4);
+    assert(a1 =~= opt_rec(stored, r4));
+    lemma_opt_step(e3, t, a1, fin_in, r5);
+    let a2 = a1 + opt_rec(fin_in, r5);
+    lemma_opt_step(e3, t, a2, closing, r6);
+    let a3 = a2 + opt_rec(closing, r6);
+    match out {
+        Some(o) => {
+            let r7 = Socket::emit_rec_e(e6, o, t);
+            lemma_opt_step(e3, t, a3, true, r7);
+            assert(opt_rec(true, r7) =~= seq![r7]);
+        },
+        None => { assert(a3 + Seq::<Rec>::empty() =~= a3); },
+    }
+}
+
+/// [N3] `len` octets past `a`, relative to `b`, modulo 2^32.
+pub proof fn lemma_wrap32_plus(a: i32, b: i32, len: int)
+    requires 0 <= len <= 0xFFFF, -0x8000_0000 <= wrap32(a - b) + len < 0x8000_0000,
+    ensures wrap32(wrap32(a + len) - b) == wrap32(a - b) + len,
+{
 }
 
 /// [N3] A keep-alive's `seq - 1` is one octet before `seq` (relative to SND.UNA), modulo 2^32.
@@ -2624,6 +3874,7 @@ impl<'a> Socket<'a> {
 
     pub(crate) fn reply(ip_repr: &IpRepr, repr: &TcpRepr) -> (r: (IpRepr, TcpRepr<'static>))
         ensures r.1.payload@.len() == 0, // [N2]
+            r.1.control == TcpControl::None, // [N3]
     {
         let reply_repr = TcpRepr {
             src_port: repr.dst_port,
@@ -2649,8 +3900,9 @@ impl<'a> Socket<'a> {
         (ip_reply_repr, reply_repr)
     }
 
-    pub(crate) fn rst_reply(ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>)
+    pub(crate) fn rst_reply(ip_repr: &IpRepr, repr: &TcpRepr) -> (r: (IpRepr, TcpRepr<'static>))
         requires repr_ok(repr), repr.control != TcpControl::Rst, // [N2] the original `debug_assert!`s the second
+        ensures r.1.control == TcpControl::Rst, // [N3]
     {
         debug_assert!(repr.control != TcpControl::Rst);
 
@@ -2667,9 +3919,13 @@ impl<'a> Socket<'a> {
         (ip_reply_repr, reply_repr)
     }
 
-    fn ack_reply(&mut self, ip_repr: &IpRepr, repr: &TcpRepr) -> (IpRepr, TcpRepr<'static>)
+    fn ack_reply(&mut self, ip_repr: &IpRepr, repr: &TcpRepr) -> (r: (IpRepr, TcpRepr<'static>))
         requires old(self).wf_core(), old(self).rx_fin_received ==> post_fin(old(self).state), // [N2] (not the window relation: `process` calls it to restore that)
         ensures self.wf(),
+            // [N3] an empty ACK of RCV.NXT; only what was advertised is recorded
+            *self == (Socket { remote_last_ack: self.remote_last_ack, remote_last_win: self.remote_last_win, ..*old(self) }),
+            r.1.control == TcpControl::None && r.1.payload@.len() == 0,
+            r.1.ack_number == Some(TcpSeqNumber(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len()))),
     {
         let (mut ip_reply_repr, mut reply_repr) = Self::reply(ip_repr, repr);
         reply_repr.timestamp = repr
@@ -2767,9 +4023,14 @@ impl<'a> Socket<'a> {
         cx: &mut Context,
         ip_repr: &IpRepr,
         repr: &TcpRepr,
-    ) -> Option<(IpRepr, TcpRepr<'static>)>
+    ) -> (r: Option<(IpRepr, TcpRepr<'static>)>)
         requires old(self).wf(), ctx_ok(cx), // [N2]
         ensures self.wf(), *cx == *old(cx),
+            // [N3]
+            *self == (Socket { remote_last_ack: self.remote_last_ack, remote_last_win: self.remote_last_win,
+                challenge_ack_timer: self.challenge_ack_timer, ..*old(self) }),
+            r matches Some(p) ==> p.1.control == TcpControl::None && p.1.payload@.len() == 0
+                && p.1.ack_number == Some(TcpSeqNumber(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len()))),
     {
         if cx.now() < self.challenge_ack_timer {
             return None;
@@ -2866,6 +4127,7 @@ impl<'a> Socket<'a> {
     // `process_update_remote`, `process_payload`); no statement changed, and an early `return r`
     // inside the first three is `return Err(r)`, which `process` returns. Verus checks a body as one
     // query, and the 700-line original did not converge (port-audit.md §5.12).
+    #[verifier::rlimit(60)] // [N3] passes at 30
     pub(crate) fn process(
         &mut self,
         cx: &mut Context,
@@ -2875,24 +4137,55 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), ctx_ok(old(cx)), repr_ok(repr), old(self).spec_accepts(ip_repr, repr), // [N2]
             old(self).ng_syn_window(repr), // [N2] failure-log #5 to #7
             old(self).ng_fin_edge(repr), // [N2] failure-log #8
-        ensures self.wf(), ctx_ok(cx),
+            old(self).coupled(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
+            // [N3] NG-peer (failure-log #10, #13 to #15)
+            old(self).ng_fw1_syn(), // #10
+            old(self).ng_ack(*repr), // #13
+            old(self).ng_after_fin(*repr), // #14
+            old(self).ng_fin_text(*repr), // #15
+        ensures self.wf(), ctx_ok(cx), self.coupled(), // [N3]
     {
+        hide(Socket::coupled); hide(Socket::rel); // [N3] the coupling goes through the lemmas
+        hide(Socket::early_recs); hide(Socket::drop_frame); hide(Socket::reset_frame); // [N3]
+        hide(Socket::us_post); hide(Socket::ur_post); hide(Socket::pl_post); hide(Socket::ack_recs); // [N3]
+        hide(Socket::data_recs); hide(Socket::in_seg); hide(Socket::rel_send); hide(Socket::ng_ack); // [N3]
+        hide(Socket::ng_after_fin); hide(Socket::ng_fin_text); hide(Socket::ng_fw1_syn); hide(Socket::main_recs); // [N3]
+        let ghost s0 = *self; // [N3]
+        let ghost t = cx.now.micros as nat; // [N3]
         let (sent_syn, sent_fin) = match self.process_check_ack(cx, ip_repr, repr) { // [port, NT7]
             Ok(v) => v,
-            Err(reply) => return reply,
+            Err(reply) => {
+                self.log_early(Ghost(s0), Ghost(s0), Ghost(*repr), Ghost(reply), Ghost(t)); // [N3] ⇒ Ignore (+ Emit)
+                return reply;
+            },
         };
+        let ghost s_ck = *self; // [N3]
         let (payload, payload_offset, window_start, segment_start) = match self.process_check_window(cx, ip_repr, repr) { // [port, NT7]
             Ok(v) => v,
-            Err(reply) => return reply,
+            Err(reply) => {
+                self.log_early(Ghost(s0), Ghost(s_ck), Ghost(*repr), Ghost(reply), Ghost(t)); // [N3] ⇒ Ignore (+ Emit)
+                return reply;
+            },
         };
+        let ghost s_cw = *self; // [N3]
         let (ack_len, ack_all) = match self.process_update_state( // [port, NT7]
             cx, ip_repr, repr, sent_syn, sent_fin, window_start, segment_start,
         ) {
             Ok(v) => v,
-            Err(reply) => return reply,
+            Err(reply) => {
+                self.log_early(Ghost(s0), Ghost(s_cw), Ghost(*repr), Ghost(reply), Ghost(t)); // [N3] ⇒ Ignore, or ResetIn (+ Listen) (+ Emit)
+                return reply;
+            },
         };
+        let ghost s_us = *self; // [N3]
+        proof { s0.lemma_us_timer(s_cw, s_us, *repr, sent_syn, sent_fin, window_start, segment_start, ack_len); } // [N3]
         self.process_update_remote(cx, repr, ack_len, ack_all); // [port, NT7]
-        self.process_payload(cx, ip_repr, repr, payload, payload_offset) // [port, NT7]
+        let ghost s_ur = *self; // [N3]
+        let r = self.process_payload(cx, ip_repr, repr, payload, payload_offset); // [port, NT7] (the result named, for the log)
+        self.log_main(Ghost(s0), Ghost(s_cw), Ghost(s_us), Ghost(s_ur), Ghost(*repr), Ghost(sent_syn), Ghost(sent_fin),
+            Ghost(window_start), Ghost(segment_start), Ghost(ack_len), Ghost(payload@), Ghost(payload_offset as int), Ghost(r),
+            Ghost(t)); // [N3] ⇒ SynIn, AckIn, WndIn, DataIn, FinIn, Finish, Emit (those taken)
+        r
     }
 
     /// [port, NT7] `process`, part 1: the ACK acceptability check.
@@ -2909,7 +4202,15 @@ impl<'a> Socket<'a> {
                 &&& sent_syn == (self.state == State::SynSent || self.state == State::SynReceived)
                 &&& sent_fin == (self.state == State::FinWait1 || self.state == State::LastAck || self.state == State::Closing)
                 &&& self.spec_ack_ok(repr, sent_syn, sent_fin)
+                // [N3] past LISTEN and SYN-SENT a segment carries an ACK; of the SYN exactly, until it
+                // is acknowledged
+                &&& self.state != State::Listen && self.state != State::SynSent && repr.control != TcpControl::Rst
+                        ==> repr.ack_number is Some
+                &&& sent_syn && repr.control != TcpControl::Rst
+                        ==> (repr.ack_number matches Some(a) ==> a.0 == wrap32(self.local_seq_no.0 + 1))
+                &&& self.state == State::Listen ==> repr.ack_number is None
             },
+            r matches Err(reply) ==> self.drop_frame(*old(self), reply), // [N3]
     {
         hide(wrap32); // [N2] the sequence arithmetic goes through the lemmas
         proof { lemma_wrap32_id(0); }
@@ -3043,13 +4344,34 @@ impl<'a> Socket<'a> {
         repr: &'p TcpRepr<'p>,
     ) -> (r: Result<(&'p [u8], usize, TcpSeqNumber, TcpSeqNumber), Option<(IpRepr, TcpRepr<'static>)>>)
         requires old(self).wf(), ctx_ok(old(cx)), repr_ok(repr), old(self).ng_fin_edge(repr), // [N2]
+            old(self).state != State::Closed, // [N3] (`accepts`)
         ensures self.wf(), ctx_ok(cx),
             r matches Ok((payload, payload_offset, window_start, segment_start)) ==> {
                 &&& *cx == *old(cx)
                 &&& *self == (Socket { local_rx_last_seq: self.local_rx_last_seq, ..*old(self) })
                 &&& payload@.len() > 0 ==> self.state != State::Listen && self.state != State::SynSent
                         && 0 <= self.rcv_wnd() && payload_offset + payload@.len() <= self.rcv_wnd()
+                // [N3] the text taken is the segment's from the overlap's start, at that offset past RCV.NXT
+                &&& window_start == TcpSeqNumber(wrap32(old(self).remote_seq_no.0 + old(self).rx_buffer.spec_len()))
+                &&& segment_start == repr.seq_number
+                // the overlap ends at the window's or the segment's end, whichever comes first
+                &&& old(self).state != State::Listen && old(self).state != State::SynSent ==> {
+                    let we = match old(self).remote_last_ack { Some(a) => old(self).rwin_end(a), None => window_start.0 };
+                    let se = wrap32(segment_start.0 + repr.payload@.len());
+                    let os = if wrap32(window_start.0 - segment_start.0) > 0 { window_start } else { segment_start };
+                    let oe = if wrap32(we - se) < 0 { we } else { se };
+                    payload@.len() == wrap32(oe - segment_start.0) - wrap32(os.0 - segment_start.0)
+                }
+                &&& payload@.len() > 0 ==> {
+                    let os = if wrap32(window_start.0 - segment_start.0) > 0 { window_start } else { segment_start };
+                    &&& payload_offset == wrap32(os.0 - window_start.0)
+                    &&& 0 <= wrap32(os.0 - segment_start.0)
+                    &&& wrap32(os.0 - segment_start.0) + payload@.len() <= repr.payload@.len()
+                    &&& payload@ =~= repr.payload@.subrange(wrap32(os.0 - segment_start.0) as int,
+                            wrap32(os.0 - segment_start.0) + payload@.len())
+                }
             },
+            r matches Err(reply) ==> self.drop_frame(*old(self), reply), // [N3] (TIME-WAIT restarts its timer)
     {
         hide(wrap32); // [N2]
         proof { lemma_wrap32_id(0); }
@@ -3230,6 +4552,9 @@ impl<'a> Socket<'a> {
                         || (self.rcv_wnd() == old(self).rcv_wnd() - 1 && self.rx_fin_received)
                 }
             },
+            // [N3] a dropped segment changes no field the coupling reads; an RST resets
+            r matches Err(reply) ==> self.drop_frame(*old(self), reply) || self.reset_frame(*old(self), *repr, reply),
+            r matches Ok((ack_len, ack_all)) ==> self.us_post(*old(self), *repr, sent_syn, sent_fin, window_start, segment_start, ack_len),
     {
         hide(wrap32); // [N2]
         proof { lemma_wrap32_id(0); }
@@ -3319,6 +4644,8 @@ impl<'a> Socket<'a> {
                 self.local_seq_no = Self::random_seq_no(cx);
                 self.remote_seq_no = repr.seq_number + 1;
                 self.remote_last_seq = self.local_seq_no;
+                self.gh.iss = Ghost(self.local_seq_no.0 as int); // [N3] the ISNs, ghost
+                self.gh.irs = Ghost(repr.seq_number.0 as int); // [N3]
                 self.remote_has_sack = repr.sack_permitted;
                 self.remote_win_scale = repr.window_scale;
                 // Remote doesn't support window scaling, don't do it.
@@ -3369,6 +4696,7 @@ impl<'a> Socket<'a> {
 
                 self.remote_seq_no = repr.seq_number + 1;
                 self.remote_last_seq = self.local_seq_no + 1;
+                self.gh.irs = Ghost(repr.seq_number.0 as int); // [N3] the peer's ISN, ghost
                 proof { lemma_wrap32_add_sub(self.local_seq_no.0 as int, 1); } // [N2]
                 self.remote_last_ack = Some(repr.seq_number);
                 self.remote_has_sack = repr.sack_permitted;
@@ -3471,6 +4799,9 @@ impl<'a> Socket<'a> {
     #[verifier::rlimit(30)] // [N2]
     fn process_update_remote(&mut self, cx: &mut Context, repr: &TcpRepr, ack_len: usize, ack_all: bool)
         requires old(self).wf(), ctx_ok(old(cx)), repr_ok(repr), ack_len <= old(self).tx_buffer.spec_len(), // [N2]
+            // [N3] TIME-WAIT keeps its timer: everything is acknowledged
+            old(self).timer is Close ==> ack_len == old(self).tx_buffer.spec_len()
+                && (repr.ack_number matches Some(a) ==> wrap32(a.0 - old(self).remote_last_seq.0) >= 0),
             match repr.ack_number {
                 Some(ack) => 0 <= wrap32(ack.0 - old(self).local_seq_no.0) && ack_len <= wrap32(ack.0 - old(self).local_seq_no.0),
                 None => ack_len == 0,
@@ -3480,6 +4811,7 @@ impl<'a> Socket<'a> {
             self.remote_seq_no == old(self).remote_seq_no && self.remote_last_ack == old(self).remote_last_ack,
             self.remote_last_win == old(self).remote_last_win && self.remote_win_shift == old(self).remote_win_shift,
             self.rx_fin_received == old(self).rx_fin_received,
+            self.ur_post(*old(self), *repr, ack_len), // [N3]
     {
         hide(wrap32); // [N2]
         proof { lemma_wrap32_id(0); }
@@ -3651,7 +4983,7 @@ impl<'a> Socket<'a> {
         repr: &TcpRepr,
         payload: &[u8],
         payload_offset: usize,
-    ) -> Option<(IpRepr, TcpRepr<'static>)>
+    ) -> (r: Option<(IpRepr, TcpRepr<'static>)>)
         requires old(self).wf(), ctx_ok(old(cx)), // [N2]
             // the text fits the window (one more octet when a FIN past the right edge was just taken)
             payload@.len() > 0 ==> {
@@ -3661,6 +4993,7 @@ impl<'a> Socket<'a> {
                 &&& payload_offset + payload@.len() <= old(self).rx_buffer.spec_capacity() - old(self).rx_buffer.spec_len()
             },
         ensures self.wf(), ctx_ok(cx),
+            self.pl_post(*old(self), payload@, payload_offset as int, r), // [N3]
     {
         hide(wrap32); // [N2]
         proof { lemma_wrap32_id(0); }

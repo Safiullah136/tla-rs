@@ -387,3 +387,86 @@ it, before its timers fire at `now`:
 byte. Verus does not know a byte-string literal's contents (`port-audit.md` §5.17).
 
 The result: 435 items verified (port and TCP spec), 0 errors, no trigger notes.
+
+### 7.5 N3-6: `process` (2026-10-09)
+
+**What closes where.** All of a segment's steps close in the `process` call that receives it, so
+the coupling is needed only at `process`'s exits, not between its five helpers.
+
+| Path | Spec actions |
+|---|---|
+| `process_check_ack` or `process_check_window` drops the segment | `Ignore`, then `Emit` of the reply (an RST, or an ACK of RCV.NXT) if any |
+| `process_update_state`, an RST | `ResetIn`. In SYN-RECEIVED from a passive open, `ResetIn` then `Listen` (RFC 9293 §3.10.7.4, first check) |
+| `process_update_state` drops the segment | `Ignore`, then `Emit` of LAST-ACK's challenge ACK if any |
+| the segment is accepted | `SynIn` (LISTEN, SYN-SENT), `AckIn` (when SND.UNA moves), `WndIn`, `DataIn` (when text is stored), `FinIn`, `Finish` (LAST-ACK, the FIN acknowledged), then `Emit` of the reply |
+
+**The received segment's view (`in_seg`).**
+- The sequence number is an offset from RCV.NXT in the peer's space; a SYN that fixes the peer's
+  ISN is offset 0.
+- The acknowledgment is an offset from SND.UNA.
+- The window is scaled as `process_update_remote` scales it.
+
+The ghost ISNs are set where the code picks them: `iss` from the random ISN in LISTEN, `irs` from the
+peer's SYN.
+
+**The order problem, and the proof's shape.** The code takes the FIN in `process_update_state`,
+before the text is stored, but the spec's `FinIn` follows `DataIn`. So the helpers do not keep the
+coupling. Each states exactly what it changed, as a named predicate:
+- `us_post`: the state table, the sequence numbers, the ISNs;
+- `ur_post`: SND.UNA, SND.NXT, the transmit buffer's content, the peer's window;
+- `pl_post`: the receive buffer's queue and free part, the reassembler;
+- `drop_frame` and `reset_frame`: the early exits.
+
+`process_check_window` also states which slice of the segment it took, and at what offset.
+
+Lemmas then compose these:
+- `lemma_early`: the early exits.
+- `lemma_ack_phase`: `SynIn`, `AckIn`, `WndIn`; split by entry state into `lemma_ack_listen`,
+  `lemma_ack_synsent` and `lemma_ack_sync`. It establishes the send side of the coupling
+  (`rel_send`).
+- `lemma_data_phase`: `DataIn`, `FinIn`, `Finish`, the reply. It is built on:
+  - `lemma_text_phase`: the receive buffer against `store`;
+  - `lemma_fin_phase`: the FIN after all its text;
+  - `lemma_data_chain`: an endpoint-level run of at most four steps;
+  - `lemma_data_rel`: the coupling at the end.
+- `lemma_main`: joins the two phases.
+
+`process` itself calls two ghost-only helpers, `log_early` and `log_main`, and hides the predicates'
+bodies. It carries `rlimit(60)` and passes at 30.
+
+**Invariant changes.**
+- `rel_active` is split into `rel_send` and `rel_conn`.
+- New clauses:
+  - LISTEN is a fresh endpoint with an empty transmit buffer;
+  - before the handshake completes, nothing is received;
+  - from CLOSE-WAIT, CLOSING, LAST-ACK and TIME-WAIT, the peer's FIN is in.
+- Two clauses are relaxed:
+  - SND.NXT may count a SYN not yet emitted, before the SYN is acknowledged (SYN-SENT sets SND.NXT
+    past the SYN when the peer's SYN arrives first);
+  - the peer's window is related to `snd_edge` only once the SYN is acknowledged (smoltcp stores
+    the SYN's window; RFC 9293 takes the window only from the ACK of the SYN).
+
+**Predictions against the outcome.**
+
+| Prediction | Outcome |
+|---|---|
+| P1 (`AckIn`: `a <= max_sent`) | fails: failure-log #13, premise `ng_ack` |
+| P2 (`DataIn` after the peer's FIN) | fails: #14, premise `ng_after_fin` |
+| P3 (`FinIn` with text cut by the window) | fails: #15, premise `ng_fin_text` |
+| P5 (TCP-07, RST in SYN-RECEIVED back to LISTEN) | goes through as `ResetIn` then `Listen`; the reset discards nothing the spec still holds |
+| P6 (the replies' ACK within RCV.NXT) | goes through |
+| #10 on the receive side, not predicted | FIN-WAIT-1 with the SYN unacknowledged reads the SYN's ACK as the FIN's: premise `ng_fw1_syn` |
+
+Each premise was checked by removing it: the obligation named in the failure log fails.
+
+**Reassembler contracts added** (ensures only):
+- `add_find` fails only past offset 0;
+- `add_at` fails only for a range inside a hole;
+- `add` succeeds from the front when the range reaches past the front hole;
+- `add_then_remove_front` at offset 0 never fails (smoltcp's own comment), and leaves no data at
+  the front;
+- `remove_front` leaves no data at the front.
+
+The result: 465 items verified (port and TCP spec), 0 errors, no trigger notes. Every entry point in
+the gate keeps `coupled()`. The exception is the closure APIs `send(f)` and `recv(f)`, which are
+outside the gate (§7.1).
