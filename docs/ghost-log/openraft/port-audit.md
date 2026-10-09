@@ -769,7 +769,7 @@ Counts over the 224 runs:
 
 | What the runs covered | Count |
 |---|---|
-| Commands executed | 249,000 |
+| Commands executed | 251,000 |
 | `SaveVote` | 10,658 |
 | `SendVote` | 3,544 |
 | `SendPreVote` | 1,365 |
