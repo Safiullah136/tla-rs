@@ -671,3 +671,159 @@ specified for the Engine, its handlers, the state, the log-id list, the progress
 covers most of the T3 rewrites recorded in this ledger (iterator chains as loops, `Option` combinators as matches,
 the handler call form TO3/TO4, returned handles, monomorphization). It does not compare the port with the original
 under random inputs (the raft-rs differential harness, port-audit of raft-rs §8). That is O6's second item.
+
+## 12. O6, second and third items (2026-10-09): the differential harness and the cost
+
+**Result: across 192 random cluster runs (3 and 5 nodes, 12 scenario mixes, 8 seeds, 10,000 steps each), the port
+and the pinned original produce byte-identical traces. The port's protocol code costs the same as the original's:
+0.97 to 1.07 of the original's time in the simulated cluster, and 0.90 to 0.99 on openraft's own
+`leader_append_entries` benchmark.**
+
+### 12.1 How
+
+The harness lives in `scripts/bench/openraft/diff/`. One cluster simulation, `diff_common.rs`, is compiled twice.
+It sees only the names its `prelude` exports. On the original side, `orig_prelude.rs` maps them to openraft's own
+types at the pinned commit, under a type configuration spelled as the port's: adv leader ids, u64 terms and
+nodes, `EmptyNode`, `Vec` batches. On the port side, `port_prelude.rs` maps them to the port's types
+(monomorphized to `C`).
+
+**The boundary is where `RaftCore` calls the protocol code.** The simulation plays everything around that
+boundary:
+- `RaftCore`'s command executor, with the same scheduling, postponing, pending responds and progress-driven
+  commands as `run_engine_commands`;
+- a log store whose writes become visible on submission and durable on flush, flushed in order;
+- the state-machine worker;
+- the replication streams and the heartbeat workers, reduced to the requests they send and the notifications
+  they raise;
+- a network that reorders and drops messages, and can partition a minority of nodes for hundreds of steps;
+- crash and restart from the durable store, rebuilt as `StorageHelper::get_initial_state` builds it;
+- linearizable reads, with the read-deadline notifier;
+- the external commands (elect, pre-vote, heartbeat, transfer leader).
+
+Both builds run the same calls into the protocol code:
+- the Engine;
+- the lifted `RaftCore` methods (`handle_notification`, `handle_append_entries_request`, `write_entries`,
+  `handle_get_linearizer`, `send_heartbeat`, `handle_tick` through `Tick`);
+- the host text that calls the Engine directly. This text is not lifted, and the prelude copies it verbatim:
+  `handle_vote_request`, `handle_initialize`'s elect, `HandleTransferLeader`, `handle_external_command`.
+
+**What is printed.** Every command executed (its `Display`) is printed, and so is every message delivered and
+every notification handled. Each node's vote, server state, last, committed, applied and purged log ids, the
+leader's progress and whether a candidate exists are printed after every step. A summary line checks that the
+applied sequences of all nodes agree. A statistics line counts commands by kind and fault events.
+
+**The two builds:**
+- **Original** (`make_orig.py`): a copy of the pinned workspace, built with cargo (nightly-2026-03-01, as
+  openraft pins it, `--features bench` for the unit state machine). It has three edits:
+  1. `TokioInstant::now()` reads a virtual clock that the driver advances.
+  2. `core/diff_core.rs` holds the carrier `OrigCore` with the nine fields, and the same 19 methods the port
+     lifts. They are extracted verbatim from `raft_core.rs` by the seed's own extractor and the `LIFTS` table.
+     Visibility is widened to `pub(crate)`.
+  3. The driver is mounted at the crate root.
+- **Port** (`make_port.py`): a copy of `src/ports/openraft`, built by `verus --no-verify --compile -C
+  opt-level=3`, which erases the ghost code. Its edits are the same in kind:
+  1. Visibility of the lifted methods.
+  2. `HostInstant::now()` reads the same virtual clock, and the oneshot receiver's test-only `try_recv` is
+     compiled in.
+  3. The driver is mounted inside the port's module tree. Its modules are private to it, as openraft's are to
+     its crate root.
+
+  Neither copy changes verified logic.
+- **Determinism.** Election timeouts are sampled from a range one millisecond wide (`[150, 151)`), so both
+  random generators return the bound. The one instant that reaches the trace (a heartbeat's sending time) is
+  printed as microseconds of the virtual clock, because the two display shims format wall-clock instants
+  differently.
+- `diff.sh [seeds] [steps]` builds both sides, runs every (cluster size, scenario, seed) triple, and compares
+  the traces with `cmp`.
+
+### 12.2 Scenarios and coverage
+
+The scenario mixes (`knobs` in `diff_common.rs`) are:
+
+| cfg | Mix |
+|---|---|
+| 0 | No faults |
+| 1 | 5% message drops |
+| 2 | Partitions |
+| 3 | Partitions with pre-vote |
+| 4 | Drops, partitions, pre-vote, heavy writes |
+| 5 | Partitions with one-entry requests |
+| 6 | Heavy drops and partitions, a fast clock |
+| 7 | Crashes |
+| 8 | Crashes, partitions, pre-vote |
+| 9 | Crashes, drops, partitions, heavy writes |
+| 10 | External commands |
+| 11 | External commands with crashes, partitions, pre-vote and drops |
+
+A crash happens only when all of the node's log writes are flushed. The lossy crash (unflushed entries lost) is
+outside the storage contract the port assumes, and is the F-O2 setting, witnessed separately.
+
+Counts over the 192 runs:
+
+| What the runs covered | Count |
+|---|---|
+| Commands executed | 223,000 |
+| `SaveVote` | 7,976 |
+| `SendVote` | 2,539 |
+| `SendPreVote` | 1,029 |
+| Leader establishments (`RebuildReplicationStreams`) | 1,865 |
+| Leader step-downs (`CloseReplicationStreams`) | 1,343 |
+| Truncations | 205 |
+| Transfer-leader broadcasts | 108 |
+| Crash-restarts | 4,432 |
+| Partitions | 1,773 |
+| Messages cut | 57,314 |
+| Messages dropped | 3,961 |
+| Client writes | 38,309 (18,044 accepted) |
+| Linearizable reads | 21,648 (9,411 answered; the rest refused, timed out, or forwarded) |
+
+Every run's applied sequences agree.
+
+**Not covered:**
+- Snapshots: building, purging, sending and installing. The configuration turns snapshots off, and the
+  simulation has no snapshot transport.
+- Membership changes. These are outside the gate.
+- The replication stream's request builder (`StreamProtocol::next_request`, O4-8). The simulation builds the
+  requests itself, from the same payloads.
+- The lossy crash.
+
+These are the harness's next widenings.
+
+### 12.3 Cost (`bench.sh`)
+
+The protocol time is the wall time spent inside the calls into the protocol code. The simulation around them is
+the same code in both builds. Each figure is the median of 5 runs of 20,000 steps, seed 1. The micro benchmark is
+openraft's `benches/bench/leader_append_entries.rs` at the `write_entries` boundary: an established leader of a
+three-node cluster appends batches, and the emitted commands are dropped as the original's `clear_commands`
+drops them.
+
+| Scenario | Original | Port | Port / original |
+|---|---|---|---|
+| sim n=3 cfg=0 | 5.87 ms | 5.87 ms | 1.00 |
+| sim n=3 cfg=2 | 3.59 ms | 3.50 ms | 0.98 |
+| sim n=3 cfg=7 | 5.70 ms | 5.50 ms | 0.97 |
+| sim n=3 cfg=10 | 5.48 ms | 5.61 ms | 1.02 |
+| sim n=5 cfg=0 | 7.50 ms | 7.69 ms | 1.02 |
+| sim n=5 cfg=2 | 4.78 ms | 5.08 ms | 1.06 |
+| sim n=5 cfg=7 | 7.35 ms | 7.31 ms | 0.99 |
+| sim n=5 cfg=10 | 6.88 ms | 7.34 ms | 1.07 |
+| leader_append, batch 1 | 397 ns | 359 ns | 0.90 |
+| leader_append, batch 16 | 1,090 ns | 1,077 ns | 0.99 |
+| leader_append, batch 256 | 10.57 µs | 10.50 µs | 0.99 |
+
+In the simulation, each protocol call is short, so the timer's own cost (two clock reads per call) is a visible
+part of both columns. The ratios are what the table shows, not the absolute times. The micro benchmark times a
+batch-sized call and has no such floor.
+
+The ratios sit inside run-to-run noise. The port's representation changes do not show:
+- T3: loops for iterator chains, matches for `Option` combinators;
+- TO3/TO4: the handler call forms;
+- T4: `Vec` for `impl IntoIterator`;
+- the erased ghost state.
+
+### 12.4 What is left of O6
+
+The runtime host is left: openraft's own `RaftCore` driving the port's Engine, with openraft's integration
+tests, and turmoil and Jepsen if feasible. The port is monomorphized to one type configuration, and openraft's
+runtime is generic. The host therefore needs either a fork whose type configuration is the port's (as Timely
+D5's fork replaces `timely::progress`), or a generic shell over the port.

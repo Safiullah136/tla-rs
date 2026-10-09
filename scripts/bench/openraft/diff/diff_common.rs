@@ -11,6 +11,22 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::time::Duration;
 
+thread_local! {
+    /// time spent inside the protocol code (the Engine and the lifted `RaftCore` methods), for the
+    /// benchmark mode: the host simulation around it is the same code in both builds
+    static PT_NS: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
+}
+
+/// Run `f` (a call into the protocol code) and add its wall time to `PT_NS`.
+#[inline(always)]
+fn pt<T>(f: impl FnOnce() -> T) -> T {
+    let t0 = std::time::Instant::now();
+    let r = f();
+    let d = t0.elapsed().as_nanos();
+    PT_NS.with(|c| c.set(c.get() + d));
+    r
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -129,6 +145,7 @@ struct Sim {
     next_read: u64,
     cut: Vec<bool>,
     stats: BTreeMap<String, u64>,
+    quiet: bool,
     out: String,
 }
 
@@ -138,6 +155,9 @@ fn ent(e: &Entry) -> String {
 
 impl Sim {
     fn log(&mut self, s: String) {
+        if self.quiet {
+            return;
+        }
         self.out.push_str(&s);
         self.out.push('\n');
     }
@@ -163,19 +183,19 @@ impl Sim {
     // ---- the command executor (`RaftCore::run_engine_commands`) ----
 
     fn run_commands(&mut self, i: usize) {
-        for r in send_satisfied_responds(&mut self.nodes[i].core) {
+        for r in pt(|| send_satisfied_responds(&mut self.nodes[i].core)) {
             self.log(format!("  n{} respond {}", self.nodes[i].id, r));
         }
         loop {
             let cfg = self.nodes[i].core.config.clone();
-            self.nodes[i].core.engine.output.sched_commands(&cfg);
-            let Some(cmd) = self.nodes[i].core.engine.output.pop_command() else {
+            pt(|| self.nodes[i].core.engine.output.sched_commands(&cfg));
+            let Some(cmd) = pt(|| self.nodes[i].core.engine.output.pop_command()) else {
                 break;
             };
-            if let Some(c) = cmd.condition() {
-                if !c.is_met(&self.nodes[i].core.engine.state.io_state) {
+            if let Some(c) = pt(|| cmd.condition()) {
+                if !pt(|| c.is_met(&self.nodes[i].core.engine.state.io_state)) {
                     self.log(format!("  n{} postpone {}", self.nodes[i].id, cmd));
-                    if self.nodes[i].core.engine.output.postpone_command(cmd).is_ok() {
+                    if pt(|| self.nodes[i].core.engine.output.postpone_command(cmd)).is_ok() {
                         continue;
                     }
                     break;
@@ -183,7 +203,7 @@ impl Sim {
             }
             self.run_command(i, cmd);
         }
-        while let Some(cmd) = self.nodes[i].core.engine.next_progress_driven_command() {
+        while let Some(cmd) = pt(|| self.nodes[i].core.engine.next_progress_driven_command()) {
             self.run_command(i, cmd);
         }
         self.poll_waits();
@@ -468,7 +488,7 @@ impl Sim {
                 self.log(format!("deliver vote_req{} {}->{}: {}", if pre { "(pre)" } else { "" }, from, to, req));
                 let i = self.idx(to);
                 let (tx, rx) = oneshot();
-                core_vote_req(&mut self.nodes[i].core, req.clone(), tx, pre);
+                pt(|| core_vote_req(&mut self.nodes[i].core, req.clone(), tx, pre));
                 let cand = to_non_committed(&req.vote);
                 self.waits.push(Wait::Vote { node: to, to: from, rx, cand, pre });
                 self.run_commands(i);
@@ -487,13 +507,13 @@ impl Sim {
                 self.log(format!("deliver ae_req {}->{}: {}", from, to, req));
                 let i = self.idx(to);
                 let (tx, rx) = oneshot();
-                core_ae(&mut self.nodes[i].core, req, tx);
+                pt(|| core_ae(&mut self.nodes[i].core, req, tx));
                 self.waits.push(Wait::Ae { node: to, to: from, rx, ctx });
                 self.run_commands(i);
             }
             Msg::Transfer { from, to, req } => {
                 let i = self.idx(to);
-                let r = core_handle_transfer_leader(&mut self.nodes[i].core, &req);
+                let r = pt(|| core_handle_transfer_leader(&mut self.nodes[i].core, &req));
                 self.log(format!("deliver transfer_leader {}->{}: {}: {}", from, to, req, r));
                 self.run_commands(i);
             }
@@ -648,7 +668,7 @@ impl Sim {
             self.ticks += 1;
             let t = self.ticks;
             self.log(format!("tick n{} t={}us", self.nodes[i].id, self.now_us));
-            core_notify(&mut self.nodes[i].core, Notification::Tick { i: t });
+            pt(|| core_notify(&mut self.nodes[i].core, Notification::Tick { i: t }));
             self.run_commands(i);
             if read_deadline_due(&self.nodes[i].core) {
                 self.nodes[i].noti.push_back(Notification::PendingReadDeadlineReached);
@@ -677,7 +697,7 @@ impl Sim {
             let Some(i) = self.pick(|nd| !nd.noti.is_empty()) else { return };
             let nt = self.nodes[i].noti.pop_front().unwrap();
             self.log(format!("notify n{}: {}", self.nodes[i].id, noti_str(&nt)));
-            core_notify(&mut self.nodes[i].core, nt);
+            pt(|| core_notify(&mut self.nodes[i].core, nt));
             self.run_commands(i);
         } else if r < 76 {
             let Some(i) = self.pick(|nd| !nd.io.is_empty()) else { return };
@@ -709,7 +729,7 @@ impl Sim {
             let i = self.rng.below(n) as usize;
             let which = self.rng.below(4);
             let arg = self.rng.below(n);
-            let r = core_external(&mut self.nodes[i].core, which, arg);
+            let r = pt(|| core_external(&mut self.nodes[i].core, which, arg));
             self.log(format!("external n{}: {}", self.nodes[i].id, r));
             self.stat(&format!("ext.{}", which));
             self.run_commands(i);
@@ -734,7 +754,7 @@ impl Sim {
                 let kind = self.rng.below(3);
                 self.log(format!("read #{} at n{} kind={}", rid, self.nodes[i].id, kind));
                 self.stat("read");
-                let rx = core_read(&mut self.nodes[i].core, kind);
+                let rx = pt(|| core_read(&mut self.nodes[i].core, kind));
                 let id = self.nodes[i].id;
                 self.waits.push(Wait::Read { node: id, rid, rx });
                 self.run_commands(i);
@@ -751,7 +771,7 @@ impl Sim {
             };
             self.next_val += 1;
             let v = self.next_val;
-            let ok = core_write(&mut self.nodes[i].core, vec![EntryPayload::Normal(v)]);
+            let ok = pt(|| core_write(&mut self.nodes[i].core, vec![EntryPayload::Normal(v)]));
             self.log(format!("write n{} v={} accepted={}", self.nodes[i].id, v, ok));
             self.stat(if ok { "write.accepted" } else { "write.refused" });
             self.run_commands(i);
@@ -847,6 +867,7 @@ pub(crate) fn main() {
         next_read: 0,
         cut: vec![false; n as usize],
         stats: BTreeMap::new(),
+        quiet: env_u64("DIFF_BENCH", 0) == 1,
         out: String::new(),
     };
     sim.log(config_line(&config));
@@ -858,9 +879,50 @@ pub(crate) fn main() {
     let ok = core_initialize(&mut sim.nodes[0].core, voters);
     sim.log(format!("initialize n0: {}", ok));
     sim.run_commands(0);
+    let micro = env_u64("DIFF_MICRO", 0);
+    if micro > 0 {
+        // openraft's own `leader_append_entries` benchmark (benches/bench/leader_append_entries.rs) at
+        // the boundary `RaftCore` calls: `write_entries` on an established leader, the emitted commands
+        // dropped (`clear_commands`). The cluster first runs until a leader accepts writes.
+        sim.quiet = true;
+        let mut s = 0;
+        let lead = loop {
+            sim.step(s);
+            s += 1;
+            if sim.stats.get("write.accepted").cloned().unwrap_or(0) > 0 {
+                if let Some(i) = sim.pick(|nd| is_leader(&nd.core)) {
+                    break i;
+                }
+            }
+            assert!(s < 100_000, "no leader");
+        };
+        PT_NS.with(|c| c.set(0));
+        let batch = env_u64("DIFF_BATCH", 1);
+        let t0 = std::time::Instant::now();
+        for k in 0..micro {
+            let payloads: Vec<_> = (0..batch).map(|j| EntryPayload::Normal(k * batch + j)).collect();
+            assert!(pt(|| core_write(&mut sim.nodes[lead].core, payloads)));
+            while pt(|| sim.nodes[lead].core.engine.output.pop_command()).is_some() {}
+        }
+        let total = t0.elapsed().as_nanos();
+        let p = PT_NS.with(|c| c.get());
+        println!("micro side={} op=leader_append batch={} iters={} protocol_ns={} total_ns={} ns_per_op={}", SIDE, batch, micro, p, total, p / micro as u128);
+        return;
+    }
+    let t_all = std::time::Instant::now();
+    PT_NS.with(|c| c.set(0));
     for s in 0..steps {
         sim.step(s);
-        sim.state_lines();
+        if !sim.quiet {
+            sim.state_lines();
+        }
+    }
+    if sim.quiet {
+        let total = t_all.elapsed().as_nanos();
+        let p = PT_NS.with(|c| c.get());
+        let wa = sim.stats.get("write.accepted").cloned().unwrap_or(0);
+        println!("bench side={} n={} cfg={} seed={} steps={} protocol_ns={} total_ns={} writes={}", SIDE, n, cfg, seed, steps, p, total, wa);
+        return;
     }
     // the applied sequences agree (a prefix of one another)
     let mut longest: Vec<String> = vec![];
