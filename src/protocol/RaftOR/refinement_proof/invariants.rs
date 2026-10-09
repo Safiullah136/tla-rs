@@ -1501,6 +1501,7 @@ verus! {
         let _ = ds.server_states[server_id].log[s.log.len() - 1];
     }
 
+    #[verifier::spinoff_prover]   // [S9] isolated: the step context grew (the campaign guard)
     proof fn lemma_request_vote_sender_state_inductive(
         ds: RaftDistributedState, ds_: RaftDistributedState
     )

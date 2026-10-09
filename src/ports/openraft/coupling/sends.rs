@@ -73,11 +73,6 @@ pub open spec fn same_msgs(s: LState, t: LState) -> bool {
     &&& forall|x: int| #[trigger] read_ctxs(t.pending_reads).contains(x) ==> read_ctxs(s.pending_reads).contains(x)   // [O4-7] no new probe context
 }
 
-/// No entry of the log changes the configuration (the static gate; S6' lets such an entry carry any commit).
-pub open spec fn plain_log(s: LState) -> bool {
-    forall|i: int| #![trigger s.log[i]] 0 <= i < s.log.len() ==> s.log[i].change is NoChange
-}
-
 /// E1 for the streams: while leading, every component a stream could build from the current state (commit 0), and
 /// every commit heartbeat `(0, none, k)` for a committed `k`, was sent.
 pub open spec fn sends_ok(log: Seq<Entry>, c: LConstants) -> bool {
@@ -214,7 +209,7 @@ pub proof fn lemma_send_seg(l: Seq<Entry>, c: LConstants, f: int, i: int, h: boo
         c.servers.contains(f), f != c.my_id,
         0 <= i, i + cnt(h) <= replay(l).log.len(),
         0 <= lc <= replay(l).commit_index,
-        plain_log(replay(l)),
+        c.conf_eager,   // [O8-3c] a configuration entry carries any committed position (S9 §4e)
         probe_ctx(replay(l), x),
     ensures
         layer_ok(send_seg(l, c, f, i, h, lc, x), c),
@@ -231,7 +226,6 @@ pub proof fn lemma_send_seg(l: Seq<Entry>, c: LConstants, f: int, i: int, h: boo
     lemma_apply_sets_empty(s);
     assert(apply_sets(s, sets) == (LState { sent_len: sent_after(s, i + cnt(h)), ..s }));
     assert(send_msgs(sends) =~= seq![ae_msg(s, c, i, h, lc, x)]);
-    if h { assert(s.log[i].change is NoChange); }
     assert(LSendAppendEntries(s, apply_sets(s, sets), c, f,
         if h { s.log[i].term } else { 0 }, if h { s.log[i].value } else { 0 }, if h { s.log[i].change } else { LConfChange::NoChange },
         i, if i > 0 { s.log[i - 1].term } else { 0 }, h, lc, x, send_msgs(sends)));
@@ -320,7 +314,7 @@ pub proof fn lemma_flog(l: Seq<Entry>, c: LConstants, f: int, k: int, x: int)
         c.servers.contains(f), f != c.my_id,
         0 <= k <= njobs(replay(l)),
         0 <= replay(l).commit_index,
-        plain_log(replay(l)),
+        c.conf_eager,   // [O8-3c] a configuration entry carries any committed position (S9 §4e)
         probe_ctx(replay(l), x),
     ensures
         layer_ok(flog(l, c, f, k, x), c),
@@ -367,7 +361,7 @@ pub proof fn lemma_alog(l: Seq<Entry>, c: LConstants, fs: Seq<int>, a: int, x: i
         forall|b: int| #![trigger fs[b]] 0 <= b < fs.len() ==> c.servers.contains(fs[b]) && fs[b] != c.my_id,
         0 <= a <= fs.len(),
         0 <= replay(l).commit_index,
-        plain_log(replay(l)),
+        c.conf_eager,   // [O8-3c] a configuration entry carries any committed position (S9 §4e)
         probe_ctx(replay(l), x),
     ensures
         layer_ok(alog(l, c, fs, a, x), c),
@@ -415,7 +409,7 @@ pub proof fn lemma_xlog(l: Seq<Entry>, c: LConstants, fs: Seq<int>, xs: Seq<int>
         0 <= d <= xs.len(),
         forall|e: int| #![trigger xs[e]] 0 <= e < xs.len() ==> probe_ctx(replay(l), xs[e]),
         0 <= replay(l).commit_index,
-        plain_log(replay(l)),
+        c.conf_eager,   // [O8-3c] a configuration entry carries any committed position (S9 §4e)
     ensures
         layer_ok(xlog(l, c, fs, xs, d), c),
         replay(xlog(l, c, fs, xs, d)) == (LState { sent_len: replay(xlog(l, c, fs, xs, d)).sent_len, ..replay(l) }),
@@ -623,7 +617,7 @@ pub proof fn lemma_send_all(l: Seq<Entry>, c: LConstants, nsrv: int)
         c.servers == Set::<int>::range(0, nsrv),
         0 <= c.my_id < nsrv,
         0 <= replay(l).commit_index <= replay(l).log.len(),
-        plain_log(replay(l)),
+        c.conf_eager,   // [O8-3c] a configuration entry carries any committed position (S9 §4e)
     ensures
         layer_ok(all_log(l, c, nsrv), c),
         replay(all_log(l, c, nsrv)) == (LState { sent_len: replay(all_log(l, c, nsrv)).sent_len, ..replay(l) }),
@@ -775,7 +769,7 @@ impl RaftState {
             old(self).gc().servers == Set::<int>::range(0, old(self).gs.universe@.len() as int),
             0 <= old(self).gc().my_id < old(self).gs.universe@.len(),
             0 <= replay(old(self).glog()).commit_index <= replay(old(self).glog()).log.len(),
-            plain_log(replay(old(self).glog())),   // the static gate (S6')
+            old(self).gc().conf_eager,   // [O8-3c] a configuration entry carries any committed position (S9 §4e)
         ensures
             self.log_ok(),
             fully_closed(self.glog()),

@@ -24,8 +24,7 @@ verus! {
 
 impl Engine {
     /// The campaign's guards hold on the replayed state of a coupled node that is not leading: a follower or a
-    /// candidate, the new ballot above the current one, a voter of the static configuration with no
-    /// configuration entry anywhere (the gate).
+    /// candidate, the new ballot above the current one, and [O8-3c] no configuration entry past the active one.
     pub(crate) proof fn lemma_campaign_guards(&self, t_new: u64)
         requires
             self.inv(),
@@ -43,10 +42,10 @@ impl Engine {
         let v = self.state.vote.data.leader_id;
         lemma_enc_order(u, v.term, v.node_id, t_new, self.config.id);
         lemma_rank_bounds(u, self.config.id);
-        assert(voters_of(s1).contains(self.state.gc().my_id));
+        assert(self.state.gc().conf_eager);   // [O8-3c] eager: a campaigner need not be a voter of the active configuration
         assert(no_conf_entry_in(s1, s1.conf_index, s1.commit_index)) by {
             assert forall|i: int| s1.conf_index < i <= s1.commit_index && i <= s1.log.len() implies !#[trigger] conf_entry_at(s1, i) by {
-                assert(self.state.gs.log_g@[i - 1].change is NoChange);
+                assert(self.state.gs.log_g@[i - 1].change is NoChange);   // `mem_ok`: none past the effective entry
             }
         }
     }

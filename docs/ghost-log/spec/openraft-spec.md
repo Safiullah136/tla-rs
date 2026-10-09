@@ -840,6 +840,10 @@ records). So:
   record or certificate is written, and an eager leader never applies a configuration from its commit index. The
   proof needed no change. openraft needs the widening: a new leader whose log holds an earlier term's membership
   entry above its commit learns the cluster commit past it.
+- **The campaign guard** (`timeout_ok`: the node is a voter of its active configuration) also binds the at-commit
+  discipline only. openraft lets a voter of its committed membership campaign too
+  (`MembershipState::is_voter_in_effective_or_committed`, at `handle_tick_election`). The candidate still needs a
+  quorum of its active configuration, so no theorem reads the guard; the proof needed two isolations.
 - **Certificates.** A commit step certifies, in its term's record, only the configuration entries at or above its
   own active one (`add_term_conf_certs`). At commit this is every entry in range, since the active entry is
   committed. In the eager discipline it is the last one only. An earlier entry the step passes was already
@@ -882,3 +886,4 @@ records). So:
 | 2026-10-09 | S9 §4d (O8-3a: `SetConfig` applies unchecked, legality as the invariant `LegalOk`) | 693 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4204); no trigger notes; three lemmas split for the limit (`lemma_legal_stepping_leader`, `lemma_accepted_install_moved`, `lemma_vouched_kept_by_install`), none raised |
 | 2026-10-09 | S9 §4e (O8-3a': the knowledge rule and K13 at commit only, `EagerCommitted`) | 705 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4217); no trigger notes; `lemma_term_records_extend_same_leader` and `lemma_rv_last_log_term_bound_new_packet` isolated with `spinoff_prover`, `lemma_scp_commit_by_vote` split into a step-free core; the new eager lemmas split by case, none raised |
 | 2026-10-09 | S9 §4e, S10's leader clause at commit only | 706 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4218); no trigger notes; `lemma_install_log_prefix`'s outcome split out, `lemma_term_records_extend_become_leader` and `lemma_agree_after_install_setup_core` isolated, none raised |
+| 2026-10-09 | S9 §4e, the campaign guard at commit only | 707 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4238); no trigger notes; two lemmas isolated, `lemma_leader_quiet_sends` split out of `lemma_term_records_extend_same_leader`, none raised |

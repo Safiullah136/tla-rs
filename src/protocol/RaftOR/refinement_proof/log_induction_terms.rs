@@ -161,6 +161,7 @@ verus! {
     }
 
     /// One term of the post state, from the step's record facts.
+    #[verifier::spinoff_prover]   // [S9] isolated: the step context grew (the campaign guard)
     proof fn lemma_term_log_well_formed_at(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
         requires
             others_unchanged(ds, ds_, st.server_id),

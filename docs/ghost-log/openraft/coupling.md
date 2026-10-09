@@ -549,6 +549,14 @@ configuration (`lemma_mem_quorum_any`, joint configurations included). Boundary 
 membership row (B row 24, K row 42 at a restart) gives it a log id. `mem_ok` gains that a membership without a log
 id is the default one (no configuration, no node), and `Membership::clone` keeps the nodes too.
 
+**As built at O8-3c, part 2: no generic proof reads the gate (2026-10-09).** The streams' sends and the
+leader's learned commit no longer ask for a log without configuration entries (`plain_log` is gone): the eager
+discipline drops S6''s and S10's configuration clauses. The campaign guard no longer asks for a voter of the
+active configuration (the spec's guard binds the at-commit discipline only, matching openraft's
+`is_voter_in_effective_or_committed`), and "no configuration entry above the active one" comes from `mem_ok`. The
+gate's no-change clause is still read at the four sites O8-3d lifts: the follower's accept, the leader's batch,
+the snapshot install and the restart.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

@@ -212,6 +212,57 @@ verus! {
         assert(s_.commit_index <= s_.log.len());
     }
 
+    /// [S9] A leader's step other than a send or a commit sends no AppendEntries, snapshot or commit share
+    /// (split out of `lemma_term_records_extend_same_leader`).
+    #[verifier::spinoff_prover]
+    proof fn lemma_leader_quiet_sends(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            st_s(ds, st).role is Leader,
+            ds_.server_states[st.server_id].role is Leader,
+            !(st.kind is BecomeLeader),
+            !(st.kind is SendAppend || st.kind is SendSnapshot || st.kind is AdvanceCommit),
+        ensures sent_end(st.sent) == 0,
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        lemma_leader_frame(ds, ds_, st);
+                match st.kind {
+                    StepKind::ClientRequest { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::ProposeConfChange { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::HandleAppendResponse { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::HandleAppendReject { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::RejectAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
+                    StepKind::RejectVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
+                    StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
+                    StepKind::ReadRequest { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::ReadRecvAck { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::ReadAnswer { ctx } => {
+                        assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
+                            lemma_read_answer_sends(s, s_, c, ctx, st.sent, i);
+                        }
+                    },
+                    StepKind::TakeReadAnswer { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::LoadConfig => { assert(st.sent.len() == 0); },
+                    StepKind::ApplyConfChange { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::Flush { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::Restart { .. } => { assert(st.sent.len() == 0); }, // [S8-2]
+                    StepKind::LearnCommit { .. } => { assert(st.sent.len() == 0); }, // [S10]
+                    StepKind::StaleAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
+                    StepKind::GrantVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
+                    StepKind::ReceiveVoteGranted { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::StepDown { .. } => { assert(st.sent.len() == 0); },
+                    StepKind::StepAside => { assert(st.sent.len() == 0); },
+                    StepKind::Timeout => { assert(false); },
+                    StepKind::FollowerHeartbeat { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
+                    StepKind::FollowerAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
+                    StepKind::InstallSnapshot { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },   // [S11] a stale snapshot's refusal
+                    _ => { assert(false); },
+                }
+    }
+
     /// The same-leader case of `lemma_term_records_extend`, on its own with
     /// only the invariants it reads ([A9] a pinned-release rlimit cliff once
     /// the apply action's frame grew: the election invariants of the
@@ -293,30 +344,7 @@ verus! {
             }
             assert(st.kind is SendAppend || st.kind is SendSnapshot || st.kind is AdvanceCommit) by {
                 if !(st.kind is SendAppend || st.kind is SendSnapshot || st.kind is AdvanceCommit) {
-                    assert(sent_end(st.sent) == 0) by {
-                        match st.kind {
-                            StepKind::ClientRequest { .. } => { assert(st.sent.len() == 0); },
-                            StepKind::ProposeConfChange { .. } => { assert(st.sent.len() == 0); },
-                            StepKind::HandleAppendResponse { .. } => { assert(st.sent.len() == 0); },
-                            StepKind::HandleAppendReject { .. } => { assert(st.sent.len() == 0); },
-                            StepKind::RejectAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
-                            StepKind::RejectVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
-                            StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
-                            StepKind::ReadRequest { .. } => { assert(st.sent.len() == 0); },
-                            StepKind::ReadRecvAck { .. } => { assert(st.sent.len() == 0); },
-                            StepKind::ReadAnswer { ctx } => {
-                                assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
-                                    lemma_read_answer_sends(s, s_, c, ctx, st.sent, i);
-                                }
-                            },
-                            StepKind::TakeReadAnswer { .. } => { assert(st.sent.len() == 0); },
-                            StepKind::LoadConfig => { assert(st.sent.len() == 0); },
-                            StepKind::ApplyConfChange { .. } => { assert(st.sent.len() == 0); },
-                            StepKind::Flush { .. } => { assert(st.sent.len() == 0); },
-                            StepKind::Restart { .. } => { assert(st.sent.len() == 0); }, // [S8-2]
-                            _ => { assert(false); },
-                        }
-                    }
+                    lemma_leader_quiet_sends(ds, ds_, st);   // [S9] split out for the rolling release's limit
                     assert(s_.commit_index == s.commit_index);
                     assert(n == old);
                     assert(false);

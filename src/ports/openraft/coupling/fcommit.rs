@@ -266,8 +266,7 @@ impl Engine {
                 lemma_apply_sets_empty(s);
                 assert(apply_sets(s, sets) == (LState { commit_index: n, ..s }));
                 assert(send_msgs(no_sends) =~= Seq::<LRaftMessage>::empty());
-                // a leader learns no configuration entry (the static gate)
-                assert(pre.leader is Some ==> forall |j: int| #![trigger s.log[j]] s.commit_index <= j < n ==> s.log[j].change is NoChange);
+                assert(cst.conf_eager);   // [O8-3c] a leader may learn past a configuration entry (S10 at commit only)
                 assert(LLearnCommit(s, apply_sets(s, sets), cst, it, n, ct, send_msgs(no_sends)));
                 assert(segment_ok(s, cst, Entry::Recv(rank(u, cv.node_id), m), sets, no_sends, label));
             }
@@ -315,7 +314,7 @@ impl Engine {
                 &&& e2.state.gc().servers == Set::<int>::range(0, e2.state.gs.universe@.len() as int)
                 &&& 0 <= e2.state.gc().my_id < e2.state.gs.universe@.len()
                 &&& 0 <= replay(e2.state.glog()).commit_index <= replay(e2.state.glog()).log.len()
-                &&& crate::ports::openraft::coupling::sends::plain_log(replay(e2.state.glog()))
+                &&& e2.state.gc().conf_eager   // [O8-3c]
             },
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
@@ -399,7 +398,6 @@ impl Engine {
             assert(rs.log == st2.gs.log_g@);
             assert(rs.commit_index == st2.commit_view());
             if let Some(x) = l1 { assert(st2.lid_in(x)) by { if l1 == l0 { assert(st0.commit_in()); } } }
-            assert(crate::ports::openraft::coupling::sends::plain_log(rs));
         }
     }
 }

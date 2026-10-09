@@ -32,7 +32,9 @@ verus! {
     /// configuration (`promotable`), and no committed configuration entry is
     /// waiting to be applied. Attached at the LNextAtomic disjunct level.
     pub open spec fn timeout_ok(s: LState, c: LConstants) -> bool {
-        &&& voters_of(s).contains(c.my_id)   // [A9-2] a voter of either half (raft-rs `JointConfig::contains`)
+        // [A9-2] a voter of either half (raft-rs `JointConfig::contains`); [S9, RaftOR] at commit only: openraft lets a
+        // voter of its committed membership campaign too (`is_voter_in_effective_or_committed`), and no theorem needs it
+        &&& (!c.conf_eager ==> voters_of(s).contains(c.my_id))
         &&& committed_confs_applied(s)
     }
 

@@ -452,7 +452,6 @@ impl Engine {
             assert(rs.log == self.state.gs.log_g@);
             assert(rs.commit_index == self.state.commit_view());
             if let Some(x) = self.state.io_state.apply_progress.accepted { assert(self.state.lid_in(x)); }
-            assert(crate::ports::openraft::coupling::sends::plain_log(rs));
         }
         self.state.ghost_send_all();   // [O4-7] the eager sends again: the new read's probes (§2.11)
         proof {
