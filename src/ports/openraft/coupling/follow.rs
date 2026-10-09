@@ -718,6 +718,9 @@ pub open spec fn fae_ok(s: LState, m: LRaftMessage) -> bool {
     &&& truncate_ok(s, prev, m->AppendEntries_entry_term, h)
     &&& (h ==> prev <= s.log.len())
     &&& 0 <= s.commit_index
+    // [S9] the configuration: loaded, at no entry (the gate's static voters)
+    &&& s.conf_index == 0
+    &&& s.config != Set::<int>::empty()
 }
 
 pub proof fn lemma_fae_seg(l: Seq<Entry>, c: LConstants, src: int, m: LRaftMessage)
@@ -784,6 +787,7 @@ pub open spec fn comps_ok(s0: LState, u: Set<u64>, v: VoteOf, seg: LogSegment, s
     &&& s0.role is Follower
     &&& s0.current_term == enc(u, v.leader_id.term, v.leader_id.node_id)
     &&& 0 <= s0.commit_index
+    &&& s0.conf_index == 0 && s0.config != Set::<int>::empty()   // [S9] loaded, at no entry
     // F1: consecutive entries after the prev
     &&& forall|i: int, j: int| #![trigger es[i], es[j]] 0 < i < k && j == i - 1 ==> es[i].log_id.index == es[j].log_id.index + 1
     &&& k > 0 ==> es[0].log_id.index as int == log_id_index(seg.prev_log_id) + (if seg.prev_log_id is Some { 1int } else { 0int })

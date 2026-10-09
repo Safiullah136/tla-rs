@@ -224,6 +224,10 @@ impl Engine {
             let clog = s.log.take(nc);
             assert forall|i: int| #![trigger clog[i]] 0 <= i < clog.len() implies clog[i].change is NoChange by { assert(clog[i] == s.log[i]); }
             lemma_plain_prefix_config(c, clog, nc);
+            // [S9] the restart configuration is the last configuration entry's, none here: the initial one
+            assert(dlog.take(0) =~= Seq::<LLogEntry>::empty());
+            lemma_plain_prefix_config(c, dlog.take(0), nc);
+            assert(crate::protocol::RaftOR::raft::restart_conf_index(c, dlog, nc) == 0);
             assert(nc <= p.commit_view());
             if resume {
                 // [O4-6, findings.md] the resume guard: what `startup` does not check

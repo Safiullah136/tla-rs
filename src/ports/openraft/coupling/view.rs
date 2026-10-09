@@ -940,6 +940,7 @@ impl Engine {
         &&& u.contains(self.config.id)
         &&& c.servers == Set::<int>::range(0, u.len() as int)
         &&& c.init_config == c.servers
+        &&& c.conf_eager   // [S9] openraft's configuration is used at once
         &&& c.my_id == rank(u, self.config.id)
         &&& u.contains(self.state.vote.data.leader_id.node_id)
     }
