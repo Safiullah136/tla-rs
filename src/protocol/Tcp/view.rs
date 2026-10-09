@@ -95,4 +95,64 @@ pub proof fn lemma_wrapm_id(x: int)
     }
 }
 
+/// [N4] `wrapm(x)` is `x` less a multiple of 2^32.
+pub open spec fn wq(x: int) -> int {
+    x / 0x1_0000_0000 + (if x % 0x1_0000_0000 >= 0x8000_0000 { 1int } else { 0int })
+}
+
+pub proof fn lemma_wrapm_rep(x: int)
+    ensures wrapm(x) == x - 0x1_0000_0000 * wq(x), -0x8000_0000 <= wrapm(x) < 0x8000_0000,
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, 0x1_0000_0000);
+    vstd::arithmetic::div_mod::lemma_mod_bound(x, 0x1_0000_0000);
+}
+
+/// [N4] The offset congruent to `v − base` (modulo 2^32) that lies within 2^31 of the reference `r`:
+/// how a 32-bit sequence number is read against a reference point (SND.UNA or RCV.NXT).
+pub open spec fn unwrap(base: int, r: int, v: int) -> int {
+    let m = wrapm(base + r);
+    let d = v - m;
+    r + (if d >= 0x8000_0000 { d - 0x1_0000_0000 } else if d < -0x8000_0000 { d + 0x1_0000_0000 } else { d })
+}
+
+/// [N4] Which multiple of 2^32 `unwrap` adds to `v − base`.
+pub open spec fn unwrap_k(base: int, r: int, v: int) -> int {
+    let d = v - wrapm(base + r);
+    wq(base + r) + (if d >= 0x8000_0000 { -1int } else if d < -0x8000_0000 { 1int } else { 0int })
+}
+
+/// [N4] `unwrap` is `v − base` plus a multiple of 2^32, within 2^31 of `r`.
+pub proof fn lemma_unwrap(base: int, r: int, v: int)
+    requires -0x8000_0000 <= v < 0x8000_0000,
+    ensures r - 0x8000_0000 <= unwrap(base, r, v) < r + 0x8000_0000,
+        unwrap(base, r, v) == v - base + 0x1_0000_0000 * unwrap_k(base, r, v),
+{
+    lemma_wrapm_rep(base + r);
+    let m = wrapm(base + r);
+    let d = v - m;
+    let e: int = if d >= 0x8000_0000 { -1 } else if d < -0x8000_0000 { 1 } else { 0 };
+    let k = unwrap_k(base, r, v);
+    assert(unwrap(base, r, v) == v - base + 0x1_0000_0000 * k) by (nonlinear_arith)
+        requires m == base + r - 0x1_0000_0000 * wq(base + r), d == v - m, k == wq(base + r) + e,
+            unwrap(base, r, v) == r + d + 0x1_0000_0000 * e;
+}
+
+/// [N4] Two readings of one sequence number agree when the first lies within 2^31 of the second's
+/// reference point (NG-net: the two ends are less than 2^31 apart).
+pub proof fn lemma_unwrap_agree(base: int, r1: int, r2: int, v: int)
+    requires -0x8000_0000 <= v < 0x8000_0000,
+        r2 - 0x8000_0000 <= unwrap(base, r1, v) < r2 + 0x8000_0000,
+    ensures unwrap(base, r1, v) == unwrap(base, r2, v),
+{
+    lemma_unwrap(base, r1, v);
+    lemma_unwrap(base, r2, v);
+    let o1 = unwrap(base, r1, v);
+    let o2 = unwrap(base, r2, v);
+    let k1 = unwrap_k(base, r1, v);
+    let k2 = unwrap_k(base, r2, v);
+    assert(k1 == k2) by (nonlinear_arith)
+        requires o1 == v - base + 0x1_0000_0000 * k1, o2 == v - base + 0x1_0000_0000 * k2,
+            -0x1_0000_0000 < o1 - o2 < 0x1_0000_0000;
+}
+
 } // verus!

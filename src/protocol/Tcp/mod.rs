@@ -8,3 +8,4 @@ pub mod dist;
 pub mod stream;
 pub mod ghost_log;
 pub mod view;
+pub mod compose;

@@ -35,7 +35,8 @@ use crate::protocol::Tcp::types::{range, Segment, seg_len, seg_end, data_start, 
 use crate::protocol::Tcp::endpoint::{Endpoint, Open, fin_slot, rcv_point, emit_ok, window_ok, text_end, mark_done, store};
 use crate::protocol::Tcp::ghost_log::{Rec, replay, log_inv, last_now, lemma_push, chain_ok, lemma_push_chain, run_end, lemma_chain_concat, lemma_replay_concat};
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
-use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok};
+use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok, unwrap};
+use crate::protocol::Tcp::compose::{proj, causal, one_open, schedule_ok, streams_ok, theorem_compose_streams};
 use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT; // [port, T3] the SACK loops
 
 // [port, N2] The module is inside `verus!` (formatting and `Error` impls outside, the code unmoved).
@@ -934,6 +935,13 @@ impl<'a> Socket<'a> {
         &&& (e.una > fin_slot(e)) == (self.state == State::FinWait2 || self.state == State::TimeWait)
     }
 
+    /// [N4] The ghost log, the ISNs and the window shifts, for statements outside the socket.
+    pub closed spec fn ghost_log(&self) -> Seq<Rec> { self.gh.log@ }
+    pub closed spec fn iss(&self) -> int { self.gh.iss@ }
+    pub closed spec fn irs(&self) -> int { self.gh.irs@ }
+    pub closed spec fn adv_shift(&self) -> u8 { self.remote_win_shift }
+    pub closed spec fn peer_scale(&self) -> u8 { match self.remote_win_scale { Some(sc) => sc, None => 0u8 } }
+
     pub closed spec fn coupled(&self) -> bool {
         &&& log_inv(tcp_cfg(), self.gh.log@)
         &&& ep_ok(self.ep())
@@ -1110,7 +1118,8 @@ impl<'a> Socket<'a> {
                 Some(a) => Some(rcv_point(e) + wrap32(a.0 - wrapm(self.gh.irs@ + rcv_point(e)))),
                 None => None,
             },
-            wnd: repr.window_len as nat,
+            // the window as the peer reads it: scaled by the shift this endpoint advertised, but in a SYN
+            wnd: ((repr.window_len as usize) << (if repr.control == TcpControl::Syn { 0usize } else { self.remote_win_shift as usize })) as nat,
             payload: repr.payload@,
         }
     }
@@ -1797,7 +1806,8 @@ impl<'a> Socket<'a> {
                 Some(a) => Some(rcv_point(e) + wrap32(a.0 - wrapm(self.gh.irs@ + rcv_point(e)))),
                 None => None,
             },
-            wnd: repr.window_len as nat,
+            // the window as the peer reads it: scaled by the shift this endpoint advertised, but in a SYN
+            wnd: ((repr.window_len as usize) << (if repr.control == TcpControl::Syn { 0usize } else { self.remote_win_shift as usize })) as nat,
             payload: repr.payload@,
         }
     }
@@ -2570,6 +2580,64 @@ fn log_push(gh: &mut SocketGhost, Ghost(r): Ghost<Rec>)
         crate::protocol::Tcp::view::lemma_ep_ok_step(tcp_cfg(), r.now, replay(gh.log@), r.post, r.recv, r.sent, r.step);
     }
     gh.log = Ghost(gh.log@.push(r));
+}
+
+/// [N4] The network contract on a schedule of two sockets' records (NG-host, NG-net): each event is
+/// one socket's record (0 or 1), time does not go back, a segment received was emitted earlier by the
+/// other socket with the same view, and each socket opens once (one connection; S4 is N0c's).
+pub open spec fn net_contract(evs: Seq<(nat, Rec)>) -> bool {
+    &&& forall|k: int| 0 <= k < evs.len() ==> #[trigger] evs[k].0 < 2
+    &&& forall|j: int, k: int| 0 <= j < k < evs.len() ==> #[trigger] evs[j].1.now <= #[trigger] evs[k].1.now
+    &&& forall|k: int| 0 <= k < evs.len() ==> #[trigger] causal(evs, k)
+    &&& forall|k: int| 0 <= k < evs.len() ==> #[trigger] one_open(evs, k)
+}
+
+/// [N4] `theorem_port_compose`: two smoltcp sockets whose ghost logs merge into a schedule that meets
+/// the network contract satisfy S1–S3 in both directions. With `recv_slice`'s and `send_slice`'s
+/// output coupling (§7.3 of coupling.md), S1 says: what the application read from `a` is a prefix of
+/// what `b`'s application wrote.
+pub proof fn theorem_port_compose<'x, 'y>(a: Socket<'x>, b: Socket<'y>, evs: Seq<(nat, Rec)>)
+    requires a.coupled(), b.coupled(), proj(evs, 0) == a.ghost_log(), proj(evs, 1) == b.ghost_log(), net_contract(evs),
+    ensures streams_ok(a.ep(), b.ep()), streams_ok(b.ep(), a.ep()),
+{
+    assert(evs.take(evs.len() as int) =~= evs);
+    assert(schedule_ok(tcp_cfg(), evs));
+    theorem_compose_streams(tcp_cfg(), evs, evs.len() as int, 0);
+    theorem_compose_streams(tcp_cfg(), evs, evs.len() as int, 1);
+}
+
+/// [N4] When the network contract's "same view" holds: the segment `a` emits reads the same at `b`
+/// when `b`'s ISN of `a` is `a`'s ISN (and the other way for the ACK), each reading lies within 2^31
+/// of the other end's reference point (NG-net: fewer than 2^31 octets apart), and `b` scales `a`'s
+/// window by the shift `a` advertised. Before `b` has `a`'s SYN, only the SYN (offset 0) is read.
+pub proof fn lemma_view_agree<'x, 'y>(a: Socket<'x>, b: Socket<'y>, repr: TcpRepr)
+    requires a.coupled(), b.coupled(), a.ep().open == Open::Active,
+        b.ep().peer_syn ==> b.irs() == a.iss()
+            && rcv_point(b.ep()) - 0x8000_0000 <= a.out_seg(repr).seq < rcv_point(b.ep()) + 0x8000_0000,
+        !b.ep().peer_syn ==> a.out_seg(repr).seq == 0,
+        repr.ack_number is Some ==> b.ep().open == Open::Active && a.irs() == b.iss()
+            && b.ep().una - 0x8000_0000 <= a.out_seg(repr).ack.unwrap() < b.ep().una + 0x8000_0000,
+        repr.control != TcpControl::Syn ==> b.peer_scale() == a.adv_shift(),
+    ensures a.out_seg(repr) == b.in_seg(repr),
+{
+    let ea = a.ep();
+    let eb = b.ep();
+    let sa = a.out_seg(repr);
+    let sb = b.in_seg(repr);
+    let v = repr.seq_number.0 as int;
+    assert(a.rel_send(ea));
+    assert(sa.seq == unwrap(a.gh.iss@, ea.una as int, v));
+    if eb.peer_syn {
+        crate::protocol::Tcp::view::lemma_unwrap_agree(a.gh.iss@, ea.una as int, rcv_point(eb) as int, v);
+        assert(sb.seq == unwrap(b.gh.irs@, rcv_point(eb) as int, v));
+    }
+    if let Some(n) = repr.ack_number {
+        assert(b.rel_send(eb));
+        let w = n.0 as int;
+        assert(sa.ack == Some(unwrap(a.gh.irs@, rcv_point(ea) as int, w)));
+        crate::protocol::Tcp::view::lemma_unwrap_agree(a.gh.irs@, rcv_point(ea) as int, eb.una as int, w);
+        assert(sb.ack == Some(unwrap(b.gh.iss@, eb.una as int, w)));
+    }
 }
 
 /// [N3] The code's 32-bit `+` (one wrap at most) is addition modulo 2^32 on the spec's offsets.

@@ -530,3 +530,58 @@ There is no `assume` in the TCP socket, the storage modules or the TCP spec.
   
   They agree while the two reference points are within 2^31 of each other, which is NG-net's
   "fewer than 2^31 bytes per MSL".
+
+## 8. N4: composition (2026-10-09)
+
+**The spec side** (`src/protocol/Tcp/compose.rs`).
+- A schedule is a sequence of events. Each event is one endpoint's record (`(p, Rec)`).
+- `proj(evs, p)` is endpoint `p`'s log, in schedule order.
+- `schedule_ok` asks for four things:
+  - each projection is a run of the spec from the initial endpoint (`log_inv`);
+  - time does not go back along the schedule;
+  - a received segment was emitted, as the same segment, by an earlier event of the other endpoint
+    (`causal`);
+  - each endpoint opens once (`one_open`; several incarnations are S4's, N0c).
+- `theorem_compose` builds the two-endpoint model's behavior from such a schedule: a clock tick to
+  each event's time, then the event's step. Endpoint `p` is at `replay(proj(evs.take(k), p))` before
+  event `k`, and the network holds what the earlier events emitted.
+- `theorem_compose_streams` then gives S1–S3 (`streams_ok`) at every point of the schedule, from
+  `stream.rs`.
+
+**The port side** (`socket/tcp.rs`).
+- `theorem_port_compose` applies to two sockets that keep `coupled()` and whose ghost logs are the
+  projections of a schedule meeting `net_contract`. It gives S1–S3 in both directions:
+  - what one application has read is a prefix of what the other wrote;
+  - what a sender counts as acknowledged was received with its values;
+  - after a FIN, the received stream is exactly the peer's.
+- Through the output coupling (`recv_slice` and `send_slice`, §7.3), "read" and "wrote" are the bytes
+  the applications passed through those calls.
+
+**The network contract, and when its "same view" holds.**
+- `net_contract` is the NG-host and NG-net premise: the host delivers to `process` only what the
+  other socket's `dispatch` or `process` emitted, and both ends read it the same way.
+- `lemma_view_agree` shows when the reading agrees: the segment `a` emits (`out_seg`) reads at `b`
+  (`in_seg`) as the same spec segment when all of these hold:
+  - `b`'s ISN of `a` is `a`'s ISN, and the other way round for the acknowledgment;
+  - each reading lies within 2^31 of the other end's reference point (RCV.NXT for the sequence
+    number, SND.UNA for the acknowledgment): NG-net's "fewer than 2^31 octets apart";
+  - `b` scales `a`'s window by the shift `a` advertised.
+- It rests on two lemmas in `view.rs`:
+  - `unwrap`: reading a 32-bit number against a reference point;
+  - `lemma_unwrap_agree`: two readings agree when one lies within 2^31 of the other's reference.
+
+For the third condition, the emitted view's window is now scaled by the advertised shift (a SYN's is
+not). Until N4 `out_seg` carried the raw 16-bit field, and with window scaling the two views would
+never have matched. This changed only the view: `emit_ok` does not read the window.
+
+**Limits.**
+- One connection per socket pair: a socket that reopens (including the automatic return to LISTEN of
+  §7.5) leaves the model. Several incarnations are S4's, N0c.
+- `lemma_view_agree` covers a sender with an open connection. An RST a CLOSED socket sends after an
+  abort is not covered: there the coupling no longer relates SND.UNA to the wire. The spec's
+  `ResetIn` reads no sequence number, so the contract's equality is stronger than the RST needs; a
+  widened contract for RSTs is left to N0c.
+- The handshake that makes the ISNs agree (`b` takes `a`'s SYN) is the contract's to state, not a
+  lemma's.
+
+The result: 481 items verified (port and TCP spec, including `compose`), 0 errors, no trigger notes.
