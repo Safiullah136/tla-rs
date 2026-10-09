@@ -9,6 +9,62 @@
 > the only record of progress. The planning inputs (2026-10-05) were two measured studies, a port sizing and a
 > spec gap analysis; their numbers are quoted here and the scripts and probes are not kept in the repo.
 
+## 0.1 Status: the line is closed (2026-10-09)
+
+The user closed the line on 2026-10-09 after O6. The branch `openraft` is not merged into `main`.
+
+**Done.**
+
+| Phase | Result |
+|---|---|
+| O0 | RaftOR, the widened copy of the spec and its safety proof |
+| O1–O3 | The port: 186 seeded files, 92% verbatim, inside `verus!`; panic-freedom |
+| O4 | The coupling: every Engine entry point and carrier method requires and ensures `inv` |
+| O5 | The composition: `theorem_openraft_safety`, `theorem_openraft_read_output` |
+| O6 | Fidelity and cost (below) |
+
+The last whole-crate rolling run has 4,040 items verified.
+
+| O6 evidence | Result |
+|---|---|
+| openraft's unit tests on the port | 336 pass, 7 fail by design (`port-audit.md` §11) |
+| Differential harness at the `RaftCore` boundary | 224/224 runs byte-identical (§12) |
+| Engine-level cost | 0.90–1.07 of the original's |
+| Runtime host: a fork running openraft's runtime over the verified port | 0.96–1.08 of the original's end-to-end throughput on `benchmarks/minimal` (§13) |
+
+**Findings** (`findings.md`):
+
+| Finding | Status |
+|---|---|
+| F-O2 | Witnessed on the pinned upstream (20/20), flagged first by the verifier. A restored leader reuses a lost entry's log id, and the state machines diverge |
+| F-O1 | Flagged by the verifier (finding row 3), not witnessed. A replication stream can pair an old term's entries with a newer term's commit |
+| F-O3 | A candidate from reading the host, not witnessed: an acknowledgement credited with a later request's sending time |
+
+The findings are reported upstream only when the line is done (user's rule); the decisions below are open.
+
+**Left open.**
+- **Boundary rows.**
+  - K rows 28–50 (host contracts) stay as assumptions by design.
+  - B rows 37, 38, 40 and 47 are cross-node facts that the spec's cluster invariants carry. Discharging them is
+    plumbing through the composition; it was judged not worth doing, since raft-rs keeps its B1–B49 the same
+    way.
+  - B row 39 cannot be discharged: F-O1 breaks it.
+  - B row 51 and the snapshot-cursor row are local and cheap, and are left undone.
+- **Not started:**
+  - O8 (membership by log, log reversion);
+  - O9 (`raft-rs spec ⊑ RaftOR`). Without O9, claim 1 below ("one abstract spec refined by two
+    implementations") holds only per spec, RaftOR for openraft and Raft for raft-rs.
+- **Not done in O6:**
+  - openraft's integration tests on the fork (option B);
+  - the fork's 4–8% end-to-end deltas, not attributed;
+  - the lifted request builder in the fork (TO5 is synchronous).
+- **Decisions for the user:**
+  - whether and how to report F-O2 (first check the released 0.9.x), F-O1 and F-O3;
+  - when `main` takes the `membership_induction` rolling fix (34745c6b; `main`'s Raft spec has the same
+    regression);
+  - whether to merge `openraft`.
+- **Toolchain.** Verus 0.2026.10.08 rejects the port's front end; the line uses verus-1004.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**
