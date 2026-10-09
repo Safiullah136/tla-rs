@@ -426,7 +426,7 @@ iteration (vstd has no model of `iter_mut`/`values_mut`), the analogue of the Ti
   800 queries), the pool's extra work is the per-identifier `get_mut` (70M instructions) and the snapshot's pass,
   and `next`'s is the `range_mut` descent per entry (112M): both are what the original's iterators avoid, and
   only a specification of mutable iteration removes them.
-- **P-K2 fixed (branch `libp2p-kad-perf`, 2026-10-09).** Both loops now walk std's own iterators through trusted
+- **P-K2 fixed (branch `libp2p-kad-perf`, merged into `libp2p-kad-fixes`, 2026-10-09).** Both loops now walk std's own iterators through trusted
   forwards with a prophecy (`shims/std_specs.rs`: `BTreeIterMutK` / `btree_iter_mut` for `ClosestPeersIter::next`,
   `HashIterMutK` / `hash_iter_mut` for `QueryPool::poll`). Each step lends one value mutably; `fin`, a prophetic
   view, is the map when the loan ends; a lent value ends as its loan does, and `finish` (the iterator's drop, marked

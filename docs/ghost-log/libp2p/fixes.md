@@ -35,7 +35,7 @@ stays below `usize::MAX` (KAD-02, KG17). The spec's model is unchanged; its proo
 (`step_ok`, KAD-01).
 
 Performance after the fixes, against upstream: the disjoint network lookups are 5-10× faster (KAD-10); the local query
-workloads were 30-50% slower, the port's known overhead P-K2, which branch `libp2p-kad-perf` removes (std's mutable
+workloads were 30-50% slower, the port's known overhead P-K2, which this branch now removes (made on `libp2p-kad-perf`, merged 2026-10-09) (std's mutable
 iterators through trusted forwards with a prophecy): the query workloads are then at upstream's speed
 (`port-audit.md` §6, [evidence/perf-pk2.txt](evidence/perf-pk2.txt)).
 
