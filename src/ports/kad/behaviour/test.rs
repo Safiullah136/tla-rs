@@ -1967,3 +1967,71 @@ async fn stopped_provider_is_not_announced() {
     assert!(finished, "the publication ended");
     assert!(!announced && !stored_at_y, "X, which stopped providing the key, was not announced to Y");
 }
+
+// [fix, KAD-11, KAD-12, KAD-13] a regression test: the setters keep only durations the behaviour can use. A zero job
+// interval disables the job (it used to make the job's `poll` panic); a duration a clock reading cannot take is capped
+// (it used to make `Instant + Duration` panic, for the TTLs on any peer's request).
+#[test]
+fn config_keeps_only_usable_durations() {
+    let cap = Duration::from_secs(u32::MAX as u64);
+    let mut cfg = Config::new(PROTOCOL_NAME);
+    cfg.set_replication_interval(Some(Duration::ZERO))
+        .set_publication_interval(Some(Duration::ZERO))
+        .set_provider_publication_interval(Some(Duration::ZERO))
+        .set_record_ttl(Some(Duration::MAX))
+        .set_provider_record_ttl(Some(Duration::MAX))
+        .set_periodic_bootstrap_interval(Some(Duration::MAX))
+        .set_kbucket_pending_timeout(Duration::MAX);
+    assert_eq!(cfg.record_replication_interval, None, "KAD-11");
+    assert_eq!(cfg.record_publication_interval, None, "KAD-11");
+    assert_eq!(cfg.provider_publication_interval, None, "KAD-11");
+    assert_eq!(cfg.periodic_bootstrap_interval, Some(cap), "KAD-11");
+    assert!(format!("{:?}", cfg.kbucket_config).contains(&format!("pending_timeout: {cap:?}")), "KAD-12");
+    assert_eq!(cfg.record_ttl, Some(cap), "KAD-13");
+    assert_eq!(cfg.provider_record_ttl, Some(cap), "KAD-13");
+    // usable values are kept as they are
+    cfg.set_record_ttl(Some(Duration::from_secs(60))).set_replication_interval(Some(Duration::from_millis(500)));
+    assert_eq!(cfg.record_ttl, Some(Duration::from_secs(60)));
+    assert_eq!(cfg.record_replication_interval, Some(Duration::from_millis(500)));
+}
+
+// [fix, KAD-13] a regression test, end to end: a node configured with `record_ttl = Duration::MAX` stores a record a
+// peer puts to it. Before the fix the node panicked on the request ("overflow when adding duration to instant").
+#[test]
+fn huge_record_ttl_survives_a_put() {
+    let (_addr0, mut swarm0) = build_node();
+    let mut cfg = Config::new(PROTOCOL_NAME);
+    cfg.set_record_ttl(Some(Duration::MAX));
+    let (addr1, swarm1) = build_node_with_config(cfg);
+    swarm0.behaviour_mut().add_address(swarm1.local_peer_id(), addr1);
+    let record = Record::new(random_multihash(), vec![4, 2]);
+    let key = record.key.clone();
+    let qid = swarm0.behaviour_mut().put_record(record, Quorum::One).unwrap();
+
+    let rt = Runtime::new().unwrap();
+    let mut swarms = vec![swarm0, swarm1];
+    let swarms = rt.block_on(poll_fn(move |ctx| {
+        for swarm in &mut swarms {
+            loop {
+                match swarm.poll_next_unpin(ctx) {
+                    Poll::Ready(Some(SwarmEvent::Behaviour(Event::OutboundQueryProgressed {
+                        id,
+                        result: QueryResult::PutRecord(res),
+                        step: ProgressStep { last: true, .. },
+                        ..
+                    }))) => {
+                        assert_eq!(id, qid);
+                        assert!(res.is_ok(), "the record was stored remotely: {res:?}");
+                        return Poll::Ready(std::mem::take(&mut swarms));
+                    }
+                    // Ignore any other event.
+                    Poll::Ready(Some(_)) => (),
+                    e @ Poll::Ready(_) => panic!("Unexpected return value: {e:?}"),
+                    Poll::Pending => break,
+                }
+            }
+        }
+        Poll::Pending
+    }));
+    assert!(swarms[1].behaviour().store.get(&key).is_some(), "node 1 stored the record");
+}

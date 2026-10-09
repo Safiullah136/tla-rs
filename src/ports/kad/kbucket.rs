@@ -122,14 +122,21 @@ impl KBucketConfig {
     pub(crate) closed spec fn spec_bucket_size(&self) -> nat { self.bucket_size as nat }
 
     /// Modifies the maximal number of nodes that a bucket can contain.
-    pub(crate) fn set_bucket_size(&mut self, bucket_size: NonZeroUsize) {
+    pub(crate) fn set_bucket_size(&mut self, bucket_size: NonZeroUsize)
+        ensures old(self).wf() ==> self.wf(), // [fix, KAD-12] contract
+        no_unwind // [fix, KAD-12] `Config`, whose field it changes, has a type invariant
+    {
         self.bucket_size = bucket_size.get();
     }
 
     /// Modifies the duration after creation of a [`PendingEntry`] after which
     /// it becomes eligible for insertion into a full bucket, replacing the
     /// least-recently (dis)connected node.
-    pub(crate) fn set_pending_timeout(&mut self, pending_timeout: Duration) {
+    pub(crate) fn set_pending_timeout(&mut self, pending_timeout: Duration)
+        requires crate::ports::kad::shims::web_time::bounded_dur(pending_timeout), // [fix, KAD-12] contract
+        ensures old(self).wf() ==> self.wf(),
+        no_unwind // [fix, KAD-12] `Config`, whose field it changes, has a type invariant
+    {
         self.pending_timeout = pending_timeout;
     }
 }

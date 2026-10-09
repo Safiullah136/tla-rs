@@ -485,6 +485,9 @@ obligation first and the witness second, in the order they happened.
   without it, and the witness was written after. The obligation is one of exec safety (K2), not a violation of
   the abstract spec. Order of events, for the record: the clause was expected while writing the contract of
   `check_ready`.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-09).** `Config`'s setters cap or drop the durations the
+  behaviour cannot use, `with_config`'s precondition is gone, and regression tests that fail on upstream pass
+  ([fixes.md](fixes.md) §4, [evidence/fix-kad11-12-13.txt](evidence/fix-kad11-12-13.txt)).
 
 ### KAD-12 — An overflowing bucket pending timeout panics on a peer's arrival
 
@@ -519,6 +522,9 @@ obligation first and the witness second, in the order they happened.
   verifier requires the bound, rejects the addition without it, and rejects `with_config`'s call without a
   precondition; the witness was written last. An exec-safety obligation (K2), not a spec violation. Order of
   events, for the record: the addition was noticed while planning the bucket invariant.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-09).** `Config`'s setters cap or drop the durations the
+  behaviour cannot use, `with_config`'s precondition is gone, and regression tests that fail on upstream pass
+  ([fixes.md](fixes.md) §4, [evidence/fix-kad11-12-13.txt](evidence/fix-kad11-12-13.txt)).
 
 ### KAD-13 — An overflowing record or provider TTL lets any peer panic the node
 
@@ -564,6 +570,9 @@ obligation first and the witness second, in the order they happened.
   ([evidence/k2-step10-raw.txt](evidence/k2-step10-raw.txt)); the witness was written after. An exec-safety
   obligation (K2), not a spec violation. Order of events, for the record: the sites were first seen in a scan
   for duration arithmetic while choosing the next file.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-09).** `Config`'s setters cap or drop the durations the
+  behaviour cannot use, `with_config`'s precondition is gone, and regression tests that fail on upstream pass
+  ([fixes.md](fixes.md) §4, [evidence/fix-kad11-12-13.txt](evidence/fix-kad11-12-13.txt)).
 
 ### KAD-14 — Closer-peer replies ignore the configured replication factor
 

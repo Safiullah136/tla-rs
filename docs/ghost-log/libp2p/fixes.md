@@ -43,7 +43,7 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | 2 | KAD-15 (KG26) | after `stop_providing`, a running publication keeps announcing the node | an announcement is sent only while the node still provides the key (as built; finishing the publication would have skipped to announcing, §4) |
 | 2 | KAD-04 A/B/D (KG31–KG33) | the jobs act on snapshot copies without checking the store | check the current record or provider before removing or publishing |
 | 2 | KAD-07 (KG12) | `start_providing` reports success although the store dropped the own record | report the store's refusal (as built: a new `Error::MaxProvidersPerKey`) |
-| 2 | KAD-11/12/13 (KG10) | `Config`'s setters accept durations the behaviour cannot use | the setters bound what they accept, so `with_config` needs no `wf` from the caller |
+| 2 | KAD-11/12/13 (KG10) | `Config`'s setters accept durations the behaviour cannot use | the setters bound what they accept, so `with_config` needs no `wf` from the caller (as built: durations capped at `u32::MAX` s, a zero job interval disables the job) |
 | 3 | KAD-02 (KG37) | a reply to an ended bootstrap phase is taken by the next phase | tag requests with the query's phase; drop replies of another phase |
 | 3 | KAD-01 (KG28) | a response is not checked against the request it answers | check the reply's kind, key and value against the pending request |
 | 3 | KAD-17 (KG27) | `ProtocolConfirmed` is reported on inbound streams too | confirm only on a stream the node opened |
@@ -61,7 +61,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-18 (KG30) | 93ab5798 | `behaviour.rs`: the `GetRecordRes` arm learns the reply first and records and reports its record (or caching candidate) only if the query took the reply, with the statistics from before it; the `GetProvidersRes` arm reports providers only if taken; `Query::on_success_collected` and `discovered_k3` return whether the query took the reply (`ClosestDisjointPeersIter::awaits` for disjoint paths); a regression test | `transport::axiom_late_reply_gate` deleted; `reports_output` holds only for a reply the query takes, so the branch for a reply it does not take needs no axiom | [fix-kad18.txt](evidence/fix-kad18.txt) |
 | KAD-15 (KG26) | 44728162 | `behaviour.rs` `poll`: an ADD_PROVIDER is handed to the handler only if the node's own provider record for the key is stored (`provides_k3`); a regression test | `stop_providing`'s `requires` and the invariant `providing_ok` (with its two carry-over lemmas) deleted; the announcement's "the node provides the key" comes from the check (`lemma_provides`); `log_sent` / `lemma_sent` take whether the announcement is sent | [fix-kad15.txt](evidence/fix-kad15.txt) |
 | KAD-04 A/B/D (KG31–KG33) | b406caa6 | `jobs.rs`: the record job removes a key only if the record stored under it has expired too (A), and hands out a copy only if it is still the stored record (D, `is_still_stored`); the provider job hands out a copy only while the node still provides the key (B, `provides_k3`); three regression tests | the three job axioms deleted; `job_removed` states that the stored record had expired when its key was removed, and `lemma_job_expires` proves `Expire`'s guard from it; `lemma_still_stored` proves `query_record_source`; `own_snapshot` records that the copies are the node's; new trusted: `record::key_eq`, and `provided_owned_k3` states the owner as provider | [fix-kad04.txt](evidence/fix-kad04.txt) |
-| KAD-07 (KG12) | (this commit) | `record/store/memory.rs` `add_provider`: when the key's provider list is full, the local node's own record is refused with a new `Error::MaxProvidersPerKey` (a remote one is still ignored with `Ok`); `start_providing` passes the error on; a regression test | `record::store::axiom_own_record_room` deleted; `MemoryStore::add_provider` meets the trait's "the owner's record is kept on success" without it | [fix-kad07.txt](evidence/fix-kad07.txt) |
+| KAD-07 (KG12) | ccfee1e1 | `record/store/memory.rs` `add_provider`: when the key's provider list is full, the local node's own record is refused with a new `Error::MaxProvidersPerKey` (a remote one is still ignored with `Ok`); `start_providing` passes the error on; a regression test | `record::store::axiom_own_record_room` deleted; `MemoryStore::add_provider` meets the trait's "the owner's record is kept on success" without it | [fix-kad07.txt](evidence/fix-kad07.txt) |
+| KAD-11/12/13 (KG10) | (this commit) | `behaviour.rs` `Config`: the eight setters of the fields `with_config` relies on cap a duration at `u32::MAX` seconds, and a zero job interval disables the job; their bodies are verified functions; two regression tests | `with_config`'s precondition `config.wf()` deleted: `wf` is `Config`'s type invariant, kept by the setters; `KBucketConfig`'s setters get contracts; trusted: `Config::new`'s defaults meet `wf` (by inspection), the field-wise `Clone`, `Duration::is_zero` | [fix-kad11-12-13.txt](evidence/fix-kad11-12-13.txt) |
 
 ## 4. How each fix was made
 
@@ -616,3 +617,64 @@ automatically chosen triggers. The KG12 row is gone.
 - The finding's witness (`PROVIDER_SATURATION`, `--records`) now prints `started=false`, where upstream prints
   `started=true` with no intent retained.
 - The lifecycle differential is the same as after KAD-04.
+
+### KAD-11, KAD-12, KAD-13 (KG10): durations the behaviour cannot use
+
+**The bug.** `Config`'s setters store any `Duration`, but the behaviour panics on some:
+- *KAD-11.* A zero replication, publication or provider-publication interval: the job's `poll` asserts that the next
+  run lies ahead (`assert!(!self.inner.check_ready(cx, now))`), and with a zero interval it does not.
+- *KAD-12.* A bucket pending timeout too long to add to a clock reading: `Instant::now() + pending_timeout` panics
+  when a peer arrives at a full bucket.
+- *KAD-13.* A record or provider TTL too long to add to a clock reading: `now + ttl` panics in `record_received` and
+  `provider_received`, which run on every PUT_VALUE and ADD_PROVIDER request. Any peer can make such a node panic.
+
+The gate was a precondition on `Behaviour::with_config`, `config.wf()`: an obligation on the caller that the setters
+gave no way to check.
+
+**The code** (`behaviour.rs`, `Config`'s setters):
+
+```rust
+// before: pub fn set_record_ttl(&mut self, record_ttl: Option<Duration>) -> &mut Self { self.record_ttl = record_ttl; self }
+// after:  the setter calls a verified body:
+fn set_record_ttl_k3(&mut self, record_ttl: Option<Duration>) { self.record_ttl = capped_opt_k3(record_ttl); }
+
+fn capped_k3(d: Duration) -> Duration {                 // any clock reading can take it
+    if d.as_secs() > u32::MAX as u64 { Duration::from_secs(u32::MAX as u64) } else { d }
+}
+fn job_interval_k3(i: Option<Duration>) -> Option<Duration> {
+    match i { Some(d) => { let d = capped_k3(d); if d.is_zero() { None } else { Some(d) } } None => None }
+}
+```
+
+The setters that touch a field `with_config` relies on (the two TTLs, the three job intervals, the periodic bootstrap
+interval, the bucket size and the pending timeout) now cap a duration at `u32::MAX` seconds, about 136 years, which
+any clock can add; a shorter duration is kept as it is. A zero job interval disables the job, as `None` does: a job
+cannot run every zero seconds. These are choices, made here because a setter returning `&mut Self` cannot report an
+error. Panicking in the setter would also be honest, but it would still panic, now on configuration. Each setter
+keeps upstream's signature; its body is a verified function (`set_*_k3`), and the setter calls it.
+
+**The proof.** `with_config`'s precondition `config.wf()` is deleted. In its place `wf` is `Config`'s type invariant
+(`#[verifier::type_invariant]`), and `with_config` takes it from the value (`use_type_invariant`):
+1. The eight setter bodies are verified to keep the invariant. `capped_k3` ensures a bounded duration (with
+   `axiom_max_dur_secs`, KG3), `job_interval_k3` a positive one or `None` (with `Duration::is_zero`'s specification,
+   std's contract in the clock's units). `KBucketConfig::set_bucket_size` and `set_pending_timeout` get contracts
+   (they keep its `wf`) and are marked `no_unwind`, which Verus asks of a function given a mutable field of a type
+   with an invariant.
+2. `Config`'s `Clone` was derived; the derived clone builds a `Config` the invariant cannot follow, so it is written
+   out field by field with the contract `r == *self` (T9-derive, as `Addresses` and `Key` do).
+3. `Config::new` stays outside `verus!` (it calls several constructors outside it). That its defaults meet `wf` (48 h
+   TTLs; 1 h, 22 h and 12 h intervals; 5 min bootstrap; a 60 s pending timeout; 20 nodes per bucket) is trusted by
+   inspection. KG10 becomes that row.
+
+The spec is unchanged. Result: 756 items, 0 errors, no automatically chosen triggers.
+
+**The checks.**
+- Two regression tests in the port's behaviour tests. `config_keeps_only_usable_durations` sets every duration to
+  zero or `Duration::MAX` and checks what the configuration holds: on upstream it fails at once (a zero interval is
+  kept). `huge_record_ttl_survives_a_put` is KAD-13 end to end: node 1 with `record_ttl = Duration::MAX` receives a
+  PUT from node 0. On upstream node 1 panics, "overflow when adding duration to instant"; on the fixed port it stores
+  the record.
+- Upstream's suite passes with the fourteen regression tests (87 + 4).
+- The findings' witnesses: `job_interval` (KAD-11), `pending_timeout` (KAD-12) and `remote_ttl` (KAD-13) report no
+  panic on the fork, where upstream panics in every non-control case; the controls are the same.
+- The first cut's witnesses and the lifecycle differential are the same as after KAD-07.

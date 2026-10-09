@@ -2718,7 +2718,9 @@ verus! { // [port, K2]
 /// The configuration for the `Kademlia` behaviour.
 ///
 /// The configuration is consumed by [`Behaviour::new`].
-#[derive(Debug, Clone)]
+// [fix, KAD-11, KAD-12, KAD-13, T9-derive] `#[derive(Debug, Clone)]` -> `Debug` derived, `Clone` written out below with
+// its contract (the derived one would construct a `Config` the type invariant cannot follow)
+#[derive(Debug)]
 pub struct Config {
     kbucket_config: KBucketConfig,
     query_config: QueryConfig,
@@ -2735,6 +2737,29 @@ pub struct Config {
     automatic_bootstrap_throttle: Option<Duration>,
 }
 
+impl Clone for Config { // [fix, KAD-11, KAD-12, KAD-13, T9-derive] the derived clone, field by field
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        Config {
+            kbucket_config: self.kbucket_config.clone(),
+            query_config: self.query_config.clone(),
+            protocol_config: self.protocol_config.clone(),
+            record_ttl: self.record_ttl,
+            record_replication_interval: self.record_replication_interval,
+            record_publication_interval: self.record_publication_interval,
+            record_filtering: self.record_filtering,
+            provider_record_ttl: self.provider_record_ttl,
+            provider_publication_interval: self.provider_publication_interval,
+            kbucket_inserts: self.kbucket_inserts,
+            caching: self.caching.clone(),
+            periodic_bootstrap_interval: self.periodic_bootstrap_interval,
+            automatic_bootstrap_throttle: self.automatic_bootstrap_throttle,
+        }
+    }
+}
+
 /// [port, K2] An interval that a periodic job can run on: positive and bounded.
 pub open spec fn job_interval_ok(d: Option<Duration>) -> bool {
     match d { Some(x) => bounded_dur(x) && crate::ports::kad::shims::web_time::dur_ticks(x) > 0, None => true }
@@ -2746,14 +2771,98 @@ impl Config {
     /// (failure-log #13).
     pub closed spec fn kg16(&self) -> bool { self.query_config.replication_factor.get() == 20 }
 
-    /// [port, K2] What `Behaviour::with_config` needs of its configuration. The setters do not ensure it
-    /// (KAD-11, KAD-12, KAD-13): this is a precondition on the caller of the public API.
+    /// [port, K2] What `Behaviour::with_config` needs of its configuration. [fix, KAD-11, KAD-12, KAD-13] It is the
+    /// configuration's invariant: the setters of its fields cap or drop a value the behaviour cannot use.
     pub closed spec fn wf(&self) -> bool {
         &&& self.kbucket_config.wf()
         &&& bounded_opt(self.record_ttl) && bounded_opt(self.provider_record_ttl)
         &&& job_interval_ok(self.record_replication_interval) && job_interval_ok(self.record_publication_interval)
         &&& job_interval_ok(self.provider_publication_interval)
         &&& bounded_opt(self.periodic_bootstrap_interval)
+    }
+
+    /// [fix, KAD-11, KAD-12, KAD-13] The invariant: `wf`. The setters below keep it; `Config::new`, outside `verus!`,
+    /// starts from defaults that meet it (48 h TTLs, 1 h, 22 h and 12 h intervals, 5 min bootstrap, a 60 s pending
+    /// timeout, 20 per bucket: trusted by inspection, KG10).
+    #[verifier::type_invariant]
+    spec fn config_inv(self) -> bool { self.wf() }
+
+    /// [fix, KAD-13] `set_record_ttl`'s body: the TTL capped.
+    fn set_record_ttl_k3(&mut self, record_ttl: Option<Duration>) {
+        proof { use_type_invariant(&*self); }
+        self.record_ttl = capped_opt_k3(record_ttl);
+    }
+
+    /// [fix, KAD-13] `set_provider_record_ttl`'s body: the TTL capped.
+    fn set_provider_record_ttl_k3(&mut self, ttl: Option<Duration>) {
+        proof { use_type_invariant(&*self); }
+        self.provider_record_ttl = capped_opt_k3(ttl);
+    }
+
+    /// [fix, KAD-11] `set_replication_interval`'s body: a job interval.
+    fn set_replication_interval_k3(&mut self, interval: Option<Duration>) {
+        proof { use_type_invariant(&*self); }
+        self.record_replication_interval = job_interval_k3(interval);
+    }
+
+    /// [fix, KAD-11] `set_publication_interval`'s body: a job interval.
+    fn set_publication_interval_k3(&mut self, interval: Option<Duration>) {
+        proof { use_type_invariant(&*self); }
+        self.record_publication_interval = job_interval_k3(interval);
+    }
+
+    /// [fix, KAD-11] `set_provider_publication_interval`'s body: a job interval.
+    fn set_provider_publication_interval_k3(&mut self, interval: Option<Duration>) {
+        proof { use_type_invariant(&*self); }
+        self.provider_publication_interval = job_interval_k3(interval);
+    }
+
+    /// [fix, KAD-11] `set_periodic_bootstrap_interval`'s body: the interval capped.
+    fn set_periodic_bootstrap_interval_k3(&mut self, interval: Option<Duration>) {
+        proof { use_type_invariant(&*self); }
+        self.periodic_bootstrap_interval = capped_opt_k3(interval);
+    }
+
+    /// [fix, KAD-12] `set_kbucket_size`'s body (it keeps the invariant: a bucket holds at least one node).
+    fn set_kbucket_size_k3(&mut self, size: NonZeroUsize) {
+        proof { use_type_invariant(&*self); }
+        self.kbucket_config.set_bucket_size(size);
+    }
+
+    /// [fix, KAD-12] `set_kbucket_pending_timeout`'s body: the timeout capped.
+    fn set_kbucket_pending_timeout_k3(&mut self, timeout: Duration) {
+        proof { use_type_invariant(&*self); }
+        self.kbucket_config.set_pending_timeout(capped_k3(timeout));
+    }
+}
+
+/// [fix, KAD-11, KAD-12, KAD-13] `d`, capped at `u32::MAX` seconds (about 136 years): any clock reading can take it
+/// (`Instant + Duration` panics on overflow). Shorter durations are kept as they are.
+fn capped_k3(d: Duration) -> (r: Duration)
+    ensures bounded_dur(r), crate::ports::kad::shims::web_time::dur_secs(d) <= u32::MAX ==> r == d,
+{
+    proof { broadcast use crate::ports::kad::shims::web_time::axiom_max_dur_secs; }
+    if d.as_secs() > u32::MAX as u64 { Duration::from_secs(u32::MAX as u64) } else { d }
+}
+
+/// [fix, KAD-13] An optional duration, capped (`capped_k3`).
+fn capped_opt_k3(d: Option<Duration>) -> (r: Option<Duration>)
+    ensures bounded_opt(r),
+{
+    match d { Some(d) => Some(capped_k3(d)), None => None }
+}
+
+/// [fix, KAD-11] A periodic job's interval: capped (`capped_k3`), and a zero interval disables the job, as `None` does
+/// (a job cannot run every zero seconds: its `poll` asserts that the next run lies ahead).
+fn job_interval_k3(i: Option<Duration>) -> (r: Option<Duration>)
+    ensures job_interval_ok(r),
+{
+    match i {
+        Some(d) => {
+            let d = capped_k3(d);
+            if d.is_zero() { None } else { Some(d) }
+        }
+        None => None,
     }
 }
 } // verus! [port, K2]
@@ -2865,7 +2974,7 @@ impl Config {
     ///
     /// Does not apply to provider records.
     pub fn set_record_ttl(&mut self, record_ttl: Option<Duration>) -> &mut Self {
-        self.record_ttl = record_ttl;
+        self.set_record_ttl_k3(record_ttl); // [fix, KAD-13] `self.record_ttl = record_ttl`, capped
         self
     }
 
@@ -2896,7 +3005,7 @@ impl Config {
     ///
     /// Does not apply to provider records.
     pub fn set_replication_interval(&mut self, interval: Option<Duration>) -> &mut Self {
-        self.record_replication_interval = interval;
+        self.set_replication_interval_k3(interval); // [fix, KAD-11] `self.record_replication_interval = interval`, checked
         self
     }
 
@@ -2914,7 +3023,7 @@ impl Config {
     ///
     /// Does not apply to provider records.
     pub fn set_publication_interval(&mut self, interval: Option<Duration>) -> &mut Self {
-        self.record_publication_interval = interval;
+        self.set_publication_interval_k3(interval); // [fix, KAD-11] `self.record_publication_interval = interval`, checked
         self
     }
 
@@ -2924,7 +3033,7 @@ impl Config {
     ///
     /// Must be significantly larger than the provider publication interval.
     pub fn set_provider_record_ttl(&mut self, ttl: Option<Duration>) -> &mut Self {
-        self.provider_record_ttl = ttl;
+        self.set_provider_record_ttl_k3(ttl); // [fix, KAD-13] `self.provider_record_ttl = ttl`, capped
         self
     }
 
@@ -2936,7 +3045,7 @@ impl Config {
     ///
     /// Must be significantly less than the provider record TTL.
     pub fn set_provider_publication_interval(&mut self, interval: Option<Duration>) -> &mut Self {
-        self.provider_publication_interval = interval;
+        self.set_provider_publication_interval_k3(interval); // [fix, KAD-11] `self.provider_publication_interval = interval`, checked
         self
     }
 
@@ -2980,7 +3089,7 @@ impl Config {
     /// * Default to `5` minutes.
     /// * Set to `None` to disable periodic bootstrap.
     pub fn set_periodic_bootstrap_interval(&mut self, interval: Option<Duration>) -> &mut Self {
-        self.periodic_bootstrap_interval = interval;
+        self.set_periodic_bootstrap_interval_k3(interval); // [fix, KAD-11] `self.periodic_bootstrap_interval = interval`, capped
         self
     }
 
@@ -2990,7 +3099,7 @@ impl Config {
     ///
     /// **WARNING**: setting a `size` higher that `K_VALUE` may imply additional memory allocations.
     pub fn set_kbucket_size(&mut self, size: NonZeroUsize) -> &mut Self {
-        self.kbucket_config.set_bucket_size(size);
+        self.set_kbucket_size_k3(size); // [fix, KAD-12] `self.kbucket_config.set_bucket_size(size)`, verified
         self
     }
 
@@ -3000,7 +3109,7 @@ impl Config {
     ///
     /// * Default to `60` s.
     pub fn set_kbucket_pending_timeout(&mut self, timeout: Duration) -> &mut Self {
-        self.kbucket_config.set_pending_timeout(timeout);
+        self.set_kbucket_pending_timeout_k3(timeout); // [fix, KAD-12] `self.kbucket_config.set_pending_timeout(timeout)`, capped
         self
     }
 
@@ -3045,13 +3154,13 @@ where
     /// Creates a new `Kademlia` network behaviour with the given configuration.
     pub fn with_config(id: PeerId, store: TStore, config: Config) -> (r: Self)
         requires
-            config.wf(), // [port, K2] contract: not ensured by `Config`'s setters (KAD-11, -12, -13)
             store.records_view() == Map::<spec::Key, Record>::empty(), // [port, K3] gate: a fresh store (KG11)
             store.providers_view() == Map::<(spec::Key, spec::PeerId), ProviderRecord>::empty(),
             store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
             config.kg16(), // [port, K3] gate: the replication factor is `K_VALUE` (KG16, failure-log #13)
         ensures r.wf(), r.inv(),
     {
+        proof { use_type_invariant(&config); } // [fix, KAD-11, KAD-12, KAD-13] `config.wf()`, the caller's obligation before
         let local_key = kbucket::Key::from(id);
 
         // [port, K2, T3] `.map(|interval| PutRecordJob::new(..))` -> a `match`
