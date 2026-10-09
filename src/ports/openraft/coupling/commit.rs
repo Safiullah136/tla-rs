@@ -482,7 +482,7 @@ impl Engine {
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         assert(e1.wf());
-        RaftState::lemma_mem_kept(e0.state, e1.state);   // [O8-3]
+        RaftState::lemma_mem_keep(e0.state, e1.state);   // [O8-3]
         assert(e1.alpha() == replay(e1.state.glog()));
         Engine::lemma_wire_ok_frame(e0, e1);
         if adv {

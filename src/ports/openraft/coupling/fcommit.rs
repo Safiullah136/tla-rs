@@ -320,7 +320,7 @@ impl Engine {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         Engine::lemma_learn_facts(pre, e1, v, c);
-        RaftState::lemma_mem_kept(pre.state, e2.state);   // [O8-3]
+        RaftState::lemma_mem_keep(pre.state, e2.state);   // [O8-3]
         broadcast use vstd::laws_cmp::group_laws_cmp;
         crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
         let st0 = pre.state;

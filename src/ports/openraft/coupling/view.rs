@@ -1283,7 +1283,7 @@ impl Engine {
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf);
-        RaftState::lemma_mem_ok_gate(pre.state, post.state);   // [O8-3]
+        RaftState::lemma_mem_keep(pre.state, post.state);   // [O8-3d]
         assert(post.alpha() == pre.alpha());
         if let Some(l2) = post.leader {
             let l1 = *pre.leader.unwrap();
@@ -1329,8 +1329,7 @@ impl Engine {
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf);
-        pre.state.lemma_gate_conf();   // [O8-3]
-        assert(post.state.eff_index() == 0 && post.state.com_index() == 0);
+        assert(post.state.eff_index() == 0 && post.state.com_index() == 0);   // [O8-3] the initialization entry
         assert(post.state.mem_ok());
         assert(post.state.term_view() == 0 && pre.state.term_view() == 0);
         assert(post.alpha() == pre.alpha());

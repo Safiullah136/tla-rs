@@ -372,7 +372,7 @@ impl Engine {
             e.inv_g(),
     {
         e.lemma_fresh_leader_ok();
-        RaftState::lemma_mem_kept(pre.state, e.state);   // [O8-3]
+        RaftState::lemma_mem_keep(pre.state, e.state);   // [O8-3]
         e.state.lemma_qs_conf(e.leader.unwrap().progress.quorum_set);   // [O8-3c]
         assert(e.alpha() == replay(e.state.glog()));
         Engine::lemma_wire_ok_frame(pre, e);

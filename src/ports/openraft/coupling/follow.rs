@@ -147,7 +147,7 @@ impl Engine {
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
-            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             if down {

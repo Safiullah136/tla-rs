@@ -317,19 +317,30 @@ impl RaftState {
         if kc >= 1 { assert(g[kc - 1].change is NoChange); }
     }
 
-    /// [O8-3] Under the gate, a membership kept (or committed, or reverted to the committed one) over a log with no
-    /// configuration entry: `mem_ok`, and the initial configuration active.
-    pub proof fn lemma_mem_kept(a: RaftState, b: RaftState)
+    /// [O8-3d] A membership kept (or committed) over the same log, or the log extended by entries that change no
+    /// configuration: `mem_ok`, and the same active configuration.
+    pub proof fn lemma_mem_keep(a: RaftState, b: RaftState)
         requires
-            a.mem_ok(), a.gate_log(),
-            mem_frame(a.membership_state, b.membership_state) || mem_revert(a.membership_state, b.membership_state),
+            a.mem_ok(),
+            mem_frame(a.membership_state, b.membership_state),
             b.gs.universe == a.gs.universe, b.gs.c == a.gs.c,
-            b.gs.log_g@ == a.gs.log_g@ || (forall|p: int| #![trigger b.gs.log_g@[p]] 0 <= p < b.gs.log_g@.len() ==> b.gs.log_g@[p].change is NoChange),
+            a.gs.log_g@.len() <= b.gs.log_g@.len(),
+            forall|p: int| #![trigger b.gs.log_g@[p]] 0 <= p < a.gs.log_g@.len() ==> b.gs.log_g@[p] == a.gs.log_g@[p],
+            forall|p: int| #![trigger b.gs.log_g@[p]] a.gs.log_g@.len() <= p < b.gs.log_g@.len() ==> b.gs.log_g@[p].change is NoChange,
         ensures
-            b.mem_ok(), b.eff_index() == 0, b.active_conf() == a.active_conf(),
-            a.active_conf() == (a.gc().init_config, Set::<int>::empty()),
+            b.mem_ok(), b.active_conf() == a.active_conf(), b.eff_index() == a.eff_index(),
     {
-        a.lemma_gate_conf();
+        let g = a.gs.log_g@;
+        let g2 = b.gs.log_g@;
+        let ke = a.eff_index();
+        if ke >= 1 { assert(g2[ke - 1] == g[ke - 1]); }
+        if a.com_index() >= 1 { assert(g2[a.com_index() - 1] == g[a.com_index() - 1]); }
+        assert forall|p: int| #![trigger g2[p]] ke <= p < g2.len() implies g2[p].change is NoChange by {
+            if p < g.len() { assert(g2[p] == g[p]); }
+        }
+        assert forall|p: int| #![trigger g2[p]] b.com_index() <= p < b.eff_index() - 1 implies g2[p].change is NoChange by {
+            assert(g2[p] == g[p]);
+        }
     }
 
     /// [O8-3] Under the gate, a snapshot's membership at the initialization entry (or none) installed over a log with

@@ -98,7 +98,7 @@ impl Engine {
         ensures
             post.inv(),
     {
-        RaftState::lemma_mem_kept(self.state, post.state);   // [O8-3]
+        RaftState::lemma_mem_keep(self.state, post.state);   // [O8-3]
         self.state.lemma_member_eff_some(self.config.id);   // [O8-3c] the effective membership is an entry's
         assert(post.alpha() == replay(post.state.glog()));
         let u = self.state.universe();
@@ -372,7 +372,7 @@ impl Engine {
             lemma_prefix_trans(l0, l1, l2);
             lemma_prefix_trans(l0, l2, self.state.glog());
             Engine::lemma_wf_ghost_only(&old_self, self);
-            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(pre, *self);
             if !granted { crate::ports::openraft::coupling::sends::lemma_sends_frame(l0, self.state.glog(), c); }   // [O4-3]
@@ -656,7 +656,7 @@ impl Engine {
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
-            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             if down {
@@ -840,7 +840,7 @@ impl Engine {
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
-            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             if down {
@@ -987,7 +987,7 @@ impl Engine {
         self.state.gs.sent_g = Ghost(0int);
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
-            RaftState::lemma_mem_kept(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             assert(rp == step_down_post(s, t));

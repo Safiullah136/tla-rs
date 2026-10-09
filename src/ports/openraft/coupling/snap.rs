@@ -339,7 +339,7 @@ impl Engine {
         lemma_at_view_beyond(l0);
         lemma_at_view_beyond(l1);
         if !installed {
-            RaftState::lemma_mem_kept(st, q);   // [O8-3]
+            RaftState::lemma_mem_keep(st, q);   // [O8-3]
             assert(post.alpha() == replay(q.glog()));
             Engine::lemma_wire_ok_frame(mid, post);
             assert(q.gate_log());

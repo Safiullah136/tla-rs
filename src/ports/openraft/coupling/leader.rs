@@ -183,7 +183,8 @@ impl Engine {
             if p < self.state.gs.log_g@.len() { assert(post.state.gs.log_g@[p] == self.state.gs.log_g@[p]); }
             else { assert(post.state.gs.log_g@[p] == es[p - self.state.gs.log_g@.len()]); }
         }
-        RaftState::lemma_mem_kept(self.state, post.state);   // [O8-3]
+        assert forall|p: int| #![trigger post.state.gs.log_g@[p]] 0 <= p < self.state.gs.log_g@.len() implies post.state.gs.log_g@[p] == self.state.gs.log_g@[p] by {}
+        RaftState::lemma_mem_keep(self.state, post.state);   // [O8-3d]
         let ghost nn = self.leader.unwrap().noop_log_id.index as int;   // [O4-7] the blank entry is in the grown log
         if nn <= self.state.gs.log_g@.len() {
             assert((self.state.gs.log_g@ + es)[nn - 1] == self.state.gs.log_g@[nn - 1]);
