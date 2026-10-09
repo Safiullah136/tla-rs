@@ -377,6 +377,43 @@ processing someone else's echo.
 cardinality of this set ≥ quorum", we built dedicated witness-based counting lemmas (the
 `lemma_replicator_count` family); threshold counting in other protocols will run into the same problem.
 
+### 4.1 The history variables hide no executions: the raw lift (2026-10-09)
+
+A safety theorem about a model with ghost state only covers the real protocol if the ghost state merely
+records the protocol's steps. If a step also *constrained* the protocol through ghost state, executions
+of the protocol would be missing from the model and the theorem would say nothing about them. This is not
+hypothetical: upstream tla-rs's Raft proof had its distributed step require every committed entry to
+match a global commit certificate (introduced in 7b561ff4, 2026-08-03), so committed-history safety held
+by construction and survived the removal of every `assume`. It was found on 2026-10-08, when a real spec
+bug verified both before and after its fix, and removed in upstream 099f5dea (merge eccf7d84). Our fork
+diverged on 2026-08-10 (merge base a3876929) and never had that clause: `ghost_step` defines every
+history variable as a deterministic function of the step, `WellFormedRaftDistributed` constrains only
+constants, and the actions read only the network.
+
+`src/protocol/Raft/refinement_proof/lift.rs` turns that inspection into a theorem:
+
+- `RaftRawState` is the protocol state alone: servers, constants, network, size. `RawInit`, `RawNext`
+  and `IsValidRawBehavior` are the protocol on it. The action relation `RawActionProducesT` is a copy of
+  `RaftActionProducesT` with the network as a parameter; `lemma_action_raw_equiv` proves the copy equal,
+  so a change to one that is not mirrored in the other fails verification.
+- `ghost_next` computes the next proof-model state: the raw successor plus the history variables exactly
+  as `ghost_step` prescribes (`lemma_ghost_next_step`). `lemma_raw_step_lifts` shows one raw step lifts
+  to one `RaftDistributedNext` step, and `lemma_lift_behavior` lifts every raw behavior to a valid proof-
+  model behavior with the same protocol state at every point.
+- The final theorems are stated over raw behaviors: `lemma_raw_behaviors_are_safe` (election safety, log
+  matching, state machine safety, each restated on `RaftRawState`) and `lemma_raw_refinement_correct`
+  (refinement of the abstract sequential log, with `RawGetCommittedLog`).
+
+Not lifted: `ReadsLinearizable` is defined through the ghost read snapshots (`read_snaps`) and has no
+statement over raw states yet.
+
+**Negative control.** `scripts/raft_lift_negative.sh` injects into the step relation a clause of the
+upstream kind (committed entries must equal the ghost commit log). The lift then fails with an assertion
+failure at the `RaftServerStepWithNetwork` step of `lemma_raw_step_lifts`; the baseline verifies.
+
+Verification: the `lift` module, 12 verified, 0 errors on the pinned Verus 0.2026.08.02 and on rolling
+0.2026.10.04, with no automatically chosen triggers.
+
 ## 5. Verification status
 
 | When | Whole crate | Notes |
