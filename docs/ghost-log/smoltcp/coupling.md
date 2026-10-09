@@ -320,5 +320,5 @@ spec modules give 412 items verified, 0 errors.
   `SocketBuffer::new(vec![..])` is empty.
 - **Gate:** the closure APIs `send(f)` and `recv(f)` are outside (§7.1).
 
-The result: 428 items verified, 0 errors.
+The result: 426 items verified, 0 errors (da95ca4a says 428 in error).
 
