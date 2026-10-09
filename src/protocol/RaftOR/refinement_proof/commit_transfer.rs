@@ -360,16 +360,16 @@ verus! {
         ensures prefix_eq(ds.term_log[t], ds.commit_log, m),
         decreases u, 1int,
     {
-        reveal(transfer_inv);
         let ku = ds.term_conf_index[u];
-        assert(term_config_rec(ds, u));
         if m == 0 {
             return;
         }
+        lemma_election_point_bounds(ds, u);
         assert(ku > 0);
+        lemma_election_commit_term(ds, u);
         let tp = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
             ds.term_log.dom().contains(t2) && t2 < u && ku <= ds.term_commit[t2];
-        assert(prefix_eq(ds.commit_log, ds.term_log[tp], ds.term_commit[tp]));
+        lemma_commit_log_record(ds, tp);
         assert(prefix_eq(ds.term_log[tp], ds.commit_log, m)) by {
             lemma_prefix_eq_sym(ds.commit_log, ds.term_log[tp], ds.term_commit[tp]);
             lemma_prefix_eq_shrink(ds.term_log[tp], ds.commit_log, ds.term_commit[tp], m);
@@ -380,23 +380,53 @@ verus! {
             let np = ds.term_commit[tp];
             let qp = ds.term_commit_quorum[tp];
             let kp = ds.term_commit_conf_index[tp];
-            assert(term_commit_config_rec(ds, tp));
-            assert(forall |w: int| #[trigger] qp.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, tp, np, w));
-            assert(commit_point_recorded(ds, tp, kp)) by {
-                assert(ds.term_log.dom().contains(tp) && tp <= tp && kp <= ds.term_commit[tp]);
-            }
-            assert(transfer_pre(ds, tp, np, qp, kp, t));
-            assert(t >= 0);
+            lemma_record_transfer_pre(ds, tp, t);
             lemma_commit_transfer(ds, tp, np, qp, kp, t);
             assert(prefix_eq(ds.term_log[t], ds.term_log[tp], np));
             lemma_prefix_eq_shrink(ds.term_log[t], ds.term_log[tp], np, m);
             lemma_prefix_eq_trans(ds.term_log[t], ds.term_log[tp], ds.commit_log, m);
         } else {
             // t < tp < u: tp carries t's prefix
+            assert(t < tp && tp < u);
             assert(prefix_eq(ds.term_log[tp], ds.term_log[t], n_));
             lemma_prefix_eq_sym(ds.term_log[tp], ds.term_log[t], n_);
             lemma_prefix_eq_shrink(ds.term_log[t], ds.term_log[tp], n_, m);
             lemma_prefix_eq_trans(ds.term_log[t], ds.term_log[tp], ds.commit_log, m);
+        }
+    }
+
+    /// commit_log agrees with a term's commit record (CommitLogOk, unfolded).
+    pub proof fn lemma_commit_log_record(ds: RaftDistributedState, tp: int)
+        requires transfer_inv(ds), ds.term_log.dom().contains(tp),
+        ensures prefix_eq(ds.commit_log, ds.term_log[tp], ds.term_commit[tp]), ds.term_commit[tp] <= ds.commit_log.len(),
+    {
+        reveal(transfer_inv);
+    }
+
+    /// The commit records and the term logs' shape, unfolded from the bundle.
+    pub proof fn lemma_transfer_inv_records(ds: RaftDistributedState)
+        requires transfer_inv(ds),
+        ensures TermCommitConfigOk(ds), CommitQuorumsOk(ds), TermLogsWellFormed(ds),
+    {
+        reveal(transfer_inv);
+    }
+
+    /// The commit record of `tp` is a commit event for a later term `t` (at commit).
+    pub proof fn lemma_record_transfer_pre(ds: RaftDistributedState, tp: int, t: int)
+        requires !conf_eager_of(ds), transfer_inv(ds), ds.term_log.dom().contains(tp), ds.term_log.dom().contains(t), tp < t,
+            ds.term_commit[tp] > 0,
+        ensures
+            transfer_pre(ds, tp, ds.term_commit[tp], ds.term_commit_quorum[tp], ds.term_commit_conf_index[tp], t),
+            t >= 0,
+    {
+        lemma_transfer_inv_records(ds);
+        let np = ds.term_commit[tp];
+        let qp = ds.term_commit_quorum[tp];
+        let kp = ds.term_commit_conf_index[tp];
+        assert(term_commit_config_rec(ds, tp));
+        assert(forall |w: int| #[trigger] qp.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, tp, np, w));
+        assert(commit_point_recorded(ds, tp, kp)) by {
+            assert(ds.term_log.dom().contains(tp) && tp <= tp && kp <= ds.term_commit[tp]);
         }
     }
 

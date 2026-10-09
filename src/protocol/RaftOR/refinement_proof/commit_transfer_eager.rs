@@ -214,6 +214,15 @@ verus! {
         &&& init_config_of(ds).subset_of(Set::<int>::range(0, ds.num_servers))
     }
 
+    /// The eager bundle from its parts.
+    pub proof fn lemma_transfer_inv_e_from(ds: RaftDistributedState)
+        requires transfer_inv(ds), conf_eager_of(ds), EagerOk(ds), ConfEntriesInUniverse(ds), ConfigsInUniverse(ds),
+        ensures transfer_inv_e(ds),
+    {
+        reveal(transfer_inv_e);
+        assert(chain(ds, 0) == init_config_of(ds));
+    }
+
     /// A commit event of `t` and a later recorded term `u`.
     pub open spec fn transfer_e_pre(ds: RaftDistributedState, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int) -> bool {
         &&& transfer_inv_e(ds)

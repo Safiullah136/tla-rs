@@ -13,6 +13,7 @@ use crate::protocol::RaftOR::refinement_proof::invariants::*;
 use crate::protocol::RaftOR::refinement_proof::log_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer::*;
+use crate::protocol::RaftOR::refinement_proof::election_eager::{lemma_transfer_inv_e_of, lemma_no_second_election_e}; // [S9]
 use crate::protocol::RaftOR::refinement_proof::log_induction_agree::lemma_agree_durable_to_log; // [S8-2]
 use crate::protocol::RaftOR::refinement_proof::log_induction::{term_records_ext, term_logs_extend};
 use crate::protocol::RaftOR::refinement_proof::step_kinds::*;
@@ -403,6 +404,13 @@ verus! {
         let sid = st.server_id;
         let t = s.current_term;
         lemma_no_second_election_leader(ds, st);
+        if conf_eager_of(ds) {
+            // [S9] the eager argument (election_eager.rs)
+            lemma_transfer_inv_e_of(ds);
+            assert(ds.server_states[sid] == s);
+            lemma_no_second_election_e(ds, sid);
+            return;
+        }
         let ka = s.conf_index;
         let ku = ds.term_conf_index[t];
         if chain_adjacent(ds, ka, ku) {
@@ -520,7 +528,7 @@ verus! {
     /// A candidate's votes are a majority of its applied configuration, a
     /// point of the chain.
     pub proof fn lemma_candidate_quorum(ds: RaftDistributedState, i: int)
-        requires
+        requires !conf_eager_of(ds),
             election_inv(ds),
             0 <= i < ds.num_servers,
             ds.server_states[i].role is Candidate,
@@ -535,16 +543,18 @@ verus! {
             &&& conf_lag_log(s.log, s.conf_index)
         }),
     {
-        reveal(election_inv);
-        reveal(transfer_inv);
+        lemma_election_inv_conf_facts(ds);
         let s = ds.server_states[i];
         lemma_quorum_of_votes(s.votes_granted, s.config, s.outgoing);
+        assert(conf_srv_ok(init_config_of(ds), false, s));
+        lemma_quorum_config_nonempty(s.votes_granted, s.config, s.outgoing);
         assert(loaded(s));
+        lemma_conf_chain_point(ds, false, s);
     }
 
     /// The election record of a term, unfolded from the bundle.
     proof fn lemma_election_quorum_facts(ds: RaftDistributedState, t: int)
-        requires election_inv(ds), ds.term_log.dom().contains(t),
+        requires !conf_eager_of(ds), election_inv(ds), ds.term_log.dom().contains(t),
         ensures
             0 <= ds.term_conf_index[t] <= ds.commit_log.len(),
             ds.term_config[t] == chain(ds, ds.term_conf_index[t]),
@@ -619,7 +629,7 @@ verus! {
     /// Adjacent configurations: a shared voter cast its one vote at t for
     /// both the candidate and the recorded leader.
     proof fn lemma_no_second_election_adjacent(ds: RaftDistributedState, st: Step)
-        requires
+        requires !conf_eager_of(ds),
             election_inv(ds),
             0 <= st.server_id < ds.num_servers,
             st_s(ds, st).role is Candidate,
@@ -675,7 +685,7 @@ verus! {
     /// term: the recorded election log holds both entries (their terms are
     /// below the candidate's), against the recorded lag.
     proof fn lemma_candidate_entries_in_election_log(ds: RaftDistributedState, i: int, j1: int, j2: int)
-        requires
+        requires !conf_eager_of(ds),
             election_inv(ds),
             0 <= i < ds.num_servers,
             ds.server_states[i].role is Candidate,
@@ -712,7 +722,7 @@ verus! {
     /// election of its term: the recorded election log would hold the two
     /// entries past the election point, against the recorded lag.
     proof fn lemma_candidate_ahead_of_election(ds: RaftDistributedState, st: Step)
-        requires
+        requires !conf_eager_of(ds),
             election_inv(ds),
             0 <= st.server_id < ds.num_servers,
             st_s(ds, st).role is Candidate,
@@ -755,7 +765,7 @@ verus! {
     /// the candidate's; a shared voter carried both entries into the
     /// candidate's log, against its lag.
     proof fn lemma_candidate_behind_election(ds: RaftDistributedState, st: Step)
-        requires
+        requires !conf_eager_of(ds),
             election_inv(ds),
             0 <= st.server_id < ds.num_servers,
             st_s(ds, st).role is Candidate,

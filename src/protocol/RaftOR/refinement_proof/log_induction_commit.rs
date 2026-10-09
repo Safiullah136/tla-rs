@@ -14,6 +14,7 @@ use crate::protocol::RaftOR::refinement_proof::log_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::step_kinds::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer::*;
+use crate::protocol::RaftOR::refinement_proof::commit_transfer_eager::{lemma_transfer_inv_e_from, lemma_record_event, lemma_transfer_e};
 use crate::protocol::RaftOR::refinement_proof::log_induction_frame::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_induction::*;
@@ -648,6 +649,7 @@ verus! {
         requires
             transfer_inv(ds),
             CommitQuorumsOk(ds), TermCommitConfigOk(ds), CommitLogOk(ds),
+            MembershipInvariants(ds), // [S9] the eager discipline's records
             ds.term_log.dom().contains(t), ds.term_log.dom().contains(u), t < u,
         ensures prefix_eq(ds.term_log[u], ds.term_log[t], ds.term_commit[t]),
     {
@@ -656,6 +658,13 @@ verus! {
         let kq = ds.term_commit_conf_index[t];
         lemma_term_commit_entry(ds, t);
         if n_ == 0 {
+            return;
+        }
+        if conf_eager_of(ds) {
+            // [S9] the eager transfer of the commit record
+            lemma_transfer_inv_e_from(ds);
+            lemma_record_event(ds, t);
+            lemma_transfer_e(ds, t, n_, q, ds.term_commit_log[t], u);
             return;
         }
         assert(forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, n_, w));

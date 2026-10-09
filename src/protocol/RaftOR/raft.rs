@@ -1277,7 +1277,7 @@ verus! {
     /// entry of the remaining log, refolded (only the eager discipline gets there: raft-rs
     /// never cuts below its commit index, where its active, applied entry lies).
     pub open spec fn conf_after_cut(c: LConstants, s: LState, kept: int) -> (Set<int>, Set<int>, int) {
-        if s.conf_index <= kept {
+        if s.conf_index <= kept || kept >= s.log.len() {   // nothing of the active entry cut away
             (s.config, s.outgoing, s.conf_index)
         } else {
             let k = last_conf_index(s.log.take(kept));

@@ -10,6 +10,8 @@ use crate::protocol::RaftOR::refinement_proof::state_machine::*;
 use crate::protocol::RaftOR::refinement_proof::log_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer::*;
+use crate::protocol::RaftOR::refinement_proof::commit_transfer_eager::transfer_inv_e;
+use crate::protocol::RaftOR::refinement_proof::eager_records::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction::term_logs_extend;
 use crate::protocol::RaftOR::refinement_proof::log_induction_terms::lemma_lfl_transfer;
 use crate::protocol::RaftOR::refinement_proof::log_induction_commit::lemma_prefix_eq_extend_both;
@@ -373,6 +375,10 @@ verus! {
         lemma_ext_fields(ds, t0, log);
         lemma_ext_extend(ds, t0, log);
         lemma_ext_old_positions(ds, t0, log);
+        if conf_eager_of(ds) {
+            lemma_ext_term_config_ok_e(ds, t0, log);
+            return;
+        }
         assert forall |t: int| #![trigger dsE.term_log.dom().contains(t)] dsE.term_log.dom().contains(t) implies term_config_rec(dsE, t) by {
             assert(ds.term_log.dom().contains(t));
             assert(term_config_rec(ds, t));
@@ -397,6 +403,18 @@ verus! {
         lemma_ext_fields(ds, t0, log);
         lemma_ext_extend(ds, t0, log);
         lemma_ext_old_positions(ds, t0, log);
+        if conf_eager_of(ds) {
+            lemma_ext_grow(ds, t0, log);
+            assert forall |t: int| #![trigger dsE.term_log.dom().contains(t)] dsE.term_log.dom().contains(t) implies term_commit_config_rec_e(dsE, t) by {
+                assert(ds.term_log.dom().contains(t));
+                assert(term_commit_config_rec_e(ds, t));
+                assert(init_config_of(dsE) == init_config_of(ds));
+                if ds.term_commit[t] > 0 {
+                    lemma_event_shape_grow(ds, dsE, t, ds.term_commit[t], ds.term_commit_quorum[t], ds.term_commit_log[t]);
+                }
+            }
+            return;
+        }
         assert forall |t: int| #![trigger dsE.term_log.dom().contains(t)] dsE.term_log.dom().contains(t) implies term_commit_config_rec(dsE, t) by {
             assert(ds.term_log.dom().contains(t));
             assert(term_commit_config_rec(ds, t));
@@ -465,6 +483,10 @@ verus! {
         let tl = ds.term_log[t];
         let tl2 = dsE.term_log[t];
         assert(prefix_eq(tl2, tl, tl.len() as int));
+        if conf_eager_of(ds) {
+            lemma_ext_cert_ok_e(ds, t0, log, t, j, cert);
+            return;
+        }
         assert(cert.commit <= ds.term_commit[t] <= tl.len());
         assert(1 <= j <= tl.len());
         assert(tl2[j - 1] == tl[j - 1]);
@@ -576,5 +598,181 @@ verus! {
         lemma_ext_part1(ds, t0, log);
         lemma_ext_part2(ds, t0, log);
         lemma_transfer_inv_of(ext_state(ds, t0, log));
+    }
+
+    /// [S9] The records grow under the extension.
+    pub proof fn lemma_ext_grow(ds: RaftDistributedState, t0: int, log: Seq<LLogEntry>)
+        requires ext_pre(ds, t0, log),
+        ensures records_grow(ds, ext_state(ds, t0, log)),
+    {
+        let dsE = ext_state(ds, t0, log);
+        lemma_ext_fields(ds, t0, log);
+        lemma_ext_extend(ds, t0, log);
+        assert(prefix_eq(dsE.commit_log, ds.commit_log, ds.commit_log.len() as int));
+    }
+
+    /// [S9] The eager election records under the extension.
+    pub proof fn lemma_ext_term_config_ok_e(ds: RaftDistributedState, t0: int, log: Seq<LLogEntry>)
+        requires TermConfigOk(ds), ext_pre(ds, t0, log), conf_eager_of(ds),
+        ensures TermConfigOk(ext_state(ds, t0, log)),
+    {
+        let dsE = ext_state(ds, t0, log);
+        lemma_ext_fields(ds, t0, log);
+        lemma_ext_extend(ds, t0, log);
+        lemma_ext_old_positions(ds, t0, log);
+        lemma_ext_grow(ds, t0, log);
+        assert forall |t: int| #![trigger dsE.term_log.dom().contains(t)] dsE.term_log.dom().contains(t) implies term_config_rec_e(dsE, t) by {
+            assert(ds.term_log.dom().contains(t));
+            assert(term_config_rec_e(ds, t));
+            assert(init_config_of(dsE) == init_config_of(ds));
+            let l = ds.term_leader[t];
+            let elog = ds.vote_log[(l, t)];
+            lemma_conf_committed_by_grow(ds, dsE, t - 1, elog);
+            assert forall |i: int| #![trigger dsE.term_log[t][i]]
+                elog.len() <= i < dsE.term_log[t].len() implies dsE.term_log[t][i].term == t by {
+                if t == t0 && i >= ds.term_log[t0].len() {
+                } else {
+                    assert(dsE.term_log[t][i] == ds.term_log[t][i]);
+                }
+            }
+        }
+    }
+
+    /// [S9] The eager discipline's invariants under the extension, given that the new entries
+    /// are legal.
+    pub proof fn lemma_ext_eager_ok(ds: RaftDistributedState, t0: int, log: Seq<LLogEntry>)
+        requires EagerOk(ds), ext_pre(ds, t0, log), conf_eager_of(ds) ==> own_entries_ok(ds, log, t0),
+        ensures EagerOk(ext_state(ds, t0, log)),
+    {
+        let dsE = ext_state(ds, t0, log);
+        lemma_ext_fields(ds, t0, log);
+        lemma_ext_extend(ds, t0, log);
+        lemma_ext_grow(ds, t0, log);
+        if conf_eager_of(ds) {
+            assert(conf_eager_of(dsE));
+            assert forall |t: int| #![trigger dsE.term_log.dom().contains(t)] dsE.term_log.dom().contains(t) implies
+                own_entries_ok(dsE, dsE.term_log[t], t)
+                && (dsE.term_barrier.dom().contains(t) <==> dsE.term_commit[t] > 0)
+                && (dsE.term_barrier.dom().contains(t) ==> barrier_rec(dsE, t)) by {
+                assert(ds.term_log.dom().contains(t));
+                if t == t0 {
+                    lemma_own_entries_ok_grow(ds, dsE, log, t0);
+                } else {
+                    lemma_own_entries_ok_grow(ds, dsE, ds.term_log[t], t);
+                }
+                if dsE.term_barrier.dom().contains(t) {
+                    assert(barrier_rec(ds, t));
+                    let b = ds.term_barrier[t];
+                    lemma_event_shape_grow(ds, dsE, t, b.commit, b.quorum, ds.term_barrier_log[t]);
+                    assert(init_config_of(dsE) == init_config_of(ds));
+                    assert forall |w: int| #![trigger b.quorum.contains(w)] b.quorum.contains(w) implies replicated_rec(dsE, t, b.commit, w) by {
+                        assert(replicated_rec(ds, t, b.commit, w));
+                        if exists |m: int| #![trigger success_response(ds, t, m, w)] m >= b.commit && success_response(ds, t, m, w) {
+                            let m = choose |m: int| #![trigger success_response(ds, t, m, w)] m >= b.commit && success_response(ds, t, m, w);
+                            let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+                                &&& ds.network.contains(p)
+                                &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
+                                &&& success && term == t && follower == w && match_index == m
+                            };
+                            assert(dsE.network.contains(p));
+                            assert(success_response(dsE, t, m, w));
+                        }
+                    }
+                }
+            }
+            assert forall |i: int| #![trigger dsE.server_states[i]] 0 <= i < dsE.num_servers implies {
+                let s = dsE.server_states[i];
+                let t = s.current_term;
+                s.role is Leader && dsE.term_log.dom().contains(t) ==> {
+                    &&& own_entries_ok(dsE, s.log, t)
+                    &&& (dsE.term_commit[t] == 0 ==> (forall |j: int| #![trigger is_conf_entry(s.log, j)]
+                            is_conf_entry(s.log, j) && s.log[j - 1].term == t ==>
+                            quorum_refines(fold_config(init_config_of(dsE), s.log, j), fold_outgoing(init_config_of(dsE), s.log, j),
+                                dsE.term_config[t], dsE.term_outgoing[t])))
+                }
+            } by {
+                let s = ds.server_states[i];
+                let t = s.current_term;
+                assert(dsE.server_states[i] == s);
+                if s.role is Leader && dsE.term_log.dom().contains(t) {
+                    assert(ds.term_log.dom().contains(t));
+                    lemma_own_entries_ok_grow(ds, dsE, s.log, t);
+                    assert(init_config_of(dsE) == init_config_of(ds));
+                }
+            }
+        }
+    }
+
+    /// [S9] The configuration entries of the extended records name servers.
+    pub proof fn lemma_ext_universe(ds: RaftDistributedState, t0: int, log: Seq<LLogEntry>)
+        requires ConfEntriesInUniverse(ds), ext_pre(ds, t0, log), conf_entries_in_universe(log, ds.num_servers),
+        ensures ConfEntriesInUniverse(ext_state(ds, t0, log)),
+    {
+        let dsE = ext_state(ds, t0, log);
+        lemma_ext_fields(ds, t0, log);
+        lemma_ext_extend(ds, t0, log);
+        assert forall |t: int| #![trigger dsE.term_log.dom().contains(t)] dsE.term_log.dom().contains(t) implies
+            conf_entries_in_universe(dsE.term_log[t], dsE.num_servers) by {
+            assert(ds.term_log.dom().contains(t));
+        }
+        assert forall |i: int| #![trigger dsE.server_states[i]] 0 <= i < dsE.num_servers implies
+            conf_entries_in_universe(dsE.server_states[i].log, dsE.num_servers) by {
+            assert(dsE.server_states[i] == ds.server_states[i]);
+        }
+    }
+
+    /// [S9] The eager transfer bundle under the extension.
+    pub proof fn lemma_ext_transfer_inv_e(ds: RaftDistributedState, t0: int, log: Seq<LLogEntry>)
+        requires
+            transfer_inv_e(ds), ResponsesAgree(ds), ext_pre(ds, t0, log),
+            own_entries_ok(ds, log, t0), conf_entries_in_universe(log, ds.num_servers),
+        ensures transfer_inv_e(ext_state(ds, t0, log)),
+    {
+        reveal(crate::protocol::RaftOR::refinement_proof::commit_transfer_eager::transfer_inv_e);
+        lemma_ext_transfer_inv(ds, t0, log);
+        lemma_ext_eager_ok(ds, t0, log);
+        lemma_ext_universe(ds, t0, log);
+        lemma_ext_fields(ds, t0, log);
+        assert(init_config_of(ext_state(ds, t0, log)) == init_config_of(ds));
+    }
+
+    /// [S9] An eager certificate survives the extension.
+    proof fn lemma_ext_cert_ok_e(ds: RaftDistributedState, t0: int, log: Seq<LLogEntry>, t: int, j: int, cert: LConfCert)
+        requires TermLogsWellFormed(ds), ext_pre(ds, t0, log), cert_ok_e(ds, t, j, cert),
+        ensures cert_ok_e(ext_state(ds, t0, log), t, j, cert),
+    {
+        let dsE = ext_state(ds, t0, log);
+        lemma_ext_fields(ds, t0, log);
+        lemma_ext_extend(ds, t0, log);
+        lemma_ext_old_positions(ds, t0, log);
+        let tl = ds.term_log[t];
+        let tl2 = dsE.term_log[t];
+        assert(prefix_eq(tl2, tl, tl.len() as int));
+        assert(cert.commit <= ds.term_commit[t] <= tl.len());
+        assert(tl2.take(cert.commit) =~= tl.take(cert.commit));
+        lemma_ext_grow(ds, t0, log);
+        lemma_event_shape_grow(ds, dsE, t, cert.commit, cert.quorum, tl.take(cert.commit));
+        assert(tl2[j - 1] == tl[j - 1]);
+        assert forall |j2: int| #![trigger is_conf_entry(tl2, j2)] j < j2 <= cert.commit implies !is_conf_entry(tl2, j2) by {
+            assert(tl2[j2 - 1] == tl[j2 - 1]);
+            assert(!is_conf_entry(tl, j2));
+        }
+        assert forall |k: int| #![trigger tl2[k]] 0 <= k < cert.commit implies tl2[k] == dsE.commit_log[k] by {
+            assert(tl2[k] == tl[k]);
+        }
+        assert forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) implies
+            0 <= w < dsE.num_servers && replicated_rec(dsE, t, cert.commit, w) by {
+            assert(replicated_rec(ds, t, cert.commit, w));
+            if exists |m: int| #![trigger success_response(ds, t, m, w)] m >= cert.commit && success_response(ds, t, m, w) {
+                let m = choose |m: int| #![trigger success_response(ds, t, m, w)] m >= cert.commit && success_response(ds, t, m, w);
+                let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+                    &&& ds.network.contains(p)
+                    &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
+                    &&& success && term == t && follower == w && match_index == m
+                };
+                assert(dsE.network.contains(p));
+                assert(success_response(dsE, t, m, w));
+            }
+        }
     }
 }

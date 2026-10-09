@@ -20,6 +20,7 @@ use crate::protocol::RaftOR::refinement_proof::log_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::step_kinds::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer::*;
+use crate::protocol::RaftOR::refinement_proof::election_eager::lemma_advance_commit_transfer_e; // [S9]
 use crate::protocol::RaftOR::refinement_proof::log_induction_frame::*;
 use crate::protocol::RaftOR::refinement_proof::term_log_extension::*; // [S8]
 use crate::protocol::RaftOR::refinement_proof::log_induction_terms::lemma_lfl_transfer; // [S8]
@@ -552,6 +553,13 @@ verus! {
         let t = s.current_term;
         let q = replicators(s, c, nci);
         let kq = s.conf_index;
+        if conf_eager_of(ds) {
+            // [S9] the eager transfer: the commit step is a commit event
+            lemma_election_inv_responses_agree(ds);
+            assert(ds.server_states[st.server_id] == s);
+            lemma_advance_commit_transfer_e(ds, st.server_id, nci, q);
+            return;
+        }
         lemma_leader_applied_point(ds, st.server_id);
         assert(is_quorum_of(q, chain(ds, kq), chain_out(ds, kq)));
         assert(conf_lag_log(s.log, kq));
@@ -628,6 +636,7 @@ verus! {
             }),
             0 <= kq <= ds.commit_log.len(),
             kq < nci,
+            !conf_eager_of(ds),   // [S9] the at-commit transfer
             commit_point_recorded(ds, t, kq),
             is_quorum_of(q, chain(ds, kq), chain_out(ds, kq)),
             forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, nci, w),
@@ -658,6 +667,8 @@ verus! {
                 assert(success_response(dsE, t, m, w));
             }
         }
+        assert(!conf_eager_of(dsE));
+        assert(voter_pre(dsE, t, nci, q, u));
         assert(transfer_pre(dsE, t, nci, q, kq, u));
         lemma_commit_transfer(dsE, t, nci, q, kq, u);
         assert(prefix_eq(ds.term_log[u], pub_log, nci));
@@ -682,21 +693,30 @@ verus! {
         ensures ({
             let s = ds.server_states[i];
             &&& loaded(s)
-            &&& s.config == chain(ds, s.conf_index)
-            &&& s.outgoing == chain_out(ds, s.conf_index)
             &&& s.config.subset_of(Set::<int>::range(0, ds.num_servers))
             &&& s.outgoing.subset_of(Set::<int>::range(0, ds.num_servers))
-            &&& 0 <= s.conf_index <= s.commit_index <= ds.commit_log.len()
-            &&& conf_lag_log(s.log, s.conf_index)
             &&& ds.term_log.dom().contains(s.current_term)
-            &&& commit_point_recorded(ds, s.current_term, s.conf_index)
+            // [S9] at commit: the applied configuration is a chain point
+            &&& (!conf_eager_of(ds) ==> {
+                &&& s.config == chain(ds, s.conf_index)
+                &&& s.outgoing == chain_out(ds, s.conf_index)
+                &&& 0 <= s.conf_index <= s.commit_index <= ds.commit_log.len()
+                &&& conf_lag_log(s.log, s.conf_index)
+                &&& commit_point_recorded(ds, s.current_term, s.conf_index)
+            })
         }),
     {
         lemma_election_inv_conf_facts(ds);
         let s = ds.server_states[i];
         let t = s.current_term;
-        assert(loaded(s));
+        assert(loaded(s)) by {
+            assert(conf_srv_ok(init_config_of(ds), conf_eager_of(ds), s));
+            if !loaded(s) { assert(s.config == Set::<int>::empty()); }
+        }
         assert(ds.term_log.dom().contains(t));
+        if conf_eager_of(ds) { return; }
+        assert(s.conf_index <= s.commit_index);
+        lemma_conf_chain_point(ds, false, s);
         assert(commit_point_recorded(ds, t, s.conf_index)) by {
             if s.commit_index > 0 {
                 let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
