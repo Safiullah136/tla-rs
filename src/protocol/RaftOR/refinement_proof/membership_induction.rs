@@ -1348,6 +1348,8 @@ verus! {
             }
         }
         assert(loaded(s));
+        assert(conf_srv_ok(init_config_of(ds), false, s));
+        lemma_conf_chain_point(ds, false, s);
         assert(cfg == chain(ds, k));
         assert(k <= ds.commit_log.len());
         lemma_chain_stable(ds, ds_, k);
@@ -1520,6 +1522,8 @@ verus! {
             assert(conf_lag_log(s.log, k));
         }
         assert(loaded(s)) by { if !loaded(s) { assert(cfg == Set::<int>::empty()); assert(cfg.len() == 0); } }
+        assert(conf_srv_ok(init_config_of(ds), false, s));
+        lemma_conf_chain_point(ds, false, s);
         assert(cfg == chain(ds, k));
         lemma_chain_stable(ds, ds_, k);
         // [S8] the record's clauses on the published prefix
@@ -1727,8 +1731,22 @@ verus! {
         reveal(cert_ok);
         if conf_eager_of(ds) {
             lemma_new_cert_ok_e(ds, ds_, st, j);
-            return;
+        } else {
+            lemma_new_cert_ok_c(ds, ds_, st, j);
         }
+    }
+
+    /// The at-commit certificate (A9).
+    proof fn lemma_new_cert_ok_c(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, j: int)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
+            leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
+            ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_), TermLogsWellFormed(ds_),
+            st_s(ds, st).commit_index < j <= ds_.server_states[st.server_id].commit_index,
+            is_conf_entry(ds_.server_states[st.server_id].log, j),
+            !conf_eager_of(ds),
+        ensures cert_ok_c(ds_, ds_.server_states[st.server_id].current_term, j, step_cert(ds, ds_, st)),
+    {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
@@ -1751,6 +1769,8 @@ verus! {
         lemma_quorum_of_replicators(s, c, nci);
         assert(is_quorum_of(q, s.config, s.outgoing));
         assert(loaded(s)) by { if !loaded(s) { assert(s.config == Set::<int>::empty()); assert(s.config.len() == 0); } }
+        assert(conf_srv_ok(init_config_of(ds), false, s));
+        lemma_conf_chain_point(ds, false, s);
         assert(s.config == chain(ds, s.conf_index));
         lemma_chain_stable(ds, ds_, s.conf_index);
         assert(conf_lag_log(s.log, s.conf_index));
@@ -1786,6 +1806,7 @@ verus! {
     /// The certificates written by a leader commit that extends commit_log.
     proof fn lemma_conf_certs_ok_extend(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds), CommitLogOk(ds_), // [S9]
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
             ds_.server_states[st.server_id].commit_index > ds.commit_log.len(),
@@ -1807,7 +1828,7 @@ verus! {
         assert(cl_ == s.log.take(nci) && cl_.len() == nci);
         assert(ds_.conf_certs == add_conf_certs(ds.conf_certs, s_.log, lo, nci, cert));
         lemma_add_conf_certs(ds.conf_certs, s_.log, lo, nci, cert);
-        assert(0 <= s.conf_index <= s.commit_index <= lo);
+        assert(s.commit_index <= lo);
         assert(conf_lag_log(s.log, s.conf_index));
         assert forall |j: int| #![trigger is_conf_entry(cl_, j)] is_conf_entry(cl_, j) implies ds_.conf_certs.dom().contains(j) by {
             if j <= lo { assert(is_conf_entry(cl, j)); }
@@ -1837,6 +1858,7 @@ verus! {
     #[verifier::rlimit(30)]
     proof fn lemma_conf_certs_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds), CommitLogOk(ds_), // [S9]
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             ConfCertsOk(ds), ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_),
             TermLogsWellFormed(ds_),
@@ -1867,6 +1889,7 @@ verus! {
     #[verifier::rlimit(30)]
     proof fn lemma_term_conf_certs_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds), CommitLogOk(ds_), // [S9]
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             TermConfCertsOk(ds), ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_), CommitLogOk(ds),
             LeadersOwnTermLogs(ds), TermLogsWellFormed(ds), TermLogsWellFormed(ds_),
@@ -1923,6 +1946,7 @@ verus! {
 
     proof fn lemma_term_conf_certs_ok_commit(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds), CommitLogOk(ds_), // [S9]
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
             TermConfCertsOk(ds), ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_), CommitLogOk(ds),
@@ -1936,6 +1960,7 @@ verus! {
     /// The certificates after a leader commit are valid.
     proof fn lemma_term_conf_certs_commit_valid(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds), CommitLogOk(ds_), // [S9]
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
             TermConfCertsOk(ds), ConfIndexOk(ds), ConfLag(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_), CommitLogOk(ds),
@@ -2008,6 +2033,7 @@ verus! {
     /// The facts of a leader commit step the certificate proofs read.
     proof fn lemma_commit_step_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            ServerCommitPrefix(ds),
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
             LeadersOwnTermLogs(ds), ConfIndexOk(ds),
@@ -2035,7 +2061,7 @@ verus! {
         assert(s.role is Leader && s.current_term == tn && ds.term_log.dom().contains(tn));
         assert(s_.log == s.log);
         assert(ds_.term_commit[tn] == s_.commit_index);
-        assert(0 <= s.conf_index <= s.commit_index);
+        assert(0 <= s.commit_index);
         assert(s.commit_index < s_.commit_index <= s.log.len());
         assert(ds.term_commit[tn] <= s.commit_index);
     }
@@ -2044,6 +2070,7 @@ verus! {
     /// untouched and its log only grew.
     proof fn lemma_term_conf_certs_commit_exists_other(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int, j: int)
         requires
+            ServerCommitPrefix(ds),
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
             TermConfCertsOk(ds), ConfIndexOk(ds), LeadersOwnTermLogs(ds), TermLogsWellFormed(ds), CommitLogOk(ds),
@@ -2165,6 +2192,7 @@ verus! {
         lemma_term_commit_config_ok_inductive(ds, ds_, st);
         lemma_conf_certs_ok_inductive(ds, ds_, st);
         lemma_term_conf_certs_ok_inductive(ds, ds_, st);
+        lemma_eager_ok_inductive(ds, ds_, st); // [S9]
     }
 
 } // verus!

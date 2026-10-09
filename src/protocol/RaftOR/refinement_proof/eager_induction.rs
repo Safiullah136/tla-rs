@@ -15,7 +15,7 @@ use crate::protocol::RaftOR::refinement_proof::log_induction_frame::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_induction::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer_eager::{lemma_agree_conf, lemma_conf_parent_facts, lemma_last_config_whole};
-use crate::protocol::RaftOR::refinement_proof::election_eager::{lemma_leader_event_facts, lemma_election_inv_eager_facts};
+use crate::protocol::RaftOR::refinement_proof::election_eager::{lemma_leader_event_facts, lemma_election_inv_eager_facts, lemma_election_inv_misc};
 use crate::protocol::RaftOR::refinement_proof::eager_records::*;
 use vstd::prelude::*;
 
@@ -555,6 +555,584 @@ verus! {
             implies 0 <= w < ds_.num_servers && replicated_rec(ds_, tn, nci, w) by {
             lemma_new_quorum_replicated_rec(ds, ds_, st, w);
         }
+    }
+
+    // =====================================================================
+    // EagerOk: entry legality, barriers, refinement before the barrier
+    // =====================================================================
+
+    /// A leader that has committed an entry of its own term has a commit record.
+    pub proof fn lemma_own_commit_recorded(ds: RaftDistributedState, i: int)
+        requires
+            election_inv(ds), 0 <= i < ds.num_servers, ds.server_states[i].role is Leader,
+            committed_at_current_term_of(ds.server_states[i]),
+        ensures ds.term_commit[ds.server_states[i].current_term] >= ds.server_states[i].commit_index > 0,
+    {
+        lemma_election_inv_misc(ds);
+        let s = ds.server_states[i];
+        let t = s.current_term;
+        let c = s.commit_index;
+        let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+            ds.term_log.dom().contains(tc) && tc <= s.current_term && c <= ds.term_commit[tc];
+        assert(s.log[c - 1] == ds.commit_log[c - 1]);
+        assert(prefix_eq(ds.commit_log, ds.term_log[tc], ds.term_commit[tc]));
+        assert(ds.term_log[tc][c - 1] == ds.commit_log[c - 1]);
+        assert(ds.term_log[tc][c - 1].term <= tc);
+        assert(tc == t);
+    }
+
+    /// A leader's configuration, when its entry is not of its own term, is the configuration it
+    /// was elected under (its log beyond the election log holds only its own entries).
+    proof fn lemma_leader_config_elected(ds: RaftDistributedState, i: int)
+        requires
+            election_inv(ds), conf_eager_of(ds),
+            0 <= i < ds.num_servers, ds.server_states[i].role is Leader,
+            ({
+                let s = ds.server_states[i];
+                let k = last_conf_index(s.log);
+                !(k > 0 && s.log[k - 1].term == s.current_term)
+            }),
+        ensures ({
+            let s = ds.server_states[i];
+            let t = s.current_term;
+            s.config == ds.term_config[t] && s.outgoing == ds.term_outgoing[t]
+        }),
+    {
+        let s = ds.server_states[i];
+        let t = s.current_term;
+        let cfg0 = init_config_of(ds);
+        lemma_election_inv_misc(ds);
+        lemma_election_inv_eager_facts(ds);
+        assert(conf_srv_ok(cfg0, true, s));
+        assert(loaded(s));
+        let k = last_conf_index(s.log);
+        lemma_last_conf_index_facts(s.log);
+        assert(ds.term_log.dom().contains(t));
+        assert(term_config_rec_e(ds, t));
+        let elog = ds.vote_log[(ds.term_leader[t], t)];
+        let e = elog.len() as int;
+        let tl = ds.term_log[t];
+        assert(ds.term_leader[t] == i);
+        assert(prefix_eq(tl, elog, e));
+        assert(prefix_eq(s.log, tl, tl.len() as int));
+        assert(k <= e) by {
+            if k > e {
+                if k - 1 < tl.len() { assert(tl[k - 1].term == t); assert(s.log[k - 1] == tl[k - 1]); }
+                else { assert(s.log[k - 1].term == t); }
+            }
+        }
+        assert(elog =~= s.log.take(e)) by {
+            assert forall |m: int| #![trigger elog[m]] 0 <= m < e implies elog[m] == s.log[m] by {
+                assert(tl[m] == elog[m]);
+                assert(s.log[m] == tl[m]);
+            }
+        }
+        assert forall |j: int| #![trigger is_conf_entry(s.log, j)] k < j <= e implies !is_conf_entry(s.log, j) by {}
+        lemma_last_conf_index_take(s.log, k, e);
+        assert(prefix_eq(elog, s.log, k)) by {
+            assert forall |m: int| #![trigger elog[m]] 0 <= m < k implies elog[m] == s.log[m] by {}
+        }
+        lemma_agree_conf(cfg0, elog, s.log, k);
+    }
+
+    /// Before its barrier, a leader's configuration refines the one it was elected under.
+    pub proof fn lemma_leader_config_refines(ds: RaftDistributedState, i: int)
+        requires
+            election_inv(ds), conf_eager_of(ds),
+            0 <= i < ds.num_servers, ds.server_states[i].role is Leader,
+            ds.term_commit[ds.server_states[i].current_term] == 0,
+        ensures ({
+            let s = ds.server_states[i];
+            let t = s.current_term;
+            quorum_refines(s.config, s.outgoing, ds.term_config[t], ds.term_outgoing[t])
+        }),
+    {
+        let s = ds.server_states[i];
+        let t = s.current_term;
+        let cfg0 = init_config_of(ds);
+        let k = last_conf_index(s.log);
+        if k > 0 && s.log[k - 1].term == t {
+            lemma_election_inv_eager_facts(ds);
+            lemma_election_inv_misc(ds);
+            assert(conf_srv_ok(cfg0, true, s));
+            assert(loaded(s));
+            lemma_last_conf_index_facts(s.log);
+            assert(is_conf_entry(s.log, k));
+            assert(ds.term_log.dom().contains(t));
+        } else {
+            lemma_leader_config_elected(ds, i);
+        }
+    }
+
+    /// The stepping server, a leader after the step: its own entries are legal, and before its
+    /// barrier they refine its election configuration.
+    proof fn lemma_eager_stepping_leader(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), records_grow(ds, ds_),
+            election_inv(ds), conf_eager_of(ds),
+            ds_.server_states[st.server_id].role is Leader,
+            ds_.term_log.dom().contains(ds_.server_states[st.server_id].current_term),
+        ensures ({
+            let s_ = ds_.server_states[st.server_id];
+            let t = s_.current_term;
+            &&& own_entries_ok(ds_, s_.log, t)
+            &&& (ds_.term_commit[t] == 0 ==> (forall |j: int| #![trigger is_conf_entry(s_.log, j)]
+                    is_conf_entry(s_.log, j) && s_.log[j - 1].term == t ==>
+                    quorum_refines(fold_config(init_config_of(ds_), s_.log, j), fold_outgoing(init_config_of(ds_), s_.log, j),
+                        ds_.term_config[t], ds_.term_outgoing[t])))
+        }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let t = s_.current_term;
+        let cfg0 = init_config_of(ds);
+        assert(init_config_of(ds_) == cfg0);
+        lemma_election_inv_misc(ds);
+        lemma_election_inv_eager_facts(ds);
+        lemma_leader_frame(ds, ds_, st);
+        if became_leader(s, s_) {
+            // a candidate's log holds no entry of its term
+            assert(s.role is Candidate && s_.log == s.log);
+            assert(last_term(s.log) < t);
+            assert forall |j: int| #![trigger is_conf_entry(s_.log, j)] is_conf_entry(s_.log, j) implies s_.log[j - 1].term != t by {
+                assert(ds.server_states[sid].log[j - 1].term <= ds.server_states[sid].log[s.log.len() - 1].term);
+            }
+            return;
+        }
+        assert(s.role is Leader && s.current_term == t);
+        assert(ds.server_states[sid] == s);
+        lemma_leader_event_facts(ds, sid);
+        assert(ds.term_log.dom().contains(t));
+        lemma_own_entries_ok_grow(ds, ds_, s.log, t);
+        assert(ds_.term_config[t] == ds.term_config[t] && ds_.term_outgoing[t] == ds.term_outgoing[t]);
+        // a prefix of s.log keeps the legality and the refinement of its entries
+        let n = s.log.len() as int;
+        assert forall |j: int| #![trigger is_conf_entry(s_.log, j)]
+            is_conf_entry(s_.log, j) && j <= n && j <= s_.log.len() && prefix_eq(s_.log, s.log, j) implies
+            is_conf_entry(s.log, j) && s_.log[j - 1] == s.log[j - 1]
+            && fold_config(cfg0, s_.log, j) == fold_config(cfg0, s.log, j)
+            && fold_outgoing(cfg0, s_.log, j) == fold_outgoing(cfg0, s.log, j) by {
+            lemma_agree_conf(cfg0, s_.log, s.log, j);
+        }
+        if st.kind is ProposeConfChange {
+            let ch = st.kind->ProposeConfChange_change;
+            assert(LProposeConfChange(s, s_, c, ch, st.sent));
+            lemma_eager_propose_entry(ds, ds_, st);
+        } else if st.kind is Restart {
+            lemma_eager_prefix_entries(ds, ds_, st);
+        } else {
+            lemma_eager_prefix_entries(ds, ds_, st);
+        }
+    }
+
+    /// The leader's log after the step is a prefix of its log before, or that log with a
+    /// command pushed: its own entries keep their legality and refinement.
+    proof fn lemma_eager_prefix_entries(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st), records_grow(ds, ds_),
+            election_inv(ds), conf_eager_of(ds),
+            st_s(ds, st).role is Leader,
+            ds_.server_states[st.server_id].role is Leader,
+            ds_.server_states[st.server_id].current_term == st_s(ds, st).current_term,
+            !(st.kind is ProposeConfChange),
+            ds_.term_config[st_s(ds, st).current_term] == ds.term_config[st_s(ds, st).current_term],
+            ds_.term_outgoing[st_s(ds, st).current_term] == ds.term_outgoing[st_s(ds, st).current_term],
+            ds_.term_commit[st_s(ds, st).current_term] >= ds.term_commit[st_s(ds, st).current_term],
+        ensures ({
+            let s_ = ds_.server_states[st.server_id];
+            let t = s_.current_term;
+            &&& own_entries_ok(ds_, s_.log, t)
+            &&& (ds_.term_commit[t] == 0 ==> (forall |j: int| #![trigger is_conf_entry(s_.log, j)]
+                    is_conf_entry(s_.log, j) && s_.log[j - 1].term == t ==>
+                    quorum_refines(fold_config(init_config_of(ds_), s_.log, j), fold_outgoing(init_config_of(ds_), s_.log, j),
+                        ds_.term_config[t], ds_.term_outgoing[t])))
+        }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        let t = s.current_term;
+        let cfg0 = init_config_of(ds);
+        assert(init_config_of(ds_) == cfg0);
+        assert(ds.server_states[sid] == s);
+        lemma_leader_event_facts(ds, sid);
+        lemma_election_inv_eager_facts(ds);
+        lemma_leader_frame(ds, ds_, st);
+        lemma_own_entries_ok_grow(ds, ds_, s.log, t);
+        // every configuration entry of the new log is one of the old log, with the same prefix
+        assert forall |j: int| #![trigger is_conf_entry(s_.log, j)] is_conf_entry(s_.log, j) implies
+            j <= s.log.len() && prefix_eq(s_.log, s.log, j) && is_conf_entry(s.log, j) by {
+            if st.kind is ClientRequest && s_.log != s.log {
+                assert(s_.log.len() == s.log.len() + 1);
+                if j == s_.log.len() { assert(s_.log[j - 1].change is NoChange); }
+            }
+            assert forall |k: int| #![trigger s_.log[k]] 0 <= k < j implies s_.log[k] == s.log[k] by {}
+        }
+        assert forall |j: int| #![trigger is_conf_entry(s_.log, j)] is_conf_entry(s_.log, j) && s_.log[j - 1].term == t
+            implies entry_ok(ds_, s_.log, j) by {
+            assert(entry_ok(ds_, s.log, j));
+            lemma_agree_conf(cfg0, s_.log, s.log, j);
+            lemma_conf_parent_facts(s_.log, j);
+            lemma_agree_conf(cfg0, s_.log, s.log, conf_parent(s_.log, j));
+        }
+        if ds_.term_commit[t] == 0 {
+            assert forall |j: int| #![trigger is_conf_entry(s_.log, j)] is_conf_entry(s_.log, j) && s_.log[j - 1].term == t
+                implies quorum_refines(fold_config(cfg0, s_.log, j), fold_outgoing(cfg0, s_.log, j), ds_.term_config[t], ds_.term_outgoing[t]) by {
+                lemma_agree_conf(cfg0, s_.log, s.log, j);
+            }
+        }
+    }
+
+    /// A proposed configuration entry is legal: it refines its parent, or its term's barrier,
+    /// the commit of an own entry, came before it.
+    proof fn lemma_eager_propose_entry(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st), records_grow(ds, ds_),
+            election_inv(ds), conf_eager_of(ds),
+            st.kind is ProposeConfChange,
+            st_s(ds, st).role is Leader,
+            ds_.term_config[st_s(ds, st).current_term] == ds.term_config[st_s(ds, st).current_term],
+            ds_.term_outgoing[st_s(ds, st).current_term] == ds.term_outgoing[st_s(ds, st).current_term],
+            ds_.term_commit[st_s(ds, st).current_term] == ds.term_commit[st_s(ds, st).current_term],
+        ensures ({
+            let s_ = ds_.server_states[st.server_id];
+            let t = s_.current_term;
+            &&& own_entries_ok(ds_, s_.log, t)
+            &&& (ds_.term_commit[t] == 0 ==> (forall |j: int| #![trigger is_conf_entry(s_.log, j)]
+                    is_conf_entry(s_.log, j) && s_.log[j - 1].term == t ==>
+                    quorum_refines(fold_config(init_config_of(ds_), s_.log, j), fold_outgoing(init_config_of(ds_), s_.log, j),
+                        ds_.term_config[t], ds_.term_outgoing[t])))
+        }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let t = s.current_term;
+        let ch = st.kind->ProposeConfChange_change;
+        let cfg0 = init_config_of(ds);
+        let n = s.log.len() as int;
+        assert(init_config_of(ds_) == cfg0);
+        assert(ds.server_states[sid] == s);
+        assert(LProposeConfChange(s, s_, c, ch, st.sent));
+        assert(c.conf_eager);
+        lemma_leader_event_facts(ds, sid);
+        lemma_election_inv_eager_facts(ds);
+        lemma_own_entries_ok_grow(ds, ds_, s.log, t);
+        assert(s_.log == s.log.push(LLogEntry { term: s.current_term, value: 0int, change: ch }));
+        assert(s_.current_term == t);
+        // the new entry: its parent is the active entry, the last of the old log
+        lemma_last_conf_index_facts(s.log);
+        assert(s_.log.take(n) =~= s.log);
+        assert(conf_parent(s_.log, n + 1) == s.conf_index);
+        lemma_fold_config_flat(cfg0, s.log, s.conf_index, n);
+        assert forall |k: int| 0 <= k < n implies s_.log[k] == s.log[k] by {}
+        lemma_fold_config_prefix(cfg0, s_.log, s.log, n);
+        lemma_fold_config_prefix(cfg0, s_.log, s.log, s.conf_index);
+        assert(fold_config(cfg0, s_.log, s.conf_index) == s.config && fold_outgoing(cfg0, s_.log, s.conf_index) == s.outgoing);
+        assert(s_.log[n].change == ch);
+        assert(fold_config(cfg0, s_.log, n + 1) == config_after(s.config, s.outgoing, ch));
+        assert(fold_outgoing(cfg0, s_.log, n + 1) == outgoing_after(s.config, s.outgoing, ch));
+        let refines = quorum_refines(config_after(s.config, s.outgoing, ch), outgoing_after(s.config, s.outgoing, ch), s.config, s.outgoing);
+        if !refines {
+            assert(committed_at_current_term_of(s));
+            lemma_own_commit_recorded(ds, sid);
+            assert(ds.term_barrier.dom().contains(t));
+            assert(barrier_rec(ds, t));
+            assert(ds_.term_barrier[t] == ds.term_barrier[t]);
+        }
+        assert(entry_ok(ds_, s_.log, n + 1));
+        // the old entries keep theirs
+        assert forall |j: int| #![trigger is_conf_entry(s_.log, j)] is_conf_entry(s_.log, j) && s_.log[j - 1].term == t
+            implies entry_ok(ds_, s_.log, j) by {
+            if j <= n {
+                assert(s_.log[j - 1] == s.log[j - 1]);
+                assert(is_conf_entry(s.log, j));
+                assert(entry_ok(ds_, s.log, j));
+                assert(prefix_eq(s_.log, s.log, j)) by {
+                    assert forall |k: int| #![trigger s_.log[k]] 0 <= k < j implies s_.log[k] == s.log[k] by {}
+                }
+                lemma_agree_conf(cfg0, s_.log, s.log, j);
+                lemma_conf_parent_facts(s_.log, j);
+                lemma_agree_conf(cfg0, s_.log, s.log, conf_parent(s_.log, j));
+            }
+        }
+        if ds_.term_commit[t] == 0 {
+            // before the barrier: the new entry refines the active configuration, which refines the
+            // election configuration
+            assert(!committed_at_current_term_of(s)) by {
+                if committed_at_current_term_of(s) { lemma_own_commit_recorded(ds, sid); }
+            }
+            lemma_leader_config_refines(ds, sid);
+            assert forall |j: int| #![trigger is_conf_entry(s_.log, j)] is_conf_entry(s_.log, j) && s_.log[j - 1].term == t
+                implies quorum_refines(fold_config(cfg0, s_.log, j), fold_outgoing(cfg0, s_.log, j), ds_.term_config[t], ds_.term_outgoing[t]) by {
+                if j <= n {
+                    assert(s_.log[j - 1] == s.log[j - 1]);
+                    assert(is_conf_entry(s.log, j));
+                    assert(prefix_eq(s_.log, s.log, j)) by {
+                        assert forall |k: int| #![trigger s_.log[k]] 0 <= k < j implies s_.log[k] == s.log[k] by {}
+                    }
+                    lemma_agree_conf(cfg0, s_.log, s.log, j);
+                } else {
+                    assert(j == n + 1);
+                    assert forall |q: Set<int>| #[trigger] quorum_ok(q, fold_config(cfg0, s_.log, j), fold_outgoing(cfg0, s_.log, j))
+                        implies quorum_ok(q, ds_.term_config[t], ds_.term_outgoing[t]) by {
+                        assert(quorum_ok(q, s.config, s.outgoing));
+                    }
+                }
+            }
+        }
+    }
+
+    /// EagerOk is inductive.
+    pub proof fn lemma_eager_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
+            election_inv(ds), CommitLogOk(ds_), TermLogsWellFormed(ds_),
+        ensures EagerOk(ds_),
+    {
+        if !conf_eager_of(ds) {
+            assert(!conf_eager_of(ds_));
+            return;
+        }
+        lemma_step_grow(ds, ds_, st);
+        lemma_election_inv_eager_facts(ds);
+        assert(conf_eager_of(ds_));
+        lemma_eager_leaders(ds, ds_, st);
+        assert forall |t: int| #![trigger ds_.term_barrier.dom().contains(t)] ds_.term_barrier.dom().contains(t) implies
+            ds_.term_log.dom().contains(t) by {
+            if ds.term_barrier.dom().contains(t) { assert(ds.term_log.dom().contains(t)); }
+        }
+        assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies
+            own_entries_ok(ds_, ds_.term_log[t], t)
+            && (ds_.term_barrier.dom().contains(t) <==> ds_.term_commit[t] > 0)
+            && (ds_.term_barrier.dom().contains(t) ==> barrier_rec(ds_, t)) by {
+            lemma_eager_term_log(ds, ds_, st, t);
+            lemma_eager_barrier(ds, ds_, st, t);
+        }
+    }
+
+    /// The leaders after the step.
+    proof fn lemma_eager_leaders(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), records_grow(ds, ds_),
+            election_inv(ds), conf_eager_of(ds), EagerOk(ds),
+        ensures forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers ==> {
+            let s = ds_.server_states[i];
+            let t = s.current_term;
+            s.role is Leader && ds_.term_log.dom().contains(t) ==> {
+                &&& own_entries_ok(ds_, s.log, t)
+                &&& (ds_.term_commit[t] == 0 ==> (forall |j: int| #![trigger is_conf_entry(s.log, j)]
+                        is_conf_entry(s.log, j) && s.log[j - 1].term == t ==>
+                        quorum_refines(fold_config(init_config_of(ds_), s.log, j), fold_outgoing(init_config_of(ds_), s.log, j),
+                            ds_.term_config[t], ds_.term_outgoing[t])))
+            }
+        },
+    {
+        let sid = st.server_id;
+        lemma_election_inv_misc(ds);
+        assert(init_config_of(ds_) == init_config_of(ds));
+        assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies {
+            let s = ds_.server_states[i];
+            let t = s.current_term;
+            s.role is Leader && ds_.term_log.dom().contains(t) ==> {
+                &&& own_entries_ok(ds_, s.log, t)
+                &&& (ds_.term_commit[t] == 0 ==> (forall |j: int| #![trigger is_conf_entry(s.log, j)]
+                        is_conf_entry(s.log, j) && s.log[j - 1].term == t ==>
+                        quorum_refines(fold_config(init_config_of(ds_), s.log, j), fold_outgoing(init_config_of(ds_), s.log, j),
+                            ds_.term_config[t], ds_.term_outgoing[t])))
+            }
+        } by {
+            let s = ds_.server_states[i];
+            let t = s.current_term;
+            if s.role is Leader && ds_.term_log.dom().contains(t) {
+                if i == sid {
+                    lemma_eager_stepping_leader(ds, ds_, st);
+                } else {
+                    assert(s == ds.server_states[i]);
+                    assert(ds.term_log.dom().contains(t));
+                    lemma_own_entries_ok_grow(ds, ds_, s.log, t);
+                    // another leader's term: the step writes no record of it
+                    assert(ds.term_leader[t] == i);
+                    let s0 = st_s(ds, st);
+                    let s1 = ds_.server_states[sid];
+                    assert(!(became_leader(s0, s1) && s1.current_term == t));
+                    assert(!(leader_committed(s0, s1) && s1.current_term == t)) by {
+                        if leader_committed(s0, s1) && s1.current_term == t { assert(ds.term_leader[t] == sid); }
+                    }
+                    assert(ds_.term_config[t] == ds.term_config[t] && ds_.term_outgoing[t] == ds.term_outgoing[t]);
+                    assert(ds_.term_commit[t] == ds.term_commit[t]);
+                }
+            }
+        }
+    }
+
+    /// A term log after the step: its own entries are legal.
+    proof fn lemma_eager_term_log(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), records_grow(ds, ds_),
+            election_inv(ds), conf_eager_of(ds), EagerOk(ds),
+            ds_.term_log.dom().contains(t),
+            forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers ==> {
+                let s = ds_.server_states[i];
+                s.role is Leader && ds_.term_log.dom().contains(s.current_term) ==> own_entries_ok(ds_, s.log, s.current_term)
+            },
+        ensures own_entries_ok(ds_, ds_.term_log[t], t),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        let cfg0 = init_config_of(ds);
+        assert(init_config_of(ds_) == cfg0);
+        lemma_election_inv_misc(ds);
+        let tl_ = ds_.term_log[t];
+        if !ds.term_log.dom().contains(t) {
+            // a new election: the candidate's log, with no entry of its term
+            lemma_new_term_is_election(ds, ds_, st, t);
+            assert(tl_ == s.log);
+            assert(last_term(s.log) < t);
+            assert forall |j: int| #![trigger is_conf_entry(tl_, j)] is_conf_entry(tl_, j) implies tl_[j - 1].term != t by {
+                assert(ds.server_states[sid].log[j - 1].term <= ds.server_states[sid].log[s.log.len() - 1].term);
+            }
+        } else if tl_ == ds.term_log[t] {
+            lemma_own_entries_ok_grow(ds, ds_, ds.term_log[t], t);
+        } else if s_.role is Leader && t == s_.current_term && tl_ == s_.log.take(tl_.len() as int) && tl_.len() <= s_.log.len() {
+            // the published prefix of the leader's log
+            assert(own_entries_ok(ds_, s_.log, t));
+            lemma_own_entries_take(ds_, s_.log, t, tl_.len() as int);
+        } else {
+            // the leaving leader's whole log
+            assert(!(s_.role is Leader) && tl_ == s.log);
+            assert(s.role is Leader && s.current_term == t);
+            assert(ds.server_states[sid] == s);
+            assert(own_entries_ok(ds, s.log, t));
+            lemma_own_entries_ok_grow(ds, ds_, s.log, t);
+        }
+    }
+
+    /// A prefix of a log keeps its own entries' legality.
+    pub proof fn lemma_own_entries_take(ds: RaftDistributedState, lg: Seq<LLogEntry>, t: int, m: int)
+        requires own_entries_ok(ds, lg, t), 0 <= m <= lg.len(),
+        ensures own_entries_ok(ds, lg.take(m), t),
+    {
+        let lt = lg.take(m);
+        let cfg0 = init_config_of(ds);
+        assert forall |j: int| #![trigger is_conf_entry(lt, j)] is_conf_entry(lt, j) && lt[j - 1].term == t implies entry_ok(ds, lt, j) by {
+            assert(lt[j - 1] == lg[j - 1]);
+            assert(is_conf_entry(lg, j));
+            assert(entry_ok(ds, lg, j));
+            assert(prefix_eq(lt, lg, j)) by {
+                assert forall |i: int| #![trigger lt[i]] 0 <= i < j implies lt[i] == lg[i] by {}
+            }
+            lemma_agree_conf(cfg0, lt, lg, j);
+            lemma_conf_parent_facts(lt, j);
+            lemma_agree_conf(cfg0, lt, lg, conf_parent(lt, j));
+        }
+    }
+
+    /// A term's barrier after the step.
+    proof fn lemma_eager_barrier(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), records_grow(ds, ds_),
+            election_inv(ds), conf_eager_of(ds), EagerOk(ds), CommitLogOk(ds_),
+            ds_.term_log.dom().contains(t),
+        ensures
+            ds_.term_barrier.dom().contains(t) <==> ds_.term_commit[t] > 0,
+            ds_.term_barrier.dom().contains(t) ==> barrier_rec(ds_, t),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let tn = s_.current_term;
+        assert(init_config_of(ds_) == init_config_of(ds));
+        lemma_election_inv_misc(ds);
+        assert(0 <= s.commit_index) by { assert(ds.server_states[sid] == s); }
+        if !ds.term_log.dom().contains(t) {
+            lemma_new_term_is_election(ds, ds_, st, t);
+            assert(ds_.term_commit[t] == 0);
+            assert(!ds.term_barrier.dom().contains(t));
+            assert(!leader_committed(s, s_));
+            assert(ds_.term_barrier == ds.term_barrier);
+            return;
+        }
+        if leader_committed(s, s_) && t == tn {
+            assert(ds_.term_commit[t] == s_.commit_index && s_.commit_index > 0);
+            if ds.term_barrier.dom().contains(t) {
+                lemma_barrier_persists(ds, ds_, st, t);
+            } else {
+                lemma_new_barrier(ds, ds_, st);
+            }
+        } else {
+            assert(ds_.term_commit[t] == ds.term_commit[t]);
+            assert(ds_.term_barrier.dom().contains(t) == ds.term_barrier.dom().contains(t));
+            if ds.term_barrier.dom().contains(t) {
+                lemma_barrier_persists(ds, ds_, st, t);
+            }
+        }
+    }
+
+    /// A barrier persists.
+    proof fn lemma_barrier_persists(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), records_grow(ds, ds_),
+            conf_eager_of(ds), EagerOk(ds),
+            ds.term_log.dom().contains(t), ds.term_barrier.dom().contains(t),
+        ensures barrier_rec(ds_, t),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        assert(barrier_rec(ds, t));
+        let b = ds.term_barrier[t];
+        assert(ds_.term_barrier[t] == b);
+        assert(ds_.term_barrier_log[t] == ds.term_barrier_log[t]);
+        lemma_event_shape_grow(ds, ds_, t, b.commit, b.quorum, ds.term_barrier_log[t]);
+        assert forall |w: int| #![trigger b.quorum.contains(w)] b.quorum.contains(w) implies replicated_rec(ds_, t, b.commit, w) by {
+            lemma_replicated_persists(ds, ds_, st, t, b.commit, w);
+        }
+        assert(!(became_leader(s, s_) && s_.current_term == t));
+        assert(ds_.term_config[t] == ds.term_config[t] && ds_.term_outgoing[t] == ds.term_outgoing[t]);
+    }
+
+    /// The barrier a step writes: the leader's first commit of an own entry, made under a
+    /// configuration that refines its election configuration.
+    proof fn lemma_new_barrier(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), records_grow(ds, ds_),
+            election_inv(ds), conf_eager_of(ds), EagerOk(ds),
+            leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
+            !ds.term_barrier.dom().contains(ds_.server_states[st.server_id].current_term),
+        ensures barrier_rec(ds_, ds_.server_states[st.server_id].current_term),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let t = s_.current_term;
+        let nci = s_.commit_index;
+        let q = replicators(s, c, nci);
+        assert(ds.server_states[sid] == s);
+        assert(ds.term_log.dom().contains(t));
+        lemma_election_inv_misc(ds);
+        assert(0 <= ds.term_commit[t]);
+        assert(ds.term_barrier.dom().contains(t) <==> ds.term_commit[t] > 0);
+        assert(ds.term_commit[t] == 0);
+        assert(ds_.term_barrier[t] == step_cert(ds, ds_, st));
+        assert(ds_.term_barrier_log[t] == s.log);
+        lemma_commit_step_event_e(ds, ds_, st);
+        assert(st.kind is AdvanceCommit && nci == st.kind->AdvanceCommit_nci);
+        assert(LAdvanceCommitIndex(s, s_, c, nci, st.sent));
+        lemma_quorum_of_replicators(s, c, nci);
+        assert forall |w: int| #![trigger q.contains(w)] q.contains(w) implies replicated_rec(ds_, t, nci, w) by {
+            lemma_new_quorum_replicated_rec(ds, ds_, st, w);
+        }
+        // the quorum is one of the election configuration
+        lemma_leader_config_refines(ds, sid);
+        assert(quorum_ok(q, s.config, s.outgoing));
+        assert(ds_.term_config[t] == ds.term_config[t] && ds_.term_outgoing[t] == ds.term_outgoing[t]);
+        assert(quorum_ok(q, ds_.term_config[t], ds_.term_outgoing[t]));
     }
 
 } // verus!

@@ -707,6 +707,17 @@ verus! {
         reveal(election_inv);
     }
 
+    /// More of the bundle, unfolded.
+    pub proof fn lemma_election_inv_misc(ds: RaftDistributedState)
+        requires election_inv(ds),
+        ensures
+            CandidatesFrozen(ds), LeadersOwnTermLogs(ds), TermLogsWellFormed(ds), CommitLogOk(ds), TermVotersOk(ds),
+            LogTermsMonotonic(ds), ServerCommitPrefix(ds), TermConfigOk(ds), VoteLogsOk(ds), CommitQuorumsOk(ds),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+    }
+
     /// A leader's log, in the eager discipline: the facts a commit event reads.
     pub proof fn lemma_leader_event_facts(ds: RaftDistributedState, i: int)
         requires
