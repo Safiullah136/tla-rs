@@ -2127,3 +2127,43 @@ fn reply_that_does_not_answer_its_request_fails_it() {
         Event::OutboundQueryProgressed { result: QueryResult::GetRecord(Ok(GetRecordOk::FoundRecord(_))), .. }));
     assert!(!found, "a record for another key is not reported");
 }
+
+// [fix, KAD-17] a regression test (the `client_mode` witness's `client_queries` case): a client-mode peer that the
+// node dialed and that then opens a Kademlia stream of its own does not enter the node's routing table. Before the
+// fix the inbound stream confirmed the protocol, and the node inserted the client with the dialed address.
+#[tokio::test]
+async fn dialed_client_that_queries_stays_out_of_the_table() {
+    use libp2p_swarm_test::SwarmExt;
+
+    fn kad(k: identity::Keypair) -> Behaviour<MemoryStore> {
+        let local = k.public().to_peer_id();
+        Behaviour::with_config(local, MemoryStore::new(local), Config::new(PROTOCOL_NAME))
+    }
+    let mut x = Swarm::new_ephemeral_tokio(kad);
+    let mut c = Swarm::new_ephemeral_tokio(kad);
+    let (xaddr, _) = x.listen().with_memory_addr_external().await;
+    c.listen().with_memory_addr_external().await;
+    x.behaviour_mut().set_mode(Some(Mode::Server));
+    c.behaviour_mut().set_mode(Some(Mode::Client));
+    let (xid, cid) = (*x.local_peer_id(), *c.local_peer_id());
+    x.connect(&mut c).await; // X dials C
+    c.behaviour_mut().add_address(&xid, xaddr);
+    c.behaviour_mut().get_closest_peers(PeerId::random()); // C opens a Kademlia stream to X
+
+    let mut c_added = false;
+    let deadline = tokio::time::sleep(Duration::from_secs(2));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            ev = x.next_swarm_event() => {
+                if let SwarmEvent::Behaviour(Event::RoutingUpdated { peer, .. }) = ev {
+                    c_added |= peer == cid;
+                }
+            }
+            _ = c.next_swarm_event() => {}
+        }
+    }
+    let c_in_table = x.behaviour_mut().kbuckets().any(|b| b.iter().any(|e| e.node.key.preimage() == &cid));
+    assert!(!c_added && !c_in_table, "a client-mode peer stays out of the routing table");
+}

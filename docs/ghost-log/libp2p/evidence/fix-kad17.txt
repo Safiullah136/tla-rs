@@ -1,0 +1,29 @@
+# Fix KAD-17 (KG27), branch libp2p-kad-fixes, 2026-10-09 (on top of the earlier fixes)
+## the handler is trusted code (KG20): the fix is there, and KG27's axiom stays as a trusted fact that is now true
+verification results:: 760 verified, 0 errors (partial verification with `--verify-*`; no proof changed)
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test behaviour::test::dialed_client_that_queries_stays_out_of_the_table ... ok
+test result: ok. 90 passed; 0 failed (lib: upstream's 73 + 17 regression tests)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs: the server/client mode tests, which use identify)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test behaviour::test::dialed_client_that_queries_stays_out_of_the_table ... FAILED
+panicked at protocols/kad/src/behaviour/test.rs:2155:5: a client-mode peer stays out of the routing table
+## the finding's witness (client_mode/run.sh, no identify), upstream vs the fork of the fixed port
+upstream: CLIENT_MODE control_client_silent: c_mode=Client c_queried=false routing_updated_c=false c_in_x_table=false x_lookup=ok:0
+upstream: CLIENT_MODE control_server_queries: c_mode=Server c_queried=true routing_updated_c=true c_in_x_table=true x_lookup=ok:1
+upstream: CLIENT_MODE client_queries: c_mode=Client c_queried=true routing_updated_c=true c_in_x_table=true x_lookup=ok:0
+fork:     CLIENT_MODE control_client_silent: c_mode=Client c_queried=false routing_updated_c=false c_in_x_table=false x_lookup=ok:0
+fork:     CLIENT_MODE control_server_queries: c_mode=Server c_queried=true routing_updated_c=false c_in_x_table=false x_lookup=ok:0
+fork:     CLIENT_MODE client_queries: c_mode=Client c_queried=true routing_updated_c=false c_in_x_table=false x_lookup=ok:0
+(the client is no longer inserted. The server-mode control is not inserted either: without identify, a stream the
+ remote opens no longer tells the node that it serves Kademlia. With identify, as rust-libp2p's documentation asks,
+ the remote's advertised protocols confirm a server: upstream's tests/client_mode.rs, which uses identify, passes.)
+## the first cut's witnesses: the same as after KAD-01
+## lifecycle differential (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-01)

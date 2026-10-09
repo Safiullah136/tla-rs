@@ -139,9 +139,11 @@ pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: Pe
         },
 { admit(); arbitrary() }
 
-/// [K3-5] Gate of a code violation (KG27, KAD-17): a peer that confirms the protocol on a connection the node dialed
-/// runs in server mode. The handler does not ensure it: it also confirms on the first inbound stream, so a
-/// client-mode peer the node dialed that opens a stream is reported too (failure-log #26).
+/// [K3-5] Trusted (KG27): a peer that confirms the protocol on a connection the node dialed runs in server mode.
+/// [fix, KAD-17] The handler confirms only when the remote accepts a Kademlia stream the node opened, or advertises
+/// the protocol; a client-mode peer does neither (the kad-dht specification). Before the fix it also confirmed on the
+/// first inbound stream, so a client-mode peer the node dialed that opened a stream was reported too (failure-log #26):
+/// a code violation then, a trusted fact about the handler and the peers now.
 pub proof fn axiom_confirmed_server(c: spec::Config, source: PeerId)
     ensures c.servers.contains(peer_rank(source)),
 { admit(); }

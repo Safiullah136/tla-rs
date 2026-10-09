@@ -64,7 +64,8 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-07 (KG12) | ccfee1e1 | `record/store/memory.rs` `add_provider`: when the key's provider list is full, the local node's own record is refused with a new `Error::MaxProvidersPerKey` (a remote one is still ignored with `Ok`); `start_providing` passes the error on; a regression test | `record::store::axiom_own_record_room` deleted; `MemoryStore::add_provider` meets the trait's "the owner's record is kept on success" without it | [fix-kad07.txt](evidence/fix-kad07.txt) |
 | KAD-11/12/13 (KG10) | 1a60e500 | `behaviour.rs` `Config`: the eight setters of the fields `with_config` relies on cap a duration at `u32::MAX` seconds, and a zero job interval disables the job; their bodies are verified functions; two regression tests | `with_config`'s precondition `config.wf()` deleted: `wf` is `Config`'s type invariant, kept by the setters; `KBucketConfig`'s setters get contracts; trusted: `Config::new`'s defaults meet `wf` (by inspection), the field-wise `Clone`, `Duration::is_zero` | [fix-kad11-12-13.txt](evidence/fix-kad11-12-13.txt) |
 | KAD-02 (KG37) | 7fd9fd08 | `query.rs`: a `Query` has a phase (0, then one more at each continuation) and requests carry `QueryPhaseId` (the query and its phase) through the handler instead of `QueryId`; `behaviour.rs`: the dispatcher drops the outcome of a request whose phase is not the query's; a regression test | `transport::axiom_phase_reply_gate` deleted; `pq_ok` makes a lookup's phase its step; `axiom_response` states the request's step is the token's phase (handler echo, KG2); `keeps` and the pool relations carry the phase; trusted: `axiom_phase_bounded` (KG17) | [fix-kad02.txt](evidence/fix-kad02.txt) |
-| KAD-01 (KG28) | (this commit) | `behaviour.rs`: `QueryInfo::matches_response` checks a reply against the query's current phase (kind; a GET_VALUE record's key; a PUT_VALUE echo's key and value); the dispatcher turns a reply that does not match into the request's failure (`QueryError`); a regression test | `transport::axiom_response_gate` deleted; the spec proof's `step_ok` gains "a request of the current step has the step's kind" (`step_kind`); `lemma_reply_kind` proves the match from `pq_ok` and the check; `pq_ok`'s phase clause covers record publications too | [fix-kad01.txt](evidence/fix-kad01.txt) |
+| KAD-01 (KG28) | d58ec743 | `behaviour.rs`: `QueryInfo::matches_response` checks a reply against the query's current phase (kind; a GET_VALUE record's key; a PUT_VALUE echo's key and value); the dispatcher turns a reply that does not match into the request's failure (`QueryError`); a regression test | `transport::axiom_response_gate` deleted; the spec proof's `step_ok` gains "a request of the current step has the step's kind" (`step_kind`); `lemma_reply_kind` proves the match from `pq_ok` and the check; `pq_ok`'s phase clause covers record publications too | [fix-kad01.txt](evidence/fix-kad01.txt) |
+| KAD-17 (KG27) | (this commit) | `handler.rs` `on_fully_negotiated_inbound`: an inbound stream no longer confirms the protocol (an outbound stream the remote accepted, or its advertised protocols, still do); a regression test | none in Verus: the handler is trusted (KG20). KG27's axiom stays, as a trusted fact about the handler that is now true (a code violation before) | [fix-kad17.txt](evidence/fix-kad17.txt) |
 
 ## 4. How each fix was made
 
@@ -797,3 +798,37 @@ model is unchanged. Result: 760 items, 0 errors, no automatically chosen trigger
   echoes no longer meet a quorum of one; `GET_VALUE wrong_response_kind success=0 failure=1`. The matching controls are
   unchanged. Every first-cut witness line of a fixed finding now prints the first cut's corrected outcome.
 - The lifecycle differential is the same as after KAD-02.
+
+### KAD-17 (KG27): a client-mode peer the node dialed enters the routing table
+
+**The bug.** A connection's handler reports `ProtocolConfirmed` once it knows the remote serves Kademlia, and the
+behaviour then puts the remote into the routing table with the address it dialed. The handler also concluded this
+from the first *inbound* Kademlia stream ("we know that the remote is configured with the same protocol name"). But a
+client-mode peer opens Kademlia streams too, to run its own lookups; it only refuses inbound ones. So a server-mode
+node that dials a client, which then looks something up through it, inserts the client. The IPFS kad-dht specification
+says clients are never included in a routing table.
+
+**The code** (`handler.rs`, `on_fully_negotiated_inbound`): the block that set the protocol status to "supported" is
+removed. The protocol is still confirmed when a stream the node opened is accepted
+(`on_fully_negotiated_outbound`), and when the remote advertises the protocol (`RemoteProtocolsChange`, from
+identify); a client-mode peer does neither.
+
+The cost: without identify, a server-mode peer that only opens streams to the node is no longer inserted on that
+evidence alone. It is inserted once the node opens a Kademlia stream to it, or once identify reports its protocols.
+rust-libp2p's documentation asks for identify to be hooked up, and upstream's own client/server mode tests, which do
+so, pass unchanged.
+
+**The proof.** The handler lies outside the verified code (KG20), so no proof changes. The gate was an axiom,
+`transport::axiom_confirmed_server`: a peer that confirms the protocol on a connection the node dialed runs in server
+mode. It stays, but its standing changes. Before the fix the handler broke it (a code violation, the user's ruling of
+2026-10-07); now it is true of the handler and of peers that follow the kad-dht specification. KG27 is a trusted row
+like KG2, not a code violation. Result: 760 items, 0 errors.
+
+**The checks.**
+- A regression test (`dialed_client_that_queries_stays_out_of_the_table`, the witness's `client_queries` case): X in
+  server mode dials C in client mode, and C runs a lookup through X. On unmodified upstream C enters X's table and the
+  test fails. On the fixed port it stays out.
+- Upstream's suite passes with the seventeen regression tests (90 + 4), the client/server mode tests included.
+- The finding's witness (`client_mode`, no identify): `client_queries` now prints `routing_updated_c=false
+  c_in_x_table=false`. The server-mode control is not inserted either, the cost above.
+- The first cut's witnesses and the lifecycle differential are the same as after KAD-01.

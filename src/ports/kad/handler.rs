@@ -518,15 +518,10 @@ impl Handler {
             future::Either::Right(p) => crate::ports::kad::shims::libp2p_core::util::unreachable(p),
         };
 
-        if self.protocol_status.is_none() {
-            // Upon the first successfully negotiated substream, we know that the
-            // remote is configured with the same protocol name and we want
-            // the behaviour to add this peer to the routing table, if possible.
-            self.protocol_status = Some(ProtocolStatus {
-                supported: true,
-                reported: false,
-            });
-        }
+        // [fix, KAD-17] An inbound stream does not confirm the protocol: the remote speaks Kademlia to us, as a client
+        // does too, but that does not tell whether it serves it (a client does not accept Kademlia streams). The
+        // protocol is confirmed by an outbound stream the remote accepted, or by the protocols it advertises.
+        // Upstream also confirmed it here, so the behaviour put a client-mode peer it had dialed into its routing table.
 
         if self.inbound_substreams.len() == MAX_NUM_STREAMS {
             if let Some(s) = self.inbound_substreams.iter_mut().find(|s| {

@@ -688,6 +688,10 @@ obligation first and the witness second, in the order they happened.
   ([kad-dht spec](https://specs.ipfs.tech/routing/kad-dht/)); this path admits one, wasting lookup requests and
   handing out a peer that serves nothing. Needs the node to dial the client.
 - **Prior record.** A targeted search (2026-10-07) found no report.
+- **Fixed (branch `libp2p-kad-fixes`, 2026-10-09).** The handler no longer confirms the protocol on an inbound
+  stream; KG27's axiom is now a true trusted fact about the handler, and a regression test that fails on upstream
+  passes ([fixes.md](fixes.md) §4, [evidence/fix-kad17.txt](evidence/fix-kad17.txt)). Without identify, a server-mode
+  peer that only opens streams to the node is no longer inserted on that evidence.
 - **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
   2026-10-07); the witness was written after.
 
