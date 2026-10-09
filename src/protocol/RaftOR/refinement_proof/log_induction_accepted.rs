@@ -454,7 +454,56 @@ verus! {
         if s_ == (LState { durable_len: durable_covering(s, s.commit_index), ..s }) {
             // [S8-2] declined: the reply's position is made durable, nothing else moves
             lemma_accepted_carry(ds, ds_, st);
-        } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
+        } else {
+            lemma_accepted_install_moved(ds, ds_, st);
+        }
+    }
+
+    #[verifier::spinoff_prover]   // [S9] isolated: the install's configuration update grew the step context
+    proof fn lemma_accepted_install_moved(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            !stale_install(ds, ds_, st),   // [S11]
+            step_facts(ds, ds_, st),
+            AcceptedAgrees(ds),
+            TermLogsWellFormed(ds),
+            ServerLogsFromLeaders(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            SnapshotPrefixOk(ds),
+            LeadersOwnTermLogs(ds), // [S8]
+            st.kind is InstallSnapshot,
+            ds_.server_states[st.server_id] != (LState { durable_len: durable_covering(st_s(ds, st), st_s(ds, st).commit_index), ..st_s(ds, st) }),
+        ensures accepted_goal(ds_, st.server_id),
+    {
+        reveal(stale_install);   // [S11] the install at the receiver's term
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let pkt = kind_pkt(st.kind).unwrap();
+        let term = st.kind->InstallSnapshot_term;
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
+        let prefix = st.kind->InstallSnapshot_prefix;
+        assert(ds.network.contains(pkt));
+        assert(pkt.msg == LRaftMessage::Snapshot { term, index, snap_term, prefix });
+        assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, st.sent));
+        let cl = ds.commit_log;
+        let t = s.current_term;
+        assert(term == t);
+        assert(ds.term_log.dom().contains(t));
+        // [S8, T1] the snapshot went to this server, which is not the leader of its term
+        assert(pkt.dst == st.server_id && pkt.dst != ds.term_leader[term]);
+        assert(!(s.role is Leader)) by {
+            if s.role is Leader { assert(ds.server_states[st.server_id] == s); assert(ds.term_leader[t] == st.server_id); }
+        }
+        let tl = ds.term_log[t];
+        assert(1 <= index <= cl.len());
+        assert(prefix == cl.take(index));
+        assert(snap_term == cl[index - 1].term);
+        lemma_commit_log_in_term_log(ds, t, index);
+        assert(prefix_eq(cl, tl, index));
+        assert(ds.server_states[st.server_id] == s);
+        if index <= s.log.len() && s.log[index - 1].term == snap_term {
             assert(s_.log == s.log && s_.current_term == t);
             assert(s_.accepted == install_accepted_after(s, index));
             if index >= s.accepted {

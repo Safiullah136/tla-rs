@@ -716,6 +716,15 @@ verus! {
         reveal(transfer_inv);
     }
 
+    /// The election records and the leaders' term logs, unfolded.
+    pub proof fn lemma_ei_terms(ds: RaftDistributedState)
+        requires election_inv(ds),
+        ensures TermConfigOk(ds), TermVotersOk(ds), LeadersOwnTermLogs(ds), ConfIndexOk(ds),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+    }
+
     /// More of the bundle, unfolded.
     pub proof fn lemma_election_inv_misc(ds: RaftDistributedState)
         requires election_inv(ds),

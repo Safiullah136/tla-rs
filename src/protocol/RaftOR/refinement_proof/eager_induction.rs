@@ -15,7 +15,7 @@ use crate::protocol::RaftOR::refinement_proof::log_induction_frame::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_induction::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer_eager::{lemma_agree_conf, lemma_conf_parent_facts, lemma_last_config_whole};
-use crate::protocol::RaftOR::refinement_proof::election_eager::{lemma_leader_event_facts, lemma_election_inv_eager_facts, lemma_election_inv_misc};
+use crate::protocol::RaftOR::refinement_proof::election_eager::{lemma_leader_event_facts, lemma_election_inv_eager_facts, lemma_election_inv_misc, lemma_ei_terms};
 use crate::protocol::RaftOR::refinement_proof::eager_records::*;
 use vstd::prelude::*;
 
@@ -601,8 +601,7 @@ verus! {
         let s = ds.server_states[i];
         let t = s.current_term;
         let cfg0 = init_config_of(ds);
-        lemma_election_inv_misc(ds);
-        lemma_election_inv_eager_facts(ds);
+        lemma_ei_terms(ds);
         assert(conf_srv_ok(cfg0, true, s));
         assert(loaded(s));
         let k = last_conf_index(s.log);
