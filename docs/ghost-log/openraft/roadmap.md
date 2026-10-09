@@ -11,7 +11,7 @@
 
 ## 0.1 Status: the line is closed (2026-10-09)
 
-The user closed the line on 2026-10-09 after O6. The branch `openraft` is not merged into `main`.
+The user closed the line on 2026-10-09 after O6, and reopened it the same day for O8 (membership changes, §4 O8). The branch `openraft` is not merged into `main`.
 
 **Done.**
 
@@ -143,7 +143,7 @@ the runtime, replication, storage, metrics and network.
 | O5 | Composition: N node certificates + a causal schedule ⇒ safety (A4 analogue) | **Done 2026-10-08** (`src/ports/openraft/compose_bridge.rs`): `lemma_node_cert` (an Engine holding `inv` certifies its ghost log, the constants the cluster's: the static universe as the index space, all of it the initial configuration, the rank as the index); `theorem_openraft_safety` (N such Engines over one universe, any causal schedule ⇒ `RaftSafetyInvariant` after every step, from RaftOR's `theorem_compose_safety`); `theorem_openraft_read_output` (every read the leader answers names a ready read of the cluster with that context and index, linearizable: raft-rs A13 F2's local half), with `ghost_read_answer` leaving the witness segment (`local_read_seg`) and the witness surviving growth. 974 verified pinned and rolling. |
 | O6 | Fidelity and cost: differential testing, benchmarks, a runtime running the verified Engine | **First item done 2026-10-07**: openraft's own unit tests run against the port (`scripts/openraft_tests/run.sh`): of the 411 tests of the verified region, 343 run, 336 pass, 7 fail by design (they expect a run-time check the port proves instead), 68 cannot run (other type configurations, removed generic APIs, async runtime; `port-audit.md` §11). **Differential harness and cost done 2026-10-09** (`scripts/bench/openraft/diff/`, `port-audit.md` §12): one simulated cluster compiled against the pinned original and the port, at the boundary `RaftCore` calls; 224/224 runs byte-identical (3 and 5 nodes, drops, partitions, crash-restart, pre-vote, reads, external commands, transfer leader, snapshots with purge, transmission, install and restart); the port's protocol code costs 0.97–1.07 of the original's in the simulation and 0.90–0.99 on openraft's `leader_append_entries` benchmark. Not covered: membership changes, the lossy crash, the lifted request builder beyond its completion rule (§12.2). **Runtime host done 2026-10-09** (`scripts/bench/openraft/fork/`, `port-audit.md` §13): a fork of the pinned workspace whose `openraft` crate is openraft's runtime (`RaftCore`, replication, heartbeats, state-machine worker, storage helper, `Raft` API) over the verified port mounted verbatim (runtime monomorphized to `C`, 81 adapter edits at changed call sites); it runs openraft's `benchmarks/minimal` workload at 0.96–1.08 of the original's end-to-end throughput. Not done: openraft's integration tests on the fork (option B: memstore and the tests need the same monomorphization) |
 | O7 | Bug re-injection: the 2026 bugs put back, each flagged by a named obligation | **Dropped (user, 2026-10-09)**: the line found new defects instead (F-O1 flagged by the verifier, F-O2 witnessed, F-O3 at K row 49), which is the stronger evidence; the table in §4 stays as a record of what each would hit |
-| O8 | Membership changes: S9 (configuration as a function of the log), the gate lifted | **Planned 2026-10-09** (§4 O8; not started): 8–11 weeks; motivated by candidate F-O4 (`change_membership` without the own-term barrier from a joint parent) |
+| O8 | Membership changes: S9 (configuration as a function of the log), the gate lifted | **Started 2026-10-09** (§4 O8; K8 deferred, F-O4 witnessed after the verifier flags it): 8–11 weeks; motivated by candidate F-O4 (`change_membership` without the own-term barrier from a joint parent) |
 | O9 | Spec subsumption: every step of the raft-rs spec is a step of RaftOR (`raft-rs spec ⊑ RaftOR`) | Not started |
 
 Planning done 2026-10-05 (this file); O0's copy and O1 landed the same day.
@@ -523,10 +523,10 @@ apply-time rule to `LActivateConf`.
   changes are a widening the spec does not need. The coupling still flags F-O4, since the code then has no
   barrier at all for `change_membership`.
 
-**Decisions for the user before O8-0:**
-1. Reopen the line on branch `openraft`.
-2. K8 deferred (recommended) or included.
-3. Witness F-O4 in O8-5 or leave it verifier-flagged.
+**Decisions (user, 2026-10-09).**
+- The line is reopened for O8 on branch `openraft`.
+- K8 (log reversion) is deferred.
+- F-O4 is witnessed only after the verifier flags it (O8-3), in O8-5.
 
 ### O9: spec subsumption (1–2 weeks; after O0, redone after O8)
 Prove `raft-rs spec ⊑ RaftOR`: for every action of the frozen spec, the same step (under a state map) is a step
