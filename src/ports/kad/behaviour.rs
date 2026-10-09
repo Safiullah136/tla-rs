@@ -377,6 +377,7 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     // (in the gate's scope only `next` finishes a lookup's path: `finish` and `try_finish` are not called on a lookup)
     // (a publication's second phase keeps its lookup's record, paths included: the spec publishes to their results)
     &&& pq.looks_up() ==> pq.is_disjoint() == (mq.paths.len() > 0)
+    &&& pq.looks_up() ==> pq.spec_phase() == mq.step // [fix, KAD-02] a lookup's phase is its step
     &&& pq.is_disjoint() ==> mq.paths.len() == pq.npaths()
     &&& paths_ready(pq)
     // [port, K7-1] a bootstrap phase is a node lookup of its iterator's target, for the replication parameter's number
@@ -1938,7 +1939,7 @@ pub(crate) proof fn lemma_pq_ok_info(q0: Query, q1: Query, mq: spec::Query, a: s
         q1.looks_up() == q0.looks_up(), q1.members() == q0.members(), q1.spec_target() == q0.spec_target(),
         q1.is_disjoint() == q0.is_disjoint(), q1.npaths() == q0.npaths(), paths_ready(q1), // [port, K7-2]
         q1.spec_num_results() == q0.spec_num_results(), q1.spec_finished() == q0.spec_finished(),
-        info_ok(q0.spec_info(), q1.spec_info()),
+        info_ok(q0.spec_info(), q1.spec_info()), q1.spec_phase() == q0.spec_phase(), // [fix, KAD-02]
         a.kind == mq.kind, a.required == mq.required, a.active == mq.active, a.step == mq.step,
         a.paths.len() == mq.paths.len(), // [port, K7-2]
     ensures
@@ -2120,27 +2121,28 @@ pub(crate) proof fn lemma_meta_update(pool: QueryPool, meta: Map<spec::QueryId, 
     assert(queries_view(pool, meta2) =~= queries_view(pool, meta).insert(m, nq));
 }
 
-/// [port, K3] The request `to_request` builds for a query with info `info` and identifier `query_id`.
+/// [port, K3] The request `to_request` builds for a query with info `info` and identifier `query_id` ([fix, KAD-02] the
+/// request carries the query's phase as well, `QueryPhaseId`).
 pub(crate) open spec fn request_of(info: QueryInfo, query_id: QueryId, r: HandlerIn) -> bool {
     match info {
         QueryInfo::GetClosestPeers { key, .. } => r matches HandlerIn::FindNodeReq { key: k, query_id: id }
-            && k@ == key@ && id == query_id,
+            && k@ == key@ && id.query == query_id,
         QueryInfo::GetProviders { key, .. } => r matches HandlerIn::GetProvidersReq { key: k, query_id: id }
-            && k@ == key@ && id == query_id,
+            && k@ == key@ && id.query == query_id,
         QueryInfo::AddProvider { key, phase: AddProviderPhase::GetClosestPeers, .. } =>
-            r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == key@ && id == query_id,
+            r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == key@ && id.query == query_id,
         QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { provider_id, external_addresses, .. }, .. } =>
-            r matches HandlerIn::AddProvider { key: k, provider: p, query_id: id } && k@ == key@ && id == query_id
+            r matches HandlerIn::AddProvider { key: k, provider: p, query_id: id } && k@ == key@ && id.query == query_id
             && p.node_id == provider_id && p.multiaddrs@ == external_addresses@,
         QueryInfo::GetRecord { key, .. } => r matches HandlerIn::GetRecord { key: k, query_id: id }
-            && k@ == key@ && id == query_id,
+            && k@ == key@ && id.query == query_id,
         QueryInfo::PutRecord { record, phase: PutRecordPhase::GetClosestPeers, .. } =>
-            r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == record.key@ && id == query_id,
+            r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == record.key@ && id.query == query_id,
         QueryInfo::PutRecord { record, phase: PutRecordPhase::PutRecord { .. }, .. } =>
-            r matches HandlerIn::PutRecord { record: rr, query_id: id } && rr == record && id == query_id,
+            r matches HandlerIn::PutRecord { record: rr, query_id: id } && rr == record && id.query == query_id,
         // [port, K7-1] a bootstrap phase asks for the peers closest to its target's peer identity
         QueryInfo::Bootstrap { peer, .. } => r matches HandlerIn::FindNodeReq { key: k, query_id: id }
-            && k@ == crate::ports::kad::shims::libp2p_identity::peer_bytes(peer) && id == query_id,
+            && k@ == crate::ports::kad::shims::libp2p_identity::peer_bytes(peer) && id.query == query_id,
     }
 }
 
@@ -5936,8 +5938,10 @@ where
     /// bootstrap ends (`on_finish`).
     #[verifier::spinoff_prover] // [port, K7-1] a separate solver
     fn bootstrap_finished_k3(&mut self, query_id: QueryId, stats: QueryStats, peer: PeerId,
-        remaining: Option<vec::IntoIter<kbucket::Key<PeerId>>>, step: ProgressStep, Ghost(qv): Ghost<Query>) -> (r: Option<Event>)
+        remaining: Option<vec::IntoIter<kbucket::Key<PeerId>>>, step: ProgressStep, next_phase: usize, Ghost(qv): Ghost<Query>)
+        -> (r: Option<Event>)
         requires
+            next_phase == qv.spec_phase() + 1, // [fix, KAD-02]
             old(self).inv(), qv.spec_id() == query_id,
             qv.spec_info() == (QueryInfo::Bootstrap { peer, remaining, step }),
             old(self).gqueries@.contains_key(query_id.idx()), old(self).queries.at(query_id.idx()) is None,
@@ -5983,7 +5987,7 @@ where
                         remaining: Some(remaining),
                         step: step.next(),
                     };
-                    self.continue_phase_k3(query_id, target, info, Ghost(qv));
+                    self.continue_phase_k3(query_id, target, info, next_phase, Ghost(qv));
                 } else {
                     step.last = true;
                     let ghost st0 = self.bootstrap_status; // [port, K7-1, I]
@@ -6024,8 +6028,10 @@ where
     /// (`self.queries.continue_iter_closest(query_id, target, self.kbuckets.closest_keys(&target), info)`, the code's
     /// two statements) and its log (`Continue` and the seeds).
     #[verifier::spinoff_prover] // [port, K7-1] a separate solver
-    fn continue_phase_k3(&mut self, query_id: QueryId, target: kbucket::Key<PeerId>, info: QueryInfo, Ghost(qv): Ghost<Query>)
+    fn continue_phase_k3(&mut self, query_id: QueryId, target: kbucket::Key<PeerId>, info: QueryInfo, phase: usize,
+        Ghost(qv): Ghost<Query>)
         requires
+            phase == old(self).gqueries@[query_id.idx()].step + 1, // [fix, KAD-02] the next phase is the next step
             old(self).inv(), qv.spec_id() == query_id, qv.spec_info() is Bootstrap,
             old(self).gqueries@.contains_key(query_id.idx()), old(self).queries.at(query_id.idx()) is None,
             !old(self).gqueries@[query_id.idx()].active, old(self).gqueries@[query_id.idx()].kind is FindNode,
@@ -6053,7 +6059,7 @@ where
             lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
             assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
         }
-        self.queries.continue_iter_closest(query_id, target, peers, info);
+        self.queries.continue_iter_closest(query_id, target, peers, info, phase); // [fix, KAD-02] the next phase
         let ghost cs = self.queries.pool()[query_id].cands();
         let ghost kv = crate::ports::kad::view::key_of_kb(kbucket::into_kb(target));
         proof {
@@ -6131,12 +6137,13 @@ where
         let ghost qv = q;
         let ghost mq = self.gqueries@[m];
         crate::ports::kad::shims::tracing::trace!(query=?query_id, "Query finished");
+        let next_phase = q.next_phase(); // [fix, KAD-02] the phase of a continuation
         match q.info {
             QueryInfo::Bootstrap {
                 peer,
                 remaining,
                 step,
-            } => self.bootstrap_finished_k3(query_id, q.stats, peer, remaining, step, Ghost(qv)), // [port, K7-1] verified
+            } => self.bootstrap_finished_k3(query_id, q.stats, peer, remaining, step, next_phase, Ghost(qv)), // [port, K7-1] verified
 
             QueryInfo::GetClosestPeers { key, mut step, .. } => {
                 step.last = true;
@@ -6206,7 +6213,7 @@ where
                 let ghost p0 = self.queries; // [port, K3, I]
                 proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.lemma_refile_pre(m, query_id); }
                 self.queries
-                    .continue_fixed(query_id, q.peers.into_peerids_iter(), info);
+                    .continue_fixed(query_id, q.peers.into_peerids_iter(), info, next_phase); // [fix, KAD-02] the next phase
                 proof {
                     lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
                     lemma_puts_frame(p0, self.queries, self.gpending@, self.gpending@, self.gissued@); // [port, K3-5]
@@ -6298,7 +6305,7 @@ where
                 let ghost prem = result.remaining();
                 proof { lemma_put_targets(qv, mq, self.gqueries@[m], prem, self.gcfg@); }
                 self.queries
-                    .continue_fixed(query_id, result, info);
+                    .continue_fixed(query_id, result, info, next_phase); // [fix, KAD-02] the next phase
                 proof {
                     lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
                     lemma_puts_frame(p0, self.queries, self.gpending@, self.gpending@, self.gissued@); // [port, K3-5]
@@ -6388,8 +6395,10 @@ where
     /// the bootstrap ends without refreshing the buckets, as in the code.)
     #[verifier::spinoff_prover] // [port, K7-1] a separate solver
     fn bootstrap_timeout_k3(&mut self, query_id: QueryId, stats: QueryStats, peer: PeerId,
-        remaining: Option<vec::IntoIter<kbucket::Key<PeerId>>>, step: ProgressStep, Ghost(qv): Ghost<Query>) -> (r: Option<Event>)
+        remaining: Option<vec::IntoIter<kbucket::Key<PeerId>>>, step: ProgressStep, next_phase: usize, Ghost(qv): Ghost<Query>)
+        -> (r: Option<Event>)
         requires
+            next_phase == old(self).gqueries@[query_id.idx()].step + 1, // [fix, KAD-02]
             old(self).inv(), qv.spec_id() == query_id,
             qv.spec_info() == (QueryInfo::Bootstrap { peer, remaining, step }),
             // the phase has ended (`query_timeout` logged its `EndStep`) and reported no result
@@ -6430,7 +6439,7 @@ where
                         remaining: Some(remaining),
                         step: step.next(),
                     };
-                    self.continue_phase_k3(query_id, target, info, Ghost(qv));
+                    self.continue_phase_k3(query_id, target, info, next_phase, Ghost(qv));
                 } else {
                     step.last = true;
                     let ghost st0 = self.bootstrap_status; // [port, K7-1, I]
@@ -6534,12 +6543,13 @@ where
         self.log_timeout(Ghost(m)); // [port, K3, I]
         proof { if query.spec_info() is Bootstrap { lemma_reported_outputs(self.node_view(), outs0, m); } } // [port, K7-1]
         crate::ports::kad::shims::tracing::trace!(query=?query_id, "Query timed out");
+        let next_phase = query.next_phase(); // [fix, KAD-02] the phase of a continuation
         match query.info {
             QueryInfo::Bootstrap {
                 peer,
                 remaining,
                 step,
-            } => self.bootstrap_timeout_k3(query_id, query.stats, peer, remaining, step, Ghost(qv0)), // [port, K7-1] verified
+            } => self.bootstrap_timeout_k3(query_id, query.stats, peer, remaining, step, next_phase, Ghost(qv0)), // [port, K7-1] verified
 
             QueryInfo::AddProvider { context, key, .. } => Some(match context {
                 AddProviderContext::Publish => Event::OutboundQueryProgressed {
@@ -6938,7 +6948,7 @@ where
                         let ghost qv = *query; // [port, K3, I]
                         let ghost pid = peer_id;
                         proof { lemma_pool_pq_ok(b0.queries, b0.gqueries@, b0.gcfg@, qv.spec_id()); }
-                        let event = query.info.to_request(query.id());
+                        let event = query.info.to_request(query.request_id()); // [fix, KAD-02] `query.id()` -> with its phase
                         let ghost ev = event;
                         // TODO: AddProvider requests yield no response, so the query completes
                         // as soon as all requests have been sent. However, the handler should
@@ -7526,6 +7536,7 @@ where
                 let aw = crate::ports::kad::query::takes(q0, peer_rank(src));
                 &&& p1.pool() == p0.pool().insert(qid, q1)
                 &&& q1.wf() && q1.spec_id() == q0.spec_id() && q1.looks_up() == q0.looks_up() && q1.members() == q0.members()
+                &&& q1.spec_phase() == q0.spec_phase() // [fix, KAD-02]
                 &&& q1.spec_target() == q0.spec_target() && q1.spec_num_results() == q0.spec_num_results()
                 &&& q1.spec_finished() == q0.spec_finished() && q1.emitted() == q0.emitted()
                 &&& q1.is_disjoint() == q0.is_disjoint() // [port, K7-2]
@@ -7543,8 +7554,9 @@ where
     /// content (a GET_VALUE reply's record given by `record`), `cs` the peers the code learnt from.
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
     proof fn lemma_response(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body, record: Option<Record>,
-        cs: Set<spec::PeerId>, rs: Seq<spec::PeerId>) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
+        cs: Set<spec::PeerId>, rs: Seq<spec::PeerId>, ph: usize) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
         requires
+            b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
             b0.inv(), Self::responded(b0.queries, p1, qid, src, cs), cs == rs.to_set().remove(b0.gid()),
             // the peers the code learnt from: a reply's closer peers ([fix, KAD-16] a GET_PROVIDERS reply's too, not its
             // providers)
@@ -7587,13 +7599,14 @@ where
             // [port, K3-4b] the response answers a request the node issued to `src` for the lookup (KG2), a lookup
             // request (its kind matches a lookup reply, KG28); the lookup waits for `src`, so its request to `src` is
             // pending (`waits_ok`), and it is that one (no lookup contacts a peer twice within a step)
-            let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, body, record);
+            let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, ph as nat, body, record);
             let seq = pkt.rpc.seq;
             crate::ports::kad::transport::axiom_response_gate(v0, pkt);
             assert(mq.active); // [port, K7-1] at any step (a bootstrap's later phases are later steps)
-            // [port, K7-1] the request answered is of the query's current step (KG37, KAD-02: failure-log #36); with the
-            // pending one (of the current step, `step_ok`) to the same peer, it is that one (no recontact within a step)
-            crate::ports::kad::transport::axiom_phase_reply_gate(v0, seq, m);
+            // [port, K7-1] the request answered is of the query's current step ([fix, KAD-02] its token's phase is the
+            // query's: the dispatcher drops the outcome of another phase's request; KG37 before); with the pending one
+            // (of the current step, `step_ok`) to the same peer, it is that one (no recontact within a step)
+            assert(v0.issued[seq].step == v0.queries[m].step);
             assert(crate::protocol::Kademlia::lookup_defs::lookup_kind(v0.issued[seq].kind));
             reveal(waits_ok);
             assert(waits_q(q0, m, v0.pending));
@@ -7748,6 +7761,7 @@ where
                 let q1 = p1.pool()[qid];
                 &&& p1.pool() == p0.pool().insert(qid, q1)
                 &&& q1.peers.peer_iter == q0.peers.peer_iter && q1.id == q0.id
+                &&& q1.phase == q0.phase // [fix, KAD-02]
                 &&& info_ok(q0.spec_info(), q1.spec_info())
             })
     }
@@ -7830,6 +7844,7 @@ where
                 &&& q1.wf() && q1.spec_id() == q0.spec_id() && q1.looks_up() == q0.looks_up() && q1.members() == q0.members()
                 &&& q1.spec_target() == q0.spec_target() && q1.spec_num_results() == q0.spec_num_results()
                 &&& q1.emitted() == q0.emitted() && q1.is_disjoint() == q0.is_disjoint() // [port, K7-2]
+                &&& q1.spec_phase() == q0.spec_phase() // [fix, KAD-02]
                 &&& aw ==> q1.cands() == learn_set(q0.cands(), peer_rank(src), Set::empty())
                 &&& !aw ==> q1.cands() == q0.cands()
                 &&& paths_learnt(q0, q1, peer_rank(src), Set::empty(), aw) // [port, K7-2]
@@ -7849,9 +7864,10 @@ where
     /// PUT_VALUE request to `src` of the publication's step (KG2, KG28 and the request steps), the target acknowledges
     /// once (`puts_ok`), and the publication's view gains it.
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
-    proof fn lemma_put_ack(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body)
+    proof fn lemma_put_ack(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body, ph: usize)
         -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>))
         requires
+            b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02]
             b0.inv(), Self::put_responded(b0.queries, p1, qid, src), body is PutValueResp,
             b0.queries.pool().contains_key(qid),
             b0.queries.pool()[qid].spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. },
@@ -7883,7 +7899,7 @@ where
         q0.lemma_cands_lookup();
         q1.lemma_cands_lookup();
         // the echo answers a PUT_VALUE request (KG28): one of the publication step's, so the pending one to `src`
-        let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, body, None);
+        let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, ph as nat, body, None);
         let seq = pkt.rpc.seq;
         // the echo matches the request it answers (KG28, KAD-01: failure-log #30)
         crate::ports::kad::transport::axiom_response_gate(v0, pkt);
@@ -7981,9 +7997,10 @@ where
 
     /// [port, K3-5] What a PUT_VALUE echo logs: an acknowledgement (`lemma_put_ack`) for a publication in its second phase;
     /// otherwise as any response (`lemma_response`: a lookup cannot have issued the request a PUT_VALUE echo answers, KG28).
-    proof fn lemma_put_response(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body)
+    proof fn lemma_put_response(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body, ph: usize)
         -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
         requires b0.inv(), Self::put_responded(b0.queries, p1, qid, src), body is PutValueResp,
+            b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
         ensures
             query_inv(p1, r.2, b0.gcfg@), puts_ok(p1, r.1, b0.gissued@),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
@@ -7993,7 +8010,7 @@ where
         let p0 = b0.queries;
         if p0.pool().contains_key(qid)
             && (p0.pool()[qid].spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. }) {
-            let r = Self::lemma_put_ack(b0, p1, qid, src, body);
+            let r = Self::lemma_put_ack(b0, p1, qid, src, body, ph);
             (r.0, r.1, r.2, b0.node_view().outputs)
         } else {
             if p0.pool().contains_key(qid) {
@@ -8007,7 +8024,7 @@ where
             }
             assert(Seq::<spec::PeerId>::empty().to_set().remove(b0.gid()) =~= Set::<spec::PeerId>::empty());
             assert(Self::responded(p0, p1, qid, src, Set::empty()));
-            let r = Self::lemma_response(b0, p1, qid, src, body, None, Set::empty(), Seq::empty());
+            let r = Self::lemma_response(b0, p1, qid, src, body, None, Set::empty(), Seq::empty(), ph);
             Self::lemma_responded_puts(p0, p1, qid, src, Set::empty(), b0.gpending@, r.1, b0.gissued@);
             r
         }
@@ -8015,8 +8032,9 @@ where
 
     /// [port, K3-5, I] Logs a PUT_VALUE echo (`lemma_put_response`). Ghost state only; restores the invariant.
     fn log_put_response(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(src): Ghost<PeerId>,
-        Ghost(body): Ghost<spec::Body>)
+        Ghost(body): Ghost<spec::Body>, Ghost(ph): Ghost<usize>)
         requires
+            b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
             b0.inv(),
             *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
             Self::put_responded(b0.queries, old(self).queries, qid, src), body is PutValueResp,
@@ -8025,7 +8043,7 @@ where
             *self == (Behaviour { glog: self.glog, gpending: self.gpending, gqueries: self.gqueries, goutputs: self.goutputs, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
-        let ghost r = Self::lemma_put_response(b0, self.queries, qid, src, body);
+        let ghost r = Self::lemma_put_response(b0, self.queries, qid, src, body, ph);
         self.glog = Ghost(r.0);
         self.gpending = Ghost(r.1);
         self.gqueries = Ghost(r.2);
@@ -8053,8 +8071,9 @@ where
     /// [port, K3-5, I] Logs a response event (`lemma_response`). Ghost state only; restores the invariant.
     fn log_response(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(src): Ghost<PeerId>,
         Ghost(body): Ghost<spec::Body>, Ghost(record): Ghost<Option<Record>>, Ghost(cs): Ghost<Set<spec::PeerId>>,
-        Ghost(rs): Ghost<Seq<spec::PeerId>>)
+        Ghost(rs): Ghost<Seq<spec::PeerId>>, Ghost(ph): Ghost<usize>)
         requires
+            b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
             b0.inv(),
             *old(self) == (Behaviour { queries: old(self).queries, queued_events: old(self).queued_events, ..b0 }),
             Self::responded(b0.queries, old(self).queries, qid, src, cs), cs == rs.to_set().remove(b0.gid()),
@@ -8069,7 +8088,7 @@ where
             *self == (Behaviour { glog: self.glog, gpending: self.gpending, gqueries: self.gqueries, goutputs: self.goutputs, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
-        let ghost r = Self::lemma_response(b0, self.queries, qid, src, body, record, cs, rs);
+        let ghost r = Self::lemma_response(b0, self.queries, qid, src, body, record, cs, rs, ph);
         self.glog = Ghost(r.0);
         self.gpending = Ghost(r.1);
         self.gqueries = Ghost(r.2);
@@ -8122,6 +8141,24 @@ where
         ensures self.inv(),
     {
         let ghost ev = event; // [port, K3-5, I] the event, for ghost code in the arms
+        // [fix, KAD-02] The outcome of a request is taken only by the phase of the query that sent it; the outcome of a
+        // request of a phase that has ended (a bootstrap's earlier phase, a publication's lookup) is dropped. Upstream
+        // matched an outcome to its query by the query's identifier alone, which a query keeps across its phases.
+        let response_id = match &event {
+            HandlerEvent::FindNodeRes { query_id, .. } => Some(*query_id),
+            HandlerEvent::GetProvidersRes { query_id, .. } => Some(*query_id),
+            HandlerEvent::GetRecordRes { query_id, .. } => Some(*query_id),
+            HandlerEvent::PutRecordRes { query_id, .. } => Some(*query_id),
+            HandlerEvent::QueryError { query_id, .. } => Some(*query_id),
+            _ => None,
+        };
+        if let Some(id) = response_id {
+            if let Some(query) = self.queries.get(&id.query) {
+                if query.phase != id.phase {
+                    return;
+                }
+            }
+        }
         match event {
             HandlerEvent::ProtocolConfirmed { endpoint } => {
                 // [port, K3-5, T9-call] `debug_assert!(..)` -> the forward `debug_assert_k3`
@@ -8195,6 +8232,7 @@ where
                 closer_peers,
                 query_id,
             } => {
+                let (query_id, ph) = (query_id.query, query_id.phase); // [fix, KAD-02] the query, and the phase that sent the request
                 let ghost b0 = *self; // [port, K3-5, I]
                 proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); }
                 // [port, K3-5, T9-call] `closer_peers.iter()` -> the references, collected (`refs_k3`)
@@ -8209,7 +8247,7 @@ where
                 proof { Self::lemma_learnt_responded(b0.queries, b0.queries, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
                 proof { lemma_reported_refs(peers_v, closer_peers@, self.local_peer_id, Seq::empty()); }
                 self.log_response(Ghost(b0), Ghost(query_id), Ghost(source), Ghost(spec::Body::FindNodeResp { closer }),
-                    Ghost(None), Ghost(cs), Ghost(closer));
+                    Ghost(None), Ghost(cs), Ghost(closer), Ghost(ph));
             }
 
             HandlerEvent::GetProvidersReq { key, request_id } => {
@@ -8280,6 +8318,7 @@ where
                 provider_peers,
                 query_id,
             } => {
+                let (query_id, ph) = (query_id.query, query_id.phase); // [fix, KAD-02] the query, and the phase that sent the request
                 let ghost b0 = *self; // [port, K3-5, I]
                 proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); }
                 // [port, K3-5, T9-call] `closer_peers.iter().chain(provider_peers.iter())` -> the references, collected
@@ -8347,9 +8386,10 @@ where
                     assert(closer + Seq::<KadPeer>::empty().map_values(|p: KadPeer| peer_rank(p.node_id)) =~= closer);
                 }
                 self.log_response(Ghost(b0), Ghost(query_id), Ghost(source),
-                    Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(None), Ghost(cs), Ghost(closer));
+                    Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(None), Ghost(cs), Ghost(closer), Ghost(ph));
             }
             HandlerEvent::QueryError { query_id, error } => {
+                let (query_id, ph) = (query_id.query, query_id.phase); // [fix, KAD-02] the query, and the phase that sent the request
                 crate::ports::kad::shims::tracing::debug!(
                     peer=%source,
                     query=?query_id,
@@ -8474,6 +8514,7 @@ where
                 closer_peers,
                 query_id,
             } => {
+                let (query_id, ph) = (query_id.query, query_id.phase); // [fix, KAD-02] the query, and the phase that sent the request
                 let ghost b0 = *self; // [port, K3-5, I]
                 let ghost rec = record;
                 proof {
@@ -8554,7 +8595,7 @@ where
                 let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
                 proof { lemma_reported_refs(peers_v, closer_peers@, self.local_peer_id, Seq::empty()); }
                 self.log_response(Ghost(b0), Ghost(query_id), Ghost(source),
-                    Ghost(spec::Body::GetValueResp { record: None, closer }), Ghost(rec), Ghost(cs), Ghost(closer));
+                    Ghost(spec::Body::GetValueResp { record: None, closer }), Ghost(rec), Ghost(cs), Ghost(closer), Ghost(ph));
             }
 
             HandlerEvent::PutRecord { record, request_id } => {
@@ -8562,6 +8603,7 @@ where
             }
 
             HandlerEvent::PutRecordRes { query_id, .. } => {
+                let (query_id, ph) = (query_id.query, query_id.phase); // [fix, KAD-02] the query, and the phase that sent the request
                 let ghost b0 = *self; // [port, K3-5, I]
                 let ghost body = match ev { HandlerEvent::PutRecordRes { key, value, .. } => spec::Body::PutValueResp {
                     key: crate::ports::kad::view::key_view(key), value: crate::ports::kad::view::value_of(value@) }, _ => arbitrary() };
@@ -8641,7 +8683,7 @@ where
                     }
                 }
                 // [port, K3-5, I] one segment: `RecvResponse` (an acknowledgement), or none
-                self.log_put_response(Ghost(b0), Ghost(query_id), Ghost(source), Ghost(body));
+                self.log_put_response(Ghost(b0), Ghost(query_id), Ghost(source), Ghost(body), Ghost(ph));
             }
         };
     }
@@ -8770,7 +8812,8 @@ where
             b0.queries.pool().contains_key(qid) ==> old(self).queries.pool() == b0.queries.pool().insert(qid, old(self).queries.pool()[qid])
                 && old(self).queries.pool()[qid].peers.peer_iter == b0.queries.pool()[qid].peers.peer_iter
                 && old(self).queries.pool()[qid].info == b0.queries.pool()[qid].info
-                && old(self).queries.pool()[qid].id == b0.queries.pool()[qid].id,
+                && old(self).queries.pool()[qid].id == b0.queries.pool()[qid].id
+                && old(self).queries.pool()[qid].phase == b0.queries.pool()[qid].phase, // [fix, KAD-02]
         ensures
             self.inv(),
             *self == *old(self),
@@ -9873,8 +9916,8 @@ pub enum QueryInfo {
 impl QueryInfo {
     /// Creates an event for a handler to issue an outgoing request in the
     /// context of a query.
-    fn to_request(&self, query_id: QueryId) -> (r: HandlerIn)
-        ensures request_of(*self, query_id, r), // [port, K3] contract: the request a query's peer is sent (§10 E2)
+    fn to_request(&self, query_id: crate::ports::kad::query::QueryPhaseId) -> (r: HandlerIn) // [fix, KAD-02] with the phase
+        ensures request_of(*self, query_id.query, r), // [port, K3] contract: the request a query's peer is sent (§10 E2)
     {
         match &self {
             QueryInfo::Bootstrap { peer, .. } => HandlerIn::FindNodeReq {

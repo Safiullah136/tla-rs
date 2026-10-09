@@ -121,11 +121,15 @@ pub open spec fn delivers_reply_record(pkt: spec::Packet, rec: Option<spec::Wire
 /// last connection closed: `RequestFailed`, coupling.md §12 C4), which only lookup requests suffer; so a publication's
 /// request is pending while its step lasts, a lookup's need not be (in flight on another connection, or parked in
 /// `pending_rpcs` and sent on the next connection to the peer).
-pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat, body: spec::Body,
+/// [fix, KAD-02] The event carries the token the request was handed to the handler with (`QueryPhaseId`): its phase
+/// `phase` is the step of the request it answers. The handler hands back the token it was given (KG2); the behaviour
+/// gives a request its query's phase (`to_request(query.request_id())`), which is the spec query's step (`pq_ok`).
+pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat, phase: nat, body: spec::Body,
     record: Option<Record>) -> (pkt: spec::Packet)
     ensures
         pkt.src == peer_rank(source), pkt.dst == v.id, pkt.rpc.requester == v.id,
         v.issued.contains_key(pkt.rpc.seq), v.issued[pkt.rpc.seq].peer == pkt.src, v.issued[pkt.rpc.seq].query == m,
+        v.issued[pkt.rpc.seq].step == phase, // [fix, KAD-02]
         v.pending.contains_key(pkt.rpc.seq) || v.issued[pkt.rpc.seq].step != v.queries[m].step || !v.queries[m].active
             || crate::protocol::Kademlia::lookup_defs::lookup_kind(v.issued[pkt.rpc.seq].kind), // [K3-4b]
         match body {
@@ -134,16 +138,6 @@ pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: Pe
             _ => pkt.body == body,
         },
 { admit(); arbitrary() }
-
-/// [K7-1] Gate of a code violation (KG37, KAD-02; failure-log #36): a response for lookup `m` from a peer its current
-/// phase waits for answers the request of that phase. The code matches a reply to its query by the query identifier
-/// alone, which a bootstrap keeps across its phases (`continue_iter_closest`); the requests of an ended phase are not
-/// cancelled, so a reply to one of them, from a peer the next phase contacted too, is taken as that peer's answer for
-/// the next phase's target.
-pub proof fn axiom_phase_reply_gate(v: crate::protocol::Kademlia::node::Node, seq: nat, m: nat)
-    requires v.issued.contains_key(seq), v.issued[seq].query == m, v.queries.contains_key(m),
-    ensures v.issued[seq].step == v.queries[m].step,
-{ admit(); }
 
 /// [K3-5b] Trusted (KG28, KAD-01; failure-log #27, #28): a response the handler delivers matches the request it
 /// answers (pending or not): a reply of the request's kind, a GET_VALUE reply's record for the requested key, a PUT_VALUE echo of the

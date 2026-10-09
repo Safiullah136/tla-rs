@@ -42,7 +42,8 @@ use crate::ports::kad::shims::libp2p_swarm::{
 };
 
 use crate::ports::kad::{
-    QueryId,
+    // [fix, KAD-02] the requests carry their query's phase too (`QueryId` -> `QueryPhaseId`, throughout the handler)
+    query::QueryPhaseId,
     behaviour::Mode,
     protocol::{
         KadInStreamSink, KadOutStreamSink, KadPeer, KadRequestMsg, KadResponseMsg, ProtocolConfig,
@@ -71,7 +72,7 @@ pub struct Handler {
 
     /// List of active outbound streams.
     outbound_substreams:
-        crate::ports::kad::shims::futures_bounded::FuturesTupleSet<io::Result<Option<KadResponseMsg>>, QueryId>,
+        crate::ports::kad::shims::futures_bounded::FuturesTupleSet<io::Result<Option<KadResponseMsg>>, QueryPhaseId>,
 
     /// Contains one [`oneshot::Sender`] per outbound stream that we have requested.
     pending_streams:
@@ -79,7 +80,7 @@ pub struct Handler {
 
     /// List of outbound substreams that are waiting to become active next.
     /// Contains the request we want to send, and the user data if we expect an answer.
-    pending_messages: VecDeque<(KadRequestMsg, QueryId)>,
+    pending_messages: VecDeque<(KadRequestMsg, QueryPhaseId)>,
 
     /// List of active inbound substreams with the state they are in.
     inbound_substreams: SelectAll<InboundSubstreamState>,
@@ -128,7 +129,7 @@ enum InboundSubstreamState {
     Cancelled,
 
     Poisoned {
-        phantom: PhantomData<QueryId>,
+        phantom: PhantomData<QueryPhaseId>,
     },
 }
 
@@ -211,7 +212,7 @@ pub enum HandlerEvent {
         /// Results of the request.
         closer_peers: Vec<KadPeer>,
         /// The user data passed to the `FindNodeReq`.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 
     /// Same as `FindNodeReq`, but should also return the entries of the local providers list for
@@ -230,7 +231,7 @@ pub enum HandlerEvent {
         /// Known providers for this key.
         provider_peers: Vec<KadPeer>,
         /// The user data passed to the `GetProvidersReq`.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 
     /// An error happened when performing a query.
@@ -238,7 +239,7 @@ pub enum HandlerEvent {
         /// The error that happened.
         error: HandlerQueryErr,
         /// The user data passed to the query.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 
     /// The peer announced itself as a provider of a key.
@@ -264,7 +265,7 @@ pub enum HandlerEvent {
         /// Nodes closest to the key.
         closer_peers: Vec<KadPeer>,
         /// The user data passed to the `GetValue`.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 
     /// Request to put a value in the dht records
@@ -281,7 +282,7 @@ pub enum HandlerEvent {
         /// The value of the stored record.
         value: Vec<u8>,
         /// The user data passed to the `PutValue`.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 }
 
@@ -342,7 +343,7 @@ pub enum HandlerIn {
         /// Identifier of the node.
         key: Vec<u8>,
         /// ID of the query that generated this request.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 
     /// Response to a `FindNodeReq`.
@@ -361,7 +362,7 @@ pub enum HandlerIn {
         /// Identifier being searched.
         key: record::Key,
         /// ID of the query that generated this request.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 
     /// Response to a `GetProvidersReq`.
@@ -386,7 +387,7 @@ pub enum HandlerIn {
         /// Known provider for this key.
         provider: KadPeer,
         /// ID of the query that generated this request.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 
     /// Request to retrieve a record from the DHT.
@@ -394,7 +395,7 @@ pub enum HandlerIn {
         /// The key of the record.
         key: record::Key,
         /// ID of the query that generated this request.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 
     /// Response to a `GetRecord` request.
@@ -411,7 +412,7 @@ pub enum HandlerIn {
     PutRecord {
         record: Record,
         /// ID of the query that generated this request.
-        query_id: QueryId,
+        query_id: QueryPhaseId,
     },
 
     /// Response to a `PutRecord`.
@@ -563,7 +564,7 @@ impl Handler {
 
     /// Takes the given [`KadRequestMsg`] and composes it into an outbound request-response protocol
     /// handshake using a [`oneshot::channel`].
-    fn queue_new_stream(&mut self, id: QueryId, msg: KadRequestMsg) {
+    fn queue_new_stream(&mut self, id: QueryPhaseId, msg: KadRequestMsg) {
         let (sender, receiver) = oneshot::channel();
 
         self.pending_streams.push_back(sender);
@@ -1022,7 +1023,7 @@ impl crate::ports::kad::shims::futures::Stream for InboundSubstreamState {
 }
 
 /// Process a Kademlia message that's supposed to be a response to one of our requests.
-fn process_kad_response(event: KadResponseMsg, query_id: QueryId) -> HandlerEvent {
+fn process_kad_response(event: KadResponseMsg, query_id: QueryPhaseId) -> HandlerEvent {
     // TODO: must check that the response corresponds to the request
     match event {
         KadResponseMsg::Pong => {

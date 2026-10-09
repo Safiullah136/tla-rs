@@ -132,6 +132,7 @@ impl QueryPool {
     /// parked for a dial, `pending_rpcs`, the statistics, and [K3-4b] the address book).
     pub(crate) proof fn lemma_views_frame(a: Query, b: Query)
         requires a.peers.peer_iter == b.peers.peer_iter, a.info == b.info, a.id == b.id, // [port, K3-4b] the address book too
+            a.phase == b.phase, // [fix, KAD-02]
 
         ensures a.wf() == b.wf(), a.cands() == b.cands(), a.keeps(&b), a.spec_finished() == b.spec_finished(),
             a.looks_up() == b.looks_up(), a.members() == b.members(),
@@ -243,6 +244,7 @@ impl QueryPool {
         I: IntoIterator<Item = PeerId>,
         requires old(self).wf(), // [port, K3] contract
         ensures
+            self.pool()[r].spec_phase() == 0, // [fix, KAD-02] a new query's first phase
             r.idx() == old(self).spec_next_id(), self.spec_next_id() == old(self).spec_next_id() + 1,
             self.wf(), self.spec_config() == old(self).spec_config(),
             self.pool().dom() == old(self).pool().dom().insert(r),
@@ -253,7 +255,7 @@ impl QueryPool {
             self.pool()[r].emitted() == Set::<PeerId>::empty(), // [port, K3-5]
     {
         let id = self.next_query_id();
-        self.continue_fixed(id, peers, info);
+        self.continue_fixed(id, peers, info, 0); // [fix, KAD-02] a new query's first phase
         id
     }
 
@@ -269,6 +271,7 @@ impl QueryPool {
             forall|i: int| 0 <= i < vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers).len() ==>
                 crate::ports::kad::kbucket::honest_key(#[trigger] vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers)[i]),
         ensures
+            self.pool()[r].spec_phase() == 0, // [fix, KAD-02] a new query's first phase
             r.idx() == old(self).spec_next_id(), self.spec_next_id() == old(self).spec_next_id() + 1,
             self.wf(), self.spec_config() == old(self).spec_config(),
             self.pool().dom() == old(self).pool().dom().insert(r),
@@ -290,7 +293,7 @@ impl QueryPool {
                 ==> self.pool()[r].cands()[x] == spec::Cand::NotContacted,
     {
         let id = self.next_query_id();
-        self.continue_iter_closest(id, target, peers, info);
+        self.continue_iter_closest(id, target, peers, info, 0); // [fix, KAD-02] a new query's first phase
         id
     }
 
@@ -328,6 +331,7 @@ impl QueryPool {
         target: T,
         peers: I,
         info: QueryInfo,
+        phase: usize, // [fix, KAD-02]
     ) where
         T: Into<KeyBytes> + Clone,
         I: IntoIterator<Item = Key<PeerId>>,
@@ -341,6 +345,7 @@ impl QueryPool {
             forall|q: QueryId| q != id && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
             self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && self.pool()[id].looks_up()
                 && !self.pool()[id].spec_finished() && self.pool()[id].spec_target() == crate::ports::kad::kbucket::into_kb(target),
+            self.pool()[id].spec_phase() == phase, // [fix, KAD-02]
             self.pool()[id].is_disjoint() == old(self).spec_config().disjoint_query_paths, // [port, K7-2]
             // [port, K7-2] with disjoint paths, one path per unit of parallelism, each with the lookup's candidates
             self.pool()[id].is_disjoint() ==> self.pool()[id].npaths() == old(self).spec_config().parallelism.get() && self.pool()[id].npaths() >= 1
@@ -357,7 +362,7 @@ impl QueryPool {
     {
         let target = target.into();
         let known = peers.into_iter().take(K_VALUE.get()).collect::<Vec<_>>();
-        self.continue_iter_closest_collected(id, target, known, info)
+        self.continue_iter_closest_collected(id, target, known, info, phase)
     }
 }
 } // verus! [port, K7-1]
@@ -370,7 +375,7 @@ impl QueryPool {
     // [port, K3, T13-shell] the peers are collected here (`FixedPeersIter::new` collects them) and the body is
     // `continue_fixed_collected`
     #[verifier::external_body] // [port, K3] the generic collection; trusted for the glue (the body is verified)
-    pub(crate) fn continue_fixed<I>(&mut self, id: QueryId, peers: I, info: QueryInfo)
+    pub(crate) fn continue_fixed<I>(&mut self, id: QueryId, peers: I, info: QueryInfo, phase: usize) // [fix, KAD-02] phase
     where
         I: IntoIterator<Item = PeerId>,
         requires
@@ -383,14 +388,15 @@ impl QueryPool {
                 && self.pool()[id].members() == vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers).to_set()
                 && !self.pool()[id].spec_finished() && !self.pool()[id].is_disjoint(),
             self.pool()[id].emitted() == Set::<PeerId>::empty(), // [port, K3-5]
+            self.pool()[id].spec_phase() == phase, // [fix, KAD-02]
     {
         let peers = peers.into_iter().collect::<Vec<_>>();
-        self.continue_fixed_collected(id, peers, info)
+        self.continue_fixed_collected(id, peers, info, phase)
     }
 
     /// Continues an earlier query with a fixed set of peers, reusing the given query ID (the body of
     /// `continue_fixed` over the collected peers).
-    pub(crate) fn continue_fixed_collected(&mut self, id: QueryId, peers: Vec<PeerId>, info: QueryInfo)
+    pub(crate) fn continue_fixed_collected(&mut self, id: QueryId, peers: Vec<PeerId>, info: QueryInfo, phase: usize)
         requires
             old(self).wf(), !old(self).pool().contains_key(id), id.idx() < old(self).spec_next_id(), // [port, K3] contract
         ensures
@@ -401,19 +407,20 @@ impl QueryPool {
             self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && !self.pool()[id].looks_up()
                 && self.pool()[id].members() == peers@.to_set() && !self.pool()[id].spec_finished() && !self.pool()[id].is_disjoint(),
             self.pool()[id].emitted() == Set::<PeerId>::empty(), // [port, K3-5]
+            self.pool()[id].spec_phase() == phase, // [fix, KAD-02]
     {
         // [port, K2] `assert!` -> `abort` (requires false)
         if self.queries.contains_key(&id) { abort("assertion failed: !self.queries.contains_key(&id)"); }
         let parallelism = self.config.replication_factor;
         let peer_iter = QueryPeerIter::Fixed(FixedPeersIter::new_collected(peers, parallelism)); // [port, K3, T13-shell]
-        let query = Query::new(id, peer_iter, info);
+        let query = Query::new(id, phase, peer_iter, info);
         self.queries.insert(id, query);
     }
 
     /// Adds a query to the pool that iterates towards the closest peers to the target (the body of
     /// `continue_iter_closest` over the collected target and known peers).
     pub(crate) fn continue_iter_closest_collected(&mut self, id: QueryId, target: KeyBytes, known: Vec<Key<PeerId>>,
-        info: QueryInfo)
+        info: QueryInfo, phase: usize) // [fix, KAD-02] phase
         requires
             old(self).wf(), !old(self).pool().contains_key(id), id.idx() < old(self).spec_next_id(), // [port, K3] contract
             forall|j: int| 0 <= j < known@.len() ==> (#[trigger] known@[j]).spec_bytes()
@@ -425,6 +432,7 @@ impl QueryPool {
             // the new query looks up from the known peers, none contacted
             self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && self.pool()[id].looks_up()
                 && !self.pool()[id].spec_finished() && self.pool()[id].spec_target() == target,
+            self.pool()[id].spec_phase() == phase, // [fix, KAD-02]
             self.pool()[id].is_disjoint() == old(self).spec_config().disjoint_query_paths, // [port, K7-2]
             // [port, K7-2] with disjoint paths, one path per unit of parallelism, each with the lookup's candidates
             self.pool()[id].is_disjoint() ==> self.pool()[id].npaths() == old(self).spec_config().parallelism.get() && self.pool()[id].npaths() >= 1
@@ -464,7 +472,7 @@ impl QueryPool {
             QueryPeerIter::Closest(ClosestPeersIter::with_config_collected(cfg, target, known)) // [port, K3, T13-shell]
         };
 
-        let query = Query::new(id, peer_iter, info);
+        let query = Query::new(id, phase, peer_iter, info);
         self.queries.insert(id, query);
     }
 
@@ -781,6 +789,21 @@ verus! { // [port, K2]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Structural)] // [port, K3, T9-derive] Structural: exec `==` visible to specs
 pub struct QueryId(usize);
 
+/// [fix, KAD-02] Trusted (KG17, as the other counters): a query's phase stays below `usize::MAX` (a query has a
+/// bootstrap's phases at most, one per bucket, or two).
+pub proof fn axiom_phase_bounded(p: usize)
+    ensures p < usize::MAX,
+{ admit(); }
+
+/// [fix, KAD-02] What the handler carries with a request and hands back with its outcome: the query and the phase of
+/// the query that sent it. The public query identifier survives a query's continuations (a bootstrap's phases, a
+/// publication's two phases); the phase does not, so the outcome of a request of an ended phase is told apart.
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Structural)]
+pub struct QueryPhaseId {
+    pub(crate) query: QueryId,
+    pub(crate) phase: usize,
+}
+
 impl QueryId {
     /// [port, K3] The identifier as a number.
     pub closed spec fn idx(&self) -> nat { self.0 as nat }
@@ -849,6 +872,8 @@ pub(crate) struct Query {
     /// A request is pending if the targeted peer is not currently connected
     /// and these requests are sent as soon as a connection to the peer is established.
     pub(crate) pending_rpcs: SmallVec<[(PeerId, HandlerIn); K_VALUE.get()]>,
+    /// [fix, KAD-02] The query's phase: 0 when it starts, one more at each continuation under the same identifier.
+    pub(crate) phase: usize,
 }
 
 /// The peer iterator that drives the query state,
@@ -1053,7 +1078,7 @@ impl Query {
             self.looks_up() == o.looks_up(), self.members() == o.members(), self.spec_target() == o.spec_target(),
             self.spec_num_results() == o.spec_num_results(), self.spec_id() == o.spec_id(),
             self.emitted() == o.emitted(), self.same_paths(o),
-            self.info == o.info ==> self.keeps(o),
+            self.info == o.info && self.phase == o.phase ==> self.keeps(o), // [fix, KAD-02] the phase too
     {
     }
 
@@ -1130,6 +1155,7 @@ impl Query {
     /// [port, K3] What a call that informs the iterator keeps.
     pub(crate) open spec fn keeps(&self, o: &Self) -> bool {
         &&& self.spec_id() == o.spec_id() && self.spec_info() == o.spec_info()
+        &&& self.spec_phase() == o.spec_phase() // [fix, KAD-02]
         &&& self.looks_up() == o.looks_up() && self.members() == o.members()
         &&& self.is_disjoint() == o.is_disjoint() && self.npaths() == o.npaths() // [port, K7-2]
         &&& self.spec_target() == o.spec_target() && self.spec_num_results() == o.spec_num_results()
@@ -1158,11 +1184,13 @@ impl Query {
     }
 
     /// Creates a new query without starting it.
-    fn new(id: QueryId, peer_iter: QueryPeerIter, info: QueryInfo) -> (r: Self)
+    fn new(id: QueryId, phase: usize, peer_iter: QueryPeerIter, info: QueryInfo) -> (r: Self)
         ensures r.spec_id() == id, r.spec_info() == info, r.peers.peer_iter == peer_iter, // [port, K3] contract
+            r.spec_phase() == phase, // [fix, KAD-02]
     {
         Query {
             id,
+            phase, // [fix, KAD-02]
             info,
             peers: QueryPeers {
                 addresses: Default::default(),
@@ -1178,6 +1206,24 @@ impl Query {
         ensures r == self.spec_id(), // [port, K3] contract
     {
         self.id
+    }
+
+    /// [fix, KAD-02] The query and its phase, as a request carries them (`QueryPhaseId`).
+    pub(crate) fn request_id(&self) -> (r: QueryPhaseId)
+        ensures r.query == self.spec_id(), r.phase == self.spec_phase(),
+    {
+        QueryPhaseId { query: self.id, phase: self.phase }
+    }
+
+    /// [fix, KAD-02] The query's phase.
+    pub(crate) open spec fn spec_phase(&self) -> usize { self.phase }
+
+    /// [fix, KAD-02] The phase of the query's continuation.
+    pub(crate) fn next_phase(&self) -> (r: usize)
+        ensures r == self.spec_phase() + 1,
+    {
+        proof { axiom_phase_bounded(self.phase); }
+        self.phase + 1
     }
 
     /// Gets the current execution statistics of the query.

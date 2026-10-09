@@ -2035,3 +2035,44 @@ fn huge_record_ttl_survives_a_put() {
     }));
     assert!(swarms[1].behaviour().store.get(&key).is_some(), "node 1 stored the record");
 }
+
+// [fix, KAD-02] a regression test (the first cut's `BOOTSTRAP previous_phase_response_accepted` witness): the reply
+// to a request of a bootstrap phase that has ended is not taken by the next phase. Before the fix the reply was
+// matched by the query's identifier alone and counted as the next phase's success.
+#[test]
+fn reply_of_an_ended_phase_is_dropped() {
+    use crate::ports::kad::shims::libp2p_swarm::{ConnectionId, NetworkBehaviour, ToSwarm};
+    fn drain(node: &mut Behaviour<MemoryStore>) {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        for _ in 0..64 {
+            match NetworkBehaviour::poll(node, &mut cx) {
+                Poll::Ready(ToSwarm::GenerateEvent(_)) | Poll::Ready(_) => {}
+                Poll::Pending => return,
+            }
+        }
+        panic!("the behaviour did not reach idle");
+    }
+    let local = PeerId::random();
+    let mut cfg = Config::new(PROTOCOL_NAME);
+    cfg.set_replication_interval(None)
+        .set_publication_interval(None)
+        .set_provider_publication_interval(None)
+        .set_periodic_bootstrap_interval(None);
+    let mut node = Behaviour::with_config(local, MemoryStore::new(local), cfg);
+    // a peer outside the farthest bucket, so that the next phase contacts it again
+    let local_key = kbucket::Key::from(local);
+    let remote = std::iter::repeat_with(PeerId::random)
+        .find(|p| local_key.distance(&kbucket::Key::from(*p)).0.to_big_endian()[0] < 128)
+        .unwrap();
+    node.add_address(&remote, "/memory/778".parse().unwrap());
+    let id = node.bootstrap().unwrap();
+    drain(&mut node);
+    let previous_phase = node.queries.get(&id).unwrap().request_id();
+    node.query_mut(&id).unwrap().finish();
+    drain(&mut node);
+    assert_eq!(node.query(&id).unwrap().stats().num_successes(), 0);
+    let event = HandlerEvent::FindNodeRes { closer_peers: vec![], query_id: previous_phase };
+    NetworkBehaviour::on_connection_handler_event(&mut node, remote, ConnectionId::new_unchecked(1), event);
+    assert_eq!(node.query(&id).unwrap().stats().num_successes(), 0,
+        "the reply to the ended phase's request is not taken by the next phase");
+}

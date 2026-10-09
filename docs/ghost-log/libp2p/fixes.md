@@ -63,6 +63,7 @@ the trusted transport boundary (KG2, KG20) and may need its contract restated.
 | KAD-04 A/B/D (KG31–KG33) | b406caa6 | `jobs.rs`: the record job removes a key only if the record stored under it has expired too (A), and hands out a copy only if it is still the stored record (D, `is_still_stored`); the provider job hands out a copy only while the node still provides the key (B, `provides_k3`); three regression tests | the three job axioms deleted; `job_removed` states that the stored record had expired when its key was removed, and `lemma_job_expires` proves `Expire`'s guard from it; `lemma_still_stored` proves `query_record_source`; `own_snapshot` records that the copies are the node's; new trusted: `record::key_eq`, and `provided_owned_k3` states the owner as provider | [fix-kad04.txt](evidence/fix-kad04.txt) |
 | KAD-07 (KG12) | ccfee1e1 | `record/store/memory.rs` `add_provider`: when the key's provider list is full, the local node's own record is refused with a new `Error::MaxProvidersPerKey` (a remote one is still ignored with `Ok`); `start_providing` passes the error on; a regression test | `record::store::axiom_own_record_room` deleted; `MemoryStore::add_provider` meets the trait's "the owner's record is kept on success" without it | [fix-kad07.txt](evidence/fix-kad07.txt) |
 | KAD-11/12/13 (KG10) | 1a60e500 | `behaviour.rs` `Config`: the eight setters of the fields `with_config` relies on cap a duration at `u32::MAX` seconds, and a zero job interval disables the job; their bodies are verified functions; two regression tests | `with_config`'s precondition `config.wf()` deleted: `wf` is `Config`'s type invariant, kept by the setters; `KBucketConfig`'s setters get contracts; trusted: `Config::new`'s defaults meet `wf` (by inspection), the field-wise `Clone`, `Duration::is_zero` | [fix-kad11-12-13.txt](evidence/fix-kad11-12-13.txt) |
+| KAD-02 (KG37) | (this commit) | `query.rs`: a `Query` has a phase (0, then one more at each continuation) and requests carry `QueryPhaseId` (the query and its phase) through the handler instead of `QueryId`; `behaviour.rs`: the dispatcher drops the outcome of a request whose phase is not the query's; a regression test | `transport::axiom_phase_reply_gate` deleted; `pq_ok` makes a lookup's phase its step; `axiom_response` states the request's step is the token's phase (handler echo, KG2); `keeps` and the pool relations carry the phase; trusted: `axiom_phase_bounded` (KG17) | [fix-kad02.txt](evidence/fix-kad02.txt) |
 
 ## 4. How each fix was made
 
@@ -678,3 +679,62 @@ The spec is unchanged. Result: 756 items, 0 errors, no automatically chosen trig
 - The findings' witnesses: `job_interval` (KAD-11), `pending_timeout` (KAD-12) and `remote_ttl` (KAD-13) report no
   panic on the fork, where upstream panics in every non-control case; the controls are the same.
 - The first cut's witnesses and the lifecycle differential are the same as after KAD-07.
+
+### KAD-02 (KG37): a reply from an ended query phase
+
+**The bug.** Some queries run in phases under one public identifier: a bootstrap looks up the node's own key, then
+one key per farther bucket; a publication looks up the closest peers, then stores at them. The handler tags each
+request with the `QueryId` and hands it back with the outcome, and the behaviour matches the outcome to the query by
+that identifier alone. A request of a phase that has ended (it timed out, or the application called `finish`) is not
+cancelled. If the next phase contacts the same peer, the old request's reply is taken as that peer's answer for the
+new phase's target.
+
+**The code** (`query.rs`, `handler.rs`, `behaviour.rs`), following the first cut's corrected source:
+- A `Query` has a `phase`: 0 when it starts, the finished query's phase plus one when `query_finished` or
+  `query_timeout` continues it under the same identifier (`continue_iter_closest`, `continue_fixed` take it).
+- Requests carry a `QueryPhaseId { query, phase }` (`query.request_id()`) through the handler in place of the
+  `QueryId`; the handler is unchanged otherwise (the type of the token it stores and hands back).
+- The dispatcher checks every outcome (a reply or an error) first:
+
+```rust
+if let Some(id) = response_id {                       // the token of a FindNodeRes, GetRecordRes, ..., QueryError
+    if let Some(query) = self.queries.get(&id.query) {
+        if query.phase != id.phase {
+            return;                                   // an outcome of an ended phase: dropped
+        }
+    }
+}
+```
+
+The public identifier is unchanged across phases, as #1567 wants. The first cut drew a fresh generation from the
+query-identifier counter; here the phase is a per-query counter, because the proof numbers the spec's queries by that
+counter and a generation drawn from it would leave gaps.
+
+**The proof.** The gate was `transport::axiom_phase_reply_gate`: the request a lookup reply answers is of the query's
+current step. It is deleted. In its place:
+1. `pq_ok` makes a lookup's phase its spec step. A new query starts at phase 0 and step 0. A bootstrap's next phase
+   is `EndStep { finish: true }` (the step stays) and `Continue` (the step goes up by one), and the continuation's
+   phase is the finished phase's plus one.
+2. `axiom_response`, the trusted contract of a response event (KG2), states one more fact: the step of the request
+   the event answers is the phase in its token. The handler hands back the token it was given, and the behaviour
+   gives a request its query's phase (`to_request(query.request_id())`), which `pq_ok` makes the step. The second
+   half is true by the code but not tracked by the ghost state (the issued requests record a step, not a token), so it
+   sits in the trusted contract with the first.
+3. The dispatcher's check gives the response lemmas (`lemma_response`, `lemma_put_ack`, `log_response`, ...) that the
+   query, if it is in the pool, has the token's phase. With 1 and 2 that is the request's step: what the axiom assumed.
+4. `keeps` and the pool relations (`info_changed`, `responded`, `put_responded`, the address-book frame) carry the
+   phase, which nothing but a continuation changes.
+5. A phase counter's overflow is excluded as the other counters are (KG17, `axiom_phase_bounded`).
+
+The spec is unchanged. Result: 759 items, 0 errors, no automatically chosen triggers. The KG37 row is gone.
+
+**The checks.**
+- A regression test (`reply_of_an_ended_phase_is_dropped`, the first cut's bootstrap witness as a test): a bootstrap
+  with one peer, `finish` on its first phase, then the first phase's reply. On unmodified upstream the next phase
+  counts it as a success and the test fails. On the fixed port it is dropped.
+- Upstream's suite passes with the fifteen regression tests (88 + 4), the handler's tests included.
+- The first cut's witnesses: `BOOTSTRAP previous_phase_response_accepted=false` (was `true`), and
+  `PUT_VALUE discovery/store ... fresh_phase=true valid_ack_succeeded=true`: the store phase has a fresh token and a
+  matching acknowledgement still succeeds. `BOOTSTRAP_TIMEOUT` (a timeout ends the phase, no `finish`), compared by
+  hand because it depends on timing: `previous_phase_response_accepted=false` in 3 of 3 runs, `true` on upstream.
+- The lifecycle differential is the same as after KAD-11/12/13.

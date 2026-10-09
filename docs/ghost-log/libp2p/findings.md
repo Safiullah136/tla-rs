@@ -90,6 +90,9 @@ mean the defect is absent.
   concurrent RPC bookkeeping under a shared query ID, not late cross-phase acceptance.
   [Merged #1567](https://github.com/libp2p/rust-libp2p/pull/1567) deliberately retained public IDs
   across phases; public ID stability itself is not the defect.
+- **Fixed and proved (branch `libp2p-kad-fixes`, 2026-10-09).** Requests carry their query's phase and the outcome of
+  another phase's request is dropped, KG37's axiom is gone, and a regression test that fails on upstream passes
+  ([fixes.md](fixes.md) §4, [evidence/fix-kad02.txt](evidence/fix-kad02.txt)).
 
 ### KAD-03 — Duplicate custom destinations inflate the PUT quorum denominator
 

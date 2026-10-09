@@ -118,8 +118,10 @@ def main():
         file.write('\npub(crate) fn refinement_trace(line: &str) -> String { peers::closest::refinement_trace(line) }\n'
                    'pub(crate) fn refinement_fixed_trace(line: &str) -> String { peers::fixed::refinement_fixed_trace(line) }\n'
                    'pub(crate) fn refinement_disjoint_trace(line: &str) -> String { peers::closest::disjoint::refinement_disjoint_trace(line) }\n')
-    token_type = "crate::query::QueryPhaseId" if corrected else "crate::QueryId"
-    token_expr = "self.queries.get(&id).unwrap().request_id()" if corrected else "id"
+    # [fixes, KAD-02] a fixed port's handler carries the query's phase too, as the first cut's corrected source does
+    phased = corrected or (FORK and "QueryPhaseId" in (src / "query.rs").read_text())
+    token_type = "crate::query::QueryPhaseId" if phased else "crate::QueryId"
+    token_expr = "self.queries.get(&id).unwrap().request_id()" if phased else "id"
     with (OUT / "src/behaviour.rs").open("a") as file:
         file.write('\nimpl<TStore: RecordStore> Behaviour<TStore> {\n'
                    '    pub(crate) fn refinement_request_id(&self, id: QueryId) -> crate::RefinementRequestId {\n'
