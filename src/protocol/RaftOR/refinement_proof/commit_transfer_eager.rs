@@ -12,6 +12,7 @@ use crate::protocol::RaftOR::refinement_proof::state_machine::*;
 use crate::protocol::RaftOR::refinement_proof::log_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer::*;
+use crate::protocol::RaftOR::refinement_proof::log_induction_frame::{election_inv, lemma_candidate_holds_cert_prefix};
 use vstd::prelude::*;
 
 verus! {
@@ -494,7 +495,7 @@ verus! {
         lemma_election_e(ds, u);
         if prefix_eq(elog, ds.term_log[t], n) {
         } else if ka > 0 && elog[ka - 1].term > t {
-            lemma_case_newer(ds, t, n, q, lg, u);
+            lemma_case_newer_w(ds, Option::None, t, n, q, lg, u);
         } else if ka <= lg.len() && prefix_eq(elog, lg, ka) {
             lemma_case_in_log(ds, t, n, q, lg, u);
         } else {
@@ -505,34 +506,6 @@ verus! {
             } else {
                 lemma_case_overlap(ds, t, n, q, lg, u);
             }
-        }
-    }
-
-    /// The election's configuration entry is newer than the commit: the induction at its term.
-    pub proof fn lemma_case_newer(ds: RaftDistributedState, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
-        requires
-            transfer_e_pre(ds, t, n, q, lg, u),
-            ds.term_conf_index[u] > 0,
-            elog_of(ds, u)[ds.term_conf_index[u] - 1].term > t,
-        ensures prefix_eq(elog_of(ds, u), ds.term_log[t], n),
-        decreases u, 1int,
-    {
-        let elog = elog_of(ds, u);
-        let ka = ds.term_conf_index[u];
-        lemma_election_e(ds, u);
-        let ta = elog[ka - 1].term;
-        assert(ds.term_log.dom().contains(ta) && ds.term_log[ta].len() > ka - 1 && prefix_eq(elog, ds.term_log[ta], ka));
-        assert(ta <= last_term(elog)) by { assert(elog[ka - 1].term <= elog[elog.len() - 1].term); }
-        lemma_election_e(ds, ta);
-        lemma_transfer_e(ds, t, n, q, lg, ta);
-        let tl = ds.term_log[ta];
-        assert(TermLogsWellFormed(ds)) by { reveal(transfer_inv_e); reveal(transfer_inv); }
-        assert(terms_monotone(tl));
-        assert(tl[ka - 1] == elog[ka - 1]);
-        assert(tl[n - 1] == ds.term_log[t][n - 1]);
-        assert(n < ka) by { if n >= ka { assert(tl[ka - 1].term <= tl[n - 1].term); } }
-        assert forall |k: int| #![trigger elog[k]] 0 <= k < n implies elog[k] == ds.term_log[t][k] by {
-            assert(elog[k] == tl[k]);
         }
     }
 
@@ -645,7 +618,8 @@ verus! {
         lemma_first_child(lg, a, c);
         if c == kb {
             assert(prefix_eq(lg, elog, a));
-            lemma_sibling(ds, t, n, q, lg, u);
+            lemma_wit_e(ds, u, Option::None);
+            lemma_sibling_w(ds, Option::None, t, n, q, lg, u);
         } else {
             lemma_inner_cert(ds, t, lg, c, kb);
             let ts = choose |ts: int| #![trigger ds.term_conf_certs.dom().contains((ts, c))]
@@ -675,7 +649,8 @@ verus! {
             }
             assert(transfer_e_pre(ds, ts, cert.commit, cert.quorum, clg, u));
             lemma_intermediate_e(ds, ts, cert.commit, cert.quorum, clg, u);
-            lemma_sibling(ds, ts, cert.commit, cert.quorum, clg, u);
+            lemma_wit_e(ds, u, Option::None);
+            lemma_sibling_w(ds, Option::None, ts, cert.commit, cert.quorum, clg, u);
             // the election log holds the sibling
             assert(elog[c - 1] == ds.term_log[ts][c - 1]);
             assert(clg[c - 1] == ds.term_log[ts][c - 1]);
@@ -766,52 +741,6 @@ verus! {
         assert forall |k: int| #![trigger elog[k]] 0 <= k < n implies elog[k] == ds.term_log[t][k] by {
             assert(elog[k] == ds.commit_log[k]);
         }
-    }
-
-    // =====================================================================
-    // Siblings
-    // =====================================================================
-
-    /// The sibling lemma (S9 §4b): the election's configuration entry `A` and a commit
-    /// event's `D` are distinct children of one committed parent. The election log carries
-    /// the commit's prefix, or there is a contradiction.
-    pub proof fn lemma_sibling(ds: RaftDistributedState, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
-        requires
-            transfer_e_pre(ds, t, n, q, lg, u), intermediate_prefixes(ds, t, n, u),
-            sibling_pre(ds, lg, u),
-        ensures prefix_eq(elog_of(ds, u), ds.term_log[t], n),
-        decreases u, 2int,
-    {
-        let elog = elog_of(ds, u);
-        let ka = ds.term_conf_index[u];
-        let kd = last_conf_index(lg);
-        lemma_election_e(ds, u);
-        let ta = elog[ka - 1].term;
-        let td = lg[kd - 1].term;
-        if ta > t {
-            lemma_case_newer(ds, t, n, q, lg, u);
-        } else if ta == td {
-            lemma_sibling_same_term(ds, t, n, q, lg, u);
-        } else if ta < td {
-            lemma_sibling_newer_commit(ds, t, n, q, lg, u);
-        } else {
-            lemma_sibling_newer_election(ds, t, n, q, lg, u);
-        }
-    }
-
-    /// The two configuration entries are distinct children of one parent, agreed on by both logs.
-    pub open spec fn sibling_pre(ds: RaftDistributedState, lg: Seq<LLogEntry>, u: int) -> bool {
-        let elog = elog_of(ds, u);
-        let ka = ds.term_conf_index[u];
-        let kd = last_conf_index(lg);
-        let a = conf_parent(elog, ka);
-        &&& ka > 0
-        &&& kd > 0
-        &&& is_conf_entry(lg, kd)
-        &&& conf_parent(lg, kd) == a
-        &&& a <= lg.len()
-        &&& prefix_eq(lg, elog, a)
-        &&& !(kd == ka && prefix_eq(elog, lg, ka))
     }
 
     /// A configuration entry `k` of a commit event's log, of term `tau`: the log holds `tau`'s
@@ -907,39 +836,265 @@ verus! {
         lemma_agree_conf(init_config_of(ds), el, lg, a);
     }
 
-    /// Siblings of one term: impossible (a term log only grows, so the later one's parent is
-    /// the earlier one), unless the election log carries the commit's prefix.
-    pub proof fn lemma_sibling_same_term(ds: RaftDistributedState, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
+    // =====================================================================
+    // Election witnesses: the recorded election of `u`, or a candidate at `u`
+    // =====================================================================
+
+    pub open spec fn wit_log(ds: RaftDistributedState, u: int, cand: Option<int>) -> Seq<LLogEntry> {
+        match cand {
+            Option::Some(i) => ds.server_states[i].log,
+            Option::None => elog_of(ds, u),
+        }
+    }
+
+    pub open spec fn wit_k(ds: RaftDistributedState, u: int, cand: Option<int>) -> int {
+        last_conf_index(wit_log(ds, u, cand))
+    }
+
+    /// The witness's voters (the recorded voters within the configuration, or the votes the
+    /// candidate counted).
+    pub open spec fn wit_q(ds: RaftDistributedState, u: int, cand: Option<int>) -> Set<int> {
+        match cand {
+            Option::Some(i) => ds.server_states[i].votes_granted,
+            Option::None => term_voters_q(ds, u),
+        }
+    }
+
+    pub open spec fn wit_ok(ds: RaftDistributedState, u: int, cand: Option<int>) -> bool {
+        &&& transfer_inv_e(ds)
+        &&& ds.term_log.dom().contains(u)
+        &&& match cand {
+            Option::Some(i) => {
+                &&& election_inv(ds)
+                &&& 0 <= i < ds.num_servers
+                &&& ds.server_states[i].role is Candidate
+                &&& ds.server_states[i].current_term == u
+                &&& election_quorum_ok(ds.server_states[i])
+            },
+            Option::None => true,
+        }
+    }
+
+    /// The witness's facts: its quorum is of the last configuration entry of its log, which
+    /// came from leaders.
+    pub proof fn lemma_wit_e(ds: RaftDistributedState, u: int, cand: Option<int>)
+        requires wit_ok(ds, u, cand),
+        ensures ({
+            let lw = wit_log(ds, u, cand);
+            let k = wit_k(ds, u, cand);
+            let cfg0 = init_config_of(ds);
+            &&& 0 <= k <= lw.len()
+            &&& (k > 0 ==> is_conf_entry(lw, k))
+            &&& quorum_ok(wit_q(ds, u, cand), fold_config(cfg0, lw, k), fold_outgoing(cfg0, lw, k))
+            &&& log_from_leaders(ds, lw)
+            &&& terms_monotone(lw)
+            &&& last_term(lw) < u
+            &&& entries_ok(ds, lw)
+            &&& conf_entries_in_universe(lw, ds.num_servers)
+            &&& cfg0.subset_of(Set::<int>::range(0, ds.num_servers))
+            &&& (cand is None ==> k == ds.term_conf_index[u])
+            &&& u >= 0
+        }),
+    {
+        lemma_election_e(ds, u);
+        lemma_last_conf_index_facts(wit_log(ds, u, cand));
+        match cand {
+            Option::None => {},
+            Option::Some(i) => {
+                lemma_candidate_facts_e(ds, i);
+            },
+        }
+    }
+
+    /// A candidate's facts, in the eager discipline.
+    pub proof fn lemma_candidate_facts_e(ds: RaftDistributedState, i: int)
+        requires
+            transfer_inv_e(ds), election_inv(ds),
+            0 <= i < ds.num_servers,
+            ds.server_states[i].role is Candidate,
+            election_quorum_ok(ds.server_states[i]),
+        ensures ({
+            let s = ds.server_states[i];
+            let cfg0 = init_config_of(ds);
+            let k = last_conf_index(s.log);
+            &&& quorum_ok(s.votes_granted, fold_config(cfg0, s.log, k), fold_outgoing(cfg0, s.log, k))
+            &&& log_from_leaders(ds, s.log)
+            &&& terms_monotone(s.log)
+            &&& last_term(s.log) < s.current_term
+            &&& entries_ok(ds, s.log)
+            &&& conf_entries_in_universe(s.log, ds.num_servers)
+            &&& conf_committed_by(ds, s.current_term, s.log)
+        }),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv_e);
+        reveal(transfer_inv);
+        let s = ds.server_states[i];
+        assert(conf_srv_ok(init_config_of(ds), conf_eager_of(ds), s));
+        lemma_quorum_config_nonempty(s.votes_granted, s.config, s.outgoing);
+        assert(loaded(s));
+        assert(visible_log(ds, i) == s.log);
+        assert forall |j: int, k: int| #![trigger s.log[j], s.log[k]] 0 <= j <= k < s.log.len() implies s.log[j].term <= s.log[k].term by {
+            assert(ds.server_states[i].log[j].term <= ds.server_states[i].log[k].term);
+        }
+        lemma_from_leaders_ok(ds, s.log);
+        assert(conf_committed_log(s.log, s.commit_index));
+        assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
+        assert forall |j1: int, j2: int| #![trigger is_conf_entry(s.log, j1), is_conf_entry(s.log, j2)]
+            is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2) && j1 < j2 implies committed_in(ds, s.current_term, s.log, j1) by {
+            assert(s.commit_index >= j1);
+        }
+    }
+
+    /// The voter argument for a witness. A candidate's needs the prefix at `u` itself (its
+    /// voters may have voted after `u`'s election).
+    pub proof fn lemma_voter_w(ds: RaftDistributedState, cand: Option<int>, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
         requires
             transfer_e_pre(ds, t, n, q, lg, u),
-            sibling_pre(ds, lg, u),
-            elog_of(ds, u)[ds.term_conf_index[u] - 1].term <= t,
-            elog_of(ds, u)[ds.term_conf_index[u] - 1].term == lg[last_conf_index(lg) - 1].term,
-        ensures prefix_eq(elog_of(ds, u), ds.term_log[t], n),
+            intermediate_prefixes(ds, t, n, u),
+            wit_ok(ds, u, cand),
+            cand is Some ==> prefix_eq(ds.term_log[u], ds.term_log[t], n),
+            exists |w: int| #![auto] q.contains(w) && wit_q(ds, u, cand).contains(w),
+        ensures prefix_eq(wit_log(ds, u, cand), ds.term_log[t], n),
     {
-        let elog = elog_of(ds, u);
-        let ka = ds.term_conf_index[u];
+        let w = choose |w: int| #![auto] q.contains(w) && wit_q(ds, u, cand).contains(w);
+        match cand {
+            Option::None => {
+                assert(q.contains(w) && ds.term_voters[u].contains(w));
+                lemma_voter_e(ds, t, n, q, lg, u);
+            },
+            Option::Some(i) => {
+                assert(0 <= w < ds.num_servers && replicated(ds, t, n, w));
+                assert forall |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                    ds.term_log.dom().contains(t2) && t < t2 && t2 <= ds.server_states[i].current_term
+                    implies prefix_eq(ds.term_log[t2], ds.term_log[t], n) by {}
+                lemma_candidate_holds_cert_prefix(ds, i, t, n, w);
+            },
+        }
+    }
+
+    /// Two quorums of configurations whose quorums meet.
+    pub proof fn lemma_meet_q(c1: Set<int>, o1: Set<int>, c2: Set<int>, o2: Set<int>, q1: Set<int>, q2: Set<int>)
+        requires quorums_meet(c1, o1, c2, o2), quorum_ok(q1, c1, o1), quorum_ok(q2, c2, o2),
+        ensures exists |w: int| #![auto] q1.contains(w) && q2.contains(w),
+    {
+        let w = choose |w: int| q1.contains(w) && q2.contains(w);
+        assert(q1.contains(w) && q2.contains(w));
+    }
+
+    /// The witness's configuration entry is newer than the commit: the induction at its term.
+    pub proof fn lemma_case_newer_w(ds: RaftDistributedState, cand: Option<int>, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
+        requires
+            transfer_e_pre(ds, t, n, q, lg, u), wit_ok(ds, u, cand),
+            wit_k(ds, u, cand) > 0,
+            wit_log(ds, u, cand)[wit_k(ds, u, cand) - 1].term > t,
+        ensures prefix_eq(wit_log(ds, u, cand), ds.term_log[t], n),
+        decreases u, 1int,
+    {
+        let lw = wit_log(ds, u, cand);
+        let ka = wit_k(ds, u, cand);
+        lemma_wit_e(ds, u, cand);
+        let ta = lw[ka - 1].term;
+        assert(ds.term_log.dom().contains(ta) && ds.term_log[ta].len() > ka - 1 && prefix_eq(lw, ds.term_log[ta], ka));
+        assert(ta <= last_term(lw)) by { assert(lw[ka - 1].term <= lw[lw.len() - 1].term); }
+        lemma_election_e(ds, ta);
+        lemma_transfer_e(ds, t, n, q, lg, ta);
+        let tl = ds.term_log[ta];
+        assert(TermLogsWellFormed(ds)) by { reveal(transfer_inv_e); reveal(transfer_inv); }
+        assert(terms_monotone(tl));
+        assert(tl[ka - 1] == lw[ka - 1]);
+        assert(tl[n - 1] == ds.term_log[t][n - 1]);
+        assert(n < ka) by { if n >= ka { assert(tl[ka - 1].term <= tl[n - 1].term); } }
+        assert forall |k: int| #![trigger lw[k]] 0 <= k < n implies lw[k] == ds.term_log[t][k] by {
+            assert(lw[k] == tl[k]);
+        }
+    }
+
+    // =====================================================================
+    // Siblings
+    // =====================================================================
+
+    /// The witness's configuration entry and the commit event's last one are distinct children
+    /// of one parent, agreed on by both logs.
+    pub open spec fn sibling_pre_w(ds: RaftDistributedState, cand: Option<int>, lg: Seq<LLogEntry>, u: int) -> bool {
+        let lw = wit_log(ds, u, cand);
+        let ka = wit_k(ds, u, cand);
         let kd = last_conf_index(lg);
-        let a = conf_parent(elog, ka);
-        lemma_election_e(ds, u);
+        let a = conf_parent(lw, ka);
+        &&& ka > 0
+        &&& kd > 0
+        &&& is_conf_entry(lg, kd)
+        &&& conf_parent(lg, kd) == a
+        &&& a <= lg.len()
+        &&& prefix_eq(lg, lw, a)
+        &&& !(kd == ka && prefix_eq(lw, lg, ka))
+    }
+
+    /// The recursion rank of the sibling lemmas: a candidate's may use the transfer at `u`.
+    pub open spec fn sib_rank(cand: Option<int>, base: int) -> int {
+        if cand is Some { base + 7 } else { base }
+    }
+
+    /// The sibling lemma (S9 §4b): the witness's configuration entry `A` and a commit event's
+    /// `D` are distinct children of one committed parent. The witness's log carries the
+    /// commit's prefix, or there is a contradiction.
+    pub proof fn lemma_sibling_w(ds: RaftDistributedState, cand: Option<int>, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
+        requires
+            transfer_e_pre(ds, t, n, q, lg, u), intermediate_prefixes(ds, t, n, u), wit_ok(ds, u, cand),
+            cand is Some ==> prefix_eq(ds.term_log[u], ds.term_log[t], n),
+            sibling_pre_w(ds, cand, lg, u),
+        ensures prefix_eq(wit_log(ds, u, cand), ds.term_log[t], n),
+        decreases u, sib_rank(cand, 2),
+    {
+        let lw = wit_log(ds, u, cand);
+        let ka = wit_k(ds, u, cand);
+        let kd = last_conf_index(lg);
+        lemma_wit_e(ds, u, cand);
+        let ta = lw[ka - 1].term;
+        let td = lg[kd - 1].term;
+        if ta > t {
+            lemma_case_newer_w(ds, cand, t, n, q, lg, u);
+        } else if ta == td {
+            lemma_sibling_same_term_w(ds, cand, t, n, q, lg, u);
+        } else if ta < td {
+            lemma_sibling_newer_commit_w(ds, cand, t, n, q, lg, u);
+        } else {
+            lemma_sibling_newer_election_w(ds, cand, t, n, q, lg, u);
+        }
+    }
+
+    /// Siblings of one term: impossible (a term log only grows, so the later one's parent is
+    /// the earlier one), unless the witness's log carries the commit's prefix.
+    pub proof fn lemma_sibling_same_term_w(ds: RaftDistributedState, cand: Option<int>, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
+        requires
+            transfer_e_pre(ds, t, n, q, lg, u), wit_ok(ds, u, cand),
+            sibling_pre_w(ds, cand, lg, u),
+            wit_log(ds, u, cand)[wit_k(ds, u, cand) - 1].term <= t,
+            wit_log(ds, u, cand)[wit_k(ds, u, cand) - 1].term == lg[last_conf_index(lg) - 1].term,
+        ensures prefix_eq(wit_log(ds, u, cand), ds.term_log[t], n),
+    {
+        let lw = wit_log(ds, u, cand);
+        let ka = wit_k(ds, u, cand);
+        let kd = last_conf_index(lg);
+        let a = conf_parent(lw, ka);
+        lemma_wit_e(ds, u, cand);
         lemma_last_conf_index_facts(lg);
-        let tau = elog[ka - 1].term;
+        let tau = lw[ka - 1].term;
         let tl = ds.term_log[tau];
-        assert(ds.term_log.dom().contains(tau) && prefix_eq(elog, tl, ka));
+        assert(ds.term_log.dom().contains(tau) && prefix_eq(lw, tl, ka));
         lemma_event_run(ds, t, n, q, lg, kd);
         let md = if tau == t { n } else { kd };
         assert(prefix_eq(lg, tl, md));
-        lemma_conf_parent_facts(elog, ka);
+        lemma_conf_parent_facts(lw, ka);
         lemma_conf_parent_facts(lg, kd);
         if tau == t && ka > n {
-            // the election log agrees with the event's own term log past its commit
-            assert forall |i: int| #![trigger elog[i]] 0 <= i < n implies elog[i] == ds.term_log[t][i] by {}
+            assert forall |i: int| #![trigger lw[i]] 0 <= i < n implies lw[i] == ds.term_log[t][i] by {}
             return;
         }
         if ka == kd {
-            assert(prefix_eq(elog, lg, ka)) by {
-                assert forall |i: int| #![trigger elog[i]] 0 <= i < ka implies elog[i] == lg[i] by {
-                    assert(elog[i] == tl[i]);
+            assert(prefix_eq(lw, lg, ka)) by {
+                assert forall |i: int| #![trigger lw[i]] 0 <= i < ka implies lw[i] == lg[i] by {
+                    assert(lw[i] == tl[i]);
                     assert(lg[i] == tl[i]);
                 }
             }
@@ -948,47 +1103,49 @@ verus! {
             assert(is_conf_entry(lg, ka));
         } else {
             assert(kd <= md);
-            assert(elog[kd - 1] == tl[kd - 1]);
+            assert(lw[kd - 1] == tl[kd - 1]);
             assert(lg[kd - 1] == tl[kd - 1]);
-            assert(is_conf_entry(elog, kd));
+            assert(is_conf_entry(lw, kd));
         }
     }
 
     /// The commit's entry is the newer sibling: it refines the parent (the quorums meet), or its
-    /// term's barrier, made under the parent, came before it; the election log then holds the
+    /// term's barrier, made under the parent, came before it; the witness's log then holds the
     /// barrier and the older sibling below it, which the newer one's log did not.
-    pub proof fn lemma_sibling_newer_commit(ds: RaftDistributedState, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
+    pub proof fn lemma_sibling_newer_commit_w(ds: RaftDistributedState, cand: Option<int>, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
         requires
-            transfer_e_pre(ds, t, n, q, lg, u), intermediate_prefixes(ds, t, n, u),
-            sibling_pre(ds, lg, u),
-            elog_of(ds, u)[ds.term_conf_index[u] - 1].term < lg[last_conf_index(lg) - 1].term,
-        ensures prefix_eq(elog_of(ds, u), ds.term_log[t], n),
-        decreases u, 1int,
+            transfer_e_pre(ds, t, n, q, lg, u), intermediate_prefixes(ds, t, n, u), wit_ok(ds, u, cand),
+            cand is Some ==> prefix_eq(ds.term_log[u], ds.term_log[t], n),
+            sibling_pre_w(ds, cand, lg, u),
+            wit_log(ds, u, cand)[wit_k(ds, u, cand) - 1].term < lg[last_conf_index(lg) - 1].term,
+        ensures prefix_eq(wit_log(ds, u, cand), ds.term_log[t], n),
+        decreases u, sib_rank(cand, 1),
     {
-        let elog = elog_of(ds, u);
-        let ka = ds.term_conf_index[u];
+        let lw = wit_log(ds, u, cand);
+        let ka = wit_k(ds, u, cand);
         let kd = last_conf_index(lg);
-        let a = conf_parent(elog, ka);
+        let a = conf_parent(lw, ka);
         let cfg0 = init_config_of(ds);
         let n_s = ds.num_servers;
-        lemma_election_e(ds, u);
+        lemma_wit_e(ds, u, cand);
         lemma_last_conf_index_facts(lg);
-        lemma_conf_parent_facts(elog, ka);
+        lemma_conf_parent_facts(lw, ka);
         lemma_conf_parent_facts(lg, kd);
-        let ta = elog[ka - 1].term;
+        let ta = lw[ka - 1].term;
         let tdd = lg[kd - 1].term;
         lemma_event_run(ds, t, n, q, lg, kd);
-        lemma_agree_conf(cfg0, lg, elog, a);
+        lemma_agree_conf(cfg0, lg, lw, a);
         let pa = fold_config(cfg0, lg, a);
         let po = fold_outgoing(cfg0, lg, a);
-        lemma_parent_meets(cfg0, elog, ka, n_s);
+        let wq = wit_q(ds, u, cand);
+        lemma_parent_meets(cfg0, lw, ka, n_s);
         assert(entry_ok(ds, lg, kd));
         lemma_last_config_whole(cfg0, lg);
         assert(quorum_ok(q, fold_config(cfg0, lg, kd), fold_outgoing(cfg0, lg, kd)));
         if quorum_refines(fold_config(cfg0, lg, kd), fold_outgoing(cfg0, lg, kd), pa, po) {
             assert(quorum_ok(q, pa, po));
-            lemma_meet_voters(ds, u, q, pa, po);
-            lemma_voter_e(ds, t, n, q, lg, u);
+            lemma_meet_q(fold_config(cfg0, lw, ka), fold_outgoing(cfg0, lw, ka), pa, po, wq, q);
+            lemma_voter_w(ds, cand, t, n, q, lg, u);
             return;
         }
         // the barrier of the newer sibling's term, made under the parent
@@ -997,70 +1154,73 @@ verus! {
         let blog = ds.term_barrier_log[tdd];
         lemma_barrier_event(ds, tdd);
         if a > 0 {
-            assert(lg[a - 1] == elog[a - 1]);
-            assert(elog[a - 1].term <= elog[ka - 1].term);
+            assert(lg[a - 1] == lw[a - 1]);
+            assert(lw[a - 1].term <= lw[ka - 1].term);
         }
         lemma_election_at_parent(ds, tdd, lg, kd);
         assert(quorum_ok(b.quorum, pa, po));
-        lemma_meet_voters(ds, u, b.quorum, pa, po);
+        lemma_meet_q(fold_config(cfg0, lw, ka), fold_outgoing(cfg0, lw, ka), pa, po, wq, b.quorum);
         assert(transfer_e_pre(ds, tdd, b.commit, b.quorum, blog, u));
         lemma_intermediate_e(ds, tdd, b.commit, b.quorum, blog, u);
-        lemma_voter_e(ds, tdd, b.commit, b.quorum, blog, u);
-        // the election log holds the barrier, and its own entry below it
+        if cand is Some {
+            lemma_transfer_e(ds, tdd, b.commit, b.quorum, blog, u);
+        }
+        lemma_voter_w(ds, cand, tdd, b.commit, b.quorum, blog, u);
+        // the witness's log holds the barrier, and its own entry below it
         let bc = b.commit;
-        assert(elog[bc - 1] == ds.term_log[tdd][bc - 1]);
+        assert(lw[bc - 1] == ds.term_log[tdd][bc - 1]);
         assert(ka < bc) by {
-            if ka >= bc { assert(elog[bc - 1].term <= elog[ka - 1].term); }
+            if ka >= bc { assert(lw[bc - 1].term <= lw[ka - 1].term); }
         }
         let md = if tdd == t { n } else { kd };
         assert(bc <= md);
         assert(lg[ka - 1] == ds.term_log[tdd][ka - 1]);
-        assert(elog[ka - 1] == ds.term_log[tdd][ka - 1]);
+        assert(lw[ka - 1] == ds.term_log[tdd][ka - 1]);
         assert(is_conf_entry(lg, ka));
     }
 
-    /// The election's entry is the newer sibling: it refines the parent (the quorums meet), or
+    /// The witness's entry is the newer sibling: it refines the parent (the quorums meet), or
     /// its term's barrier came before it; the commit's log, at that term or (by the induction)
     /// carried past the barrier, puts the older sibling into the newer one's log.
-    pub proof fn lemma_sibling_newer_election(ds: RaftDistributedState, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
+    pub proof fn lemma_sibling_newer_election_w(ds: RaftDistributedState, cand: Option<int>, t: int, n: int, q: Set<int>, lg: Seq<LLogEntry>, u: int)
         requires
-            transfer_e_pre(ds, t, n, q, lg, u), intermediate_prefixes(ds, t, n, u),
-            sibling_pre(ds, lg, u),
-            elog_of(ds, u)[ds.term_conf_index[u] - 1].term <= t,
-            lg[last_conf_index(lg) - 1].term < elog_of(ds, u)[ds.term_conf_index[u] - 1].term,
-        ensures prefix_eq(elog_of(ds, u), ds.term_log[t], n),
+            transfer_e_pre(ds, t, n, q, lg, u), intermediate_prefixes(ds, t, n, u), wit_ok(ds, u, cand),
+            cand is Some ==> prefix_eq(ds.term_log[u], ds.term_log[t], n),
+            sibling_pre_w(ds, cand, lg, u),
+            wit_log(ds, u, cand)[wit_k(ds, u, cand) - 1].term <= t,
+            lg[last_conf_index(lg) - 1].term < wit_log(ds, u, cand)[wit_k(ds, u, cand) - 1].term,
+        ensures prefix_eq(wit_log(ds, u, cand), ds.term_log[t], n),
         decreases u, 1int,
     {
-        let elog = elog_of(ds, u);
-        let ka = ds.term_conf_index[u];
+        let lw = wit_log(ds, u, cand);
+        let ka = wit_k(ds, u, cand);
         let kd = last_conf_index(lg);
-        let a = conf_parent(elog, ka);
+        let a = conf_parent(lw, ka);
         let cfg0 = init_config_of(ds);
         let n_s = ds.num_servers;
-        lemma_election_e(ds, u);
+        lemma_wit_e(ds, u, cand);
         lemma_last_conf_index_facts(lg);
-        lemma_conf_parent_facts(elog, ka);
+        lemma_conf_parent_facts(lw, ka);
         lemma_conf_parent_facts(lg, kd);
-        let ta = elog[ka - 1].term;
+        let ta = lw[ka - 1].term;
         let tdd = lg[kd - 1].term;
-        lemma_agree_conf(cfg0, lg, elog, a);
+        lemma_agree_conf(cfg0, lg, lw, a);
         let pa = fold_config(cfg0, lg, a);
         let po = fold_outgoing(cfg0, lg, a);
-        assert(entry_ok(ds, elog, ka));
-        if quorum_refines(ds.term_config[u], ds.term_outgoing[u], pa, po) {
+        let wq = wit_q(ds, u, cand);
+        assert(entry_ok(ds, lw, ka));
+        if quorum_refines(fold_config(cfg0, lw, ka), fold_outgoing(cfg0, lw, ka), pa, po) {
             lemma_parent_meets(cfg0, lg, kd, n_s);
             lemma_last_config_whole(cfg0, lg);
-            let vq = term_voters_q(ds, u);
-            assert(quorum_ok(vq, pa, po));
+            assert(quorum_ok(wq, pa, po));
             assert(quorum_ok(q, fold_config(cfg0, lg, kd), fold_outgoing(cfg0, lg, kd)));
-            let w = choose |w: int| q.contains(w) && vq.contains(w);
-            assert(q.contains(w) && ds.term_voters[u].contains(w));
-            lemma_voter_e(ds, t, n, q, lg, u);
+            lemma_meet_q(fold_config(cfg0, lg, kd), fold_outgoing(cfg0, lg, kd), pa, po, q, wq);
+            lemma_voter_w(ds, cand, t, n, q, lg, u);
             return;
         }
         assert(ds.term_barrier.dom().contains(ta) && ds.term_barrier[ta].commit < ka);
         let tl = ds.term_log[ta];
-        assert(ds.term_log.dom().contains(ta) && prefix_eq(elog, tl, ka));
+        assert(ds.term_log.dom().contains(ta) && prefix_eq(lw, tl, ka));
         // the older sibling sits below the commit in the commit's term log
         assert(lg[n - 1] == ds.term_log[t][n - 1]);
         assert(kd < n) by {
@@ -1089,8 +1249,8 @@ verus! {
             }
             assert(tl[kd - 1] == tlt[kd - 1]);
         }
-        assert(elog[kd - 1] == tl[kd - 1]);
-        assert(is_conf_entry(elog, kd));
+        assert(lw[kd - 1] == tl[kd - 1]);
+        assert(is_conf_entry(lw, kd));
     }
 
 } // verus!

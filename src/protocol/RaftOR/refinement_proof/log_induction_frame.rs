@@ -455,6 +455,9 @@ verus! {
         &&& ConfIndexOk(ds)
         &&& ConfLag(ds)
         &&& ConfigsInUniverse(ds)
+        &&& ConfCommitted(ds)   // [S9] the eager discipline's committed parents
+        &&& EagerOk(ds)
+        &&& ConfEntriesInUniverse(ds)
         &&& LeadersOwnTermLogs(ds)
         &&& VotersVotedForCandidate(ds)
         &&& VoteResponseHasRequestVote(ds)
@@ -555,7 +558,7 @@ verus! {
 
     /// A voter shared by a candidate at t and the recorded election of t
     /// cast its one vote at t for two destinations.
-    proof fn lemma_shared_voter_contra(ds: RaftDistributedState, sid: int, w: int)
+    pub proof fn lemma_shared_voter_contra(ds: RaftDistributedState, sid: int, w: int)
         requires
             election_inv(ds),
             0 <= sid < ds.num_servers,
@@ -823,7 +826,7 @@ verus! {
     /// that prefix: the voter's log at its vote held it (its agreement was
     /// not truncated by any term up to t), and the candidate's log is at
     /// least as up to date.
-    proof fn lemma_candidate_holds_cert_prefix(ds: RaftDistributedState, i: int, ts: int, nc: int, w: int)
+    pub proof fn lemma_candidate_holds_cert_prefix(ds: RaftDistributedState, i: int, ts: int, nc: int, w: int)
         requires
             election_inv(ds),
             0 <= i < ds.num_servers,
