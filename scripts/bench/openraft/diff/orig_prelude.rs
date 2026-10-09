@@ -328,7 +328,7 @@ pub(crate) fn send_satisfied_responds(core: &mut Core) -> Vec<String> {
 
 /// The run's configuration: every field the port's `Config` keeps is set explicitly (the rest of the
 /// original's are its defaults, with snapshots off).
-pub(crate) fn make_config(max_entries: u64, pre_vote: bool) -> Arc<Config> {
+pub(crate) fn make_config(max_entries: u64, pre_vote: bool, keep: u64) -> Arc<Config> {
     Arc::new(
         Config {
             cluster_name: String::from("diff"),
@@ -341,7 +341,7 @@ pub(crate) fn make_config(max_entries: u64, pre_vote: bool) -> Arc<Config> {
             enable_elect: true,
             enable_pre_vote: Some(pre_vote),
             max_append_entries: Some(64),
-            max_in_snapshot_log_to_keep: 1000,
+            max_in_snapshot_log_to_keep: keep,
             purge_batch_size: 1,
             quorum_loss_probe_interval: None,
             allow_log_reversion: None,
@@ -377,22 +377,25 @@ pub(crate) fn restart_state(
     mem_committed: (Option<LogId>, Option<Membership0>),
     mem_effective: (Option<LogId>, Option<Membership0>),
     applied: Option<LogId>,
+    purged: Option<LogId>,
+    snapshot: Option<SnapMeta>,
 ) -> RaftState<DC> {
     let vote = vote.unwrap_or_else(|| Vote::from_leader_id(crate::type_config::alias::LeaderIdOf::<DC>::new(0, id), false));
-    let io_state = IOState::new(&id.to_string(), &vote, applied, None, None);
+    let snap_last = snapshot.as_ref().and_then(|m| m.last_log_id.clone());
+    let io_state = IOState::new(&id.to_string(), &vote, applied, snap_last, purged.clone());
     let sm = |(l, m): (Option<LogId>, Option<Membership0>)| match m {
         None => Arc::new(crate::type_config::alias::StoredMembershipOf::<DC>::default()),
         Some(m) => Arc::new(crate::type_config::alias::StoredMembershipOf::<DC>::new(l, m)),
     };
     RaftState {
         vote: Leased::new(DC::now(), std::time::Duration::default(), vote),
-        log_ids: crate::engine::LogIdList::new(None, key_log_ids),
+        log_ids: crate::engine::LogIdList::new(purged.clone(), key_log_ids),
         membership_state: crate::type_config::alias::MembershipStateOf::<DC>::new(sm(mem_committed), sm(mem_effective)),
-        snapshot_meta: Default::default(),
+        snapshot_meta: snapshot.unwrap_or_default(),
         last_inflight_id: 0,
         server_state: Default::default(),
         io_state: validit::Valid::new(io_state),
-        purge_upto: None,
+        purge_upto: purged,
         progress_id_gen: Default::default(),
     }
 }
@@ -474,4 +477,59 @@ pub(crate) fn core_handle_transfer_leader(core: &mut Core, req: &TransferReq) ->
         return String::from("lease disabled");
     }
     String::from("vote changed: ignored")
+}
+
+pub(crate) type SnapMeta = crate::type_config::alias::SnapshotMetaOf<DC>;
+pub(crate) type SmSnap = crate::type_config::alias::SnapshotOf<DC, ()>;
+pub(crate) type SnapResp = crate::raft::SnapshotResponse<DC>;
+pub(crate) type LogIOId = crate::raft_state::io_state::log_io_id::LogIOId<DC>;
+pub(crate) type SmCmd = sm::Command<DC, ()>;
+
+pub(crate) fn mk_snap_meta(last_log_id: Option<LogId>, mem: (Option<LogId>, Option<Membership0>)) -> SnapMeta {
+    let last_membership = match mem {
+        (_, None) => Default::default(),
+        (l, Some(m)) => crate::type_config::alias::StoredMembershipOf::<DC>::new(l, m),
+    };
+    SnapMeta { last_log_id, last_membership }
+}
+
+/// `RaftCore::trigger_snapshot` (host text: the Engine's snapshot handler).
+pub(crate) fn core_trigger_snapshot(core: &mut Core) -> bool {
+    core.engine.snapshot_handler().trigger_snapshot()
+}
+
+/// `RaftCore::handle_install_full_snapshot_request` (host text).
+pub(crate) fn core_install_snapshot(core: &mut Core, vote: Vote, meta: SnapMeta, tx: Tx<SnapResp>) {
+    let snapshot = SmSnap { meta, snapshot: () };
+    core.engine.handle_install_full_snapshot(vote, snapshot, tx);
+}
+
+/// `RaftCore::run_state_machine` (host text): the IO progress a state-machine command submits.
+pub(crate) fn sm_submit(core: &mut Core, command: &SmCmd) {
+    if let Some(io_id) = command.get_log_progress() {
+        core.engine.state.log_progress_mut().submit(io_id);
+    }
+    if let Some(log_id) = command.get_apply_progress() {
+        core.engine.state.apply_progress_mut().submit(log_id);
+    }
+    if let Some(log_id) = command.get_snapshot_progress() {
+        core.engine.state.snapshot_progress_mut().submit(log_id);
+    }
+}
+
+pub(crate) fn sm_build_done(meta: Option<SnapMeta>) -> Noti {
+    Notification::StateMachine { command_result: sm::CommandResult::new(Ok(sm::Response::BuildSnapshotDone(meta))) }
+}
+
+pub(crate) fn sm_install_done(log_io_id: LogIOId, meta: SnapMeta) -> Noti {
+    Notification::StateMachine { command_result: sm::CommandResult::new(Ok(sm::Response::InstallSnapshot((log_io_id, Some(meta))))) }
+}
+
+/// The snapshot transmitter's check of the reply (`resp.vote > sender_vote`).
+pub(crate) fn vote_gt(a: &Vote, b: &Vote) -> bool {
+    a.as_ref_vote() > b.as_ref_vote()
+}
+
+pub(crate) fn snap_meta_str(m: &SnapMeta) -> String {
+    format!("{}", m)
 }

@@ -53,6 +53,8 @@ struct Knobs {
     crash_pct: u64,
     read_pct: u64,
     ext_pct: u64,
+    snap_pct: u64,
+    keep: u64,
     write_pct: u64,
     pre_vote: bool,
     max_entries: u64,
@@ -60,7 +62,7 @@ struct Knobs {
 }
 
 fn knobs(cfg: u64) -> Knobs {
-    let k = Knobs { drop_pct: 0, cut_pct: 0, crash_pct: 0, read_pct: 30, ext_pct: 0, write_pct: 15, pre_vote: false, max_entries: 3, tick_ms: 8 };
+    let k = Knobs { drop_pct: 0, cut_pct: 0, crash_pct: 0, read_pct: 30, ext_pct: 0, snap_pct: 0, keep: 1000, write_pct: 15, pre_vote: false, max_entries: 3, tick_ms: 8 };
     match cfg {
         0 => k,
         1 => Knobs { drop_pct: 5, ..k },
@@ -73,7 +75,9 @@ fn knobs(cfg: u64) -> Knobs {
         8 => Knobs { crash_pct: 60, cut_pct: 40, pre_vote: true, ..k },
         9 => Knobs { crash_pct: 90, drop_pct: 10, cut_pct: 40, write_pct: 25, ..k },
         10 => Knobs { ext_pct: 60, ..k },
-        _ => Knobs { ext_pct: 60, crash_pct: 60, cut_pct: 40, pre_vote: true, drop_pct: 5, ..k },
+        11 => Knobs { ext_pct: 60, crash_pct: 60, cut_pct: 40, pre_vote: true, drop_pct: 5, ..k },
+        12 => Knobs { snap_pct: 60, keep: 2, cut_pct: 40, ..k },
+        _ => Knobs { snap_pct: 60, keep: 2, cut_pct: 40, crash_pct: 60, drop_pct: 5, pre_vote: true, ..k },
     }
 }
 
@@ -90,9 +94,12 @@ enum Msg {
     AeReq { from: u64, to: u64, req: AeReq, ctx: AeCtx },
     AeResp { from: u64, to: u64, res: AeRes, ctx: AeCtx },
     Transfer { from: u64, to: u64, req: TransferReq },
+    Snap { from: u64, to: u64, vote: Vote, meta: SnapMeta, entries: Vec<Entry>, stream_id: StreamId, inflight_id: InflightId, time: Instant },
+    SnapResp { from: u64, to: u64, resp: SnapResp, sender_vote: Vote, meta: SnapMeta, stream_id: StreamId, inflight_id: InflightId, time: Instant },
 }
 
 enum Wait {
+    Snap { node: u64, to: u64, rx: Rx<SnapResp>, sender_vote: Vote, meta: SnapMeta, stream_id: StreamId, inflight_id: InflightId, time: Instant },
     Read { node: u64, rid: u64, rx: Rx<ReadRes> },
     Vote { node: u64, to: u64, rx: Rx<VResp>, cand: UncommittedVote, pre: bool },
     Ae { node: u64, to: u64, rx: Rx<AeRes>, ctx: AeCtx },
@@ -105,6 +112,15 @@ struct Stream {
     payload: Option<Pay>,
     inflight_id: Option<InflightId>,
     remote_matched: Option<LogId>,
+    /// a snapshot to send (`ReplicateSnapshot`): its inflight id
+    snap: Option<InflightId>,
+}
+
+/// A state-machine worker job (`sm::Worker`).
+enum SmJob {
+    Apply(LogId, LogId),
+    Build,
+    Install(LogIOId, SnapMeta),
 }
 
 enum Io {
@@ -125,8 +141,11 @@ struct Node {
     /// submitted log writes, flushed in order
     io: VecDeque<Io>,
     /// state-machine commands, run in order
-    sm: VecDeque<(LogId, LogId)>,
+    sm: VecDeque<SmJob>,
+    /// the state machine: every entry applied, in order (a snapshot install replaces it)
     applied: Vec<Entry>,
+    /// the current snapshot (durable) and the entries it holds
+    snapshot: Option<(SnapMeta, Vec<Entry>)>,
     noti: VecDeque<Noti>,
     streams: BTreeMap<u64, Stream>,
     /// the committed log id the replication streams last saw (`io_broadcast.committed`)
@@ -145,6 +164,8 @@ struct Sim {
     next_read: u64,
     cut: Vec<bool>,
     stats: BTreeMap<String, u64>,
+    /// snapshot contents by meta (a snapshot's entries are the sender's applied prefix)
+    snap_data: BTreeMap<String, Vec<Entry>>,
     quiet: bool,
     out: String,
 }
@@ -307,7 +328,7 @@ impl Sim {
                     Some(a) => a.index + 1,
                 };
                 let first = self.nodes[i].core.engine.state.get_log_id(first_index).unwrap();
-                self.nodes[i].sm.push_back((first, upto));
+                self.nodes[i].sm.push_back(SmJob::Apply(first, upto));
             }
             Command::Replicate { target, req } => {
                 if let Some(s) = self.nodes[i].streams.get_mut(&target) {
@@ -315,7 +336,11 @@ impl Sim {
                     s.payload = Some(req.payload);
                 }
             }
-            Command::ReplicateSnapshot { .. } => panic!("snapshot replication is outside the scenarios"),
+            Command::ReplicateSnapshot { target, inflight_id, .. } => {
+                if let Some(s) = self.nodes[i].streams.get_mut(&target) {
+                    s.snap = Some(inflight_id);
+                }
+            }
             Command::BroadcastTransferLeader { req } => {
                 for to in effective_voters(&self.nodes[i].core) {
                     if to != id {
@@ -340,12 +365,21 @@ impl Sim {
                             payload: None,
                             inflight_id: None,
                             remote_matched: t.progress.matching.clone(),
+                            snap: None,
                         },
                     };
                     n.streams.insert(t.target, s);
                 }
             }
-            Command::StateMachine { command } => panic!("state-machine command outside the scenarios: {:?}", command),
+            Command::StateMachine { command } => {
+                sm_submit(&mut self.nodes[i].core, &command);
+                let job = match command {
+                    sm::Command::BuildSnapshot => SmJob::Build,
+                    sm::Command::InstallFullSnapshot { log_io_id, snapshot } => SmJob::Install(log_io_id, snapshot.meta),
+                    other => panic!("state-machine command outside the scenarios: {:?}", other),
+                };
+                self.nodes[i].sm.push_back(job);
+            }
             Command::Respond { resp, .. } => resp.send(),
         }
     }
@@ -393,6 +427,16 @@ impl Sim {
         let max = self.k.max_entries;
         let last_local = Self::last_log_id(&self.nodes[i]);
         let committed = self.nodes[i].bcast_committed.clone();
+        if let Some(inflight_id) = self.nodes[i].streams.get(&target).and_then(|s| s.snap) {
+            // the snapshot transmitter: the current snapshot, sent whole
+            let Some((meta, entries)) = self.nodes[i].snapshot.clone() else { return };
+            let s = self.nodes[i].streams.get_mut(&target).unwrap();
+            s.snap = None;
+            let vote = s.leader_vote.clone().into_vote();
+            let stream_id = s.stream_id;
+            self.net.push(Msg::Snap { from: id, to: target, vote, meta, entries, stream_id, inflight_id, time: now() });
+            return;
+        }
         let n = &self.nodes[i];
         let Some(s) = n.streams.get(&target) else { return };
         let Some(payload) = s.payload.clone() else { return };
@@ -466,6 +510,16 @@ impl Sim {
                 Wait::Ae { node, to, rx, ctx } => {
                     try_recv(rx).map(|res| Msg::AeResp { from: *node, to: *to, res, ctx: ctx.clone() })
                 }
+                Wait::Snap { node, to, rx, sender_vote, meta, stream_id, inflight_id, time } => try_recv(rx).map(|resp| Msg::SnapResp {
+                    from: *node,
+                    to: *to,
+                    resp,
+                    sender_vote: sender_vote.clone(),
+                    meta: meta.clone(),
+                    stream_id: *stream_id,
+                    inflight_id: *inflight_id,
+                    time: *time,
+                }),
                 Wait::Read { .. } => unreachable!(),
             };
             match got {
@@ -510,6 +564,34 @@ impl Sim {
                 pt(|| core_ae(&mut self.nodes[i].core, req, tx));
                 self.waits.push(Wait::Ae { node: to, to: from, rx, ctx });
                 self.run_commands(i);
+            }
+            Msg::Snap { from, to, vote, meta, entries, stream_id, inflight_id, time } => {
+                self.log(format!("deliver snapshot {}->{}: vote {}, {}", from, to, vote, snap_meta_str(&meta)));
+                self.snap_data.insert(snap_meta_str(&meta), entries);
+                let i = self.idx(to);
+                let (tx, rx) = oneshot();
+                pt(|| core_install_snapshot(&mut self.nodes[i].core, vote.clone(), meta.clone(), tx));
+                self.waits.push(Wait::Snap { node: to, to: from, rx, sender_vote: vote, meta, stream_id, inflight_id, time });
+                self.run_commands(i);
+            }
+            Msg::SnapResp { from, to, resp, sender_vote, meta, stream_id, inflight_id, time } => {
+                self.log(format!("deliver snapshot_resp {}->{}: {}", from, to, resp.vote));
+                let i = self.idx(to);
+                let Some(s) = self.nodes[i].streams.get(&from) else { return };
+                if s.stream_id != stream_id {
+                    return;
+                }
+                let leader_vote = s.leader_vote.clone();
+                if vote_gt(&resp.vote, &sender_vote) {
+                    self.nodes[i].noti.push_back(Notification::HigherVote { target: from, higher: resp.vote, leader_vote });
+                } else {
+                    self.nodes[i].noti.push_back(Notification::HeartbeatProgress { stream_id, sending_time: time, target: from });
+                    self.nodes[i].noti.push_back(Notification::ReplicationProgress {
+                        stream_id,
+                        progress: Progress { target: from, result: Ok(rep_result(Ok(meta.last_log_id.clone()))) },
+                        inflight_id: Some(inflight_id),
+                    });
+                }
             }
             Msg::Transfer { from, to, req } => {
                 let i = self.idx(to);
@@ -599,7 +681,30 @@ impl Sim {
         let Some(i) = self.pick(|nd| nd.io.is_empty()) else { return };
         let id = self.nodes[i].id;
         let nd = &mut self.nodes[i];
-        assert!(nd.durable.len() == nd.log.len() && nd.purged.is_none());
+        assert!(nd.durable.len() == nd.log.len());
+        // `get_initial_state`: the state machine is volatile; the snapshot is installed, then the stored
+        // committed entries are re-applied, so `last_applied` = max(snapshot, committed)
+        let snap_meta = nd.snapshot.as_ref().map(|(m, _)| m.clone());
+        let snap_entries: Vec<Entry> = nd.snapshot.as_ref().map(|(_, e)| e.clone()).unwrap_or_default();
+        let snap_last = snap_entries.last().map(|e| e.log_id());
+        let applied = std::cmp::max(snap_last.clone(), nd.committed.clone());
+        let aidx = applied.as_ref().map(|a| a.index);
+        let mut history = snap_entries.clone();
+        for e in nd.durable.iter() {
+            if snap_last.as_ref().is_none_or(|l| e.log_id().index > l.index) {
+                history.push(e.clone());
+            }
+        }
+        // a hole between the log and `last_applied` is purged away
+        let last_log = match nd.durable.last() {
+            Some(e) => Some(e.log_id()),
+            None => nd.purged.clone(),
+        };
+        if last_log < applied {
+            nd.durable.clear();
+            nd.log.clear();
+            nd.purged = applied.clone();
+        }
         let mut keys = vec![];
         for k in 0..nd.durable.len() {
             let last = k + 1 == nd.durable.len();
@@ -607,40 +712,68 @@ impl Sim {
                 keys.push(nd.durable[k].log_id());
             }
         }
-        let cidx = nd.committed.as_ref().map(|c| c.index);
-        let mut mem_c: (Option<LogId>, Option<Membership0>) = (None, None);
+        let below: Vec<Entry> = history.iter().filter(|e| aidx.is_some_and(|a| e.log_id().index <= a)).cloned().collect();
+        let mem_sm = last_membership(&below);
         let mut mem_log: Vec<(Option<LogId>, Option<Membership0>)> = vec![];
         for e in nd.durable.iter() {
             if let EntryPayload::Membership(m) = &e.payload {
-                if cidx.is_some_and(|c| e.log_id().index <= c) {
-                    mem_c = (Some(e.log_id()), Some(m.clone()));
-                } else {
+                if aidx.is_none_or(|a| e.log_id().index > a) {
                     mem_log.push((Some(e.log_id()), Some(m.clone())));
                 }
             }
         }
         let (mc, me) = match mem_log.len() {
-            0 => (mem_c.clone(), mem_c),
-            1 => (mem_c, mem_log[0].clone()),
+            0 => (mem_sm.clone(), mem_sm),
+            1 => (mem_sm, mem_log[0].clone()),
             k => (mem_log[k - 2].clone(), mem_log[k - 1].clone()),
         };
-        let applied = nd.committed.clone();
-        nd.applied = nd.durable.iter().filter(|e| cidx.is_some_and(|c| e.log_id().index <= c)).cloned().collect();
+        nd.applied = below;
         nd.sm.clear();
         nd.noti.clear();
         nd.streams.clear();
         nd.bcast_committed = None;
-        let st = restart_state(id, nd.vote.clone(), keys, mc, me, applied);
+        let st = restart_state(id, nd.vote.clone(), keys, mc, me, applied, nd.purged.clone(), snap_meta);
         let et = 150 + 37 * id;
         let config = nd.core.config.clone();
         nd.core = new_core(id, config, st, et);
         self.waits.retain(|w| match w {
-            Wait::Vote { node, .. } | Wait::Ae { node, .. } | Wait::Read { node, .. } => *node != id,
+            Wait::Vote { node, .. } | Wait::Ae { node, .. } | Wait::Read { node, .. } | Wait::Snap { node, .. } => *node != id,
         });
         self.log(format!("crash+restart n{}", id));
         self.stat("crash");
         core_startup(&mut self.nodes[i].core);
         self.run_commands(i);
+    }
+
+    /// A lost message seen by its replication stream: an AppendEntries RPC that fails (request or reply
+    /// lost) is reported to the core as an error (`send_progress_error`, only with an inflight id); a lost
+    /// snapshot transfer is retried by the transmitter.
+    fn lost(&mut self, m: Msg) {
+        let (leader, target, stream_id, inflight_id) = match m {
+            Msg::AeReq { from, to, ctx: AeCtx::Stream { stream_id, inflight_id, .. }, .. } => (from, to, stream_id, inflight_id),
+            Msg::AeResp { from, to, ctx: AeCtx::Stream { stream_id, inflight_id, .. }, .. } => (to, from, stream_id, inflight_id),
+            Msg::Snap { from, to, stream_id, inflight_id, .. } | Msg::SnapResp { to: from, from: to, stream_id, inflight_id, .. } => {
+                let i = self.idx(from);
+                if let Some(s) = self.nodes[i].streams.get_mut(&to) {
+                    if s.stream_id == stream_id {
+                        s.snap = Some(inflight_id);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        let Some(inflight_id) = inflight_id else { return };
+        let i = self.idx(leader);
+        let Some(s) = self.nodes[i].streams.get(&target) else { return };
+        if s.stream_id != stream_id {
+            return;
+        }
+        self.nodes[i].noti.push_back(Notification::ReplicationProgress {
+            stream_id,
+            progress: Progress { target, result: Err(String::from("RPC lost")) },
+            inflight_id: Some(inflight_id),
+        });
     }
 
     fn stat(&mut self, k: &str) {
@@ -680,16 +813,18 @@ impl Sim {
             let k = self.rng.below(self.net.len() as u64) as usize;
             let m = self.net.remove(k);
             let (from, to) = match &m {
-                Msg::VoteReq { from, to, .. } | Msg::VoteResp { from, to, .. } | Msg::AeReq { from, to, .. } | Msg::AeResp { from, to, .. } | Msg::Transfer { from, to, .. } => (*from, *to),
+                Msg::VoteReq { from, to, .. } | Msg::VoteResp { from, to, .. } | Msg::AeReq { from, to, .. } | Msg::AeResp { from, to, .. } | Msg::Transfer { from, to, .. } | Msg::Snap { from, to, .. } | Msg::SnapResp { from, to, .. } => (*from, *to),
             };
             if self.cut[self.idx(from)] || self.cut[self.idx(to)] {
                 self.log(format!("cut {}->{}", from, to));
                 self.stat("net.cut");
+                self.lost(m);
                 return;
             }
             if self.rng.chance(self.k.drop_pct) {
                 self.log(String::from("drop a message"));
                 self.stat("net.drop");
+                self.lost(m);
                 return;
             }
             self.deliver(m);
@@ -704,8 +839,15 @@ impl Sim {
             let Io::Log(io_id, written) = self.nodes[i].io.pop_front().unwrap();
             self.log(format!("flush n{}: {}", self.nodes[i].id, io_id));
             let nd = &mut self.nodes[i];
+            let base = match &nd.purged {
+                None => 0,
+                Some(p) => p.index + 1,
+            };
             for e in written {
-                let at = e.log_id().index as usize;
+                if e.log_id().index < base {
+                    continue;
+                }
+                let at = (e.log_id().index - base) as usize;
                 if at <= nd.durable.len() {
                     nd.durable.truncate(at);
                     nd.durable.push(e);
@@ -714,14 +856,37 @@ impl Sim {
             self.nodes[i].noti.push_back(Notification::LocalIO { io_id });
         } else if r < 82 {
             let Some(i) = self.pick(|nd| !nd.sm.is_empty()) else { return };
-            let (first, last) = self.nodes[i].sm.pop_front().unwrap();
-            self.log(format!("apply n{}: {}..={}", self.nodes[i].id, first, last));
-            for idx in first.index..=last.index {
-                let e = Self::node_entry(&self.nodes[i], idx).expect("an applied entry is in the log");
-                self.nodes[i].applied.push(e);
+            match self.nodes[i].sm.pop_front().unwrap() {
+                SmJob::Apply(first, last) => {
+                    self.log(format!("apply n{}: {}..={}", self.nodes[i].id, first, last));
+                    for idx in first.index..=last.index {
+                        let e = Self::node_entry(&self.nodes[i], idx).expect("an applied entry is in the log");
+                        self.nodes[i].applied.push(e);
+                    }
+                    let nt = sm_apply_result(first.index, last.index + 1, last);
+                    self.nodes[i].noti.push_back(nt);
+                }
+                SmJob::Build => {
+                    let nd = &mut self.nodes[i];
+                    let last = nd.applied.last().map(|e| e.log_id());
+                    let meta = mk_snap_meta(last, last_membership(&nd.applied));
+                    nd.snapshot = Some((meta.clone(), nd.applied.clone()));
+                    let line = format!("build snapshot n{}: {}", nd.id, snap_meta_str(&meta));
+                    nd.noti.push_back(sm_build_done(Some(meta)));
+                    self.log(line);
+                    self.stat("snapshot.build");
+                }
+                SmJob::Install(log_io_id, meta) => {
+                    let entries = self.snap_data.get(&format!("{}", snap_meta_str(&meta))).cloned().expect("installed snapshot data");
+                    let nd = &mut self.nodes[i];
+                    nd.applied = entries.clone();
+                    nd.snapshot = Some((meta.clone(), entries));
+                    let line = format!("install snapshot n{}: {}", nd.id, snap_meta_str(&meta));
+                    nd.noti.push_back(sm_install_done(log_io_id, meta));
+                    self.log(line);
+                    self.stat("snapshot.install");
+                }
             }
-            let nt = sm_apply_result(first.index, last.index + 1, last);
-            self.nodes[i].noti.push_back(nt);
         } else if r == 92 {
             if !self.rng.chance(self.k.ext_pct) {
                 return;
@@ -734,14 +899,23 @@ impl Sim {
             self.stat(&format!("ext.{}", which));
             self.run_commands(i);
         } else if r < 93 {
-            let Some(i) = self.pick(|nd| nd.streams.values().any(|s| s.payload.is_some())) else { return };
-            let targets: Vec<u64> = self.nodes[i].streams.iter().filter(|(_, s)| s.payload.is_some()).map(|(t, _)| *t).collect();
+            let Some(i) = self.pick(|nd| nd.streams.values().any(|s| s.payload.is_some() || s.snap.is_some())) else { return };
+            let targets: Vec<u64> = self.nodes[i].streams.iter().filter(|(_, s)| s.payload.is_some() || s.snap.is_some()).map(|(t, _)| *t).collect();
             let t = targets[self.rng.below(targets.len() as u64) as usize];
             self.pump_stream(i, t);
         } else if r == 93 {
             if self.rng.chance(self.k.crash_pct) {
                 self.crash_restart();
             }
+        } else if r == 94 {
+            if !self.rng.chance(self.k.snap_pct) {
+                return;
+            }
+            let i = self.rng.below(n) as usize;
+            let ok = pt(|| core_trigger_snapshot(&mut self.nodes[i].core));
+            self.log(format!("trigger snapshot n{}: {}", self.nodes[i].id, ok));
+            self.stat("snapshot.trigger");
+            self.run_commands(i);
         } else if r < 98 {
             if self.rng.chance(self.k.read_pct) {
                 let lead = self.pick(|nd| is_leader(&nd.core));
@@ -823,6 +997,18 @@ fn res_str(r: &AeRes) -> String {
     }
 }
 
+/// The last membership config among `entries`, with its log id (`get_membership` / the snapshot's
+/// `last_membership`).
+fn last_membership(entries: &[Entry]) -> (Option<LogId>, Option<Membership0>) {
+    let mut r = (None, None);
+    for e in entries {
+        if let EntryPayload::Membership(m) = &e.payload {
+            r = (Some(e.log_id()), Some(m.clone()));
+        }
+    }
+    r
+}
+
 fn env_u64(k: &str, d: u64) -> u64 {
     std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
@@ -834,7 +1020,7 @@ pub(crate) fn main() {
     let steps = env_u64("DIFF_STEPS", 2000);
     let k = knobs(cfg);
     vclock_set_us(0);
-    let config = make_config(k.max_entries, k.pre_vote);
+    let config = make_config(k.max_entries, k.pre_vote, k.keep);
     let mut nodes = vec![];
     for id in 0..n {
         let st = fresh_state(id);
@@ -849,6 +1035,7 @@ pub(crate) fn main() {
             durable: vec![],
             io: VecDeque::new(),
             sm: VecDeque::new(),
+            snapshot: None,
             applied: vec![],
             noti: VecDeque::new(),
             streams: BTreeMap::new(),
@@ -867,6 +1054,7 @@ pub(crate) fn main() {
         next_read: 0,
         cut: vec![false; n as usize],
         stats: BTreeMap::new(),
+        snap_data: BTreeMap::new(),
         quiet: env_u64("DIFF_BENCH", 0) == 1,
         out: String::new(),
     };
