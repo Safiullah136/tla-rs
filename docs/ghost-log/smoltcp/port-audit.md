@@ -424,6 +424,53 @@ All port modules: 349 items verified, 0 errors.
   - `ng_synack_window` (failure-log #5, passive side). Without it, `dispatch_send`'s `wf`
     postcondition fails; checked by removing it.
 
+## 5.14 Ledger, part 13 (2026-10-09): the assembler
+
+All port modules: 381 items verified, 0 errors, and no auto-chosen trigger in the smoltcp port.
+- No `[N2 R1]` body is left that the build compiles. The three marks in `tcp.rs` sit on code compiled
+  out: the two `async` waker registrations and the `cfg(test)` `random_seq_no`.
+- Two functions carry an rlimit: `Assembler::add` at 100 and `Socket::process_update_remote` at 30.
+
+**The abstraction.**
+- `spec_has(k)` is now a finite disjunction over the four contigs (`has_upto`), so proofs unfold it
+  instead of searching for a witness.
+- `spec_added` (data added, then the front `n` offsets removed) is stated for offsets `>= 0`. As first
+  written it claimed the shift for negative offsets as well, which is false once front data moves
+  out. This was a contract error, not a code error.
+- `spec_lo`, `spec_hi` and `spec_front_data` are added, and `lemma_start_mono` shows that offsets only
+  grow along the contigs.
+
+**Bodies.**
+- `new`, `clear`, `is_empty`, `remove_contig_at`, `remove_front` and `data_range` (part 14,
+  8fdf7c52).
+- `add_contig_at`: it returns `&mut Contig` in the new mutable-reference style.
+- `add`: three paths, each closed by a lemma.
+  - `lemma_append`: the range lands after the last data.
+  - `lemma_insert`: the range lies strictly inside a hole.
+  - `lemma_merge`: the range touches data and absorbs the contigs it reaches.
+
+  `lemma_merge` is proved per `(i, m)`: ten lemmas with constant indices, because the generic body
+  does not converge. `lemma_merge_from_steps` assembles its precondition from what the three steps
+  of `add` leave (coalesce, shift, extend), so that `add`'s own query stays small. The find loop has
+  `loop_isolation(false)`, because its early returns read the entry `offset` that `ensures` refers
+  to.
+- `add_then_remove_front` composes `add` with `remove_front`. Its offset-0 shortcut is
+  `lemma_front_hole`.
+
+No assembler obligation failed on the code: nothing is added to the failure log.
+
+**Transformations.**
+- **T3, `add_contig_at`**: `for i in (at + 1..len).rev()` is a descending `while` over the same
+  indices, because Verus's for-loop over a reversed range exposes no position.
+- **T3, `new`**: the local `const EMPTY: Contig = Contig::empty()` is an `exec const`, as in
+  `time.rs`.
+- **T3, `add_then_remove_front`**: `Ok(self.remove_front())` names the call (`let r = ..; Ok(r)`), so
+  that the proof can relate the two states.
+- **T7**:
+  - `Option<&T>::copied`, used by `add`'s shift.
+  - `[T]::fill`, used by `clear`. Its elements are `cloned` from the value, which for the `Copy`
+    `Contig` is the value.
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
