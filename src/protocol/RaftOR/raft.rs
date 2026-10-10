@@ -259,7 +259,7 @@ verus! {
             votes_granted: Set::<int>::empty(),
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
-            accepted: 0int,   // [S6] openraft: the vote changes to the leader's
+            accepted: accepted_after_step_aside(s),   // [S6, O9]
             sent_len: 0int,   // [S8]
             ..s
         })
@@ -1073,6 +1073,14 @@ verus! {
     pub open spec fn follower_commit_ok(s: LState, new_commit: int, ae_leader_commit: int, payload_end: int, accepted_: int) -> bool {
         &&& ae_commit_after(s, ae_leader_commit, payload_end) <= new_commit
         &&& new_commit <= ae_commit_after(s, ae_leader_commit, accepted_)
+    }
+
+    /// [S6, O9] The accepted prefix after stepping aside: a leader or candidate starts
+    /// from nothing (openraft: the vote changes to the leader's); a follower keeps its
+    /// prefix, since for it the step changes nothing of the log (raft-rs admits it as
+    /// a no-op) and its acknowledged positions stay what a heartbeat's commit may reach.
+    pub open spec fn accepted_after_step_aside(s: LState) -> int {
+        if s.role is Follower { s.accepted } else { 0int }
     }
 
     /// [S6, RaftOR] The accepted prefix once a message at `term` has been

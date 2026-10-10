@@ -1924,6 +1924,7 @@ impl Engine {
                 seg.entries@.subrange(first_conflict(mid.state, seg.entries@, 0), seg.entries.len() as int)),
         ensures post.mem_ok(),
     {
+        hide(crate::protocol::RaftOR::raft::accepted_after_step_aside);   // [O9] not read here; its unfolding tips the rolling release over its limit
         Engine::lemma_accept_comps(mid, v, seg);
         Engine::lemma_acc_log(mid, v, seg, post.log_ids);
         let st = mid.state;

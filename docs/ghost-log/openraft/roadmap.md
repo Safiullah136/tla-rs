@@ -50,10 +50,11 @@ The findings are reported upstream only when the line is done (user's rule); the
     way.
   - B row 39 cannot be discharged: F-O1 breaks it.
   - B row 51 and the snapshot-cursor row are local and cheap, and are left undone.
-- **Not started:**
-  - O8 (membership by log, log reversion);
-  - O9 (`raft-rs spec ⊑ RaftOR`). Without O9, claim 1 below ("one abstract spec refined by two
-    implementations") holds only per spec, RaftOR for openraft and Raft for raft-rs.
+- **Done after the closing (2026-10-10):** O8 (membership by log; §1, `coupling.md` §2.13) and O9
+  (`raft-rs spec ⊑ RaftOR`, `theorem_subsumption`; `../spec/openraft-spec.md` §3), which gives claim 1 below
+  ("one abstract spec refined by two implementations") across the two specs: raft-rs refines Raft, and every
+  Raft behavior is a RaftOR behavior under the state map. Still out: O8-5 (F-O4's witness, only with the
+  user's agreement), K8 (log reversion).
 - **Not done in O6:**
   - openraft's integration tests on the fork (option B);
   - the fork's 4–8% end-to-end deltas, not attributed;
@@ -144,7 +145,7 @@ the runtime, replication, storage, metrics and network.
 | O6 | Fidelity and cost: differential testing, benchmarks, a runtime running the verified Engine | **First item done 2026-10-07**: openraft's own unit tests run against the port (`scripts/openraft_tests/run.sh`): of the 411 tests of the verified region, 343 run, 336 pass, 7 fail by design (they expect a run-time check the port proves instead), 68 cannot run (other type configurations, removed generic APIs, async runtime; `port-audit.md` §11). **Differential harness and cost done 2026-10-09** (`scripts/bench/openraft/diff/`, `port-audit.md` §12): one simulated cluster compiled against the pinned original and the port, at the boundary `RaftCore` calls; 224/224 runs byte-identical (3 and 5 nodes, drops, partitions, crash-restart, pre-vote, reads, external commands, transfer leader, snapshots with purge, transmission, install and restart); the port's protocol code costs 0.97–1.07 of the original's in the simulation and 0.90–0.99 on openraft's `leader_append_entries` benchmark. Not covered: membership changes, the lossy crash, the lifted request builder beyond its completion rule (§12.2). **Runtime host done 2026-10-09** (`scripts/bench/openraft/fork/`, `port-audit.md` §13): a fork of the pinned workspace whose `openraft` crate is openraft's runtime (`RaftCore`, replication, heartbeats, state-machine worker, storage helper, `Raft` API) over the verified port mounted verbatim (runtime monomorphized to `C`, 81 adapter edits at changed call sites); it runs openraft's `benchmarks/minimal` workload at 0.96–1.08 of the original's end-to-end throughput. Not done: openraft's integration tests on the fork (option B: memstore and the tests need the same monomorphization) |
 | O7 | Bug re-injection: the 2026 bugs put back, each flagged by a named obligation | **Dropped (user, 2026-10-09)**: the line found new defects instead (F-O1 flagged by the verifier, F-O2 witnessed, F-O3 at K row 49), which is the stronger evidence; the table in §4 stays as a record of what each would hit |
 | O8 | Membership changes: S9 (configuration as a function of the log), the gate lifted | **Started 2026-10-09** (§4 O8; K8 deferred, F-O4 witnessed after the verifier flags it): 8–11 weeks; motivated by candidate F-O4 (`change_membership` without the own-term barrier from a joint parent). O8-0, O8-1, O8-2 done 2026-10-09 (RaftOR with S9 verifies, 674 items, pinned and rolling); O8-3 and O8-4 done 2026-10-10 (coupling.md §2.13; F-O4 flagged at finding row 4; the harness's membership mixes 288/288 identical): O8-3a (a `SetConfig` entry applies unchecked, legality an invariant; `../spec/openraft-spec.md` S9 §4d) and O8-3a' (the knowledge rule at commit only, `EagerCommitted`; S9 §4e) done 2026-10-09, 705 items; O8-3b (the port's views and `mem_ok` under the gate; `coupling.md` §2.13) and O8-3c (quorums of the effective membership, boundary row 30 retired; no generic proof reads the gate) done 2026-10-09, whole crate 4238; O8-3d parts 1–2 done 2026-10-10 (the follower's accept, the snapshot install and the restart take configuration entries; `gate_log`'s no-change clause dropped; `coupling.md` §2.13); S9 §4f 2026-10-10 (the known-committed configuration entry, openraft's committed membership, as spec state; its invariant and the port's recordings; whole crate 4287); next O8-3d part 3 (the leader's batch, boundary row 33, F-O4's finding row) |
-| O9 | Spec subsumption: every step of the raft-rs spec is a step of RaftOR (`raft-rs spec ⊑ RaftOR`) | Not started |
+| O9 | Spec subsumption: every step of the raft-rs spec is a step of RaftOR (`raft-rs spec ⊑ RaftOR`) | **Done 2026-10-10** (`src/protocol/RaftOR/subsumption/`, `../spec/openraft-spec.md` §3): `theorem_subsumption` lifts every prefix of a clean raft-rs behavior to a valid RaftOR behavior ending in relation with its last state, `theorem_subsumption_safety` RaftOR's safety invariant at the lift; the state map keeps every raft-rs field and chooses RaftOR's four history variables along the way, `conf_eager = false`; each raft-rs step is one RaftOR step after an optional `LFlush`; the one hypothesis is T1 on the behavior (`clean_step`: no step addresses its own node). One non-widening found and reworked: `LStepAside` reset a follower's accepted prefix (S6 revised). 126 items, whole crate 4,422 on the pinned Verus, no trigger notes |
 
 Planning done 2026-10-05 (this file); O0's copy and O1 landed the same day.
 
@@ -529,6 +530,10 @@ apply-time rule to `LActivateConf`.
 - F-O4 is witnessed only after the verifier flags it (O8-3), in O8-5.
 
 ### O9: spec subsumption (1–2 weeks; after O0, redone after O8)
+**Done 2026-10-10** (§1 O9 row; `../spec/openraft-spec.md` §3). The plan below stands as written, with one
+departure: S9 maps raft-rs's apply-time rule to the at-commit discipline (`conf_eager = false`), not to a
+"second-to-last" case (O8-2 replaced the per-entry rule by one discipline per cluster).
+
 Prove `raft-rs spec ⊑ RaftOR`: for every action of the frozen spec, the same step (under a state map) is a step
 of RaftOR. S2–S7 are guard implications, mostly by unfolding. S8 maps raft-rs's state with the durable prefix equal
 to the whole log and its restart to `LRestart`'s follower case. S9 (after O8) maps raft-rs's apply-time

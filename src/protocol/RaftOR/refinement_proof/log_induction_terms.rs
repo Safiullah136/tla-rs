@@ -368,6 +368,7 @@ verus! {
             &&& s_.commit_index <= ds_.term_log[t].len()
         }),
     {
+        hide(accepted_after_step_aside);   // [O9] the step-aside rule is not read here; its unfolding tips the rolling release over its limit
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let sid = st.server_id;

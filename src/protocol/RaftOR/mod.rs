@@ -7,3 +7,4 @@ pub mod raft_composite;
 pub mod raft_refinement;
 pub mod refinement_proof;
 pub mod types;
+pub mod subsumption;   // [O9] raft-rs spec ⊑ RaftOR

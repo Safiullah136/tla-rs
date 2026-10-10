@@ -183,6 +183,15 @@ raft-rs's; openraft couples to the atomic spec.
 
 **Model checking.** One bounded choice per follower accept (a value in the range).
 
+**Revised at O9 (2026-10-10): `LStepAside` keeps a follower's accepted prefix.** The subsumption proof found the
+reset at `LStepAside` not to be a widening: raft-rs's `LStepAside` is admitted at a follower, where it only
+clears the vote tally and the read queue; its leader may still carry a commit up to the position the follower
+acknowledged, and RaftOR's follower, its `accepted` reset to 0, could then commit only up to its commit index,
+so raft-rs's heartbeat step after it was not admitted. `accepted_after_step_aside` keeps a follower's prefix and
+resets a leader's or candidate's (openraft: the vote changes to the leader's). The safety proof is untouched
+(`AcceptedAgrees` holds as before: the kept prefix agrees with the leader log of the unchanged term); two
+install lemmas at the resource limit's edge pass with the rule behind a named function.
+
 
 ### S7 — reads: an uncommitted current-term read index, prefix acknowledgements (2026-10-05)
 
@@ -329,7 +338,7 @@ S8-1's `SentPrefixOk`; `term_log_extension.rs` carries the transfer bundle acros
 `ResponsesAgree` is measured on the follower's durable prefix (`durable_log`), which is exactly what a
 restart keeps; its producers make the claimed position durable (above). The T1 tightening (no append or
 snapshot to oneself, S8-1; the copy's one tightening, accepted by the user 2026-10-06: raft-rs never
-addresses itself, which O9 shows) enters `AppendEntriesFromTermLog`, `SnapshotPrefixOk` (`dst != leader`) and
+addresses itself; O9 takes it as its one hypothesis on the raft-rs behavior, `clean_step`, §3) enters `AppendEntriesFromTermLog`, `SnapshotPrefixOk` (`dst != leader`) and
 `ResponsesAgree` (`follower != leader`): a leader never handles an append of its own term, so an accept at
 a leader is an accept of a later term, which publishes its log (`pre_published`). A forwarded read records
 its committed index's position in the committed log (`pending_read_ok`), since the leader's own log may
@@ -936,3 +945,69 @@ The composite actions of `raft_composite.rs` keep the entry, except the append, 
 | 2026-10-09 | S9 §4e, S10's leader clause at commit only | 706 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4218); no trigger notes; `lemma_install_log_prefix`'s outcome split out, `lemma_term_records_extend_become_leader` and `lemma_agree_after_install_setup_core` isolated, none raised |
 | 2026-10-09 | S9 §4e, the campaign guard at commit only | 707 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4238); no trigger notes; two lemmas isolated, `lemma_leader_quiet_sends` split out of `lemma_term_records_extend_same_leader`, none raised |
 | 2026-10-10 | S9 §4f (O8-3d: the known-committed configuration entry `conf_committed`, `ConfCommittedOk` in `EagerOk`, the proposal guard reads it) | 723 | 0 | pinned clean (whole crate 4287; rolling run in the O8-3d gate); the new induction in its own file, split by kind (`lemma_cc_change_facts` the one case split over `kind_holds`), none raised; `lemma_eager_ok_inductive` takes `LogInvariants(ds)`, `ServerCommitPrefix(ds_)`, `ConfIndexOk(ds_)` |
+| 2026-10-10 | O9, the subsumption proof (§3; S6 revised: `LStepAside` keeps a follower's accepted prefix) | 723 + 126 | 0 | pinned clean (whole crate 4,422), no trigger notes; the two install lemmas `lemma_responses_agree_old_self_install` and `lemma_responses_agree_new_success_install` crossed the limit with the `if` inline in `LStepAside` and pass with it behind `accepted_after_step_aside`; the node and step lemmas of the proof are split per action, per message kind and per invariant, with minimal contexts (`case_pre`, `step_pre`); on the rolling release two lemmas that never read the rule (`lemma_lotl_same_leader`, the port's `lemma_acc_mem_app`) crossed the limit once it was a function of the role and pass with it hidden (`hide(accepted_after_step_aside)`); none raised |
+
+## 3. The subsumption theorem: `raft-rs spec ⊑ RaftOR` (O9, 2026-10-10)
+
+`src/protocol/RaftOR/subsumption/` (ten modules, about 2,700 lines, 126 items). The theorem is
+`behavior::theorem_subsumption`: for a valid behavior `b` of the raft-rs spec (`protocol::Raft`,
+`IsValidRaftBehavior`) that is **clean** (below), every prefix `b[0..k]` lifts to a valid RaftOR behavior `B`
+whose last state is in the relation `sim(b[k], B.last())`. `theorem_subsumption_safety` adds that RaftOR's
+safety invariant holds at that state. So every change S2–S11 is a widening at once: the raft-rs spec's
+behaviors are, under the map, RaftOR's.
+
+**The state map** (`map.rs`). raft-rs's types are separate from RaftOR's, so the map lifts each (`lift_role`,
+`lift_entry`, `lift_change`, `lift_msg`, `lift_pkt`, `lift_reads`). `lift_state(s, aux)` keeps every raft-rs
+field and takes RaftOR's four history variables from `aux`: `accepted`, `durable_len`, `sent_len`,
+`conf_committed`. The constants are the same with `conf_eager = false` (raft-rs's at-commit discipline, S9).
+The network is lifted packet by packet; the ghost records of a RaftOR state are rebuilt at each step by
+`hist_step` (`ghost_log_compose.rs`: RaftOR's `ghost_step` equations solved for the post-state), as the
+composition does.
+
+**The history variables, chosen along the way** (`actions.rs`, `follower.rs`, `reads.rs`, `members.rs`, one
+`aux_*` per action). `accepted` follows S6's rules on the raft-rs step (0 on a new term, the payload's end on
+an accept, the log's end at a leader, kept by a follower stepping aside). `durable_len` is raised to the whole
+log by an `LFlush` step inserted before the two raft-rs steps RaftOR counts only a durable log for: a campaign
+(`LTimeout`, whose election log is the durable prefix) and a commit the leader vouches for itself in
+(`LAdvanceCommitIndex`); raft-rs's log is durable with every change, which the flush expresses after the fact.
+`sent_len` follows S8's rule on a send. `conf_committed` stays 0: under the at-commit discipline RaftOR records
+no committed-configuration knowledge, and the lift makes none.
+
+**The relation** (`sim.rs`). `sim(ds, DS)`: the same cluster, every node lifted
+(`lifted(S, s) := S == lift_state(s, aux_of(S))`) under `node_inv` (a non-negative commit index, the durable
+prefix within the log, `conf_committed == 0`, a candidate has accepted nothing, a leader its whole log), the
+same constants, the lifted network, and four bounds that carry raft-rs's dropped sender rule
+(`heartbeat_commit_ok`, S6): every match a leader records (`match_inv`), every success reply in flight
+(`ack_inv`) and every heartbeat's commit in flight (`hb_inv`) lies within its follower's **claim**
+(`max(accepted, commit_index)`) while the follower stays at that term as a follower; a reply's term is at most
+its sender's (`resp_term_inv`). These are what make RaftOR's follower commit rule (a range up to the accepted
+prefix) admit raft-rs's value (`min(lc, log end)` with `lc` bounded at the sender).
+
+**The step** (`node.rs`, `step.rs`). `lemma_lift_action`: one raft-rs step of a node is, after the optional
+flush, one RaftOR action with the lifted messages, and `node_step_ok` records what the step did to the lift
+(the term does not fall, a follower at the same term stays one with its claim not dropping, a leader's match
+table is kept or set from a reply in the network, a reply's bounds, a heartbeat's commit within the leader's
+recorded match). `lemma_lift_step`: one distributed step lifts to one or two RaftOR steps (`lifts_to`) that keep
+`sim`, each of the four bounds by its own lemma (`lemma_match_step`, `lemma_ack_step`, `lemma_hb_step`,
+`lemma_resp_term_step`) from `node_step_ok` and the bounds before the step. The dispatch is split per action
+and per message kind, each case lemma with the minimal context `case_pre` (the lift, the node invariant, and
+raft-rs's `CommitIndexBounded`, `ConfIndexOk` and `ReadsWellFormed` at the node), and the whole-invariant
+contexts (`RaftSafetyInvariant`, `sim`) enter only the three dispatchers, which `hide` them where they are only
+passed on; nothing was raised above the resource limit.
+
+**The one hypothesis: T1** (`step.rs` `clean_step`, `behavior.rs` `clean_behavior`). No step of the raft-rs
+behavior addresses a message to its own node (`RaftActionProducesT(.., target = Some(i))` at node `i` is
+false). The raft-rs spec's `LSendAppendEntries` admits `follower == my_id` (its `LSendSnapshot` does not), and
+RaftOR's packet invariants exclude the self-addressed append (S8-1's T1 tightening). From `clean_step`,
+`clean` (no append, reply or snapshot in flight from a node to itself) follows at every state
+(`lemma_clean_post`): a send goes to its target, a reply to the sender of an append or snapshot, which by
+`clean` is another node. raft-rs's implementation never sends to itself (`bcast_append` skips `self.id`);
+raft-rs's own composition theorem does not state it, so O9 states it as the hypothesis on the behavior.
+
+**What O9 found.** One change was not a widening: `LStepAside` reset a follower's `accepted` (S6, revised
+above). Everything else was admitted as recorded in §1's "raft-rs spec step still admitted" columns, with the
+mappings S2 (`current_term + 1` is a higher term), S3/S3' (a refusal with no cut, no echo), S4 (the lower end
+of the reply's range), S5 (the install reply at the commit index or the snapshot's position), S7 (raft-rs's
+read index is the commit index, one acknowledgement at a time), S8 (durable = whole log after the flush; raft-rs
+has no restart step), S9 (`conf_eager = false`; raft-rs's `LApplyConfChange` is RaftOR's), S10/S11 (the
+same actions).
