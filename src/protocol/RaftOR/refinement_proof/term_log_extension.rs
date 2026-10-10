@@ -684,6 +684,16 @@ verus! {
                     }
                 }
             }
+            // [S9 §4f] the known-committed entries: the servers are unchanged, the records grow
+            assert(ConfCommittedOk(dsE)) by {
+                assert forall |i: int| #![trigger dsE.server_states[i]] 0 <= i < dsE.num_servers implies
+                    conf_committed_srv_ok(dsE, dsE.server_states[i]) by {
+                    let s = ds.server_states[i];
+                    assert(dsE.server_states[i] == s);
+                    assert(conf_committed_srv_ok(ds, s));
+                    if s.conf_committed > 0 { lemma_committed_in_grow(ds, dsE, s.current_term, s.log, s.conf_committed); }
+                }
+            }
             assert forall |t: int| #![trigger dsE.term_log.dom().contains(t)] dsE.term_log.dom().contains(t) implies
                 own_entries_ok(dsE, dsE.term_log[t], t)
                 && (dsE.term_barrier.dom().contains(t) <==> dsE.term_commit[t] > 0)

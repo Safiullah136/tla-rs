@@ -9,7 +9,7 @@ use crate::ports::openraft::coupling::view::log_id_index;
 use crate::ports::openraft::entry::EntryPayload;
 use crate::ports::openraft::type_config::alias::PayloadOf;
 use crate::ports::openraft::raft_state::RaftState;
-use crate::protocol::RaftOR::raft::{conf_after_cut, last_conf_index, prefix_config};
+use crate::protocol::RaftOR::raft::{conf_after_cut, last_conf_index, prefix_config, second_last_conf_index};
 use crate::ports::openraft::coupling::quorum::p_gt;
 
 verus! {
@@ -328,6 +328,12 @@ pub open spec fn mem_frame(a: crate::ports::openraft::type_config::alias::Member
     &&& (b.committed == a.committed || b.committed == a.effective)
 }
 
+/// [S9 §4f] The commit chain (`update_local_committed` and its callers): when the committed membership becomes the
+/// effective one (`MembershipState::commit`), the new local commit index has reached the effective entry.
+pub open spec fn mem_commit_ok(a: crate::ports::openraft::type_config::alias::MembershipStateOf, b: crate::ports::openraft::type_config::alias::MembershipStateOf, cl: Option<crate::ports::openraft::type_config::alias::LogIdOf>) -> bool {
+    b.committed != a.committed ==> (eff_of(a).log_id matches Some(e) ==> (cl matches Some(x) && x.index >= e.index))
+}
+
 /// [O8-3] A function that may revert the effective membership to the committed one (a truncation) and installs no
 /// other.
 pub open spec fn mem_revert(a: crate::ports::openraft::type_config::alias::MembershipStateOf, b: crate::ports::openraft::type_config::alias::MembershipStateOf) -> bool {
@@ -384,6 +390,19 @@ impl RaftState {
 }
 
 impl RaftState {
+    /// [S9 §4f] The committed membership becoming the effective one (a commit reaching the active entry) keeps
+    /// `mem_ok`; the committed index is then the effective one.
+    pub proof fn lemma_mem_keep_commit(a: RaftState, b: RaftState)
+        requires
+            a.mem_ok(),
+            mem_frame(a.membership_state, b.membership_state),
+            b.gs.universe == a.gs.universe, b.gs.c == a.gs.c, b.gs.log_g@ == a.gs.log_g@,
+        ensures b.mem_ok(), b.active_conf() == a.active_conf(), b.eff_index() == a.eff_index(),
+            b.com_index() == a.com_index() || b.com_index() == a.eff_index(),
+    {
+        RaftState::lemma_mem_keep(a, b);
+    }
+
     /// [O8-3d] A membership kept (or committed) over the same log, or the log extended by entries that change no
     /// configuration: `mem_ok`, and the same active configuration.
     pub proof fn lemma_mem_keep(a: RaftState, b: RaftState)
@@ -585,6 +604,54 @@ pub proof fn lemma_lci_le(g: Seq<LLogEntry>)
     decreases g.len(),
 {
     if g.len() > 0 { lemma_lci_le(g.drop_last()); }
+}
+
+/// [S9 §4f] One more entry: a configuration entry makes the previous last one the second-to-last; any other
+/// entry keeps the second-to-last configuration entry.
+pub proof fn lemma_second_last_push(g: Seq<LLogEntry>, e: LLogEntry)
+    ensures second_last_conf_index(g.push(e)) == (if e.change is NoChange { second_last_conf_index(g) } else { last_conf_index(g) }),
+{
+    let g2 = g.push(e);
+    assert(g2.last() == e);
+    assert(g2.drop_last() =~= g);
+    lemma_lci_le(g);
+    if e.change is NoChange {
+        let k = last_conf_index(g);
+        assert(last_conf_index(g2) == k);
+        if k > 0 { assert(g2.take(k - 1) =~= g.take(k - 1)); }
+    } else {
+        assert(last_conf_index(g2) == g.len() + 1);
+        assert(g2.take(g.len() as int) =~= g);
+    }
+}
+
+impl RaftState {
+    /// [S9 §4f] Under `mem_ok`, a committed membership entry below the effective one is the second-to-last
+    /// configuration entry of the log (none between them); at the effective one, the committed index is read off
+    /// the entry before it only when the two differ.
+    pub proof fn lemma_mem_ok_second_last_g(&self, g: Seq<LLogEntry>)
+        requires self.mem_ok_log(g), self.com_index() < self.eff_index() || self.eff_index() == 0,
+        ensures second_last_conf_index(g) == self.com_index(),
+    {
+        let ke = self.eff_index();
+        let kc = self.com_index();
+        self.lemma_conf_of_log_g(g);
+        if ke == 0 {
+            assert(kc == 0);
+        } else {
+            let pk = g.take(ke - 1);
+            assert forall|p: int| #![trigger pk[p]] kc <= p < pk.len() implies pk[p].change is NoChange by { assert(pk[p] == g[p]); }
+            if kc >= 1 { assert(pk[kc - 1] == g[kc - 1]); }
+            lemma_last_conf(pk, kc);
+        }
+    }
+
+    pub proof fn lemma_mem_ok_second_last(&self)
+        requires self.mem_ok(), self.com_index() < self.eff_index() || self.eff_index() == 0,
+        ensures second_last_conf_index(self.gs.log_g@) == self.com_index(),
+    {
+        self.lemma_mem_ok_second_last_g(self.gs.log_g@);
+    }
 }
 
 /// [O8-3d] One more entry: a configuration entry becomes the active one, any other keeps it.

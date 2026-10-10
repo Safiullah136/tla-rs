@@ -660,6 +660,31 @@ pub proof fn lemma_clone_snap_meta()
 {
 }
 
+/// [S9 §4f] An index order read off the log-id order's index comparison (`LogIdOptionExt::index_spec`): a log id
+/// at or above another's index, when the other is some, is some and at or above it.
+pub proof fn lemma_opt_index_ge(a: Option<crate::ports::openraft::type_config::alias::LogIdOf>, b: Option<crate::ports::openraft::type_config::alias::LogIdOf>)
+    requires
+        <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(
+            &<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&a),
+            &<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&b)) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
+        b is Some,
+    ensures a is Some && a.unwrap().index >= b.unwrap().index,
+{
+    let ia = <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&a);
+    let ib = <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&b);
+    assert(ib == Some(b.unwrap().index));
+    match a {
+        None => {
+            assert(ia == None::<u64>);
+            assert(<Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&ia, &ib) == Some(core::cmp::Ordering::Less));
+        },
+        Some(x) => {
+            assert(ia == Some(x.index));
+            assert(<Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&ia, &ib) == <u64 as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&x.index, &b.unwrap().index));
+        },
+    }
+}
+
 #[verifier::external_body]
 pub proof fn finding_row(name: int, b: bool)
     ensures b,

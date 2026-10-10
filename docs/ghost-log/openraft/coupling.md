@@ -588,6 +588,31 @@ dropped (2026-10-10).**
   (`ensure_quorum_defined`), which B row 51 (a single voter) needs: `lemma_mem_view_single`.
 - *Still gated.* Boundary row 33 (a client batch holds no membership entry): O8-3d part 3.
 
+**As built at O8-3d, the known-committed entry (S9 §4f, 2026-10-10).** The user chose a spec state component for
+openraft's committed membership over a narrower port row (§7). α gains `conf_committed: state.com_index()`.
+- *Frames.* The seed pass's membership frame is now exact (`membership_state == old(..)`) for every function but
+  the commit chain (`MEM_COMMIT`: `update_local_committed`, `update_committed`, `try_commit_quorum_accepted`,
+  `update_matching`, `update_progress`, `update_local_progress`), which keeps `mem_frame` and adds `mem_commit_ok`:
+  a committed membership that became the effective one did so with the new local commit at or above the effective
+  entry's index. `MembershipState::commit` states that (from its B row, by index), through the glue
+  `lemma_opt_index_ge`. The coupling's own frames (`ghost_ae_vote`, `lemma_append_coupled`, `lemma_campaign_coupled`,
+  the vote ghost ops, `lemma_inv_frame_misc`, `lemma_resume_inv`, `fresh_lead`) ask for the exact one; `learn_req`
+  and `lemma_after_commit` take `mem_commit_ok`.
+- *Recordings.* Every record that the spec lets move the entry writes `ConfCommitted`: the follower's components
+  (`fae_sets`, by `ae_conf_committed_after`; `comps_cc` across a batch, `lemma_comps_cc_log`: unchanged until a
+  configuration entry is placed, then the second-to-last configuration entry of the new log), the refusal's cut
+  (`conf_committed_after_cut`, kept: the committed entry lies below the prev), the install (`snap_sets` takes the
+  post state's committed index; held: kept or the content's last configuration entry, by `mem_snap`), the restart
+  (`second_last_conf_index` of the durable log), and the two commit steps (`ghost_learn_commit`,
+  `ghost_advance_commit`, with `conf_committed_step_ok` from `mem_commit_ok`).
+- *Port side of the accept.* `lemma_acc_conf_committed` = `lemma_acc_cc_spec` (the spec's value) +
+  `lemma_acc_cc_port` (`lemma_acc_cc_facts`, `lemma_acc_cc_placed_iff`, `lemma_appended_cc`): `mem_appended`'s last
+  two membership entries give the second-to-last configuration entry of the new log (`lemma_mem_ok_second_last`:
+  under `mem_ok`, a committed index below the effective one is that entry), or the committed membership stays.
+- *K row 54* gains "the committed one is the earlier of the last two" (`com_index < eff_index || eff_index == 0`),
+  which makes the restart's value `second_last_conf_index` of the durable log.
+- *Composite.* `raft_composite.rs` keeps the entry in its handlers and takes the follower's rule in the append.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
@@ -650,9 +675,9 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   *inferred* (`MembershipState::append` marks the previous entry committed; a cut makes the effective one the
   committed one). A leader elected right after such a cut can propose a child whose parent it has not committed
   locally (the parent is committed in the cluster: the leader that appended its successor had committed it). The
-  spec's guard is local, so the port cannot discharge it as a B row in that run. Open for O8-3d part 3: a spec
-  state component for the inferred-committed configuration entry (openraft's `committed` membership), or a
-  narrower port row.
+  spec's guard is local, so the port cannot discharge it as a B row in that run. Decided 2026-10-10 (the user): a
+  spec state component for the inferred-committed configuration entry, `conf_committed` (S9 §4f), built with its
+  invariant and coupled; the guard reads it.
 - Whether `next_g` can be a view of `searching_end`/`inflight` instead of a ghost (V3).
 - ~~Whether the read queue's ghost fields stay in the carrier~~: on `RaftState` with the rest (O4-1).
 - ~~Leader restore at term 0~~ (decided in O4-6 part 2): `initialize` commits the vote `(0, self)`. A node that
@@ -1245,7 +1270,7 @@ requires it. O4 ends with none.
 | K row 47 | a snapshot request is well formed: a committed vote above term 0 of another node; a last log id above index 0, at most the vote's leader; the content (`snap_prefix`) is a log prefix of that length ending at the last id's term, its terms ascending, at least 1 and at most the vote's; its membership is the content's last configuration entry, or the initialization entry's when the content has none (`snap_mem_ok`, O8-3d; until then: no membership entry) | `handle_install_full_snapshot` |
 | B row 47 | the snapshot lies in one log with this node's ids: at or below the commit, log-id order is index order; above the commit, above this node's snapshot; at the accepted io's vote, at or below its id the log holds the snapshot's id, above it the accepted id's index is at most the snapshot's; the cluster commit has its term in the content (and in the log, where the log holds the snapshot's id) at or below the snapshot, a leader at least the snapshot's above it (`snap_agree_ok`) O8-3d adds: where this log holds the snapshot's id, the content is this log's prefix below it (log matching), and a committed membership entry beyond the snapshot is not below the snapshot's membership id (one log's ids ascend); a snapshot that conflicts lies above the committed membership entry (a committed entry is in the sender's log, as B row 25) | `handle_install_full_snapshot`, after the vote |
 | B row 25 | a conflicting entry (one the follower's log holds at another id, or a prev it holds at another id) lies above the committed membership entry: a committed entry is in every later leader's log, with the prefix below it | `ensure_log_consecutive`, `truncate_logs`, the follower's `append_entries`; `MembershipState::truncate`'s B row, read by `lemma_cut_mem` |
-| K row 54 | the restart: `StorageHelper::get_membership` rebuilds the membership from the last two membership entries of the durable log, so it satisfies `mem_ok` against the durable shadow log | `ghost_restart` (O8-3b), general at O8-3d |
+| K row 54 | the restart: `StorageHelper::get_membership` rebuilds the membership from the last two membership entries of the durable log, so it satisfies `mem_ok` against the durable shadow log, with the committed one the earlier of the two (S9 §4f) | `ghost_restart` (O8-3b), general at O8-3d |
 | K row 46 | a built snapshot holds applied entries: its last log id is at most the commit and this log's id at its index, or at most the purged index (`built_snap_ok`) | carrier `handle_state_machine_result` (`BuildSnapshotDone`); `on_building_snapshot_done` |
 | K row 44 | a `HigherVote` is well formed: from another node of the universe, its vote greater than this leader's and naming another node (the target's refusal, `reject_resp`) | carrier `handle_notification` (`HigherVote`) |
 | K row 45 | `refresh_server_state`: this node is a member of its membership (static voters), and its vote is not `initialize`'s term-0 committed vote (§7) | `refresh_server_state` |

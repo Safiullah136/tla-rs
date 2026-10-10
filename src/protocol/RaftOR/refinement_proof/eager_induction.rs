@@ -964,6 +964,7 @@ verus! {
         requires
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),
             election_inv(ds), CommitLogOk(ds_), TermLogsWellFormed(ds_),
+            LogInvariants(ds), ServerCommitPrefix(ds_), ConfIndexOk(ds_),   // [S9 §4f] the known-committed entry
         ensures EagerOk(ds_),
     {
         if !conf_eager_of(ds) {
@@ -975,6 +976,7 @@ verus! {
         assert(conf_eager_of(ds_));
         lemma_eager_leaders(ds, ds_, st);
         lemma_eager_committed_inductive(ds, ds_, st);   // [S9] the cluster's committed parents
+        crate::protocol::RaftOR::refinement_proof::conf_committed_induction::lemma_conf_committed_ok_inductive(ds, ds_, st);   // [S9 §4f]
         assert forall |t: int| #![trigger ds_.term_barrier.dom().contains(t)] ds_.term_barrier.dom().contains(t) implies
             ds_.term_log.dom().contains(t) by {
             if ds.term_barrier.dom().contains(t) { assert(ds.term_log.dom().contains(t)); }
@@ -1148,13 +1150,29 @@ verus! {
         let ch = st.kind->ProposeConfChange_change;
         assert(LProposeConfChange(s, s_, c, ch, st.sent));
         lemma_election_inv_eager_facts(ds);
-        lemma_all_conf_committed(ds, st.server_id);
         let n = s.log.len() as int;
         assert(s_.log == s.log.push(LLogEntry { term: s.current_term, value: 0int, change: ch }));
+        // [S9 §4f] the active entry is committed: within the commit index, or the known-committed one
+        assert(conf_srv_ok(init_config_of(ds), true, s));
+        lemma_last_conf_index_facts(s.log);
+        assert(s.conf_index > 0 ==> committed_in(ds, t, s.log, s.conf_index)) by {
+            if s.conf_index > 0 {
+                if s.conf_index <= s.commit_index {
+                    crate::protocol::RaftOR::refinement_proof::conf_committed_induction::lemma_committed_within_commit(ds, st.server_id, s.conf_index);
+                } else {
+                    assert(s.conf_committed == s.conf_index);
+                    assert(conf_committed_srv_ok(ds, s));
+                }
+            }
+        }
         assert forall |j1: int, j2: int| #![trigger is_conf_entry(s_.log, j1), is_conf_entry(s_.log, j2)]
             is_conf_entry(s_.log, j1) && is_conf_entry(s_.log, j2) && j1 < j2 implies committed_in(ds, t, s_.log, j1) by {
             assert(s_.log[j1 - 1] == s.log[j1 - 1]);
             assert(is_conf_entry(s.log, j1));
+            if j2 <= n { assert(is_conf_entry(s.log, j2)); }
+            else if j1 < s.conf_index { assert(is_conf_entry(s.log, s.conf_index)); }
+            else { assert(j1 == s.conf_index); }
+            assert(committed_in(ds, t, s.log, j1));
             assert(prefix_eq(s_.log, s.log, j1)) by {
                 assert forall |k: int| #![trigger s_.log[k]] 0 <= k < j1 implies s_.log[k] == s.log[k] by {}
             }

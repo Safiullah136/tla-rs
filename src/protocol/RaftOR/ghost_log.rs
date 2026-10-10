@@ -46,6 +46,8 @@ pub enum LogField {
     ConfIndex,
     /// [A9-2] the outgoing half of a joint configuration
     Outgoing,
+    /// [S9 §4f, RaftOR] the configuration entry known committed by the leader discipline
+    ConfCommitted,
     /// [S6, RaftOR] the accepted prefix
     Accepted,
     /// [S8, RaftOR] the durable prefix and the sent prefix
@@ -238,6 +240,7 @@ pub open spec fn init_state() -> LState {
         config: Set::<int>::empty(),
         outgoing: Set::<int>::empty(),
         conf_index: 0int,
+        conf_committed: 0int,
         accepted: 0int,
         durable_len: 0int,
         sent_len: 0int,
@@ -262,6 +265,7 @@ pub open spec fn apply_set(s: LState, f: LogField, v: LogValue) -> LState {
         (LogField::ServedCtxs, LogValue::VIntSet(cs)) => LState { served_ctxs: cs, ..s },
         (LogField::Config, LogValue::VIntSet(cfg)) => LState { config: cfg, ..s },
         (LogField::ConfIndex, LogValue::VInt(i)) => LState { conf_index: i, ..s },
+        (LogField::ConfCommitted, LogValue::VInt(i)) => LState { conf_committed: i, ..s },
         (LogField::Outgoing, LogValue::VIntSet(o)) => LState { outgoing: o, ..s },
         (LogField::Accepted, LogValue::VInt(a)) => LState { accepted: a, ..s },
         (LogField::DurableLen, LogValue::VInt(d)) => LState { durable_len: d, ..s },

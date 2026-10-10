@@ -1400,7 +1400,9 @@ verus! {
                         // [S9] the cut may revert the active configuration
                         config: conf_after_cut(c, s, kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1).0,
                         outgoing: conf_after_cut(c, s, kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1).1,
-                        conf_index: conf_after_cut(c, s, kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1).2, ..s }))
+                        conf_index: conf_after_cut(c, s, kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1).2,
+                        conf_committed: conf_committed_after_cut(c, s, kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1),   // [S9 §4f]
+                        ..s }))
             // [A10] an installed snapshot: the follower's log becomes the prefix the
             // packet carries (a committed prefix, SnapshotPrefixOk), committed whole
             ||| (st.kind is InstallSnapshot && s_.log != s.log
@@ -1413,7 +1415,7 @@ verus! {
                         snap_term: st.kind->InstallSnapshot_snap_term, prefix: s_.log }
                  && s_.commit_index == s_.log.len()
                  && s_ == (LState { log: s_.log, commit_index: s_.commit_index, config: s_.config,
-                        outgoing: s_.outgoing, conf_index: s_.conf_index, accepted: s_.accepted, durable_len: s_.durable_len, ..s }))
+                        outgoing: s_.outgoing, conf_index: s_.conf_index, conf_committed: s_.conf_committed, accepted: s_.accepted, durable_len: s_.durable_len, ..s }))
             // [S8-2, RaftOR] a restart: the durable prefix of the log, the saved committed
             // index (within it, at most the old one); a resumed leader keeps its commit
             ||| (st.kind is Restart
@@ -1674,7 +1676,9 @@ verus! {
             &&& k >= s.commit_index
             &&& s_ == (LState { log: s.log.take(k), durable_len: s_.durable_len,
                     config: conf_after_cut(st_c(ds, st), s, k).0, outgoing: conf_after_cut(st_c(ds, st), s, k).1,
-                    conf_index: conf_after_cut(st_c(ds, st), s, k).2, ..s })   // [S9] the cut may revert the configuration
+                    conf_index: conf_after_cut(st_c(ds, st), s, k).2,
+                    conf_committed: conf_committed_after_cut(st_c(ds, st), s, k),   // [S9 §4f]
+                    ..s })   // [S9] the cut may revert the configuration
             &&& s_.log.len() == k
             &&& forall |j: int| #![trigger s_.log[j]] 0 <= j < s_.log.len() ==> s_.log[j] == s.log[j]
         }),
@@ -1684,7 +1688,8 @@ verus! {
         let m = kind_pkt(st.kind).unwrap().msg;
         let k = m->AppendEntries_prev_index - 1;
         let cc = conf_after_cut(st_c(ds, st), s, k);
-        assert(s_ == (LState { log: s.log.take(k), durable_len: s_.durable_len, config: cc.0, outgoing: cc.1, conf_index: cc.2, ..s }));
+        assert(s_ == (LState { log: s.log.take(k), durable_len: s_.durable_len, config: cc.0, outgoing: cc.1, conf_index: cc.2,
+            conf_committed: conf_committed_after_cut(st_c(ds, st), s, k), ..s }));
         assert forall |j: int| #![trigger s_.log[j]] 0 <= j < s_.log.len() implies s_.log[j] == s.log[j] by {
             assert(s_.log[j] == s.log.take(k)[j]);
         }

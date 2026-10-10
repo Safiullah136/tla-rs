@@ -914,6 +914,7 @@ pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
         config: state.active_conf().0,   // [O8-3] the effective membership (coupling.md §2.13)
         outgoing: state.active_conf().1,
         conf_index: state.eff_index(),
+        conf_committed: state.com_index(),   // [S9 §4f] openraft's committed membership
         accepted: g.accepted_g@,
         durable_len: g.durable_g@,
         sent_len: g.sent_g@,
@@ -1277,7 +1278,7 @@ impl Engine {
                 && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id   // [O4-7]
                 && (*l2).clock_progress == (*pre.leader.unwrap()).clock_progress),   // [O4-7] the read clock
             out_frame(pre.output, post.output),
-            crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, post.state.membership_state),   // [O8-3]
+            post.state.membership_state == pre.state.membership_state,   // [O8-3]
         ensures
             post.inv(),
     {

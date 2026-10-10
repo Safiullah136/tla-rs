@@ -373,7 +373,7 @@ verus! {
             m->AppendEntries_prev_term, m->AppendEntries_has_entry, m->AppendEntries_read_ctx,
             st.kind->RejectAppend_reply_ctx, st.sent));
         assert(s_ == (LState { log: s_.log, durable_len: s_.durable_len,
-            config: s_.config, outgoing: s_.outgoing, conf_index: s_.conf_index, ..s }));   // [S9] a cut may revert the configuration
+            config: s_.config, outgoing: s_.outgoing, conf_index: s_.conf_index, conf_committed: s_.conf_committed, ..s }));   // [S9] a cut may revert the configuration
         if s_.log == s.log {
             lemma_accepted_carry(ds, ds_, st);
         } else {

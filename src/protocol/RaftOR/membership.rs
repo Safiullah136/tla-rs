@@ -61,7 +61,9 @@ verus! {
         // applied entry always is), and an eager entry either only adds constraints to the
         // parent's quorums or comes after an entry of the leader's own term is committed
         // (Ongaro's barrier); see openraft-spec.md S9 part 1
-        &&& s.conf_index <= s.commit_index
+        // [S9 §4f] openraft's `ensure_committed`: the active entry is the known-committed one (inferred
+        // by the leader discipline, not necessarily within the local commit index)
+        &&& (s.conf_index <= s.commit_index || (c.conf_eager && s.conf_committed == s.conf_index))
         &&& (c.conf_eager ==>
                 quorum_refines(config_after(s.config, s.outgoing, change), outgoing_after(s.config, s.outgoing, change), s.config, s.outgoing)
                 || committed_at_current_term_of(s))
@@ -77,6 +79,7 @@ verus! {
             config: if c.conf_eager { config_after(s.config, s.outgoing, change) } else { s.config },
             outgoing: if c.conf_eager { outgoing_after(s.config, s.outgoing, change) } else { s.outgoing },
             conf_index: if c.conf_eager { s.log.len() as int + 1 } else { s.conf_index },
+            conf_committed: if c.conf_eager { s.conf_index } else { s.conf_committed },   // [S9 §4f] the parent is known committed
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()

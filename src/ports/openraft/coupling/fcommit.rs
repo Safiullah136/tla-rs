@@ -93,6 +93,7 @@ impl Engine {
         &&& e1.state.gs == pre.state.gs
         &&& !p_gt(lc, pre.state.io_state.apply_progress.accepted) ==> e1.state.membership_state == pre.state.membership_state
         &&& crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, e1.state.membership_state)   // [O8-3] a commit keeps the effective membership
+        &&& crate::ports::openraft::coupling::member::mem_commit_ok(pre.state.membership_state, e1.state.membership_state, e1.state.io_state.apply_progress.accepted)   // [S9 §4f] a committed membership becoming the effective one: the commit reached it
         &&& e1.config == pre.config && e1.leader == pre.leader && e1.candidate == pre.candidate && e1.pre_candidate == pre.pre_candidate
         &&& e1.output == pre.output
     }
@@ -254,7 +255,8 @@ impl Engine {
         let ghost ct = enc(u, l.leader_id.term, l.leader_id.node_id);
         let ghost it = enc(u, cv.term, cv.node_id);
         let ghost m = LRaftMessage::CommitInfo { term: it, commit: n, commit_term: ct };
-        let ghost sets = seq![(LogField::CommitIndex, LogValue::VInt(n))];
+        let ghost cc1 = e1.state.com_index();   // [S9 §4f] the known-committed entry after the commit
+        let ghost sets = seq![(LogField::CommitIndex, LogValue::VInt(n)), (LogField::ConfCommitted, LogValue::VInt(cc1))];
         let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
         let ghost label = ActionLabel::LearnCommit { info_term: it, commit: n, commit_term: ct };
         proof {
@@ -262,11 +264,23 @@ impl Engine {
                 assert(e1.state.io_state.apply_progress.accepted != st0.io_state.apply_progress.accepted);
                 crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 0);
                 crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 1);
-                assert(sets.take(1) =~= sets);
+                crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 2);
+                assert(sets.take(2) =~= sets);
                 lemma_apply_sets_empty(s);
-                assert(apply_sets(s, sets) == (LState { commit_index: n, ..s }));
+                assert(apply_sets(s, sets) == (LState { commit_index: n, conf_committed: cc1, ..s }));
                 assert(send_msgs(no_sends) =~= Seq::<LRaftMessage>::empty());
                 assert(cst.conf_eager);   // [O8-3c] a leader may learn past a configuration entry (S10 at commit only)
+                // [S9 §4f] the known-committed entry stays, or becomes the active one when the commit reaches it
+                assert(crate::protocol::RaftOR::raft::conf_committed_step_ok(cst, apply_sets(s, sets), s.conf_committed)) by {
+                    if e1.state.membership_state.committed == st0.membership_state.committed {
+                    } else {
+                        assert(e1.state.membership_state.committed == st0.membership_state.effective);
+                        assert(cc1 == st0.eff_index());
+                        if let Some(e) = crate::ports::openraft::coupling::member::eff_of(st0.membership_state).log_id {
+                            assert(n >= e.index);
+                        }
+                    }
+                }
                 assert(LLearnCommit(s, apply_sets(s, sets), cst, it, n, ct, send_msgs(no_sends)));
                 assert(segment_ok(s, cst, Entry::Recv(rank(u, cv.node_id), m), sets, no_sends, label));
             }
@@ -274,7 +288,7 @@ impl Engine {
         self.state.record_segment_if(Ghost(moved), Ghost(Entry::Recv(rank(u, cv.node_id), m)), Ghost(sets), Ghost(no_sends), Ghost(label));
         let ghost e2 = *self;
         proof {
-            if moved { assert(replay(e2.state.glog()) == (LState { commit_index: n, ..s })); }
+            if moved { assert(replay(e2.state.glog()) == (LState { commit_index: n, conf_committed: cc1, ..s })); }
             Engine::lemma_learn_post(pre, e1, e2, v, c);
         }
         if self.leader.is_some() {
@@ -304,7 +318,7 @@ impl Engine {
             fully_closed(e2.state.glog()),
             pre.state.glog().is_prefix_of(e2.state.glog()),
             replay(e2.state.glog()) == (if e1.state.commit_view() > pre.state.commit_view() {
-                LState { commit_index: e1.state.commit_view(), ..replay(pre.state.glog()) } } else { replay(pre.state.glog()) }),
+                LState { commit_index: e1.state.commit_view(), conf_committed: e1.state.com_index(), ..replay(pre.state.glog()) } } else { replay(pre.state.glog()) }),
         ensures
             e2.wf(),
             e2.inv_g0(),

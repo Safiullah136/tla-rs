@@ -176,28 +176,31 @@ impl RaftState {
     }
 
     /// [O4-3] The leader commits up to `n`, if `cond`: `LAdvanceCommitIndex` (the caller shows the guard).
-    pub fn ghost_advance_commit(&mut self, Ghost(cond): Ghost<bool>, Ghost(n): Ghost<int>)
+    pub fn ghost_advance_commit(&mut self, Ghost(cond): Ghost<bool>, Ghost(n): Ghost<int>, Ghost(cc): Ghost<int>)
         requires
             old(self).log_ok(),
             fully_closed(old(self).glog()),
-            cond ==> LAdvanceCommitIndex(replay(old(self).glog()), LState { commit_index: n, ..replay(old(self).glog()) }, old(self).gc(), n, Seq::<LRaftMessage>::empty()),
+            cond ==> LAdvanceCommitIndex(replay(old(self).glog()), LState { commit_index: n, conf_committed: cc, ..replay(old(self).glog()) }, old(self).gc(), n, Seq::<LRaftMessage>::empty()),
         ensures
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
-            replay(self.glog()) == if cond { LState { commit_index: n, ..replay(old(self).glog()) } } else { replay(old(self).glog()) },
+            replay(self.glog()) == if cond { LState { commit_index: n, conf_committed: cc, ..replay(old(self).glog()) } } else { replay(old(self).glog()) },
             *self == (RaftState { gs: GhostState { log: self.gs.log, ..old(self).gs }, ..*old(self) }),
     {
         let ghost s = replay(self.glog());
         let ghost c = self.gc();
-        let ghost sets = seq![(LogField::CommitIndex, LogValue::VInt(n))];
+        let ghost sets = seq![(LogField::CommitIndex, LogValue::VInt(n)), (LogField::ConfCommitted, LogValue::VInt(cc))];   // [S9 §4f]
         let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
         let ghost label = ActionLabel::AdvanceCommitIndex { new_commit_index: n };
         proof {
             if cond {
-                assert(sets.drop_last() =~= Seq::<(LogField, LogValue)>::empty());
+                crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 0);
+                crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 1);
+                crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 2);
+                assert(sets.take(2) =~= sets);
                 lemma_apply_sets_empty(s);
-                assert(apply_sets(s, sets) == LState { commit_index: n, ..s });
+                assert(apply_sets(s, sets) == LState { commit_index: n, conf_committed: cc, ..s });
                 assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
             }
         }
@@ -242,7 +245,7 @@ impl Engine {
     /// the local committed id, is a commit the spec allows (`LAdvanceCommitIndex`): above the commit index, within the
     /// log at the current term, and replicated on a majority (the voters at or above it: this node up to its durable
     /// prefix, the others up to their `match_index`).
-    pub(crate) proof fn lemma_commit_guard(&self, g: LogIdOf)
+    pub(crate) proof fn lemma_commit_guard(&self, g: LogIdOf, cc: int)
         requires
             self.inv(),
             self.leader is Some,
@@ -252,8 +255,10 @@ impl Engine {
                 Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&g, &l) == Some(core::cmp::Ordering::Greater),
                 None => true,
             },
+            // [S9 §4f] the known-committed entry stays, or becomes the active one when the commit reaches it
+            cc == self.state.com_index() || (g.index as int >= self.state.eff_index() && cc == self.state.eff_index()),
         ensures
-            LAdvanceCommitIndex(replay(self.state.glog()), LState { commit_index: g.index as int, ..replay(self.state.glog()) },
+            LAdvanceCommitIndex(replay(self.state.glog()), LState { commit_index: g.index as int, conf_committed: cc, ..replay(self.state.glog()) },
                 self.state.gc(), g.index as int, Seq::<LRaftMessage>::empty()),
     {
         reveal(Engine::wf); reveal(Engine::leader_wf);
@@ -474,7 +479,8 @@ impl Engine {
             fully_closed(e1.state.glog()),
             e0.state.glog().is_prefix_of(e1.state.glog()),
             replay(e1.state.glog()) == (LState { sent_len: e1.state.gs.sent_g@,
-                commit_index: if adv { g.index as int } else { replay(e0.state.glog()).commit_index }, ..replay(e0.state.glog()) }),
+                commit_index: if adv { g.index as int } else { replay(e0.state.glog()).commit_index },
+                conf_committed: e1.state.com_index(), ..replay(e0.state.glog()) }),   // [S9 §4f]
             crate::ports::openraft::coupling::sends::sends_ok(e1.state.glog(), e1.state.gc()),
             crate::ports::openraft::coupling::member::mem_frame(e0.state.membership_state, e1.state.membership_state),   // [O8-3]
         ensures

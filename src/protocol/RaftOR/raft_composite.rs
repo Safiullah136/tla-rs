@@ -52,6 +52,7 @@ verus! {
         &&& s_.config == s.config
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
+        &&& s_.conf_committed == s.conf_committed   // [S9 §4f]
         &&& s_.accepted == s.accepted
         &&& s_.durable_len == s.durable_len   // [S8]
         &&& s_.sent_len == sent_after(s, prev_log_index + ae_entry_count(has_entry))
@@ -104,6 +105,7 @@ verus! {
         &&& s_.config == ae_conf_after(c, s, s.log.len() as int, ae_term, ae_change, ae_has_entry).0
         &&& s_.outgoing == ae_conf_after(c, s, s.log.len() as int, ae_term, ae_change, ae_has_entry).1
         &&& s_.conf_index == ae_conf_after(c, s, s.log.len() as int, ae_term, ae_change, ae_has_entry).2
+        &&& conf_committed_step_ok(c, s_, ae_conf_committed_after(c, s, s.log.len() as int, ae_term, ae_change, ae_has_entry))   // [S9 §4f]
         // [S6] the accepted prefix: the entry's position (max with the current
         // one), or, for a heartbeat, the current one (reset by a step-down)
         &&& s_.accepted == (if ae_has_entry { ae_accepted_after(s, ae_term, s.log.len() as int + 1) } else { accepted_after_step_down(s, ae_term) })
@@ -151,6 +153,7 @@ verus! {
         &&& s_.config == s.config
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
+        &&& s_.conf_committed == s.conf_committed   // [S9 §4f]
         &&& s_.accepted == s.accepted
         &&& s_.durable_len == s.durable_len   // [S8]
         &&& s_.sent_len == s.sent_len
@@ -272,6 +275,7 @@ verus! {
         &&& s_.config == s.config
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
+        &&& s_.conf_committed == s.conf_committed   // [S9 §4f]
         &&& s_.accepted == s.log.len() as int   // [S6]
         &&& s_.durable_len == s.durable_len   // [S8]
         &&& s_.sent_len == 0int

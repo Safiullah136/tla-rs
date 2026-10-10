@@ -35,6 +35,7 @@ verus! {
             &&& conf_committed_log(s.log, s.commit_index)
             &&& conf_lag_log(s.log, s.conf_index)
             &&& !loaded(s) && s.config == Set::<int>::empty() && s.conf_index == 0
+            &&& s.conf_committed == 0   // [S9 §4f]
             &&& conf_entries_in_universe(s.log, ds.num_servers)
         } by {
             assert(LInit(ds.server_states[i], ds.server_constants[i]));

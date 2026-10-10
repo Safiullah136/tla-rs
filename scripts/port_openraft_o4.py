@@ -75,6 +75,10 @@ O4 = {
          "            self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(*committed, old(self).io_state.apply_progress.accepted) { *committed } else { old(self).io_state.apply_progress.accepted }),\n"
          "            self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.io_state.log_progress == old(self).io_state.log_progress,\n"
          "            self.io_state.cluster_committed == old(self).io_state.cluster_committed, self.progress_id_gen == old(self).progress_id_gen,\n", L_Q),
+        ("        if committed.as_ref() > self.local_committed() {\n            // Safe unwrap(): committed > self.committed(), implies it cannot be None\n            self.io_state.apply_progress.accept(committed.clone().unwrap_glue());\n            self.membership_state.commit(committed);\n",
+         "        let ghost ms0 = self.membership_state;   // [S9 §4f]\n"
+         "        if committed.as_ref() > self.local_committed() {\n            // Safe unwrap(): committed > self.committed(), implies it cannot be None\n            self.io_state.apply_progress.accept(committed.clone().unwrap_glue());\n            self.membership_state.commit(committed);\n"
+         "            proof { if self.membership_state.committed != ms0.committed && (*ms0.effective).log_id is Some { crate::ports::openraft::shims::verus_glue::lemma_opt_index_ge(*committed, (*ms0.effective).log_id); } }   // [S9 §4f] the commit reached the effective entry\n", L_Q),
         ("    fn ref_log_id(&self, index: u64) -> Option<RefLogIdOf<'_>> {\n        self.log_ids.ref_at(index)\n    }\n",
          "    open spec fn ref_view(&self, index: u64) -> Option<LogIdOf> { self.log_ids.at_view(index as int) }   // [O4-4]\n"
          "    open spec fn reader_ok(&self) -> bool { self.log_ids.wf() && self.log_ids.last_index_view() < u64::MAX }\n\n"
@@ -889,12 +893,20 @@ O4 = {
          "        // [O4-3] (ghost) the commit: LAdvanceCommitIndex, then the streams' messages again (§2.7)\n"
          "        let ghost adv = crate::ports::openraft::coupling::quorum::p_gt(granted, e0.state.io_state.apply_progress.accepted);\n"
          "        proof {\n"
-         "            if adv { e0.lemma_commit_guard(granted.unwrap()); assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(e0.state.glog())); }\n"
+         "            if adv {   // [S9 §4f] the known-committed entry after the commit: kept, or the active one the commit reached\n"
+         "                assert(state.com_index() == e0.state.com_index() || (granted.unwrap().index as int >= e0.state.eff_index() && state.com_index() == e0.state.eff_index())) by {\n"
+         "                    if state.membership_state.committed != e0.state.membership_state.committed {\n"
+         "                        assert(state.membership_state.committed == e0.state.membership_state.effective);\n"
+         "                        if let Some(e) = crate::ports::openraft::coupling::member::eff_of(e0.state.membership_state).log_id { assert(granted.unwrap().index >= e.index); }\n"
+         "                    }\n"
+         "                }\n"
+         "                e0.lemma_commit_guard(granted.unwrap(), state.com_index()); assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(e0.state.glog()));\n"
+         "            }\n"
          "            crate::ports::openraft::coupling::rank::lemma_rank_bounds(state.universe(), config.id);\n"
          "            assert(state.wf()) by { reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }\n"
          "        }\n"
          "        let ghost st_mid = *state;\n"
-         "        state.ghost_advance_commit(Ghost(adv), Ghost(if adv { granted.unwrap().index as int } else { 0 }));\n"
+         "        state.ghost_advance_commit(Ghost(adv), Ghost(if adv { granted.unwrap().index as int } else { 0 }), Ghost(state.com_index()));\n"
          "        state.ghost_send_all();\n"
          "        let ghost o1 = *output;\n", L_REC),
         ("                committed: state.cluster_committed().cloned(),\n            });\n        }\n    }\n",
@@ -1247,6 +1259,11 @@ EFF_SKIP = {"append_entries", "do_append_entries", "truncate_logs", "append_memb
             "install_full_snapshot", "ensure_log_consecutive", "initialize", "handle_append_entries",
             "handle_install_full_snapshot"}
 MF = "crate::ports::openraft::coupling::member::mem_frame"
+# [S9 §4f] the commit chain: the committed membership may become the effective one (`MembershipState::commit`), and
+# then the new commit index reaches the effective entry; every other function keeps the membership state exactly
+MEM_COMMIT = {"update_local_committed", "update_committed", "try_commit_quorum_accepted", "update_matching", "update_progress",
+              "update_local_progress"}
+MCO = "crate::ports::openraft::coupling::member::mem_commit_ok"
 
 FN_HEAD = re.compile(r"^(\s*)(pub(\([^)]*\))?\s+)?(const\s+)?fn\s+(\w+)")
 IMPL_HEAD = re.compile(r"^impl\b(.*)$")
@@ -1316,18 +1333,30 @@ def gs_frames(out, key, counts):
                 frames.append(f"{v}.snapshot_meta == old({v}).snapshot_meta, {v}.purge_upto == old({v}).purge_upto")
             if memf:
                 frames.append(f"{MF}(old({v}).membership_state, {v}.membership_state)")
+                if fm.group(5) in MEM_COMMIT:
+                    frames.append(f"{MCO}(old({v}).membership_state, {v}.membership_state, {v}.io_state.apply_progress.accepted)")
+                else:
+                    frames.append(f"{v}.membership_state == old({v}).membership_state")
         elif "&mut self" in params and impl == "RaftState":
             frames.append("self.gs == old(self).gs")
             if snap:
                 frames.append("self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto")
             if memf:
                 frames.append(f"{MF}(old(self).membership_state, self.membership_state)")
+                if fm.group(5) in MEM_COMMIT:
+                    frames.append(f"{MCO}(old(self).membership_state, self.membership_state, self.io_state.apply_progress.accepted)")
+                else:
+                    frames.append("self.membership_state == old(self).membership_state")
         elif "&mut self" in params and impl == "Engine":
             frames.append("self.state.gs == old(self).state.gs")
             if snap:
                 frames.append("self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto")
             if memf:
                 frames.append(f"{MF}(old(self).state.membership_state, self.state.membership_state)")
+                if fm.group(5) in MEM_COMMIT:
+                    frames.append(f"{MCO}(old(self).state.membership_state, self.state.membership_state, self.state.io_state.apply_progress.accepted)")
+                else:
+                    frames.append("self.state.membership_state == old(self).state.membership_state")
             frames.append(f"{CP}view::out_frame(old(self).output, self.output)")
         om = re.search(r"\b(\w+): &mut EngineOutput\b", params)
         if om:

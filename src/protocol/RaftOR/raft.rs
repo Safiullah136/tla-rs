@@ -53,6 +53,7 @@ verus! {
         &&& s.config == Set::<int>::empty()   // [A9] no configuration loaded yet (LLoadConfig)
         &&& s.outgoing == Set::<int>::empty()   // [A9-2] stable
         &&& s.conf_index == 0int
+        &&& s.conf_committed == 0int   // [S9 §4f]
         &&& s.accepted == 0int   // [S6] nothing accepted yet
         &&& s.durable_len == 0int   // [S8] an empty log is durable
         &&& s.sent_len == 0int
@@ -96,6 +97,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            conf_committed: s.conf_committed,
             accepted: 0int,   // [S6] a new term: nothing accepted from its leader yet
             durable_len: s.durable_len,
             sent_len: 0int,   // [S8]
@@ -137,6 +139,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            conf_committed: s.conf_committed,
             accepted: accepted_after_step_down(s, candidate_term),   // [S6]
             durable_len: s.durable_len,
             sent_len: 0int,   // [S8]
@@ -198,6 +201,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            conf_committed: s.conf_committed,
             accepted: s.accepted,
             durable_len: s.durable_len,
             sent_len: s.sent_len,
@@ -226,6 +230,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            conf_committed: s.conf_committed,
             accepted: s.log.len() as int,   // [S6] a leader's own log is its accepted prefix
             durable_len: s.durable_len,   // [S8] a candidate's log is durable (LTimeout)
             sent_len: 0int,
@@ -282,6 +287,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            conf_committed: s.conf_committed,
             accepted: 0int,   // [S6]
             durable_len: s.durable_len,
             sent_len: 0int,   // [S8]
@@ -343,7 +349,8 @@ verus! {
         &&& commit > s.commit_index
         &&& commit <= s.log.len()
         &&& s.log[commit - 1].term == commit_term
-        &&& s_ == (LState { commit_index: commit, ..s })
+        &&& s_ == (LState { commit_index: commit, conf_committed: s_.conf_committed, ..s })
+        &&& conf_committed_step_ok(c, s_, s.conf_committed)   // [S9 §4f] the commit may reach the active entry
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -459,7 +466,11 @@ verus! {
             ||| s_ == (LState { durable_len: durable_covering(s, s.commit_index), ..s })
             ||| (s.commit_index <= index <= s.log.len() && s.log[index - 1].term == snap_term
                     && s_ == (LState { commit_index: index, accepted: install_accepted_after(s, index),
-                                       durable_len: durable_covering(s, index), ..s }))
+                                       durable_len: durable_covering(s, index),
+                                       conf_committed: s_.conf_committed, ..s })
+                    // [S9 §4f] the snapshot's membership, the content's last configuration entry, may become the
+                    // known-committed one (openraft's `install_membership_snapshot`: by a greater log id)
+                    && (s_.conf_committed == s.conf_committed || (c.conf_eager && s_.conf_committed == last_conf_index(prefix))))
             ||| (s.commit_index <= index && !(index <= s.log.len() && s.log[index - 1].term == snap_term)
                     && s_ == (LState {
                         log: prefix,
@@ -467,6 +478,7 @@ verus! {
                         config: prefix_config(c, prefix).0,
                         outgoing: prefix_config(c, prefix).1,
                         conf_index: last_conf_index(prefix),
+                        conf_committed: if c.conf_eager { last_conf_index(prefix) } else { s.conf_committed },   // [S9 §4f]
                         accepted: install_accepted_after(s, index),   // [S6]
                         durable_len: index,   // [S8] installed, and durable when the reply is sent
                         ..s
@@ -507,6 +519,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            conf_committed: s.conf_committed,
             accepted: s.log.len() as int + 1,   // [S6] the leader accepts its own entry
             durable_len: s.durable_len,   // [S8] not yet durable (LFlush)
             sent_len: s.sent_len,
@@ -602,6 +615,7 @@ verus! {
         &&& s_.config == s.config
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
+        &&& s_.conf_committed == s.conf_committed   // [S9 §4f]
         &&& s_.accepted == s.accepted   // [S6]
         &&& s_.durable_len == s.durable_len   // [S8]
         &&& s_.sent_len == s.sent_len
@@ -663,10 +677,12 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            conf_committed: s_.conf_committed,   // [S9 §4f] below
             accepted: s.accepted,
             durable_len: s.durable_len,
             sent_len: s.sent_len,
         })
+        &&& conf_committed_step_ok(c, s_, s.conf_committed)   // [S9 §4f] the commit may reach the active entry
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -719,8 +735,13 @@ verus! {
             config: ae_conf_after(c, s, ae_prev_index, ae_entry_term, ae_change, ae_has_entry).0,
             outgoing: ae_conf_after(c, s, ae_prev_index, ae_entry_term, ae_change, ae_has_entry).1,
             conf_index: ae_conf_after(c, s, ae_prev_index, ae_entry_term, ae_change, ae_has_entry).2,
+            conf_committed: s_.conf_committed,   // [S9 §4f] below
             ..s
         })
+        // [S9 §4f, RaftOR] a placed configuration entry makes the active one the known-committed one (openraft's
+        // `append`); a cut keeps it (the committed entry is never cut); the commit reaching the active entry may
+        // make that one known committed (openraft's `commit`)
+        &&& conf_committed_step_ok(c, s_, ae_conf_committed_after(c, s, ae_prev_index, ae_entry_term, ae_change, ae_has_entry))
         // [S6, RaftOR] the commit index moves within [the payload's reach, the
         // accepted prefix's reach] under the leader's commit; [S6', RaftOR] the
         // payload's reach binds only a configuration entry (membership safety
@@ -764,12 +785,14 @@ verus! {
             voted_for: s_mid.voted_for,
             votes_granted: s_mid.votes_granted,
             commit_index: s_.commit_index,   // [S6] within follower_commit_ok below
+            conf_committed: s_.conf_committed,   // [S9 §4f] below
             accepted: accepted_after_step_down(s, ae_term),   // [S6]
             sent_len: 0int,   // [S8]
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
         })
+        &&& conf_committed_step_ok(c, s_, s.conf_committed)   // [S9 §4f]
         // [S6, RaftOR] the commit index moves at most to the accepted prefix's
         // reach under the leader's commit (a heartbeat proves no position itself)
         &&& follower_commit_ok(s, s_.commit_index, ae_leader_commit, 0int, accepted_after_step_down(s, ae_term))
@@ -852,6 +875,7 @@ verus! {
                 config: conf_after_cut(c, s, s_.log.len() as int).0,   // [S9, RaftOR] a cut below the active entry reverts it
                 outgoing: conf_after_cut(c, s, s_.log.len() as int).1,
                 conf_index: conf_after_cut(c, s, s_.log.len() as int).2,
+                conf_committed: conf_committed_after_cut(c, s, s_.log.len() as int),   // [S9 §4f]
                 ..s })
         // [S3, RaftOR] the refusal may echo the request's read context when the
         // refusing node is at the request's term (openraft's heartbeat worker
@@ -1164,6 +1188,9 @@ verus! {
             config: if resume { conf_after_cut(c, s, s.durable_len).0 } else { prefix_config(c, dlog.take(restart_conf_index(c, dlog, new_commit))).0 },
             outgoing: if resume { conf_after_cut(c, s, s.durable_len).1 } else { prefix_config(c, dlog.take(restart_conf_index(c, dlog, new_commit))).1 },
             conf_index: if resume { conf_after_cut(c, s, s.durable_len).2 } else { restart_conf_index(c, dlog, new_commit) },
+            // [S9 §4f] openraft rebuilds its known-committed membership from the last two configuration entries
+            // of the durable log (`get_membership`), at either role
+            conf_committed: if c.conf_eager { second_last_conf_index(dlog) } else { s.conf_committed },
             accepted: if resume { s.durable_len } else { 0int },
             durable_len: s.durable_len,
             sent_len: if resume { s.sent_len } else { 0int },
@@ -1288,6 +1315,44 @@ verus! {
             let k = last_conf_index(s.log.take(kept));
             (prefix_config(c, s.log.take(k)).0, prefix_config(c, s.log.take(k)).1, k)
         }
+    }
+
+    /// [S9 §4f, RaftOR] The known-committed configuration entry after the log is cut to `kept`
+    /// entries: kept when it survives (the committed entry is never cut: it is in every later
+    /// leader's log), else the initialization entry.
+    pub open spec fn conf_committed_after_cut(c: LConstants, s: LState, kept: int) -> int {
+        if !c.conf_eager || kept >= s.log.len() || s.conf_committed <= kept { s.conf_committed } else { 0int }
+    }
+
+    /// [S9 §4f, RaftOR] The known-committed entry after an accepted AppendEntries, before the
+    /// commit moves: a placed configuration entry makes the active entry of the kept prefix the
+    /// known-committed one (openraft's `MembershipState::append`); otherwise the cut rule.
+    pub open spec fn ae_conf_committed_after(
+        c: LConstants, s: LState, ae_prev_index: int, ae_entry_term: int, ae_change: LConfChange, ae_has_entry: bool,
+    ) -> int {
+        let kept = ae_kept(s, ae_prev_index, ae_entry_term, ae_has_entry);
+        let placed = ae_has_entry && (ae_prev_index == s.log.len()
+            || (ae_prev_index < s.log.len() && s.log[ae_prev_index].term != ae_entry_term));
+        if c.conf_eager && placed && !(ae_change is NoChange) {
+            conf_after_cut(c, s, kept).2
+        } else {
+            conf_committed_after_cut(c, s, kept)
+        }
+    }
+
+    /// [S9 §4f, RaftOR] After a step that may move the commit index: the known-committed entry is
+    /// `base`, or, once the commit index reaches the active entry, the active entry (openraft's
+    /// `MembershipState::commit`, called when the committed id reaches the effective one).
+    pub open spec fn conf_committed_step_ok(c: LConstants, s_: LState, base: int) -> bool {
+        ||| s_.conf_committed == base
+        ||| (c.conf_eager && s_.commit_index >= s_.conf_index && s_.conf_committed == s_.conf_index)
+    }
+
+    /// [S9 §4f, RaftOR] The second-to-last configuration entry of a log (0 when there is at most
+    /// one): what a restart reads as the known-committed one.
+    pub open spec fn second_last_conf_index(log: Seq<LLogEntry>) -> int {
+        let k = last_conf_index(log);
+        if k == 0 { 0int } else { last_conf_index(log.take(k - 1)) }
     }
 
     /// [S9, RaftOR] The active configuration entry after a follower's restart: the last

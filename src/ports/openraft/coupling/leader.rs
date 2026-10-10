@@ -175,7 +175,7 @@ impl Engine {
             post.leader.unwrap().progress.same_values(self.leader.unwrap().progress),   // [O4-3] the leader's progress is kept
             post.leader.unwrap().noop_log_id == self.leader.unwrap().noop_log_id,   // [O4-7]
             post.leader.unwrap().clock_progress == self.leader.unwrap().clock_progress,   // [O4-7] the read clock
-            crate::ports::openraft::coupling::member::mem_frame(self.state.membership_state, post.state.membership_state),   // [O8-3]
+            post.state.membership_state == self.state.membership_state,   // [O8-3]
         ensures
             post.inv(),
     {

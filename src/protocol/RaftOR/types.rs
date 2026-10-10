@@ -121,6 +121,12 @@ verus! {
         // must hold a majority of `config` and, when this is non-empty, of it too.
         pub outgoing: Set<int>,
         pub conf_index: int,
+        // [S9 §4f, RaftOR] The configuration entry the node knows committed by the leader
+        // discipline (openraft's committed membership): the entry before the active one when
+        // the node holds or held both (a leader proposes a configuration only when the previous
+        // one is committed), or the active one once the commit index reaches it; 0 for the
+        // initialization entry. The parent-committed guard of `LProposeConfChange` reads it.
+        pub conf_committed: int,
         // [S6, RaftOR] The accepted prefix (openraft `log_progress.accepted`): the
         // length of the prefix this node has accepted from the leader of its
         // current term (0 when none; a leader's own log end). A follower commits

@@ -610,8 +610,22 @@ verus! {
     /// [S9, eager] The eager discipline's own invariants: entry legality (term logs, and a
     /// leader's own entries), the barriers, and a leader before its barrier only refining the
     /// configuration it was elected under.
+    /// [S9 §4f] The known-committed configuration entry of a server (openraft's committed
+    /// membership): at or below the active entry, a configuration entry of its log, and committed
+    /// by a term at or below the server's (`committed_in`). The proposal guard reads it in place of
+    /// the local commit index.
+    pub open spec fn conf_committed_srv_ok(ds: RaftDistributedState, s: LState) -> bool {
+        &&& 0 <= s.conf_committed <= s.conf_index
+        &&& s.conf_committed > 0 ==> is_conf_entry(s.log, s.conf_committed) && committed_in(ds, s.current_term, s.log, s.conf_committed)
+    }
+
+    pub open spec fn ConfCommittedOk(ds: RaftDistributedState) -> bool {
+        forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==> conf_committed_srv_ok(ds, ds.server_states[i])
+    }
+
     pub open spec fn EagerOk(ds: RaftDistributedState) -> bool {
         conf_eager_of(ds) ==> {
+            &&& ConfCommittedOk(ds)   // [S9 §4f]
             &&& (forall |t: int| #![trigger ds.term_barrier.dom().contains(t)] ds.term_barrier.dom().contains(t) ==>
                     ds.term_log.dom().contains(t))
             &&& (forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>

@@ -13,7 +13,7 @@ use crate::ports::openraft::coupling::leader::payload_value;
 use crate::ports::openraft::engine::{Engine, EngineOutput};
 use crate::ports::openraft::raft_state::RaftState;
 use crate::ports::openraft::coupling::gstate::GhostState;
-use crate::protocol::RaftOR::raft::{LRejectAppendEntries, durable_after_cut, LFollowerAppendEntries, ae_log_after, ae_accepted_after, ae_entry_count, prev_log_ok, truncate_ok, conf_after_cut, ae_conf_after, ae_kept, change_applies, config_after, outgoing_after};
+use crate::protocol::RaftOR::raft::{LRejectAppendEntries, durable_after_cut, LFollowerAppendEntries, ae_log_after, ae_accepted_after, ae_entry_count, prev_log_ok, truncate_ok, conf_after_cut, ae_conf_after, ae_kept, change_applies, config_after, outgoing_after, ae_conf_committed_after, conf_committed_after_cut, second_last_conf_index, last_conf_index};
 use crate::ports::openraft::raft::message::LogSegment;
 use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf};
 use crate::ports::openraft::entry::RaftEntry;
@@ -85,7 +85,7 @@ impl Engine {
             old(self).wf(),
             old(self).config.id == pre.config.id,
             old(self).state.gs == pre.state.gs,
-            crate::ports::openraft::coupling::member::mem_frame(pre.state.membership_state, old(self).state.membership_state),   // [O8-3]
+            old(self).state.membership_state == pre.state.membership_state,   // [O8-3]
             old(self).state.snapshot_meta == pre.state.snapshot_meta, old(self).state.purge_upto == pre.state.purge_upto,   // [O4-5]
             out_frame(pre.output, old(self).output),
             // `update_vote`'s outcome
@@ -171,6 +171,7 @@ impl Engine {
             assert(a.config == rp.config);
             assert(a.outgoing == rp.outgoing);
             assert(a.conf_index == rp.conf_index);
+            assert(a.conf_committed == rp.conf_committed);   // [S9 §4f]
             assert(a.accepted == rp.accepted);
             assert(a.durable_len == rp.durable_len);
             assert(a.sent_len == rp.sent_len);
@@ -217,7 +218,8 @@ pub open spec fn cut_sets(c: LConstants, s: LState, cut: Option<int>) -> Seq<(Lo
     match cut {
         Some(n) => seq![(LogField::RaftLog, LogValue::VLog(s.log.take(n))), (LogField::DurableLen, LogValue::VInt(durable_after_cut(s, n))),
             (LogField::Config, LogValue::VIntSet(conf_after_cut(c, s, n).0)), (LogField::Outgoing, LogValue::VIntSet(conf_after_cut(c, s, n).1)),
-            (LogField::ConfIndex, LogValue::VInt(conf_after_cut(c, s, n).2))],
+            (LogField::ConfIndex, LogValue::VInt(conf_after_cut(c, s, n).2)),
+            (LogField::ConfCommitted, LogValue::VInt(conf_committed_after_cut(c, s, n)))],   // [S9 §4f]
         None => Seq::<(LogField, LogValue)>::empty(),
     }
 }
@@ -225,7 +227,8 @@ pub open spec fn cut_sets(c: LConstants, s: LState, cut: Option<int>) -> Seq<(Lo
 pub open spec fn reject_post(c: LConstants, s: LState, cut: Option<int>) -> LState {
     match cut {
         Some(n) => LState { log: s.log.take(n), durable_len: durable_after_cut(s, n),
-            config: conf_after_cut(c, s, n).0, outgoing: conf_after_cut(c, s, n).1, conf_index: conf_after_cut(c, s, n).2, ..s },
+            config: conf_after_cut(c, s, n).0, outgoing: conf_after_cut(c, s, n).1, conf_index: conf_after_cut(c, s, n).2,
+            conf_committed: conf_committed_after_cut(c, s, n), ..s },   // [S9 §4f]
         None => s,
     }
 }
@@ -236,13 +239,14 @@ pub proof fn lemma_cut_sets(c: LConstants, s: LState, cut: Option<int>)
     lemma_apply_sets_empty(s);
     if let Some(n) = cut {
         let q = cut_sets(c, s, cut);
-        assert(q.take(5) =~= q);
+        assert(q.take(6) =~= q);
         crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 0);
         crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 1);
         crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 2);
         crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 3);
         crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 4);
         crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 5);
+        crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 6);
     }
 }
 
@@ -602,6 +606,11 @@ impl Engine {
             Engine::lemma_conflict_ids(mid, v, seg, e, post);
             if cut is Some { RaftState::lemma_cut_mem(mid.state, post.state, s, pi - 1); }   // [O8-3d] the configuration the cut leaves
             else { RaftState::lemma_mem_keep(mid.state, post.state); }
+            // [S9 §4f] the cut keeps the known-committed entry: the committed membership entry lies below the prev
+            assert(post.state.com_index() == mid.state.com_index());
+            assert(reject_post(c, s, cut).conf_committed == mid.state.com_index()) by {
+                if let Some(n) = cut { assert(mid.state.com_index() <= n); }
+            }
             assert(post.alpha() == replay(post.state.glog()));
             assert(post.state.commit_in());
             Engine::lemma_conflict_acc(mid, post.state, v, seg);
@@ -780,7 +789,9 @@ pub open spec fn fae_post(c: LConstants, s: LState, m: LRaftMessage) -> LState {
     LState {
         log: lg, accepted: ae_accepted_after(s, m->AppendEntries_term, prev + ae_entry_count(h)), durable_len: lg.len() as int, sent_len: 0int,
         pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(),
-        config: cf.0, outgoing: cf.1, conf_index: cf.2, ..s
+        config: cf.0, outgoing: cf.1, conf_index: cf.2,
+        conf_committed: ae_conf_committed_after(c, s, prev, m->AppendEntries_entry_term, m->AppendEntries_entry_change, h),   // [S9 §4f]
+        ..s
     }
 }
 
@@ -796,6 +807,7 @@ pub open spec fn fae_sets(c: LConstants, s: LState, m: LRaftMessage) -> Seq<(Log
         (LogField::Config, LogValue::VIntSet(t.config)),   // [O8-3d]
         (LogField::Outgoing, LogValue::VIntSet(t.outgoing)),
         (LogField::ConfIndex, LogValue::VInt(t.conf_index)),
+        (LogField::ConfCommitted, LogValue::VInt(t.conf_committed)),   // [S9 §4f]
     ]
 }
 
@@ -846,7 +858,7 @@ pub proof fn lemma_fae_seg(l: Seq<Entry>, c: LConstants, src: int, m: LRaftMessa
     let sets = fae_sets(c, s, m);
     let sends = seq![(src, fae_resp(c, m))];
     let label = fae_label(m);
-    assert(sets.take(9) =~= sets);
+    assert(sets.take(10) =~= sets);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 0);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 1);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 2);
@@ -857,6 +869,7 @@ pub proof fn lemma_fae_seg(l: Seq<Entry>, c: LConstants, src: int, m: LRaftMessa
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 7);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 8);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 9);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, sets, 10);
     lemma_apply_sets_empty(s);
     crate::ports::openraft::coupling::vote::lemma_send_one((src, fae_resp(c, m)));
     assert(apply_sets(s, sets) == fae_post(c, s, m));
@@ -998,6 +1011,75 @@ pub proof fn lemma_comps_conf_log(c: LConstants, s0: LState, u: Set<u64>, es: Se
     }
 }
 
+/// [S9 §4f] The known-committed configuration entry after the components up to `t`: the base state's until the
+/// conflict; there the cut's (`conf_committed_after_cut`); then a placed configuration entry makes the previously
+/// active one known committed.
+pub open spec fn comps_cc(c: LConstants, s0: LState, u: Set<u64>, es: Seq<EntryT>, sc: int, t: int) -> int
+    decreases t,
+{
+    if t <= sc || t <= 0 { s0.conf_committed } else {
+        let prev_cc = if t - 1 == sc { conf_committed_after_cut(c, s0, es[sc].log_id.index - 1) } else { comps_cc(c, s0, u, es, sc, t - 1) };
+        let prev_cf = if t - 1 == sc { conf_after_cut(c, s0, es[sc].log_id.index - 1) } else { comps_conf(c, s0, u, es, sc, t - 1) };
+        let ch = crate::ports::openraft::coupling::member::pay_change(u, es[t - 1].payload);
+        if ch is NoChange { prev_cc } else { prev_cf.2 }
+    }
+}
+
+/// [S9 §4f] The known-committed entry after the components: unchanged by the cut (the committed entry is never
+/// cut) when no configuration entry is placed; else the second-to-last configuration entry of the log (the one
+/// before the last placed).
+pub proof fn lemma_comps_cc_log(c: LConstants, s0: LState, u: Set<u64>, es: Seq<EntryT>, sc: int, t: int)
+    requires
+        c.conf_eager,
+        0 <= sc < t <= es.len(),
+        es[sc].log_id.index >= 1, es[sc].log_id.index - 1 <= s0.log.len(),
+        forall|i: int| #![trigger es[i]] sc <= i < es.len() ==> es[i].log_id.index as int == es[sc].log_id.index as int + (i - sc),
+        conf_after_cut(c, s0, es[sc].log_id.index - 1) == crate::ports::openraft::coupling::member::log_conf(c, s0.log.take(es[sc].log_id.index - 1)),
+    ensures comps_cc(c, s0, u, es, sc, t) == (
+        if exists|j: int| #![trigger es[j]] sc <= j < t && es[j].payload is Membership { second_last_conf_index(log_upto(s0.log, u, es, sc, t)) }
+        else { conf_committed_after_cut(c, s0, es[sc].log_id.index - 1) }),
+    decreases t,
+{
+    let base = s0.log;
+    let n = es[sc].log_id.index - 1;
+    let f = |x: EntryT| ent_view(u, x);
+    let e = ent_view(u, es[t - 1]);
+    let placed = es[t - 1].payload is Membership;
+    assert(e.change is NoChange <==> !placed);
+    if t - 1 == sc {
+        assert(es.subrange(sc, t).map_values(f) =~= seq![e]);
+        assert(log_upto(base, u, es, sc, t) =~= base.take(n).push(e));
+        crate::ports::openraft::coupling::member::lemma_second_last_push(base.take(n), e);
+        if placed {
+            assert(comps_cc(c, s0, u, es, sc, t) == conf_after_cut(c, s0, n).2);
+            assert(exists|j: int| #![trigger es[j]] sc <= j < t && es[j].payload is Membership) by { assert(es[sc].payload is Membership); }
+        } else {
+            assert(!exists|j: int| #![trigger es[j]] sc <= j < t && es[j].payload is Membership) by {
+                assert forall|j: int| #![trigger es[j]] sc <= j < t implies !(es[j].payload is Membership) by { assert(j == sc); }
+            }
+        }
+    } else {
+        lemma_comps_cc_log(c, s0, u, es, sc, t - 1);
+        lemma_comps_conf_log(c, s0, u, es, sc, t - 1);
+        let lp = log_upto(base, u, es, sc, t - 1);
+        assert(es.subrange(sc, t).map_values(f) =~= es.subrange(sc, t - 1).map_values(f).push(e));
+        assert(log_upto(base, u, es, sc, t) =~= lp.push(e));
+        crate::ports::openraft::coupling::member::lemma_second_last_push(lp, e);
+        if placed {
+            assert(comps_cc(c, s0, u, es, sc, t) == comps_conf(c, s0, u, es, sc, t - 1).2);
+            assert(comps_conf(c, s0, u, es, sc, t - 1).2 == last_conf_index(lp));
+            assert(exists|j: int| #![trigger es[j]] sc <= j < t && es[j].payload is Membership) by { assert(es[t - 1].payload is Membership); }
+        } else {
+            assert((exists|j: int| #![trigger es[j]] sc <= j < t && es[j].payload is Membership) <==> (exists|j: int| #![trigger es[j]] sc <= j < t - 1 && es[j].payload is Membership)) by {
+                if exists|j: int| #![trigger es[j]] sc <= j < t && es[j].payload is Membership {
+                    let j = choose|j: int| #![trigger es[j]] sc <= j < t && es[j].payload is Membership;
+                    assert(j < t - 1);
+                }
+            }
+        }
+    }
+}
+
 /// [O4-4] The state after the components up to `t`.
 pub open spec fn comps_post(c: LConstants, s0: LState, u: Set<u64>, es: Seq<EntryT>, sc: int, t0: int, t: int) -> LState {
     if t <= t0 { s0 } else {
@@ -1008,7 +1090,9 @@ pub open spec fn comps_post(c: LConstants, s0: LState, u: Set<u64>, es: Seq<Entr
             accepted: if (es[t - 1].log_id.index as int) >= s0.accepted { es[t - 1].log_id.index as int } else { s0.accepted },
             durable_len: lg.len() as int, sent_len: 0int,
             pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(),
-            config: cf.0, outgoing: cf.1, conf_index: cf.2, ..s0
+            config: cf.0, outgoing: cf.1, conf_index: cf.2,
+            conf_committed: comps_cc(c, s0, u, es, sc, t),   // [S9 §4f]
+            ..s0
         }
     }
 }
@@ -1109,6 +1193,30 @@ pub proof fn lemma_comps_step(lp: Seq<Entry>, c: LConstants, src: int, u: Set<u6
                 assert(change_applies(base_cf.0, base_cf.1, ch));
                 assert(config_after(base_cf.0, base_cf.1, ch) == ch->SetConfig_incoming);
                 assert(outgoing_after(base_cf.0, base_cf.1, ch) == ch->SetConfig_outgoing);
+            }
+        }
+    }
+    // [S9 §4f] the known-committed entry: the cut's at the conflict, then the previously active one at a placed entry
+    assert(ae_conf_committed_after(c, sp, idx - 1, m->AppendEntries_entry_term, ch, true) == comps_cc(c, s0, u, es, sc, t)) by {
+        let kept = ae_kept(sp, idx - 1, m->AppendEntries_entry_term, true);
+        if i < sc {
+            assert(kept == lg.len());
+            assert(conf_committed_after_cut(c, sp, kept) == sp.conf_committed);
+            assert(sp.conf_committed == s0.conf_committed);
+        } else if i == sc {
+            assert(kept == idx - 1);
+            assert(sp.conf_committed == s0.conf_committed && sp.log == s0.log);
+            if ch is NoChange {
+                assert(conf_committed_after_cut(c, sp, kept) == conf_committed_after_cut(c, s0, idx - 1));
+            } else {
+                assert(conf_after_cut(c, sp, kept) == conf_after_cut(c, s0, idx - 1));
+            }
+        } else {
+            assert(kept == idx - 1 && kept == lg.len());
+            if ch is NoChange {
+                assert(conf_committed_after_cut(c, sp, kept) == sp.conf_committed);
+            } else {
+                assert(conf_after_cut(c, sp, kept) == (sp.config, sp.outgoing, sp.conf_index));
             }
         }
     }
@@ -1925,6 +2033,274 @@ impl Engine {
         }
     }
 
+    /// [S9 §4f] The spec's known-committed entry after the accept: unchanged when no configuration entry is placed in
+    /// the view, else the second-to-last configuration entry of the new log.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_acc_cc_spec(mid: Engine, v: VoteOf, seg: LogSegment)
+        requires acc_req(mid, v, seg),
+            // B row 25: a conflicting entry lies above the committed membership entry
+            first_conflict(mid.state, seg.entries@, 0) < seg.entries.len() ==> seg.entries@[first_conflict(mid.state, seg.entries@, 0)].log_id.index as int >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*mid.state.membership_state.committed).log_id),
+        ensures ({
+            let st = mid.state;
+            let es = seg.entries@;
+            let k = es.len() as int;
+            let sc = acc_sc(st, seg);
+            let s0 = replay(st.glog());
+            let pp = acc_post(st.gc(), s0, st.universe(), v, seg, sc, acc_t0(seg));
+            let placed = exists|j: int| #![trigger es[j]] sc <= j < k && es[j].payload is Membership;
+            &&& s0.conf_committed == st.com_index()
+            &&& first_conflict(st, es, 0) == k ==> pp.conf_committed == st.com_index()
+            &&& first_conflict(st, es, 0) < k ==> pp.conf_committed == (if placed { second_last_conf_index(acc_glog(mid, v, seg)) } else { st.com_index() })
+        }),
+    {
+        reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
+        Engine::lemma_accept_comps(mid, v, seg);
+        let st = mid.state;
+        let u = st.universe();
+        let c = st.gc();
+        let es = seg.entries@;
+        let k = es.len() as int;
+        let t0 = acc_t0(seg);
+        let sc = acc_sc(st, seg);
+        let scc = first_conflict(st, es, 0);
+        let cut = acc_cut(mid, seg);
+        let s0 = replay(st.glog());
+        let pp = acc_post(c, s0, u, v, seg, sc, t0);
+        assert(s0 == mid.alpha());
+        assert(c.conf_eager);
+        st.lemma_conf_of_log();
+        lemma_first_conflict(st, es, 0);
+        if t0 >= k {
+            let m = empty_comp(u, v, seg);
+            assert(!m->AppendEntries_has_entry);
+            assert(ae_kept(s0, m->AppendEntries_prev_index, m->AppendEntries_entry_term, false) == s0.log.len());
+            assert(pp.conf_committed == s0.conf_committed);
+            return;
+        }
+        if scc == k { assert(sc == k); return; }
+        Engine::lemma_acc_mem_cut(mid, v, seg);
+        let idx = es[scc].log_id.index as int;
+        // B row 25: the committed membership entry lies at or below the cut
+        assert(st.com_index() <= cut) by {
+            if scc >= t0 { assert(cut == idx - 1); } else { assert(cut == 0 && idx == 0); }
+        }
+        assert forall|i: int| #![trigger es[i]] sc <= i < k implies es[i].log_id.index as int == es[sc].log_id.index as int + (i - sc) by { lemma_es_index(es, sc, i); }
+        if scc < t0 {
+            assert(sc == 1 && st.gs.log_g@.len() == 0 && es[1].log_id.index == 1);
+            assert(st.eff_index() == 0);
+            assert(s0.log.take(0) =~= Seq::<LLogEntry>::empty());
+            assert(conf_after_cut(c, s0, 0) == crate::ports::openraft::coupling::member::log_conf(c, s0.log.take(0)));
+        }
+        lemma_comps_cc_log(c, s0, u, es, sc, k);
+        assert(acc_glog(mid, v, seg) == log_upto(s0.log, u, es, sc, k));
+        assert(conf_committed_after_cut(c, s0, es[sc].log_id.index - 1) == s0.conf_committed) by {
+            assert(es[sc].log_id.index - 1 == cut || (scc < t0 && es[sc].log_id.index - 1 == 0));
+        }
+    }
+
+    /// [S9 §4f] The port's known-committed entry after the accept, at the state level: the batch's last two membership
+    /// entries (`mem_appended`) over the cut state `b1` give the second-to-last configuration entry of the new log when
+    /// a membership entry above index 0 is among them; else the committed membership stays.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_appended_cc(b1: RaftState, post: RaftState, es2: Seq<EntryT>, cut: int, placed: bool)
+        requires
+            b1.mem_ok(), post.mem_ok(),
+            post.gs.universe == b1.gs.universe, post.gs.c == b1.gs.c,
+            crate::ports::openraft::coupling::member::mem_appended(b1.membership_state, post.membership_state, es2),
+            b1.eff_index() <= cut, b1.com_index() <= cut, b1.gs.log_g@.len() == cut,
+            es2.len() >= 1,
+            forall|j: int| #![trigger es2[j]] 0 <= j < es2.len() ==> es2[j].log_id.index as int == es2[0].log_id.index as int + j,
+            es2[0].log_id.index as int == cut + 1 || (es2[0].log_id.index == 0 && cut == 0),
+            placed <==> exists|j: int| #![trigger es2[j]] 0 <= j < es2.len() && es2[j].log_id.index >= 1 && es2[j].payload is Membership,
+        ensures post.com_index() == (if placed { second_last_conf_index(post.gs.log_g@) } else { b1.com_index() }),
+    {
+        let p = crate::ports::openraft::coupling::member::back_mems(es2, 0);
+        crate::ports::openraft::coupling::member::lemma_back_mems_facts(es2, 0);
+        crate::ports::openraft::coupling::member::lemma_back_mems_only(es2, 0);
+        if p.len() == 0 {
+            assert(post.membership_state == b1.membership_state);
+            assert(!placed) by {
+                if placed {
+                    let j = choose|j: int| #![trigger es2[j]] 0 <= j < es2.len() && es2[j].log_id.index >= 1 && es2[j].payload is Membership;
+                    assert(<EntryT as crate::ports::openraft::entry::RaftEntry>::has_membership_spec(&es2[j]));
+                }
+            }
+        } else {
+            let p0 = p[0];
+            let last = if p.len() == 2 { p[1] } else { p0 };
+            assert(0 <= p0 <= last < es2.len());
+            assert(crate::ports::openraft::coupling::member::stored_at(crate::ports::openraft::coupling::member::eff_of(post.membership_state), es2, last));
+            assert(post.eff_index() == es2[last].log_id.index as int);
+            if p.len() == 2 {
+                assert(crate::ports::openraft::coupling::member::stored_at(crate::ports::openraft::coupling::member::com_of(post.membership_state), es2, p0));
+                assert(post.com_index() == es2[p0].log_id.index as int);
+                assert(post.com_index() < post.eff_index());
+            } else {
+                assert(post.membership_state.committed == b1.membership_state.effective);
+                assert(post.com_index() == b1.eff_index());
+            }
+            if es2[last].log_id.index >= 1 {
+                assert(placed) by { assert(es2[last].payload is Membership); }
+                if p.len() == 1 { assert(post.com_index() < post.eff_index()) by { assert(es2[last].log_id.index as int > cut); } }
+                post.lemma_mem_ok_second_last();
+            } else {
+                // the initialization entry alone (index 0): no membership entry above index 0
+                assert(last == p0 && es2[p0].log_id.index == 0 && p0 == 0);
+                assert(p.len() == 1 && cut == 0);
+                assert(!placed) by {
+                    if placed {
+                        let j = choose|j: int| #![trigger es2[j]] 0 <= j < es2.len() && es2[j].log_id.index >= 1 && es2[j].payload is Membership;
+                        assert(<EntryT as crate::ports::openraft::entry::RaftEntry>::has_membership_spec(&es2[j]));
+                        assert(j == p0);
+                    }
+                }
+                assert(post.com_index() == b1.eff_index() && b1.eff_index() == 0 && b1.com_index() == 0);
+            }
+        }
+    }
+
+    /// [S9 §4f] The accept's cut state and appended entries, as `lemma_appended_cc` reads them.
+    pub(crate) open spec fn acc_cc_facts(mid: Engine, seg: LogSegment, post: RaftState) -> bool {
+        let st = mid.state;
+        let es = seg.entries@;
+        let k = es.len() as int;
+        let scc = first_conflict(st, es, 0);
+        let cut = acc_cut(mid, seg);
+        let b1 = acc_b1(mid, seg);
+        let es2 = es.subrange(scc, k);
+        &&& b1.mem_ok() && post.mem_ok()
+        &&& post.gs.universe == b1.gs.universe && post.gs.c == b1.gs.c
+        &&& crate::ports::openraft::coupling::member::mem_appended(b1.membership_state, post.membership_state, es2)
+        &&& b1.eff_index() <= cut && b1.com_index() <= cut && b1.gs.log_g@.len() == cut
+        &&& b1.com_index() == st.com_index()
+        &&& es2.len() >= 1
+        &&& forall|j: int| #![trigger es2[j]] 0 <= j < es2.len() ==> es2[j].log_id.index as int == es2[0].log_id.index as int + j
+        &&& es2[0].log_id.index as int == cut + 1 || (es2[0].log_id.index == 0 && cut == 0)
+    }
+
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_acc_cc_facts(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
+        requires
+            acc_req(mid, v, seg),
+            acc_ids(mid.state, post.log_ids, seg),
+            post.gs.universe == mid.state.gs.universe, post.gs.c == mid.state.gs.c,
+            post.gs.log_g@ == acc_glog(mid, v, seg),
+            acc_mem_rel(mid.state, post.membership_state, seg),
+            first_conflict(mid.state, seg.entries@, 0) < seg.entries.len(),
+        ensures Engine::acc_cc_facts(mid, seg, post),
+    {
+        Engine::lemma_accept_comps(mid, v, seg);
+        let st = mid.state;
+        let es = seg.entries@;
+        let k = es.len() as int;
+        let t0 = acc_t0(seg);
+        let scc = first_conflict(st, es, 0);
+        let cut = acc_cut(mid, seg);
+        Engine::lemma_acc_mem_cut(mid, v, seg);
+        Engine::lemma_acc_mem_app(mid, v, seg, post);
+        let b1 = acc_b1(mid, seg);
+        let idx = es[scc].log_id.index as int;
+        let es2 = es.subrange(scc, k);
+        assert(b1.com_index() == st.com_index());
+        assert(st.com_index() <= cut) by {
+            if scc >= t0 { assert(cut == idx - 1); } else { assert(cut == 0 && idx == 0); }
+        }
+        assert(b1.gs.log_g@ == st.gs.log_g@.take(cut));
+        assert(b1.gs.log_g@.len() == cut);
+        assert forall|j: int| #![trigger es2[j]] 0 <= j < es2.len() implies es2[j].log_id.index as int == es2[0].log_id.index as int + j by {
+            lemma_es_index(es, scc, scc + j);
+        }
+        assert(es2[0].log_id.index as int == cut + 1 || (es2[0].log_id.index == 0 && cut == 0)) by {
+            if scc >= t0 { assert(cut == idx - 1); } else { assert(idx == 0 && cut == 0); }
+        }
+    }
+
+    /// [S9 §4f] A membership entry above index 0 among the appended entries is one the view places (at or above `sc`).
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_acc_cc_placed_iff(mid: Engine, v: VoteOf, seg: LogSegment)
+        requires acc_req(mid, v, seg), first_conflict(mid.state, seg.entries@, 0) < seg.entries.len(),
+        ensures ({
+            let st = mid.state;
+            let es = seg.entries@;
+            let k = es.len() as int;
+            let es2 = es.subrange(first_conflict(st, es, 0), k);
+            (exists|j: int| #![trigger es2[j]] 0 <= j < es2.len() && es2[j].log_id.index >= 1 && es2[j].payload is Membership)
+                <==> (exists|j: int| #![trigger es[j]] acc_sc(st, seg) <= j < k && es[j].payload is Membership)
+        }),
+    {
+        Engine::lemma_accept_comps(mid, v, seg);
+        let st = mid.state;
+        let es = seg.entries@;
+        let k = es.len() as int;
+        let t0 = acc_t0(seg);
+        let sc = acc_sc(st, seg);
+        let scc = first_conflict(st, es, 0);
+        let es2 = es.subrange(scc, k);
+        assert forall|j: int| #![trigger es2[j]] 0 <= j < es2.len() implies es2[j] == es[scc + j] by {}
+        let placed_port = exists|j: int| #![trigger es2[j]] 0 <= j < es2.len() && es2[j].log_id.index >= 1 && es2[j].payload is Membership;
+        let placed_spec = exists|j: int| #![trigger es[j]] sc <= j < k && es[j].payload is Membership;
+        if placed_port {
+            let j = choose|j: int| #![trigger es2[j]] 0 <= j < es2.len() && es2[j].log_id.index >= 1 && es2[j].payload is Membership;
+            assert(es[scc + j].payload is Membership);
+            assert(scc + j >= t0) by { if scc + j < t0 { assert(es[scc + j].log_id.index == 0); } }
+            assert(sc <= scc + j < k) by { if scc < t0 { assert(sc == t0); } }
+            assert(placed_spec);
+        }
+        if placed_spec {
+            let j = choose|j: int| #![trigger es[j]] sc <= j < k && es[j].payload is Membership;
+            assert(es2[j - scc] == es[j]);
+            assert(es[j].log_id.index >= 1);
+            assert(placed_port);
+        }
+    }
+
+    /// [S9 §4f] The port's known-committed entry after the accept (`lemma_appended_cc` on the accept's cut state).
+    pub(crate) proof fn lemma_acc_cc_port(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
+        requires
+            acc_req(mid, v, seg),
+            acc_ids(mid.state, post.log_ids, seg),
+            post.gs.universe == mid.state.gs.universe, post.gs.c == mid.state.gs.c,
+            post.gs.log_g@ == acc_glog(mid, v, seg),
+            acc_mem_rel(mid.state, post.membership_state, seg),
+            first_conflict(mid.state, seg.entries@, 0) < seg.entries.len(),
+        ensures ({
+            let st = mid.state;
+            let es = seg.entries@;
+            let k = es.len() as int;
+            let placed = exists|j: int| #![trigger es[j]] acc_sc(st, seg) <= j < k && es[j].payload is Membership;
+            post.com_index() == (if placed { second_last_conf_index(acc_glog(mid, v, seg)) } else { st.com_index() })
+        }),
+    {
+        let st = mid.state;
+        let es = seg.entries@;
+        let k = es.len() as int;
+        let scc = first_conflict(st, es, 0);
+        let es2 = es.subrange(scc, k);
+        let placed_spec = exists|j: int| #![trigger es[j]] acc_sc(st, seg) <= j < k && es[j].payload is Membership;
+        Engine::lemma_acc_cc_facts(mid, v, seg, post);
+        Engine::lemma_acc_cc_placed_iff(mid, v, seg);
+        Engine::lemma_appended_cc(acc_b1(mid, seg), post, es2, acc_cut(mid, seg), placed_spec);
+    }
+
+    /// [S9 §4f] The accept's known-committed entry against the spec's (`comps_cc`).
+    pub(crate) proof fn lemma_acc_conf_committed(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
+        requires
+            acc_req(mid, v, seg),
+            acc_ids(mid.state, post.log_ids, seg),
+            post.gs.universe == mid.state.gs.universe, post.gs.c == mid.state.gs.c,
+            post.gs.log_g@ == acc_glog(mid, v, seg),
+            acc_mem_rel(mid.state, post.membership_state, seg),
+        ensures post.com_index() == acc_post(mid.state.gc(), replay(mid.state.glog()), mid.state.universe(), v, seg, acc_sc(mid.state, seg), acc_t0(seg)).conf_committed,
+    {
+        Engine::lemma_accept_comps(mid, v, seg);
+        Engine::lemma_acc_cc_spec(mid, v, seg);
+        if first_conflict(mid.state, seg.entries@, 0) == seg.entries.len() {
+            assert(post.membership_state == mid.state.membership_state);
+        } else {
+            Engine::lemma_acc_cc_port(mid, v, seg, post);
+        }
+    }
+
     /// [O4-4] An accepted request (`ensure_log_consecutive` matched the prev, `FollowingHandler::append_entries` cut
     /// the log at the first conflicting entry and appended the rest): one `LFollowerAppendEntries` per entry in the
     /// view (§2.8), or one entry-less component when there is none.
@@ -1974,6 +2350,7 @@ impl Engine {
             reveal(crate::ports::openraft::raft_state::RaftState::wf);
             assert(self.wf());
             Engine::lemma_acc_mem(mid, v, seg, post);   // [O8-3d]
+            Engine::lemma_acc_conf_committed(mid, v, seg, post);   // [S9 §4f]
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(mid, *self);
         }

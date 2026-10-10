@@ -236,6 +236,8 @@ where
                 && <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(*self.committed).log_id, &(*self.effective).log_id) == Some(core::cmp::Ordering::Less)
                 ==> <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(committed_log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
         ensures self.effective == old(self).effective, self.committed == old(self).committed || self.committed == old(self).effective,   // [O8-3] the effective membership stays
+            // [S9 §4f] the committed membership becomes the effective one only when the committed id reaches it, by index (the B row above)
+            self.committed != old(self).committed ==> <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(committed_log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*old(self).effective).log_id)) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
     {
         let current = self.committed.log_id().clone();
         let last = self.effective().log_id().clone();

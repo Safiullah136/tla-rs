@@ -849,6 +849,54 @@ records). So:
   committed. In the eager discipline it is the last one only. An earlier entry the step passes was already
   committed by an earlier term, which certified it (`lemma_eager_old_certified`).
 
+#### 4f. Revised at O8-3d: the known-committed configuration entry (2026-10-10)
+
+The proposal guard asked that the parent, the active configuration entry, be committed *locally*:
+`conf_index <= commit_index`. openraft's `change_membership` checks something else (`MembershipState::ensure_committed`):
+that the effective membership is the committed one, where "committed" is openraft's own membership state machine,
+inferred by the leader discipline rather than read off the commit index. `MembershipState::append` marks the
+previous membership entry committed when a later one arrives (a leader proposes a change only after the previous
+one is committed); `MembershipState::commit` marks the effective one committed when the committed log id reaches
+it; a truncation that cuts the effective entry makes the committed one effective again. So a follower that took
+two membership entries in one batch with a lagging commit, was cut back at a conflict and then became leader can
+propose a child whose parent lies above its local commit index. The parent is committed in the cluster (the leader
+that appended its successor had committed it), so the proposal is safe, but the local guard is false in that run
+and no boundary row could claim it (the user chose the spec state over a narrower port row, 2026-10-10).
+
+`LState` gains **`conf_committed`**: the index of the configuration entry the node knows committed by the leader
+discipline, 0 for the initialization entry. It mirrors openraft's committed membership and is set exactly where
+openraft sets it:
+- **`LProposeConfChange`** (eager): the guard becomes `conf_index <= commit_index || conf_committed == conf_index`;
+  the step sets `conf_committed := conf_index` (the parent is known committed).
+- **`LFollowerAppendEntries`**: a placed configuration entry makes the kept prefix's active entry the known-committed
+  one (`ae_conf_committed_after`: `conf_after_cut(..).2`); otherwise the cut rule (`conf_committed_after_cut`:
+  kept when the entry survives or nothing is cut, else 0). The commit index reaching the active entry may then make
+  that one known committed (`conf_committed_step_ok`: `conf_committed == base`, or
+  `commit_index >= conf_index && conf_committed == conf_index`). The same raise clause is in
+  **`LFollowerHeartbeat`**, **`LLearnCommit`** and **`LAdvanceCommitIndex`** (openraft's `commit`, called whenever
+  the local committed id moves).
+- **`LRejectAppendEntries`**: the cut rule.
+- **`LInstallSnapshot`**: (iii) the content's last configuration entry, both active and known committed; (ii) the
+  known-committed entry stays or becomes the content's last configuration entry (openraft installs the snapshot's
+  membership as the committed one when its log id is greater); (i) unchanged.
+- **`LRestart`**: the second-to-last configuration entry of the durable log, at either role (openraft's
+  `get_membership` rebuilds the membership from the last two membership entries).
+- Every other action keeps it. In the at-commit discipline it stays 0 (every rule is guarded by `conf_eager`).
+
+**The invariant.** `ConfCommittedOk` (a conjunct of `EagerOk`): for every server, `0 <= conf_committed <= conf_index`,
+and a positive `conf_committed` is a configuration entry of its log that was committed by a term at or below the
+server's (`committed_in`). The proof (`conf_committed_induction.rs`, 15 items, no limit raised): the one case split
+over `kind_holds` is `lemma_cc_change_facts`; a kept entry carries by prefix (`lemma_cc_carry`); a raise reads the
+commit index (`ServerCommitPrefix` after the step, `lemma_cc_raise`); a proposal reads the guard; a follower's placed
+entry reads the leader's term log, which holds the kept prefix and the placed entry, so the previous active entry is
+committed by `EagerCommitted` (`lemma_cc_placed`); a snapshot reads `SnapshotPrefixOk` and the new commit
+(`lemma_cc_install`); a restart reads the log that held both entries (`lemma_cc_restart`). The proposal's
+`EagerCommitted` case (`lemma_eager_committed_propose`) no longer goes through "the active entry is within the
+commit index": it reads the guard's two disjuncts. `lemma_eager_ok_inductive` now takes `LogInvariants(ds)`,
+`ServerCommitPrefix(ds_)` and `ConfIndexOk(ds_)`, all available at its call in the bundle.
+
+The composite actions of `raft_composite.rs` keep the entry, except the append, which takes the follower's rule.
+
 #### 5. The two implementations as instances
 
 - **raft-rs (O9).** Every entry `eager = false`. `LActivateConf` is then exactly `LApplyConfChange`, the
@@ -887,3 +935,4 @@ records). So:
 | 2026-10-09 | S9 §4e (O8-3a': the knowledge rule and K13 at commit only, `EagerCommitted`) | 705 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4217); no trigger notes; `lemma_term_records_extend_same_leader` and `lemma_rv_last_log_term_bound_new_packet` isolated with `spinoff_prover`, `lemma_scp_commit_by_vote` split into a step-free core; the new eager lemmas split by case, none raised |
 | 2026-10-09 | S9 §4e, S10's leader clause at commit only | 706 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4218); no trigger notes; `lemma_install_log_prefix`'s outcome split out, `lemma_term_records_extend_become_leader` and `lemma_agree_after_install_setup_core` isolated, none raised |
 | 2026-10-09 | S9 §4e, the campaign guard at commit only | 707 | 0 | pinned and rolling 0.2026.10.04 clean (whole crate 4238); no trigger notes; two lemmas isolated, `lemma_leader_quiet_sends` split out of `lemma_term_records_extend_same_leader`, none raised |
+| 2026-10-10 | S9 §4f (O8-3d: the known-committed configuration entry `conf_committed`, `ConfCommittedOk` in `EagerOk`, the proposal guard reads it) | 723 | 0 | pinned clean (whole crate 4287; rolling run in the O8-3d gate); the new induction in its own file, split by kind (`lemma_cc_change_facts` the one case split over `kind_holds`), none raised; `lemma_eager_ok_inductive` takes `LogInvariants(ds)`, `ServerCommitPrefix(ds_)`, `ConfIndexOk(ds_)` |
