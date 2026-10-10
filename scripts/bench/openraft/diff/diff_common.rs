@@ -59,10 +59,13 @@ struct Knobs {
     pre_vote: bool,
     max_entries: u64,
     tick_ms: u64,
+    /// [O8-4] membership changes: the chance of one per write slot; the last node starts outside the membership
+    mem_pct: u64,
+    last_outside: bool,
 }
 
 fn knobs(cfg: u64) -> Knobs {
-    let k = Knobs { drop_pct: 0, cut_pct: 0, crash_pct: 0, read_pct: 30, ext_pct: 0, snap_pct: 0, keep: 1000, write_pct: 15, pre_vote: false, max_entries: 3, tick_ms: 8 };
+    let k = Knobs { drop_pct: 0, cut_pct: 0, crash_pct: 0, read_pct: 30, ext_pct: 0, snap_pct: 0, keep: 1000, write_pct: 15, pre_vote: false, max_entries: 3, tick_ms: 8, mem_pct: 0, last_outside: false };
     match cfg {
         0 => k,
         1 => Knobs { drop_pct: 5, ..k },
@@ -77,7 +80,12 @@ fn knobs(cfg: u64) -> Knobs {
         10 => Knobs { ext_pct: 60, ..k },
         11 => Knobs { ext_pct: 60, crash_pct: 60, cut_pct: 40, pre_vote: true, drop_pct: 5, ..k },
         12 => Knobs { snap_pct: 60, keep: 2, cut_pct: 40, ..k },
-        _ => Knobs { snap_pct: 60, keep: 2, cut_pct: 40, crash_pct: 60, drop_pct: 5, pre_vote: true, ..k },
+        13 => Knobs { snap_pct: 60, keep: 2, cut_pct: 40, crash_pct: 60, drop_pct: 5, pre_vote: true, ..k },
+        // [O8-4] membership changes (`change_membership` joint and single-step, learners, `append_membership`)
+        14 => Knobs { mem_pct: 50, last_outside: true, ..k },
+        15 => Knobs { mem_pct: 50, last_outside: true, crash_pct: 60, cut_pct: 40, drop_pct: 5, pre_vote: true, ..k },
+        16 => Knobs { mem_pct: 50, last_outside: true, snap_pct: 60, keep: 2, cut_pct: 40, ..k },
+        _ => Knobs { mem_pct: 50, last_outside: true, snap_pct: 60, keep: 2, cut_pct: 40, crash_pct: 60, drop_pct: 5, pre_vote: true, ..k },
     }
 }
 
@@ -101,6 +109,8 @@ enum Msg {
 enum Wait {
     Snap { node: u64, to: u64, rx: Rx<SnapResp>, sender_vote: Vote, meta: SnapMeta, stream_id: StreamId, inflight_id: InflightId, time: Instant },
     Read { node: u64, rid: u64, rx: Rx<ReadRes> },
+    /// [O8-4] a membership request's completion (`ProgressResponder`)
+    Write { node: u64, wid: u64, rx: Rx<WriteRes> },
     Vote { node: u64, to: u64, rx: Rx<VResp>, cand: UncommittedVote, pre: bool },
     Ae { node: u64, to: u64, rx: Rx<AeRes>, ctx: AeCtx },
 }
@@ -118,7 +128,7 @@ struct Stream {
 
 /// A state-machine worker job (`sm::Worker`).
 enum SmJob {
-    Apply(LogId, LogId),
+    Apply(LogId, LogId, Vec<(u64, CoreResp)>),
     Build,
     Install(LogIOId, SnapMeta),
 }
@@ -162,6 +172,7 @@ struct Sim {
     ticks: u64,
     next_val: u64,
     next_read: u64,
+    next_mem: u64,
     cut: Vec<bool>,
     stats: BTreeMap<String, u64>,
     /// snapshot contents by meta (a snapshot's entries are the sender's applied prefix)
@@ -285,6 +296,11 @@ impl Sim {
                 }
                 n.durable.retain(|e| e.log_id().index > upto.index);
                 n.purged = Some(upto.clone());
+                // [O8-4] `run_purge_log`: a responder below the purge learns its entry is discarded
+                for (_, tx) in drain_responders_upto(&mut self.nodes[i].core, upto.index) {
+                    let res = write_discarded(&self.nodes[i].core);
+                    responder_complete(tx, res);
+                }
                 update_purged(&mut self.nodes[i].core, upto);
             }
             Command::TruncateLog { after } => {
@@ -301,6 +317,15 @@ impl Sim {
                 };
                 n.log.truncate(keep);
                 n.durable.truncate(keep);
+                // [O8-4] `run_truncate_log`: the responders of the cut entries learn they are discarded
+                let from = match &after {
+                    None => 0,
+                    Some(a) => a.index + 1,
+                };
+                for (_, tx) in drain_responders_from(&mut self.nodes[i].core, from) {
+                    let res = write_discarded(&self.nodes[i].core);
+                    responder_complete(tx, res);
+                }
             }
             Command::SendVote { vote_req } => self.send_vote(i, vote_req, false),
             Command::SendPreVote { vote_req } => self.send_vote(i, vote_req, true),
@@ -328,7 +353,13 @@ impl Sim {
                     Some(a) => a.index + 1,
                 };
                 let first = self.nodes[i].core.engine.state.get_log_id(first_index).unwrap();
-                self.nodes[i].sm.push_back(SmJob::Apply(first, upto));
+                // [O8-4] `apply_to_state_machine`: the responders up to `upto` learn their commit and ride with the apply
+                let mut rs = drain_responders_upto(&mut self.nodes[i].core, upto.index);
+                for (idx, tx) in rs.iter_mut() {
+                    let lid = self.nodes[i].core.engine.state.get_log_id(*idx).unwrap();
+                    responder_commit(tx, lid);
+                }
+                self.nodes[i].sm.push_back(SmJob::Apply(first, upto, rs));
             }
             Command::Replicate { target, req } => {
                 if let Some(s) = self.nodes[i].streams.get_mut(&target) {
@@ -488,6 +519,19 @@ impl Sim {
     fn poll_waits(&mut self) {
         let mut k = 0;
         while k < self.waits.len() {
+            if let Wait::Write { node, wid, rx } = &mut self.waits[k] {
+                let (node, wid) = (*node, *wid);
+                match try_recv(rx) {
+                    Some(r) => {
+                        let line = format!("  membership #{} at n{}: {}", wid, node, write_res_str(&r));
+                        self.stat(if r.is_ok() { "mem.ok" } else { "mem.err" });
+                        self.waits.remove(k);
+                        self.log(line);
+                    }
+                    None => k += 1,
+                }
+                continue;
+            }
             if let Wait::Read { node, rid, rx } = &mut self.waits[k] {
                 let (node, rid) = (*node, *rid);
                 match try_recv(rx) {
@@ -518,7 +562,7 @@ impl Sim {
                     inflight_id: *inflight_id,
                     time: *time,
                 }),
-                Wait::Read { .. } => unreachable!(),
+                Wait::Read { .. } | Wait::Write { .. } => unreachable!(),
             };
             match got {
                 Some(m) => {
@@ -735,7 +779,7 @@ impl Sim {
         let config = nd.core.config.clone();
         nd.core = new_core(id, config, st, et);
         self.waits.retain(|w| match w {
-            Wait::Vote { node, .. } | Wait::Ae { node, .. } | Wait::Read { node, .. } | Wait::Snap { node, .. } => *node != id,
+            Wait::Vote { node, .. } | Wait::Ae { node, .. } | Wait::Read { node, .. } | Wait::Write { node, .. } | Wait::Snap { node, .. } => *node != id,
         });
         self.log(format!("crash+restart n{}", id));
         self.stat("crash");
@@ -855,11 +899,16 @@ impl Sim {
         } else if r < 82 {
             let Some(i) = self.pick(|nd| !nd.sm.is_empty()) else { return };
             match self.nodes[i].sm.pop_front().unwrap() {
-                SmJob::Apply(first, last) => {
+                SmJob::Apply(first, last, rs) => {
                     self.log(format!("apply n{}: {}..={}", self.nodes[i].id, first, last));
                     for idx in first.index..=last.index {
                         let e = Self::node_entry(&self.nodes[i], idx).expect("an applied entry is in the log");
                         self.nodes[i].applied.push(e);
+                    }
+                    // [O8-4] the state machine completes each entry's responder (`sm::Worker::apply`)
+                    for (idx, tx) in rs {
+                        let e = Self::node_entry(&self.nodes[i], idx).expect("a responded entry is in the log");
+                        responder_complete(tx, write_ok(&e));
                     }
                     let nt = sm_apply_result(first.index, last.index + 1, last);
                     self.nodes[i].noti.push_back(nt);
@@ -929,6 +978,28 @@ impl Sim {
                 let rx = pt(|| core_read(&mut self.nodes[i].core, kind));
                 let id = self.nodes[i].id;
                 self.waits.push(Wait::Read { node: id, rid, rx });
+                self.run_commands(i);
+                return;
+            }
+            if self.k.mem_pct > 0 && self.rng.chance(self.k.mem_pct) {
+                // [O8-4] a membership request (`Raft::change_membership`'s step, `add_learner`, `Raft::append_membership`),
+                // mostly at the leader; its completion is awaited
+                let lead = self.pick(|nd| is_leader(&nd.core));
+                let i = match lead {
+                    Some(i) if self.rng.chance(80) => i,
+                    _ => self.rng.below(n) as usize,
+                };
+                let kind = self.rng.below(6);
+                let a = self.rng.below(n);
+                let b = self.rng.below(n);
+                let retain = self.rng.chance(50);
+                self.next_mem += 1;
+                let wid = self.next_mem;
+                let (desc, rx) = pt(|| core_membership(&mut self.nodes[i].core, kind, a, b, retain));
+                self.log(format!("membership #{} at n{}: {}", wid, self.nodes[i].id, desc));
+                self.stat(&format!("mem.{}", kind));
+                let id = self.nodes[i].id;
+                self.waits.push(Wait::Write { node: id, wid, rx });
                 self.run_commands(i);
                 return;
             }
@@ -1050,6 +1121,7 @@ pub(crate) fn main() {
         ticks: 0,
         next_val: 0,
         next_read: 0,
+        next_mem: 0,
         cut: vec![false; n as usize],
         stats: BTreeMap::new(),
         snap_data: BTreeMap::new(),
@@ -1061,7 +1133,8 @@ pub(crate) fn main() {
         core_startup(&mut sim.nodes[i].core);
         sim.run_commands(i);
     }
-    let voters = (0..n).collect();
+    // [O8-4] in the membership scenarios the last node starts outside the membership and is added by a change
+    let voters = if k.last_outside && n > 1 { (0..n - 1).collect() } else { (0..n).collect() };
     let ok = core_initialize(&mut sim.nodes[0].core, voters);
     sim.log(format!("initialize n0: {}", ok));
     sim.run_commands(0);

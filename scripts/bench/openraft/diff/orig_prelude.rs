@@ -290,7 +290,7 @@ pub(crate) fn state_line(core: &Core) -> String {
         }
     };
     format!(
-        "vote={} st={:?} last={} committed={} applied={} purged={} lead={} cand={}",
+        "vote={} st={:?} last={} committed={} applied={} purged={} lead={} cand={} mem={}",
         st.vote_ref(),
         st.server_state,
         st.last_log_id().display(),
@@ -298,7 +298,8 @@ pub(crate) fn state_line(core: &Core) -> String {
         st.io_applied().display(),
         st.io_state.purged.display(),
         lead,
-        core.engine.candidate_ref().is_some()
+        core.engine.candidate_ref().is_some(),
+        st.membership_state
     )
 }
 
@@ -532,4 +533,101 @@ pub(crate) fn vote_gt(a: &Vote, b: &Vote) -> bool {
 
 pub(crate) fn snap_meta_str(m: &SnapMeta) -> String {
     format!("{}", m)
+}
+
+// ---- [O8-4] membership changes at the boundary ----
+pub(crate) type WriteRes = crate::raft::ClientWriteResult<DC>;
+
+/// `RaftCore::change_membership` (one step of `Raft::change_membership`; `add_learner` is `AddNodes`) or
+/// `RaftCore::append_membership`, with a completion-only progress responder the simulation reads.
+pub(crate) fn core_membership(core: &mut Core, kind: u64, a: u64, b: u64, retain: bool) -> (String, Rx<WriteRes>) {
+    use crate::ChangeMembers;
+    use crate::core::raft_msg::membership_payloads::MembershipPayloads;
+    use crate::entry::RaftPayload;
+    use crate::impls::ProgressResponder;
+    let (tx, rx) = ProgressResponder::<DC, _>::complete_only();
+    let two: std::collections::BTreeSet<u64> = [a, b].into_iter().collect();
+    let one: std::collections::BTreeSet<u64> = [a].into_iter().collect();
+    if kind == 5 {
+        let m = Membership0::new_with_defaults(vec![two.clone()], Vec::<u64>::new());
+        core.append_membership(EntryPayload::Blank.with_membership(m), vec![], tx);
+        return (format!("append_membership voters={:?}", two), rx);
+    }
+    let changes = match kind {
+        0 => ChangeMembers::AddVoterIds(one),
+        1 => ChangeMembers::RemoveVoters(one),
+        2 => ChangeMembers::ReplaceAllVoters(two),
+        3 => ChangeMembers::AddNodes([(a, EmptyNode {})].into_iter().collect()),
+        _ => ChangeMembers::RemoveNodes(one),
+    };
+    core.change_membership(changes, retain, vec![], MembershipPayloads::Uniform(EntryPayload::Blank), tx);
+    (format!("change_membership kind={} a={} b={} retain={}", kind, a, b, retain), rx)
+}
+
+/// A write result as text (the error variants by name and key fields: the two sides' error `Display`s differ).
+pub(crate) fn write_res_str(r: &WriteRes) -> String {
+    use crate::error::ChangeMembershipError as E;
+    use crate::error::ClientWriteError as W;
+    use display_more::DisplayOptionExt;
+    match r {
+        Ok(resp) => format!("Ok(log_id={}, membership={})", resp.log_id, resp.membership.display()),
+        Err(W::ForwardToLeader(f)) => format!("Err(ForwardToLeader leader={})", f.leader_id.display()),
+        Err(W::LogEntryDiscarded(f)) => format!("Err(LogEntryDiscarded leader={})", f.leader_id.display()),
+        Err(W::PreconditionFailed(_)) => String::from("Err(PreconditionFailed)"),
+        Err(W::ChangeMembershipError(e)) => match e {
+            E::InProgress(x) => format!("Err(InProgress committed={} membership_log_id={})", x.committed.display(), x.membership_log_id.display()),
+            E::EmptyMembership(_) => String::from("Err(EmptyMembership)"),
+            E::LearnerNotFound(x) => format!("Err(LearnerNotFound {})", x.node_id),
+            E::UnsupportedMembershipTransition(_) => String::from("Err(UnsupportedMembershipTransition)"),
+            E::UncommittedLeaderLog(x) => format!("Err(UncommittedLeaderLog committed={} leader_log_id={})", x.committed.display(), x.leader_log_id),
+            E::NodeMetadataChanged(_) => String::from("Err(NodeMetadataChanged)"),
+        },
+    }
+}
+
+// ---- [O8-4] the client responders (`RaftCore`'s apply, purge and truncate paths; the state machine's completion) ----
+pub(crate) type CoreResp = crate::raft::responder::core_responder::CoreResponder<DC>;
+
+pub(crate) fn drain_responders_upto(core: &mut Core, index: u64) -> Vec<(u64, CoreResp)> {
+    core.client_responders.drain_upto(index)
+}
+
+pub(crate) fn drain_responders_from(core: &mut Core, index: u64) -> Vec<(u64, CoreResp)> {
+    core.client_responders.drain_from(index).collect()
+}
+
+pub(crate) fn responder_commit(tx: &mut CoreResp, log_id: LogId) {
+    use crate::raft::responder::Responder;
+    tx.on_commit(log_id)
+}
+
+pub(crate) fn responder_complete(tx: CoreResp, res: WriteRes) {
+    use crate::raft::responder::Responder;
+    tx.on_complete(res)
+}
+
+/// The state machine's reply for an applied entry (the unit state machine: no data; a membership entry carries its
+/// membership).
+pub(crate) fn write_ok(e: &Entry) -> WriteRes {
+    Ok(crate::raft::ClientWriteResponse { log_id: e.log_id(), data: (), membership: e.get_membership() })
+}
+
+/// `RaftCore::current_leader`: the committed vote's leader.
+pub(crate) fn current_leader(core: &Core) -> Option<u64> {
+    let v = core.engine.state.vote_ref();
+    if !v.is_committed() {
+        return None;
+    }
+    Some(*v.to_leader_id().node_id())
+}
+
+/// `LogEntryDiscarded` for a responder whose entry was purged or truncated (`run_purge_log`, `run_truncate_log`).
+pub(crate) fn write_discarded(core: &Core) -> WriteRes {
+    let leader_id = current_leader(core);
+    let leader_node = leader_id.and_then(|l| core.engine.state.membership_state.effective().get_node(&l).cloned());
+    Err(crate::errors::ClientWriteError::LogEntryDiscarded(crate::errors::ForwardToLeader {
+        leader_id,
+        leader_node,
+        reason: crate::errors::ForwardReason::NotLeader,
+    }))
 }

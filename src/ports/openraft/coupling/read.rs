@@ -903,10 +903,18 @@ impl Engine {
             // [O8-3d] the active configuration is a membership entry's: a non-empty subset of the one node
             crate::ports::openraft::coupling::member::lemma_mem_view_single(u, crate::ports::openraft::coupling::member::eff_mem(self.state), acks);
         } else {
-            assert(acks.intersect(servers).contains(0int));
+            // [O8-4] the initial configuration: a non-empty subset of the one node's index space, so {0}
+            let cfg = self.state.gc().init_config;
+            vstd::set_lib::lemma_set_empty_equivalency_len(cfg);
+            let x = cfg.choose();
+            assert(cfg.contains(x));
+            assert(servers.contains(x));
+            assert forall|y: int| cfg.contains(y) implies y == 0int by { assert(servers.contains(y)); }
+            assert(cfg =~= Set::<int>::empty().insert(0int));
+            assert(acks.intersect(cfg).contains(0int));
             vstd::set_lib::lemma_int_range(0, 1);
-            assert(Set::<int>::empty().insert(0int).subset_of(acks.intersect(servers)));
-            vstd::set_lib::lemma_len_subset(Set::<int>::empty().insert(0int), acks.intersect(servers));
+            assert(Set::<int>::empty().insert(0int).subset_of(acks.intersect(cfg)));
+            vstd::set_lib::lemma_len_subset(Set::<int>::empty().insert(0int), acks.intersect(cfg));
         }
     }
 }

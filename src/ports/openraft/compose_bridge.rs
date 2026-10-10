@@ -3,7 +3,8 @@
 //! raft-rs's bridge, so the port's own module tree does not pull the distributed model in.
 //!
 //! An Engine that holds `inv` at a handler boundary certifies its ghost log (`lemma_node_cert`): the constants are
-//! the cluster's (the static universe as the index space, every node a voter, this node's rank as its index), and the
+//! the cluster's (the static universe as the index space, the initial configuration a non-empty subset of it ([O8-4];
+//! every node, before membership changes), this node's rank as its index), and the
 //! log is closed, well formed, routed and refines step by step. N such Engines over one universe, interleaved by any
 //! schedule under which every received message had been sent, form a behavior of the distributed model, which keeps
 //! the cluster's safety invariant (`theorem_openraft_safety`).
@@ -24,28 +25,25 @@ use crate::ports::openraft::coupling::read::local_read_seg;
 
 verus! {
 
-/// The cluster's initial configuration in the index space: every node of the universe (static voters).
-pub open spec fn cfg0_of(u: Set<u64>) -> Set<int> {
-    Set::<int>::range(0, u.len() as int)
-}
-
 impl Engine {
     /// [O5] At any handler boundary the Engine's ghost log is a certificate for the composition theorem: the cluster
-    /// size is the universe's, the initial configuration all of it, and this node's server index its rank.
+    /// size is the universe's, the initial configuration the node's constants' ([O8-4]; `initialize`'s membership,
+    /// K2), and this node's server index its rank.
     pub(crate) proof fn lemma_node_cert(&self)
         requires self.inv(),
         ensures
-            self.state.gc() == cluster_c(self.state.universe().len() as int, cfg0_of(self.state.universe()), rank(self.state.universe(), self.config.id)),
-            node_cert(self.state.glog(), self.state.universe().len() as int, cfg0_of(self.state.universe()), rank(self.state.universe(), self.config.id)),
+            self.state.gc() == cluster_c(self.state.universe().len() as int, self.state.gc().init_config, rank(self.state.universe(), self.config.id)),
+            node_cert(self.state.glog(), self.state.universe().len() as int, self.state.gc().init_config, rank(self.state.universe(), self.config.id)),
     {
     }
 }
 
-/// [O5] A cluster of Engines: node `i` is the universe's `i`-th node by rank, and each holds the invariant.
-pub(crate) open spec fn cluster_ok(es: Seq<Engine>, u: Set<u64>) -> bool {
+/// [O5] A cluster of Engines: node `i` is the universe's `i`-th node by rank, each holds the invariant, and all share
+/// the initial configuration `cfg0` ([O8-4]; K1: the same universe and initial membership at every node).
+pub(crate) open spec fn cluster_ok(es: Seq<Engine>, u: Set<u64>, cfg0: Set<int>) -> bool {
     &&& es.len() == u.len()
     &&& forall|i: int| #![trigger es[i]] 0 <= i < es.len() ==>
-            es[i].inv() && es[i].state.universe() == u && rank(u, es[i].config.id) == i
+            es[i].inv() && es[i].state.universe() == u && rank(u, es[i].config.id) == i && es[i].state.gc().init_config == cfg0
 }
 
 /// [O5] The cluster's ghost logs.
@@ -55,25 +53,25 @@ pub(crate) open spec fn glogs(es: Seq<Engine>) -> Seq<Seq<Entry>> {
 
 /// [O5] Cluster safety for the openraft port: the distributed safety invariant holds after every step of every causal
 /// schedule of the Engines' ghost logs.
-pub(crate) proof fn theorem_openraft_safety(es: Seq<Engine>, u: Set<u64>, sched: Seq<int>, k: int)
+pub(crate) proof fn theorem_openraft_safety(es: Seq<Engine>, u: Set<u64>, cfg0: Set<int>, sched: Seq<int>, k: int)
     requires
-        cluster_ok(es, u),
+        cluster_ok(es, u, cfg0),
         u.len() > 0,
-        sched_ok(glogs(es), u.len() as int, cfg0_of(u), sched),
-        causal(glogs(es), u.len() as int, cfg0_of(u), sched),
+        sched_ok(glogs(es), u.len() as int, cfg0, sched),
+        causal(glogs(es), u.len() as int, cfg0, sched),
         0 <= k <= sched.len(),
     ensures
-        RaftSafetyInvariant(ds_at(glogs(es), u.len() as int, cfg0_of(u), sched, k)),
+        RaftSafetyInvariant(ds_at(glogs(es), u.len() as int, cfg0, sched, k)),
 {
     let n = u.len() as int;
     let logs = glogs(es);
-    assert forall|i: int| 0 <= i < n implies node_cert(#[trigger] logs[i], n, cfg0_of(u), i) by {
+    assert forall|i: int| 0 <= i < n implies node_cert(#[trigger] logs[i], n, cfg0, i) by {
         es[i].lemma_node_cert();
     }
     assert(es[0].universe_ok());
     vstd::set_lib::lemma_int_range(0, n);
-    assert(certs_ok(logs, n, cfg0_of(u)));
-    theorem_compose_safety(logs, n, cfg0_of(u), sched, k);
+    assert(certs_ok(logs, n, cfg0));   // [O8-4] `cfg0_ok`: a non-empty subset of the index space (`universe_ok`)
+    theorem_compose_safety(logs, n, cfg0, sched, k);
 }
 
 // ---------------------------------------------------------------

@@ -661,6 +661,28 @@ one membership payload (B row 17 keeps it to one). Whole crate 4296 verified (pi
   `next_coherent`/`bridge_to` on `change_membership`'s path, `validate_append_membership` on the other; not stated as
   a postcondition). Both at `leader_append_entries`, on the payload's membership.
 
+**As built at O8-4: composition and fidelity (2026-10-10).**
+- *The initial configuration.* With membership changes, the universe (K1: every node the cluster will ever name) is
+  no longer the initial membership: a node joins as a learner and may be promoted. `Engine::ghost_init` takes the
+  initial configuration as a ghost argument (`cfg0`, the ranks of `initialize`'s voters, K2), `universe_ok` asks
+  only that it is a non-empty subset of the index space (it was the whole space), and the composition bridge
+  (`compose_bridge.rs`) certifies each Engine with its own constants' initial configuration: `cluster_ok` requires
+  the Engines to share it, and `theorem_openraft_safety` takes it as a parameter (`cfg0_ok` from `universe_ok`).
+  B row 51's proof reads the non-emptiness instead of "every node is a voter".
+- *The differential harness* (`port-audit.md` §12) gains the membership paths at the `RaftCore` boundary:
+  `change_membership` (one step of `Raft::change_membership`: `AddVoterIds`, `RemoveVoters`, `ReplaceAllVoters`,
+  `AddNodes` as `add_learner`, `RemoveNodes`, with and without `retain`) and `append_membership` (a caller-built
+  uniform membership), under a completion-only progress responder whose result the trace prints; scenarios 14–17
+  (membership changes alone, with crashes/partitions/drops/pre-vote, with snapshots, with both), where the last
+  node starts outside the membership. The host side gains `RaftCore`'s responder paths, which the writes with no
+  responder never exercised: the responders of an apply batch learn their commit and are completed by the state
+  machine (`ClientWriteResponse`, the entry's membership), and a purge or truncation completes the responders of
+  the discarded entries with `LogEntryDiscarded`. The state line prints the membership state. 288/288 runs
+  byte-identical (8 seeds, 10,000 steps), 6,825 membership requests of which 690 applied (`port-audit.md` §12).
+- *The unit tests.* openraft's tests of the membership handlers (`append_membership_test`,
+  `update_committed_membership_test`) run against the port with the rest: 402 pass, the 7 by-design differences
+  unchanged (`scripts/openraft_tests/expected.txt`).
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

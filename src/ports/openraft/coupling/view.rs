@@ -935,7 +935,7 @@ impl Engine {
         &&& u.len() <= u64::MAX   // [O4-3] (K1) a rank fits a u64 (the spec's `match_index` keys)
         &&& u.contains(self.config.id)
         &&& c.servers == Set::<int>::range(0, u.len() as int)
-        &&& c.init_config == c.servers
+        &&& c.init_config.subset_of(c.servers) && c.init_config.len() > 0 && c.init_config.finite()   // [O8-4] the initial configuration: a non-empty set of nodes of the universe (K1; was every node)
         &&& c.conf_eager   // [S9] openraft's configuration is used at once
         &&& c.my_id == rank(u, self.config.id)
         &&& u.contains(self.state.vote.data.leader_id.node_id)
@@ -1370,8 +1370,9 @@ impl Engine {
     /// once, right after `Engine::new` on a fresh store (a K row: the fresh state), with the static node
     /// set; it closes one spontaneous segment `Tick, Set(Config), Close(LoadConfig)` on the empty log
     /// (LInit, then LLoadConfig), after which the node is coupled.
-    pub(crate) fn ghost_init(&mut self, Ghost(u): Ghost<Set<u64>>)
+    pub(crate) fn ghost_init(&mut self, Ghost(u): Ghost<Set<u64>>, Ghost(cfg0): Ghost<Set<int>>)
         requires
+            cfg0.subset_of(Set::<int>::range(0, u.len() as int)) && cfg0.len() > 0,   // [O8-4, K1] the initial configuration: a non-empty set of ranks of the universe (`initialize`'s membership, K2)
             old(self).wf(),
             old(self).state.gs.fresh(),
             u.finite(),
@@ -1397,7 +1398,7 @@ impl Engine {
     {
         let ghost id = self.config.id;
         let ghost servers = Set::<int>::range(0, u.len() as int);
-        let ghost c = LConstants { servers, init_config: servers, my_id: rank(u, id), conf_eager: true };   // [S9] use-at-once
+        let ghost c = LConstants { servers, init_config: cfg0, my_id: rank(u, id), conf_eager: true };   // [S9] use-at-once; [O8-4] the initial configuration is given (K1), not every node
         self.state.gs.universe = Ghost(u);
         self.state.gs.c = Ghost(c);
         proof {

@@ -674,8 +674,8 @@ under random inputs (the raft-rs differential harness, port-audit of raft-rs §8
 
 ## 12. O6, second and third items (2026-10-09): the differential harness and the cost
 
-**Result: across 224 random cluster runs (3 and 5 nodes, 14 scenario mixes, 8 seeds, 10,000 steps each), the port
-and the pinned original produce byte-identical traces. The port's protocol code costs the same as the original's:
+**Result: across 288 random cluster runs (3 and 5 nodes, 18 scenario mixes, 8 seeds, 10,000 steps each; 224 before
+O8-4 added the four membership mixes), the port and the pinned original produce byte-identical traces. The port's protocol code costs the same as the original's:
 0.97 to 1.07 of the original's time in the simulated cluster, and 0.90 to 0.99 on openraft's own
 `leader_append_entries` benchmark.**
 
@@ -761,37 +761,47 @@ The scenario mixes (`knobs` in `diff_common.rs`) are:
 | 11 | External commands with crashes, partitions, pre-vote and drops |
 | 12 | Snapshots (two log entries kept after a snapshot) with partitions |
 | 13 | Snapshots with crashes, partitions, drops, pre-vote |
+| 14 | [O8-4] Membership changes (the last node starts outside the membership) |
+| 15 | [O8-4] Membership changes with crashes, partitions, drops, pre-vote |
+| 16 | [O8-4] Membership changes with snapshots and partitions |
+| 17 | [O8-4] Membership changes with snapshots, crashes, partitions, drops, pre-vote |
 
 A crash happens only when all of the node's log writes are flushed. The lossy crash (unflushed entries lost) is
 outside the storage contract the port assumes, and is the F-O2 setting, witnessed separately.
 
-Counts over the 224 runs:
+Counts over the 288 runs (2026-10-10, with the membership mixes; the 224-run counts of 2026-10-09 are in the
+git history):
 
 | What the runs covered | Count |
 |---|---|
-| Commands executed | 251,000 |
-| `SaveVote` | 10,658 |
-| `SendVote` | 3,544 |
-| `SendPreVote` | 1,365 |
-| Leader establishments (`RebuildReplicationStreams`) | 2,395 |
-| Leader step-downs (`CloseReplicationStreams`) | 1,834 |
-| Truncations | 245 |
+| Commands executed | 293,743 |
+| `SaveVote` | 12,253 |
+| `SendVote` | 4,137 |
+| `SendPreVote` | 1,859 |
+| Leader establishments and rebuilt streams (`RebuildReplicationStreams`) | 3,891 |
+| Leader step-downs (`CloseReplicationStreams`) | 2,114 |
+| Truncations | 263 |
 | Transfer-leader broadcasts | 101 |
-| Snapshots built | 1,909 |
-| Purges | 651 |
-| Snapshots sent (`ReplicateSnapshot`) | 118 |
-| Snapshots installed | 81 |
-| Crash-restarts | 5,337 |
-| Partitions | 2,255 |
-| Messages cut | 79,683 |
-| Messages dropped | 4,805 |
-| Client writes | 33,013 (15,407 accepted) |
-| Linearizable reads | 18,782 (7,910 answered) |
+| Snapshots built | 3,815 |
+| Purges | 918 |
+| Snapshots sent (`ReplicateSnapshot`) | 146 |
+| Snapshots installed | 100 |
+| Crash-restarts | 7,346 |
+| Partitions | 2,917 |
+| Messages cut | 92,802 |
+| Messages dropped | 5,122 |
+| Client writes | 37,076 (16,989 accepted) |
+| Linearizable reads | 24,193 (9,897 answered) |
+| Membership requests (mixes 14–17) | 6,825: `AddVoterIds` 1,079, `RemoveVoters` 1,108, `ReplaceAllVoters` 1,077, `AddNodes` (a learner) 1,249, `RemoveNodes` 1,216, `append_membership` 1,096 |
+| Membership entries applied (the request completed `Ok`) | 690 |
+| Membership requests refused | 6,041: `InProgress` 3,173 (a change is in flight), `ForwardToLeader` 2,231, `LearnerNotFound` 400, `UnsupportedMembershipTransition` 118, `UncommittedLeaderLog` 87 (the barrier), `EmptyMembership` 27, `LogEntryDiscarded` 5 |
 
-Every run's applied sequences agree.
+Every run's applied sequences agree. The membership mixes drive joint and uniform configurations, learners added
+and promoted, voters removed (the leader included, which then steps down), memberships appended directly, and the
+responder paths (`ClientWriteResponse` on apply, `LogEntryDiscarded` on purge and truncation); the state line
+carries each node's membership state, so a divergence in the effective or committed membership would show.
 
 **Not covered:**
-- Membership changes. These are outside the gate.
 - The lossy crash.
 - The replication stream's request builder (`StreamProtocol::next_request`, O4-8), except its completion rule. The
   simulation builds the requests itself and calls the payload's own `update_sent`, which is the verified part of

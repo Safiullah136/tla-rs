@@ -103,6 +103,7 @@ impl Engine {
             replay(self.state.glog()).current_term == enc(pre.state.universe(), v.leader_id.term, v.leader_id.node_id),
             replay(self.state.glog()).role is Follower,
             self.state.gs.universe == pre.state.gs.universe,
+            self.state.gs.c == pre.state.gs.c,   // [O8-4] the constants (the initial configuration is no longer a function of the universe)
             self.state.gs.log_g == pre.state.gs.log_g,
     {
         let ghost u = pre.state.universe();
@@ -2332,8 +2333,8 @@ impl Engine {
             Engine::lemma_accept_comps(mid, v, seg);
             reveal(Engine::wf);
             assert(s0 == mid.alpha());
-            assert(st.gc().init_config.contains(0int)) by {   // [O8-3d] K1: the initial configuration is every node
-                vstd::set_lib::lemma_set_empty_equivalency_len(u); assert(u.contains(mid.config.id));
+            assert(st.gc().init_config != Set::<int>::empty()) by {   // [O8-4] K1: the initial configuration is non-empty (`universe_ok`)
+                if st.gc().init_config == Set::<int>::empty() { assert(st.gc().init_config.len() == 0); }
             }
         }
         self.state.ghost_accept_comps(Ghost(rank(u, v.leader_id.node_id)), Ghost(u), Ghost(v), Ghost(seg), Ghost(acc_sc(st, seg)), Ghost(acc_t0(seg)));

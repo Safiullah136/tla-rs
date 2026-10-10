@@ -13,7 +13,7 @@ python3 "$HERE/make_orig.py" "$OUT" >/dev/null
 python3 "$HERE/make_port.py" "$OUT" >/dev/null
 ( cd "$OUT" && "$VERUS" vdiff.rs --no-verify --compile -C opt-level=3 -o "$OUT/vdiff" > "$OUT/vbuild.log" 2>&1 ) || { echo "port build failed ($OUT/vbuild.log)"; exit 1; }
 fail=0; total=0
-for n in 3 5; do for cfg in 0 1 2 3 4 5 6 7 8 9 10 11 12 13; do for seed in $(seq 1 "$SEEDS"); do
+for n in 3 5; do for cfg in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do for seed in $(seq 1 "$SEEDS"); do
   total=$((total+1))
   t="n${n}_c${cfg}_s${seed}"
   env DIFF_N=$n DIFF_CFG=$cfg DIFF_SEED=$seed DIFF_STEPS=$STEPS "$OUT/ws/target/release/odiff" > "$OUT/traces/orig_$t.txt" 2>&1 || echo "orig exit $? on $t"
