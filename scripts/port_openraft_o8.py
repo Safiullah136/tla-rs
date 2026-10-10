@@ -31,6 +31,9 @@ O8 = {
          "            ((*old(self).effective).log_id is None || (*old(self).effective).log_id.unwrap().index <= snapshot_last_log_index) ==> self.committed == membership_snapshot && self.effective == membership_snapshot,\n"
          "            (self.effective == old(self).effective || self.effective == membership_snapshot) && (self.committed == old(self).committed || self.committed == membership_snapshot),\n"
          "            (*self.effective).log_id is None ==> self.committed == self.effective,\n"
+         "            // [O8-3d] an effective entry beyond the snapshot is kept unless the snapshot's membership is at or above it; the committed one is replaced only by a greater log id\n"
+         "            ((*old(self).effective).log_id matches Some(l) && l.index > snapshot_last_log_index && !((*membership_snapshot).log_id matches Some(x) && x.index >= l.index)) ==> self.effective == old(self).effective,\n"
+         "            !((*old(self).effective).log_id is None || (*old(self).effective).log_id.unwrap().index <= snapshot_last_log_index) ==> (self.committed == old(self).committed || <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(*membership_snapshot).log_id, &(*old(self).committed).log_id) == Some(core::cmp::Ordering::Greater)),\n"
          "    {\n", L_SPEC),
         ("            <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*m).log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) == Some(core::cmp::Ordering::Greater),\n    {\n",
          "            <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*m).log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) == Some(core::cmp::Ordering::Greater),\n        ensures self.committed == old(self).effective, self.effective == m,   // [O8-3] the new entry is effective, the previous one committed\n    {\n", L_SPEC),
@@ -130,7 +133,9 @@ O8 = {
          "            }),\n", L_SPEC),
         # truncate_logs, ensure_log_consecutive: a revert at most
         ("        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.io_state == old(state).io_state, *config == *old(config), state.wf(),\n",
-         "        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.io_state == old(state).io_state, *config == *old(config), state.wf(),\n            " + MS + "mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]\n", L_SPEC),
+         "        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.io_state == old(state).io_state, *config == *old(config), state.wf(),\n"
+         "            " + MS + "mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]\n"
+         "            old(state).log_ids.last_index_view() < u64::MAX ==> state.membership_state == (if old(state).log_ids.at_view(since as int) is Some { " + MS + "mem_cut(old(state).membership_state, since as int) } else { old(state).membership_state }),   // [O8-3d] a cut at `since` reverts a cut-away effective entry\n", L_SPEC),
         ("r is Ok ==> (*state == *old(state) && *config == *old(config)),",
          "r is Ok ==> (*state == *old(state) && *config == *old(config)), " + MS + "mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]\n           ", L_SPEC),
         # append_membership: the last two become the committed and the effective membership
@@ -156,12 +161,23 @@ O8 = {
          "        {\n            crate::ports::openraft::shims::tracing::debug!(\"apply membership config from leader: {}\", m);\n", L_SPEC),
         # snapshot install: a revert at most, then the snapshot's membership
         ("*config == *old(config),   // [O4-5] the membership and the server state only\n",
-         "*config == *old(config),   // [O4-5] the membership and the server state only\n            " + MS + "mem_snap(old(state).membership_state, state.membership_state, membership),   // [O8-3]\n", L_SPEC),
+         "*config == *old(config),   // [O4-5] the membership and the server state only\n            " + MS + "mem_snap(old(state).membership_state, state.membership_state, membership, snapshot_last_log_index as int),   // [O8-3d]\n", L_SPEC),
         ("            r is None ==> *state == *old(state),   // [O4-5] declined\n",
-         "            r is None ==> *state == *old(state),   // [O4-5] declined\n            r is Some ==> " + MS + "mem_snap(old(state).membership_state, state.membership_state, snapshot.meta.last_membership),   // [O8-3]\n", L_SPEC),
+         "            r is None ==> *state == *old(state),   // [O4-5] declined\n            (r is Some && old(state).reader_ok()) ==> " + MS + "snap_mem_rel(*old(state), state.membership_state, snapshot.meta.last_membership, snapshot.meta.last_log_id.unwrap()),   // [O8-3d] a conflict's cut above the commit, then the snapshot's membership\n", L_SPEC),
+        ("                        && (old(state).log_ids.at_view(p.index as int) is None ==> state.log_ids == old(state).log_ids))\n                },\n                None => false,\n",
+         "                        && (old(state).log_ids.at_view(p.index as int) is None ==> state.log_ids == old(state).log_ids))\n"
+         "                    &&& old(state).log_ids.last_index_view() < u64::MAX ==> state.membership_state == (if old(state).log_ids.at_view(p.index as int) is Some { " + MS + "mem_cut(old(state).membership_state, p.index as int) } else { old(state).membership_state })   // [O8-3d]\n"
+         "                },\n                None => false,\n", L_SPEC),
         # append_entries (follower): a revert at most when no entry carries a membership
         ("        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,\n",
-         "        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,\n            (forall|i: int| 0 <= i < entries@.len() ==> !(#[trigger] entries@[i]).has_membership_spec()) ==> " + MS + "mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]\n", L_SPEC),
+         "        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,\n            (forall|i: int| 0 <= i < entries@.len() ==> !(#[trigger] entries@[i]).has_membership_spec()) ==> " + MS + "mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]\n"
+         "            (old(state).reader_ok() && old(state).log_ids.last_index_view() < u64::MAX) ==> ({   // [O8-3d] the cut at the first conflict, then the batch's last two membership entries\n"
+         "                let fc = crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0);\n"
+         "                &&& fc == entries.len() ==> state.membership_state == old(state).membership_state\n"
+         "                &&& fc < entries.len() ==> " + MS + "mem_appended(" + MS + "mem_cut_if(old(state).membership_state, entries@[fc].log_id.index as int, old(state).log_ids.at_view(entries@[fc].log_id.index as int) is Some), state.membership_state, entries@.subrange(fc, entries.len() as int))\n"
+         "                // B row 25: a conflicting entry lies above the committed membership\n"
+         "                &&& fc < entries.len() ==> entries@[fc].log_id.index as int >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*old(state).membership_state.committed).log_id)\n"
+         "            }),\n", L_SPEC),
     ],
 }
 

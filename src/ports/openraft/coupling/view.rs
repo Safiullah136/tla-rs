@@ -861,7 +861,7 @@ impl RaftState {
     /// The gate on the shadow log: no entry carries a membership change (static voters; a membership payload
     /// reads as `NoChange`, §2.1), and the durable prefix lies within the log.
     pub open spec fn gate_log(&self) -> bool {
-        &&& forall|p: int| #![trigger self.gs.log_g@[p]] 0 <= p < self.gs.log_g@.len() ==> self.gs.log_g@[p].change is NoChange
+        // [O8-3d] the static gate's no-change clause is gone: configuration entries are read by `mem_ok`
         &&& 0 <= self.gs.durable_g@ <= self.gs.log_g@.len()
         &&& forall|p: int| #![trigger self.gs.log_g@[p]] 0 <= p < self.gs.log_g@.len() ==> self.gs.log_g@[p].term >= 1
         &&& log_id_wf(self.universe(), self.log_ids.last_spec())

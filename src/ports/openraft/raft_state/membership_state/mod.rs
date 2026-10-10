@@ -266,6 +266,9 @@ where
             ((*old(self).effective).log_id is None || (*old(self).effective).log_id.unwrap().index <= snapshot_last_log_index) ==> self.committed == membership_snapshot && self.effective == membership_snapshot,
             (self.effective == old(self).effective || self.effective == membership_snapshot) && (self.committed == old(self).committed || self.committed == membership_snapshot),
             (*self.effective).log_id is None ==> self.committed == self.effective,
+            // [O8-3d] an effective entry beyond the snapshot is kept unless the snapshot's membership is at or above it; the committed one is replaced only by a greater log id
+            ((*old(self).effective).log_id matches Some(l) && l.index > snapshot_last_log_index && !((*membership_snapshot).log_id matches Some(x) && x.index >= l.index)) ==> self.effective == old(self).effective,
+            !((*old(self).effective).log_id is None || (*old(self).effective).log_id.unwrap().index <= snapshot_last_log_index) ==> (self.committed == old(self).committed || <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(*membership_snapshot).log_id, &(*old(self).committed).log_id) == Some(core::cmp::Ordering::Greater)),
     {
         // Snapshot install purges every log entry up to snapshot_last_log_index.
         let effective_is_purged = self.effective.log_id().index() <= Some(snapshot_last_log_index);

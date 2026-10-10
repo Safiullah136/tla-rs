@@ -179,9 +179,8 @@ impl Engine {
         ensures
             post.inv(),
     {
-        assert forall|p: int| #![trigger post.state.gs.log_g@[p]] 0 <= p < post.state.gs.log_g@.len() implies post.state.gs.log_g@[p].change is NoChange by {   // [O8-3]
-            if p < self.state.gs.log_g@.len() { assert(post.state.gs.log_g@[p] == self.state.gs.log_g@[p]); }
-            else { assert(post.state.gs.log_g@[p] == es[p - self.state.gs.log_g@.len()]); }
+        assert forall|p: int| #![trigger post.state.gs.log_g@[p]] self.state.gs.log_g@.len() <= p < post.state.gs.log_g@.len() implies post.state.gs.log_g@[p].change is NoChange by {   // [O8-3d] the batch changes nothing (boundary row 33)
+            assert(post.state.gs.log_g@[p] == es[p - self.state.gs.log_g@.len()]);
         }
         assert forall|p: int| #![trigger post.state.gs.log_g@[p]] 0 <= p < self.state.gs.log_g@.len() implies post.state.gs.log_g@[p] == self.state.gs.log_g@[p] by {}
         RaftState::lemma_mem_keep(self.state, post.state);   // [O8-3d]
@@ -220,7 +219,7 @@ impl Engine {
                 assert(g2[p] == es[p - n]);
             }
         }
-        assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() implies g2[p].change is NoChange && g2[p].term >= 1 by {
+        assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() implies g2[p].term >= 1 by {
             if p < n { assert(g2[p] == g[p]); } else { assert(g2[p] == es[p - n]); }
         }
         // [O4-3] the batch is at the current term: the log's terms do not decrease; the committed id stays in the log

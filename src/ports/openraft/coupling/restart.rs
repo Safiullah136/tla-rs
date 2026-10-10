@@ -3,7 +3,7 @@
 
 use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
-use crate::protocol::RaftOR::raft::{LRestart, prefix_config, last_conf_index, superseded_conf_committed, conf_entry};
+use crate::protocol::RaftOR::raft::{LRestart, last_conf_index, conf_after_cut};
 use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay, apply_set, fully_closed};
 use crate::ports::openraft::coupling::rank::*;
 use crate::ports::openraft::coupling::view::*;
@@ -16,30 +16,8 @@ use crate::ports::openraft::quorum_set::VecProgressEntry;
 
 verus! {
 
-/// [O4-6] With no configuration entry, the prefix configuration is the initial one, no entry changes it, and no
-/// configuration entry is superseded.
-pub proof fn lemma_plain_prefix_config(c: LConstants, log: Seq<LLogEntry>, commit: int)
-    requires forall|i: int| #![trigger log[i]] 0 <= i < log.len() ==> log[i].change is NoChange,
-    ensures
-        prefix_config(c, log) == (c.init_config, Set::<int>::empty()),
-        last_conf_index(log) == 0,
-        superseded_conf_committed(log, commit),
-    decreases log.len(),
-{
-    if log.len() > 0 {
-        let d = log.drop_last();
-        assert forall|i: int| #![trigger d[i]] 0 <= i < d.len() implies d[i].change is NoChange by { assert(d[i] == log[i]); }
-        lemma_plain_prefix_config(c, d, commit);
-        assert(log.last() == log[log.len() - 1]);
-    }
-    assert forall|j1: int, j2: int| #![trigger conf_entry(log, j1), conf_entry(log, j2)]
-        conf_entry(log, j1) && conf_entry(log, j2) && j1 < j2 implies commit >= j1 by {
-        assert(log[j1 - 1].change is NoChange);
-    }
-}
-
 /// The writes of a restart as a follower: the role, the durable log, the commit, the forgotten records.
-pub open spec fn sets_restart_follower(dlog: Seq<LLogEntry>, new_commit: int) -> Seq<(LogField, LogValue)> {
+pub open spec fn sets_restart_follower(c: LConstants, dlog: Seq<LLogEntry>, new_commit: int) -> Seq<(LogField, LogValue)> {
     seq![
         (LogField::Role, LogValue::VRole(LServerRole::Follower)),
         (LogField::RaftLog, LogValue::VLog(dlog)),
@@ -51,41 +29,52 @@ pub open spec fn sets_restart_follower(dlog: Seq<LLogEntry>, new_commit: int) ->
         (LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty())),
         (LogField::Accepted, LogValue::VInt(0int)),
         (LogField::SentLen, LogValue::VInt(0int)),
+        (LogField::Config, LogValue::VIntSet(crate::ports::openraft::coupling::member::log_conf(c, dlog).0)),   // [O8-3d, S9] the durable log's last configuration entry
+        (LogField::Outgoing, LogValue::VIntSet(crate::ports::openraft::coupling::member::log_conf(c, dlog).1)),
+        (LogField::ConfIndex, LogValue::VInt(crate::ports::openraft::coupling::member::log_conf(c, dlog).2)),
     ]
 }
 
 /// The writes of a restart as leader (resume): the role, the durable log, the leader's records forgotten.
-pub open spec fn sets_restart_leader(s: LState, dlog: Seq<LLogEntry>) -> Seq<(LogField, LogValue)> {
+pub open spec fn sets_restart_leader(c: LConstants, s: LState, dlog: Seq<LLogEntry>) -> Seq<(LogField, LogValue)> {
     seq![
         (LogField::Role, LogValue::VRole(LServerRole::Leader)),
         (LogField::RaftLog, LogValue::VLog(dlog)),
         (LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty())),
         (LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty())),
         (LogField::Accepted, LogValue::VInt(s.durable_len)),
+        (LogField::Config, LogValue::VIntSet(conf_after_cut(c, s, s.durable_len).0)),   // [O8-3d, S9] the configuration, cut to the durable log
+        (LogField::Outgoing, LogValue::VIntSet(conf_after_cut(c, s, s.durable_len).1)),
+        (LogField::ConfIndex, LogValue::VInt(conf_after_cut(c, s, s.durable_len).2)),
     ]
 }
 
-pub open spec fn restart_follower_post(s: LState, dlog: Seq<LLogEntry>, nc: int) -> LState {
+pub open spec fn restart_follower_post(c: LConstants, s: LState, dlog: Seq<LLogEntry>, nc: int) -> LState {
     LState {
         role: LServerRole::Follower, log: dlog, commit_index: nc, votes_granted: Set::<int>::empty(),
         match_index: Map::<u64, u64>::empty(), next_index: Map::<u64, u64>::empty(),
-        pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), accepted: 0int, sent_len: 0int, ..s
+        pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), accepted: 0int, sent_len: 0int,
+        config: crate::ports::openraft::coupling::member::log_conf(c, dlog).0, outgoing: crate::ports::openraft::coupling::member::log_conf(c, dlog).1, conf_index: crate::ports::openraft::coupling::member::log_conf(c, dlog).2, ..s
     }
 }
 
-pub open spec fn restart_leader_post(s: LState, dlog: Seq<LLogEntry>) -> LState {
+pub open spec fn restart_leader_post(c: LConstants, s: LState, dlog: Seq<LLogEntry>) -> LState {
     LState {
         role: LServerRole::Leader, log: dlog, match_index: Map::<u64, u64>::empty(), next_index: Map::<u64, u64>::empty(),
-        accepted: s.durable_len, ..s
+        accepted: s.durable_len,
+        config: conf_after_cut(c, s, s.durable_len).0, outgoing: conf_after_cut(c, s, s.durable_len).1, conf_index: conf_after_cut(c, s, s.durable_len).2, ..s
     }
 }
 
 #[verifier::spinoff_prover]
-pub proof fn lemma_apply_restart_follower(s: LState, dlog: Seq<LLogEntry>, nc: int)
-    ensures apply_sets(s, sets_restart_follower(dlog, nc)) == restart_follower_post(s, dlog, nc),
+pub proof fn lemma_apply_restart_follower(c: LConstants, s: LState, dlog: Seq<LLogEntry>, nc: int)
+    ensures apply_sets(s, sets_restart_follower(c, dlog, nc)) == restart_follower_post(c, s, dlog, nc),
 {
-    let q = sets_restart_follower(dlog, nc);
-    assert(q.take(10) =~= q);
+    let q = sets_restart_follower(c, dlog, nc);
+    assert(q.take(13) =~= q);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 11);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 12);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 13);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 0);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 1);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 2);
@@ -118,14 +107,23 @@ pub proof fn lemma_apply_restart_follower(s: LState, dlog: Seq<LLogEntry>, nc: i
     assert(a8 == LState { served_ctxs: Set::<int>::empty(), ..a7 });
     assert(a9 == LState { accepted: 0int, ..a8 });
     assert(a10 == LState { sent_len: 0int, ..a9 });
+    let a11 = apply_sets(s, q.take(11));
+    let a12 = apply_sets(s, q.take(12));
+    let a13 = apply_sets(s, q.take(13));
+    assert(a11 == LState { config: crate::ports::openraft::coupling::member::log_conf(c, dlog).0, ..a10 });
+    assert(a12 == LState { outgoing: crate::ports::openraft::coupling::member::log_conf(c, dlog).1, ..a11 });
+    assert(a13 == LState { conf_index: crate::ports::openraft::coupling::member::log_conf(c, dlog).2, ..a12 });
 }
 
 #[verifier::spinoff_prover]
-pub proof fn lemma_apply_restart_leader(s: LState, dlog: Seq<LLogEntry>)
-    ensures apply_sets(s, sets_restart_leader(s, dlog)) == restart_leader_post(s, dlog),
+pub proof fn lemma_apply_restart_leader(c: LConstants, s: LState, dlog: Seq<LLogEntry>)
+    ensures apply_sets(s, sets_restart_leader(c, s, dlog)) == restart_leader_post(c, s, dlog),
 {
-    let q = sets_restart_leader(s, dlog);
-    assert(q.take(5) =~= q);
+    let q = sets_restart_leader(c, s, dlog);
+    assert(q.take(8) =~= q);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 6);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 7);
+    crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 8);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 0);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 1);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 2);
@@ -199,7 +197,7 @@ impl Engine {
             // restored vote is not `initialize`'s term-0 ballot (coupling.md §7)
             old(self).state.membership_state.contains_spec(old(self).config.id) || (*old(self).state.membership_state.committed).membership.is_voter_spec(old(self).config.id),
             old(self).resumes() ==> old(self).state.vote.data.leader_id.term > 0,
-            old(self).state.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 52] `get_membership`: the last two membership entries of the durable log
+            old(self).state.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 54] `get_membership`: the last two membership entries of the durable log
         ensures
             !old(self).resumes() ==> self.inv(),
             old(self).resumes() ==> self.inv_resume(),
@@ -213,22 +211,14 @@ impl Engine {
         let ghost dlog = s.log.take(d);
         let ghost nc = st.commit_view();
         let ghost resume = self.resumes();
-        let ghost sets = if resume { sets_restart_leader(s, dlog) } else { sets_restart_follower(dlog, nc) };
+        let ghost sets = if resume { sets_restart_leader(c, s, dlog) } else { sets_restart_follower(c, dlog, nc) };
         let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
         let ghost label = ActionLabel::Restart { resume, new_commit: nc };
         proof {
             reveal(Engine::wf);
             assert(s == prev.alpha());
-            assert(forall|i: int| #![trigger s.log[i]] 0 <= i < s.log.len() ==> s.log[i].change is NoChange);
-            assert forall|i: int| #![trigger dlog[i]] 0 <= i < dlog.len() implies dlog[i].change is NoChange by { assert(dlog[i] == s.log[i]); }
-            lemma_plain_prefix_config(c, dlog, nc);
-            let clog = s.log.take(nc);
-            assert forall|i: int| #![trigger clog[i]] 0 <= i < clog.len() implies clog[i].change is NoChange by { assert(clog[i] == s.log[i]); }
-            lemma_plain_prefix_config(c, clog, nc);
-            // [S9] the restart configuration is the last configuration entry's, none here: the initial one
-            assert(dlog.take(0) =~= Seq::<LLogEntry>::empty());
-            lemma_plain_prefix_config(c, dlog.take(0), nc);
-            assert(crate::protocol::RaftOR::raft::restart_conf_index(c, dlog, nc) == 0);
+            // [S9, O8-3d] an eager restart takes the last configuration entry of the durable log (`log_conf`)
+            assert(crate::protocol::RaftOR::raft::restart_conf_index(c, dlog, nc) == last_conf_index(dlog));
             assert(nc <= p.commit_view());
             if resume {
                 // [O4-6, findings.md] the resume guard: what `startup` does not check
@@ -236,7 +226,7 @@ impl Engine {
                 crate::ports::openraft::shims::verus_glue::finding_row(2, nc == s.commit_index);   // K7: the rebuilt commit is the old one (with K13 it puts every committed entry in the durable prefix)
                 assert(prev.leader is Some);   // a committed vote of this node above term 0 is a leader's (`roles_ok`)
             }
-            if resume { lemma_apply_restart_leader(s, dlog); } else { lemma_apply_restart_follower(s, dlog, nc); }
+            if resume { lemma_apply_restart_leader(c, s, dlog); } else { lemma_apply_restart_follower(c, s, dlog, nc); }
             assert(send_msgs(no_sends) =~= Seq::<LRaftMessage>::empty());
             assert(s.durable_len == d);
             assert(LRestart(s, apply_sets(s, sets), c, resume, nc, send_msgs(no_sends)));
@@ -277,10 +267,10 @@ impl Engine {
                 match_g: Ghost(Map::<u64, u64>::empty()), next_g: Ghost(Map::<u64, u64>::empty()),
                 accepted_g: Ghost(prev.state.gs.durable_g@),
                 ..st.gs }),
-            replay(post.state.glog()) == restart_leader_post(replay(st.glog()), replay(st.glog()).log.take(prev.state.gs.durable_g@)),
+            replay(post.state.glog()) == restart_leader_post(st.gc(), replay(st.glog()), replay(st.glog()).log.take(prev.state.gs.durable_g@)),
             replay(st.glog()).commit_index == st.commit_view(),
             st.glog().is_prefix_of(post.state.glog()),
-            st.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 52]
+            st.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 54]
             st.membership_state.contains_spec(post.config.id) || (*st.membership_state.committed).membership.is_voter_spec(post.config.id),   // [K row 42]
         ensures
             post.inv_resume(),
@@ -294,7 +284,8 @@ impl Engine {
         Engine::lemma_restart_logs(prev, Engine { state: st, ..post }, q);
         assert(q.gs.log_g@ == p.gs.log_g@.take(p.gs.durable_g@));   // [O8-3] the durable prefix
         assert(q.mem_ok());
-        q.lemma_gate_conf();
+        q.lemma_conf_of_log();   // [O8-3d] the configuration cut to the durable log is the durable log's last configuration entry
+        RaftState::lemma_conf_after_cut_log(p, s, p.gs.durable_g@);
         q.lemma_member_eff_some(post.config.id);   // [O8-3c]
         assert(replay(q.glog()) == view_with_role(q, LServerRole::Leader));
         Engine::lemma_wire_ok_frame(post, post);
@@ -491,9 +482,9 @@ impl Engine {
                 accepted_g: Ghost(0int), sent_g: Ghost(0int), votes_g: Ghost(Set::<int>::empty()),
                 reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()),
                 ..st.gs }),
-            replay(post.state.glog()) == restart_follower_post(replay(st.glog()), replay(st.glog()).log.take(prev.state.gs.durable_g@), st.commit_view()),
+            replay(post.state.glog()) == restart_follower_post(st.gc(), replay(st.glog()), replay(st.glog()).log.take(prev.state.gs.durable_g@), st.commit_view()),
             st.glog().is_prefix_of(post.state.glog()),
-            st.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 52]
+            st.mem_ok_log(prev.state.gs.log_g@.take(prev.state.gs.durable_g@)),   // [O8-3, K row 54]
         ensures
             post.inv(),
     {
@@ -509,7 +500,7 @@ impl Engine {
         Engine::lemma_restart_logs(prev, Engine { state: st, ..post }, q);
         assert(q.gs.log_g@ == p.gs.log_g@.take(d));   // [O8-3] the durable prefix
         assert(q.mem_ok());
-        q.lemma_gate_conf();
+        q.lemma_conf_of_log();   // [O8-3d] the durable log's last configuration entry
         assert(post.alpha() == replay(q.glog()));
         assert(q.log_ids_agree() && q.gate_log() && q.log_mono() && q.commit_in());
         assert(q.acc_ok());

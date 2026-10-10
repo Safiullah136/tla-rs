@@ -57,8 +57,8 @@ pub open spec fn snap_label(u: Set<u64>, v: VoteOf, sn: SmSnapshotOf) -> ActionL
 impl Engine {
     /// [K row 47] A snapshot request is well formed: a committed vote above term 0 of another node of the universe;
     /// a last log id above index 0, well formed, at most the vote's leader; the content is a log prefix of that
-    /// length ending at the last id's term, its terms ascending, at least 1 and at most the vote's, with no
-    /// membership entry (the static gate).
+    /// length ending at the last id's term, its terms ascending, at least 1 and at most the vote's; its membership
+    /// is the content's last configuration entry.
     pub(crate) open spec fn snap_req_ok(&self, v: VoteOf, sn: SmSnapshotOf) -> bool {
         let u = self.state.universe();
         let p = snap_prefix(sn);
@@ -70,12 +70,10 @@ impl Engine {
         &&& enc(u, x.leader_id.term, x.leader_id.node_id) <= tv
         &&& p.len() == x.index as int
         &&& p[p.len() - 1].term == enc(u, x.leader_id.term, x.leader_id.node_id)
-        &&& forall|k: int| #![trigger p[k]] 0 <= k < p.len() ==> p[k].change is NoChange && 1 <= p[k].term <= tv
+        &&& forall|k: int| #![trigger p[k]] 0 <= k < p.len() ==> 1 <= p[k].term <= tv
         &&& forall|i: int, j: int| #![trigger p[i], p[j]] 0 <= i < j < p.len() ==> p[i].term <= p[j].term
-        // [O8-3] the snapshot's membership is the initialization entry's, or none (the static gate)
-        &&& sn.meta.last_membership.log_id matches Some(l) && l.index == 0
-        &&& crate::ports::openraft::coupling::member::mem_wf(u, sn.meta.last_membership.membership)
-                && crate::ports::openraft::coupling::member::mem_view(u, sn.meta.last_membership.membership) == (self.state.gc().init_config, Set::<int>::empty())
+        // [O8-3d] the snapshot's membership is the content's last configuration entry (or the initialization entry's)
+        &&& crate::ports::openraft::coupling::member::snap_mem_ok(u, self.state.gc(), sn.meta.last_membership, p)
     }
 
     /// [B row 47] The snapshot lies in one log with this node's ids: at or below the commit the order of log ids is
@@ -97,6 +95,13 @@ impl Engine {
                 },
                 _ => true,
             }
+        // [O8-3d, S9] log matching below a held id: the content is this log's prefix; and a committed membership entry
+        // beyond the snapshot is not below the snapshot's membership id (the ids of one log ascend with the index)
+        &&& st.log_ids.at_view(x.index as int) == Some(x) ==> (forall|j: int| #![trigger p[j]] 0 <= j < x.index ==> st.gs.log_g@[j] == p[j])
+                && (st.com_index() > x.index ==> !p_gt(sn.meta.last_membership.log_id, (*st.membership_state.committed).log_id))
+        // [O8-3d, B row 25's form] a conflicting snapshot lies above the committed membership entry (a committed entry is
+        // in the sender's log, with the prefix below it)
+        &&& (st.log_ids.at_view(x.index as int) matches Some(l) && l != x) ==> st.com_index() < x.index
         &&& st.cc_lid() matches Some(y) ==> {
                 &&& (y.index >= 1 && y.index <= x.index) ==> p[y.index - 1].term == enc(u, y.leader_id.term, y.leader_id.node_id)
                 &&& (y.index >= 1 && y.index <= x.index && st.log_ids.at_view(x.index as int) == Some(x)) ==> st.gs.log_g@[y.index - 1].term == enc(u, y.leader_id.term, y.leader_id.node_id)
@@ -163,12 +168,12 @@ pub open spec fn snap_installed(st0: RaftState, st1: RaftState, v: VoteOf, sn: S
     &&& st1.io_state.cluster_committed == st0.io_state.cluster_committed
     &&& st1.io_state.log_progress.accepted == (if <Option<IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(io), &st0.io_state.log_progress.accepted) == Some(core::cmp::Ordering::Greater) { Some(io) } else { st0.io_state.log_progress.accepted })
     &&& crate::ports::openraft::coupling::purge::install_ids(st0.log_ids, st1.log_ids, x)
-    &&& crate::ports::openraft::coupling::member::mem_snap(st0.membership_state, st1.membership_state, sn.meta.last_membership)   // [O8-3]
+    &&& crate::ports::openraft::coupling::member::snap_mem_rel(st0, st1.membership_state, sn.meta.last_membership, x)   // [O8-3d]
 }
 
 /// [O4-5] The install's writes: declined, the durable prefix covers the commit; held, the commit, the accepted and
 /// durable prefixes move to the snapshot; else the log becomes the content too.
-pub open spec fn snap_sets(s: LState, installed: bool, held: bool, i: int, p: Seq<LLogEntry>) -> Seq<(LogField, LogValue)> {
+pub open spec fn snap_sets(s: LState, c: LConstants, installed: bool, held: bool, i: int, p: Seq<LLogEntry>) -> Seq<(LogField, LogValue)> {
     if !installed {
         seq![(LogField::DurableLen, LogValue::VInt(crate::protocol::RaftOR::raft::durable_covering(s, s.commit_index)))]
     } else if held {
@@ -179,26 +184,31 @@ pub open spec fn snap_sets(s: LState, installed: bool, held: bool, i: int, p: Se
         seq![(LogField::RaftLog, LogValue::VLog(p)),
              (LogField::CommitIndex, LogValue::VInt(i)),
              (LogField::Accepted, LogValue::VInt(crate::protocol::RaftOR::raft::install_accepted_after(s, i))),
-             (LogField::DurableLen, LogValue::VInt(i))]
+             (LogField::DurableLen, LogValue::VInt(i)),
+             (LogField::Config, LogValue::VIntSet(crate::protocol::RaftOR::raft::prefix_config(c, p).0)),   // [O8-3d, S9] the content's configuration
+             (LogField::Outgoing, LogValue::VIntSet(crate::protocol::RaftOR::raft::prefix_config(c, p).1)),
+             (LogField::ConfIndex, LogValue::VInt(crate::protocol::RaftOR::raft::last_conf_index(p)))]
     }
 }
 
-pub open spec fn snap_post(s: LState, installed: bool, held: bool, i: int, p: Seq<LLogEntry>) -> LState {
+pub open spec fn snap_post(s: LState, c: LConstants, installed: bool, held: bool, i: int, p: Seq<LLogEntry>) -> LState {
     if !installed {
         LState { durable_len: crate::protocol::RaftOR::raft::durable_covering(s, s.commit_index), ..s }
     } else if held {
         LState { commit_index: i, accepted: crate::protocol::RaftOR::raft::install_accepted_after(s, i),
                  durable_len: crate::protocol::RaftOR::raft::durable_covering(s, i), ..s }
     } else {
-        LState { log: p, commit_index: i, accepted: crate::protocol::RaftOR::raft::install_accepted_after(s, i), durable_len: i, ..s }
+        LState { log: p, commit_index: i, accepted: crate::protocol::RaftOR::raft::install_accepted_after(s, i), durable_len: i,
+                 config: crate::protocol::RaftOR::raft::prefix_config(c, p).0, outgoing: crate::protocol::RaftOR::raft::prefix_config(c, p).1,
+                 conf_index: crate::protocol::RaftOR::raft::last_conf_index(p), ..s }
     }
 }
 
 #[verifier::spinoff_prover]
-pub proof fn lemma_apply_snap_sets(s: LState, installed: bool, held: bool, i: int, p: Seq<LLogEntry>)
-    ensures apply_sets(s, snap_sets(s, installed, held, i, p)) == snap_post(s, installed, held, i, p),
+pub proof fn lemma_apply_snap_sets(s: LState, c: LConstants, installed: bool, held: bool, i: int, p: Seq<LLogEntry>)
+    ensures apply_sets(s, snap_sets(s, c, installed, held, i, p)) == snap_post(s, c, installed, held, i, p),
 {
-    let q = snap_sets(s, installed, held, i, p);
+    let q = snap_sets(s, c, installed, held, i, p);
     lemma_apply_sets_empty(s);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 0);
     crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 1);
@@ -212,7 +222,10 @@ pub proof fn lemma_apply_snap_sets(s: LState, installed: bool, held: bool, i: in
         crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 2);
         crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 3);
         crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 4);
-        assert(q.take(4) =~= q);
+        crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 5);
+        crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 6);
+        crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 7);
+        assert(q.take(7) =~= q);
     }
 }
 
@@ -234,7 +247,7 @@ impl Engine {
             let x = snap_last(sn);
             let i = x.index as int;
             let held = mid.state.log_ids.at_view(i) == Some(x);
-            LInstallSnapshot(s, snap_post(s, installed, held, i, snap_prefix(sn)), mid.state.gc(),
+            LInstallSnapshot(s, snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn)), mid.state.gc(),
                 enc(u, v.leader_id.term, v.leader_id.node_id), i, enc(u, x.leader_id.term, x.leader_id.node_id), snap_prefix(sn),
                 seq![snap_resp(s, mid.state.gc(), i)])
         }),
@@ -273,23 +286,82 @@ impl Engine {
         }
         let pf = snap_prefix(sn);
         let held = l.at_view(i) == Some(x);
-        let s_ = snap_post(s, installed, held, i, pf);
+        let s_ = snap_post(s, st.gc(), installed, held, i, pf);
         let tv = enc(u, v.leader_id.term, v.leader_id.node_id);
         assert(tv == s.current_term);
         assert(s.role is Follower);
         assert(pf.len() == i && i >= 1 && pf[i - 1].term == enc(u, x.leader_id.term, x.leader_id.node_id));
         assert(s_.commit_index >= i || !installed);
-        crate::ports::openraft::coupling::restart::lemma_plain_prefix_config(st.gc(), pf, i);   // the static gate: no configuration entry
         assert(crate::protocol::RaftOR::raft::install_at_term(s, s_, st.gc(), tv, i, enc(u, x.leader_id.term, x.leader_id.node_id), pf,
             seq![snap_resp(s, st.gc(), i)]));
     }
 
-    /// [O4-5] After the install's record the invariant holds: declined, nothing but the durable prefix moved; held,
-    /// the log ids are purged to the snapshot's id and the commit, accepted and durable prefixes reach it; else the
-    /// shadow log is the content, the log ids hold only the snapshot's id.
+    /// [O8-3d] The membership after an install: held, the snapshot's membership is this log's entry (B row 47's log
+    /// matching) and the active configuration stays; else the content's last configuration entry becomes both the
+    /// effective and the committed membership (a conflict first cuts the log above the commit, so the effective
+    /// entry is covered).
     #[verifier::spinoff_prover]
-    pub(crate) proof fn lemma_snap_post(mid: Engine, e0: Engine, post: Engine, v: VoteOf, sn: SmSnapshotOf, installed: bool)
+    pub(crate) proof fn lemma_snap_mem(mid: Engine, e0: Engine, q: RaftState, v: VoteOf, sn: SmSnapshotOf)
         requires
+            mid.inv(),
+            mid.snap_req_ok(v, sn),
+            mid.snap_agree_ok(v, sn),
+            mid.state.vote.data == v,
+            e0.state.gs == mid.state.gs,
+            snap_installed(mid.state, e0.state, v, sn),
+            q == (RaftState { gs: q.gs, ..e0.state }),
+            q.gs.universe == mid.state.gs.universe, q.gs.c == mid.state.gs.c,
+            q.gs.log_g@ == (if mid.state.log_ids.at_view(snap_last(sn).index as int) == Some(snap_last(sn)) { mid.state.gs.log_g@ } else { snap_prefix(sn) }),
+        ensures ({
+            let st = mid.state;
+            let x = snap_last(sn);
+            let held = st.log_ids.at_view(x.index as int) == Some(x);
+            &&& q.mem_ok()
+            &&& held ==> q.active_conf() == st.active_conf() && q.eff_index() == st.eff_index()
+        }),
+    {
+        reveal(Engine::wf); reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
+        let st = mid.state;
+        let u = st.universe();
+        let x = snap_last(sn);
+        let i = x.index as int;
+        let pf = snap_prefix(sn);
+        let sm = sn.meta.last_membership;
+        let l0 = st.log_ids;
+        let held = l0.at_view(i) == Some(x);
+        lemma_at_view_beyond(l0);
+        if held {
+            assert(i <= st.gs.log_g@.len());
+            RaftState::lemma_mem_snap_held(st, q, sm, pf, i);
+        } else {
+            // the effective entry is covered: cut above the commit on a conflict, or at most the last index below the snapshot
+            let ms1 = if l0.at_view(i) is Some { crate::ports::openraft::coupling::member::mem_cut(st.membership_state,
+                <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&st.io_state.apply_progress.accepted) as int) } else { st.membership_state };
+            assert(crate::ports::openraft::coupling::member::mem_snap(ms1, q.membership_state, sm, i));
+            let e1 = crate::ports::openraft::coupling::member::eff_of(ms1);
+            assert(e1.log_id is None || log_id_index(e1.log_id) <= i) by {
+                if l0.at_view(i) is Some {
+                    // a conflict: the cut's `since` lies above the commit, which lies below the snapshot; a reverted
+                    // effective membership is the committed one, below a conflicting snapshot (B row 47)
+                    assert(st.commit_view() < i);
+                    if e1.log_id is Some {
+                        assert(log_id_index(e1.log_id) <= i);
+                    }
+                } else {
+                    assert(i > l0.last_index_view());
+                    assert(log_id_index(e1.log_id) <= st.gs.log_g@.len());
+                }
+            }
+            RaftState::lemma_mem_snap_content(st, q, sm, pf);
+        }
+    }
+
+    /// [O4-5] The log clauses after an install: held, the log ids are purged to the snapshot's id and every log id
+    /// stays one; else the shadow log is the content and the log ids hold only the snapshot's id.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_snap_logs(mid: Engine, e0: Engine, post: Engine, v: VoteOf, sn: SmSnapshotOf, installed: bool)
+        requires
+            installed,
             mid.inv(),
             mid.snap_req_ok(v, sn),
             mid.snap_agree_ok(v, sn),
@@ -310,16 +382,25 @@ impl Engine {
                 let x = snap_last(sn);
                 let i = x.index as int;
                 let held = mid.state.log_ids.at_view(i) == Some(x);
-                &&& replay(post.state.glog()) == snap_post(s, installed, held, i, snap_prefix(sn))
+                &&& replay(post.state.glog()) == snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn))
                 &&& post.state.gs == (GhostState {
                         log: post.state.gs.log,
                         log_g: Ghost(if installed && !held { snap_prefix(sn) } else { mid.state.gs.log_g@ }),
-                        durable_g: Ghost(snap_post(s, installed, held, i, snap_prefix(sn)).durable_len),
-                        accepted_g: Ghost(snap_post(s, installed, held, i, snap_prefix(sn)).accepted),
+                        durable_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn)).durable_len),
+                        accepted_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn)).accepted),
                         ..mid.state.gs })
             }),
-        ensures
-            post.inv(),
+        ensures ({
+            let st = mid.state;
+            let q = post.state;
+            let x = snap_last(sn);
+            let i = x.index as int;
+            let held = st.log_ids.at_view(i) == Some(x);
+            &&& q.log_ids_agree() && q.gate_log() && q.log_mono() && q.commit_in() && q.snap_in()
+            &&& q.commit_view() == i
+            &&& held ==> q.log_ids.last_spec() == st.log_ids.last_spec() && (forall|mm: LogIdOf| #[trigger] st.lid_in(mm) ==> q.lid_in(mm))
+            &&& !held ==> q.log_ids.last_spec() == Some(x) && q.log_ids.purged == Some(x) && q.log_ids.key_log_ids@.len() == 0 && q.gs.log_g@ == snap_prefix(sn)
+        }),
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
@@ -338,14 +419,6 @@ impl Engine {
         assert(s == mid.alpha());
         lemma_at_view_beyond(l0);
         lemma_at_view_beyond(l1);
-        if !installed {
-            RaftState::lemma_mem_keep(st, q);   // [O8-3]
-            assert(post.alpha() == replay(q.glog()));
-            Engine::lemma_wire_ok_frame(mid, post);
-            assert(q.gate_log());
-            assert(post.inv_g0());
-            return;
-        }
         // installed: the commit is the snapshot's id
         assert(q.commit_view() == i);
         crate::ports::openraft::shims::verus_glue::lemma_log_id_order_total(x, x);
@@ -386,10 +459,73 @@ impl Engine {
         assert(q.log_mono());
         assert(q.commit_in());
         assert(q.snap_in());
-        assert forall|p: int| #![trigger q.gs.log_g@[p]] 0 <= p < q.gs.log_g@.len() implies q.gs.log_g@[p].change is NoChange by {   // [O8-3]
-            if held { assert(q.gs.log_g@ == st.gs.log_g@); } else { assert(q.gs.log_g@ == pf); }
+    }
+
+    /// [O4-5] After the install's record the invariant holds: declined, nothing but the durable prefix moved; held,
+    /// the log ids are purged to the snapshot's id and the commit, accepted and durable prefixes reach it; else the
+    /// shadow log is the content, the log ids hold only the snapshot's id.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_snap_post(mid: Engine, e0: Engine, post: Engine, v: VoteOf, sn: SmSnapshotOf, installed: bool)
+        requires
+            mid.inv(),
+            mid.snap_req_ok(v, sn),
+            mid.snap_agree_ok(v, sn),
+            mid.state.vote.data == v, mid.leader is None, mid.candidate is None,
+            e0.wf(),
+            e0.config == mid.config, e0.leader == mid.leader, e0.candidate == mid.candidate,
+            out_frame(mid.output, e0.output),
+            e0.state.gs == mid.state.gs,
+            !installed ==> e0.state == mid.state
+                && (!p_gt(sn.meta.last_log_id, mid.state.io_state.apply_progress.accepted) || !p_gt(sn.meta.last_log_id, mid.state.snapshot_meta.last_log_id)),
+            installed ==> snap_installed(mid.state, e0.state, v, sn),
+            post.wf(),
+            post == (Engine { state: RaftState { gs: post.state.gs, ..e0.state }, ..e0 }),
+            post.state.log_ok(), fully_closed(post.state.glog()),
+            mid.state.glog().is_prefix_of(post.state.glog()),
+            ({
+                let s = replay(mid.state.glog());
+                let x = snap_last(sn);
+                let i = x.index as int;
+                let held = mid.state.log_ids.at_view(i) == Some(x);
+                &&& replay(post.state.glog()) == snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn))
+                &&& post.state.gs == (GhostState {
+                        log: post.state.gs.log,
+                        log_g: Ghost(if installed && !held { snap_prefix(sn) } else { mid.state.gs.log_g@ }),
+                        durable_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn)).durable_len),
+                        accepted_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn)).accepted),
+                        ..mid.state.gs })
+            }),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
+        broadcast use vstd::laws_cmp::group_laws_cmp;
+        crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+        let st = mid.state;
+        let q = post.state;
+        let u = st.universe();
+        let s = replay(st.glog());
+        let x = snap_last(sn);
+        let i = x.index as int;
+        let pf = snap_prefix(sn);
+        let l0 = st.log_ids;
+        let l1 = q.log_ids;
+        let held = l0.at_view(i) == Some(x);
+        assert(s == mid.alpha());
+        lemma_at_view_beyond(l0);
+        lemma_at_view_beyond(l1);
+        if !installed {
+            RaftState::lemma_mem_keep(st, q);   // [O8-3]
+            assert(post.alpha() == replay(q.glog()));
+            Engine::lemma_wire_ok_frame(mid, post);
+            assert(q.gate_log());
+            assert(post.inv_g0());
+            return;
         }
-        RaftState::lemma_mem_snap_gate(st, q, sn.meta.last_membership);   // [O8-3]
+        Engine::lemma_snap_logs(mid, e0, post, v, sn, installed);
+        Engine::lemma_snap_mem(mid, e0, q, v, sn);   // [O8-3d]
+        if !held { q.lemma_conf_of_log(); }
         assert(post.alpha() == replay(q.glog()));
         Engine::lemma_wire_ok_frame(mid, post);
         assert(q.acc_ok());
@@ -458,21 +594,21 @@ impl Engine {
         let ghost m = snap_msg(u, v, sn);
         let ghost opener = Entry::Recv(src, m);
         let ghost held = mid.state.log_ids.at_view(i) == Some(x);
-        let ghost sets = snap_sets(s, installed, held, i, p);
+        let ghost sets = snap_sets(s, c, installed, held, i, p);
         let ghost sends = seq![(src, snap_resp(s, c, i))];
         let ghost label = snap_label(u, v, sn);
         let ghost old_self = *self;
         proof {
             Engine::lemma_snap_step(mid, v, sn, installed);
-            lemma_apply_snap_sets(s, installed, held, i, p);
+            lemma_apply_snap_sets(s, c, installed, held, i, p);
             crate::ports::openraft::coupling::vote::lemma_send_one((src, snap_resp(s, c, i)));
             assert(segment_ok(s, c, opener, sets, sends, label));
         }
         self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label));
         let ghost g0 = self.state.gs;
         self.state.gs.log_g = Ghost(if installed && !held { p } else { g0.log_g@ });
-        self.state.gs.durable_g = Ghost(snap_post(s, installed, held, i, p).durable_len);
-        self.state.gs.accepted_g = Ghost(snap_post(s, installed, held, i, p).accepted);
+        self.state.gs.durable_g = Ghost(snap_post(s, c, installed, held, i, p).durable_len);
+        self.state.gs.accepted_g = Ghost(snap_post(s, c, installed, held, i, p).accepted);
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             Engine::lemma_snap_post(mid, old_self, *self, v, sn, installed);

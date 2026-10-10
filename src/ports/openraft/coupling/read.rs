@@ -857,10 +857,16 @@ impl Engine {
         let servers = self.state.gc().servers;
         lemma_rank_bounds(u, self.config.id);
         assert(acks.contains(self.state.gc().my_id));
-        assert(acks.intersect(servers).contains(0int));
-        vstd::set_lib::lemma_int_range(0, 1);
-        assert(Set::<int>::empty().insert(0int).subset_of(acks.intersect(servers)));
-        vstd::set_lib::lemma_len_subset(Set::<int>::empty().insert(0int), acks.intersect(servers));
+        assert(acks.contains(0int));
+        if self.state.eff_index() >= 1 {
+            // [O8-3d] the active configuration is a membership entry's: a non-empty subset of the one node
+            crate::ports::openraft::coupling::member::lemma_mem_view_single(u, crate::ports::openraft::coupling::member::eff_mem(self.state), acks);
+        } else {
+            assert(acks.intersect(servers).contains(0int));
+            vstd::set_lib::lemma_int_range(0, 1);
+            assert(Set::<int>::empty().insert(0int).subset_of(acks.intersect(servers)));
+            vstd::set_lib::lemma_len_subset(Set::<int>::empty().insert(0int), acks.intersect(servers));
+        }
     }
 }
 

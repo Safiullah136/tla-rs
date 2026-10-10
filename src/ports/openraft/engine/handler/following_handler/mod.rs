@@ -80,6 +80,13 @@ impl FollowingHandler<'_>
             forall|i: int| 0 <= i < entries.len() && (#[trigger] entries[i]).log_id_spec().index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.io_state.apply_progress.accepted) ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec()), &state.io_state.apply_progress.accepted) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,
             (forall|i: int| 0 <= i < entries@.len() ==> !(#[trigger] entries@[i]).has_membership_spec()) ==> crate::ports::openraft::coupling::member::mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]
+            (old(state).reader_ok() && old(state).log_ids.last_index_view() < u64::MAX) ==> ({   // [O8-3d] the cut at the first conflict, then the batch's last two membership entries
+                let fc = crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0);
+                &&& fc == entries.len() ==> state.membership_state == old(state).membership_state
+                &&& fc < entries.len() ==> crate::ports::openraft::coupling::member::mem_appended(crate::ports::openraft::coupling::member::mem_cut_if(old(state).membership_state, entries@[fc].log_id.index as int, old(state).log_ids.at_view(entries@[fc].log_id.index as int) is Some), state.membership_state, entries@.subrange(fc, entries.len() as int))
+                // B row 25: a conflicting entry lies above the committed membership
+                &&& fc < entries.len() ==> entries@[fc].log_id.index as int >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*old(state).membership_state.committed).log_id)
+            }),
             state.vote == old(state).vote, state.io_state.apply_progress == old(state).io_state.apply_progress,   // [O4-4]
             state.log_ids.wf(), crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, IOId::of_vote_spec(state.vote.data)), *config == *old(config), state.io_state.cluster_committed == old(state).io_state.cluster_committed,   // [O4-4] the log ids' and the io's parts of the state's invariant
             state.io_state.log_progress.accepted == crate::ports::openraft::coupling::follow::acc_io_after(old(state).io_state.log_progress.accepted, *leader_vote, prev_log_id, entries@),   // [O4-4] the greater accepted io
@@ -186,6 +193,7 @@ impl FollowingHandler<'_>
                         && (p.index as int <= old(state).log_ids.last_index_view() ==> (state.log_ids.last_index_view() == p.index - 1 || (state.log_ids.key_log_ids.len() == 0 && state.log_ids.purged is None)))
                         && ((p.index >= 1 && p.index as int <= old(state).log_ids.last_index_view()) ==> state.log_ids.last_index_view() == p.index - 1)
                         && (old(state).log_ids.at_view(p.index as int) is None ==> state.log_ids == old(state).log_ids))
+                    &&& old(state).log_ids.last_index_view() < u64::MAX ==> state.membership_state == (if old(state).log_ids.at_view(p.index as int) is Some { crate::ports::openraft::coupling::member::mem_cut(old(state).membership_state, p.index as int) } else { old(state).membership_state })   // [O8-3d]
                 },
                 None => false,
             },
@@ -274,6 +282,7 @@ impl FollowingHandler<'_>
             since >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*state.membership_state.committed).log_id),
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.io_state == old(state).io_state, *config == *old(config), state.wf(),
             crate::ports::openraft::coupling::member::mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]
+            old(state).log_ids.last_index_view() < u64::MAX ==> state.membership_state == (if old(state).log_ids.at_view(since as int) is Some { crate::ports::openraft::coupling::member::mem_cut(old(state).membership_state, since as int) } else { old(state).membership_state }),   // [O8-3d] a cut at `since` reverts a cut-away effective entry
             old(state).log_ids.last_index_view() < u64::MAX ==> (state.log_ids.purged == old(state).log_ids.purged
                 && (forall|j: int| #![trigger state.log_ids.at_view(j)] j < since ==> state.log_ids.at_view(j) == old(state).log_ids.at_view(j))
                 && (forall|j: int| #![trigger state.log_ids.at_view(j)] j >= since ==> state.log_ids.at_view(j) is None)
@@ -358,7 +367,7 @@ impl FollowingHandler<'_>
     fn membership_install_snapshot(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, membership: StoredMembershipOf, snapshot_last_log_index: u64)
         requires membership.log_id == (*state.membership_state.committed).log_id ==> membership.membership == (*state.membership_state.committed).membership,
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.io_state == old(state).io_state, *config == *old(config),   // [O4-5] the membership and the server state only
-            crate::ports::openraft::coupling::member::mem_snap(old(state).membership_state, state.membership_state, membership),   // [O8-3]
+            crate::ports::openraft::coupling::member::mem_snap(old(state).membership_state, state.membership_state, membership, snapshot_last_log_index as int),   // [O8-3d]
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         crate::ports::openraft::shims::tracing::debug!("install membership from snapshot: {}", membership);
@@ -403,7 +412,7 @@ impl FollowingHandler<'_>
             *config == *old(config),
             (r is None || crate::ports::openraft::coupling::purge::install_pre(*old(state), snapshot.meta.last_log_id.unwrap())) ==> state.wf(),   // [O4-5]
             r is None ==> *state == *old(state),   // [O4-5] declined
-            r is Some ==> crate::ports::openraft::coupling::member::mem_snap(old(state).membership_state, state.membership_state, snapshot.meta.last_membership),   // [O8-3]
+            (r is Some && old(state).reader_ok()) ==> crate::ports::openraft::coupling::member::snap_mem_rel(*old(state), state.membership_state, snapshot.meta.last_membership, snapshot.meta.last_log_id.unwrap()),   // [O8-3d] a conflict's cut above the commit, then the snapshot's membership
             r is None ==> (snapshot.meta.last_log_id is None || !crate::ports::openraft::coupling::quorum::p_gt(snapshot.meta.last_log_id, old(state).io_state.apply_progress.accepted) || !crate::ports::openraft::coupling::quorum::p_gt(snapshot.meta.last_log_id, old(state).snapshot_meta.last_log_id)),   // why
             r is Some ==> (snapshot.meta.last_log_id is Some   // [O4-5] installed
                 && crate::ports::openraft::coupling::quorum::p_gt(snapshot.meta.last_log_id, old(state).io_state.apply_progress.accepted)
