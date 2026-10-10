@@ -754,6 +754,18 @@ pub proof fn lemma_members_refl<E>(s: Seq<E>)
     assert forall|t: int| #![trigger s[t]] 0 <= t < s.len() implies s.contains(s[t]) by {}
 }
 
+/// [O8-3d] A rotation within the entries keeps every entry (as a value): the learners beyond `index` stay in place.
+pub proof fn lemma_rotated_members_all<E>(s: Seq<E>, m: int, index: int)
+    requires 0 <= m <= index < s.len(),
+    ensures members_of(rotated(s, m, index), s),
+{
+    let r = rotated(s, m, index);
+    assert forall|t: int| #![trigger r[t]] 0 <= t < r.len() implies s.contains(r[t]) by {
+        let k = if t < m || t > index { t } else if t == m { index } else { t - 1 };
+        assert(r[t] == s[k]);
+    }
+}
+
 /// `e` is a result of `f`.
 pub open spec fn is_fresh<A, E, F: Fn(A) -> E>(f: F, e: E) -> bool {
     exists|x: A| #[trigger] call_ensures(f, (x,), e)
@@ -762,6 +774,34 @@ pub open spec fn is_fresh<A, E, F: Fn(A) -> E>(f: F, e: E) -> bool {
 /// The first `n` elements are results of `f` (fresh entries).
 pub open spec fn all_fresh<A, E, F: Fn(A) -> E>(f: F, es: Seq<E>, n: int) -> bool {
     forall|t: int| #![trigger es[t]] 0 <= t < n ==> is_fresh(f, es[t])
+}
+
+/// [S9 §4f, O8-3d] An entry kept from a map of old entries (the same value: id, progress and data).
+pub open spec fn kept_in<K, E>(m: Map<K, E>, e: E) -> bool {
+    exists|k: K| #[trigger] m.dom().contains(k) && m[k] == e
+}
+
+/// Every element is kept from the map or fresh (`f`'s result).
+pub open spec fn kept_or_fresh_map<K, A, E, F: Fn(A) -> E>(f: F, m: Map<K, E>, es: Seq<E>) -> bool {
+    forall|t: int| #![trigger es[t]] 0 <= t < es.len() ==> kept_in(m, es[t]) || is_fresh(f, es[t])
+}
+
+/// Every element is one of the old entries (the same value) or fresh: `upgrade_quorum_set` keeps the progress of
+/// the ids that stay and starts the new ones with `f`.
+pub open spec fn kept_or_fresh<A, E, F: Fn(A) -> E>(f: F, olds: Seq<E>, news: Seq<E>) -> bool {
+    forall|t: int| #![trigger news[t]] 0 <= t < news.len() ==> olds.contains(news[t]) || is_fresh(f, news[t])
+}
+
+/// A permutation keeps "kept or fresh".
+pub proof fn lemma_kept_perm<K, A, E, F: Fn(A) -> E>(f: F, m: Map<K, E>, s1: Seq<E>, s2: Seq<E>)
+    requires kept_or_fresh_map(f, m, s1), members_of(s2, s1),
+    ensures kept_or_fresh_map(f, m, s2),
+{
+    assert forall|t: int| #![trigger s2[t]] 0 <= t < s2.len() implies kept_in(m, s2[t]) || is_fresh(f, s2[t]) by {
+        assert(s1.contains(s2[t]));
+        let k = choose|k: int| 0 <= k < s1.len() && s1[k] == s2[t];
+        assert(s1[k] == s2[t]);
+    }
 }
 
 /// A permutation keeps "every element is one of the old ones".

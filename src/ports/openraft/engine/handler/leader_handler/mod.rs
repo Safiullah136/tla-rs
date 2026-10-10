@@ -97,11 +97,29 @@ impl<'x> LeaderHandler<'x>
             state.accept_vote_ok(leader.committed_vote),
             state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote.leader_id == state.vote.data.leader_id, state.vote.data.committed,
             <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) as int + payloads.len() as int <= u64::MAX as int,   // [K row] the appended batch fits below u64::MAX
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, leader.clock_progress == old(leader).clock_progress, state.io_state.apply_progress == old(state).io_state.apply_progress,
+            // [O8-3d] a membership payload comes after `ensure_committed`: the effective membership is the committed one (the parent is known committed)
+            crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*state.membership_state.effective).log_id == (*state.membership_state.committed).log_id,
+            crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(*state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause: `append_membership`'s path proves it (the barrier), `change_membership`'s carries finding row 4
+        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,
             // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's
             r is None ==> payloads.len() == 0 && *state == *old(state),
             r is Some ==> payloads.len() > 0,
-            leader.progress.same_values(old(leader).progress),   // [O4-3] the static gate: no membership entry rebuilds the progress
+            r is Some ==> r.unwrap().first == <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(leader).last_log_id),   // [O8-3d] the batch starts past the leader's last log id (`assign_log_ids`)
+            forall|k1: int, k2: int| #![trigger payloads@[k1], payloads@[k2]] 0 <= k1 < k2 < payloads@.len() && payloads@[k1] is Membership ==> !(payloads@[k2] is Membership),   // [O8-3d] one membership entry per batch (B row 17)
+            // [O8-3d] no membership payload: the membership and the progress stay; one: it is appended (the previous effective membership committed, the entry at its position in the batch effective), the progress rebuilt on it, and the proposal's guards hold
+            crate::ports::openraft::coupling::member::batch_mem(payloads@) is None ==> state.membership_state == old(state).membership_state && leader.progress.same_values(old(leader).progress) && leader.clock_progress == old(leader).clock_progress,
+            r is Some ==> (crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> ({
+                let em = (*state.membership_state.effective).membership;
+                &&& state.membership_state.committed == old(state).membership_state.effective
+                &&& (*state.membership_state.effective).log_id == Some((crate::ports::openraft::log_id::LogId { leader_id: r.unwrap().committed_leader_id, index: (r.unwrap().first + j) as u64 }))
+                &&& crate::ports::openraft::coupling::member::mem_same(em, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j]))
+                &&& crate::ports::openraft::coupling::member::conf_guards(*old(state), em)
+                &&& crate::ports::openraft::coupling::member::mem_same(*leader.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(*state))
+                &&& crate::ports::openraft::coupling::member::mem_same(*leader.clock_progress.quorum_set, *leader.progress.quorum_set)
+                &&& forall|t: int| #![trigger leader.progress.entries@[t]] 0 <= t < leader.progress.entries@.len() ==> crate::ports::openraft::coupling::member::kept_matching(old(leader).progress.entries@, leader.progress.entries@[t]) || leader.progress.entries@[t].matching is None
+                &&& (forall|p: Option<crate::ports::openraft::type_config::alias::LogIdOf>| #[trigger] crate::ports::openraft::coupling::quorum::p_ge(p, leader.progress.quorum_accepted)) || leader.progress.qa_of_voter()   // [O8-3d] the accepted value after the rebuild: the bottom, or a voter's
+                &&& forall|t: int| #![trigger leader.clock_progress.entries@[t]] 0 <= t < leader.clock_progress.entries@.len() ==> old(leader).clock_progress.entries@.contains(leader.clock_progress.entries@[t]) || (forall|p: Option<InstantOf>| #[trigger] crate::ports::openraft::coupling::quorum::p_ge(p, leader.clock_progress.entries@[t].val))
+            })),
             state.io_state.cluster_committed == old(state).io_state.cluster_committed,   // [O4-4 (d)]
             r is Some ==> state.io_state.log_progress.accepted == (if <Option<IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: leader.committed_vote, log_id: state.log_ids.last_spec() })), &old(state).io_state.log_progress.accepted) == Some(core::cmp::Ordering::Greater) { Some(IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: leader.committed_vote, log_id: state.log_ids.last_spec() })) } else { old(state).io_state.log_progress.accepted }),   // [O4-4 (d)] the leader's io names its new last log id
             (old(state).log_ids.last_spec() is Some && r is Some) ==> (state.log_ids.purged == old(state).log_ids.purged
@@ -117,13 +135,24 @@ impl<'x> LeaderHandler<'x>
 
         state.extend_log_ids_from_same_leader(log_ids.clone());
 
-        let mut membership_entry = None;
+        let mut membership_entry: Option<(crate::ports::openraft::type_config::alias::LogIdOf, crate::ports::openraft::Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>)> = None;   // [O8-3d, T3] the type, named for the loop invariant
         let mut entries: BatchOf<<C as crate::ports::openraft::RaftTypeConfig>::Entry> = Vec::new();
+        let ghost ps = payloads@;   // [O8-3d]
         let mut log_id_it = log_ids.clone().into_iter();
-        for payload in payloads.into_iter() {
+        proof { crate::ports::openraft::coupling::quorum::lemma_clone_clid(); }   // [O8-3d]
+        for payload in it: payloads.into_iter()
+            invariant state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), // [O8-3d] the membership entry, if any, is the batch's membership payload's, at its position
+                it.history@.len() <= ps.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == ps[k],
+                log_id_it.committed_leader_id == log_ids.committed_leader_id, log_id_it.end == crate::ports::openraft::shims::verus_glue::succ_spec(log_ids.last),
+                log_id_it.start as int == log_ids.first as int + it.history@.len(),
+                forall|k1: int, k2: int| #![trigger ps[k1], ps[k2]] 0 <= k1 < k2 < it.history@.len() && ps[k1] is Membership ==> !(ps[k2] is Membership),   // one membership entry per batch (B row 17)
+                membership_entry is None ==> forall|k: int| #![trigger ps[k]] 0 <= k < it.history@.len() ==> !(ps[k] is Membership),
+                membership_entry matches Some(e) ==> exists|k: int| #![trigger ps[k]] 0 <= k < it.history@.len() && ps[k] is Membership && e.0 == (crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: (log_ids.first + k) as u64 }) && crate::ports::openraft::coupling::member::mem_same(e.1, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&ps[k])),
+        {
             let log_id = match log_id_it.next() {
                 Some(log_id) => log_id,
-                None => break,
+                None => { proof { assert(false); } break },   // [O8-3d] the ids cover the batch
             };
             crate::ports::openraft::shims::tracing::debug!("assign log id: {}", log_id);
             let entry = <C as crate::ports::openraft::RaftTypeConfig>::Entry::new(log_id, payload);
@@ -138,6 +167,10 @@ impl<'x> LeaderHandler<'x>
             entries.push(entry);
         }
 
+        proof {   // [O8-3d] the membership entry is the batch's membership payload's
+            assert(crate::ports::openraft::coupling::member::batch_mem(ps) is Some ==> membership_entry is Some);
+            assert(membership_entry is Some ==> crate::ports::openraft::coupling::member::batch_mem(ps) is Some);
+        }
         state.accept_log_io(IOId::new_log_io(
             leader.committed_vote.clone(),
             leader.last_log_id().cloned(),
@@ -154,11 +187,29 @@ impl<'x> LeaderHandler<'x>
         // But we only need to commit in the new membership config.
         // Because any quorum in the new one intersects with one in the previous membership config.
         if let Some((log_id, m)) = membership_entry {
-            proof { crate::ports::openraft::shims::verus_glue::boundary_row(33, false); }   // [O4, boundary row 33] static voters: a client batch holds no membership entry (outside the gate)
+            proof {   // [O8-3d] the proposal's guards (S9 `LProposeConfChange`): the membership names nodes of the universe with non-empty configurations (row 55: K1, `ensure_quorum_defined`); its quorums meet the active configuration's (row 56: `bridge_to`); F-O4's clause is the caller's (`write_entries`)
+                crate::ports::openraft::shims::verus_glue::boundary_row(55, crate::ports::openraft::coupling::member::mem_wf(state.universe(), m));
+                crate::ports::openraft::shims::verus_glue::boundary_row(56, crate::protocol::RaftOR::raft::quorums_meet(crate::ports::openraft::coupling::member::mem_view(state.universe(), m).0, crate::ports::openraft::coupling::member::mem_view(state.universe(), m).1, state.active_conf().0, state.active_conf().1));
+            }
             ReplicationHandler::append_membership(config, leader, state, output, &log_id, &m);
+            proof {   // [O8-3d] the entry appended is the batch's membership payload's, at its position; the guards, on the effective membership
+                let j = choose|j: int| #![trigger ps[j]] 0 <= j < ps.len() && ps[j] is Membership;
+                let k = choose|k: int| #![trigger ps[k]] 0 <= k < ps.len() && ps[k] is Membership && log_id == (crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: (log_ids.first + k) as u64 }) && crate::ports::openraft::coupling::member::mem_same(m, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&ps[k]));
+                assert(j == k);
+                crate::ports::openraft::coupling::member::lemma_mem_same(state.universe(), crate::ports::openraft::coupling::member::eff_mem(*state), m);
+                crate::ports::openraft::coupling::member::lemma_mem_same_trans(crate::ports::openraft::coupling::member::eff_mem(*state), m, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&ps[k]));
+                crate::ports::openraft::coupling::member::lemma_mem_same(state.universe(), crate::ports::openraft::coupling::member::eff_mem(*state), <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&ps[k]));   // [O8-3d] the same view: F-O4's clause carries over
+            }
         }
 
+        let ghost p2 = leader.progress;   // [O8-3d]
         ReplicationHandler::initiate_replication(config, leader, state, output);
+        proof {   // [O8-3d] the streams keep the progress values: the accepted value stays a voter's (or the bottom)
+            if p2.qa_of_voter() {
+                let t = choose|t: int| 0 <= t < p2.voter_count && t < p2.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::progress_spec(&p2.entries@[t]) == p2.quorum_accepted;
+                assert(crate::ports::openraft::quorum_set::VecProgressEntry::progress_spec(&leader.progress.entries@[t]) == crate::ports::openraft::quorum_set::VecProgressEntry::progress_spec(&p2.entries@[t]));
+            }
+        }
 
         Some(log_ids)
     }

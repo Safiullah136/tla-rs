@@ -148,22 +148,6 @@ pub proof fn lemma_local_read_seg_grow(l: Seq<Entry>, l2: Seq<Entry>, k0: int, c
 /// [O4-7] The leader's clock progress.
 pub type ClockProgress = crate::ports::openraft::progress::VecProgress<crate::ports::openraft::progress::IdVal<u64, Option<crate::ports::openraft::type_config::alias::InstantOf>>, crate::ports::openraft::proposer::LeaderQuorumSet>;
 
-/// [O4-7] With no voter's clock set, no voter's clock is at least any instant.
-pub proof fn lemma_clock_none<QS: crate::ports::openraft::quorum_set::QuorumSet<Id = u64>>(cp: crate::ports::openraft::progress::VecProgress<crate::ports::openraft::progress::IdVal<u64, Option<crate::ports::openraft::type_config::alias::InstantOf>>, QS>)
-    requires forall|j: int| 0 <= j < cp.voter_count ==> (#[trigger] cp.entries@[j]).val is None,
-    ensures forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| !(#[trigger] cp.at_least(Some(q)).contains(x)),
-{
-    broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
-    assert forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| !(#[trigger] cp.at_least(Some(q)).contains(x)) by {
-        if cp.at_least(Some(q)).contains(x) {
-            let fa = |j: int| crate::ports::openraft::coupling::quorum::p_ge(cp.entries[j].val, Some(q));
-            let ix = Set::<int>::range(0, cp.voter_count as int).filter(fa);
-            let t = choose|t: int| #[trigger] ix.contains(t) && cp.entries[t].id == x;
-            assert(cp.entries@[t].val is None);
-        }
-    }
-}
-
 /// [O4-7] A new leader's blank entry as `new_leader` and `into_leader` choose it: an id of the vote's leader, either
 /// this log's id at its index (the leader proposed before) or the index past the last.
 pub open spec fn noop_new(st: RaftState, n: LogIdOf) -> bool {
@@ -338,6 +322,58 @@ impl Engine {
         }
     }
 
+    /// [O8-3d] The own-term barrier (`ensure_leader_log_committed`): a cluster commit at or above the leader's blank
+    /// entry is of this leader's vote (its leader is at least the blank entry's, at most the committed vote's, which is
+    /// at most this vote: `cc_lid_le`, `cc_le`), so it is at most the local commit (`lead_cc_e`), which then lies at or
+    /// above the blank entry: the entry there is of the current term (S9's `committed_at_current_term_of`).
+    pub(crate) proof fn lemma_barrier(&self)
+        requires
+            self.inv(), self.leader is Some,
+            self.state.cc_lid() matches Some(y) && crate::ports::openraft::coupling::quorum::p_ge(Some(y), Some(self.leader.unwrap().noop_log_id)),
+        ensures crate::ports::openraft::coupling::member::committed_at_current_term(self.state),
+    {
+        broadcast use vstd::laws_cmp::group_laws_cmp;
+        assert(vstd::laws_cmp::obeys_cmp::<u64>());
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+        crate::ports::openraft::coupling::quorum::lemma_vp_facts_log_id();
+        let st = self.state;
+        let u = st.universe();
+        let g = st.gs.log_g@;
+        let n = self.leader.unwrap().noop_log_id;
+        let v = st.vote.data.leader_id;
+        let cc = st.io_state.cluster_committed.value.unwrap();
+        let y = cc.log_id.unwrap();
+        let cv = cc.committed_vote.leader_id;
+        // y's leader is at least the blank entry's, this vote's
+        assert(n.leader_id == v && 1 <= n.index as int <= g.len());
+        assert(log_id_wf(u, Some(y)));
+        assert(log_id_wf(u, Some(n)));
+        crate::ports::openraft::coupling::vote::lemma_log_id_ge(u, Some(y), Some(n));
+        assert(enc(u, y.leader_id.term, y.leader_id.node_id) >= st.term_view());
+        // at most the committed vote's leader, at most this vote's: so the committed vote is this vote
+        assert(enc(u, y.leader_id.term, y.leader_id.node_id) <= enc(u, cv.term, cv.node_id) && u.contains(cv.node_id));
+        crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(cv, true, v, st.vote.data.committed);
+        crate::ports::openraft::shims::verus_glue::lemma_ref_vote_ge_leader(v, st.vote.data.committed, cv, true);
+        lemma_enc_order(u, cv.term, cv.node_id, v.term, v.node_id);
+        lemma_enc_order(u, v.term, v.node_id, cv.term, cv.node_id);
+        assert(enc(u, cv.term, cv.node_id) <= st.term_view());
+        assert(cv.term > 0) by { if cv.term == 0 { assert(enc(u, cv.term, cv.node_id) == 0); lemma_rank_bounds(u, v.node_id); } }
+        assert(cv == v);
+        // so the cluster commit is at most the local commit, which is then at or above the blank entry
+        assert(!crate::ports::openraft::coupling::quorum::p_gt(Some(y), st.io_state.apply_progress.accepted));
+        assert(st.io_state.apply_progress.accepted is Some);
+        let c = st.io_state.apply_progress.accepted.unwrap();
+        crate::ports::openraft::coupling::quorum::lemma_order(Some(c), Some(y), Some(n));
+        assert(crate::ports::openraft::coupling::quorum::p_ge(Some(c), Some(n)));
+        assert(st.lid_in(c));
+        crate::ports::openraft::coupling::commit::lemma_ge_index(st, c, n);
+        // the entry at the commit is of the current term: at or above the blank entry's, at most the term
+        assert(c.index as int <= g.len());
+        assert(g[n.index as int - 1].term == st.term_view());
+        if n.index < c.index { assert(g[n.index as int - 1].term <= g[c.index as int - 1].term); }
+        assert(g[c.index as int - 1].term <= st.term_view());
+    }
+
     /// [O4-7] The read log id names a read index S7 accepts: at least the commit, in the log, at the current term.
     pub(crate) proof fn lemma_read_index(&self)
         requires self.inv(), self.leader is Some,
@@ -407,7 +443,7 @@ impl Engine {
             old(self).inv(),
             old(self).leader is Some,
             read_index_ok(old(self).alpha(), ri),
-            old(self).k48(key),   // [O4-7, K row 48] no voter's clock is past the key
+            old(self).k48(key),   // [O4-7, K row 48] no clock entry is past the key
         ensures
             self.inv(),
             self.state.gs.reads_g@.len() == old(self).state.gs.reads_g@.len() + 1,
@@ -474,11 +510,11 @@ impl Engine {
                     assert(ks[reads[b].ctx] == pre.state.gs.rkeys_g@[reads[b].ctx]);
                 }
             }
-            // the read clock: no voter's clock is past the new read's key (K row 48); the others' keys are kept
+            // the read clock: no clock entry is past the new read's key (K row 48); the others' keys are kept
             let cp = self.leader.unwrap().clock_progress;
-            assert forall|p: int, q: InstantOf, x: u64| #![trigger reads[p], cp.at_least(Some(q)).contains(x)]
-                0 <= p < reads.len() && ilt(ks[reads[p].ctx], q) && cp.at_least(Some(q)).contains(x)
-                implies reads[p].acks.contains(rank(self.state.universe(), x)) by {
+            assert forall|p: int, t: int| #![trigger reads[p], cp.entries@[t]]
+                0 <= p < reads.len() && 0 <= t < cp.entries@.len() && cp.entries@[t].val is Some && ilt(ks[reads[p].ctx], cp.entries@[t].val.unwrap())
+                implies reads[p].acks.contains(rank(self.state.universe(), cp.entries@[t].id)) by {
                 if p < s.pending_reads.len() {
                     assert(reads[p] == pre.state.gs.reads_g@[p]);
                     assert(ks[reads[p].ctx] == pre.state.gs.rkeys_g@[reads[p].ctx]);
@@ -492,7 +528,7 @@ impl Engine {
     /// [O4-7, K row 48] ReadIndex with a monotone clock: no voter's clock (an instant the leader recorded, at most
     /// `now`) lies past `key` (`now - 0`).
     pub(crate) open spec fn k48(&self, key: InstantOf) -> bool {
-        &&& self.leader matches Some(l) ==> forall|q: InstantOf, x: u64| #[trigger] l.clock_progress.at_least(Some(q)).contains(x) ==> !ilt(key, q)
+        &&& self.leader matches Some(l) ==> forall|t: int| 0 <= t < l.clock_progress.entries@.len() && (#[trigger] l.clock_progress.entries@[t]).val is Some ==> !ilt(key, l.clock_progress.entries@[t].val.unwrap())   // [O8-3d] per entry
         &&& forall|p: int| #![trigger self.state.gs.reads_g@[p]] 0 <= p < self.state.gs.reads_g@.len() ==> !ilt(key, self.state.gs.rkeys_g@[self.state.gs.reads_g@[p].ctx])   // the earlier keys are at most it
     }
 }
@@ -561,10 +597,9 @@ impl Engine {
                 && (*l2).noop_log_id == (*pre.leader.unwrap()).noop_log_id
                 && (*l2).transfer_to == (*pre.leader.unwrap()).transfer_to
                 && (*l2).clock_progress.quorum_set == (*pre.leader.unwrap()).clock_progress.quorum_set
-                && (forall|q: Option<InstantOf>, x: u64| #[trigger] (*l2).clock_progress.at_least(q).contains(x) ==>
-                    (*pre.leader.unwrap()).clock_progress.at_least(q).contains(x)
-                    || ((x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&(*l2).committed_vote.leader_id) || x == target)
-                        && crate::ports::openraft::coupling::quorum::p_ge(Some(t), q))),
+                && (forall|i: int| 0 <= i < (*l2).clock_progress.entries@.len() ==> (*pre.leader.unwrap()).clock_progress.entries@.contains(#[trigger] (*l2).clock_progress.entries@[i])
+                    || (((*l2).clock_progress.entries@[i].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&(*l2).committed_vote.leader_id) || (*l2).clock_progress.entries@[i].id == target)
+                        && (*l2).clock_progress.entries@[i].val == Some(t))),   // [O8-3d] `update_clock`'s per-entry clause
             pre.state.universe().contains(target),   // [K row 49] a node of the universe
             target != pre.config.id,
         ensures
@@ -629,16 +664,16 @@ impl Engine {
             }
             // the read clock
             let cp = l2.clock_progress;
-            assert forall|p: int, q: InstantOf, y: u64| #![trigger rs2[p], cp.at_least(Some(q)).contains(y)]
-                0 <= p < rs2.len() && ilt(ks[rs2[p].ctx], q) && cp.at_least(Some(q)).contains(y)
-                implies rs2[p].acks.contains(rank(u, y)) by {
+            assert forall|p: int, i: int| #![trigger rs2[p], cp.entries@[i]]
+                0 <= p < rs2.len() && 0 <= i < cp.entries@.len() && cp.entries@[i].val is Some && ilt(ks[rs2[p].ctx], cp.entries@[i].val.unwrap())
+                implies rs2[p].acks.contains(rank(u, cp.entries@[i].id)) by {
                 assert(rs2[p].ctx == rs[p].ctx);
-                if !moved {
-                    assert(rs[p].acks.contains(rank(u, y)));
-                } else if l1.clock_progress.at_least(Some(q)).contains(y) {
-                    assert(rs[p].acks.contains(rank(u, y)));
-                } else if y == target {
-                    lemma_ilt_le(ks[rs[p].ctx], q, t);
+                let e = cp.entries@[i];
+                if l1.clock_progress.entries@.contains(e) {
+                    let i0 = choose|i0: int| 0 <= i0 < l1.clock_progress.entries@.len() && l1.clock_progress.entries@[i0] == e;
+                    assert(rs[p].acks.contains(rank(u, l1.clock_progress.entries@[i0].id)));
+                } else if e.id == target {
+                    assert(e.val == Some(t));
                     assert(p <= k);
                 } else {
                     assert(rs[p].acks.contains(c.my_id));
@@ -718,7 +753,7 @@ impl Engine {
         assert(cp.quorum_set.is_quorum_spec(a));
         // [O8-3c] a quorum of the effective membership (the clock counts the progress's quorum set): in ranks a
         // quorum of the active configuration
-        assert(cp.quorum_set == l.progress.quorum_set);
+        crate::ports::openraft::coupling::member::lemma_mem_same_trans(crate::ports::openraft::coupling::member::qs_mem(cp.quorum_set), crate::ports::openraft::coupling::member::qs_mem(l.progress.quorum_set), crate::ports::openraft::coupling::member::eff_mem(self.state));   // [O8-3d] a copy of the progress's quorum set
         self.state.lemma_qs_conf(cp.quorum_set);
         crate::ports::openraft::coupling::member::lemma_mem_quorum_any(u, crate::ports::openraft::coupling::member::qs_mem(cp.quorum_set), a);
         crate::ports::openraft::coupling::member::lemma_mem_view_finite(u, crate::ports::openraft::coupling::member::qs_mem(cp.quorum_set));
@@ -729,6 +764,12 @@ impl Engine {
             assert forall|r: int| #[trigger] iv.contains(r) implies acks.contains(r) by {
                 let n = choose|n: u64| #[trigger] b.contains(n) && r == rank(u, n);
                 assert(cp.at_least(Some(qv)).contains(n));
+                // [O8-3d] the voter's clock entry: past the read's key, so it acknowledged the read
+                let ix = Set::<int>::range(0, cp.voter_count as int).filter(|j: int| crate::ports::openraft::coupling::quorum::p_ge(cp.entries[j].progress_spec(), qa));
+                let j = choose|j: int| #[trigger] ix.contains(j) && cp.entries[j].id_spec() == n;
+                assert(crate::ports::openraft::coupling::quorum::p_ge(cp.entries@[j].val, qa));
+                lemma_ilt_le(self.state.gs.rkeys_g@[self.state.gs.reads_g@[k].ctx], qv, cp.entries@[j].val.unwrap());
+                assert(acks.contains(rank(u, cp.entries@[j].id)));
             }
         }
         crate::ports::openraft::coupling::member::lemma_quorum_mono(iv, acks, self.state.active_conf().0, self.state.active_conf().1);
@@ -808,9 +849,9 @@ impl Engine {
                 }
             }
             let cp = self.leader.unwrap().clock_progress;
-            assert forall|p: int, q: InstantOf, y: u64| #![trigger rs2[p], cp.at_least(Some(q)).contains(y)]
-                0 <= p < rs2.len() && ilt(ks[rs2[p].ctx], q) && cp.at_least(Some(q)).contains(y)
-                implies rs2[p].acks.contains(rank(self.state.universe(), y)) by {
+            assert forall|p: int, i: int| #![trigger rs2[p], cp.entries@[i]]
+                0 <= p < rs2.len() && 0 <= i < cp.entries@.len() && cp.entries@[i].val is Some && ilt(ks[rs2[p].ctx], cp.entries@[i].val.unwrap())
+                implies rs2[p].acks.contains(rank(self.state.universe(), cp.entries@[i].id)) by {
                 assert(rs2[p] == rs[p + k + 1]);
             }
             // [O5] the witnesses

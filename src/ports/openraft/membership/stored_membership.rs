@@ -85,7 +85,9 @@ where
         Self { log_id, membership }
     }
 
-    pub(crate) fn new_arc(log_id: Option<LogId<CLID>>, membership: Membership<NID, N>) -> Arc<Self> {
+    pub(crate) fn new_arc(log_id: Option<LogId<CLID>>, membership: Membership<NID, N>) -> (r: Arc<Self>)
+        ensures (*r).log_id == log_id, (*r).membership == membership,   // [O8-3d]
+    {
         Arc::new(Self::new(log_id, membership))
     }
 

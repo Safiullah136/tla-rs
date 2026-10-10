@@ -133,8 +133,13 @@ open until a witness decides it (no witness is planned).
 ## F-O4 (candidate, from the 2026-10-09 membership survey): `change_membership` skips the own-term barrier, and from a joint parent its two children need not intersect
 
 **Status.** Found by reading the code at `49488dd5` (a code audit of the membership paths, 2026-10-09). The key
-steps were checked by hand. Not witnessed and not in the verified region: membership changes are outside the
-first cut's gate (K1, row 30). This is the motivation of O8 (roadmap §4).
+steps were checked by hand. **Flagged by the verifier (2026-10-10, O8-3d part 3):** with membership changes inside
+the verified region (S9's proposal guard coupled, `coupling.md` §2.13), `change_membership`'s path reaches
+`write_entries` with S9's clause unproved (the new configuration refines the active one's quorums, or an entry of
+the leader's own term is committed, `refines_or_barrier`) and carries it as finding row 4 (`core/protocol.rs`,
+`change_membership`); `append_membership`'s path proves the clause from its barrier (`Engine::lemma_barrier`). Not
+witnessed (O8-5, with the user's agreement). Before O8 it was outside the first cut's gate (K1, row 30), the
+motivation of O8 (roadmap §4).
 
 **Site.**
 - `core/raft_core.rs:467-499`: `change_membership` checks leadership, the preconditions and the previous

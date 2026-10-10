@@ -84,7 +84,7 @@ impl Engine {
             crate::ports::openraft::coupling::member::mem_wf(self.state.universe(), crate::ports::openraft::coupling::member::qs_mem(self.leader.unwrap().progress.quorum_set)),   // [O8-3c] a membership (was static voters)
             self.state.universe().finite(),
             self.state.universe().contains(self.config.id),
-            forall|j: int| 0 <= j < self.leader.unwrap().progress.voter_count ==> (#[trigger] self.leader.unwrap().progress.entries@[j]).matching is None,
+            forall|j: int| 0 <= j < self.leader.unwrap().progress.entries@.len() ==> (#[trigger] self.leader.unwrap().progress.entries@[j]).matching is None,   // [O8-3d] the learners too
         ensures
             self.leader_ok(),
     {
@@ -378,6 +378,7 @@ impl Engine {
             e1.leader.unwrap().progress.entries.len() == mid.progress.entries.len(),
             e1.leader.unwrap().progress.quorum_set == e0.leader.unwrap().progress.quorum_set,
             members_of(e1.leader.unwrap().progress.entries@.take(mid.progress.voter_count as int), mid.progress.entries@.take(mid.progress.voter_count as int)),
+            members_of(e1.leader.unwrap().progress.entries@, mid.progress.entries@),   // [O8-3d] every entry (a learner's too) is one of `mid`'s
             e1.leader.unwrap().progress.quorum_accepted == e0.leader.unwrap().progress.quorum_accepted
                 || e1.leader.unwrap().progress.qa_of_voter(),
             // what the acknowledgement says (K row 34)
@@ -416,8 +417,8 @@ impl Engine {
         Engine::lemma_out_frame_refl(e0.output);
         Engine::lemma_wire_ok_frame(e0, e1);
         crate::ports::openraft::coupling::sends::lemma_sends_frame(e0.state.glog(), e1.state.glog(), e0.state.gc());
-        // V2: every voter of the new progress is a voter of `mid`: the updated one, or one of `e0`'s
-        assert forall|j: int| #![trigger p1.entries@[j]] 0 <= j < p1.voter_count && p1.entries@[j].matching is Some implies {
+        // V2: every entry of the new progress is one of `mid`'s: the updated one, or one of `e0`'s
+        assert forall|j: int| #![trigger p1.entries@[j]] 0 <= j < p1.entries@.len() && p1.entries@[j].matching is Some implies {
             let e = p1.entries@[j];
             let m = e.matching.unwrap();
             &&& e1.state.lid_in(m)
@@ -425,10 +426,8 @@ impl Engine {
             &&& (e.id != me && u.contains(e.id)) ==> g1.match_g@.contains_key(rank(u, e.id) as u64) && m.index <= g1.match_g@[rank(u, e.id) as u64]
         } by {
             let e = p1.entries@[j];
-            assert(p1.entries@.take(vc)[j] == e);
-            assert(mid.progress.entries@.take(vc).contains(e));
-            let k = choose|k: int| 0 <= k < vc && mid.progress.entries@.take(vc)[k] == e;
-            assert(mid.progress.entries@[k] == e);
+            assert(mid.progress.entries@.contains(e));
+            let k = choose|k: int| 0 <= k < mid.progress.entries@.len() && mid.progress.entries@[k] == e;
             if k != index || mid.progress.entries@[index].matching == p0.entries@[index].matching {
                 // an entry of `e0` (or the updated one, unchanged in what V2 reads)
                 let e0k = p0.entries@[k];
@@ -603,7 +602,7 @@ impl Engine {
         Engine::lemma_out_frame_refl(e0.output);
         Engine::lemma_wire_ok_frame(e0, e1);
         crate::ports::openraft::coupling::sends::lemma_sends_frame(e0.state.glog(), e1.state.glog(), e0.state.gc());
-        assert forall|j: int| #![trigger p1.entries@[j]] 0 <= j < p1.voter_count && p1.entries@[j].matching is Some implies {
+        assert forall|j: int| #![trigger p1.entries@[j]] 0 <= j < p1.entries@.len() && p1.entries@[j].matching is Some implies {
             let e = p1.entries@[j];
             let m = e.matching.unwrap();
             &&& e1.state.lid_in(m)

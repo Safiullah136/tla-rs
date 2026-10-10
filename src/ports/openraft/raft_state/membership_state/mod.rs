@@ -153,8 +153,10 @@ where
         &self,
         change: ChangeMembers<NID, N>,
         retain: bool,
-    ) -> Result<Membership<NID, N>, ChangeMembershipError<CLID, NID>>
+    ) -> (r: Result<Membership<NID, N>, ChangeMembershipError<CLID, NID>>)
         requires (*self.effective).membership.configs.len() > 0,   // [K row] a membership has at least one configuration
+            crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
+        ensures r is Ok ==> (*self.effective).log_id == (*self.committed).log_id,   // [O8-3d]
     {
         self.ensure_committed()?;
 
@@ -181,7 +183,10 @@ where
     pub(crate) fn validate_append_membership(
         &self,
         proposed: &Membership<NID, N>,
-    ) -> Result<(), ChangeMembershipError<CLID, NID>> {
+    ) -> (r: Result<(), ChangeMembershipError<CLID, NID>>)
+        requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
+        ensures r is Ok ==> (*self.effective).log_id == (*self.committed).log_id,   // [O8-3d]
+    {
         self.ensure_committed()?;
         proposed.ensure_valid()?;
         proposed.ensure_quorum_defined()?;
@@ -209,7 +214,10 @@ where
     ///
     /// Returns Ok if the last membership is committed, or an InProgress error
     /// otherwise, to indicate a change-membership request should be rejected.
-    fn ensure_committed(&self) -> Result<(), InProgress<CLID>> {
+    fn ensure_committed(&self) -> (r: Result<(), InProgress<CLID>>)
+        requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
+        ensures r is Ok <==> (*self.effective).log_id == (*self.committed).log_id,   // [O8-3d]
+    {
         let effective = self.effective();
         let committed = self.committed();
 

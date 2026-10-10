@@ -31,7 +31,9 @@ where CLID: RaftCommittedLeaderId
 impl<CLID> LeaderLogIdsIter<CLID>
 where CLID: RaftCommittedLeaderId
 {
-    pub(crate) fn new(committed_leader_id: CLID, start: u64, end: u64) -> Self {
+    pub(crate) fn new(committed_leader_id: CLID, start: u64, end: u64) -> (r: Self)
+        ensures r.committed_leader_id == committed_leader_id, r.start == start, r.end == end,   // [O8-3d]
+    {
         Self {
             committed_leader_id,
             start,
@@ -53,7 +55,11 @@ where CLID: RaftCommittedLeaderId
 {
     type Item = LogId<CLID>;
 
-    fn next(&mut self) -> Option<Self::Item> {
+    fn next(&mut self) -> (r: Option<Self::Item>)
+        ensures   // [O8-3d] the next id of the range, or none past it
+            old(self).start >= old(self).end ==> r is None && *self == *old(self),
+            (old(self).start < old(self).end && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>()) ==> r == Some((LogId::<CLID> { leader_id: old(self).committed_leader_id, index: old(self).start })) && self.start == old(self).start + 1 && self.end == old(self).end && self.committed_leader_id == old(self).committed_leader_id,
+    {
         if self.start >= self.end {
             return None;
         }

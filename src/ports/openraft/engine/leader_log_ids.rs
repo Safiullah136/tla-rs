@@ -155,7 +155,9 @@ where CLID: RaftCommittedLeaderId
     type Item = LogId<CLID>;
     type IntoIter = LeaderLogIdsIter<CLID>;
 
-    fn into_iter(self) -> Self::IntoIter {
+    fn into_iter(self) -> (r: Self::IntoIter)
+        ensures r.committed_leader_id == self.committed_leader_id, r.start == self.first, r.end == crate::ports::openraft::shims::verus_glue::succ_spec(self.last),   // [O8-3d]
+    {
         LeaderLogIdsIter::new(
             self.committed_leader_id,
             self.first,

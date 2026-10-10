@@ -9,7 +9,7 @@ use crate::ports::openraft::coupling::view::log_id_index;
 use crate::ports::openraft::entry::EntryPayload;
 use crate::ports::openraft::type_config::alias::PayloadOf;
 use crate::ports::openraft::raft_state::RaftState;
-use crate::protocol::RaftOR::raft::{conf_after_cut, last_conf_index, prefix_config, second_last_conf_index};
+use crate::protocol::RaftOR::raft::{conf_after_cut, last_conf_index, prefix_config, second_last_conf_index, quorums_meet, quorum_refines};
 use crate::ports::openraft::coupling::quorum::p_gt;
 
 verus! {
@@ -94,6 +94,77 @@ pub open spec fn entry_mem(e: EntryOf) -> MembershipOf {
 /// [O8-3c] The default membership (`StoredMembership::default`): no configuration, no node.
 pub open spec fn mem_empty(m: MembershipOf) -> bool {
     m.configs.len() == 0 && m.nodes@ =~= Map::<u64, crate::ports::openraft::EmptyNode>::empty()
+}
+
+/// [O8-3d] The position of a batch's membership payload (one at most, B row 17).
+pub open spec fn batch_mem(ps: Seq<PayloadOf>) -> Option<int> {
+    if exists|j: int| #![trigger ps[j]] 0 <= j < ps.len() && ps[j] is Membership {
+        Some(choose|j: int| #![trigger ps[j]] 0 <= j < ps.len() && ps[j] is Membership)
+    } else {
+        None
+    }
+}
+
+/// [S9] The spec's `committed_at_current_term_of` read off the state: the commit index is positive and the entry
+/// there is of the current term.
+pub open spec fn committed_at_current_term(st: RaftState) -> bool {
+    st.commit_view() > 0 && st.gs.log_g@[st.commit_view() - 1].term == st.term_view()
+}
+
+/// [O8-3d] The proposal's guards (`LProposeConfChange`, S9), as the port states them at `leader_append_entries`:
+/// the proposed membership is well formed (K1: nodes of the universe, non-empty configurations), its quorums meet
+/// the active configuration's (`bridge_to`, a B row), and it refines the active configuration's quorums or the
+/// leader has committed an entry of its own term (F-O4's finding row: openraft checks neither).
+pub open spec fn conf_guards(st: RaftState, m: MembershipOf) -> bool {
+    let u = st.universe();
+    let nv = mem_view(u, m);
+    let a = st.active_conf();
+    &&& mem_wf(u, m)
+    &&& quorums_meet(nv.0, nv.1, a.0, a.1)
+    &&& refines_or_barrier(st, m)
+}
+
+/// [O8-3d] F-O4's clause of S9's proposal guard: the proposed membership refines the active configuration's quorums,
+/// or an entry of the leader's own term is committed (the own-term barrier). `append_membership`'s path proves it
+/// from `ensure_leader_log_committed` (`Engine::lemma_barrier`); `change_membership`'s path, which takes no barrier,
+/// carries it as finding row 4.
+pub open spec fn refines_or_barrier(st: RaftState, m: MembershipOf) -> bool {
+    let nv = mem_view(st.universe(), m);
+    let a = st.active_conf();
+    quorum_refines(nv.0, nv.1, a.0, a.1) || committed_at_current_term(st)
+}
+
+/// [O8-3d] A progress entry kept from the old entries: the same id with the same matching log id (`same_values`
+/// keeps both; the stream data may change).
+pub open spec fn kept_matching(olds: Seq<crate::ports::openraft::progress::entry::ProgressEntry>, e: crate::ports::openraft::progress::entry::ProgressEntry) -> bool {
+    exists|i: int| 0 <= i < olds.len() && (#[trigger] olds[i]).id == e.id && olds[i].matching == e.matching
+}
+
+/// `mem_same` is transitive.
+pub proof fn lemma_mem_same_trans(a: MembershipOf, b: MembershipOf, c: MembershipOf)
+    requires mem_same(a, b), mem_same(b, c),
+    ensures mem_same(a, c),
+{
+    assert forall|i: int| #![trigger a.configs[i]] 0 <= i < a.configs.len() implies a.configs[i]@ == c.configs[i]@ by {
+        assert(a.configs[i]@ == b.configs[i]@);
+        assert(b.configs[i]@ == c.configs[i]@);
+    }
+}
+
+/// [K1] A well-formed membership's view names servers of the cluster (ranks of universe nodes).
+pub proof fn lemma_mem_view_in_servers(u: Set<u64>, m: MembershipOf, servers: Set<int>)
+    requires u.finite(), mem_wf(u, m), servers == Set::<int>::range(0, u.len() as int),
+    ensures mem_view(u, m).0.subset_of(servers), mem_view(u, m).1.subset_of(servers),
+{
+    broadcast use vstd::set::Set::lemma_map_contains;
+    assert forall|i: int| #![trigger m.configs[i]] 0 <= i < m.configs.len() implies idx_view(u, m.configs[i]@).subset_of(servers) by {
+        assert forall|r: int| #[trigger] idx_view(u, m.configs[i]@).contains(r) implies servers.contains(r) by {
+            let x = choose|x: u64| #[trigger] m.configs[i]@.contains(x) && rank(u, x) == r;
+            lemma_rank_bounds(u, x);
+        }
+    }
+    if m.configs.len() >= 2 { assert(idx_view(u, m.configs[1]@).subset_of(servers) && idx_view(u, m.configs[0]@).subset_of(servers)); }
+    else if m.configs.len() == 1 { assert(idx_view(u, m.configs[0]@).subset_of(servers)); }
 }
 
 /// A quorum set's membership, in specifications.
@@ -401,6 +472,41 @@ impl RaftState {
             b.com_index() == a.com_index() || b.com_index() == a.eff_index(),
     {
         RaftState::lemma_mem_keep(a, b);
+    }
+
+    /// [O8-3d] The leader's configuration entry appended (`append_membership`, the batch's entry `es[j]`): the
+    /// effective membership becomes the entry's, at its index in the grown log, the committed one the previous
+    /// effective. `mem_ok` holds again; the active configuration is the new membership's; the committed index is the
+    /// old effective one.
+    pub proof fn lemma_mem_append(a: RaftState, b: RaftState, es: Seq<LLogEntry>, j: int)
+        requires
+            a.mem_ok(),
+            b.gs.universe == a.gs.universe, b.gs.c == a.gs.c,
+            b.gs.log_g@ == a.gs.log_g@ + es,
+            0 <= j < es.len(),
+            forall|k: int| #![trigger es[k]] 0 <= k < es.len() && k != j ==> es[k].change is NoChange,
+            es[j].change == mem_change(a.universe(), eff_mem(b)),
+            mem_wf(a.universe(), eff_mem(b)),
+            b.membership_state.committed == a.membership_state.effective,
+            (*b.membership_state.effective).log_id is Some,
+            b.eff_index() == a.gs.log_g@.len() + j + 1,
+        ensures
+            b.mem_ok(), b.active_conf() == mem_view(a.universe(), eff_mem(b)), b.com_index() == a.eff_index(), b.eff_index() >= 1,
+    {
+        let g = a.gs.log_g@;
+        let g2 = b.gs.log_g@;
+        let n = g.len() as int;
+        let ke = b.eff_index();
+        let kc = b.com_index();
+        let kea = a.eff_index();
+        assert(kc == kea);
+        assert(g2.len() == n + es.len());
+        assert(g2[ke - 1] == es[j]);
+        if kea >= 1 { assert(g2[kea - 1] == g[kea - 1]); }
+        assert forall|p: int| #![trigger g2[p]] ke <= p < g2.len() implies g2[p].change is NoChange by { assert(g2[p] == es[p - n]); }
+        assert forall|p: int| #![trigger g2[p]] kc <= p < ke - 1 implies g2[p].change is NoChange by {
+            if p < n { assert(g2[p] == g[p]); } else { assert(g2[p] == es[p - n]); }
+        }
     }
 
     /// [O8-3d] A membership kept (or committed) over the same log, or the log extended by entries that change no

@@ -132,8 +132,9 @@ fn apply_membership_to_payload(
     changes: ChangeMembers<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>,
     retain: bool,
     payloads: MembershipPayloads,
-) -> Result<<C as crate::ports::openraft::RaftTypeConfig>::Payload, ChangeMembershipErrorOf>
+) -> (r: Result<<C as crate::ports::openraft::RaftTypeConfig>::Payload, ChangeMembershipErrorOf>)
     requires (*membership_state.effective).membership.configs.len() > 0,   // [K row] a membership has a configuration
+    ensures r is Ok ==> (*membership_state.effective).log_id == (*membership_state.committed).log_id,   // [O8-3d] `ensure_committed` passed
 {
     let membership = membership_state.next_membership(changes, retain)?;
     let payload = payloads.select(membership);
@@ -202,7 +203,7 @@ impl CoreProtocol
 
         if lh.leader.is_self_quorum() {
             tx.send(Ok(linearizer)).ok();
-            proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now)); }   // [O4-7, K row 48] no voter clock is past now
+            proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now)); }   // [O4-7, K row 48] no clock entry is past now
             self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(now));   // [O4-7] LReadRequest
             proof { crate::ports::openraft::shims::verus_glue::boundary_row(51, self.engine.state.universe().len() == 1); self.engine.lemma_self_quorum(self.engine.state.gs.reads_g@.len() - 1); }   // [O4-7, B row 51] a single voter: the universe is this node
             self.engine.ghost_read_answer(Ghost(self.engine.state.gs.reads_g@.len() - 1));   // [O4-7] LReadAnswer at once
@@ -239,7 +240,7 @@ impl CoreProtocol
         let deadline = crate::ports::openraft::shims::verus_glue::instant_add(now, wait_timeout);
         let pending_read = PendingRead::new(deadline, linearizer, tx);
         self.pending_reads.push(min_quorum_acked_at, pending_read);
-        proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(min_quorum_acked_at)); }   // [O4-7, K row 48] no voter clock is past the key (`now - 0`)
+        proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(min_quorum_acked_at)); }   // [O4-7, K row 48] no clock entry is past the key (`now - 0`)
         self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(min_quorum_acked_at));   // [O4-7] LReadRequest
         self.reschedule_pending_read_check();
     }
@@ -275,6 +276,7 @@ impl CoreProtocol
             }
         };
 
+        proof { crate::ports::openraft::shims::verus_glue::finding_row(4, payload is Membership ==> crate::ports::openraft::coupling::member::refines_or_barrier(self.engine.state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payload))); }   // [O8-3d, finding row 4] F-O4: this path takes no own-term barrier, and S9's guard needs the new configuration to refine the active one's quorums, which two children of a joint parent need not (findings.md)
         self.write_entries(
             vec![payload],
             vec![Some(crate::ports::openraft::shims::verus_glue::core_responder_progress(tx))],
@@ -319,6 +321,7 @@ impl CoreProtocol
             crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(ClientWriteError::ChangeMembershipError(e.into())));
             return;
         }
+        proof { self.engine.lemma_barrier(); }   // [O8-3d] the barrier passed: an entry of this leader's term is committed (F-O4's clause, proved on this path)
 
         // Safe unwrap(): the caller bound `membership` into this payload with
         // `RaftPayload::with_membership()`, whose contract is that `get_membership()` returns it.
@@ -355,7 +358,10 @@ impl CoreProtocol
     fn ensure_leader_log_committed(
         state: &RaftState,
         leader: &Leader<LeaderQuorumSet>,
-    ) -> Result<(), UncommittedLeaderLog<CommittedLeaderIdOf>> {
+    ) -> (r: Result<(), UncommittedLeaderLog<CommittedLeaderIdOf>>)
+        ensures r is Ok ==> (state.cc_lid() matches Some(y) && crate::ports::openraft::coupling::quorum::p_ge(Some(y), Some(leader.noop_log_id))),   // [O8-3d] the barrier passed: the cluster commit is at or above the leader's blank entry
+    {
+        proof { crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id(); }   // [O8-3d] the comparison's specification
         let noop_log_id = leader.noop_log_id();
         let cluster_committed = state.cluster_committed();
 
@@ -434,6 +440,8 @@ impl CoreProtocol
         responders: BatchOf<Option<CoreResponder>>,
     ) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
         requires self.engine.inv(), self.engine.state.has_room(), payloads.len() == responders.len(), match self.engine.leader { None => true, Some(l) => <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*l).last_log_id) as int + payloads.len() as int <= u64::MAX as int },   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)
+            crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*self.engine.state.membership_state.effective).log_id == (*self.engine.state.membership_state.committed).log_id,   // [O8-3d] a membership payload comes after `ensure_committed` (`change_membership`, `append_membership`)
+            crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(self.engine.state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause
         ensures self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); if self.engine.leader is Some { Engine::lemma_leader_append_ok(*self.engine.leader.unwrap(), self.engine.state); } }
@@ -471,18 +479,32 @@ impl CoreProtocol
                 return None;
             }
         };
-        // [O4] (ghost) the batch: one LClientRequest per entry
-        let ghost es = crate::ports::openraft::coupling::leader::batch_entries(crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).current_term, ps);
+        // [O4] (ghost) the batch: one LClientRequest per entry ([O8-3d] `LProposeConfChange` for its membership entry, if any)
+        let ghost u = pre.state.universe();
+        let ghost jm = crate::ports::openraft::coupling::member::batch_mem(ps);
+        let ghost es = crate::ports::openraft::coupling::leader::batch_entries(crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).current_term, u, ps);
+        let ghost em = crate::ports::openraft::coupling::member::eff_mem(self.engine.state);
         proof {
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
             assert(pre.alpha().role is Leader);
+            pre.lemma_batch_ok(ps, em);
         }
         let ghost mid = self.engine;
-        self.engine.state.record_client_requests(Ghost(es));
+        self.engine.state.record_batch(Ghost(es), Ghost(jm));
         proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.engine.state.universe(), self.engine.config.id); }
         self.engine.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); crate::ports::openraft::coupling::leader::lemma_leader_io_append(pre.state, self.engine.state, pre.state.vote.data.leader_id); }   // [O4-4 (d)] the leader's io after the append
-        proof { Engine::lemma_wf_ghost_only(&mid, &self.engine); pre.lemma_append_coupled(self.engine, es); }
+        proof {
+            Engine::lemma_wf_ghost_only(&mid, &self.engine);
+            if let Some(j) = jm {   // [O8-3d] the membership entry's index: the batch starts past the last log id (`log_ids_agree`)
+                reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+                let x = pre.state.log_ids.last_spec().unwrap();
+                assert(log_ids.first == x.index + 1);
+                assert(log_ids.first == pre.state.gs.log_g@.len() + 1);
+                assert(self.engine.state.eff_index() == pre.state.gs.log_g@.len() + j + 1);
+            }
+            pre.lemma_append_coupled(self.engine, es, jm);
+        }
 
         // Record write batch size to external metrics recorder
         if let Some(r) = &self.metrics_recorder {

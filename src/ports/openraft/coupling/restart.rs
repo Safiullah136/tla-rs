@@ -351,12 +351,12 @@ impl Engine {
             e.config == pre.config,
             e.candidate is None && e.pre_candidate is None,
             e.leader matches Some(l) && l.progress.inv()
-                && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
+                && (forall|j: int| 0 <= j < l.progress.entries@.len() ==> (#[trigger] l.progress.entries@[j]).matching is None)
                 && crate::ports::openraft::coupling::member::mem_same(*l.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(e.state))   // [O8-3c]
-                && l.clock_progress.quorum_set == l.progress.quorum_set   // [O4-7]
+                && crate::ports::openraft::coupling::member::mem_same(*l.clock_progress.quorum_set, *l.progress.quorum_set)   // [O4-7]
                 && crate::ports::openraft::coupling::read::noop_new(pre.state, l.noop_log_id)   // [O4-7]
-                && (forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| #[trigger] l.clock_progress.at_least(Some(q)).contains(x)
-                    ==> x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&pre.state.vote.data.leader_id)),   // [O4-7] a new clock
+                && (forall|t: int| 0 <= t < l.clock_progress.entries@.len() ==> (#[trigger] l.clock_progress.entries@[t]).val is None
+                    || l.clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&pre.state.vote.data.leader_id)),   // [O4-7] a new clock ([O8-3d] per entry)
             e.state.log_ids == pre.state.log_ids,
             e.state.snapshot_meta == pre.state.snapshot_meta, e.state.purge_upto == pre.state.purge_upto,   // [O4-5]
             e.state.vote == pre.state.vote,
@@ -398,9 +398,9 @@ pub open spec fn blank_ext(st0: RaftState, st1: RaftState) -> bool {
 /// the universe; the state keeps the vote, the commits and the ghost state, the accepted io stays the leader's, and
 /// the log ids are kept or grown by the blank entry.
 pub open spec fn fresh_lead(st0: RaftState, st1: RaftState, leader: Option<Box<crate::ports::openraft::proposer::Leader<crate::ports::openraft::proposer::LeaderQuorumSet>>>) -> bool {
-    &&& leader matches Some(l) && (forall|j: int| 0 <= j < l.progress.voter_count ==> (#[trigger] l.progress.entries@[j]).matching is None)
+    &&& leader matches Some(l) && (forall|j: int| 0 <= j < l.progress.entries@.len() ==> (#[trigger] l.progress.entries@[j]).matching is None)
             && crate::ports::openraft::coupling::member::mem_same(*l.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(st1))   // [O8-3c] the effective membership
-            && l.clock_progress.quorum_set == l.progress.quorum_set   // [O4-7]
+            && crate::ports::openraft::coupling::member::mem_same(*l.clock_progress.quorum_set, *l.progress.quorum_set)   // [O4-7]
     &&& st1.gs == st0.gs
     &&& st1.vote == st0.vote
     &&& st1.membership_state == st0.membership_state   // [O8-3]
@@ -411,8 +411,8 @@ pub open spec fn fresh_lead(st0: RaftState, st1: RaftState, leader: Option<Box<c
     &&& st1.log_ids == st0.log_ids || (st0.log_ids.last_spec() is Some ==> blank_ext(st0, st1))
     &&& st0.log_ids.last_spec() is Some ==> (leader matches Some(l) && crate::ports::openraft::coupling::read::noop_new(st0, l.noop_log_id)   // [O4-7] the blank entry: held, or the one appended
             && (st1.log_ids == st0.log_ids ==> st0.log_ids.at_view(l.noop_log_id.index as int) == Some(l.noop_log_id)))
-    &&& leader matches Some(l) ==> forall|q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| #[trigger] l.clock_progress.at_least(Some(q)).contains(x)
-            ==> x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&st0.vote.data.leader_id)   // [O4-7] a new clock: only the leader's own
+    &&& leader matches Some(l) ==> forall|t: int| 0 <= t < l.clock_progress.entries@.len() ==> (#[trigger] l.clock_progress.entries@[t]).val is None
+            || l.clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&st0.vote.data.leader_id)   // [O4-7] a new clock: only the leader's own ([O8-3d] per entry)
 }
 
 /// [O4-6] Progress values kept keep a fresh leader fresh.
@@ -423,12 +423,12 @@ pub proof fn lemma_fresh_kept(
     requires
         p0.wf(),
         p1.same_values(p0),
-        forall|j: int| 0 <= j < p0.voter_count ==> (#[trigger] p0.entries@[j]).matching is None,
+        forall|j: int| 0 <= j < p0.entries@.len() ==> (#[trigger] p0.entries@[j]).matching is None,
     ensures
-        forall|j: int| 0 <= j < p1.voter_count ==> (#[trigger] p1.entries@[j]).matching is None,
+        forall|j: int| 0 <= j < p1.entries@.len() ==> (#[trigger] p1.entries@[j]).matching is None,
         p1.quorum_set == p0.quorum_set,
 {
-    assert forall|j: int| 0 <= j < p1.voter_count implies (#[trigger] p1.entries@[j]).matching is None by {
+    assert forall|j: int| 0 <= j < p1.entries@.len() implies (#[trigger] p1.entries@[j]).matching is None by {
         assert(p1.entries@[j].progress_spec() == p0.entries@[j].progress_spec());
         assert(p0.entries@[j].matching is None);
     }
@@ -461,14 +461,14 @@ impl Engine {
             Engine::lemma_resume_inv(pre, mid);
             assert(replay(self.state.glog()).role is Leader);
         }
-        self.state.record_client_requests(Ghost(es));
+        self.state.record_batch(Ghost(es), Ghost(None));
         proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.state.universe(), self.config.id); }
         self.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)
         proof {
             Engine::lemma_wf_ghost_only(&e0, self);
             if blank {
                 reveal(crate::ports::openraft::raft_state::RaftState::wf);
-                mid.lemma_append_coupled(*self, es);
+                mid.lemma_append_coupled(*self, es, None);
             } else {
                 Engine::lemma_resume_inv(pre, *self);
                 reveal(crate::ports::openraft::raft_state::RaftState::wf);

@@ -266,8 +266,13 @@ impl RaftState
     ///
     /// This is the cluster-wide commit, visible to all future leaders. It may be ahead of
     /// [`Self::local_committed`] on a node that has not yet received the corresponding entries.
-    pub fn cluster_committed(&self) -> Option<&LogIdOf> {
-        self.io_state().cluster_committed.value().and_then(|io_id| io_id.last_log_id())
+    pub fn cluster_committed(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.cc_lid() == Some(*x), None => self.cc_lid() is None },   // [O8-3d] the cluster commit's log id
+    {
+        match self.io_state().cluster_committed.value() {   // [O8-3d, T3] `Option::and_then` with its closure written out as a match
+            Some(io_id) => io_id.last_log_id(),
+            None => None,
+        }
     }
 
     /// Get the last committed log ID.
@@ -588,11 +593,11 @@ impl RaftState
     pub(crate) fn new_leader(&mut self) -> (r: Leader<LeaderQuorumSet>)
         requires self.log_ids.wf(), match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).membership_state, self.membership_state), self.membership_state == old(self).membership_state, *self == *old(self), r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.data.leader_id, r.last_log_id == self.log_ids.last_spec(),
-            forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-6] a new leader's voters match nothing
+            forall|j: int| 0 <= j < r.progress.entries@.len() ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-6] a new leader's voters match nothing ([O8-3d] its learners too)
             self.log_ids.last_spec() is Some ==> crate::ports::openraft::coupling::read::noop_new(*self, r.noop_log_id),   // [O4-7] the blank entry
             r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7] the read clock counts the same voters
             crate::ports::openraft::coupling::member::mem_same(*r.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(*self)),   // [O8-3c] the leader counts the effective membership
-            forall|q: InstantOf, x: u64| #[trigger] r.clock_progress.at_least(Some(q)).contains(x) ==> x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id),   // [O4-7] a new clock: only the leader own
+            forall|t: int| 0 <= t < r.clock_progress.entries@.len() ==> (#[trigger] r.clock_progress.entries@[t]).val is None || r.clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id),   // [O4-7] a new clock: only the leader own ([O8-3d] per entry)
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let em = self.membership_state.effective().membership();

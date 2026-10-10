@@ -975,15 +975,16 @@ impl Engine {
         }
     }
 
-    /// [O4-7] The leader's read clock (§2.11): a voter whose clock is at least an instant past a pending read's key
-    /// acknowledged that read.
+    /// [O4-7] The leader's read clock (§2.11): a node whose clock entry is past a pending read's key acknowledged that
+    /// read ([O8-3d] per entry, a learner's too: a membership change may promote it, keeping its clock).
     pub(crate) open spec fn clock_ok(&self) -> bool {
         self.leader is Some ==> {
             let cp = self.leader.unwrap().clock_progress;
             let rs = self.state.gs.reads_g@;
             let ks = self.state.gs.rkeys_g@;
-            forall|p: int, q: crate::ports::openraft::type_config::alias::InstantOf, x: u64| #![trigger rs[p], cp.at_least(Some(q)).contains(x)]
-                0 <= p < rs.len() && ilt(ks[rs[p].ctx], q) && cp.at_least(Some(q)).contains(x) ==> rs[p].acks.contains(rank(self.state.universe(), x))
+            forall|p: int, t: int| #![trigger rs[p], cp.entries@[t]]
+                0 <= p < rs.len() && 0 <= t < cp.entries@.len() && cp.entries@[t].val is Some && ilt(ks[rs[p].ctx], cp.entries@[t].val.unwrap())
+                ==> rs[p].acks.contains(rank(self.state.universe(), cp.entries@[t].id))
         }
     }
 
@@ -1080,15 +1081,16 @@ impl Engine {
         } else { self.state.acc_ok() }
     }
 
-    /// [O4-3] V2: what the leader's progress says a voter matches is a log id of the leader's log, and the spec
-    /// knows at least as much: this node's own entry is durable that far, another node's `match_index` is at least
-    /// that far. The value a quorum accepted is a log id of the log too.
+    /// [O4-3] V2: what the leader's progress says a node (a voter or, [O8-3d], a learner: a membership change may
+    /// promote it, keeping its matching) matches is a log id of the leader's log, and the spec knows at least as
+    /// much: this node's own entry is durable that far, another node's `match_index` is at least that far. The value
+    /// a quorum accepted is a log id of the log too.
     pub(crate) open spec fn leader_ok(&self) -> bool {
         self.leader is Some ==> {
             let vp = self.leader.unwrap().progress;
             let u = self.state.universe();
             let me = self.config.id;
-            &&& forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.voter_count && vp.entries@[j].matching is Some ==> {
+            &&& forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==> {
                     let e = vp.entries@[j];
                     let m = e.matching.unwrap();
                     &&& self.state.lid_in(m)
@@ -1106,7 +1108,7 @@ impl Engine {
         &&& self.candidate is Some ==> crate::ports::openraft::coupling::member::qs_ok(self.candidate.unwrap().progress.quorum_set, self.state)
                 && self.candidate.unwrap().quorum_set == self.candidate.unwrap().progress.quorum_set
         &&& self.leader is Some ==> crate::ports::openraft::coupling::member::qs_ok(self.leader.unwrap().progress.quorum_set, self.state)
-        &&& self.leader is Some ==> self.leader.unwrap().clock_progress.quorum_set == self.leader.unwrap().progress.quorum_set   // [O4-7] the read clock counts the same voters
+        &&& self.leader is Some ==> crate::ports::openraft::coupling::member::mem_same(*self.leader.unwrap().clock_progress.quorum_set, *self.leader.unwrap().progress.quorum_set)   // [O4-7] the read clock counts the same voters ([O8-3d] a copy: `rebuild_progresses` clones the membership twice)
     }
 
     /// [O4-Q] V1: the candidate's tally is in the spec's: its own vote, and every voter its progress marks granted
@@ -1246,7 +1248,7 @@ impl Engine {
         let l2 = *post.leader.unwrap();
         assert(post.alpha() == pre.alpha());
         assert forall|j: int| #![trigger l2.progress.entries@[j]]
-            0 <= j < l2.progress.voter_count && l2.progress.entries@[j].matching is Some
+            0 <= j < l2.progress.entries@.len() && l2.progress.entries@[j].matching is Some
             implies l1.progress.entries@[j].matching == l2.progress.entries@[j].matching
                 && l1.progress.entries@[j].id == l2.progress.entries@[j].id by {
             assert(l2.progress.entries@[j].progress_spec() == l1.progress.entries@[j].progress_spec());
@@ -1289,7 +1291,7 @@ impl Engine {
         if let Some(l2) = post.leader {
             let l1 = *pre.leader.unwrap();
             assert forall|j: int| #![trigger (*l2).progress.entries@[j]]
-                0 <= j < (*l2).progress.voter_count && (*l2).progress.entries@[j].matching is Some
+                0 <= j < (*l2).progress.entries@.len() && (*l2).progress.entries@[j].matching is Some
                 implies l1.progress.entries@[j].matching == (*l2).progress.entries@[j].matching
                     && l1.progress.entries@[j].id == (*l2).progress.entries@[j].id by {
                 assert((*l2).progress.entries@[j].progress_spec() == l1.progress.entries@[j].progress_spec());

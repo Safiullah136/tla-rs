@@ -1221,10 +1221,10 @@ impl Engine
         // [O4] (ghost) the leader's blank entry: LClientRequest
         let ghost es = seq![crate::protocol::RaftOR::types::LLogEntry { term: crate::protocol::RaftOR::ghost_log::replay(self.state.glog()).current_term, value: crate::ports::openraft::coupling::leader::payload_value(<crate::ports::openraft::type_config::alias::PayloadOf as crate::ports::openraft::entry::RaftPayload>::blank_spec()), change: crate::protocol::RaftOR::types::LConfChange::NoChange }];
         let ghost pre_rec = *self;
-        self.state.record_client_requests(Ghost(es));
+        self.state.record_batch(Ghost(es), Ghost(None));
         proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.state.universe(), self.config.id); }
         self.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)
-        proof { Engine::lemma_wf_ghost_only(&pre_rec, self); Engine::lemma_out_frame_trans(mid.output, o1, o2); Engine::lemma_out_frame_trans(mid.output, o2, self.output); crate::ports::openraft::coupling::leader::lemma_leader_io_append(st_a, self.state, st_a.vote.data.leader_id); mid.lemma_append_coupled(*self, es); }   // [O4-4 (d)] the leader's io after the append
+        proof { Engine::lemma_wf_ghost_only(&pre_rec, self); Engine::lemma_out_frame_trans(mid.output, o1, o2); Engine::lemma_out_frame_trans(mid.output, o2, self.output); crate::ports::openraft::coupling::leader::lemma_leader_io_append(st_a, self.state, st_a.vote.data.leader_id); mid.lemma_append_coupled(*self, es, None); }   // [O4-4 (d)] the leader's io after the append
     }
 
     /// Check if a raft node is in a state that allows to initialize.

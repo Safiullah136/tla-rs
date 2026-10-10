@@ -118,11 +118,11 @@ where
         requires match last_leader_log_ids { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id), &l.committed_leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
         ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == quorum_set,   // [O4-3]
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7] the read clock counts the same voters
-            forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-3] a new leader's voters match nothing
+            forall|j: int| 0 <= j < r.progress.entries@.len() ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-3] a new leader's voters match nothing ([O8-3d] its learners too)
             r.transfer_to is None, r.committed_vote == vote, r.wf(), r.last_log_id == (match last_leader_log_ids { None => None, Some(l) => Some(crate::ports::openraft::log_id::LogId { leader_id: l.committed_leader_id, index: l.last }) }),
             // [O4-7] the blank entry: the vote's, the first of this leader's run, else past the last id
             r.noop_log_id.leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id),
-            forall|q: InstantOf, x: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| #[trigger] r.clock_progress.at_least(Some(q)).contains(x) ==> x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id),   // [O4-7] a new leader's clock: only its own
+            forall|t: int| 0 <= t < r.clock_progress.entries@.len() ==> (#[trigger] r.clock_progress.entries@[t]).val is None || r.clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id),   // [O4-7] a new leader's clock: only its own ([O8-3d] per entry, a learner's too)
             match last_leader_log_ids { None => r.noop_log_id.index == 0, Some(l) => if l.committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id) { r.noop_log_id.index == l.first } else { r.noop_log_id.index == crate::ports::openraft::shims::verus_glue::succ_spec(l.last) } },
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
@@ -171,19 +171,27 @@ where
         proof {   // [O4-3] the fresh voters match nothing
             broadcast use vstd::laws_cmp::group_laws_cmp;
             assert(vstd::laws_cmp::obeys_cmp::<u64>());
-            assert forall|j: int| 0 <= j < progress.voter_count implies (#[trigger] progress.entries@[j]).matching is None by {}
+            assert forall|j: int| 0 <= j < progress.entries@.len() implies (#[trigger] progress.entries@[j]).matching is None by {}
         }
         let mut clock_progress = VecProgress::new(quorum_set, learner_ids, |id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| -> (e: IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>) ensures e.id == id, e.val is None { IdVal::new(id, None) });   // [O4-7, T3] `IdVal::new_default` as the closure it is (`Option::default()` is `None`), with its contract
         proof {   // [O4-7] no voter has a clock yet
             broadcast use vstd::laws_cmp::group_laws_cmp, vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
             assert(vstd::laws_cmp::obeys_cmp::<u64>());
-            assert forall|j: int| 0 <= j < clock_progress.voter_count implies (#[trigger] clock_progress.entries@[j]).val is None by {}
-            crate::ports::openraft::coupling::read::lemma_clock_none(clock_progress);
+            assert forall|j: int| 0 <= j < clock_progress.entries@.len() implies (#[trigger] clock_progress.entries@[j]).val is None by {}
             crate::ports::openraft::coupling::quorum::lemma_vp_facts_instant();   // [O4-7] the read clock is sound
         }
         let leader_node_id = vote.to_leader_node_id();
         proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }
+        let ghost c0 = clock_progress;   // [O8-3d]
         clock_progress.increase_to(&leader_node_id, Some(now));
+        proof {   // [O8-3d] every clock entry is one of the fresh ones (no clock yet) or the leader's own
+            assert forall|t: int| 0 <= t < clock_progress.entries@.len() implies (#[trigger] clock_progress.entries@[t]).val is None || clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) by {
+                if c0.entries@.contains(clock_progress.entries@[t]) {
+                    let k = choose|k: int| 0 <= k < c0.entries@.len() && c0.entries@[k] == clock_progress.entries@[t];
+                    assert(c0.entries@[k].val is None);
+                }
+            }
+        }
 
         Self {
             transfer_to: None,
@@ -267,19 +275,30 @@ where
         ensures self.progress == old(self).progress, self.committed_vote == old(self).committed_vote, self.last_log_id == old(self).last_log_id, self.noop_log_id == old(self).noop_log_id, self.transfer_to == old(self).transfer_to,
             old(self).wf() ==> self.wf(),   // [O4-7] only the clock progress moves
             self.clock_progress.quorum_set == old(self).clock_progress.quorum_set,   // [O4-7]
-            // [O4-7] the voters whose clock is at least `q` gain at most this leader and the target, when `sending_time` is
-            old(self).clock_progress.wf() ==> forall|q: Option<InstantOf>, x: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| #[trigger] self.clock_progress.at_least(q).contains(x) ==>
-                old(self).clock_progress.at_least(q).contains(x) || ((x == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.committed_vote.leader_id) || x == *target) && crate::ports::openraft::coupling::quorum::p_ge(Some(sending_time), q)),
+            // [O4-7] every clock entry after is one before, or this leader's or the target's, set to `sending_time` ([O8-3d] per entry, a learner's too)
+            forall|t: int| 0 <= t < self.clock_progress.entries.len() ==> old(self).clock_progress.entries@.contains(#[trigger] self.clock_progress.entries@[t])
+                || ((self.clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.committed_vote.leader_id) || self.clock_progress.entries@[t].id == *target) && self.clock_progress.entries@[t].val == Some(sending_time)),
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); crate::ports::openraft::coupling::quorum::lemma_vp_facts_instant(); }
         let leader_node_id = self.committed_vote.to_leader_node_id();
         self.clock_progress.increase_to(&leader_node_id, Some(sending_time));
+        let ghost c1 = self.clock_progress;   // [O8-3d]
 
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(22, exists|i: int| 0 <= i < self.clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[i]) == *target); }   // [O3, B row 22]
-        *self
+        let r = *self   // [O8-3d, T3] the result named: the per-entry clause is proved after the second increase
             .clock_progress
             .increase_to(target, Some(sending_time))
-            .expect_glue("the target must exist in clock progress")
+            .expect_glue("the target must exist in clock progress");
+        proof {   // [O8-3d] an entry after the two increases is one of `c1`'s (one before, or the leader's at `sending_time`) or the target's at `sending_time`
+            assert forall|t: int| 0 <= t < self.clock_progress.entries.len() implies old(self).clock_progress.entries@.contains(#[trigger] self.clock_progress.entries@[t])
+                || ((self.clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.committed_vote.leader_id) || self.clock_progress.entries@[t].id == *target) && self.clock_progress.entries@[t].val == Some(sending_time)) by {
+                if c1.entries@.contains(self.clock_progress.entries@[t]) {
+                    let k = choose|k: int| 0 <= k < c1.entries@.len() && c1.entries@[k] == self.clock_progress.entries@[t];
+                    assert(old(self).clock_progress.entries@.contains(c1.entries@[k]) || (c1.entries@[k].id == leader_node_id && c1.entries@[k].val == Some(sending_time)));
+                }
+            }
+        }
+        r
     }
 
     /// Get the last timestamp acknowledged by a quorum.

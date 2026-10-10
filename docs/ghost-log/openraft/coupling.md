@@ -395,15 +395,17 @@ acknowledgers are a quorum.
   pipelined stream, `drain_acked` credits the reply to an earlier request with the sending time of a later
   entry-less request whose range ends at the same id (`findings.md`). The coupling states the row; the verifier
   cannot see past it, since the attribution is host code (K5's replication task).
-- *The clock clause.* The invariant (`clock_ok`) reads the clock through `VecProgress::at_least`, which the vector's
-  reordering keeps: a voter whose clock is at least an instant past a pending read's key acknowledged that read.
-  `increase_to` states which voters an increase adds (the increased one, at instants up to the new value), and
-  `Leader::update_clock` and `try_update_leader_clock` pass it on (this leader and the target, up to `T`). A new
-  leader's clock holds only its own entry (`Leader::new`; the clock vector's fresh entries are `IdVal::new(id, None)`,
-  T3), so pending reads a resumed leader keeps (S8 keeps them) satisfy the clause through the leader's own
-  acknowledgement. A new read's key is past no voter's clock (K row 48). Each pending read carries the leader's own
+- *The clock clause.* The invariant (`clock_ok`) reads the clock entry by entry (since O8-3d part 3; before, through
+  `VecProgress::at_least`, the voters only): a node whose clock entry lies past a pending read's key acknowledged
+  that read, learners included, since a membership change may promote a learner and `rebuild_progresses` keeps its
+  clock. `increase_to` states that every entry after it is one before, or the increased id's at the new value;
+  `Leader::update_clock` and `try_update_leader_clock` pass it on (this leader's and the target's entries, at `T`). A
+  new leader's clock entries are empty but its own (`Leader::new`; the fresh entries are `IdVal::new(id, None)`, T3),
+  so pending reads a resumed leader keeps (S8 keeps them) satisfy the clause through the leader's own
+  acknowledgement. A new read's key is past no clock entry (K row 48). Each pending read carries the leader's own
   acknowledgement and a key (`ctx_ok`, `rkeys_g`: context to key), and contexts ascend in queue order, so a context
-  names one position.
+  names one position. An answer's quorum (`lemma_clock_quorum`) still reads `at_least`: a voter it counts has an
+  entry past the key.
 - *Answers.* `drain_satisfied(q)` answers the queued reads keyed below `q`, the clock's quorum value (K row 50: the
   host's queue answers exactly those). The coupling records `LReadAnswer` at the last pending read keyed below `q`
   (`last_below`), which answers it and every earlier one: keys do not descend in queue order (K row 48 at each push),
@@ -482,14 +484,14 @@ Draft at O8-0; the spec side is `../spec/openraft-spec.md` S9.
 
 | Code | Spec steps |
 |---|---|
-| leader appends a membership entry (`ReplicationHandler::append_membership`, from `LeaderHandler::leader_append_entries`) | `LProposeConfChange(SetConfig, eager)` then `LActivateConf` (the leader switches at once); the guard's disjunct is a precondition of the carrier's call |
-| `rebuild_progresses` | no spec step; the progress vector's quorum set becomes the effective membership's (`VecProgress`'s O4-Q invariant over a joint `LeaderQuorumSet`) |
+| leader appends a membership entry (`ReplicationHandler::append_membership`, from `LeaderHandler::leader_append_entries`) | `LProposeConfChange(SetConfig)` at the entry's position in the batch (eager: the configuration switches in the step, the parent becomes the known-committed entry, §4f); the guard's clauses are rows 55 and 56 at the handler and finding row 4 at the carrier (as built, part 3) |
+| `rebuild_progresses` | no spec step; the progress and clock vectors are rebuilt on the effective membership (`upgrade_quorum_set`: an id that stays keeps its matching and clock, a new one starts empty; V2 and the clock clause cover learners too) |
 | follower append (`FollowingHandler::do_append_entries`, `MembershipState::append`) | the accept step, then `LActivateConf` for each membership entry appended (eager) |
 | follower truncation (`truncate_logs`, `MembershipState::truncate`) | the accept or refusal step's truncation; the reversion is S9's truncation rule, matched by `truncate` reverting `effective` to `committed` |
 | snapshot install (`install_membership_snapshot`, the #1808 fix) | `LInstallSnapshot` (ii) or (iii) |
 | commit of a membership entry (`MembershipState::commit`) | no spec step (the commit's own step); `conf_ok` follows |
 | restart (`startup` over the rebuilt state; `StorageHelper::get_membership` is host, K row) | `LRestart`'s refold |
-| carrier `change_membership` / `append_membership` | admission: `ensure_committed` gives "the parent is committed"; `ensure_leader_log_committed` gives the barrier on the single-step path; on the joint-parent path of `change_membership` neither disjunct holds: **finding row (F-O4)** |
+| carrier `change_membership` / `append_membership` | admission: `ensure_committed` gives "the parent is the known-committed entry" (§4f); `ensure_leader_log_committed` gives the barrier on `append_membership`'s path (`lemma_barrier`); `change_membership` takes no barrier: **finding row 4 (F-O4)** |
 
 **Retired.** `static_ok`'s universe configuration and boundary row 30 (static voters).
 
@@ -586,7 +588,7 @@ dropped (2026-10-10).**
 - *The gate.* `gate_log` no longer says that the log has no configuration entry; `lemma_gate_conf`,
   `lemma_mem_ok_gate` and `lemma_mem_snap_gate` are removed. `mem_wf` gains that each configuration is non-empty
   (`ensure_quorum_defined`), which B row 51 (a single voter) needs: `lemma_mem_view_single`.
-- *Still gated.* Boundary row 33 (a client batch holds no membership entry): O8-3d part 3.
+- *Lifted at part 3.* Boundary row 33 (a client batch holds no membership entry): below.
 
 **As built at O8-3d, the known-committed entry (S9 §4f, 2026-10-10).** The user chose a spec state component for
 openraft's committed membership over a narrower port row (§7). α gains `conf_committed: state.com_index()`.
@@ -612,6 +614,52 @@ openraft's committed membership over a narrower port row (§7). α gains `conf_c
 - *K row 54* gains "the committed one is the earlier of the last two" (`com_index < eff_index || eff_index == 0`),
   which makes the restart's value `second_last_conf_index` of the durable log.
 - *Composite.* `raft_composite.rs` keeps the entry in its handlers and takes the follower's rule in the append.
+
+**As built at O8-3d, part 3: the leader's batch (2026-10-10).** Boundary row 33 is lifted: a client batch may hold
+one membership payload (B row 17 keeps it to one). Whole crate 4296 verified (pinned), 0 trigger notes.
+- *The recording.* `batch_entries` reads a membership payload as the configuration entry `LProposeConfChange`
+  appends (value 0, the whole configuration as the change, `mem_change`) and any other payload as before.
+  `RaftState::record_batch` (was `record_client_requests`) records one closed segment per entry: `LClientRequest`,
+  or at the membership entry `LProposeConfChange` with six writes (log, accepted, configuration, outgoing,
+  `ConfIndex`, `ConfCommitted`). `cr_post` is the fold of `cr_step`, `cr_closed` its closed form
+  (`lemma_cr_closed`). `batch_ok` states what the recording needs of the batch at its start (`lemma_batch`): the
+  leader's term, at most one configuration entry (`one_change`), and for it S9's guards (`change_guards`), which
+  carry over the client requests before it (`lemma_guards_carry`). `Engine::lemma_batch_ok` proves them from the
+  port: the change names servers (K1, from `mem_wf`), it is legal (a non-empty incoming configuration whose quorums
+  meet the active one's, row 56), every configuration entry is applied (`mem_ok`: nothing above the effective
+  entry), the parent is the known-committed entry (`ensure_committed`, §4f), and F-O4's clause (`refines_or_barrier`).
+- *The handler.* `leader_append_entries` ensures what it did with the batch's membership payload (`batch_mem`): the
+  previous effective membership becomes the committed one, the entry is effective at its index (`first + j`, with
+  `first` past the leader's last log id), the progress and the clock are rebuilt on it (`rebuild_progresses` →
+  `upgrade_quorum_set` → `new_from`: an id that stays keeps its entry, `kept_or_fresh`, `kept_matching`; a new voter
+  matches nothing; a new clock is at the bottom; the accepted value is the bottom or a voter's progress), and rows
+  55 and 56 hold on the effective membership. Its `for` loop over the payloads is proved over the iterator's history
+  (the ids cover the batch; one membership payload per batch, B row 17, as a loop invariant). It requires the parent
+  known committed and F-O4's clause, both the caller's.
+- *The coupling.* `lemma_append_coupled` takes the batch's membership position (`jm`): `lemma_mem_append` gives
+  `mem_ok` (the new effective entry at its index, the committed one the old effective, nothing in between), α's
+  configuration fields are the closed form's, `qs_inv` reads the rebuilt quorum sets (copies of the membership), V2
+  reads the kept entries (`kept_matching`) and the rebuilt accepted value (a voter's matching), the clock clause the
+  kept clock entries. Without a membership payload the lemma is as before (the frames exact).
+- *Learners.* A membership change may promote a learner, whose matching and clock entry the rebuild keeps. V2
+  (`leader_ok`) and the clock clause (`clock_ok`) therefore cover every entry of the progress vectors, not the
+  voters only: `update_at` states that it keeps every entry (the learners in place), `increase_to` its per-entry
+  effect, `VecProgress::new` that every entry is fresh, and `Leader::new`, `new_leader`, `into_leader`,
+  `establish_leader`, `fresh_lead`, `lemma_fresh_kept`, `lemma_after_ack`, `update_clock` and
+  `try_update_leader_clock` are restated per entry (`update_matching` recorded every node's acknowledgement
+  already). K row 48 reads "no clock entry" (`Engine::k48`). `lemma_clock_none` is gone.
+- *The carrier.* `write_entries` requires, for a membership payload, that the effective membership is the
+  committed one (`ensure_committed`, through `next_membership` and `validate_append_membership`) and F-O4's
+  clause (`refines_or_barrier`). On `append_membership`'s path `ensure_leader_log_committed` ensures that the
+  cluster commit is at or above the leader's blank entry, and `Engine::lemma_barrier` turns that into "an entry of
+  the leader's term is committed" (the cluster commit's leader is at least the blank entry's and at most the
+  committed vote's, which is at most this vote: `cc_lid_le`, `cc_le`, so the committed vote is this vote and the
+  cluster commit is at most the local commit, `lead_cc_e`). On `change_membership`'s path nothing gives it:
+  **finding row 4** (F-O4, `findings.md`). `cluster_committed`'s `and_then` is written out as a match (T3).
+- *Rows.* B row 55: the proposed membership is well formed (its nodes in the universe, K1; each configuration
+  non-empty, `ensure_quorum_defined`). B row 56: its quorums meet the active configuration's (openraft's
+  `next_coherent`/`bridge_to` on `change_membership`'s path, `validate_append_membership` on the other; not stated as
+  a postcondition). Both at `leader_append_entries`, on the payload's membership.
 
 ## 3. The invariant
 
@@ -677,7 +725,8 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   locally (the parent is committed in the cluster: the leader that appended its successor had committed it). The
   spec's guard is local, so the port cannot discharge it as a B row in that run. Decided 2026-10-10 (the user): a
   spec state component for the inferred-committed configuration entry, `conf_committed` (S9 §4f), built with its
-  invariant and coupled; the guard reads it.
+  invariant and coupled; the guard reads it. Built at O8-3d part 3: `write_entries` requires it for a membership
+  payload (`ensure_committed`'s postcondition on both carrier paths).
 - Whether `next_g` can be a view of `searching_end`/`inflight` instead of a ghost (V3).
 - ~~Whether the read queue's ghost fields stay in the carrier~~: on `RaftState` with the rest (O4-1).
 - ~~Leader restore at term 0~~ (decided in O4-6 part 2): `initialize` commits the vote `(0, self)`. A node that
@@ -1249,7 +1298,7 @@ requires it. O4 ends with none.
 | K row 29 | a vote request from the network is well formed: an uncommitted vote above term 0, from another node of the universe, its last log id well formed (index 0 exactly at term 0, the leader in the universe) | `handle_vote_req` |
 | K row 32 | a vote or Pre-Vote reply is well formed: from a node of the universe (this node included: its own grant arrives as a `VoteResponse` from itself, `run_save_vote`), its vote's node in the universe, a vote naming this node at most this node's own vote (committed flag included) | `handle_vote_resp`, `handle_pre_vote_resp` (trusted at the carrier's notification dispatch, boundary row 32) |
 | boundary row 30 | static voters: the effective membership has a configuration that is the universe (narrowed by O4-Q from "the tally is a quorum of the voters"; moved by O4-3 to the copy's source and carried by `static_ok`) | `new_candidate`; discharged by the membership coupling (the effective membership under the static gate is the universe's single config) |
-| boundary row 33 | static voters: a client batch holds no membership entry (the gate; `change_membership` and `append_membership` are outside it) | `leader_append_entries`; widened with the membership gate (O8) |
+| ~~boundary row 33~~ | ~~static voters: a client batch holds no membership entry (the gate; `change_membership` and `append_membership` are outside it)~~ | `leader_append_entries`; lifted at O8-3d part 3 (§2.13): the batch's membership entry is recorded as `LProposeConfChange` |
 | trusted std spec | `Arc::clone` returns a handle to the same value (Verus views an `Arc<T>` as its `T`) | `shims/verus_glue.rs` |
 | S row 34 | the progress updater (a returned `&mut` handle Verus cannot follow) keeps the entry's id and moves its matching up to the acknowledged id, or leaves it | `update_matching`; removed by a T3 rewrite of the updater into a method on the entry |
 | K row 34 | a replication progress comes from another node of the universe; a success names a log id this leader sent (the target answered the AppendEntries carrying it, at the leader's term) | carrier `ReplicationProgress` dispatch, `update_progress` |
@@ -1280,11 +1329,14 @@ requires it. O4 ends with none.
 | finding row 3 | F-O1: the commit a stream reads is one the leader of the stream's vote published (`stream_commit_ok`); not a trusted assumption: it stands for the candidate (`findings.md`) | the lifted `next_request`, at the request's construction |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
 | K row 36 (O4-7 extension) | the request's ghost read context (the carrier's argument `x`) is 0, or the context of a read pending at the sender, at the request's vote, when it sent the request (so the sender's eager sends recorded the request's heartbeat component with it) | carrier `handle_append_entries_request` |
-| K row 48 | reads are ReadIndex (`max_quorum_ack_age == 0`; a lease read, a positive age, is outside the gate) and the clock is monotone: no acknowledgement the leader recorded lies after `now`, so the lease path (`now < acked + age`) is not taken, and a new read's key (`now - 0`) is past no voter's clock (`Engine::k48`) | carrier `handle_get_linearizer` (the lease path; the request on the single-voter path and at the queue push) |
+| K row 48 | reads are ReadIndex (`max_quorum_ack_age == 0`; a lease read, a positive age, is outside the gate) and the clock is monotone: no acknowledgement the leader recorded lies after `now`, so the lease path (`now < acked + age`) is not taken, and a new read's key (`now - 0`) is past no clock entry (a learner's too, `Engine::k48`) | carrier `handle_get_linearizer` (the lease path; the request on the single-voter path and at the queue push) |
 | K row 50 | the pending-read queue (host code, `core/linearizable_read`): `drain_satisfied(q)` answers exactly the queued reads keyed below `q`, each with the read log id it was queued with; `drain_expired` and `drain_all_with_error` answer none with success | carrier `process_pending_reads` |
 | B row 51 | a single voter (`is_self_quorum`: the clock's one voter is this leader) means the universe is this node (static voters; provable from the voter set's relation to the membership, not stated yet) | carrier `handle_get_linearizer`, the single-voter path |
 | trusted std spec | `HostInstant`'s equality is structural (derived `PartialEq` over `std::time::Instant`) | `shims/verus_glue.rs`; the read clock's quorum invariant |
 | K row 49 | a `HeartbeatProgress(target, T)` that moves the leader's clock: `target` is another node of the universe and answered, at this leader's vote, the RPC this leader sent at `T`, whose read context was that of the last read queued before `T` (so its echo is the follower's `LFollowerHeartbeat` reply). F-O3 breaks it: a pipelined stream credits an answer with a later request's sending time (`findings.md`) | carrier `handle_notification` (`HeartbeatProgress`), `ghost_read_ack` |
 | ~~O3 B row (read path)~~ | ~~a committed id past the leader's blank entry is the leader's own~~ | proved in O4-7 R1 (`lemma_committed_above_noop`); removed from `handle_get_linearizer`'s `requires` |
+| B row 55 | the proposed membership is well formed: its nodes are in the universe (K1), each of its configurations is non-empty (`ensure_quorum_defined`) | `leader_append_entries`, on the batch's membership payload (O8-3d part 3) |
+| B row 56 | the proposed membership's quorums meet the active configuration's (openraft's `next_coherent`/`bridge_to` on `change_membership`'s path, `validate_append_membership` on `append_membership`'s; not stated as a postcondition) | `leader_append_entries` (O8-3d part 3) |
+| finding row 4 | F-O4: a membership proposed on `change_membership`'s path refines the active configuration's quorums, or an entry of the leader's own term is committed (S9's proposal guard, `refines_or_barrier`); not a trusted assumption: it stands for the candidate (`findings.md`). On `append_membership`'s path the clause is proved from the barrier (`lemma_barrier`) | carrier `change_membership`, before `write_entries` (O8-3d part 3) |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

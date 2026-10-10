@@ -660,6 +660,14 @@ pub proof fn lemma_clone_snap_meta()
 {
 }
 
+/// [O8-3d, trusted std spec] A derived `Clone` of a progress tracker copies every field (a vector of `Copy`-like
+/// entries, an `Arc` quorum set, a progress value and statistics; as `lemma_clone_snap_meta`).
+#[verifier::external_body]
+pub proof fn lemma_clone_vec_progress<E: crate::ports::openraft::quorum_set::VecProgressEntry + Clone, QS: crate::ports::openraft::quorum_set::QuorumSet<Id = E::Id> + Clone>()
+    ensures clone_is_identity::<crate::ports::openraft::quorum_set::VecProgress<E, QS>>(),
+{
+}
+
 /// [S9 §4f] An index order read off the log-id order's index comparison (`LogIdOptionExt::index_spec`): a log id
 /// at or above another's index, when the other is some, is some and at or above it.
 pub proof fn lemma_opt_index_ge(a: Option<crate::ports::openraft::type_config::alias::LogIdOf>, b: Option<crate::ports::openraft::type_config::alias::LogIdOf>)
