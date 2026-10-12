@@ -51,6 +51,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
 | A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
+| A14 | A templated, local proof: a protocol-independent ghost-log library, a bridge and a generator for the templated part (T1); goals that name only what each function does (T2); a Raft lemma library for reusable reasoning (T3) | **Planned 2026-10-12, not started** | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); §3 A14 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -780,6 +781,127 @@ has no trusted contract left but the storage, the codec and the small wrappers o
 is the sense in which "the proof chain inside the gate is closed" can be said again, with §7.6 as its list
 of what is still assumed.
 
+### A14: a templated, local proof (planned 2026-10-12; nothing started)
+
+**Goal.** Two aims:
+- As much as possible of the implementation-side refinement proof is templated: proved once in a library,
+  or generated from a schema.
+- The reasoning that depends on raft-rs's code is small, explicit, and local to the function it is about.
+
+**Baseline** (main `080406fd`, measured with `scripts/locality/`). The implementation-side refinement proof is
+about 6,400 lines of code. This excludes ordinary verification (panic freedom, overflow, data-structure
+contracts), which takes about 5,000 lines more.
+
+| Part | Lines | What it is |
+|---|---|---|
+| Templated | ≈2,000 | Ghost operations 472; bookkeeping lemmas 895 (send records, certificates, read outputs, prefixes); recording lines in the port 268; boilerplate contract lines 229; mechanical proof lines 156 |
+| Representation | ≈950 | Views 263; view algebra 682 |
+| Reasoning about the code | ≈2,500 | Per-path action lemmas 372; protocol reasoning 468 (quorums, timeouts, reads, configurations); batching decomposition 433; the gate 140; path proofs in the handlers ≈820; other contract lines ≈280 |
+| Not split | ≈890 | Other predicates 604; gate checks in exec code 137; the composition bridge ≈150 |
+
+For scale, the log library that is proved once per protocol (`ghost_log.rs` and `ghost_log_compose.rs`) is
+about 2,400 lines.
+
+The proof goals are also not local. Each protocol-level contract (125 functions) depends on 218 definitions
+(median), all 68 spec definitions among them. The direct baselines are 11 (the transpiled Raft) and 45
+(RSL); openraft's protocol-level contracts are at 19. Where the spec definitions come from:
+- 62 of the 68 reach a contract only through the log's `refines`;
+- the port's code never names `refines` or `action_holds`.
+
+The work runs in three tracks.
+
+**T1, templates: a library and a generator.** This track targets the templated part.
+
+1. **Extract a protocol-independent ghost-log core**, parameterized by the state, field, value, label and
+   message types (`../theory/log-abstraction.md` §6.2; `../theory/rule-based-refactoring.md` R1–R3, R5). It
+   contains:
+   - entries, replay and segment boundaries;
+   - the ghost operations (open, record, send, close, settle);
+   - the prefix and growth lemmas;
+   - the send rule: queued messages are copies of recorded sends;
+   - certificates as log prefixes;
+   - outputs witnessed by segments.
+
+   In-flight sends and outputs can be carried as tokens (`log-abstraction.md` §6.4).
+2. **Bridge rather than rewrite.** Prove that raft-rs's `log_inv`, `wire_ok`, certificates and read outputs
+   are the library's, instantiated. The existing proofs keep verifying through the bridge, and the port
+   moves to the library's operations one module at a time.
+3. **Generate from a field schema** (`LogField` and the message kinds): the per-field ghost writers, the
+   skeleton of the views, and the boilerplate contract clauses. Verus checks the generated code like any
+   other code.
+
+Target: what remains templated inside raft-rs is the recording call sites and the instantiation, about
+400–500 lines instead of about 2,000.
+
+**T2, locality.** This track makes each proof goal name only what its function does.
+
+1. **Hide action legality behind the log.** Make `refines` opaque, and prove once the lemmas that the
+   coupling and the theorems need. Expected effect: the spec definitions behind a protocol-level contract
+   fall from 68 to a median of 6 (at most 10), and M1-full from 218 to about 153.
+2. **Frames.** Prototype two options on `reset`, `become_follower` and `handle_vote_request`, and pick by
+   contract size, proof size and verification time:
+   - generic frames: one `unchanged_except(old, new, F, K)`, quantified over `LogField` and over an
+     enumeration of port components;
+   - frame clauses written by a script, as openraft's seed pass does.
+3. **Migrate the contracts of the inner protocol-level functions** (about 90). Each contract states:
+   - the labels the function may close (L);
+   - the spec fields it may write (F);
+   - the port components it may change (K);
+   - the invariant conjuncts it relies on.
+
+   The 33 entry points in `raw_node.rs` keep `inv`, re-established through one lemma, `lemma_inv_local`. No
+   port function reveals `inv` or `refines`.
+
+Target: over the inner functions, the median M1-full is at most 40.
+
+**T3, a Raft lemma library.** This track makes part of the reasoning reusable.
+
+1. **Protocol reasoning in the spec's own vocabulary.** Move the reasoning that does not depend on
+   raft-rs's data structures into lemmas over the spec's terms. Examples:
+   - a quorum of matched indices is `quorum_ok`;
+   - a vote tally is a majority;
+   - read-index quorums;
+   - configuration-change folds.
+2. **A batching template.** The decomposition of a multi-entry append into segments becomes a library lemma,
+   with the per-entry obligation as its premise (`rule-based-refactoring.md` R4).
+
+Target: a second implementation, first Mako and then openraft, uses the library. Report how much of its
+reasoning it no longer writes.
+
+**Order and decision points.**
+
+1. **T2 step 1.** A few days.
+2. **A T1 prototype**: the core, plus the bridge for the send rule and the certificates (1–2 weeks). This is
+   the decision point for the main risk of `log-abstraction.md` §6.3: does the generic encoding verify at a
+   reasonable cost?
+3. **T2 steps 2–3 together with the rest of T1**, module by module, so that each function is touched once
+   (3–4 weeks).
+4. **T3**, when a second implementation needs it (1–2 weeks to start).
+5. **Measure** (2–3 days):
+   - rerun `scripts/locality/`;
+   - replay one controlled change on both the baseline and the refactored proof. Two candidates: the inverse
+     of spec simplification 3 (`94b7f2f6` changed 5 port functions), and a new invariant conjunct of the kind
+     A11 added.
+
+**Acceptance.**
+
+- The gate is green; diff-1 is unchanged and the diff-2 lint is 0; whole-crate verification time is within
+  10% of the baseline.
+- The templated part left inside raft-rs is at most about 500 lines, and the reasoning part is not larger
+  than the baseline.
+- Over the inner protocol-level functions, the median M1-full is at most 40.
+- The controlled change touches no more functions on the refactored proof than on the baseline.
+- Mako instantiates the T1 core, at least the send rule and the certificates.
+
+**Result.** If the acceptance holds, a ghost-log refinement proof costs each implementation three things:
+- recording call sites;
+- a representation;
+- the reasoning about its own code, stated function by function.
+
+Everything else is proved once. That is the claim `../theory/storyline.md` needs.
+
+**Effort.** About 6–8 weeks in total. The T1 prototype and T2 step 1 are the decision points.
+
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
 - **lease read** and **the clock semantics of check_quorum itself**: they depend on timing assumptions
@@ -871,3 +993,4 @@ boundary, and a real count of `unsafe` blocks.
 | A9's foundation changes ripple into A4 | Known non-incremental points: `rank`, `c_bound`, `servers` | Do the independent items first (A7, A8); A9 gets a phase of its own |
 | Attribution when an extension outside the gate cannot be proved | This is the intended design of prove-or-find | A failed proof means a candidate: first decide whether it is a bug in the mechanism or a spec abstraction that is too tight, then write a witness |
 | Competitor timing | Specula (arXiv 2607.25333), 2026-07 | Our differentiators are unbounded proofs and negative results that mean something; bug counts are not our selling point |
+| A14 changes proof search (a generic library, opaque legality, local contracts, frames) | Not started; `step` has run at rlimit(200) since 2026-09-24 | The T1 prototype and the frame spike come before any migration; split rather than raise rlimit; bridge the existing proofs instead of rewriting them; stop with a recorded result if the acceptance fails |
