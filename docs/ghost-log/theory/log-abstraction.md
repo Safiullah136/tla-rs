@@ -37,6 +37,12 @@ sections. Both papers are in [`../paper/`](../paper/).
   and refinement in general, not from the log; a uniform interface is a weak sell for one-off systems;
   "logs are hard to prove on" is unshown. What survives: unmodified code with an unchanged spec, a
   principled boundary for interleaving, and bugs found, each still needing evidence.
+- §9.6 (2026-10-12): the introduction's group-commit example does not defeat direct refinement. A
+  forward mapping with a ghost outbox proves it, and stays the same under out-of-order acks and deferred
+  replies. The approaches separate only where an output depends on uncommitted data (O4′) or where the
+  linearisation point is decided after the fact (O5). §6.4 represents deferred work as linear ghost
+  tokens; §8.11 lists the deferral patterns by effect class, with a proposed retroactive-commit rule for
+  O5.
 
 ## 2. The log as an abstraction
 
@@ -259,6 +265,75 @@ instantiation once the core exists.
 
 **Status.** An idea, not started.
 
+### 6.4 Deferred work as tokens (2026-10-12)
+
+**The problem.** When a segment commits early with sends in flight (§8.3), the code that later performs
+the physical send must show that the send is owed. Written as a quantified invariant over the
+implementation's pending structure, for example `forall i ∈ to_ack ⇒ Ack(i) ∈ log.in_flight`, the fact
+is per system (it names `to_ack`), and it must be re-established at every push and every removal. It
+cannot go into `log_wf`, which names no implementation structure. Yet every sound method needs it
+somewhere, because it is why the code is correct: the code acknowledges only entries it has persisted
+(§9.6).
+
+**The design.** The library hands out a linear ghost token for what a segment still owes, and the
+implementation keeps the token next to the work item.
+
+```rust
+tracked struct Pending  { seg: SegId, rest: Seq<Effect> }   // what an open segment still owes
+tracked struct InFlight { msg: Msg }                        // a committed send not yet performed
+
+proof fn open(tracked log: &mut Log, label: Label) -> (tracked p: Pending)
+proof fn perform(tracked log: &mut Log, tracked p: &mut Pending, e: Effect)   // record e, drop it from rest
+proof fn commit_early(tracked log: &mut Log, tracked p: Pending) -> (tracked t: Seq<InFlight>)
+    requires only_sends(p.rest)                                               // R4
+proof fn redeem(tracked log: &mut Log, tracked t: InFlight, m: Msg)
+    requires t.msg == m                                                       // R5
+proof fn close(tracked log: &mut Log, tracked p: Pending)
+    requires p.rest.len() == 0
+```
+
+`log_wf` gains one generic clause: the outstanding tokens correspond one to one to the log's open
+segments and in-flight sends. Tokens are minted only by `open` and `commit_early`, so holding one proves
+that the work is owed. For group commit with out-of-order acknowledgements:
+
+```rust
+fn flush(&mut self) {
+    // ... append the batch, sync ...
+    for e in batch {
+        let tracked t = commit_early(&mut self.log, seg_of(e));   // A(e) commits, Ack(e.index) in flight
+        self.to_ack.push((e.index, Tracked(t)));
+    }
+}
+fn ack_any(&mut self, k: usize) {
+    let (i, Tracked(t)) = self.to_ack.swap_remove(k);
+    self.net.send(Ack(i));
+    proof { redeem(&mut self.log, t, Ack(i)); }
+}
+```
+
+The semantic fact, that only persisted entries are acknowledged, is proved once, where the token is
+minted. The rest is linear bookkeeping, with no quantified invariant over the queue. The same pattern
+covers every kind of deferral: a deferred work item carries the token for what remains. §8.11 lists the
+kinds and the rule each one needs.
+
+**Costs and limits.**
+- The element type of the implementation's queue changes, from `Vec<u64>` to
+  `Vec<(u64, Tracked<InFlight>)>`, and so do the lines that push and pop. `Tracked` is zero-sized and
+  erased, so neither the run-time behaviour nor the layout changes, but the source text does. Whether this
+  is acceptable under the port discipline (ports change only Verus-rejected syntax) is still to decide.
+  The alternative keeps a separate ghost map keyed by value, `tracked tokens: Map<u64, InFlight>`. It
+  costs one bookkeeping equation per system, `tokens.dom() == to_ack@.to_set()`, which is not a semantic
+  invariant.
+- Tokens are not specific to the log. A direct refinement with a ghost outbox can split the outbox into
+  the same tokens (§9.6). The design shrinks the system-side work in both approaches; it does not separate
+  them.
+- The idea is known in separation logic: TaDA's atomicity tokens, the atomic updates of Iris's
+  logically atomic triples (whose linearisation point may come later), and VerusSync's tokenized state
+  machines. Any novelty lies in the combination: tokens that cross calls and nodes, with crash rules per
+  effect class (§8.11), in an SMT-based verifier, on unmodified code.
+
+**Status.** A design, not started. It belongs in the generic core of §6.2.
+
 ## 7. Consequences for the paper
 
 1. Answer the question "isn't this ghost state plus linearisation points?" directly:
@@ -468,7 +543,8 @@ interleaving. That is harder to dismiss as "another kind of ghost state".
 - The rules are local proof obligations at code sites, discharged by Verus; they are not checks that run
   without proof. Showing that a segment is committable still needs protocol reasoning.
 - Liveness is not covered.
-- Prophecy cases remain out of scope.
+- Prophecy cases remain out of scope, except the retroactive commit proposed in §8.11, which covers a
+  linearisation point decided after the fact from recorded history.
 - The spec must distinguish volatile from durable state and model crashes.
 - Ghost bookkeeping costs: last writer per field, dependency sets, the committed set and its order.
 
@@ -581,6 +657,40 @@ variant of §8.5, which can stay as the introductory illustration.
 3. **Timely T5:** confirm or refute the input-handle gap with a run that checks the composition's
    linearisation clause.
 4. **raft-rs B45:** keep as the motivating out-of-scope case for commutation of a pending durable change.
+
+### 8.11 Deferral patterns, by effect class (2026-10-12)
+
+The tokens of §6.4 give every deferral the same representation: the deferred work item carries a token
+for what its segment still owes. What differs between deferrals is when a segment with a deferred
+remainder may commit or expose anything, and why that is sound. Each row below is a
+protocol-independent rule, proved once, but the rows do not collapse into a single rule.
+
+| What is deferred | Example | The token owes | When the segment may commit or expose | Why it is sound |
+|---|---|---|---|---|
+| A send | group commit's acknowledgements (O1), out-of-order acknowledgements (O2), deferred replies (O4); §9.6 | the message | as soon as the remainder is only sends: commit early (R3–R5) | the network is asynchronous: a late send reads as a slow delivery, and a crash before it as a loss |
+| A volatile state write | "write `x`; handle `B`; write `z`" (§8.6) | the write | the segment stays open; readers record a dependency (R2) and expose nothing before it is committable (R3) | no one reads `z` in between, or the remainder commutes with what ran (R6, C1) |
+| A durable write | group commit before the flush | the write | nothing that depends on it is exposed before the write is done | the crash cut point (R3; the faulty variant of §8.5) |
+| Handling a received message | receives batched and handled later | the handling action | the message affects no output before it is handled | a receive changes no protocol state until it is handled |
+| The linearisation point | speculative read with retry (O5, §9.6) | the read and its snapshot | decided at the send: the segment is placed back at its read (R7, below) | the retained history; not covered by R1–R6 |
+
+**R7, retroactive commit (proposed, not proved).** R6 validates a segment's reads at its commit point.
+A reply computed from a read of `len = 3`, and sent after `A(e4)` has committed, is therefore rejected.
+A direct refinement cannot accept it without prophecy either: at the read it must decide whether this
+read is the one that will be sent (§9.6). The log keeps the history, so the decision can wait until the
+send. The candidate rule: a segment `S` with no visibility event before its final send may commit at the
+position of its last read, provided
+
+- `S`'s reads are valid at that position (R6, checked there), and
+- no segment committed after that position reads a field that `S` writes.
+
+**Soundness sketch.** Moving `S` earlier leaves the pre-state of every later segment unchanged on the
+fields that segment reads. `S`'s output was not observed before its send. For linearisability, the new
+position must also lie inside `S`'s invocation interval; it does, because `S` was invoked before its
+read.
+
+This is the rule that would make the log strictly more convenient than direct refinement. The paper can
+rely on it only after it is proved and a real instance is found, for example a lease read or an
+optimistic read-validate-retry path.
 
 ## 9. A critique of the motivation (2026-10-09), and an assessment
 
@@ -726,6 +836,81 @@ Supports that survive, each needing evidence:
 - The lead's different idea for the refinement step, to be recorded when stated.
 - Whether to keep "logs are hard to prove on" in any form; the current assessment is to drop it unless
   the comparison in §9.4 supports it.
+- Whether the introduction keeps Figure 2 as a warm-up and adds O4′ and O5 (§9.6), or switches to a
+  different example.
+
+### 9.6 The introduction's group-commit example against direct refinement (2026-10-12)
+
+The lead asked whether the group-commit example of the introduction (`Reflex/Figure/group-commit.tex`)
+can be proved simply by direct refinement. It can.
+
+**The forward mapping.** The weak sentence in the introduction is "Mapping $c_1$ forward to $s_1$, $s_2$
+or $s_3$ claims acknowledgments that were never sent." In the spec, `sent` is the set of messages in the
+network, not the set delivered, and a message in `sent` may be delayed indefinitely. So α can count an
+acknowledgement as sent from the flush on:
+
+```
+α(c) = (entries: the durable entries,  sent: net.sent ∪ P(c),  reqs: c.reqs)
+```
+
+Here `P(c)` is the set of acknowledgements committed but not yet sent. The flush maps to
+`A(e1) A(e2) A(e3)`, `B` maps to `B`, and each acknowledgement maps to a stutter. A crash before an
+acknowledgement reads as a lost message. The log moves `Ack_i` ahead of `B` on the same ground,
+asynchrony, so the example does not separate the two approaches. §4.2 already noted this linearisation as
+a workaround outside the discipline of Bílý et al.; for direct refinement it is a standard move.
+
+**Three optimisations: three α, or one.** Stack optimisations on the example, and let `B` consume its
+request, so that each request gets exactly one reply.
+
+| Optimisation | Implementation | `P(c)` computed from implementation state | Invariant |
+|---|---|---|---|
+| O1, group commit, in-order acknowledgements | counter `acked` | `{Ack(i) : acked < i ≤ len(entries)}` | `∀ i ≤ acked. Ack(i) ∈ net.sent` |
+| O2, out-of-order acknowledgements | completion queue `to_ack`, drained by `swap_remove` | `{Ack(i) : i ∈ to_ack}` | `∀ i ≤ len(entries). i ∈ to_ack ∨ Ack(i) ∈ net.sent` |
+| O4, deferred replies | `b_read` queues `(r.id, answer)` in `replies`; `b_send` sends later | O2's set ∪ `{Reply(id, a) : (id, a) ∈ replies}` | as for O2 |
+
+Computed from implementation state, α and its invariant change with every data structure. A ghost outbox,
+however, makes α uniform: `sent = net.sent ∪ outbox`, where the flush and `b_read` add to the outbox and
+the physical sends move messages out of it. What remains per system is one coupling invariant per pending
+structure, such as `∀ i ∈ to_ack. Ack(i) ∈ outbox`.
+
+The log needs the same invariant, with `log.in_flight` in place of `outbox`. R5 requires the physical
+send in `ack_any` to match an in-flight send, and only the implementation knows that the index taken from
+`to_ack` came from a flush. The invariant states why the code is correct, namely that it acknowledges only
+persisted entries, so every sound method must state it somewhere. It is not part of `log_wf`, which names
+no implementation structure. §6.4 turns it into generic bookkeeping with tokens, in either approach.
+
+**Conclusion for O1, O2 and O4.** Here the log is isomorphic to direct refinement with a ghost outbox.
+Presenting the three as "a new α trick per optimisation" would be refuted by a single remark.
+
+**Where the two separate.**
+- **O4′, a reply that depends on volatile data** (§8.5, second version). `B` reads the in-memory buffer,
+  the flush follows, and then the reply goes out. At `b_read`, α's entries are still the durable prefix,
+  so `B` cannot happen there; it has to happen at the flush, after the `A`s it depends on. Direct
+  refinement needs a dependency-aware clause, for example
+  `sent ⊇ {Reply(id, a) : (id, a, dep) ∈ replies, dep ≤ len(entries)}` and
+  `reqs ⊇ {r : (r, _, dep) ∈ replies, dep > len(entries)}`. The clause grows when dependencies chain
+  through other uncommitted readers. The log handles the case with R2 and R3, unchanged.
+- **O5, a speculative read with retry.** `B` reads `len = 3`; the second batch commits and is
+  acknowledged. Then one of two things happens:
+  - the queued reply is sent, and `B` belongs before `A(e4)`; or
+  - an internal event invalidates the read, `B` re-reads `len = 6`, and `B` belongs after `A(e6)`.
+
+  Direct refinement must decide at the read. With one reply per request, either choice fails in one of
+  the two cases, so it needs prophecy or a backward simulation, which Verus does not offer as a general
+  user-level feature. The log can decide at the send, with R7 (§8.11), which is proposed and not proved.
+
+**Consequences for the introduction** (not yet applied to `Reflex/`).
+- Do not say that direct refinement is stuck on Figure 2. Either keep Figure 2 as the warm-up that
+  introduces commit-early and add O4′ and O5 as the cases that separate the methods, or replace the
+  example.
+- O5 needs a real counterpart before the argument can rest on it. Lease-read and optimistic
+  read-validate-retry paths in the case studies are where to look.
+- Figure 3's `ack` requires only `log_wf`, which is not enough to prove `close_seg`: the verifier does not
+  know that `e.index` names an open segment. It needs a precondition (`requires self.log.seg_open(e.index)`),
+  a node invariant, or the token of §6.4.
+
+**Evidence to collect.** Implement O1, O4′ and O5 both ways in `src/examples/deposit`, and count the
+definitions and proof lines that change with each optimisation. O5 should fail on the direct side.
 
 ## References
 
@@ -742,3 +927,15 @@ Supports that survive, each needing evidence:
 - Bernstein. Analysis of programs for parallel processing. IEEE Trans. Electronic Computers, 1966.
 - Bernstein, Hadzilacos, Goodman. Concurrency Control and Recovery in Database Systems. Addison-Wesley, 1987.
 - Johnson et al. Aether: a scalable approach to logging. VLDB 2010 (flush pipelining and early lock release).
+- Lynch, Vaandrager. Forward and backward simulations, part I: untimed systems. Information and
+  Computation 121(2), 1995.
+
+The following entries, added for §6.4, are cited from memory; check them before citing in the paper.
+
+- da Rocha Pinto, Dinsdale-Young, Gardner. TaDA: a logic for time and data abstraction. ECOOP 2014
+  (atomicity tokens).
+- Jacobs, Piessens. Expressive modular fine-grained concurrency specification. POPL 2011 (logically
+  atomic specifications); Jung et al. Iris: monoids and invariants as an orthogonal basis for concurrent
+  reasoning. POPL 2015 (logically atomic triples in Iris).
+- Hance, Howell, Padon, Parno. Sharding the state machine: automated modular reasoning for complex
+  concurrent systems. OSDI 2023 (tokenized state machines, the basis of VerusSync).
