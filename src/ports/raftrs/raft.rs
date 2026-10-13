@@ -325,25 +325,13 @@ pub struct Raft<T: Storage> {
     pub log: Ghost<Seq<GhostEntry>>,
     /// The spec constants this node is bound to (`c_bound`).
     pub c: Ghost<LConstants>,
-    /// V1: the spec's `votes_granted`, frozen outside Candidate.
-    pub votes_g: Ghost<Set<int>>,
-    /// V2: the spec's `match_index`, frozen outside Leader.
-    pub match_g: Ghost<Map<u64, u64>>,
-    /// V3: the spec's `next_index`, a pure ghost shadow.
-    pub next_g: Ghost<Map<u64, u64>>,
-    /// [A8] V4: the spec's `served_ctxs` -- the read contexts answered at this
-    /// leader term (a pure ghost shadow; raft-rs forgets them).
-    pub served_g: Ghost<Set<int>>,
+    // [A14 H1] the spec fields raft-rs does not keep (V1-V5) are read from the
+    // replay of `log` (coupling.rs, `votes_g()` ... `conf_g()`)
     /// [A9] The static universe of raft ids this node may ever see as
     /// members (the spec's `servers` are its ranks). Fixed at construction to
     /// the initial voters: a change adding an id outside it is outside the
     /// gate. Ranks are taken over the universe, never over the current voters.
     pub universe: Ghost<Set<u64>>,
-    /// [A9] V5: the spec's `conf_index` -- the log index of the applied
-    /// configuration (0 until the first change is applied). A pure ghost
-    /// shadow: raft-rs keeps `pending_conf_index` (the leader's guard), not
-    /// the applied one.
-    pub conf_g: Ghost<int>,
     /// [A11] Ghost: the persistence bookkeeping. `durable` is the certificate
     /// the host last reported persisted (`on_persist_ready`); `pending` the
     /// certificates of the Readies handed out since, oldest first (`ready()`
@@ -793,11 +781,11 @@ impl<T: Storage> Raft<T> {
             &&& !n.prs.group_commit
             // [A3] the ghost fields start empty (coupling.rs)
             &&& n.log@ == Seq::<GhostEntry>::empty()
-            &&& n.votes_g@ == Set::<int>::empty()
-            &&& n.match_g@ == Map::<u64, u64>::empty()
-            &&& n.next_g@ == Map::<u64, u64>::empty()
-            &&& n.served_g@ == Set::<int>::empty()
-            &&& n.conf_g@ == 0 // [A9]
+            &&& n.votes_g() == Set::<int>::empty()
+            &&& n.match_g() == Map::<u64, u64>::empty()
+            &&& n.next_g() == Map::<u64, u64>::empty()
+            &&& n.served_g() == Set::<int>::empty()
+            &&& n.conf_g() == 0 // [A9]
             &&& n.durable@ == crate::ports::raftrs::coupling::Cert::empty() && n.pending@ == Seq::<crate::ports::raftrs::coupling::Cert>::empty() // [A11]
             // [A8] the read bookkeeping starts empty, in the configured mode
             &&& n.r.read_only.len() == 0
@@ -828,12 +816,7 @@ impl<T: Storage> Raft<T> {
             msgs: Vec::new(), // [port, T3] the literal's default values spelled out (a derived `Default` has no contract)
             log: Ghost(Seq::empty()),
             c: Ghost(LConstants { servers: Set::empty(), init_config: Set::empty(), my_id: 0 }),
-            votes_g: Ghost(Set::empty()),
-            match_g: Ghost(Map::empty()),
-            next_g: Ghost(Map::empty()),
-            served_g: Ghost(Set::empty()),
             universe: Ghost(Set::empty()),
-            conf_g: Ghost(0int),
             durable: Ghost(crate::ports::raftrs::coupling::Cert::empty()),
             pending: Ghost(Seq::empty()),
             r: RaftCore {
@@ -1137,7 +1120,7 @@ impl<T: Storage> Raft<T> {
             invariant
                 k <= ids.len(), self.inv(),
                 self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
-                self.votes_g == g0.votes_g, self.match_g == g0.match_g, self.next_g == g0.next_g, self.conf_g == g0.conf_g,
+                self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(), self.conf_g() == g0.conf_g(),
                 self.prs.progress@.dom() == g0.prs.progress@.dom(),
                 self.prs == (ProgressTracker { progress: self.prs.progress, ..g0.prs }),
                 forall|i: int| 0 <= i < ids@.len() ==> (#[trigger] ids@[i]).1 > 0,
@@ -1173,7 +1156,7 @@ impl<T: Storage> Raft<T> {
             invariant
                 self.inv(),
                 self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
-                self.votes_g == g0.votes_g, self.match_g == g0.match_g, self.next_g == g0.next_g, self.conf_g == g0.conf_g,
+                self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(), self.conf_g() == g0.conf_g(),
                 self.prs.progress@.dom() == g0.prs.progress@.dom(),
                 self.prs == (ProgressTracker { progress: self.prs.progress, ..g0.prs }),
                 ids@.to_set() == g0.prs.progress@.dom(),
@@ -1982,7 +1965,7 @@ impl<T: Storage> Raft<T> {
             // [A8] a context the heartbeats carry is a pending read's (LSendAppendEntries's read_ctx)
             ctx is Some ==> read_ctxs(old(self).reads_view()).contains(ctx_view(ctx.unwrap()@)),
         ensures self.inv(), self.r == old(self).r, self.prs == old(self).prs, (self.c == old(self).c && self.universe == old(self).universe),
-            self.served_g == old(self).served_g, self.conf_g == old(self).conf_g,
+            self.served_g() == old(self).served_g(), self.conf_g() == old(self).conf_g(),
     {
         let self_id = self.id;
         // [port, T3] `iter_mut().filter(..).for_each(..)` as a key-snapshot loop
@@ -1995,7 +1978,7 @@ impl<T: Storage> Raft<T> {
                 self.r.state == StateRole::Leader,
                 self_id == self.r.id,
                 self.prs == old(self).prs,
-                self.served_g == old(self).served_g, self.conf_g == old(self).conf_g,
+                self.served_g() == old(self).served_g(), self.conf_g() == old(self).conf_g(),
                 self.c == old(self).c, self.universe == old(self).universe,
                 ids@.to_set() == old(self).prs.progress@.dom(),
                 ctx is Some ==> read_ctxs(self.reads_view()).contains(ctx_view(ctx.unwrap()@)),
@@ -2143,18 +2126,18 @@ impl<T: Storage> Raft<T> {
             // to it (`apply_ok`); a candidate's (applied, committed] only shrank
             let log = self.r.raft_log.log_view();
             let a1 = self.r.raft_log.applied as int;
-            assert(log_conf_free(log, self.conf_g@, a1));
+            assert(log_conf_free(log, self.conf_g(), a1));
             // [A10] the floor moved up with the applied cursor (covered by `apply_ok`), or
             // stayed where it was (covered by the gate before)
             let fl0 = pre.conf_applied_floor();
             let fl1 = self.conf_applied_floor();
-            assert(log_conf_free(log, self.conf_g@, fl0));
+            assert(log_conf_free(log, self.conf_g(), fl0));
             if fl1 <= fl0 {
-                lemma_log_conf_free_sub(log, self.conf_g@, fl0, self.conf_g@, fl1);
+                lemma_log_conf_free_sub(log, self.conf_g(), fl0, self.conf_g(), fl1);
             } else {
                 assert(fl1 == a1);
             }
-            assert(log_conf_free(log, self.conf_g@, fl1));
+            assert(log_conf_free(log, self.conf_g(), fl1));
             assert(self.gate_base());
             assert(self.gate_role());
             assert(self.inv());
@@ -2236,15 +2219,15 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.prs.votes@ == Map::<u64, bool>::empty(),
             self.msgs == old(self).msgs,
             (self.c == old(self).c && self.universe == old(self).universe),
-            self.votes_g@ == Set::<int>::empty(),
-            self.match_g == old(self).match_g,
-            self.next_g == old(self).next_g, self.conf_g == old(self).conf_g,
-            self.served_g@ == Set::<int>::empty(), // [A8]
+            self.votes_g() == Set::<int>::empty(),
+            self.match_g() == old(self).match_g(),
+            self.next_g() == old(self).next_g(), self.conf_g() == old(self).conf_g(),
+            self.served_g() == Set::<int>::empty(), // [A8]
             self.r.read_only.len() == 0,
             log_grows(old(self).log@, self.log@),
             // [A7] nothing modeled changes, nothing is recorded (a pre-candidate stepping aside)
-            (old(self).r.term == term && old(self).votes_g@ == Set::<int>::empty()
-                && old(self).r.read_only.len() == 0 && old(self).served_g@ == Set::<int>::empty()) ==> self.log@ == old(self).log@,
+            (old(self).r.term == term && old(self).votes_g() == Set::<int>::empty()
+                && old(self).r.read_only.len() == 0 && old(self).served_g() == Set::<int>::empty()) ==> self.log@ == old(self).log@,
             forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 (id != self.r.id ==> self.prs.progress@[id].matched == 0)
                 && (id == self.r.id ==> self.prs.progress@[id].matched == self.r.raft_log.persisted)
@@ -2290,8 +2273,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         self.prs.reset_votes();
         // [A7] a Set is recorded only when the modeled value changes (a pre-candidate,
         // whose tally is unmarked, must not leave an unclosable stutter segment)
-        let ghost vg_changes = self.votes_g@ != Set::<int>::empty();
-        self.votes_g = Ghost(Set::<int>::empty());
+        let ghost vg_changes = self.votes_g() != Set::<int>::empty();
         self.ghost_set_if(Ghost(vg_changes), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(Set::<int>::empty())));
         proof {
             if vg_changes {
@@ -2308,9 +2290,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost lg5 = self.log@;
         proof { if self.r.read_only.len() == 0 { assert(self.reads_view() =~= Seq::<LReadReq>::empty()); } }
         let ghost reads_change = self.reads_view() != Seq::<LReadReq>::empty();
-        let ghost served_change = self.served_g@ != Set::<int>::empty();
+        let ghost served_change = self.served_g() != Set::<int>::empty();
         self.r.read_only = ReadOnly::new(self.read_only.option);
-        self.served_g = Ghost(Set::empty());
         self.ghost_set_if(Ghost(reads_change), Ghost(LogField::PendingReads), Ghost(LogValue::VReads(Seq::<LReadReq>::empty())));
         let ghost lg6 = self.log@;
         self.ghost_set_if(Ghost(served_change), Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(Set::<int>::empty())));
@@ -2354,8 +2335,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.prs.votes@ == g0.prs.votes@,
                 self.prs.group_commit == g0.prs.group_commit,
                 self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
-                self.votes_g == g0.votes_g, self.match_g == g0.match_g, self.next_g == g0.next_g,
-                self.served_g == g0.served_g, self.conf_g == g0.conf_g, // [A8]
+                self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(),
+                self.served_g() == g0.served_g(), self.conf_g() == g0.conf_g(), // [A8]
                 self.durable == g0.durable, self.pending == g0.pending, // [A11]
                 ids@.to_set() == old(self).prs.progress@.dom(),
                 ids@.no_duplicates(),
@@ -2540,8 +2521,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // the applied prefix is untouched (the gate's `apply_ok` clause)
             let log1 = self.r.raft_log.log_view();
             let log0 = pre.r.raft_log.log_view();
-            assert forall|k: int| pre.conf_g@ < k <= self.r.raft_log.applied && 1 <= k <= log1.len() implies k <= log0.len() && #[trigger] log1[k - 1] == log0[k - 1] by {}
-            lemma_log_conf_free_agree(log0, log1, pre.conf_g@, self.r.raft_log.applied as int);
+            assert forall|k: int| pre.conf_g() < k <= self.r.raft_log.applied && 1 <= k <= log1.len() implies k <= log0.len() && #[trigger] log1[k - 1] == log0[k - 1] by {}
+            lemma_log_conf_free_agree(log0, log1, pre.conf_g(), self.r.raft_log.applied as int);
             // the leader's clause: (pending, last + 1] stays conf-free
             assert forall|k: int| self.r.pending_conf_index < k <= self.r.raft_log.spec_last_index() && 1 <= k <= log1.len()
                 implies (#[trigger] log1[k - 1]).change is NoChange by {
@@ -2573,7 +2554,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.r.raft_log.committed >= old(self).r.raft_log.committed,
             self.r.raft_log.applied == old(self).r.raft_log.applied,
             old(self).r.state != StateRole::Leader ==> self.msgs == old(self).msgs,
-            self.r.raft_log.log_view() == old(self).r.raft_log.log_view(), self.conf_g == old(self).conf_g, // [A9]
+            self.r.raft_log.log_view() == old(self).r.raft_log.log_view(), self.conf_g() == old(self).conf_g(), // [A9]
     {
         let ghost pre0 = *self;
         let update = self.r.raft_log.maybe_persist(index, term);
@@ -2749,15 +2730,15 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.prs.conf == old(self).prs.conf,
             self.msgs == old(self).msgs,
             (self.c == old(self).c && self.universe == old(self).universe),
-            self.match_g == old(self).match_g,
-            self.next_g == old(self).next_g, self.conf_g == old(self).conf_g,
+            self.match_g() == old(self).match_g(),
+            self.next_g() == old(self).next_g(), self.conf_g() == old(self).conf_g(),
             log_grows(old(self).log@, self.log@),
             // [A7] nothing modeled changes, nothing is recorded (a pre-candidate stepping aside)
-            (old(self).r.term == term && old(self).votes_g@ == Set::<int>::empty()
+            (old(self).r.term == term && old(self).votes_g() == Set::<int>::empty()
                 && role_view(old(self).r.state) == LServerRole::Follower
-                && old(self).r.read_only.len() == 0 && old(self).served_g@ == Set::<int>::empty()) ==> self.log@ == old(self).log@,
+                && old(self).r.read_only.len() == 0 && old(self).served_g() == Set::<int>::empty()) ==> self.log@ == old(self).log@,
             self.r.vote == (if old(self).r.term != term { INVALID_ID } else { old(self).r.vote }),
-            self.served_g@ == Set::<int>::empty(), self.r.read_only.len() == 0, // [A8]
+            self.served_g() == Set::<int>::empty(), self.r.read_only.len() == 0, // [A8]
             replay(self.log@) == (LState {
                 current_term: term as int,
                 role: LServerRole::Follower,
@@ -2820,7 +2801,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     pub fn become_candidate(&mut self)
         requires old(self).inv_core(), old(self).r.term < u64::MAX - 1, old(self).r.promotable,
             old(self).r.state != StateRole::Leader, // [0b-0] the assertion below
-            log_conf_free(old(self).r.raft_log.log_view(), old(self).conf_g@, old(self).r.raft_log.committed as int), // [A9]
+            log_conf_free(old(self).r.raft_log.log_view(), old(self).conf_g(), old(self).r.raft_log.committed as int), // [A9]
         ensures
             self.inv_mid(),
             Self::seg_frame(old(self), self),
@@ -2832,8 +2813,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.prs.votes@ == Map::<u64, bool>::empty(),
             self.msgs == old(self).msgs,
             (self.c == old(self).c && self.universe == old(self).universe),
-            self.match_g == old(self).match_g,
-            self.next_g == old(self).next_g, self.conf_g == old(self).conf_g,
+            self.match_g() == old(self).match_g(),
+            self.next_g() == old(self).next_g(), self.conf_g() == old(self).conf_g(),
             replay(self.log@) == (LState {
                 current_term: old(self).r.term + 1,
                 role: LServerRole::Candidate,
@@ -2878,7 +2859,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     pub fn become_pre_candidate(&mut self)
         requires old(self).inv(), old(self).r.promotable,
             old(self).r.state != StateRole::Leader, // [0b-0] the assertion below
-            log_conf_free(old(self).r.raft_log.log_view(), old(self).conf_g@, old(self).r.raft_log.committed as int), // [A9]
+            log_conf_free(old(self).r.raft_log.log_view(), old(self).conf_g(), old(self).r.raft_log.committed as int), // [A9]
         ensures self.inv(), self.r.state == StateRole::PreCandidate, self.r.term == old(self).r.term,
             self.r.raft_log == old(self).r.raft_log, self.r.promotable, self.r.id == old(self).r.id,
             self.r.vote == old(self).r.vote, (self.c == old(self).c && self.universe == old(self).universe), self.prs.conf == old(self).prs.conf,
@@ -2900,7 +2881,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // self.term or change self.vote.
         self.r.state = StateRole::PreCandidate;
         self.prs.reset_votes();
-        self.votes_g = Ghost(if was_cand { Set::<int>::empty() } else { self.votes_g@ });
         self.ghost_set_if(Ghost(was_cand), Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Follower)));
         self.ghost_set_if(Ghost(was_cand), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(Set::<int>::empty())));
         // If a network partition happens, and leader is in minority partition,
@@ -2963,13 +2943,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         self.r.leader_id = self.id;
         self.r.state = StateRole::Leader;
         self.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Leader)));
-        self.match_g = Ghost(Map::<u64, u64>::empty());
         self.ghost_set(Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(Map::<u64, u64>::empty())));
-        self.next_g = Ghost(Map::<u64, u64>::empty());
         self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(Map::<u64, u64>::empty())));
         // LBecomeLeader keeps votes_granted; the tally reset is re-recorded
         // as the spec's value (the V1 shadow is frozen outside Candidate)
-        self.votes_g = Ghost(s0.votes_granted);
         self.ghost_set(Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(s0.votes_granted)));
         proof {
             assert(self.match_view() =~= Map::<u64, u64>::empty());
@@ -3080,7 +3057,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         requires old(self).inv(), old(self).headroom(), old(self).r.promotable,
             old(self).r.state != StateRole::Leader,
             // [A9] no committed configuration entry waits to be applied (`hup`'s scan)
-            log_conf_free(old(self).r.raft_log.log_view(), old(self).conf_g@, old(self).r.raft_log.committed as int),
+            log_conf_free(old(self).r.raft_log.log_view(), old(self).conf_g(), old(self).r.raft_log.committed as int),
             old(self).singleton_persisted(), // [0b-0 B23]
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe), self.r.id == old(self).r.id,
             self.r.term >= old(self).r.term,
@@ -3723,7 +3700,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     // [A8] a non-leader's read state is empty (role_inv), and the
                     // grant's ghost sets do not touch it
                     assert(self.r.state != StateRole::Leader);
-                    assert(s_mid.pending_reads == self.reads_view() && s_mid.served_ctxs == self.served_g@);
+                    assert(s_mid.pending_reads == self.reads_view() && s_mid.served_ctxs == self.served_g());
                     assert(s_mid.pending_reads =~= Seq::<LReadReq>::empty());
                     self.lemma_grant_vote(s_mid, m, pre_send.r.vote, seg_sends(self.log@));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::GrantVote {
@@ -3865,7 +3842,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(fl >= cmt);
                 assert(log_conf_free(log, fl, cmt));
             }
-            lemma_log_conf_free_join(log, self.conf_g@, fl, cmt);
+            lemma_log_conf_free_join(log, self.conf_g(), fl, cmt);
         }
 
         info!(
@@ -4216,8 +4193,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 }
                 let ghost fr = rank(self.universe(), m.from);
                 proof { crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from); lemma_rank_bounds(self.universe(), m.from); }
-                self.next_g = Ghost(pre.next_g@.insert(fr as u64, nn));
-                self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(self.next_g@)));
+                self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(pre.next_g().insert(fr as u64, nn))));
                 proof {
                     lemma_rank_bounds(self.universe(), m.from);
                     crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from);
@@ -4278,10 +4254,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         let ghost fr = rank(self.universe(), m.from);
         proof { crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from); lemma_rank_bounds(self.universe(), m.from); }
-        self.match_g = Ghost(pre.match_g@.insert(fr as u64, m.index));
-        self.ghost_set(Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(self.match_g@)));
-        self.next_g = Ghost(pre.next_g@.insert(fr as u64, u64_inc(m.index)));
-        self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(self.next_g@)));
+        self.ghost_set(Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(pre.match_g().insert(fr as u64, m.index))));
+        self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(pre.next_g().insert(fr as u64, u64_inc(m.index)))));
         proof {
             lemma_rank_bounds(self.universe(), m.from);
             crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from);
@@ -4517,9 +4491,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         proof {
             self.lemma_reads_view_after_advance(&pre_adv, ctx@);
         }
-        self.served_g = Ghost(self.served_g@.union(read_ctxs(popped)));
+        let ghost served1 = self.served_g().union(read_ctxs(popped));
         self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
-        self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(self.served_g@)));
+        self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(served1)));
         let ghost s_settled = replay(self.log@);
         let ghost pre_loop = *self;
         let ghost n0 = pre_loop.r.read_states@.len();
@@ -4532,7 +4506,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(k < pre_adv.r.read_only.len());
             assert(pre_adv.state_view() == s0);
             assert(pre_adv.coupled());
-            assert(pre_adv.served_g@ == s0.served_ctxs);
+            assert(pre_adv.served_g() == s0.served_ctxs);
         }
         // [port, T3] `for rs in <Vec>` as a loop that moves each status out in queue order
         let n = rss.len();
@@ -4549,7 +4523,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 (self.c == pre_loop.c && self.universe == pre_loop.universe), self.voters() == voters, self.universe() == u, self.c@.my_id == rank(u, self.r.id),
                 self.r == (RaftCore { read_states: self.r.read_states, ..pre_loop.r }),
                 self.r.term as int == term,
-                self.served_g == pre_loop.served_g, self.conf_g == pre_loop.conf_g, self.votes_g == pre_loop.votes_g, self.match_g == pre_loop.match_g, self.next_g == pre_loop.next_g,
+                self.served_g() == pre_loop.served_g(), self.conf_g() == pre_loop.conf_g(), self.votes_g() == pre_loop.votes_g(), self.match_g() == pre_loop.match_g(), self.next_g() == pre_loop.next_g(),
                 pre_adv.wf(), pre_adv.reads_ok(), k < pre_adv.r.read_only.len(), self.r.id == pre_adv.r.id, pre_adv.voters() == voters, pre_adv.universe() == self.universe(),
                 n as int == k + 1, j <= n,
                 rss@.len() == n - j,
@@ -5348,10 +5322,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(log == old(self).r.raft_log.log_view());
                 if self.r.raft_log.applied < self.r.raft_log.committed {
                     self.lemma_log_conf_free_of_types(last_commit as int, self.r.raft_log.committed as int);
-                    lemma_log_conf_free_join(log, self.conf_g@, last_commit as int, self.r.raft_log.committed as int);
+                    lemma_log_conf_free_join(log, self.conf_g(), last_commit as int, self.r.raft_log.committed as int);
                 } else {
                     // [A10] nothing beyond the applied cursor is committed: the gate's floor covers it
-                    lemma_log_conf_free_sub(log, self.conf_g@, self.conf_applied_floor(), self.conf_g@, self.r.raft_log.committed as int);
+                    lemma_log_conf_free_sub(log, self.conf_g(), self.conf_applied_floor(), self.conf_g(), self.r.raft_log.committed as int);
                 }
                 assert(self.gate_role());
             }
@@ -5441,8 +5415,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // [A7] a pre-candidate's tally is unmarked (V1 freezes votes_granted outside Candidate)
         let ghost new_grant = pre_cand && vote && !pre.prs.votes@.contains_key(from);
         proof { Self::lemma_votes_view_record(&pre, self, from, vote); }
-        self.votes_g = Ghost(if new_grant { pre.votes_g@.insert(rank(pre.universe(), from)) } else { pre.votes_g@ });
-        self.ghost_set_if(Ghost(new_grant), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(self.votes_g@)));
+        self.ghost_set_if(Ghost(new_grant), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(pre.votes_g().insert(rank(pre.universe(), from)))));
         proof {
             assert(self.state_view() == replay(self.log@));
             assert(self.role_inv());
@@ -6001,7 +5974,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     }
                     // [A10] the floor (the applied cursor or a pending snapshot's end) sits at or below the commit index
                     assert(self.conf_applied_floor() <= rl0.committed as int);
-                    assert forall|k: int| self.conf_g@ < k <= self.conf_applied_floor() && 1 <= k <= log1.len() implies k <= log0.len() && #[trigger] log1[k - 1] == log0[k - 1] by {
+                    assert forall|k: int| self.conf_g() < k <= self.conf_applied_floor() && 1 <= k <= log1.len() implies k <= log0.len() && #[trigger] log1[k - 1] == log0[k - 1] by {
                         // the floor <= committed (the gate) < conflict; the commit index sits inside the old log
                         assert(rl0.applied <= rl0.committed);
                         assert(rl0.committed < conflict);
@@ -6012,7 +5985,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         assert(kept[k - 1] == log0[k - 1]);
                     }
                 }
-                lemma_log_conf_free_agree(log0, log1, self.conf_g@, self.conf_applied_floor()); // [A10] up to the floor
+                lemma_log_conf_free_agree(log0, log1, self.conf_g(), self.conf_applied_floor()); // [A10] up to the floor
             }
             // [A7-5 BR2] the two writes; with two or more entries the k spec steps
             // are recorded as k closed groups (the last one's response is sent below)
@@ -6022,8 +5995,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(self.r.raft_log.persisted < self.r.raft_log.unstable.offset);
                 assert(self.r.store_hs_core_ok());
                 assert(self.r.raft_log.max_apply_unpersisted_log_limit == 0);
-                assert(0 <= self.conf_g@ <= self.r.raft_log.committed);
-                assert(log_conf_free(self.r.raft_log.log_view(), self.conf_g@, self.conf_applied_floor()));
+                assert(0 <= self.conf_g() <= self.r.raft_log.committed);
+                assert(log_conf_free(self.r.raft_log.log_view(), self.conf_g(), self.conf_applied_floor()));
                 assert(self.gate_base());
                 assert(self.gate_role());
                 assert(self.gate()); assert(self.c_bound()); assert(self.role_inv()); assert(self.wire_ok());
@@ -6431,7 +6404,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(index)));
         self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(prefix_config(self.c@, pv).0)));
         self.ghost_set(Ghost(LogField::Outgoing), Ghost(LogValue::VIntSet(prefix_config(self.c@, pv).1)));
-        self.conf_g = Ghost(last_conf_index(pv));
         self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(last_conf_index(pv))));
         proof {
             let c = self.c@;
@@ -6588,8 +6560,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 && self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
                 && self.prs.progress@[id].state == ProgressState::Probe,
             self.msgs == old(self).msgs, self.log == old(self).log, self.c == old(self).c, self.universe == old(self).universe,
-            self.votes_g == old(self).votes_g, self.match_g == old(self).match_g, self.next_g == old(self).next_g,
-            self.served_g == old(self).served_g, self.conf_g == old(self).conf_g,
+            self.votes_g() == old(self).votes_g(), self.match_g() == old(self).match_g(), self.next_g() == old(self).next_g(),
+            self.served_g() == old(self).served_g(), self.conf_g() == old(self).conf_g(),
             self.durable == old(self).durable, self.pending == old(self).pending,
     {
         self.r.leader_id = INVALID_ID;
@@ -6619,8 +6591,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.prs.votes@ == g0.prs.votes@,
                 self.prs.group_commit == g0.prs.group_commit,
                 self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
-                self.votes_g == g0.votes_g, self.match_g == g0.match_g, self.next_g == g0.next_g,
-                self.served_g == g0.served_g, self.conf_g == g0.conf_g,
+                self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(),
+                self.served_g() == g0.served_g(), self.conf_g() == g0.conf_g(),
                 self.durable == g0.durable, self.pending == g0.pending,
                 ids@.to_set() == old(self).prs.progress@.dom(),
                 ids@.no_duplicates(),
@@ -6914,8 +6886,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost s0 = replay(self.log@);
         let ghost v = cc_v2_view(*cc);
         let ghost change = gated_cc_view(u, v);
-        let ghost i = choose|i: int| #[trigger] conf_entry_at(s0, i) && self.conf_g@ < i <= self.r.raft_log.committed
-            && no_conf_entry_in(s0, self.conf_g@, i - 1) && s0.log[i - 1].change == change;
+        let ghost i = choose|i: int| #[trigger] conf_entry_at(s0, i) && self.conf_g() < i <= self.r.raft_log.committed
+            && no_conf_entry_in(s0, self.conf_g(), i - 1) && s0.log[i - 1].change == change;
         let ghost voters0 = self.voters();
         let ghost out0 = self.prs.conf.voters.outgoing_view();
         let ghost l0 = self.prs.conf.learners@;
@@ -6925,19 +6897,19 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         proof {
             lemma_gated_shapes_exclusive(v);
             assert(s0.config == pre.config_view() && s0.outgoing == pre.outgoing_view());
-            assert(s0.conf_index == pre.conf_g@ && s0.commit_index == pre.r.raft_log.committed as int);
-            assert(s0.match_index == pre.match_g@ && s0.log == pre.r.raft_log.log_view());
+            assert(s0.conf_index == pre.conf_g() && s0.commit_index == pre.r.raft_log.committed as int);
+            assert(s0.match_index == pre.match_g() && s0.log == pre.r.raft_log.log_view());
             pre.lemma_stable_iff();
             assert(pre.r.raft_log.applied < i) by {
                 if i <= pre.r.raft_log.applied { assert(s0.log[i - 1].change is NoChange); }
             }
             // [A9] a (pre-)candidate applies nothing: no committed configuration entry waits (`gate_role`)
             if self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate {
-                assert(log_conf_free(pre.r.raft_log.log_view(), pre.conf_g@, pre.r.raft_log.committed as int));
+                assert(log_conf_free(pre.r.raft_log.log_view(), pre.conf_g(), pre.r.raft_log.committed as int));
                 assert(s0.log[i - 1].change is NoChange);
                 assert(false);
             }
-            if pre.conf_g@ == 0 {
+            if pre.conf_g() == 0 {
                 assert(pre.voters() == u);
                 assert(s0.config == idx_view(u, u));
                 pre.lemma_outgoing_view_empty();
@@ -6991,7 +6963,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let (cfg, changes) = match res {
             Ok(x) => x,
             Err(e) => {
-                self.conf_g = Ghost(i);
                 self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
                 proof {
                     let s1 = replay(self.log@);
@@ -7164,13 +7135,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(self.config_view())));
         self.ghost_set(Ghost(LogField::Outgoing), Ghost(LogValue::VIntSet(self.outgoing_view())));   // [A9-2]
-        self.conf_g = Ghost(i);
         self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
         // the leader's replication table (V2) only shrinks under a change (`match_shrunk`): a
         // node the log leaves alone keeps its entry, a fresh one is at 0, a removed one is gone
-        let ghost m_new = if self.r.state == StateRole::Leader { self.match_view() } else { pre.match_g@ };
-        self.match_g = Ghost(m_new);
-        self.ghost_set_if(Ghost(m_new != pre.match_g@), Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(m_new)));
+        let ghost m_new = if self.r.state == StateRole::Leader { self.match_view() } else { pre.match_g() };
+        self.ghost_set_if(Ghost(m_new != pre.match_g()), Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(m_new)));
         proof {
             let s1 = replay(self.log@);
             // the coupling: the view is the replay
@@ -7180,7 +7149,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 outgoing: outgoing_after(s0.config, s0.outgoing, s0.log[i - 1].change), conf_index: i,
                 match_index: s1.match_index, ..s0 }));
             if self.r.state == StateRole::Leader {
-                assert(pre.match_g@ == pre.match_view());
+                assert(pre.match_g() == pre.match_view());
                 Self::lemma_match_view_shrunk_by_changes(&pre, self, changes@, li);
             }
             assert(match_shrunk(s1.match_index, s0.match_index));

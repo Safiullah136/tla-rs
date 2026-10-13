@@ -48,7 +48,11 @@ Unmarked (private to the implementation; writes to them are not recorded): `lead
 
 On a role change raft-rs calls `reset()`, which clears `prs.votes` and every `matched`, whereas the spec keeps
 both fields across roles (`LBecomeLeader` keeps `votes_granted` and `LStepDown` keeps `match_index`, as in
-raft.tla). Direct coupling does not close, so we use "role-frozen" views instead of changing the spec:
+raft.tla). Direct coupling does not close, so we use "role-frozen" views instead of changing the spec.
+Since A14 H1 (2026-10-13) the five spec fields raft-rs does not keep (V1–V5) are not ghost fields: `votes_g()`,
+`match_g()`, `next_g()`, `served_g()` and `conf_g()` are spec functions reading the replay of the log, so the
+log is the node's only history (`roadmap.md` §3 A14). Each was a ghost field written beside its `Set` record,
+which `coupled` made equal to the replay's field; the text below keeps the names.
 
 - **V1 `votes_granted`**: a ghost set `votes_g`. While Candidate, `votes_g == {id | prs.votes[id] == true}`
   (an invariant: every `record_vote` is followed by a matching `Set(VotesGranted)`). The view freezes at
@@ -437,8 +441,8 @@ How the proof reads the code (views, composition points, spec relaxations), and 
 
 ## 6. As built (A3 complete, 2026-09-08)
 
-- The port's own file `coupling.rs`: the ghost fields `log / c / votes_g / match_g / next_g` of `Raft` (erased
-  at compile time); the views `msg_view` (§2.1), `state_view` (the α of §1, `has_voted = vote != 0`),
+- The port's own file `coupling.rs`: the ghost fields `log / c` of `Raft` (erased at compile time; the shadows
+  `votes_g / match_g / next_g` were ghost fields until A14 H1 and are accessors on the replay since); the views `msg_view` (§2.1), `state_view` (the α of §1, `has_voted = vote != 0`),
   `votes_view` (V1) / `match_view` (V2); `coupled() = replay(log) == state_view`; the ghost operations `open_recv / open_tick /
   ghost_set / ghost_send / close_seg`, which only append and never modify. `gate` is the configuration gate
   expressed as state (no snapshot requests, no transfer, the configuration's shape as raft-rs's

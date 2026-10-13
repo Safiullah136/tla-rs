@@ -918,8 +918,8 @@ impl<T: Storage> RawNode<T> {
         }
         proof { assert(Self::restart_store_ok(*config, store)); }
         let mut r = match Raft::new(config, store, logger) { Ok(r) => r, Err(e) => { return Err(e); } };
-        // [A11] bind the ghost constants to the cluster (`c_bound`), the shadows to the
-        // certificate's state, and the log to the certificate
+        // [A11] bind the ghost constants to the cluster (`c_bound`) and the log to the
+        // certificate (the spec fields raft-rs does not keep are read from its replay)
         let ghost v = replay(prev);
         let ghost cs = store.spec_conf_state();
         r.universe = Ghost(u);
@@ -929,9 +929,6 @@ impl<T: Storage> RawNode<T> {
             init_config: idx_view(u, u),
             my_id: rank(u, r.r.id),
         });
-        r.conf_g = Ghost(v.conf_index);
-        r.match_g = Ghost(v.match_index);
-        r.next_g = Ghost(v.next_index);
         r.durable = Ghost(Cert { log: prev, view: v, hs: hs, number: 0 });
         r.pending = Ghost(Seq::empty());
         r.log = Ghost(prev);
@@ -950,7 +947,6 @@ impl<T: Storage> RawNode<T> {
             assert(r.gate_role());
             assert(r.gate());
             assert(r.c_bound());
-            assert(r.role_inv());
             assert(r.wire_ok());
             assert(r.wf());
             assert(r.cert_ok(r.durable@));
@@ -990,6 +986,7 @@ impl<T: Storage> RawNode<T> {
         r.close_seg(Ghost(ActionLabel::StepAside));
         proof {
             assert(r.log@ == Self::restart_log(prev));
+            assert(r.role_inv()); // [A14 H1] on the restart segment's replay: the tally and the answered contexts are reset
             assert(r.certs_ok());
             assert(r.r.read_states@ =~= Seq::<crate::ports::raftrs::read_only::ReadState>::empty()); // [A13 F2]
             crate::ports::raftrs::outputs::lemma_read_outs_empty(r.log@);
@@ -1262,7 +1259,7 @@ impl<T: Storage> RawNode<T> {
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
             // [0b-0] only the uncommitted-size bookkeeping, the outbox and the apply cursor move
             self.raft.r == (RaftCore { uncommitted_state: self.raft.r.uncommitted_state, ..old(self).raft.r }),
-            self.raft.conf_g == old(self).raft.conf_g, // [A9]
+            self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
             self.raft.log == old(self).raft.log, self.raft.durable == old(self).raft.durable, self.raft.pending == old(self).raft.pending, // [A11]
             self.commit_since_index >= old(self).commit_since_index,
             self.prev_hs == old(self).prev_hs,
@@ -1537,7 +1534,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.msgs == old(self).raft.msgs,
             self.commit_since_index == old(self).commit_since_index,
             self.prev_hs == old(self).raft.spec_hard_state(),
-            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g == old(self).raft.conf_g, // [A9]
+            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.log == old(self).raft.log, // [A9] (the ghost log is untouched, so `conf_g()` is)
             // [A10] the window only moves up, and no snapshot is pending afterwards
             self.raft.r.raft_log.unstable.offset >= old(self).raft.r.raft_log.unstable.offset,
             self.raft.r.raft_log.unstable.snapshot is None,
@@ -1555,7 +1552,8 @@ impl<T: Storage> RawNode<T> {
         if let Some((index, _)) = rd_record.snapshot {
             raft.r.raft_log.stable_snap(index);
             proof {
-                assert(raft.r.raft_log.persisted_window_matches() == pre.r.raft_log.persisted_window_matches());
+                // what `stable_entries` asks for: the window still matches (`stable_snap` keeps it)
+                if pre.r.raft_log.persisted_window_matches() { assert(raft.r.raft_log.persisted_window_matches()); }
                 assert(raft.r.raft_log.log_view() == pre.r.raft_log.log_view());
             }
         }
@@ -1600,7 +1598,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.r.raft_log.committed >= old(self).raft.r.raft_log.committed,
             self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
             old(self).raft.r.state != StateRole::Leader ==> self.raft.msgs == old(self).raft.msgs,
-            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g == old(self).raft.conf_g, // [A9]
+            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
             self.commit_since_index == old(self).commit_since_index,
             self.prev_hs == old(self).prev_hs,
     {
@@ -1717,7 +1715,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.r.state == old(self).raft.r.state,
             self.raft.r.raft_log.spec_last_index() == old(self).raft.r.raft_log.spec_last_index(),
             self.commit_since_index >= old(self).commit_since_index,
-            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g == old(self).raft.conf_g, // [A9]
+            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
     {
         self.commit_ready(rd);
         proof { assert(self.snap_records_ok()); } // [A10 B43] kept: the window only moved up

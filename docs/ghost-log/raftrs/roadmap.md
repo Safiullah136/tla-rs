@@ -51,7 +51,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
 | A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
-| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **Planned 2026-10-12, revised 2026-10-13 (H added); not started** | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
+| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1 and H4 done 2026-10-13 (the five cached spec fields read from the replay, −18% verify-time on the port modules; ghost-field lint); next L1, then the T prototype with H2 | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -853,6 +853,19 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
      `votes_g == votes_view()` while the node is a candidate.
    - The work is local to `raft.rs`, `coupling.rs` and `raw_node.rs`. The accessors are written in the port
      first and move into T's library later.
+
+   **Done 2026-10-13.** The five fields are gone; `votes_g()` … `conf_g()` are open spec functions on
+   `replay(self.log@)` (`coupling.rs`). The 15 assignment sites went with them, and `ghost_frame` lost its
+   five clauses; the frame clauses that remain in contracts (32) now state what a function leaves unchanged
+   in the spec state, which L2's frames absorb. Two proofs moved: `role_inv` reads the replay, so
+   `new_from_store` asserts it after the restart segment and `ghost_emit` runs `lemma_emit` before the log
+   changes; `commit_ready` frames the log itself, and its snapshot path states the window fact
+   `stable_entries` needs instead of an equality of two quantified predicates (the rolling Verus,
+   0.2026.10.12, stopped finding that equality once the contract read the replay). Net −20 lines in the
+   port. Verification got faster: the five port modules (354 items) take 650 s of verify-time against 797 s
+   before (`raft.rs` 542 s against 687 s, `raw_node.rs` unchanged, `coupling.rs` 22 s against 24 s; verus
+   0.2026.10.04, five threads), so the decision point passed without opacity. The check of step 4 exists already: `scripts/ghost_fields_lint.py`,
+   in the lint job, lists the eight ghost fields left and their kinds.
 2. **Certificates as positions.** Two mark records join the log. Marks change no state and close no
    action, and segmentation skips them.
    - `Ready(n)` is recorded where a certificate is handed out: in `ready()`, and in the LightReady of
@@ -876,8 +889,9 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
 
    The change touches the trait that TiKV's host would implement (§4.1), so it is decided on its own, after
    step 2, with a spike.
-4. **Keep it so.** A script in `scripts/` lists every ghost field of the port and fails on one outside the
-   allowed kinds. It runs in the gate's lint job.
+4. **Keep it so.** `scripts/ghost_fields_lint.py` lists every ghost field of the port and fails on one
+   outside the allowed kinds (with `--list` it prints them with their kinds). It runs in the lint job, local
+   and on GitHub. **Done 2026-10-13.**
 
 **T, templates: a library, a generator and a Raft lemma library.**
 

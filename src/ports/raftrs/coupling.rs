@@ -1706,10 +1706,6 @@ pub open spec fn ghost_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool 
     &&& post.msgs == pre.msgs
     &&& (post.c == pre.c && post.universe == pre.universe)
     &&& post.universe == pre.universe
-    &&& post.votes_g == pre.votes_g
-    &&& post.match_g == pre.match_g
-    &&& post.next_g == pre.next_g && post.conf_g == pre.conf_g
-    &&& post.served_g == pre.served_g
     &&& post.durable == pre.durable && post.pending == pre.pending // [A11]
 }
 
@@ -1759,6 +1755,29 @@ impl<T: Storage> Raft<T> {
         self.universe@
     }
 
+    // [A14 H1] The spec fields raft-rs does not keep, read from the replay: the
+    // log is the node's only history (roadmap.md §3 A14). Each was a ghost
+    // field updated beside its `Set` record, which `coupled` made equal to the
+    // replay's field.
+
+    /// V1: the spec's `votes_granted`, frozen outside Candidate.
+    pub open spec fn votes_g(&self) -> Set<int> { replay(self.log@).votes_granted }
+
+    /// V2: the spec's `match_index`, frozen outside Leader.
+    pub open spec fn match_g(&self) -> Map<u64, u64> { replay(self.log@).match_index }
+
+    /// V3: the spec's `next_index`.
+    pub open spec fn next_g(&self) -> Map<u64, u64> { replay(self.log@).next_index }
+
+    /// [A8] V4: the spec's `served_ctxs`: the read contexts answered at this
+    /// leader term (raft-rs forgets them).
+    pub open spec fn served_g(&self) -> Set<int> { replay(self.log@).served_ctxs }
+
+    /// [A9] V5: the spec's `conf_index`: the log index of the applied
+    /// configuration (0 until the first change is applied; raft-rs keeps
+    /// `pending_conf_index`, the leader's guard, not the applied one).
+    pub open spec fn conf_g(&self) -> int { replay(self.log@).conf_index }
+
     /// alpha: the node as the spec's per-server state. `has_voted` is
     /// `vote != INVALID_ID` (raft-rs encodes "no vote" as id 0, which the
     /// gate keeps out of the id space: `config_in_gate_spec`); the
@@ -1771,14 +1790,14 @@ impl<T: Storage> Raft<T> {
             voted_for: if self.r.vote == 0 { 0int } else { rank(self.universe(), self.r.vote) },
             log: self.r.raft_log.log_view(),
             commit_index: self.r.raft_log.committed as int,
-            votes_granted: self.votes_g@,
-            match_index: self.match_g@,
-            next_index: self.next_g@,
+            votes_granted: self.votes_g(),
+            match_index: self.match_g(),
+            next_index: self.next_g(),
             pending_reads: self.reads_view(),
-            served_ctxs: self.served_g@,
+            served_ctxs: self.served_g(),
             config: self.config_view(),
             outgoing: self.outgoing_view(),
-            conf_index: self.conf_g@,
+            conf_index: self.conf_g(),
         }
     }
 
@@ -2118,7 +2137,7 @@ impl<T: Storage> Raft<T> {
     /// context per request; the certificate covers exactly that).
     pub open spec fn read_ctx_fresh(&self, ctx: Seq<u8>) -> bool {
         &&& !read_ctxs(self.reads_view()).contains(ctx_view(ctx))
-        &&& !self.served_g@.contains(ctx_view(ctx))
+        &&& !self.served_g().contains(ctx_view(ctx))
     }
 
     /// Coupling: the ghost log replays to the state view.
@@ -2174,15 +2193,15 @@ impl<T: Storage> Raft<T> {
     /// In the other roles the shadows are frozen at what the spec's own
     /// transitions left (`reset` sets votes to {} or {self}, match to {}).
     pub open spec fn role_inv(&self) -> bool {
-        &&& self.r.state == StateRole::Candidate ==> self.votes_g@ == self.votes_view()
-        &&& self.r.state == StateRole::Leader ==> self.match_g@ == self.match_view()
+        &&& self.r.state == StateRole::Candidate ==> self.votes_g() == self.votes_view()
+        &&& self.r.state == StateRole::Leader ==> self.match_g() == self.match_view()
         // [A7] outside a candidacy the tally is empty (the spec only fills it from
         // Timeout; StepDown / LoseElection clear it): what lets a pre-candidate's
         // unmarked tally leave no ghost trace
-        &&& (self.r.state == StateRole::Follower || self.r.state == StateRole::PreCandidate) ==> self.votes_g@ == Set::<int>::empty()
+        &&& (self.r.state == StateRole::Follower || self.r.state == StateRole::PreCandidate) ==> self.votes_g() == Set::<int>::empty()
         // [A8] reads are queued at the leader only; every other transition resets
         // the read bookkeeping (raft-rs `reset`), and the spec clears it there
-        &&& self.r.state != StateRole::Leader ==> self.r.read_only.len() == 0 && self.served_g@ == Set::<int>::empty()
+        &&& self.r.state != StateRole::Leader ==> self.r.read_only.len() == 0 && self.served_g() == Set::<int>::empty()
     }
 
     /// The role-dependent part of the gate, broken while an inner mutator
@@ -2210,7 +2229,7 @@ impl<T: Storage> Raft<T> {
         // campaign's segment closes. [A10] Stated from the applied configuration's index
         // (not the applied cursor): a snapshot's configuration counts as applied.
         &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate) ==>
-                log_conf_free(self.r.raft_log.log_view(), self.conf_g@, self.r.raft_log.committed as int)
+                log_conf_free(self.r.raft_log.log_view(), self.conf_g(), self.r.raft_log.committed as int)
         // [A9 B35] a leader is a voter of its configuration: it has not applied its own
         // removal (raft-rs keeps such a leader in office without a progress of its own and
         // aborts on the next commit or persist: `maybe_commit`, `on_persist_entries`;
@@ -2263,12 +2282,12 @@ impl<T: Storage> Raft<T> {
         // `applied` has been applied (the host applies them in log order,
         // `apply_conf_change`, before it advances `applied`: `apply_ok`); until
         // the first one is, the configuration is the initial one
-        &&& 0 <= self.conf_g@ <= self.r.raft_log.committed
+        &&& 0 <= self.conf_g() <= self.r.raft_log.committed
         &&& self.r.raft_log.applied <= self.r.raft_log.committed // (raft-rs's `applied_to` contract)
         // [A10] up to the applied cursor, or up to the snapshot the log was last restored
         // from (its configuration came with it): `conf_applied_floor`
-        &&& log_conf_free(self.r.raft_log.log_view(), self.conf_g@, self.conf_applied_floor())
-        &&& (self.conf_g@ == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())   // [A9-2] and stable
+        &&& log_conf_free(self.r.raft_log.log_view(), self.conf_g(), self.conf_applied_floor())
+        &&& (self.conf_g() == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())   // [A9-2] and stable
         // no progress asks for a snapshot (`request_snapshot` is gated); [A10] the `Snapshot`
         // progress state is inside (a leader's pending snapshot position is bounded in `gate_role`)
         &&& forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
@@ -2548,10 +2567,10 @@ impl<T: Storage> Raft<T> {
     pub open spec fn same_ghost(pre: &Raft<T>, post: &Raft<T>) -> bool {
         &&& (post.c == pre.c && post.universe == pre.universe)
         &&& post.universe == pre.universe
-        &&& post.votes_g == pre.votes_g
-        &&& post.match_g == pre.match_g
-        &&& post.next_g == pre.next_g && post.conf_g == pre.conf_g
-        &&& post.served_g == pre.served_g
+        &&& post.votes_g() == pre.votes_g()
+        &&& post.match_g() == pre.match_g()
+        &&& post.next_g() == pre.next_g() && post.conf_g() == pre.conf_g()
+        &&& post.served_g() == pre.served_g()
         &&& post.durable == pre.durable && post.pending == pre.pending // [A11]
     }
 
@@ -2582,8 +2601,8 @@ impl<T: Storage> Raft<T> {
                 commit_group_id: post.prs.progress@[id].commit_group_id, ..pre.prs.progress@[id] }),
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, (post.c == pre.c && post.universe == pre.universe),
-            post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g && post.conf_g == pre.conf_g,
-            post.served_g == pre.served_g, post.durable == pre.durable, post.pending == pre.pending, // [A11]
+            post.votes_g() == pre.votes_g(), post.match_g() == pre.match_g(), post.next_g() == pre.next_g() && post.conf_g() == pre.conf_g(),
+            post.served_g() == pre.served_g(), post.durable == pre.durable, post.pending == pre.pending, // [A11]
         ensures post.inv(),
     {
         assert(post.prs.progress@[id].wf());
@@ -2624,8 +2643,8 @@ impl<T: Storage> Raft<T> {
                     recent_active: post.prs.progress@[id].recent_active, ..pre.prs.progress@[id] }),
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, (post.c == pre.c && post.universe == pre.universe),
-            post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g && post.conf_g == pre.conf_g,
-            post.served_g == pre.served_g, post.durable == pre.durable, post.pending == pre.pending, // [A11]
+            post.votes_g() == pre.votes_g(), post.match_g() == pre.match_g(), post.next_g() == pre.next_g() && post.conf_g() == pre.conf_g(),
+            post.served_g() == pre.served_g(), post.durable == pre.durable, post.pending == pre.pending, // [A11]
         ensures post.inv(),
     {
         assert forall|k: u64| #[trigger] post.prs.progress@.contains_key(k) implies
@@ -2664,8 +2683,8 @@ impl<T: Storage> Raft<T> {
             pre.r.state == StateRole::Leader,
             pre.prs.progress@.contains_key(to),
             post.r == pre.r,
-            post.log == pre.log, (post.c == pre.c && post.universe == pre.universe), post.votes_g == pre.votes_g,
-            post.match_g == pre.match_g, post.next_g == pre.next_g && post.conf_g == pre.conf_g, post.served_g == pre.served_g,
+            post.log == pre.log, (post.c == pre.c && post.universe == pre.universe), post.votes_g() == pre.votes_g(),
+            post.match_g() == pre.match_g(), post.next_g() == pre.next_g() && post.conf_g() == pre.conf_g(), post.served_g() == pre.served_g(),
             post.prs.progress@ == pre.prs.progress@.insert(to, post.prs.progress@[to]),
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.prs.wf(),
@@ -3301,8 +3320,8 @@ impl<T: Storage> Raft<T> {
         &&& post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs })
         &&& post.r == pre.r && post.msgs == pre.msgs && post.log == pre.log
         &&& post.c == pre.c && post.universe == pre.universe
-        &&& post.votes_g == pre.votes_g && post.match_g == pre.match_g && post.next_g == pre.next_g
-        &&& post.served_g == pre.served_g && post.conf_g == pre.conf_g
+        &&& post.votes_g() == pre.votes_g() && post.match_g() == pre.match_g() && post.next_g() == pre.next_g()
+        &&& post.served_g() == pre.served_g() && post.conf_g() == pre.conf_g()
     }
 
     pub proof fn lemma_ins_only_refl(s: &Raft<T>)
@@ -3332,8 +3351,8 @@ impl<T: Storage> Raft<T> {
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log,
             post.c == pre.c, post.universe == pre.universe,
-            post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g,
-            post.served_g == pre.served_g, post.conf_g == pre.conf_g, post.durable == pre.durable, post.pending == pre.pending, // [A11]
+            post.votes_g() == pre.votes_g(), post.match_g() == pre.match_g(), post.next_g() == pre.next_g(),
+            post.served_g() == pre.served_g(), post.conf_g() == pre.conf_g(), post.durable == pre.durable, post.pending == pre.pending, // [A11]
         ensures post.inv(), Self::ins_only(pre, post),
     {
         crate::ports::raftrs::ProgressTracker::lemma_wf_insert(pre.prs, post.prs, id, post.prs.progress@[id]);
@@ -3740,9 +3759,9 @@ impl<T: Storage> Raft<T> {
         let ghost ms = self.msgs@;
         let ghost n0 = pre.msgs@.len() as int;
         let ghost voters = self.universe();
+        proof { self.lemma_emit(l, ms, n0, ms.len() as int); } // [A14 H1] before the log changes: `role_inv` reads its replay
         self.log = Ghost(emit_log(voters, l, ms, n0, ms.len() as int));
         proof {
-            self.lemma_emit(l, ms, n0, ms.len() as int);
             assert(log_grows(l, self.log@)); // [A11]
             crate::ports::raftrs::certs::lemma_certs_grow(self.durable@, self.pending@, self.c@, self.universe(), l, self.log@);
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(self.log@)); // [A13 F2] W1 of `log_wf`
@@ -4330,14 +4349,14 @@ impl<T: Storage> Raft<T> {
             s.config == self.config_view(),
             s.outgoing == self.outgoing_view(),
             s.log == self.r.raft_log.log_view(),
-            s.conf_index == self.conf_g@,
+            s.conf_index == self.conf_g(),
             s.commit_index == self.r.raft_log.committed as int,
-            log_conf_free(self.r.raft_log.log_view(), self.conf_g@, self.r.raft_log.committed as int), // [A10] (was: from `applied`)
+            log_conf_free(self.r.raft_log.log_view(), self.conf_g(), self.r.raft_log.committed as int), // [A10] (was: from `applied`)
         ensures timeout_ok(s, self.c@),
     {
         self.lemma_my_id_in_voters_of();
         assert(voters_of(s) == voters_of(self.state_view()));
-        lemma_log_conf_free_iff(s, self.conf_g@, self.r.raft_log.committed as int);
+        lemma_log_conf_free_iff(s, self.conf_g(), self.r.raft_log.committed as int);
     }
 
     /// [A9] `LProposeConfChange`'s guard at a leader with no pending change
@@ -4349,13 +4368,13 @@ impl<T: Storage> Raft<T> {
             self.r.state == StateRole::Leader,
             self.r.pending_conf_index <= self.r.raft_log.applied,
             s.log == self.r.raft_log.log_view(),
-            s.conf_index == self.conf_g@,
+            s.conf_index == self.conf_g(),
         ensures confs_applied(s),
     {
         let rl = self.r.raft_log;
         lemma_log_conf_free_sub(s.log, self.r.pending_conf_index as int, rl.spec_last_index(), rl.applied as int, rl.spec_last_index());
-        lemma_log_conf_free_join(s.log, self.conf_g@, rl.applied as int, rl.spec_last_index());
-        lemma_log_conf_free_iff(s, self.conf_g@, rl.spec_last_index());
+        lemma_log_conf_free_join(s.log, self.conf_g(), rl.applied as int, rl.spec_last_index());
+        lemma_log_conf_free_iff(s, self.conf_g(), rl.spec_last_index());
     }
 
     /// [A9] What `apply_conf_change` asks of the host (raft-rs's contract,
@@ -4376,8 +4395,8 @@ impl<T: Storage> Raft<T> {
         let v = cc_v2_view(cc);
         let s = self.state_view();
         &&& gated_cc(u, v)
-        &&& exists|i: int| #[trigger] conf_entry_at(s, i) && self.conf_g@ < i <= self.r.raft_log.committed
-                && no_conf_entry_in(s, self.conf_g@, i - 1) && s.log[i - 1].change == gated_cc_view(u, v)
+        &&& exists|i: int| #[trigger] conf_entry_at(s, i) && self.conf_g() < i <= self.r.raft_log.committed
+                && no_conf_entry_in(s, self.conf_g(), i - 1) && s.log[i - 1].change == gated_cc_view(u, v)
         &&& (simple_shape(v) && v.changes[0].change_type != ConfChangeType::AddNode && v.changes[0].node_id == self.r.id ==>
                 self.r.state != StateRole::Leader)   // its own removal or demotion
         &&& (leave_shape(v) && self.r.state == StateRole::Leader ==> self.voters().contains(self.r.id))
@@ -4387,7 +4406,7 @@ impl<T: Storage> Raft<T> {
     /// configuration entry up to `applied` has been applied (in order, through
     /// `apply_conf_change`).
     pub open spec fn apply_ok(&self, applied: int) -> bool {
-        log_conf_free(self.r.raft_log.log_view(), self.conf_g@, applied)
+        log_conf_free(self.r.raft_log.log_view(), self.conf_g(), applied)
     }
 
     /// [A9] A configuration proposal names a node of the universe (the
@@ -4427,13 +4446,13 @@ impl<T: Storage> Raft<T> {
             old(self).r.state == StateRole::Follower,
             old(self).r.raft_log.spec_last_index() == 0,
             old(self).r.raft_log.committed == 0,
-            old(self).votes_g@ == Set::<int>::empty(),
-            old(self).match_g@ == Map::<u64, u64>::empty(),
-            old(self).next_g@ == Map::<u64, u64>::empty(),
+            old(self).votes_g() == Set::<int>::empty(),
+            old(self).match_g() == Map::<u64, u64>::empty(),
+            old(self).next_g() == Map::<u64, u64>::empty(),
             old(self).r.read_only.len() == 0,
             old(self).r.read_states@.len() == 0, // [A13 F2]
-            old(self).served_g@ == Set::<int>::empty(),
-            old(self).conf_g@ == 0, // [A9]
+            old(self).served_g() == Set::<int>::empty(),
+            old(self).conf_g() == 0, // [A9]
             old(self).voters() == old(self).universe(), // the initial configuration is the universe
             old(self).prs.conf.voters.outgoing_view() == Set::<u64>::empty(), // [A9-2] and stable
             old(self).wf(), old(self).gate(), old(self).c_bound(), old(self).role_inv(), old(self).wire_ok(),
@@ -4480,12 +4499,12 @@ impl<T: Storage> Raft<T> {
             self.r.state == StateRole::Follower,
             self.r.raft_log.spec_last_index() == 0,
             self.r.raft_log.committed == 0,
-            self.votes_g@ == Set::<int>::empty(),
-            self.match_g@ == Map::<u64, u64>::empty(),
-            self.next_g@ == Map::<u64, u64>::empty(),
+            self.votes_g() == Set::<int>::empty(),
+            self.match_g() == Map::<u64, u64>::empty(),
+            self.next_g() == Map::<u64, u64>::empty(),
             self.r.read_only.len() == 0,
-            self.served_g@ == Set::<int>::empty(),
-            self.conf_g@ == 0, // [A9]
+            self.served_g() == Set::<int>::empty(),
+            self.conf_g() == 0, // [A9]
             self.prs.conf.voters.outgoing_view() == Set::<u64>::empty(), // [A9-2]
         ensures
             replay(self.log@) == init_state(),
