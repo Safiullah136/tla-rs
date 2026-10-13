@@ -880,6 +880,18 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    segment, so the marks past the durable point go with the Readies they named. `certs.rs` loses its stored
    copies, and its prefix lemmas become lemmas about positions. This step is part of T's prototype, because
    certificates belong to the core.
+
+   *Design (2026-10-13).* The certificate at a `Ready(n)` mark at position `p` is the prefix `log.take(p)`;
+   its state is the replay of that prefix, and its hard state is a function of that state and the id
+   universe (term, commit, and the id of rank `voted_for`). The durable position is the last `Ready(n)`
+   mark followed by a `Persisted(m)` mark with `n <= m`; the pending certificates are the `Ready` marks
+   after it. Ready numbers restart at a restart, so a `Persisted` mark covers only the `Ready` marks before
+   it, and a restart records `Ready(0), Persisted(0)` at the end of the previous incarnation's certificate
+   before the restart segment. The records a new leader drops leave their marks uncovered, which nothing
+   reads. The chain conditions of `certs_ok_of` collapse: every mark sits at a boundary (a clause of `wf`
+   like the one for openers), and the prefix at a boundary of a log with `log_inv`, `wf` and `routed` has
+   them too (restrict lemmas), so a certificate is closed, refining, well-formed and routed by
+   construction.
 3. **The storage's `hist` (a decision).** `hist` is the storage's model, which H allows. It also holds the
    compacted entries, and the replay already has those, because the spec log is the whole log. If
    `log_view` takes the compacted positions from the replay, then:
@@ -907,9 +919,26 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    - outputs witnessed by segments.
 
    In-flight sends and outputs can be carried as tokens (`log-abstraction.md` §6.4).
+
+   **Prototype 2026-10-13** (`src/protocol/ghost_log_core.rs`): a trait `LogProtocol` with the state,
+   field, value, label, message and constant types and `init`, `apply` and `action_holds`; `Entry<P>`
+   with the `Mark` kind; `replay`, the boundaries, `sends_between`, `segment_refines`, `refines` (opaque),
+   `log_inv`, `fully_closed`; the push, close, prefix and restrict lemmas, their bodies the Raft library's
+   with `::<P>` added; a counter instance. 17 items, 0.6 s. Raft's `Entry` is now the core's at `RaftP`
+   and its `replay` the core's; the library (83 items) and the port (354 items) verify unchanged, in
+   785 s against 793 s before on the same Verus (0.2026.10.12). The decision point passed: the generic
+   encoding costs nothing.
 2. **Bridge rather than rewrite.** Prove that raft-rs's `log_inv`, `wire_ok`, certificates and read outputs
    are the library's, instantiated. The existing proofs keep verifying through the bridge, and the port
    moves to the library's operations one module at a time.
+
+   **Step 2026-10-13.** The bridge is definitional: Raft's ten segment predicates (`is_close` …
+   `fully_closed`, `refines`, `log_inv`) forward to the core at `RaftP`, and fourteen of its lemmas are
+   one call into the core's each; `ghost_log.rs` is 190 lines shorter. Nothing in the port changed, and
+   it verifies in 815 s against 793 s before on the same Verus (+3%). Still Raft's own: `wf`, the
+   triggers and `label_compatible`, `routed` and `dst_ok`, the `seg_*` views, `log_grows` and the
+   dangling opener, `boundaries` and `theorem_log_refines`; the next ones to move are `log_grows`, the
+   dangling opener, `boundaries` and the segment views, which name no Raft type.
 3. **Generate from a field schema** (`LogField` and the message kinds): the per-field writers and accessors,
    the skeleton of the views, and the boilerplate contract clauses. Verus checks the generated code like any
    other code.

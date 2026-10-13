@@ -184,24 +184,32 @@ pub enum ActionLabel {
 
 /// One ghost-log entry. Control logic never enters the log: guards are
 /// discharged from path conditions at the code site, not recorded.
-pub enum Entry {
-    /// A message was received; opens a message-triggered group and
-    /// provides the action parameters (binding checked by contract ①).
-    /// The first field is the sender's server index (A4: what the
-    /// distributed model's packet `src` is; the responses of the group are
-    /// routed back to it, see `routed`).
-    Recv(int, LRaftMessage),
-    /// A spontaneous trigger (timer, client input, leader-driven push);
-    /// opens a group with no message payload.
-    Tick,
-    /// One write to protocol state, recording the complete new value.
-    Set(LogField, LogValue),
-    /// A message was sent. The first field is the destination server index
-    /// (A4: the packet `dst`); a broadcast (LTimeout's RequestVote) records
-    /// one `Send`, copies may go to every server (`dst_ok` lets it be any).
-    Send(int, LRaftMessage),
-    /// Closes the current segment, claiming it is one atomic action.
-    Close(ActionLabel),
+// [A14 T1] The entry type is the protocol-independent core's, at Raft
+// (`ghost_log_core.rs`): `Recv(src, msg)`, `Tick`, `Set(field, value)`,
+// `Send(dst, msg)`, `Close(label)`, and the host-boundary `Mark`s, which no
+// predicate here reads (not an opener, not a close, not a send). The first
+// field of `Recv` is the sender's server index (A4: the distributed model's
+// packet `src`; the responses of the group are routed back to it, `routed`);
+// a broadcast records one `Send`, copies may go to every server (`dst_ok`).
+pub type Entry = crate::protocol::ghost_log_core::Entry<RaftP>;
+
+/// Raft as an instance of the core: its state, fields, values, labels and
+/// messages, with `init_state`, `apply_set` and `action_holds` below.
+pub struct RaftP;
+
+impl crate::protocol::ghost_log_core::LogProtocol for RaftP {
+    type State = LState;
+    type Field = LogField;
+    type Value = LogValue;
+    type Label = ActionLabel;
+    type Msg = LRaftMessage;
+    type Consts = LConstants;
+
+    open spec fn init() -> LState { init_state() }
+    open spec fn apply(s: LState, f: LogField, v: LogValue) -> LState { apply_set(s, f, v) }
+    open spec fn action_holds(label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>) -> bool {
+        action_holds(label, s, s_, c, sent)
+    }
 }
 
 // ---------------------------------------------------------------
@@ -252,78 +260,32 @@ pub open spec fn apply_set(s: LState, f: LogField, v: LogValue) -> LState {
 }
 
 /// Fold the log into the abstract state. Only `Set` entries change state.
-pub open spec fn replay(log: Seq<Entry>) -> LState
-    decreases log.len(),
-{
-    if log.len() == 0 {
-        init_state()
-    } else {
-        let s = replay(log.drop_last());
-        match log.last() {
-            Entry::Set(f, v) => apply_set(s, f, v),
-            _ => s,
-        }
-    }
+/// [A14 T1] The core's `replay` at Raft.
+pub open spec fn replay(log: Seq<Entry>) -> LState {
+    crate::protocol::ghost_log_core::replay::<RaftP>(log)
 }
 
 // ---------------------------------------------------------------
 // Segmentation
 // ---------------------------------------------------------------
 
-pub open spec fn is_close(e: Entry) -> bool {
-    e is Close
-}
+pub open spec fn is_close(e: Entry) -> bool { crate::protocol::ghost_log_core::is_close(e) }
 
-pub open spec fn close_label(e: Entry) -> ActionLabel {
-    match e {
-        Entry::Close(l) => l,
-        _ => arbitrary(),
-    }
-}
+pub open spec fn close_label(e: Entry) -> ActionLabel { crate::protocol::ghost_log_core::close_label(e) }
 
 /// `b` is a segment boundary: the log start, or just after a `Close`.
-pub open spec fn is_boundary(log: Seq<Entry>, b: int) -> bool {
-    ||| b == 0
-    ||| (0 < b <= log.len() && is_close(log[b - 1]))
-}
+pub open spec fn is_boundary(log: Seq<Entry>, b: int) -> bool { crate::protocol::ghost_log_core::is_boundary(log, b) }
 
 /// `(i, j)` delimit one closed segment: `i` is a boundary, `log[j-1]` is the
 /// segment's `Close`, and no `Close` sits strictly between them.
-pub open spec fn adjacent_boundaries(log: Seq<Entry>, i: int, j: int) -> bool {
-    &&& is_boundary(log, i)
-    &&& i < j <= log.len()
-    &&& is_close(log[j - 1])
-    &&& forall|k: int| i <= k < j - 1 ==> !is_close(#[trigger] log[k])
-}
+pub open spec fn adjacent_boundaries(log: Seq<Entry>, i: int, j: int) -> bool { crate::protocol::ghost_log_core::adjacent_boundaries(log, i, j) }
 
 /// Position just after the last `Close` (0 if none): the frontier of the
 /// closed prefix. Entries at or after it belong to the open segment.
-pub open spec fn last_boundary(log: Seq<Entry>) -> int
-    decreases log.len(),
-{
-    if log.len() == 0 {
-        0int
-    } else if is_close(log.last()) {
-        log.len() as int
-    } else {
-        last_boundary(log.drop_last())
-    }
-}
+pub open spec fn last_boundary(log: Seq<Entry>) -> int { crate::protocol::ghost_log_core::last_boundary(log) }
 
 /// The messages sent in log positions `[lo, hi)`, in order.
-pub open spec fn sends_between(log: Seq<Entry>, lo: int, hi: int) -> Seq<LRaftMessage>
-    decreases hi - lo,
-{
-    if lo >= hi {
-        Seq::<LRaftMessage>::empty()
-    } else {
-        let rest = sends_between(log, lo, hi - 1);
-        match log[hi - 1] {
-            Entry::Send(_, m) => rest.push(m),
-            _ => rest,
-        }
-    }
-}
+pub open spec fn sends_between(log: Seq<Entry>, lo: int, hi: int) -> Seq<LRaftMessage> { crate::protocol::ghost_log_core::sends_between(log, lo, hi) }
 
 // ---------------------------------------------------------------
 // Refinement
@@ -410,33 +372,20 @@ pub open spec fn action_holds(
 }
 
 /// The closed segment `(i, j)` is one atomic step of the spec.
-pub open spec fn segment_refines(log: Seq<Entry>, i: int, j: int, c: LConstants) -> bool {
-    action_holds(
-        close_label(log[j - 1]),
-        replay(log.take(i)),
-        replay(log.take(j)),
-        c,
-        sends_between(log, i, j),
-    )
-}
+pub open spec fn segment_refines(log: Seq<Entry>, i: int, j: int, c: LConstants) -> bool { crate::protocol::ghost_log_core::segment_refines(log, i, j, c) }
 
 /// Every closed segment of the log is one atomic step. The base state is
 /// `init_state()` by construction, so no separate LInit conjunct is needed.
 /// [A14 L1] Opaque: an implementation's contracts name `log_inv`, and what
 /// it means is the business of the lemmas below (push, close, restrict, the
 /// entry theorem), never of a handler's proof. Revealed only here.
-#[verifier::opaque]
-pub open spec fn refines(log: Seq<Entry>, c: LConstants) -> bool {
-    forall|i: int, j: int| #![auto] adjacent_boundaries(log, i, j) ==> segment_refines(log, i, j, c)
-}
+pub open spec fn refines(log: Seq<Entry>, c: LConstants) -> bool { crate::protocol::ghost_log_core::refines(log, c) }
 
 /// The log-side half of the implementation invariant: only the closed
 /// prefix is required to refine; the open segment is unconstrained.
 /// (The other half, coupling alpha(self) == replay(log), lives with the
 /// implementation struct.)
-pub open spec fn log_inv(log: Seq<Entry>, c: LConstants) -> bool {
-    refines(log.take(last_boundary(log)), c)
-}
+pub open spec fn log_inv(log: Seq<Entry>, c: LConstants) -> bool { crate::protocol::ghost_log_core::log_inv(log, c) }
 
 /// The open segment contains no state writes: the replayed state at the
 /// closed frontier equals the replayed state of the whole log. Handlers
@@ -463,9 +412,7 @@ pub open spec fn no_open_sends(log: Seq<Entry>) -> bool {
 /// opener back). Implies no_open_writes and no_open_sends. Deliberately
 /// stronger than needed for refinement alone; Ready-style deferred-effect
 /// implementations would have to relax it (explicitly deferred).
-pub open spec fn fully_closed(log: Seq<Entry>) -> bool {
-    last_boundary(log) == log.len()
-}
+pub open spec fn fully_closed(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_core::fully_closed(log) }
 
 // ---------------------------------------------------------------
 // Contract ① : well-formedness
@@ -845,15 +792,7 @@ pub proof fn lemma_empty_log_refines(c: LConstants)
         refines(Seq::<Entry>::empty(), c),
         log_inv(Seq::<Entry>::empty(), c),
 {
-    reveal(refines);
-    assert forall|i: int, j: int| #![auto]
-        adjacent_boundaries(Seq::<Entry>::empty(), i, j) implies
-        segment_refines(Seq::<Entry>::empty(), i, j, c)
-    by {
-        assert(j <= 0);
-    }
-    assert(last_boundary(Seq::<Entry>::empty()) == 0);
-    assert(Seq::<Entry>::empty().take(0) =~= Seq::<Entry>::empty());
+    crate::protocol::ghost_log_core::lemma_empty_log_refines::<RaftP>(c);
 }
 
 // ---------------------------------------------------------------
@@ -867,7 +806,7 @@ pub proof fn lemma_take_push(log: Seq<Entry>, e: Entry, j: int)
     ensures
         log.push(e).take(j) == log.take(j),
 {
-    assert(log.push(e).take(j) =~= log.take(j));
+    crate::protocol::ghost_log_core::lemma_take_push::<RaftP>(log, e, j);
 }
 
 /// `sends_between` over a range that ends before the push is unchanged.
@@ -876,11 +815,8 @@ pub proof fn lemma_sends_between_push(log: Seq<Entry>, e: Entry, lo: int, hi: in
         hi <= log.len(),
     ensures
         sends_between(log.push(e), lo, hi) == sends_between(log, lo, hi),
-    decreases hi - lo,
 {
-    if lo < hi {
-        lemma_sends_between_push(log, e, lo, hi - 1);
-    }
+    crate::protocol::ghost_log_core::lemma_sends_between_push::<RaftP>(log, e, lo, hi);
 }
 
 /// No `Close` sits at or after the last boundary: the open segment really
@@ -889,19 +825,8 @@ pub proof fn lemma_no_close_after_last_boundary(log: Seq<Entry>)
     ensures
         forall|k: int|
             last_boundary(log) <= k < log.len() ==> !is_close(#[trigger] log[k]),
-    decreases log.len(),
 {
-    if log.len() > 0 && !is_close(log.last()) {
-        lemma_no_close_after_last_boundary(log.drop_last());
-        lemma_last_boundary_is_boundary(log.drop_last());
-        assert forall|k: int|
-            last_boundary(log) <= k < log.len() implies !is_close(#[trigger] log[k])
-        by {
-            if k < log.len() - 1 {
-                assert(log.drop_last()[k] == log[k]);
-            }
-        }
-    }
+    crate::protocol::ghost_log_core::lemma_no_close_after_last_boundary::<RaftP>(log);
 }
 
 /// The G2 workhorse, first half: appending a non-`Close` entry (Set / Recv /
@@ -915,13 +840,7 @@ pub proof fn lemma_log_inv_push_non_close(log: Seq<Entry>, e: Entry, c: LConstan
         log_inv(log.push(e), c),
         last_boundary(log.push(e)) == last_boundary(log),
 {
-    reveal(refines);
-    let pushed = log.push(e);
-    assert(pushed.last() == e);
-    assert(pushed.drop_last() =~= log);
-    assert(last_boundary(pushed) == last_boundary(log));
-    lemma_last_boundary_is_boundary(log);
-    lemma_take_push(log, e, last_boundary(log));
+    crate::protocol::ghost_log_core::lemma_log_inv_push_non_close::<RaftP>(log, e, c);
 }
 
 /// The G2 workhorse, second half: closing a segment. If the closed prefix
@@ -943,82 +862,7 @@ pub proof fn lemma_log_inv_push_close(log: Seq<Entry>, label: ActionLabel, c: LC
         log_inv(log.push(Entry::Close(label)), c),
         last_boundary(log.push(Entry::Close(label))) == log.len() + 1,
 {
-    reveal(refines);
-    let b = last_boundary(log);
-    let e = Entry::Close(label);
-    let pushed = log.push(e);
-    let n = log.len() as int;
-
-    assert(pushed.last() == e);
-    assert(last_boundary(pushed) == n + 1);
-    assert(pushed.take(n + 1) =~= pushed);
-
-    lemma_no_close_after_last_boundary(log);
-    lemma_last_boundary_is_boundary(log);
-
-    // replay is unchanged by the Close entry, and the closed prefix of the
-    // old log is undisturbed.
-    assert(pushed.drop_last() =~= log);
-    assert(replay(pushed) == replay(log));
-    lemma_take_push(log, e, b);
-
-    assert forall|i: int, j: int| #![auto]
-        adjacent_boundaries(pushed, i, j) implies segment_refines(pushed, i, j, c)
-    by {
-        if j == n + 1 {
-            // The new segment: its start can only be the old last boundary.
-            // Anything earlier would have a Close in between (at b-1);
-            // anything later is not a boundary (no Close in [b, n)).
-            if i < b {
-                assert(b > 0);
-                assert(is_close(log[b - 1]));
-                assert(pushed[b - 1] == log[b - 1]);
-                assert(i <= b - 1 < j - 1);
-                assert(false);
-            }
-            if i > b {
-                assert(is_close(pushed[i - 1]));
-                assert(pushed[i - 1] == log[i - 1]);
-                assert(b <= i - 1 < n);
-                assert(false);
-            }
-            assert(i == b);
-            assert(pushed.take(b) == log.take(b));
-            assert(pushed.take(j) =~= pushed);
-            assert(replay(pushed.take(j)) == replay(log));
-            // sends: the Close at position n contributes nothing.
-            lemma_sends_between_push(log, e, b, n);
-            assert(sends_between(pushed, b, n + 1) == sends_between(pushed, b, n));
-            assert(close_label(pushed[j - 1]) == label);
-        } else {
-            // An old segment, entirely inside the old closed prefix.
-            assert(j - 1 < n);
-            assert(pushed[j - 1] == log[j - 1]);
-            assert(is_close(log[j - 1]));
-            // j <= b because there is no Close at or after b in log.
-            assert(j <= b);
-            // It was adjacent in log.take(b) as well.
-            assert(adjacent_boundaries(log.take(b), i, j)) by {
-                if i > 0 {
-                    assert(pushed[i - 1] == log[i - 1]);
-                    assert(log.take(b)[i - 1] == log[i - 1]);
-                }
-                assert(log.take(b)[j - 1] == log[j - 1]);
-                assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log.take(b)[k])
-                by {
-                    assert(log.take(b)[k] == log[k]);
-                    assert(pushed[k] == log[k]);
-                }
-            }
-            assert(segment_refines(log.take(b), i, j, c));
-            // Transport the segment's pieces from log.take(b) to pushed.
-            assert(log.take(b).take(i) =~= pushed.take(i));
-            assert(log.take(b).take(j) =~= pushed.take(j));
-            lemma_sends_between_take_prefix(log, b, i, j);
-            lemma_sends_between_push(log, e, i, j);
-            assert(close_label(log.take(b)[j - 1]) == close_label(pushed[j - 1]));
-        }
-    }
+    crate::protocol::ghost_log_core::lemma_log_inv_push_close::<RaftP>(log, label, c);
 }
 
 /// `last_boundary` is itself a boundary.
@@ -1026,15 +870,8 @@ pub proof fn lemma_last_boundary_is_boundary(log: Seq<Entry>)
     ensures
         is_boundary(log, last_boundary(log)),
         0 <= last_boundary(log) <= log.len(),
-    decreases log.len(),
 {
-    if log.len() > 0 && !is_close(log.last()) {
-        lemma_last_boundary_is_boundary(log.drop_last());
-        let b = last_boundary(log.drop_last());
-        if b > 0 {
-            assert(log.drop_last()[b - 1] == log[b - 1]);
-        }
-    }
+    crate::protocol::ghost_log_core::lemma_last_boundary_is_boundary::<RaftP>(log);
 }
 
 /// `sends_between` computed inside a prefix agrees with the full log.
@@ -1044,12 +881,8 @@ pub proof fn lemma_sends_between_take_prefix(log: Seq<Entry>, b: int, lo: int, h
         hi <= b <= log.len(),
     ensures
         sends_between(log.take(b), lo, hi) == sends_between(log, lo, hi),
-    decreases hi - lo,
 {
-    if lo < hi {
-        lemma_sends_between_take_prefix(log, b, lo, hi - 1);
-        assert(log.take(b)[hi - 1] == log[hi - 1]);
-    }
+    crate::protocol::ghost_log_core::lemma_sends_between_take_prefix::<RaftP>(log, b, lo, hi);
 }
 
 // ---------------------------------------------------------------
@@ -1062,8 +895,7 @@ pub proof fn lemma_replay_push_set(log: Seq<Entry>, f: LogField, v: LogValue)
     ensures
         replay(log.push(Entry::Set(f, v))) == apply_set(replay(log), f, v),
 {
-    let pushed = log.push(Entry::Set(f, v));
-    assert(pushed.drop_last() =~= log);
+    crate::protocol::ghost_log_core::lemma_replay_push_set::<RaftP>(log, f, v);
 }
 
 /// Appending a Recv / Send / Close leaves the replayed state unchanged.
@@ -1073,8 +905,7 @@ pub proof fn lemma_replay_push_passive(log: Seq<Entry>, e: Entry)
     ensures
         replay(log.push(e)) == replay(log),
 {
-    let pushed = log.push(e);
-    assert(pushed.drop_last() =~= log);
+    crate::protocol::ghost_log_core::lemma_replay_push_passive::<RaftP>(log, e);
 }
 
 /// Appending a `Send` appends its payload to the open segment's output.
@@ -1085,8 +916,7 @@ pub proof fn lemma_sends_between_push_send(log: Seq<Entry>, dst: int, m: LRaftMe
         sends_between(log.push(Entry::Send(dst, m)), lo, log.len() as int + 1)
             == sends_between(log, lo, log.len() as int).push(m),
 {
-    let pushed = log.push(Entry::Send(dst, m));
-    lemma_sends_between_push(log, Entry::Send(dst, m), lo, log.len() as int);
+    crate::protocol::ghost_log_core::lemma_sends_between_push_send::<RaftP>(log, dst, m, lo);
 }
 
 /// Appending a non-`Send` leaves the open segment's output unchanged.
@@ -1098,7 +928,7 @@ pub proof fn lemma_sends_between_push_non_send(log: Seq<Entry>, e: Entry, lo: in
         sends_between(log.push(e), lo, log.len() as int + 1)
             == sends_between(log, lo, log.len() as int),
 {
-    lemma_sends_between_push(log, e, lo, log.len() as int);
+    crate::protocol::ghost_log_core::lemma_sends_between_push_non_send::<RaftP>(log, e, lo);
 }
 
 // ---------------------------------------------------------------
@@ -1472,28 +1302,7 @@ pub proof fn lemma_refines_restrict(log: Seq<Entry>, b: int, c: LConstants)
     ensures
         refines(log.take(b), c),
 {
-    reveal(refines);
-    let lp = log.take(b);
-    assert forall|i: int, j: int| #![auto]
-        adjacent_boundaries(lp, i, j) implies segment_refines(lp, i, j, c)
-    by {
-        // Adjacency transfers from the prefix to the full log.
-        assert(adjacent_boundaries(log, i, j)) by {
-            if i > 0 {
-                assert(lp[i - 1] == log[i - 1]);
-            }
-            assert(lp[j - 1] == log[j - 1]);
-            assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log[k]) by {
-                assert(lp[k] == log[k]);
-            }
-        }
-        assert(segment_refines(log, i, j, c));
-        // Transport the segment's pieces back into the prefix.
-        assert(lp.take(i) =~= log.take(i));
-        assert(lp.take(j) =~= log.take(j));
-        lemma_sends_between_take_prefix(log, b, i, j);
-        assert(close_label(lp[j - 1]) == close_label(log[j - 1]));
-    }
+    crate::protocol::ghost_log_core::lemma_refines_restrict::<RaftP>(log, b, c);
 }
 
 /// THE ENTRY THEOREM -- the reusable half of the method, stated once,
@@ -1514,7 +1323,7 @@ pub proof fn theorem_log_refines(log: Seq<Entry>, c: LConstants)
         is_behavior(trace_of(log), c),
     decreases log.len(),
 {
-    reveal(refines);
+    reveal(crate::protocol::ghost_log_core::refines);
     lemma_boundaries_basic(log);
     if log.len() == 0 {
         assert(boundaries(log) =~= seq![0int]);
@@ -1810,7 +1619,7 @@ pub proof fn lemma_last_boundary_push_non_close(log: Seq<Entry>, e: Entry)
     requires !is_close(e),
     ensures last_boundary(log.push(e)) == last_boundary(log),
 {
-    assert(log.push(e).drop_last() =~= log);
+    crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<RaftP>(log, e);
 }
 
 pub proof fn lemma_routed_empty()

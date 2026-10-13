@@ -12,3 +12,4 @@ pub mod Timely; // [D0] Timely progress tracking (docs/ghost-log/timely/roadmap.
 pub mod TwoPhase;
 pub mod VerticalPaxos;
 pub mod common;
+pub mod ghost_log_core; // [A14 T1] the protocol-independent ghost-log core (prototype)
