@@ -442,7 +442,9 @@ How the proof reads the code (views, composition points, spec relaxations), and 
 ## 6. As built (A3 complete, 2026-09-08)
 
 - The port's own file `coupling.rs`: the ghost fields `log / c` of `Raft` (erased at compile time; the shadows
-  `votes_g / match_g / next_g` were ghost fields until A14 H1 and are accessors on the replay since); the views `msg_view` (§2.1), `state_view` (the α of §1, `has_voted = vote != 0`),
+  `votes_g / match_g / next_g` were ghost fields until A14 H1 and are accessors on the replay since; the
+  persistence certificates `durable / pending` of A11 were ghost fields until A14 H2 and are the `Ready` and
+  `Persisted` marks of the log since, `certs.rs`); the views `msg_view` (§2.1), `state_view` (the α of §1, `has_voted = vote != 0`),
   `votes_view` (V1) / `match_view` (V2); `coupled() = replay(log) == state_view`; the ghost operations `open_recv / open_tick /
   ghost_set / ghost_send / close_seg`, which only append and never modify. `gate` is the configuration gate
   expressed as state (no snapshot requests, no transfer, the configuration's shape as raft-rs's

@@ -18,8 +18,6 @@ ALLOWED = {
     ('raft.rs', 'c'): 'constant: the spec constants',
     ('raft.rs', 'universe'): 'constant: the id universe',
     ('raft_log.rs', 'universe'): 'constant: the id universe',
-    ('raft.rs', 'durable'): 'A11 certificates: copies of log prefixes (H2 makes them positions)',
-    ('raft.rs', 'pending'): 'A11 certificates: copies of log prefixes (H2 makes them positions)',
     ('storage.rs', 'hist'): "the storage's own model (H3 decides whether it goes)",
     ('eraftpb.rs', 'prefix'): "message content: the prefix the spec's Snapshot message carries",
 }

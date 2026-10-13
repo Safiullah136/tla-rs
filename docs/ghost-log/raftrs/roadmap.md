@@ -51,7 +51,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
 | A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
-| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H4 and L1 done 2026-10-13 (the five cached spec fields read from the replay, −18% verify-time on the port modules; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6); next the T prototype with H2 | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
+| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H4, L1, the T prototype with its bridge, and H2 done 2026-10-13 (the five cached spec fields read from the replay; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6; `ghost_log_core.rs` with Raft as its instance; certificates as `Ready`/`Persisted` marks of the log, `durable`/`pending` gone); next H3, then L2–L3 with T2–T3 | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -892,6 +892,28 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    like the one for openers), and the prefix at a boundary of a log with `log_inv`, `wf` and `routed` has
    them too (restrict lemmas), so a certificate is closed, refining, well-formed and routed by
    construction.
+
+   **Done 2026-10-13**, with two departures from the design. The mark carries the hard state the
+   Ready reports (`LMark::Ready { number, term, vote, commit }`), because the hard state's vote is an
+   id and the log's state holds its rank: deriving the id needs the vote to be a member of the universe,
+   which no invariant states; recording what the node handed the host is the log's business anyway.
+   And the certificates stay a quantified fact rather than a consequence of restrict lemmas:
+   `certs_ok_of` says every `Ready` mark's prefix is a certificate, which any push but a `Ready` mark
+   keeps (a broadcast lemma), and growth that adds none keeps too (`lemma_certs_grow`, with
+   `emit_log` and `append_groups` shown to add none). What the core had to learn: a mark on a fully
+   closed log extends the closed prefix (`is_boundary` and `last_boundary` see through marks,
+   `lemma_marks_to_last_boundary`), so the segment after marks has several starts that agree
+   (`lemma_log_inv_push_close`); `boundaries` keeps counting Closes, so its last entry is at or before
+   the closed prefix's end (`lemma_boundaries_basic`), which `theorem_log_refines`, the composition's
+   `lemma_boundaries_adjacent` and five witness lemmas in `outputs.rs` now allow for. The port:
+   `durable` and `pending` are gone; `ghost_mark_ready` and `ghost_mark_persisted` record the marks in
+   `ready`, `advance_append` and `on_persist_ready`; `new_from_store` records `Ready(0), Persisted(0)`
+   after the previous certificate and shows the durable certificate is that certificate
+   (`lemma_durable_pos_restart`); `restart_cert_ok` asks the host for `certs_ok_of(prev)` as well. The
+   ghost frame gains `marks_kept` (the last certificate is unchanged), which the LightReady contract
+   needs across the apply path. `certs.rs` is 300 lines against 212, and carries the definitions that
+   were bookkeeping before. Six ghost fields remain, none of them history. The five port modules (364
+   items now) verify in 761 s against 815 s before (verus 0.2026.10.12): no cost.
 3. **The storage's `hist` (a decision).** `hist` is the storage's model, which H allows. It also holds the
    compacted entries, and the replay already has those, because the spec log is the whole log. If
    `log_view` takes the compacted positions from the replay, then:

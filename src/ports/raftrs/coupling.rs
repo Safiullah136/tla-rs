@@ -43,6 +43,7 @@ use crate::ports::raftrs::storage::Storage;
 verus! {
 
 broadcast use crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
+    crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
 
 /// Every send of the open segment goes to `d` (the routing ticket a close
@@ -1070,6 +1071,51 @@ pub open spec fn emit_log(voters: Set<u64>, log: Seq<GEntry>, msgs: Seq<Message>
     }
 }
 
+/// [A14 H2] An emission adds no `Ready` mark (its entries are ticks, sends and closes).
+pub proof fn lemma_emit_msg_no_marks(voters: Set<u64>, log: Seq<GEntry>, m: Message, i: int)
+    requires i >= 0,
+    ensures ({
+        let e = emit_msg(voters, log, m, i);
+        e.len() >= log.len() && e.take(log.len() as int) == log
+            && forall|t: int| log.len() <= t < e.len() ==> !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t])
+    }),
+    decreases i,
+{
+    if i > 0 {
+        lemma_emit_msg_no_marks(voters, log, m, i - 1);
+        let g = emit_msg(voters, log, m, i - 1);
+        let e = emit_msg(voters, log, m, i);
+        assert(e.take(log.len() as int) =~= g.take(log.len() as int));
+        assert forall|t: int| log.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t]) by {
+            if t < g.len() { assert(e[t] == g[t]); }
+        }
+    } else {
+        assert(log.take(log.len() as int) =~= log);
+    }
+}
+
+pub proof fn lemma_emit_log_no_marks(voters: Set<u64>, log: Seq<GEntry>, msgs: Seq<Message>, lo: int, hi: int)
+    requires 0 <= lo <= hi <= msgs.len(),
+    ensures ({
+        let e = emit_log(voters, log, msgs, lo, hi);
+        e.len() >= log.len() && e.take(log.len() as int) == log
+            && forall|t: int| log.len() <= t < e.len() ==> !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t])
+    }),
+    decreases hi - lo,
+{
+    if lo < hi {
+        lemma_emit_log_no_marks(voters, log, msgs, lo, hi - 1);
+        let g = emit_log(voters, log, msgs, lo, hi - 1);
+        lemma_emit_msg_no_marks(voters, g, msgs[hi - 1], msg_view_count(msgs[hi - 1]));
+        let e = emit_log(voters, log, msgs, lo, hi);
+        assert forall|t: int| 0 <= t < g.len() implies e[t] == g[t] by { assert(e.take(g.len() as int)[t] == g[t]); }
+        assert(e.take(log.len() as int) =~= log);
+        assert forall|t: int| log.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t]) by {}
+    } else {
+        assert(log.take(log.len() as int) =~= log);
+    }
+}
+
 /// `RaftLog::maybe_append`'s accept case, as a predicate on the conflict
 /// position it found (its functional contract, restated for the lemma above).
 pub open spec fn append_conflict<T: Storage>(rl0: crate::ports::raftrs::raft_log::RaftLog<T>,
@@ -1578,6 +1624,29 @@ pub open spec fn append_groups(voters: Set<u64>, my_id: int, src: int, l: Seq<GE
     }
 }
 
+/// [A14 H2] The accept rewrite adds no `Ready` mark.
+pub proof fn lemma_append_groups_no_marks(voters: Set<u64>, my_id: int, src: int, l: Seq<GEntry>, s0: LState, m: Message, i: int)
+    requires i >= 0,
+    ensures ({
+        let e = append_groups(voters, my_id, src, l, s0, m, i);
+        e.len() >= l.len() && e.take(l.len() as int) == l
+            && forall|t: int| l.len() <= t < e.len() ==> !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t])
+    }),
+    decreases i,
+{
+    if i > 0 {
+        lemma_append_groups_no_marks(voters, my_id, src, l, s0, m, i - 1);
+        let g = append_groups(voters, my_id, src, l, s0, m, i - 1);
+        let e = append_groups(voters, my_id, src, l, s0, m, i);
+        assert(e.take(l.len() as int) =~= g.take(l.len() as int));
+        assert forall|t: int| l.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t]) by {
+            if t < g.len() { assert(e[t] == g[t]); }
+        }
+    } else {
+        assert(l.take(l.len() as int) =~= l);
+    }
+}
+
 /// The induction behind `append_groups`.
 #[verifier::rlimit(30)]
 pub proof fn lemma_append_groups(voters: Set<u64>, my_id: int, src: int, l: Seq<GEntry>, s0: LState, m: Message, i: int, c: LConstants)
@@ -1699,14 +1768,19 @@ pub use crate::protocol::Raft::ghost_log::{dangling_opener, lemma_last_boundary_
 
 pub use crate::ports::raftrs::certs::Cert; // [A11]
 
-/// The exec fields the ghost operations leave alone: everything but `log`.
+/// The exec fields the ghost operations leave alone: everything but `log`;
+/// [A14 H2] and, for every operation but a `Ready` mark, the last certificate.
 pub open spec fn ghost_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool {
+    &&& exec_frame(pre, post)
+    &&& crate::ports::raftrs::certs::marks_kept(pre.log@, post.log@)
+}
+
+pub open spec fn exec_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool {
     &&& post.r == pre.r
     &&& post.prs == pre.prs
     &&& post.msgs == pre.msgs
     &&& (post.c == pre.c && post.universe == pre.universe)
     &&& post.universe == pre.universe
-    &&& post.durable == pre.durable && post.pending == pre.pending // [A11]
 }
 
 impl<T: Storage> Raft<T> {
@@ -2348,26 +2422,31 @@ impl<T: Storage> Raft<T> {
         &&& self.read_outs_ok() // [A13 F2]
     }
 
-    /// [A11] See `certs.rs`: the certificates this node handed its host.
+    /// [A11, A14 H2] See `certs.rs`: the certificates this node handed its host,
+    /// read off the `Ready` marks of its log.
     pub open spec fn cert_ok(&self, k: Cert) -> bool {
         crate::ports::raftrs::certs::cert_ok_of(k, self.c@, self.universe())
     }
 
-    pub open spec fn cert_before(&self, i: int) -> Seq<GEntry> {
-        crate::ports::raftrs::certs::cert_before_of(self.durable@, self.pending@, i)
+    /// The certificate the log carries now: the log as it stands, its state and hard state.
+    pub open spec fn cert_now(&self, n: u64) -> Cert {
+        Cert { log: self.log@, view: self.state_view(), hs: self.spec_hard_state(), number: n }
     }
 
-    /// [A11] The persistence frontier: the last certificate handed out.
-    pub open spec fn frontier(&self) -> Seq<GEntry> {
-        crate::ports::raftrs::certs::frontier_of(self.durable@, self.pending@)
+    /// The last certificate handed out (the last `Ready` mark's).
+    pub open spec fn last_cert(&self) -> Cert {
+        crate::ports::raftrs::certs::last_cert(self.log@)
     }
 
-    /// [A11] The persistence chain (`certs_ok_of`, opaque): the durable
-    /// certificate, the pending ones, the log above the last. What a crash
-    /// leaves is the durable certificate (or a pending one the host had
-    /// persisted); a restart resumes from it (`new_from_store`).
+    pub open spec fn has_ready(&self) -> bool {
+        crate::ports::raftrs::certs::has_ready(self.log@)
+    }
+
+    /// Every `Ready` mark of the log carries a certificate (`certs_ok_of`, opaque).
+    /// What a crash leaves is the durable one (`durable_cert`); a restart resumes
+    /// from it (`new_from_store`).
     pub open spec fn certs_ok(&self) -> bool {
-        crate::ports::raftrs::certs::certs_ok_of(self.durable@, self.pending@, self.c@, self.universe(), self.log@)
+        crate::ports::raftrs::certs::certs_ok_of(self.c@, self.universe(), self.log@)
     }
 
     /// [A13 F2] Every read output waiting for the next `Ready` is a completed read,
@@ -2376,37 +2455,55 @@ impl<T: Storage> Raft<T> {
         crate::ports::raftrs::outputs::read_outs_ok_of(self.r.read_states@, self.log@)
     }
 
-    /// [A11] `ready()` hands out a certificate: the log, closed, as a new pending one.
-    pub proof fn lemma_certs_push(pre: &Raft<T>, post: &Raft<T>, k: Cert)
-        requires
-            pre.certs_ok(), pre.cert_ok(k), k.log == pre.log@,
-            post.pending@ == pre.pending@.push(k), post.durable == pre.durable,
-            post.log == pre.log, post.c == pre.c, post.universe == pre.universe,
-        ensures post.certs_ok(),
+    /// At a boundary the log as it stands is a certificate.
+    pub proof fn lemma_cert_now_ok(&self, n: u64)
+        requires self.inv(),
+        ensures self.cert_ok(self.cert_now(n)),
     {
-        crate::ports::raftrs::certs::lemma_certs_push(pre.durable@, pre.pending@, pre.c@, pre.universe(), pre.log@, k);
     }
 
-    /// [A11] The host reported a Ready persisted: its certificate becomes the durable one.
-    pub proof fn lemma_certs_pop_advance(pre: &Raft<T>, post: &Raft<T>)
-        requires
-            pre.certs_ok(), pre.pending@.len() > 0,
-            post.durable@ == pre.pending@[0], post.pending@ == pre.pending@.drop_first(),
-            post.log == pre.log, post.c == pre.c, post.universe == pre.universe,
-        ensures post.certs_ok(),
+    /// [A14 H2] Records a `Ready` handed to the host: a mark carrying the Ready's
+    /// number and the hard state it reports. The certificate is the log before it.
+    pub fn ghost_mark_ready(&mut self, Ghost(n): Ghost<u64>)
+        requires old(self).inv(),
+        ensures
+            self.inv(),
+            self.log@ == old(self).log@.push(crate::ports::raftrs::certs::ready_mark_of(old(self).spec_hard_state(), n)),
+            exec_frame(old(self), self),
+            replay(self.log@) == replay(old(self).log@),
+            self.has_ready(), self.last_cert() == old(self).cert_now(n),
     {
-        crate::ports::raftrs::certs::lemma_certs_pop_advance(pre.durable@, pre.pending@, pre.c@, pre.universe(), pre.log@);
+        let ghost l = self.log@;
+        let ghost e = crate::ports::raftrs::certs::ready_mark_of(self.spec_hard_state(), n);
+        proof { self.lemma_cert_now_ok(n); }
+        self.log = Ghost(l.push(e));
+        proof {
+            crate::protocol::Raft::ghost_log::lemma_push_mark(l, e->Mark_0, self.c@);
+            lemma_routed_push_non_close(l, e);
+            self.lemma_wire_ok_push(l, e);
+            crate::ports::raftrs::certs::lemma_certs_push_ready(self.c@, self.universe(), l, old(self).spec_hard_state(), n);
+        }
     }
 
-    /// [A11] A new leader drops its pending records; the durable certificate stays.
-    pub proof fn lemma_certs_pop_all(pre: &Raft<T>, post: &Raft<T>)
-        requires
-            pre.certs_ok(),
-            post.pending@ == Seq::<Cert>::empty(), post.durable == pre.durable,
-            post.log == pre.log, post.c == pre.c, post.universe == pre.universe,
-        ensures post.certs_ok(),
+    /// [A14 H2] Records the host's report "persisted up to `n`".
+    pub fn ghost_mark_persisted(&mut self, Ghost(n): Ghost<u64>)
+        requires old(self).inv(),
+        ensures
+            self.inv(),
+            self.log@ == old(self).log@.push(crate::ports::raftrs::certs::persisted_mark_of(n)),
+            ghost_frame(old(self), self),
+            replay(self.log@) == replay(old(self).log@),
+            old(self).has_ready() ==> self.has_ready() && self.last_cert() == old(self).last_cert(),
     {
-        crate::ports::raftrs::certs::lemma_certs_pop_all(pre.durable@, pre.pending@, pre.c@, pre.universe(), pre.log@);
+        let ghost l = self.log@;
+        let ghost e = crate::ports::raftrs::certs::persisted_mark_of(n);
+        self.log = Ghost(l.push(e));
+        proof {
+            crate::protocol::Raft::ghost_log::lemma_push_mark(l, e->Mark_0, self.c@);
+            lemma_routed_push_non_close(l, e);
+            self.lemma_wire_ok_push(l, e);
+            crate::ports::raftrs::certs::lemma_last_ready_push(l, e);
+        }
     }
 
     /// Routing tickets. A segment with no sends routes trivially; a segment
@@ -2571,7 +2668,7 @@ impl<T: Storage> Raft<T> {
         &&& post.match_g() == pre.match_g()
         &&& post.next_g() == pre.next_g() && post.conf_g() == pre.conf_g()
         &&& post.served_g() == pre.served_g()
-        &&& post.durable == pre.durable && post.pending == pre.pending // [A11]
+        &&& crate::ports::raftrs::certs::marks_kept(pre.log@, post.log@) // [A14 H2]
     }
 
     /// `inv` without `wire_ok`: what holds between a `RaftCore` send and the
@@ -2602,7 +2699,7 @@ impl<T: Storage> Raft<T> {
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, (post.c == pre.c && post.universe == pre.universe),
             post.votes_g() == pre.votes_g(), post.match_g() == pre.match_g(), post.next_g() == pre.next_g() && post.conf_g() == pre.conf_g(),
-            post.served_g() == pre.served_g(), post.durable == pre.durable, post.pending == pre.pending, // [A11]
+            post.served_g() == pre.served_g(), // [A11]
         ensures post.inv(),
     {
         assert(post.prs.progress@[id].wf());
@@ -2644,7 +2741,7 @@ impl<T: Storage> Raft<T> {
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, (post.c == pre.c && post.universe == pre.universe),
             post.votes_g() == pre.votes_g(), post.match_g() == pre.match_g(), post.next_g() == pre.next_g() && post.conf_g() == pre.conf_g(),
-            post.served_g() == pre.served_g(), post.durable == pre.durable, post.pending == pre.pending, // [A11]
+            post.served_g() == pre.served_g(), // [A11]
         ensures post.inv(),
     {
         assert forall|k: u64| #[trigger] post.prs.progress@.contains_key(k) implies
@@ -3352,7 +3449,7 @@ impl<T: Storage> Raft<T> {
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log,
             post.c == pre.c, post.universe == pre.universe,
             post.votes_g() == pre.votes_g(), post.match_g() == pre.match_g(), post.next_g() == pre.next_g(),
-            post.served_g() == pre.served_g(), post.conf_g() == pre.conf_g(), post.durable == pre.durable, post.pending == pre.pending, // [A11]
+            post.served_g() == pre.served_g(), post.conf_g() == pre.conf_g(), // [A11]
         ensures post.inv(), Self::ins_only(pre, post),
     {
         crate::ports::raftrs::ProgressTracker::lemma_wf_insert(pre.prs, post.prs, id, post.prs.progress@[id]);
@@ -3703,7 +3800,7 @@ impl<T: Storage> Raft<T> {
         self.close_seg_if(Ghost(take), Ghost(ActionLabel::TakeReadAnswer));
         let ghost l = self.log@;
         self.log = Ghost(if dangling_opener(l, l0) { l0 } else { l });
-        proof { if dangling_opener(l, l0) { crate::ports::raftrs::certs::lemma_certs_drop_opener(self.durable@, self.pending@, self.c@, self.universe(), l0, l); } } // [A11]
+        proof { if dangling_opener(l, l0) { crate::ports::raftrs::certs::lemma_certs_drop_opener(self.c@, self.universe(), l0, l); crate::ports::raftrs::certs::lemma_marks_kept_drop_opener(l0, l); } } // [A11, A14 H2]
         proof {
             if dangling_opener(l, l0) {
                 crate::protocol::Raft::ghost_log::lemma_replay_push_passive(l0, l.last());
@@ -3763,7 +3860,9 @@ impl<T: Storage> Raft<T> {
         self.log = Ghost(emit_log(voters, l, ms, n0, ms.len() as int));
         proof {
             assert(log_grows(l, self.log@)); // [A11]
-            crate::ports::raftrs::certs::lemma_certs_grow(self.durable@, self.pending@, self.c@, self.universe(), l, self.log@);
+            lemma_emit_log_no_marks(voters, l, ms, n0, ms.len() as int);
+            crate::ports::raftrs::certs::lemma_certs_grow(self.c@, self.universe(), l, self.log@);
+            crate::ports::raftrs::certs::lemma_marks_kept_grow(l, self.log@);
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(self.log@)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, self.log@); // [A13 F2]
             let e = self.log@;
@@ -3868,7 +3967,13 @@ impl<T: Storage> Raft<T> {
         proof {
             let e = self.log@;
             assert(log_grows(l, e)); // [A11]
-            crate::ports::raftrs::certs::lemma_certs_grow(self.durable@, self.pending@, self.c@, self.universe(), l, e);
+            if k >= 2 { lemma_append_groups_no_marks(voters, my_id, src, l, s0, *m, k); } else {
+                assert forall|t: int| l.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t]) by {
+                    if t == l.len() { assert(e[t] == e_log); } else { assert(e[t] == e_ci); }
+                }
+            }
+            crate::ports::raftrs::certs::lemma_certs_grow(self.c@, self.universe(), l, e);
+            crate::ports::raftrs::certs::lemma_marks_kept_grow(l, e);
             assert(log_wf(e));
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(e)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, e); // [A13 F2]
@@ -4456,7 +4561,6 @@ impl<T: Storage> Raft<T> {
             old(self).voters() == old(self).universe(), // the initial configuration is the universe
             old(self).prs.conf.voters.outgoing_view() == Set::<u64>::empty(), // [A9-2] and stable
             old(self).wf(), old(self).gate(), old(self).c_bound(), old(self).role_inv(), old(self).wire_ok(),
-            old(self).pending@ == Seq::<Cert>::empty(), old(self).durable@ == Cert::empty(), // [A11]
         ensures
             self.inv(),
             ghost_frame(old(self), self),
@@ -4473,6 +4577,7 @@ impl<T: Storage> Raft<T> {
             lemma_seg_open(l0, GEntry::Tick, c);
             lemma_routed_push_non_close(l0, GEntry::Tick);
             self.lemma_wire_ok_push(l0, GEntry::Tick);
+            crate::ports::raftrs::certs::lemma_marks_kept_push_auto(l0, GEntry::Tick); // [A14 H2]
         }
         self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(c.init_config)));
         proof {

@@ -1162,6 +1162,21 @@ are its postcondition) and the small wrappers of §7.6.
 | `raft.rs` | `store_hs_core_ok` (B42) states it of the persisted hard state |
 | `scripts/bench/raftrs/conformance/conformance.rs` | the storage walk |
 
+### 6.21 A14: one history, templates and locality, the first steps (2026-10-13)
+
+The port's proof is reorganized without touching diff-1 (`roadmap.md` §3 A14). The ledger of this day:
+
+| Step | What changed in the port |
+|---|---|
+| H1 | The five ghost fields `votes_g`, `match_g`, `next_g`, `served_g`, `conf_g` are gone; `coupling.rs` defines them as open spec functions on `replay(self.log@)`. Their 15 assignment sites and the five clauses of `ghost_frame` went with them. Three proofs moved because `role_inv` reads the replay: `new_from_store` asserts it after the restart segment, `ghost_emit` runs `lemma_emit` before the log changes, `commit_ready` frames the log itself and states the window fact `stable_entries` needs. The five port modules verify in 650 s against 797 s before (verus 0.2026.10.04) |
+| H4 | `scripts/ghost_fields_lint.py` lists the port's ghost fields with their kinds and fails on one outside them; in the lint job. Six remain: `log`, `c`, `universe` (twice), the storage's `hist`, `Snapshot::prefix` |
+| L1 | `refines` is opaque in the log library; no port proof reveals it. Spec definitions visible behind a protocol-level contract: 68 → median 6 |
+| T1 | `src/protocol/ghost_log_core.rs`: the protocol-independent core (`LogProtocol`, `Entry<P>`, replay, boundaries, `refines`, `log_inv`, the push, close, prefix and restrict lemmas). Raft's `Entry` is the core's at `RaftP`; ten of its segment predicates and fourteen lemmas forward to the core. The port verifies unchanged (815 s against 793 s, verus 0.2026.10.12) |
+| H2 | The certificates are marks of the log. `LMark::Ready { number, term, vote, commit }` is recorded by `ghost_mark_ready` in `ready` and `advance_append`, `LMark::Persisted(n)` by `ghost_mark_persisted` in `on_persist_ready`; `Raft::durable` and `Raft::pending` are gone. `certs.rs`: `cert_at(log, p)` reads a certificate off a `Ready` mark; `certs_ok_of` (opaque) says every `Ready` mark's prefix is one, kept by every push but a `Ready` mark (`lemma_certs_push_auto`) and by growth that adds none (`lemma_certs_grow`, with `emit_log` and `append_groups` shown to add none); `durable_cert` is the last `Ready` mark a later `Persisted` mark covers; `last_cert` the last `Ready` mark's; `marks_kept` (the last certificate unchanged) joins `ghost_frame`, `same_ghost` and the apply path's contracts. `new_from_store` records `Ready(0), Persisted(0)` after `prev` and shows `durable_cert` is `prev`; `restart_cert_ok` asks the host for `certs_ok_of(prev)` too. In the library, marks on a fully closed log extend the closed prefix: `is_boundary` and `last_boundary` see through them, `boundaries` still counts Closes (its last entry is at or before the prefix's end), and `theorem_log_refines`, `lemma_boundaries_adjacent` and five witness lemmas of `outputs.rs` allow for the marks. The new leader's sweep of pending records leaves their marks uncovered; nothing reads them |
+
+Also in this round: the `HashSet::with_capacity_and_hasher` shim is gone (vstd 0.2026.10.08 specifies it), so the
+port verifies on 0.2026.10.08 and later only.
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be

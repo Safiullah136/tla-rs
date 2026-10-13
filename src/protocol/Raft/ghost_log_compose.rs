@@ -453,7 +453,8 @@ pub proof fn lemma_boundaries_adjacent(log: Seq<Entry>, k: int)
             let hi = bd[k + 1];
             assert(hi <= dl.len());
             assert(adjacent_boundaries(log, lo, hi)) by {
-                if lo > 0 { assert(log[lo - 1] == dl[lo - 1]); }
+                assert(log =~= dl.push(log.last()));
+                crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(dl, log.last(), lo);
                 assert(log[hi - 1] == dl[hi - 1]);
                 assert forall|t: int| lo <= t < hi - 1 implies !is_close(#[trigger] log[t]) by {
                     assert(log[t] == dl[t]);
@@ -468,7 +469,8 @@ pub proof fn lemma_boundaries_adjacent(log: Seq<Entry>, k: int)
                 assert(b[k] == lo && b[k + 1] == hi);
                 assert(hi <= dl.len());
                 assert(adjacent_boundaries(log, lo, hi)) by {
-                    if lo > 0 { assert(log[lo - 1] == dl[lo - 1]); }
+                    assert(log =~= dl.push(log.last()));
+                    crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(dl, log.last(), lo);
                     assert(log[hi - 1] == dl[hi - 1]);
                     assert forall|t: int| lo <= t < hi - 1 implies !is_close(#[trigger] log[t]) by {
                         assert(log[t] == dl[t]);
@@ -477,13 +479,16 @@ pub proof fn lemma_boundaries_adjacent(log: Seq<Entry>, k: int)
             } else {
                 assert(k + 1 == bd.len());
                 let lo = bd[k];
-                assert(lo == last_boundary(dl));
+                // [A14 H2] the last Close's position, at or before the closed prefix's end
                 let hi = log.len() as int;
                 assert(b[k] == lo && b[k + 1] == hi);
-                lemma_last_boundary_is_boundary(dl);
-                lemma_no_close_after_last_boundary(dl);
+                assert(log =~= dl.push(log.last()));
+                assert(is_boundary(dl, lo)) by {
+                    if lo == dl.len() as int { lemma_last_boundary_is_boundary(dl); assert(lo == last_boundary(dl)); }
+                    else { assert(is_close(dl[lo - 1]) || lo == 0) by { lemma_boundaries_closes(dl); } }
+                }
+                crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(dl, log.last(), lo);
                 assert(adjacent_boundaries(log, lo, hi)) by {
-                    if lo > 0 { assert(log[lo - 1] == dl[lo - 1]); }
                     assert forall|t: int| lo <= t < hi - 1 implies !is_close(#[trigger] log[t]) by {
                         assert(log[t] == dl[t]);
                     }

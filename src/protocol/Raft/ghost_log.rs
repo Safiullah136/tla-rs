@@ -193,6 +193,14 @@ pub enum ActionLabel {
 // a broadcast records one `Send`, copies may go to every server (`dst_ok`).
 pub type Entry = crate::protocol::ghost_log_core::Entry<RaftP>;
 
+/// [A14 H2] What a host-boundary mark records: a Ready handed out, with its
+/// number and the hard state it carries (the certificate's); a Ready reported
+/// persisted. Plain data: the port's `HardState` maps onto the triple.
+pub enum LMark {
+    Ready { number: u64, term: u64, vote: u64, commit: u64 },
+    Persisted(u64),
+}
+
 /// Raft as an instance of the core: its state, fields, values, labels and
 /// messages, with `init_state`, `apply_set` and `action_holds` below.
 pub struct RaftP;
@@ -204,6 +212,7 @@ impl crate::protocol::ghost_log_core::LogProtocol for RaftP {
     type Label = ActionLabel;
     type Msg = LRaftMessage;
     type Consts = LConstants;
+    type Mark = LMark;
 
     open spec fn init() -> LState { init_state() }
     open spec fn apply(s: LState, f: LogField, v: LogValue) -> LState { apply_set(s, f, v) }
@@ -835,7 +844,7 @@ pub proof fn lemma_no_close_after_last_boundary(log: Seq<Entry>)
 pub proof fn lemma_log_inv_push_non_close(log: Seq<Entry>, e: Entry, c: LConstants)
     requires
         log_inv(log, c),
-        !is_close(e),
+        !is_close(e), !(e is Mark), // [A14 H2] a mark on a closed log moves the boundary: `lemma_push_mark`
     ensures
         log_inv(log.push(e), c),
         last_boundary(log.push(e)) == last_boundary(log),
@@ -976,7 +985,7 @@ pub proof fn lemma_push_plain(log: Seq<Entry>, e: Entry, c: LConstants)
         log_inv(log, c),
         wf(log),
         !is_opener(e),
-        !is_close(e),
+        !is_close(e), !(e is Mark), // [A14 H2] a mark on a closed log moves the boundary: `lemma_push_mark`
     ensures
         log_inv(log.push(e), c),
         wf(log.push(e)),
@@ -996,9 +1005,7 @@ pub proof fn lemma_push_plain(log: Seq<Entry>, e: Entry, c: LConstants)
     by {
         if k < log.len() {
             assert(pushed[k] == log[k]);
-            if k > 0 {
-                assert(pushed[k - 1] == log[k - 1]);
-            }
+            crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, k);
         }
     }
     assert forall|k: int|
@@ -1009,6 +1016,44 @@ pub proof fn lemma_push_plain(log: Seq<Entry>, e: Entry, c: LConstants)
             assert(pushed[k] == log[k]);
             lemma_group_trigger_push(log, e, k);
         }
+    }
+}
+
+/// [A14 H2] Push a host-boundary mark. Only on a fully closed log: a Ready or a
+/// persistence report comes between actions. The closed prefix grows over it.
+pub proof fn lemma_push_mark(log: Seq<Entry>, m: LMark, c: LConstants)
+    requires
+        log_inv(log, c),
+        wf(log),
+        fully_closed(log),
+    ensures
+        log_inv(log.push(Entry::Mark(m)), c),
+        wf(log.push(Entry::Mark(m))),
+        fully_closed(log.push(Entry::Mark(m))),
+        replay(log.push(Entry::Mark(m))) == replay(log),
+        group_trigger(log.push(Entry::Mark(m)), log.push(Entry::Mark(m)).len() as int)
+            == group_trigger(log, log.len() as int),
+{
+    let e = Entry::Mark(m);
+    let pushed = log.push(e);
+    crate::protocol::ghost_log_core::lemma_log_inv_push_non_close::<RaftP>(log, e, c);
+    lemma_replay_push_passive(log, e);
+    lemma_group_trigger_push(log, e, log.len() as int);
+    assert(pushed[pushed.len() - 1] == e);
+    assert forall|k: int|
+        0 <= k < pushed.len() && is_opener(#[trigger] pushed[k]) implies is_boundary(pushed, k)
+    by {
+        assert(k < log.len());
+        assert(pushed[k] == log[k]);
+        crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, k);
+    }
+    assert forall|k: int|
+        0 <= k < pushed.len() && is_close(#[trigger] pushed[k]) implies
+        label_compatible(close_label(pushed[k]), group_trigger(pushed, k))
+    by {
+        assert(k < log.len());
+        assert(pushed[k] == log[k]);
+        lemma_group_trigger_push(log, e, k);
     }
 }
 
@@ -1032,15 +1077,9 @@ pub proof fn lemma_push_opener(log: Seq<Entry>, e: Entry, c: LConstants)
     lemma_log_inv_push_non_close(log, e, c);
     lemma_last_boundary_is_boundary(log);
     lemma_take_push(log, e, last_boundary(log));
-    // The push position is a boundary: the log is fully closed, so its
-    // last entry (if any) is a Close.
-    if log.len() > 0 {
-        if !is_close(log.last()) {
-            lemma_last_boundary_is_boundary(log.drop_last());
-            assert(last_boundary(log) == last_boundary(log.drop_last()));
-            assert(false);
-        }
-    }
+    // The push position is a boundary: the log is fully closed (its last
+    // entry is a Close, or a mark on a closed prefix)
+    crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, log.len() as int);
     assert(is_boundary(pushed, log.len() as int));
     assert(pushed[pushed.len() - 1] == e);
     assert forall|k: int|
@@ -1048,9 +1087,7 @@ pub proof fn lemma_push_opener(log: Seq<Entry>, e: Entry, c: LConstants)
     by {
         if k < log.len() {
             assert(pushed[k] == log[k]);
-            if k > 0 {
-                assert(pushed[k - 1] == log[k - 1]);
-            }
+            crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, k);
         }
     }
     assert forall|k: int|
@@ -1097,9 +1134,7 @@ pub proof fn lemma_push_close(log: Seq<Entry>, label: ActionLabel, c: LConstants
     by {
         assert(k < log.len());
         assert(pushed[k] == log[k]);
-        if k > 0 {
-            assert(pushed[k - 1] == log[k - 1]);
-        }
+        crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, k);
     }
     assert forall|k: int|
         0 <= k < pushed.len() && is_close(#[trigger] pushed[k]) implies
@@ -1256,18 +1291,56 @@ pub open spec fn trace_of(log: Seq<Entry>) -> Seq<LState> {
     Seq::new(boundaries(log).len(), |i: int| replay(log.take(boundaries(log)[i])))
 }
 
-/// Structural facts about the boundary sequence.
+/// Structural facts about the boundary sequence. [A14 H2] The last entry is
+/// the position after the last Close; the closed prefix may run past it,
+/// over marks only.
 pub proof fn lemma_boundaries_basic(log: Seq<Entry>)
     ensures
         boundaries(log).len() >= 1,
         boundaries(log)[0] == 0,
-        boundaries(log).last() == last_boundary(log),
+        boundaries(log).last() <= last_boundary(log),
+        forall|k: int| boundaries(log).last() <= k < last_boundary(log) ==> (#[trigger] log[k]) is Mark,
+        forall|k: int| boundaries(log).last() <= k < log.len() ==> !is_close(#[trigger] log[k]),
         forall|k: int|
             0 <= k < boundaries(log).len() ==> 0 <= #[trigger] boundaries(log)[k] <= log.len(),
     decreases log.len(),
 {
     if log.len() > 0 {
-        lemma_boundaries_basic(log.drop_last());
+        let dl = log.drop_last();
+        lemma_boundaries_basic(dl);
+        assert(log =~= dl.push(log.last()));
+        lemma_last_boundary_is_boundary(dl);
+        if !is_close(log.last()) {
+            assert(boundaries(log) == boundaries(dl));
+            let bl = boundaries(dl).last();
+            assert forall|k: int| bl <= k < last_boundary(log) implies (#[trigger] log[k]) is Mark by {
+                if k < dl.len() { assert(log[k] == dl[k]); } else { assert(log[k] == log.last()); }
+            }
+            assert forall|k: int| bl <= k < log.len() implies !is_close(#[trigger] log[k]) by {
+                if k < dl.len() { assert(log[k] == dl[k]); } else { assert(log[k] == log.last()); }
+            }
+        }
+    }
+}
+
+/// [A14 H2] Every boundary position but 0 is right after a Close.
+pub proof fn lemma_boundaries_closes(log: Seq<Entry>)
+    ensures forall|k: int| 0 <= k < boundaries(log).len() ==>
+        (#[trigger] boundaries(log)[k] == 0 || (0 < boundaries(log)[k] <= log.len() && is_close(log[boundaries(log)[k] - 1]))),
+    decreases log.len(),
+{
+    if log.len() > 0 {
+        let dl = log.drop_last();
+        lemma_boundaries_closes(dl);
+        lemma_boundaries_basic(dl);
+        assert forall|k: int| 0 <= k < boundaries(log).len() implies
+            (#[trigger] boundaries(log)[k] == 0 || (0 < boundaries(log)[k] <= log.len() && is_close(log[boundaries(log)[k] - 1]))) by {
+            if k < boundaries(dl).len() {
+                assert(boundaries(log)[k] == boundaries(dl)[k]);
+                let b = boundaries(dl)[k];
+                if b > 0 { assert(dl[b - 1] == log[b - 1]); }
+            }
+        }
     }
 }
 
@@ -1330,13 +1403,27 @@ pub proof fn theorem_log_refines(log: Seq<Entry>, c: LConstants)
         assert(log.take(0) =~= log);
         lemma_init_state_satisfies_linit(c);
         assert(trace_of(log)[0] == init_state());
-    } else {
-        // A fully closed non-empty log ends in a Close.
-        if !is_close(log.last()) {
-            lemma_last_boundary_is_boundary(log.drop_last());
-            assert(last_boundary(log) == last_boundary(log.drop_last()));
-            assert(false);
+    } else if !is_close(log.last()) {
+        // [A14 H2] a mark on a closed prefix: the behavior is the prefix's
+        let dl = log.drop_last();
+        assert(log =~= dl.push(log.last()));
+        crate::protocol::ghost_log_core::lemma_last_boundary_push::<RaftP>(dl, log.last());
+        lemma_last_boundary_is_boundary(dl);
+        assert(fully_closed(dl));
+        assert(log.take(last_boundary(log)) =~= log);
+        lemma_refines_restrict(log, log.len() - 1, c);
+        assert(log.take(log.len() - 1) =~= dl);
+        assert(dl.take(last_boundary(dl)) =~= dl);
+        theorem_log_refines(dl, c);
+        assert(boundaries(log) == boundaries(dl));
+        lemma_boundaries_basic(dl);
+        assert(trace_of(log) =~= trace_of(dl)) by {
+            assert forall|x: int| 0 <= x < boundaries(dl).len() implies trace_of(log)[x] == trace_of(dl)[x] by {
+                let bx = boundaries(dl)[x];
+                assert(log.take(bx) =~= dl.take(bx));
+            }
         }
+    } else {
         let dl = log.drop_last();
         let pb = last_boundary(dl);
         lemma_last_boundary_is_boundary(dl);
@@ -1345,14 +1432,8 @@ pub proof fn theorem_log_refines(log: Seq<Entry>, c: LConstants)
 
         // The closed prefix before the final segment is itself fully
         // closed and refining.
-        if pb > 0 {
-            assert(dl[pb - 1] == log[pb - 1]);
-            assert(lp[pb - 1] == log[pb - 1]);
-            assert(lp.last() == lp[pb - 1]);
-            assert(is_close(lp.last()));
-        } else {
-            assert(lp =~= Seq::<Entry>::empty());
-        }
+        assert(dl.take(pb) =~= lp);
+        crate::protocol::ghost_log_core::lemma_last_boundary_take_closed::<RaftP>(dl);
         assert(fully_closed(lp));
         assert(log.take(last_boundary(log)) =~= log);
         assert(refines(log, c));
@@ -1382,7 +1463,8 @@ pub proof fn theorem_log_refines(log: Seq<Entry>, c: LConstants)
             assert(0 <= bx <= lp.len());
             assert(log.take(bx) =~= lp.take(bx));
         }
-        assert(boundaries(lp).last() == pb);
+        // the last Close of `lp` may be followed by marks: passive
+        crate::protocol::ghost_log_core::lemma_replay_over_marks::<RaftP>(lp, boundaries(lp).last(), pb);
         assert(lp.take(pb) =~= lp);
         assert(tp[tp.len() - 1] == replay(lp));
         assert(boundaries(log)[t.len() - 1] == n);
@@ -1391,9 +1473,8 @@ pub proof fn theorem_log_refines(log: Seq<Entry>, c: LConstants)
 
         // The final segment is one atomic step.
         assert(adjacent_boundaries(log, pb, n)) by {
-            if pb > 0 {
-                assert(is_close(log[pb - 1]));
-            }
+            assert(log =~= dl.push(log.last()));
+            crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(dl, log.last(), pb);
             assert forall|k: int| pb <= k < n - 1 implies !is_close(#[trigger] log[k]) by {
                 assert(dl[k] == log[k]);
             }
@@ -1616,7 +1697,7 @@ pub proof fn lemma_no_send_entries(log: Seq<Entry>, lo: int, hi: int)
 
 /// A non-Close push leaves the frontier of the closed prefix where it was.
 pub proof fn lemma_last_boundary_push_non_close(log: Seq<Entry>, e: Entry)
-    requires !is_close(e),
+    requires !is_close(e), !(e is Mark), // [A14 H2]
     ensures last_boundary(log.push(e)) == last_boundary(log),
 {
     crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<RaftP>(log, e);
@@ -1649,7 +1730,7 @@ pub proof fn lemma_routed_push_non_close(log: Seq<Entry>, e: Entry)
             if j == n + 1 { assert(pushed[n] == e); }
         }
         assert(adjacent_boundaries(log, i, j)) by {
-            if i > 0 { assert(pushed[i - 1] == log[i - 1]); }
+            crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, i);
             assert(pushed[j - 1] == log[j - 1]);
             assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log[k]) by {
                 assert(pushed[k] == log[k]);
@@ -1683,32 +1764,23 @@ pub proof fn lemma_routed_push_close(log: Seq<Entry>, label: ActionLabel)
         adjacent_boundaries(pushed, i, j) implies segment_routed(pushed, i, j)
     by {
         if j == n + 1 {
-            if i < b {
-                assert(b > 0);
-                assert(is_close(log[b - 1]));
-                assert(pushed[b - 1] == log[b - 1]);
-                assert(i <= b - 1 < j - 1);
-                assert(false);
-            }
-            if i > b {
-                assert(is_close(pushed[i - 1]));
-                assert(pushed[i - 1] == log[i - 1]);
-                assert(b <= i - 1 < n);
-                assert(false);
-            }
-            assert(i == b);
+            // [A14 H2] the segment starts at `b`, or at a mark just before it
+            crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, i);
+            assert forall|k: int| i <= k < log.len() implies !is_close(#[trigger] log[k]) by { assert(pushed[k] == log[k]); }
+            crate::protocol::ghost_log_core::lemma_marks_to_last_boundary::<RaftP>(log, i);
             lemma_group_trigger_push(log, e, n);
             assert(close_label(pushed[n]) == label);
             assert forall|t: int| i <= t < j - 1 && (#[trigger] pushed[t]) is Send implies
                 dst_ok(close_label(pushed[j - 1]), group_trigger(pushed, j - 1), pushed[t]->Send_0)
             by {
                 assert(pushed[t] == log[t]);
+                assert(t >= b);
             }
         } else {
             assert(j - 1 < n);
             assert(pushed[j - 1] == log[j - 1]);
             assert(adjacent_boundaries(log, i, j)) by {
-                if i > 0 { assert(pushed[i - 1] == log[i - 1]); }
+                crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, i);
                 assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log[k]) by {
                     assert(pushed[k] == log[k]);
                 }
@@ -1805,14 +1877,11 @@ pub proof fn lemma_closed_prefix_le_last_boundary(f: Seq<Entry>, l: Seq<Entry>)
     requires fully_closed(f), log_grows(f, l),
     ensures f.len() <= last_boundary(l),
 {
-    lemma_last_boundary_is_boundary(l);
-    if f.len() > 0 {
-        // a fully closed, non-empty log ends in a Close
-        lemma_last_boundary_is_boundary(f.drop_last());
-        assert(is_close(f.last()));
-        lemma_log_grows_keeps(f, l, f.len() - 1);
-        lemma_last_boundary_ge_close(l, f.len() - 1);
-    }
+    // [A14 H2] the end of `f` is a boundary of `f`, so of `l`, and every boundary
+    // is at or before the end of the closed prefix
+    lemma_last_boundary_is_boundary(f);
+    crate::protocol::ghost_log_core::lemma_is_boundary_take::<RaftP>(l, f.len() as int, f.len() as int);
+    crate::protocol::ghost_log_core::lemma_boundary_le_last_boundary::<RaftP>(l, f.len() as int);
 }
 
 /// [A11] Rolling a dangling opener back keeps a fully closed prefix.

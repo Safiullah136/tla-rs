@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
-use crate::protocol::Raft::ghost_log::{Entry as GEntry, replay, seg_state, seg_trigger, group_trigger, log_grows, lemma_log_grows_push,
+use crate::protocol::Raft::ghost_log::{Entry as GEntry, replay, seg_state, seg_trigger, group_trigger, log_grows, lemma_log_grows_push, lemma_boundaries_closes,
     dangling_opener, fully_closed, last_boundary, is_opener, is_close, is_boundary, boundaries, lemma_boundaries_basic, lemma_last_boundary_is_boundary};
 use crate::ports::raftrs::read_only::ReadState;
 
@@ -72,6 +72,7 @@ pub open spec fn taken_read_seg(l: Seq<GEntry>, k0: int, ctx: int, index: int) -
     let b = boundaries(l);
     &&& 0 <= k0 < b.len()
     &&& b[k0] < l.len()
+    &&& (k0 + 1 < b.len() || !fully_closed(l)) // [A14 H2] the open one has an entry past the marks
     &&& match group_trigger(l, seg_upto(l, k0)) {
         Some(GEntry::Recv(_, m)) => read_answer_msg(m, ctx, index),
         _ => false,
@@ -201,9 +202,8 @@ pub proof fn lemma_taken_read_seg_push(l: Seq<GEntry>, e: GEntry, k0: int, ctx: 
         assert(seg_upto(l2, k0) == b[k0 + 1] - 1);
         lemma_group_trigger_prefix(l, l2, b[k0 + 1] - 1);
     } else {
-        assert(k0 == b.len() - 1 && b[k0] == last_boundary(l));
+        assert(k0 == b.len() - 1 && !fully_closed(l));
         if is_opener(e) {
-            assert(b[k0] == l.len());
             assert(false);
         } else if is_close(e) {
             assert(boundaries(l2) == b.push(l2.len() as int));
@@ -212,6 +212,9 @@ pub proof fn lemma_taken_read_seg_push(l: Seq<GEntry>, e: GEntry, k0: int, ctx: 
             lemma_group_trigger_prefix(l, l2, l.len() as int);
         } else {
             assert(boundaries(l2) == b);
+            crate::protocol::ghost_log_core::lemma_last_boundary_push::<crate::protocol::Raft::ghost_log::RaftP>(l, e);
+            lemma_last_boundary_is_boundary(l);
+            assert(!fully_closed(l2));
             assert(seg_upto(l2, k0) == l2.len());
             assert(group_trigger(l2, l2.len() as int) == group_trigger(l2, l.len() as int));
             lemma_group_trigger_prefix(l, l2, l.len() as int);
@@ -268,16 +271,17 @@ pub proof fn lemma_read_outs_grow(rs: Seq<ReadState>, l: Seq<GEntry>, l2: Seq<GE
             assert forall|k: int| 0 <= k < l1.len() && is_opener(#[trigger] l1[k]) implies is_boundary(l1, k) by {
                 assert(l2[k] == l1[k]);
                 assert(is_boundary(l2, k));
-                if k > 0 { assert(l2[k - 1] == l1[k - 1]); }
+                assert(l2 =~= l1.push(e));
+                crate::protocol::ghost_log_core::lemma_is_boundary_push::<crate::protocol::Raft::ghost_log::RaftP>(l1, e, k);
             }
         }
         lemma_read_outs_grow(rs, l, l1);
         if is_opener(e) {
             assert(is_boundary(l2, l1.len() as int));
-            if l1.len() > 0 {
-                assert(is_close(l2[l1.len() - 1]));
-                assert(l1.last() == l2[l1.len() - 1]);
-            }
+            assert(l2 =~= l1.push(e));
+            crate::protocol::ghost_log_core::lemma_is_boundary_push::<crate::protocol::Raft::ghost_log::RaftP>(l1, e, l1.len() as int);
+            crate::protocol::ghost_log_core::lemma_boundary_le_last_boundary::<crate::protocol::Raft::ghost_log::RaftP>(l1, l1.len() as int);
+            lemma_last_boundary_is_boundary(l1);
             assert(fully_closed(l1));
         }
         lemma_read_outs_push_auto(rs, l1, e);
@@ -312,6 +316,15 @@ pub proof fn lemma_group_trigger_at(l: Seq<GEntry>, upto: int)
     if upto > 0 { lemma_group_trigger_at(l, upto - 1); }
 }
 
+/// [A14 H2] The trigger is found by walking back over non-openers (closes, marks, writes, sends).
+pub proof fn lemma_group_trigger_back(l: Seq<GEntry>, upto: int, lo: int)
+    requires 0 <= lo <= upto <= l.len(), forall|k: int| lo <= k < upto ==> !is_opener(#[trigger] l[k]),
+    ensures group_trigger(l, upto) == group_trigger(l, lo),
+    decreases upto - lo,
+{
+    if lo < upto { lemma_group_trigger_back(l, upto - 1, lo); }
+}
+
 /// The segment just closed answered the local read: the log ends with a `Close`, the
 /// segment's start state (the last boundary before it) is a leader holding the read,
 /// and the log's replay serves the context.
@@ -338,12 +351,15 @@ pub proof fn lemma_local_out_closed(l: Seq<GEntry>, r: ReadState, j: int)
     let b = boundaries(l);
     assert(b == b0.push(l.len() as int));
     let k0 = b0.len() - 1;
-    assert(b[k0] == b0[k0] && b0[k0] == last_boundary(l0));
+    assert(b[k0] == b0[k0] && b0[k0] <= last_boundary(l0));
+    lemma_last_boundary_is_boundary(l0);
     assert(b[k0 + 1] == l.len());
     assert(l.take(l.len() as int) =~= l);
     assert(l.take(b[k0]) =~= l0.take(b[k0])) by {
         assert forall|i: int| 0 <= i < b[k0] implies #[trigger] l.take(b[k0])[i] == l0.take(b[k0])[i] by {}
     }
+    // [A14 H2] marks may follow the last Close of `l0`: passive
+    crate::protocol::ghost_log_core::lemma_replay_over_marks::<crate::protocol::Raft::ghost_log::RaftP>(l0, b0[k0], last_boundary(l0));
     assert(replay(l.take(b[k0])) == seg_state(l0));
     assert(local_read_seg(l, k0, ctx, idx));
     assert(read_out_at(l, k0, ctx, idx));
@@ -363,21 +379,29 @@ pub proof fn lemma_taken_out(l: Seq<GEntry>, r: ReadState, src: int, term: int, 
     lemma_boundaries_increasing(l);
     lemma_last_boundary_is_boundary(l);
     assert(l.len() > 0);
-    if b.last() < l.len() {
+    if !fully_closed(l) {
         let k0 = b.len() - 1;
         assert(seg_upto(l, k0) == l.len());
         assert(taken_read_seg(l, k0, ctx, idx));
         assert(read_out_at(l, k0, ctx, idx));
     } else {
-        // the log is closed: its last entry is a Close, so the trigger is the last
-        // closed segment's
-        assert(is_close(l.last())) by {
-            if !is_close(l.last()) { lemma_last_boundary_is_boundary(l.drop_last()); }
+        // the log is closed: past its last Close only marks follow [A14 H2], so the
+        // trigger is the last closed segment's
+        let bl = b.last();
+        assert forall|k: int| bl <= k < l.len() implies !is_opener(#[trigger] l[k]) by {
+            if k >= bl { assert(l[k] is Mark); }
         }
-        assert(group_trigger(l, l.len() as int) == group_trigger(l, l.len() - 1));
-        assert(b.len() >= 2) by { if b.len() == 1 { assert(b[0] == 0); } }
+        if b.len() == 1 {
+            assert(bl == 0);
+            lemma_group_trigger_back(l, l.len() as int, 0);
+            assert(false);
+        }
+        lemma_boundaries_closes(l);
+        assert(is_close(l[bl - 1]));
+        assert forall|k: int| bl - 1 <= k < l.len() implies !is_opener(#[trigger] l[k]) by {}
+        lemma_group_trigger_back(l, l.len() as int, bl - 1);
         let k0 = b.len() - 2;
-        assert(seg_upto(l, k0) == l.len() - 1);
+        assert(seg_upto(l, k0) == bl - 1);
         assert(b[k0] < b[k0 + 1]);
         assert(taken_read_seg(l, k0, ctx, idx));
         assert(read_out_at(l, k0, ctx, idx));

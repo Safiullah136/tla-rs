@@ -82,6 +82,7 @@ verus! {
 
 broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
+    crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
 
 /// A constant represents invalid id of raft.
@@ -332,15 +333,7 @@ pub struct Raft<T: Storage> {
     /// the initial voters: a change adding an id outside it is outside the
     /// gate. Ranks are taken over the universe, never over the current voters.
     pub universe: Ghost<Set<u64>>,
-    /// [A11] Ghost: the persistence bookkeeping. `durable` is the certificate
-    /// the host last reported persisted (`on_persist_ready`); `pending` the
-    /// certificates of the Readies handed out since, oldest first (`ready()`
-    /// pushes, persistence pops). Each is a closed certificate with its
-    /// replayed state and hard state (`Cert`), each a prefix of the next and
-    /// of the log (`certs_ok`): what a crash leaves, and what a restart
-    /// resumes from (`new_from_store`).
-    pub durable: Ghost<crate::ports::raftrs::coupling::Cert>,
-    pub pending: Ghost<Seq<crate::ports::raftrs::coupling::Cert>>,
+    // [A14 H2] the persistence certificates are the `Ready` marks of `log` (certs.rs)
 }
 
 impl<T: Storage> Deref for Raft<T> {
@@ -786,7 +779,6 @@ impl<T: Storage> Raft<T> {
             &&& n.next_g() == Map::<u64, u64>::empty()
             &&& n.served_g() == Set::<int>::empty()
             &&& n.conf_g() == 0 // [A9]
-            &&& n.durable@ == crate::ports::raftrs::coupling::Cert::empty() && n.pending@ == Seq::<crate::ports::raftrs::coupling::Cert>::empty() // [A11]
             // [A8] the read bookkeeping starts empty, in the configured mode
             &&& n.r.read_only.len() == 0
             &&& n.r.read_only.wf()
@@ -817,8 +809,6 @@ impl<T: Storage> Raft<T> {
             log: Ghost(Seq::empty()),
             c: Ghost(LConstants { servers: Set::empty(), init_config: Set::empty(), my_id: 0 }),
             universe: Ghost(Set::empty()),
-            durable: Ghost(crate::ports::raftrs::coupling::Cert::empty()),
-            pending: Ghost(Seq::empty()),
             r: RaftCore {
                 id: c.id,
                 read_states: Vec::new(),
@@ -2076,8 +2066,8 @@ impl<T: Storage> Raft<T> {
             old(self).r.raft_log.applied <= applied && applied <= old(self).r.raft_log.committed, // [0b-0]
             old(self).apply_ok(applied as int), // [A9]
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
+            crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
             self.r.raft_log.committed == old(self).r.raft_log.committed, self.r.raft_log.applied == (if applied == 0 { old(self).r.raft_log.applied } else { applied }), // [0b-0],
-            self.durable == old(self).durable && self.pending == old(self).pending, // [A13 F3]
     {
         self.commit_apply_internal(applied, false)
     }
@@ -2106,8 +2096,8 @@ impl<T: Storage> Raft<T> {
             skip_check ==> old(self).r.state == StateRole::Follower && applied <= old(self).r.raft_log.committed,
             old(self).apply_ok(applied as int), // [A9] every configuration entry up to `applied` was applied
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
+            crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
             self.r.raft_log.committed == old(self).r.raft_log.committed, !skip_check ==> self.r.raft_log.applied == (if applied == 0 { old(self).r.raft_log.applied } else { applied }), // [0b-0],
-            self.durable == old(self).durable && self.pending == old(self).pending, // [A13 F3]
     {
         let ghost pre = *self;
         let old_applied = self.raft_log.applied;
@@ -2337,7 +2327,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(),
                 self.served_g() == g0.served_g(), self.conf_g() == g0.conf_g(), // [A8]
-                self.durable == g0.durable, self.pending == g0.pending, // [A11]
                 ids@.to_set() == old(self).prs.progress@.dom(),
                 ids@.no_duplicates(),
                 last_index < u64::MAX,
@@ -2452,7 +2441,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.prs == old(self).prs,
             self.r.raft_log.spec_last_index() >= old(self).r.raft_log.spec_last_index(),
             !r ==> self.log@ == old(self).log@,
-            self.durable == old(self).durable && self.pending == old(self).pending, // [A13 F3]
+            crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
             (self.c == old(self).c && self.universe == old(self).universe),
             // [0b-0] "append_entry never refuses entries whose size is zero" (become_leader)
             (forall|i: int| 0 <= i < old(es)@.len() ==> #[trigger] old(es)@[i].data@.len() == 0) ==> r,
@@ -6562,7 +6551,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.msgs == old(self).msgs, self.log == old(self).log, self.c == old(self).c, self.universe == old(self).universe,
             self.votes_g() == old(self).votes_g(), self.match_g() == old(self).match_g(), self.next_g() == old(self).next_g(),
             self.served_g() == old(self).served_g(), self.conf_g() == old(self).conf_g(),
-            self.durable == old(self).durable, self.pending == old(self).pending,
     {
         self.r.leader_id = INVALID_ID;
         self.reset_randomized_election_timeout();
@@ -6593,7 +6581,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(),
                 self.served_g() == g0.served_g(), self.conf_g() == g0.conf_g(),
-                self.durable == g0.durable, self.pending == g0.pending,
                 ids@.to_set() == old(self).prs.progress@.dom(),
                 ids@.no_duplicates(),
                 last_index < u64::MAX,

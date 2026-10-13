@@ -57,6 +57,7 @@ verus! {
 
 broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
+    crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
 
 // [port, A2] the alias lives inside verus! (signatures below use it)
@@ -795,6 +796,7 @@ impl<T: Storage> RawNode<T> {
         &&& crate::protocol::Raft::ghost_log::log_inv(prev, cc)
         &&& crate::protocol::Raft::ghost_log::wf(prev)
         &&& crate::protocol::Raft::ghost_log::routed(prev)
+        &&& crate::ports::raftrs::certs::certs_ok_of(cc, u, prev) // [A14 H2] its own `Ready` marks carry certificates
         &&& v.current_term == hs.term as int
         &&& v.has_voted == (hs.vote != 0)
         &&& v.voted_for == (if hs.vote == 0 { 0int } else { rank(u, hs.vote) })
@@ -820,6 +822,8 @@ impl<T: Storage> RawNode<T> {
         requires
             crate::ports::raftrs::certs::cert_ok_of(k,
                 LConstants { servers: Set::<int>::range(0, u.len() as int), init_config: idx_view(u, u), my_id: rank(u, c.id) }, u),
+            crate::ports::raftrs::certs::certs_ok_of(
+                LConstants { servers: Set::<int>::range(0, u.len() as int), init_config: idx_view(u, u), my_id: rank(u, c.id) }, u, k.log), // [A14 H2]
             u.contains(c.id) && !u.contains(INVALID_ID),
             Self::restart_store_ok(c, store),
             // the store holds the certificate's hard state and log
@@ -856,9 +860,13 @@ impl<T: Storage> RawNode<T> {
     /// certificate, then one step-aside segment (raft-rs's restart keeps the term,
     /// the vote, the log, the commit index and the applied configuration and forgets
     /// the role, the votes, the progress and the reads: the spec's guard-free
-    /// `LStepAside`).
-    pub open spec fn restart_log(prev: Seq<GhostEntry>) -> Seq<GhostEntry> {
-        prev.push(GhostEntry::Tick)
+    /// `LStepAside`). [A14 H2] Before the segment, the restart's marks: `Ready(0)`
+    /// with the certificate's hard state, covered by `Persisted(0)`, so that the
+    /// durable certificate of the new incarnation is `prev` (`durable_cert`).
+    pub open spec fn restart_log(prev: Seq<GhostEntry>, hs: HardState) -> Seq<GhostEntry> {
+        prev.push(crate::ports::raftrs::certs::ready_mark_of(hs, 0))
+            .push(crate::ports::raftrs::certs::persisted_mark_of(0))
+            .push(GhostEntry::Tick)
             .push(GhostEntry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)))
             .push(GhostEntry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())))
             .push(GhostEntry::Set(LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty())))
@@ -886,8 +894,8 @@ impl<T: Storage> RawNode<T> {
             &&& n.raft.r.id == config.id
             &&& n.raft.r.state == StateRole::Follower
             &&& n.raft.universe@ == u
-            &&& n.raft.durable@.log == prev
-            &&& n.raft.log@ == Self::restart_log(prev)
+            &&& crate::ports::raftrs::certs::durable_cert(n.raft.log@).log == prev
+            &&& n.raft.log@ == Self::restart_log(prev, store.spec_hard_state())
             &&& fully_closed(n.raft.log@)
             &&& n.records@.len() == 0
         },
@@ -929,8 +937,6 @@ impl<T: Storage> RawNode<T> {
             init_config: idx_view(u, u),
             my_id: rank(u, r.r.id),
         });
-        r.durable = Ghost(Cert { log: prev, view: v, hs: hs, number: 0 });
-        r.pending = Ghost(Seq::empty());
         r.log = Ghost(prev);
         proof {
             // the log view is the stored log (an empty unstable window right after it)
@@ -949,9 +955,24 @@ impl<T: Storage> RawNode<T> {
             assert(r.c_bound());
             assert(r.wire_ok());
             assert(r.wf());
-            assert(r.cert_ok(r.durable@));
-            crate::ports::raftrs::coupling::lemma_log_grows_refl(prev);
-            reveal(crate::ports::raftrs::certs::certs_ok_of);
+            assert(r.certs_ok());
+        }
+        // [A14 H2] the restart's marks: the previous certificate, covered
+        let ghost lp = r.log@;
+        r.log = Ghost(lp.push(crate::ports::raftrs::certs::ready_mark_of(hs, 0)));
+        proof {
+            crate::protocol::Raft::ghost_log::lemma_push_mark(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0)->Mark_0, r.c@);
+            lemma_routed_push_non_close(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0));
+            assert(r.wire_ok());
+            assert(crate::ports::raftrs::certs::cert_ok_of(Cert { log: lp, view: replay(lp), hs, number: 0 }, r.c@, u));
+            crate::ports::raftrs::certs::lemma_certs_push_ready(r.c@, u, lp, hs, 0);
+        }
+        let ghost lq = r.log@;
+        r.log = Ghost(lq.push(crate::ports::raftrs::certs::persisted_mark_of(0)));
+        proof {
+            crate::protocol::Raft::ghost_log::lemma_push_mark(lq, crate::ports::raftrs::certs::persisted_mark_of(0)->Mark_0, r.c@);
+            lemma_routed_push_non_close(lq, crate::ports::raftrs::certs::persisted_mark_of(0));
+            assert(r.wire_ok());
             assert(r.certs_ok());
         }
         // [A11] the restart segment: one step-aside
@@ -985,9 +1006,13 @@ impl<T: Storage> RawNode<T> {
         }
         r.close_seg(Ghost(ActionLabel::StepAside));
         proof {
-            assert(r.log@ == Self::restart_log(prev));
+            assert(r.log@ == Self::restart_log(prev, hs));
             assert(r.role_inv()); // [A14 H1] on the restart segment's replay: the tally and the answered contexts are reset
             assert(r.certs_ok());
+            // [A14 H2] the durable certificate is the previous one
+            assert forall|k: int| prev.len() + 2 <= k < r.log@.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] r.log@[k]) by {}
+            assert(r.log@.take(prev.len() as int) =~= prev);
+            crate::ports::raftrs::certs::lemma_durable_pos_restart(prev, hs, r.log@);
             assert(r.r.read_states@ =~= Seq::<crate::ports::raftrs::read_only::ReadState>::empty()); // [A13 F2]
             crate::ports::raftrs::outputs::lemma_read_outs_empty(r.log@);
             assert(r.inv());
@@ -1260,7 +1285,7 @@ impl<T: Storage> RawNode<T> {
             // [0b-0] only the uncommitted-size bookkeeping, the outbox and the apply cursor move
             self.raft.r == (RaftCore { uncommitted_state: self.raft.r.uncommitted_state, ..old(self).raft.r }),
             self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
-            self.raft.log == old(self).raft.log, self.raft.durable == old(self).raft.durable, self.raft.pending == old(self).raft.pending, // [A11]
+            self.raft.log == old(self).raft.log, // [A11]
             self.commit_since_index >= old(self).commit_since_index,
             self.prev_hs == old(self).prev_hs,
             rd.spec_messages() == old(self).raft.msgs@, // the outbox moves into the LightReady
@@ -1332,14 +1357,14 @@ impl<T: Storage> RawNode<T> {
             // [A11 B45] every message this Ready hands out has its sends in the Ready's
             // certificate (the last pending one): a host that sends them only after the
             // Ready is persisted emits nothing a crash could disown
-            self.raft.pending@.len() > 0,
+            self.raft.has_ready(),
             forall|i: int| 0 <= i < rd.spec_light_messages().len()
                 && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] rd.spec_light_messages()[i]).msg_type) ==>
-                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.pending@.last().log, self.raft.universe(),
+                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.last_cert().log, self.raft.universe(),
                     rd.spec_light_messages()[i], crate::ports::raftrs::coupling::msg_view_count(rd.spec_light_messages()[i])),
             // [A13 F2] every read output this Ready hands out is a read the spec completed,
             // witnessed in the Ready's certificate
-            crate::ports::raftrs::outputs::read_outs_ok_of(rd.spec_read_states(), self.raft.pending@.last().log),
+            crate::ports::raftrs::outputs::read_outs_ok_of(rd.spec_read_states(), self.raft.last_cert().log),
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
         // T3-LO: the Ready counter saturates
@@ -1367,10 +1392,7 @@ impl<T: Storage> RawNode<T> {
                 assert!(record.last_entry.is_none());
                 assert!(record.snapshot.is_none());
             }
-            // [A11] the certificates of the dropped records go with them; the durable one stays
-            let ghost pre_g = self.raft;
-            self.raft.pending = Ghost(Seq::empty());
-            proof { Raft::<T>::lemma_certs_pop_all(&pre_g, &self.raft); assert(self.raft.inv()); }
+            // [A11, A14 H2] the dropped records' marks stay in the log, uncovered: nothing reads them
         }
 
         let ss = self.raft.soft_state();
@@ -1456,18 +1478,14 @@ impl<T: Storage> RawNode<T> {
                 assert(self.raft.log@ == l_rs);
             }
         }
-        let ghost k = crate::ports::raftrs::coupling::Cert {
-            log: self.raft.log@, view: self.raft.state_view(), hs: self.raft.spec_hard_state(), number: self.max_number,
-        };
-        self.raft.pending = Ghost(self.raft.pending@.push(k));
+        let ghost k = self.raft.cert_now(self.max_number);
+        self.raft.ghost_mark_ready(Ghost(self.max_number));
         proof {
-            assert(pre_cert.cert_ok(k));
-            Raft::<T>::lemma_certs_push(&pre_cert, &self.raft, k);
-            assert(self.raft.inv());
+            assert(self.raft.last_cert() == k);
             // [A11 B45] the outbox this Ready carries was recorded in its certificate
             assert forall|i: int| 0 <= i < rd.spec_light_messages().len()
                 && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] rd.spec_light_messages()[i]).msg_type) implies
-                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.pending@.last().log, self.raft.universe(),
+                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.last_cert().log, self.raft.universe(),
                     rd.spec_light_messages()[i], crate::ports::raftrs::coupling::msg_view_count(rd.spec_light_messages()[i])) by {
                 assert(rd.spec_light_messages()[i] == pre_l.msgs@[i]);
                 assert(pre_l.wire_msg_ok(pre_l.msgs@[i]));
@@ -1475,9 +1493,9 @@ impl<T: Storage> RawNode<T> {
         }
         proof {
             // [A13 F2] the outputs are witnessed in the certificate just pushed
-            assert(self.raft.pending@.last() == k);
+            assert(self.raft.last_cert() == k);
             assert(rd.spec_read_states() == rd.read_states@);
-            assert(crate::ports::raftrs::outputs::read_outs_ok_of(rd.spec_read_states(), self.raft.pending@.last().log));
+            assert(crate::ports::raftrs::outputs::read_outs_ok_of(rd.spec_read_states(), self.raft.last_cert().log));
         }
         self.records.push_back(rd_record);
         rd
@@ -1577,7 +1595,8 @@ impl<T: Storage> RawNode<T> {
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index, // [0b-0]
             old(self).raft.apply_ok(applied as int), // [A9]
         ensures self.wf(),
-            self.raft.pending == old(self).raft.pending, self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
+            crate::ports::raftrs::certs::marks_kept(old(self).raft.log@, self.raft.log@), // [A14 H2]
+            self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
     {
         self.raft.commit_apply(applied);
     }
@@ -1608,7 +1627,7 @@ impl<T: Storage> RawNode<T> {
         loop
             invariant self.wf(), self.snap_records_ok(),
                 // [A11] only the persistence bookkeeping moves in the loop
-                self.raft == (Raft { durable: self.raft.durable, pending: self.raft.pending, ..old(self).raft }),
+                self.raft == old(self).raft,
                 // [A10] a snapshot record popped names a position `on_persist_snap` accepts
                 snap_index != 0 ==> snap_index <= self.raft.r.raft_log.committed && snap_index < self.raft.r.raft_log.unstable.offset,
             decreases self.records@.len(),
@@ -1620,18 +1639,6 @@ impl<T: Storage> RawNode<T> {
                 break;
             }
             let record = self.records.pop_front().unwrap();
-            // [A11] this Ready is persisted: its certificate becomes the durable one
-            // (the ghost queue mirrors the records: same pushes, same pops)
-            // ([A13 F3] every certificate numbered up to it: a Ready's and its LightReady's)
-            let ghost pre_g = self.raft;
-            let ghost popped = crate::ports::raftrs::certs::pop_upto(pre_g.durable@, pre_g.pending@, number);
-            self.raft.durable = Ghost(popped.0);
-            self.raft.pending = Ghost(popped.1);
-            proof {
-                crate::ports::raftrs::certs::lemma_certs_pop_upto(pre_g.durable@, pre_g.pending@, pre_g.c@, pre_g.universe(), pre_g.log@, number);
-                assert(self.raft.certs_ok());
-                assert(self.raft.inv());
-            }
 
             if let Some((i, _)) = record.snapshot {
                 snap_index = i;
@@ -1644,6 +1651,10 @@ impl<T: Storage> RawNode<T> {
                 term = t;
             }
         }
+        // [A11, A14 H2] the report is recorded: every `Ready` mark numbered up to it is
+        // covered, and the durable certificate is the last of them (a Ready's, or its
+        // LightReady's: `durable_cert`)
+        self.raft.ghost_mark_persisted(Ghost(number));
         if snap_index != 0 {
             self.raft.on_persist_snap(snap_index);
         }
@@ -1664,11 +1675,11 @@ impl<T: Storage> RawNode<T> {
     /// [A13 F3, B45] A LightReady's certificate: the last pending one records its messages and
     /// carries the hard state with its commit index (what the host stores before sending them).
     pub open spec fn light_certified(&self, light: LightReady) -> bool {
-        &&& self.raft.pending@.len() > 0
-        &&& self.raft.pending@.last().hs == self.prev_hs
+        &&& self.raft.has_ready()
+        &&& self.raft.last_cert().hs == self.prev_hs
         &&& forall|i: int| 0 <= i < light.spec_messages().len()
                 && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] light.spec_messages()[i]).msg_type) ==>
-                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.pending@.last().log, self.raft.universe(),
+                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.last_cert().log, self.raft.universe(),
                     light.spec_messages()[i], crate::ports::raftrs::coupling::msg_view_count(light.spec_messages()[i]))
     }
 
@@ -1703,11 +1714,11 @@ impl<T: Storage> RawNode<T> {
             // its messages are recorded in it, and it carries the hard state with the LightReady's
             // commit index; a host that stores that commit index before sending the messages
             // (raft-rs's documented order) emits nothing a crash could disown
-            self.raft.pending@.len() > 0,
-            self.raft.pending@.last().hs == self.prev_hs,
+            self.raft.has_ready(),
+            self.raft.last_cert().hs == self.prev_hs,
             forall|i: int| 0 <= i < light.spec_messages().len()
                 && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] light.spec_messages()[i]).msg_type) ==>
-                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.pending@.last().log, self.raft.universe(),
+                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.last_cert().log, self.raft.universe(),
                     light.spec_messages()[i], crate::ports::raftrs::coupling::msg_view_count(light.spec_messages()[i])),
             // [0b-0] for `advance`: the apply cursor only moves up, nothing is applied here
             self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
@@ -1743,18 +1754,14 @@ impl<T: Storage> RawNode<T> {
         // [A13 F3] the LightReady's certificate: the log as it stands (closed), its state and
         // the hard state with the new commit index
         let ghost pre_cert = self.raft;
-        let ghost k = crate::ports::raftrs::coupling::Cert {
-            log: self.raft.log@, view: self.raft.state_view(), hs: self.raft.spec_hard_state(), number: self.max_number,
-        };
-        self.raft.pending = Ghost(self.raft.pending@.push(k));
+        let ghost k = self.raft.cert_now(self.max_number);
+        self.raft.ghost_mark_ready(Ghost(self.max_number));
         proof {
-            assert(pre_cert.cert_ok(k));
-            Raft::<T>::lemma_certs_push(&pre_cert, &self.raft, k);
-            assert(self.raft.inv());
+            assert(self.raft.last_cert() == k);
             assert(k.hs == self.prev_hs);
             assert forall|i: int| 0 <= i < light_rd.spec_messages().len()
                 && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] light_rd.spec_messages()[i]).msg_type) implies
-                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.pending@.last().log, self.raft.universe(),
+                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.last_cert().log, self.raft.universe(),
                     light_rd.spec_messages()[i], crate::ports::raftrs::coupling::msg_view_count(light_rd.spec_messages()[i])) by {
                 assert(light_rd.spec_messages()[i] == pre_l.msgs@[i]);
                 assert(pre_l.wire_msg_ok(pre_l.msgs@[i]));
@@ -1797,7 +1804,8 @@ impl<T: Storage> RawNode<T> {
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index,
             old(self).raft.apply_ok(applied as int), // [A9]
         ensures self.wf(),
-            self.raft.pending == old(self).raft.pending, self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
+            crate::ports::raftrs::certs::marks_kept(old(self).raft.log@, self.raft.log@), // [A14 H2]
+            self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
     {
         self.commit_apply(applied);
     }
