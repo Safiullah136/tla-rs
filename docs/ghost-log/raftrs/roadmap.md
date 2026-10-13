@@ -961,6 +961,19 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    triggers and `label_compatible`, `routed` and `dst_ok`, the `seg_*` views, `log_grows` and the
    dangling opener, `boundaries` and `theorem_log_refines`; the next ones to move are `log_grows`, the
    dangling opener, `boundaries` and the segment views, which name no Raft type.
+
+   **Step 2026-10-13, later.** Moved into the core: `log_grows` and its lemmas (the broadcast push lemma
+   included), `is_opener`, the dangling opener and its two lemmas, `group_trigger`, `boundaries` with its
+   three lemmas, `trace_of`, `is_behavior` and the entry theorem `theorem_log_refines`. The theorem is
+   generic through two more members of `LogProtocol`: the specification's initial predicate and
+   next-state relation (`init_ok`, `next`), and two proof obligations, that the initial state satisfies the
+   initial predicate and that every labelled action is one step of the relation (`lemma_init_ok`,
+   `lemma_action_next`). Raft's instance forwards them to `LInit`, `LNextAtomic` and
+   `lemma_action_refines_atomic`; the counter instance discharges them in two empty bodies. Raft's log
+   module is 1,690 lines against 2,023 at the start of the day, the core 1,000. The port verifies
+   unchanged (378 items in the three main modules, `raft.rs` in 514 s). Still Raft's own: `wf` with its
+   trigger binding (`label_compatible`), `routed` and `dst_ok`, the segment views and their four
+   `lemma_seg_*`, and the witness example.
 3. **Generate from a field schema** (`LogField` and the message kinds): the per-field writers and accessors,
    the skeleton of the views, and the boilerplate contract clauses. Verus checks the generated code like any
    other code.

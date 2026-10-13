@@ -39,6 +39,20 @@ pub trait LogProtocol: Sized {
     spec fn apply(s: Self::State, f: Self::Field, v: Self::Value) -> Self::State;
     /// The labelled action holds between `s` and `s_` with the sends `sent`.
     spec fn action_holds(label: Self::Label, s: Self::State, s_: Self::State, c: Self::Consts, sent: Seq<Self::Msg>) -> bool;
+
+    /// The specification's initial predicate and next-state relation: what a
+    /// behavior is made of.
+    spec fn init_ok(s: Self::State, c: Self::Consts) -> bool;
+    spec fn next(s: Self::State, s_: Self::State, c: Self::Consts) -> bool;
+
+    /// The two obligations that make the entry theorem hold: the initial
+    /// state satisfies the initial predicate, and every labelled action is
+    /// one step of the next-state relation.
+    proof fn lemma_init_ok(c: Self::Consts)
+        ensures Self::init_ok(Self::init(), c);
+    proof fn lemma_action_next(label: Self::Label, s: Self::State, s_: Self::State, c: Self::Consts, sent: Seq<Self::Msg>)
+        requires Self::action_holds(label, s, s_, c, sent),
+        ensures Self::next(s, s_, c);
 }
 
 /// One record of a node's history.
@@ -572,6 +586,330 @@ pub proof fn lemma_log_inv_push_close<P: LogProtocol>(log: Seq<Entry<P>>, label:
 }
 
 // ---------------------------------------------------------------
+// Triggers, boundaries, traces: the entry theorem
+// ---------------------------------------------------------------
+
+/// The opener of the group that position `upto` belongs to: the nearest
+/// opener before it, walking back over everything else.
+pub open spec fn group_trigger<P: LogProtocol>(log: Seq<Entry<P>>, upto: int) -> Option<Entry<P>>
+    recommends upto <= log.len(),
+    decreases upto,
+{
+    if upto <= 0 {
+        Option::<Entry<P>>::None
+    } else if is_opener(log[upto - 1]) {
+        Option::Some(log[upto - 1])
+    } else {
+        group_trigger::<P>(log, upto - 1)
+    }
+}
+
+pub proof fn lemma_group_trigger_push<P: LogProtocol>(log: Seq<Entry<P>>, e: Entry<P>, j: int)
+    requires 0 <= j <= log.len(),
+    ensures group_trigger(log.push(e), j) == group_trigger(log, j),
+    decreases j,
+{
+    if j > 0 {
+        assert(log.push(e)[j - 1] == log[j - 1]);
+        if !is_opener(log[j - 1]) {
+            lemma_group_trigger_push::<P>(log, e, j - 1);
+        }
+    }
+}
+
+/// The segment boundaries of a log, in order: position 0, plus the position
+/// after each Close. Marks after the last Close are not counted: the closed
+/// prefix may run past the last entry, over marks only (`lemma_boundaries_basic`).
+pub open spec fn boundaries<P: LogProtocol>(log: Seq<Entry<P>>) -> Seq<int>
+    decreases log.len(),
+{
+    if log.len() == 0 {
+        seq![0int]
+    } else if is_close(log.last()) {
+        boundaries::<P>(log.drop_last()).push(log.len() as int)
+    } else {
+        boundaries::<P>(log.drop_last())
+    }
+}
+
+/// The states at the boundaries: the behavior the log induces.
+pub open spec fn trace_of<P: LogProtocol>(log: Seq<Entry<P>>) -> Seq<P::State> {
+    Seq::new(boundaries(log).len(), |i: int| replay::<P>(log.take(boundaries(log)[i])))
+}
+
+/// A behavior of the specification.
+pub open spec fn is_behavior<P: LogProtocol>(tr: Seq<P::State>, c: P::Consts) -> bool {
+    &&& tr.len() > 0
+    &&& P::init_ok(tr[0], c)
+    &&& forall|i: int| 0 <= i < tr.len() - 1 ==> P::next(#[trigger] tr[i], tr[i + 1], c)
+}
+
+/// Structural facts about the boundary sequence.
+pub proof fn lemma_boundaries_basic<P: LogProtocol>(log: Seq<Entry<P>>)
+    ensures
+        boundaries(log).len() >= 1,
+        boundaries(log)[0] == 0,
+        boundaries(log).last() <= last_boundary(log),
+        forall|k: int| boundaries(log).last() <= k < last_boundary(log) ==> is_mark(#[trigger] log[k]),
+        forall|k: int| boundaries(log).last() <= k < log.len() ==> !is_close(#[trigger] log[k]),
+        forall|k: int| 0 <= k < boundaries(log).len() ==> 0 <= #[trigger] boundaries(log)[k] <= log.len(),
+    decreases log.len(),
+{
+    if log.len() > 0 {
+        let dl = log.drop_last();
+        lemma_boundaries_basic::<P>(dl);
+        assert(log =~= dl.push(log.last()));
+        lemma_last_boundary_is_boundary::<P>(dl);
+        if !is_close(log.last()) {
+            assert(boundaries(log) == boundaries(dl));
+            let bl = boundaries(dl).last();
+            assert forall|k: int| bl <= k < last_boundary(log) implies is_mark(#[trigger] log[k]) by {
+                if k < dl.len() { assert(log[k] == dl[k]); } else { assert(log[k] == log.last()); }
+            }
+            assert forall|k: int| bl <= k < log.len() implies !is_close(#[trigger] log[k]) by {
+                if k < dl.len() { assert(log[k] == dl[k]); } else { assert(log[k] == log.last()); }
+            }
+        }
+    }
+}
+
+/// Every boundary position but 0 is right after a Close.
+pub proof fn lemma_boundaries_closes<P: LogProtocol>(log: Seq<Entry<P>>)
+    ensures forall|k: int| 0 <= k < boundaries(log).len() ==>
+        (#[trigger] boundaries(log)[k] == 0 || (0 < boundaries(log)[k] <= log.len() && is_close(log[boundaries(log)[k] - 1]))),
+    decreases log.len(),
+{
+    if log.len() > 0 {
+        let dl = log.drop_last();
+        lemma_boundaries_closes::<P>(dl);
+        lemma_boundaries_basic::<P>(dl);
+        assert forall|k: int| 0 <= k < boundaries(log).len() implies
+            (#[trigger] boundaries(log)[k] == 0 || (0 < boundaries(log)[k] <= log.len() && is_close(log[boundaries(log)[k] - 1]))) by {
+            if k < boundaries(dl).len() {
+                assert(boundaries(log)[k] == boundaries(dl)[k]);
+                let b = boundaries(dl)[k];
+                if b > 0 { assert(dl[b - 1] == log[b - 1]); }
+            }
+        }
+    }
+}
+
+/// Appending non-Close entries adds no boundary.
+pub proof fn lemma_boundaries_no_close_ext<P: LogProtocol>(l1: Seq<Entry<P>>, l2: Seq<Entry<P>>)
+    requires
+        l1.len() <= l2.len(),
+        l2.take(l1.len() as int) == l1,
+        forall|k: int| l1.len() <= k < l2.len() ==> !is_close(#[trigger] l2[k]),
+    ensures boundaries(l2) == boundaries(l1),
+    decreases l2.len() - l1.len(),
+{
+    if l1.len() == l2.len() {
+        assert(l2.take(l1.len() as int) =~= l2);
+    } else {
+        let dl = l2.drop_last();
+        assert(!is_close(l2.last()));
+        assert(dl.take(l1.len() as int) =~= l2.take(l1.len() as int));
+        assert forall|k: int| l1.len() <= k < dl.len() implies !is_close(#[trigger] dl[k]) by { assert(dl[k] == l2[k]); }
+        lemma_boundaries_no_close_ext::<P>(l1, dl);
+    }
+}
+
+/// THE ENTRY THEOREM, stated once about logs: every fully closed log whose
+/// segments each refine an action induces, through its replay at the
+/// boundaries, a behavior of the specification. An implementation delivers
+/// the premises for every reachable log; the protocol delivers the two
+/// obligations of `LogProtocol`.
+pub proof fn theorem_log_refines<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Consts)
+    requires log_inv::<P>(log, c), fully_closed(log),
+    ensures is_behavior::<P>(trace_of(log), c),
+    decreases log.len(),
+{
+    reveal(refines);
+    lemma_boundaries_basic::<P>(log);
+    if log.len() == 0 {
+        assert(boundaries(log) =~= seq![0int]);
+        assert(log.take(0) =~= log);
+        P::lemma_init_ok(c);
+        assert(trace_of(log)[0] == P::init());
+    } else if !is_close(log.last()) {
+        // a mark on a closed prefix: the behavior is the prefix's
+        let dl = log.drop_last();
+        assert(log =~= dl.push(log.last()));
+        lemma_last_boundary_push::<P>(dl, log.last());
+        lemma_last_boundary_is_boundary::<P>(dl);
+        assert(fully_closed(dl));
+        assert(log.take(last_boundary(log)) =~= log);
+        lemma_refines_restrict::<P>(log, log.len() - 1, c);
+        assert(log.take(log.len() - 1) =~= dl);
+        assert(dl.take(last_boundary(dl)) =~= dl);
+        theorem_log_refines::<P>(dl, c);
+        assert(boundaries(log) == boundaries(dl));
+        lemma_boundaries_basic::<P>(dl);
+        assert(trace_of(log) =~= trace_of(dl)) by {
+            assert forall|x: int| 0 <= x < boundaries(dl).len() implies trace_of(log)[x] == trace_of(dl)[x] by {
+                let bx = boundaries(dl)[x];
+                assert(log.take(bx) =~= dl.take(bx));
+            }
+        }
+    } else {
+        let dl = log.drop_last();
+        let pb = last_boundary(dl);
+        lemma_last_boundary_is_boundary::<P>(dl);
+        let lp = log.take(pb);
+        let n = log.len() as int;
+        // the closed prefix before the final segment is itself fully closed and refining
+        assert(dl.take(pb) =~= lp);
+        lemma_last_boundary_take_closed::<P>(dl);
+        assert(fully_closed(lp));
+        assert(log.take(last_boundary(log)) =~= log);
+        assert(refines::<P>(log, c));
+        lemma_refines_restrict::<P>(log, pb, c);
+        assert(lp.take(last_boundary(lp)) =~= lp);
+        assert(log_inv::<P>(lp, c));
+        theorem_log_refines::<P>(lp, c);
+        // boundaries(log) == boundaries(lp) + [n]
+        lemma_no_close_after_last_boundary::<P>(dl);
+        assert forall|k: int| lp.len() <= k < dl.len() implies !is_close(#[trigger] dl[k]) by {}
+        lemma_boundaries_no_close_ext::<P>(lp, dl);
+        assert(boundaries(log) == boundaries(lp).push(n));
+        // the traces agree on the prefix, and the new last state is replay(log)
+        lemma_boundaries_basic::<P>(lp);
+        let tp = trace_of(lp);
+        let t = trace_of(log);
+        assert(t.len() == tp.len() + 1);
+        assert forall|x: int| 0 <= x < tp.len() implies t[x] == tp[x] by {
+            let bx = boundaries(lp)[x];
+            assert(boundaries(log)[x] == bx);
+            assert(0 <= bx <= lp.len());
+            assert(log.take(bx) =~= lp.take(bx));
+        }
+        lemma_replay_over_marks::<P>(lp, boundaries(lp).last(), pb);
+        assert(lp.take(pb) =~= lp);
+        assert(tp[tp.len() - 1] == replay::<P>(lp));
+        assert(boundaries(log)[t.len() - 1] == n);
+        assert(log.take(n) =~= log);
+        assert(t[t.len() - 1] == replay::<P>(log));
+        // the final segment is one step
+        assert(adjacent_boundaries(log, pb, n)) by {
+            assert(log =~= dl.push(log.last()));
+            lemma_is_boundary_push::<P>(dl, log.last(), pb);
+            assert forall|k: int| pb <= k < n - 1 implies !is_close(#[trigger] log[k]) by { assert(dl[k] == log[k]); }
+        }
+        assert(segment_refines(log, pb, n, c));
+        assert(replay::<P>(log.take(pb)) == replay::<P>(lp));
+        assert(replay::<P>(log.take(n)) == replay::<P>(log));
+        P::lemma_action_next(close_label(log[n - 1]), replay::<P>(lp), replay::<P>(log), c, sends_between::<P>(log, pb, n));
+        assert(P::next(replay::<P>(lp), replay::<P>(log), c));
+        // assemble the behavior
+        assert(t[0] == tp[0]);
+        assert(P::init_ok(t[0], c));
+        assert forall|i: int| 0 <= i < t.len() - 1 implies P::next(#[trigger] t[i], t[i + 1], c) by {
+            if i < tp.len() - 1 {
+                assert(t[i] == tp[i]);
+                assert(t[i + 1] == tp[i + 1]);
+                assert(P::next(tp[i], tp[i + 1], c));
+            } else {
+                assert(i == tp.len() - 1);
+                assert(t[i] == tp[tp.len() - 1]);
+                assert(t[i + 1] == replay::<P>(log));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------
+// Growth of a log: what the persistence certificates rely on
+// ---------------------------------------------------------------
+
+/// The log only grows: `post` extends `pre`.
+pub open spec fn log_grows<P: LogProtocol>(pre: Seq<Entry<P>>, post: Seq<Entry<P>>) -> bool {
+    &&& post.len() >= pre.len()
+    &&& post.take(pre.len() as int) == pre
+}
+
+pub proof fn lemma_log_grows_trans<P: LogProtocol>(a: Seq<Entry<P>>, b: Seq<Entry<P>>, c: Seq<Entry<P>>)
+    requires log_grows(a, b), log_grows(b, c),
+    ensures log_grows(a, c),
+{
+    assert(c.take(a.len() as int) =~= a) by {
+        assert forall|i: int| 0 <= i < a.len() implies #[trigger] c.take(a.len() as int)[i] == a[i] by {
+            assert(c.take(b.len() as int)[i] == b[i]);
+            assert(b.take(a.len() as int)[i] == a[i]);
+        }
+    }
+}
+
+pub proof fn lemma_log_grows_push<P: LogProtocol>(a: Seq<Entry<P>>, e: Entry<P>)
+    ensures log_grows(a, a.push(e)),
+{
+    assert(a.push(e).take(a.len() as int) =~= a);
+}
+
+pub proof fn lemma_log_grows_keeps<P: LogProtocol>(a: Seq<Entry<P>>, b: Seq<Entry<P>>, k: int)
+    requires log_grows(a, b), 0 <= k < a.len(),
+    ensures b[k] == a[k],
+{
+    assert(b.take(a.len() as int)[k] == a[k]);
+}
+
+pub proof fn lemma_log_grows_refl<P: LogProtocol>(a: Seq<Entry<P>>)
+    ensures log_grows(a, a),
+{
+    assert(a.take(a.len() as int) =~= a);
+}
+
+/// A push keeps every prefix (the automatic form).
+pub broadcast proof fn lemma_log_grows_push_auto<P: LogProtocol>(a: Seq<Entry<P>>, l: Seq<Entry<P>>, e: Entry<P>)
+    requires log_grows(a, l),
+    ensures #[trigger] log_grows(a, l.push(e)),
+{
+    lemma_log_grows_push::<P>(l, e);
+    lemma_log_grows_trans::<P>(a, l, l.push(e));
+}
+
+// ---------------------------------------------------------------
+// Openers and dangling openers
+// ---------------------------------------------------------------
+
+/// A group opener: a receipt or a spontaneous trigger.
+pub open spec fn is_opener<P: LogProtocol>(e: Entry<P>) -> bool {
+    e is Recv || e is Tick
+}
+
+/// A log ending in a dangling opener on top of `l0`: the shape a handler
+/// leaves when it opened a group for a message and then did nothing.
+pub open spec fn dangling_opener<P: LogProtocol>(log: Seq<Entry<P>>, l0: Seq<Entry<P>>) -> bool {
+    &&& log.len() == l0.len() + 1
+    &&& log == l0.push(log.last())
+    &&& is_opener(log.last())
+}
+
+/// A fully closed prefix ends at or below the end of the closed prefix: what
+/// an open group's rollback and a rewrite leave untouched.
+pub proof fn lemma_closed_prefix_le_last_boundary<P: LogProtocol>(f: Seq<Entry<P>>, l: Seq<Entry<P>>)
+    requires fully_closed(f), log_grows(f, l),
+    ensures f.len() <= last_boundary(l),
+{
+    lemma_last_boundary_is_boundary::<P>(f);
+    lemma_is_boundary_take::<P>(l, f.len() as int, f.len() as int);
+    lemma_boundary_le_last_boundary::<P>(l, f.len() as int);
+}
+
+/// Rolling a dangling opener back keeps a fully closed prefix.
+pub proof fn lemma_log_grows_drop_opener<P: LogProtocol>(f: Seq<Entry<P>>, l0: Seq<Entry<P>>, l: Seq<Entry<P>>)
+    requires fully_closed(f), log_grows(f, l), dangling_opener(l, l0),
+    ensures log_grows(f, l0),
+{
+    let op = l.last();
+    assert(l == l0.push(op));
+    lemma_last_boundary_push_non_close::<P>(l0, op);
+    lemma_closed_prefix_le_last_boundary::<P>(f, l);
+    lemma_last_boundary_is_boundary::<P>(l0);
+    lemma_take_push::<P>(l0, op, f.len() as int);
+    assert(l0.take(f.len() as int) == l.take(f.len() as int));
+}
+
+// ---------------------------------------------------------------
 // A toy instance, to see the generic encoding verify
 // ---------------------------------------------------------------
 
@@ -588,10 +926,14 @@ impl LogProtocol for Counter {
 
     open spec fn init() -> int { 0 }
     open spec fn apply(s: int, f: (), v: int) -> int { v }
-    /// The action `Inc(d)`: the state grows by `d`, and `d` is sent.
+    /// The action `Inc(d)`: the state grows by `d > 0`, and `d` is sent.
     open spec fn action_holds(label: int, s: int, s_: int, c: (), sent: Seq<int>) -> bool {
-        s_ == s + label && sent == seq![label]
+        label > 0 && s_ == s + label && sent == seq![label]
     }
+    open spec fn init_ok(s: int, c: ()) -> bool { s == 0 }
+    open spec fn next(s: int, s_: int, c: ()) -> bool { s_ > s }
+    proof fn lemma_init_ok(c: ()) {}
+    proof fn lemma_action_next(label: int, s: int, s_: int, c: (), sent: Seq<int>) {}
 }
 
 pub proof fn example_counter()
@@ -600,7 +942,7 @@ pub proof fn example_counter()
             .push(Entry::Tick).push(Entry::Set((), 3)).push(Entry::Send(1, 3)).push(Entry::Close(3))
             .push(Entry::Mark(1u64))
             .push(Entry::Tick).push(Entry::Set((), 5)).push(Entry::Send(1, 2)).push(Entry::Close(2));
-        log_inv::<Counter>(l, ()) && fully_closed(l) && replay::<Counter>(l) == 5
+        log_inv::<Counter>(l, ()) && fully_closed(l) && replay::<Counter>(l) == 5 && is_behavior::<Counter>(trace_of(l), ())
     }),
 {
     let l0 = Seq::<Entry<Counter>>::empty();
@@ -654,6 +996,7 @@ pub proof fn example_counter()
     lemma_log_inv_push_close::<Counter>(l8, 2, ());
     let l9 = l8.push(Entry::Close(2));
     lemma_replay_push_passive::<Counter>(l8, Entry::Close(2));
+    theorem_log_refines::<Counter>(l9, ());
 }
 
 } // verus!
