@@ -51,7 +51,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
 | A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
-| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1 and H4 done 2026-10-13 (the five cached spec fields read from the replay, −18% verify-time on the port modules; ghost-field lint); next L1, then the T prototype with H2 | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
+| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H4 and L1 done 2026-10-13 (the five cached spec fields read from the replay, −18% verify-time on the port modules; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6); next the T prototype with H2 | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -933,6 +933,14 @@ Targets:
 1. **Hide action legality behind the log.** Make `refines` opaque, and prove once the lemmas that the
    coupling and the theorems need. Expected effect: the spec definitions behind a protocol-level contract
    fall from 68 to a median of 6 (at most 10), and M1-full from 218 to about 153.
+
+   **Done 2026-10-13.** `refines` carries `#[verifier::opaque]`; the six library lemmas that reason about
+   segments reveal it (`lemma_empty_log_refines`, the two push lemmas, `lemma_refines_restrict`,
+   `theorem_log_refines`, the composition's `lemma_seg_facts`); no port proof does. Measured on the 125
+   protocol-level contracts after H1: the spec definitions visible behind a contract fall from 68 to a
+   median of 6 (at most 10), M1-visible from a median of 212 to 147; M1-full stays at 223 by
+   definition, since opacity changes what a statement exposes, not what it depends on. The log
+   definitions visible stay at 22 (from 25): they are L3's business.
 2. **Frames.** After H1, a function writes spec fields only through the log, so a frame covers `LogField`s
    and the port's exec components. Prototype two options on `reset`, `become_follower` and
    `handle_vote_request`, and pick by contract size, proof size and verification time:

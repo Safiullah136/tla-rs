@@ -422,6 +422,10 @@ pub open spec fn segment_refines(log: Seq<Entry>, i: int, j: int, c: LConstants)
 
 /// Every closed segment of the log is one atomic step. The base state is
 /// `init_state()` by construction, so no separate LInit conjunct is needed.
+/// [A14 L1] Opaque: an implementation's contracts name `log_inv`, and what
+/// it means is the business of the lemmas below (push, close, restrict, the
+/// entry theorem), never of a handler's proof. Revealed only here.
+#[verifier::opaque]
 pub open spec fn refines(log: Seq<Entry>, c: LConstants) -> bool {
     forall|i: int, j: int| #![auto] adjacent_boundaries(log, i, j) ==> segment_refines(log, i, j, c)
 }
@@ -841,6 +845,7 @@ pub proof fn lemma_empty_log_refines(c: LConstants)
         refines(Seq::<Entry>::empty(), c),
         log_inv(Seq::<Entry>::empty(), c),
 {
+    reveal(refines);
     assert forall|i: int, j: int| #![auto]
         adjacent_boundaries(Seq::<Entry>::empty(), i, j) implies
         segment_refines(Seq::<Entry>::empty(), i, j, c)
@@ -910,6 +915,7 @@ pub proof fn lemma_log_inv_push_non_close(log: Seq<Entry>, e: Entry, c: LConstan
         log_inv(log.push(e), c),
         last_boundary(log.push(e)) == last_boundary(log),
 {
+    reveal(refines);
     let pushed = log.push(e);
     assert(pushed.last() == e);
     assert(pushed.drop_last() =~= log);
@@ -937,6 +943,7 @@ pub proof fn lemma_log_inv_push_close(log: Seq<Entry>, label: ActionLabel, c: LC
         log_inv(log.push(Entry::Close(label)), c),
         last_boundary(log.push(Entry::Close(label))) == log.len() + 1,
 {
+    reveal(refines);
     let b = last_boundary(log);
     let e = Entry::Close(label);
     let pushed = log.push(e);
@@ -1465,6 +1472,7 @@ pub proof fn lemma_refines_restrict(log: Seq<Entry>, b: int, c: LConstants)
     ensures
         refines(log.take(b), c),
 {
+    reveal(refines);
     let lp = log.take(b);
     assert forall|i: int, j: int| #![auto]
         adjacent_boundaries(lp, i, j) implies segment_refines(lp, i, j, c)
@@ -1506,6 +1514,7 @@ pub proof fn theorem_log_refines(log: Seq<Entry>, c: LConstants)
         is_behavior(trace_of(log), c),
     decreases log.len(),
 {
+    reveal(refines);
     lemma_boundaries_basic(log);
     if log.len() == 0 {
         assert(boundaries(log) =~= seq![0int]);
