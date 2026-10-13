@@ -1829,28 +1829,8 @@ impl<T: Storage> Raft<T> {
         self.universe@
     }
 
-    // [A14 H1] The spec fields raft-rs does not keep, read from the replay: the
-    // log is the node's only history (roadmap.md §3 A14). Each was a ghost
-    // field updated beside its `Set` record, which `coupled` made equal to the
-    // replay's field.
-
-    /// V1: the spec's `votes_granted`, frozen outside Candidate.
-    pub open spec fn votes_g(&self) -> Set<int> { replay(self.log@).votes_granted }
-
-    /// V2: the spec's `match_index`, frozen outside Leader.
-    pub open spec fn match_g(&self) -> Map<u64, u64> { replay(self.log@).match_index }
-
-    /// V3: the spec's `next_index`.
-    pub open spec fn next_g(&self) -> Map<u64, u64> { replay(self.log@).next_index }
-
-    /// [A8] V4: the spec's `served_ctxs`: the read contexts answered at this
-    /// leader term (raft-rs forgets them).
-    pub open spec fn served_g(&self) -> Set<int> { replay(self.log@).served_ctxs }
-
-    /// [A9] V5: the spec's `conf_index`: the log index of the applied
-    /// configuration (0 until the first change is applied; raft-rs keeps
-    /// `pending_conf_index`, the leader's guard, not the applied one).
-    pub open spec fn conf_g(&self) -> int { replay(self.log@).conf_index }
+    // [A14 H1, T2] The spec fields raft-rs does not keep (`votes_g()` ... `conf_g()`) are
+    // read from the replay; their accessors are generated (`ghost_fields_gen.rs`).
 
     /// alpha: the node as the spec's per-server state. `has_voted` is
     /// `vote != INVALID_ID` (raft-rs encodes "no vote" as id 0, which the
@@ -2453,6 +2433,33 @@ impl<T: Storage> Raft<T> {
     /// witnessed in the ghost log (`outputs.rs`).
     pub open spec fn read_outs_ok(&self) -> bool {
         crate::ports::raftrs::outputs::read_outs_ok_of(self.r.read_states@, self.log@)
+    }
+
+    /// [A14 L3] The conjuncts of `inv_core` a function re-establishes without a
+    /// word about them, when it leaves the queue, the id, the constants and the
+    /// read outputs alone and only grows the log without a `Ready` mark: the
+    /// wire rule, the certificates, the read-output witnesses, the constants'
+    /// binding. A caller derives them after such a function instead of the
+    /// function promising them.
+    pub proof fn lemma_core_frame(pre: &Raft<T>, post: &Raft<T>)
+        requires
+            pre.wire_ok(), pre.certs_ok(), pre.read_outs_ok(), pre.c_bound(),
+            post.msgs == pre.msgs, post.r.id == pre.r.id, post.r.read_states == pre.r.read_states,
+            post.c == pre.c, post.universe == pre.universe,
+            log_grows(pre.log@, post.log@), crate::ports::raftrs::certs::marks_kept(pre.log@, post.log@),
+            log_wf(post.log@),
+        ensures post.wire_ok(), post.certs_ok(), post.read_outs_ok(), post.c_bound(),
+    {
+        assert forall|i: int| 0 <= i < post.msgs@.len() implies post.wire_msg_ok(#[trigger] post.msgs@[i]) by {
+            let m = post.msgs@[i];
+            assert(pre.wire_msg_ok(m));
+            if modeled_msg_type(m.msg_type) {
+                lemma_comps_recorded_prefix(pre.log@, post.log@, pre.universe(), m, msg_view_count(m));
+            }
+        }
+        crate::ports::raftrs::certs::lemma_certs_grow_kept(pre.c@, pre.universe(), pre.log@, post.log@);
+        assert(crate::ports::raftrs::outputs::openers_at_boundaries(post.log@)); // W1 of `log_wf`
+        crate::ports::raftrs::outputs::lemma_read_outs_grow(pre.r.read_states@, pre.log@, post.log@);
     }
 
     /// At a boundary the log as it stands is a certificate.

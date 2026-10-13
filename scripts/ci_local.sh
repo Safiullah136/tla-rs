@@ -58,6 +58,7 @@ job_test() {
 job_lint() {
     python3 scripts/port_diff2_lint.py &&
     python3 scripts/ghost_fields_lint.py &&
+    python3 scripts/ghost_log_gen.py src/protocol/Raft/ghost_log_schema.json --check &&
     (cd transpiler && cargo clippy --all-targets --all-features -- -D warnings)
 }
 

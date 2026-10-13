@@ -252,6 +252,31 @@ pub proof fn lemma_marks_kept_drop_opener(l0: Seq<GEntry>, l: Seq<GEntry>)
     lemma_last_ready_push(l0, l.last());
 }
 
+/// A `Ready` mark at `k` puts the last one at or past `k`.
+pub proof fn lemma_last_ready_ge(l: Seq<GEntry>, k: int)
+    requires 0 <= k < l.len(), is_ready_mark(l[k]),
+    ensures last_ready_pos(l) >= k,
+    decreases l.len(),
+{
+    if k < l.len() - 1 && !is_ready_mark(l.last()) {
+        lemma_last_ready_ge(l.drop_last(), k);
+        assert(l.drop_last()[k] == l[k]);
+    }
+}
+
+/// [A14 L3] Growth that keeps the last certificate adds no `Ready` mark, so it
+/// keeps the certificates: the frame a function that records no Ready gives.
+pub proof fn lemma_certs_grow_kept(c: LConstants, u: Set<u64>, l: Seq<GEntry>, l2: Seq<GEntry>)
+    requires certs_ok_of(c, u, l), log_grows(l, l2), marks_kept(l, l2),
+    ensures certs_ok_of(c, u, l2),
+{
+    lemma_last_ready_bounds(l);
+    assert forall|k: int| l.len() <= k < l2.len() implies !is_ready_mark(#[trigger] l2[k]) by {
+        if is_ready_mark(l2[k]) { lemma_last_ready_ge(l2, k); }
+    }
+    lemma_certs_grow(c, u, l, l2);
+}
+
 /// Any growth that adds no `Ready` mark keeps the certificates (an emission, the
 /// accept rewrite).
 pub proof fn lemma_certs_grow(c: LConstants, u: Set<u64>, l: Seq<GEntry>, l2: Seq<GEntry>)

@@ -27,40 +27,9 @@ verus! {
 // Log entries
 // ---------------------------------------------------------------
 
-/// Which protocol-state field a `Set` entry writes.
-pub enum LogField {
-    CurrentTerm,
-    Role,
-    HasVoted,
-    VotedFor,
-    RaftLog,
-    CommitIndex,
-    VotesGranted,
-    MatchIndex,
-    NextIndex,
-    /// [A8] the leader's read queue and retired contexts
-    PendingReads,
-    ServedCtxs,
-    /// [A9] the applied configuration and the index it came from
-    Config,
-    ConfIndex,
-    /// [A9-2] the outgoing half of a joint configuration
-    Outgoing,
-}
-
-/// The concrete new value carried by a `Set` entry. A `Set` records the
-/// field's complete new value, so `replay` is pure definition unfolding
-/// and never has to reconstruct a value from a delta.
-pub enum LogValue {
-    VInt(int),
-    VBool(bool),
-    VRole(LServerRole),
-    VLog(Seq<LLogEntry>),
-    VIntSet(Set<int>),
-    VU64Map(Map<u64, u64>),
-    /// [A8] a read queue
-    VReads(Seq<LReadReq>),
-}
+// [A14 T2] `LogField`, `LogValue`, `init_state` and `apply_set` are generated from
+// `ghost_log_schema.json` (`ghost_log_fields.rs`, scripts/ghost_log_gen.py).
+pub use crate::protocol::Raft::ghost_log_fields::{LogField, LogValue, init_state, apply_set};
 
 /// Names the atomic action a `Close` entry claims for its segment, carrying
 /// the action's parameters as the witness for the LNextAtomic disjunct.
@@ -230,49 +199,6 @@ impl crate::protocol::ghost_log_core::LogProtocol for RaftP {
 // ---------------------------------------------------------------
 // Replay
 // ---------------------------------------------------------------
-
-/// The unique initial state; satisfies LInit (lemma_init_state_satisfies_linit).
-pub open spec fn init_state() -> LState {
-    LState {
-        current_term: 0int,
-        role: LServerRole::Follower,
-        has_voted: false,
-        voted_for: 0int,
-        log: Seq::<LLogEntry>::empty(),
-        commit_index: 0int,
-        votes_granted: Set::<int>::empty(),
-        match_index: Map::<u64, u64>::empty(),
-        next_index: Map::<u64, u64>::empty(),
-        pending_reads: Seq::<LReadReq>::empty(),
-        served_ctxs: Set::<int>::empty(),
-        config: Set::<int>::empty(),
-        outgoing: Set::<int>::empty(),
-        conf_index: 0int,
-    }
-}
-
-/// Apply one `Set` to the abstract state. A type-mismatched (field, value)
-/// pair is a no-op; well-formedness (contract ①) will rule those out, and
-/// treating them as stutter keeps replay total.
-pub open spec fn apply_set(s: LState, f: LogField, v: LogValue) -> LState {
-    match (f, v) {
-        (LogField::CurrentTerm, LogValue::VInt(t)) => LState { current_term: t, ..s },
-        (LogField::Role, LogValue::VRole(r)) => LState { role: r, ..s },
-        (LogField::HasVoted, LogValue::VBool(b)) => LState { has_voted: b, ..s },
-        (LogField::VotedFor, LogValue::VInt(id)) => LState { voted_for: id, ..s },
-        (LogField::RaftLog, LogValue::VLog(entries)) => LState { log: entries, ..s },
-        (LogField::CommitIndex, LogValue::VInt(ci)) => LState { commit_index: ci, ..s },
-        (LogField::VotesGranted, LogValue::VIntSet(vs)) => LState { votes_granted: vs, ..s },
-        (LogField::MatchIndex, LogValue::VU64Map(m)) => LState { match_index: m, ..s },
-        (LogField::NextIndex, LogValue::VU64Map(m)) => LState { next_index: m, ..s },
-        (LogField::PendingReads, LogValue::VReads(r)) => LState { pending_reads: r, ..s },
-        (LogField::ServedCtxs, LogValue::VIntSet(cs)) => LState { served_ctxs: cs, ..s },
-        (LogField::Config, LogValue::VIntSet(cfg)) => LState { config: cfg, ..s },
-        (LogField::ConfIndex, LogValue::VInt(i)) => LState { conf_index: i, ..s },
-        (LogField::Outgoing, LogValue::VIntSet(o)) => LState { outgoing: o, ..s },
-        _ => s,
-    }
-}
 
 /// Fold the log into the abstract state. Only `Set` entries change state.
 /// [A14 T1] The core's `replay` at Raft.

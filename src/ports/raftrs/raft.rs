@@ -2190,10 +2190,20 @@ impl<T: Storage> Raft<T> {
     // the V1 shadow). The progress reset is unmarked bookkeeping; its effect
     // on the V2 view (every follower at 0) is what `become_leader` reads.
     #[verifier::rlimit(240)] // [A8] the read reset; [A9] the configuration view reads the voters' ranks; the CommitInfo views (2026-09-24) // [A13] the read-output push lemma's case split per ghost push (from 60) // [A13] a near miss perturbed by the larger label_compatible (W2); reset closes nothing itself (from 120)
+    // [A14 L3] The contract names the conjuncts the function touches: the exec
+    // well-formedness, the gate, the coupling and the log's own invariants. The
+    // wire rule, the certificates, the read-output witnesses and the constants'
+    // binding it leaves alone; a caller derives them with `lemma_core_frame`.
     pub fn reset(&mut self, term: u64)
-        requires old(self).inv_core(), term < u64::MAX,
+        requires
+            old(self).wf(), old(self).gate_base(), old(self).coupled(), old(self).c_bound(),
+            log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@), routed(old(self).log@),
+            term < u64::MAX,
         ensures
-self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */,             self.inv_core(),
+            self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */,
+            self.wf(), self.gate_base(), self.coupled(),
+            log_inv(self.log@, self.c@), log_wf(self.log@), routed(self.log@),
+            crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@),
             Self::seg_frame(old(self), self),
             self.r.term == term,
             self.r.vote == (if old(self).r.term != term { INVALID_ID } else { old(self).r.vote }),
@@ -2312,7 +2322,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost g0 = *self;
         proof {
             assert(g0.gate_base());
-            assert(g0.wire_ok());
             assert(g0.c_bound());
         }
         let ids = crate::ports::raftrs::shims::keys_of(&self.prs.progress);
@@ -2396,10 +2405,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 let j = choose|j: int| 0 <= j < ids@.len() && ids@[j] == id;
             }
             assert(self.state_view() == replay(self.log@));
-            assert(self.wire_ok()) by {
-                assert(self.msgs == g0.msgs); assert(self.log == g0.log); assert(self.r.id == g0.r.id);
-            }
-            assert(self.c_bound());
             assert(self.r.id != 0 && self.r.raft_log.spec_last_index() >= 0);
             assert(self.r.pending_request_snapshot == INVALID_INDEX);
             assert(!self.r.batch_append);
@@ -2407,7 +2412,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             crate::ports::raftrs::coupling::lemma_conf_shape_carry(&g0.prs, &self.prs);
             assert(self.prs.votes@.dom().subset_of(self.universe()));
             assert(self.gate_base());
-            assert(self.inv_core());
         }
     }
 
@@ -2741,7 +2745,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         let pending_request_snapshot = self.pending_request_snapshot;
+        let ghost pre_reset = *self;
         self.reset(term);
+        proof { Raft::<T>::lemma_core_frame(&pre_reset, self); } // [A14 L3]
         self.r.leader_id = leader_id;
         let from_role = self.state;
         // [A7] the role is recorded only when its view changes (a pre-candidate reads as a Follower)
@@ -2822,7 +2828,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             "invalid transition [leader -> candidate]"
         ); // [0b-0] `requires old(self).r.state != Leader`
         let term = self.term + 1;
+        let ghost pre_reset = *self;
         self.reset(term);
+        proof { Raft::<T>::lemma_core_frame(&pre_reset, self); } // [A14 L3]
         let id = self.id;
         self.r.vote = id;
         self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(true)));
@@ -2928,7 +2936,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost s0 = replay(self.log@);
         proof { assert(election_quorum_ok(s0)); }
         let term = self.term;
+        let ghost pre_reset = *self;
         self.reset(term);
+        proof { Raft::<T>::lemma_core_frame(&pre_reset, self); } // [A14 L3]
         self.r.leader_id = self.id;
         self.r.state = StateRole::Leader;
         self.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Leader)));

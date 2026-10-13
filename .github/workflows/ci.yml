@@ -68,6 +68,8 @@ jobs:
         run: python3 scripts/port_diff2_lint.py
       - name: ghost-field lint (the log is the node's only history, A14 H)
         run: python3 scripts/ghost_fields_lint.py
+      - name: generated ghost-log fields are current (A14 T2)
+        run: python3 scripts/ghost_log_gen.py src/protocol/Raft/ghost_log_schema.json --check
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

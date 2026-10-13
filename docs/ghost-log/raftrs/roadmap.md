@@ -977,6 +977,15 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
 3. **Generate from a field schema** (`LogField` and the message kinds): the per-field writers and accessors,
    the skeleton of the views, and the boilerplate contract clauses. Verus checks the generated code like any
    other code.
+
+   **Step 2026-10-13.** `scripts/ghost_log_gen.py` reads `src/protocol/Raft/ghost_log_schema.json` (the
+   fourteen fields of `LState`: name, type, `LogValue` variant, initial value, and the accessor name for
+   the five raft-rs does not keep) and writes two files, checked in and checked for drift in the lint job:
+   `protocol/Raft/ghost_log_fields.rs` (`LogField`, `LogValue`, `init_state`, `apply_set`; 94 lines, which
+   the Raft log module re-exports) and `ports/raftrs/ghost_fields_gen.rs` (the five accessors and a typed
+   writer per field, `set_<field>`, each `ghost_set` at that field with the field's effect in its ensures;
+   299 lines). The hand-written copies are gone. The 46 recording sites in the port still call the generic
+   `ghost_set`; moving them to the typed writers is optional and changes no proof.
 4. **Protocol reasoning in the spec's own vocabulary.** Move the reasoning that does not depend on
    raft-rs's data structures into lemmas over the spec's terms. Examples:
    - a quorum of matched indices is `quorum_ok`;
@@ -1021,6 +1030,23 @@ Targets:
    port function reveals `inv` or `refines`.
 
 Target: over the inner functions, the median M1-full is at most 40.
+
+**Spike 2026-10-13 (L2, L3 on `reset`).** The frames question answers itself: the port's contracts
+already frame with Verus's struct update (`self.r == RaftCore { the fields written, ..old(self).r }`,
+`replay(self.log@) == LState { the fields written, ..replay(old(self).log@) }`), which is the generic
+form; no `unchanged_except` is needed. What makes a contract wide is the invariant bundle it names:
+`inv_core` reaches 172 definitions from `reset`. The L3 form on `reset`: the contract names the
+conjuncts it touches (`wf`, `gate_base`, `coupled`, the log's three), and a caller derives the four it
+leaves alone (the wire rule, the certificates, the read-output witnesses, the constants' binding) with
+one lemma, `lemma_core_frame`, stated once for every function that leaves the queue, the id, the
+constants and the read outputs alone and grows the log without a `Ready` mark. `reset`'s M1-full falls
+from 172 to 148; its three callers are unchanged (one proof line each). The rest of the 148 is
+`gate_base` (61 clauses) and `coupled` (every view), which `reset` does touch. Reaching the target of 40
+would need the bundles split into footprint-sized pieces (the gate's clauses about the progress table
+apart from those about the log), so that a function names the pieces it touches; the median would then
+land near 100, not 40, since the handlers touch most pieces. The honest reading: the method removes the
+bundle from the statement of a function mechanically, at one lemma per framed conjunct and one line per
+caller, and the remaining width is what the function does.
 
 **Order and decision points.**
 
