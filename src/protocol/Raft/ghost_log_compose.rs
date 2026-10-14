@@ -511,7 +511,7 @@ pub proof fn lemma_seg_facts(log: Seq<Entry>, n: int, cfg0: Set<int>, i: int, k:
         forall|t: int| seg_lo(log, k) <= t < seg_hi(log, k) - 1 && (#[trigger] log[t]) is Send ==>
             dst_ok(seg_label(log, k), seg_trig(log, k), log[t]->Send_0),
 {
-    reveal(crate::protocol::ghost_log_core::refines);
+    reveal(crate::protocol::ghost_log_core::refines_from); // [A14 T1] `refines` is the wrapper at `P::init()`
     lemma_boundaries_basic(log);
     lemma_boundaries_adjacent(log, k);
     let lo = seg_lo(log, k);

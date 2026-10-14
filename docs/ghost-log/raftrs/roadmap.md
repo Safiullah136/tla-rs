@@ -1096,6 +1096,27 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    (`wf` of the state, kept by every step) is part of what a protocol proves once, which the entry
    core leaves to `I(H)`.
 
+   **The initial state as a parameter (same day).** The first finding above is now in the core:
+   `replay` is `replay_from(P::init(), log)`, and the refinement theory is stated from any initial state
+   (`segment_refines_from`, `refines_from` (the opaque one), `log_inv_from`, `trace_of_from`,
+   `theorem_log_refines_from` with `P::init_ok(s0, c)` as its first premise, and the push, restrict and
+   marks lemmas), with the old names kept as the wrappers at `P::init()`; `ghost_log_local` likewise
+   (`seg_state_from`, the four push lemmas and the four segment lemmas). Nothing above the library
+   changed: the wrappers are definitional, and the one `reveal(refines)` in Raft's composition reveals
+   `refines_from`. A protocol whose runs start from a run-specific state (a node's id, a lookup's
+   target) instantiates the `_from` forms with that state.
+
+   **Kademlia's node-level log** (`protocol/Kademlia/ghost_log.rs`, 438 lines) was looked at as the
+   next instance and left as it is. It is an entry stream like Raft's, but with three differences the
+   core does not absorb cheaply: its opener carries a payload (the clock reading and the packet
+   consumed, `Open { now, recv }`), which the core would put into the label and bind by
+   `label_compatible`; its alternation is structural (an `Open` exactly where the previous record is a
+   `Close`), where the core's W1 constrains openers only and lets the close's label do the rest; and its
+   sends are a set. Its two consumers (`compose.rs`, `node_inv.rs`) match on its own `Entry` in some
+   forty places, so making it the core's `Entry<P>` would rewrite them; a translation lemma (its
+   `log_inv` implies the core's `log_inv_from` of the translated log) would show the instance without
+   touching them, at about 150 lines, and is the way to do it if that log is ever reworked.
+
    Net: −390 lines in the port's glue (+257 −647), +1,013 generic lines in the core. Measured with
    `scripts/locality/`: the glue's bookkeeping lemmas are 690 lines against 1,040 (the rest of the
    split as before: ghost operations 520, views 265 + view algebra 682, action lemmas 384, protocol
