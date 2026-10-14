@@ -52,6 +52,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
 | A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
 | A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H4, L1, the T prototype with its bridge, and H2 done 2026-10-13 (the five cached spec fields read from the replay; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6; `ghost_log_core.rs` with Raft as its instance; certificates as `Ready`/`Persisted` marks of the log, `durable`/`pending` gone); next H3, then L2–L3 with T2–T3 | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
+| A15 | raft-rs as an instance of the contract framework (`../theory/contract-framework.md`): one core for the framework's `Model`/`Segment`/`Close`/`LogInv` and A14's `LogProtocol`, with Raft and the toy service as its two instances; the port's proof unchanged | **Planned 2026-10-14, not started** | Audit in §3 A15: what maps directly, what the framework lacks (marks, composition), what Raft lacks (`Valid`, `Exchange`, `Tau`) |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -781,7 +782,7 @@ has no trusted contract left but the storage, the codec and the small wrappers o
 is the sense in which "the proof chain inside the gate is closed" can be said again, with §7.6 as its list
 of what is still assumed.
 
-### A14: a templated, local proof over one history (planned 2026-10-12, revised 2026-10-13; nothing started)
+### A14: a templated, local proof over one history (planned 2026-10-12, revised 2026-10-13; in progress)
 
 **Goals.** One principle, and two aims built on it.
 
@@ -1096,6 +1097,69 @@ Its history is the log and nothing else, and everything else is proved once. Tha
 
 **Effort.** About 7–9 weeks: H adds about a week to the 6–8 weeks of T and L. H1, the T prototype and L1 are
 the decision points.
+
+### A15: raft-rs as an instance of the contract framework (planned 2026-10-14; nothing started)
+
+**Goal.** `../theory/contract-framework.md` states the method as two obligations with named contracts
+(`Couple`; `Exchange`/`Segment`/`Close` with `LogInv`), and `experiments/ghost-log/contract-example`
+implements them generically in Verus for a toy append service (76 items, five negative controls). A14's
+`ghost_log_core.rs` implements the same obligations for Raft under other names. A15 makes them one
+library, with Raft and the toy as its two instances, and shows the raft-rs proof is an instance without
+changing it. This is what `../theory/storyline.md` §4 and §6 need: the contracts an implementation proves
+against are the same for the toy and for raft-rs.
+
+**Audit (2026-10-14): the framework against the raft-rs proof.**
+
+| Framework | raft-rs today | Fit |
+|---|---|---|
+| `E` with a `Close` record; `boundaries(H)` derived from the records | `Entry` with `Close(label)` and `Mark`; `boundaries`, `last_boundary` (mark-transparent) | Direct |
+| `Replay`, `S`, `MatchesSpec(H, s) = Replay(s0, H) == s` | `replay`, `LState`, `coupled: replay(log) == state_view` | Direct |
+| `Segment<L>`: `L::pre`, `L::prove`, `Act(a)` | `ActionLabel`; `close_seg`'s requires is `pre`, `action_holds` plus `lemma_action_refines_atomic` is `prove` | Direct, one label type per action |
+| `Close` with one segment and an empty plan | `close_seg` plus `lemma_log_inv_push_close` | Direct |
+| `LogInv(H)`: a legal action sequence per closed interval | `log_inv`: one action per interval | Raft is the special case; the composition indexes one action per segment |
+| The composition theorem of §5.2 | `theorem_log_refines`, generic since 2026-10-13 (`init_ok`, `next`, two obligations) | Direct |
+| The boundary contracts of §5.3, several nodes | `ghost_log_compose`, `compose_bridge`, host contracts such as B45 | raft-rs has what the framework leaves open |
+| `Couple(c, H)`, the implementation's | `inv_mid` minus the log predicates: `wf`, `gate`, `c_bound`, `coupled`, `role_inv`, `wire_ok`, `promotable_ok` | Direct |
+| `Valid(s0, H)` from a per-effect `enabled(x, e)` | Nothing: the local conditions are about the log's shape, not the replayed state (`wf`: a Close's label fits its group's trigger; `routed`: a segment's sends go to the trigger's source) | Raft's `enabled` is `true`; the conditions live in `I(H)`, which the framework allows |
+| `I(H)`, the auxiliary history predicate | `wf`, `routed`, `certs_ok_of`, `read_outs_ok_of` | Direct |
+| `Exchange`, `Reorder`, `Tau` | None. A multi-entry append is several Close records (`append_groups`); no verified proof swaps | Framework capabilities Raft does not use |
+| Marks (`Ready`, `Persisted`), certificates as positions, the restart | None in the framework; the toy closes `Compact`, `Install`, `Stage`, `Crash`, `Load`, `Restore` as `Tau` segments | The framework lacks the host-boundary record kind; with marks, those toy events need no segment at all |
+| `observe(s)`, `Obs(F) = obsS(s)` | None explicit: outputs are sends and read outputs, carried by composition | Trivial once `replay == s`; optional in the core |
+
+Two readings of the framework's own batching example exist (`contract-framework.md` §6.2); raft-rs and the
+group-commit experiment take the one without exchange, where each record closes its own segment.
+
+**Steps.**
+
+1. **One core.** Merge into `ghost_log_core.rs` what the example's `framework.rs` has and the core lacks:
+   a protocol-supplied `enabled(s, e)` with `valid(s0, log)` (Raft: `true`); `Label { Act, Tau }` so that
+   a Close may claim a stutter; the swap plan module (`swappable`, `reorder`, `typed_swap`,
+   `reorder_correct`) as an optional module over `Entry<P>`; `close_with_path` for a Close that claims
+   several actions, derived from the one-action Close by pushing one Close record per action. Keep the
+   fixed entry shape (`Recv`, `Tick`, `Set`, `Send`, `Close`, `Mark`): every event of the toy maps onto it
+   (`Persist` is a `Set`, the sends are `Send`s, `Receive` is a `Recv`, the storage and crash events are
+   marks). Name the pieces as the framework does where the names differ (`Couple`, `Segment`, `Close`,
+   `LogInv`, `I`), with the old names kept as aliases until the docs follow.
+2. **The toy on the core.** Re-express `contract-example` as an instance of the merged core: the `Model`
+   impl becomes a `LogProtocol` impl, the host events become marks (no `Tau` segment, no Close), the two
+   batching readings both verified (the exchange one through the swap module). The five negative controls
+   stay. This is the proof that one core serves both.
+3. **raft-rs as the instance.** Nothing in the port changes; `RaftP` gains `enabled = true`. Prove the two
+   bookkeeping facts the framework states and the core did not: `log_inv` is `LogInv` with one action per
+   interval, and `close_seg` discharges `Close`. Record the mapping table above in `coupling.md`.
+4. **Docs.** `contract-framework.md` §8 points at the core instead of the example's own framework; the
+   framework gains the mark record kind and says which conditions live in `I(H)` for Raft;
+   `storyline.md` §4 names the contracts by the framework's names.
+
+**What this does not do.** It does not move the port's 2,500 lines of code reasoning (the action guards
+are `Segment::pre`/`prove` either way), does not change `ghost_log_compose`, and does not adopt the
+multi-action `LogInv` in raft-rs (the composition would have to iterate inside an interval for no gain).
+
+**Acceptance.** The gate is green; the port's diff-2 is unchanged; whole-crate verification time within 10%
+of the baseline; the toy verifies on the core with its negative controls; `coupling.md` carries the mapping.
+
+**Effort.** About a week: 2–3 days for the core merge, 1–2 days for the toy, a day for the bookkeeping
+lemmas and the docs.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
