@@ -1,0 +1,24 @@
+# Fix KAD-16 (KG29), branch libp2p-kad-fixes, 2026-10-08 (on top of KAD-10, -06, -08, -03, -05)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list), KG29's half of transport::axiom_response_gate deleted
+verification results:: 748 verified, 0 errors (partial verification with `--verify-*`)
+automatically chosen triggers: none
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test behaviour::test::providers_are_not_lookup_candidates ... ok   (and 5 of 5 repeated runs)
+test result: ok. 79 passed; 0 failed (lib: upstream's 73 + the regression tests of KAD-10, -06, -08, -03, -05, -16)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test behaviour::test::providers_are_not_lookup_candidates ... FAILED
+panicked at protocols/kad/src/behaviour/test.rs:1826:5: P, a provider and no closer peer, is not a lookup candidate
+## the finding's witness (k3_witnesses/run.sh, kad16), upstream vs the fork of the fixed port
+upstream: KAD16 y_returns_provider_p=true: p_not_among_closer_peers=true p_sent_get_providers=true
+fork:     KAD16 y_returns_provider_p=true: p_not_among_closer_peers=true p_sent_get_providers=false
+(the other k3 witness lines are equal on both: KAD14 (held for the user) and KAD15 (not fixed yet))
+## the first cut's witnesses: the same lines differ as after KAD-05 (7, 15, 17, 23, 28, 32); none is KAD-16's
+## lifecycle differential, fixed port (KAD-10, -06, -08, -03, -05, -16) vs original (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-05: the lifecycle traces drive the iterators, not the behaviour's reply arms)

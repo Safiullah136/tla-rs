@@ -1,0 +1,20 @@
+# failure-log #11 (K3-3, 2026-10-06): kbucket.rs, ClosestBucketsIter::next, split by arm ([split]); [split'] repeats the
+# ZoomIn-exhausted arm's two assertions under the hypothesis that the zoom-in stopped above bucket 0 (they close: not reported).
+# Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::kbucket
+#   --verify-function ClosestBucketsIter::next --triggers-mode selective --multiple-errors 10
+# (unrelated warnings from other ports removed)
+error: assertion failed
+   --> src/ports/kad/kbucket.rs:795:63
+    |
+795 | ...   proof { if old(self).sched_inv() { assert(self.sched_inv()); assert(!old(self).yielded().contains(0nat)); } } // [split]
+    |                                                 ^^^^^^^^^^^^^^^^ assertion failed
+
+error: assertion failed
+   --> src/ports/kad/kbucket.rs:795:89
+    |
+795 | ...   proof { if old(self).sched_inv() { assert(self.sched_inv()); assert(!old(self).yielded().contains(0nat)); } } // [split]
+    |                                                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 148 warnings emitted
+

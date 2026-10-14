@@ -1,0 +1,28 @@
+# failure-log #19 (K3-6, 2026-10-06): get_providers' local hit (the code reports the providers it stores for the key,
+# FoundProviders, before any request). The probe below VERIFIES: no step of the spec (as of ee1a0320 plus #18's
+# ReportLocal) adds a Providers output without consuming a response, so the local hit has no spec step.
+# Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour
+#   --verify-function probe_no_local_providers --triggers-mode selective --multiple-errors 20 (unrelated warnings removed)
+#   | /// [K3-6, failure-log #19 probe] No spec step reports providers without a response: a local hit has no step.
+#   | pub(crate) proof fn probe_no_local_providers(c: spec::Config, now: nat, s: snode::Node, q: spec::QueryId, from: spec::PeerId,
+#   |     seq: nat, ps: Set<spec::PeerId>, step: snode::Step)
+#   |     ensures !snode::node_step(c, now, s, snode::Node { outputs: s.outputs.push(spec::Output::Providers { query: q, from, seq, providers: ps }), ..s },
+#   |         None, Set::<spec::Packet>::empty(), step),
+#   | {
+#   |     let o = spec::Output::Providers { query: q, from, seq, providers: ps };
+#   |     let s2 = snode::Node { outputs: s.outputs.push(o), ..s };
+#   |     assert(s2.outputs.len() == s.outputs.len() + 1 && s2.outputs.last() == o);
+#   |     if snode::node_step(c, now, s, s2, None, Set::<spec::Packet>::empty(), step) {
+#   |         match step {
+#   |             snode::Step::ReportPut { query, success } => { assert(s2.outputs.last() != o); },
+#   |             snode::Step::StartProviding { .. } => { assert(s2.outputs.last() != o); },
+#   |             snode::Step::RejectProviding { .. } => { assert(s2.outputs.last() != o); },
+#   |             snode::Step::ReportClosest { .. } => { assert(s2.outputs.last() != o); },
+#   |             snode::Step::ReportLocal { .. } => { assert(s2.outputs.last() != o); },
+#   |             _ => { assert(s2.outputs != s.outputs); },
+#   |         }
+#   |     }
+#   | }
+#   | 
+#   | /// [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof.
+verification results:: 1 verified, 0 errors (partial verification with `--verify-*`)

@@ -188,6 +188,31 @@ ported into `src/ports/raftrs/` with 98% of its lines kept verbatim (A1).
   `raftrs/port-audit.md`. The coupling and the boundary conditions: `raftrs/coupling.md`. The spec and the
   safety proof: `spec/raft-spec.md`.
 
+### 4.3 rust-libp2p Kademlia
+
+The third mature-system study is the Kademlia DHT of rust-libp2p (`libp2p-kad` 0.49.0, commit
+`4c083786`): a routing table, iterative lookups and a record and provider store, driven by timers and by
+replies from untrusted peers.
+
+- **First cut (Shuai, 2026-10-04/05).** Standalone ports of the lookup iterators, query phases, response
+  handling, routing table, record and provider store and maintenance jobs, each verified against its own
+  model, plus conditional composition theorems: 456 items, no `assume`. The ports are of a corrected fork,
+  and the models follow the code's structure (`libp2p/first-cut.md`).
+- **Findings.** Ten defects, KAD-01 to KAD-10, each with a witness on the unmodified crate; all ten still
+  reproduce on upstream `master` and on the crates.io release as of 2026-10-05 (`libp2p/findings.md`).
+  KAD-11 (a zero or overflowing job interval panics the node), KAD-12 (an overflowing bucket pending timeout
+  panics the node when a peer arrives) and KAD-13 (an overflowing record or provider TTL lets any peer panic the
+  node with an ordinary request) came out of K2 obligations of the unmodified port; KAD-11's zero case was
+  already noted downstream.
+- **The abstract spec (K line).** A Kademlia node spec written from the paper and the libp2p
+  specification, proved first and committed before a port of the unmodified code, so that the findings
+  appear as failed obligations of the original code (`libp2p/roadmap.md`). It is verified
+  (`libp2p/spec.md`, `src/protocol/Kademlia/`): records, providers, requests and queries, the routing
+  table and lookups, with theorems on record lifetime, response binding, the PUT quorum, provider intent,
+  the routing table, lookup results and, under navigability, exact global results. The unmodified upstream
+  code is ported into the crate (K1, `libp2p/port-audit.md`, 98.1% verbatim); next are its exec obligations
+  and the coupling, with a blind review of the spec alongside.
+
 Further case-study candidates, and the reasons for choosing them, are in `case-studies/selection.md`.
 
 ## 5. Docs map
@@ -213,6 +238,14 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | | [raftrs/audit-2026-09-30.md](raftrs/audit-2026-09-30.md) | Audit of proof contracts, feature coverage, host outputs and crash certificates, with runtime and mutation witnesses (in Chinese) | For the limits of the current proof claims |
 | `timely/` | [timely/roadmap.md](timely/roadmap.md) | The Timely line (started 2026-10-01): claims, the spec ↔ code correspondence for `timely/src/progress/`, the gate and boundary rows G1–G8, the D0–D8 schedule, phase-1 deliverables and stop condition | Before working on the Timely case study |
 | | [timely/port-audit.md](timely/port-audit.md) | The Timely port ledger: discipline, transformations T1–T14 with the pre-port probe, what is ported and what is a shim, the diff-1 ledger, compile status, the harness with the differential test and the benchmark baseline (T10 attributed) | To look up what the port changed and what it costs |
+| `libp2p/` | [libp2p/roadmap.md](libp2p/roadmap.md) | The libp2p-kad line (2026-10-05): claims, what the first cut established and why the spec is redone, the abstract Kademlia node spec with its sources and theorems, the finding-to-clause table, the boundary rows KG1–KG9, the evidence protocol for detection, the K0–K8 schedule | Before working on the libp2p case study |
+| | [libp2p/spec.md](libp2p/spec.md) | The abstract Kademlia node spec as built (K0, 2026-10-05): files, every action as built with its source, the theorems with their Verus names and premises, the model-checkability review by inspection | Before reading `src/protocol/Kademlia/` |
+| | [libp2p/coupling.md](libp2p/coupling.md) | The K3 design (2026-10-06): the ghost log, the state and message views, the request identity as a ghost field, the sites of each action, what each known finding should violate, the work order K3-1 to K3-9 and the open questions | Before any K3 work |
+| | [libp2p/failure-log.md](libp2p/failure-log.md) | The K3 failure log: every failed obligation as it fails, classified (spec too strict / code violates / proof incomplete) | For the detection record (K6) |
+| | [libp2p/port-audit.md](libp2p/port-audit.md) | The K1 port ledger (2026-10-05): discipline, transformations with the pre-port probe, the file disposition and the shims (faithful vs. signature-level), the seed counts and the seven let-chain edits, the compile status and verbatim share, the K5 fidelity plan | To look up what the port changed |
+| | [libp2p/findings.md](libp2p/findings.md) | KAD-01 to KAD-13 with witnesses, their replay on the newest upstream, their weight, and what the current proof shows about how they were found | For outside readers and the bug evaluation |
+| | [libp2p/first-cut.md](libp2p/first-cut.md) | Shuai's first proof on a corrected fork (2026-10-04): local contracts, the correction changelog, conditional composition, the fidelity gate | To look up what the first cut proved |
+| | [libp2p/survey.md](libp2p/survey.md) | The selection survey (2026-10-04): measurements, criteria, candidate safety properties R1–R4 / L1–L3 / P1–P3, the bug history | For the case for choosing libp2p-kad |
 | `case-studies/` | `case-studies/selection.md` | Case-study selection: the fixed criteria, how they are applied, every candidate with its evidence, the recommendation and the pilot plan (2026-09-30; merges rounds 3–4 and the independent survey) | Before choosing a case study |
 | | `case-studies/slate.md` | The 2026-09-09 slate and the reasons behind it (history) | |
 | | `case-studies/spec-sourcing.md` | Where the spec comes from: route A (prove it ourselves) vs route B (plug in the authors' model-checked TLA+) | |
@@ -270,3 +303,6 @@ third batch of A2 records (the ReadIndex entry precondition takes its name from 
 | D0–D8 | The phases of the Timely line (spec and proof, port, exec obligations, coupling, composition, fidelity, capability discipline, nested scopes, evaluation); separate from the A line | `timely/roadmap.md` §1, §4 |
 | G1–G8 | Boundary rows of the Timely port (G1 no zero-summary cycle, G2 FIFO transport, G3 `results_in` overflow, G4 timestamp trait laws, G5 the operator contract, G6–G7 scope, G8 scheduling); separate from B1–B49 | `timely/roadmap.md` §3.2 |
 | T10–T14 | Transformation categories the Timely port adds to T1–T9 (`SmallVec`, columnar tables, the worklist heap, the `Rc<RefCell>` child interface, peekable iteration) | `timely/roadmap.md` §4 D1 |
+| K0–K8 | The phases of the libp2p-kad line (abstract spec and proof, port of the unmodified code, exec obligations, coupling, composition, fidelity, the detection record, widening, evaluation); separate from the A and D lines | `libp2p/roadmap.md` §1, §7 |
+| KG1–KG9 | Boundary rows of the libp2p-kad port (KG1 hash injectivity, KG2 the stream transport contract, KG3 the clock, KG4 application choices, KG5 other record stores, KG6 scheduling, KG7 the codec, KG8 resource limits, KG9 the timely-delivery premise); separate from B and G | `libp2p/roadmap.md` §5 |
+| KAD-01–KAD-13 | Findings in rust-libp2p's Kademlia crate | `libp2p/findings.md` |

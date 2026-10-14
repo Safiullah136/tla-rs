@@ -1,0 +1,67 @@
+# failure-log #22 and #23 (K3-6d, 2026-10-07): behaviour.rs lemma_request_ok, the guard of SendRequest for the request
+# Behaviour::poll hands out (QueryPool::poll -> NotifyHandler / Dial) and its wire content (KG20: record_to_proto encodes
+# the record at a reading t_enc no earlier than the poll's t). Asserted conjunct by conjunct: the lookup requests, a
+# publication's target (among the closest / a chosen destination), the content (key, value, publisher, origin) and the
+# lifetime bound d <= (e - t) + granularity (lemma_proto_ttl_le) verify. Two fail: line 753, the record is live when
+# it is sent (#22); line 754, a record with a deadline is sent with a lifetime (#23, KAD-05: under one second left,
+# whole seconds round to 0, which the wire reads as 'does not expire').
+# Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour --verify-function lemma_request_ok
+#   --triggers-mode selective --multiple-errors 20 (unrelated warnings removed)
+#   | pub(crate) proof fn lemma_request_ok(c: spec::Config, t: nat, s1: snode::Node, m: spec::QueryId, peer: PeerId, qv: Query,
+#   |     mq: spec::Query, qid: QueryId, ev: HandlerIn, t_enc: nat, ttl: Option<nat>, pq0: Query)
+#   |     requires
+#   |         s1.queries.contains_key(m), s1.queries[m].kind == mq.kind, s1.queries[m].active == mq.active,
+#   |         s1.queries[m].step == mq.step,
+#   |         pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev), qid.idx() == m,
+#   |         !(qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
+#   |         qv.looks_up() ==> s1.queries[m].cands.contains_key(peer_rank(peer))
+#   |             && s1.queries[m].cands[peer_rank(peer)] == spec::Cand::NotContacted,
+#   |         !qv.looks_up() ==> qv.members().contains(peer) && s1.queries[m].cands == mq.cands
+#   |             && pq0.members() == qv.members() && publishes_among_closest(pq0, mq, c) && !pq0.looks_up(),
+#   |         ttl == (if qv.looks_up() { None } else { match qv.spec_info() {
+#   |             QueryInfo::PutRecord { record, .. } => crate::ports::kad::transport::proto_ttl(record.expires, t_enc), _ => None } }),
+#   |         t <= t_enc, c.granularity == crate::ports::kad::view::ticks_per_sec(),
+#   |     ensures ({
+#   |         let (origin, hops) = match mq.kind { spec::QueryKind::Put { record, .. } => (record.origin, record.hops), _ => (None, 0nat) };
+#   |         &&& snode::send_request_ok(c, t, s1, m, peer_rank(peer), ttl)
+#   |         &&& crate::ports::kad::transport::request_body(ev, t_enc, origin, hops) == Some(snode::request_for(s1, m, peer_rank(peer), ttl, c, t).1)
+#   |     }),
+#   | {
+#   |     let rank = peer_rank(peer);
+#   |     if !qv.looks_up() {
+#   |         if let spec::QueryKind::Put { record, targets } = mq.kind {
+#   |             if let QueryInfo::PutRecord { record: cr, .. } = qv.spec_info() {
+#   |                 crate::ports::kad::transport::lemma_proto_ttl_le(cr.expires, t, t_enc);
+#   |             }
+#   |             assert(match targets { Some(tg) => tg.contains(rank), None => crate::protocol::Kademlia::lookup_defs::among_closest(
+#   |                 s1.queries[m].cands, c.replication, record.key, rank) }); // the peer is a target
+#   |             assert(spec::live(record.expires, t)); // the record is live when it is sent
+#   |             assert(record.expires is None <==> ttl is None); // a deadline is sent as a lifetime
+#   |         }
+#   |     }
+#   | }
+#   | 
+#   | /// [port, K3] The announcement the behaviour hands out for a provider publication is one the spec allows
+#   | /// (`SendAddProvider`), and says on the wire what the spec sends.
+#   | pub(crate) proof fn lemma_announce_ok(s1: snode::Node, kv: spec::Key, qv: Query, mq: spec::Query, qid: QueryId, ev: HandlerIn,
+#   |     t_enc: nat, me: PeerId)
+#   |     requires
+#   |         pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev),
+#   |         qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. },
+#   |         match qv.spec_info() { QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, key, .. } =>
+#   |             provider_id == me && kv == crate::ports::kad::view::key_view(key), _ => true },
+error: assertion failed
+   --> src/ports/kad/behaviour.rs:743:20
+    |
+743 |             assert(spec::live(record.expires, t)); // the record is live when it is sent
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+error: assertion failed
+   --> src/ports/kad/behaviour.rs:744:20
+    |
+744 |             assert(record.expires is None <==> ttl is None); // a deadline is sent as a lifetime
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 153 warnings emitted
+

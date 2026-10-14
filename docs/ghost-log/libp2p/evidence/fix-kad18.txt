@@ -1,0 +1,29 @@
+# Fix KAD-18 (KG30), branch libp2p-kad-fixes, 2026-10-08 (on top of KAD-10, -06, -08, -03, -05, -16)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list), transport::axiom_late_reply_gate deleted
+verification results:: 748 verified, 0 errors (partial verification with `--verify-*`)
+(+ ClosestDisjointPeersIter::awaits, - the axiom)
+automatically chosen triggers: none
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test behaviour::test::late_reply_from_failed_peer_is_not_reported ... ok   (and 5 of 5 repeated runs)
+test result: ok. 80 passed; 0 failed (lib: upstream's 73 + the regression tests of KAD-10, -06, -08, -03, -05, -16, -18)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test behaviour::test::late_reply_from_failed_peer_is_not_reported ... FAILED
+panicked at protocols/kad/src/behaviour/test.rs:1905:5: Y's reply, after the query failed Y, is not reported
+## the finding's witness (late_reply/run.sh), upstream vs the fork of the fixed port
+upstream: LATE_REPLY control_no_dial_failure: dial_failed=false found_from_y=true failures=0 successes=0
+upstream: LATE_REPLY dial_failure_in_flight: dial_failed=true found_from_y=true failures=1 successes=0
+fork:     LATE_REPLY control_no_dial_failure: dial_failed=false found_from_y=true failures=0 successes=0
+fork:     LATE_REPLY dial_failure_in_flight: dial_failed=true found_from_y=false failures=0 successes=0
+(the control is unchanged, statistics included: the event still carries the statistics from before the reply. In the
+ bug case nothing is reported from Y within the witness's 5 s, so its statistics fields keep their initial 0.)
+## the first cut's witnesses: the same lines differ as after KAD-05 (7, 15, 17, 23, 28, 32); the DISJOINT_GET line
+## (a record from a peer the union view still waits for) is still delivered
+## lifecycle differential, fixed port (KAD-10, -06, -08, -03, -05, -16, -18) vs original (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-16)

@@ -1,0 +1,20 @@
+# failure-log #9 and #10 (K3-8, 2026-10-06): behaviour.rs add_address, the InsertResult::Pending path, logged as
+# SetPending; the step's conjuncts asserted one by one ((a)-(e) hold; (g') = (g) under a positive pending timeout).
+# Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour
+#   --verify-function Behaviour::add_address --triggers-mode selective --multiple-errors 10
+# (unrelated warnings from other ports removed)
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:1107:36
+     |
+1107 | ...                   assert(self.gcfg@.servers.contains(rk));                                    // (f) server mode
+     |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:1108:36
+     |
+1108 | ...                   assert(self.gnow@ < cand.deadline);                                          // (g) a future deadline
+     |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 148 warnings emitted
+

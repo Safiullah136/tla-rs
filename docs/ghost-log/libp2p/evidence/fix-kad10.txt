@@ -1,0 +1,26 @@
+# Fix KAD-10 (KG38), branch libp2p-kad-fixes, 2026-10-08
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list), axiom_owner_waits deleted
+verification results:: 746 verified, 0 errors (partial verification with `--verify-*`)
+automatically chosen triggers: none
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test result: ok. 74 passed; 0 failed (lib: upstream's 73 + outcome_recorded_when_owner_finished)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test query::peers::closest::disjoint::tests::outcome_recorded_when_owner_finished ... FAILED
+assertion `left == right` failed: left: Some(Waiting) right: Some(Succeeded)   (D's reply recorded by nobody)
+## O-K1's workload (disjoint network lookups, 20 runs) on the fork of the fixed port: lookups over 1 s, run times (ms)
+PERF slow lookups (index, ms): [(25, 2029)]
+1823 1824 1846 1851 1867 1868 1873 1882 1883 1931 1939 1950 1958 1963 1968 1968 1970 1988 3087 3427 
+(no 10 s stall; one lookup took 2.0 s and one run 3.1 s without a slow lookup, on a machine at load ~23; upstream: 10 stalls in 7 of 10 runs)
+## lifecycle differential, fixed port vs original (fork/lifecycle_diff_fixes.py; both witness crates rebuilt)
+## (an earlier version of this file reported every trace unchanged: prepare.py does not build, and that run used a
+##  stale port binary. Rerun 2026-10-08 with the binaries rebuilt.)
+PASS --closest-traces: 1348 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --fixed-traces: 520 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --disjoint-traces: 134 traces equal, 609 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --routing-traces: 705 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --routing-geometry-traces: 408 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --expiry: 64 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+(the disjoint traces are KAD-10's witness: in 609 of them a callback for a peer whose owning path has finished now
+ records the outcome, S or F, where the original leaves W; every such trace agrees up to that point, and the callbacks'
+ return values are upstream's)

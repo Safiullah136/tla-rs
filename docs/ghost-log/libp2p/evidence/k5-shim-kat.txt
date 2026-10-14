@@ -1,0 +1,9 @@
+# K5 §6 item 2: known-answer tests of the faithful shims against the real crates
+# 2026-10-08; bash scripts/bench/libp2p-kad/shim_kat/run.sh (plain cargo, toolchain 1.98.1, vstd 3cf18325)
+# real crates: sha2 0.11, fnv 1.0, uint 0.10.2, libp2p-identity and libp2p-core (multihash 0.19, multiaddr 0.19) at the pin
+# inputs: a fixed-seed splitmix64 stream; "known" counts are deviations recorded in port-audit.md §3.2, not mismatches
+KAT sha2 Sha256::digest: cases=1001 mismatches=0
+KAT fnv FnvHasher + FnvHashMap order: cases=2001 mismatches=0
+KAT uint U256: cases=220000 mismatches=0 known: Display differs in 20000 (hex, display only)
+KAT multihash Multihash<64> + PeerId bytes: cases=65000 mismatches=0 known: to_base58/Display differ in 2000 (hex, display only); Ord differs in 0 pairs
+KAT libp2p_core Multiaddr::with_p2p: cases=3343 mismatches=0 known: ends with another peer's /p2p: 1657 differ (§3.2)
