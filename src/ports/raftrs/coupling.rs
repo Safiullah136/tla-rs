@@ -42,7 +42,9 @@ use crate::ports::raftrs::storage::Storage;
 
 verus! {
 
-broadcast use crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
+
+broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 H3] the view over a view is the view
+    crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
 
@@ -303,7 +305,7 @@ pub open spec fn snapshot_ok_wire(s: Snapshot) -> bool {
 pub open spec fn snapshot_ok_ghost(u: Set<u64>, c: LConstants, s: Snapshot) -> bool {
     &&& s.prefix_ok()
     &&& s.spec_metadata().conf_state is Some ==> {
-        &&& conf_state_matches(u, c, s.spec_metadata().conf_state.unwrap(), ents_view(u, s.prefix@))
+        &&& conf_state_matches(u, c, s.spec_metadata().conf_state.unwrap(), s.prefix@)
         &&& cs_shape_ok(s.spec_metadata().conf_state.unwrap())
     }
 }
@@ -792,7 +794,7 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
                 term: m.term as int,
                 index: s.spec_metadata().index as int,
                 snap_term: s.spec_metadata().term as int,
-                prefix: ents_view(voters, s.prefix@),
+                prefix: s.prefix@,
             }
         } else {
             LRaftMessage::Snapshot { term: m.term as int, index: 0int, snap_term: 0int, prefix: Seq::<LLogEntry>::empty() }
@@ -1124,7 +1126,7 @@ pub open spec fn append_conflict<T: Storage>(rl0: crate::ports::raftrs::raft_log
     let idx = m.index as int;
     let lni = idx + ents.len();
     &&& conflict == 0 ==> {
-        &&& rl.log_view() == rl0.log_view()
+        &&& forall|b: Seq<LLogEntry>| #[trigger] rl.log_view_over(b) == rl0.log_view_over(b)
         &&& forall|k: int| 0 <= k < ents.len() ==>
                 rl0.spec_match_term((#[trigger] ents[k]).index as int, ents[k].term as int)
     }
@@ -1135,7 +1137,7 @@ pub open spec fn append_conflict<T: Storage>(rl0: crate::ports::raftrs::raft_log
                 rl0.spec_match_term((#[trigger] ents[k]).index as int, ents[k].term as int)
         &&& !rl0.spec_match_term(conflict, ents[conflict - idx - 1].term as int)
         &&& rl.spec_last_index() == lni
-        &&& rl.log_view() == rl0.log_view().take(conflict - 1) + ents_view(rl.universe@, ents.skip(conflict - idx - 1))
+        &&& forall|b: Seq<LLogEntry>| #[trigger] rl.log_view_over(b) == rl0.log_view_over(b).take(conflict - 1) + ents_view(rl.universe@, ents.skip(conflict - idx - 1))
     }
 }
 
@@ -1262,27 +1264,30 @@ pub proof fn lemma_ents_view_push(voters: Set<u64>, s: Seq<crate::ports::raftrs:
 
 /// [A7-5 BR2] The decomposition's ingredients, packed once: the entries
 /// below the conflict match the follower's log position by position.
-pub proof fn lemma_matched_entries<T: Storage>(rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>, m: Message, conflict: int)
+pub proof fn lemma_matched_entries<T: Storage>(rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>, m: Message, conflict: int, base: Seq<LLogEntry>)
     requires
         rl0.wf(), rl0.spec_last_index() >= 0,
         m.msg_type == MessageType::MsgAppend,
         crate::ports::raftrs::raft::append_msg_wf(m),
+        m.index >= rl0.committed, // [A14 H3] the matched positions sit above the commit index: the node holds their terms
         append_conflict(rl0, rl, m, conflict),
     ensures
         forall|j: int| 0 <= j < m.entries@.len() && (conflict == 0 || j < conflict - m.index - 1) ==>
             1 <= m.index + 1 + j <= rl0.spec_last_index()
-            && rl0.log_view()[m.index + j].term == (#[trigger] m.entries@[j]).term as int,
+            && rl0.log_view_over(base)[m.index + j].term == (#[trigger] m.entries@[j]).term as int,
 {
     let idx = m.index as int;
     let ents = m.entries@;
     assert forall|j: int| 0 <= j < ents.len() && (conflict == 0 || j < conflict - idx - 1) implies
         1 <= idx + 1 + j <= rl0.spec_last_index()
-        && rl0.log_view()[idx + j].term == (#[trigger] ents[j]).term as int by {
+        && rl0.log_view_over(base)[idx + j].term == (#[trigger] ents[j]).term as int by {
         assert(ents[j].index == idx + 1 + j);
         assert(ents[j].term > 0);
         assert(rl0.spec_match_term(ents[j].index as int, ents[j].term as int));
         assert(1 <= idx + 1 + j <= rl0.spec_last_index());
         assert(rl0.spec_term_at(idx + 1 + j) == ents[j].term as int);
+        assert(rl0.term_known(idx + 1 + j));
+        rl0.lemma_view_term(base, idx + 1 + j);
     }
 }
 
@@ -1307,7 +1312,7 @@ pub proof fn lemma_comp_guards<T: Storage>(
     requires
         rl0.universe@ == voters, rl.universe@ == voters, // [A9] the log ranks in the universe
         rl0.wf(), rl0.spec_last_index() >= 0,
-        s0.log == rl0.log_view(),
+        s0.log == rl0.log_view_over(s0.log),
         s0.commit_index == rl0.committed as int,
         s0.current_term == m.term as int,
         s0.role is Follower,
@@ -1319,19 +1324,19 @@ pub proof fn lemma_comp_guards<T: Storage>(
         rl0.spec_match_term(m.index as int, m.log_term as int),
         append_conflict(rl0, rl, m, conflict),
         0 <= j < m.entries@.len(),
-        decomp_shape(voters, s0, rl0.log_view(), m, conflict, s, j),
+        decomp_shape(voters, s0, rl0.log_view_over(s0.log), m, conflict, s, j),
     ensures
         comp_step_ok(s, msg_view_at(voters, m, j)),
 {
     let idx = m.index as int;
-    let lv0 = rl0.log_view();
+    let lv0 = rl0.log_view_over(s0.log);
     let n0 = lv0.len() as int;
     let ents = m.entries@;
     let mc = m.commit as int;
     let v = msg_view_at(voters, m, j);
     let e = ents[j];
     let prev = idx + j;
-    lemma_matched_entries(rl0, rl, m, conflict);
+    lemma_matched_entries(rl0, rl, m, conflict, s0.log);
     assert(n0 == rl0.spec_last_index());
     assert(v is AppendEntries);
     assert(v->AppendEntries_term == m.term as int);
@@ -1409,7 +1414,7 @@ pub proof fn lemma_comp_after<T: Storage>(
     requires
         rl0.universe@ == voters, rl.universe@ == voters, // [A9] the log ranks in the universe
         rl0.wf(), rl0.spec_last_index() >= 0,
-        s0.log == rl0.log_view(),
+        s0.log == rl0.log_view_over(s0.log),
         s0.commit_index == rl0.committed as int,
         s0.current_term == m.term as int,
         s0.role is Follower,
@@ -1421,7 +1426,7 @@ pub proof fn lemma_comp_after<T: Storage>(
         rl0.spec_match_term(m.index as int, m.log_term as int),
         append_conflict(rl0, rl, m, conflict),
         0 <= j < m.entries@.len(),
-        decomp_shape(voters, s0, rl0.log_view(), m, conflict, s, j),
+        decomp_shape(voters, s0, rl0.log_view_over(s0.log), m, conflict, s, j),
     ensures
         ({
             let v = msg_view_at(voters, m, j);
@@ -1432,11 +1437,11 @@ pub proof fn lemma_comp_after<T: Storage>(
                 served_ctxs: Set::<int>::empty(),
                 ..s
             };
-            decomp_shape(voters, s0, rl0.log_view(), m, conflict, s1, j + 1)
+            decomp_shape(voters, s0, rl0.log_view_over(s0.log), m, conflict, s1, j + 1)
         }),
 {
     let idx = m.index as int;
-    let lv0 = rl0.log_view();
+    let lv0 = rl0.log_view_over(s0.log);
     let n0 = lv0.len() as int;
     let ents = m.entries@;
     let mc = m.commit as int;
@@ -1444,7 +1449,7 @@ pub proof fn lemma_comp_after<T: Storage>(
     let e = ents[j];
     let prev = idx + j;
     let i = j + 1;
-    lemma_matched_entries(rl0, rl, m, conflict);
+    lemma_matched_entries(rl0, rl, m, conflict, s0.log);
     assert(n0 == rl0.spec_last_index());
     assert(v->AppendEntries_prev_index == prev);
     assert(v->AppendEntries_entry_term == e.term as int);
@@ -1518,7 +1523,7 @@ pub proof fn lemma_append_decomposition<T: Storage>(
     requires
         rl0.universe@ == voters, rl.universe@ == voters, // [A9] the log ranks in the universe
         rl0.wf(), rl0.spec_last_index() >= 0,
-        s0.log == rl0.log_view(),
+        s0.log == rl0.log_view_over(s0.log),
         s0.commit_index == rl0.committed as int,
         s0.current_term == m.term as int,
         s0.role is Follower,
@@ -1532,7 +1537,7 @@ pub proof fn lemma_append_decomposition<T: Storage>(
         0 <= i <= m.entries@.len(),
     ensures
         forall|j: int| 0 <= j < i ==> #[trigger] comp_step_ok(append_state(s0, voters, m, j), msg_view_at(voters, m, j)),
-        decomp_shape(voters, s0, rl0.log_view(), m, conflict, append_state(s0, voters, m, i), i),
+        decomp_shape(voters, s0, rl0.log_view_over(s0.log), m, conflict, append_state(s0, voters, m, i), i),
     decreases i,
 {
     if i > 0 {
@@ -1543,7 +1548,7 @@ pub proof fn lemma_append_decomposition<T: Storage>(
         lemma_comp_after(s0, rl0, rl, voters, m, conflict, s, j);
         assert forall|jj: int| 0 <= jj < i implies #[trigger] comp_step_ok(append_state(s0, voters, m, jj), msg_view_at(voters, m, jj)) by {}
     } else {
-        assert(partial_log(voters, rl0.log_view(), m, conflict, 0) == rl0.log_view()) by {
+        assert(partial_log(voters, rl0.log_view_over(s0.log), m, conflict, 0) == rl0.log_view_over(s0.log)) by {
             if conflict != 0 { assert(m.index + 0 < conflict); }
         }
     }
@@ -1557,7 +1562,7 @@ pub proof fn lemma_append_decomposition_final<T: Storage>(
     requires
         rl0.universe@ == voters, rl.universe@ == voters, // [A9] the log ranks in the universe
         rl0.wf(), rl0.spec_last_index() >= 0,
-        s0.log == rl0.log_view(),
+        s0.log == rl0.log_view_over(s0.log),
         s0.commit_index == rl0.committed as int,
         s0.current_term == m.term as int,
         s0.role is Follower,
@@ -1576,11 +1581,11 @@ pub proof fn lemma_append_decomposition_final<T: Storage>(
         }),
     ensures
         forall|j: int| 0 <= j < m.entries@.len() ==> #[trigger] comp_step_ok(append_state(s0, voters, m, j), msg_view_at(voters, m, j)),
-        append_state(s0, voters, m, m.entries@.len() as int) == (LState { log: rl.log_view(), commit_index: rl.committed as int, ..s0 }),
+        append_state(s0, voters, m, m.entries@.len() as int) == (LState { log: rl.log_view_over(s0.log), commit_index: rl.committed as int, ..s0 }),
 {
     let k = m.entries@.len() as int;
     lemma_append_decomposition(s0, rl0, rl, voters, m, conflict, k);
-    let lv0 = rl0.log_view();
+    let lv0 = rl0.log_view_over(s0.log);
     let idx = m.index as int;
     let sk = append_state(s0, voters, m, k);
     assert(sk == (LState {
@@ -1592,13 +1597,13 @@ pub proof fn lemma_append_decomposition_final<T: Storage>(
     }));
     if conflict == 0 {
         assert(partial_log(voters, lv0, m, conflict, k) == lv0);
-        assert(rl.log_view() == lv0);
+        assert(rl.log_view_over(s0.log) == lv0);
     } else {
         let j0 = conflict - idx - 1;
         assert(idx + k >= conflict);
         assert(m.entries@.subrange(j0, k) =~= m.entries@.skip(j0));
         assert(partial_log(voters, lv0, m, conflict, k) == lv0.take(conflict - 1) + ents_view(voters, m.entries@.subrange(j0, k)));
-        assert(rl.log_view() == lv0.take(conflict - 1) + ents_view(voters, m.entries@.skip(j0)));
+        assert(rl.log_view_over(s0.log) == lv0.take(conflict - 1) + ents_view(voters, m.entries@.skip(j0)));
     }
     assert(ae_commit_after(s0, m.commit as int, idx + k) == rl.committed as int);
 }
@@ -1832,6 +1837,15 @@ impl<T: Storage> Raft<T> {
     // [A14 H1, T2] The spec fields raft-rs does not keep (`votes_g()` ... `conf_g()`) are
     // read from the replay; their accessors are generated (`ghost_fields_gen.rs`).
 
+    /// [A14 H3] The spec log the ghost log replays: what `RaftLog::log_view_over` reads
+    /// at the positions the node holds no entry of (compacted away). Under `coupled`
+    /// the view over it is itself: what the node holds agrees with the replay.
+    pub open spec fn base(&self) -> Seq<LLogEntry> { replay(self.log@).log }
+
+    /// The log as the spec reads it: the node's window, store and pending snapshot
+    /// over the replay's compacted part.
+    pub open spec fn log_view(&self) -> Seq<LLogEntry> { self.r.raft_log.log_view_over(self.base()) }
+
     /// alpha: the node as the spec's per-server state. `has_voted` is
     /// `vote != INVALID_ID` (raft-rs encodes "no vote" as id 0, which the
     /// gate keeps out of the id space: `config_in_gate_spec`); the
@@ -1842,7 +1856,7 @@ impl<T: Storage> Raft<T> {
             role: role_view(self.r.state),
             has_voted: self.r.vote != 0,
             voted_for: if self.r.vote == 0 { 0int } else { rank(self.universe(), self.r.vote) },
-            log: self.r.raft_log.log_view(),
+            log: self.log_view(),
             commit_index: self.r.raft_log.committed as int,
             votes_granted: self.votes_g(),
             match_index: self.match_g(),
@@ -2276,14 +2290,14 @@ impl<T: Storage> Raft<T> {
         // [A9] a leader's configuration entries sit at or below `pending_conf_index`
         // (raft-rs sets it to the last index on election, to the entry's index on a
         // proposal): what makes "no pending change" mean "every one applied"
-        &&& self.r.state == StateRole::Leader ==> log_conf_free(self.r.raft_log.log_view(), self.r.pending_conf_index as int, self.r.raft_log.spec_last_index())
+        &&& self.r.state == StateRole::Leader ==> log_conf_free(self.log_view(), self.r.pending_conf_index as int, self.r.raft_log.spec_last_index())
         // [A9] a (pre-)candidate found no committed configuration entry waiting to be
         // applied (raft-rs `hup`'s scan; `maybe_commit_by_vote` re-scans or steps down):
         // the election guard `timeout_ok` (the spec's `committed_confs_applied`) when the
         // campaign's segment closes. [A10] Stated from the applied configuration's index
         // (not the applied cursor): a snapshot's configuration counts as applied.
         &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate) ==>
-                log_conf_free(self.r.raft_log.log_view(), self.conf_g(), self.r.raft_log.committed as int)
+                log_conf_free(self.log_view(), self.conf_g(), self.r.raft_log.committed as int)
         // [A9 B35] a leader is a voter of its configuration: it has not applied its own
         // removal (raft-rs keeps such a leader in office without a progress of its own and
         // aborts on the next commit or persist: `maybe_commit`, `on_persist_entries`;
@@ -2340,7 +2354,7 @@ impl<T: Storage> Raft<T> {
         &&& self.r.raft_log.applied <= self.r.raft_log.committed // (raft-rs's `applied_to` contract)
         // [A10] up to the applied cursor, or up to the snapshot the log was last restored
         // from (its configuration came with it): `conf_applied_floor`
-        &&& log_conf_free(self.r.raft_log.log_view(), self.conf_g(), self.conf_applied_floor())
+        &&& log_conf_free(self.log_view(), self.conf_g(), self.conf_applied_floor())
         &&& (self.conf_g() == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())   // [A9-2] and stable
         // no progress asks for a snapshot (`request_snapshot` is gated); [A10] the `Snapshot`
         // progress state is inside (a leader's pending snapshot position is bounded in `gate_role`)
@@ -2847,7 +2861,7 @@ impl<T: Storage> Raft<T> {
         &&& m.to != self.r.id
         &&& (self.r.append_send_ok(m, m.to)
             || self.r.heartbeat_send_ok(m, m.to, self.prs.progress@[m.to].matched)
-            || self.r.snapshot_send_ok(m, m.to))   // [A10]
+            || self.r.snapshot_send_ok(m, m.to, self.base()))   // [A10]
         // [A8] a heartbeat's context is a pending read's (LSendAppendEntries's read_ctx guard)
         &&& (m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0
                 ==> read_ctxs(self.reads_view()).contains(ctx_view(m.context@)))
@@ -3635,7 +3649,7 @@ impl<T: Storage> Raft<T> {
             rl0.wf(), rl0.spec_last_index() >= 0,
             self.r.raft_log.wf(),
             rl0.universe@ == self.universe(), self.r.raft_log.universe@ == self.universe(), // [A9]
-            s0.log == rl0.log_view(),
+            s0.log == rl0.log_view_over(s0.log),
             s0.commit_index == rl0.committed as int,
             s0.current_term == m.term as int,
             s0.role is Follower,
@@ -3660,7 +3674,7 @@ impl<T: Storage> Raft<T> {
                     && self.r.raft_log.committed == (if to_commit > rl0.committed { to_commit } else { rl0.committed as int })
             }),
             replay(self.log@) == (if accepted {
-                LState { log: self.r.raft_log.log_view(), commit_index: self.r.raft_log.committed as int, ..s0 }
+                LState { log: self.r.raft_log.log_view_over(s0.log), commit_index: self.r.raft_log.committed as int, ..s0 }
             } else { s0 }),
             // [A7] an accepted entry-less append at prev 0 answers with index 0, which
             // reads as a refusal at 0 (msg_view): LRejectAppendEntries's fourth guard
@@ -3691,6 +3705,7 @@ impl<T: Storage> Raft<T> {
         let ents = m.entries@;
         let last = rl0.spec_last_index();
         assert(s0.log.len() == last);
+        assert(self.log_view() == self.r.raft_log.log_view_over(s0.log)); // [A14 H3] the replay's log is that view, a fixpoint
         let has_entry = ents.len() > 0;
         let et = msg_view(self.universe(), m)->AppendEntries_entry_term;
         let ev = msg_view(self.universe(), m)->AppendEntries_value;
@@ -3699,7 +3714,7 @@ impl<T: Storage> Raft<T> {
             // prev 0, no entry: the log and the commit index are what they were
             let conflict = choose|conflict: int| #[trigger] append_conflict(rl0, self.r.raft_log, m, conflict);
             assert(conflict == 0);
-            assert(self.r.raft_log.log_view() == s0.log);
+            assert(self.log_view() == s0.log);
             assert(self.r.raft_log.committed == rl0.committed);
             assert(replay(self.log@) == s0);
             assert(LRejectAppendEntries(s0, replay(self.log@), self.c@, m.term as int, idx, lt, has_entry, sent));
@@ -3715,7 +3730,7 @@ impl<T: Storage> Raft<T> {
             let e = LLogEntry { term: et, value: ev, change: ec };
             if !has_entry {
                 assert(conflict == 0);
-                assert(self.r.raft_log.log_view() == s0.log);
+                assert(self.log_view() == s0.log);
             } else {
                 assert(ents[0].index == idx + 1);
                 assert(et == ents[0].term as int);
@@ -3728,7 +3743,7 @@ impl<T: Storage> Raft<T> {
                         }
                     }
                     assert(conflict == idx + 1);
-                    assert(self.r.raft_log.log_view() =~= s0.log.push(e)) by {
+                    assert(self.log_view() =~= s0.log.push(e)) by {
                         assert(s0.log.take(idx) =~= s0.log);
                         assert(ents_view(self.universe(), ents.skip(0)) =~= seq![e]);
                     }
@@ -3740,7 +3755,7 @@ impl<T: Storage> Raft<T> {
                             assert(rl0.spec_term_at(idx + 1) == s0.log[idx].term);
                         }
                     }
-                    assert(self.r.raft_log.log_view() == s0.log);
+                    assert(self.log_view() == s0.log);
                 } else {
                     assert(conflict != 0) by {
                         if conflict == 0 {
@@ -3750,12 +3765,12 @@ impl<T: Storage> Raft<T> {
                     }
                     assert(conflict == idx + 1);
                     assert(idx >= rl0.committed);
-                    assert(self.r.raft_log.log_view() =~= s0.log.take(idx).push(e)) by {
+                    assert(self.log_view() =~= s0.log.take(idx).push(e)) by {
                         assert(ents_view(self.universe(), ents.skip(0)) =~= seq![e]);
                     }
                 }
             }
-            assert(ae_log_after(s0, idx, et, ev, ec, has_entry) == self.r.raft_log.log_view());
+            assert(ae_log_after(s0, idx, et, ev, ec, has_entry) == self.log_view());
             assert(ae_commit_after(s0, m.commit as int, lni) == self.r.raft_log.committed as int);
             assert(step_down_if_needed(s0, m.term as int) == s0);
             assert(LFollowerAppendEntries(s0, replay(self.log@), self.c@, m.term as int, rank(self.universe(), m.from), idx, lt,
@@ -3916,9 +3931,9 @@ impl<T: Storage> Raft<T> {
             m.from != old(self).r.id,
             s0 == replay(old(self).log@),
             // the view before the write: the log and commit were `rl0`'s, the rest is as now
-            s0 == (LState { log: rl0.log_view(), commit_index: rl0.committed as int, ..old(self).state_view() }),
+            s0 == (LState { log: rl0.log_view_over(s0.log), commit_index: rl0.committed as int, ..old(self).state_view() }),
             rl0.wf(), rl0.spec_last_index() >= 0,
-            s0.log == rl0.log_view(), s0.commit_index == rl0.committed as int,
+            s0.log == rl0.log_view_over(s0.log), s0.commit_index == rl0.committed as int,
             m.index >= rl0.committed,
             rl0.spec_match_term(m.index as int, m.log_term as int),
             append_conflict(rl0, old(self).r.raft_log, *m, conflict),
@@ -3937,9 +3952,9 @@ impl<T: Storage> Raft<T> {
                 && exists|t: int| 0 <= t < self.log@.len()
                     && self.log@[t] == GEntry::Send(rank(self.universe(), m.from), append_resp(self.c@.my_id, *m, m.entries@.len() - 1)),
             m.entries@.len() <= 1 ==> self.log@ == old(self).log@
-                .push(GEntry::Set(LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view())))
+                .push(GEntry::Set(LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view_over(s0.log))))
                 .push(GEntry::Set(LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int)))
-                && replay(self.log@) == (LState { log: self.r.raft_log.log_view(), commit_index: self.r.raft_log.committed as int, ..s0 })
+                && replay(self.log@) == (LState { log: self.r.raft_log.log_view_over(s0.log), commit_index: self.r.raft_log.committed as int, ..s0 })
                 && seg_state(self.log@) == seg_state(old(self).log@)
                 && seg_sends(self.log@) == seg_sends(old(self).log@)
                 && seg_trigger(self.log@) == seg_trigger(old(self).log@),
@@ -3949,7 +3964,7 @@ impl<T: Storage> Raft<T> {
         let ghost src = rank(voters, m.from);
         let ghost k = m.entries@.len() as int;
         let ghost my_id = self.c@.my_id;
-        let ghost e_log = GEntry::Set(LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view()));
+        let ghost e_log = GEntry::Set(LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view_over(s0.log)));
         let ghost e_ci = GEntry::Set(LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int));
         proof {
             assert(s0.current_term == m.term as int);
@@ -3963,7 +3978,7 @@ impl<T: Storage> Raft<T> {
                 assert(seg_state(l) == s0);
                 lemma_append_groups(voters, my_id, src, l, s0, *m, k, self.c@);
             } else {
-                lemma_seg_set(l, LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view()), self.c@);
+                lemma_seg_set(l, LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view_over(s0.log)), self.c@);
                 lemma_routed_push_non_close(l, e_log);
                 lemma_seg_set(l.push(e_log), LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int), self.c@);
                 lemma_routed_push_non_close(l.push(e_log), e_ci);
@@ -3987,7 +4002,8 @@ impl<T: Storage> Raft<T> {
             if k >= 2 {
                 assert(replay(e) == append_state(s0, voters, *m, k));
             }
-            assert(self.state_view() == (LState { log: self.r.raft_log.log_view(), commit_index: self.r.raft_log.committed as int, ..s0 }));
+            assert(self.log_view() == self.r.raft_log.log_view_over(s0.log)); // [A14 H3] the view over the written view is the written view
+            assert(self.state_view() == (LState { log: self.r.raft_log.log_view_over(s0.log), commit_index: self.r.raft_log.committed as int, ..s0 }));
             assert(self.coupled());
             assert(self.wire_ok()) by {
                 assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
@@ -4143,6 +4159,8 @@ impl<T: Storage> Raft<T> {
             assert(m.entries@[i - 1].term as int == rl.spec_term_at(m.index + 1 + (i - 1)));
             assert(m.entries@[i].term as int == rl.spec_term_at(m.index + 1 + i));
             assert(m.entries@[i].data@ == rl.spec_data_at(m.index + 1 + i));
+            rl.lemma_view_entry(self.base(), p); // [A14 H3] positions the leader holds
+            rl.lemma_view_entry(self.base(), p + 1);
             assert(s.log[p - 1].term == rl.spec_term_at(p));
             assert(s.log[p].term == rl.spec_term_at(p + 1));
             assert(m.entries@[i].entry_type == rl.spec_type_at(m.index + 1 + i));
@@ -4182,14 +4200,15 @@ impl<T: Storage> Raft<T> {
         vstd::set_lib::lemma_int_range(0, voters.len() as int);
         assert(c.servers.contains(rank(voters, m.to)));
         assert(s.log.len() == rl.spec_last_index());
-        if self.r.snapshot_send_ok(m, m.to) {
+        if self.r.snapshot_send_ok(m, m.to, self.base()) {
             // [A10] LSendSnapshot: a committed position of the leader's log, that entry's
             // term, and the prefix up to it (the ghost the snapshot carries)
             let sn = m.snapshot.unwrap();
             let index = sn.spec_metadata().index as int;
             assert(1 <= index <= s.commit_index && index <= s.log.len());
+            assert(s.log.take(index) == sn.prefix@);
+            assert(s.log[index - 1] == sn.prefix@[index - 1]); // [A14 H3] the prefix's last term is the snapshot's, the store's at that position
             assert(s.log[index - 1].term == rl.spec_term_at(index));
-            assert(s.log.take(index) == ents_view(voters, sn.prefix@));
             assert(rank(voters, m.to) != c.my_id) by { lemma_rank_injective(voters, m.to, self.r.id); }
             assert(seq![msg_view(voters, m)] =~= seq![LRaftMessage::Snapshot {
                 term: s.current_term, index, snap_term: s.log[index - 1].term, prefix: s.log.take(index),
@@ -4198,8 +4217,10 @@ impl<T: Storage> Raft<T> {
             return;
         }
         if self.r.append_send_ok(m, m.to) {
+            if m.index > 0 { rl.lemma_view_term(self.base(), m.index as int); } // [A14 H3] a position whose term the leader knows
             assert(m.index > 0 ==> s.log[m.index - 1].term == rl.spec_term_at(m.index as int));
             if m.entries@.len() >= 1 {
+                rl.lemma_view_entry(self.base(), m.index + 1); // [A14 H3] an entry the leader holds
                 assert(m.entries@[0].term as int == rl.spec_term_at(m.index + 1 + 0));
                 assert(m.entries@[0].data@ == rl.spec_data_at(m.index + 1 + 0));
                 assert(s.log[m.index as int].term == rl.spec_term_at(m.index + 1));
@@ -4255,9 +4276,10 @@ impl<T: Storage> Raft<T> {
     /// LGrantVote hold for the state after the vote is recorded.
     pub proof fn lemma_grant_vote(&self, s_mid: LState, m: Message, pre_vote: u64, sent: Seq<LRaftMessage>)
         requires
+            self.r.raft_log.wf(), // [A14 H3] (the view lemmas need it)
             self.r.raft_log.spec_last_index() >= 0,
             self.c@.my_id == rank(self.universe(), self.r.id),
-            s_mid.log == self.r.raft_log.log_view(),
+            s_mid.log == self.log_view(),
             s_mid.current_term == m.term as int,
             s_mid.has_voted == (pre_vote != 0),
             s_mid.voted_for == (if pre_vote == 0 { 0int } else { rank(self.universe(), pre_vote) }),
@@ -4282,6 +4304,8 @@ impl<T: Storage> Raft<T> {
         let last = self.r.raft_log.spec_last_index();
         assert(s_mid.log.len() == last);
         if last > 0 {
+            self.r.raft_log.lemma_match_exact_from_commit(last); // [A14 H3] the last position's term is known
+            self.r.raft_log.lemma_view_term(self.base(), last);
             assert(s_mid.log[last - 1].term == self.r.raft_log.spec_term_at(last));
         }
         assert(candidate_log_ok(s_mid, m.log_term as int, m.index as int));
@@ -4312,7 +4336,8 @@ impl<T: Storage> Raft<T> {
     /// empty one (0/0, what a refusal in the term prelude carries).
     pub proof fn lemma_share_commit(&self, s: LState, commit: int, commit_term: int, sent: Seq<LRaftMessage>)
         requires
-            s.log == self.r.raft_log.log_view(),
+            self.r.raft_log.wf(), // [A14 H3] (the view lemmas need it)
+            s.log == self.log_view(),
             s.commit_index == self.r.raft_log.committed as int,
             s.current_term == self.r.term as int,
             self.r.raft_log.committed <= self.r.raft_log.spec_last_index(),
@@ -4325,6 +4350,8 @@ impl<T: Storage> Raft<T> {
             action_holds(ActionLabel::ShareCommit { commit, commit_term }, s, replay(self.log@), self.c@, sent),
     {
         if commit > 0 {
+            self.r.raft_log.lemma_match_exact_from_commit(commit); // [A14 H3]
+            self.r.raft_log.lemma_view_term(self.base(), commit);
             assert(s.log[commit - 1].term == self.r.raft_log.spec_term_at(commit));
         }
         assert(commit_info_of(s, commit, commit_term));
@@ -4338,6 +4365,7 @@ impl<T: Storage> Raft<T> {
     /// `is_up_to_date` decides the spec's `candidate_log_ok` on the view.
     pub proof fn lemma_candidate_log_ok(&self, last_index: u64, term: u64)
         requires
+            self.r.raft_log.wf(), // [A14 H3] (the view lemmas need it)
             self.r.raft_log.spec_last_index() >= 0,
         ensures
             candidate_log_ok(self.state_view(), term as int, last_index as int) == ({
@@ -4350,6 +4378,8 @@ impl<T: Storage> Raft<T> {
         let last = self.r.raft_log.spec_last_index();
         assert(s.log.len() == last);
         if last > 0 {
+            self.r.raft_log.lemma_match_exact_from_commit(last); // [A14 H3]
+            self.r.raft_log.lemma_view_term(self.base(), last);
             assert(s.log[last - 1].term == self.r.raft_log.spec_term_at(last));
         }
     }
@@ -4435,14 +4465,17 @@ impl<T: Storage> Raft<T> {
     /// (a command reads as NoChange).
     pub proof fn lemma_log_conf_free_of_types(&self, lo: int, hi: int)
         requires
+            self.r.raft_log.wf(), // [A14 H3] (the view lemmas need it)
             self.gate_base(),
+            lo + 1 >= self.r.raft_log.spec_first_index(), // [A14 H3] the interval is one the node holds (the scan reads it)
             self.r.raft_log.no_conf_typed_in(lo, hi),
-        ensures log_conf_free(self.r.raft_log.log_view(), lo, hi),
+        ensures log_conf_free(self.log_view(), lo, hi),
     {
         let rl = self.r.raft_log;
-        let log = rl.log_view();
+        let log = self.log_view();
         assert forall|i: int| lo < i <= hi && 1 <= i <= log.len() implies (#[trigger] log[i - 1]).change is NoChange by {
             assert(i <= rl.spec_last_index());
+            rl.lemma_view_entry(self.base(), i);
             assert(!is_conf_type(rl.spec_type_at(i)));
             lemma_change_view(rl.universe@, rl.spec_type_at(i), rl.spec_data_at(i));
             assert(log[i - 1] == log_entry_of(rl.universe@, rl.spec_term_at(i), rl.spec_type_at(i), rl.spec_data_at(i)));
@@ -4460,10 +4493,10 @@ impl<T: Storage> Raft<T> {
             self.all_voters().contains(self.r.id),   // [A9] promotable: a voter of its configuration (either half)
             s.config == self.config_view(),
             s.outgoing == self.outgoing_view(),
-            s.log == self.r.raft_log.log_view(),
+            s.log == self.log_view(),
             s.conf_index == self.conf_g(),
             s.commit_index == self.r.raft_log.committed as int,
-            log_conf_free(self.r.raft_log.log_view(), self.conf_g(), self.r.raft_log.committed as int), // [A10] (was: from `applied`)
+            log_conf_free(self.log_view(), self.conf_g(), self.r.raft_log.committed as int), // [A10] (was: from `applied`)
         ensures timeout_ok(s, self.c@),
     {
         self.lemma_my_id_in_voters_of();
@@ -4479,7 +4512,7 @@ impl<T: Storage> Raft<T> {
             self.gate_base(), self.gate_role(), self.c_bound(),
             self.r.state == StateRole::Leader,
             self.r.pending_conf_index <= self.r.raft_log.applied,
-            s.log == self.r.raft_log.log_view(),
+            s.log == self.log_view(),
             s.conf_index == self.conf_g(),
         ensures confs_applied(s),
     {
@@ -4518,7 +4551,7 @@ impl<T: Storage> Raft<T> {
     /// configuration entry up to `applied` has been applied (in order, through
     /// `apply_conf_change`).
     pub open spec fn apply_ok(&self, applied: int) -> bool {
-        log_conf_free(self.r.raft_log.log_view(), self.conf_g(), applied)
+        log_conf_free(self.log_view(), self.conf_g(), applied)
     }
 
     /// [A9] A configuration proposal names a node of the universe (the
@@ -4626,7 +4659,7 @@ impl<T: Storage> Raft<T> {
             log_wf(self.log@),
             routed(self.log@),
     {
-        assert(self.r.raft_log.log_view() =~= Seq::<LLogEntry>::empty());
+        assert(self.log_view() =~= Seq::<LLogEntry>::empty());
         assert(self.reads_view() =~= Seq::<LReadReq>::empty());
         self.lemma_outgoing_view_empty();
         assert(replay(self.log@) == init_state());

@@ -33,7 +33,7 @@ use crate::ports::raftrs::storage::{GetEntriesContext, GetEntriesFor, Storage};
 use crate::ports::raftrs::util;
 pub use crate::ports::raftrs::util::NO_LIMIT;
 use vstd::prelude::*;
-use crate::ports::raftrs::alpha::{ents_view, entry_view, log_entry_of, is_conf_type};
+use crate::ports::raftrs::alpha::{ents_view, log_entry_of, is_conf_type};
 use crate::protocol::Raft::types::LLogEntry;
 
 verus! {
@@ -138,11 +138,15 @@ impl<T: Storage> RaftLog<T> {
 
     // ---------------------------------------------------------------
     // [port, A3] α: the log as the spec reads it. raft-rs looks an index up
-    // in the unstable window first and in the store otherwise; `log_view`
+    // in the unstable window first and in the store otherwise; `log_view_over`
     // folds that rule over 1..=last_index into the spec's `Seq<LLogEntry>`.
-    // [A10] Total on the whole log: the store's entry history answers for a
-    // compacted position, and a pending snapshot's ghost prefix answers for the
-    // positions it covers (the store still holds the log the snapshot replaces).
+    // [A10] A pending snapshot's ghost prefix answers for the positions it covers
+    // (the store still holds the log the snapshot replaces).
+    // [A14 H3] The store answers only for what it holds: its window, and the term
+    // at its snapshot's position. A compacted position is read from `base`, the
+    // spec log the node's ghost log replays. Under the coupling `base` is that
+    // replay and `log_view_over(base) == base`: the equation says that what the
+    // node holds agrees with the replay, and nothing about what no one holds.
     // ---------------------------------------------------------------
 
     pub open spec fn spec_term_at(&self, idx: int) -> int {
@@ -155,11 +159,13 @@ impl<T: Storage> RaftLog<T> {
         }
     }
 
+    /// (the payload of a pending snapshot's prefix position is not held: the prefix is
+    /// the spec's, `entry_view_at` reads it whole)
     pub open spec fn spec_data_at(&self, idx: int) -> Seq<u8> {
         if idx >= self.unstable.offset {
             self.unstable.entries[idx - self.unstable.offset].data@
         } else if self.unstable.snapshot is Some {
-            self.unstable.snapshot.unwrap().prefix@[idx - 1].data@
+            arbitrary()
         } else {
             self.store.spec_entry_data(idx)
         }
@@ -170,15 +176,98 @@ impl<T: Storage> RaftLog<T> {
         if idx >= self.unstable.offset {
             self.unstable.entries[idx - self.unstable.offset].entry_type
         } else if self.unstable.snapshot is Some {
-            self.unstable.snapshot.unwrap().prefix@[idx - 1].entry_type
+            arbitrary()
         } else {
             self.store.spec_entry_type(idx)
         }
     }
 
-    pub open spec fn log_view(&self) -> Seq<LLogEntry> {
-        Seq::new(self.spec_last_index() as nat, |k: int|
-            log_entry_of(self.universe@, self.spec_term_at(k + 1), self.spec_type_at(k + 1), self.spec_data_at(k + 1)))
+    /// [A14 H3] The positions the node holds no entry of: below the store's window,
+    /// unless a snapshot is pending (its prefix covers everything below its index).
+    pub open spec fn compacted_floor(&self) -> int {
+        if self.unstable.snapshot is Some { 0 } else { self.store.spec_first_index() - 1 }
+    }
+
+    /// [A14 H3] The entry at `idx` as the spec reads it, `base` answering below the
+    /// floor; at the store's snapshot position the store still knows the term.
+    pub open spec fn entry_view_at(&self, base: Seq<LLogEntry>, idx: int) -> LLogEntry {
+        if idx <= self.compacted_floor() {
+            if idx == self.store.spec_snapshot_index() {
+                LLogEntry { term: self.store.spec_entry_term(idx), ..base[idx - 1] }
+            } else {
+                base[idx - 1]
+            }
+        } else if idx < self.unstable.offset && self.unstable.snapshot is Some {
+            self.unstable.snapshot.unwrap().prefix@[idx - 1]
+        } else {
+            log_entry_of(self.universe@, self.spec_term_at(idx), self.spec_type_at(idx), self.spec_data_at(idx))
+        }
+    }
+
+    pub open spec fn log_view_over(&self, base: Seq<LLogEntry>) -> Seq<LLogEntry> {
+        Seq::new(self.spec_last_index() as nat, |k: int| self.entry_view_at(base, k + 1))
+    }
+
+    /// [A14 H3] The view reads `base` only below the floor: bases that agree there give one view.
+    pub proof fn lemma_view_base(&self, b1: Seq<LLogEntry>, b2: Seq<LLogEntry>)
+        requires forall|k: int| 0 <= k < self.compacted_floor() ==> #[trigger] b1[k] == b2[k],
+        ensures self.log_view_over(b1) == self.log_view_over(b2),
+    {
+        assert(self.log_view_over(b1) =~= self.log_view_over(b2));
+    }
+
+    /// [A14 H3] Two logs with the same store, window and universe have the same view.
+    pub proof fn lemma_view_same(a: Self, b: Self, base: Seq<LLogEntry>)
+        requires a.store == b.store, a.unstable == b.unstable, a.universe == b.universe,
+        ensures a.log_view_over(base) == b.log_view_over(base),
+    {
+        assert(a.log_view_over(base) =~= b.log_view_over(base));
+    }
+
+    /// [A14 H3] At a position whose term the node knows, the view's term is `spec_term_at`, whatever `base`.
+    pub proof fn lemma_view_term(&self, base: Seq<LLogEntry>, idx: int)
+        requires self.wf(), 1 <= idx <= self.spec_last_index(), self.term_known(idx),
+        ensures self.log_view_over(base)[idx - 1].term == self.spec_term_at(idx),
+    {
+        if idx <= self.compacted_floor() {
+            assert(self.unstable.snapshot is None);
+            assert(idx == self.store.spec_first_index() - 1 && self.dummy_term_known());
+        }
+    }
+
+    /// [A14 H3] At a position the node holds the entry of (inside the log from the first
+    /// index on, and not under a pending snapshot's prefix), the view's entry is that entry.
+    pub proof fn lemma_view_entry(&self, base: Seq<LLogEntry>, idx: int)
+        requires self.wf(), self.spec_first_index() <= idx <= self.spec_last_index(),
+        ensures self.log_view_over(base)[idx - 1] == log_entry_of(self.universe@, self.spec_term_at(idx), self.spec_type_at(idx), self.spec_data_at(idx)),
+    {
+        // under a pending snapshot the first index is the window's offset: no prefix position qualifies
+        self.store.lemma_index_facts(); // the store's first index is at least 1
+        assert(self.log_view_over(base)[idx - 1] == self.entry_view_at(base, idx));
+        if self.unstable.snapshot is Some {
+            assert(idx >= self.unstable.offset);
+        } else {
+            assert(idx > self.compacted_floor());
+        }
+    }
+
+    /// [A14 H3] The view is a fixpoint on views: below the floor it copies the base, and the
+    /// one correction it makes there (the term at the store's snapshot position) is the same
+    /// made twice. So a base that is a view (the replay, under the coupling) is reproduced.
+    pub broadcast proof fn lemma_view_idem(rl: Self, b: Seq<LLogEntry>)
+        ensures #[trigger] rl.log_view_over(rl.log_view_over(b)) == rl.log_view_over(b),
+    {
+        let v = rl.log_view_over(b);
+        assert forall|k: int| 0 <= k < rl.spec_last_index() implies #[trigger] rl.log_view_over(v)[k] == v[k] by {
+            let idx = k + 1;
+            if idx <= rl.compacted_floor() {
+                if idx == rl.store.spec_snapshot_index() {
+                    assert(v[k] == (LLogEntry { term: rl.store.spec_entry_term(idx), ..b[k] }));
+                    assert(rl.log_view_over(v)[k] == (LLogEntry { term: rl.store.spec_entry_term(idx), ..v[k] }));
+                }
+            }
+        }
+        assert(rl.log_view_over(v) =~= v);
     }
 
     /// [A9] No configuration entry (by type) in the index interval (lo, hi].
@@ -223,15 +312,14 @@ impl<T: Storage> RaftLog<T> {
         if 1 <= idx <= self.spec_last_index() { self.spec_term_at(idx) == term } else { term == 0 }
     }
 
-    /// [A10] The host contract behind `stable_snap`: the store holds the pending
-    /// snapshot's prefix (it applied exactly the snapshot `Ready` handed it).
+    /// [A10] The host contract behind `stable_snap`: the store applied exactly the
+    /// pending snapshot `Ready` handed it (it sits at the snapshot's position, with its
+    /// term). [A14 H3] Nothing about the prefix: the store holds no entry of it.
     pub open spec fn persisted_snapshot_matches(&self) -> bool {
         self.unstable.snapshot is Some ==> {
-            let prefix = self.unstable.snapshot.unwrap().prefix@;
-            forall|idx: int| 1 <= idx <= prefix.len() ==>
-                #[trigger] self.store.spec_entry_term(idx) == prefix[idx - 1].term as int
-                && self.store.spec_entry_data(idx) == prefix[idx - 1].data@
-                && self.store.spec_entry_type(idx) == prefix[idx - 1].entry_type
+            let p = self.unstable.snapshot.unwrap();
+            &&& self.store.spec_snapshot_index() == p.spec_metadata().index
+            &&& self.store.spec_entry_term(p.spec_metadata().index as int) == p.spec_metadata().term as int
         }
     }
 
@@ -592,7 +680,7 @@ impl<T: Storage> RaftLog<T> {
                     &&& r.unwrap().1 == lni
                     &&& self.committed == (if to_commit > old(self).committed { to_commit } else { old(self).committed as int })
                     &&& conflict == 0 ==> {
-                        &&& self.log_view() == old(self).log_view()
+                        &&& forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == old(self).log_view_over(b)
                         &&& self.persisted == old(self).persisted
                         &&& self.unstable.offset == old(self).unstable.offset // [A10]
                         &&& forall|k: int| 0 <= k < ents@.len() ==>
@@ -605,7 +693,7 @@ impl<T: Storage> RaftLog<T> {
                                 old(self).spec_match_term((#[trigger] ents@[k]).index as int, ents@[k].term as int)
                         &&& !old(self).spec_match_term(conflict, ents@[conflict - idx - 1].term as int)
                         &&& self.spec_last_index() == lni
-                        &&& self.log_view() == old(self).log_view().take(conflict - 1) + ents_view(self.universe@, ents@.skip(conflict - idx - 1))
+                        &&& forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == old(self).log_view_over(b).take(conflict - 1) + ents_view(self.universe@, ents@.skip(conflict - idx - 1))
                         &&& self.persisted == (if old(self).persisted > conflict - 1 { conflict - 1 } else { old(self).persisted as int })
                         // [A10] the window now starts at the conflict, or where it did
                         &&& self.unstable.offset == (if conflict <= old(self).unstable.offset { conflict } else { old(self).unstable.offset as int })
@@ -614,6 +702,7 @@ impl<T: Storage> RaftLog<T> {
             },
     {
         proof { self.lemma_match_exact_from_commit(idx as int); } // [A10]
+        let ghost mut after: RaftLog<T> = *self; // [A14 H3] the log right after the append (this one when no entry moves)
         if self.match_term(idx, term) {
             proof {
                 // [0b-0] prev sits inside the log: past the end only term 0 matches
@@ -657,6 +746,7 @@ impl<T: Storage> RaftLog<T> {
                 }
                 let start = (conflict_idx - (idx + 1)) as usize;
                 self.append(&ents[start..ents.len()]); // [port, T3] `[start..]`
+                proof { after = *self; }
                 // persisted should be decreased because entries are changed
                 if self.persisted > conflict_idx - 1 {
                     self.persisted = conflict_idx - 1;
@@ -665,6 +755,22 @@ impl<T: Storage> RaftLog<T> {
             let last_new_index = idx + ents.len() as u64;
             proof { assert(last_new_index as int <= self.spec_last_index()); } // [0b-0] both branches
             self.commit_to(cmp::min(committed, last_new_index));
+            proof {
+                // [A14 H3] neither `persisted` nor the commit moves an entry: the view is `append`'s, over any base
+                if conflict_idx != 0 {
+                    let c = conflict_idx as int;
+                    let sub = ents@.subrange(c - idx - 1, ents@.len() as int);
+                    assert(sub =~= ents@.skip(c - idx - 1));
+                    assert forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == old(self).log_view_over(b).take(c - 1) + ents_view(self.universe@, ents@.skip(c - idx - 1)) by {
+                        Self::lemma_view_same(*self, after, b);
+                        assert(after.log_view_over(b) == old(self).log_view_over(b).take(c - 1) + ents_view(self.universe@, sub));
+                    }
+                } else {
+                    assert forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == old(self).log_view_over(b) by {
+                        Self::lemma_view_same(*self, after, b);
+                    }
+                }
+            }
             return Some((conflict_idx, last_new_index));
         }
         None
@@ -760,12 +866,14 @@ impl<T: Storage> RaftLog<T> {
             *self == (RaftLog { unstable: self.unstable, ..*old(self) }),
             self.unstable.snapshot == old(self).unstable.snapshot,
             self.spec_last_index() == old(self).spec_last_index(),
-            self.log_view() == old(self).log_view(),
+            forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == old(self).log_view_over(b),
             self.unstable.offset >= old(self).unstable.offset, // [A10]
     {
         self.unstable.stable_entries(index, term);
         proof {
-            assert(self.log_view() =~= old(self).log_view());
+            assert forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == old(self).log_view_over(b) by {
+                assert(self.log_view_over(b) =~= old(self).log_view_over(b));
+            }
         }
     }
 
@@ -785,9 +893,11 @@ impl<T: Storage> RaftLog<T> {
             *self == (RaftLog { unstable: self.unstable, ..*old(self) }),
             self.unstable.snapshot is None, self.unstable.offset == old(self).unstable.offset,
             self.unstable.entries == old(self).unstable.entries,
-            // [A10] the log does not move: the prefix now comes from the store
+            // [A10] the log does not move. [A14 H3] The prefix's positions are now below
+            // the floor: a base that agreed with the old view (the replay) still does, the
+            // store answering the snapshot's term at its position
             self.spec_last_index() == old(self).spec_last_index(),
-            self.log_view() == old(self).log_view(),
+            forall|b: Seq<LLogEntry>| #[trigger] old(self).log_view_over(b) == b ==> self.log_view_over(b) == b,
             old(self).persisted_window_matches() ==> self.persisted_window_matches(),
     {
         self.unstable.stable_snap(index);
@@ -800,14 +910,42 @@ impl<T: Storage> RaftLog<T> {
                     assert(old(self).store.spec_entry_term(idx) == old(self).unstable.entries[idx - old(self).unstable.offset].term as int);
                 }
             }
-            assert forall|k: int| #![trigger self.log_view()[k]] 0 <= k < self.spec_last_index()
-                implies self.log_view()[k] == old(self).log_view()[k] by {
+            Self::lemma_stable_snap_view(*old(self), *self);
+        }
+    }
+
+    /// [A14 H3] `stable_snap`'s effect on the view: the prefix's positions move below the
+    /// floor, where the base answers; a base the old view reproduced (the replay) is
+    /// reproduced still, the store answering the snapshot's term at its position.
+    proof fn lemma_stable_snap_view(pre: Self, post: Self)
+        requires pre.wf(), post.wf(),
+            pre.unstable.snapshot is Some, post.unstable.snapshot is None,
+            post == (RaftLog { unstable: post.unstable, ..pre }),
+            post.unstable.offset == pre.unstable.offset, post.unstable.entries == pre.unstable.entries,
+            pre.store.spec_snapshot_index() == pre.unstable.snapshot.unwrap().spec_metadata().index,
+            pre.store.spec_first_index() == pre.unstable.snapshot.unwrap().spec_metadata().index + 1,
+            pre.persisted_snapshot_matches(),
+        ensures forall|b: Seq<LLogEntry>| #[trigger] pre.log_view_over(b) == b ==> post.log_view_over(b) == b,
+    {
+        let p = pre.unstable.snapshot.unwrap();
+        let index = p.spec_metadata().index as int;
+        assert(post.spec_last_index() == pre.spec_last_index());
+        assert forall|b: Seq<LLogEntry>| #[trigger] pre.log_view_over(b) == b implies post.log_view_over(b) == b by {
+            assert forall|k: int| 0 <= k < post.spec_last_index() implies #[trigger] post.log_view_over(b)[k] == b[k] by {
                 let idx = k + 1;
-                if idx < self.unstable.offset {
-                    assert(old(self).store.spec_entry_term(idx) == old(self).unstable.snapshot.unwrap().prefix@[idx - 1].term as int);
+                assert(pre.log_view_over(b)[k] == b[k]);
+                if idx <= post.compacted_floor() {
+                    assert(idx <= index && idx < pre.unstable.offset);
+                    assert(b[k] == p.prefix@[k]);
+                    if idx == post.store.spec_snapshot_index() {
+                        assert(post.store.spec_entry_term(idx) == p.spec_metadata().term as int);
+                        assert(b[k].term == p.spec_metadata().term as int);
+                    }
+                } else {
+                    assert(post.entry_view_at(b, idx) == pre.entry_view_at(b, idx));
                 }
             }
-            assert(self.log_view() =~= old(self).log_view());
+            assert(post.log_view_over(b) =~= b);
         }
     }
 
@@ -852,7 +990,7 @@ impl<T: Storage> RaftLog<T> {
             // [port, A3] functional: the log below `ents[0].index` is kept, then `ents`
             ents@.len() > 0 ==> {
                 &&& self.spec_last_index() == ents@[0].index + ents@.len() - 1
-                &&& self.log_view() == old(self).log_view().take(ents@[0].index - 1) + ents_view(self.universe@, ents@)
+                &&& forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == old(self).log_view_over(b).take(ents@[0].index - 1) + ents_view(self.universe@, ents@)
             },
     {
         trace!(
@@ -884,27 +1022,31 @@ impl<T: Storage> RaftLog<T> {
                 assert(self.spec_last_index() == e0 + n - 1);
                 // ents[0] sits inside the old log (truncate_and_append aborts otherwise)
                 assert(e0 - 1 <= old(self).spec_last_index());
-                let target = old(self).log_view().take(e0 - 1) + ents_view(self.universe@, ents@);
-                assert forall|k: int| #![trigger self.log_view()[k]] 0 <= k < self.spec_last_index() implies self.log_view()[k] == target[k] by {
-                    let idx = k + 1;
-                    if idx < e0 {
-                        if idx >= off1 {
-                            // kept prefix of the window (only reachable when ents start above the old offset)
-                            assert(off1 == off0);
-                            assert(self.unstable.entries@[idx - off1] == old(self).unstable.entries@[idx - off0]);
+                assert(self.compacted_floor() == old(self).compacted_floor()); // [A14 H3] the store is untouched
+                assert forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == old(self).log_view_over(b).take(e0 - 1) + ents_view(self.universe@, ents@) by {
+                    let target = old(self).log_view_over(b).take(e0 - 1) + ents_view(self.universe@, ents@);
+                    assert forall|k: int| #![trigger self.log_view_over(b)[k]] 0 <= k < self.spec_last_index() implies self.log_view_over(b)[k] == target[k] by {
+                        let idx = k + 1;
+                        if idx < e0 {
+                            if idx >= off1 {
+                                // kept prefix of the window (only reachable when ents start above the old offset)
+                                assert(off1 == off0);
+                                assert(self.unstable.entries@[idx - off1] == old(self).unstable.entries@[idx - off0]);
+                            }
+                            assert(self.spec_term_at(idx) == old(self).spec_term_at(idx));
+                            assert(self.spec_data_at(idx) == old(self).spec_data_at(idx));
+                            assert(self.spec_type_at(idx) == old(self).spec_type_at(idx));
+                            assert(self.entry_view_at(b, idx) == old(self).entry_view_at(b, idx));
+                        } else {
+                            let j = idx - off1;
+                            assert(j >= e0 - off1);
+                            assert(self.unstable.entries@[j].term == ents@[idx - e0].term);
+                            assert(self.unstable.entries@[j].data@ == ents@[idx - e0].data@);
+                            assert(self.unstable.entries@[j].entry_type == ents@[idx - e0].entry_type);
                         }
-                        assert(self.spec_term_at(idx) == old(self).spec_term_at(idx));
-                        assert(self.spec_data_at(idx) == old(self).spec_data_at(idx));
-                        assert(self.spec_type_at(idx) == old(self).spec_type_at(idx));
-                    } else {
-                        let j = idx - off1;
-                        assert(j >= e0 - off1);
-                        assert(self.unstable.entries@[j].term == ents@[idx - e0].term);
-                        assert(self.unstable.entries@[j].data@ == ents@[idx - e0].data@);
-                        assert(self.unstable.entries@[j].entry_type == ents@[idx - e0].entry_type);
                     }
+                    assert(self.log_view_over(b) =~= target);
                 }
-                assert(self.log_view() =~= target);
             }
         }
         self.last_index()
@@ -1104,7 +1246,10 @@ impl<T: Storage> RaftLog<T> {
     /// (`prepare_send_snapshot`). The store's hard state is one this node
     /// persisted (host contract B42): its commit lies between the store's
     /// snapshot and its end, below the unstable window and at most this node's.
-    pub fn snapshot(&self, request_index: u64, to: u64) -> (r: Result<Snapshot>)
+    /// [A14 H3] `base`: the spec log the node's ghost log replays; the snapshot's ghost
+    /// prefix is the view over it up to the snapshot's index (the store cannot give it:
+    /// it holds no compacted entry).
+    pub fn snapshot(&self, request_index: u64, to: u64, Ghost(base): Ghost<Seq<LLogEntry>>) -> (r: Result<Snapshot>)
         requires self.wf(),
             request_index == 0, // [A3] snapshot requests are gated (`pending_request_snapshot == INVALID_INDEX`)
             self.store.spec_snapshot_index() <= self.store.spec_hard_state().commit <= self.store.spec_last_index(),
@@ -1119,7 +1264,7 @@ impl<T: Storage> RaftLog<T> {
                 &&& index <= self.committed
                 &&& index <= self.spec_last_index()
                 &&& (index >= 1 ==> s.spec_metadata().term as int == self.spec_term_at(index))
-                &&& ents_view(self.universe@, s.prefix@) == self.log_view().take(index)
+                &&& s.prefix@ == self.log_view_over(base).take(index)
                 &&& (if self.unstable.snapshot is Some {
                         let p = self.unstable.snapshot.unwrap();
                         &&& index == p.spec_metadata().index
@@ -1147,29 +1292,41 @@ impl<T: Storage> RaftLog<T> {
                     assert(index <= self.committed);
                     assert(index <= self.spec_last_index());
                     assert(index >= 1 ==> out.spec_metadata().term as int == self.spec_term_at(index));
-                    assert forall|k: int| 0 <= k < index implies #[trigger] ents_view(self.universe@, out.prefix@)[k] == self.log_view().take(index)[k] by {
+                    assert forall|k: int| 0 <= k < index implies #[trigger] out.prefix@[k] == self.log_view_over(base).take(index)[k] by {
                         assert(k + 1 < self.unstable.offset);
-                        assert(ents_view(self.universe@, out.prefix@)[k] == entry_view(self.universe@, out.prefix@[k]));
-                        assert(self.log_view().take(index)[k] == self.log_view()[k]);
+                        assert(self.compacted_floor() == 0);
                     }
-                    assert(ents_view(self.universe@, out.prefix@) =~= self.log_view().take(index));
+                    assert(out.prefix@ =~= self.log_view_over(base).take(index));
                 }
                 return Ok(out);
             }
         }
-        let r = self.store.snapshot(request_index, to);
-        proof {
-            if r is Ok {
-                let s = r.unwrap();
-                let index = s.spec_metadata().index as int;
-                assert forall|k: int| 0 <= k < index implies #[trigger] ents_view(self.universe@, s.prefix@)[k] == self.log_view().take(index)[k] by {
-                    assert(k + 1 < self.unstable.offset);
-                    assert(s.prefix@[k].term as int == self.store.spec_entry_term(k + 1));
+        // [A14 H3, port] the store's snapshot gets its ghost prefix here (`match` for the
+        // ghost assignment; raft-rs returns the store's result as is)
+        match self.store.snapshot(request_index, to) {
+            Ok(snap) => {
+                let mut snap = snap;
+                let ghost index = snap.spec_metadata().index as int;
+                snap.prefix = Ghost(self.log_view_over(base).take(index));
+                proof {
+                    assert(index == self.store.spec_hard_state().commit);
+                    assert(index <= self.spec_last_index());
+                    assert(snap.prefix@.len() == index);
+                    if index >= 1 {
+                        // the last position's term is the store's, held at its window or its snapshot's position
+                        assert(snap.prefix@[index - 1] == self.entry_view_at(base, index));
+                        assert(self.unstable.snapshot is None && index < self.unstable.offset);
+                        if index <= self.compacted_floor() {
+                            assert(index == self.store.spec_snapshot_index());
+                        }
+                        assert(snap.prefix@[index - 1].term == self.store.spec_entry_term(index));
+                    }
+                    assert(snap.prefix_ok());
                 }
-                assert(ents_view(self.universe@, s.prefix@) =~= self.log_view().take(index));
+                Ok(snap)
             }
+            Err(e) => Err(e),
         }
-        r
     }
 
     pub(crate) fn pending_snapshot(&self) -> (r: Option<&Snapshot>)
@@ -1518,7 +1675,7 @@ impl<T: Storage> RaftLog<T> {
             self.unstable.offset == snapshot.spec_metadata().index + 1,
             self.spec_last_index() == snapshot.spec_metadata().index,
             self.spec_first_index() == snapshot.spec_metadata().index + 1,
-            self.log_view() == ents_view(self.universe@, snapshot.prefix@),
+            forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == snapshot.prefix@,
     {
         info!(
             self.unstable.logger,
@@ -1541,11 +1698,14 @@ impl<T: Storage> RaftLog<T> {
         self.committed = index;
         self.unstable.restore(snapshot);
         proof {
-            assert forall|k: int| #![trigger self.log_view()[k]] 0 <= k < self.spec_last_index()
-                implies self.log_view()[k] == ents_view(self.universe@, snapshot.prefix@)[k] by {
-                assert(k + 1 < self.unstable.offset);
+            assert forall|b: Seq<LLogEntry>| #[trigger] self.log_view_over(b) == snapshot.prefix@ by {
+                assert forall|k: int| #![trigger self.log_view_over(b)[k]] 0 <= k < self.spec_last_index()
+                    implies self.log_view_over(b)[k] == snapshot.prefix@[k] by {
+                    assert(k + 1 < self.unstable.offset);
+                    assert(self.compacted_floor() == 0);
+                }
+                assert(self.log_view_over(b) =~= snapshot.prefix@);
             }
-            assert(self.log_view() =~= ents_view(self.universe@, snapshot.prefix@));
         }
     }
 

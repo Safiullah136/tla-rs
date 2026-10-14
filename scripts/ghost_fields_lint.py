@@ -18,7 +18,6 @@ ALLOWED = {
     ('raft.rs', 'c'): 'constant: the spec constants',
     ('raft.rs', 'universe'): 'constant: the id universe',
     ('raft_log.rs', 'universe'): 'constant: the id universe',
-    ('storage.rs', 'hist'): "the storage's own model (H3 decides whether it goes)",
     ('eraftpb.rs', 'prefix'): "message content: the prefix the spec's Snapshot message carries",
 }
 FIELD = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*(?:Ghost|Tracked)<', re.M)

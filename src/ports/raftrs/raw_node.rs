@@ -55,7 +55,8 @@ use crate::ports::raftrs::raft::RaftCore; // [0b-0] named in the advance contrac
 verus! {
 
 
-broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
+broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 H3] the view over a view is the view
+    crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
@@ -758,11 +759,15 @@ impl<T: Storage> RawNode<T> {
         &&& (c.applied == 0 ==> store.spec_first_index() == 1)
     }
 
-    /// [A11] The stored log as the spec reads it: the log view of a `RaftLog` freshly
-    /// built over the store (`RaftLog::new`: an empty unstable window right after it).
-    pub open spec fn store_log_view(u: Set<u64>, store: T) -> Seq<LLogEntry> {
-        Seq::new(store.spec_last_index() as nat, |k: int|
-            crate::ports::raftrs::alpha::log_entry_of(u, store.spec_entry_term(k + 1), store.spec_entry_type(k + 1), store.spec_entry_data(k + 1)))
+    /// [A11] The store holds a spec log `lv` (the one the restart certificate replays):
+    /// [A14 H3] the log ends where the store does, the stored window reads as `lv` does,
+    /// and the store's snapshot position carries `lv`'s term there. Nothing about the
+    /// compacted positions: the store holds nothing there, and the certificate has them.
+    pub open spec fn store_log_agrees(u: Set<u64>, store: T, lv: Seq<LLogEntry>) -> bool {
+        &&& lv.len() == store.spec_last_index()
+        &&& forall|idx: int| store.spec_first_index() <= idx <= store.spec_last_index() ==>
+                #[trigger] lv[idx - 1] == crate::ports::raftrs::alpha::log_entry_of(u, store.spec_entry_term(idx), store.spec_entry_type(idx), store.spec_entry_data(idx))
+        &&& store.spec_snapshot_index() >= 1 ==> lv[store.spec_snapshot_index() - 1].term == store.spec_entry_term(store.spec_snapshot_index())
     }
 
     /// [A11] The applied configuration floor a restarted node starts with
@@ -801,7 +806,7 @@ impl<T: Storage> RawNode<T> {
         &&& v.has_voted == (hs.vote != 0)
         &&& v.voted_for == (if hs.vote == 0 { 0int } else { rank(u, hs.vote) })
         &&& v.commit_index == Self::start_commit(store)
-        &&& v.log == Self::store_log_view(u, store)
+        &&& Self::store_log_agrees(u, store, v.log)
         &&& v.config == idx_view(u, cs.voters@.to_set())
         &&& v.outgoing == idx_view(u, cs.voters_outgoing@.to_set())
         &&& 0 <= v.conf_index <= v.commit_index
@@ -828,7 +833,7 @@ impl<T: Storage> RawNode<T> {
             Self::restart_store_ok(c, store),
             // the store holds the certificate's hard state and log
             store.spec_hard_state() == k.hs,
-            Self::store_log_view(u, store) == k.view.log,
+            Self::store_log_agrees(u, store, k.view.log),
             // the stored configuration is the certificate's applied one, of nodes of the cluster
             store.spec_conf_state().voters@.to_set().subset_of(u),
             store.spec_conf_state().voters_outgoing@.to_set().subset_of(u),
@@ -939,13 +944,24 @@ impl<T: Storage> RawNode<T> {
         });
         r.log = Ghost(prev);
         proof {
-            // the log view is the stored log (an empty unstable window right after it)
+            // the log view over the certificate's log is that log: the store holds the window
+            // and the snapshot's term, the certificate the rest (an empty unstable window)
             assert(r.r.raft_log.unstable.offset == store.spec_last_index() + 1);
+            let lv = replay(prev).log;
+            assert(r.base() == lv);
             assert forall|k: int| 0 <= k < r.r.raft_log.spec_last_index() implies
-                #[trigger] r.r.raft_log.log_view()[k] == Self::store_log_view(u, store)[k] by {
-                assert(k + 1 < r.r.raft_log.unstable.offset);
+                #[trigger] r.log_view()[k] == lv[k] by {
+                let idx = k + 1;
+                assert(idx < r.r.raft_log.unstable.offset);
+                if idx <= r.r.raft_log.compacted_floor() {
+                    if idx == store.spec_snapshot_index() {
+                        assert(lv[k].term == store.spec_entry_term(idx));
+                    }
+                } else {
+                    assert(store.spec_first_index() <= idx <= store.spec_last_index());
+                }
             }
-            assert(r.r.raft_log.log_view() =~= Self::store_log_view(u, store));
+            assert(r.log_view() =~= lv);
             assert(r.reads_view() =~= Seq::<LReadReq>::empty());
             assert(r.prs.progress@.dom() == r.prs.tracked_ids());
             assert(r.all_voters() =~= cs.voters@.to_set().union(cs.voters_outgoing@.to_set()));
@@ -1552,7 +1568,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.msgs == old(self).raft.msgs,
             self.commit_since_index == old(self).commit_since_index,
             self.prev_hs == old(self).raft.spec_hard_state(),
-            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.log == old(self).raft.log, // [A9] (the ghost log is untouched, so `conf_g()` is)
+            self.raft.log_view() == old(self).raft.log_view(), self.raft.log == old(self).raft.log, // [A9] (the ghost log is untouched, so `conf_g()` is)
             // [A10] the window only moves up, and no snapshot is pending afterwards
             self.raft.r.raft_log.unstable.offset >= old(self).raft.r.raft_log.unstable.offset,
             self.raft.r.raft_log.unstable.snapshot is None,
@@ -1572,14 +1588,14 @@ impl<T: Storage> RawNode<T> {
             proof {
                 // what `stable_entries` asks for: the window still matches (`stable_snap` keeps it)
                 if pre.r.raft_log.persisted_window_matches() { assert(raft.r.raft_log.persisted_window_matches()); }
-                assert(raft.r.raft_log.log_view() == pre.r.raft_log.log_view());
+                assert(raft.log_view() == pre.log_view());
             }
         }
         if let Some((index, term)) = rd_record.last_entry {
             raft.r.raft_log.stable_entries(index, term);
         }
         proof {
-            assert(self.raft.r.raft_log.log_view() == pre.r.raft_log.log_view());
+            assert(self.raft.log_view() == pre.log_view());
             assert(self.raft.state_view() == pre.state_view());
             assert(self.raft.match_view() =~= pre.match_view());
             assert(self.raft.votes_view() =~= pre.votes_view());
@@ -1617,7 +1633,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.r.raft_log.committed >= old(self).raft.r.raft_log.committed,
             self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
             old(self).raft.r.state != StateRole::Leader ==> self.raft.msgs == old(self).raft.msgs,
-            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
+            self.raft.log_view() == old(self).raft.log_view(), self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
             self.commit_since_index == old(self).commit_since_index,
             self.prev_hs == old(self).prev_hs,
     {
@@ -1726,7 +1742,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.r.state == old(self).raft.r.state,
             self.raft.r.raft_log.spec_last_index() == old(self).raft.r.raft_log.spec_last_index(),
             self.commit_since_index >= old(self).commit_since_index,
-            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
+            self.raft.log_view() == old(self).raft.log_view(), self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
     {
         self.commit_ready(rd);
         proof { assert(self.snap_records_ok()); } // [A10 B43] kept: the window only moved up
@@ -1748,8 +1764,8 @@ impl<T: Storage> RawNode<T> {
         assert_eq!(hard_state, self.prev_hs, "hard state != prev_hs");
         proof {
             // [A9-2] the log's end is its view's length
-            assert(self.raft.r.raft_log.log_view().len() == self.raft.r.raft_log.spec_last_index() as nat);
-            assert(old(self).raft.r.raft_log.log_view().len() == old(self).raft.r.raft_log.spec_last_index() as nat);
+            assert(self.raft.log_view().len() == self.raft.r.raft_log.spec_last_index() as nat);
+            assert(old(self).raft.log_view().len() == old(self).raft.r.raft_log.spec_last_index() as nat);
         }
         // [A13 F3] the LightReady's certificate: the log as it stands (closed), its state and
         // the hard state with the new commit index

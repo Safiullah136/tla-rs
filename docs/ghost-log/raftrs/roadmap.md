@@ -51,7 +51,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
 | A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
-| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H2, H4, L1, T1–T2 done 2026-10-13 (the five cached spec fields read from the replay; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6; `ghost_log_core.rs` with Raft as its instance; certificates as `Ready`/`Persisted` marks of the log, `durable`/`pending` gone; the field part generated from a schema); L3 stopped at a measured ceiling; measured 2026-10-14: M1-full behind a protocol-level contract 223 → 175, templated part inside raft-rs ≈2,290 lines (T3 pending), reasoning part unchanged; left: H3, T3–T5, L2–L3, the controlled change | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
+| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H2, H4, L1, T1–T2 done 2026-10-13 (the five cached spec fields read from the replay; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6; `ghost_log_core.rs` with Raft as its instance; certificates as `Ready`/`Persisted` marks of the log, `durable`/`pending` gone; the field part generated from a schema); L3 stopped at a measured ceiling; measured 2026-10-14: M1-full behind a protocol-level contract 223 → 175, templated part inside raft-rs ≈2,290 lines (T3 pending), reasoning part unchanged; H3 done 2026-10-14 (the storage's `hist` gone: the view reads compacted positions from the replay; H holds in full, 5 ghost fields); left: T3–T5, L2–L3, the controlled change | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
 | A15 | raft-rs as an instance of the contract framework (`../theory/contract-framework.md`): one core for the framework's `Model`/`Segment`/`Close`/`LogInv` and A14's `LogProtocol`, with Raft and the toy service as its two instances; the port's proof unchanged | **Done 2026-10-14** (`9d6ebb49`; the docs step in the main checkout): the core carries the framework's `enabled`/`valid` and swap module; the toy service verifies on it (35 items, five negative controls rejected); the port is the other instance with no change | Audit in §3 A15: what maps directly, what the framework lacks (marks, composition), what Raft lacks (`Valid`, `Exchange`, `Tau`) |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
@@ -924,9 +924,59 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
 
    The change touches the trait that TiKV's host would implement (§4.1), so it is decided on its own, after
    step 2, with a spike.
+
+   **Done 2026-10-14.** `hist` is gone. The design:
+   - `RaftLog::log_view_over(base)` replaces `log_view()`. It reads the unstable window, a pending
+     snapshot's prefix and the store's window as before; below the store's window (the *compacted floor*,
+     `compacted_floor`) it reads `base`, except that at the store's snapshot position it takes the store's
+     term over `base`'s entry (the store keeps that term "for matching purpose"). `Raft::base()` is
+     `replay(self.log@).log`, and `Raft::log_view()` is the view over it. `coupled` is as before,
+     `replay(log) == state_view()`, and its log conjunct now says only that what the node holds agrees
+     with the replay: nothing is said about positions nobody holds.
+   - The view is a fixpoint on views (`lemma_view_idem`, a broadcast lemma: the one correction it makes
+     below the floor is the same made twice), so a `Set(RaftLog, v)` with `v` the view over the old
+     replay leaves the view equal to `v`. That is what every log write relies on.
+   - Lemmas name their base. A hypothesis of the form `s0.log == rl0.log_view()` became
+     `s0.log == rl0.log_view_over(s0.log)`; a hypothesis of the form `replay(log) == LState { log:
+     self.log_view(), .. }` became `log: self.r.raft_log.log_view_over(s0.log)`, since `self.log_view()`
+     depends on the replay it would be describing (two fixpoints of the view need not agree).
+   - `RaftLog`'s contracts quantify over the base: `append`, `maybe_append`, `stable_entries` and `restore`
+     are uniform in it; `stable_snap` says "a base the old view reproduced is reproduced still" (the
+     prefix's positions move below the floor, where the base answers, and the store answers the
+     snapshot's term at its position).
+   - Where a proof used `log_view()[p - 1].term == spec_term_at(p)` by definition, it now calls
+     `lemma_view_term` (a position whose term the node knows: `term_known`) or `lemma_view_entry` (a
+     position the node holds: from the first index on). `append_send_ok` records both facts for a
+     leader's append (prev's term was answered, the entries were served from the window).
+   - `Snapshot::prefix` is the spec's `Seq<LLogEntry>`, set by `RaftLog::snapshot` from the sender's view
+     (a new ghost argument carries the base down from `Raft` through `send_append`,
+     `send_append_aggressively`, `maybe_send_append`, `prepare_send_snapshot`); the receiver's `restore`
+     installs it as its replay's log. The store knows no compacted entry, so it cannot provide the prefix;
+     `Storage::snapshot` gives position, term and configuration only.
+   - `Storage`: `spec_entry_term/data/type` are meaningful on the stored window, the term also at the
+     snapshot's position; `MemStorageCore` defines them on its `entries` and `snapshot_metadata`. The
+     contracts of `compact`, `append`, `apply_snapshot` and `snapshot` say what the store holds afterwards
+     (the window, the snapshot's position and term), nothing about a history. `persisted_snapshot_matches`
+     (the host contract behind `stable_snap`) says the store applied the pending snapshot: its position and
+     its term.
+   - Restart: `store_log_view(u, store)` (the whole log out of the store) became `store_log_agrees(u,
+     store, lv)`: the certificate's log ends where the store does, the stored window reads as it does, and
+     the store's snapshot position carries its term. The host contract B46/B47 asks that much and no more:
+     the certificate has the compacted entries, the host never had them.
+
+   What this buys. The `Storage` trait, which TiKV's host would implement (§4.1), now models only what
+   a store holds; a store need not carry (and the host need not prove) the entries it has discarded.
+   `../theory/storyline.md` §5.2 says that raft-rs reads compacted entries from the replay, which is
+   now literally what `log_view_over` does. The gate keeps the dummy position's term known as before.
+
+   Cost: the port ledger row H3 in `port-audit.md` §6.21 lists the proofs touched. The gate is green
+   (2,668 items against 2,662; the trigger-note table empty); the five port modules (`raft`, `raw_node`,
+   `coupling`, `certs`, `outputs`: 376 items against 364) verify in 722 s of verify-time against 761 s
+   before (verus 0.2026.10.12, five threads). Net +237 lines over the port and its glue, most of them
+   the view's definitions and lemmas in `raft_log.rs` (+296 −… there, −151 in `storage.rs`).
 4. **Keep it so.** `scripts/ghost_fields_lint.py` lists every ghost field of the port and fails on one
    outside the allowed kinds (with `--list` it prints them with their kinds). It runs in the lint job, local
-   and on GitHub. **Done 2026-10-13.**
+   and on GitHub. **Done 2026-10-13.** Five fields since H3: `log`, `c`, `universe` (twice), `Snapshot::prefix`.
 
 **T, templates: a library, a generator and a Raft lemma library.**
 
@@ -1101,7 +1151,7 @@ of the ghost-field census, against the 2026-10-12 baseline:
 
 | | Baseline (2026-10-12) | Now | Acceptance |
 |---|---|---|---|
-| Ghost state beside the log | 8 fields: five cached spec fields, the two certificate copies, `hist` | 6 fields, none of them a history (`log`, `c`, `universe` ×2, `hist`, `Snapshot::prefix`); certificates are positions found by marks; `ghost_fields_lint.py` in the lint job | H holds, except H3 (`hist`) |
+| Ghost state beside the log | 8 fields: five cached spec fields, the two certificate copies, `hist` | 5 fields since H3 (same day), none of them a history (`log`, `c`, `universe` ×2, `Snapshot::prefix`); certificates are positions found by marks; the compacted entries are the replay's; `ghost_fields_lint.py` in the lint job | H holds |
 | The 125 protocol-level contracts: M1-full, median | 223 | 175 | L (inner median ≤ 40): not met |
 | M1-visible, median | 212 | 158 (147 after L1; the 11 that came back are the core's mark definitions: log definitions visible 22 → 33) | |
 | Spec definitions visible behind a contract | 68 | 6 (at most 10) | |
@@ -1122,9 +1172,8 @@ What the numbers say:
   `certs.rs` and `outputs.rs`. T3 is what moves them; it waits for the second instance that needs them.
 - The controlled-change replay was not run.
 
-Left of A14: H3 (`hist`; the spike is recorded above, 2–3 days, recommended), T3–T5 with the second
-instance, L2–L3 (L3 stopped at a measured ceiling: `gate_base`/`coupled` would have to split), and the
-controlled change.
+Left of A14 (H3 was done the same day, after this measurement): T3–T5 with the second instance, L2–L3 (L3
+stopped at a measured ceiling: `gate_base`/`coupled` would have to split), and the controlled change.
 
 **Effort.** About 7–9 weeks: H adds about a week to the 6–8 weeks of T and L. H1, the T prototype and L1 are
 the decision points.
