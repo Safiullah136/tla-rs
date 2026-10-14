@@ -82,11 +82,17 @@ The ghost log records each effect when it happens, rather than asking the proof 
 correspondence from an implementation state that keeps changing shape. The proof connects code to
 specification in three linked stages:
 
-| Stage | What it establishes |
-|---|---|
-| Records and code | State changes, sends and receives correspond to records. The replay of the records may show half-completed states |
-| Effect rules and action certificates | Which effects make up a legal action, and which swaps, completions or cancellations are legal |
-| Node and distributed composition | Node histories that meet the certificate conditions and the causal condition form a legal protocol behavior |
+| Stage | Contract | What it establishes |
+|---|---|---|
+| Records and code | `Couple`, `Valid` | State changes, sends and receives correspond to records, each enabled where it is recorded. The replay of the records may show half-completed states |
+| Effect rules and action certificates | `Segment`, `Close`, `LogInv` | Which effects make up a legal action, and which swaps, completions or cancellations are legal; every closed segment of the log is one |
+| Node and distributed composition | the composition theorem | Node histories that meet the certificate conditions and the causal condition form a legal protocol behavior |
+
+The contracts are those of `contract-framework.md`. Their library is one module, `ghost_log_core`
+(replay, boundaries, `log_inv`, the closing lemma, the entry theorem, the swap rules), of which raft-rs and
+the framework's toy service are the two instances; a protocol supplies its state, its actions and two
+obligations, that the initial state satisfies the initial predicate and that each labelled action is one
+step of the specification.
 
 The record interface accepts half-completed states. Reading them as complete actions is the job of the rules
 and of the segment contracts. The causal condition, that every received message was sent by some node,

@@ -15,6 +15,7 @@
 | `c : C` | 实际代码状态，包括需要通过接口约束的不透明组件 |
 | `H : Seq<E>` | 按实际发生顺序记录的效果日志 |
 | `boundaries(H) : Seq<int>` | 已认证的关闭位置，由 `H` 中的 `Close` 记录导出：0，以及每条 `Close` 之后的位置。不单独保存：日志是唯一的历史 |
+| `Mark` 记录 | 宿主边界上的记录：交出一个 Ready 及其硬状态、宿主报告持久化、物理发送、压缩、安装、崩溃、恢复等。不改变状态、不属于任何动作段；落在已关闭的日志上时延长已关闭前缀。本文例子里的 `Tau` 段在核心库里就是这种记录 |
 | `x : S` | 日志回放得到的协议状态，可以包含动作的部分更新 |
 | `s : S` | 原子协议 spec 的状态 |
 
@@ -311,7 +312,7 @@ CompactLabel(j) → Tau
 
 例如 `AppendLabel` 的 `pre` 检查同一请求的 `Persist` 与 `SendAck` 效果、请求合法性及索引匹配。协议侧验证各实例的证明，关闭处建立具体前提并调用 `seg=Segment::<AppendLabel>(P,g,s,label)`；模板本体和段组合证明复用。
 
-保持 spec 状态的 snapshot 和 recovery 段都可以映射为 `Tau`，但使用不同 label 类型提供各自的前提与证明。恢复若改变 spec 中的角色等字段，则映射为相应恢复动作。
+保持 spec 状态的 snapshot 和 recovery 步骤在本文中映射为 `Tau` 段，各用自己的 label 类型提供前提与证明；在共享核心库里它们直接记为 `Mark`，不构成段（§8）。恢复若改变 spec 中的角色等字段，则映射为相应恢复动作。
 
 ### 4.4 `Close`：统一组合模板与闭合边界推进
 
@@ -669,13 +670,15 @@ Crash 可以留下开放尾部。整条日志仍要准确记录 RAM、存储和�
 
 | 代码 | 已有结构 | 与本设计的关系 |
 |---|---|---|
-| [Raft ghost_log](../../../src/protocol/Raft/ghost_log.rs) | log_inv 只约束 last_boundary 前的部分；主定理要求 fully_closed，组合状态轨迹 | 基础闭合目标的参照；多段重排关闭属于拟扩展接口 |
+| [ghost_log_core](../../../src/protocol/ghost_log_core.rs)（分支 `raft-rs`，2026-10-14） | 本设计的共享库：`LogProtocol`（状态、字段、值、标签、消息、标记类型；`init`、`apply`、`enabled`、`action_holds`、`init_ok`、`next` 及两条证明义务）、`Entry<P>`、`replay`、`valid`、由 `Close` 导出的 `boundaries`、`refines`（opaque）、`log_inv`、push/close/前缀/restrict 引理、入口定理、交换模块 | `Couple` 由实现定义；`Segment` 是 `action_holds`；`Close` 是 `lemma_log_inv_push_close`，每条 `Close` 一个动作；`LogInv` 是 `log_inv`；`Tau` 是 `Mark`。未采用一条 `Close` 对应多个动作的 `LogInv`（组合要在区间内迭代） |
+| [ghost_log_toy](../../../src/examples/ghost_log_toy/)（同分支） | 本文的追加服务作为核心库的实例：batching、snapshot、recovery 在同一实现上，无交换读法（每个动作自己关闭段），物理发送与存储、崩溃事件为 `Mark` | 35 项通过；`scripts/ghost_log_toy_negatives.py` 的五个负例被拒。raft-rs 是同一核心的另一实例（`docs/ghost-log/raftrs/coupling.md` §5b 的对照表） |
+| [Raft ghost_log](../../../src/protocol/Raft/ghost_log.rs) | 核心库在 Raft 的实例：`Entry` 即核心的 `Entry<RaftP>`，分段谓词和引理转发核心；Raft 自有的是 `wf`（标签与触发器）、`routed`、证书与读输出见证，即本文的 `I(H)` | 基础闭合目标的实例；`enabled ≡ true`，局部条件都在 `I(H)` |
 | [raft-rs coupling](../../../src/ports/raftrs/coupling.rs) | inv_mid 维护全日志耦合；inv 加 fully_closed；close_seg 检查动作并追加 Close | 实现侧的不变式保持与关闭证明的参照 |
 | [Raft composition](../../../src/protocol/Raft/ghost_log_compose.rs) | 节点证书按因果调度组成系统行为 | 对外发布与网络组合的接口依据 |
 | [storage](../../../src/ports/raftrs/storage.rs) 与 [raft_log](../../../src/ports/raftrs/raft_log.rs) | 历史与压缩表示关系 | 表示与恢复来源的实例依据 |
 | group-commit log_refines：`experiments/ghost-log/group-commit-comparison/ghost_log.rs` | 任意合法前缀的动作见证及完整接收观察 | §7 开放前缀扩展的证据，不作为基础目标 |
 | shared-pattern framework：`experiments/ghost-log/shared-pattern-framework/framework.rs` | 交换、分段组合及可选补全检查 | 复用组合构造，补全与闭合接口分开 |
-| [contract-example](../../../experiments/ghost-log/contract-example/README.md) | 类型化 Exchange/Segment、统一 Close、LogInv 组合定理，以及实际代码的 Couple/Inv 保持 | 本设计的可行性实验；batching、snapshot 和 recovery 在同一实现中依次组合 |
+| [contract-example](../../../experiments/ghost-log/contract-example/README.md) | 类型化 Exchange/Segment、统一 Close、LogInv 组合定理，以及实际代码的 Couple/Inv 保持；自带一份框架实现 | 本设计的可行性实验，交换读法；`ghost_log_toy` 是它在共享核心上的版本 |
 
 表中 group-commit 与 shared-pattern 两项是此前尚未提交的本地实验。新增的 `contract-example` 使用 `--no-cheating` 通过 Verus：`76 verified, 0 errors`，并已编译运行；三个正确调用对照通过，六个错误实现或错误证明调用均被拒绝，其中包括绕过关闭认证直接追加 `Close`。
 
