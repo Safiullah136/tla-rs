@@ -27,7 +27,7 @@ SPEC_ACTIONS = {p for p, f in by.items()
 FAMILIES = [
     ('bookkeeping', r'wire_ok|comps?_recorded|seg_sends|seg_dsts|boundaries|group_trigger|closed_at|frontier|ins_only'
                     r'|certs?_|init_replay|after_send|^lemma_emit|read_outs|local_out|taken_out|taken_read_seg'
-                    r'|local_read_seg|inv_mid_split|drop_opener'),
+                    r'|local_read_seg|inv_mid_split|drop_opener|marks_kept|last_ready|durable_pos|core_frame'),
     ('batching decomposition', r'comp_after|comp_guards|append_groups|append_decomposition|append_state|matched_entries'
                                r'|ents_view_push'),
     ('protocol reasoning', r'majority_of$|replicators|commit_quorum|read_request_no_quorum|votes_view_quorum'

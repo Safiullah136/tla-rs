@@ -51,8 +51,8 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
 | A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
-| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H4, L1, the T prototype with its bridge, and H2 done 2026-10-13 (the five cached spec fields read from the replay; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6; `ghost_log_core.rs` with Raft as its instance; certificates as `Ready`/`Persisted` marks of the log, `durable`/`pending` gone); next H3, then L2–L3 with T2–T3 | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
-| A15 | raft-rs as an instance of the contract framework (`../theory/contract-framework.md`): one core for the framework's `Model`/`Segment`/`Close`/`LogInv` and A14's `LogProtocol`, with Raft and the toy service as its two instances; the port's proof unchanged | **Planned 2026-10-14, not started** | Audit in §3 A15: what maps directly, what the framework lacks (marks, composition), what Raft lacks (`Valid`, `Exchange`, `Tau`) |
+| A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H2, H4, L1, T1–T2 done 2026-10-13 (the five cached spec fields read from the replay; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6; `ghost_log_core.rs` with Raft as its instance; certificates as `Ready`/`Persisted` marks of the log, `durable`/`pending` gone; the field part generated from a schema); L3 stopped at a measured ceiling; measured 2026-10-14: M1-full behind a protocol-level contract 223 → 175, templated part inside raft-rs ≈2,290 lines (T3 pending), reasoning part unchanged; left: H3, T3–T5, L2–L3, the controlled change | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
+| A15 | raft-rs as an instance of the contract framework (`../theory/contract-framework.md`): one core for the framework's `Model`/`Segment`/`Close`/`LogInv` and A14's `LogProtocol`, with Raft and the toy service as its two instances; the port's proof unchanged | **Done 2026-10-14** (`9d6ebb49`; the docs step in the main checkout): the core carries the framework's `enabled`/`valid` and swap module; the toy service verifies on it (35 items, five negative controls rejected); the port is the other instance with no change | Audit in §3 A15: what maps directly, what the framework lacks (marks, composition), what Raft lacks (`Valid`, `Exchange`, `Tau`) |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -1095,6 +1095,37 @@ Its history is the log and nothing else, and everything else is proved once. Tha
   stays a cache.
 - TiKV 2PC: the log is not stored yet; each command yields a certificate that the top theorem chains.
 
+**Measurement (2026-10-14, at `9d6ebb49`: after H1, H2, H4, L1, the L3 spike, T1–T2 and A15).** Rerun of
+`scripts/locality/` (verus 0.2026.10.12; `protocol_level.py` added so the L numbers are reproducible) and
+of the ghost-field census, against the 2026-10-12 baseline:
+
+| | Baseline (2026-10-12) | Now | Acceptance |
+|---|---|---|---|
+| Ghost state beside the log | 8 fields: five cached spec fields, the two certificate copies, `hist` | 6 fields, none of them a history (`log`, `c`, `universe` ×2, `hist`, `Snapshot::prefix`); certificates are positions found by marks; `ghost_fields_lint.py` in the lint job | H holds, except H3 (`hist`) |
+| The 125 protocol-level contracts: M1-full, median | 223 | 175 | L (inner median ≤ 40): not met |
+| M1-visible, median | 212 | 158 (147 after L1; the 11 that came back are the core's mark definitions: log definitions visible 22 → 33) | |
+| Spec definitions visible behind a contract | 68 | 6 (at most 10) | |
+| M2-closure, median | 230 | 185 | |
+| Templated inside raft-rs | ≈2,020 (ghost operations 472, bookkeeping lemmas 895, recording 268, boilerplate contract lines 229, mechanical proof lines 156) | ≈2,290 (519, 1,040, 267, 317, 151) | T (≤ 500): not met; T3–T5 not done |
+| Reasoning about the code, in the glue | action lemmas 372, protocol reasoning 468, batching decomposition 433 | 372, 468, 454 | not larger than the baseline: holds (the 21 lines are the no-marks lemmas for append groups) |
+| Log library | `ghost_log.rs`, 2,014 lines, Raft only | `ghost_log_core.rs` 1,254 generic, Raft instance 1,619, generated 94 (and 299 generated writers in the port) | |
+| Verification time, five port modules | 797 s (verus 0.2026.10.04) | 761 s (verus 0.2026.10.12) | within 10%: holds |
+
+What the numbers say:
+- H2 did what L1 could not. The M1-full of a protocol-level contract fell by 48 definitions because the
+  certificate copies left the contracts: `durable`/`pending` carried a certificate struct, its state, its
+  hard state and the predicates about them, while a position and a mark are a few definitions. L1 moved
+  only what a statement exposes.
+- The templated part inside raft-rs grew. T1–T2 moved the generic *definitions* (replay, boundaries,
+  segments, the refinement theorem) into the core and generated the field part, while the templated
+  *lemmas* (bookkeeping, now 1,040 lines with the mark and certificate lemmas) still live in `coupling.rs`,
+  `certs.rs` and `outputs.rs`. T3 is what moves them; it waits for the second instance that needs them.
+- The controlled-change replay was not run.
+
+Left of A14: H3 (`hist`; the spike is recorded above, 2–3 days, recommended), T3–T5 with the second
+instance, L2–L3 (L3 stopped at a measured ceiling: `gate_base`/`coupled` would have to split), and the
+controlled change.
+
 **Effort.** About 7–9 weeks: H adds about a week to the 6–8 weeks of T and L. H1, the T prototype and L1 are
 the decision points.
 
@@ -1172,6 +1203,12 @@ group-commit experiment take the one without exchange, where each record closes 
   rejected with one semantic error.
 - Step 3: `coupling.md` §5b carries the mapping table; the two bookkeeping facts turned out to need no
   lemma, since the core's `log_inv` is the framework's `LogInv` in the one-action form by definition.
+- Step 4 (in the main checkout, `docs/ghost-log/theory/`): `contract-framework.md` lists the mark record
+  kind among its objects, says its `Tau` segments are marks in the core, and points its §8 asset table at
+  the core, the toy on it and Raft as the other instance; `storyline.md` §4 names the three stages by the
+  framework's contracts and the one library both instances share.
+
+Steps 1–3 are commit `9d6ebb49` (2026-10-14).
 
 **What this does not do.** It does not move the port's 2,500 lines of code reasoning (the action guards
 are `Segment::pre`/`prove` either way), does not change `ghost_log_compose`, and does not adopt the
