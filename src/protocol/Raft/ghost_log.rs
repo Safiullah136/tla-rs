@@ -199,6 +199,13 @@ impl crate::protocol::ghost_log_core::LogProtocol for RaftP {
     }
 }
 
+/// [A14 T1] Raft's log-shape conditions, as the core's `LocalInv`: which labels a
+/// trigger justifies (`label_compatible`) and where an action's sends go (`dst_ok`).
+impl crate::protocol::ghost_log_local::LocalInv for RaftP {
+    open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) -> bool { label_compatible(label, trigger) }
+    open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) -> bool { dst_ok(label, trigger, dst) }
+}
+
 // ---------------------------------------------------------------
 // Replay
 // ---------------------------------------------------------------
@@ -337,18 +344,13 @@ pub open spec fn log_inv(log: Seq<Entry>, c: LConstants) -> bool { crate::protoc
 /// start state is the state the previous close left behind; it is
 /// deliberately broken mid-action (that is what an open segment is for)
 /// and re-established by `Close`.
-pub open spec fn no_open_writes(log: Seq<Entry>) -> bool {
-    replay(log.take(last_boundary(log))) == replay(log)
-}
+pub open spec fn no_open_writes(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_local::no_open_writes::<RaftP>(log) }
 
 /// The open segment has sent nothing yet. Without this, a `Send` dangling
 /// from an earlier call would be attributed to the next segment that
 /// closes, corrupting its `sent_packets` obligation. Same boundary
 /// discipline as `no_open_writes`.
-pub open spec fn no_open_sends(log: Seq<Entry>) -> bool {
-    sends_between(log, last_boundary(log), log.len() as int)
-        == Seq::<LRaftMessage>::empty()
-}
+pub open spec fn no_open_sends(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_local::no_open_sends::<RaftP>(log) }
 
 /// Everything is closed: no open segment at all. The handler-boundary
 /// discipline of contract ①: a top-level handler receives a fully closed
@@ -583,13 +585,8 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
 ///         fire in the middle of an action);
 ///   W2 -- every Close is justified by its group's trigger, with the
 ///         label's parameters bound to the trigger's payload.
-pub open spec fn wf(log: Seq<Entry>) -> bool {
-    &&& forall|k: int|
-            0 <= k < log.len() && is_opener(#[trigger] log[k]) ==> is_boundary(log, k)
-    &&& forall|k: int|
-            0 <= k < log.len() && is_close(#[trigger] log[k]) ==>
-                label_compatible(close_label(log[k]), group_trigger(log, k))
-}
+/// [A14 T1] The core's `wf` at Raft (`label_compatible` binds the labels to the triggers).
+pub open spec fn wf(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_local::wf::<RaftP>(log) }
 
 // ---------------------------------------------------------------
 // Basic lemmas
@@ -868,15 +865,9 @@ pub proof fn lemma_sends_between_push_non_send(log: Seq<Entry>, e: Entry, lo: in
 
 /// `fully_closed` subsumes the two open-segment disciplines.
 pub proof fn lemma_fully_closed_props(log: Seq<Entry>)
-    requires
-        fully_closed(log),
-    ensures
-        no_open_writes(log),
-        no_open_sends(log),
-        replay(log.take(last_boundary(log))) == replay(log),
-{
-    assert(log.take(log.len() as int) =~= log);
-}
+    requires fully_closed(log),
+    ensures no_open_writes(log), no_open_sends(log), replay(log.take(last_boundary(log))) == replay(log),
+{ crate::protocol::ghost_log_local::lemma_fully_closed_props::<RaftP>(log); }
 
 /// `group_trigger` looks only at positions before `upto`, so a push
 /// beyond `upto` cannot change it.
@@ -895,174 +886,54 @@ pub proof fn lemma_group_trigger_push(log: Seq<Entry>, e: Entry, j: int)
 /// Push a Set / Send: keeps log_inv, wf, the closed prefix, and the
 /// current group's trigger.
 pub proof fn lemma_push_plain(log: Seq<Entry>, e: Entry, c: LConstants)
-    requires
-        log_inv(log, c),
-        wf(log),
-        !is_opener(e),
-        !is_close(e), !(e is Mark), // [A14 H2] a mark on a closed log moves the boundary: `lemma_push_mark`
+    requires log_inv(log, c), wf(log), !is_opener(e), !is_close(e), !(e is Mark),
     ensures
         log_inv(log.push(e), c),
         wf(log.push(e)),
         last_boundary(log.push(e)) == last_boundary(log),
         log.push(e).take(last_boundary(log)) == log.take(last_boundary(log)),
-        group_trigger(log.push(e), log.push(e).len() as int)
-            == group_trigger(log, log.len() as int),
-{
-    let pushed = log.push(e);
-    lemma_log_inv_push_non_close(log, e, c);
-    lemma_last_boundary_is_boundary(log);
-    lemma_take_push(log, e, last_boundary(log));
-    lemma_group_trigger_push(log, e, log.len() as int);
-    assert(pushed[pushed.len() - 1] == e);
-    assert forall|k: int|
-        0 <= k < pushed.len() && is_opener(#[trigger] pushed[k]) implies is_boundary(pushed, k)
-    by {
-        if k < log.len() {
-            assert(pushed[k] == log[k]);
-            crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, k);
-        }
-    }
-    assert forall|k: int|
-        0 <= k < pushed.len() && is_close(#[trigger] pushed[k]) implies
-        label_compatible(close_label(pushed[k]), group_trigger(pushed, k))
-    by {
-        if k < log.len() {
-            assert(pushed[k] == log[k]);
-            lemma_group_trigger_push(log, e, k);
-        }
-    }
-}
+        group_trigger(log.push(e), log.push(e).len() as int) == group_trigger(log, log.len() as int),
+{ crate::protocol::ghost_log_local::lemma_push_plain::<RaftP>(log, e, c); }
 
 /// [A14 H2] Push a host-boundary mark. Only on a fully closed log: a Ready or a
 /// persistence report comes between actions. The closed prefix grows over it.
 pub proof fn lemma_push_mark(log: Seq<Entry>, m: LMark, c: LConstants)
-    requires
-        log_inv(log, c),
-        wf(log),
-        fully_closed(log),
+    requires log_inv(log, c), wf(log), fully_closed(log),
     ensures
         log_inv(log.push(Entry::Mark(m)), c),
         wf(log.push(Entry::Mark(m))),
         fully_closed(log.push(Entry::Mark(m))),
         replay(log.push(Entry::Mark(m))) == replay(log),
-        group_trigger(log.push(Entry::Mark(m)), log.push(Entry::Mark(m)).len() as int)
-            == group_trigger(log, log.len() as int),
-{
-    let e = Entry::Mark(m);
-    let pushed = log.push(e);
-    crate::protocol::ghost_log_core::lemma_log_inv_push_non_close::<RaftP>(log, e, c);
-    lemma_replay_push_passive(log, e);
-    lemma_group_trigger_push(log, e, log.len() as int);
-    assert(pushed[pushed.len() - 1] == e);
-    assert forall|k: int|
-        0 <= k < pushed.len() && is_opener(#[trigger] pushed[k]) implies is_boundary(pushed, k)
-    by {
-        assert(k < log.len());
-        assert(pushed[k] == log[k]);
-        crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, k);
-    }
-    assert forall|k: int|
-        0 <= k < pushed.len() && is_close(#[trigger] pushed[k]) implies
-        label_compatible(close_label(pushed[k]), group_trigger(pushed, k))
-    by {
-        assert(k < log.len());
-        assert(pushed[k] == log[k]);
-        lemma_group_trigger_push(log, e, k);
-    }
-}
+        group_trigger(log.push(Entry::Mark(m)), log.push(Entry::Mark(m)).len() as int) == group_trigger(log, log.len() as int),
+{ crate::protocol::ghost_log_local::lemma_push_mark::<RaftP>(log, m, c); }
 
 /// Push a group opener (Recv / Tick). Only legal on a fully closed log:
 /// a trigger cannot fire in the middle of an action (rule W1).
 pub proof fn lemma_push_opener(log: Seq<Entry>, e: Entry, c: LConstants)
-    requires
-        log_inv(log, c),
-        wf(log),
-        fully_closed(log),
-        is_opener(e),
+    requires log_inv(log, c), wf(log), fully_closed(log), is_opener(e),
     ensures
         log_inv(log.push(e), c),
         wf(log.push(e)),
         last_boundary(log.push(e)) == last_boundary(log),
         log.push(e).take(last_boundary(log)) == log.take(last_boundary(log)),
         group_trigger(log.push(e), log.push(e).len() as int) == Option::Some(e),
-{
-    let pushed = log.push(e);
-    assert(!is_close(e));
-    lemma_log_inv_push_non_close(log, e, c);
-    lemma_last_boundary_is_boundary(log);
-    lemma_take_push(log, e, last_boundary(log));
-    // The push position is a boundary: the log is fully closed (its last
-    // entry is a Close, or a mark on a closed prefix)
-    crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, log.len() as int);
-    assert(is_boundary(pushed, log.len() as int));
-    assert(pushed[pushed.len() - 1] == e);
-    assert forall|k: int|
-        0 <= k < pushed.len() && is_opener(#[trigger] pushed[k]) implies is_boundary(pushed, k)
-    by {
-        if k < log.len() {
-            assert(pushed[k] == log[k]);
-            crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, k);
-        }
-    }
-    assert forall|k: int|
-        0 <= k < pushed.len() && is_close(#[trigger] pushed[k]) implies
-        label_compatible(close_label(pushed[k]), group_trigger(pushed, k))
-    by {
-        assert(k < log.len());
-        assert(pushed[k] == log[k]);
-        lemma_group_trigger_push(log, e, k);
-    }
-}
+{ crate::protocol::ghost_log_local::lemma_push_opener::<RaftP>(log, e, c); }
 
 /// Close the open segment. The caller owes exactly: the segment is one
 /// atomic action (action_holds) and the label is justified by the group's
 /// trigger (label_compatible). Restores fully_closed.
 pub proof fn lemma_push_close(log: Seq<Entry>, label: ActionLabel, c: LConstants)
     requires
-        log_inv(log, c),
-        wf(log),
-        action_holds(
-            label,
-            replay(log.take(last_boundary(log))),
-            replay(log),
-            c,
-            sends_between(log, last_boundary(log), log.len() as int),
-        ),
+        log_inv(log, c), wf(log),
+        action_holds(label, replay(log.take(last_boundary(log))), replay(log), c, sends_between(log, last_boundary(log), log.len() as int)),
         label_compatible(label, group_trigger(log, log.len() as int)),
     ensures
         log_inv(log.push(Entry::Close(label)), c),
         wf(log.push(Entry::Close(label))),
         fully_closed(log.push(Entry::Close(label))),
         replay(log.push(Entry::Close(label))) == replay(log),
-        group_trigger(log.push(Entry::Close(label)), log.push(Entry::Close(label)).len() as int)
-            == group_trigger(log, log.len() as int),
-{
-    let e = Entry::Close(label);
-    let pushed = log.push(e);
-    lemma_log_inv_push_close(log, label, c);
-    lemma_replay_push_passive(log, e);
-    lemma_group_trigger_push(log, e, log.len() as int);
-    assert(pushed[pushed.len() - 1] == e);
-    assert forall|k: int|
-        0 <= k < pushed.len() && is_opener(#[trigger] pushed[k]) implies is_boundary(pushed, k)
-    by {
-        assert(k < log.len());
-        assert(pushed[k] == log[k]);
-        crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, k);
-    }
-    assert forall|k: int|
-        0 <= k < pushed.len() && is_close(#[trigger] pushed[k]) implies
-        label_compatible(close_label(pushed[k]), group_trigger(pushed, k))
-    by {
-        if k < log.len() {
-            assert(pushed[k] == log[k]);
-            lemma_group_trigger_push(log, e, k);
-        } else {
-            assert(pushed[k] == e);
-            lemma_group_trigger_push(log, e, log.len() as int);
-        }
-    }
-}
+        group_trigger(log.push(Entry::Close(label)), log.push(Entry::Close(label)).len() as int) == group_trigger(log, log.len() as int),
+{ crate::protocol::ghost_log_local::lemma_push_close::<RaftP>(log, label, c); }
 
 // ---------------------------------------------------------------
 // The segment-view API: derived quantities of the open segment, and
@@ -1073,27 +944,17 @@ pub proof fn lemma_push_close(log: Seq<Entry>, label: ActionLabel, c: LConstants
 // ---------------------------------------------------------------
 
 /// The frozen state at the open segment's start.
-pub open spec fn seg_state(log: Seq<Entry>) -> LState {
-    replay(log.take(last_boundary(log)))
-}
+pub open spec fn seg_state(log: Seq<Entry>) -> LState { crate::protocol::ghost_log_local::seg_state::<RaftP>(log) }
 
 /// What the open segment has sent so far.
-pub open spec fn seg_sends(log: Seq<Entry>) -> Seq<LRaftMessage> {
-    sends_between(log, last_boundary(log), log.len() as int)
-}
+pub open spec fn seg_sends(log: Seq<Entry>) -> Seq<LRaftMessage> { crate::protocol::ghost_log_local::seg_sends::<RaftP>(log) }
 
 /// The current group's trigger.
-pub open spec fn seg_trigger(log: Seq<Entry>) -> Option<Entry> {
-    group_trigger(log, log.len() as int)
-}
+pub open spec fn seg_trigger(log: Seq<Entry>) -> Option<Entry> { crate::protocol::ghost_log_local::seg_trigger::<RaftP>(log) }
 
 /// Open a group: fresh segment whose start state is the current replay.
 pub proof fn lemma_seg_open(log: Seq<Entry>, e: Entry, c: LConstants)
-    requires
-        log_inv(log, c),
-        wf(log),
-        fully_closed(log),
-        is_opener(e),
+    requires log_inv(log, c), wf(log), fully_closed(log), is_opener(e),
     ensures
         log_inv(log.push(e), c),
         wf(log.push(e)),
@@ -1102,21 +963,12 @@ pub proof fn lemma_seg_open(log: Seq<Entry>, e: Entry, c: LConstants)
         seg_sends(log.push(e)) == Seq::<LRaftMessage>::empty(),
         seg_trigger(log.push(e)) == Option::Some(e),
         log.push(e).len() == log.len() + 1,
-{
-    let pushed = log.push(e);
-    lemma_push_opener(log, e, c);
-    lemma_replay_push_passive(log, e);
-    lemma_fully_closed_props(log);
-    lemma_sends_between_push_non_send(log, e, last_boundary(log));
-    assert(log.take(last_boundary(log)) =~= log);
-}
+{ crate::protocol::ghost_log_local::lemma_seg_open::<RaftP>(log, e, c); }
 
 /// Append a state write: replay advances by exactly that write; the
 /// segment's start state, sends and trigger are untouched.
 pub proof fn lemma_seg_set(log: Seq<Entry>, f: LogField, v: LogValue, c: LConstants)
-    requires
-        log_inv(log, c),
-        wf(log),
+    requires log_inv(log, c), wf(log),
     ensures
         log_inv(log.push(Entry::Set(f, v)), c),
         wf(log.push(Entry::Set(f, v))),
@@ -1124,20 +976,12 @@ pub proof fn lemma_seg_set(log: Seq<Entry>, f: LogField, v: LogValue, c: LConsta
         seg_state(log.push(Entry::Set(f, v))) == seg_state(log),
         seg_sends(log.push(Entry::Set(f, v))) == seg_sends(log),
         seg_trigger(log.push(Entry::Set(f, v))) == seg_trigger(log),
-{
-    let e = Entry::Set(f, v);
-    lemma_push_plain(log, e, c);
-    lemma_replay_push_set(log, f, v);
-    lemma_last_boundary_is_boundary(log);
-    lemma_sends_between_push_non_send(log, e, last_boundary(log));
-}
+{ crate::protocol::ghost_log_local::lemma_seg_set::<RaftP>(log, f, v, c); }
 
 /// Append a send: it lands at the end of the segment's output; the
 /// replayed state and the segment's start state are untouched.
 pub proof fn lemma_seg_send(log: Seq<Entry>, dst: int, m: LRaftMessage, c: LConstants)
-    requires
-        log_inv(log, c),
-        wf(log),
+    requires log_inv(log, c), wf(log),
     ensures
         log_inv(log.push(Entry::Send(dst, m)), c),
         wf(log.push(Entry::Send(dst, m))),
@@ -1145,21 +989,14 @@ pub proof fn lemma_seg_send(log: Seq<Entry>, dst: int, m: LRaftMessage, c: LCons
         seg_state(log.push(Entry::Send(dst, m))) == seg_state(log),
         seg_sends(log.push(Entry::Send(dst, m))) == seg_sends(log).push(m),
         seg_trigger(log.push(Entry::Send(dst, m))) == seg_trigger(log),
-{
-    let e = Entry::Send(dst, m);
-    lemma_push_plain(log, e, c);
-    lemma_replay_push_passive(log, e);
-    lemma_last_boundary_is_boundary(log);
-    lemma_sends_between_push_send(log, dst, m, last_boundary(log));
-}
+{ crate::protocol::ghost_log_local::lemma_seg_send::<RaftP>(log, dst, m, c); }
 
 /// Close the segment. The caller owes exactly the two tickets, both
 /// stated in segment-view terms: the segment is the claimed atomic
 /// action, and the label matches the group's trigger.
 pub proof fn lemma_seg_close(log: Seq<Entry>, label: ActionLabel, c: LConstants)
     requires
-        log_inv(log, c),
-        wf(log),
+        log_inv(log, c), wf(log),
         action_holds(label, seg_state(log), replay(log), c, seg_sends(log)),
         label_compatible(label, seg_trigger(log)),
     ensures
@@ -1168,9 +1005,7 @@ pub proof fn lemma_seg_close(log: Seq<Entry>, label: ActionLabel, c: LConstants)
         fully_closed(log.push(Entry::Close(label))),
         replay(log.push(Entry::Close(label))) == replay(log),
         seg_trigger(log.push(Entry::Close(label))) == seg_trigger(log),
-{
-    lemma_push_close(log, label, c);
-}
+{ crate::protocol::ghost_log_local::lemma_seg_close::<RaftP>(log, label, c); }
 
 // ---------------------------------------------------------------
 // The log-layer entry theorem (design doc §3.3, machine form):
@@ -1416,33 +1251,20 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
 }
 
 /// The sends of one closed segment `(i, j)` are routed by its label.
-pub open spec fn segment_routed(log: Seq<Entry>, i: int, j: int) -> bool {
-    forall|t: int| i <= t < j - 1 && (#[trigger] log[t]) is Send ==>
-        dst_ok(close_label(log[j - 1]), group_trigger(log, j - 1), log[t]->Send_0)
-}
+pub open spec fn segment_routed(log: Seq<Entry>, i: int, j: int) -> bool { crate::protocol::ghost_log_local::segment_routed::<RaftP>(log, i, j) }
 
 /// Every closed segment is routed.
-pub open spec fn routed(log: Seq<Entry>) -> bool {
-    forall|i: int, j: int| #![auto] adjacent_boundaries(log, i, j) ==> segment_routed(log, i, j)
-}
+pub open spec fn routed(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_local::routed::<RaftP>(log) }
 
 /// What a close owes for routing: the open segment's sends go where the
 /// label says.
-pub open spec fn seg_dsts_ok(log: Seq<Entry>, label: ActionLabel) -> bool {
-    forall|t: int| last_boundary(log) <= t < log.len() && (#[trigger] log[t]) is Send ==>
-        dst_ok(label, group_trigger(log, log.len() as int), log[t]->Send_0)
-}
+pub open spec fn seg_dsts_ok(log: Seq<Entry>, label: ActionLabel) -> bool { crate::protocol::ghost_log_local::seg_dsts_ok::<RaftP>(log, label) }
 
 /// A range with no sends has no `Send` entries.
 pub proof fn lemma_no_send_entries(log: Seq<Entry>, lo: int, hi: int)
     requires sends_between(log, lo, hi).len() == 0,
     ensures forall|t: int| lo <= t < hi ==> !((#[trigger] log[t]) is Send),
-    decreases hi - lo,
-{
-    if lo < hi {
-        lemma_no_send_entries(log, lo, hi - 1);
-    }
-}
+{ crate::protocol::ghost_log_local::lemma_no_send_entries::<RaftP>(log, lo, hi); }
 
 /// A non-Close push leaves the frontier of the closed prefix where it was.
 pub proof fn lemma_last_boundary_push_non_close(log: Seq<Entry>, e: Entry)
@@ -1454,95 +1276,19 @@ pub proof fn lemma_last_boundary_push_non_close(log: Seq<Entry>, e: Entry)
 
 pub proof fn lemma_routed_empty()
     ensures routed(Seq::<Entry>::empty()),
-{
-    assert forall|i: int, j: int| #![auto]
-        adjacent_boundaries(Seq::<Entry>::empty(), i, j) implies segment_routed(Seq::<Entry>::empty(), i, j)
-    by {
-        assert(j <= 0);
-    }
-}
+{ crate::protocol::ghost_log_local::lemma_routed_empty::<RaftP>(); }
 
 /// A non-Close push touches no closed segment.
 pub proof fn lemma_routed_push_non_close(log: Seq<Entry>, e: Entry)
-    requires
-        routed(log),
-        !is_close(e),
-    ensures
-        routed(log.push(e)),
-{
-    let pushed = log.push(e);
-    let n = log.len() as int;
-    assert forall|i: int, j: int| #![auto]
-        adjacent_boundaries(pushed, i, j) implies segment_routed(pushed, i, j)
-    by {
-        assert(j <= n) by {
-            if j == n + 1 { assert(pushed[n] == e); }
-        }
-        assert(adjacent_boundaries(log, i, j)) by {
-            crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, i);
-            assert(pushed[j - 1] == log[j - 1]);
-            assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log[k]) by {
-                assert(pushed[k] == log[k]);
-            }
-        }
-        lemma_group_trigger_push(log, e, j - 1);
-        assert forall|t: int| i <= t < j - 1 && (#[trigger] pushed[t]) is Send implies
-            dst_ok(close_label(pushed[j - 1]), group_trigger(pushed, j - 1), pushed[t]->Send_0)
-        by {
-            assert(pushed[t] == log[t]);
-            assert(pushed[j - 1] == log[j - 1]);
-        }
-    }
-}
+    requires routed(log), !is_close(e),
+    ensures routed(log.push(e)),
+{ crate::protocol::ghost_log_local::lemma_routed_push_non_close::<RaftP>(log, e); }
 
 /// A Close routes its own segment; older segments are untouched.
 pub proof fn lemma_routed_push_close(log: Seq<Entry>, label: ActionLabel)
-    requires
-        routed(log),
-        seg_dsts_ok(log, label),
-    ensures
-        routed(log.push(Entry::Close(label))),
-{
-    let b = last_boundary(log);
-    let e = Entry::Close(label);
-    let pushed = log.push(e);
-    let n = log.len() as int;
-    lemma_no_close_after_last_boundary(log);
-    lemma_last_boundary_is_boundary(log);
-    assert forall|i: int, j: int| #![auto]
-        adjacent_boundaries(pushed, i, j) implies segment_routed(pushed, i, j)
-    by {
-        if j == n + 1 {
-            // [A14 H2] the segment starts at `b`, or at a mark just before it
-            crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, i);
-            assert forall|k: int| i <= k < log.len() implies !is_close(#[trigger] log[k]) by { assert(pushed[k] == log[k]); }
-            crate::protocol::ghost_log_core::lemma_marks_to_last_boundary::<RaftP>(log, i);
-            lemma_group_trigger_push(log, e, n);
-            assert(close_label(pushed[n]) == label);
-            assert forall|t: int| i <= t < j - 1 && (#[trigger] pushed[t]) is Send implies
-                dst_ok(close_label(pushed[j - 1]), group_trigger(pushed, j - 1), pushed[t]->Send_0)
-            by {
-                assert(pushed[t] == log[t]);
-                assert(t >= b);
-            }
-        } else {
-            assert(j - 1 < n);
-            assert(pushed[j - 1] == log[j - 1]);
-            assert(adjacent_boundaries(log, i, j)) by {
-                crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(log, e, i);
-                assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log[k]) by {
-                    assert(pushed[k] == log[k]);
-                }
-            }
-            lemma_group_trigger_push(log, e, j - 1);
-            assert forall|t: int| i <= t < j - 1 && (#[trigger] pushed[t]) is Send implies
-                dst_ok(close_label(pushed[j - 1]), group_trigger(pushed, j - 1), pushed[t]->Send_0)
-            by {
-                assert(pushed[t] == log[t]);
-            }
-        }
-    }
-}
+    requires routed(log), seg_dsts_ok(log, label),
+    ensures routed(log.push(Entry::Close(label))),
+{ crate::protocol::ghost_log_local::lemma_routed_push_close::<RaftP>(log, label); }
 
 // ---------------------------------------------------------------
 // [A11] Growth of a log: what the persistence frontier relies on

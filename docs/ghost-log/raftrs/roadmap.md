@@ -1055,6 +1055,18 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    Net −11 lines in the port (the bridges cost what the bodies saved); what it buys is that the send
    rule is now complete in the core, for the second implementation.
 
+   **Later still (the common-library pass, at the user's request):** `protocol/ghost_log_local.rs`
+   (411 lines): what a protocol states about its log's shape beyond `log_inv`. A `LocalInv` gives
+   `label_compatible` (which labels a trigger justifies: what makes a label's parameters witnesses) and
+   `dst_ok` (where an action's sends go); the module has `wf` (W1, W2), `routed`/`seg_dsts_ok`, the four
+   bundled push lemmas (`lemma_push_plain/mark/opener/close`), the segment views `seg_state`/`seg_sends`/
+   `seg_trigger` with `lemma_seg_open/set/send/close`, and the routing lemmas. Raft's `ghost_log.rs`
+   keeps `label_compatible` and `dst_ok` as its instance and forwards the rest: 1,365 lines against
+   1,619. What is still Raft's own there: the labels and `action_holds`, the two instance impls, the
+   witness example, the composition's segment views. The other case studies each keep a hand copy of
+   this shape (tikv's ghost log 269 lines, TCP's 131, libp2p-kad's 220, Timely's outputs 1,174): those
+   are the next instances.
+
    Net: −390 lines in the port's glue (+257 −647), +1,013 generic lines in the core. Measured with
    `scripts/locality/`: the glue's bookkeeping lemmas are 690 lines against 1,040 (the rest of the
    split as before: ghost operations 520, views 265 + view algebra 682, action lemmas 384, protocol

@@ -16,3 +16,4 @@ pub mod ghost_log_core; // [A14 T1] the protocol-independent ghost-log core (pro
 pub mod ghost_log_certs; // [A14 T1] certificates as positions in the log, generic over the marks
 pub mod ghost_log_wire; // [A14 T1] the send rule: queued wire messages are copies of recorded sends
 pub mod ghost_log_outputs; // [A14 T1] outputs witnessed by segments
+pub mod ghost_log_local; // [A14 T1] a protocol's log-shape conditions (wf, routing) and the segment views
