@@ -21,6 +21,7 @@
 
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
+use crate::protocol::ghost_log_wire::WireView; // [A14 T1] the send rule's wire view
 use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::read_index::*;
@@ -971,12 +972,57 @@ pub open spec fn send_label_at(voters: Set<u64>, m: Message, i: int) -> ActionLa
     }
 }
 
+// ---------------------------------------------------------------
+// [A14 T1] The send rule, instantiated: raft-rs's messages as the core's wire
+// messages (`protocol::ghost_log_wire`). A wire message stands for `msg_view_count`
+// spec messages, component i reads as `msg_view_at`, it goes to the rank of `m.to`,
+// and a vote request's recorded destination is free (one semantic send, a copy to
+// every node). The names below are the port's since A7-5; each forwards to the core.
+// ---------------------------------------------------------------
+
+/// Raft's wire view.
+pub struct RaftWire { pub voters: Set<u64> }
+
+impl crate::protocol::ghost_log_wire::WireView<crate::protocol::Raft::ghost_log::RaftP> for RaftWire {
+    type Wire = Message;
+    open spec fn count(&self, m: Message) -> int { msg_view_count(m) }
+    open spec fn view_at(&self, m: Message, i: int) -> LRaftMessage { msg_view_at(self.voters, m, i) }
+    open spec fn dst(&self, m: Message) -> int { rank(self.voters, m.to) }
+    open spec fn free_dst(&self, m: Message) -> bool {
+        m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote
+    }
+    open spec fn label_at(&self, m: Message, i: int) -> ActionLabel { send_label_at(self.voters, m, i) }
+    proof fn lemma_count_nonneg(&self, m: Message) {}
+}
+
+pub open spec fn raft_wire(voters: Set<u64>) -> RaftWire { RaftWire { voters } }
+
 /// [A7-5 BR1] Component i of `m` has a `Send` in `l` (E1 per component); a
 /// broadcast's recorded destination is free, anything else goes to `m.to`.
+/// (Stated in Raft's terms, so the port's proofs show it from a witness as they
+/// always have; `lemma_comp_recorded_iff` is its reading as the core's.)
 pub open spec fn comp_recorded_in(l: Seq<GEntry>, voters: Set<u64>, m: Message, i: int) -> bool {
     exists|k: int, d: int| 0 <= k < l.len()
         && l[k] == GEntry::Send(d, msg_view_at(voters, m, i))
         && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to))
+}
+
+pub proof fn lemma_comp_recorded_iff(l: Seq<GEntry>, voters: Set<u64>, m: Message, i: int)
+    ensures comp_recorded_in(l, voters, m, i) == crate::protocol::ghost_log_wire::comp_recorded::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, raft_wire(voters), m, i),
+{
+    let w = raft_wire(voters);
+    if comp_recorded_in(l, voters, m, i) {
+        let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
+            && l[k] == GEntry::Send(d, msg_view_at(voters, m, i))
+            && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to));
+        assert(l[k] == GEntry::Send(d, w.view_at(m, i)) && (w.free_dst(m) || d == w.dst(m)));
+    }
+    if crate::protocol::ghost_log_wire::comp_recorded::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, w, m, i) {
+        let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
+            && l[k] == GEntry::Send(d, w.view_at(m, i))
+            && (w.free_dst(m) || d == w.dst(m));
+        assert(l[k] == GEntry::Send(d, msg_view_at(voters, m, i)));
+    }
 }
 
 /// [A7-5 BR1] Components `0..n` of `m` are all recorded in `l` (recursive on
@@ -987,31 +1033,46 @@ pub open spec fn comps_recorded_in(l: Seq<GEntry>, voters: Set<u64>, m: Message,
     n <= 0 || (comp_recorded_in(l, voters, m, n - 1) && comps_recorded_in(l, voters, m, n - 1))
 }
 
+/// [A14 T1] The two predicates read as the core's (`protocol::ghost_log_wire`): the
+/// bridge through which the port uses the core's lemmas.
+pub proof fn lemma_comps_recorded_iff(l: Seq<GEntry>, voters: Set<u64>, m: Message, n: int)
+    ensures comps_recorded_in(l, voters, m, n) == crate::protocol::ghost_log_wire::comps_recorded::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, raft_wire(voters), m, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_comp_recorded_iff(l, voters, m, n - 1);
+        lemma_comps_recorded_iff(l, voters, m, n - 1);
+    }
+}
+
 pub proof fn lemma_comps_recorded_at(l: Seq<GEntry>, voters: Set<u64>, m: Message, n: int, j: int)
     requires comps_recorded_in(l, voters, m, n), 0 <= j < n,
     ensures comp_recorded_in(l, voters, m, j),
-    decreases n,
 {
-    if j < n - 1 { lemma_comps_recorded_at(l, voters, m, n - 1, j); }
+    lemma_comps_recorded_iff(l, voters, m, n);
+    crate::protocol::ghost_log_wire::lemma_comps_recorded_at::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, raft_wire(voters), m, n, j);
+    lemma_comp_recorded_iff(l, voters, m, j);
 }
 
 pub proof fn lemma_comps_recorded_of_forall(l: Seq<GEntry>, voters: Set<u64>, m: Message, n: int)
     requires forall|j: int| 0 <= j < n ==> #[trigger] comp_recorded_in(l, voters, m, j),
     ensures comps_recorded_in(l, voters, m, n),
-    decreases n,
 {
-    if n > 0 { lemma_comps_recorded_of_forall(l, voters, m, n - 1); }
+    assert forall|j: int| 0 <= j < n implies #[trigger] crate::protocol::ghost_log_wire::comp_recorded::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, raft_wire(voters), m, j) by {
+        assert(comp_recorded_in(l, voters, m, j));
+        lemma_comp_recorded_iff(l, voters, m, j);
+    }
+    crate::protocol::ghost_log_wire::lemma_comps_recorded_of_forall::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, raft_wire(voters), m, n);
+    lemma_comps_recorded_iff(l, voters, m, n);
 }
 
 pub proof fn lemma_comps_recorded_prefix(l: Seq<GEntry>, l2: Seq<GEntry>, voters: Set<u64>, m: Message, n: int)
     requires l2.len() >= l.len(), l2.take(l.len() as int) == l, comps_recorded_in(l, voters, m, n),
     ensures comps_recorded_in(l2, voters, m, n),
-    decreases n,
 {
-    if n > 0 {
-        lemma_comp_recorded_prefix(l, l2, voters, m, n - 1);
-        lemma_comps_recorded_prefix(l, l2, voters, m, n - 1);
-    }
+    lemma_comps_recorded_iff(l, voters, m, n);
+    crate::protocol::ghost_log_wire::lemma_comps_recorded_prefix::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, l2, raft_wire(voters), m, n);
+    lemma_comps_recorded_iff(l2, voters, m, n);
 }
 
 /// Dropping a trailing opener loses no Send.
@@ -1020,18 +1081,10 @@ pub proof fn lemma_comps_recorded_drop_opener(short: Seq<GEntry>, long: Seq<GEnt
         long.len() == short.len() + 1, long.take(short.len() as int) == short, is_opener(long.last()),
         comps_recorded_in(long, voters, m, n),
     ensures comps_recorded_in(short, voters, m, n),
-    decreases n,
 {
-    if n > 0 {
-        let j = n - 1;
-        let (k, d) = choose|k: int, d: int| 0 <= k < long.len()
-            && long[k] == GEntry::Send(d, msg_view_at(voters, m, j))
-            && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to));
-        assert(k < short.len());
-        assert(short[k] == long[k]);
-        assert(comp_recorded_in(short, voters, m, j));
-        lemma_comps_recorded_drop_opener(short, long, voters, m, n - 1);
-    }
+    lemma_comps_recorded_iff(long, voters, m, n);
+    crate::protocol::ghost_log_wire::lemma_comps_recorded_drop_opener::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(short, long, raft_wire(voters), m, n);
+    lemma_comps_recorded_iff(short, voters, m, n);
 }
 
 /// A component recorded in a prefix is recorded in the whole.
@@ -1039,38 +1092,21 @@ pub proof fn lemma_comp_recorded_prefix(l: Seq<GEntry>, l2: Seq<GEntry>, voters:
     requires l2.len() >= l.len(), l2.take(l.len() as int) == l, comp_recorded_in(l, voters, m, i),
     ensures comp_recorded_in(l2, voters, m, i),
 {
-    let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
-        && l[k] == GEntry::Send(d, msg_view_at(voters, m, i))
-        && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to));
-    assert(l2.take(l.len() as int)[k] == l[k]);
-    assert(l2[k] == GEntry::Send(d, msg_view_at(voters, m, i)));
+    lemma_comp_recorded_iff(l, voters, m, i);
+    crate::protocol::ghost_log_wire::lemma_comp_recorded_prefix::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, l2, raft_wire(voters), m, i);
+    lemma_comp_recorded_iff(l2, voters, m, i);
 }
 
 /// [A7-5 BR1] The ghost log after emitting components `0..i` of one leader
 /// send: one (Tick, Send, Close) triple per component, in order.
-pub open spec fn emit_msg(voters: Set<u64>, log: Seq<GEntry>, m: Message, i: int) -> Seq<GEntry>
-    decreases i,
-{
-    if i <= 0 {
-        log
-    } else {
-        emit_msg(voters, log, m, i - 1)
-            .push(GEntry::Tick)
-            .push(GEntry::Send(rank(voters, m.to), msg_view_at(voters, m, i - 1)))
-            .push(GEntry::Close(send_label_at(voters, m, i - 1)))
-    }
+pub open spec fn emit_msg(voters: Set<u64>, log: Seq<GEntry>, m: Message, i: int) -> Seq<GEntry> {
+    crate::protocol::ghost_log_wire::emit_msg::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(raft_wire(voters), log, m, i)
 }
 
 /// The ghost log after emitting `msgs[lo..hi]` as leader sends: every
 /// component of every message, in order.
-pub open spec fn emit_log(voters: Set<u64>, log: Seq<GEntry>, msgs: Seq<Message>, lo: int, hi: int) -> Seq<GEntry>
-    decreases hi - lo,
-{
-    if lo >= hi {
-        log
-    } else {
-        emit_msg(voters, emit_log(voters, log, msgs, lo, hi - 1), msgs[hi - 1], msg_view_count(msgs[hi - 1]))
-    }
+pub open spec fn emit_log(voters: Set<u64>, log: Seq<GEntry>, msgs: Seq<Message>, lo: int, hi: int) -> Seq<GEntry> {
+    crate::protocol::ghost_log_wire::emit_log::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(raft_wire(voters), log, msgs, lo, hi)
 }
 
 /// [A14 H2] An emission adds no `Ready` mark (its entries are ticks, sends and closes).
@@ -1081,19 +1117,8 @@ pub proof fn lemma_emit_msg_no_marks(voters: Set<u64>, log: Seq<GEntry>, m: Mess
         e.len() >= log.len() && e.take(log.len() as int) == log
             && forall|t: int| log.len() <= t < e.len() ==> !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t])
     }),
-    decreases i,
 {
-    if i > 0 {
-        lemma_emit_msg_no_marks(voters, log, m, i - 1);
-        let g = emit_msg(voters, log, m, i - 1);
-        let e = emit_msg(voters, log, m, i);
-        assert(e.take(log.len() as int) =~= g.take(log.len() as int));
-        assert forall|t: int| log.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t]) by {
-            if t < g.len() { assert(e[t] == g[t]); }
-        }
-    } else {
-        assert(log.take(log.len() as int) =~= log);
-    }
+    crate::protocol::ghost_log_wire::lemma_emit_msg_no_marks::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(raft_wire(voters), log, m, i);
 }
 
 pub proof fn lemma_emit_log_no_marks(voters: Set<u64>, log: Seq<GEntry>, msgs: Seq<Message>, lo: int, hi: int)
@@ -1103,19 +1128,8 @@ pub proof fn lemma_emit_log_no_marks(voters: Set<u64>, log: Seq<GEntry>, msgs: S
         e.len() >= log.len() && e.take(log.len() as int) == log
             && forall|t: int| log.len() <= t < e.len() ==> !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t])
     }),
-    decreases hi - lo,
 {
-    if lo < hi {
-        lemma_emit_log_no_marks(voters, log, msgs, lo, hi - 1);
-        let g = emit_log(voters, log, msgs, lo, hi - 1);
-        lemma_emit_msg_no_marks(voters, g, msgs[hi - 1], msg_view_count(msgs[hi - 1]));
-        let e = emit_log(voters, log, msgs, lo, hi);
-        assert forall|t: int| 0 <= t < g.len() implies e[t] == g[t] by { assert(e.take(g.len() as int)[t] == g[t]); }
-        assert(e.take(log.len() as int) =~= log);
-        assert forall|t: int| log.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t]) by {}
-    } else {
-        assert(log.take(log.len() as int) =~= log);
-    }
+    crate::protocol::ghost_log_wire::lemma_emit_log_no_marks::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(raft_wire(voters), log, msgs, lo, hi);
 }
 
 /// `RaftLog::maybe_append`'s accept case, as a predicate on the conflict
@@ -2424,7 +2438,7 @@ impl<T: Storage> Raft<T> {
 
     /// The certificate the log carries now: the log as it stands, its state and hard state.
     pub open spec fn cert_now(&self, n: u64) -> Cert {
-        Cert { log: self.log@, view: self.state_view(), hs: self.spec_hard_state(), number: n }
+        Cert { log: self.log@, view: self.state_view(), durable: self.spec_hard_state(), number: n }
     }
 
     /// The last certificate handed out (the last `Ready` mark's).

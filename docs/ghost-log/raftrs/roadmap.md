@@ -1026,6 +1026,39 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    unchanged (378 items in the three main modules, `raft.rs` in 514 s). Still Raft's own: `wf` with its
    trigger binding (`label_compatible`), `routed` and `dst_ok`, the segment views and their four
    `lemma_seg_*`, and the witness example.
+   **Step 2026-10-14 (after H3).** Three more of the list are in the core, each a module generic over
+   the protocol, with raft-rs's module as its instance and the port's names kept as one-line forwarders:
+   - `protocol/ghost_log_certs.rs` (385 lines): certificates as positions. A `CertProtocol` says which
+     marks are `Ready` (number and a durable summary: Raft's hard state) and `Persisted`, and what the
+     protocol itself asks of a certificate (`cert_local_ok`: Raft's `wf`, `routed`, and the hard state's
+     agreement with the replayed state); `Cert<P>`, `cert_at`, `last_cert`, `durable_cert`, `certs_ok`
+     (opaque), `marks_kept` and the fourteen lemmas are the core's. `certs.rs` is 228 lines against 386.
+   - `protocol/ghost_log_wire.rs` (188 lines): the send rule. A `WireView` says how many spec messages a
+     wire message stands for, what each component reads as, where it goes and whether its recorded
+     destination is free (a broadcast); `comp_recorded`, `comps_recorded`, the prefix and drop-opener
+     lemmas, `emit_msg`/`emit_log` and their no-marks lemmas are the core's. The port keeps
+     `comp_recorded_in`/`comps_recorded_in` in its own terms (its proofs show them from a witness) with
+     two `iff` lemmas as the bridge; the send-rule region of `coupling.rs` is 135 lines against 147.
+   - `protocol/ghost_log_outputs.rs` (440 lines): outputs witnessed by segments. A `Witness<P>` is a
+     pair of predicates (on a closed segment's start and end states; on a segment's trigger);
+     `seg_states_at`, `seg_trigger_at`, `out_at`, `outs_ok` (opaque, over any output type with a
+     witness function) and the growth, push, drop-opener, closed-segment and trigger lemmas are the
+     core's. `outputs.rs` is 230 lines against 476: the read witness (a leader holding the read, then
+     serving its context; or the receipt of its answer) and forwarders.
+
+   Net: −390 lines in the port's glue (+257 −647), +1,013 generic lines in the core. Measured with
+   `scripts/locality/`: the glue's bookkeeping lemmas are 690 lines against 1,040 (the rest of the
+   split as before: ghost operations 520, views 265 + view algebra 682, action lemmas 384, protocol
+   reasoning 474, batching 457, gate 140, other predicates 609), so the templated part inside raft-rs
+   is about 1,960 lines (ghost operations 520, bookkeeping 690, recording 288, boilerplate contract
+   lines 315, mechanical proof lines 151) against about 2,290 before this step. The gate is green
+   (2,712 items against 2,668: the three generic modules; the trigger-note table empty). The port's
+   proofs did not change (the bridge lemmas and the opaque `outs_ok`/`certs_ok` keep the shapes they
+   see); `lemma_comp_guards` and `lemma_comp_after` sit near the rlimit and flaked once each on the
+   way, passing on rerun. Still in `coupling.rs`: the ghost operations (on the `Raft` struct: a
+   generic version needs a node trait over the log and the message queue), the action lemmas, the
+   batching decomposition (T5), and the protocol reasoning (T4).
+
 3. **Generate from a field schema** (`LogField` and the message kinds): the per-field writers and accessors,
    the skeleton of the views, and the boilerplate contract clauses. Verus checks the generated code like any
    other code.

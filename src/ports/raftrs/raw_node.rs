@@ -832,7 +832,7 @@ impl<T: Storage> RawNode<T> {
             u.contains(c.id) && !u.contains(INVALID_ID),
             Self::restart_store_ok(c, store),
             // the store holds the certificate's hard state and log
-            store.spec_hard_state() == k.hs,
+            store.spec_hard_state() == k.durable,
             Self::store_log_agrees(u, store, k.view.log),
             // the stored configuration is the certificate's applied one, of nodes of the cluster
             store.spec_conf_state().voters@.to_set().subset_of(u),
@@ -980,7 +980,7 @@ impl<T: Storage> RawNode<T> {
             crate::protocol::Raft::ghost_log::lemma_push_mark(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0)->Mark_0, r.c@);
             lemma_routed_push_non_close(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0));
             assert(r.wire_ok());
-            assert(crate::ports::raftrs::certs::cert_ok_of(Cert { log: lp, view: replay(lp), hs, number: 0 }, r.c@, u));
+            assert(crate::ports::raftrs::certs::cert_ok_of(Cert { log: lp, view: replay(lp), durable: hs, number: 0 }, r.c@, u));
             crate::ports::raftrs::certs::lemma_certs_push_ready(r.c@, u, lp, hs, 0);
         }
         let ghost lq = r.log@;
@@ -1692,7 +1692,7 @@ impl<T: Storage> RawNode<T> {
     /// carries the hard state with its commit index (what the host stores before sending them).
     pub open spec fn light_certified(&self, light: LightReady) -> bool {
         &&& self.raft.has_ready()
-        &&& self.raft.last_cert().hs == self.prev_hs
+        &&& self.raft.last_cert().durable == self.prev_hs
         &&& forall|i: int| 0 <= i < light.spec_messages().len()
                 && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] light.spec_messages()[i]).msg_type) ==>
                 crate::ports::raftrs::coupling::comps_recorded_in(self.raft.last_cert().log, self.raft.universe(),
@@ -1731,7 +1731,7 @@ impl<T: Storage> RawNode<T> {
             // commit index; a host that stores that commit index before sending the messages
             // (raft-rs's documented order) emits nothing a crash could disown
             self.raft.has_ready(),
-            self.raft.last_cert().hs == self.prev_hs,
+            self.raft.last_cert().durable == self.prev_hs,
             forall|i: int| 0 <= i < light.spec_messages().len()
                 && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] light.spec_messages()[i]).msg_type) ==>
                 crate::ports::raftrs::coupling::comps_recorded_in(self.raft.last_cert().log, self.raft.universe(),
@@ -1774,7 +1774,7 @@ impl<T: Storage> RawNode<T> {
         self.raft.ghost_mark_ready(Ghost(self.max_number));
         proof {
             assert(self.raft.last_cert() == k);
-            assert(k.hs == self.prev_hs);
+            assert(k.durable == self.prev_hs);
             assert forall|i: int| 0 <= i < light_rd.spec_messages().len()
                 && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] light_rd.spec_messages()[i]).msg_type) implies
                 crate::ports::raftrs::coupling::comps_recorded_in(self.raft.last_cert().log, self.raft.universe(),

@@ -1196,7 +1196,7 @@ port verifies on 0.2026.10.08 and later only.
   argument. Every other executable line must carry a `[port, T<n>]` label (a transformation category
   from §2) on the same line or a few lines above, and the whole block at the same indentation after
   the label is registered with it. Every `-` line must pair with a registered rewrite. The port's own
-  files (`coupling.rs`, `alpha.rs`, `compose_bridge.rs`, `shims.rs`, `mod.rs`) and the two
+  files (`coupling.rs`, `alpha.rs`, `compose_bridge.rs`, `shims.rs`, `mod.rs`, `outputs.rs`, `certs.rs`) and the two
   hand-written replacement modules (`eraftpb.rs` = T2, `errors.rs` = T8) are outside this rule. Any
   unclassified line is reported (exit code 1); nothing is let through silently. `--stats` /
   `--breakdown` produce the line counts in §10. When the script was introduced it found 7 rewrites
