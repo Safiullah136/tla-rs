@@ -34,6 +34,10 @@ pub trait WireView<P: LogProtocol> {
     spec fn free_dst(&self, m: Self::Wire) -> bool;
     /// The label of the action that sends component `i` of `m`.
     spec fn label_at(&self, m: Self::Wire, i: int) -> P::Label;
+    /// Whether the specification models `m` at all (an unmodeled kind asks nothing).
+    spec fn modeled(&self, m: Self::Wire) -> bool;
+    /// The id of the node `m` claims as its sender.
+    spec fn from(&self, m: Self::Wire) -> u64;
 
     /// A wire message stands for a non-negative number of messages.
     proof fn lemma_count_nonneg(&self, m: Self::Wire)
@@ -183,6 +187,78 @@ pub proof fn lemma_emit_log_no_marks<P: LogProtocol, W: WireView<P>>(w: W, log: 
     } else {
         assert(log.take(log.len() as int) =~= log);
     }
+}
+
+// ---------------------------------------------------------------
+// The send rule on a node's queue
+// ---------------------------------------------------------------
+
+/// What the send rule asks of one queued message: a modeled message is this node's
+/// (`me`) and every component of it is recorded.
+pub open spec fn wire_msg_ok<P: LogProtocol, W: WireView<P>>(l: Seq<Entry<P>>, w: W, m: W::Wire, me: u64) -> bool {
+    w.modeled(m) ==> (w.from(m) == me && comps_recorded::<P, W>(l, w, m, w.count(m)))
+}
+
+/// Every queued message is a copy of recorded sends.
+pub open spec fn wire_ok<P: LogProtocol, W: WireView<P>>(l: Seq<Entry<P>>, w: W, msgs: Seq<W::Wire>, me: u64) -> bool {
+    forall|i: int| 0 <= i < msgs.len() ==> wire_msg_ok::<P, W>(l, w, #[trigger] msgs[i], me)
+}
+
+/// The log grew by a prefix extension: every record stays.
+pub proof fn lemma_wire_ok_grow<P: LogProtocol, W: WireView<P>>(l: Seq<Entry<P>>, l2: Seq<Entry<P>>, w: W, msgs: Seq<W::Wire>, me: u64)
+    requires wire_ok::<P, W>(l, w, msgs, me), l2.len() >= l.len(), l2.take(l.len() as int) == l,
+    ensures wire_ok::<P, W>(l2, w, msgs, me),
+{
+    assert forall|i: int| 0 <= i < msgs.len() implies wire_msg_ok::<P, W>(l2, w, #[trigger] msgs[i], me) by {
+        if w.modeled(msgs[i]) {
+            lemma_comps_recorded_prefix::<P, W>(l, l2, w, msgs[i], w.count(msgs[i]));
+        }
+    }
+}
+
+/// The log lost a trailing opener (or did not move): every record stays.
+pub proof fn lemma_wire_ok_drop_opener<P: LogProtocol, W: WireView<P>>(short: Seq<Entry<P>>, long: Seq<Entry<P>>, w: W, msgs: Seq<W::Wire>, me: u64)
+    requires
+        wire_ok::<P, W>(long, w, msgs, me),
+        short.len() <= long.len(), long.take(short.len() as int) == short,
+        is_opener::<P>(long.last()) || short == long,
+        long.len() == short.len() + 1 || short == long,
+    ensures wire_ok::<P, W>(short, w, msgs, me),
+{
+    assert forall|i: int| 0 <= i < msgs.len() implies wire_msg_ok::<P, W>(short, w, #[trigger] msgs[i], me) by {
+        if w.modeled(msgs[i]) && short != long {
+            lemma_comps_recorded_drop_opener::<P, W>(short, long, w, msgs[i], w.count(msgs[i]));
+        }
+    }
+}
+
+/// One message queued whose components the (grown) log records: the rule holds.
+pub proof fn lemma_wire_ok_queue<P: LogProtocol, W: WireView<P>>(l: Seq<Entry<P>>, l2: Seq<Entry<P>>, w: W, msgs: Seq<W::Wire>, x: W::Wire, me: u64)
+    requires
+        wire_ok::<P, W>(l, w, msgs, me), l2.len() >= l.len(), l2.take(l.len() as int) == l,
+        w.modeled(x) ==> (w.from(x) == me && comps_recorded::<P, W>(l2, w, x, w.count(x))),
+    ensures wire_ok::<P, W>(l2, w, msgs.push(x), me),
+{
+    lemma_wire_ok_grow::<P, W>(l, l2, w, msgs, me);
+    assert forall|i: int| 0 <= i < msgs.push(x).len() implies wire_msg_ok::<P, W>(l2, w, #[trigger] msgs.push(x)[i], me) by {
+        if i < msgs.len() { assert(msgs.push(x)[i] == msgs[i]); } else { assert(msgs.push(x)[i] == x); }
+    }
+}
+
+/// One one-component message queued right after its `Send` was recorded at the log's end.
+pub proof fn lemma_wire_ok_send<P: LogProtocol, W: WireView<P>>(l: Seq<Entry<P>>, w: W, msgs: Seq<W::Wire>, x: W::Wire, d: int, me: u64)
+    requires
+        wire_ok::<P, W>(l, w, msgs, me),
+        w.count(x) == 1, w.from(x) == me, w.free_dst(x) || d == w.dst(x),
+    ensures wire_ok::<P, W>(l.push(Entry::<P>::Send(d, w.view_at(x, 0))), w, msgs.push(x), me),
+{
+    let l2 = l.push(Entry::<P>::Send(d, w.view_at(x, 0)));
+    assert(l2.take(l.len() as int) =~= l);
+    assert(l2[l.len() as int] == Entry::<P>::Send(d, w.view_at(x, 0)));
+    assert(comp_recorded::<P, W>(l2, w, x, 0));
+    assert forall|j: int| 0 <= j < 1 implies #[trigger] comp_recorded::<P, W>(l2, w, x, j) by {}
+    lemma_comps_recorded_of_forall::<P, W>(l2, w, x, 1);
+    lemma_wire_ok_queue::<P, W>(l, l2, w, msgs, x, me);
 }
 
 } // verus!

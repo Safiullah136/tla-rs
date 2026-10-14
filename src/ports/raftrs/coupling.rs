@@ -992,6 +992,8 @@ impl crate::protocol::ghost_log_wire::WireView<crate::protocol::Raft::ghost_log:
         m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote
     }
     open spec fn label_at(&self, m: Message, i: int) -> ActionLabel { send_label_at(self.voters, m, i) }
+    open spec fn modeled(&self, m: Message) -> bool { modeled_msg_type(m.msg_type) }
+    open spec fn from(&self, m: Message) -> u64 { m.from }
     proof fn lemma_count_nonneg(&self, m: Message) {}
 }
 
@@ -1042,6 +1044,20 @@ pub proof fn lemma_comps_recorded_iff(l: Seq<GEntry>, voters: Set<u64>, m: Messa
     if n > 0 {
         lemma_comp_recorded_iff(l, voters, m, n - 1);
         lemma_comps_recorded_iff(l, voters, m, n - 1);
+    }
+}
+
+/// [A14 T1] The port's send rule on a queue (`Raft::wire_ok`, in its own terms) read as the core's.
+pub proof fn lemma_wire_ok_iff(l: Seq<GEntry>, voters: Set<u64>, msgs: Seq<Message>, me: u64)
+    ensures
+        (forall|i: int| 0 <= i < msgs.len() ==> (modeled_msg_type((#[trigger] msgs[i]).msg_type) ==> (msgs[i].from == me && comps_recorded_in(l, voters, msgs[i], msg_view_count(msgs[i])))))
+            == crate::protocol::ghost_log_wire::wire_ok::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, raft_wire(voters), msgs, me),
+{
+    let w = raft_wire(voters);
+    assert forall|i: int| 0 <= i < msgs.len() implies
+        (modeled_msg_type((#[trigger] msgs[i]).msg_type) ==> (msgs[i].from == me && comps_recorded_in(l, voters, msgs[i], msg_view_count(msgs[i]))))
+        == crate::protocol::ghost_log_wire::wire_msg_ok::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, w, msgs[i], me) by {
+        lemma_comps_recorded_iff(l, voters, msgs[i], msg_view_count(msgs[i]));
     }
 }
 
@@ -2903,13 +2919,11 @@ impl<T: Storage> Raft<T> {
         ensures
             self.wire_ok(),
     {
+        let w = raft_wire(self.universe());
         assert(self.log@.take(l.len() as int) =~= l);
-        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
-            let m = self.msgs@[i];
-            if modeled_msg_type(m.msg_type) {
-                lemma_comps_recorded_prefix(l, self.log@, self.universe(), m, msg_view_count(m));
-            }
-        }
+        lemma_wire_ok_iff(l, self.universe(), self.msgs@, self.r.id);
+        crate::protocol::ghost_log_wire::lemma_wire_ok_grow::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, self.log@, w, self.msgs@, self.r.id);
+        lemma_wire_ok_iff(self.log@, self.universe(), self.msgs@, self.r.id);
     }
 
     /// Opens a message-triggered group with the received message's view.
@@ -3269,22 +3283,14 @@ impl<T: Storage> Raft<T> {
         ensures
             self.wire_ok(),
     {
-        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
-            let m = self.msgs@[i];
-            if i < pre.msgs@.len() {
-                assert(m == pre.msgs@[i]);
-                assert(pre.wire_msg_ok(m));
-                if modeled_msg_type(m.msg_type) {
-                    assert(pre.wire_recorded(m));
-                    lemma_comps_recorded_prefix(pre.log@, self.log@, self.universe(), m, msg_view_count(m));
-                }
-            } else {
-                assert(m == x);
-                assert(comps_recorded_in(self.log@, self.universe(), m, 0));
-                assert(comps_recorded_in(self.log@, self.universe(), m, 1));
-                assert(comps_recorded_in(self.log@, self.universe(), m, 2));
-            }
-        }
+        let w = raft_wire(self.universe());
+        assert(comps_recorded_in(self.log@, self.universe(), x, 0));
+        assert(comps_recorded_in(self.log@, self.universe(), x, 1));
+        assert(comps_recorded_in(self.log@, self.universe(), x, 2));
+        lemma_comps_recorded_iff(self.log@, self.universe(), x, 2);
+        lemma_wire_ok_iff(pre.log@, self.universe(), pre.msgs@, self.r.id);
+        crate::protocol::ghost_log_wire::lemma_wire_ok_queue::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(pre.log@, self.log@, w, pre.msgs@, x, self.r.id);
+        lemma_wire_ok_iff(self.log@, self.universe(), self.msgs@, self.r.id);
     }
 
     /// `wire_ok` after one wire push followed by its `ghost_send`.
@@ -3302,25 +3308,11 @@ impl<T: Storage> Raft<T> {
         ensures
             self.wire_ok(),
     {
-        assert(self.log@.take(pre.log@.len() as int) =~= pre.log@);
-        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
-            let m = self.msgs@[i];
-            if i < pre.msgs@.len() {
-                assert(m == pre.msgs@[i]);
-                assert(pre.wire_msg_ok(m));
-                if modeled_msg_type(m.msg_type) {
-                    assert(pre.wire_recorded(m));
-                    lemma_comps_recorded_prefix(pre.log@, self.log@, self.universe(), m, msg_view_count(m));
-                }
-            } else {
-                assert(m == x);
-                assert(self.log@[self.log@.len() - 1] == GEntry::Send(rank(self.universe(), m.to), msg_view(self.universe(), m)));
-                assert(msg_view_at(self.universe(), m, 0) == msg_view(self.universe(), m));
-                assert(comp_recorded_in(self.log@, self.universe(), m, 0));
-                assert(comps_recorded_in(self.log@, self.universe(), m, 0));
-                assert(comps_recorded_in(self.log@, self.universe(), m, 1));
-            }
-        }
+        let w = raft_wire(self.universe());
+        assert(msg_view_at(self.universe(), x, 0) == msg_view(self.universe(), x));
+        lemma_wire_ok_iff(pre.log@, self.universe(), pre.msgs@, self.r.id);
+        crate::protocol::ghost_log_wire::lemma_wire_ok_send::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(pre.log@, w, pre.msgs@, x, rank(self.universe(), x.to), self.r.id);
+        lemma_wire_ok_iff(self.log@, self.universe(), self.msgs@, self.r.id);
     }
 
     /// `wire_ok` after one wire push that copies a `Send` already in the log
@@ -3339,12 +3331,12 @@ impl<T: Storage> Raft<T> {
         ensures
             self.wire_ok(),
     {
-        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
-            if i < pre.msgs@.len() {
-                assert(self.msgs@[i] == pre.msgs@[i]);
-                assert(pre.wire_msg_ok(pre.msgs@[i]));
-            } else { assert(self.msgs@[i] == x); }
-        }
+        let w = raft_wire(self.universe());
+        assert(self.log@.take(pre.log@.len() as int) =~= pre.log@);
+        lemma_comps_recorded_iff(self.log@, self.universe(), x, msg_view_count(x));
+        lemma_wire_ok_iff(pre.log@, self.universe(), pre.msgs@, self.r.id);
+        crate::protocol::ghost_log_wire::lemma_wire_ok_queue::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(pre.log@, self.log@, w, pre.msgs@, x, self.r.id);
+        lemma_wire_ok_iff(self.log@, self.universe(), self.msgs@, self.r.id);
     }
 
     /// [A7-1] `wire_ok` after one wire push of an unmodeled type: E1 asks
@@ -3361,12 +3353,11 @@ impl<T: Storage> Raft<T> {
         ensures
             self.wire_ok(),
     {
-        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
-            if i < pre.msgs@.len() {
-                assert(self.msgs@[i] == pre.msgs@[i]);
-                assert(pre.wire_msg_ok(pre.msgs@[i]));
-            } else { assert(self.msgs@[i] == x); }
-        }
+        let w = raft_wire(self.universe());
+        assert(self.log@.take(pre.log@.len() as int) =~= pre.log@);
+        lemma_wire_ok_iff(pre.log@, self.universe(), pre.msgs@, self.r.id);
+        crate::protocol::ghost_log_wire::lemma_wire_ok_queue::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(pre.log@, self.log@, w, pre.msgs@, x, self.r.id);
+        lemma_wire_ok_iff(self.log@, self.universe(), self.msgs@, self.r.id);
     }
 
     /// [A9-2] The match view only shrinks under a change log: an entry the log
@@ -3860,12 +3851,10 @@ impl<T: Storage> Raft<T> {
         ensures
             forall|i: int| 0 <= i < msgs.len() ==> self.wire_msg_ok_in(short, #[trigger] msgs[i]),
     {
-        assert forall|i: int| 0 <= i < msgs.len() implies self.wire_msg_ok_in(short, #[trigger] msgs[i]) by {
-            let m = msgs[i];
-            if modeled_msg_type(m.msg_type) && short != long {
-                lemma_comps_recorded_drop_opener(short, long, self.universe(), m, msg_view_count(m));
-            }
-        }
+        let w = raft_wire(self.universe());
+        lemma_wire_ok_iff(long, self.universe(), msgs, self.r.id);
+        crate::protocol::ghost_log_wire::lemma_wire_ok_drop_opener::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(short, long, w, msgs, self.r.id);
+        lemma_wire_ok_iff(short, self.universe(), msgs, self.r.id);
     }
 
     /// Emission (rule E1) for the leader's own sends: every message queued

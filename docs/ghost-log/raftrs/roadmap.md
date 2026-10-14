@@ -1046,6 +1046,15 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
      core's. `outputs.rs` is 230 lines against 476: the read witness (a leader holding the read, then
      serving its context; or the receipt of its answer) and forwarders.
 
+   **Later the same day:** the send rule's second half. `ghost_log_wire.rs` gained `wire_msg_ok` and
+   `wire_ok` (a modeled queued message is this node's and every component of it is recorded; the
+   `WireView` says which messages are modeled and who sent them) with the lemmas for a prefix
+   extension, a dropped opener, a queued message whose components the log records, and a
+   one-component send recorded at the log's end. `Raft::wire_ok` keeps its own body; `lemma_wire_ok_iff`
+   reads it as the core's, and the six `wire_ok` lemmas of `coupling.rs` are bridge, core lemma, bridge.
+   Net −11 lines in the port (the bridges cost what the bodies saved); what it buys is that the send
+   rule is now complete in the core, for the second implementation.
+
    Net: −390 lines in the port's glue (+257 −647), +1,013 generic lines in the core. Measured with
    `scripts/locality/`: the glue's bookkeeping lemmas are 690 lines against 1,040 (the rest of the
    split as before: ghost operations 520, views 265 + view algebra 682, action lemmas 384, protocol
