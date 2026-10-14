@@ -17,6 +17,18 @@
 //!
 //! The bodies come from the Raft library (`Raft/ghost_log.rs`), generalized;
 //! the Raft module is an instance (the bridge, T1 step 2).
+//!
+//! [A15] This is the library of `docs/ghost-log/theory/contract-framework.md`,
+//! under these names: the framework's `Couple` is the implementation's own
+//! coupling predicate (not here); `Valid` is `valid`, from the protocol's
+//! `enabled`; a `Segment` with label `Act(a)` is a closed segment whose
+//! `action_holds` the protocol proves (`segment_refines`); `Close` is
+//! `lemma_log_inv_push_close`, one action per Close record; `LogInv` is
+//! `log_inv`; `I(H)` is what a protocol states about the log's shape beyond
+//! this (Raft: `wf`, `routed`, the certificates, the read outputs); the
+//! framework's `Tau` segments are marks here, which belong to no segment; and
+//! `Exchange`/`Reorder` is the swap module at the end of this file, stated
+//! over `valid` and `replay` for proofs that reorder a tail before closing it.
 
 use vstd::prelude::*;
 
@@ -37,6 +49,11 @@ pub trait LogProtocol: Sized {
     spec fn init() -> Self::State;
     /// The effect of one field write on the state.
     spec fn apply(s: Self::State, f: Self::Field, v: Self::Value) -> Self::State;
+    /// [A15] Whether an entry may be recorded at this state: the local condition
+    /// of one effect (the framework's `enabled`). A protocol whose local
+    /// conditions are about the log's shape rather than the state, as Raft's
+    /// are, answers `true` and states them separately.
+    spec fn enabled(s: Self::State, e: Entry<Self>) -> bool;
     /// The labelled action holds between `s` and `s_` with the sends `sent`.
     spec fn action_holds(label: Self::Label, s: Self::State, s_: Self::State, c: Self::Consts, sent: Seq<Self::Msg>) -> bool;
 
@@ -910,6 +927,234 @@ pub proof fn lemma_log_grows_drop_opener<P: LogProtocol>(f: Seq<Entry<P>>, l0: S
 }
 
 // ---------------------------------------------------------------
+// [A15] Validity: every entry was enabled at its state
+// ---------------------------------------------------------------
+
+/// The framework's `Valid`: each entry is enabled at the replay of what precedes it.
+pub open spec fn valid<P: LogProtocol>(log: Seq<Entry<P>>) -> bool
+    decreases log.len(),
+{
+    log.len() == 0 || (valid::<P>(log.drop_last()) && P::enabled(replay::<P>(log.drop_last()), log.last()))
+}
+
+pub proof fn lemma_valid_push<P: LogProtocol>(log: Seq<Entry<P>>, e: Entry<P>)
+    requires valid::<P>(log), P::enabled(replay::<P>(log), e),
+    ensures valid::<P>(log.push(e)),
+{
+    assert(log.push(e).drop_last() =~= log);
+}
+
+pub proof fn lemma_valid_take<P: LogProtocol>(log: Seq<Entry<P>>, n: int)
+    requires valid::<P>(log), 0 <= n <= log.len(),
+    ensures valid::<P>(log.take(n)),
+    decreases log.len() - n,
+{
+    if n < log.len() {
+        lemma_valid_take::<P>(log, n + 1);
+        assert(log.take(n + 1).drop_last() =~= log.take(n));
+    } else {
+        assert(log.take(n) =~= log);
+    }
+}
+
+/// Replay and validity over a concatenation.
+pub proof fn lemma_replay_concat<P: LogProtocol>(xs: Seq<Entry<P>>, ys: Seq<Entry<P>>)
+    ensures
+        replay::<P>(xs + ys) == replay_from::<P>(replay::<P>(xs), ys),
+        valid::<P>(xs + ys) == (valid::<P>(xs) && valid_from::<P>(replay::<P>(xs), ys)),
+    decreases ys.len(),
+{
+    if ys.len() == 0 {
+        assert(xs + ys =~= xs);
+    } else {
+        lemma_replay_concat::<P>(xs, ys.drop_last());
+        assert((xs + ys).drop_last() =~= xs + ys.drop_last());
+    }
+}
+
+/// Replay from a given state (the framework's `Replay(x, H)`).
+pub open spec fn replay_from<P: LogProtocol>(s: P::State, log: Seq<Entry<P>>) -> P::State
+    decreases log.len(),
+{
+    if log.len() == 0 {
+        s
+    } else {
+        let t = replay_from::<P>(s, log.drop_last());
+        match log.last() {
+            Entry::Set(f, v) => P::apply(t, f, v),
+            _ => t,
+        }
+    }
+}
+
+pub open spec fn valid_from<P: LogProtocol>(s: P::State, log: Seq<Entry<P>>) -> bool
+    decreases log.len(),
+{
+    log.len() == 0 || (valid_from::<P>(s, log.drop_last()) && P::enabled(replay_from::<P>(s, log.drop_last()), log.last()))
+}
+
+pub proof fn lemma_replay_from_init<P: LogProtocol>(log: Seq<Entry<P>>)
+    ensures replay_from::<P>(P::init(), log) == replay::<P>(log), valid_from::<P>(P::init(), log) == valid::<P>(log),
+    decreases log.len(),
+{
+    if log.len() > 0 { lemma_replay_from_init::<P>(log.drop_last()); }
+}
+
+// ---------------------------------------------------------------
+// [A15] The swap module: reordering a tail before closing it (the
+// framework's Exchange / Reorder). Stated over `valid_from` and `replay_from`
+// at the state the tail starts from; nothing here is used by Raft.
+// ---------------------------------------------------------------
+
+/// One entry's effect on a state.
+pub open spec fn step<P: LogProtocol>(s: P::State, e: Entry<P>) -> P::State {
+    match e {
+        Entry::Set(f, v) => P::apply(s, f, v),
+        _ => s,
+    }
+}
+
+pub open spec fn swap<P: LogProtocol>(log: Seq<Entry<P>>, k: int) -> Seq<Entry<P>> {
+    log.take(k) + seq![log[k + 1], log[k]] + log.skip(k + 2)
+}
+
+/// A local diamond at `k`: the pair in the other order is enabled, and both
+/// orders end in the same state. The forward order's enabledness comes from
+/// the log's validity.
+pub open spec fn swappable<P: LogProtocol>(s: P::State, log: Seq<Entry<P>>, k: int) -> bool {
+    &&& 0 <= k && k + 1 < log.len()
+    &&& {
+        let p = replay_from::<P>(s, log.take(k));
+        let a = log[k];
+        let b = log[k + 1];
+        &&& P::enabled(p, b)
+        &&& P::enabled(step::<P>(p, b), a)
+        &&& step::<P>(step::<P>(p, a), b) == step::<P>(step::<P>(p, b), a)
+    }
+}
+
+pub proof fn lemma_from_concat<P: LogProtocol>(s: P::State, xs: Seq<Entry<P>>, ys: Seq<Entry<P>>)
+    ensures
+        replay_from::<P>(s, xs + ys) == replay_from::<P>(replay_from::<P>(s, xs), ys),
+        valid_from::<P>(s, xs + ys) == (valid_from::<P>(s, xs) && valid_from::<P>(replay_from::<P>(s, xs), ys)),
+    decreases ys.len(),
+{
+    if ys.len() == 0 {
+        assert(xs + ys =~= xs);
+    } else {
+        lemma_from_concat::<P>(s, xs, ys.drop_last());
+        assert((xs + ys).drop_last() =~= xs + ys.drop_last());
+    }
+}
+
+pub proof fn lemma_swap_preserves<P: LogProtocol>(s: P::State, log: Seq<Entry<P>>, k: int)
+    requires valid_from::<P>(s, log), swappable::<P>(s, log, k),
+    ensures valid_from::<P>(s, swap(log, k)), replay_from::<P>(s, swap(log, k)) == replay_from::<P>(s, log),
+{
+    let prefix = log.take(k);
+    let suffix = log.skip(k + 2);
+    let forward = seq![log[k], log[k + 1]];
+    let backward = seq![log[k + 1], log[k]];
+    assert(log =~= prefix + forward + suffix);
+    lemma_from_concat::<P>(s, prefix + forward, suffix);
+    lemma_from_concat::<P>(s, prefix, forward);
+    reveal_with_fuel(replay_from, 3);
+    reveal_with_fuel(valid_from, 3);
+    assert(valid_from::<P>(replay_from::<P>(s, prefix), backward));
+    assert(replay_from::<P>(replay_from::<P>(s, prefix), backward) == replay_from::<P>(replay_from::<P>(s, prefix), forward));
+    lemma_from_concat::<P>(s, prefix, backward);
+    lemma_from_concat::<P>(s, prefix + backward, suffix);
+}
+
+/// A plan: the positions swapped, in order.
+pub open spec fn reorder<P: LogProtocol>(log: Seq<Entry<P>>, plan: Seq<int>) -> Seq<Entry<P>>
+    decreases plan.len(),
+{
+    if plan.len() == 0 { log } else { swap::<P>(reorder::<P>(log, plan.drop_last()), plan.last()) }
+}
+
+pub open spec fn plan_valid<P: LogProtocol>(s: P::State, log: Seq<Entry<P>>, plan: Seq<int>) -> bool
+    decreases plan.len(),
+{
+    plan.len() == 0 || (plan_valid::<P>(s, log, plan.drop_last()) && swappable::<P>(s, reorder::<P>(log, plan.drop_last()), plan.last()))
+}
+
+/// The framework's `Reorder`: a valid plan keeps validity and the end state.
+pub proof fn lemma_reorder_correct<P: LogProtocol>(s: P::State, log: Seq<Entry<P>>, plan: Seq<int>)
+    requires valid_from::<P>(s, log), plan_valid::<P>(s, log, plan),
+    ensures valid_from::<P>(s, reorder::<P>(log, plan)), replay_from::<P>(s, reorder::<P>(log, plan)) == replay_from::<P>(s, log),
+    decreases plan.len(),
+{
+    if plan.len() > 0 {
+        lemma_reorder_correct::<P>(s, log, plan.drop_last());
+        lemma_swap_preserves::<P>(s, reorder::<P>(log, plan.drop_last()), plan.last());
+    }
+}
+
+pub proof fn lemma_extend_plan<P: LogProtocol>(s: P::State, log: Seq<Entry<P>>, plan: Seq<int>, k: int)
+    requires plan_valid::<P>(s, log, plan), swappable::<P>(s, reorder::<P>(log, plan), k),
+    ensures plan_valid::<P>(s, log, plan.push(k)), reorder::<P>(log, plan.push(k)) == swap::<P>(reorder::<P>(log, plan), k),
+{
+    assert(plan.push(k).drop_last() =~= plan);
+}
+
+/// A typed wrapper selects a proven rule without matching the entry enum
+/// (the framework's `TypedEvent`).
+pub trait TypedEntry<P: LogProtocol>: Sized {
+    spec fn encode(self) -> Entry<P>;
+}
+
+/// The framework's `ExchangeWith`: when two typed entries may be swapped, and the proof.
+pub trait ExchangeWith<P: LogProtocol, T: TypedEntry<P>>: TypedEntry<P> {
+    spec fn can_swap(s: P::State, e1: Self, e2: T) -> bool;
+    proof fn prove_exchange(s: P::State, e1: Self, e2: T)
+        requires
+            valid_from::<P>(s, seq![e1.encode(), e2.encode()]),
+            Self::can_swap(s, e1, e2),
+        ensures
+            valid_from::<P>(s, seq![e2.encode(), e1.encode()]),
+            replay_from::<P>(s, seq![e1.encode(), e2.encode()]) == replay_from::<P>(s, seq![e2.encode(), e1.encode()]);
+}
+
+/// The framework's `Exchange`, over a prefix.
+pub proof fn lemma_exchange<P: LogProtocol, E1: ExchangeWith<P, E2>, E2: TypedEntry<P>>(s0: P::State, prefix: Seq<Entry<P>>, e1: E1, e2: E2)
+    requires
+        valid_from::<P>(s0, prefix + seq![e1.encode(), e2.encode()]),
+        E1::can_swap(replay_from::<P>(s0, prefix), e1, e2),
+    ensures
+        valid_from::<P>(s0, prefix + seq![e2.encode(), e1.encode()]),
+        replay_from::<P>(s0, prefix + seq![e1.encode(), e2.encode()]) == replay_from::<P>(s0, prefix + seq![e2.encode(), e1.encode()]),
+{
+    lemma_from_concat::<P>(s0, prefix, seq![e1.encode(), e2.encode()]);
+    E1::prove_exchange(replay_from::<P>(s0, prefix), e1, e2);
+    lemma_from_concat::<P>(s0, prefix, seq![e2.encode(), e1.encode()]);
+}
+
+/// One step of a plan from a typed exchange instance.
+pub proof fn lemma_typed_swap<P: LogProtocol, E1: ExchangeWith<P, E2>, E2: TypedEntry<P>>(s0: P::State, log: Seq<Entry<P>>, k: int, e1: E1, e2: E2)
+    requires
+        valid_from::<P>(s0, log),
+        0 <= k && k + 1 < log.len(),
+        log[k] == e1.encode(), log[k + 1] == e2.encode(),
+        E1::can_swap(replay_from::<P>(s0, log.take(k)), e1, e2),
+    ensures
+        swappable::<P>(s0, log, k),
+        valid_from::<P>(s0, swap(log, k)),
+        replay_from::<P>(s0, swap(log, k)) == replay_from::<P>(s0, log),
+{
+    let prefix = log.take(k);
+    assert(log =~= log.take(k + 2) + log.skip(k + 2));
+    lemma_from_concat::<P>(s0, log.take(k + 2), log.skip(k + 2));
+    assert(log.take(k + 2) =~= prefix + seq![e1.encode(), e2.encode()]);
+    lemma_exchange::<P, E1, E2>(s0, prefix, e1, e2);
+    lemma_from_concat::<P>(s0, prefix, seq![e1.encode(), e2.encode()]);
+    lemma_from_concat::<P>(s0, prefix, seq![e2.encode(), e1.encode()]);
+    reveal_with_fuel(valid_from, 3);
+    reveal_with_fuel(replay_from, 3);
+    lemma_swap_preserves::<P>(s0, log, k);
+}
+
+// ---------------------------------------------------------------
 // A toy instance, to see the generic encoding verify
 // ---------------------------------------------------------------
 
@@ -926,6 +1171,13 @@ impl LogProtocol for Counter {
 
     open spec fn init() -> int { 0 }
     open spec fn apply(s: int, f: (), v: int) -> int { v }
+    /// A write may only grow the counter; a send carries the growth.
+    open spec fn enabled(s: int, e: Entry<Counter>) -> bool {
+        match e {
+            Entry::Set(_, v) => v > s,
+            _ => true,
+        }
+    }
     /// The action `Inc(d)`: the state grows by `d > 0`, and `d` is sent.
     open spec fn action_holds(label: int, s: int, s_: int, c: (), sent: Seq<int>) -> bool {
         label > 0 && s_ == s + label && sent == seq![label]

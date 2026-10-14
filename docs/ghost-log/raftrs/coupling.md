@@ -439,6 +439,29 @@ How the proof reads the code (views, composition points, spec relaxations), and 
 | B19 | composition point | a candidate receives a leader's Append/Heartbeat in its own term: raft-rs's `become_follower` clears the vote count, while the spec's follower accept keeps `votes_granted` | first close `LStepAside` (called `LLoseElection` before 2026-09-25; same term, clears the votes, no guard), then close accept as a Follower; both segments share the same Recv trigger |
 | B44 | configuration gate (A10), **lifted in A12** | `max_apply_unpersisted_log_limit` stayed at raft-rs's default 0 inside the gate through A11: only persisted entries were handed out for application, which kept every entry a Ready hands out below a pending snapshot's end (raft-rs's `ready` asserts "has snapshot but also has committed entries"). Since A12 the limit is free; what the assertion rests on is B48 | (was `config_in_gate`) |
 
+## 5b. The port as an instance of the contract framework (A15, 2026-10-14)
+
+`../theory/contract-framework.md` names the method's obligations; the port meets them under the names
+below. The library side is `src/protocol/ghost_log_core.rs`, with Raft as its instance (`RaftP`).
+
+| Framework | In the port |
+|---|---|
+| `H`, `Close` records, `boundaries(H)` | `Raft::log`, `Entry::Close(label)`, `boundaries`/`last_boundary` (marks are transparent) |
+| `Replay`, `MatchesSpec(H, s)` | `replay`, `coupled`: `replay(log) == state_view()` |
+| `Couple(c, H)` | the implementation part of `inv_mid`: `wf`, `gate`, `c_bound`, `coupled`, `role_inv`, `wire_ok`, `promotable_ok` |
+| `Valid(s0, H)` from `enabled` | `RaftP::enabled` is `true`: Raft's local conditions are about the log's shape, not the replayed state, and live in `I(H)` |
+| `I(H)` | `log_wf` (a Close's label fits its group's trigger), `routed`, `certs_ok_of`, `read_outs_ok_of` |
+| `Segment<L>`: `L::pre`, `L::prove`, `Act(a)` | one label type per action: `ActionLabel`; `close_seg`'s requires is `pre`, `action_holds` with `lemma_action_refines_atomic` is `prove` |
+| `Close` (one segment, empty plan) | `close_seg`, `lemma_log_inv_push_close` |
+| `LogInv(H)` | `log_inv`: the framework's form with one action per closed interval |
+| `Tau` segments | marks (`Ready`, `Persisted`): passive records that belong to no segment |
+| `Exchange`, `Reorder` | the core's swap module; no proof of the port uses it |
+| the composition theorem of §5.2 | `theorem_log_refines`, generic through `init_ok`, `next` and the two obligations |
+| the boundary contracts of §5.3, several nodes | `ghost_log_compose`, `compose_bridge`, the host contracts (B45 and the like) |
+
+What the framework leaves open and the port has: the host-boundary marks and the certificates they define,
+and the composition of node logs over a causal schedule.
+
 ## 6. As built (A3 complete, 2026-09-08)
 
 - The port's own file `coupling.rs`: the ghost fields `log / c` of `Raft` (erased at compile time; the shadows

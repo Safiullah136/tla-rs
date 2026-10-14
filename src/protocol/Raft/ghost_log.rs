@@ -185,6 +185,9 @@ impl crate::protocol::ghost_log_core::LogProtocol for RaftP {
 
     open spec fn init() -> LState { init_state() }
     open spec fn apply(s: LState, f: LogField, v: LogValue) -> LState { apply_set(s, f, v) }
+    /// [A15] Raft's local conditions are about the log's shape (`wf`, `routed`), not the
+    /// replayed state: every entry is enabled.
+    open spec fn enabled(s: LState, e: Entry) -> bool { true }
     open spec fn action_holds(label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>) -> bool {
         action_holds(label, s, s_, c, sent)
     }

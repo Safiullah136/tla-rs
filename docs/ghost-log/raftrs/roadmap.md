@@ -1151,6 +1151,28 @@ group-commit experiment take the one without exchange, where each record closes 
    framework gains the mark record kind and says which conditions live in `I(H)` for Raft;
    `storyline.md` §4 names the contracts by the framework's names.
 
+**Progress (2026-10-14).**
+- Step 1: the core has `enabled` (a `LogProtocol` member) and `valid`, `replay_from`/`valid_from` and
+  their concatenation lemma, and the swap module (`swap`, `swappable`, `reorder`, `plan_valid`,
+  `lemma_reorder_correct`, `TypedEntry`, `ExchangeWith`, `lemma_exchange`, `lemma_typed_swap`), the
+  example's `framework.rs` generalized to `Entry<P>`. Not taken over: the multi-action `LogInv` and
+  `close_with_path`. A Close with several actions needs an interval whose actions are a witness
+  sequence, which the composition would have to iterate; in the reading without exchange a batch is
+  one Close per action, and that is what the toy and raft-rs do. `Tau` is not taken over either: the
+  passive events it covered are marks. `RaftP::enabled` is `true`.
+- Step 2: the toy is `src/examples/ghost_log_toy` (`model.rs`: `ToyP`, state, fields, labels, marks;
+  `image.rs` copied; `server.rs`: the service with `couple`, `inv`, four recording helpers and the
+  eleven operations; `path.rs`: the executable path). Each action closes its own segment (`Append` at
+  the write, with the acknowledgement entering the specification's network; `Query` at the reply;
+  `Deliver` at the receipt); the transmissions and the storage and crash events are marks. The coupling
+  says the messages transmitted are among those emitted. 35 items, 0 errors, verified at the first run
+  of each module. `scripts/ghost_log_toy_negatives.py` runs five negative controls on a scratch copy (a
+  snapshot that loses the sum, a crash that erases the durable image, an inverted query answer, an
+  acknowledgement for an entry never appended, a delivery of a message never transmitted): each is
+  rejected with one semantic error.
+- Step 3: `coupling.md` §5b carries the mapping table; the two bookkeeping facts turned out to need no
+  lemma, since the core's `log_inv` is the framework's `LogInv` in the one-action form by definition.
+
 **What this does not do.** It does not move the port's 2,500 lines of code reasoning (the action guards
 are `Segment::pre`/`prove` either way), does not change `ghost_log_compose`, and does not adopt the
 multi-action `LogInv` in raft-rs (the composition would have to iterate inside an interval for no gain).
