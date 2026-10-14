@@ -1,88 +1,140 @@
-# A common history interface for flexible implementations
+# Keeping the evidence of execution: a history interface for flexible implementations
 
-*A working storyline for the paper, recorded 2026-10-12 from a discussion with the project lead. It grows
-out of the critique and assessment in [log-abstraction.md](log-abstraction.md) §9.*
+*A working storyline for the paper, from discussions with the project lead on 2026-10-12 and 2026-10-13. It
+grows out of the critique and assessment in [log-abstraction.md](log-abstraction.md) §9.*
 
 ## 1. The claim
 
-We verify protocol logic from production distributed systems against abstract, TLA-style specifications.
-Our case studies cover raft-rs, openraft, libp2p-kad, smoltcp and Timely, and the verification finds real
-bugs. One of them, a stale-read scenario in raft-rs (Finding 9), we reproduced inside TiKV's own
-integration tests under scripted fault conditions. Mako, a Rust rewrite of a trimmed Raft core, provides
-a second implementation for the shared composition proof.
+We verify the protocol code of production distributed systems against abstract, TLA-style specifications,
+and the verification finds real bugs. The systems are raft-rs, openraft, libp2p-kad, smoltcp and Timely. One
+of the bugs, a stale read in raft-rs (Finding 9), we reproduced inside TiKV's own integration tests under
+scripted message faults. Mako, a Rust rewrite of a trimmed Raft core, is a second implementation of the Raft
+specification and shares its proof.
 
-Implementations connect to the specification through a common record of effects and a certificate
-interface. Each implementation takes on explicit recording and certificate obligations. When an
-implementation changes, the developer updates the affected recording, representation and action-legality
-proofs. New effects may need new rules or adapters; once their certificates meet the existing interface,
-the distributed composition proof carries over unchanged.
+The method rests on one idea. Optimized implementations change both the execution structure of the
+specification's actions and the state those actions leave behind. We keep the protocol-relevant effects in a
+ghost log. The evidence the proof needs then has a representation of its own, independent of the
+implementation's data layout and call boundaries. Reusable rules organize the effects into a legal
+execution of the specification.
 
-## 2. The problem
+## 2. Refinement asks for an explanation
 
-Start from the simple case, where implementation steps line up with protocol actions. IronFleet's
-interface between implementation and host protocol takes this form: "each step in the implementation
-corresponds to exactly one step of the host state machine" (SOSP 2015, §3.5). Each implementation step is
-then checked against one protocol step through an abstraction function.
+To show that an implementation refines a specification is to explain it. Every state the implementation
+reaches, and everything it has shown to the outside, must be the result of a legal sequence of specification
+actions.
 
-Optimized implementations break this alignment in different ways:
+When the code mirrors the specification, the explanation is local. IronFleet's interface between
+implementation and host protocol takes this form: "each step in the implementation corresponds to exactly
+one step of the host state machine" (SOSP 2015, §3.5). An abstraction function maps each implementation
+state to a protocol state, and each implementation step is checked against one protocol step.
 
-- one call performs several actions;
-- one action spreads over several calls;
-- other actions run while an action is half done.
+Optimizations take this locality away. The code's shape stops looking like the execution the specification
+describes:
+- **Batching** merges actions: one call completes several of them.
+- **Interleaving** scatters actions: one action spreads over several calls, and other actions run while it is
+  half done.
+- **Compaction** deletes the physical representation of the past: entries are replaced by a snapshot.
+- **Persistence and recovery** keep only part of the effects: after a crash, only what reached the disk
+  survives.
 
-Each kind of break requires a different correspondence between implementation and specification. It is
-usually expressed as auxiliary state, a mapping, or a witness drawn from the history. Different patterns
-thus bring different proof needs, and this is the motivation for a common interface.
+The explanation now reaches across time, in two ways:
+- **Regrouping recent effects.** Batching and interleaving are explained by regrouping and reordering what
+  happened recently into whole actions.
+- **Explaining the present by the past.** Compaction and recovery are explained by operations whose traces
+  are gone from the current state.
 
-## 3. A running example
+## 3. The evidence must be kept somewhere
 
-The specification has two atomic actions:
+Whatever the proof method, it has to answer the same questions:
+- Which effects make up which action?
+- Which operations does the current snapshot stand for?
+- Which outputs have a durable state behind them?
+- Which earlier state does an answer reflect?
+
+The answers span functions, states and even process instances, since a restart continues an execution that
+began before the crash.
+
+For the second kind of explanation the evidence cannot be recovered from the current state. Take a state
+machine that sums its entries, and compact after two appends:
+- one execution appends `[1, 2]`;
+- another appends `[2, 1]`.
+
+Both leave the same snapshot (sum 3, two entries), but the specification's logs differ. No abstraction
+function over the implementation's current state can map both correctly, so every proof has to keep part of
+the past.
+
+Direct proofs keep that evidence too, each piece in a construct of its own:
+
+| The question | A typical direct construct | On the history |
+|---|---|---|
+| Which acknowledgements are still owed | A set of owed messages | The `Persist` records with no matching `Ack` yet |
+| Which entries are complete | A map onto the completed prefix | The completed prefix of the replayed state |
+| What a snapshot stands for | A ghost list of compacted entries | The replay of the `Persist` records |
+| What survives a crash | A map of durable state, plus crash and restart steps | The prefix of the history at the last durable point |
+| Which state an answer reflects | A witness linking each output to its state | The position of the segment that gave the answer |
+
+A direct abstraction function also re-derives the correspondence from the current implementation state at
+every step. When the implementation changes how it represents its state, the mapping has to be redesigned.
+
+## 4. The log as the evidence
+
+The ghost log records each effect when it happens, rather than asking the proof to recover every
+correspondence from an implementation state that keeps changing shape. The proof connects code to
+specification in three linked stages:
+
+| Stage | What it establishes |
+|---|---|
+| Records and code | State changes, sends and receives correspond to records. The replay of the records may show half-completed states |
+| Effect rules and action certificates | Which effects make up a legal action, and which swaps, completions or cancellations are legal |
+| Node and distributed composition | Node histories that meet the certificate conditions and the causal condition form a legal protocol behavior |
+
+The record interface accepts half-completed states. Reading them as complete actions is the job of the rules
+and of the segment contracts. The causal condition, that every received message was sent by some node,
+belongs to composition, not to a single node.
+
+The work divides between the two sides:
+- **Each implementation proves** that its records are faithful and obey local rules, supplies the adapters
+  between its representation and the effects, and, for actions with complex guards such as Raft's, proves
+  that each closed segment is a legal action.
+- **The protocol side is proved once**: the effect rules, the theorem that every legal prefix of a history
+  has a legal interpretation preserving what clients observe, and the composition of node certificates into
+  a distributed behavior.
+
+The code may compress, merge or discard information for the sake of execution; the proof keeps evidence in
+the form suited to reasoning. What stays with each implementation is the adaptation of its representation;
+the interpretation of effects and the composition of nodes have a place where they are reused.
+
+## 5. A running example
+
+The specification has two atomic actions. Clients observe the messages they receive and their order; the
+network may delay any message.
 
 ```rust
 Append(e)    { entries.push(e); network.add(Ack(entries.len())); }
 Query(limit) { network.add(Reply(limit >= entries.len())); }
 ```
 
-Clients observe the messages they receive and their order; the network may delay any message.
+### 5.1 Regrouping recent effects: batching and writes in pieces
 
-**Batching.** The implementation persists a batch in one call and acknowledges later. To compare complete
-and partial writes, use the same storage layout for both versions: each entry occupies a slot containing
-a header and a payload. The first version fills every slot it allocates before `flush` returns:
-
-```rust
-fn flush(&mut self, es: &Vec<u64>)  // append es to the store; no acknowledgement yet
-fn reply(&mut self, limit: usize)   // send Reply(limit >= stored entries)
-fn ack(&mut self, i: usize)         // send Ack(i)
-```
-
-One execution, summarizing each complete slot write as a `Persist` record:
+**Batching.** The first implementation persists entries in batches and acknowledges them later; a query may
+run in between. One execution and its records:
 
 ```text
 flush([10, 20]); reply(1); ack(1); ack(2)
 Persist(10)  Persist(20)  Reply(1, false)  Ack(1)  Ack(2)
 ```
 
-A direct proof handles this with a set `owed` of acknowledgements that are due but not yet sent. The
-abstract entries are `decode(slots)`, and the abstract network is the real one plus `owed`. With that
-mapping:
+- **The direct proof** keeps a set `owed` of acknowledgements that are due but not yet sent. The abstract
+  network is the real one plus `owed`. Then `flush` refines two `Append`s, `reply` refines a `Query`, and each
+  `ack` is a stutter.
+- **The history proof** has each function record its effects and keep one invariant: the records obey the
+  local rules and replay to the current state. A shared theorem, `log_refines`, reads `Persist` as `Append`,
+  `Reply` as `Query` and `Ack` as a stutter. It shows that the resulting sequence is legal and preserves the
+  client's receive history at every prefix; an acknowledgement still pending is in flight in the
+  specification's network, and never written into the records.
 
-- `flush` refines two `Append`s;
-- `reply` refines a `Query`;
-- each `ack` is a stutter.
-
-The log proof uses its effect rules to assemble the records into action segments:
-
-```text
-[Persist(10), Ack(1)]  [Persist(20), Ack(2)]  [Reply(1, false)]
-     Append(10)            Append(20)            Query(1)
-```
-
-The shared theorem `log_refines` constructs a legal specification execution that preserves the client's
-receive history. It covers every legal prefix, including prefixes with pending acknowledgements; any
-missing acknowledgement is supplied only in the abstract witness.
-
-**Writes in pieces.** The second implementation exposes the same header and payload writes as separate
-calls and allows them to interleave:
+**Writes in pieces.** The second implementation stores each entry as a header and a payload, written by
+separate calls, and lets the writes of different entries interleave:
 
 ```text
 i = reserve(); j = reserve();
@@ -92,138 +144,119 @@ header(j);        // entry 2 complete, entry 1 still half written: the completed
 payload(i, 10);   // both complete: one write completes two Appends
 ```
 
-The old direct mapping decodes every slot, so it no longer fits. Filling a half-written slot would change
-an entry already in the abstract state, and the specification only appends. The direct proof therefore
-maps the store onto its completed prefix and proves a new simulation.
+- **The old direct mapping** reads every slot as an entry, so it shows a half-written slot as an entry with
+  a default value. Filling it in later would change an entry that is already in the abstract state, and the
+  specification only appends. The direct proof switches to a map onto the completed prefix and proves a new
+  simulation.
+- **The history proof** records the piece writes as they happen; its replay shows the half-written slots.
+  An adapter lifts the piece writes to `Persist` records whenever the completed prefix grows: the last
+  `payload(i, 10)` becomes `Persist(10), Persist(20)`. The adapter needs its own proof; above it, the effect
+  rules and `log_refines` carry over unchanged.
 
-The history proof records the partial writes directly; its replay includes the half-written slots. A
-shared adapter lifts these records to `Persist` records whenever the completed prefix grows. In this
-execution:
+The new direct mapping also covers the first implementation, so both routes serve both. The difference is
+where the new work lands: the direct proof redesigns its mapping and every function's simulation step,
+while the history proof adds an adapter beneath rules and a theorem that stay as they were.
 
-```text
-reserve / header / payload records before the last write  ->  no Persist yet
-the final payload(i, 10) record                          ->  Persist(10), Persist(20)
-```
+### 5.2 Explaining the present by the past: compaction
 
-The adapter needs its own proof and serves both versions. Its output meets the original effect rules,
-so the `Persist`/`Ack` proof and `log_refines` carry over unchanged. Both versions allow `reply` before
-acknowledgements, but require all allocated slots to be complete when it runs.
+Let the implementation compact acknowledged entries into a snapshot (their sum and their count).
+- **The direct proof** must add a ghost list of the compacted entries, because the snapshot does not
+  determine them (§3). That list is a history variable, kept for this one mechanism.
+- **The history proof** already has it: replaying the `Persist` records gives the compacted entries.
 
-The new direct mapping also covers the first implementation, so both routes can serve both
-implementations. What differs is how the new work is organized and what carries over untouched.
+raft-rs meets the same situation when it compacts its log into a snapshot; its storage keeps a ghost history
+of entries for that purpose (A10).
 
-**Other proof needs.** The example shows two patterns; crashes and reads bring two more:
+### 5.3 Across a restart: persistence and recovery
 
-| Pattern | Typical direct construction | On the history |
-|---|---|---|
-| Deferred output | A set of owed messages | The `Persist` records with no matching `Ack` yet |
-| Half-written state | A map onto the completed prefix | The completed prefix of the replayed state |
-| Crash | A map of durable state, plus crash and restart steps | The prefix of the history at the last durable point |
-| Answers from an earlier state | A witness linking each answer to the state it reflects | The position of the segment that gave the answer |
+Let an entry count as durable only once its batch is synced, with several batches in flight, and let a crash
+lose whatever was not synced.
+- **The direct proof** must remember what each batch contained and how far persistence has reached, and
+  relate that to the acknowledgements already sent.
+- **On the history**, the durable state is the prefix of the history at the last durable point, and a restart
+  continues from it.
 
-These proof needs all concern effects that have already happened and what justifies them. A common history
-of effects lets us derive them from one record.
+In raft-rs, the persistence certificates are exactly such prefixes (A11). A restart is explained as one
+`LStepAside`, with no new specification action.
 
-## 4. How the history becomes the basis of the proof
+### 5.4 The mechanisms together
 
-The proof connects code to specification in three linked stages:
+With batching, compaction and recovery together, a direct proof keeps several pieces of history: the owed
+acknowledgements, the compacted entries, and the content and progress of the batches in flight. It also
+needs invariants that tie them together:
+- only durable, acknowledged entries are compacted;
+- every acknowledgement sent names a durable entry;
+- after a crash, the compaction point does not pass the durable point.
 
-| Stage | What it establishes |
-|---|---|
-| Records and code | State changes, sends and receives correspond to records. The replay of the records may show half-completed states |
-| Effect rules and action certificates | Which effects make up a legal action, and which swaps, completions or cancellations are legal |
-| Node and distributed composition | Node histories that meet the certificate conditions and the causal condition form a legal protocol behavior |
+On one history, each of these is an order between positions of the same sequence. The comparison between the
+two ways of keeping this evidence is the experiment planned in §8.
 
-The record interface accepts half-completed states. Reading them as complete actions is the job of the
-rules and of the segment contracts.
+## 6. What carries over
 
-The causal condition is part of composition: every received message was sent by some node. It is not
-something a single node proves alone.
-
-What is reused depends on what is shared:
-
-- implementations that share effect semantics share the effect rules;
-- a new representation may need a new adapter, as the pieces example did;
-- for actions with complex guards, such as Raft's, the guards and the legality of each segment are proved
-  by the implementation. raft-rs does this with per-path lemmas in its coupling layer.
-
-## 5. What the history interface lets us reuse
-
-**Derived facts from one record.** Completed entries and acknowledgements still owed are functions of the
-same history. In the pieces example, completing entry 2 while entry 1 is incomplete leaves the completed
-prefix empty, so it gives no basis for `Ack(2)`. Filling entry 1 advances the prefix through both entries;
-the adapter produces two `Persist` records, and the existing rules justify both acknowledgements. This
-lets implementations derive these facts without maintaining separate ghost copies and their consistency
-invariants. The representation and effect rules still need to be proved.
-
-**Relational reasoning reused through verified rules.** A read index may be handed to the host after the
-request was processed, so the proof must connect the output to its earlier justification. In raft-rs,
-`ready()` guarantees that each returned `ReadState` has a witness segment in the Ready's certificate log.
-Once the composed schedule has executed that segment, `theorem_read_output` establishes a ready read
-in the distributed protocol with the same context and index. The index is at least the commit bound
-recorded for the request. The output proof reuses the composition theorem and the protocol's read
-invariants. The host must still apply through that index before serving the read.
-
-**What each extension added, and what it kept:**
+The history interface lets each extension add its own adaptation and reuse the rest:
 
 | Extension | New or adjusted | Carried over |
 |---|---|---|
-| Writes in pieces (the example) | Representation relation and an effect adapter | The original `log_refines` |
-| raft-rs A7-5, multi-entry appends (batching) | Implementation-side path and segment proofs, including the ghost decomposition of an append | The composition module and the bridge, untouched |
-| raft-rs A11, crash and restart | Persistence certificates, generic prefix lemmas, the coupling of the restart path | The composition module and the bridge, untouched |
-| raft-rs A13, output guarantees | `theorem_read_output` and its helpers; stronger trigger binding in `wf`; the new action `LTakeReadAnswer` and its cases in the action-dispatch lemmas | The original composition theorems, including their statements and proof bodies |
+| Writes in pieces (§5.1) | Representation relation and an effect adapter | The effect rules and `log_refines` |
+| raft-rs A7-5, multi-entry appends | Implementation-side path and segment proofs, including the ghost decomposition of an append | The composition module and its bridge, untouched |
+| raft-rs A11, crash and restart | Persistence certificates, generic prefix lemmas, the coupling of the restart path | The composition module and its bridge, untouched |
+| raft-rs A13, output guarantees | `theorem_read_output` and its helpers, a stronger trigger binding in `wf`, one new spec action and its cases in the step lemmas | The statements and top-level proofs of the composition theorems |
 
-For A7-5 batching and A11 crash/restart, both the composition module and its implementation bridge remained
-unchanged. Across the inspected raft-rs history, the two original composition theorems were introduced at
-A4; their statements changed only at A9-1, which added the initial configuration parameter. This is
-stability of the theorem statements and proof bodies: their certificate predicates and supporting lemmas
-have evolved as guarantees were extended, as A13 illustrates.
+The statements of the two composition theorems, and their top-level proofs, changed once after they were
+written: at A9-1, which threaded the initial configuration through them. Changes to the specification add
+cases to the step lemmas beneath them; mechanisms added on the implementation side leave the module untouched.
 
-**Across implementations.** Mako uses a frozen version of this repository's Raft specification at
-`d7e04ed7`, with the S1 patch relaxing one guard. That patch leaves the ghost-log and composition modules
-unchanged. Mako's own proof supplies `lemma_node_cert` for its core and calls `theorem_compose_safety`,
-using the same certificate interface as raft-rs.
+Across implementations, Mako reuses the ghost-log and composition modules directly, from a frozen version of
+the Raft specification (`d7e04ed7`, one guard relaxed), which we count as the same specification. Its own
+proof supplies `lemma_node_cert` for its core and calls `theorem_compose_safety`, as raft-rs does.
 
-## 6. Scope
+Where each implementation's cost lies, measured on raft-rs (`../raftrs/roadmap.md`, A14): of about 6,400
+lines of implementation-side refinement proof, about 2,000 are templated, about 950 represent the
+implementation's state, and about 2,500 reason about the code. A14 moves the templated part into a library
+and a generator, so that an implementation pays for its representation and its reasoning.
 
-- **Implementation scope.** Each case study identifies the verified production logic, verification
-  adapters, feature scope and any fixes. In particular, the Kad fixes branch verifies repaired code.
-  Mako's trimmed Rust rewrite is reported separately from the production ports.
-- **Foundation.** The history variable, in Abadi and Lamport's sense, is the common foundation. The
-  contribution is the recording, certificate and composition discipline built on it, applied to
-  implementations whose structure was not designed for verification.
-- **Order fixed after the fact.** The current construction does not cover cases where the abstract order
-  of actions must be fixed after their effects have been exposed. A partial-order history in the style of
-  Khyzha et al., or the retroactive commit R7 of `log-abstraction.md` §8.11, are possible extensions that
-  remain to be developed and verified here.
-- **Instance proofs.** A fixed interface does not make every instance proof simple. Representation
-  relations and the guards of complex actions remain real work in each implementation; raft-rs's
-  measurements are in `../raftrs/roadmap.md`, A14.
-- **Related work.** History-based refinement appears in kernels: CertiKOS replays a logical log to obtain
-  the state of shared objects. It also appears in proofs of concurrent data structures: FCSL histories, and
-  Khyzha et al.'s partial-order histories. IronFleet, the reference point for distributed systems, uses
-  direct refinement: its I/O journal is part of the trusted network model, and the abstract state is
-  computed from the host state. A systematic search for history-based refinement of distributed
-  implementations is still to be done.
+## 7. Scope
 
-## 7. Evidence and its status
+- **Foundation and contribution.** The ghost log is a history variable in Abadi and Lamport's sense. The
+  contribution is what is built on it: a representation of the evidence independent of the implementation,
+  the recording and certificate discipline, and rules and composition proved once.
+- **Explanations fixed by the future.** The construction covers explanations determined by what has
+  happened. When the place of an action in the order must be decided after its effects were exposed, a
+  partial-order history (Khyzha et al.) or the retroactive commit R7 of `log-abstraction.md` §8.11 would
+  extend it.
+- **Instance proofs.** The interface fixes what each implementation must prove; it does not make every
+  instance proof small. Representations and the guards of complex actions remain substantial work.
+- **Case-study scope.** Each case study states its verified code, its adapters and its feature scope. The
+  libp2p-kad line verifies upstream's code with each finding as a gate row; its fixes branch verifies the
+  repaired code with those rows removed.
+- **Related work.**
+  - **Kernels**: CertiKOS derives the state of shared objects by replaying a logical log.
+  - **Concurrent data structures**: FCSL's histories, and Khyzha et al.'s partial-order histories.
+  - **Distributed systems**: Grove gives replicated state an append-only ghost log of operations. IronFleet,
+    the reference point, uses direct refinement; its I/O journal belongs to the trusted network model.
+
+  A systematic search for history-based refinement of distributed implementations is still to be done.
+
+## 8. Evidence and its status
 
 | Evidence | Where | What it shows | Status |
 |---|---|---|---|
-| One group-commit implementation, three proofs (direct, ETH-style, history) | `experiments/ghost-log/group-commit-comparison` | Deferred output; `log_refines` over every legal prefix, with an open segment's acknowledgement supplied only in the abstract witness. 47 verified, 0 errors | Untracked in the main checkout; to be committed |
-| Two implementations of one specification | `experiments/ghost-log/group-commit-variants` | Writes in pieces; the old mapping fails, as shown by a verified theorem (`whole_map_fails_on_partial_write`); the adapter is shared and `log_refines` is reused; the new direct mapping covers both implementations (`mappings_agree_on_complete`). 84 verified, 0 errors | Same |
-| Deferred replies and crashes | `experiments/ghost-log/deferred-query-comparison` | Both routes cover every legal finite history, including crashes and flushes with unknown outcome. The history route needs the same cross-mechanism relations as the direct proof. A new cancellation rule plugs into the existing certificate framework unchanged. 109 verified, 0 errors | Same |
-| The composition module across raft-rs's history | A7-5: `197bd499^..9c19ee69`; A11: `e1f4df62^..54650ebb`; A4: `d29618ac`; A9-1: `c887f3d0` | A7-5 and A11 leave the composition module and bridge unchanged. The two original theorem statements were introduced at A4 and changed only at A9-1; supporting predicates and lemmas evolved separately | On main |
-| raft-rs and Mako sharing the composition proof | `src/ports/raftrs/compose_bridge.rs`; branch `work/mako-raft-log-refinement`, `src/ports/mako/core/src/coupling.rs` | Mako directly reuses the certificate and composition modules from its frozen Raft specification; S1 does not change those modules | In place |
-| A paired direct proof for a real Raft implementation | — | — | Not built; the paired proofs exist for the micro-experiments above |
-| IronFleet's one-step interface and its crash-recovery limitation | IronFleet, SOSP 2015, §3.5 and §8 | The reference point of §2 | Checked against the paper |
+| Batching: direct, ETH-style and history proofs of one implementation | `experiments/ghost-log/group-commit-comparison` | §5.1, first part; `log_refines` over every legal prefix. 47 verified, 0 errors | To be committed |
+| Writes in pieces: two implementations of one specification | `experiments/ghost-log/group-commit-variants` | §5.1, second part: the old mapping fails (`whole_map_fails_on_partial_write`), the adapter is shared, `log_refines` is reused, the new direct mapping covers both (`mappings_agree_on_complete`). 84 verified, 0 errors | To be committed |
+| Deferred replies and crashes | `experiments/ghost-log/deferred-query-comparison` | Both routes cover every legal finite history. The history route needs the same cross-mechanism relations as the direct proof; a cancellation rule plugs into the existing certificate framework. 109 verified, 0 errors | To be committed |
+| Compaction needs history | — | §3 and §5.2: no abstraction function over the current state exists | To do: a Verus theorem, in the style of `src/examples/deposit/no_direct.rs` |
+| The mechanisms together | — | §5.4: the pieces of history and the invariants between them, direct against history | To do |
+| The composition module across raft-rs's history | Commits `197bd499` (A7-5), `e1f4df62` (A11), `d29618ac` (A4), `c887f3d0` (A9-1) | §6 | On main |
+| raft-rs and Mako sharing the composition | `src/ports/raftrs/compose_bridge.rs`; branch `work/mako-raft-log-refinement` | §6 | In place |
+| The cost split of raft-rs's proof | `scripts/locality/` on branch `raft-rs` | §6 | Measured 2026-10-12 |
+| IronFleet's one-step interface and its crash limitation | IronFleet, SOSP 2015, §3.5 and §8 | §2 | Checked against the paper |
 
-## 8. Next steps
+## 9. Next steps
 
-1. **Prepare the paper presentation** of §3, using short code and proof excerpts from the experiments.
-2. **Finish the evidence audit.** Attach source references and commit ranges to the new rules, instance
-   obligations and unchanged theorems in §5, and reconcile each case study's implementation scope.
-3. **Commit the three experiments** and complete the related-work search.
+1. **The compaction theorem and the combined example**: compaction, batches in flight and crashes, with both
+   proofs. Count the pieces of history and the invariants between them on each side.
+2. **A14's library** and its use by Mako, to show the templated part paid once.
+3. **Commit the experiments** and complete the related-work search.
 
 ## References
 
@@ -233,3 +266,4 @@ using the same certificate interface as raft-rs.
 - Sergey, Nanevski, Banerjee. Specifying and verifying concurrent algorithms with histories and
   subjectivity. ESOP 2015.
 - Khyzha, Dodds, Gotsman, Parkinson. Proving linearizability using partial orders. ESOP 2017.
+- Sharma et al. Grove: a separation-logic library for verifying distributed systems. SOSP 2023.

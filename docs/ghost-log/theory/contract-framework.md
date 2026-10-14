@@ -1,0 +1,681 @@
+# Ghost-log 证明框架：从效果记录到合法动作段
+
+设计日期：2026-10-13。本版从我们的两大证明义务出发，定义具体 contract 及组合定理。它是后续 proof 重构的目标设计，公式和接口为数学／Verus 风格伪代码，尚未作为统一库实现和验证。
+
+**整条日志始终与实际代码保持耦合；每个区间关闭时，证明其中的效果构成合法动作段。公共定理将已闭合部分组合为 spec 执行。**
+
+框架用 contract 约定各部分需要保证什么：`Couple` 用谓词表达实现与日志的耦合要求，由相关函数作为不变式保持；`Exchange/Segment/Close` 用前提与结论约定交换、动作段及关闭证明。我们借鉴 Lion 的是“精确定义证明义务及其组合”的做法；对象和契约从 ghost-log 自己的证明过程推导。
+
+## 1. 对象与总目标
+
+框架使用以下对象：
+
+| 对象 | 含义 |
+|---|---|
+| `c : C` | 实际代码状态，包括需要通过接口约束的不透明组件 |
+| `H : Seq<E>` | 按实际发生顺序记录的效果日志 |
+| `boundaries : Seq<int>` | 已认证的关闭位置，初值为 `[0]`；属于 ghost 证明元数据 |
+| `x : S` | 日志回放得到的协议状态，可以包含动作的部分更新 |
+| `s : S` | 原子协议 spec 的状态 |
+
+日志回放和 spec 使用同一个状态类型 `S`。`x` 和 `s` 只是两个状态值的名字：前者用于描述回放结果，后者用于描述对应的 spec 执行状态。固定本次验证的初态 `s0`，满足 `InitS(s0)`。回放可以更新其中的部分字段，因此 `x:S` 不意味着它已经通过完整的 spec 动作到达。动作合法性在区间关闭时证明。
+
+实际数据布局、运行模式和不透明存储通过 `Couple(c,H)` 与日志关联。代码仍保存的信息可以通过 `view(c)` 提取；已经被压缩掉的历史则由日志提供依据，例如用过去的追加记录解释当前快照。
+
+### 1.1 单个效果：是否允许、如何更新、哪些内容可观察
+
+记 `e : E` 为一条效果记录，例如 `Persist(v)`、`SendAck(k)` 或 `Receive(m)`；`o : O` 为一次选定的外部观察，例如客户端收到一条消息。协议定义效果函数 `enabled/apply`；回放的观察使用 spec 的 `obsS`，这里以 `obsE` 记同一个函数：
+
+```text
+enabled : S × E → bool
+apply   : S × E → S
+obsE    : S     → Seq<O>
+obsE(x) = obsS(x)
+```
+
+**`enabled(x,e)`：在效果状态 x 下，是否允许发生效果 e。** 它定义单条效果所需的条件。例如，发送 `Ack(k)` 要有对应的持久追加，接收消息要有此前发送的依据。它检查的是一个效果，不要求该效果已经构成完整的 spec action。
+
+追加记录的实现函数必须为每条新事件建立这些条件，从而保持 `Valid`。将条件写进 `enabled`，本身还没有证明代码满足它。
+
+当前代码的表示、运行模式和真实存储保证由 `Couple` 及组件契约约束；记录之间的历史来源关系由辅助历史谓词描述，见 §3。
+
+**`apply(x,e)`：将效果 e 应用到 x 后，效果状态如何变化。** 例如 `Persist(v)` 追加逻辑数据，`SendAck(k)` 将消息加入发送集合，`Receive(m)` 追加接收记录。这是纯数学的状态更新，不执行真实磁盘写入或网络发送；实际操作与记录的对应由第一大 obligation 证明。
+
+两者配合定义一个合法效果步骤：
+
+```text
+x --e--> x' 合法，当且仅当：
+    enabled(x,e) ∧ x'=apply(x,e)
+```
+
+**`obsE(x)`：从回放状态 x 中提取截至此时的完整外部观察序列。** 它使用与 spec 相同的观察函数 `obsS`，不改变状态，也不产生新观察。如果选定观察是客户端接收消息，`obsE(x)` 就返回累计接收序列。实际发送可以改变发送集合，但在消息尚未交付时不增加接收观察。
+
+观察数据保存在 `S` 中，由 `apply` 更新，`obsE` 只负责提取。效果模型必须满足：初始观察 `obsE(s0)=[]`，合法效果只能追加观察。也就是 `enabled(x,e)` 成立时，`obsE(x)` 是 `obsE(apply(x,e))` 的前缀。这里保留的是完整观察历史及其顺序，不只是最后一个输出。
+
+### 1.2 整条日志：回放、合法性与观察
+
+给定起始效果状态 `x`，日志 `H` 由多条效果组成。下面三个函数由上述基础定义派生：
+
+```text
+Replay : S × Seq<E> → S
+Valid  : S × Seq<E> → bool
+Obs    : Seq<E>     → Seq<O>
+```
+
+**`Replay(x,H)` 计算依次应用所有效果后的状态。** 空日志保持原态；追加一条记录时，先回放旧日志，再应用新效果：
+
+```text
+Replay(x,[])       = x
+Replay(x,H ++ [e]) = apply(Replay(x,H),e)
+```
+
+**`Valid(x,H)` 检查每条效果在轮到它时是否被允许。** 它使用 `Replay` 得到该效果的前态，再检查 `enabled`：
+
+```text
+Valid(x,[])       = true
+Valid(x,H ++ [e]) = Valid(x,H) ∧ enabled(Replay(x,H),e)
+```
+
+因此，回放算出一个状态，不等于执行合法。`Replay` 负责计算，`Valid` 负责检查这串效果能否按该顺序发生。
+
+**`Obs(H)` 提取整条日志对应的观察。** 固定满足 `InitS(s0)` 的初始协议状态 `s0` 后：
+
+```text
+Obs(H) = obsE(Replay(s0,H))
+```
+
+即先回放日志，再读取回放状态中的完整观察序列。`obsE` 的输入是状态，`Obs` 的输入是日志。
+
+### 1.3 一个例子
+
+本例选择客户端接收作为观察，展示效果状态中的三个字段：逻辑序列 `L`、已发送消息集合 `sent`、累计接收序列 `received`。`Persist(v)` 表示已经确认的持久化效果。请求及真实存储成功的依据在此略去，实际证明仍需建立。
+
+对于消息效果，定义为：
+
+```text
+enabled(x,SendAck(k)) = 1<=k<=len(x.L) ∧ Ack(k)∉x.sent
+apply(x,SendAck(k))   = 将 Ack(k) 加入 x.sent，其他字段不变
+
+enabled(x,Receive(m)) = m∈x.sent
+apply(x,Receive(m))  = 将 m 追加到 x.received，其他字段不变
+
+obsE(x) = x.received
+```
+
+从空状态开始，在对应请求及持久化成功已有依据的条件下：
+
+| 新增效果 | 回放后的 `L` | 回放后的 `sent` | 回放后的 `received`，即当前观察 |
+|---|---|---|---|
+| 初始 | `[]` | `{}` | `[]` |
+| `Persist(10)` | `[10]` | `{}` | `[]` |
+| `SendAck(1)` | `[10]` | `{Ack(1)}` | `[]` |
+| `Receive(Ack(1))` | `[10]` | `{Ack(1)}` | `[Ack(1)]` |
+
+对这条日志，`Replay` 返回最后一行的效果状态；`Valid` 检查持久化、发送和接收各自的前提；`Obs` 返回 `[Ack(1)]`。
+
+如果从空状态直接记录 `SendAck(1)`，`apply` 仍可计算“把 Ack 加入集合”的结果，但此时 `enabled` 为假，因此 `Valid` 为假。这条记录不能作为合法实际执行的解释。
+
+### 1.4 spec 与总目标
+
+spec 用 `InitS(s)` 定义初态，`NextS(s,a,s')` 定义合法动作，`obsS(s)` 提取截至状态 `s` 的完整观察序列。请求到达和消息交付等环境行为也由 spec 步骤描述。
+
+将当前实际日志分为：
+
+```text
+H = F ++ U
+F：已认证的闭合前缀
+U：尚未闭合的尾部
+```
+
+本文统一用 `boundaries` 保存历次关闭的位置。它非空、以 0 开始、严格递增，各位置不超过 `len(H)`。记 `b=boundaries.last()`，则 `F=H[..b]`，`U=H[b..]`；`b` 始终是最后一个位置的简写，不单独维护。
+
+初始 `boundaries=[0]`。履行 `Close` 的 contract 后，将新的位置 `r` 追加到 `boundaries`，实际效果日志 `H` 保持不变。普通效果记录只追加到 `H`，保持这份边界元数据。
+
+我们的目标是：整条日志 `H` 忠实描述当前代码的协议相关状态与效果；已闭合前缀 `F` 可以组织为合法的 spec 执行，在完整动作段的边界建立状态对应，并保持观察一致。若该 spec 执行的终态为 `s`，则：
+
+```text
+Obs(F) = obsS(s)
+```
+
+开放尾部 `U` 可以包含半完成动作。它仍须保持代码耦合和局部效果条件，在关闭时证明动作合法；基础框架不要求为每个开放尾部补出一个完整的 spec 执行。
+
+这项结论对应的是 `F`。如何在对外交互、恢复等约定边界连接整个当前执行，由边界 contract 规定，见 §5。
+
+## 2. 两大 obligation 及其 contract
+
+```text
+实际代码状态 c
+    │ ① 忠实记录与状态耦合
+    ▼
+整条实际日志 H = F ++ U
+    │ ② 关闭区间时证明动作合法，组合已闭合部分
+    ▼
+F 对应的合法 spec 执行
+```
+
+两层对应的参数都是日志与相应的状态：
+
+```text
+Couple      : C × Seq<E> → bool
+MatchesSpec : Seq<E> × S → bool
+```
+
+`Couple(c,H)` 由具体实现定义，描述 impl 状态与日志的关系；`MatchesSpec(H,s)` 统一定义为 `Replay(s0,H)=s`。下面先分别说明两大 obligation 如何建立和保持耦合与闭合部分的合法性，再在 §5 将两者组成实现函数共同保持的 `Inv`。
+
+基础接口如下：
+
+| Contract | 要证明什么 |
+|---|---|
+| `Couple` | 实现状态与整条实际日志对应，由相关函数共同保持 |
+| `Exchange` | 满足可交换条件的相邻事件，交换后仍合法且回放结果相同 |
+| `Segment` | 完整效果段对应一个合法 spec 动作或停顿 |
+| `Close` | 用交换和分段证据关闭一个实际区间，推进已认证边界 |
+
+`Close` 将局部规则组合成实现侧的关闭接口。直接实现一个完整动作时可以不交换；batching 等实现可以在一次关闭中证明多个动作段。
+
+所有前提都要由代码证明、已有引理或声明的环境契约建立。实现还要证明约定的接口边界确实满足相应关闭和发布要求。开放前缀补全是 §7 的可选扩展。
+
+## 3. 第一大 obligation：耦合契约 `Couple`
+
+`Couple` 是 impl 与日志之间的耦合契约，用布尔谓词 `Couple(c,H)` 表达当前 impl 状态 `c` 与整条实际日志 `H` 是否对应。初态建立它，后续相关函数保持它，使其成为函数边界上的不变式。框架对这个谓词进行参数化，具体定义由实现提供：
+
+```text
+Couple : spec fn(C, Seq<E>) -> bool
+```
+
+这个关系覆盖影响协议行为的状态，例如普通字段、压缩后的数据表示、存储依据和待发消息。它可以引用日志中的历史，并在动作尚未完成时描述中间状态。
+
+同一系统使用一个主 `Couple`，各相关函数共同保持它。其内部可以使用 view、辅助谓词或阶段分支。例如 raft-rs 的核心耦合关系是 `state_view(c)=Replay(s0,H)`；快照或恢复需要的表示与来源关系也可以通过辅助定义表达。采用哪些关系，取决于实际数据结构和接口。
+
+代码执行时，按实际效果的发生顺序追加事件：`H'=H++Δ`，并证明更新后的 `Couple(c',H')`。`Δ` 的参数、结果和顺序由真实代码及组件接口的契约确定，覆盖允许的成功、失败和故障结果。例如实际接收 `m` 才记录 `Receive(m)`，回放也将同一个 `m` 加入观察历史；仅有最终状态相等不足以说明 I/O 被准确记录。
+
+维护这个谓词时，可以分别证明受影响的部分，并复用其他部分的保持性引理。例如函数只更新 term，代码中的快照、回放中的逻辑日志及所引用的版本依据均不变，就可复用原有的 snapshot 对应关系。这种复用依据具体谓词的依赖关系证明。
+
+统一的是 `Couple` 的接口及相关函数对它的保持义务，具体谓词及其维护引理由实现定义。
+
+代码还需建立和保持 `Valid(s0,H)` 及辅助历史谓词 `I(H)`：
+
+```text
+I : spec fn(Seq<E>) -> bool
+```
+
+`Valid` 检查每条效果在其回放前态下满足 `enabled`；`I` 保存日志内部的来源与身份关系，例如某条输出对应哪个请求、某个版本对应哪次安装记录。具体证明按需要提供 `I`，没有额外历史条件时可以取为 `true`。
+
+`I` 只检查日志。当前 RAM、运行模式以及实际存储内容与可恢复版本的保证仍属于 `Couple(c,H)` 和组件契约。第一层保持整条日志的耦合与记录准确性，日志可以仍有开放尾部。
+
+## 4. 第二大 obligation：关闭区间并组合动作段
+
+### 4.1 `MatchesSpec`：日志回放与 spec 状态相等
+
+日志回放结果与 spec 状态都属于 `S`，因此框架统一定义：
+
+```text
+MatchesSpec(H,s) ≜ Replay(s0,H)=s
+```
+
+它表示按日志中的效果依次更新协议状态，得到的结果就是 `s`。这个定义对事件类型 `E`、状态类型 `S` 及效果函数 `apply` 通用，不需要为每个协议另写一套状态比较谓词。
+
+在关闭证明中，`H` 是已闭合前缀或重排后完整段的解释前缀；`s` 从 spec 初态出发，通过对应的合法动作构造。`MatchesSpec` 检查状态相等，`InitS/NextS` 证明这条 spec 执行合法。
+
+回放与 spec 使用同一个观察函数，因此由状态相等直接得到：
+
+```text
+MatchesSpec(H,s) ⇒ Obs(H)=obsS(s)
+```
+
+开放尾部可以产生一个包含部分更新的 `S` 状态，仍由 `Couple` 描述；基础框架不要求它已经是合法 spec 执行的末态。重排后各完整段的中间状态也是 `S`，但不必是实际代码曾停留过的状态。
+
+### 4.2 `Exchange`：为关闭区间重排效果
+
+区间关闭时，可能需要将交错的效果重排，以便分成完整动作段。`Exchange` 采用按 event 类型实例化的泛型证明模板；`P` 是待交换的两个相邻事件之前的解释前缀。
+
+`TypedEvent` 提供 `encode()`，将具体事件转换为共同日志类型 `E`。`ExchangeWith<E2>` 继承这个接口，并提供两类事件之间的 `can_swap` 条件及 `prove_exchange` 证明方法；该方法须满足模板中相同的前后条件：
+
+```text
+proof fn Exchange<E1: ExchangeWith<E2>, E2: TypedEvent>(
+    P: Seq<E>, e1: E1, e2: E2,
+)
+requires:
+    Valid(s0,P ++ [e1.encode(),e2.encode()])
+    E1::can_swap(P,e1,e2)
+
+ensures:
+    Valid(s0,P ++ [e2.encode(),e1.encode()])
+    Replay(s0,P ++ [e1.encode(),e2.encode()])
+        = Replay(s0,P ++ [e2.encode(),e1.encode()])
+{
+    E1::prove_exchange(P,e1,e2);
+}
+```
+
+协议侧为相应事件类型对提供并验证规则实例。关闭证明确认类型化事件对应当前待交换的两条日志记录，建立前提后调用，例如 `Exchange::<PersistEvent,SendAckEvent>(P,persist,ack)`。模板本体只写一次，类型参数选择已验证的实例，每次调用仍须证明具体前缀及参数满足 `can_swap`。
+
+若日志事件 `E` 使用 enum，其各类事件通过 ghost 类型封装接入接口；日志本身仍是 `Seq<E>`。共享同一事件模型的实现可复用这些规则实例和公共组合证明。
+
+需要多次交换时，实现提供有限计划 `p`，将区间 `R` 重排为 `K`。每一步都在当时的解释前缀下建立 `Exchange` 的前提，框架的公共引理组合这些调用。
+
+用 `Reorder(P,R,p,K)` 记这份重排证明。当原日志 `P++R` 合法时，它保证：
+
+```text
+Valid(s0,P++K)
+Replay(s0,P++K) = Replay(s0,P++R)
+```
+
+关闭证明因此可以在 `K` 上分段，并将得到的 spec 状态对应回实际顺序 `R`。交换限于本次待关闭区间，只生成证明用的解释序列；实际日志及已认证前缀保持。
+
+交换和分段的具体前提，从实际日志 `H` 的来源事实与当前解释前缀 `P` 的回放状态共同导出。规则通过事件或版本身份关联两者，并证明所需的对应关系；`I(H)` 不会因为回放结果相等，就自动成为重排前缀上的 `I(P)`。
+
+### 4.3 `Segment`：返回已验证的效果段
+
+关闭证明先通过 `Exchange/Reorder` 整理效果顺序，再取出完整片段 `g`。`Segment` 按具体 label 类型实例化，返回已验证的段对象 `CertifiedSegment`，包含事件序列 `events:Seq<E>` 和共同标签 `label`（`Act(a)/Tau`）。`P` 是当前段之前的解释日志，`s` 是 `P` 对应的 spec 状态。
+
+每种 label 类型实现 `SegmentLabel` 接口，提供具体前提 `pre`、证明动作或停顿保证的 `prove`，以及标签映射 `to_label()`。实例负责合法性证明，模板统一构造返回的段对象：
+
+```text
+proof fn Segment<L: SegmentLabel>(
+    P: Seq<E>, g: Seq<E>, s: S, label: L,
+) -> (seg: CertifiedSegment)
+requires:
+    MatchesSpec(P,s)
+    Valid(s0,P++g)
+    L::pre(P,g,label)
+
+ensures:
+    seg.events=g
+    seg.label=label.to_label()
+    match seg.label {
+        Act(a) => ∃s'. NextS(s,a,s') ∧ MatchesSpec(P++seg.events,s'),
+        Tau    => MatchesSpec(P++seg.events,s),
+    }
+{
+    L::prove(P,g,s,label);
+    CertifiedSegment { events: g, label: label.to_label() }
+}
+```
+
+返回的 `seg` 保留输入片段的顺序，并已在当前前缀 `P` 和状态 `s` 下证明对应合法动作或停顿。段后的 spec 状态由回放得到；`Close` 收集这些段对象，在各自对应的前缀下组合其保证。
+
+具体 label 类型选择相应的证明实例，动作参数仍是每次调用的值。例如：
+
+```text
+AppendLabel(v,k) → Act(Append(v))
+QueryLabel(q,n)  → Act(Query(q,n))
+CompactLabel(j) → Tau
+```
+
+例如 `AppendLabel` 的 `pre` 检查同一请求的 `Persist` 与 `SendAck` 效果、请求合法性及索引匹配。协议侧验证各实例的证明，关闭处建立具体前提并调用 `seg=Segment::<AppendLabel>(P,g,s,label)`；模板本体和段组合证明复用。
+
+保持 spec 状态的 snapshot 和 recovery 段都可以映射为 `Tau`，但使用不同 label 类型提供各自的前提与证明。恢复若改变 spec 中的角色等字段，则映射为相应恢复动作。
+
+### 4.4 `Close`：统一组合模板与闭合边界推进
+
+`Close` 是框架提供的统一组合模板，以协议的事件、状态及 spec 接口为参数。它组合已验证的交换和段证明，无需为不同 event 或具体 label 类型另写实例。
+
+已有日志 `H`、边界序列 `boundaries` 及其最后位置 `b=boundaries.last()`。`LogInv(H,boundaries)` 表示这些已闭合区间合法，具体定义见 §4.6；`s` 是原闭合前缀对应的 spec 状态。本次关闭到位置 `r`，记：
+
+```text
+F = H[..b]       // 原闭合前缀
+R = H[b..r]     // 本次待关闭区间
+```
+
+实现提供交换计划 `p` 和分段 `G`。`G` 收集各个 `Segment` 实例在相应解释前缀下返回的段对象，保存统一的事件序列和标签；`flatten(G)` 拼接各段的 `events`。记各段边界的回放状态为 `states[i]=Replay(s0,F++flatten(G[..i]))`，其中 `0<=i<=len(G)`。
+
+`Actions(G)` 按段顺序提取 `Act(a)` 中的动作，略过 `Tau`。`NextSeqS(s,actions,s')` 表示从 `s` 合法执行这串 spec 动作后到达 `s'`，由 `NextS` 统一派生：
+
+```text
+NextSeqS(s,[],s')          ≜ s'=s
+NextSeqS(s,[a]++rest,s')   ≜ ∃t. NextS(s,a,t) ∧ NextSeqS(t,rest,s')
+```
+
+`Close` 采用以下固定 contract。每次关闭一个非空实际区间，因此要求 `b<r`；没有新效果时保持原边界即可。
+
+```text
+proof fn Close(H,boundaries,r,p,G,s)
+requires:
+    LogInv(H,boundaries)
+    b < r <= len(H)
+    MatchesSpec(F,s)
+    Valid(s0,F++R)
+    Reorder(F,R,p,flatten(G))
+    ∀i. 0 <= i < len(G) ⇒ match G[i].label {
+        Act(a) => NextS(states[i],a,states[i+1]),
+        Tau    => states[i+1]=states[i],
+    }
+
+ensures:
+    H'=H
+    boundaries'=boundaries ++ [r]
+    NextSeqS(s,Actions(G),states[len(G)])
+    MatchesSpec(H'[..r],states[len(G)])
+    LogInv(H',boundaries')
+```
+
+`Reorder` 保证重排合法，并完整保留 `R` 的记录；逐段条件正是 `Segment` 实例已经证明的动作或停顿保证。实现负责建立这些前提，模板按段归纳得到 `NextSeqS`，再用回放等式建立实际前缀 `H[..r]` 的状态对应。追加边界后，原有相邻区间保持，只新增效果区间 `H[b..r]`；它的动作序列由本次证明提供，因此得到新的 `LogInv`。观察对应由 `MatchesSpec` 直接推出。
+
+只有一个 `Act(a)` 段时，`Actions(G)=[a]`，合法执行保证就是 `NextS(s,a,states[len(G)])`；多个动作段对应一串合法动作，全为 `Tau` 时则保持原 spec 状态。
+
+关闭只向框架的 ghost 边界序列追加位置，代码状态和实际日志保持，因此原有 `Couple/Valid/I` 均保持。结合新的 `LogInv`，便能保持整体 `Inv`。
+
+直接关闭单个动作时，交换计划为空，`G` 只有一个动作段；多个动作也使用同一模板。关闭结论针对新闭合前缀，后续实现函数继续准确记录效果并保持整条日志的耦合。
+
+### 4.5 实现必须证明哪些关闭条件
+
+实现负责证明每次实际调用 `Close` 都满足上述条件，并声明哪些接口边界要求怎样的闭合状态。例如：
+
+- helper 可以返回开放尾部，caller 在完成相关工作后关闭。
+- 返回节点证书的接口要求所认证区间已经关闭。
+- 对外发布、恢复和取消工作各自有明确的边界条件。
+
+这些条件要覆盖允许的代码路径与环境交互。只证明一个完整示例可以重排，不足以证明该接口对任意参数和路径都履行关闭 contract。
+
+基础框架不要求所有开放尾部都能立即关闭，也不承诺它们最终关闭。
+
+### 4.6 第二层的结论：`LogInv`
+
+`LogInv` 是一个布尔谓词，要求每个已闭合区间都对应一串合法 spec 动作，其起点和终点分别等于区间两端的日志回放状态。
+
+`boundaries` 直接给出这些区间：第 `k` 个区间从 `boundaries[k]` 到 `boundaries[k+1]`。谓词同时检查边界序列的结构和各区间的动作合法性：
+
+```text
+LogInv : spec fn(Seq<E>, Seq<int>) -> bool
+
+LogInv(H,boundaries) ≜
+    len(boundaries)>0
+    ∧ boundaries[0]=0
+    ∧ ∀k. 0<=k<len(boundaries)-1 ⇒
+        0<=boundaries[k]<boundaries[k+1]<=len(H)
+        ∧ ∃actions. NextSeqS(
+            Replay(s0,H[..boundaries[k]]),
+            actions,
+            Replay(s0,H[..boundaries[k+1]])
+        )
+```
+
+也就是：边界从 0 开始，按顺序向前推进且不越过日志末尾；**对每个闭合区间，从它的起始回放状态出发，存在合法动作序列到达它的结束回放状态。** `actions` 可以包含多个动作，停顿对应空序列。相邻区间共享同一个边界回放状态，因此这些动作序列能够首尾衔接。
+
+初始 `H=[]`、`boundaries=[0]`，尚无相邻区间，`LogInv` 成立。每次 `Close` 保留旧边界，新增一个已证明合法的区间。普通效果追加则保持 `boundaries`，所有旧区间的日志切片均不变，因此保留已有 `LogInv`。
+
+第二大 obligation 由此建立并保持闭合部分的不变式；开放尾部的动作合法性留到关闭时证明。
+
+## 5. 整体不变式、组合定理与对外边界
+
+### 5.1 将两层不变式组成 `Inv`
+
+第一层建立和保持整条日志与代码的 `Couple`，第二层建立和保持已闭合部分的 `LogInv`。整体不变式的核心是两者的合取；边界的顺序和范围已由 `LogInv` 检查。连同效果合法性和辅助历史事实，完整写为：
+
+```text
+Inv(c,H,boundaries) ≜
+    Couple(c,H) ∧ LogInv(H,boundaries)
+    ∧ Valid(s0,H) ∧ I(H)
+```
+
+每个相关实现函数都在入口要求 `Inv`，在出口保证更新后的 `Inv`。除自身的参数与功能条件外，统一要求：
+
+```text
+requires:
+    Inv(c,H,boundaries)
+
+ensures:
+    Inv(c',H',boundaries')
+```
+
+函数中的效果记录遵循 §3 的要求：按实际发生的效果追加记录，并保持 `Couple/Valid/I`。对于闭合部分，分两种情况：
+
+- 只追加效果时，`boundaries'=boundaries`，原闭合区间不变，已有 `LogInv` 直接保留。
+- 函数还调用 `Close` 时，建立 §4 的交换与分段前提，将新位置追加到 `boundaries`，并由关闭证明扩展 `LogInv`。
+
+两部分的保持证明共同得到出口的 `Inv`。底层 helper 可以使用局部契约，由 caller 组合证明；函数内部的中间步骤不必处处满足完整 `Inv`。
+
+初态另证 `H=[]`、`boundaries=[0]`、`Inv(c,[],[0])` 成立，观察为空，并与 spec 初态对应；其中 `LogInv` 的相邻区间条件为空。
+
+### 5.2 闭合部分的组合定理
+
+在固定 `InitS(s0)` 的背景下，记 `b=boundaries.last()`、`F=H[..b]`。公共组合定理直接给出：
+
+```text
+Inv(c,H,boundaries) ⇒
+    ∃actions. NextSeqS(s0,actions,Replay(s0,F))
+```
+
+也就是：保持 `Inv`，就能从 spec 初态出发，用一串合法动作到达已闭合前缀的回放状态。令 `s=Replay(s0,F)`，进一步得到：
+
+```text
+MatchesSpec(F,s)
+Obs(F) = obsS(s)
+```
+
+定理按 `boundaries` 中的相邻区间归纳。首个边界是 0，其回放状态为 `s0`；`LogInv` 为每个后续区间提供合法动作序列。将这些序列首尾相接，即得到整个 `F` 的 spec 执行。各区间的交换与分段正确性已在调用 `Close` 时证明，组合定理统一复用这些结论。
+
+这一定理同时给出状态对应和观察对应。它的结论针对 `F`，不自动给出整个 `H` 的状态对应或观察等式。
+
+### 5.3 连接当前代码与外部交互
+
+要在某个约定边界将整个当前执行的观察连接到上述 spec 执行，还需证明：
+
+```text
+Obs(H) = Obs(F)
+```
+
+结合忠实记录，便得到该边界上的实际观察与 spec 一致。`U=[]` 是充分条件，此时 `H=F`，还可将当前代码耦合与闭合状态对应直接连接。
+
+这些边界要由实际接口或环境纪律保证。仅规定函数返回时闭合，不能自动覆盖函数内部已经发生的客户端接收；开放尾部的消息也不能未经相应证明就作为已认证输出发布。
+
+如果实现允许在开放期间产生新的外部观察，需要另外的观察解释 contract，或使用 §7 的开放前缀扩展。基础定理本身不补出这些效果。
+
+多个节点的闭合解释还要通过消息来源、身份和因果调度组成合法系统执行。节点分别通过关闭 contract，并不自动完成网络组合。
+
+## 6. 同一个 spec 下的三个例子
+
+### 6.1 共同的 spec 与观察
+
+追加服务使用：
+
+```text
+Append(v):   L := L ++ [v]; emit Ack(len(L))
+Query(q,n):  emit Reply(q,n,n >= len(L))
+Deliver(m):  交付已产生的消息 m，追加到观察历史
+```
+
+动作绑定真实请求和身份。以下效果轨迹省略请求记录，关闭位置由 `boundaries` 单独保存；实际证明仍需保留请求来源与观察对应。
+
+`L` 是获得持久性保证的逻辑序列。请求和客户端接收作为观察；网络允许延迟、丢失和重复投递，物理发送时刻隐藏。每次真实接收必须有真实发送依据。本例每个追加请求只提交一次，每个 Ack 至多实际发送一次；重发实现需额外的段规则。
+
+本例的协议状态 `S` 包含逻辑序列 `L`、累计消息集合、逻辑请求视图及完整观察。消息交付后不从累计集合中删除元素；请求视图记录已接收和已提交的请求身份与参数。
+
+`Ack(k)`、`Reply(q,n,result)` 是消息；发送它们的效果事件分别记为 `SendAck(k)`、`SendReply(q,n,result)`。`SendAckEvent` 和 `SendReplyEvent` 是相应的类型化事件封装。
+
+记 `D(H)=Replay(s0,H).L` 为日志形成的完整逻辑序列。实际 RAM 表示与存储依据通过 `Couple` 连接；日志与 spec 的对应直接使用统一定义 `MatchesSpec(H,s) ≜ Replay(s0,H)=s`，比较的是整个协议状态。
+
+三个例子共用数据表示 `image=(base,sum,tail)`：前 `base` 个条目压缩为摘要 `sum`，其余条目保留在 `tail`。定义：
+
+```text
+ImageRep(image,D) ≜
+    0 <= image.base <= len(D)
+    ∧ image.sum = sum_of(D[..image.base])
+    ∧ image.tail = D[image.base..]
+```
+
+正常运行时，`ImageRep(c.image,D(H))` 是 `Couple` 的数据部分；消息、请求、观察和存储依据由其他部分描述。恢复期间使用同一 `Couple` 的模式分支，见 §6.4。以下分别展开每种操作影响的部分，并证明其余部分保持。
+
+每个例子都沿用 §5 的 `requires Inv / ensures Inv`。关闭示意中，`b=boundaries.last()`、`F=H[..b]`，`s=Replay(s0,F)` 是旧闭合前缀对应的 spec 状态。
+
+### 6.2 Batching：到关闭时整体分解
+
+从空数据开始，代码一次持久化两个值，随后回复查询并发送两个 Ack，依次产生：
+
+```text
+P1=Persist(10); P2=Persist(20); Q=SendReply(q,1,false)
+A1=SendAck(1); A2=SendAck(2)
+```
+
+先证明 `Couple` 的保持。持久化成功后，`image` 从 `(0,0,[])` 变成 `(0,0,[10,20])`；追加 `P1,P2` 后，`D(H)` 同样变成 `[10,20]`，因此 `ImageRep` 成立。查询和发送函数分别记录实际回复与 Ack，并保持消息、请求和观察的对应。原子 flush 的效果分解由存储接口保证；回放经过的 `[10]` 不必是真实磁盘版本。
+
+在只有 `P1 P2 Q` 时，`Couple` 已描述当前数据和消息，`LogInv` 仍约束原闭合前缀。查询读到了这次追加的数据，其效果要与追加一起解释，因此这里继续保留开放区间。各函数可以在区间尚未关闭时保持 `Inv`。
+
+效果齐全后，证明区间可以重排为：
+
+```text
+P1 P2 Q A1 A2
+    → P1 A1 P2 A2 Q
+    → [P1 A1] [P2 A2] [Q]
+    → Append(10); Append(20); Query(q,1)
+```
+
+重排使用 `Exchange::<SendReplyEvent,SendAckEvent>` 和 `Exchange::<PersistEvent,SendAckEvent>` 两种实例；每次调用都在当时的前缀下建立 `can_swap`，这些调用组成交换计划 `p`。随后对排列好的片段逐段调用 `Segment`：
+
+```text
+g1 = Segment::<AppendLabel>(F, [P1,A1], s, AppendLabel(10,1))
+g2 = Segment::<AppendLabel>(F++g1.events, [P2,A2], s1, AppendLabel(20,2))
+g3 = Segment::<QueryLabel>(F++g1.events++g2.events, [Q], s2, QueryLabel(q,1))
+Close(H,boundaries,len(H),p,[g1,g2,g3],s)
+```
+
+`s1`、`s2` 分别是执行前一个段后得到的回放状态。追加段检查请求、`Persist` 与 `SendAck` 的匹配，查询段检查回复与该处数据一致。`Close` 组合三个段，证明本次区间对应 `Append(10); Append(20); Query(q,1)`，将 `len(H)` 追加到 `boundaries` 并扩展 `LogInv`。实际日志及代码状态保持原顺序，已有 `Couple` 保留，关闭后的函数仍满足 `Inv`。
+
+任意长度 batch 采用相同过程：找到实际存在的匹配效果，构造交换计划与段序列，调用公共 `Close`。所需效果尚未齐全时，保留开放区间。请求和交付记录也要由各自的段规则处理。
+
+如果查询回复在 Ack 完成前已经实际交付，基础闭合定理尚未解释这一新增观察；这种实现需要额外的观察边界证明或 §7 的扩展。不能假设网络会自动等到关闭后才交付。
+
+### 6.3 Snapshot：关闭一个表示保持的停顿段
+
+从已闭合的 `D=[10,20]` 出发，压缩代码改变表示，并记录 `Compact(2)`：
+
+```text
+image: (0,0,[10,20]) → (2,30,[])
+D:     [10,20]      → [10,20]
+```
+
+先证明 `Couple` 的保持。设旧表示满足 `ImageRep(old,D)`，压缩 `j` 个 tail 条目，其中 `0<=j<=len(old.tail)`。代码需要建立以下字段关系：
+
+```text
+new.base = old.base+j
+new.sum  = old.sum+sum_of(old.tail[..j])
+new.tail = old.tail[j..]
+```
+
+序列切分引理据此推出 `ImageRep(new,D)`；消息、请求、观察和存储依据的对应由保持性引理保留，得到更新后的 `Couple`。这些表示引理就是压缩函数维护统一耦合契约的具体证明。
+
+再证明关闭条件。本例的 `Compact(j)` 只记录表示变化，其效果语义保持整个 `S`：`apply(x,Compact(j))=x`。因此 `CompactLabel` 的 `Segment` 实例在匹配该事件并建立合法性前提后，证明 `Tau`。本次区间无需交换：
+
+```text
+seg = Segment::<CompactLabel>(F, [Compact(j)], s, CompactLabel(j))
+Close(H,boundaries,len(H),[],[seg],s)
+```
+
+`Close` 得到 `NextSeqS(s,[],s)`，把这个停顿区间纳入 `LogInv`。`Couple` 已由表示证明保持，两层合起来得到压缩函数出口的 `Inv`。
+
+历史提供完整 `D`，使表示证明可以直接检验 `[10,20]` 的摘要是 `30`。错误摘要 `999` 会使 `ImageRep` 不成立，即使 `Compact` 的回放效果仍是停顿，也无法通过 `Couple` 的检查。
+
+压缩后再追加 `30`，仍使用原追加段规则；实际表示变成 `(2,30,[30])`。`sum` 是最小示例，应用快照需要自己的执行函数与等式，不代表 raft-rs 已验证应用快照 payload。
+
+### 6.4 Recovery：从已闭合状态恢复表示
+
+本例从已闭合的 `D=[10,20]` 出发，镜像已成功安装为持久版本 `v`，没有未决写入。随后代码暂存一个尚未提交的值，经历 crash 并恢复：
+
+```text
+已闭合 D=[10,20]，安装 image=(2,30,[]) 成功并记录 InstallDone(v)
+→ Stage(30) 到可取消的私有 buffer
+→ Crash，RAM 丢失
+→ Load(v)
+→ Restore(v)，RAM=(2,30,[])
+```
+
+先证明每个阶段的 `Couple`。它的共同部分保留镜像实际安装的依据，并要求所有允许恢复的版本都表示当前已提交的 `D(H)`；各运行模式的数据对应如下：
+
+| 模式 | 同一个 `Couple` 中的数据对应 |
+|---|---|
+| Ready | `ImageRep(c.image,D(H))`，RAM 表示完整逻辑数据 |
+| Down | RAM 已丢失，持久化依据保证允许恢复的版本仍表示 `D(H)` |
+| Loading | 已加载内容来自选定的持久版本；读取完成后满足 `ImageRep(loaded,D(H))` |
+
+安装接口的成功结果将对象、版本、内容与日志位置绑定，并提供声明的持久性；读取接口保证返回内容来自该版本。代码据此证明 `ImageRep(loaded,D(H))`，Restore 再将内容写回 RAM，建立 Ready 分支的对应。这些接口契约和表示引理为维护 `Couple` 提供依据，Down 和 Loading 阶段也始终保持这个谓词。
+
+私有 buffer 的取消还要证明没有丢弃已提交数据，也没有必须保留的输出或其他已提交操作依赖它。消息、请求与观察的对应继续保持。各路径由此建立 `Couple/Valid/I`。
+
+再证明关闭条件。在这个实例中，`InstallDone(v)`、`Stage(30)`、`Crash`、`Load(v)` 和 `Restore(v)` 都保持整个协议状态 `S`。这些效果分别由 `InstallLabel(v)`、`StageLabel(30)`、`CrashLabel`、`LoadLabel(v)` 和 `RestoreLabel(v)` 的 `Segment` 实例证明为停顿。各步骤无需交换，例如 Restore 的关闭为：
+
+```text
+seg = Segment::<RestoreLabel>(F, [Restore(v)], s, RestoreLabel(v))
+Close(H,boundaries,len(H),[],[seg],s)
+```
+
+每次 `Close` 将一个停顿区间纳入 `LogInv`；结合各模式下已经保持的 `Couple`，对应函数出口继续满足 `Inv`。失败和再次 crash 若属于允许路径，也要证明相应的耦合与段前提；网络交付使用自己的动作段。
+
+历史保留真实事件，包括私有修改和 crash。取消 buffer 由真实更新及 frame 证明，不是删除日志。ghost 历史不需要写入磁盘，重启代码仍从实际存储获取数据。
+
+恢复若改变 spec 相关角色等字段，就关闭为相应恢复动作，而非 `Tau`。如果 crash 打断了尚未关闭的协议动作，或写入结果未知，需要 §7 所述的额外规则，不能直接套用本例。
+
+### 6.5 三个 pattern 叠加
+
+用竖线表示 `boundaries` 中保存的关闭位置；竖线不属于效果日志：
+
+```text
+P1 P2 Q A1 A2 | Compact(2) | InstallDone(v) |
+Stage(30) | Crash | Load(v) | Restore(v) |
+```
+
+每段工作都遵循相同流程：实现函数准确记录效果并保持 `Couple`，关闭证明建立所需的 `Exchange/Segment` 前提，再由公共 `Close` 扩展 `LogInv`。前后均保持同一个整体 `Inv`。
+
+| Pattern | 实现侧的具体证明 | 关闭时的规则实例 | 新区间对应的动作 |
+|---|---|---|---|
+| Batching | 持久化结果、查询回复、Ack 来源与日志一致 | Ack 交换规则，`AppendLabel/QueryLabel` | 两个 Append 与一个 Query |
+| Snapshot | 压缩后的表示仍满足 `ImageRep`，其余耦合关系保持 | `CompactLabel`，空交换计划 | 空动作序列，即停顿 |
+| Recovery | 持久版本来源、读取绑定及各模式的表示对应 | 各恢复步骤的 label，空交换计划 | 空动作序列，即停顿 |
+
+具体变化集中在 `Couple` 的维护证明和规则实例的前提；`Exchange/Segment` 的接口、`Close` 的组合证明以及 `LogInv` 的定义共同复用。这条叠加轨迹在 batch 闭合后再压缩和恢复，逻辑数据保持 `D=[10,20]`；中途 crash 的情况见 §7。
+
+## 7. 可选扩展：开放观察与中途 crash
+
+### 7.1 需要解释开放前缀时的 `Complete`
+
+如果目标要求在动作尚未关闭、已有外部观察的时刻解释整条日志，可以增加补全规则：
+
+```text
+Complete(H,Hc) ≜
+    Hc 保留所有实际记录及其相对顺序
+    ∧ 新插入的效果只补足已有未完成动作，身份与依据匹配
+    ∧ Valid(s0,Hc)
+    ∧ Obs(Hc)=Obs(H)
+```
+
+补全只构造见证，不追加到实际日志，也不承诺代码以后执行缺失效果。再验证 `Hc` 的交换和分段，可以得到开放前缀的 spec 解释。
+
+例如 `P1 P2 Q` 后查询回复已经交付，在选定网络模型下，可证明补入 `SendAck` 效果、保持对应的 Ack 未交付，不改变已有观察。若当前停在 Down，补全应在经证明合法的位置进行，不能要求 Down 实际执行发送。
+
+这是一项更强的证明目标。协议与实现要另证所需开放前缀都能满足补全、交换和分段条件；基础框架没有这项义务，也不从“最终能关闭”推出它。
+
+### 7.2 中途 crash 与取消
+
+Crash 可以留下开放尾部。整条日志仍要准确记录 RAM、存储和输出变化，旧闭合前缀的证书继续有效。但旧证书不自动解释开放部分已经发生的效果，也不授权任意截断历史。
+
+要在恢复后取消或继续这部分工作，需要明确的取消、恢复动作或持久前缀连接规则。已经发送的消息和已经发生的观察必须保留依据，可能在恢复后交付的消息也要考虑。
+
+例如只持久化 `[10]` 却发送 `Ack(2)`，恢复后读回 `[10]`，存储内容可能正确，但 Ack 来源及恢复兼容性仍不成立。写入结果未知则要分别处理故障模型允许的候选结果。
+
+## 8. 复用分工与落地检查
+
+| 层次 | 可复用资产 | 具体义务 |
+|---|---|---|
+| 框架 | 回放、MatchesSpec、日志追加的保持性引理、交换上下文引理、关闭推进、动作／停顿段组合 | 通用定理证明一次 |
+| 协议效果库 | 效果语义、动作段与交换规则 | 请求、guard、消息及历史来源的协议含义 |
+| 表示与存储适配 | 表示引理，对象／版本／内容连接模式 | 实际布局、编码、存储 API 与失败模型 |
+| 实现 | 不变式保持与关闭证明的组织方式 | Couple 及其保持引理、准确记录实际效果、Inv 保持、Close 前提和规定边界条件 |
+
+同一协议、同一效果接口下，函数划分和 batch 大小变化应主要影响实现证明。新表示、故障语义或交错可能需要新增适配和规则，具体成本应说明。
+
+当前资产与范围：
+
+| 代码 | 已有结构 | 与本设计的关系 |
+|---|---|---|
+| [Raft ghost_log](../../../src/protocol/Raft/ghost_log.rs) | log_inv 只约束 last_boundary 前的部分；主定理要求 fully_closed，组合状态轨迹 | 基础闭合目标的参照；多段重排关闭属于拟扩展接口 |
+| [raft-rs coupling](../../../src/ports/raftrs/coupling.rs) | inv_mid 维护全日志耦合；inv 加 fully_closed；close_seg 检查动作并追加 Close | 实现侧的不变式保持与关闭证明的参照 |
+| [Raft composition](../../../src/protocol/Raft/ghost_log_compose.rs) | 节点证书按因果调度组成系统行为 | 对外发布与网络组合的接口依据 |
+| [storage](../../../src/ports/raftrs/storage.rs) 与 [raft_log](../../../src/ports/raftrs/raft_log.rs) | 历史与压缩表示关系 | 表示与恢复来源的实例依据 |
+| group-commit log_refines：`experiments/ghost-log/group-commit-comparison/ghost_log.rs` | 任意合法前缀的动作见证及完整接收观察 | §7 开放前缀扩展的证据，不作为基础目标 |
+| shared-pattern framework：`experiments/ghost-log/shared-pattern-framework/framework.rs` | 交换、分段组合及可选补全检查 | 复用组合构造，补全与闭合接口分开 |
+
+表中两个 `experiments/ghost-log/` 引用指向尚未提交的本地实验。本次核对了代码结构，没有运行 Verus。统一接口及三个 pattern 的迁移仍是后续实现工作。
+
+落地顺序为：先建立实现函数的效果记录与 Inv 保持证明，以及 Exchange、Segment 和 Close 的组合；用任意长度 batch 检查关闭构造；在已闭合状态上加入 snapshot 和 recovery；连接规定的发布与故障边界；需要更强范围时再加入开放前缀扩展。
+
+验收检查两件事：每次关闭及约定边界都有具体证明；新增 pattern 后，表示／来源／局部前提变化，而已有动作与组合定理可以复用。基础框架不以补全任意开放前缀作为验收要求。

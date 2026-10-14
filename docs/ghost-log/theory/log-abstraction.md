@@ -839,7 +839,7 @@ Supports that survive, each needing evidence:
 - Whether the introduction keeps Figure 2 as a warm-up and adds O4′ and O5 (§9.6), or switches to a
   different example.
 - The working storyline that follows from this section is in [storyline.md](storyline.md) (2026-10-12):
-  a common history interface for flexible implementations.
+  keeping the evidence of execution in a history interface for flexible implementations.
 
 ### 9.6 The introduction's group-commit example against direct refinement (2026-10-12)
 
