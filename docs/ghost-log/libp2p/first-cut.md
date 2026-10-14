@@ -91,6 +91,18 @@ with a finished owning path and another path still awaiting the same peer, the g
 discarded a matching GET record; the corrected fork delivers it. Immutable-upstream witnesses retain
 the other original failures instead of silently testing only the corrected implementation.
 
+## The lookup log as an instance of the common library (2026-10-14, branch `kad-library`)
+
+The lookup's ghost log (`src/ports/libp2p_kad/ghost_log.rs`) is a segment list: each segment the writes it
+made and the action it claims, replayed from the lookup's own initial state. Since 2026-10-14 that module is
+an instance of `src/protocol/ghost_log_segs.rs`, the library's segment-list encoding (`SegProtocol`:
+state, write, action; `apply`, `step`, `wf`), which carries `replay`, `log_wf`, `close`, `behavior`,
+`is_behavior`, `lemma_segment_at` and `theorem_log_refines` once for every protocol, and relates the
+encoding to the entry stream of `ghost_log_core` (`flatten`, `lemma_flatten_replay`). What stays here is
+`Write`/`apply_write`, the `KadLookup` instance (ten lines) and the three lookup theorems (identity across
+insertions, the contact step, distinct contacts): 167 lines against 220. The twenty port files that use the
+log are unchanged. The record of the step is in `docs/ghost-log/raftrs/roadmap.md` §3 A14, T1.
+
 ## Conditional distributed composition
 
 `composition_lookup.rs` proves exact global nearest results for a normally completed actual lookup

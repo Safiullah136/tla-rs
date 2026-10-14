@@ -15,10 +15,24 @@ pub enum Write {
     Finished,
 }
 
-pub struct Segment {
-    pub writes: Seq<Write>,
-    pub action: Action,
+/// [A14 T1] The lookup as an instance of the core's segment-list logs
+/// (`protocol::ghost_log_segs`): its writes, its step relation and its state invariant.
+/// The names below are the port's since K2; each forwards to the core.
+pub struct KadLookup;
+
+impl crate::protocol::ghost_log_segs::SegProtocol for KadLookup {
+    type State = State;
+    type Write = Write;
+    type Action = Action;
+    open spec fn apply(s: State, w: Write) -> State { apply_write(s, w) }
+    open spec fn step(pre: State, post: State, action: Action) -> bool { step(pre, post, action) }
+    open spec fn wf(s: State) -> bool { wf(s) }
+    proof fn lemma_step_preserves_wf(pre: State, post: State, action: Action) { lemma_step_preserves_wf(pre, post, action); }
 }
+
+use crate::protocol::ghost_log_segs as core;
+
+pub type Segment = core::Segment<KadLookup>;
 
 pub open spec fn apply_write(s: State, write: Write) -> State {
     match write {
@@ -32,43 +46,17 @@ pub open spec fn apply_write(s: State, write: Write) -> State {
     }
 }
 
-pub open spec fn apply_writes(s: State, writes: Seq<Write>) -> State
-    decreases writes.len(),
-{
-    if writes.len() == 0 { s }
-    else { apply_write(apply_writes(s, writes.drop_last()), writes.last()) }
-}
-
-pub open spec fn replay(initial: State, log: Seq<Segment>) -> State
-    decreases log.len(),
-{
-    if log.len() == 0 { initial }
-    else { apply_writes(replay(initial, log.drop_last()), log.last().writes) }
-}
-
-pub open spec fn log_wf(initial: State, log: Seq<Segment>) -> bool
-    decreases log.len(),
-{
-    if log.len() == 0 { wf(initial) }
-    else {
-        let pre = replay(initial, log.drop_last());
-        log_wf(initial, log.drop_last())
-            && step(pre, apply_writes(pre, log.last().writes), log.last().action)
-    }
-}
+pub open spec fn apply_writes(s: State, writes: Seq<Write>) -> State { core::apply_writes::<KadLookup>(s, writes) }
+pub open spec fn replay(initial: State, log: Seq<Segment>) -> State { core::replay::<KadLookup>(initial, log) }
+pub open spec fn log_wf(initial: State, log: Seq<Segment>) -> bool { core::log_wf::<KadLookup>(initial, log) }
 
 pub proof fn lemma_push_write(s: State, writes: Seq<Write>, write: Write)
     ensures apply_writes(s, writes.push(write)) == apply_write(apply_writes(s, writes), write),
-{
-    assert(writes.push(write).drop_last() =~= writes);
-}
+{ core::lemma_push_write::<KadLookup>(s, writes, write); }
 
 pub proof fn lemma_single_write(s: State, write: Write)
     ensures apply_writes(s, seq![write]) == apply_write(s, write),
-{
-    assert(seq![write] =~= Seq::<Write>::empty().push(write));
-    lemma_push_write(s, Seq::empty(), write);
-}
+{ core::lemma_single_write::<KadLookup>(s, write); }
 
 pub proof fn close(initial: State, log: Seq<Segment>, writes: Seq<Write>, action: Action)
     requires
@@ -76,65 +64,27 @@ pub proof fn close(initial: State, log: Seq<Segment>, writes: Seq<Write>, action
         step(replay(initial, log), apply_writes(replay(initial, log), writes), action),
     ensures
         log_wf(initial, log.push(Segment { writes, action })),
-        replay(initial, log.push(Segment { writes, action }))
-            == apply_writes(replay(initial, log), writes),
-{
-    assert(log.push(Segment { writes, action }).drop_last() =~= log);
-}
+        replay(initial, log.push(Segment { writes, action })) == apply_writes(replay(initial, log), writes),
+{ core::close::<KadLookup>(initial, log, writes, action); }
 
 /// A model behavior contains every closed segment, not merely the final state.
-pub open spec fn behavior(initial: State, log: Seq<Segment>) -> Seq<State> {
-    Seq::new(log.len() + 1, |i: int| replay(initial, log.take(i)))
-}
-
-pub open spec fn is_behavior(initial: State, log: Seq<Segment>) -> bool {
-    let states = behavior(initial, log);
-    &&& states[0] == initial
-    &&& forall|i: int| 0 <= i < log.len() ==>
-        step(#[trigger] states[i], states[i + 1], log[i].action)
-    &&& forall|i: int| 0 <= i <= log.len() ==> wf(#[trigger] states[i])
-}
+pub open spec fn behavior(initial: State, log: Seq<Segment>) -> Seq<State> { core::behavior::<KadLookup>(initial, log) }
+pub open spec fn is_behavior(initial: State, log: Seq<Segment>) -> bool { core::is_behavior::<KadLookup>(initial, log) }
 
 pub proof fn lemma_replay_wf(initial: State, log: Seq<Segment>)
     requires log_wf(initial, log),
     ensures wf(replay(initial, log)),
-    decreases log.len(),
-{
-    if log.len() > 0 {
-        lemma_replay_wf(initial, log.drop_last());
-        lemma_step_preserves_wf(replay(initial, log.drop_last()), replay(initial, log), log.last().action);
-    }
-}
+{ core::lemma_replay_wf::<KadLookup>(initial, log); }
 
 pub proof fn lemma_prefix_wf(initial: State, log: Seq<Segment>, end: int)
     requires log_wf(initial, log), 0 <= end <= log.len(),
     ensures log_wf(initial, log.take(end)),
-    decreases log.len(),
-{
-    if end == log.len() { assert(log.take(end) =~= log); }
-    else {
-        assert(log.drop_last().take(end) =~= log.take(end));
-        lemma_prefix_wf(initial, log.drop_last(), end);
-    }
-}
+{ core::lemma_prefix_wf::<KadLookup>(initial, log, end); }
 
 pub proof fn theorem_log_refines(initial: State, log: Seq<Segment>)
     requires log_wf(initial, log),
     ensures is_behavior(initial, log), wf(replay(initial, log)),
-{
-    lemma_replay_wf(initial, log);
-    assert(log.take(0) =~= Seq::<Segment>::empty());
-    assert forall|i: int| 0 <= i < log.len() implies
-        step(#[trigger] behavior(initial, log)[i], behavior(initial, log)[i + 1], log[i].action) by {
-        lemma_prefix_wf(initial, log, i + 1);
-        assert(log.take(i + 1).drop_last() =~= log.take(i));
-        assert(log.take(i + 1).last() == log[i]);
-    }
-    assert forall|i: int| 0 <= i <= log.len() implies wf(#[trigger] behavior(initial, log)[i]) by {
-        lemma_prefix_wf(initial, log, i);
-        lemma_replay_wf(initial, log.take(i));
-    }
-}
+{ core::theorem_log_refines::<KadLookup>(initial, log); }
 
 /// Once contacted, an identity stays known and never returns to NotContacted,
 /// across arbitrarily many insertions that change its vector rank.
@@ -175,10 +125,7 @@ pub proof fn lemma_contact_at(initial: State, log: Seq<Segment>, at: int,
         replay(initial, log.take(at + 1)).keys == replay(initial, log.take(at)).keys,
         replay(initial, log.take(at + 1)).peers[index] != PeerState::NotContacted,
 {
-    lemma_prefix_wf(initial, log, at + 1);
-    assert(log.take(at + 1).drop_last() =~= log.take(at));
-    assert(log.take(at + 1).last() == log[at]);
-    lemma_replay_wf(initial, log.take(at));
+    core::lemma_segment_at::<KadLookup>(initial, log, at);
     assert(step(replay(initial, log.take(at)), replay(initial, log.take(at + 1)),
         Action::Contact { index, now, timeout }));
 }
