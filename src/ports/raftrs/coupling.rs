@@ -1818,6 +1818,20 @@ pub open spec fn exec_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool {
     &&& post.universe == pre.universe
 }
 
+/// [A14 T1] The node the core's ghost operations act on: the log, the constants, the
+/// one primitive, and the frame (`exec_frame`: nothing but the log moves).
+impl<T: Storage> crate::protocol::ghost_log_node::LogNode<crate::protocol::Raft::ghost_log::RaftP> for Raft<T> {
+    open spec fn log(&self) -> Seq<GEntry> { self.log@ }
+    open spec fn consts(&self) -> LConstants { self.c@ }
+    open spec fn frame(pre: &Self, post: &Self) -> bool { exec_frame(pre, post) }
+    fn push(&mut self, Ghost(e): Ghost<GEntry>) {
+        self.log = Ghost(self.log@.push(e));
+    }
+    fn set_log(&mut self, Ghost(l): Ghost<Seq<GEntry>>) {
+        self.log = Ghost(l);
+    }
+}
+
 impl<T: Storage> Raft<T> {
     /// The current voters: the incoming half of the configuration (the spec's
     /// `config`; the gate admits no learners).
@@ -2527,10 +2541,8 @@ impl<T: Storage> Raft<T> {
         let ghost l = self.log@;
         let ghost e = crate::ports::raftrs::certs::ready_mark_of(self.spec_hard_state(), n);
         proof { self.lemma_cert_now_ok(n); }
-        self.log = Ghost(l.push(e));
+        crate::protocol::ghost_log_node::record_mark(self, Ghost(e->Mark_0));
         proof {
-            crate::protocol::Raft::ghost_log::lemma_push_mark(l, e->Mark_0, self.c@);
-            lemma_routed_push_non_close(l, e);
             self.lemma_wire_ok_push(l, e);
             crate::ports::raftrs::certs::lemma_certs_push_ready(self.c@, self.universe(), l, old(self).spec_hard_state(), n);
         }
@@ -2548,10 +2560,8 @@ impl<T: Storage> Raft<T> {
     {
         let ghost l = self.log@;
         let ghost e = crate::ports::raftrs::certs::persisted_mark_of(n);
-        self.log = Ghost(l.push(e));
+        crate::protocol::ghost_log_node::record_mark(self, Ghost(e->Mark_0));
         proof {
-            crate::protocol::Raft::ghost_log::lemma_push_mark(l, e->Mark_0, self.c@);
-            lemma_routed_push_non_close(l, e);
             self.lemma_wire_ok_push(l, e);
             crate::ports::raftrs::certs::lemma_last_ready_push(l, e);
         }
@@ -2943,12 +2953,8 @@ impl<T: Storage> Raft<T> {
             ghost_frame(old(self), self),
     {
         let ghost l = self.log@;
-        self.log = Ghost(self.log@.push(GEntry::Recv(src, m)));
-        proof {
-            lemma_seg_open(l, GEntry::Recv(src, m), self.c@);
-            lemma_routed_push_non_close(l, GEntry::Recv(src, m));
-            self.lemma_wire_ok_push(l, GEntry::Recv(src, m));
-        }
+        crate::protocol::ghost_log_node::open_group(self, Ghost(GEntry::Recv(src, m)));
+        proof { self.lemma_wire_ok_push(l, GEntry::Recv(src, m)); }
     }
 
     /// `open_recv` for a wire message, a no-op for a local one (raft-rs
@@ -3023,12 +3029,8 @@ impl<T: Storage> Raft<T> {
             ghost_frame(old(self), self),
     {
         let ghost l = self.log@;
-        self.log = Ghost(self.log@.push(GEntry::Tick));
-        proof {
-            lemma_seg_open(l, GEntry::Tick, self.c@);
-            lemma_routed_push_non_close(l, GEntry::Tick);
-            self.lemma_wire_ok_push(l, GEntry::Tick);
-        }
+        crate::protocol::ghost_log_node::open_group(self, Ghost(GEntry::Tick));
+        proof { self.lemma_wire_ok_push(l, GEntry::Tick); }
     }
 
     /// Records one write to protocol state. Appended right after the
@@ -3051,12 +3053,9 @@ impl<T: Storage> Raft<T> {
             ghost_frame(old(self), self),
     {
         let ghost l = self.log@;
-        self.log = Ghost(self.log@.push(GEntry::Set(f, v)));
+        crate::protocol::ghost_log_node::record_set(self, Ghost(f), Ghost(v));
         proof {
-            lemma_seg_set(l, f, v, self.c@);
             if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Set(f, v)); }
-            if routed(l) { lemma_routed_push_non_close(l, GEntry::Set(f, v)); }
-            lemma_last_boundary_push_non_close(l, GEntry::Set(f, v));
             assert forall|d: int| #[trigger] seg_sends_to(l, d) implies seg_sends_to(self.log@, d) by {
                 assert forall|t: int| last_boundary(self.log@) <= t < self.log@.len() && (#[trigger] self.log@[t]) is Send
                     implies self.log@[t]->Send_0 == d by {
@@ -3090,11 +3089,9 @@ impl<T: Storage> Raft<T> {
             ghost_frame(old(self), self),
     {
         let ghost l = self.log@;
-        self.log = Ghost(self.log@.push(GEntry::Send(dst, m)));
+        crate::protocol::ghost_log_node::record_send(self, Ghost(dst), Ghost(m));
         proof {
-            lemma_seg_send(l, dst, m, self.c@);
             if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Send(dst, m)); }
-            if routed(l) { lemma_routed_push_non_close(l, GEntry::Send(dst, m)); }
             Self::lemma_seg_sends_to_push_send(l, dst, m);
         }
     }
@@ -3144,12 +3141,9 @@ impl<T: Storage> Raft<T> {
             ghost_frame(old(self), self),
     {
         let ghost l = self.log@;
-        proof { lemma_seg_close(l, label, self.c@); }
-        self.log = Ghost(self.log@.push(GEntry::Close(label)));
+        crate::protocol::ghost_log_node::close_group(self, Ghost(label));
         proof {
-            crate::protocol::Raft::ghost_log::lemma_fully_closed_props(self.log@);
             if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Close(label)); }
-            if routed(l) { lemma_routed_push_close(l, label); }
         }
     }
 
@@ -3826,7 +3820,7 @@ impl<T: Storage> Raft<T> {
         }
         self.close_seg_if(Ghost(take), Ghost(ActionLabel::TakeReadAnswer));
         let ghost l = self.log@;
-        self.log = Ghost(if dangling_opener(l, l0) { l0 } else { l });
+        crate::protocol::ghost_log_node::settle(self, Ghost(l0));
         proof { if dangling_opener(l, l0) { crate::ports::raftrs::certs::lemma_certs_drop_opener(self.c@, self.universe(), l0, l); crate::ports::raftrs::certs::lemma_marks_kept_drop_opener(l0, l); } } // [A11, A14 H2]
         proof {
             if dangling_opener(l, l0) {

@@ -1067,6 +1067,18 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    this shape (tikv's ghost log 269 lines, TCP's 131, libp2p-kad's 220, Timely's outputs 1,174): those
    are the next instances.
 
+   **Common-library pass, item 2:** `protocol/ghost_log_node.rs` (180 lines): the ghost operations over
+   a `LogNode` (its log, its constants, one primitive `push` that appends a record and changes nothing
+   else, `set_log` for a rollback, and the frame those keep). `open_group`, `record_set`, `record_send`,
+   `record_mark`, `close_group` and `settle` are written once over that and carry the core's facts
+   (`log_inv`, `wf`, `routed` kept when it held, the replay, the segment views, the frame). `Raft<T>` is a
+   `LogNode` in ten lines, and `open_recv`, `open_tick`, `ghost_set`, `ghost_send`, `close_seg`, the two
+   mark operations and `settle` call the core's operation and then re-establish the port's own bundle
+   (`wire_ok` by its push lemma; certificates, marks and read outputs by their broadcast lemmas). The
+   port's contracts are unchanged; its bodies are six lines shorter net (+24 −30: the calls replace
+   the lemma lists). What a new case study writes for
+   its operations is now the `LogNode` impl and the bundle it adds on top.
+
    Net: −390 lines in the port's glue (+257 −647), +1,013 generic lines in the core. Measured with
    `scripts/locality/`: the glue's bookkeeping lemmas are 690 lines against 1,040 (the rest of the
    split as before: ghost operations 520, views 265 + view algebra 682, action lemmas 384, protocol
