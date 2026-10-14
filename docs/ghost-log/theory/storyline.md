@@ -170,8 +170,9 @@ Let the implementation compact acknowledged entries into a snapshot (their sum a
   determine them (§3). That list is a history variable, kept for this one mechanism.
 - **The history proof** already has it: replaying the `Persist` records gives the compacted entries.
 
-raft-rs meets the same situation when it compacts its log into a snapshot; its storage keeps a ghost history
-of entries for that purpose (A10).
+raft-rs meets the same situation when it compacts its log into a snapshot. Its proof first kept a ghost history
+of entries in the storage for that purpose (A10); since A14 H3 the log view reads the compacted positions from
+the replay of the ghost log, and the storage models only what it holds.
 
 ### 5.3 Across a restart: persistence and recovery
 
