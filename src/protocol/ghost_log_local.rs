@@ -16,7 +16,7 @@
 use vstd::prelude::*;
 use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay, is_close, close_label, is_boundary, adjacent_boundaries, last_boundary,
     sends_between, log_inv, fully_closed, is_opener, group_trigger, lemma_is_boundary_push, lemma_take_push, lemma_group_trigger_push,
-    lemma_log_inv_push_non_close, lemma_log_inv_push_close, lemma_last_boundary_is_boundary, lemma_replay_push_set, lemma_replay_push_passive,
+    lemma_log_inv_push_non_close_from, lemma_log_inv_push_close_from, lemma_last_boundary_is_boundary, lemma_replay_from_push_set, lemma_replay_from_push_passive, replay_from, log_inv_from,
     lemma_sends_between_push_send, lemma_sends_between_push_non_send, lemma_no_close_after_last_boundary, lemma_marks_to_last_boundary,
     lemma_last_boundary_push_non_close};
 
@@ -44,8 +44,13 @@ pub open spec fn wf<P: LocalInv>(log: Seq<Entry<P>>) -> bool {
 }
 
 /// The open segment has written nothing yet.
+pub open spec fn no_open_writes_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>) -> bool {
+    replay_from::<P>(s0, log.take(last_boundary::<P>(log))) == replay_from::<P>(s0, log)
+}
+
+/// The open segment has written nothing yet.
 pub open spec fn no_open_writes<P: LogProtocol>(log: Seq<Entry<P>>) -> bool {
-    replay::<P>(log.take(last_boundary::<P>(log))) == replay::<P>(log)
+    no_open_writes_from::<P>(P::init(), log)
 }
 
 /// The open segment has sent nothing yet.
@@ -54,12 +59,18 @@ pub open spec fn no_open_sends<P: LogProtocol>(log: Seq<Entry<P>>) -> bool {
 }
 
 /// `fully_closed` subsumes the two open-segment disciplines.
-pub proof fn lemma_fully_closed_props<P: LogProtocol>(log: Seq<Entry<P>>)
+pub proof fn lemma_fully_closed_props_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>)
     requires fully_closed::<P>(log),
-    ensures no_open_writes::<P>(log), no_open_sends::<P>(log), replay::<P>(log.take(last_boundary::<P>(log))) == replay::<P>(log),
+    ensures no_open_writes_from::<P>(s0, log), no_open_sends::<P>(log), replay_from::<P>(s0, log.take(last_boundary::<P>(log))) == replay_from::<P>(s0, log),
 {
     assert(log.take(log.len() as int) =~= log);
 }
+
+/// `fully_closed` subsumes the two open-segment disciplines.
+pub proof fn lemma_fully_closed_props<P: LogProtocol>(log: Seq<Entry<P>>)
+    requires fully_closed::<P>(log),
+    ensures no_open_writes::<P>(log), no_open_sends::<P>(log), replay::<P>(log.take(last_boundary::<P>(log))) == replay::<P>(log),
+{ lemma_fully_closed_props_from::<P>(P::init(), log); }
 
 // ---------------------------------------------------------------
 // Routing
@@ -182,17 +193,17 @@ pub proof fn lemma_routed_push_close<P: LocalInv>(log: Seq<Entry<P>>, label: P::
 // ---------------------------------------------------------------
 
 /// Push a Set / Send: keeps `log_inv`, `wf`, the closed prefix, and the current group's trigger.
-pub proof fn lemma_push_plain<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
-    requires log_inv::<P>(log, c), wf::<P>(log), !is_opener::<P>(e), !is_close::<P>(e), !(e is Mark),
+pub proof fn lemma_push_plain_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), wf::<P>(log), !is_opener::<P>(e), !is_close::<P>(e), !(e is Mark),
     ensures
-        log_inv::<P>(log.push(e), c),
+        log_inv_from::<P>(s0, log.push(e), c),
         wf::<P>(log.push(e)),
         last_boundary::<P>(log.push(e)) == last_boundary::<P>(log),
         log.push(e).take(last_boundary::<P>(log)) == log.take(last_boundary::<P>(log)),
         group_trigger::<P>(log.push(e), log.push(e).len() as int) == group_trigger::<P>(log, log.len() as int),
 {
     let pushed = log.push(e);
-    lemma_log_inv_push_non_close::<P>(log, e, c);
+    lemma_log_inv_push_non_close_from::<P>(s0, log, e, c);
     lemma_last_boundary_is_boundary::<P>(log);
     lemma_take_push::<P>(log, e, last_boundary::<P>(log));
     lemma_group_trigger_push::<P>(log, e, log.len() as int);
@@ -212,22 +223,33 @@ pub proof fn lemma_push_plain<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P
     }
 }
 
+/// Push a Set / Send: keeps `log_inv`, `wf`, the closed prefix, and the current group's trigger.
+pub proof fn lemma_push_plain<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires log_inv::<P>(log, c), wf::<P>(log), !is_opener::<P>(e), !is_close::<P>(e), !(e is Mark),
+    ensures
+        log_inv::<P>(log.push(e), c),
+        wf::<P>(log.push(e)),
+        last_boundary::<P>(log.push(e)) == last_boundary::<P>(log),
+        log.push(e).take(last_boundary::<P>(log)) == log.take(last_boundary::<P>(log)),
+        group_trigger::<P>(log.push(e), log.push(e).len() as int) == group_trigger::<P>(log, log.len() as int),
+{ lemma_push_plain_from::<P>(P::init(), log, e, c); }
+
 /// Push a host-boundary mark. Only on a fully closed log: a Ready or a persistence
 /// report comes between actions. The closed prefix grows over it.
-pub proof fn lemma_push_mark<P: LocalInv>(log: Seq<Entry<P>>, m: P::Mark, c: P::Consts)
-    requires log_inv::<P>(log, c), wf::<P>(log), fully_closed::<P>(log),
+pub proof fn lemma_push_mark_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, m: P::Mark, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), wf::<P>(log), fully_closed::<P>(log),
     ensures
-        log_inv::<P>(log.push(Entry::<P>::Mark(m)), c),
+        log_inv_from::<P>(s0, log.push(Entry::<P>::Mark(m)), c),
         wf::<P>(log.push(Entry::<P>::Mark(m))),
         fully_closed::<P>(log.push(Entry::<P>::Mark(m))),
-        replay::<P>(log.push(Entry::<P>::Mark(m))) == replay::<P>(log),
+        replay_from::<P>(s0, log.push(Entry::<P>::Mark(m))) == replay_from::<P>(s0, log),
         group_trigger::<P>(log.push(Entry::<P>::Mark(m)), log.push(Entry::<P>::Mark(m)).len() as int)
             == group_trigger::<P>(log, log.len() as int),
 {
     let e = Entry::<P>::Mark(m);
     let pushed = log.push(e);
-    lemma_log_inv_push_non_close::<P>(log, e, c);
-    lemma_replay_push_passive::<P>(log, e);
+    lemma_log_inv_push_non_close_from::<P>(s0, log, e, c);
+    lemma_replay_from_push_passive::<P>(s0, log, e);
     lemma_group_trigger_push::<P>(log, e, log.len() as int);
     assert(pushed[pushed.len() - 1] == e);
     assert forall|k: int| 0 <= k < pushed.len() && is_opener::<P>(#[trigger] pushed[k]) implies is_boundary::<P>(pushed, k) by {
@@ -243,12 +265,25 @@ pub proof fn lemma_push_mark<P: LocalInv>(log: Seq<Entry<P>>, m: P::Mark, c: P::
     }
 }
 
+/// Push a host-boundary mark. Only on a fully closed log: a Ready or a persistence
+/// report comes between actions. The closed prefix grows over it.
+pub proof fn lemma_push_mark<P: LocalInv>(log: Seq<Entry<P>>, m: P::Mark, c: P::Consts)
+    requires log_inv::<P>(log, c), wf::<P>(log), fully_closed::<P>(log),
+    ensures
+        log_inv::<P>(log.push(Entry::<P>::Mark(m)), c),
+        wf::<P>(log.push(Entry::<P>::Mark(m))),
+        fully_closed::<P>(log.push(Entry::<P>::Mark(m))),
+        replay::<P>(log.push(Entry::<P>::Mark(m))) == replay::<P>(log),
+        group_trigger::<P>(log.push(Entry::<P>::Mark(m)), log.push(Entry::<P>::Mark(m)).len() as int)
+            == group_trigger::<P>(log, log.len() as int),
+{ lemma_push_mark_from::<P>(P::init(), log, m, c); }
+
 /// Push a group opener (Recv / Tick). Only legal on a fully closed log: a trigger
 /// cannot fire in the middle of an action (W1).
-pub proof fn lemma_push_opener<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
-    requires log_inv::<P>(log, c), wf::<P>(log), fully_closed::<P>(log), is_opener::<P>(e),
+pub proof fn lemma_push_opener_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), wf::<P>(log), fully_closed::<P>(log), is_opener::<P>(e),
     ensures
-        log_inv::<P>(log.push(e), c),
+        log_inv_from::<P>(s0, log.push(e), c),
         wf::<P>(log.push(e)),
         last_boundary::<P>(log.push(e)) == last_boundary::<P>(log),
         log.push(e).take(last_boundary::<P>(log)) == log.take(last_boundary::<P>(log)),
@@ -256,7 +291,7 @@ pub proof fn lemma_push_opener<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: 
 {
     let pushed = log.push(e);
     assert(!is_close::<P>(e));
-    lemma_log_inv_push_non_close::<P>(log, e, c);
+    lemma_log_inv_push_non_close_from::<P>(s0, log, e, c);
     lemma_last_boundary_is_boundary::<P>(log);
     lemma_take_push::<P>(log, e, last_boundary::<P>(log));
     lemma_is_boundary_push::<P>(log, e, log.len() as int);
@@ -276,26 +311,38 @@ pub proof fn lemma_push_opener<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: 
     }
 }
 
+/// Push a group opener (Recv / Tick). Only legal on a fully closed log: a trigger
+/// cannot fire in the middle of an action (W1).
+pub proof fn lemma_push_opener<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires log_inv::<P>(log, c), wf::<P>(log), fully_closed::<P>(log), is_opener::<P>(e),
+    ensures
+        log_inv::<P>(log.push(e), c),
+        wf::<P>(log.push(e)),
+        last_boundary::<P>(log.push(e)) == last_boundary::<P>(log),
+        log.push(e).take(last_boundary::<P>(log)) == log.take(last_boundary::<P>(log)),
+        group_trigger::<P>(log.push(e), log.push(e).len() as int) == Option::Some(e),
+{ lemma_push_opener_from::<P>(P::init(), log, e, c); }
+
 /// Close the open segment. The caller owes exactly: the segment is one atomic
 /// action and the label is justified by the group's trigger. Restores `fully_closed`.
-pub proof fn lemma_push_close<P: LocalInv>(log: Seq<Entry<P>>, label: P::Label, c: P::Consts)
+pub proof fn lemma_push_close_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, label: P::Label, c: P::Consts)
     requires
-        log_inv::<P>(log, c), wf::<P>(log),
-        P::action_holds(label, replay::<P>(log.take(last_boundary::<P>(log))), replay::<P>(log), c,
+        log_inv_from::<P>(s0, log, c), wf::<P>(log),
+        P::action_holds(label, replay_from::<P>(s0, log.take(last_boundary::<P>(log))), replay_from::<P>(s0, log), c,
             sends_between::<P>(log, last_boundary::<P>(log), log.len() as int)),
         P::label_compatible(label, group_trigger::<P>(log, log.len() as int)),
     ensures
-        log_inv::<P>(log.push(Entry::<P>::Close(label)), c),
+        log_inv_from::<P>(s0, log.push(Entry::<P>::Close(label)), c),
         wf::<P>(log.push(Entry::<P>::Close(label))),
         fully_closed::<P>(log.push(Entry::<P>::Close(label))),
-        replay::<P>(log.push(Entry::<P>::Close(label))) == replay::<P>(log),
+        replay_from::<P>(s0, log.push(Entry::<P>::Close(label))) == replay_from::<P>(s0, log),
         group_trigger::<P>(log.push(Entry::<P>::Close(label)), log.push(Entry::<P>::Close(label)).len() as int)
             == group_trigger::<P>(log, log.len() as int),
 {
     let e = Entry::<P>::Close(label);
     let pushed = log.push(e);
-    lemma_log_inv_push_close::<P>(log, label, c);
-    lemma_replay_push_passive::<P>(log, e);
+    lemma_log_inv_push_close_from::<P>(s0, log, label, c);
+    lemma_replay_from_push_passive::<P>(s0, log, e);
     lemma_group_trigger_push::<P>(log, e, log.len() as int);
     assert(pushed[pushed.len() - 1] == e);
     assert forall|k: int| 0 <= k < pushed.len() && is_opener::<P>(#[trigger] pushed[k]) implies is_boundary::<P>(pushed, k) by {
@@ -315,13 +362,35 @@ pub proof fn lemma_push_close<P: LocalInv>(log: Seq<Entry<P>>, label: P::Label, 
     }
 }
 
+/// Close the open segment. The caller owes exactly: the segment is one atomic
+/// action and the label is justified by the group's trigger. Restores `fully_closed`.
+pub proof fn lemma_push_close<P: LocalInv>(log: Seq<Entry<P>>, label: P::Label, c: P::Consts)
+    requires
+        log_inv::<P>(log, c), wf::<P>(log),
+        P::action_holds(label, replay::<P>(log.take(last_boundary::<P>(log))), replay::<P>(log), c,
+            sends_between::<P>(log, last_boundary::<P>(log), log.len() as int)),
+        P::label_compatible(label, group_trigger::<P>(log, log.len() as int)),
+    ensures
+        log_inv::<P>(log.push(Entry::<P>::Close(label)), c),
+        wf::<P>(log.push(Entry::<P>::Close(label))),
+        fully_closed::<P>(log.push(Entry::<P>::Close(label))),
+        replay::<P>(log.push(Entry::<P>::Close(label))) == replay::<P>(log),
+        group_trigger::<P>(log.push(Entry::<P>::Close(label)), log.push(Entry::<P>::Close(label)).len() as int)
+            == group_trigger::<P>(log, log.len() as int),
+{ lemma_push_close_from::<P>(P::init(), log, label, c); }
+
 // ---------------------------------------------------------------
 // The segment views: the open segment as a handler sees it
 // ---------------------------------------------------------------
 
 /// The frozen state at the open segment's start.
+pub open spec fn seg_state_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>) -> P::State {
+    replay_from::<P>(s0, log.take(last_boundary::<P>(log)))
+}
+
+/// The frozen state at the open segment's start.
 pub open spec fn seg_state<P: LogProtocol>(log: Seq<Entry<P>>) -> P::State {
-    replay::<P>(log.take(last_boundary::<P>(log)))
+    seg_state_from::<P>(P::init(), log)
 }
 
 /// What the open segment has sent so far.
@@ -335,6 +404,25 @@ pub open spec fn seg_trigger<P: LogProtocol>(log: Seq<Entry<P>>) -> Option<Entry
 }
 
 /// Open a group: fresh segment whose start state is the current replay.
+pub proof fn lemma_seg_open_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), wf::<P>(log), fully_closed::<P>(log), is_opener::<P>(e),
+    ensures
+        log_inv_from::<P>(s0, log.push(e), c),
+        wf::<P>(log.push(e)),
+        replay_from::<P>(s0, log.push(e)) == replay_from::<P>(s0, log),
+        seg_state_from::<P>(s0, log.push(e)) == replay_from::<P>(s0, log),
+        seg_sends::<P>(log.push(e)) == Seq::<P::Msg>::empty(),
+        seg_trigger::<P>(log.push(e)) == Option::Some(e),
+        log.push(e).len() == log.len() + 1,
+{
+    lemma_push_opener_from::<P>(s0, log, e, c);
+    lemma_replay_from_push_passive::<P>(s0, log, e);
+    lemma_fully_closed_props_from::<P>(s0, log);
+    lemma_sends_between_push_non_send::<P>(log, e, last_boundary::<P>(log));
+    assert(log.take(last_boundary::<P>(log)) =~= log);
+}
+
+/// Open a group: fresh segment whose start state is the current replay.
 pub proof fn lemma_seg_open<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
     requires log_inv::<P>(log, c), wf::<P>(log), fully_closed::<P>(log), is_opener::<P>(e),
     ensures
@@ -345,12 +433,25 @@ pub proof fn lemma_seg_open<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P::
         seg_sends::<P>(log.push(e)) == Seq::<P::Msg>::empty(),
         seg_trigger::<P>(log.push(e)) == Option::Some(e),
         log.push(e).len() == log.len() + 1,
+{ lemma_seg_open_from::<P>(P::init(), log, e, c); }
+
+/// Append a state write: replay advances by exactly that write; the segment's
+/// start state, sends and trigger are untouched.
+pub proof fn lemma_seg_set_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, f: P::Field, v: P::Value, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), wf::<P>(log),
+    ensures
+        log_inv_from::<P>(s0, log.push(Entry::<P>::Set(f, v)), c),
+        wf::<P>(log.push(Entry::<P>::Set(f, v))),
+        replay_from::<P>(s0, log.push(Entry::<P>::Set(f, v))) == P::apply(replay_from::<P>(s0, log), f, v),
+        seg_state_from::<P>(s0, log.push(Entry::<P>::Set(f, v))) == seg_state_from::<P>(s0, log),
+        seg_sends::<P>(log.push(Entry::<P>::Set(f, v))) == seg_sends::<P>(log),
+        seg_trigger::<P>(log.push(Entry::<P>::Set(f, v))) == seg_trigger::<P>(log),
 {
-    lemma_push_opener::<P>(log, e, c);
-    lemma_replay_push_passive::<P>(log, e);
-    lemma_fully_closed_props::<P>(log);
+    let e = Entry::<P>::Set(f, v);
+    lemma_push_plain_from::<P>(s0, log, e, c);
+    lemma_replay_from_push_set::<P>(s0, log, f, v);
+    lemma_last_boundary_is_boundary::<P>(log);
     lemma_sends_between_push_non_send::<P>(log, e, last_boundary::<P>(log));
-    assert(log.take(last_boundary::<P>(log)) =~= log);
 }
 
 /// Append a state write: replay advances by exactly that write; the segment's
@@ -364,12 +465,25 @@ pub proof fn lemma_seg_set<P: LocalInv>(log: Seq<Entry<P>>, f: P::Field, v: P::V
         seg_state::<P>(log.push(Entry::<P>::Set(f, v))) == seg_state::<P>(log),
         seg_sends::<P>(log.push(Entry::<P>::Set(f, v))) == seg_sends::<P>(log),
         seg_trigger::<P>(log.push(Entry::<P>::Set(f, v))) == seg_trigger::<P>(log),
+{ lemma_seg_set_from::<P>(P::init(), log, f, v, c); }
+
+/// Append a send: it lands at the end of the segment's output; the replayed state
+/// and the segment's start state are untouched.
+pub proof fn lemma_seg_send_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, dst: int, m: P::Msg, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), wf::<P>(log),
+    ensures
+        log_inv_from::<P>(s0, log.push(Entry::<P>::Send(dst, m)), c),
+        wf::<P>(log.push(Entry::<P>::Send(dst, m))),
+        replay_from::<P>(s0, log.push(Entry::<P>::Send(dst, m))) == replay_from::<P>(s0, log),
+        seg_state_from::<P>(s0, log.push(Entry::<P>::Send(dst, m))) == seg_state_from::<P>(s0, log),
+        seg_sends::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_sends::<P>(log).push(m),
+        seg_trigger::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_trigger::<P>(log),
 {
-    let e = Entry::<P>::Set(f, v);
-    lemma_push_plain::<P>(log, e, c);
-    lemma_replay_push_set::<P>(log, f, v);
+    let e = Entry::<P>::Send(dst, m);
+    lemma_push_plain_from::<P>(s0, log, e, c);
+    lemma_replay_from_push_passive::<P>(s0, log, e);
     lemma_last_boundary_is_boundary::<P>(log);
-    lemma_sends_between_push_non_send::<P>(log, e, last_boundary::<P>(log));
+    lemma_sends_between_push_send::<P>(log, dst, m, last_boundary::<P>(log));
 }
 
 /// Append a send: it lands at the end of the segment's output; the replayed state
@@ -383,12 +497,23 @@ pub proof fn lemma_seg_send<P: LocalInv>(log: Seq<Entry<P>>, dst: int, m: P::Msg
         seg_state::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_state::<P>(log),
         seg_sends::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_sends::<P>(log).push(m),
         seg_trigger::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_trigger::<P>(log),
+{ lemma_seg_send_from::<P>(P::init(), log, dst, m, c); }
+
+/// Close the segment. The caller owes exactly the two tickets, in segment-view
+/// terms: the segment is the claimed atomic action, and the label matches the trigger.
+pub proof fn lemma_seg_close_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, label: P::Label, c: P::Consts)
+    requires
+        log_inv_from::<P>(s0, log, c), wf::<P>(log),
+        P::action_holds(label, seg_state_from::<P>(s0, log), replay_from::<P>(s0, log), c, seg_sends::<P>(log)),
+        P::label_compatible(label, seg_trigger::<P>(log)),
+    ensures
+        log_inv_from::<P>(s0, log.push(Entry::<P>::Close(label)), c),
+        wf::<P>(log.push(Entry::<P>::Close(label))),
+        fully_closed::<P>(log.push(Entry::<P>::Close(label))),
+        replay_from::<P>(s0, log.push(Entry::<P>::Close(label))) == replay_from::<P>(s0, log),
+        seg_trigger::<P>(log.push(Entry::<P>::Close(label))) == seg_trigger::<P>(log),
 {
-    let e = Entry::<P>::Send(dst, m);
-    lemma_push_plain::<P>(log, e, c);
-    lemma_replay_push_passive::<P>(log, e);
-    lemma_last_boundary_is_boundary::<P>(log);
-    lemma_sends_between_push_send::<P>(log, dst, m, last_boundary::<P>(log));
+    lemma_push_close_from::<P>(s0, log, label, c);
 }
 
 /// Close the segment. The caller owes exactly the two tickets, in segment-view
@@ -404,8 +529,6 @@ pub proof fn lemma_seg_close<P: LocalInv>(log: Seq<Entry<P>>, label: P::Label, c
         fully_closed::<P>(log.push(Entry::<P>::Close(label))),
         replay::<P>(log.push(Entry::<P>::Close(label))) == replay::<P>(log),
         seg_trigger::<P>(log.push(Entry::<P>::Close(label))) == seg_trigger::<P>(log),
-{
-    lemma_push_close::<P>(log, label, c);
-}
+{ lemma_seg_close_from::<P>(P::init(), log, label, c); }
 
 } // verus!

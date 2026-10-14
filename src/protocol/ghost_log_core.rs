@@ -92,19 +92,26 @@ pub enum Entry<P: LogProtocol> {
 // Replay
 // ---------------------------------------------------------------
 
-/// Fold the log into the state. Only `Set` entries change it.
-pub open spec fn replay<P: LogProtocol>(log: Seq<Entry<P>>) -> P::State
-    decreases log.len(),
+/// Fold the log into the state from the protocol's initial state. Only `Set`
+/// entries change it. (`replay_from` folds from any state: the theory below is
+/// stated over it, and the convenience forms here fix `P::init()`.)
+pub open spec fn replay<P: LogProtocol>(log: Seq<Entry<P>>) -> P::State {
+    replay_from::<P>(P::init(), log)
+}
+
+pub proof fn lemma_replay_from_push_set<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, f: P::Field, v: P::Value)
+    ensures replay_from::<P>(s0, log.push(Entry::Set(f, v))) == P::apply(replay_from::<P>(s0, log), f, v),
 {
-    if log.len() == 0 {
-        P::init()
-    } else {
-        let s = replay::<P>(log.drop_last());
-        match log.last() {
-            Entry::Set(f, v) => P::apply(s, f, v),
-            _ => s,
-        }
-    }
+    let pushed = log.push(Entry::Set(f, v));
+    assert(pushed.drop_last() =~= log);
+}
+
+pub proof fn lemma_replay_from_push_passive<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, e: Entry<P>)
+    requires !(e is Set),
+    ensures replay_from::<P>(s0, log.push(e)) == replay_from::<P>(s0, log),
+{
+    let pushed = log.push(e);
+    assert(pushed.drop_last() =~= log);
 }
 
 pub proof fn lemma_replay_push_set<P: LogProtocol>(log: Seq<Entry<P>>, f: P::Field, v: P::Value)
@@ -191,20 +198,35 @@ pub open spec fn sends_between<P: LogProtocol>(log: Seq<Entry<P>>, lo: int, hi: 
 }
 
 /// The closed segment `[i, j)` is one action of the protocol.
+pub open spec fn segment_refines_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, i: int, j: int, c: P::Consts) -> bool {
+    P::action_holds(close_label(log[j - 1]), replay_from::<P>(s0, log.take(i)), replay_from::<P>(s0, log.take(j)), c, sends_between::<P>(log, i, j))
+}
+
+/// The closed segment `[i, j)` is one action, from `P::init()`.
 pub open spec fn segment_refines<P: LogProtocol>(log: Seq<Entry<P>>, i: int, j: int, c: P::Consts) -> bool {
-    P::action_holds(close_label(log[j - 1]), replay::<P>(log.take(i)), replay::<P>(log.take(j)), c, sends_between::<P>(log, i, j))
+    segment_refines_from::<P>(P::init(), log, i, j, c)
 }
 
 /// Every closed segment is one action. Opaque: what it means is the business
 /// of the lemmas below, never of an implementation's proof.
 #[verifier::opaque]
+pub open spec fn refines_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, c: P::Consts) -> bool {
+    forall|i: int, j: int| #![auto] adjacent_boundaries(log, i, j) ==> segment_refines_from::<P>(s0, log, i, j, c)
+}
+
+/// Every closed segment is one action, from `P::init()`.
 pub open spec fn refines<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Consts) -> bool {
-    forall|i: int, j: int| #![auto] adjacent_boundaries(log, i, j) ==> segment_refines(log, i, j, c)
+    refines_from::<P>(P::init(), log, c)
 }
 
 /// The log-side invariant: the closed prefix refines; the open segment is free.
+pub open spec fn log_inv_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, c: P::Consts) -> bool {
+    refines_from::<P>(s0, log.take(last_boundary(log)), c)
+}
+
+/// The log-side invariant from `P::init()`.
 pub open spec fn log_inv<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Consts) -> bool {
-    refines::<P>(log.take(last_boundary(log)), c)
+    log_inv_from::<P>(P::init(), log, c)
 }
 
 /// No segment is open.
@@ -372,17 +394,22 @@ pub proof fn lemma_last_boundary_take_closed<P: LogProtocol>(log: Seq<Entry<P>>)
 }
 
 /// Marks are passive: the replay of a prefix is unchanged by trailing marks.
-pub proof fn lemma_replay_over_marks<P: LogProtocol>(log: Seq<Entry<P>>, i: int, b: int)
+pub proof fn lemma_replay_over_marks_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, i: int, b: int)
     requires 0 <= i <= b <= log.len(), forall|k: int| i <= k < b ==> is_mark(#[trigger] log[k]),
-    ensures replay::<P>(log.take(i)) == replay::<P>(log.take(b)),
+    ensures replay_from::<P>(s0, log.take(i)) == replay_from::<P>(s0, log.take(b)),
     decreases b - i,
 {
     if i < b {
-        lemma_replay_over_marks::<P>(log, i, b - 1);
+        lemma_replay_over_marks_from::<P>(s0, log, i, b - 1);
         assert(log.take(b) =~= log.take(b - 1).push(log[b - 1]));
-        lemma_replay_push_passive::<P>(log.take(b - 1), log[b - 1]);
+        lemma_replay_from_push_passive::<P>(s0, log.take(b - 1), log[b - 1]);
     }
 }
+
+pub proof fn lemma_replay_over_marks<P: LogProtocol>(log: Seq<Entry<P>>, i: int, b: int)
+    requires 0 <= i <= b <= log.len(), forall|k: int| i <= k < b ==> is_mark(#[trigger] log[k]),
+    ensures replay::<P>(log.take(i)) == replay::<P>(log.take(b)),
+{ lemma_replay_over_marks_from::<P>(P::init(), log, i, b); }
 
 pub proof fn lemma_sends_between_marks_empty<P: LogProtocol>(log: Seq<Entry<P>>, i: int, b: int)
     requires 0 <= i <= b <= log.len(), forall|k: int| i <= k < b ==> is_mark(#[trigger] log[k]),
@@ -458,29 +485,33 @@ pub proof fn lemma_sends_between_push_non_send<P: LogProtocol>(log: Seq<Entry<P>
 // Refinement lemmas
 // ---------------------------------------------------------------
 
-pub proof fn lemma_empty_log_refines<P: LogProtocol>(c: P::Consts)
-    ensures refines::<P>(Seq::<Entry<P>>::empty(), c), log_inv::<P>(Seq::<Entry<P>>::empty(), c),
+pub proof fn lemma_empty_log_refines_from<P: LogProtocol>(s0: P::State, c: P::Consts)
+    ensures refines_from::<P>(s0, Seq::<Entry<P>>::empty(), c), log_inv_from::<P>(s0, Seq::<Entry<P>>::empty(), c),
 {
-    reveal(refines);
+    reveal(refines_from);
     assert forall|i: int, j: int| #![auto]
-        adjacent_boundaries::<P>(Seq::<Entry<P>>::empty(), i, j) implies segment_refines::<P>(Seq::<Entry<P>>::empty(), i, j, c)
+        adjacent_boundaries::<P>(Seq::<Entry<P>>::empty(), i, j) implies segment_refines_from::<P>(s0, Seq::<Entry<P>>::empty(), i, j, c)
     by { assert(j <= 0); }
     assert(Seq::<Entry<P>>::empty().take(0) =~= Seq::<Entry<P>>::empty());
 }
 
+pub proof fn lemma_empty_log_refines<P: LogProtocol>(c: P::Consts)
+    ensures refines::<P>(Seq::<Entry<P>>::empty(), c), log_inv::<P>(Seq::<Entry<P>>::empty(), c),
+{ lemma_empty_log_refines_from::<P>(P::init(), c); }
+
 /// A segment of a prefix is a segment of the log, with the same pieces.
-proof fn lemma_segment_of_take<P: LogProtocol>(log: Seq<Entry<P>>, b: int, i: int, j: int, c: P::Consts)
-    requires 0 <= b <= log.len(), adjacent_boundaries(log.take(b), i, j), refines::<P>(log, c),
-    ensures segment_refines(log.take(b), i, j, c),
+proof fn lemma_segment_of_take_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, b: int, i: int, j: int, c: P::Consts)
+    requires 0 <= b <= log.len(), adjacent_boundaries(log.take(b), i, j), refines_from::<P>(s0, log, c),
+    ensures segment_refines_from::<P>(s0, log.take(b), i, j, c),
 {
-    reveal(refines);
+    reveal(refines_from);
     let lp = log.take(b);
     assert(adjacent_boundaries(log, i, j)) by {
         lemma_is_boundary_take::<P>(log, b, i);
         assert(lp[j - 1] == log[j - 1]);
         assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log[k]) by { assert(lp[k] == log[k]); }
     }
-    assert(segment_refines(log, i, j, c));
+    assert(segment_refines_from::<P>(s0, log, i, j, c));
     assert(lp.take(i) =~= log.take(i));
     assert(lp.take(j) =~= log.take(j));
     lemma_sends_between_take_prefix::<P>(log, b, i, j);
@@ -488,23 +519,28 @@ proof fn lemma_segment_of_take<P: LogProtocol>(log: Seq<Entry<P>>, b: int, i: in
 }
 
 /// Refinement restricts to any prefix: segments are local objects.
+pub proof fn lemma_refines_restrict_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, b: int, c: P::Consts)
+    requires refines_from::<P>(s0, log, c), 0 <= b <= log.len(),
+    ensures refines_from::<P>(s0, log.take(b), c),
+{
+    reveal(refines_from);
+    let lp = log.take(b);
+    assert forall|i: int, j: int| #![auto]
+        adjacent_boundaries(lp, i, j) implies segment_refines_from::<P>(s0, lp, i, j, c)
+    by { lemma_segment_of_take_from::<P>(s0, log, b, i, j, c); }
+}
+
 pub proof fn lemma_refines_restrict<P: LogProtocol>(log: Seq<Entry<P>>, b: int, c: P::Consts)
     requires refines::<P>(log, c), 0 <= b <= log.len(),
     ensures refines::<P>(log.take(b), c),
-{
-    reveal(refines);
-    let lp = log.take(b);
-    assert forall|i: int, j: int| #![auto]
-        adjacent_boundaries(lp, i, j) implies segment_refines(lp, i, j, c)
-    by { lemma_segment_of_take::<P>(log, b, i, j, c); }
-}
+{ lemma_refines_restrict_from::<P>(P::init(), log, b, c); }
 
 /// A non-Close push keeps the invariant. A mark on a fully closed log extends
 /// the closed prefix by itself; any other push leaves its end alone.
-pub proof fn lemma_log_inv_push_non_close<P: LogProtocol>(log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
-    requires log_inv::<P>(log, c), !is_close(e),
+pub proof fn lemma_log_inv_push_non_close_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), !is_close(e),
     ensures
-        log_inv::<P>(log.push(e), c),
+        log_inv_from::<P>(s0, log.push(e), c),
         last_boundary(log.push(e)) == (if is_mark(e) && fully_closed(log) { log.len() as int + 1 } else { last_boundary(log) }),
 {
     let pushed = log.push(e);
@@ -513,11 +549,11 @@ pub proof fn lemma_log_inv_push_non_close<P: LogProtocol>(log: Seq<Entry<P>>, e:
     lemma_last_boundary_is_boundary::<P>(log);
     if is_mark(e) && fully_closed(log) {
         // the closed prefix is the whole pushed log; its segments are the old log's
-        reveal(refines);
+        reveal(refines_from);
         assert(pushed.take(n + 1) =~= pushed);
         assert(log.take(n) =~= log);
         assert forall|i: int, j: int| #![auto]
-            adjacent_boundaries(pushed, i, j) implies segment_refines(pushed, i, j, c)
+            adjacent_boundaries(pushed, i, j) implies segment_refines_from::<P>(s0, pushed, i, j, c)
         by {
             assert(j <= n);
             assert(pushed.take(j) =~= log.take(j));
@@ -525,7 +561,7 @@ pub proof fn lemma_log_inv_push_non_close<P: LogProtocol>(log: Seq<Entry<P>>, e:
             assert(adjacent_boundaries(log, i, j)) by {
                 assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log[k]) by { assert(pushed[k] == log[k]); }
             }
-            assert(segment_refines(log, i, j, c));
+            assert(segment_refines_from::<P>(s0, log, i, j, c));
             assert(pushed.take(i) =~= log.take(i));
             lemma_sends_between_push::<P>(log, e, i, j);
         }
@@ -534,19 +570,26 @@ pub proof fn lemma_log_inv_push_non_close<P: LogProtocol>(log: Seq<Entry<P>>, e:
     }
 }
 
+pub proof fn lemma_log_inv_push_non_close<P: LogProtocol>(log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires log_inv::<P>(log, c), !is_close(e),
+    ensures
+        log_inv::<P>(log.push(e), c),
+        last_boundary(log.push(e)) == (if is_mark(e) && fully_closed(log) { log.len() as int + 1 } else { last_boundary(log) }),
+{ lemma_log_inv_push_non_close_from::<P>(P::init(), log, e, c); }
+
 /// Closing a segment: the caller owes `action_holds` for the new segment
 /// from the end of the closed prefix; nothing about older segments is
 /// re-proved, and the segment's other starts (marks) agree.
-pub proof fn lemma_log_inv_push_close<P: LogProtocol>(log: Seq<Entry<P>>, label: P::Label, c: P::Consts)
+pub proof fn lemma_log_inv_push_close_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, label: P::Label, c: P::Consts)
     requires
-        log_inv::<P>(log, c),
-        P::action_holds(label, replay::<P>(log.take(last_boundary(log))), replay::<P>(log), c,
+        log_inv_from::<P>(s0, log, c),
+        P::action_holds(label, replay_from::<P>(s0, log.take(last_boundary(log))), replay_from::<P>(s0, log), c,
             sends_between::<P>(log, last_boundary(log), log.len() as int)),
     ensures
-        log_inv::<P>(log.push(Entry::Close(label)), c),
+        log_inv_from::<P>(s0, log.push(Entry::Close(label)), c),
         last_boundary(log.push(Entry::Close(label))) == log.len() + 1,
 {
-    reveal(refines);
+    reveal(refines_from);
     let b = last_boundary(log);
     let e = Entry::<P>::Close(label);
     let pushed = log.push(e);
@@ -557,10 +600,10 @@ pub proof fn lemma_log_inv_push_close<P: LogProtocol>(log: Seq<Entry<P>>, label:
     lemma_no_close_after_last_boundary::<P>(log);
     lemma_last_boundary_is_boundary::<P>(log);
     assert(pushed.drop_last() =~= log);
-    assert(replay::<P>(pushed) == replay::<P>(log));
+    assert(replay_from::<P>(s0, pushed) == replay_from::<P>(s0, log));
     lemma_take_push::<P>(log, e, b);
     assert forall|i: int, j: int| #![auto]
-        adjacent_boundaries(pushed, i, j) implies segment_refines(pushed, i, j, c)
+        adjacent_boundaries(pushed, i, j) implies segment_refines_from::<P>(s0, pushed, i, j, c)
     by {
         if j == n + 1 {
             // the new segment, from a boundary with no Close after it: at or
@@ -568,12 +611,12 @@ pub proof fn lemma_log_inv_push_close<P: LogProtocol>(log: Seq<Entry<P>>, label:
             lemma_is_boundary_push::<P>(log, e, i);
             assert forall|k: int| i <= k < log.len() implies !is_close(#[trigger] log[k]) by { assert(pushed[k] == log[k]); }
             lemma_marks_to_last_boundary::<P>(log, i);
-            lemma_replay_over_marks::<P>(log, i, b);
+            lemma_replay_over_marks_from::<P>(s0, log, i, b);
             lemma_sends_over_marks::<P>(log, i, b, n);
             assert(pushed.take(i) =~= log.take(i));
             assert(pushed.take(b) =~= log.take(b));
             assert(pushed.take(j) =~= pushed);
-            assert(replay::<P>(pushed.take(j)) == replay::<P>(log));
+            assert(replay_from::<P>(s0, pushed.take(j)) == replay_from::<P>(s0, log));
             lemma_sends_between_push::<P>(log, e, i, n);
             assert(sends_between::<P>(pushed, i, n + 1) == sends_between::<P>(pushed, i, n));
             assert(close_label(pushed[j - 1]) == label);
@@ -592,7 +635,7 @@ pub proof fn lemma_log_inv_push_close<P: LogProtocol>(log: Seq<Entry<P>>, label:
                     assert(pushed[k] == log[k]);
                 }
             }
-            assert(segment_refines(log.take(b), i, j, c));
+            assert(segment_refines_from::<P>(s0, log.take(b), i, j, c));
             assert(log.take(b).take(i) =~= pushed.take(i));
             assert(log.take(b).take(j) =~= pushed.take(j));
             lemma_sends_between_take_prefix::<P>(log, b, i, j);
@@ -601,6 +644,16 @@ pub proof fn lemma_log_inv_push_close<P: LogProtocol>(log: Seq<Entry<P>>, label:
         }
     }
 }
+
+pub proof fn lemma_log_inv_push_close<P: LogProtocol>(log: Seq<Entry<P>>, label: P::Label, c: P::Consts)
+    requires
+        log_inv::<P>(log, c),
+        P::action_holds(label, replay::<P>(log.take(last_boundary(log))), replay::<P>(log), c,
+            sends_between::<P>(log, last_boundary(log), log.len() as int)),
+    ensures
+        log_inv::<P>(log.push(Entry::Close(label)), c),
+        last_boundary(log.push(Entry::Close(label))) == log.len() + 1,
+{ lemma_log_inv_push_close_from::<P>(P::init(), log, label, c); }
 
 // ---------------------------------------------------------------
 // Triggers, boundaries, traces: the entry theorem
@@ -650,8 +703,13 @@ pub open spec fn boundaries<P: LogProtocol>(log: Seq<Entry<P>>) -> Seq<int>
 }
 
 /// The states at the boundaries: the behavior the log induces.
+pub open spec fn trace_of_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>) -> Seq<P::State> {
+    Seq::new(boundaries(log).len(), |i: int| replay_from::<P>(s0, log.take(boundaries(log)[i])))
+}
+
+/// The states at the boundaries, from `P::init()`.
 pub open spec fn trace_of<P: LogProtocol>(log: Seq<Entry<P>>) -> Seq<P::State> {
-    Seq::new(boundaries(log).len(), |i: int| replay::<P>(log.take(boundaries(log)[i])))
+    trace_of_from::<P>(P::init(), log)
 }
 
 /// A behavior of the specification.
@@ -731,23 +789,22 @@ pub proof fn lemma_boundaries_no_close_ext<P: LogProtocol>(l1: Seq<Entry<P>>, l2
     }
 }
 
-/// THE ENTRY THEOREM, stated once about logs: every fully closed log whose
+/// THE ENTRY THEOREM, stated once about logs, from any admissible initial state `s0`: every fully closed log whose
 /// segments each refine an action induces, through its replay at the
 /// boundaries, a behavior of the specification. An implementation delivers
 /// the premises for every reachable log; the protocol delivers the two
 /// obligations of `LogProtocol`.
-pub proof fn theorem_log_refines<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Consts)
-    requires log_inv::<P>(log, c), fully_closed(log),
-    ensures is_behavior::<P>(trace_of(log), c),
+pub proof fn theorem_log_refines_from<P: LogProtocol>(s0: P::State, log: Seq<Entry<P>>, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), fully_closed(log), P::init_ok(s0, c),
+    ensures is_behavior::<P>(trace_of_from::<P>(s0, log), c),
     decreases log.len(),
 {
-    reveal(refines);
+    reveal(refines_from);
     lemma_boundaries_basic::<P>(log);
     if log.len() == 0 {
         assert(boundaries(log) =~= seq![0int]);
         assert(log.take(0) =~= log);
-        P::lemma_init_ok(c);
-        assert(trace_of(log)[0] == P::init());
+        assert(trace_of_from::<P>(s0, log)[0] == s0);
     } else if !is_close(log.last()) {
         // a mark on a closed prefix: the behavior is the prefix's
         let dl = log.drop_last();
@@ -756,14 +813,14 @@ pub proof fn theorem_log_refines<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Const
         lemma_last_boundary_is_boundary::<P>(dl);
         assert(fully_closed(dl));
         assert(log.take(last_boundary(log)) =~= log);
-        lemma_refines_restrict::<P>(log, log.len() - 1, c);
+        lemma_refines_restrict_from::<P>(s0, log, log.len() - 1, c);
         assert(log.take(log.len() - 1) =~= dl);
         assert(dl.take(last_boundary(dl)) =~= dl);
-        theorem_log_refines::<P>(dl, c);
+        theorem_log_refines_from::<P>(s0, dl, c);
         assert(boundaries(log) == boundaries(dl));
         lemma_boundaries_basic::<P>(dl);
-        assert(trace_of(log) =~= trace_of(dl)) by {
-            assert forall|x: int| 0 <= x < boundaries(dl).len() implies trace_of(log)[x] == trace_of(dl)[x] by {
+        assert(trace_of_from::<P>(s0, log) =~= trace_of_from::<P>(s0, dl)) by {
+            assert forall|x: int| 0 <= x < boundaries(dl).len() implies trace_of_from::<P>(s0, log)[x] == trace_of_from::<P>(s0, dl)[x] by {
                 let bx = boundaries(dl)[x];
                 assert(log.take(bx) =~= dl.take(bx));
             }
@@ -779,11 +836,11 @@ pub proof fn theorem_log_refines<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Const
         lemma_last_boundary_take_closed::<P>(dl);
         assert(fully_closed(lp));
         assert(log.take(last_boundary(log)) =~= log);
-        assert(refines::<P>(log, c));
-        lemma_refines_restrict::<P>(log, pb, c);
+        assert(refines_from::<P>(s0, log, c));
+        lemma_refines_restrict_from::<P>(s0, log, pb, c);
         assert(lp.take(last_boundary(lp)) =~= lp);
-        assert(log_inv::<P>(lp, c));
-        theorem_log_refines::<P>(lp, c);
+        assert(log_inv_from::<P>(s0, lp, c));
+        theorem_log_refines_from::<P>(s0, lp, c);
         // boundaries(log) == boundaries(lp) + [n]
         lemma_no_close_after_last_boundary::<P>(dl);
         assert forall|k: int| lp.len() <= k < dl.len() implies !is_close(#[trigger] dl[k]) by {}
@@ -791,8 +848,8 @@ pub proof fn theorem_log_refines<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Const
         assert(boundaries(log) == boundaries(lp).push(n));
         // the traces agree on the prefix, and the new last state is replay(log)
         lemma_boundaries_basic::<P>(lp);
-        let tp = trace_of(lp);
-        let t = trace_of(log);
+        let tp = trace_of_from::<P>(s0, lp);
+        let t = trace_of_from::<P>(s0, log);
         assert(t.len() == tp.len() + 1);
         assert forall|x: int| 0 <= x < tp.len() implies t[x] == tp[x] by {
             let bx = boundaries(lp)[x];
@@ -800,23 +857,23 @@ pub proof fn theorem_log_refines<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Const
             assert(0 <= bx <= lp.len());
             assert(log.take(bx) =~= lp.take(bx));
         }
-        lemma_replay_over_marks::<P>(lp, boundaries(lp).last(), pb);
+        lemma_replay_over_marks_from::<P>(s0, lp, boundaries(lp).last(), pb);
         assert(lp.take(pb) =~= lp);
-        assert(tp[tp.len() - 1] == replay::<P>(lp));
+        assert(tp[tp.len() - 1] == replay_from::<P>(s0, lp));
         assert(boundaries(log)[t.len() - 1] == n);
         assert(log.take(n) =~= log);
-        assert(t[t.len() - 1] == replay::<P>(log));
+        assert(t[t.len() - 1] == replay_from::<P>(s0, log));
         // the final segment is one step
         assert(adjacent_boundaries(log, pb, n)) by {
             assert(log =~= dl.push(log.last()));
             lemma_is_boundary_push::<P>(dl, log.last(), pb);
             assert forall|k: int| pb <= k < n - 1 implies !is_close(#[trigger] log[k]) by { assert(dl[k] == log[k]); }
         }
-        assert(segment_refines(log, pb, n, c));
-        assert(replay::<P>(log.take(pb)) == replay::<P>(lp));
-        assert(replay::<P>(log.take(n)) == replay::<P>(log));
-        P::lemma_action_next(close_label(log[n - 1]), replay::<P>(lp), replay::<P>(log), c, sends_between::<P>(log, pb, n));
-        assert(P::next(replay::<P>(lp), replay::<P>(log), c));
+        assert(segment_refines_from::<P>(s0, log, pb, n, c));
+        assert(replay_from::<P>(s0, log.take(pb)) == replay_from::<P>(s0, lp));
+        assert(replay_from::<P>(s0, log.take(n)) == replay_from::<P>(s0, log));
+        P::lemma_action_next(close_label(log[n - 1]), replay_from::<P>(s0, lp), replay_from::<P>(s0, log), c, sends_between::<P>(log, pb, n));
+        assert(P::next(replay_from::<P>(s0, lp), replay_from::<P>(s0, log), c));
         // assemble the behavior
         assert(t[0] == tp[0]);
         assert(P::init_ok(t[0], c));
@@ -828,10 +885,19 @@ pub proof fn theorem_log_refines<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Const
             } else {
                 assert(i == tp.len() - 1);
                 assert(t[i] == tp[tp.len() - 1]);
-                assert(t[i + 1] == replay::<P>(log));
+                assert(t[i + 1] == replay_from::<P>(s0, log));
             }
         }
     }
+}
+
+/// The entry theorem from the protocol's initial state: `P::lemma_init_ok` supplies the first obligation.
+pub proof fn theorem_log_refines<P: LogProtocol>(log: Seq<Entry<P>>, c: P::Consts)
+    requires log_inv::<P>(log, c), fully_closed(log),
+    ensures is_behavior::<P>(trace_of(log), c),
+{
+    P::lemma_init_ok(c);
+    theorem_log_refines_from::<P>(P::init(), log, c);
 }
 
 // ---------------------------------------------------------------
