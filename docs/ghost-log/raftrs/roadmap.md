@@ -972,8 +972,9 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    Cost: the port ledger row H3 in `port-audit.md` §6.21 lists the proofs touched. The gate is green
    (2,668 items against 2,662; the trigger-note table empty); the five port modules (`raft`, `raw_node`,
    `coupling`, `certs`, `outputs`: 376 items against 364) verify in 722 s of verify-time against 761 s
-   before (verus 0.2026.10.12, five threads). Net +237 lines over the port and its glue, most of them
-   the view's definitions and lemmas in `raft_log.rs` (+296 −… there, −151 in `storage.rs`).
+   before (verus 0.2026.10.12, five threads). Net +190 lines over the port and its glue (+511 −321): the
+   view's definitions and lemmas in `raft_log.rs` (+228 −68), the base threaded through `raft.rs`
+   (+90 −70) and `coupling.rs` (+89 −56), and `storage.rs` smaller (+55 −96) without the history.
 4. **Keep it so.** `scripts/ghost_fields_lint.py` lists every ghost field of the port and fails on one
    outside the allowed kinds (with `--list` it prints them with their kinds). It runs in the lint job, local
    and on GitHub. **Done 2026-10-13.** Five fields since H3: `log`, `c`, `universe` (twice), `Snapshot::prefix`.
