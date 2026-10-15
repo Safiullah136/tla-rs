@@ -1291,6 +1291,72 @@ pub proof fn lemma_routed_push_close(log: Seq<Entry>, label: ActionLabel)
 { crate::protocol::ghost_log_local::lemma_routed_push_close::<RaftP>(log, label); }
 
 // ---------------------------------------------------------------
+// [A14 T3] The ghost operations in proof form (`ghost_log_local`'s group
+// lemmas at Raft): for a node whose log is written in ghost code (Mako).
+// ---------------------------------------------------------------
+
+/// What a group operation keeps: `log_inv`, `wf` and `routed`.
+pub open spec fn group_ok(log: Seq<Entry>, c: LConstants) -> bool { crate::protocol::ghost_log_local::group_ok::<RaftP>(log, c) }
+
+/// Every send of the open segment goes to `d`.
+pub open spec fn seg_sends_to(log: Seq<Entry>, d: int) -> bool { crate::protocol::ghost_log_local::seg_sends_to::<RaftP>(log, d) }
+
+/// Open a group at a boundary with the opener `e` (a receipt or a tick).
+pub proof fn lemma_group_open(log: Seq<Entry>, e: Entry, c: LConstants)
+    requires group_ok(log, c), fully_closed(log), is_opener(e),
+    ensures
+        group_ok(log.push(e), c),
+        replay(log.push(e)) == replay(log),
+        seg_state(log.push(e)) == replay(log),
+        seg_sends(log.push(e)) == Seq::<LRaftMessage>::empty(),
+        seg_trigger(log.push(e)) == Option::Some(e),
+        forall|d: int| seg_sends_to(log.push(e), d),
+{ crate::protocol::ghost_log_local::lemma_group_open::<RaftP>(log, e, c); }
+
+/// Record a write to a field the spec tracks.
+pub proof fn lemma_group_set(log: Seq<Entry>, f: LogField, v: LogValue, c: LConstants)
+    requires group_ok(log, c),
+    ensures
+        group_ok(log.push(Entry::Set(f, v)), c),
+        replay(log.push(Entry::Set(f, v))) == apply_set(replay(log), f, v),
+        seg_state(log.push(Entry::Set(f, v))) == seg_state(log),
+        seg_sends(log.push(Entry::Set(f, v))) == seg_sends(log),
+        seg_trigger(log.push(Entry::Set(f, v))) == seg_trigger(log),
+        forall|d: int| #[trigger] seg_sends_to(log, d) ==> seg_sends_to(log.push(Entry::Set(f, v)), d),
+{ crate::protocol::ghost_log_local::lemma_group_set::<RaftP>(log, f, v, c); }
+
+/// Record a message sent to `dst`.
+pub proof fn lemma_group_send(log: Seq<Entry>, dst: int, m: LRaftMessage, c: LConstants)
+    requires group_ok(log, c),
+    ensures
+        group_ok(log.push(Entry::Send(dst, m)), c),
+        replay(log.push(Entry::Send(dst, m))) == replay(log),
+        seg_state(log.push(Entry::Send(dst, m))) == seg_state(log),
+        seg_sends(log.push(Entry::Send(dst, m))) == seg_sends(log).push(m),
+        seg_trigger(log.push(Entry::Send(dst, m))) == seg_trigger(log),
+        seg_sends_to(log, dst) ==> seg_sends_to(log.push(Entry::Send(dst, m)), dst),
+{ crate::protocol::ghost_log_local::lemma_group_send::<RaftP>(log, dst, m, c); }
+
+/// Close the open segment as one atomic action; its sends go nowhere or all
+/// to the one admitted destination `d`.
+pub proof fn lemma_group_close(log: Seq<Entry>, label: ActionLabel, d: int, c: LConstants)
+    requires
+        group_ok(log, c),
+        action_holds(label, seg_state(log), replay(log), c, seg_sends(log)),
+        label_compatible(label, seg_trigger(log)),
+        seg_sends(log) == Seq::<LRaftMessage>::empty()
+            || (seg_sends_to(log, d) && dst_ok(label, seg_trigger(log), d)),
+    ensures
+        group_ok(log.push(Entry::Close(label)), c),
+        fully_closed(log.push(Entry::Close(label))),
+        replay(log.push(Entry::Close(label))) == replay(log),
+        seg_trigger(log.push(Entry::Close(label))) == seg_trigger(log),
+        seg_state(log.push(Entry::Close(label))) == replay(log),
+        seg_sends(log.push(Entry::Close(label))) == Seq::<LRaftMessage>::empty(),
+        forall|d2: int| seg_sends_to(log.push(Entry::Close(label)), d2),
+{ crate::protocol::ghost_log_local::lemma_group_close::<RaftP>(log, label, d, c); }
+
+// ---------------------------------------------------------------
 // [A11] Growth of a log: what the persistence frontier relies on
 // ---------------------------------------------------------------
 

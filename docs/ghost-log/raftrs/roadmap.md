@@ -1280,6 +1280,27 @@ What the numbers say:
 Left of A14 (H3 was done the same day, after this measurement): T3–T5 with the second instance, L2–L3 (L3
 stopped at a measured ceiling: `gate_base`/`coupled` would have to split), and the controlled change.
 
+**The second implementation (2026-10-15, branch `mako-library`).** Mako's Raft core was moved from the
+spec of `d7e04ed7` to `main` at `6ae41008`, that is, onto the common library: two edits in its coupling
+(the spec's new `outgoing` field is empty, and the joint-configuration quorum rule reduces to the old
+majority rule when it is), `387 verified, 0 errors` as before (`../mako/roadmap.md` §6). What the T
+target asks of a second implementation, measured on its coupling (2,271 ghost lines): the library calls
+are 4% (127 lines), the views 10%, the segment shapes 11%, the action proofs 64%, other 8%. Mako wrote
+no library code of its own even before the move, since it consumed `Raft::ghost_log`'s names, which the
+library kept as forwarders; so what the templates remove in a second implementation is the repeated
+statements, about a seventh of the coupling, and the action proofs stay where they were. The T target
+"how much of its reasoning it no longer writes" has the answer *none*: the reasoning was never
+templated. T3 (moving the port's bookkeeping lemmas) stays open with no second instance that needs them:
+Mako calls eleven library lemmas (the segment and routing pushes of `ghost_log_local`, through the
+forwarders) and none of the port's.
+
+The same day, Mako's proof was made an instance in full (`../mako/roadmap.md` §6): its four ghost-operation
+wrappers became the library's `lemma_group_open/set/send/close` in `ghost_log_local.rs` (the proof-form
+twins of `ghost_log_node`'s exec operations, for a node whose log is written in ghost code: the first T3
+move, and the first library addition a second instance asked for), and its three ghost caches were
+replaced by replay views (H1 for Mako; `g_log_` is its only ghost field, so H holds for both
+implementations). Mako: 2,714 → 2,560 coupling lines, 383 items, 0 errors, negative controls all seven mutants rejected (B17, B5, B3, B16, B4 and the two relaxed variants, each failing on the named obligation; the baseline copy 383/0).
+
 **Effort.** About 7–9 weeks: H adds about a week to the 6–8 weeks of T and L. H1, the T prototype and L1 are
 the decision points.
 
