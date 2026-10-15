@@ -114,8 +114,22 @@ in the translation: the opener's payload becomes label data, the structural alte
 every core boundary a node-log `Open`, and the set of packets sent is the set of the core's send
 sequence. The lookup encoding gained the framework's `Valid` the same day (`SegProtocol::enabled`,
 `writes_enabled`, `valid`, `lemma_valid_push`, `lemma_valid_of_true`); the lookup answers `true`, as Raft
-does, so `Valid` is empty for it. Both of kad's logs are now instances of the framework's contracts; its
-distributed composition (`composition_*.rs`) stays its own.
+does, so `Valid` is empty for it. Both of kad's logs are now instances of the framework's contracts.
+
+**The composition on the library's fold (2026-10-15, A14 T6).** `protocol/Kademlia/compose.rs` (402 → 428
+lines, with a new coarse theorem) no longer carries its own segment views, boundary lemmas, schedule count
+and fold invariant: those are `protocol::ghost_log_compose`'s, over the translated node logs
+(`ghost_log_bridge::translate`; `KadNodeP` gained `LocalInv`, with a trivial binding, since the consumed
+packet sits in the label, and trivial routing, since a packet names its own destination). The module is
+the Kademlia instance of `ComposeProtocol`: the model's `DState`, one segment as a clock step followed by
+a node step (`dstep`, `dnext`), the environment premise (`admits`: the clock has not passed the segment's
+reading, and the consumed packet is in the network, in time), and `lemma_step` from the library's segment
+facts. The port's names (`certs_ok`, `sched_ok`, `causal`, `ds_at`, `behavior_of`, `steps_of`,
+`theorem_compose`, the two distributed corollaries) are kept with their meanings; the fine-grained
+behavior the spec's distributed theorems consume (two model steps per schedule entry, with explicit
+steps) is proved on the library's fold invariant, and `theorem_compose_coarse` is the library's theorem
+itself. The lookup-level `composition_*.rs` (conditional lookup correctness) is unrelated to this fold and
+stays as it is.
 
 ## Conditional distributed composition
 

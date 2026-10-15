@@ -16,7 +16,9 @@ use super::ghost_log::{Entry as KEntry, Field, apply_set, send_of, replay as kre
     sends as ksends, log_inv as klog_inv, fully_closed as kfully_closed};
 use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay_from, log_inv_from, refines_from, segment_refines_from,
     adjacent_boundaries, is_boundary, is_close, close_label, sends_between, last_boundary, fully_closed, trace_of_from,
-    is_behavior, theorem_log_refines_from, lemma_last_boundary_is_boundary, lemma_last_boundary_ge_close};
+    is_behavior, theorem_log_refines_from, lemma_last_boundary_is_boundary, lemma_last_boundary_ge_close, is_opener, group_trigger};
+use crate::protocol::ghost_log_local::{LocalInv, wf, routed, segment_routed};
+use crate::protocol::ghost_log_compose::node_cert_from;
 
 verus! {
 
@@ -56,6 +58,15 @@ impl LogProtocol for KadNodeP {
     proof fn lemma_action_next(label: KadLabel, s: Node, s_: Node, c: Config, sent: Seq<Packet>) {
         assert(node_step(c, label.now, s, s_, label.recv, sent.to_set(), label.step));
     }
+}
+
+/// [A14 T6] The node log's shape conditions, for the core. The binding of a close to its trigger
+/// is structural here: the packet a segment consumed is in its `Open` record, which the translation
+/// moves into the label, so there is nothing for `label_compatible` to pin; and a packet carries
+/// its own destination (`node_step` constrains it), so routing is not a separate condition.
+impl LocalInv for KadNodeP {
+    open spec fn label_compatible(label: KadLabel, trigger: Option<Entry<Self>>) -> bool { true }
+    open spec fn dst_ok(label: KadLabel, trigger: Option<Entry<Self>>, dst: int) -> bool { true }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -348,6 +359,53 @@ pub proof fn lemma_translate_log_inv(c: Config, id: PeerId, log: Seq<KEntry>)
     lemma_translate_refines(c, id, log.take(b));
 }
 
+/// A well-formed node log translates to a well-formed core log: its openers (the `Open`s) sit at
+/// boundaries, and every close is compatible with its trigger (trivially here).
+pub proof fn lemma_translate_wf(log: Seq<KEntry>)
+    requires kwf(log),
+    ensures wf::<KadNodeP>(translate(log)),
+{
+    let t = translate(log);
+    assert forall|k: int| 0 <= k < t.len() && is_opener::<KadNodeP>(#[trigger] t[k]) implies is_boundary::<KadNodeP>(t, k) by {
+        assert(log[k] is Open);
+        if k > 0 {
+            assert(log[k - 1] is Close);
+            lemma_tr_shape(log, k - 1);
+        }
+    }
+}
+
+/// The translated log is routed (every destination is admitted).
+pub proof fn lemma_translate_routed(log: Seq<KEntry>)
+    ensures routed::<KadNodeP>(translate(log)),
+{
+}
+
+/// A fully closed node log translates to a fully closed core log.
+pub proof fn lemma_translate_fully_closed(log: Seq<KEntry>)
+    requires kfully_closed(log),
+    ensures fully_closed::<KadNodeP>(translate(log)),
+{
+    let t = translate(log);
+    if log.len() > 0 {
+        let n = log.len() as int;
+        lemma_tr_shape(log, n - 1);
+        lemma_last_boundary_ge_close::<KadNodeP>(t, n - 1);
+        lemma_last_boundary_is_boundary::<KadNodeP>(t);
+    }
+}
+
+/// [A14 T6] What the node certifies is the composition's per-node certificate of the translated log.
+pub proof fn lemma_translate_node_cert(c: Config, id: PeerId, log: Seq<KEntry>)
+    requires klog_inv(c, id, log), kfully_closed(log),
+    ensures node_cert_from::<KadNodeP>(init_node(id), translate(log), c),
+{
+    lemma_translate_log_inv(c, id, log);
+    lemma_translate_fully_closed(log);
+    lemma_translate_wf(log);
+    lemma_translate_routed(log);
+}
+
 /// A fully closed node log describes a behavior of the node's step relation: the core's entry
 /// theorem, through the translation.
 pub proof fn theorem_node_log_behavior(c: Config, id: PeerId, log: Seq<KEntry>)
@@ -356,13 +414,7 @@ pub proof fn theorem_node_log_behavior(c: Config, id: PeerId, log: Seq<KEntry>)
 {
     let t = translate(log);
     lemma_translate_log_inv(c, id, log);
-    if log.len() > 0 {
-        let n = log.len() as int;
-        lemma_tr_shape(log, n - 1);
-        lemma_last_boundary_ge_close::<KadNodeP>(t, n - 1);
-        lemma_last_boundary_is_boundary::<KadNodeP>(t);
-    }
-    assert(fully_closed::<KadNodeP>(t));
+    lemma_translate_fully_closed(log);
     assert(KadNodeP::init_ok(init_node(id), c));
     theorem_log_refines_from::<KadNodeP>(init_node(id), t, c);
 }

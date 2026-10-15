@@ -1306,8 +1306,10 @@ is one `dnext`). Raft's module (`Raft/ghost_log_compose.rs`, 1,012 → 944 lines
 stays is Raft's (the packet sets with the broadcast rule, the history variables, `lemma_seg_action`,
 the routing of a segment's packets inside `lemma_step`), and every name raft-rs and Mako use is kept as
 a wrapper, so neither changed (`compose_bridge.rs` calls one new lemma, `lemma_ds_props_node`, to read
-the fold invariant in Raft's terms). Kademlia's instance follows on `libp2p-kad-fixes`, over the
-translated node log.
+the fold invariant in Raft's terms). Kademlia's instance is on `libp2p-kad-fixes` the same day, over the
+translated node log: a timed model with two model steps per segment (`dnext` is a clock step followed by a
+node step, `admits` the clock bound plus the consumed packet in the network in time); its `compose.rs`
+dropped its own boundary lemmas, segment views and fold invariant (`../libp2p/first-cut.md`).
 
 **The second implementation (2026-10-15, branch `mako-library`).** Mako's Raft core was moved from the
 spec of `d7e04ed7` to `main` at `6ae41008`, that is, onto the common library: two edits in its coupling
