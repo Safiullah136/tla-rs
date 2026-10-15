@@ -1154,6 +1154,13 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
 5. **A batching template.** The decomposition of a multi-entry append into segments becomes a library lemma,
    with the per-entry obligation as its premise (`rule-based-refactoring.md` R4).
 
+6. **The composition theorem, generic (T6).** The skeleton of Raft's composition (the segments of a
+   closed log, the schedule, the fold of segments into distributed states and its invariant, the theorem)
+   stated once over a `ComposeProtocol` (`protocol/ghost_log_compose.rs`): a protocol supplies its
+   distributed state, how one segment extends it, its step relation, its own fold invariant, the
+   environment premise one segment needs, and the lemma that a certified segment is one step. Raft and
+   Kademlia are its instances. Done 2026-10-15 for the library and Raft (below); Kademlia on its branch.
+
 Targets:
 - what remains templated inside raft-rs is the recording call sites and the instantiation, about 400–500
   lines instead of about 2,000;
@@ -1219,6 +1226,8 @@ caller, and the remaining width is what the function does.
 4. **L2–L3 together with T2–T3**, module by module, so that each function is touched once (3–4 weeks).
 5. **H3 and H4** (about a week): the `hist` spike and its decision, then the ghost-field check.
 6. **T4–T5**, when a second implementation needs them (1–2 weeks to start).
+7. **T6**, the composition theorem generic, once a second protocol's composition exists to shape the
+   interface (done 2026-10-15; Kademlia was the second).
 7. **Measure** (2–3 days):
    - rerun `scripts/locality/` and the ghost-field census;
    - replay one controlled change on both the baseline and the refactored proof. Two candidates: the inverse
@@ -1282,6 +1291,23 @@ What the numbers say:
 
 Left of A14 (H3 was done the same day, after this measurement): T3–T5 with the second instance, L2–L3 (L3
 stopped at a measured ceiling: `gate_base`/`coupled` would have to split), and the controlled change.
+
+**T6, the composition theorem generic (2026-10-15).** `protocol/ghost_log_compose.rs` (about 330 lines)
+holds what Raft's and Kademlia's compositions shared: `node_cert_from`, the segment views of a closed
+log and `lemma_seg_facts` (a segment of a certified log is one action, with a compatible label and
+routed sends), the schedule's `count`, the fold `ds_at` with `ds_props` (every node's component is its
+log replayed to the start of the segment it runs next), `causal` as the conjunction of a per-segment
+environment premise over the fold, and `theorem_compose`. A protocol instantiates `ComposeProtocol`:
+its configuration and per-node constants and initial state, its distributed state with the node
+projection, `dinit`, `dstep` (one node runs one segment: the new node state, the packets, the history
+variables), `dnext`, its own part of the fold invariant (`dinv`), the premise one segment needs
+(`admits`), and two lemmas, `lemma_init` and `lemma_step` (a certified segment the environment admits
+is one `dnext`). Raft's module (`Raft/ghost_log_compose.rs`, 1,012 → 944 lines) is the instance: what
+stays is Raft's (the packet sets with the broadcast rule, the history variables, `lemma_seg_action`,
+the routing of a segment's packets inside `lemma_step`), and every name raft-rs and Mako use is kept as
+a wrapper, so neither changed (`compose_bridge.rs` calls one new lemma, `lemma_ds_props_node`, to read
+the fold invariant in Raft's terms). Kademlia's instance follows on `libp2p-kad-fixes`, over the
+translated node log.
 
 **The second implementation (2026-10-15, branch `mako-library`).** Mako's Raft core was moved from the
 spec of `d7e04ed7` to `main` at `6ae41008`, that is, onto the common library: two edits in its coupling
