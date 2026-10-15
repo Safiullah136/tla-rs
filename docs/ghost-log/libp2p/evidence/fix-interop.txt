@@ -1,0 +1,30 @@
+# The fixes branch: interoperability with go-libp2p-kad-dht v0.42.2 after all fixes (port at 93e5921d), 2026-10-09
+# scripts/bench/libp2p-kad/interop/run.sh TREE fixes N; 3 Go DHT servers, one rust-libp2p node on the fixes fork
+# outcome counts per line, runs merged (ext=0: 6 runs; ext=1, INTEROP_EXTERNAL=1: 3 runs)
+      6 ext=0 GO find-peer rust found=true addrs=0 err=<nil>
+      6 ext=0 GO find-providers rust-content rust_provider_found=false
+      6 ext=0 GO get rust-key value="rust-value" err=<nil>
+      6 ext=0 GO provide go-content err=<nil>
+      6 ext=0 GO put go-key err=<nil>
+      6 ext=0 GO ready
+      6 ext=0 RUST closest peers=3 go_peers_among_them=3
+      6 ext=0 RUST get go-key value=Some("go-value")
+      6 ext=0 RUST get-providers go-content go_provider_found=true
+      6 ext=0 RUST provide rust-content ok=true
+      6 ext=0 RUST put rust-key ok=true
+      6 ext=0 rust rc=0
+      3 ext=1 GO find-peer rust found=true addrs=1 err=<nil>
+      3 ext=1 GO find-providers rust-content rust_provider_found=true
+      3 ext=1 GO get rust-key value="rust-value" err=<nil>
+      3 ext=1 GO provide go-content err=<nil>
+      3 ext=1 GO put go-key err=<nil>
+      3 ext=1 GO ready
+      3 ext=1 RUST closest peers=3 go_peers_among_them=3
+      3 ext=1 RUST get go-key value=Some("go-value")
+      3 ext=1 RUST get-providers go-content go_provider_found=true
+      3 ext=1 RUST provide rust-content ok=true
+      3 ext=1 RUST put rust-key ok=true
+      3 ext=1 rust rc=0
+
+every outcome is upstream's (k8-interop-go.txt): records, providers and lookups both ways; with ext=0 Go does not
+find the Rust provider (observation I-1, as upstream)

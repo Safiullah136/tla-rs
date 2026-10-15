@@ -1307,7 +1307,7 @@ stays is Raft's (the packet sets with the broadcast rule, the history variables,
 the routing of a segment's packets inside `lemma_step`), and every name raft-rs and Mako use is kept as
 a wrapper, so neither changed (`compose_bridge.rs` calls one new lemma, `lemma_ds_props_node`, to read
 the fold invariant in Raft's terms). Kademlia's instance is on `libp2p-kad-fixes` the same day (`890c3aca`),
-over the translated node log: a timed model with two model steps per segment (`dnext` is a clock step
+over the node log (the core's records directly since `218aa450`): a timed model with two model steps per segment (`dnext` is a clock step
 followed by a node step, `admits` the clock bound plus the consumed packet in the network in time); its
 `compose.rs` dropped its own boundary lemmas, segment views and fold invariant (`../libp2p/first-cut.md`).
 

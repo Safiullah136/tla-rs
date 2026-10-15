@@ -1,0 +1,24 @@
+# failure-log #33 (KAD-04 case B) and #34 (KAD-04 case D): the jobs' publications, without gates
+# 2026-10-07, on 5750a948 + the K3-7 part 2 edits, pinned Verus 0.2026.08.02.b677dd5
+# --verify-only-module ports::kad::behaviour --verify-function start_add_provider --triggers-mode selective
+error: precondition not satisfied
+    --> src/ports/kad/behaviour.rs:5601:9
+2732 | / ...       match old(self).queries.pool()[r].spec_info() { QueryInfo::AddProvider { key, .. } =>
+2733 | | ...           old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(key), old(self).gid())), _ => true },
+     | |___________________________________________________________________________________________________________________________________- failed precondition
+...
+5601 | / ...   self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
+5602 | | ...       Ghost(spec::QueryKind::FindNode { key: kv, count: self.gcfg@.replication }), Ghost(0), Ghost(seeds)); // [port, K3-7, I]
+--
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 156 warnings emitted
+
+# --verify-only-module ports::kad::behaviour --verify-function start_put_record --triggers-mode selective
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:5645:20
+5645 |             assert(snode::query_record_source(v1, rv));
+     |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 156 warnings emitted
+

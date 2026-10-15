@@ -1,0 +1,75 @@
+diff -ru src/behaviour.rs ../../../../scripts/bench/libp2p-kad/out/okdbg/rust-libp2p/protocols/kad/src/behaviour.rs
+--- src/behaviour.rs	2026-10-05 16:19:51.270792292 +0000
++++ src/behaviour.rs	2026-10-08 20:07:17.985474019 +0000
+@@ -1222,6 +1222,7 @@
+     {
+         let local_id = self.kbuckets.local_key().preimage();
+         let others_iter = peers.filter(|p| &p.node_id != local_id);
++        eprintln!("KDBG RESP me={} q={:?} src={} live={}", local_id, query_id, source, self.queries.get(query_id).is_some());
+         if let Some(query) = self.queries.get_mut(query_id) {
+             tracing::trace!(peer=%source, query=?query_id, "Request to peer in query succeeded");
+             for peer in others_iter.clone() {
+@@ -2126,6 +2127,7 @@
+                     }
+                 }
+ 
++                eprintln!("KDBG DIALFAIL me={} peer={}", self.kbuckets.local_key().preimage(), peer_id);
+                 for query in self.queries.iter_mut() {
+                     query.on_failure(&peer_id);
+                 }
+@@ -2159,6 +2161,7 @@
+             for query in self.queries.iter_mut() {
+                 query.on_failure(&peer_id);
+             }
++            eprintln!("KDBG CLOSED me={} peer={}", self.kbuckets.local_key().preimage(), peer_id);
+             self.connection_updated(peer_id, None, NodeStatus::Disconnected);
+             self.connected_peers.remove(&peer_id);
+         }
+@@ -2399,6 +2402,7 @@
+                 }
+             }
+             HandlerEvent::QueryError { query_id, error } => {
++                eprintln!("KDBG QERR me={} q={:?} src={} err={:?}", self.kbuckets.local_key().preimage(), query_id, source, error);
+                 tracing::debug!(
+                     peer=%source,
+                     query=?query_id,
+@@ -2639,6 +2643,7 @@
+                     }
+                     QueryPoolState::Waiting(Some((query, peer_id))) => {
+                         let event = query.info.to_request(query.id());
++                        eprintln!("KDBG REQ me={} q={:?} peer={} connected={}", self.kbuckets.local_key().preimage(), query.id(), peer_id, self.connected_peers.contains(&peer_id));
+                         // TODO: AddProvider requests yield no response, so the query completes
+                         // as soon as all requests have been sent. However, the handler should
+                         // better emit an event when the request has been sent (and report
+diff -ru src/query/peers/closest/disjoint.rs ../../../../scripts/bench/libp2p-kad/out/okdbg/rust-libp2p/protocols/kad/src/query/peers/closest/disjoint.rs
+--- src/query/peers/closest/disjoint.rs	2026-10-05 16:19:51.531793209 +0000
++++ src/query/peers/closest/disjoint.rs	2026-10-08 20:08:45.270791413 +0000
+@@ -114,6 +114,9 @@
+         }) = self.contacted_peers.get_mut(peer)
+         {
+             updated = self.iters[*initiated_by].on_failure(peer);
++            if !updated && matches!(response, ResponseState::Waiting) {
++                eprintln!("KDBG DJ-LOST failure peer={} owner_finished={}", peer, self.iters[*initiated_by].is_finished());
++            }
+ 
+             if updated {
+                 *response = ResponseState::Failed;
+@@ -162,6 +165,9 @@
+             // Pass the new `closer_peers` to the iterator that first yielded
+             // the peer.
+             updated = self.iters[*initiated_by].on_success(peer, closer_peers);
++            if !updated && matches!(response, ResponseState::Waiting) {
++                eprintln!("KDBG DJ-LOST success peer={} owner_finished={}", peer, self.iters[*initiated_by].is_finished());
++            }
+ 
+             if updated {
+                 // Mark the response as succeeded for future iterators yielding
+@@ -230,7 +236,7 @@
+                                     // The iterator will be notified later whether the given node
+                                     // was successfully contacted or not. See
+                                     // [`ClosestDisjointPeersIter::on_success`] for details.
+-                                    ResponseState::Waiting => {}
++                                    ResponseState::Waiting => { eprintln!("KDBG DJ-JOINWAIT peer={}", peer); }
+                                     ResponseState::Succeeded => {
+                                         // Given that iterator was not the first to contact the peer
+                                         // it will not be made aware of the closer peers discovered

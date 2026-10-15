@@ -1,0 +1,35 @@
+# K7-2, failure-log #37 (KAD-10): the disjoint iterator's on_success_collected / on_failure against the spec's learn / failed
+# (the outcome of a contacted peer's request is recorded: the union view's state); before the gate KG38
+# verus --crate-type=dylib src/lib.rs --verify-module ports::kad::query::peers::closest::disjoint --triggers-mode selective
+# (pinned Verus 0.2026.08.02.b677dd5; 2026-10-08)
+error: postcondition not satisfied
+   --> src/ports/kad/query/peers/closest/disjoint.rs:351:13
+    |
+351 | /             old(self).is_contacted(*peer) && old(self).cache_of(*peer) == spec::Cand::Waiting
+352 | |                 ==> self.cache_of(*peer) == spec::Cand::Failed,
+    | |______________________________________________________________^ failed this postcondition
+...
+364 | /     {
+365 | |         let mut updated = false;
+...   |
+413 | |         updated
+414 | |     }
+    | |_____- at the end of the function body
+--
+error: postcondition not satisfied
+   --> src/ports/kad/query/peers/closest/disjoint.rs:444:13
+    |
+444 | /             old(self).is_contacted(*peer) && old(self).cache_of(*peer) == spec::Cand::Waiting
+445 | |                 ==> self.cache_of(*peer) == spec::Cand::Succeeded,
+    | |_________________________________________________________________^ failed this postcondition
+...
+460 | /     {
+461 | |         let mut updated = false;
+...   |
+527 | |         updated
+528 | |     }
+    | |_____- at the end of the function body
+--
+verification results:: 27 verified, 2 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 157 warnings emitted
+

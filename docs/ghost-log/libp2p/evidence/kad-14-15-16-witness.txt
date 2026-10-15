@@ -1,0 +1,8 @@
+# KAD-14, KAD-15, KAD-16 witnesses on unmodified upstream rust-libp2p 4c083786, 2026-10-08; 5 runs, counted
+# bash scripts/bench/libp2p-kad/k3_witnesses/run.sh
+      5 KAD14 factor=20: peers_in_table=10 find_node_reply_closer_peers=Some(10)
+      5 KAD14 factor=3: peers_in_table=10 find_node_reply_closer_peers=Some(10)
+      5 KAD15 stop_providing=false: x_still_provides=true add_provider_reached_y=true y_stores_x_as_provider=true
+      5 KAD15 stop_providing=true: x_still_provides=false add_provider_reached_y=true y_stores_x_as_provider=true
+      5 KAD16 y_returns_provider_p=false: p_not_among_closer_peers=true p_sent_get_providers=false
+      5 KAD16 y_returns_provider_p=true: p_not_among_closer_peers=true p_sent_get_providers=true

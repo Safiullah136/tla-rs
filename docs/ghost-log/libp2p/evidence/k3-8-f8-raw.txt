@@ -1,0 +1,13 @@
+# failure-log #8 (K3-8, 2026-10-06): table_log.rs lemma_maint_log, JoinPending's capacity guard against the
+# bucket's capacity from KBucket::apply_pending's contract (after #7's widening). Command:
+# verus --crate-type=dylib src/lib.rs --verify-module ports::kad::table_log --triggers-mode selective
+# (unrelated warnings from other ports removed)
+error: assertion failed
+   --> src/ports/kad/table_log.rs:121:20
+    |
+121 |             assert(ob.entries.dom().len() < c.replication);
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 3 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 142 warnings emitted
+

@@ -1,0 +1,74 @@
+# P-K2 fixed (branch libp2p-kad-perf, on top of libp2p-kad-fixes), 2026-10-09
+# the two loops the port rewrote without mutable iteration now use std's iterators through trusted forwards
+# (shims/std_specs.rs: BTreeIterMutK / btree_iter_mut, HashIterMutK / hash_iter_mut): ClosestPeersIter::next and
+# QueryPool::poll; the forwards btree_keys_ghost and btree_next_mut are gone
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list) and the spec modules
+verification results:: 759 verified, 0 errors; automatically chosen triggers: none
+## callgrind, PERF_ONLY=queries PERF_QUERIES=2000, before the pool's loop changed (next already changed)
+upstream: 2,669,849,361 instructions; ClosestPeersIter::next 649M; QueryPool::poll 372M
+port:     3,270,236,810 instructions; ClosestPeersIter::next 680M; QueryPool::poll 403M + HashMap::get_mut 439M
+          + the key snapshot (Vec::from_iter over the map's keys) 215M  -> what the second change removes
+## upstream kad suite on the fork of the perf branch: 90 passed; 4 passed (the 17 regression tests included)
+## first-cut witnesses: the same lines as on the fixes branch; lifecycle differential:
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as on the fixes branch: the walks visit the same entries in the same order)
+
+## perf/run.sh, upstream / fixes branch / perf branch alternating, two rounds (load average ~28)
+== round 1 upstream
+PERF add_addresses_5000: median_ms=7.640 min_ms=6.827 max_ms=12.379
+PERF queries_2000_and_poll: median_ms=756.190 min_ms=742.271 max_ms=776.865
+PERF queries_2000_and_poll_disjoint: median_ms=1701.929 min_ms=1682.254 max_ms=1718.907
+PERF store_ops: median_ms=202.152 min_ms=190.064 max_ms=202.805
+PERF network_lookups_30nodes_60: median_ms=1694.110 min_ms=1649.688 max_ms=1706.936
+PERF network_lookups_30nodes_60_disjoint: median_ms=10815.710 min_ms=10760.683 max_ms=10903.041
+== round 1 fixes
+PERF add_addresses_5000: median_ms=7.634 min_ms=6.856 max_ms=11.719
+PERF queries_2000_and_poll: median_ms=1106.732 min_ms=1100.123 max_ms=1137.728
+PERF queries_2000_and_poll_disjoint: median_ms=2209.812 min_ms=2199.337 max_ms=2236.134
+PERF store_ops: median_ms=198.029 min_ms=176.838 max_ms=199.694
+PERF network_lookups_30nodes_60: median_ms=1918.802 min_ms=1848.884 max_ms=2042.327
+PERF network_lookups_30nodes_60_disjoint: median_ms=1930.531 min_ms=1922.507 max_ms=1965.988
+== round 1 perf
+PERF add_addresses_5000: median_ms=6.797 min_ms=6.786 max_ms=7.936
+PERF queries_2000_and_poll: median_ms=768.733 min_ms=746.649 max_ms=806.276
+PERF queries_2000_and_poll_disjoint: median_ms=1715.136 min_ms=1698.804 max_ms=1721.710
+PERF store_ops: median_ms=203.957 min_ms=188.302 max_ms=204.962
+PERF network_lookups_30nodes_60: median_ms=1791.582 min_ms=1713.257 max_ms=1807.835
+PERF network_lookups_30nodes_60_disjoint: median_ms=1895.313 min_ms=1796.776 max_ms=1941.936
+== round 2 upstream
+PERF add_addresses_5000: median_ms=7.422 min_ms=6.648 max_ms=12.278
+PERF queries_2000_and_poll: median_ms=772.313 min_ms=762.310 max_ms=794.511
+PERF queries_2000_and_poll_disjoint: median_ms=1725.427 min_ms=1696.678 max_ms=1737.767
+PERF store_ops: median_ms=198.734 min_ms=185.284 max_ms=199.612
+PERF network_lookups_30nodes_60: median_ms=1651.797 min_ms=1622.025 max_ms=1736.337
+PERF network_lookups_30nodes_60_disjoint: median_ms=10786.292 min_ms=1732.858 max_ms=20796.584
+== round 2 fixes
+PERF add_addresses_5000: median_ms=7.169 min_ms=6.766 max_ms=12.662
+PERF queries_2000_and_poll: median_ms=1109.851 min_ms=1102.136 max_ms=1171.074
+PERF queries_2000_and_poll_disjoint: median_ms=2193.585 min_ms=2182.963 max_ms=2204.538
+PERF store_ops: median_ms=196.913 min_ms=173.560 max_ms=198.555
+PERF network_lookups_30nodes_60: median_ms=1712.749 min_ms=1676.679 max_ms=1818.878
+PERF network_lookups_30nodes_60_disjoint: median_ms=1946.360 min_ms=1792.728 max_ms=1959.695
+== round 2 perf
+PERF add_addresses_5000: median_ms=7.461 min_ms=6.593 max_ms=10.408
+PERF queries_2000_and_poll: median_ms=786.171 min_ms=774.366 max_ms=811.374
+PERF queries_2000_and_poll_disjoint: median_ms=1722.379 min_ms=1712.989 max_ms=1733.074
+PERF store_ops: median_ms=184.999 min_ms=166.870 max_ms=185.786
+PERF network_lookups_30nodes_60: median_ms=1713.094 min_ms=1711.549 max_ms=1753.284
+PERF network_lookups_30nodes_60_disjoint: median_ms=1793.226 min_ms=1785.205 max_ms=1836.395
+
+## reading
+- queries_2000_and_poll: upstream 756 / 772 ms, fixes 1107 / 1110 ms, perf 769 / 786 ms (+2%, noise)
+- queries_2000_and_poll_disjoint: upstream 1702 / 1725 ms, fixes 2210 / 2194 ms, perf 1715 / 1722 ms
+- the other workloads are within noise of upstream; disjoint network lookups stay at about 1.8-1.9 s (upstream
+  10.8 s: KAD-10's stalls)
+- step by step: changing ClosestPeersIter::next alone gave 1060 ms on the query workload (from about 1125 ms); the
+  pool's loop is the rest
+
+## the repository gate (format test lint rolling drift, rolling Verus 1004): at its baseline (the two known rolling
+## errors, membership_induction.rs:230 and libp2p_kad/disjoint.rs:685; no automatically chosen trigger in ports/kad)

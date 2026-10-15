@@ -28,6 +28,10 @@ pub trait SegProtocol: Sized {
     spec fn step(pre: Self::State, post: Self::State, action: Self::Action) -> bool;
     /// The states the protocol admits (an invariant every step keeps).
     spec fn wf(s: Self::State) -> bool;
+    /// [A15] Whether a write may be made at this state: the local condition of one
+    /// effect (the framework's `enabled`). A protocol whose local conditions are
+    /// about the segment as a whole (the step relation) answers `true`.
+    spec fn enabled(s: Self::State, w: Self::Write) -> bool;
 
     proof fn lemma_step_preserves_wf(pre: Self::State, post: Self::State, action: Self::Action)
         requires Self::wf(pre), Self::step(pre, post, action),
@@ -90,6 +94,64 @@ pub proof fn close<Q: SegProtocol>(initial: Q::State, log: Seq<Segment<Q>>, writ
         replay::<Q>(initial, log.push(Segment { writes, action })) == apply_writes::<Q>(replay::<Q>(initial, log), writes),
 {
     assert(log.push(Segment::<Q> { writes, action }).drop_last() =~= log);
+}
+
+// ---------------------------------------------------------------
+// [A15] Valid: every write enabled at the state it is made in
+// ---------------------------------------------------------------
+
+/// Each write of the sequence is enabled at the state the writes before it reach.
+pub open spec fn writes_enabled<Q: SegProtocol>(s: Q::State, writes: Seq<Q::Write>) -> bool
+    decreases writes.len(),
+{
+    writes.len() == 0
+        || (writes_enabled::<Q>(s, writes.drop_last()) && Q::enabled(apply_writes::<Q>(s, writes.drop_last()), writes.last()))
+}
+
+/// The framework's `Valid`: every write of every segment was enabled when made.
+pub open spec fn valid<Q: SegProtocol>(initial: Q::State, log: Seq<Segment<Q>>) -> bool
+    decreases log.len(),
+{
+    log.len() == 0
+        || (valid::<Q>(initial, log.drop_last()) && writes_enabled::<Q>(replay::<Q>(initial, log.drop_last()), log.last().writes))
+}
+
+pub proof fn lemma_writes_enabled_push<Q: SegProtocol>(s: Q::State, writes: Seq<Q::Write>, write: Q::Write)
+    requires writes_enabled::<Q>(s, writes), Q::enabled(apply_writes::<Q>(s, writes), write),
+    ensures writes_enabled::<Q>(s, writes.push(write)),
+{
+    assert(writes.push(write).drop_last() =~= writes);
+}
+
+/// Closing a segment keeps `Valid` when its writes were enabled: the `Valid` half of a close,
+/// beside `close` (the `Segment` half).
+pub proof fn lemma_valid_push<Q: SegProtocol>(initial: Q::State, log: Seq<Segment<Q>>, writes: Seq<Q::Write>, action: Q::Action)
+    requires valid::<Q>(initial, log), writes_enabled::<Q>(replay::<Q>(initial, log), writes),
+    ensures valid::<Q>(initial, log.push(Segment { writes, action })),
+{
+    assert(log.push(Segment::<Q> { writes, action }).drop_last() =~= log);
+}
+
+/// A protocol with no local conditions (`enabled` always true) has every log valid.
+pub proof fn lemma_valid_of_true<Q: SegProtocol>(initial: Q::State, log: Seq<Segment<Q>>)
+    requires forall|s: Q::State, w: Q::Write| #[trigger] Q::enabled(s, w),
+    ensures valid::<Q>(initial, log),
+    decreases log.len(),
+{
+    if log.len() > 0 {
+        lemma_valid_of_true::<Q>(initial, log.drop_last());
+        lemma_writes_enabled_of_true::<Q>(replay::<Q>(initial, log.drop_last()), log.last().writes);
+    }
+}
+
+proof fn lemma_writes_enabled_of_true<Q: SegProtocol>(s: Q::State, writes: Seq<Q::Write>)
+    requires forall|s2: Q::State, w: Q::Write| #[trigger] Q::enabled(s2, w),
+    ensures writes_enabled::<Q>(s, writes),
+    decreases writes.len(),
+{
+    if writes.len() > 0 {
+        lemma_writes_enabled_of_true::<Q>(s, writes.drop_last());
+    }
 }
 
 /// The behavior a log describes: the state after every prefix.

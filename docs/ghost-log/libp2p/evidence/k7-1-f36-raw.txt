@@ -1,0 +1,17 @@
+# K7-1, failure-log #36 (KAD-02): lemma_response with bootstrap queries in the gate, before the gate KG37
+# verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour --verify-function lemma_response --triggers-mode selective
+# (pinned Verus 0.2026.08.02.b677dd5; 2026-10-08; the step-0 assertion replaced by `assert(mq.active)`)
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:6922:20
+     |
+6922 |             assert(s2 == seq);
+     |                    ^^^^^^^^^ assertion failed
+note: recommendation not met
+    --> src/ports/kad/behaviour.rs:6902:22
+     |
+6902 |             let mq = meta[m];
+     |                      ^^^^^^^
+     |
+--
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 157 warnings emitted
