@@ -119,6 +119,13 @@ pub open spec fn fully_closed(log: Seq<Entry>) -> bool {
     cfully_closed::<KadNodeP>(log)
 }
 
+/// The log only grows: `post` extends `pre`. Stated element-wise so that two growths chain without a
+/// lemma (the port's entry points prove it from the segments they log, one after another).
+pub open spec fn log_grows(pre: Seq<Entry>, post: Seq<Entry>) -> bool {
+    &&& pre.len() <= post.len()
+    &&& forall|i: int| 0 <= i < pre.len() ==> post[i] == #[trigger] pre[i]
+}
+
 // ---------------------------------------------------------------------------------------------------
 // The lemmas the instrumentation calls
 // ---------------------------------------------------------------------------------------------------
@@ -263,6 +270,62 @@ pub proof fn lemma_full_seg(c: Config, id: PeerId, log: Seq<Entry>, now: nat, re
     assert(KadNodeP::action_holds(label, seg_state_from::<KadNodeP>(s0, l3), replay_from::<KadNodeP>(s0, l3), c, seg_sends::<KadNodeP>(l3)));
     lemma_dsts_ok(l3, label);
     lemma_group_close_from::<KadNodeP>(s0, l3, label, c);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Growth: a segment extends the log it is appended to (structural, no premise)
+// ---------------------------------------------------------------------------------------------------
+
+proof fn lemma_push_sets_grows(log: Seq<Entry>, fs: Seq<Field>)
+    ensures log_grows(log, push_sets(log, fs)),
+    decreases fs.len(),
+{
+    if fs.len() > 0 { lemma_push_sets_grows(log, fs.drop_last()); }
+}
+
+proof fn lemma_push_sends_grows(log: Seq<Entry>, ps: Seq<Packet>)
+    ensures log_grows(log, push_sends(log, ps)),
+    decreases ps.len(),
+{
+    if ps.len() > 0 { lemma_push_sends_grows(log, ps.drop_last()); }
+}
+
+/// A local segment extends the log.
+pub broadcast proof fn lemma_local_seg_grows(log: Seq<Entry>, now: nat, fs: Seq<Field>, step: Step)
+    ensures log_grows(log, #[trigger] local_seg(log, now, fs, step)),
+{
+    let l1 = log.push(Entry::Tick);
+    let l2 = push_sets(l1, fs);
+    let l3 = l2.push(Entry::Close(KadLabel { step, now, recv: None }));
+    lemma_push_sets_grows(l1, fs);
+    assert(log_grows(log, l1));
+    assert(log_grows(l1, l2));
+    assert(log_grows(l2, l3));
+    assert forall|i: int| 0 <= i < log.len() implies l3[i] == #[trigger] log[i] by {
+        assert(l1[i] == log[i]);
+        assert(l2[i] == l1[i]);
+    }
+}
+
+/// A general segment extends the log.
+pub broadcast proof fn lemma_full_seg_grows(log: Seq<Entry>, now: nat, recv: Option<Packet>, fs: Seq<Field>, ps: Seq<Packet>, step: Step)
+    ensures log_grows(log, #[trigger] full_seg(log, now, recv, fs, ps, step)),
+{
+    let l1 = log.push(Entry::Tick);
+    let l2 = push_sets(l1, fs);
+    let l3 = push_sends(l2, ps);
+    let l4 = l3.push(Entry::Close(KadLabel { step, now, recv }));
+    lemma_push_sets_grows(l1, fs);
+    lemma_push_sends_grows(l2, ps);
+    assert(log_grows(log, l1));
+    assert(log_grows(l1, l2));
+    assert(log_grows(l2, l3));
+    assert(log_grows(l3, l4));
+    assert forall|i: int| 0 <= i < log.len() implies l4[i] == #[trigger] log[i] by {
+        assert(l1[i] == log[i]);
+        assert(l2[i] == l1[i]);
+        assert(l3[i] == l2[i]);
+    }
 }
 
 } // verus!

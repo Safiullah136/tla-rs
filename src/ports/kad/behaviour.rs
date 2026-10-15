@@ -146,6 +146,7 @@ pub struct Behaviour<TStore> {
 }
 
 broadcast use { // [port, K3]
+    crate::protocol::Kademlia::ghost_log::lemma_local_seg_grows, crate::protocol::Kademlia::ghost_log::lemma_full_seg_grows, // [H] a segment extends the log
     crate::ports::kad::view::axiom_ticks_nonneg, crate::ports::kad::shims::web_time::axiom_instant_add,
     crate::ports::kad::view::axiom_views_injective, vstd::std_specs::iter::axiom_from_iterator_ensures,
     crate::ports::kad::view::axiom_key_of_kb, crate::ports::kad::kbucket::axiom_into_kb_key,
@@ -1412,7 +1413,7 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
             gl::replay(id, l1).provided.contains_key(crate::ports::kad::view::key_view(key)), _ => true },
     ensures ({
         let s1 = gl::replay(id, l1);
-        &&& gl::log_inv(c, id, r.0) && gl::fully_closed(r.0)
+        &&& gl::log_inv(c, id, r.0) && gl::fully_closed(r.0) && gl::log_grows(l1, r.0)
         &&& gl::replay(id, r.0) == (snode::Node {
                 queries: if qv.looks_up() { s1.queries.insert(m, sent_view(s1.queries[m], peer_rank(peer), k)) }
                     else { s1.queries },
@@ -1668,7 +1669,7 @@ proof fn lemma_job_expires(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry
         forall|i: int| 0 <= i < rm.len() ==> crate::ports::kad::jobs::removed_expired(
             crate::ports::kad::jobs::remove_recs(st, #[trigger] rm.take(i)), rm[i], tnow),
     ensures
-        gl::log_inv(c, id, l), gl::fully_closed(l),
+        gl::log_inv(c, id, l), gl::fully_closed(l), gl::log_grows(log, l),
         gl::replay(id, l) == (snode::Node { store: store_view(crate::ports::kad::jobs::remove_recs(st, rm), g), ..gl::replay(id, log) }),
     decreases rm.len(),
 {
@@ -2577,7 +2578,7 @@ pub(crate) proof fn lemma_entry_log(c: spec::Config, id: spec::PeerId, log: Seq<
         forall|j: int| 0 <= j < 256 && j != i ==> #[trigger] t1.bucket_view(j) == t0.bucket_view(j),
     ensures ({
         let l = entry_log(id, log, i, mid, g, op, fin, man, now, step);
-        &&& gl::log_inv(c, id, l)
+        &&& gl::log_inv(c, id, l) && gl::log_grows(log, l)
         &&& gl::fully_closed(l)
         &&& gl::replay(id, l) == (snode::Node { table: table_of(gl::replay(id, l).table.dom(), t1), manual: man,
                 ..gl::replay(id, log) })
@@ -2643,7 +2644,7 @@ pub(crate) proof fn lemma_walk_log(c: spec::Config, id: spec::PeerId, log: Seq<g
         forall|j: int| 0 <= j < 256 ==> #[trigger] crate::ports::kad::table_log::maint(t0.bucket_view(j), t1.bucket_view(j), gs[j],
             c.bucket_size),
     ensures
-        gl::log_inv(c, id, walk_log(id, log, t1, gs)), gl::fully_closed(walk_log(id, log, t1, gs)),
+        gl::log_inv(c, id, walk_log(id, log, t1, gs)), gl::fully_closed(walk_log(id, log, t1, gs)), gl::log_grows(log, walk_log(id, log, t1, gs)),
         gl::replay(id, walk_log(id, log, t1, gs))
             == (snode::Node { table: table_of(closest_touched(id, log, t1), t1), ..gl::replay(id, log) }),
         touched_ok(closest_touched(id, log, t1), t1),
@@ -2698,7 +2699,7 @@ pub(crate) proof fn lemma_closest_log(c: spec::Config, id: spec::PeerId, log: Se
         t1.num_buckets() == t0.num_buckets(),
         forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(t0.bucket_at(j), t1.bucket_at(j)),
     ensures
-        gl::log_inv(c, id, closest_log(id, log, t1)), gl::fully_closed(closest_log(id, log, t1)),
+        gl::log_inv(c, id, closest_log(id, log, t1)), gl::fully_closed(closest_log(id, log, t1)), gl::log_grows(log, closest_log(id, log, t1)),
         gl::replay(id, closest_log(id, log, t1))
             == (snode::Node { table: table_of(closest_touched(id, log, t1), t1), ..gl::replay(id, log) }),
         touched_ok(closest_touched(id, log, t1), t1),
@@ -3357,7 +3358,7 @@ where
     fn catch_up(&mut self)
         requires old(self).inv(),
         ensures
-            self.inv(), self.gtab@ == self.kbuckets,
+            self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
             *self == (Behaviour { glog: self.glog, gtab: self.gtab, ..*old(self) }),
             self.gpending() == old(self).gpending(),
             self.gissued() == old(self).gissued(),
@@ -3399,6 +3400,7 @@ where
         Ghost(v0): Ghost<snode::Node>, Ghost(i): Ghost<nat>, Ghost(mid): Ghost<spec::Bucket>, Ghost(g): Ghost<nat>,
         Ghost(op): Ghost<spec::Bucket>, Ghost(man): Ghost<Set<spec::PeerId>>, Ghost(step): Ghost<snode::Step>)
         requires
+            old(self).log_of() == log0, // [H] the log the segments extend is the one at entry
             // the invariant when the lookup started, caught up
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
@@ -3436,7 +3438,7 @@ where
             old(self).kbuckets.bucket_view(i as int) == op
                 || old(self).kbuckets.bucket_view(i as int) == (spec::Bucket { pending: None, ..op }),
         ensures
-            self.inv(), self.gtab@ == self.kbuckets,
+            self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
             *self == (Behaviour { glog: self.glog, gtab: self.gtab, ..*old(self) }),
             self.gpending() == old(self).gpending(),
             self.gissued() == old(self).gissued(),
@@ -3465,6 +3467,7 @@ where
     fn log_maint(&mut self, Ghost(log0): Ghost<Seq<gl::Entry>>, Ghost(t0): Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>,
         Ghost(v0): Ghost<snode::Node>)
         requires
+            old(self).log_of() == log0, // [H] the log the segments extend is the one at entry
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
             table_inv(t0, old(self).gtouched(), old(self).gid(), old(self).gcfg@),
@@ -3484,7 +3487,7 @@ where
             old(self).kbuckets.num_buckets() == t0.num_buckets(),
             forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(t0.bucket_at(j), old(self).kbuckets.bucket_at(j)),
         ensures
-            self.inv(), self.gtab@ == self.kbuckets,
+            self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
             *self == (Behaviour { glog: self.glog, gtab: self.gtab, ..*old(self) }),
             self.gpending() == old(self).gpending(),
             self.gissued() == old(self).gissued(),
@@ -3515,6 +3518,7 @@ where
         Ghost(v1): Ghost<snode::Node>, Ghost(p0): Ghost<QueryPool>, Ghost(r): Ghost<QueryId>, Ghost(kind): Ghost<spec::QueryKind>,
         Ghost(required): Ghost<nat>, Ghost(seeds): Ghost<Seq<spec::PeerId>>)
         requires
+            old(self).log_of() == log1, // [H] the log the segments extend is the one at entry
             // the invariant when the query started (caught up)
             gl::log_inv(old(self).gcfg@, old(self).gid(), log1), gl::fully_closed(log1),
             gl::replay(old(self).gid(), log1) == v1, old(self).gtab@ == t0,
@@ -3572,7 +3576,7 @@ where
             seeds.no_duplicates(),
             forall|i: int| 0 <= i < seeds.len() ==> old(self).kbuckets.holds(#[trigger] seeds[i]),
         ensures
-            self.inv(), self.gtab@ == self.kbuckets,
+            self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
             *self == (Behaviour { glog: self.glog, gtab: self.gtab, gqueries: self.gqueries, ..*old(self) }),
             // the new query, as the spec reads it; the rest of the node as when the query started
             self.node_view().queries.contains_key(r.idx()), self.node_view().queries[r.idx()].kind == kind,
@@ -3656,6 +3660,7 @@ where
         Ghost(v1): Ghost<snode::Node>, Ghost(p0): Ghost<QueryPool>, Ghost(r): Ghost<QueryId>, Ghost(key): Ghost<spec::Key>,
         Ghost(seeds): Ghost<Seq<spec::PeerId>>)
         requires
+            old(self).log_of() == log1, // [H] the log the segments extend is the one at entry
             // the invariant when the phase ended (caught up), the query out of the pool
             gl::log_inv(old(self).gcfg@, old(self).gid(), log1), gl::fully_closed(log1),
             gl::replay(old(self).gid(), log1) == v1, old(self).gtab@ == t0,
@@ -3698,7 +3703,7 @@ where
             seeds.no_duplicates(),
             forall|i: int| 0 <= i < seeds.len() ==> old(self).kbuckets.holds(#[trigger] seeds[i]),
         ensures
-            self.inv(), self.gtab@ == self.kbuckets,
+            self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
             *self == (Behaviour { glog: self.glog, gtab: self.gtab, gqueries: self.gqueries, ..*old(self) }),
     {
         let ghost id = self.gid();
@@ -3775,7 +3780,7 @@ where
             forall|id: QueryId| #[trigger] b0.queries.pool().contains_key(id)
                 ==> crate::ports::kad::query::advanced(b0.queries.pool()[id], old(self).queries.pool()[id]),
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
@@ -3792,11 +3797,9 @@ where
                 lemma_shrinks_advanced(b0.queries.pool()[q], self.queries.pool()[q]);
             }
             lemma_waits(b0.queries, self.queries, self.gpending(), self.gpending()); // [port, K3-4b]
-            crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
+            let l = crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@); // [H] the concrete extension
+            self.glog@ = l;
         }
-        let ghost l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
-            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log0) });
-        self.glog = Ghost(l);
     }
 
     /// [port, K3, I] Logs what `QueryPool::poll` did when it removed query `q` (`Finished`, `Timeout`) since the state
@@ -3816,7 +3819,7 @@ where
             crate::ports::kad::query::stepped(b0.queries.pool()[q.spec_id()], q),
             q.spec_finished() || crate::ports::kad::query::advanced(b0.queries.pool()[q.spec_id()], q),
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
             self.gqueries@.contains_key(q.spec_id().idx()), self.queries.at(q.spec_id().idx()) is None,
             pq_ok(q, self.gqueries@[q.spec_id().idx()]),
@@ -3851,11 +3854,9 @@ where
             lemma_waits(b0.queries, self.queries, self.gpending(), self.gpending()); // [port, K3-4b]
             lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
             assert(b0.queries.pool().contains_key(q.spec_id()));
-            crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
+            let l = crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@); // [H] the concrete extension
+            self.glog@ = l;
         }
-        let ghost l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
-            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log0) });
-        self.glog = Ghost(l);
         self.gqueries = Ghost(meta2);
     }
 
@@ -3887,7 +3888,7 @@ where
             request_of(qv.spec_info(), qid, ev),
             old(self).queries.pool()[qid].emitted() == qv.emitted(), // [port, K3-5]
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
@@ -3928,7 +3929,7 @@ where
             let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
             let s1 = gl::replay(b0.gid(), l1);
             &&& query_inv(p1, b0.gqueries@, b0.gcfg@) && announce_ok(p1, b0.local_peer_id)
-            &&& gl::log_inv(b0.gcfg@, b0.gid(), l1) && gl::fully_closed(l1)
+            &&& gl::log_inv(b0.gcfg@, b0.gid(), l1) && gl::fully_closed(l1) && gl::log_grows(b0.glog@, l1)
             &&& s1 == (snode::Node { queries: q2, ..b0.node_view() })
             &&& s1.id == b0.gid() && b0.gid() == peer_rank(b0.local_peer_id)
             &&& b0.gcfg@.granularity == crate::ports::kad::view::ticks_per_sec()
@@ -3958,12 +3959,11 @@ where
         let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
         lemma_pool_contacted(b0.queries, p1, qid, qv, peer, meta, c);
         lemma_announce_frame(b0.queries, p1, b0.local_peer_id);
-        crate::ports::kad::query_log::lemma_timeouts(c, id, b0.glog@, q2, b0.gnow@);
+        let lt = crate::ports::kad::query_log::lemma_timeouts(c, id, b0.glog@, q2, b0.gnow@); // [H] the concrete extension
         lemma_query_cfg(b0.queries, meta, c);
         b0.queries.lemma_wf_ids();
         reveal(announce_ok);
-        choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
-            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, b0.glog@) })
+        lt
     }
 
     #[verifier::spinoff_prover] // [port, K3] a separate solver
@@ -3989,7 +3989,7 @@ where
             request_of(qv.spec_info(), qid, ev),
         ensures
             query_inv(p1, b0.gqueries@, b0.gcfg@), announce_ok(p1, b0.local_peer_id),
-            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
+            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@, r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { queries: queries_view(p1, b0.gqueries@), pending: r.1, issued: r.2,
                 next_seq: r.3, ..b0.node_view() }),
             sent_one(b0.node_view().pending, b0.node_view().issued, b0.node_view().next_seq, r.1, r.2, peer_rank(peer),
@@ -4018,7 +4018,7 @@ where
             old(self).inv(), old(self).queries.at(m) is None,
             old(self).gqueries@.contains_key(m), old(self).gqueries@[m].active,
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             self.gqueries@ == old(self).gqueries@.insert(m, if finish { spec::Query { active: false, ..old(self).gqueries@[m] } }
                 else { spec::Query { step: old(self).gqueries@[m].step + 1, ..old(self).gqueries@[m] } }),
             *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
@@ -4057,7 +4057,7 @@ where
             // their results (`ReportPaths`)
             crate::protocol::Kademlia::lookup::result_ok(old(self).gqueries@[m], ps),
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
@@ -4097,7 +4097,7 @@ where
             old(self).gqueries@.contains_key(m), old(self).gqueries@[m].active, old(self).gqueries@[m].kind is Put,
             success == (old(self).gqueries@[m].acks.len() >= old(self).gqueries@[m].required),
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
@@ -4136,7 +4136,7 @@ where
             b0.store.providers_view().contains_key((kv, pr)),
             crate::ports::kad::record::expired_at(b0.store.providers_view()[(kv, pr)].expires, ti),
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, gnow: self.gnow, ..*old(self) }),
     {
         let ghost id = b0.gid();
@@ -4181,7 +4181,7 @@ where
     /// a [`Event::RoutingUpdated`] event is emitted.
     pub fn add_address(&mut self, peer: &PeerId, address: Multiaddr) -> RoutingUpdate
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // ensuring address is a fully-qualified /p2p multiaddr
         let Ok(address) = address.with_p2p(*peer) else {
@@ -4328,7 +4328,7 @@ where
         address: &Multiaddr,
     ) -> Option<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>>
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let address = &address.to_owned().with_p2p(*peer).ok()?;
         let key = kbucket::Key::from(*peer);
@@ -4393,7 +4393,7 @@ where
         peer: &PeerId,
     ) -> Option<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>>
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let key = kbucket::Key::from(*peer);
         self.catch_up(); // [port, K3, I]
@@ -4464,7 +4464,7 @@ where
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // [port, K3, T9-call] `K_VALUE` -> the forward `k_value()` (the constant is outside `verus!`)
         self.get_closest_peers_inner(key, crate::ports::kad::query::k_value())
@@ -4480,7 +4480,7 @@ where
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // The inner code never expect higher than K_VALUE results to be returned.
         // And removing such cap will be tricky,
@@ -4496,7 +4496,7 @@ where
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
         requires old(self).inv(), num_results.get() <= 20, // [port, K3] contract: at most `K_VALUE` results (the callers cap)
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         self.catch_up(); // [port, K3, I]
         // [port, K3, T9-call, KG23] the two conversions of the application's key, through forwards that state them
@@ -4578,7 +4578,7 @@ where
     /// [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetRecord`].
     pub fn get_record(&mut self, key: record::Key) -> (r: QueryId)
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         self.catch_up(); // [port, K3, I]
         let ghost kv = crate::ports::kad::view::key_view(key);
@@ -4706,7 +4706,7 @@ where
         quorum: Quorum,
     ) -> (r: Result<QueryId, store::Error>)
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         self.catch_up(); // [port, K3, I]
         let ghost log0 = self.glog@;
@@ -4809,7 +4809,7 @@ where
         I: ExactSizeIterator<Item = PeerId>,
         requires // [port, K3] contract
             old(self).inv(),
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         self.catch_up(); // [port, K3, I]
         // [fix, KAD-03] The quorum counts distinct destinations, as the query contacts each peer once: repeated peers
@@ -4911,7 +4911,7 @@ where
     /// record to eventually expire throughout the DHT.
     pub fn remove_record(&mut self, key: &record::Key)
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let ghost log0 = self.glog@; // [port, K3, I]
         let ghost v0 = self.node_view();
@@ -4973,7 +4973,7 @@ where
     #[verifier::spinoff_prover] // [port, K7-1] a separate solver
     pub fn bootstrap(&mut self) -> (r: Result<QueryId, NoKnownPeers>)
         requires old(self).inv(), // [port, K7-1] contract (coupling.md §15 B2)
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         self.catch_up(); // [port, K7-1, I]
         let local_key = *self.kbuckets.local_key();
@@ -5053,7 +5053,7 @@ where
     #[verifier::spinoff_prover] // [port, K3] a separate solver: the proof is near the limit in the module's shared one
     pub fn start_providing(&mut self, key: record::Key) -> (res: Result<QueryId, store::Error>)
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         self.catch_up(); // [port, K3, I]
         let ghost log0 = self.glog@;
@@ -5169,7 +5169,7 @@ where
     pub fn stop_providing(&mut self, key: &record::Key)
         requires // [port, K3] contract
             old(self).inv(),
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let ghost log0 = self.glog@; // [port, K3, I]
         let ghost v0 = self.node_view();
@@ -5209,7 +5209,7 @@ where
     /// reported via [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetProviders`].
     pub fn get_providers(&mut self, key: record::Key) -> (r: QueryId)
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         self.catch_up(); // [port, K3, I]
         let ghost kv = crate::ports::kad::view::key_view(key);
@@ -5227,7 +5227,7 @@ where
         }
         while i < ps.len()
             invariant
-                self.inv(), 0 <= i <= ps.len(), kv == crate::ports::kad::view::key_view(key),
+                self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= i <= ps.len(), kv == crate::ports::kad::view::key_view(key),
                 vstd::std_specs::hash::obeys_key_model::<PeerId>(),
                 vstd::std_specs::hash::builds_valid_hashers::<std::hash::RandomState>(),
                 self.gtab@ == self.kbuckets,
@@ -5622,7 +5622,7 @@ where
     fn provider_peers(&mut self, key: &record::Key, source: &PeerId) -> (r: Vec<KadPeer>)
         requires old(self).inv(), // [port, K3-5] contract
         ensures
-            self.inv(), self.gtab@ == self.kbuckets,
+            self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
             self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
             // each provider returned is one of the node's for the key, live at one reading (the earliest of the readings
             // its entries were checked at)
@@ -5637,7 +5637,7 @@ where
         let mut i: usize = 0;
         while out.len() < n && i < ps.len()
             invariant
-                self.inv(), self.gtab@ == self.kbuckets, 0 <= i <= ps.len(), kv == crate::ports::kad::view::key_view(*key),
+                self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()), 0 <= i <= ps.len(), kv == crate::ports::kad::view::key_view(*key),
                 self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
                 ps@.map_values(|p: ProviderRecord| peer_rank(p.provider)).no_duplicates(),
                 forall|j: int| i <= j < ps@.len() ==> self.store.providers_view().contains_key((kv, peer_rank((#[trigger] ps@[j]).provider)))
@@ -5737,7 +5737,7 @@ where
     /// (`log_lookup`, no change to the entry); the addresses of a present or pending entry.
     fn table_addrs_k3(&mut self, key: &kbucket::Key<PeerId>) -> (r: Option<Vec<Multiaddr>>)
         requires old(self).inv(), old(self).gtab@ == old(self).kbuckets,
-        ensures self.inv(), self.gtab@ == self.kbuckets, self.store == old(self).store,
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gtab@ == self.kbuckets, self.store == old(self).store, // [H] the log only grows
             self.node_view().providers == old(self).node_view().providers,
             self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
     {
@@ -5779,7 +5779,7 @@ where
             // the protocol, which a server-mode peer does
             // [K3-5] the peer's address is known only on a connection the node dialed (`ProtocolConfirmed`)
             new_status == NodeStatus::Connected && address is Some ==> old(self).gcfg@.servers.contains(peer_rank(peer)),
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let key = kbucket::Key::from(peer);
         self.catch_up(); // [port, K3, I]
@@ -6014,7 +6014,7 @@ where
             pq_ok(qv, old(self).gqueries@[query_id.idx()]), qv.spec_num_results() == old(self).gcfg@.replication,
             boot_room(old(self).queries, old(self).bootstrap_status),
             announced(qv.spec_info(), old(self).local_peer_id),
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let mut step = step;
         let ghost m = query_id.idx(); // [port, K7-1, I]
@@ -6106,7 +6106,7 @@ where
             boot_room(old(self).queries, old(self).bootstrap_status),
             kbucket::honest_key(target),
             info matches QueryInfo::Bootstrap { peer, remaining: Some(_), step } && peer == target.spec_preimage() && !step.last,
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let ghost m = query_id.idx();
         let ghost outs0 = self.goutputs();
@@ -6196,7 +6196,7 @@ where
             q.looks_up() && !(q.spec_info() is GetClosestPeers) ==> q.spec_num_results() == old(self).gcfg@.replication,
             q.spec_info() is Bootstrap ==> boot_room(old(self).queries, old(self).bootstrap_status), // [port, K7-1]
             announced(q.spec_info(), old(self).local_peer_id),
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let query_id = q.id();
         let ghost m = query_id.idx(); // [port, K3, I]
@@ -6474,7 +6474,7 @@ where
             !snode::reported(old(self).node_view(), query_id.idx()),
             !step.last,
             boot_room(old(self).queries, old(self).bootstrap_status),
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let mut remaining = remaining;
         let mut step = step;
@@ -6533,7 +6533,7 @@ where
             old(self).gqueries@[m].kind is Put ==> old(self).gqueries@[m].active
                 && old(self).gqueries@[m].acks.len() < old(self).gqueries@[m].required,
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
@@ -6584,7 +6584,7 @@ where
             query.spec_info() is Bootstrap ==> boot_room(old(self).queries, old(self).bootstrap_status), // [port, K7-1]
             announced(query.spec_info(), old(self).local_peer_id),
             query.looks_up() && !(query.spec_info() is GetClosestPeers) ==> query.spec_num_results() == old(self).gcfg@.replication,
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let query_id = query.id();
         let ghost qv0 = query; // [port, K7-1, I]
@@ -6725,7 +6725,7 @@ where
     fn run_jobs_k3(&mut self, cx: &mut Context<'_>, now: Instant)
         requires old(self).inv(), crate::ports::kad::shims::web_time::clock_reading(now), // [port, K3-7] contract
             old(self).gnow@ == crate::ports::kad::view::time_of(now),
-        ensures self.inv(), self.gnow == old(self).gnow,
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gnow == old(self).gnow, // [H] the log only grows
     {
         // Calculate the available capacity for queries triggered by background jobs.
         let mut jobs_query_capacity = JOBS_MAX_QUERIES.saturating_sub(self.queries.size());
@@ -6736,7 +6736,7 @@ where
             for i in 0..num
                 invariant_except_break num <= jobs_query_capacity, // [port, K3-7]
                 invariant // [port, K3-7]
-                    self.inv(), self.add_provider_job is None, job.wf(), job.own_snapshot(self.store.owner_rank()),
+                    self.inv(), self.add_provider_job is None, gl::log_grows(old(self).log_of(), self.log_of()), job.wf(), job.own_snapshot(self.store.owner_rank()),
                     crate::ports::kad::shims::web_time::clock_reading(now), self.gnow@ == crate::ports::kad::view::time_of(now),
             {
                 let ghost b1 = *self; // [port, K3-7, I]
@@ -6759,7 +6759,7 @@ where
             let num = usize::min(JOBS_MAX_NEW_QUERIES, jobs_query_capacity);
             for _ in 0..num
                 invariant // [port, K3-7]
-                    self.inv(), self.put_record_job is None, job.wf(),
+                    self.inv(), self.put_record_job is None, gl::log_grows(old(self).log_of(), self.log_of()), job.wf(),
                     self.add_provider_job == old(self).add_provider_job || self.add_provider_job matches Some(_),
                     crate::ports::kad::shims::web_time::clock_reading(now), self.gnow@ == crate::ports::kad::view::time_of(now),
             {
@@ -6809,7 +6809,7 @@ where
             exists|rm: Seq<Record>| #[trigger] crate::ports::kad::jobs::job_removed(b0.store.records_view(),
                 old(self).store.records_view(), rm, now),
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
     {
         let ghost rm = choose|rm: Seq<Record>| #[trigger] crate::ports::kad::jobs::job_removed(b0.store.records_view(),
@@ -6830,7 +6830,7 @@ where
         requires old(self).inv(),
             // [port, K3-7] the node provides the key (the job's call site: [fix, KAD-04] the job checks it; KG32 before)
             old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(key), old(self).gid())),
-        ensures self.inv(), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job,
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job, // [H] the log only grows
             self.put_record_job == old(self).put_record_job,
             self.store.owner_rank() == old(self).store.owner_rank(), // [fix, KAD-04]
     {
@@ -6876,7 +6876,7 @@ where
             // KG33, KAD-04 case D)
             snode::query_record_source(old(self).node_view(),
                 crate::ports::kad::view::record_view(record, old(self).grec@[crate::ports::kad::view::key_view(record.key)])),
-        ensures self.inv(), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job,
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job, // [H] the log only grows
             self.put_record_job == old(self).put_record_job,
     {
         self.catch_up(); // [port, K3-7, I]
@@ -6954,7 +6954,7 @@ where
     #[verifier::spinoff_prover]
     fn poll_k3(&mut self, cx: &mut Context<'_>) -> (r: Poll<ToSwarm<Event, HandlerIn>>)
         requires old(self).inv(),
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let now = Instant::now();
         self.gnow = Ghost(crate::ports::kad::view::time_of(now)); // [port, K3, I] the poll's reading
@@ -6973,7 +6973,7 @@ where
         }
 
         loop
-            invariant self.inv(), crate::ports::kad::shims::web_time::clock_reading(now),
+            invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), crate::ports::kad::shims::web_time::clock_reading(now),
         {
             // Drain queued events first.
             if let Some(event) = self.queued_events.pop_front() {
@@ -6994,7 +6994,7 @@ where
 
             // Look for a finished query.
             loop
-                invariant self.inv(), crate::ports::kad::shims::web_time::clock_reading(now),
+                invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), crate::ports::kad::shims::web_time::clock_reading(now),
             {
                 self.gnow = Ghost(crate::ports::kad::view::time_of(now)); // [port, K3, I] the poll's reading
                 proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.queries.lemma_wf_ids(); }
@@ -7095,7 +7095,7 @@ where
         mut record: Record,
     )
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // [port, K3, I] the PUT_VALUE packet the handler delivered (KG2), and the wire record it carries
         let ghost log0 = self.glog@;
@@ -7284,7 +7284,7 @@ where
     /// Processes a provider record received from a peer.
     fn provider_received(&mut self, key: record::Key, provider: KadPeer)
         requires old(self).inv(), // [port, K3] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // [port, K3, I] the ADD_PROVIDER packet the handler delivered (KG2). Its source is taken to be the
         // provider it names: the caller's arm returns before calling here unless `provider.node_id == source`
@@ -7400,7 +7400,7 @@ where
             old(self).inv(),
             snode::node_step(old(self).gcfg@, t, old(self).node_view(), old(self).node_view(), Some(pkt),
                 set![snode::reply(old(self).node_view(), pkt, body, t)], step),
-        ensures self.inv(), *self == (Behaviour { glog: self.glog, ..*old(self) }),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), *self == (Behaviour { glog: self.glog, ..*old(self) }), // [H] the log only grows
     {
         let ghost v0 = self.node_view();
         let ghost ps = seq![snode::reply(v0, pkt, body, t)];
@@ -7429,7 +7429,7 @@ where
             *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
             Self::informed(b0.queries, old(self).queries, qid, src),
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
@@ -7493,7 +7493,7 @@ where
         requires b0.inv(), Self::informed(b0.queries, p1, qid, src),
         ensures
             query_inv(p1, b0.gqueries@, b0.gcfg@),
-            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
+            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@, r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, b0.gqueries@), ..b0.node_view() }),
             forall|seq: nat| #[trigger] r.1.contains_key(seq) ==> b0.node_view().pending.contains_key(seq)
                 && r.1[seq] == b0.node_view().pending[seq], // [port, K3-5]
@@ -7641,7 +7641,7 @@ where
             },
         ensures
             query_inv(p1, r.2, b0.gcfg@),
-            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
+            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@, r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), outputs: r.3, ..b0.node_view() }),
             forall|seq: nat| #[trigger] r.1.contains_key(seq) ==> b0.node_view().pending.contains_key(seq)
                 && r.1[seq] == b0.node_view().pending[seq], // [port, K3-5]
@@ -7951,7 +7951,7 @@ where
             b0.queries.pool()[qid].spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. },
         ensures
             query_inv(p1, r.2, b0.gcfg@), puts_ok(p1, r.1, b0.gissued()),
-            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
+            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@, r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), ..b0.node_view() }),
             waits_ok(p1, r.1), // [port, K3-4b]
     {
@@ -8086,7 +8086,7 @@ where
             b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, None), // [fix, KAD-01]
         ensures
             query_inv(p1, r.2, b0.gcfg@), puts_ok(p1, r.1, b0.gissued()),
-            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
+            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@, r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), outputs: r.3, ..b0.node_view() }),
             waits_ok(p1, r.1), // [port, K3-4b]
     {
@@ -8123,7 +8123,7 @@ where
             *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
             Self::put_responded(b0.queries, old(self).queries, qid, src), body is PutValueResp,
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
@@ -8167,7 +8167,7 @@ where
                 _ => rs.len() == 0,
             },
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
@@ -8219,7 +8219,7 @@ where
     #[verifier::rlimit(40)] // [port, K3-5] eleven arms
     fn on_connection_handler_event_k3(&mut self, source: PeerId, connection: ConnectionId, event: HandlerEvent)
         requires old(self).inv(),
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // [fix, KAD-02] The outcome of a request is taken only by the phase of the query that sent it; the outcome of a
         // request of a phase that has ended (a bootstrap's earlier phase, a publication's lookup) is dropped. Upstream
@@ -8789,7 +8789,7 @@ where
     #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
     fn on_swarm_event_k3(&mut self, event: FromSwarm)
         requires old(self).inv(), // [port, K3-4b] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let ghost b0 = *self; // [port, K3-4b, I]
         self.listen_addresses.on_swarm_event(&event);
@@ -8833,7 +8833,7 @@ where
     #[verifier::spinoff_prover] // [port, K3-9] a separate solver
     fn handle_pending_outbound_connection_k3(&mut self, maybe_peer: Option<PeerId>) -> (r: Result<Vec<Multiaddr>, ConnectionDenied>)
         requires old(self).inv(), // [port, K3-9] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let Some(peer_id) = maybe_peer else {
             return Ok(vec![]);
@@ -8910,7 +8910,7 @@ where
                 && old(self).queries.pool()[qid].id == b0.queries.pool()[qid].id
                 && old(self).queries.pool()[qid].phase == b0.queries.pool()[qid].phase, // [fix, KAD-02]
         ensures
-            self.inv(),
+            self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == *old(self),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
@@ -8946,7 +8946,7 @@ where
     #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
     fn address_failed(&mut self, peer_id: PeerId, address: &Multiaddr)
         requires old(self).inv(), // [port, K3-4b] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let key = kbucket::Key::from(peer_id);
         self.catch_up(); // [port, K3-4b, I]
@@ -9028,7 +9028,7 @@ where
         let ids = self.queries.ids_k3();
         let mut k: usize = 0;
         while k < ids.len()
-            invariant self.inv(), 0 <= k <= ids@.len(),
+            invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= k <= ids@.len(),
             decreases ids@.len() - k,
         {
             let ghost bk = *self; // [port, K3-4b, I]
@@ -9048,7 +9048,7 @@ where
         ev: ConnectionEstablished,
     )
         requires old(self).inv(), // [port, K3-4b] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
         let ConnectionEstablished {
@@ -9060,7 +9060,7 @@ where
         // [port, K3-4b, T3] `for addr in failed_addresses` -> an index loop
         let mut j: usize = 0;
         while j < failed_addresses.len()
-            invariant self.inv(), 0 <= j <= failed_addresses@.len(),
+            invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= j <= failed_addresses@.len(),
             decreases failed_addresses@.len() - j,
         {
             let addr = &failed_addresses[j];
@@ -9080,8 +9080,9 @@ where
         ev: AddressChange,
     )
         requires old(self).inv(), // [port, K3-4b] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
+        let ghost log_in = self.log_of(); // [H] the log at entry (`old` is shadowed by the event's field below)
         // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
         let AddressChange {
             peer_id: peer,
@@ -9194,7 +9195,7 @@ where
         let ids = self.queries.ids_k3();
         let mut k: usize = 0;
         while k < ids.len()
-            invariant self.inv(), 0 <= k <= ids@.len(),
+            invariant self.inv(), gl::log_grows(log_in, self.log_of()), 0 <= k <= ids@.len(),
             decreases ids@.len() - k,
         {
             let ghost bk = *self; // [port, K3-4b, I]
@@ -9212,7 +9213,7 @@ where
     #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
     fn on_dial_failure(&mut self, ev: DialFailure)
         requires old(self).inv(), // [port, K3-4b] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
         let DialFailure { peer_id, error, .. } = ev;
@@ -9229,7 +9230,7 @@ where
                     // [port, K3-4b, T3] `for (addr, _) in addresses` -> an index loop
                     let mut j: usize = 0;
                     while j < addresses.len()
-                        invariant self.inv(), 0 <= j <= addresses@.len(),
+                        invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= j <= addresses@.len(),
                         decreases addresses@.len() - j,
                     {
                         let (addr, _) = &addresses[j];
@@ -9243,7 +9244,7 @@ where
                 let ids = self.queries.ids_k3();
                 let mut k: usize = 0;
                 while k < ids.len()
-                    invariant self.inv(), 0 <= k <= ids@.len(),
+                    invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= k <= ids@.len(),
                     decreases ids@.len() - k,
                 {
                     let ghost bk = *self; // [port, K3-4b, I]
@@ -9280,7 +9281,7 @@ where
         ev: ConnectionClosed,
     )
         requires old(self).inv(), // [port, K3-4b] contract
-        ensures self.inv(),
+        ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
         let ConnectionClosed {
@@ -9297,7 +9298,7 @@ where
             let ids = self.queries.ids_k3();
             let mut k: usize = 0;
             while k < ids.len()
-                invariant self.inv(), 0 <= k <= ids@.len(),
+                invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= k <= ids@.len(),
                 decreases ids@.len() - k,
             {
                 let ghost bk = *self; // [port, K3-4b, I]

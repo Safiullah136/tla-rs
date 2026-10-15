@@ -10,6 +10,8 @@ use crate::protocol::Kademlia::ghost_log as gl;
 
 verus! {
 
+broadcast use gl::lemma_local_seg_grows, gl::lemma_full_seg_grows; // [H] every segment extends the log
+
 /// A query as `StartQuery` creates it.
 pub open spec fn fresh_query(kind: spec::QueryKind, required: nat) -> spec::Query {
     spec::Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty(),
@@ -195,7 +197,7 @@ pub proof fn lemma_seeds_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
     ensures ({
         let s = gl::replay(id, log);
         let l = seeds_log(id, log, q, ps, now);
-        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l) && gl::log_grows(log, l)
         &&& gl::replay(id, l) == (snode::Node { queries: s.queries.insert(q, seeded_all(s.queries[q], ps)), ..s })
     }),
     decreases ps.len(),
@@ -258,7 +260,7 @@ pub open spec fn changed(c1: Map<spec::PeerId, spec::Cand>, c2: Map<spec::PeerId
 
 /// Timing out some of query `q`'s waited-on candidates, logged: one `Timeout` per candidate.
 pub proof fn lemma_query_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId,
-    c2: Map<spec::PeerId, spec::Cand>, now: nat)
+    c2: Map<spec::PeerId, spec::Cand>, now: nat) -> (l: Seq<gl::Entry>)
     requires
         gl::log_inv(c, id, log), gl::fully_closed(log),
         gl::replay(id, log).queries.contains_key(q),
@@ -266,9 +268,9 @@ pub proof fn lemma_query_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl
         changed(gl::replay(id, log).queries[q].cands, c2).len() > 0 ==> gl::replay(id, log).queries[q].active
             && gl::replay(id, log).queries[q].paths.len() == 0, // [K7-2] no disjoint paths
     ensures
-        exists|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
-            && #[trigger] gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q,
-                spec::Query { cands: c2, ..gl::replay(id, log).queries[q] }), ..gl::replay(id, log) }),
+        gl::log_inv(c, id, l), gl::fully_closed(l), gl::log_grows(log, l),
+        gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q,
+            spec::Query { cands: c2, ..gl::replay(id, log).queries[q] }), ..gl::replay(id, log) }),
     decreases changed(gl::replay(id, log).queries[q].cands, c2).len(),
 {
     let s = gl::replay(id, log);
@@ -282,6 +284,7 @@ pub proof fn lemma_query_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl
         }
         assert(s.queries.insert(q, spec::Query { cands: c2, ..qr }) =~= s.queries);
         assert(gl::replay(id, log) == (snode::Node { queries: s.queries.insert(q, spec::Query { cands: c2, ..qr }), ..s }));
+        log
     } else {
         let x = ch.choose();
         assert(ch.contains(x));
@@ -304,11 +307,10 @@ pub proof fn lemma_query_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl
                 if y == x { assert(c2[x] != qr.cands[x]); }
             }
         }
-        lemma_query_timeouts(c, id, l1, q, c2, now);
-        let l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
-            && #[trigger] gl::replay(id, l) == (snode::Node { queries: s1.queries.insert(q, spec::Query { cands: c2, ..s1.queries[q] }), ..s1 });
+        let l = lemma_query_timeouts(c, id, l1, q, c2, now);
         assert(s1.queries.insert(q, spec::Query { cands: c2, ..s1.queries[q] }) =~= s.queries.insert(q, spec::Query { cands: c2, ..qr }));
         assert(gl::replay(id, l) == (snode::Node { queries: s.queries.insert(q, spec::Query { cands: c2, ..qr }), ..s }));
+        l
     }
 }
 
@@ -398,7 +400,7 @@ pub proof fn lemma_path_moves(c: spec::Config, id: spec::PeerId, log: Seq<gl::En
         0 <= j < gl::replay(id, log).queries[q].paths.len(),
         path_moved(gl::replay(id, log).queries[q].cands, gl::replay(id, log).queries[q].paths[j], pb),
     ensures
-        gl::log_inv(c, id, l), gl::fully_closed(l),
+        gl::log_inv(c, id, l), gl::fully_closed(l), gl::log_grows(log, l),
         gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q, spec::Query {
             paths: gl::replay(id, log).queries[q].paths.update(j, pb), ..gl::replay(id, log).queries[q] }),
             ..gl::replay(id, log) }),
@@ -506,7 +508,7 @@ proof fn lemma_paths_moves_from(c: spec::Config, id: spec::PeerId, log: Seq<gl::
             gl::replay(id, log).queries[q].paths[i], b.paths[i]),
         forall|i: int| 0 <= i < j ==> #[trigger] gl::replay(id, log).queries[q].paths[i] == b.paths[i],
     ensures
-        gl::log_inv(c, id, l), gl::fully_closed(l),
+        gl::log_inv(c, id, l), gl::fully_closed(l), gl::log_grows(log, l),
         gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q, b), ..gl::replay(id, log) }),
     decreases b.paths.len() - j,
 {
@@ -543,12 +545,13 @@ pub open spec fn queries_timed_out(q1: Map<spec::QueryId, spec::Query>, q2: Map<
 
 /// Advancing several queries, logged: one `Timeout` per timed-out candidate; [K7-2] with paths, the paths' steps.
 pub proof fn lemma_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q2: Map<spec::QueryId, spec::Query>, now: nat)
+    -> (l: Seq<gl::Entry>)
     requires
         gl::log_inv(c, id, log), gl::fully_closed(log),
         queries_timed_out(gl::replay(id, log).queries, q2),
     ensures
-        exists|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
-            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log) }),
+        gl::log_inv(c, id, l), gl::fully_closed(l), gl::log_grows(log, l),
+        gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log) }),
     decreases gl::replay(id, log).queries.dom().filter(|m: spec::QueryId| q2[m] != gl::replay(id, log).queries[m]).len(),
 {
     let s = gl::replay(id, log);
@@ -560,6 +563,7 @@ pub proof fn lemma_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entr
             }
         }
         assert(gl::replay(id, log) == (snode::Node { queries: q2, ..s }));
+        log
     } else {
         let m = chq.choose();
         assert(chq.contains(m));
@@ -570,10 +574,7 @@ pub proof fn lemma_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entr
             if changed(s.queries[m].cands, q2[m].cands).len() > 0 {
                 assert(q2[m] != s.queries[m]);
             }
-            lemma_query_timeouts(c, id, log, m, q2[m].cands, now);
-            choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
-                && #[trigger] gl::replay(id, l) == (snode::Node { queries: s.queries.insert(m,
-                    spec::Query { cands: q2[m].cands, ..s.queries[m] }), ..s })
+            lemma_query_timeouts(c, id, log, m, q2[m].cands, now)
         };
         let s1 = gl::replay(id, l1);
         assert(s1 == (snode::Node { queries: s.queries.insert(m, q2[m]), ..s }));
@@ -589,10 +590,9 @@ pub proof fn lemma_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entr
                 }
             }
         }
-        lemma_timeouts(c, id, l1, q2, now);
-        let l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
-            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..s1 });
+        let l = lemma_timeouts(c, id, l1, q2, now);
         assert(gl::replay(id, l) == (snode::Node { queries: q2, ..s }));
+        l
     }
 }
 

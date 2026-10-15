@@ -13,6 +13,8 @@ use crate::protocol::Kademlia::ghost_log as gl;
 
 verus! {
 
+broadcast use gl::lemma_local_seg_grows, gl::lemma_full_seg_grows; // [H] every segment extends the log
+
 /// What applying a bucket's pending candidate at the reading `gnow` can do to the spec's bucket (`cap`: the
 /// bucket's capacity); `kbucket::bucket::pending_applied` without the code's result.
 pub open spec fn maint(ob: spec::Bucket, nb: spec::Bucket, gnow: nat, cap: nat) -> bool {
@@ -187,6 +189,7 @@ pub proof fn lemma_buckets_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::E
     ensures
         gl::log_inv(c, id, buckets_log(id, log, nbs, gs, n)),
         gl::fully_closed(buckets_log(id, log, nbs, gs, n)),
+        gl::log_grows(log, buckets_log(id, log, nbs, gs, n)),
         gl::replay(id, buckets_log(id, log, nbs, gs, n)) == with_buckets(gl::replay(id, log), nbs, n),
     decreases n,
 {

@@ -159,6 +159,21 @@ point); `grec` (a record's origin and hop count), `gqueries` (the per-query spec
 and `gtab` (the exec table as the log last saw it) are representation state, the ghost half of a relational
 abstraction, as raft-rs's view maps are; none is a history. The port's proofs were otherwise untouched.
 
+**The log only grows (2026-10-15, after an audit against the framework).** The audit found that six
+places replaced the ghost log by an existentially chosen one: `choose|l| log_inv(l) && fully_closed(l) &&
+replay(l) == target` (three in `behaviour.rs`, for the pool's timeouts; the two timeout lemmas of
+`query_log.rs` behind them). Such a log is certified, so the composition theorem still applied to it, but
+it need not extend the log the node had, so "the log is the node's history" held only up to the state it
+replays to, and the host contract's link between recorded and real sends was unsupported at those points.
+raft-rs has `log_grows` (A11) for this; the kad port had nothing. Now: the two timeout lemmas return the
+concrete log they build (one `Timeout`/`EndStep` segment at a time) with `log_grows(log, l)`; the three
+sites use it; `ghost_log.rs` states `log_grows` element-wise (so growths chain without a lemma) and proves,
+once and as broadcast lemmas, that a local or general segment extends the log it is appended to; the
+segment lemmas of `query_log.rs`/`table_log.rs` that iterate (seeds, buckets, path moves) and the port's
+lemmas that return a log say so in their contracts; and every entry point and ghost helper of `Behaviour`
+with `ensures self.inv()` (49 of them) now also ensures `log_grows(old(self).glog@, self.glog@)`. No
+`choose` over logs remains in the port.
+
 **The proof, by the raft-rs accounting (2026-10-15, `scripts/locality/kad_measure.py`: the port's own
 proof modules by role over VIR extents, the ported files by line, each ghost line refinement-related or
 ordinary by the names it uses; raft-rs figures as in `../raftrs/roadmap.md`, Mako's in `../mako/roadmap.md`).**
