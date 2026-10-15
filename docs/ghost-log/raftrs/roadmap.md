@@ -1280,7 +1280,7 @@ What the numbers say:
 Left of A14 (H3 was done the same day, after this measurement): T3–T5 with the second instance, L2–L3 (L3
 stopped at a measured ceiling: `gate_base`/`coupled` would have to split), and the controlled change.
 
-**The second implementation (2026-10-15, branch `mako-library`).** Mako's Raft core was moved from the
+**The second implementation (2026-10-15, branch `work/mako-raft-log-refinement`).** Mako's Raft core was moved from the
 spec of `d7e04ed7` to `main` at `6ae41008`, that is, onto the common library: two edits in its coupling
 (the spec's new `outgoing` field is empty, and the joint-configuration quorum rule reduces to the old
 majority rule when it is), `387 verified, 0 errors` as before (`../mako/roadmap.md` §6). What the T

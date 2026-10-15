@@ -259,7 +259,7 @@ own. It pays 1.4 lines of proof per covered line, 0.8 of them refinement (raft-r
 | The mechanisms together | — | §5.4: the pieces of history and the invariants between them, direct against history | To do |
 | The composition module across raft-rs's history | Commits `197bd499` (A7-5), `e1f4df62` (A11), `d29618ac` (A4), `c887f3d0` (A9-1) | §6 | On main |
 | raft-rs and Mako sharing the composition | `src/ports/raftrs/compose_bridge.rs`; branch `work/mako-raft-log-refinement` | §6 | In place |
-| Mako as a second instance of the library, on the current specification; its templated share | branch `mako-library`, `../mako/roadmap.md` §6, `scripts/locality/mako_measure.py` | §6: the templated part paid once (8% against 29%); the log the only ghost state of both implementations | Measured 2026-10-15 |
+| Mako as a second instance of the library, on the current specification; its templated share | branch `work/mako-raft-log-refinement`, `../mako/roadmap.md` §6, `scripts/locality/mako_measure.py` | §6: the templated part paid once (8% against 29%); the log the only ghost state of both implementations | Measured 2026-10-15 |
 | The cost split of raft-rs's proof | `scripts/locality/` on branch `raft-rs` | §6 | Measured 2026-10-12 |
 | IronFleet's one-step interface and its crash limitation | IronFleet, SOSP 2015, §3.5 and §8 | §2 | Checked against the paper |
 

@@ -149,8 +149,9 @@ The proof is complete for the gate above. Possible next steps, none scheduled:
 
 ## 6. The spec moved to `main` (2026-10-15)
 
-Branch `mako-library` (= `main` at `6ae41008` plus `work/mako-raft-log-refinement`,
-merge `b371f4ae`); zyang2's branch is untouched.
+Done on a scratch branch (= `main` at `6ae41008` plus `work/mako-raft-log-refinement`,
+fast-forwarded into `work/mako-raft-log-refinement` the same day and deleted;
+merge `b371f4ae`); the branch now carries it.
 
 **What moved.** The manifest `src/ports/mako/spec/SPEC_VERSION.toml` now
 pins `1bb2f142` (`main` at `6ae41008` plus the library's group lemmas of
