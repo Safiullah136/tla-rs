@@ -103,6 +103,20 @@ encoding to the entry stream of `ghost_log_core` (`flatten`, `lemma_flatten_repl
 insertions, the contact step, distinct contacts): 167 lines against 220. The twenty port files that use the
 log are unchanged. The record of the step is in `docs/ghost-log/raftrs/roadmap.md` §3 A14, T1.
 
+**The node-level log, by translation (2026-10-15).** The node's ghost log (`src/protocol/Kademlia/ghost_log.rs`,
+its own `Entry` and `log_inv`, two consumers) is also an instance of the core, without a change to it:
+`src/protocol/Kademlia/ghost_log_bridge.rs` (370 lines) maps each of its records to a record of the core
+(`translate`: `Open` to `Tick`, with the clock reading and the packet consumed moved into the label of
+the segment's `Close`; `Set` to `Set`; `Send` to `Send`) and proves that its `log_inv` implies the core's
+`log_inv_from` of the translated log (`lemma_translate_log_inv`), so the core's entry theorem gives the
+node log's behavior (`theorem_node_log_behavior`). The three differences the roadmap listed are absorbed
+in the translation: the opener's payload becomes label data, the structural alternation is what makes
+every core boundary a node-log `Open`, and the set of packets sent is the set of the core's send
+sequence. The lookup encoding gained the framework's `Valid` the same day (`SegProtocol::enabled`,
+`writes_enabled`, `valid`, `lemma_valid_push`, `lemma_valid_of_true`); the lookup answers `true`, as Raft
+does, so `Valid` is empty for it. Both of kad's logs are now instances of the framework's contracts; its
+distributed composition (`composition_*.rs`) stays its own.
+
 ## Conditional distributed composition
 
 `composition_lookup.rs` proves exact global nearest results for a normally completed actual lookup

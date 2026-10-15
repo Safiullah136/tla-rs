@@ -27,6 +27,9 @@ impl crate::protocol::ghost_log_segs::SegProtocol for KadLookup {
     open spec fn apply(s: State, w: Write) -> State { apply_write(s, w) }
     open spec fn step(pre: State, post: State, action: Action) -> bool { step(pre, post, action) }
     open spec fn wf(s: State) -> bool { wf(s) }
+    /// [A15] No per-write condition: a lookup's writes are constrained only by the step the
+    /// segment claims, so `Valid` is empty here as it is for Raft.
+    open spec fn enabled(s: State, w: Write) -> bool { true }
     proof fn lemma_step_preserves_wf(pre: State, post: State, action: Action) { lemma_step_preserves_wf(pre, post, action); }
 }
 
