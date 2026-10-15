@@ -674,6 +674,7 @@ Crash 可以留下开放尾部。整条日志仍要准确记录 RAM、存储和�
 | [ghost_log_toy](../../../src/examples/ghost_log_toy/)（同分支） | 本文的追加服务作为核心库的实例：batching、snapshot、recovery 在同一实现上，无交换读法（每个动作自己关闭段），物理发送与存储、崩溃事件为 `Mark` | 35 项通过；`scripts/ghost_log_toy_negatives.py` 的五个负例被拒。raft-rs 是同一核心的另一实例（`docs/ghost-log/raftrs/coupling.md` §5b 的对照表） |
 | [Raft ghost_log](../../../src/protocol/Raft/ghost_log.rs) | 核心库在 Raft 的实例：`Entry` 即核心的 `Entry<RaftP>`，分段谓词和引理转发核心；Raft 自有的是 `wf`（标签与触发器）、`routed`、证书与读输出见证，即本文的 `I(H)` | 基础闭合目标的实例；`enabled ≡ true`，局部条件都在 `I(H)` |
 | [raft-rs coupling](../../../src/ports/raftrs/coupling.rs) | inv_mid 维护全日志耦合；inv 加 fully_closed；close_seg 检查动作并追加 Close | 实现侧的不变式保持与关闭证明的参照 |
+| [Mako coupling](../../../src/ports/mako/core/src/coupling.rs)（分支 `mako-library`，2026-10-15） | 同一 Raft 实例的第二个实现：`ginv` 维护全日志耦合（`replay == state_view`，代码没有副本的 spec 字段直接从回放读，`g_log_` 是唯一 ghost 状态）；每个核心调用一个日志形状函数加一条 ginv 保持引理；关闭走库的 proof 形式 ghost 操作 `lemma_group_open/set/send/close`（`ghost_log_local`） | 实现侧的第二个参照：日志在 ghost 代码里整段写入时的组织方式；`Segment`/`Close`/`LogInv` 与组合都是库的，`Valid` 为空同 raft-rs |
 | [Raft composition](../../../src/protocol/Raft/ghost_log_compose.rs) | 节点证书按因果调度组成系统行为 | 对外发布与网络组合的接口依据 |
 | [storage](../../../src/ports/raftrs/storage.rs) 与 [raft_log](../../../src/ports/raftrs/raft_log.rs) | 历史与压缩表示关系 | 表示与恢复来源的实例依据 |
 | group-commit log_refines：`experiments/ghost-log/group-commit-comparison/ghost_log.rs` | 任意合法前缀的动作见证及完整接收观察 | §7 开放前缀扩展的证据，不作为基础目标 |

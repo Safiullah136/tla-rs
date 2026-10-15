@@ -504,7 +504,6 @@ impl<C: Clone> RaftCore<C> {
                     if pre.ginv() {
                         if pre.is_leader_ {
                             self.g_log_@ = crate::coupling::step_aside_log(pre.g_log_@);
-                            self.g_votes_@ = Set::<int>::empty();
                             crate::coupling::lemma_step_aside_ginv(&pre, self);
                         } else {
                             crate::coupling::lemma_same_view_ginv(&pre, self);
@@ -522,7 +521,6 @@ impl<C: Clone> RaftCore<C> {
                     if pre.ginv() {
                         if !(pre.role_view() is Follower) {
                             self.g_log_@ = crate::coupling::step_aside_log(pre.g_log_@);
-                            self.g_votes_@ = Set::<int>::empty();
                             crate::coupling::lemma_step_aside_ginv(&pre, self);
                         } else {
                             crate::coupling::lemma_same_view_ginv(&pre, self);

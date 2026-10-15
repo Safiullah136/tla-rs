@@ -11,7 +11,8 @@ its references made to work here:
   under `src/deptran/raft/`, and is not part of this repository;
 - B16-B18 are Mako's bug-log numbers ([findings.md](findings.md)); F1-F9 are
   the numbered behaviour changes of Mako's verification plan; "the spec" is
-  this repository's Raft spec at `d7e04ed7` with S1 ([roadmap.md](roadmap.md) §2).
+  this repository's Raft spec at `1bb2f142` (`main` at `6ae41008` plus the
+  library's group lemmas) with S1 ([roadmap.md](roadmap.md) §2, §6; `d7e04ed7` until 2026-10-15).
 
 ## 0. What is proved, and from what
 

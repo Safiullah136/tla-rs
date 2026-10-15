@@ -103,17 +103,13 @@ pub struct RaftCore<C> {
     // never allocates.
     pub decoded_terms_: Vec<i64>,
     // [M12] The proof's state (plan Phase 8; Verus only, so a plain build has
-    // none of it): the ghost log of the core's actions, and the spec fields
-    // the core keeps no copy of -- the votes a campaign holds (V1), the
-    // leader's match and next tables as the spec sees them (V2, V3).
+    // none of it): the ghost log of the core's actions. [H 2026-10-15] It is
+    // the core's only history: the spec fields the core keeps no copy of --
+    // the votes a campaign holds (V1), the leader's match and next tables as
+    // the spec sees them (V2, V3) -- are read from its replay
+    // (coupling::votes_view, match_view, next_view), not cached beside it.
     #[cfg(verus_keep_ghost)]
     pub g_log_: Ghost<Seq<glr::protocol::Raft::ghost_log::Entry>>,
-    #[cfg(verus_keep_ghost)]
-    pub g_votes_: Ghost<Set<int>>,
-    #[cfg(verus_keep_ghost)]
-    pub g_match_: Ghost<Map<u64, u64>>,
-    #[cfg(verus_keep_ghost)]
-    pub g_next_: Ghost<Map<u64, u64>>,
 }
 
 impl<C> RaftCore<C> {
@@ -219,12 +215,6 @@ impl<C: Clone> RaftCore<C> {
             decoded_terms_: Vec::new(),  // [move, M1]
             #[cfg(verus_keep_ghost)]
             g_log_: Ghost(Seq::empty()),  // [M12]
-            #[cfg(verus_keep_ghost)]
-            g_votes_: Ghost(Set::empty()),  // [M12]
-            #[cfg(verus_keep_ghost)]
-            g_match_: Ghost(Map::empty()),  // [M12]
-            #[cfg(verus_keep_ghost)]
-            g_next_: Ghost(Map::empty()),  // [M12]
         }
     }
 
@@ -358,9 +348,6 @@ impl<C: Clone> RaftCore<C> {
             final(self).pending_rpcs_ == old(self).pending_rpcs_,
             final(self).decoded_terms_ == old(self).decoded_terms_,
             final(self).g_log_ == old(self).g_log_,  // [M12]
-            final(self).g_votes_ == old(self).g_votes_,  // [M12]
-            final(self).g_match_ == old(self).g_match_,  // [M12]
-            final(self).g_next_ == old(self).g_next_,  // [M12]
             final(self).vote_for_ == old(self).vote_for_,
             final(self).election_term_ == old(self).election_term_,
             final(self).snapterm_ == old(self).snapterm_,
@@ -622,9 +609,6 @@ impl<C: Clone> RaftCore<C> {
             final(self).snapterm_ == old(self).snapterm_,
             final(self).gated_ == old(self).gated_,
             final(self).g_log_ == old(self).g_log_,
-            final(self).g_votes_ == old(self).g_votes_,
-            final(self).g_match_ == old(self).g_match_,
-            final(self).g_next_ == old(self).g_next_,
             final(self).peers_ == old(self).peers_,
             final(self).peer_sites_ == old(self).peer_sites_,
     {
@@ -784,7 +768,6 @@ impl<C: Clone> RaftCore<C> {
             if pre.ginv() && pre.gated_ {
                 self.g_log_@ = crate::coupling::timeout_log(pre.g_log_@, pre.my_rank(),
                     crate::coupling::campaign_msg(pre.my_rank(), campaign));
-                self.g_votes_@ = Set::<int>::empty().insert(pre.my_rank());
                 crate::coupling::lemma_timeout_ginv(&pre, self, campaign);
             }
         }
@@ -834,7 +817,6 @@ impl<C: Clone> RaftCore<C> {
                 if on {
                     if pre.role_view() is Candidate {
                         self.g_log_@ = crate::coupling::step_aside_log(pre.g_log_@);
-                        self.g_votes_@ = Set::<int>::empty();
                     }
                     crate::coupling::lemma_settle_aside(&pre, self, voters@, granted@, reply_terms@);
                 }
@@ -910,7 +892,6 @@ impl<C: Clone> RaftCore<C> {
                         && reply_terms@[k] == observed_response_term;
                     self.g_log_@ = crate::coupling::settle_step_down_log(pre.g_log_@,
                         pre.config_members_@, voters@[k], granted@[k], reply_terms@[k]);
-                    self.g_votes_@ = Set::<int>::empty();
                     crate::coupling::lemma_settle_step_down(&pre, self, voters@, granted@,
                         reply_terms@, k);
                 }
@@ -991,11 +972,7 @@ impl<C: Clone> RaftCore<C> {
                         assert(pre.election_term_ as u64 == term && term == pre.current_term_);
                         assert(pre.election_term_ as int == pre.current_term_ as int);
                         self.g_log_@ = crate::coupling::settle_won_log(pre.g_log_@,
-                            pre.config_members_@, voters@, granted@, reply_terms@, pre.g_votes_@, false);
-                        self.g_votes_@ = pre.g_votes_@.union(crate::coupling::granted_ranks(
-                            pre.config_members_@, voters@, granted@, voters@.len() as int));
-                        self.g_match_@ = Map::<u64, u64>::empty();
-                        self.g_next_@ = Map::<u64, u64>::empty();
+                            pre.config_members_@, voters@, granted@, reply_terms@, pre.votes_view(), false);
                         crate::coupling::lemma_settle_won(&pre, self, voters@, granted@, reply_terms@,
                             term, n_total, yes_set, false);
                     }
@@ -1013,10 +990,7 @@ impl<C: Clone> RaftCore<C> {
                         assert(pre.election_term_ as u64 == term && term == pre.current_term_);
                         assert(pre.election_term_ as int == pre.current_term_ as int);
                         self.g_log_@ = crate::coupling::settle_won_log(pre.g_log_@,
-                            pre.config_members_@, voters@, granted@, reply_terms@, pre.g_votes_@, true);
-                        self.g_votes_@ = Set::<int>::empty();
-                        self.g_match_@ = Map::<u64, u64>::empty();
-                        self.g_next_@ = Map::<u64, u64>::empty();
+                            pre.config_members_@, voters@, granted@, reply_terms@, pre.votes_view(), true);
                         crate::coupling::lemma_settle_won(&pre, self, voters@, granted@, reply_terms@,
                             term, n_total, yes_set, true);
                     }
@@ -1044,7 +1018,6 @@ impl<C: Clone> RaftCore<C> {
             proof {
                 if on {
                     self.g_log_@ = crate::coupling::step_aside_log(pre.g_log_@);
-                    self.g_votes_@ = Set::<int>::empty();
                     crate::coupling::lemma_settle_aside(&pre, self, voters@, granted@, reply_terms@);
                 }
             }
@@ -1068,7 +1041,6 @@ impl<C: Clone> RaftCore<C> {
             proof {
                 if on {
                     self.g_log_@ = crate::coupling::step_aside_log(pre.g_log_@);
-                    self.g_votes_@ = Set::<int>::empty();
                     crate::coupling::lemma_settle_aside(&pre, self, voters@, granted@, reply_terms@);
                 }
             }
@@ -1160,9 +1132,6 @@ impl<C: Clone> RaftCore<C> {
             final(self).snapterm_ == old(self).snapterm_,
             final(self).gated_ == old(self).gated_,
             final(self).g_log_ == old(self).g_log_,  // [M12]
-            final(self).g_votes_ == old(self).g_votes_,  // [M12]
-            final(self).g_match_ == old(self).g_match_,  // [M12]
-            final(self).g_next_ == old(self).g_next_,  // [M12]
             // [M12] a leader under failover starts its peer table at match 0
             is_leader && failover && !stopped ==> forall|o: int| 0 <= o < final(self).peers_.spec_len()
                 ==> #[trigger] final(self).peers_.spec_match(o) == 0,
@@ -1224,9 +1193,6 @@ impl<C: Clone> RaftCore<C> {
                     self.snapterm_ == old(self).snapterm_,
                     self.gated_ == old(self).gated_,
                     self.g_log_ == old(self).g_log_,  // [M12]
-                    self.g_votes_ == old(self).g_votes_,  // [M12]
-                    self.g_match_ == old(self).g_match_,  // [M12]
-                    self.g_next_ == old(self).g_next_,  // [M12]
                     forall|o: int| 0 <= o < self.peers_.spec_len()
                         ==> #[trigger] self.peers_.spec_match(o) == 0,  // [M12]
                 decreases peers - ord,
@@ -1332,9 +1298,6 @@ impl<C: Clone> RaftCore<C> {
             final(self).snapterm_ == old(self).snapterm_,
             final(self).gated_ == old(self).gated_,
             final(self).g_log_ == old(self).g_log_,  // [M12]
-            final(self).g_votes_ == old(self).g_votes_,  // [M12]
-            final(self).g_match_ == old(self).g_match_,  // [M12]
-            final(self).g_next_ == old(self).g_next_,  // [M12]
     {
         out.log(RAFT_LOG_INFO,
             "[SPEC-RAFT] Site {}: Stepping down as leader (term={})",
@@ -1452,7 +1415,6 @@ pub fn raft_on_request_vote<C: Clone>(
                 core.g_log_@ = crate::coupling::vote_group(pre.g_log_@, src, msg, stepped,
                     *vote_granted != 0, *reply_term as int, pre.my_rank());
                 if stepped {
-                    core.g_votes_@ = Set::<int>::empty();
                 }
                 crate::coupling::lemma_vote_group(&pre, core, can_id, can_term, lst_log_idx,
                     lst_log_term, stepped, *vote_granted != 0, *reply_term);
@@ -1471,7 +1433,6 @@ pub fn raft_on_request_vote<C: Clone>(
                 core.g_log_@ = crate::coupling::vote_group(pre.g_log_@, src, msg, stepped,
                     *vote_granted != 0, *reply_term as int, pre.my_rank());
                 if stepped {
-                    core.g_votes_@ = Set::<int>::empty();
                 }
                 crate::coupling::lemma_vote_group(&pre, core, can_id, can_term, lst_log_idx,
                     lst_log_term, stepped, *vote_granted != 0, *reply_term);
@@ -1505,7 +1466,6 @@ pub fn raft_on_request_vote<C: Clone>(
                 core.g_log_@ = crate::coupling::vote_group(pre.g_log_@, src, msg, stepped,
                     *vote_granted != 0, *reply_term as int, pre.my_rank());
                 if stepped {
-                    core.g_votes_@ = Set::<int>::empty();
                 }
                 crate::coupling::lemma_vote_group(&pre, core, can_id, can_term, lst_log_idx,
                     lst_log_term, stepped, *vote_granted != 0, *reply_term);
@@ -1534,7 +1494,6 @@ pub fn raft_on_request_vote<C: Clone>(
                 core.g_log_@ = crate::coupling::vote_group(pre.g_log_@, src, msg, stepped,
                     *vote_granted != 0, *reply_term as int, pre.my_rank());
                 if stepped {
-                    core.g_votes_@ = Set::<int>::empty();
                 }
                 crate::coupling::lemma_vote_group(&pre, core, can_id, can_term, lst_log_idx,
                     lst_log_term, stepped, *vote_granted != 0, *reply_term);
@@ -1568,7 +1527,6 @@ pub fn raft_on_request_vote<C: Clone>(
                 core.g_log_@ = crate::coupling::vote_group(pre.g_log_@, src, msg, stepped,
                     *vote_granted != 0, *reply_term as int, pre.my_rank());
                 if stepped {
-                    core.g_votes_@ = Set::<int>::empty();
                 }
                 crate::coupling::lemma_vote_group(&pre, core, can_id, can_term, lst_log_idx,
                     lst_log_term, stepped, *vote_granted != 0, *reply_term);
@@ -1591,7 +1549,6 @@ pub fn raft_on_request_vote<C: Clone>(
                 core.g_log_@ = crate::coupling::vote_group(pre.g_log_@, src, msg, stepped,
                     *vote_granted != 0, *reply_term as int, pre.my_rank());
                 if stepped {
-                    core.g_votes_@ = Set::<int>::empty();
                 }
                 crate::coupling::lemma_vote_group(&pre, core, can_id, can_term, lst_log_idx,
                     lst_log_term, stepped, *vote_granted != 0, *reply_term);
@@ -1936,7 +1893,6 @@ pub fn raft_on_append_entries<C: Clone, W: InboundBatch<C>>(
                 core.g_log_@ = crate::coupling::ae_log(pre.g_log_@, x, stepped, false, false, pre.log_view(),
                     pre.commit_index_ as int, *follower_current_term as int);
                 if stepped {
-                    core.g_votes_@ = Set::<int>::empty();
                 }
                 crate::coupling::lemma_append_entries(&pre, core, x, stepped, false, false, 0);
             }
@@ -2073,7 +2029,6 @@ pub fn raft_on_append_entries<C: Clone, W: InboundBatch<C>>(
                 core.g_log_@ = crate::coupling::ae_log(pre.g_log_@, x, stepped, aside, false, pre.log_view(),
                     pre.commit_index_ as int, *follower_current_term as int);
                 if stepped || aside {
-                    core.g_votes_@ = Set::<int>::empty();
                 }
                 crate::coupling::lemma_append_entries(&pre, core, x, stepped, aside, false, 0);
             }
@@ -2198,7 +2153,6 @@ pub fn raft_on_append_entries<C: Clone, W: InboundBatch<C>>(
             core.g_log_@ = crate::coupling::ae_log(pre.g_log_@, x, stepped, false, true, pre.log_view(),
                 pre.commit_index_ as int, *follower_current_term as int);
             if stepped {
-                core.g_votes_@ = Set::<int>::empty();
             }
             crate::coupling::lemma_append_entries(&pre, core, x, stepped, false, true, f0);
         }

@@ -213,14 +213,18 @@ The statements of the two composition theorems, and their top-level proofs, chan
 written: at A9-1, which threaded the initial configuration through them. Changes to the specification add
 cases to the step lemmas beneath them; mechanisms added on the implementation side leave the module untouched.
 
-Across implementations, Mako reuses the ghost-log and composition modules directly, from a frozen version of
-the Raft specification (`d7e04ed7`, one guard relaxed), which we count as the same specification. Its own
-proof supplies `lemma_node_cert` for its core and calls `theorem_compose_safety`, as raft-rs does.
+Across implementations, Mako reuses the ghost-log and composition modules directly, on the same Raft
+specification as raft-rs (one guard relaxed). Its own proof supplies `lemma_node_cert` for its core and calls
+`theorem_compose_safety`, as raft-rs does; its log is written in ghost code, so it uses the library's
+operations in proof form, where raft-rs records as it executes. Both are instances of the same contracts.
 
 Where each implementation's cost lies, measured on raft-rs (`../raftrs/roadmap.md`, A14): of about 6,400
 lines of implementation-side refinement proof, about 2,000 are templated, about 950 represent the
-implementation's state, and about 2,500 reason about the code. A14 moves the templated part into a library
-and a generator, so that an implementation pays for its representation and its reasoning.
+implementation's state, and about 2,500 reason about the code. A14 moved the templated part into a library
+and a generator. Mako, the second implementation, shows the effect (`../mako/roadmap.md` §6): of its
+2,570 lines of refinement proof, about 200 are templated (8%, against raft-rs's 29%), 320 represent its
+state, and the rest reason about its code; it defines no ghost operation and no bookkeeping lemma of its
+own. It pays 1.4 lines of proof per covered line, 0.8 of them refinement (raft-rs: 1.7 and 0.9).
 
 ## 7. Scope
 
@@ -255,6 +259,7 @@ and a generator, so that an implementation pays for its representation and its r
 | The mechanisms together | — | §5.4: the pieces of history and the invariants between them, direct against history | To do |
 | The composition module across raft-rs's history | Commits `197bd499` (A7-5), `e1f4df62` (A11), `d29618ac` (A4), `c887f3d0` (A9-1) | §6 | On main |
 | raft-rs and Mako sharing the composition | `src/ports/raftrs/compose_bridge.rs`; branch `work/mako-raft-log-refinement` | §6 | In place |
+| Mako as a second instance of the library, on the current specification; its templated share | branch `mako-library`, `../mako/roadmap.md` §6, `scripts/locality/mako_measure.py` | §6: the templated part paid once (8% against 29%); the log the only ghost state of both implementations | Measured 2026-10-15 |
 | The cost split of raft-rs's proof | `scripts/locality/` on branch `raft-rs` | §6 | Measured 2026-10-12 |
 | IronFleet's one-step interface and its crash limitation | IronFleet, SOSP 2015, §3.5 and §8 | §2 | Checked against the paper |
 
@@ -262,7 +267,7 @@ and a generator, so that an implementation pays for its representation and its r
 
 1. **The compaction theorem and the combined example**: compaction, batches in flight and crashes, with both
    proofs. Count the pieces of history and the invariants between them on each side.
-2. **A14's library** and its use by Mako, to show the templated part paid once.
+2. ~~**A14's library** and its use by Mako, to show the templated part paid once.~~ Done 2026-10-15 (§8).
 3. **Commit the experiments** and complete the related-work search.
 
 ## References

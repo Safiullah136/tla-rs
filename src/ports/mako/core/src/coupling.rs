@@ -33,133 +33,11 @@ use glr::protocol::Raft::ghost_log_compose::cluster_c;
 verus! {
 
 // ===========================================================================
-// The log side: the method's invariant and its four operations
+// The log side: the method's invariant and its four operations are the
+// library's (`group_ok`, `seg_sends_to`, `lemma_group_open/set/send/close`
+// of `glr::protocol::Raft::ghost_log`, the proof-form ghost operations of
+// `glr::protocol::ghost_log_local`). [library 2026-10-15]
 // ===========================================================================
-
-// What a ghost log keeps between any two of its entries: every closed
-// segment refines, every label is bound to its trigger, every send routed.
-pub open spec fn log_ok(l: Seq<Entry>, c: LConstants) -> bool {
-    &&& log_inv(l, c)
-    &&& wf(l)
-    &&& routed(l)
-}
-
-// Every send of the open segment goes to `d` (the group's seg_sends_to: the
-// routing ticket a close discharges).
-pub open spec fn seg_sends_to(l: Seq<Entry>, d: int) -> bool {
-    forall|t: int| last_boundary(l) <= t < l.len() && (#[trigger] l[t]) is Send ==> l[t]->Send_0 == d
-}
-
-// Open a group at a boundary: a message received (Recv) or a spontaneous
-// trigger (Tick).
-pub proof fn lemma_g_open(l: Seq<Entry>, e: Entry, c: LConstants)
-    requires
-        log_ok(l, c),
-        fully_closed(l),
-        is_opener(e),
-    ensures
-        log_ok(l.push(e), c),
-        replay(l.push(e)) == replay(l),
-        seg_state(l.push(e)) == replay(l),
-        seg_sends(l.push(e)) == Seq::<LRaftMessage>::empty(),
-        seg_trigger(l.push(e)) == Option::Some(e),
-        forall|d: int| seg_sends_to(l.push(e), d),
-{
-    lemma_seg_open(l, e, c);
-    lemma_routed_push_non_close(l, e);
-    lemma_fully_closed_props(l);
-    lemma_last_boundary_push_non_close(l, e);
-    assert forall|d: int| seg_sends_to(l.push(e), d) by {
-        assert forall|t: int| last_boundary(l.push(e)) <= t < l.push(e).len()
-            && (#[trigger] l.push(e)[t]) is Send implies l.push(e)[t]->Send_0 == d by {
-            assert(t == l.len());
-        }
-    }
-}
-
-// Record a write to a field the spec tracks.
-pub proof fn lemma_g_set(l: Seq<Entry>, f: LogField, v: LogValue, c: LConstants)
-    requires log_ok(l, c),
-    ensures
-        log_ok(l.push(Entry::Set(f, v)), c),
-        replay(l.push(Entry::Set(f, v))) == apply_set(replay(l), f, v),
-        seg_state(l.push(Entry::Set(f, v))) == seg_state(l),
-        seg_sends(l.push(Entry::Set(f, v))) == seg_sends(l),
-        seg_trigger(l.push(Entry::Set(f, v))) == seg_trigger(l),
-        forall|d: int| seg_sends_to(l, d) ==> seg_sends_to(l.push(Entry::Set(f, v)), d),
-{
-    let e = Entry::Set(f, v);
-    lemma_seg_set(l, f, v, c);
-    lemma_routed_push_non_close(l, e);
-    lemma_last_boundary_push_non_close(l, e);
-    assert forall|d: int| seg_sends_to(l, d) implies seg_sends_to(l.push(e), d) by {
-        assert forall|t: int| last_boundary(l.push(e)) <= t < l.push(e).len()
-            && (#[trigger] l.push(e)[t]) is Send implies l.push(e)[t]->Send_0 == d by {
-            if t < l.len() {
-                assert(l.push(e)[t] == l[t]);
-            }
-        }
-    }
-}
-
-// Record a message the core sends, to server `dst`.
-pub proof fn lemma_g_send(l: Seq<Entry>, dst: int, m: LRaftMessage, c: LConstants)
-    requires log_ok(l, c),
-    ensures
-        log_ok(l.push(Entry::Send(dst, m)), c),
-        replay(l.push(Entry::Send(dst, m))) == replay(l),
-        seg_state(l.push(Entry::Send(dst, m))) == seg_state(l),
-        seg_sends(l.push(Entry::Send(dst, m))) == seg_sends(l).push(m),
-        seg_trigger(l.push(Entry::Send(dst, m))) == seg_trigger(l),
-        seg_sends_to(l, dst) ==> seg_sends_to(l.push(Entry::Send(dst, m)), dst),
-{
-    let e = Entry::Send(dst, m);
-    lemma_seg_send(l, dst, m, c);
-    lemma_routed_push_non_close(l, e);
-    lemma_last_boundary_push_non_close(l, e);
-    if seg_sends_to(l, dst) {
-        assert forall|t: int| last_boundary(l.push(e)) <= t < l.push(e).len()
-            && (#[trigger] l.push(e)[t]) is Send implies l.push(e)[t]->Send_0 == dst by {
-            if t < l.len() {
-                assert(l.push(e)[t] == l[t]);
-            }
-        }
-    }
-}
-
-// Close the open segment as one atomic action: the caller owes the action
-// (between the segment's start and now, with its sends), the label's binding
-// to the trigger, and the sends' routing (all to one admitted destination).
-//
-// A group may hold several segments (a StepDown before the message's own
-// action): the next one starts from the closed state, with the same trigger
-// and nothing sent.
-pub proof fn lemma_g_close(l: Seq<Entry>, label: ActionLabel, d: int, c: LConstants)
-    requires
-        log_ok(l, c),
-        action_holds(label, seg_state(l), replay(l), c, seg_sends(l)),
-        label_compatible(label, seg_trigger(l)),
-        seg_sends(l) == Seq::<LRaftMessage>::empty()
-            || (seg_sends_to(l, d) && dst_ok(label, seg_trigger(l), d)),
-    ensures
-        log_ok(l.push(Entry::Close(label)), c),
-        fully_closed(l.push(Entry::Close(label))),
-        replay(l.push(Entry::Close(label))) == replay(l),
-        seg_trigger(l.push(Entry::Close(label))) == seg_trigger(l),
-        seg_state(l.push(Entry::Close(label))) == replay(l),
-        seg_sends(l.push(Entry::Close(label))) == Seq::<LRaftMessage>::empty(),
-        forall|d2: int| seg_sends_to(l.push(Entry::Close(label)), d2),
-{
-    if seg_sends(l) == Seq::<LRaftMessage>::empty() {
-        lemma_no_send_entries(l, last_boundary(l), l.len() as int);
-    }
-    assert(seg_dsts_ok(l, label));
-    lemma_seg_close(l, label, c);
-    lemma_routed_push_close(l, label);
-    let l2 = l.push(Entry::Close(label));
-    assert(last_boundary(l2) == l2.len());
-    assert(l2.take(l2.len() as int) =~= l2);
-}
 
 // ===========================================================================
 // Ranks: a site's index in the sorted configuration, the spec's server id
@@ -275,6 +153,22 @@ impl<C> RaftCore<C> {
         self.raft_log_.view().map_values(|e: RaftEntry<C>| entry_view(e))
     }
 
+    // [H 2026-10-15] The spec fields the core keeps no copy of -- the votes a
+    // campaign holds, the leader's match and next tables -- are read from the
+    // replay of the ghost log: the log is the core's only history (the
+    // method's H; raft-rs's H1). They were three ghost caches before.
+    pub open spec fn votes_view(&self) -> Set<int> {
+        replay(self.g_log_@).votes_granted
+    }
+
+    pub open spec fn match_view(&self) -> Map<u64, u64> {
+        replay(self.g_log_@).match_index
+    }
+
+    pub open spec fn next_view(&self) -> Map<u64, u64> {
+        replay(self.g_log_@).next_index
+    }
+
     pub open spec fn state_view(&self) -> LState {
         LState {
             current_term: self.current_term_ as int,
@@ -287,12 +181,13 @@ impl<C> RaftCore<C> {
             },
             log: self.log_view(),
             commit_index: self.commit_index_ as int,
-            votes_granted: self.g_votes_@,
-            match_index: self.g_match_@,
-            next_index: self.g_next_@,
+            votes_granted: self.votes_view(),
+            match_index: self.match_view(),
+            next_index: self.next_view(),
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             config: Set::<int>::range(0, self.n_view()),
+            outgoing: Set::<int>::empty(), // [spec 2026-10-15] no joint configuration under the gate (A9-2 added the field)
             conf_index: 0int,
         }
     }
@@ -303,13 +198,13 @@ impl<C> RaftCore<C> {
     // is the "no vote" sentinel, and a leader or a candidate voted for
     // itself.
     pub open spec fn ginv(&self) -> bool {
-        &&& log_ok(self.g_log_@, self.c_view())
+        &&& group_ok(self.g_log_@, self.c_view())
         &&& fully_closed(self.g_log_@)
         &&& replay(self.g_log_@) == self.state_view()
         &&& self.snapterm_ == 0
         &&& !self.config_members_@.contains(RAFT_SERVER_INVALID_SITE_ID)
         &&& (!(self.role_view() is Follower) ==> self.vote_for_ == self.site_id_)
-        &&& (self.role_view() is Candidate ==> self.g_votes_@.contains(self.my_rank()))
+        &&& (self.role_view() is Candidate ==> self.votes_view().contains(self.my_rank()))
         &&& self.log_entries_ok()
         &&& self.v2()
     }
@@ -320,7 +215,7 @@ impl<C> RaftCore<C> {
     pub open spec fn v2(&self) -> bool {
         self.is_leader_ ==> forall|o: int| 0 <= o < self.peers_.spec_len()
             ==> (#[trigger] self.peers_.spec_match(o)) as int
-                <= match_of(self.g_match_@, rank(self.config_members_@, self.peer_sites_@[o]))
+                <= match_of(self.match_view(), rank(self.config_members_@, self.peer_sites_@[o]))
     }
 
     // Every log entry's command has a value (bugs-found B16: the follower's
@@ -344,9 +239,6 @@ impl<C> RaftCore<C> {
         &&& self.vote_for_ == RAFT_SERVER_INVALID_SITE_ID
         &&& self.raft_log_.view().len() == 0
         &&& self.commit_index_ == 0
-        &&& self.g_votes_@ == Set::<int>::empty()
-        &&& self.g_match_@ == Map::<u64, u64>::empty()
-        &&& self.g_next_@ == Map::<u64, u64>::empty()
         &&& self.config_members_@.len() == 0
         &&& self.snapterm_ == 0
     }
@@ -399,9 +291,6 @@ pub proof fn lemma_load_config<C>(pre: &RaftCore<C>, post: &RaftCore<C>)
         post.vote_for_ == pre.vote_for_,
         post.raft_log_ == pre.raft_log_,
         post.commit_index_ == pre.commit_index_,
-        post.g_votes_ == pre.g_votes_,
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         post.snapterm_ == pre.snapterm_,
         // the host contract: no configured site is the sentinel
         !post.config_members_@.contains(RAFT_SERVER_INVALID_SITE_ID),
@@ -417,20 +306,20 @@ pub proof fn lemma_load_config<C>(pre: &RaftCore<C>, post: &RaftCore<C>)
     lemma_routed_empty();
     assert(last_boundary(l0) == 0);
     assert(l0.take(0) =~= l0);
-    assert(log_ok(l0, c));
+    assert(group_ok(l0, c));
     // pre is the spec's initial state
     assert(pre.state_view() == init_state());
     // the segment
-    lemma_g_open(l0, Entry::Tick, c);
+    lemma_group_open(l0, Entry::Tick, c);
     let l1 = l0.push(Entry::Tick);
     assert(seg_sends_to(l1, 0));
-    lemma_g_set(l1, LogField::Config, LogValue::VIntSet(cfg), c);
+    lemma_group_set(l1, LogField::Config, LogValue::VIntSet(cfg), c);
     let l2 = l1.push(Entry::Set(LogField::Config, LogValue::VIntSet(cfg)));
     assert(seg_sends_to(l2, 0));
     assert(seg_state(l2) == init_state());
     assert(replay(l2) == LState { config: cfg, ..init_state() });
     assert(LLoadConfig(seg_state(l2), replay(l2), c, seg_sends(l2)));
-    lemma_g_close(l2, ActionLabel::LoadConfig, 0, c);
+    lemma_group_close(l2, ActionLabel::LoadConfig, 0, c);
     let l3 = l2.push(Entry::Close(ActionLabel::LoadConfig));
     assert(l3 =~= load_config_log(n));
     // the coupling: the replay is the initial state with the configuration
@@ -453,8 +342,6 @@ pub open spec fn view_frame<C>(pre: &RaftCore<C>, post: &RaftCore<C>) -> bool {
     &&& post.commit_index_ == pre.commit_index_
     &&& post.config_members_ == pre.config_members_
     &&& post.site_id_ == pre.site_id_
-    &&& post.g_match_ == pre.g_match_
-    &&& post.g_next_ == pre.g_next_
     &&& post.snapterm_ == pre.snapterm_
     &&& post.peers_ == pre.peers_
     &&& post.peer_sites_ == pre.peer_sites_
@@ -474,12 +361,12 @@ pub open spec fn step_aside_log(l: Seq<Entry>) -> Seq<Entry> {
 
 pub proof fn lemma_step_aside(l: Seq<Entry>, c: LConstants)
     requires
-        log_ok(l, c),
+        group_ok(l, c),
         fully_closed(l),
         replay(l).pending_reads == Seq::<LReadReq>::empty(),
         replay(l).served_ctxs == Set::<int>::empty(),
     ensures
-        log_ok(step_aside_log(l), c),
+        group_ok(step_aside_log(l), c),
         fully_closed(step_aside_log(l)),
         replay(step_aside_log(l)) == (LState {
             role: LServerRole::Follower,
@@ -488,20 +375,20 @@ pub proof fn lemma_step_aside(l: Seq<Entry>, c: LConstants)
         }),
 {
     let s = replay(l);
-    lemma_g_open(l, Entry::Tick, c);
+    lemma_group_open(l, Entry::Tick, c);
     let l1 = l.push(Entry::Tick);
     assert(seg_sends_to(l1, 0));
-    lemma_g_set(l1, LogField::Role, LogValue::VRole(LServerRole::Follower), c);
+    lemma_group_set(l1, LogField::Role, LogValue::VRole(LServerRole::Follower), c);
     let l2 = l1.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)));
     assert(seg_sends_to(l2, 0));
-    lemma_g_set(l2, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), c);
+    lemma_group_set(l2, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), c);
     let l3 = l2.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())));
     assert(seg_sends_to(l3, 0));
     let s_ = LState { role: LServerRole::Follower, votes_granted: Set::<int>::empty(), ..s };
     assert(seg_state(l3) == s);
     assert(replay(l3) == s_);
     assert(LStepAside(s, s_, c, seg_sends(l3)));
-    lemma_g_close(l3, ActionLabel::StepAside, 0, c);
+    lemma_group_close(l3, ActionLabel::StepAside, 0, c);
     assert(step_aside_log(l) =~= l3.push(Entry::Close(ActionLabel::StepAside)));
 }
 
@@ -513,7 +400,6 @@ pub proof fn lemma_step_aside_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>)
         view_frame(pre, post),
         post.role_view() == LServerRole::Follower,
         post.g_log_@ == step_aside_log(pre.g_log_@),
-        post.g_votes_@ == Set::<int>::empty(),
     ensures post.ginv(),
 {
     let c = pre.c_view();
@@ -535,7 +421,6 @@ pub proof fn lemma_same_view_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>)
         view_frame(pre, post),
         post.role_view() == pre.role_view(),
         post.g_log_@ == pre.g_log_@,
-        post.g_votes_@ == pre.g_votes_@,
     ensures post.ginv(),
 {
     assert(post.c_view() == pre.c_view());
@@ -575,9 +460,6 @@ pub proof fn lemma_client_request_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>,
         post.is_leader_ == pre.is_leader_,
         post.election_in_progress_ == pre.election_in_progress_,
         post.election_term_ == pre.election_term_,
-        post.g_votes_ == pre.g_votes_,
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         post.snapterm_ == pre.snapterm_,
         post.peers_ == pre.peers_,
         post.peer_sites_ == pre.peer_sites_,
@@ -591,16 +473,16 @@ pub proof fn lemma_client_request_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>,
     lemma_log_view_push(pre, post, e);
     let new_log = post.log_view();
     let v = value_view(e.spec_cmd());
-    lemma_g_open(l, Entry::Tick, c);
+    lemma_group_open(l, Entry::Tick, c);
     let l1 = l.push(Entry::Tick);
     assert(seg_sends_to(l1, 0));
-    lemma_g_set(l1, LogField::RaftLog, LogValue::VLog(new_log), c);
+    lemma_group_set(l1, LogField::RaftLog, LogValue::VLog(new_log), c);
     let l2 = l1.push(Entry::Set(LogField::RaftLog, LogValue::VLog(new_log)));
     assert(seg_sends_to(l2, 0));
     assert(seg_state(l2) == s);
     assert(new_log == s.log.push(LLogEntry { term: s.current_term, value: v, change: LConfChange::NoChange }));
     assert(LClientRequest(s, replay(l2), c, v, seg_sends(l2)));
-    lemma_g_close(l2, ActionLabel::ClientRequest { value: v }, 0, c);
+    lemma_group_close(l2, ActionLabel::ClientRequest { value: v }, 0, c);
     assert(post.g_log_@ =~= l2.push(Entry::Close(ActionLabel::ClientRequest { value: v })));
     assert(post.c_view() == c);
     assert(post.state_view() == LState { log: new_log, ..pre.state_view() });
@@ -635,7 +517,7 @@ pub open spec fn stepped_down(s: LState, new_term: int) -> LState {
 // sent in it yet.
 pub proof fn lemma_step_down_seg(l: Seq<Entry>, new_term: int, c: LConstants)
     requires
-        log_ok(l, c),
+        group_ok(l, c),
         seg_state(l) == replay(l),
         seg_sends(l) == Seq::<LRaftMessage>::empty(),
         seg_trigger(l) matches Option::Some(Entry::Recv(_, m)) && msg_term(m) == new_term,
@@ -643,7 +525,7 @@ pub proof fn lemma_step_down_seg(l: Seq<Entry>, new_term: int, c: LConstants)
         replay(l).pending_reads == Seq::<LReadReq>::empty(),
         replay(l).served_ctxs == Set::<int>::empty(),
     ensures
-        log_ok(step_down_seg(l, new_term), c),
+        group_ok(step_down_seg(l, new_term), c),
         fully_closed(step_down_seg(l, new_term)),
         replay(step_down_seg(l, new_term)) == stepped_down(replay(l), new_term),
         seg_trigger(step_down_seg(l, new_term)) == seg_trigger(l),
@@ -657,19 +539,19 @@ pub proof fn lemma_step_down_seg(l: Seq<Entry>, new_term: int, c: LConstants)
     let e3 = Entry::Set(LogField::HasVoted, LogValue::VBool(false));
     let e4 = Entry::Set(LogField::VotedFor, LogValue::VInt(0));
     let e5 = Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
-    lemma_g_set(l, LogField::CurrentTerm, LogValue::VInt(new_term), c);
+    lemma_group_set(l, LogField::CurrentTerm, LogValue::VInt(new_term), c);
     let l1 = l.push(e1);
-    lemma_g_set(l1, LogField::Role, LogValue::VRole(LServerRole::Follower), c);
+    lemma_group_set(l1, LogField::Role, LogValue::VRole(LServerRole::Follower), c);
     let l2 = l1.push(e2);
-    lemma_g_set(l2, LogField::HasVoted, LogValue::VBool(false), c);
+    lemma_group_set(l2, LogField::HasVoted, LogValue::VBool(false), c);
     let l3 = l2.push(e3);
-    lemma_g_set(l3, LogField::VotedFor, LogValue::VInt(0), c);
+    lemma_group_set(l3, LogField::VotedFor, LogValue::VInt(0), c);
     let l4 = l3.push(e4);
-    lemma_g_set(l4, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), c);
+    lemma_group_set(l4, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), c);
     let l5 = l4.push(e5);
     assert(replay(l5) == stepped_down(s, new_term));
     assert(LStepDown(seg_state(l5), replay(l5), c, new_term, seg_sends(l5)));
-    lemma_g_close(l5, ActionLabel::StepDown { new_term }, 0, c);
+    lemma_group_close(l5, ActionLabel::StepDown { new_term }, 0, c);
     assert(step_down_seg(l, new_term) =~= l5.push(Entry::Close(ActionLabel::StepDown { new_term })));
 }
 
@@ -788,9 +670,6 @@ pub proof fn lemma_vote_group<C>(pre: &RaftCore<C>, post: &RaftCore<C>, can_id: 
         post.snapterm_ == pre.snapterm_,
         post.peers_ == pre.peers_,
         post.peer_sites_ == pre.peer_sites_,
-        post.g_votes_@ == (if stepped { Set::<int>::empty() } else { pre.g_votes_@ }),
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         post.g_log_@ == vote_group(pre.g_log_@, rank(pre.config_members_@, can_id),
             request_vote_msg(pre.config_members_@, can_id, can_term, lst_log_idx, lst_log_term),
             stepped, granted, reply_term as int, pre.my_rank()),
@@ -809,7 +688,7 @@ pub proof fn lemma_vote_group<C>(pre: &RaftCore<C>, post: &RaftCore<C>, can_id: 
     // the log, as the spec counts it: base 1 under the gate
     pre.raft_log_.lemma_wf_bounds();
     assert(pre.log_view().len() == pre.raft_log_.spec_last_index());
-    lemma_g_open(l0, Entry::Recv(src, m), c);
+    lemma_group_open(l0, Entry::Recv(src, m), c);
     let l1 = l0.push(Entry::Recv(src, m));
     // the vote segment's start: after the step down, or the Recv itself
     let l2 = if stepped { step_down_seg(l1, can_term as int) } else { l1 };
@@ -817,7 +696,7 @@ pub proof fn lemma_vote_group<C>(pre: &RaftCore<C>, post: &RaftCore<C>, can_id: 
     if stepped {
         lemma_step_down_seg(l1, can_term as int, c);
     }
-    assert(log_ok(l2, c));
+    assert(group_ok(l2, c));
     assert(replay(l2) == s2);
     assert(seg_state(l2) == s2);
     assert(seg_sends(l2) == Seq::<LRaftMessage>::empty());
@@ -837,16 +716,16 @@ pub proof fn lemma_vote_group<C>(pre: &RaftCore<C>, post: &RaftCore<C>, can_id: 
         l2
     };
     if granted {
-        lemma_g_set(l2, LogField::HasVoted, LogValue::VBool(true), c);
+        lemma_group_set(l2, LogField::HasVoted, LogValue::VBool(true), c);
         let l2a = l2.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true)));
-        lemma_g_set(l2a, LogField::VotedFor, LogValue::VInt(src), c);
+        lemma_group_set(l2a, LogField::VotedFor, LogValue::VInt(src), c);
     }
     let s3 = replay(l3);
     assert(seg_state(l3) == s2);
     assert(seg_sends(l3) == Seq::<LRaftMessage>::empty());
     assert(seg_trigger(l3) == Option::Some(Entry::Recv(src, m)));
     assert(seg_sends_to(l3, src));
-    lemma_g_send(l3, src, reply, c);
+    lemma_group_send(l3, src, reply, c);
     let l4 = l3.push(Entry::Send(src, reply));
     assert(seg_sends(l4) =~= seq![reply]);
     if granted {
@@ -857,7 +736,7 @@ pub proof fn lemma_vote_group<C>(pre: &RaftCore<C>, post: &RaftCore<C>, can_id: 
         assert(s3 == s2);
         assert(LRejectVote(s2, s3, c, can_term as int, lst_log_term as int, lst_log_idx as int, src, seg_sends(l4)));
     }
-    lemma_g_close(l4, label, src, c);
+    lemma_group_close(l4, label, src, c);
     assert(post.g_log_@ =~= l4.push(Entry::Close(label)));
     // the coupling
     assert(post.c_view() == c);
@@ -933,7 +812,6 @@ pub proof fn lemma_timeout_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, r: Cam
         !post.is_leader_,
         post.election_in_progress_,
         post.election_term_ as int == post.current_term_ as int,
-        post.g_votes_@ == Set::<int>::empty().insert(pre.my_rank()),
         // what it broadcasts: the term, the log's last index and term
         r.term_ == post.current_term_,
         r.lst_idx_ as int == pre.raft_log_.spec_last_index(),
@@ -944,8 +822,6 @@ pub proof fn lemma_timeout_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, r: Cam
         post.config_members_ == pre.config_members_,
         post.site_id_ == pre.site_id_,
         post.snapterm_ == pre.snapterm_,
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         post.g_log_@ == timeout_log(pre.g_log_@, pre.my_rank(), campaign_msg(pre.my_rank(), r)),
     ensures post.ginv(),
 {
@@ -965,25 +841,25 @@ pub proof fn lemma_timeout_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, r: Cam
     assert(timeout_ok(s0, c));
     // the segment
     let ve = LogValue::VIntSet(Set::<int>::empty().insert(me));
-    lemma_g_open(l0, Entry::Tick, c);
+    lemma_group_open(l0, Entry::Tick, c);
     let l1 = l0.push(Entry::Tick);
     assert(seg_sends_to(l1, me));
-    lemma_g_set(l1, LogField::CurrentTerm, LogValue::VInt(t), c);
+    lemma_group_set(l1, LogField::CurrentTerm, LogValue::VInt(t), c);
     let l2 = l1.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(t)));
     assert(seg_sends_to(l2, me));
-    lemma_g_set(l2, LogField::Role, LogValue::VRole(LServerRole::Candidate), c);
+    lemma_group_set(l2, LogField::Role, LogValue::VRole(LServerRole::Candidate), c);
     let l3 = l2.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Candidate)));
     assert(seg_sends_to(l3, me));
-    lemma_g_set(l3, LogField::HasVoted, LogValue::VBool(true), c);
+    lemma_group_set(l3, LogField::HasVoted, LogValue::VBool(true), c);
     let l4 = l3.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true)));
     assert(seg_sends_to(l4, me));
-    lemma_g_set(l4, LogField::VotedFor, LogValue::VInt(me), c);
+    lemma_group_set(l4, LogField::VotedFor, LogValue::VInt(me), c);
     let l5 = l4.push(Entry::Set(LogField::VotedFor, LogValue::VInt(me)));
     assert(seg_sends_to(l5, me));
-    lemma_g_set(l5, LogField::VotesGranted, ve, c);
+    lemma_group_set(l5, LogField::VotesGranted, ve, c);
     let l6 = l5.push(Entry::Set(LogField::VotesGranted, ve));
     assert(seg_sends_to(l6, me));
-    lemma_g_send(l6, me, m, c);
+    lemma_group_send(l6, me, m, c);
     let l7 = l6.push(Entry::Send(me, m));
     assert(seg_sends(l7) =~= seq![m]);
     let s7 = replay(l7);
@@ -999,7 +875,7 @@ pub proof fn lemma_timeout_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, r: Cam
         assert(s0.log[s0.log.len() - 1] == entry_view(pre.raft_log_.view().last()));
     }
     assert(LTimeout(s0, s7, c, seg_sends(l7)));
-    lemma_g_close(l7, ActionLabel::Timeout, me, c);
+    lemma_group_close(l7, ActionLabel::Timeout, me, c);
     assert(post.g_log_@ =~= l7.push(Entry::Close(ActionLabel::Timeout)));
     // the coupling
     assert(post.c_view() == c);
@@ -1094,7 +970,7 @@ pub open spec fn grant_groups(l: Seq<Entry>, cfg: Seq<u16>, voters: Seq<u16>, gr
 pub proof fn lemma_grant_groups(l: Seq<Entry>, c: LConstants, cfg: Seq<u16>, voters: Seq<u16>,
                                 granted: Seq<bool>, terms: Seq<i64>, votes0: Set<int>, k: int)
     requires
-        log_ok(l, c),
+        group_ok(l, c),
         fully_closed(l),
         c.servers == Set::<int>::range(0, cfg.len() as int),
         replay(l).role is Candidate,
@@ -1105,7 +981,7 @@ pub proof fn lemma_grant_groups(l: Seq<Entry>, c: LConstants, cfg: Seq<u16>, vot
         forall|j: int| 0 <= j < k && #[trigger] granted[j]
             ==> terms[j] as int == replay(l).current_term && cfg.contains(voters[j]),
     ensures
-        log_ok(grant_groups(l, cfg, voters, granted, terms, votes0, k), c),
+        group_ok(grant_groups(l, cfg, voters, granted, terms, votes0, k), c),
         fully_closed(grant_groups(l, cfg, voters, granted, terms, votes0, k)),
         replay(grant_groups(l, cfg, voters, granted, terms, votes0, k)) == (LState {
             votes_granted: votes0.union(granted_ranks(cfg, voters, granted, k)),
@@ -1130,15 +1006,15 @@ pub proof fn lemma_grant_groups(l: Seq<Entry>, c: LConstants, cfg: Seq<u16>, vot
             let gk = granted_ranks(cfg, voters, granted, k);
             let vs = votes0.union(gk);
             lemma_rank_bounds(cfg, voters[k - 1]);
-            lemma_g_open(rest, Entry::Recv(v, m), c);
+            lemma_group_open(rest, Entry::Recv(v, m), c);
             let l1 = rest.push(Entry::Recv(v, m));
-            lemma_g_set(l1, LogField::VotesGranted, LogValue::VIntSet(vs), c);
+            lemma_group_set(l1, LogField::VotesGranted, LogValue::VIntSet(vs), c);
             let l2 = l1.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(vs)));
             let sr = replay(rest);
             assert(vs =~= votes0.union(gr).insert(v));
             let label = ActionLabel::ReceiveVoteGranted { vote_term: terms[k - 1] as int, vote_granted: true, voter: v };
             assert(LReceiveVoteGranted(sr, replay(l2), c, terms[k - 1] as int, true, v, seg_sends(l2)));
-            lemma_g_close(l2, label, 0, c);
+            lemma_group_close(l2, label, 0, c);
             let l3 = l2.push(Entry::Close(label));
             assert(l3 == grant_groups(l, cfg, voters, granted, terms, votes0, k));
             assert(replay(l3) =~= (LState { votes_granted: vs, ..s }));
@@ -1176,14 +1052,14 @@ pub open spec fn become_leader_log(l: Seq<Entry>) -> Seq<Entry> {
 
 pub proof fn lemma_become_leader(l: Seq<Entry>, c: LConstants)
     requires
-        log_ok(l, c),
+        group_ok(l, c),
         fully_closed(l),
         replay(l).role is Candidate,
         election_quorum_ok(replay(l)),
         replay(l).pending_reads == Seq::<LReadReq>::empty(),
         replay(l).served_ctxs == Set::<int>::empty(),
     ensures
-        log_ok(become_leader_log(l), c),
+        group_ok(become_leader_log(l), c),
         fully_closed(become_leader_log(l)),
         replay(become_leader_log(l)) == (LState {
             role: LServerRole::Leader,
@@ -1194,16 +1070,16 @@ pub proof fn lemma_become_leader(l: Seq<Entry>, c: LConstants)
 {
     let s = replay(l);
     let em = LogValue::VU64Map(Map::<u64, u64>::empty());
-    lemma_g_open(l, Entry::Tick, c);
+    lemma_group_open(l, Entry::Tick, c);
     let l1 = l.push(Entry::Tick);
-    lemma_g_set(l1, LogField::Role, LogValue::VRole(LServerRole::Leader), c);
+    lemma_group_set(l1, LogField::Role, LogValue::VRole(LServerRole::Leader), c);
     let l2 = l1.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Leader)));
-    lemma_g_set(l2, LogField::MatchIndex, em, c);
+    lemma_group_set(l2, LogField::MatchIndex, em, c);
     let l3 = l2.push(Entry::Set(LogField::MatchIndex, em));
-    lemma_g_set(l3, LogField::NextIndex, em, c);
+    lemma_group_set(l3, LogField::NextIndex, em, c);
     let l4 = l3.push(Entry::Set(LogField::NextIndex, em));
     assert(LBecomeLeader(seg_state(l4), replay(l4), c, seg_sends(l4)));
-    lemma_g_close(l4, ActionLabel::BecomeLeader, 0, c);
+    lemma_group_close(l4, ActionLabel::BecomeLeader, 0, c);
     assert(become_leader_log(l) =~= l4.push(Entry::Close(ActionLabel::BecomeLeader)));
 }
 
@@ -1284,9 +1160,6 @@ pub proof fn lemma_settle_step_down<C>(pre: &RaftCore<C>, post: &RaftCore<C>, vo
         post.config_members_ == pre.config_members_,
         post.site_id_ == pre.site_id_,
         post.snapterm_ == pre.snapterm_,
-        post.g_votes_@ == Set::<int>::empty(),
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         post.g_log_@ == settle_step_down_log(pre.g_log_@, pre.config_members_@, voters[k], granted[k], terms[k]),
     ensures
         post.ginv(),
@@ -1297,7 +1170,7 @@ pub proof fn lemma_settle_step_down<C>(pre: &RaftCore<C>, post: &RaftCore<C>, vo
     let cfg = pre.config_members_@;
     let l0 = pre.g_log_@;
     let e = Entry::Recv(rank(cfg, voters[k]), vote_reply_view(cfg, voters[k], granted[k], terms[k]));
-    lemma_g_open(l0, e, c);
+    lemma_group_open(l0, e, c);
     let l1 = l0.push(e);
     lemma_step_down_seg(l1, terms[k] as int, c);
     let l2 = step_down_seg(l1, terms[k] as int);
@@ -1352,15 +1225,11 @@ pub proof fn lemma_settle_won<C>(pre: &RaftCore<C>, post: &RaftCore<C>, voters: 
         post.config_members_ == pre.config_members_,
         post.site_id_ == pre.site_id_,
         post.snapterm_ == pre.snapterm_,
-        post.g_votes_@ == (if rollback { Set::<int>::empty() } else {
-            pre.g_votes_@.union(granted_ranks(pre.config_members_@, voters, granted, voters.len() as int)) }),
-        post.g_match_@ == Map::<u64, u64>::empty(),
-        post.g_next_@ == Map::<u64, u64>::empty(),
         // a new leader's peer table starts at match 0 (V2 against the empty
         // spec table)
         !rollback ==> forall|o: int| 0 <= o < post.peers_.spec_len() ==> #[trigger] post.peers_.spec_match(o) == 0,
         post.g_log_@ == settle_won_log(pre.g_log_@, pre.config_members_@, voters, granted, terms,
-            pre.g_votes_@, rollback),
+            pre.votes_view(), rollback),
     ensures
         post.ginv(),
         pre.g_log_@.is_prefix_of(post.g_log_@),
@@ -1371,7 +1240,7 @@ pub proof fn lemma_settle_won<C>(pre: &RaftCore<C>, post: &RaftCore<C>, voters: 
     let n = cfg.len() as int;
     let l0 = pre.g_log_@;
     let s0 = replay(l0);
-    let votes0 = pre.g_votes_@;
+    let votes0 = pre.votes_view();
     let len = voters.len() as int;
     lemma_my_rank(pre);
     // the granted replies
@@ -1441,7 +1310,6 @@ pub proof fn lemma_settle_aside<C>(pre: &RaftCore<C>, post: &RaftCore<C>, voters
         view_frame(pre, post),
         post.role_view() == (if pre.role_view() is Candidate { LServerRole::Follower } else { pre.role_view() }),
         post.g_log_@ == (if pre.role_view() is Candidate { step_aside_log(pre.g_log_@) } else { pre.g_log_@ }),
-        post.g_votes_@ == (if pre.role_view() is Candidate { Set::<int>::empty() } else { pre.g_votes_@ }),
     ensures
         post.ginv(),
         pre.g_log_@.is_prefix_of(post.g_log_@),
@@ -1722,7 +1590,7 @@ pub open spec fn fae_groups<C>(l2: Seq<Entry>, x: AeView<C>, log0: Seq<LLogEntry
 pub proof fn lemma_fae_seg<C>(l: Seq<Entry>, x: AeView<C>, m: LRaftMessage, log: Seq<LLogEntry>,
                               commit: int, match_index: int, c: LConstants)
     requires
-        log_ok(l, c),
+        group_ok(l, c),
         seg_state(l) == replay(l),
         seg_sends(l) == Seq::<LRaftMessage>::empty(),
         seg_trigger(l) == Option::Some(Entry::Recv(x.ldr, m)),
@@ -1735,7 +1603,7 @@ pub proof fn lemma_fae_seg<C>(l: Seq<Entry>, x: AeView<C>, m: LRaftMessage, log:
             m->AppendEntries_entry_change, m->AppendEntries_has_entry, m->AppendEntries_leader_commit,
             seq![ae_answer(x, x.term, true, match_index)]),
     ensures
-        log_ok(fae_seg(l, x, m, log, commit, match_index), c),
+        group_ok(fae_seg(l, x, m, log, commit, match_index), c),
         fully_closed(fae_seg(l, x, m, log, commit, match_index)),
         replay(fae_seg(l, x, m, log, commit, match_index))
             == (LState { role: LServerRole::Follower, log, commit_index: commit, ..replay(l) }),
@@ -1743,20 +1611,20 @@ pub proof fn lemma_fae_seg<C>(l: Seq<Entry>, x: AeView<C>, m: LRaftMessage, log:
 {
     let s = replay(l);
     let a = ae_answer(x, x.term, true, match_index);
-    lemma_g_set(l, LogField::Role, LogValue::VRole(LServerRole::Follower), c);
+    lemma_group_set(l, LogField::Role, LogValue::VRole(LServerRole::Follower), c);
     let l1 = l.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)));
     assert(seg_sends_to(l1, x.ldr));
-    lemma_g_set(l1, LogField::RaftLog, LogValue::VLog(log), c);
+    lemma_group_set(l1, LogField::RaftLog, LogValue::VLog(log), c);
     let l2 = l1.push(Entry::Set(LogField::RaftLog, LogValue::VLog(log)));
     assert(seg_sends_to(l2, x.ldr));
-    lemma_g_set(l2, LogField::CommitIndex, LogValue::VInt(commit), c);
+    lemma_group_set(l2, LogField::CommitIndex, LogValue::VInt(commit), c);
     let l3 = l2.push(Entry::Set(LogField::CommitIndex, LogValue::VInt(commit)));
     assert(seg_sends_to(l3, x.ldr));
-    lemma_g_send(l3, x.ldr, a, c);
+    lemma_group_send(l3, x.ldr, a, c);
     let l4 = l3.push(Entry::Send(x.ldr, a));
     assert(seg_sends(l4) =~= seq![a]);
     assert(replay(l4) == LState { role: LServerRole::Follower, log, commit_index: commit, ..s });
-    lemma_g_close(l4, fae_label(m), x.ldr, c);
+    lemma_group_close(l4, fae_label(m), x.ldr, c);
     let l5 = l4.push(Entry::Close(fae_label(m)));
     assert(fae_seg(l, x, m, log, commit, match_index) =~= l5);
     assert(l.is_prefix_of(l5)) by {
@@ -1767,7 +1635,7 @@ pub proof fn lemma_fae_seg<C>(l: Seq<Entry>, x: AeView<C>, m: LRaftMessage, log:
 pub proof fn lemma_fae_groups<C>(l2: Seq<Entry>, x: AeView<C>, c: LConstants, log0: Seq<LLogEntry>,
                                  c0: int, f0: int, i: int)
     requires
-        log_ok(l2, c),
+        group_ok(l2, c),
         seg_state(l2) == replay(l2),
         seg_sends(l2) == Seq::<LRaftMessage>::empty(),
         seg_trigger(l2) == Option::Some(Entry::Recv(x.ldr, comp_msg(x, 0))),
@@ -1791,7 +1659,7 @@ pub proof fn lemma_fae_groups<C>(l2: Seq<Entry>, x: AeView<C>, c: LConstants, lo
         // a replaced entry is above the commit (the handler refuses otherwise)
         f0 < x.es.len() && x.prev + f0 < log0.len() ==> x.prev + f0 >= c0,
     ensures
-        log_ok(fae_groups(l2, x, log0, c0, i), c),
+        group_ok(fae_groups(l2, x, log0, c0, i), c),
         i >= 1 ==> fully_closed(fae_groups(l2, x, log0, c0, i)),
         i >= 1 ==> replay(fae_groups(l2, x, log0, c0, i)) == (LState {
             role: LServerRole::Follower,
@@ -1811,7 +1679,7 @@ pub proof fn lemma_fae_groups<C>(l2: Seq<Entry>, x: AeView<C>, c: LConstants, lo
         let m = comp_msg(x, k);
         let opened = if i == 1 { rest } else { rest.push(Entry::Recv(x.ldr, m)) };
         if i > 1 {
-            lemma_g_open(rest, Entry::Recv(x.ldr, m), c);
+            lemma_group_open(rest, Entry::Recv(x.ldr, m), c);
         }
         let sk = replay(opened);
         assert(seg_state(opened) == sk);
@@ -1903,9 +1771,6 @@ pub proof fn lemma_append_entries<C>(pre: &RaftCore<C>, post: &RaftCore<C>, x: A
         post.config_members_ == pre.config_members_,
         post.site_id_ == pre.site_id_,
         post.snapterm_ == pre.snapterm_,
-        post.g_votes_@ == (if stepped || aside { Set::<int>::empty() } else { pre.g_votes_@ }),
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         post.peers_ == pre.peers_,
         post.peer_sites_ == pre.peer_sites_,
         // the log and the commit
@@ -1937,14 +1802,14 @@ pub proof fn lemma_append_entries<C>(pre: &RaftCore<C>, post: &RaftCore<C>, x: A
     let s0 = replay(l0);
     let m0 = first_msg(x);
     lemma_my_rank(pre);
-    lemma_g_open(l0, Entry::Recv(x.ldr, m0), c);
+    lemma_group_open(l0, Entry::Recv(x.ldr, m0), c);
     let l1 = l0.push(Entry::Recv(x.ldr, m0));
     let l2 = if stepped { step_down_seg(l1, x.term) } else { l1 };
     let s2 = if stepped { stepped_down(s0, x.term) } else { s0 };
     if stepped {
         lemma_step_down_seg(l1, x.term, c);
     }
-    assert(log_ok(l2, c));
+    assert(group_ok(l2, c));
     assert(replay(l2) == s2);
     assert(seg_state(l2) == s2);
     assert(seg_sends(l2) == Seq::<LRaftMessage>::empty());
@@ -1954,11 +1819,11 @@ pub proof fn lemma_append_entries<C>(pre: &RaftCore<C>, post: &RaftCore<C>, x: A
     assert(post.c_view() == c);
     if !accepted {
         let a = ae_answer(x, post.current_term_ as int, false, 0);
-        lemma_g_send(l2, x.ldr, a, c);
+        lemma_group_send(l2, x.ldr, a, c);
         let l3 = l2.push(Entry::Send(x.ldr, a));
         assert(seg_sends(l3) =~= seq![a]);
         assert(LRejectAppendEntries(s2, replay(l3), c, x.term, x.prev, x.prev_term, x.es.len() > 0, seg_sends(l3)));
-        lemma_g_close(l3, ae_reject_label(x), x.ldr, c);
+        lemma_group_close(l3, ae_reject_label(x), x.ldr, c);
         let lr = l3.push(Entry::Close(ae_reject_label(x)));
         if aside {
             lemma_step_aside(lr, c);
@@ -2073,15 +1938,12 @@ pub proof fn lemma_recv_step_down<C>(pre: &RaftCore<C>, post: &RaftCore<C>, src:
         post.config_members_ == pre.config_members_,
         post.site_id_ == pre.site_id_,
         post.snapterm_ == pre.snapterm_,
-        post.g_votes_@ == Set::<int>::empty(),
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         post.g_log_@ == step_down_seg(pre.g_log_@.push(Entry::Recv(src, m)), msg_term(m)),
     ensures post.ginv(),
 {
     let c = pre.c_view();
     let l0 = pre.g_log_@;
-    lemma_g_open(l0, Entry::Recv(src, m), c);
+    lemma_group_open(l0, Entry::Recv(src, m), c);
     lemma_step_down_seg(l0.push(Entry::Recv(src, m)), msg_term(m), c);
     assert(post.c_view() == c);
     assert(post.log_view() == pre.log_view());
@@ -2098,7 +1960,7 @@ pub proof fn lemma_har_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, o: int, te
         0 <= o < pre.peers_.spec_len(),
         term == pre.current_term_,
         reported as int <= pre.raft_log_.spec_last_index(),
-        reported as int > match_of(pre.g_match_@, rank(pre.config_members_@, pre.peer_sites_@[o])),
+        reported as int > match_of(pre.match_view(), rank(pre.config_members_@, pre.peer_sites_@[o])),
         // the reply's write: the follower's match, raised by max() to at
         // most the reported index; the rest as they were
         post.current_term_ == pre.current_term_,
@@ -2112,15 +1974,12 @@ pub proof fn lemma_har_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, o: int, te
         post.site_id_ == pre.site_id_,
         post.snapterm_ == pre.snapterm_,
         post.peer_sites_ == pre.peer_sites_,
-        post.g_votes_ == pre.g_votes_,
         post.peers_.spec_len() == pre.peers_.spec_len(),
         post.peers_.spec_match(o) == pre.peers_.spec_match(o) || post.peers_.spec_match(o) <= reported,
         forall|o2: int| 0 <= o2 < pre.peers_.spec_len() && o2 != o
             ==> #[trigger] post.peers_.spec_match(o2) == pre.peers_.spec_match(o2),
-        post.g_match_@ == pre.g_match_@.insert(rank(pre.config_members_@, pre.peer_sites_@[o]) as u64, reported),
-        post.g_next_@ == pre.g_next_@.insert(rank(pre.config_members_@, pre.peer_sites_@[o]) as u64, u64_inc(reported)),
         post.g_log_@ == har_log(pre.g_log_@, rank(pre.config_members_@, pre.peer_sites_@[o]), term as int,
-            reported as int, pre.g_match_@, pre.g_next_@),
+            reported as int, pre.match_view(), pre.next_view()),
     ensures post.ginv(),
 {
     let c = pre.c_view();
@@ -2131,13 +1990,13 @@ pub proof fn lemma_har_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, o: int, te
     let m = LRaftMessage::AppendResponse { term: term as int, success: true, match_index: reported as int, follower: f, read_ctx: 0 };
     lemma_rank_bounds(cfg, pre.peer_sites_@[o]);
     pre.raft_log_.lemma_wf_bounds();
-    lemma_g_open(l0, Entry::Recv(f, m), c);
+    lemma_group_open(l0, Entry::Recv(f, m), c);
     let l1 = l0.push(Entry::Recv(f, m));
-    let mv = LogValue::VU64Map(pre.g_match_@.insert(f as u64, reported));
-    let nv = LogValue::VU64Map(pre.g_next_@.insert(f as u64, u64_inc(reported)));
-    lemma_g_set(l1, LogField::MatchIndex, mv, c);
+    let mv = LogValue::VU64Map(pre.match_view().insert(f as u64, reported));
+    let nv = LogValue::VU64Map(pre.next_view().insert(f as u64, u64_inc(reported)));
+    lemma_group_set(l1, LogField::MatchIndex, mv, c);
     let l2 = l1.push(Entry::Set(LogField::MatchIndex, mv));
-    lemma_g_set(l2, LogField::NextIndex, nv, c);
+    lemma_group_set(l2, LogField::NextIndex, nv, c);
     let l3 = l2.push(Entry::Set(LogField::NextIndex, nv));
     let s3 = replay(l3);
     assert(pre.role_view() is Leader);
@@ -2149,7 +2008,7 @@ pub proof fn lemma_har_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, o: int, te
     assert(((reported as int) as u64) == reported);
     assert(term as int == s0.current_term);
     assert(action_holds(har_label(f, term as int, reported as int), seg_state(l3), replay(l3), c, seg_sends(l3)));
-    lemma_g_close(l3, har_label(f, term as int, reported as int), 0, c);
+    lemma_group_close(l3, har_label(f, term as int, reported as int), 0, c);
     assert(post.g_log_@ =~= l3.push(Entry::Close(har_label(f, term as int, reported as int))));
     // the coupling
     assert(post.c_view() == c);
@@ -2159,12 +2018,12 @@ pub proof fn lemma_har_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, o: int, te
     // other peer's rank, and its spec match, is untouched
     assert forall|o2: int| 0 <= o2 < post.peers_.spec_len()
         implies (#[trigger] post.peers_.spec_match(o2)) as int
-            <= match_of(post.g_match_@, rank(cfg, post.peer_sites_@[o2])) by {
+            <= match_of(post.match_view(), rank(cfg, post.peer_sites_@[o2])) by {
         if o2 != o {
             lemma_peer_ranks_differ(pre, o2, o);
-            assert(pre.peers_.spec_match(o2) as int <= match_of(pre.g_match_@, rank(cfg, pre.peer_sites_@[o2])));
+            assert(pre.peers_.spec_match(o2) as int <= match_of(pre.match_view(), rank(cfg, pre.peer_sites_@[o2])));
         } else {
-            assert(pre.peers_.spec_match(o) as int <= match_of(pre.g_match_@, f));
+            assert(pre.peers_.spec_match(o) as int <= match_of(pre.match_view(), f));
         }
     }
 }
@@ -2186,9 +2045,6 @@ pub proof fn lemma_reply_stutter<C>(pre: &RaftCore<C>, post: &RaftCore<C>, accep
         post.snapterm_ == pre.snapterm_,
         post.peer_sites_ == pre.peer_sites_,
         post.g_log_ == pre.g_log_,
-        post.g_votes_ == pre.g_votes_,
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         post.peers_.spec_len() == pre.peers_.spec_len(),
         forall|o2: int| 0 <= o2 < pre.peers_.spec_len() && (!accepted || o2 != o)
             ==> #[trigger] post.peers_.spec_match(o2) == pre.peers_.spec_match(o2),
@@ -2197,7 +2053,7 @@ pub proof fn lemma_reply_stutter<C>(pre: &RaftCore<C>, post: &RaftCore<C>, accep
         accepted ==> {
             &&& 0 <= o < pre.peers_.spec_len()
             &&& (post.peers_.spec_match(o) == pre.peers_.spec_match(o) || post.peers_.spec_match(o) <= reported)
-            &&& reported as int <= match_of(pre.g_match_@, rank(pre.config_members_@, pre.peer_sites_@[o]))
+            &&& reported as int <= match_of(pre.match_view(), rank(pre.config_members_@, pre.peer_sites_@[o]))
         },
     ensures post.ginv(),
 {
@@ -2208,8 +2064,8 @@ pub proof fn lemma_reply_stutter<C>(pre: &RaftCore<C>, post: &RaftCore<C>, accep
     if post.is_leader_ {
         assert forall|o2: int| 0 <= o2 < post.peers_.spec_len()
             implies (#[trigger] post.peers_.spec_match(o2)) as int
-                <= match_of(post.g_match_@, rank(cfg, post.peer_sites_@[o2])) by {
-            assert(pre.peers_.spec_match(o2) as int <= match_of(pre.g_match_@, rank(cfg, pre.peer_sites_@[o2])));
+                <= match_of(post.match_view(), rank(cfg, post.peer_sites_@[o2])) by {
+            assert(pre.peers_.spec_match(o2) as int <= match_of(pre.match_view(), rank(cfg, pre.peer_sites_@[o2])));
         }
     }
 }
@@ -2301,7 +2157,7 @@ pub proof fn lemma_commit_quorum<C>(core: &RaftCore<C>, idx: u64)
                 let o = choose|o: int| os.contains(o) && r == f(o);
                 lemma_rank_bounds(cfg, core.peer_sites_@[o]);
                 assert(ms[o] == core.peers_.spec_match(o));
-                assert(core.peers_.spec_match(o) as int <= match_of(core.g_match_@, r));
+                assert(core.peers_.spec_match(o) as int <= match_of(core.match_view(), r));
                 assert((r as u64) as int == r);
             }
         }
@@ -2309,7 +2165,14 @@ pub proof fn lemma_commit_quorum<C>(core: &RaftCore<C>, idx: u64)
     vstd::set_lib::lemma_len_subset(q, rep);
     vstd::set_lib::lemma_int_range(0, nn);
     assert(q.len() == count_ge(ms, idx, n) + 1);
-    assert(replicator_count(s, c, idx as int) == rep.len());
+    // [spec 2026-10-15] the quorum is over both halves of a joint configuration (A9-2); Mako's
+    // configuration is static, so the outgoing half is empty and the voters are the configuration
+    assert(s.outgoing =~= Set::<int>::empty());
+    assert(voters_of(s) =~= s.config);
+    assert(replicator_set(s, c, idx as int) =~= rep);
+    assert(rep.intersect(s.config) =~= rep);
+    assert(majority_of(rep, s.config));
+    assert(stable(s.outgoing));
 }
 
 pub open spec fn advance_log(l: Seq<Entry>, idx: int) -> Seq<Entry> {
@@ -2342,9 +2205,6 @@ pub proof fn lemma_advance_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, idx: u
         post.snapterm_ == pre.snapterm_,
         post.peers_ == pre.peers_,
         post.peer_sites_ == pre.peer_sites_,
-        post.g_votes_ == pre.g_votes_,
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         post.g_log_@ == advance_log(pre.g_log_@, idx as int),
     ensures post.ginv(),
 {
@@ -2356,12 +2216,12 @@ pub proof fn lemma_advance_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, idx: u
     // the entry is of the current term (terms are non-negative)
     assert(pre.raft_log_.view()[idx - 1].spec_term() >= 0);
     assert(s0.log[idx - 1] == entry_view(pre.raft_log_.view()[idx - 1]));
-    lemma_g_open(l0, Entry::Tick, c);
+    lemma_group_open(l0, Entry::Tick, c);
     let l1 = l0.push(Entry::Tick);
-    lemma_g_set(l1, LogField::CommitIndex, LogValue::VInt(idx as int), c);
+    lemma_group_set(l1, LogField::CommitIndex, LogValue::VInt(idx as int), c);
     let l2 = l1.push(Entry::Set(LogField::CommitIndex, LogValue::VInt(idx as int)));
     assert(LAdvanceCommitIndex(s0, replay(l2), c, idx as int, seg_sends(l2)));
-    lemma_g_close(l2, ActionLabel::AdvanceCommitIndex { new_commit_index: idx as int }, 0, c);
+    lemma_group_close(l2, ActionLabel::AdvanceCommitIndex { new_commit_index: idx as int }, 0, c);
     assert(post.g_log_@ =~= l2.push(Entry::Close(ActionLabel::AdvanceCommitIndex { new_commit_index: idx as int })));
     assert(post.c_view() == c);
     assert(post.log_view() == pre.log_view());
@@ -2442,7 +2302,7 @@ pub open spec fn send_segs(l: Seq<Entry>, log: Seq<LLogEntry>, me: int, f: int, 
 pub proof fn lemma_send_segs(l: Seq<Entry>, c: LConstants, log: Seq<LLogEntry>, me: int, f: int, term: int,
                              prev: int, prev_term: int, lc: int, has_entry: bool, k: int)
     requires
-        log_ok(l, c),
+        group_ok(l, c),
         fully_closed(l),
         replay(l).role is Leader,
         replay(l).log == log,
@@ -2458,7 +2318,7 @@ pub proof fn lemma_send_segs(l: Seq<Entry>, c: LConstants, log: Seq<LLogEntry>, 
         forall|j: int| 0 <= j < log.len() ==> (#[trigger] log[j]).change == LConfChange::NoChange,
         0 <= k,
     ensures
-        log_ok(send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k), c),
+        group_ok(send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k), c),
         fully_closed(send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k)),
         replay(send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k)) == replay(l),
         l.is_prefix_of(send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k)),
@@ -2472,10 +2332,10 @@ pub proof fn lemma_send_segs(l: Seq<Entry>, c: LConstants, log: Seq<LLogEntry>, 
         let s = replay(rest);
         let i = k - 1;
         let m = send_msg(log, me, term, prev, prev_term, lc, has_entry, i);
-        lemma_g_open(rest, Entry::Tick, c);
+        lemma_group_open(rest, Entry::Tick, c);
         let l1 = rest.push(Entry::Tick);
         assert(seg_sends_to(l1, f));
-        lemma_g_send(l1, f, m, c);
+        lemma_group_send(l1, f, m, c);
         let l2 = l1.push(Entry::Send(f, m));
         assert(seg_sends(l2) =~= seq![m]);
         if has_entry {
@@ -2484,7 +2344,7 @@ pub proof fn lemma_send_segs(l: Seq<Entry>, c: LConstants, log: Seq<LLogEntry>, 
         assert(LSendAppendEntries(s, replay(l2), c, f, m->AppendEntries_entry_term, m->AppendEntries_value,
             m->AppendEntries_entry_change, m->AppendEntries_prev_index, m->AppendEntries_prev_term,
             m->AppendEntries_has_entry, m->AppendEntries_leader_commit, 0, seg_sends(l2)));
-        lemma_g_close(l2, sae_label(f, m), f, c);
+        lemma_group_close(l2, sae_label(f, m), f, c);
         let l3 = l2.push(Entry::Close(sae_label(f, m)));
         assert(l3 == send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k));
         assert(l.is_prefix_of(l3)) by {
@@ -2541,9 +2401,6 @@ pub open spec fn spec_fields_same<C>(a: &RaftCore<C>, b: &RaftCore<C>) -> bool {
     &&& a.snapterm_ == b.snapterm_
     &&& a.peer_sites_ == b.peer_sites_
     &&& a.gated_ == b.gated_
-    &&& a.g_votes_ == b.g_votes_
-    &&& a.g_match_ == b.g_match_
-    &&& a.g_next_ == b.g_next_
     &&& a.peers_.spec_len() == b.peers_.spec_len()
     &&& forall|o: int| 0 <= o < a.peers_.spec_len() ==> #[trigger] a.peers_.spec_match(o) == b.peers_.spec_match(o)
 }
@@ -2554,7 +2411,7 @@ pub proof fn lemma_same_fields_ginv<C>(b: &RaftCore<C>, a: &RaftCore<C>)
     requires
         b.ginv(),
         spec_fields_same(a, b),
-        log_ok(a.g_log_@, b.c_view()),
+        group_ok(a.g_log_@, b.c_view()),
         fully_closed(a.g_log_@),
         replay(a.g_log_@) == replay(b.g_log_@),
     ensures a.ginv(),
@@ -2566,8 +2423,8 @@ pub proof fn lemma_same_fields_ginv<C>(b: &RaftCore<C>, a: &RaftCore<C>)
         let cfg = a.config_members_@;
         assert forall|o: int| 0 <= o < a.peers_.spec_len()
             implies (#[trigger] a.peers_.spec_match(o)) as int
-                <= match_of(a.g_match_@, rank(cfg, a.peer_sites_@[o])) by {
-            assert(b.peers_.spec_match(o) as int <= match_of(b.g_match_@, rank(cfg, b.peer_sites_@[o])));
+                <= match_of(a.match_view(), rank(cfg, a.peer_sites_@[o])) by {
+            assert(b.peers_.spec_match(o) as int <= match_of(b.match_view(), rank(cfg, b.peer_sites_@[o])));
         }
     }
 }
@@ -2641,9 +2498,6 @@ pub proof fn lemma_rebuild_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>)
         post.site_id_ == pre.site_id_,
         post.snapterm_ == pre.snapterm_,
         post.g_log_ == pre.g_log_,
-        post.g_votes_ == pre.g_votes_,
-        post.g_match_ == pre.g_match_,
-        post.g_next_ == pre.g_next_,
         forall|o: int| 0 <= o < post.peers_.spec_len() ==> #[trigger] post.peers_.spec_match(o) == 0,
     ensures post.ginv(),
 {

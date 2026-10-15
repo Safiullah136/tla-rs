@@ -250,9 +250,6 @@ pub fn heartbeat_phase0_locked<C: Clone>(
         final(core).peer_sites_ == old(core).peer_sites_,
         final(core).snapterm_ == old(core).snapterm_,
         final(core).gated_ == old(core).gated_,
-        final(core).g_votes_ == old(core).g_votes_,
-        final(core).g_match_ == old(core).g_match_,
-        final(core).g_next_ == old(core).g_next_,
         !r.spec_commit_advanced() ==> final(core).commit_index_ == old(core).commit_index_,
         r.spec_commit_advanced() ==> final(core).commit_index_ > old(core).commit_index_,
 {
@@ -1330,9 +1327,6 @@ pub fn heartbeat_apply_append_reply<C: Clone>(
         final(core).peer_sites_ == old(core).peer_sites_,
         final(core).gated_ == old(core).gated_,
         final(core).g_log_ == old(core).g_log_,
-        final(core).g_votes_ == old(core).g_votes_,
-        final(core).g_match_ == old(core).g_match_,
-        final(core).g_next_ == old(core).g_next_,
 {
     // Retire the RPC and, if it proves this exact generation, count the vote.
     // One physical RPC exists per follower per generation, but the evidence
@@ -1460,7 +1454,7 @@ pub fn heartbeat_on_reply<C: Clone>(core: &mut RaftCore<C>, ord: usize,
                     crate::coupling::reply_msg(old(core).config_members_@,
                         old(core).pending_rpcs_.spec_follower(ord as int), resp_status, resp_term,
                         resp_last_log_index),
-                    old(core).g_match_@, old(core).g_next_@)
+                    old(core).match_view(), old(core).next_view())
         },
 {
     let ghost pre = *core;
@@ -1580,16 +1574,12 @@ pub fn heartbeat_on_reply<C: Clone>(core: &mut RaftCore<C>, ord: usize,
             if action == AppendReplyAction::STEP_DOWN {
                 core.g_log_@ = crate::coupling::step_down_seg(
                     pre.g_log_@.push(glr::protocol::Raft::ghost_log::Entry::Recv(f, m)), resp_term as int);
-                core.g_votes_@ = Set::<int>::empty();
                 crate::coupling::lemma_recv_step_down(&pre, core, f, m);
             } else if action == AppendReplyAction::ACCEPTED
-                && resp_last_log_index as int > crate::coupling::match_of(pre.g_match_@, f)
+                && resp_last_log_index as int > crate::coupling::match_of(pre.match_view(), f)
             {
                 core.g_log_@ = crate::coupling::har_log(pre.g_log_@, f, resp_term as int,
-                    resp_last_log_index as int, pre.g_match_@, pre.g_next_@);
-                core.g_match_@ = pre.g_match_@.insert(f as u64, resp_last_log_index);
-                core.g_next_@ = pre.g_next_@.insert(f as u64,
-                    glr::protocol::Raft::raft::u64_inc(resp_last_log_index));
+                    resp_last_log_index as int, pre.match_view(), pre.next_view());
                 crate::coupling::lemma_har_ginv(&pre, core, resp_ord as int, resp_term,
                     resp_last_log_index);
             } else {

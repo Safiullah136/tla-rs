@@ -153,7 +153,8 @@ def main():
         shutil.copytree(CORE, tmp / name / "src")
         apply(tmp / name / "src", edits)
 
-    with cf.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+    # NEGATIVE_JOBS caps the parallel Verus runs (the default runs every mutant at once)
+    with cf.ThreadPoolExecutor(max_workers=int(os.environ.get("NEGATIVE_JOBS", len(jobs)))) as pool:
         results = dict(zip(jobs, pool.map(lambda n: run(args.verus, export, tmp / n / "src"), jobs)))
 
     ok = True
