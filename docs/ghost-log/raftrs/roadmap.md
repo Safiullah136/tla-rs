@@ -1312,7 +1312,7 @@ over the node log (the core's records directly since `218aa450`): a timed model 
 followed by a node step, `admits` the clock bound plus the consumed packet in the network in time); its
 `compose.rs` dropped its own boundary lemmas, segment views and fold invariant (`../libp2p/first-cut.md`).
 
-**The second implementation (2026-10-15, branch `mako-library`).** Mako's Raft core was moved from the
+**The second implementation (2026-10-15, branch `work/mako-raft-log-refinement`).** Mako's Raft core was moved from the
 spec of `d7e04ed7` to `main` at `6ae41008`, that is, onto the common library: two edits in its coupling
 (the spec's new `outgoing` field is empty, and the joint-configuration quorum rule reduces to the old
 majority rule when it is), `387 verified, 0 errors` as before (`../mako/roadmap.md` §6). What the T

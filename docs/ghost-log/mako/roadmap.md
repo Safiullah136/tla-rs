@@ -1,0 +1,276 @@
+# The Mako line: claims, artifacts, status
+
+Opened 2026-10-05. Mako (OSDI'25) is a speculative distributed transaction
+system with geo-replication; its replicas run Raft. This case study is Mako's
+Raft core, verified **in place**: the crate here is the one Mako builds and
+runs, not a port of it. The work was done in the Mako repository (branch
+`verus-raft`; its plan, ledger and reports are in `docs/verus/` there) and is
+copied here at commit `459c87c83`.
+
+Documents: this roadmap; [findings.md](findings.md) (every bug found);
+[host-contract.md](host-contract.md) (what the certificate assumes of Mako).
+
+## 0. Claims
+
+- **What is verified.** `raft-core`, Mako's Raft core: every Raft decision of
+  the server (elections, voting, log matching, append and truncation, the
+  commit rule, role changes), behind one entry point, `step(Event)`, that runs
+  each call to completion. 10,283 lines after the refactor of 2026-10-15 (§6):
+  3,681 lines of executable code (unchanged by it), about 4,370 ghost lines
+  (about 2,130 of them in the Verus-only coupling module), the rest comments
+  and layout.
+- **What is proved** (Verus 0.2026.10.12.4bfc2b4, `383 verified, 0 errors`;
+  trusted: one function, `blocks_for`, a `u64::div_ceil`):
+  1. every core call is free of panics and overflow under its precondition;
+  2. the coupling invariant `ginv`: the core's ghost log is a certificate of
+     its history under this repository's ghost-log method (`log_inv`, `wf`,
+     `routed`), and replaying it gives the core's state as the spec sees it;
+     `step` and `step_checked` keep it under each event's premise;
+  3. the per-node certificate, `lemma_node_cert`;
+  4. the cluster theorem, `theorem_mako_safety`: n such cores under any
+     causal schedule satisfy `RaftSafetyInvariant` after every step (this
+     repository's `theorem_compose_safety`, instantiated). Liveness is not
+     proved.
+  The ghost log is the core's only proof state (the method's H, as in
+  raft-rs after H3): the spec fields the core keeps no copy of are read from
+  its replay (§6).
+- **Against which spec.** This repository's Raft spec on `main` at
+  `6ae41008` (2026-10-15, after the common ghost-log library), plus the
+  library's group lemmas (`1bb2f142`, the manifest's base), plus two
+  patches (§2). Until 2026-10-15 it was the spec of `d7e04ed7` (2026-09-27);
+  §6 records the move.
+- **The gate** (the verified configuration): snapshots off, failover on, a
+  static membership containing the server. Mako fails closed outside it when
+  `MAKO_RAFT_VERIFIED_GATES=1`.
+- **Fidelity.** There is no port to compare: Mako links this crate (cargo
+  erases the ghost code) and calls only `step`. Mako's own checks: a recorder
+  at `step` and a replayer show that recorded runs (a full lab run and two
+  benchmark runs, 31,792, 41,361 and 108,318 steps) replay byte for byte
+  through the core, and its performance checkpoint against the
+  pre-verification build passes on all seven points.
+- **Findings.** The work found 19 defects in Mako's Raft, 7 of them in the
+  protocol. The proof itself flagged two: a safety race (latent in
+  production) and a liveness one ([findings.md](findings.md)).
+
+## 1. The artifacts
+
+| Path | What |
+|---|---|
+| `src/ports/mako/core/` | the crate, unchanged from Mako's `src/deptran/raft/core/`; a crate of its own, not a module of tla-rs |
+| `src/ports/mako/core/src/coupling.rs` | the coupling: `state_view` (with the three replay views), `ginv`, the segment lemmas over the library's group lemmas, `lemma_node_cert`, `theorem_mako_safety` (compiled only by Verus) |
+| `src/ports/mako/core/src/event.rs` | `Event`, `Reply`, `step`, `step_checked` (message admission) and their contracts |
+| `src/ports/mako/core/tests/` | `step_checked.rs`; `b17_round_end.rs`, Finding 1's witness (ignored) |
+| `src/ports/mako/spec/` | the spec manifest (`SPEC_VERSION.toml`: base commit, patches, file hashes, Verus version) and the two patches |
+| `src/ports/mako/verify.sh`, `trusted.txt` | the check, and the trusted functions it allows |
+| `docs/ghost-log/mako/` | this roadmap, the findings, the host contract |
+
+To reproduce:
+
+```bash
+src/ports/mako/verify.sh --verus /path/to/verus   # 383 verified, 0 errors; trusted: blocks_for
+cd src/ports/mako/core && cargo test              # ghost code erased; B17's witness is ignored
+```
+
+## 2. The spec
+
+The spec is not duplicated in the tree. `verify.sh` rebuilds it from this
+repository's history at `1bb2f142` (`main` at `6ae41008` plus the library's group lemmas, §6), applies the two patches, checks every
+spec file's sha256 against the manifest, exports it once with Verus and
+imports it into the core's proof (the core refers to it as `glr::...`).
+
+- **S1** (`0001-...`): `LRejectAppendEntries` loses its guard. Any server
+  may refuse any AppendEntries: its state is unchanged and it sends one
+  `AppendResponse{term: own, success: false, match_index: 0, read_ctx: 0}`.
+  Why it is still Raft: a refusal is observationally a lost message plus an
+  unsuccessful reply, which the network can already produce, and a leader can
+  do nothing with an unsuccessful reply but move `next_index`, which
+  `LHandleAppendReject` treats as unconstrained bookkeeping. Mako needs it
+  because its server refuses messages the spec's guard would accept (a
+  stopped or fenced server, an unrecognised sender, an undecodable payload).
+  Proof maintenance: one hint in `lemma_follower_commit_prefix_advanced_common`.
+  The full crate with S1 at `6ae41008` (plus the library's group lemmas,
+  §6), on Verus 0.2026.10.12: 2761 verified, 1 error, the error a resource-limit flake in the raft-rs port's
+  `lemma_comp_guards` (not a spec module, not imported by the core; it
+  verifies alone with a higher limit, and raft-rs's A14 record already lists
+  it as near the limit). Every module the manifest hashes verifies (§6).
+- **`pub mod protocol`** (`0002-...`): visibility only, so the core can import
+  the spec.
+
+## 3. How the core meets the spec
+
+One entry point: the shell builds an `Event`, calls `step` (or `step_checked`
+for a network message) under its lock, and carries out the actions the call
+returns; the core takes no lock, does no I/O, reads no clock. Each call closes
+these spec actions:
+
+| Core call | Segments (spec actions) |
+|---|---|
+| `configure` | LoadConfig |
+| `append_local` (Propose) | ClientRequest |
+| `start_election` | Timeout (one broadcast RequestVote) |
+| `raft_on_request_vote` | StepDown when the request's higher term is taken up, then GrantVote or RejectVote |
+| `election_settle` | a higher reply term: StepDown; won: ReceiveVoteGranted per granted reply, BecomeLeader, and the rollback's StepAside; lost, timed out, stopped: StepAside |
+| `raft_on_append_entries` | StepDown when the term is higher, then RejectAppendEntries (and a candidate's StepAside on a committed-conflict refusal), or one FollowerAppendEntries per entry of the batch |
+| `heartbeat_tick` | AdvanceCommitIndex, then SendAppendEntries per entry of each follower's batch |
+| `heartbeat_on_reply` | StepDown, or HandleAppendResponse when a success reports past the spec's match, or nothing |
+| `heartbeat_round_end` | AdvanceCommitIndex (premise: the server leads; Finding 1) |
+| `SetFollower`, `StepDown` events | StepAside from a leader or candidate |
+| the rest (timers, round state, the read-index ledger, the applied mark) | nothing the spec sees |
+
+The views the coupling needs: a heartbeat's commit is `min(commit, prev)`; a
+leader's concrete match index never exceeds the spec's; `next_index` is a
+shadow, and vote refusals at or below the campaign term are unmodelled
+([host-contract.md](host-contract.md) §2).
+
+## 4. Status and next steps
+
+The proof is complete for the gate above. Possible next steps, none scheduled:
+
+1. ~~**Spec subsumption or retargeting.**~~ Done 2026-10-15: the coupling
+   is proved against the current spec (§6). What the gate leaves outside
+   (snapshots, membership changes, restart, reads) is now a matter of the
+   gate alone, item 5, not of the spec version.
+2. **S1.** Review whether S1 belongs in the shared spec.
+3. **Finding 1's fix** (Mako's decision): one branch in the core; it turns the
+   round end's premise into a check.
+4. **B18.** Weaken the reply's and the round end's premises (ghost only).
+5. **The gate.** Snapshots and membership changes stay outside it; Mako's
+   snapshot paths would need the snapshot actions of the current spec.
+
+## 5. Decisions
+
+- Old spec copy: the core stays proved against `d7e04ed7` + S1, rebuilt from
+  history rather than copied into the tree (user, 2026-10-05). Superseded
+  2026-10-15: the manifest now names `main` at `6ae41008`, still rebuilt from
+  history (§6).
+- A separate crate, verified with `verify.sh`, not a module of tla-rs (user,
+  2026-10-05).
+- The branch: `work/mako-raft-log-refinement` (user, 2026-10-05).
+
+## 6. The spec moved to `main` (2026-10-15)
+
+Done on a scratch branch (= `main` at `6ae41008` plus `work/mako-raft-log-refinement`,
+fast-forwarded into `work/mako-raft-log-refinement` the same day and deleted;
+merge `b371f4ae`); the branch now carries it.
+
+**What moved.** The manifest `src/ports/mako/spec/SPEC_VERSION.toml` now
+pins `1bb2f142` (`main` at `6ae41008` plus the library's group lemmas of
+the refactor below): the Raft spec with joint consensus (A9-2),
+snapshots, crash and restart, and reads, and the common ghost-log library
+`src/protocol/ghost_log_{core,local,node,certs,wire,outputs}.rs`, which
+`src/protocol/Raft/ghost_log.rs` (the module Mako imports) is now a thin
+instance of. The two patches apply unchanged. Verus 0.2026.10.12.4bfc2b4 (the
+gate's rolling release) replaces 0.2026.08.02.
+
+**What the core needed: two edits, both in `core/src/coupling.rs`.**
+
+1. `state_view` sets the spec's new `outgoing` field (the leaving half of a
+   joint configuration) to the empty set: Mako's configuration is static
+   under the gate.
+2. `lemma_commit_quorum`: A9-2 made the spec's quorum test (`quorum_ok`) a
+   majority of both halves of the configuration. Six asserts show that with
+   `outgoing` empty the voters are the configuration and the old majority
+   argument is the new one.
+
+Nothing else changed: `387 verified, 0 errors`, trusted `blocks_for`, and
+`cargo test` passes as before. Every other new spec action (snapshot,
+restart, read, joint-configuration steps) is simply never closed by a Mako
+segment, so the proof does not mention it.
+
+**What the common library bought Mako.** Nothing yet in lines, by design:
+Mako consumed `Raft::ghost_log`'s names before the move and the move kept
+them as forwarders. A measurement of `coupling.rs` (2,271 ghost lines) by
+what each line does:
+
+| Part | Share | Lines |
+|---|---|---|
+| calls into the library (open/set/send/close wrappers, `log_inv`, `wf`, `routed`, the node certificate and composition) | 4% | 127 |
+| views (`state_view`, message views) | 10% | ≈230 |
+| segment shapes (which spec action each core call closes, and with what) | 11% | ≈250 |
+| the action proofs (the per-call `ginv` preservation) | 64% | ≈1,450 |
+| other | 8% | ≈190 |
+
+So in a second implementation the templated part is 4% of the coupling and
+the action proofs, which are Mako's and no one else's, are two thirds. This
+is the "T5, second implementation" data point in
+[../raftrs/roadmap.md](../raftrs/roadmap.md) A14: templates remove the
+repeated statements, not the proofs.
+
+**The refactor (the same day).** Two changes make Mako's proof an instance
+of the library in the same sense raft-rs is, with no change to its
+structure (one ghost assignment of the whole group per core call, one `ginv`
+preservation lemma per shape):
+
+1. *The ghost operations are the library's.* Mako's own `log_ok`,
+   `seg_sends_to` and `lemma_g_open/set/send/close` (129 lines) were the
+   library's segment lemmas re-bundled with `routed` and a single-destination
+   routing ticket. They are now `group_ok`, `seg_sends_to` and
+   `lemma_group_open/set/send/close` of `src/protocol/ghost_log_local.rs`,
+   generic over the protocol (130 lines, proved once), with forwarders in
+   the Raft instance; they are the proof-form twins of `ghost_log_node`'s
+   exec operations, for a node whose log is written in ghost code. Mako
+   calls them 59 times and defines nothing of its own on the log side.
+2. *H1: the three ghost caches are gone.* `g_votes_`, `g_match_` and
+   `g_next_` (12 ghost writes, about 80 reads, 99 contract lines) are
+   replaced by `votes_view`, `match_view`, `next_view`: the replay's
+   `votes_granted`, `match_index`, `next_index`. `g_log_` is the only ghost
+   field. V2 and the candidate's own vote are now stated over the replay.
+
+The proof did not resist: every lemma verified unchanged except for the
+dropped hypotheses. `coupling.rs` 2,714 → 2,560 lines, the crate 10,495 →
+10,283; `383 verified, 0 errors` (the four wrappers were the four items
+lost); `cargo test` passes; the five negative controls (`negative.py`, now
+with `all seven mutants rejected (B17, B5, B3, B16, B4 and the two relaxed variants, each failing on the named obligation; the baseline copy 383/0)_JOBS` to cap its parallel Verus runs): all seven mutants rejected (B17, B5, B3, B16, B4 and the two relaxed variants, each failing on the named obligation; the baseline copy 383/0). The gate
+on the branch (the library change goes to `main`): green (format, test, lint, rolling, drift; the rolling job 2,762 verified, 0 errors, the trigger-note table empty).
+
+**The proof, by the raft-rs accounting** (`scripts/locality/mako_measure.py`:
+`coupling.rs` by function role over VIR extents, the exec files by line, each
+ghost line refinement-related or ordinary by the names it uses; the raft-rs
+figures are those of 2026-10-14 in [../raftrs/roadmap.md](../raftrs/roadmap.md)).
+
+| Part | Mako | raft-rs |
+|---|---|---|
+| ghost lines inside the exec files (contract 1,073, proof 761, recording 62, spec/proof items 603, fields 6) | 2,505, of which 409 refinement-related | 7,511, of which ≈2,170 |
+| the implementation's own proof module (`coupling.rs`; 2,157 lines in items, 403 comments and headers) | 2,560 | 5,958 |
+| the Raft protocol-side instance, shared by both | 2,537 | 2,537 |
+| total, library excluded | 7,602 | ≈16,000 |
+
+Refinement only, implementation side: 2,157 + 409 ≈ 2,570 lines (raft-rs ≈ 6,650).
+`coupling.rs` by role: action lemmas 1,001 (46%), segment shapes 300 (the
+statements of what each call records; raft-rs's recording call sites), batching
+decomposition 279, views 184, view algebra 133, protocol reasoning 118, other
+predicates 104, composition 37. The templated part is about 200 lines (62
+recording lines, 113 frame clauses in the lemmas' hypotheses, 18 mechanical
+asserts; no ghost operations and no bookkeeping lemmas of its own), 8% of the
+refinement proof against raft-rs's 29%; the day's refactor removed 228 of it.
+The representation layer (views and their algebra) is 317 lines (raft-rs ≈ 950:
+Mako has a static configuration, no persistence, no compaction).
+
+Covered code: 3,297 exec lines by the same counter (Mako's own count, which
+includes attributes and closing lines, is 3,681); 283 exec functions, 279
+verified bodies, one trusted (`blocks_for`, 2 lines). The ratios, on 3,297
+(raft-rs on 7,200 in parentheses):
+
+| Numerator | Lines | Ratio |
+|---|---|---|
+| implementation-side refinement proof | 2,570 | 0.8 : 1 (0.9) |
+| + ordinary verification in the exec files (panic and overflow freedom, data-structure contracts) | 4,670 | 1.4 : 1 (1.7) |
+| + the Raft protocol-side instance | 7,200 | 2.2 : 1 (2.0) |
+| + the common library (3,253) | 10,450 | 3.2 : 1 (2.4) |
+| + the atomic spec and its safety proof (18,500) | 28,950 | 8.8 : 1 (5) |
+
+The implementation pays 1.4 lines per covered line, of which 0.8 is
+refinement; the shared parts weigh more than for raft-rs only because Mako's
+covered code is less than half of raft-rs's (a reduced core: no snapshots,
+no membership change, no reads, no persistence, per-entry appends).
+
+Against the contract framework (`../theory/contract-framework.md` §8),
+Mako's row now reads like raft-rs's: `Couple` is `ginv`'s
+`replay == state_view` with the view read from the replay where the code
+keeps no copy; `Segment`/`Close`/`LogInv` are the library's; `I(H)` is the
+Raft instance's `wf` and `routed`; `Valid` is `RaftP::enabled ≡ true`; the
+composition is Raft's. What differs from raft-rs is only *how the log is
+written*: Mako assigns a whole group in ghost code and proves its shape
+afterwards (the proof-form operations), raft-rs records as it executes
+(the exec operations). Both are instances; the library now has both
+surfaces.

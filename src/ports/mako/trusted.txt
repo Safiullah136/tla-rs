@@ -1,0 +1,3 @@
+# The core's trusted surface: the functions verify.sh allows to be
+# #[verifier::external_body]. One per line, with why. This list only shrinks.
+blocks_for               u64::div_ceil, which vstd does not specify (log.rs)
