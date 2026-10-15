@@ -12,7 +12,6 @@ pub mod lookup_defs;
 pub mod lookup;
 pub mod global;
 pub mod ghost_log;
-pub mod ghost_log_bridge; // [A14 T1] the node log as an instance of the common core, by translation
 pub mod node_inv;
 pub mod compose;
 pub mod paths;

@@ -14,6 +14,7 @@ use super::binding::*;
 use super::lookup_defs::*;
 use super::lookup::*;
 use super::ghost_log::*;
+use crate::protocol::ghost_log_core::{LogProtocol, theorem_log_refines_from, trace_of_from, boundaries, lemma_boundaries_basic, lemma_replay_over_marks_from, replay_from};
 
 verus! {
 
@@ -254,70 +255,45 @@ pub proof fn lemma_node_ok_step(c: Config, now: nat, s: Node, s2: Node, recv: Op
     lemma_node_steps(c, now, s, s2, recv, sent, step);
 }
 
-/// The `Open` of the segment that a `Close` at `j` ends: searched backwards from `k`.
-proof fn lemma_find_open(log: Seq<Entry>, j: int, k: int) -> (i: int)
+/// A fully closed log with `log_inv` replays to a state with the node-local invariants.
+/// Along a behavior of the node's step relation, `node_ok` is kept.
+proof fn lemma_trace_node_ok(c: Config, tr: Seq<Node>, k: int)
     requires
-        wf(log), 0 <= k < j < log.len(), log[j] is Close, !(log[k] is Close),
-        forall|m: int| k < m < j ==> !((#[trigger] log[m]) is Open) && !(log[m] is Close),
-    ensures seg(log, i, j),
+        0 <= k < tr.len(),
+        node_ok(c, tr[0]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> KadNodeP::next(#[trigger] tr[i], tr[i + 1], c),
+    ensures node_ok(c, tr[k]),
     decreases k,
 {
-    if log[k] is Open {
-        k
-    } else {
-        assert(k > 0);
-        assert(!(log[k - 1] is Close));
-        lemma_find_open(log, j, k - 1)
+    if k > 0 {
+        lemma_trace_node_ok(c, tr, k - 1);
+        assert(KadNodeP::next(tr[k - 1], tr[k], c));
+        let (now, recv, sent, step) = choose|now: nat, recv: Option<Packet>, sent: Set<Packet>, step: Step|
+            #[trigger] node_step(c, now, tr[k - 1], tr[k], recv, sent, step);
+        lemma_node_ok_step(c, now, tr[k - 1], tr[k], recv, sent, step);
     }
 }
 
-/// A prefix that ends before an `Open` keeps `log_inv`, and is fully closed.
-proof fn lemma_prefix(c: Config, id: PeerId, log: Seq<Entry>, i: int)
-    requires log_inv(c, id, log), 0 <= i < log.len(), log[i] is Open,
-    ensures log_inv(c, id, log.take(i)), fully_closed(log.take(i)),
-{
-    let p = log.take(i);
-    assert forall|k: int| 0 < k < p.len() implies ((#[trigger] p[k]) is Open <==> p[k - 1] is Close) by {
-        assert(p[k] == log[k] && p[k - 1] == log[k - 1]);
-    }
-    if i > 0 { assert(log[i - 1] is Close); assert(p.last() == log[i - 1]); }
-    assert forall|a: int, b: int| #[trigger] seg(p, a, b) implies seg_ok(c, id, p, a, b) by {
-        assert forall|k: int| a < k < b implies !((#[trigger] log[k]) is Open) && !(log[k] is Close) by {
-            assert(p[k] == log[k]);
-        }
-        assert(p[a] == log[a] && p[b] == log[b]);
-        assert(seg(log, a, b));
-        assert(p.take(a) =~= log.take(a));
-        assert(p.take(b) =~= log.take(b));
-        assert(p.subrange(a + 1, b) =~= log.subrange(a + 1, b));
-    }
-}
-
-/// A fully closed log with `log_inv` replays to a state with the node-local invariants.
+/// A fully closed log with `log_inv` replays to a state with `node_ok`: the core's entry theorem gives the
+/// behavior of the states at the boundaries, `lemma_node_ok_step` carries `node_ok` along it, and the last
+/// boundary state is the replay (what follows the last close, if anything, is marks).
 pub proof fn lemma_log_node_ok(c: Config, id: PeerId, log: Seq<Entry>)
     requires log_inv(c, id, log), fully_closed(log),
     ensures node_ok(c, replay(id, log)),
-    decreases log.len(),
 {
-    if log.len() == 0 {
-        let s = init_node(id);
-        assert(node_net_ok(Set::<Packet>::empty(), s));
-    } else {
-        let j = log.len() - 1;
-        assert(log[j] is Close);
-        assert(j > 0) by { assert(log[0] is Open); }
-        assert(!(log[j - 1] is Close)) by { assert(!(log[j] is Open)); }
-        let i = lemma_find_open(log, j, j - 1);
-        lemma_prefix(c, id, log, i);
-        lemma_log_node_ok(c, id, log.take(i));
-        assert(seg_ok(c, id, log, i, j));
-        assert(log.take(j) =~= log.drop_last());
-        if let Entry::Open { now, recv } = log[i] {
-            if let Entry::Close(step) = log[j] {
-                lemma_node_ok_step(c, now, replay(id, log.take(i)), replay(id, log.take(j)), recv, sends(log, i, j), step);
-            }
-        }
-    }
+    let s0 = init_node(id);
+    assert(KadNodeP::init_ok(s0, c)) by { assert(s0 == init_node(id)); }
+    theorem_log_refines_from::<KadNodeP>(s0, log, c);
+    let tr = trace_of_from::<KadNodeP>(s0, log);
+    lemma_boundaries_basic::<KadNodeP>(log);
+    assert(log.take(0) =~= Seq::<Entry>::empty());
+    assert(tr[0] == s0);
+    assert(node_ok(c, s0)) by { assert(node_net_ok(Set::<Packet>::empty(), s0)); }
+    lemma_trace_node_ok(c, tr, tr.len() - 1);
+    let b = boundaries::<KadNodeP>(log).last();
+    assert(tr.last() == replay_from::<KadNodeP>(s0, log.take(b)));
+    lemma_replay_over_marks_from::<KadNodeP>(s0, log, b, log.len() as int);
+    assert(log.take(log.len() as int) =~= log);
 }
 
 } // verus!

@@ -542,11 +542,86 @@ pub proof fn lemma_seg_close<P: LocalInv>(log: Seq<Entry<P>>, label: P::Label, c
 // (`seg_sends_to`) a close discharges. Bodies from Mako's `coupling.rs`
 // (`lemma_g_open` … `lemma_g_close`), generalized.
 
-/// What a group operation keeps: the log refines, is well-formed and routed.
-pub open spec fn group_ok<P: LocalInv>(log: Seq<Entry<P>>, c: P::Consts) -> bool {
-    &&& log_inv::<P>(log, c)
+/// What a group operation keeps, from the initial state `s0`: the log refines, is well-formed and routed.
+pub open spec fn group_ok_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, c: P::Consts) -> bool {
+    &&& log_inv_from::<P>(s0, log, c)
     &&& wf::<P>(log)
     &&& routed::<P>(log)
+}
+
+/// Open a group at a boundary with the opener `e`, from `s0`.
+pub proof fn lemma_group_open_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires group_ok_from::<P>(s0, log, c), fully_closed::<P>(log), is_opener::<P>(e),
+    ensures
+        group_ok_from::<P>(s0, log.push(e), c),
+        replay_from::<P>(s0, log.push(e)) == replay_from::<P>(s0, log),
+        seg_state_from::<P>(s0, log.push(e)) == replay_from::<P>(s0, log),
+        seg_sends::<P>(log.push(e)) == Seq::<P::Msg>::empty(),
+        seg_trigger::<P>(log.push(e)) == Option::Some(e),
+        last_boundary::<P>(log.push(e)) == log.len(),
+{
+    lemma_seg_open_from::<P>(s0, log, e, c);
+    lemma_routed_push_non_close::<P>(log, e);
+    lemma_fully_closed_props_from::<P>(s0, log);
+    lemma_last_boundary_push_non_close::<P>(log, e);
+}
+
+/// Record a write, from `s0`.
+pub proof fn lemma_group_set_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, f: P::Field, v: P::Value, c: P::Consts)
+    requires group_ok_from::<P>(s0, log, c),
+    ensures
+        group_ok_from::<P>(s0, log.push(Entry::<P>::Set(f, v)), c),
+        replay_from::<P>(s0, log.push(Entry::<P>::Set(f, v))) == P::apply(replay_from::<P>(s0, log), f, v),
+        seg_state_from::<P>(s0, log.push(Entry::<P>::Set(f, v))) == seg_state_from::<P>(s0, log),
+        seg_sends::<P>(log.push(Entry::<P>::Set(f, v))) == seg_sends::<P>(log),
+        seg_trigger::<P>(log.push(Entry::<P>::Set(f, v))) == seg_trigger::<P>(log),
+        last_boundary::<P>(log.push(Entry::<P>::Set(f, v))) == last_boundary::<P>(log),
+{
+    let e: Entry<P> = Entry::Set(f, v);
+    lemma_seg_set_from::<P>(s0, log, f, v, c);
+    lemma_routed_push_non_close::<P>(log, e);
+    lemma_last_boundary_push_non_close::<P>(log, e);
+}
+
+/// Record a send, from `s0`.
+pub proof fn lemma_group_send_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, dst: int, m: P::Msg, c: P::Consts)
+    requires group_ok_from::<P>(s0, log, c),
+    ensures
+        group_ok_from::<P>(s0, log.push(Entry::<P>::Send(dst, m)), c),
+        replay_from::<P>(s0, log.push(Entry::<P>::Send(dst, m))) == replay_from::<P>(s0, log),
+        seg_state_from::<P>(s0, log.push(Entry::<P>::Send(dst, m))) == seg_state_from::<P>(s0, log),
+        seg_sends::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_sends::<P>(log).push(m),
+        seg_trigger::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_trigger::<P>(log),
+        last_boundary::<P>(log.push(Entry::<P>::Send(dst, m))) == last_boundary::<P>(log),
+{
+    let e: Entry<P> = Entry::Send(dst, m);
+    lemma_seg_send_from::<P>(s0, log, dst, m, c);
+    lemma_routed_push_non_close::<P>(log, e);
+    lemma_last_boundary_push_non_close::<P>(log, e);
+}
+
+/// Close the open segment as one action, from `s0`. The caller owes the action, the label's binding to
+/// the trigger, and the sends' routing in the general form (`seg_dsts_ok`: each send to a destination
+/// the label admits).
+pub proof fn lemma_group_close_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, label: P::Label, c: P::Consts)
+    requires
+        group_ok_from::<P>(s0, log, c),
+        P::action_holds(label, seg_state_from::<P>(s0, log), replay_from::<P>(s0, log), c, seg_sends::<P>(log)),
+        P::label_compatible(label, seg_trigger::<P>(log)),
+        seg_dsts_ok::<P>(log, label),
+    ensures
+        group_ok_from::<P>(s0, log.push(Entry::<P>::Close(label)), c),
+        fully_closed::<P>(log.push(Entry::<P>::Close(label))),
+        replay_from::<P>(s0, log.push(Entry::<P>::Close(label))) == replay_from::<P>(s0, log),
+        seg_trigger::<P>(log.push(Entry::<P>::Close(label))) == seg_trigger::<P>(log),
+{
+    lemma_seg_close_from::<P>(s0, log, label, c);
+    lemma_routed_push_close::<P>(log, label);
+}
+
+/// What a group operation keeps: the log refines, is well-formed and routed.
+pub open spec fn group_ok<P: LocalInv>(log: Seq<Entry<P>>, c: P::Consts) -> bool {
+    group_ok_from::<P>(P::init(), log, c)
 }
 
 /// Every send of the open segment goes to `d`.

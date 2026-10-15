@@ -103,7 +103,7 @@ encoding to the entry stream of `ghost_log_core` (`flatten`, `lemma_flatten_repl
 insertions, the contact step, distinct contacts): 167 lines against 220. The twenty port files that use the
 log are unchanged. The record of the step is in `docs/ghost-log/raftrs/roadmap.md` §3 A14, T1.
 
-**The node-level log, by translation (2026-10-15).** The node's ghost log (`src/protocol/Kademlia/ghost_log.rs`,
+**The node-level log, by translation (2026-10-15; superseded the same day, below).** The node's ghost log (`src/protocol/Kademlia/ghost_log.rs`,
 its own `Entry` and `log_inv`, two consumers) is also an instance of the core, without a change to it:
 `src/protocol/Kademlia/ghost_log_bridge.rs` (370 lines) maps each of its records to a record of the core
 (`translate`: `Open` to `Tick`, with the clock reading and the packet consumed moved into the label of
@@ -130,6 +130,34 @@ behavior the spec's distributed theorems consume (two model steps per schedule e
 steps) is proved on the library's fold invariant, and `theorem_compose_coarse` is the library's theorem
 itself. The lookup-level `composition_*.rs` (conditional lookup correctness) is unrelated to this fold and
 stays as it is.
+
+**The node-level log as a direct instance (2026-10-15, later the same day).** With the composition on the
+library's fold, nothing was left that needed the node log's own record type, so the translation route was
+retired: `protocol/Kademlia/ghost_log.rs` (438 → 270 lines) now defines the node log as the core's
+`Entry<KadNodeP>` directly (a segment opens with a `Tick`, closes with a `Close` whose `KadLabel` carries the
+step, the clock reading and the packet consumed), `replay` as the core's `replay_from(init_node(id), ·)`,
+`log_inv` as the library's `group_ok_from` (`log_inv_from`, `wf`, `routed`), and the two segment lemmas the
+port calls (`lemma_local_seg`, `lemma_full_seg`) over the library's group operations in their `_from` form
+(`lemma_group_open_from/set_from/send_from/close_from`, added to `ghost_log_local.rs`). The node log's own
+push lemmas, segment predicates and send sets are gone, and `ghost_log_bridge.rs` with them; `node_inv.rs`
+carries `node_ok` along the core's entry theorem instead of its own segment induction; `compose.rs` lost its
+translation glue. The port (`src/ports/kad/`, 19,348 lines) is unchanged: it never matched on an entry, and
+every name it uses (`Entry`, `Field`, `replay`, `log_inv`, `fully_closed`, `apply_sets`, `local_seg`,
+`full_seg`, the lemmas) kept its signature. Kad's node log is now an instance in the same sense as raft-rs's
+and Mako's: its ghost operations are the library's, written in proof form like Mako's.
+
+**H for the node port (2026-10-15).** The port's `Behaviour` kept twelve ghost fields beside the log. Six of
+them were copies of spec fields the code has no counterpart for (`gnext_seq`, `gpending`, `gissued`,
+`goutputs`, `gmanual`) or derived from the log (`gtouched`, the spec table's domain); they are gone, read
+from the replay instead (`gpending()` is `replay(id, glog).pending`, and so on), 37 ghost writes and 21
+frame clauses with them. The port's ghost helpers (`log_end_step`, `log_report_*`, `log_timeout`,
+`catch_up`, `log_lookup`, `log_maint`, `log_request_failed`) now state what their segment does to those
+fields in their contracts, since a caller can no longer read it off a field frame; two local segments
+(`start_providing`'s report and its rejection) name the appended output explicitly. What stays beside the
+log, and why: `gcfg` and `gnow` are inputs (the configuration, the clock reading of the current entry
+point); `grec` (a record's origin and hop count), `gqueries` (the per-query spec metadata the pool lacks)
+and `gtab` (the exec table as the log last saw it) are representation state, the ghost half of a relational
+abstraction, as raft-rs's view maps are; none is a history. The port's proofs were otherwise untouched.
 
 ## Conditional distributed composition
 

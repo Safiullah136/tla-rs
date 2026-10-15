@@ -5,8 +5,8 @@
 //! of N `Behaviour`s whose `inv` holds at every entry point boundary (`inv` contains `log_inv` and `fully_closed`).
 //!
 //! [A14 T6] The segments, the schedule, the fold of segments into distributed states and its invariant are the
-//! library's (`protocol::ghost_log_compose`), over the node logs translated to the core's records
-//! (`ghost_log_bridge`); this module is Kademlia's instance (`impl ComposeProtocol for KadNodeP`): the model's state,
+//! library's (`protocol::ghost_log_compose`), over the node logs, which are the core's records
+//! (`ghost_log.rs`); this module is Kademlia's instance (`impl ComposeProtocol for KadNodeP`): the model's state,
 //! one segment as a clock step followed by a node step, the environment premise (clock monotone, the consumed packet
 //! in the network, in time), and the lemma that a certified segment is such a pair of steps. The fine-grained
 //! behavior the spec's distributed theorems consume (`behavior_of`, `steps_of`: two model steps per schedule entry)
@@ -16,31 +16,25 @@ use super::types::*;
 use super::node::*;
 use super::dist::*;
 use super::ghost_log::*;
-use super::ghost_log_bridge::{KadNodeP, KadLabel, translate, lemma_translate_node_cert};
 use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_compose::ComposeProtocol;
-use crate::protocol::ghost_log_core::{Entry as CEntry, replay_from};
+use crate::protocol::ghost_log_core::replay_from;
 pub use crate::protocol::ghost_log_compose::count;
 
 verus! {
 
 // ---------------------------------------------------------------------------------------------------
-// Segments: the library's views, over the translated log
+// Segments: the library's views
 // ---------------------------------------------------------------------------------------------------
 
-/// The node logs as the core's records.
-pub open spec fn tlogs(logs: Seq<Seq<Entry>>) -> Seq<Seq<CEntry<KadNodeP>>> {
-    logs.map_values(|l: Seq<Entry>| translate(l))
-}
+pub open spec fn nsegs(log: Seq<Entry>) -> int { gc::nsegs::<KadNodeP>(log) }
 
-pub open spec fn nsegs(log: Seq<Entry>) -> int { gc::nsegs::<KadNodeP>(translate(log)) }
+pub open spec fn seg_lo(log: Seq<Entry>, k: int) -> int { gc::seg_lo::<KadNodeP>(log, k) }
 
-pub open spec fn seg_lo(log: Seq<Entry>, k: int) -> int { gc::seg_lo::<KadNodeP>(translate(log), k) }
-
-pub open spec fn seg_hi(log: Seq<Entry>, k: int) -> int { gc::seg_hi::<KadNodeP>(translate(log), k) }
+pub open spec fn seg_hi(log: Seq<Entry>, k: int) -> int { gc::seg_hi::<KadNodeP>(log, k) }
 
 /// The label of segment `k`: the step it closes as, with the clock reading and the packet consumed of its `Open`.
-pub open spec fn seg_label(log: Seq<Entry>, k: int) -> KadLabel { gc::seg_label::<KadNodeP>(translate(log), k) }
+pub open spec fn seg_label(log: Seq<Entry>, k: int) -> KadLabel { gc::seg_label::<KadNodeP>(log, k) }
 
 /// The clock reading of segment `k`.
 pub open spec fn seg_now(log: Seq<Entry>, k: int) -> nat { seg_label(log, k).now }
@@ -52,12 +46,12 @@ pub open spec fn seg_recv(log: Seq<Entry>, k: int) -> Option<Packet> { seg_label
 pub open spec fn seg_step(log: Seq<Entry>, k: int) -> Step { seg_label(log, k).step }
 
 /// The packets segment `k` sends.
-pub open spec fn seg_sent(log: Seq<Entry>, k: int) -> Set<Packet> { gc::seg_sent::<KadNodeP>(translate(log), k).to_set() }
+pub open spec fn seg_sent(log: Seq<Entry>, k: int) -> Set<Packet> { gc::seg_sent::<KadNodeP>(log, k).to_set() }
 
 /// The node's state before and after segment `k`.
-pub open spec fn seg_pre(id: PeerId, log: Seq<Entry>, k: int) -> Node { gc::seg_pre_from::<KadNodeP>(init_node(id), translate(log), k) }
+pub open spec fn seg_pre(id: PeerId, log: Seq<Entry>, k: int) -> Node { gc::seg_pre_from::<KadNodeP>(init_node(id), log, k) }
 
-pub open spec fn seg_post(id: PeerId, log: Seq<Entry>, k: int) -> Node { gc::seg_post_from::<KadNodeP>(init_node(id), translate(log), k) }
+pub open spec fn seg_post(id: PeerId, log: Seq<Entry>, k: int) -> Node { gc::seg_post_from::<KadNodeP>(init_node(id), log, k) }
 
 /// Segment `k` of a certified log is the spec step its label names (the library's segment facts, in the model's terms).
 pub proof fn lemma_seg(c: Config, id: PeerId, log: Seq<Entry>, k: int)
@@ -66,8 +60,7 @@ pub proof fn lemma_seg(c: Config, id: PeerId, log: Seq<Entry>, k: int)
         node_step(c, seg_now(log, k), seg_pre(id, log, k), seg_post(id, log, k), seg_recv(log, k), seg_sent(log, k),
             seg_step(log, k)),
 {
-    lemma_translate_node_cert(c, id, log);
-    gc::lemma_seg_facts::<KadNodeP>(init_node(id), translate(log), c, k);
+    gc::lemma_seg_facts::<KadNodeP>(init_node(id), log, c, k);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -86,7 +79,7 @@ impl ComposeProtocol for KadNodeP {
     open spec fn dinit(c: Config) -> DState { ds_init(c) }
     /// Node `i` runs segment `k`: the clock moves to the segment's reading, the node to its state after the
     /// segment, the network gains its packets.
-    open spec fn dstep(c: Config, ds: DState, i: int, log: Seq<CEntry<Self>>, k: int) -> DState {
+    open spec fn dstep(c: Config, ds: DState, i: int, log: Seq<Entry>, k: int) -> DState {
         let label = gc::seg_label::<KadNodeP>(log, k);
         DState {
             now: label.now,
@@ -103,7 +96,7 @@ impl ComposeProtocol for KadNodeP {
     open spec fn dinv(c: Config, ds: DState) -> bool { ds.nodes.len() == c.n }
     /// What the environment guarantees before the segment runs: the clock has not passed the segment's
     /// reading, and the packet it consumes, if any, is in the network, in time.
-    open spec fn admits(c: Config, ds: DState, i: int, log: Seq<CEntry<Self>>, k: int) -> bool {
+    open spec fn admits(c: Config, ds: DState, i: int, log: Seq<Entry>, k: int) -> bool {
         let label = gc::seg_label::<KadNodeP>(log, k);
         &&& ds.now <= label.now
         &&& match label.recv { Some(pkt) => ds.net.contains(pkt) && timely(c, label.now, pkt), None => true }
@@ -114,7 +107,7 @@ impl ComposeProtocol for KadNodeP {
         assert forall|i: int| 0 <= i < c.n implies #[trigger] ds.nodes[i] == init_node(i as nat) by {}
     }
 
-    proof fn lemma_step(c: Config, ds: DState, i: int, log: Seq<CEntry<Self>>, k: int) {
+    proof fn lemma_step(c: Config, ds: DState, i: int, log: Seq<Entry>, k: int) {
         gc::lemma_seg_facts::<KadNodeP>(init_node(i as nat), log, c, k);
         let label = gc::seg_label::<KadNodeP>(log, k);
         let pre = gc::seg_pre_from::<KadNodeP>(init_node(i as nat), log, k);
@@ -158,7 +151,7 @@ pub open spec fn ds_init(c: Config) -> DState {
 
 /// The distributed state after the first `k` schedule entries (the library's fold).
 pub open spec fn ds_at(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> DState {
-    gc::ds_at::<KadNodeP>(c, tlogs(logs), sched, k)
+    gc::ds_at::<KadNodeP>(c, logs, sched, k)
 }
 
 /// The environment: a segment that consumes a packet runs after the packet was sent, in time.
@@ -202,23 +195,21 @@ pub proof fn lemma_count_bounds(sched: Seq<int>, i: int, k: int)
 /// The port's certificates are the library's.
 pub proof fn lemma_certs_ok(c: Config, logs: Seq<Seq<Entry>>)
     requires certs_ok(c, logs),
-    ensures gc::certs_ok::<KadNodeP>(c, tlogs(logs)),
+    ensures gc::certs_ok::<KadNodeP>(c, logs),
 {
     assert forall|i: int| 0 <= i < c.n implies
-        gc::node_cert_from::<KadNodeP>(init_node(i as nat), #[trigger] tlogs(logs)[i], c) by {
+        gc::node_cert_from::<KadNodeP>(init_node(i as nat), #[trigger] logs[i], c) by {
         assert(log_inv(c, i as nat, logs[i]) && fully_closed(logs[i]));
-        lemma_translate_node_cert(c, i as nat, logs[i]);
     }
 }
 
 pub proof fn lemma_sched_ok(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
     requires logs.len() == c.n, sched_ok(c, logs, sched),
-    ensures gc::sched_ok::<KadNodeP>(c, tlogs(logs), sched),
+    ensures gc::sched_ok::<KadNodeP>(c, logs, sched),
 {
     assert forall|k: int| 0 <= k < sched.len() implies
-        0 <= #[trigger] sched[k] < c.n as int && count(sched, sched[k], k) < gc::nsegs::<KadNodeP>(tlogs(logs)[sched[k]]) by {
+        0 <= #[trigger] sched[k] < c.n as int && count(sched, sched[k], k) < gc::nsegs::<KadNodeP>(logs[sched[k]]) by {
         assert(0 <= sched[k] < c.n && count(sched, sched[k], k) < nsegs(logs[sched[k]]));
-        assert(tlogs(logs)[sched[k]] == translate(logs[sched[k]]));
     }
 }
 
@@ -232,21 +223,19 @@ pub proof fn lemma_now_at(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: 
     if k > 0 {
         let i = sched[k - 1];
         assert(0 <= sched[k - 1] < c.n && count(sched, sched[k - 1], k - 1) < nsegs(logs[sched[k - 1]]));
-        assert(tlogs(logs)[i] == translate(logs[i]));
     }
 }
 
 /// The port's schedule and causality premises are the library's `causal` (one premise per segment, over the fold).
 pub proof fn lemma_causal(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
     requires logs.len() == c.n, sched_ok(c, logs, sched), causal(c, logs, sched),
-    ensures gc::causal::<KadNodeP>(c, tlogs(logs), sched),
+    ensures gc::causal::<KadNodeP>(c, logs, sched),
 {
     assert forall|k: int| 0 <= k < sched.len() implies
-        KadNodeP::admits(c, gc::ds_at::<KadNodeP>(c, tlogs(logs), sched, k), #[trigger] sched[k], tlogs(logs)[sched[k]], count(sched, sched[k], k)) by {
+        KadNodeP::admits(c, gc::ds_at::<KadNodeP>(c, logs, sched, k), #[trigger] sched[k], logs[sched[k]], count(sched, sched[k], k)) by {
         let i = sched[k];
         let j = count(sched, i, k);
         assert(0 <= sched[k] < c.n && count(sched, sched[k], k) < nsegs(logs[sched[k]]));
-        assert(tlogs(logs)[i] == translate(logs[i]));
         let ds = ds_at(c, logs, sched, k);
         lemma_now_at(c, logs, sched, k);
         if k > 0 { assert(now_at(logs, sched, k - 1) <= now_at(logs, sched, k)); }
@@ -274,12 +263,11 @@ pub proof fn lemma_ds_props(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k
     lemma_certs_ok(c, logs);
     lemma_sched_ok(c, logs, sched);
     lemma_causal(c, logs, sched);
-    gc::lemma_ds_at_props::<KadNodeP>(c, tlogs(logs), sched, k);
+    gc::lemma_ds_at_props::<KadNodeP>(c, logs, sched, k);
     lemma_now_at(c, logs, sched, k);
     let d = ds_at(c, logs, sched, k);
     assert forall|i: int| 0 <= i < c.n implies #[trigger] d.nodes[i] == seg_pre(i as nat, logs[i], count(sched, i, k)) by {
         assert(KadNodeP::node_of(d, i) == d.nodes[i]);
-        assert(tlogs(logs)[i] == translate(logs[i]));
     }
 }
 
@@ -329,8 +317,7 @@ proof fn lemma_node_next(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: i
     lemma_seg(c, i as nat, logs[i], j);
     assert(d.nodes[i] == seg_pre(i as nat, logs[i], j));
     // the fold's next state is the library's step on this segment
-    assert(tlogs(logs)[i] == translate(logs[i]));
-    assert(ds_at(c, logs, sched, k + 1) == KadNodeP::dstep(c, d, i, translate(logs[i]), j));
+    assert(ds_at(c, logs, sched, k + 1) == KadNodeP::dstep(c, d, i, logs[i], j));
     assert(ds_at(c, logs, sched, k + 1).nodes == d.nodes.update(i, seg_post(i as nat, logs[i], j)));
     assert(ds_at(c, logs, sched, k + 1).net == d.net + seg_sent(logs[i], j));
     assert(ds_at(c, logs, sched, k + 1).now == seg_now(logs[i], j));
@@ -373,8 +360,8 @@ pub proof fn theorem_compose_coarse(c: Config, logs: Seq<Seq<Entry>>, sched: Seq
     lemma_certs_ok(c, logs);
     lemma_sched_ok(c, logs, sched);
     lemma_causal(c, logs, sched);
-    gc::theorem_compose::<KadNodeP>(c, tlogs(logs), sched);
-    let gb = gc::behavior_of::<KadNodeP>(c, tlogs(logs), sched);
+    gc::theorem_compose::<KadNodeP>(c, logs, sched);
+    let gb = gc::behavior_of::<KadNodeP>(c, logs, sched);
     assert forall|k: int| 0 <= k < sched.len() implies
         KadNodeP::dnext(c, #[trigger] ds_at(c, logs, sched, k), ds_at(c, logs, sched, k + 1)) by {
         assert(gb[k] == ds_at(c, logs, sched, k));
