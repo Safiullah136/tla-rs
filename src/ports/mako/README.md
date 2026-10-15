@@ -9,7 +9,7 @@ compile it.
   `PATH`; Verus 0.2026.10.12.4bfc2b4). It rebuilds the spec the core is proved
   against (this repository at `1bb2f142`, `main` at `6ae41008` plus the library's group lemmas, plus `spec/patches/`, checked file by
   file against `spec/SPEC_VERSION.toml`), then runs Verus on the core.
-  Expected: `383 verified, 0 errors`, trusted `blocks_for`.
+  Expected: `392 verified, 0 errors`, trusted `blocks_for`.
 - **Negative controls**: `SPEC_EXPORT_DIR=... NEGATIVE_JOBS=2 python3 negative.py --verus PATH`
   (each confirmed bug put back must fail; `NEGATIVE_JOBS` caps the parallel
   Verus runs, default all at once).

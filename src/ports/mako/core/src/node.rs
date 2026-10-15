@@ -1740,6 +1740,12 @@ pub fn raft_on_append_entries<C: Clone, W: InboundBatch<C>>(
                         leader_prev_log_index, leader_prev_log_term, leader_commit_index),
                     *final(follower_append_ok) != 0, old(core).log_view(),
                     old(core).commit_index_ as int, *final(follower_current_term) as int)
+            // [outputs 2026-10-15] an acceptance answers at the leader's term with the
+            // inclusive end proved: prev + the payload (coupling::reply_send)
+            &&& *final(follower_append_ok) != 0 ==> {
+                &&& *final(follower_current_term) == leader_current_term
+                &&& *final(follower_last_log_index) as int == leader_prev_log_index as int + wire.spec_entries().len()
+            }
         },
 {
     let ghost pre = *core;
@@ -2155,6 +2161,9 @@ pub fn raft_on_append_entries<C: Clone, W: InboundBatch<C>>(
             if stepped {
             }
             crate::coupling::lemma_append_entries(&pre, core, x, stepped, false, true, f0);
+            // [outputs 2026-10-15] the answer's term and match
+            assert(*follower_current_term == leader_current_term);
+            assert(*follower_last_log_index as int == pv + m);
         }
     }
     report

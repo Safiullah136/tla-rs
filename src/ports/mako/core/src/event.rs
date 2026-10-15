@@ -335,6 +335,9 @@ impl<C: Clone> RaftCore<C> {
             // [M12] the coupling kept (F9's admission and reply bound are
             // its own)
             old(self).ginv() && old(self).coupled_checked(&ev) ==> final(self).ginv(),
+            // [outputs 2026-10-15] what the shell sends from the reply, the call recorded
+            old(self).ginv() && old(self).coupled_checked(&ev) ==>
+                (r matches Some(reply) ==> crate::coupling::sends_recorded(old(self), final(self), &ev, &reply)),
             match ev {
                 Event::RecvAppendEntries { .. } => r matches Some(reply) ==> reply is Append,
                 Event::RecvRequestVote { .. } => r matches Some(reply) ==> reply is Vote,
@@ -377,6 +380,10 @@ impl<C: Clone> RaftCore<C> {
             final(self).inv(),
             // [M12] the coupling kept, under each event's premise
             old(self).ginv() && old(self).coupled(&ev) ==> final(self).ginv(),
+            // [outputs 2026-10-15] what the shell sends from the reply, the call
+            // recorded (coupling::reply_send: the sender's column of
+            // host-contract.md §2, proved)
+            old(self).ginv() && old(self).coupled(&ev) ==> crate::coupling::sends_recorded(old(self), final(self), &ev, &r),
             match ev {
                 Event::SetIdentity { .. } | Event::Configure { .. }
                 | Event::RebuildPeers { .. } | Event::AbandonRound
@@ -395,6 +402,8 @@ impl<C: Clone> RaftCore<C> {
                 Event::Applied { .. } => r is Applied,
             },
     {
+        let ghost ev0 = ev;
+        let ghost pre0 = *self;
         match ev {
             Event::SetIdentity { loc_id, site_id, partition_id } => {
                 self.set_identity(loc_id, site_id, partition_id);
@@ -423,8 +432,15 @@ impl<C: Clone> RaftCore<C> {
                                                   payload_bytes))
             },
             Event::StartElection { timer_guarded, expected_generation, now, stopped } => {
-                Reply::Campaign(self.start_election(timer_guarded, expected_generation,
-                                                    now, stopped, out))
+                let c = self.start_election(timer_guarded, expected_generation, now, stopped, out);
+                proof {
+                    // [outputs] the campaign's RequestVote is the group's send
+                    if pre0.ginv() && pre0.gated_ && c.started_ {
+                        crate::coupling::lemma_timeout_log_send(pre0.g_log_@, pre0.my_rank(),
+                            crate::coupling::campaign_msg(pre0.my_rank(), c));
+                    }
+                }
+                Reply::Campaign(c)
             },
             Event::SettleElection {
                 term, loc_id, voters, granted, reply_terms, n_total, timed_out,
@@ -449,6 +465,16 @@ impl<C: Clone> RaftCore<C> {
                                      lst_log_idx, lst_log_term, can_id, can_term,
                                      &mut term, &mut granted, failover,
                                      election_debug, out);
+                proof {
+                    // [outputs] the answer is the group's send
+                    if pre0.ginv() && pre0.coupled(&ev0) {
+                        crate::coupling::lemma_vote_group_send(pre0.g_log_@,
+                            crate::coupling::rank(pre0.config_members_@, can_id),
+                            crate::coupling::request_vote_msg(pre0.config_members_@, can_id, can_term, lst_log_idx, lst_log_term),
+                            crate::coupling::vote_steps(stopped, candidate_is_current_voter, can_term, lst_log_term, pre0.current_term_),
+                            granted != 0, term as int, pre0.my_rank());
+                    }
+                }
                 Reply::Vote { term, granted }
             },
             Event::RecvAppendEntries {
@@ -465,15 +491,45 @@ impl<C: Clone> RaftCore<C> {
                     leader_current_term, leader_site_id, leader_prev_log_index,
                     leader_prev_log_term, leader_commit_index, &mut ok, &mut term,
                     &mut last_log_index, failover, out);
+                proof {
+                    // [outputs] the answer is the group's last send: the refusal at the
+                    // handler's term, or the acceptance at the leader's with the end proved
+                    if pre0.ginv() && pre0.coupled(&ev0) {
+                        let x = crate::coupling::ae_view(&pre0, wire, leader_site_id, leader_current_term,
+                            leader_prev_log_index, leader_prev_log_term, leader_commit_index);
+                        let acc = ok != 0;
+                        let (stepped, aside) = choose|stepped: bool, aside: bool| self.g_log_@
+                            == #[trigger] crate::coupling::ae_log(pre0.g_log_@, x, stepped, aside, acc,
+                                pre0.log_view(), pre0.commit_index_ as int, term as int);
+                        crate::coupling::lemma_ae_log_send(pre0.g_log_@, x, stepped, aside, acc,
+                            pre0.log_view(), pre0.commit_index_ as int, term as int);
+                    }
+                }
                 Reply::Append { report, ok, term, last_log_index }
             },
             Event::TickHeartbeat {
                 is_leader, snapshot_configured, batching, max_batch_entries,
                 max_batch_bytes,
             } => {
-                Reply::Tick(heartbeat_tick(self, is_leader, snapshot_configured,
-                                           batching, max_batch_entries,
-                                           max_batch_bytes, out))
+                let t = heartbeat_tick(self, is_leader, snapshot_configured, batching,
+                                       max_batch_entries, max_batch_bytes, out);
+                proof {
+                    // [outputs] every component handed over is one of the tick's segments
+                    if pre0.ginv() && pre0.gated_ {
+                        let base = if self.commit_index_ != pre0.commit_index_ {
+                            crate::coupling::advance_log(pre0.g_log_@, self.commit_index_ as int)
+                        } else {
+                            pre0.g_log_@
+                        };
+                        assert forall|d: int, m: glr::protocol::Raft::types::LRaftMessage|
+                            #[trigger] crate::coupling::tick_sends_has(self.log_view(), self.config_members_@, self.my_rank(), t.sends_@, d, m)
+                            implies crate::coupling::recorded_send(pre0.g_log_@, self.g_log_@, d, m) by {
+                            crate::coupling::lemma_tick_sends_has_recorded(pre0.g_log_@, base, t.sends_@,
+                                self.log_view(), self.config_members_@, self.my_rank(), d, m);
+                        }
+                    }
+                }
+                Reply::Tick(t)
             },
             Event::RecvAppendReply {
                 ord, status, term, last_log_index, is_leader, stopped, failover,

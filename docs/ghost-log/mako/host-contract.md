@@ -30,6 +30,12 @@ Verus checks, over the core crate (`core/`) and the spec pinned in
   `core/src/event.rs`): from a core with `ginv`, under the event's premise
   (`RaftCore::coupled`, §3), the core after the call has `ginv`. A fresh
   core (`RaftCore::new`) has it (`lemma_new_ginv`).
+- **Every send is recorded** (`sends_recorded`, the same two entry points):
+  under the same premise, every message the shell puts on the wire from the
+  call's reply, read through the sender's column of §2 (`reply_send`), is a
+  `Send` record the call appended. The reply is the only thing the shell
+  sends from, so the sender's side of the message views is a theorem about
+  the core's return value, not a reading of its code (added 2026-10-15).
 - **The per-node certificate** (`lemma_node_cert`): such a core's ghost log
   is the composition's `node_cert` for its n-member cluster and its rank.
 - **The cluster theorem** (`theorem_mako_safety`): n such cores, under any
@@ -49,7 +55,9 @@ From this repository's composition (`src/protocol/Raft/ghost_log_compose.rs`,
 1. **Genuine packets.** Every message the shell hands a core equals, under
    the message views of §2, a message some verified core's ghost log
    recorded as sent to it. Each component of a batched append counts on
-   its own.
+   its own. (That a sending core recorded what its shell sends is proved,
+   `sends_recorded`, §0; what remains assumed is the wire column of §2: the
+   shell sends the reply's content, unchanged, to the peer it names.)
 2. **Truthful sender and routing.** The sender id is the real sender, and a
    reply is attributed to the RPC (and so the follower or voter) it answers:
    the vote tally's voter is the peer its callback was created for (F1); an
@@ -82,6 +90,18 @@ site's index in the sorted configuration, the spec's server id.
 | vote reply | the voter's GrantVote / RejectVote answer: its term, the decision, its rank (`vote_group`) | `vote_reply_view(voter, granted, reply_term)` (`election_settle`) | the reply term and decision; the voter is the callback's peer (F1) |
 | AppendEntries | one component per entry (`send_msg`): the leader's entry `prev + i + 1` behind its predecessor, the leader's term and rank, the commit read in the same call (F3); without entries, prev and its term with commit `min(commit, prev)` (V1) (`heartbeat_tick`) | the same, per component (`comp_msg`, `empty_msg`) from the RPC's fields and the payload's entries (`raft_on_append_entries`) | `AppendSend`'s term, site, prev, prev term and commit, and the entries' terms and commands (`InboundBatch::spec_entries` is the leader's entries; a command's value view survives the codec and clones) |
 | append reply | the follower's answer per component: success with match `prev + i + 1`, or a refusal at its term with match 0 (`ae_log`); only the last component's answer goes on the wire | `reply_msg(follower, status, term, last)`: match = `last` on success, 0 on refusal (`heartbeat_on_reply`) | `ok`, the term, and on success `accepted_through = prev + count`; the follower is the slot's |
+
+**The sender's column is proved** (`reply_send`, `core/src/coupling.rs`;
+2026-10-15). `step` ensures that each `(rank, message)` the column reads
+from its reply is a `Send` the call recorded: the campaign's RequestVote
+(`CampaignStart`, when started), the vote reply (`Reply::Vote`'s term and
+decision, to the candidate's rank), the append reply (`Reply::Append`'s
+`ok`, `term` and `last_log_index`, to the leader's rank; the handler now
+also ensures that an acceptance carries the leader's term and
+`prev + count`, so the wire's match is the component's), and each component
+of each `AppendSend` of a tick (`send_msg` from the tick's log, `send_count`
+components). The other replies send nothing. The receiver's column stays
+where it was: what the handlers record from their arguments.
 
 **Never recorded as received** (unmodelled input, so not part of
 causality): the unavailable answers (`ServeVote`'s "no" at the candidate's

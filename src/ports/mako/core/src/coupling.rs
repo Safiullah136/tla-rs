@@ -2557,4 +2557,231 @@ pub proof fn theorem_mako_safety<C>(cores: Seq<RaftCore<C>>, n: int, sched: Seq<
     glr::protocol::Raft::ghost_log_compose::theorem_compose_safety(logs, n, cfg0, sched, k);
 }
 
+// ===========================================================================
+// [outputs 2026-10-15] What the shell sends from a reply is a send the call
+// recorded: the sender's column of host-contract.md §2, proved rather than
+// assumed (raft-rs's wire_ok, for a core whose outputs are return values).
+// ===========================================================================
+
+/// A send recorded by the call that took the log from `l0` to `l`.
+pub open spec fn recorded_send(l0: Seq<Entry>, l: Seq<Entry>, d: int, m: LRaftMessage) -> bool {
+    exists|k: int| l0.len() <= k < l.len() && #[trigger] l[k] == Entry::Send(d, m)
+}
+
+/// Component i of send j: to the follower's rank, coupling::send_msg's message.
+pub open spec fn tick_send_at<C>(log: Seq<LLogEntry>, cfg: Seq<u16>, me: int, sends: Seq<AppendSend<C>>, j: int, i: int) -> (int, LRaftMessage) {
+    (rank(cfg, sends[j].site_id_), send_msg(log, me, sends[j].term_ as int, sends[j].prev_log_index_ as int,
+        sends[j].prev_log_term_ as int, sends[j].commit_index_ as int, sends[j].payload_ != AppendPayload::HEARTBEAT, i))
+}
+
+/// `(d, m)` is some component of some AppendEntries the tick hands the shell, as the spec sees it.
+pub open spec fn tick_sends_has<C>(log: Seq<LLogEntry>, cfg: Seq<u16>, me: int, sends: Seq<AppendSend<C>>, d: int, m: LRaftMessage) -> bool {
+    exists|j: int, i: int| 0 <= j < sends.len() && 0 <= i < send_count(sends[j]) && (d, m) == #[trigger] tick_send_at(log, cfg, me, sends, j, i)
+}
+
+/// The shell sends `m` to the server of rank `d` from reply `r` (host-contract.md §2, the sender's
+/// column, as the spec sees it). A campaign's RequestVote (one record, to this server's own rank:
+/// the broadcast, which the composition expands); a vote's answer, to the candidate; an
+/// AppendEntries' answer, to the leader (its match is the inclusive end the call proved, 0 on a
+/// refusal); a tick's AppendEntries, per component, to each follower. The other replies send
+/// nothing.
+pub open spec fn reply_send<C, W: InboundBatch<C>>(pre: &RaftCore<C>, post: &RaftCore<C>, ev: &Event<'_, C, W>, r: &Reply<C>, d: int, m: LRaftMessage) -> bool {
+    match *ev {
+        Event::StartElection { .. } => match *r {
+            Reply::Campaign(c) => c.started_ && d == pre.my_rank() && m == campaign_msg(pre.my_rank(), c),
+            _ => false,
+        },
+        Event::RecvRequestVote { can_id, .. } => match *r {
+            Reply::Vote { term, granted } => d == rank(pre.config_members_@, can_id)
+                && m == LRaftMessage::VoteResponse { term: term as int, granted: granted != 0, voter: pre.my_rank() },
+            _ => false,
+        },
+        Event::RecvAppendEntries { wire, leader_site_id, leader_current_term, leader_prev_log_index, leader_prev_log_term, leader_commit_index, .. } => match *r {
+            Reply::Append { ok, term, last_log_index, .. } => {
+                let x = ae_view(pre, wire, leader_site_id, leader_current_term, leader_prev_log_index, leader_prev_log_term, leader_commit_index);
+                d == x.ldr && m == ae_answer(x, term as int, ok != 0, if ok != 0 { last_log_index as int } else { 0int })
+            },
+            _ => false,
+        },
+        Event::TickHeartbeat { .. } => match *r {
+            Reply::Tick(t) => tick_sends_has(post.log_view(), post.config_members_@, post.my_rank(), t.sends_@, d, m),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Every message the shell sends from reply `r` is a send the call recorded.
+pub open spec fn sends_recorded<C, W: InboundBatch<C>>(pre: &RaftCore<C>, post: &RaftCore<C>, ev: &Event<'_, C, W>, r: &Reply<C>) -> bool {
+    forall|d: int, m: LRaftMessage| #[trigger] reply_send(pre, post, ev, r, d, m) ==> recorded_send(pre.g_log_@, post.g_log_@, d, m)
+}
+
+/// A campaign's group records its RequestVote.
+pub proof fn lemma_timeout_log_send(l: Seq<Entry>, me: int, m: LRaftMessage)
+    ensures recorded_send(l, timeout_log(l, me, m), me, m),
+{
+    let t = timeout_log(l, me, m);
+    assert(t[l.len() as int + 6] == Entry::Send(me, m));
+}
+
+/// A vote's group records its answer.
+pub proof fn lemma_vote_group_send(l: Seq<Entry>, src: int, m: LRaftMessage, stepped: bool, granted: bool, reply_term: int, me: int)
+    ensures recorded_send(l, vote_group(l, src, m, stepped, granted, reply_term, me), src,
+        LRaftMessage::VoteResponse { term: reply_term, granted, voter: me }),
+{
+    let l1 = l.push(Entry::Recv(src, m));
+    let l2 = if stepped { step_down_seg(l1, m->RequestVote_term) } else { l1 };
+    let l3 = if granted {
+        l2.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true)))
+            .push(Entry::Set(LogField::VotedFor, LogValue::VInt(m->RequestVote_candidate)))
+    } else {
+        l2
+    };
+    let v = vote_group(l, src, m, stepped, granted, reply_term, me);
+    assert(l2.len() >= l1.len());
+    assert(l3.len() >= l.len() + 1);
+    assert(v[l3.len() as int] == Entry::Send(src, LRaftMessage::VoteResponse { term: reply_term, granted, voter: me }));
+}
+
+proof fn lemma_fae_groups_len<C>(l2: Seq<Entry>, x: AeView<C>, log0: Seq<LLogEntry>, c0: int, i: int)
+    ensures fae_groups(l2, x, log0, c0, i).len() >= l2.len(),
+    decreases i,
+{
+    if i > 0 { lemma_fae_groups_len(l2, x, log0, c0, i - 1); }
+}
+
+/// An AppendEntries' group records the answer the shell sends: the refusal at the handler's term with
+/// match 0, or the last component's acceptance at the leader's term with match prev + entries.
+pub proof fn lemma_ae_log_send<C>(l0: Seq<Entry>, x: AeView<C>, stepped: bool, aside: bool, accepted: bool,
+                                  log0: Seq<LLogEntry>, c0: int, cur: int)
+    ensures recorded_send(l0, ae_log(l0, x, stepped, aside, accepted, log0, c0, cur), x.ldr,
+        if !accepted { ae_answer(x, cur, false, 0) } else { ae_answer(x, x.term, true, x.prev + x.es.len()) }),
+{
+    let l1 = l0.push(Entry::Recv(x.ldr, first_msg(x)));
+    let l2 = if stepped { step_down_seg(l1, x.term) } else { l1 };
+    assert(l2.len() >= l0.len() + 1);
+    if !accepted {
+        let lr = l2.push(Entry::Send(x.ldr, ae_answer(x, cur, false, 0))).push(Entry::Close(ae_reject_label(x)));
+        let k = l2.len() as int;
+        assert(lr[k] == Entry::Send(x.ldr, ae_answer(x, cur, false, 0)));
+        if aside {
+            assert(step_aside_log(lr)[k] == lr[k]);
+        }
+    } else if x.es.len() == 0 {
+        let f = fae_seg(l2, x, empty_msg(x), log0, raise_commit(c0, x.lc, x.prev), x.prev);
+        assert(f[l2.len() as int + 3] == Entry::Send(x.ldr, ae_answer(x, x.term, true, x.prev)));
+    } else {
+        let n = x.es.len() as int;
+        let rest = fae_groups(l2, x, log0, c0, n - 1);
+        lemma_fae_groups_len(l2, x, log0, c0, n - 1);
+        let opened = if n == 1 { rest } else { rest.push(Entry::Recv(x.ldr, comp_msg(x, n - 1))) };
+        let f = fae_seg(opened, x, comp_msg(x, n - 1), comp_logs(log0, x.prev, x.es, n), comp_commit(c0, x.lc, x.prev, n), x.prev + n);
+        assert(fae_groups(l2, x, log0, c0, n) == f);
+        assert(f[opened.len() as int + 3] == Entry::Send(x.ldr, ae_answer(x, x.term, true, x.prev + n)));
+    }
+}
+
+/// `send_segs` extends its log, keeping it.
+proof fn lemma_send_segs_keeps(l: Seq<Entry>, log: Seq<LLogEntry>, me: int, f: int, term: int, prev: int,
+                               prev_term: int, lc: int, has_entry: bool, k: int)
+    ensures
+        send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k).len() >= l.len(),
+        forall|t: int| 0 <= t < l.len() ==> #[trigger] send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k)[t] == l[t],
+    decreases k,
+{
+    if k > 0 { lemma_send_segs_keeps(l, log, me, f, term, prev, prev_term, lc, has_entry, k - 1); }
+}
+
+/// A follower's segments record each component sent.
+proof fn lemma_send_segs_send(l: Seq<Entry>, log: Seq<LLogEntry>, me: int, f: int, term: int, prev: int,
+                              prev_term: int, lc: int, has_entry: bool, k: int)
+    ensures forall|i: int| 0 <= i < k ==> recorded_send(l, send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k), f,
+        #[trigger] send_msg(log, me, term, prev, prev_term, lc, has_entry, i)),
+    decreases k,
+{
+    if k > 0 {
+        lemma_send_segs_send(l, log, me, f, term, prev, prev_term, lc, has_entry, k - 1);
+        let rest = send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k - 1);
+        lemma_send_segs_keeps(l, log, me, f, term, prev, prev_term, lc, has_entry, k - 1);
+        let m = send_msg(log, me, term, prev, prev_term, lc, has_entry, k - 1);
+        let whole = send_segs(l, log, me, f, term, prev, prev_term, lc, has_entry, k);
+        assert(whole[rest.len() as int + 1] == Entry::Send(f, m));
+        assert forall|i: int| 0 <= i < k implies recorded_send(l, whole, f, #[trigger] send_msg(log, me, term, prev, prev_term, lc, has_entry, i)) by {
+            if i < k - 1 {
+                let kk = choose|kk: int| l.len() <= kk < rest.len() && #[trigger] rest[kk] == Entry::Send(f, send_msg(log, me, term, prev, prev_term, lc, has_entry, i));
+                assert(whole[kk] == rest[kk]);
+            }
+        }
+    }
+}
+
+/// `tick_sends_log` extends its log, keeping it.
+proof fn lemma_tick_sends_log_keeps<C>(l: Seq<Entry>, sends: Seq<AppendSend<C>>, log: Seq<LLogEntry>, cfg: Seq<u16>, me: int, k: int)
+    ensures
+        tick_sends_log(l, sends, log, cfg, me, k).len() >= l.len(),
+        forall|t: int| 0 <= t < l.len() ==> #[trigger] tick_sends_log(l, sends, log, cfg, me, k)[t] == l[t],
+    decreases k,
+{
+    if k > 0 {
+        lemma_tick_sends_log_keeps(l, sends, log, cfg, me, k - 1);
+        let rest = tick_sends_log(l, sends, log, cfg, me, k - 1);
+        let s = sends[k - 1];
+        lemma_send_segs_keeps(rest, log, me, rank(cfg, s.site_id_), s.term_ as int, s.prev_log_index_ as int, s.prev_log_term_ as int,
+            s.commit_index_ as int, s.payload_ != AppendPayload::HEARTBEAT, send_count(s));
+    }
+}
+
+/// A tick's segments record every component of every send.
+pub proof fn lemma_tick_sends_recorded<C>(l: Seq<Entry>, sends: Seq<AppendSend<C>>, log: Seq<LLogEntry>, cfg: Seq<u16>, me: int, k: int)
+    requires 0 <= k <= sends.len(),
+    ensures forall|j: int, i: int| 0 <= j < k && 0 <= i < send_count(sends[j]) ==>
+        recorded_send(l, tick_sends_log(l, sends, log, cfg, me, k), (#[trigger] tick_send_at(log, cfg, me, sends, j, i)).0,
+            tick_send_at(log, cfg, me, sends, j, i).1),
+    decreases k,
+{
+    if k > 0 {
+        lemma_tick_sends_recorded(l, sends, log, cfg, me, k - 1);
+        let rest = tick_sends_log(l, sends, log, cfg, me, k - 1);
+        lemma_tick_sends_log_keeps(l, sends, log, cfg, me, k - 1);
+        let s = sends[k - 1];
+        let f = rank(cfg, s.site_id_);
+        let he = s.payload_ != AppendPayload::HEARTBEAT;
+        let whole = tick_sends_log(l, sends, log, cfg, me, k);
+        lemma_send_segs_keeps(rest, log, me, f, s.term_ as int, s.prev_log_index_ as int, s.prev_log_term_ as int, s.commit_index_ as int, he, send_count(s));
+        lemma_send_segs_send(rest, log, me, f, s.term_ as int, s.prev_log_index_ as int, s.prev_log_term_ as int, s.commit_index_ as int, he, send_count(s));
+        assert forall|j: int, i: int| 0 <= j < k && 0 <= i < send_count(sends[j]) implies
+            recorded_send(l, whole, (#[trigger] tick_send_at(log, cfg, me, sends, j, i)).0, tick_send_at(log, cfg, me, sends, j, i).1) by {
+            let p = tick_send_at(log, cfg, me, sends, j, i);
+            if j < k - 1 {
+                assert(recorded_send(l, rest, p.0, p.1));
+                let kk = choose|kk: int| l.len() <= kk < rest.len() && #[trigger] rest[kk] == Entry::Send(p.0, p.1);
+                assert(whole[kk] == rest[kk]);
+                assert(recorded_send(l, whole, p.0, p.1));
+            } else {
+                let m = send_msg(log, me, s.term_ as int, s.prev_log_index_ as int, s.prev_log_term_ as int, s.commit_index_ as int, he, i);
+                assert(p == (f, m));
+                assert(recorded_send(rest, whole, f, m));
+                let kk = choose|kk: int| rest.len() <= kk < whole.len() && #[trigger] whole[kk] == Entry::Send(f, m);
+                assert(l.len() <= kk);
+                assert(recorded_send(l, whole, p.0, p.1));
+            }
+        }
+    }
+}
+
+/// Every component the tick hands the shell is recorded after `l` (the log the tick started from,
+/// or that log with its commit advance), so after any prefix of it.
+pub proof fn lemma_tick_sends_has_recorded<C>(l0: Seq<Entry>, l: Seq<Entry>, sends: Seq<AppendSend<C>>, log: Seq<LLogEntry>, cfg: Seq<u16>, me: int, d: int, m: LRaftMessage)
+    requires
+        l0.len() <= l.len(),
+        tick_sends_has(log, cfg, me, sends, d, m),
+    ensures recorded_send(l0, tick_sends_log(l, sends, log, cfg, me, sends.len() as int), d, m),
+{
+    let (j, i) = choose|j: int, i: int| 0 <= j < sends.len() && 0 <= i < send_count(sends[j]) && (d, m) == #[trigger] tick_send_at(log, cfg, me, sends, j, i);
+    lemma_tick_sends_recorded(l, sends, log, cfg, me, sends.len() as int);
+    let whole = tick_sends_log(l, sends, log, cfg, me, sends.len() as int);
+    let kk = choose|kk: int| l.len() <= kk < whole.len() && #[trigger] whole[kk] == Entry::Send(d, m);
+    assert(l0.len() <= kk);
+}
+
 } // verus!

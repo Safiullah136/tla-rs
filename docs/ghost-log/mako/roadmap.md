@@ -220,7 +220,7 @@ The proof did not resist: every lemma verified unchanged except for the
 dropped hypotheses. `coupling.rs` 2,714 → 2,560 lines, the crate 10,495 →
 10,283; `383 verified, 0 errors` (the four wrappers were the four items
 lost); `cargo test` passes; the five negative controls (`negative.py`, now
-with `all seven mutants rejected (B17, B5, B3, B16, B4 and the two relaxed variants, each failing on the named obligation; the baseline copy 383/0)_JOBS` to cap its parallel Verus runs): all seven mutants rejected (B17, B5, B3, B16, B4 and the two relaxed variants, each failing on the named obligation; the baseline copy 383/0). The gate
+with `NEGATIVE_JOBS` to cap its parallel Verus runs): all seven mutants rejected (B17, B5, B3, B16, B4 and the two relaxed variants, each failing on the named obligation; the baseline copy 383/0). The gate
 on the branch (the library change goes to `main`): green (format, test, lint, rolling, drift; the rolling job 2,762 verified, 0 errors, the trigger-note table empty).
 
 **The proof, by the raft-rs accounting** (`scripts/locality/mako_measure.py`:
@@ -264,12 +264,29 @@ refinement; the shared parts weigh more than for raft-rs only because Mako's
 covered code is less than half of raft-rs's (a reduced core: no snapshots,
 no membership change, no reads, no persistence, per-entry appends).
 
+**The output coupling (the same day).** The sender's side of the message
+views (`host-contract.md` §2) had been a reading of the shell's code: the
+coupling recorded `Send`s, and the shell was assumed to send what they
+describe. It is now a theorem about the core's return value, Mako's analogue
+of raft-rs's `wire_ok`: `reply_send(pre, post, ev, r, d, m)` reads from a
+reply the `(rank, message)` pairs the shell sends (a campaign's RequestVote,
+a vote's answer, an append's answer, a tick's `AppendSend` components through
+`send_msg`), and `step` and `step_checked` ensure `sends_recorded`: every such
+pair is a `Send` the call appended. Five lemmas over the segment shapes
+(`lemma_timeout_log_send`, `lemma_vote_group_send`, `lemma_ae_log_send`,
+`lemma_send_segs_send`, `lemma_tick_sends_recorded`; 58 lines of definitions, 167 of proof) and one new
+clause on `raft_on_append_entries` (an acceptance answers at the leader's
+term with match `prev + count`) carry it; the four arms of `step` call them.
+`392 verified, 0 errors`; the exec code is untouched. What is still assumed
+of the shell is the wire column: it sends the reply's content, unchanged, to
+the peer it names.
+
 Against the contract framework (`../theory/contract-framework.md` §8),
 Mako's row now reads like raft-rs's: `Couple` is `ginv`'s
 `replay == state_view` with the view read from the replay where the code
 keeps no copy; `Segment`/`Close`/`LogInv` are the library's; `I(H)` is the
-Raft instance's `wf` and `routed`; `Valid` is `RaftP::enabled ≡ true`; the
-composition is Raft's. What differs from raft-rs is only *how the log is
+Raft instance's `wf` and `routed`; `Valid` is `RaftP::enabled ≡ true`; the outputs
+are bound to the log by `sends_recorded`; the composition is Raft's. What differs from raft-rs is only *how the log is
 written*: Mako assigns a whole group in ghost code and proves its shape
 afterwards (the proof-form operations), raft-rs records as it executes
 (the exec operations). Both are instances; the library now has both
