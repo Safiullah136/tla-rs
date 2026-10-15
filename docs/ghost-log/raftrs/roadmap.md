@@ -1084,7 +1084,7 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    segment the writes it made and the action it claims, replayed from the lookup's own initial state;
    its executable writes need not be atomic records (a segment closes only after its replay is shown
    to be one action). That is a second encoding of the same theory, so the library gained
-   `protocol/ghost_log_segs.rs` (228 lines): `SegProtocol` (state, write, action; `apply`, `step`, `wf`
+   `protocol/ghost_log_segs.rs` (228 lines; on `main` since 2026-10-15, without the kad instance, which stays on `libp2p-kad-fixes`): `SegProtocol` (state, write, action; `apply`, `step`, `wf`
    and the step-keeps-`wf` obligation), `Segment<Q>`, `replay`, `log_wf`, `close`, `behavior`,
    `is_behavior`, `lemma_segment_at`, `theorem_log_refines`, and `flatten` with `lemma_flatten_replay`:
    a segment list flattened to records (a tick, one `Set` per write, the close) replays, from the same
