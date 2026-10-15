@@ -1115,7 +1115,10 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    sends are a set. Its two consumers (`compose.rs`, `node_inv.rs`) match on its own `Entry` in some
    forty places, so making it the core's `Entry<P>` would rewrite them; a translation lemma (its
    `log_inv` implies the core's `log_inv_from` of the translated log) would show the instance without
-   touching them, at about 150 lines, and is the way to do it if that log is ever reworked.
+   touching them, at about 150 lines, and is the way to do it if that log is ever reworked. Done
+   2026-10-15 on `libp2p-kad-fixes` (`a337832e`): `protocol/Kademlia/ghost_log_bridge.rs` (370 lines, the
+   translation, `lemma_translate_log_inv`, `theorem_node_log_behavior`); the segment encoding gained
+   `enabled`/`Valid` the same day.
 
    Net: −390 lines in the port's glue (+257 −647), +1,013 generic lines in the core. Measured with
    `scripts/locality/`: the glue's bookkeeping lemmas are 690 lines against 1,040 (the rest of the
