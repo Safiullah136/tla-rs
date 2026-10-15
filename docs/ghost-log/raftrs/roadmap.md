@@ -1228,7 +1228,7 @@ caller, and the remaining width is what the function does.
 6. **T4–T5**, when a second implementation needs them (1–2 weeks to start).
 7. **T6**, the composition theorem generic, once a second protocol's composition exists to shape the
    interface (done 2026-10-15; Kademlia was the second).
-7. **Measure** (2–3 days):
+8. **Measure** (2–3 days):
    - rerun `scripts/locality/` and the ghost-field census;
    - replay one controlled change on both the baseline and the refactored proof. Two candidates: the inverse
      of spec simplification 3 (`94b7f2f6` changed 5 port functions), and a new invariant conjunct of the kind
@@ -1292,7 +1292,7 @@ What the numbers say:
 Left of A14 (H3 was done the same day, after this measurement): T3–T5 with the second instance, L2–L3 (L3
 stopped at a measured ceiling: `gate_base`/`coupled` would have to split), and the controlled change.
 
-**T6, the composition theorem generic (2026-10-15).** `protocol/ghost_log_compose.rs` (about 330 lines)
+**T6, the composition theorem generic (2026-10-15).** `protocol/ghost_log_compose.rs` (414 lines)
 holds what Raft's and Kademlia's compositions shared: `node_cert_from`, the segment views of a closed
 log and `lemma_seg_facts` (a segment of a certified log is one action, with a compatible label and
 routed sends), the schedule's `count`, the fold `ds_at` with `ds_props` (every node's component is its
