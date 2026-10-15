@@ -7,7 +7,7 @@
 //! encoding of `ghost_log_core` is the same theory with the segments delimited by
 //! records (`flatten`, and `lemma_flatten_replay`).
 //!
-//! The bodies come from `ports/libp2p_kad/ghost_log.rs` (K2), generalized; that
+//! The bodies come from the first cut's lookup log (`ports/libp2p_kad/ghost_log.rs`, K2; on branch `libp2p-kad-fixes`, removed from `main` 2026-10-15), generalized; that
 //! module is now an instance of this one.
 
 use vstd::prelude::*;

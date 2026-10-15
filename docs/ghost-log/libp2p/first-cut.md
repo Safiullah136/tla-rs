@@ -1,5 +1,14 @@
 # The first cut: a proof on a corrected fork (Shuai, 2026-10-04)
 
+> **Code location (2026-10-15).** The first cut's code (`src/ports/libp2p_kad/`, Shuai's rewrite of the lookup,
+> store and routing components) and its harness (`scripts/verify_libp2p_kad.sh`, the `port_*.rs`/`verify.rs`
+> scan and the `controls.py`/`differential.py`/`lifecycle.py` scripts) were removed from `main` after the K line
+> (`src/ports/kad/`, the verbatim port of the whole crate) superseded them: the K line re-proves the first cut's
+> safety theorems in K0 and re-finds its bugs (`fixes.md`). They remain on the branches
+> `work/libp2p-kad-log-refinement` and `libp2p-kad-fixes`, where the paths below resolve. What has no
+> counterpart on `main` is the conditional liveness results (`composition_progress.rs`, `composition_storage.rs`).
+
+
 > Recorded with commits `03cd90bf`, `09c0694b`, `09b1ea65` and `e0f13d14` on branch
 > `work/libp2p-kad-log-refinement`; moved here from the survey on 2026-10-05 and kept as written. The
 > findings log that used to sit in this section is now `findings.md`. What this cut establishes, what it
