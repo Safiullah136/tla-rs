@@ -91,7 +91,7 @@ with a finished owning path and another path still awaiting the same peer, the g
 discarded a matching GET record; the corrected fork delivers it. Immutable-upstream witnesses retain
 the other original failures instead of silently testing only the corrected implementation.
 
-## The lookup log as an instance of the common library (2026-10-14, branch `kad-library`)
+## The lookup log as an instance of the common library (2026-10-14, on `libp2p-kad-fixes`; done on a scratch branch `kad-library`, fast-forwarded here 2026-10-15 and deleted)
 
 The lookup's ghost log (`src/ports/libp2p_kad/ghost_log.rs`) is a segment list: each segment the writes it
 made and the action it claims, replayed from the lookup's own initial state. Since 2026-10-14 that module is

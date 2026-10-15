@@ -1079,7 +1079,7 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    the lemma lists). What a new case study writes for
    its operations is now the `LogNode` impl and the bundle it adds on top.
 
-   **First instance outside Raft (2026-10-14, branch `kad-library` = `raft-rs` + `libp2p-kad-fixes`):**
+   **First instance outside Raft (2026-10-14, on `libp2p-kad-fixes` after a scratch branch `kad-library` = `raft-rs` + `libp2p-kad-fixes`, fast-forwarded into it 2026-10-15):**
    libp2p-kad's lookup log (`ports/libp2p_kad/ghost_log.rs`) keeps its log as a *segment list*: each
    segment the writes it made and the action it claims, replayed from the lookup's own initial state;
    its executable writes need not be atomic records (a segment closes only after its replay is shown
