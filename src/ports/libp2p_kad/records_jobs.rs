@@ -214,10 +214,10 @@ impl Job {
         ensures self.inv(), self.running, self.initial == old(self).initial,
             self.log@.take(old(self).log@.len() as int) == old(self).log@,
             self.default_expiry == if publish { default_expiry } else { None },
-            forall|r: Value| self.state().records.contains(r) <==>
+            forall|r: Value| #![auto] self.state().records.contains(r) <==>
                 !provider_job && store.state().records.contains(r)
                     && !old(self).skipped@.contains(r.key) && (publish || r.publisher != Some(store.local)),
-            forall|p: ProviderValue| self.state().providers.contains(p) <==>
+            forall|p: ProviderValue| #![auto] self.state().providers.contains(p) <==>
                 provider_job && store.state().provided.contains(p),
             self.skipped.len() == 0,
     {
@@ -235,7 +235,7 @@ impl Job {
             while i > 0
                 invariant i <= store.provided.len(),
                     forall|p: ProviderValue| providers(providers_out@).contains(p) <==>
-                        exists|j: int| i <= j < store.provided.len() && store.provided@[j]@ == p,
+                        exists|j: int| #![auto] i <= j < store.provided.len() && store.provided@[j]@ == p,
                 decreases i,
             {
                 let ghost before = providers(providers_out@);
@@ -246,9 +246,9 @@ impl Job {
                     assert(providers(providers_out@) =~= before.push(store.provided@[i as int]@));
                     lemma_push_members(before, store.provided@[i as int]@);
                     assert forall|p: ProviderValue| providers(providers_out@).contains(p) <==>
-                        (exists|j: int| i <= j < store.provided.len() && store.provided@[j]@ == p) by {
-                        if exists|j: int| i <= j < store.provided.len() && store.provided@[j]@ == p {
-                            let j = choose|j: int| i <= j < store.provided.len() && store.provided@[j]@ == p;
+                        (exists|j: int| #![auto] i <= j < store.provided.len() && store.provided@[j]@ == p) by {
+                        if exists|j: int| #![auto] i <= j < store.provided.len() && store.provided@[j]@ == p {
+                            let j = choose|j: int| #![auto] i <= j < store.provided.len() && store.provided@[j]@ == p;
                             if j != i { assert(previous_i <= j); assert(before.contains(p)); }
                             else {
                                 assert(providers(providers_out@)[before.len() as int] == p);
@@ -256,11 +256,11 @@ impl Job {
                             }
                         }
                         if before.contains(p) {
-                            let j = choose|j: int| previous_i <= j < store.provided.len() && store.provided@[j]@ == p;
+                            let j = choose|j: int| #![auto] previous_i <= j < store.provided.len() && store.provided@[j]@ == p;
                             assert(i <= j);
                         } else if providers(providers_out@).contains(p) {
                             assert(store.provided@[i as int]@ == p);
-                            assert(exists|j: int| i <= j < store.provided.len() && store.provided@[j]@ == p);
+                            assert(exists|j: int| #![auto] i <= j < store.provided.len() && store.provided@[j]@ == p);
                         }
                     }
                 }
@@ -269,8 +269,8 @@ impl Job {
             let mut i = store.records.len();
             while i > 0
                 invariant i <= store.records.len(),
-                    forall|r: Value| values(records@).contains(r) <==>
-                        (exists|j: int| i <= j < store.records.len() && store.records@[j]@ == r)
+                    forall|r: Value| #![auto] values(records@).contains(r) <==>
+                        (exists|j: int| #![auto] i <= j < store.records.len() && store.records@[j]@ == r)
                             && !self.skipped@.contains(r.key) && (publish || r.publisher != Some(store.local)),
                 decreases i,
             {
@@ -287,12 +287,12 @@ impl Job {
                     }
                 }
                 proof {
-                    assert forall|v: Value| values(records@).contains(v) <==>
-                        ((exists|j: int| i <= j < store.records.len() && store.records@[j]@ == v)
+                    assert forall|v: Value| #![auto] values(records@).contains(v) <==>
+                        ((exists|j: int| #![auto] i <= j < store.records.len() && store.records@[j]@ == v)
                             && !self.skipped@.contains(v.key) && (publish || v.publisher != Some(store.local))) by {
-                        if (exists|j: int| i <= j < store.records.len() && store.records@[j]@ == v)
+                        if (exists|j: int| #![auto] i <= j < store.records.len() && store.records@[j]@ == v)
                             && !self.skipped@.contains(v.key) && (publish || v.publisher != Some(store.local)) {
-                            let j = choose|j: int| i <= j < store.records.len() && store.records@[j]@ == v;
+                            let j = choose|j: int| #![auto] i <= j < store.records.len() && store.records@[j]@ == v;
                             if j != i { assert(previous_i <= j); assert(before.contains(v)); }
                             else {
                                 assert(r@ == v);
@@ -301,11 +301,11 @@ impl Job {
                             }
                         }
                         if before.contains(v) {
-                            let j = choose|j: int| previous_i <= j < store.records.len() && store.records@[j]@ == v;
+                            let j = choose|j: int| #![auto] previous_i <= j < store.records.len() && store.records@[j]@ == v;
                             assert(i <= j);
                         } else if values(records@).contains(v) {
                             assert(r@ == v);
-                            assert(exists|j: int| i <= j < store.records.len() && store.records@[j]@ == v);
+                            assert(exists|j: int| #![auto] i <= j < store.records.len() && store.records@[j]@ == v);
                         }
                     }
                 }
@@ -314,7 +314,7 @@ impl Job {
         proof {
             lemma_values_projection(store.records@);
             lemma_providers_projection(store.provided@);
-            assert forall|r: Value| values(records@).contains(r) <==>
+            assert forall|r: Value| #![auto] values(records@).contains(r) <==>
                 (!provider_job && store.state().records.contains(r)
                     && !pre.skipped.contains(r.key) && (publish || r.publisher != Some(store.local))) by {}
             assert forall|p: ProviderValue| providers(providers_out@).contains(p) <==>
@@ -345,7 +345,7 @@ impl Job {
             self.log@.take(old(self).log@.len() as int) == old(self).log@,
             store.log@.take(old(store).log@.len() as int) == old(store).log@,
             self.records.len() + 1 == old(self).records.len(),
-            forall|r: Value| old(store).state().records.contains(r) && !expired(r.expires, now)
+            forall|r: Value| #![auto] old(store).state().records.contains(r) && !expired(r.expires, now)
                 ==> store.state().records.contains(r),
             match out {
                 Some(r) => !expired(r.expires, now) && r.key == old(self).state().records.last().key
@@ -384,7 +384,7 @@ impl Job {
             self.log@.take(old(self).log@.len() as int) == old(self).log@,
             store.log@.take(old(store).log@.len() as int) == old(store).log@,
             self.providers.len() + 1 == old(self).providers.len(),
-            forall|p: ProviderValue| old(store).state().providers.contains(p) && !expired(p.expires, now)
+            forall|p: ProviderValue| #![auto] old(store).state().providers.contains(p) && !expired(p.expires, now)
                 ==> store.state().providers.contains(p),
             match out { Some(p) => !expired(p.expires, now) && p@ == old(self).state().providers.last()
                 && old(store).state().provided.contains(p@), None => true },
@@ -414,7 +414,7 @@ impl Job {
                 self.state().providers == pre.providers.drop_last(),
                 self.initial == old(self).initial,
                 self.log@.take(old(self).log@.len() as int) == old(self).log@,
-                forall|j: int| 0 <= j < i ==> store.provided@[j]@ != p@,
+                forall|j: int| #![auto] 0 <= j < i ==> store.provided@[j]@ != p@,
             decreases store.provided.len() - i,
         {
             if provider_equal(&store.provided[i], &p) {

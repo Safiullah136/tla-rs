@@ -77,7 +77,7 @@ pub proof fn lemma_index(s: Seq<u64>, a: u64, i: int)
 pub proof fn lemma_remove(s: Seq<u64>, i: int)
     requires distinct(s), 0 <= i < s.len(),
     ensures distinct(remove_at(s, i)), remove_at(s, i).len() + 1 == s.len(),
-        forall|x: u64| remove_at(s, i).contains(x) == (s.contains(x) && x != s[i]),
+        forall|x: u64| #![auto] remove_at(s, i).contains(x) == (s.contains(x) && x != s[i]),
 {
     let r = remove_at(s, i);
     assert forall|a: int, b: int| 0 <= a < b < r.len() implies #[trigger] r[a] != #[trigger] r[b] by {
@@ -101,7 +101,7 @@ pub proof fn lemma_remove(s: Seq<u64>, i: int)
 pub proof fn theorem_replace(s: Seq<u64>, old: u64, new: u64)
     requires wf(s),
     ensures wf(replaced(s, old, new)),
-        forall|x: u64| replaced(s, old, new).contains(x) ==
+        forall|x: u64| #![auto] replaced(s, old, new).contains(x) ==
             if s.contains(old) { (s.contains(x) && x != old) || x == new } else { s.contains(x) },
 {
     if s.contains(old) && old != new {
@@ -116,7 +116,7 @@ pub proof fn theorem_replace(s: Seq<u64>, old: u64, new: u64)
                 #[trigger] s.update(i, new)[a] != #[trigger] s.update(i, new)[b] by {
                 if a == i || b == i { assert(!s.contains(new)); }
             }
-            assert forall|x: u64| s.update(i, new).contains(x) == ((s.contains(x) && x != old) || x == new) by {
+            assert forall|x: u64| #![auto] s.update(i, new).contains(x) == ((s.contains(x) && x != old) || x == new) by {
                 if s.update(i, new).contains(x) {
                     let j = choose|j: int| 0 <= j < s.len() && s.update(i, new)[j] == x;
                     if j != i { lemma_index(s, old, i); }

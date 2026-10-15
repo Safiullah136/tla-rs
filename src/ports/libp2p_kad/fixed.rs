@@ -89,13 +89,13 @@ pub open spec fn wf(s: State) -> bool {
     &&& s.backlog.len() <= usize::MAX
     &&& s.num_waiting == waiting_count(s.peers)
     &&& s.num_waiting <= s.parallelism
-    &&& forall|i: int| 0 <= i < s.peers.len() ==>
+    &&& forall|i: int| #![auto] 0 <= i < s.peers.len() ==>
         s.peers[i].input_index < s.cursor
         && s.peers[i].key == s.backlog[s.peers[i].input_index as int]
-    &&& forall|i: int, j: int| 0 <= i < j < s.peers.len() ==>
+    &&& forall|i: int, j: int| #![auto] 0 <= i < j < s.peers.len() ==>
         s.peers[i].key != s.peers[j].key
         && s.peers[i].input_index < s.peers[j].input_index
-    &&& forall|i: int| 0 <= i < s.cursor ==> has_key(s.peers, s.backlog[i])
+    &&& forall|i: int| #![auto] 0 <= i < s.cursor ==> has_key(s.peers, s.backlog[i])
 }
 
 pub open spec fn apply_write(s: State, write: Write) -> State {
@@ -215,9 +215,9 @@ pub proof fn lemma_step_preserves_wf(pre: State, post: State, action: Action)
     match action {
         Action::Contact => {
             assert(post.peers.drop_last() =~= pre.peers);
-            assert forall|i: int| 0 <= i < post.cursor implies has_key(post.peers, post.backlog[i]) by {
+            assert forall|i: int| #![auto] 0 <= i < post.cursor implies has_key(post.peers, post.backlog[i]) by {
                 if i < pre.cursor {
-                    let j = choose|j: int| 0 <= j < pre.peers.len() && pre.peers[j].key == pre.backlog[i];
+                    let j = choose|j: int| #![auto] 0 <= j < pre.peers.len() && pre.peers[j].key == pre.backlog[i];
                     assert(post.peers[j].key == post.backlog[i]);
                 } else { assert(post.peers[pre.peers.len() as int].key == post.backlog[i]); }
             }
@@ -226,8 +226,8 @@ pub proof fn lemma_step_preserves_wf(pre: State, post: State, action: Action)
         Action::Success { index } | Action::Failure { index } => {
             let status = if matches!(action, Action::Success { .. }) { Status::Succeeded } else { Status::Failed };
             lemma_count_update(pre.peers, index, status);
-            assert forall|i: int| 0 <= i < post.cursor implies has_key(post.peers, post.backlog[i]) by {
-                let j = choose|j: int| 0 <= j < pre.peers.len() && pre.peers[j].key == pre.backlog[i];
+            assert forall|i: int| #![auto] 0 <= i < post.cursor implies has_key(post.peers, post.backlog[i]) by {
+                let j = choose|j: int| #![auto] 0 <= j < pre.peers.len() && pre.peers[j].key == pre.backlog[i];
                 assert(post.peers[j].key == post.backlog[i]);
             }
         },
@@ -299,7 +299,7 @@ pub open spec fn successful(peers: Seq<Entry>) -> Seq<Distance>
 
 pub proof fn lemma_successful_membership(peers: Seq<Entry>, key: Distance)
     ensures successful(peers).contains(key) <==>
-        exists|i: int| 0 <= i < peers.len() && peers[i].key == key && peers[i].status == Status::Succeeded,
+        exists|i: int| #![auto] 0 <= i < peers.len() && peers[i].key == key && peers[i].status == Status::Succeeded,
     decreases peers.len(),
 {
     if peers.len() > 0 {
@@ -315,7 +315,7 @@ pub proof fn lemma_successful_membership(peers: Seq<Entry>, key: Distance)
         } else { assert(all == prev_results); }
         if all.contains(key) {
             if prev_results.contains(key) {
-                let i = choose|i: int| 0 <= i < previous.len()
+                let i = choose|i: int| #![auto] 0 <= i < previous.len()
                     && previous[i].key == key && previous[i].status == Status::Succeeded;
                 assert(0 <= i < peers.len() && peers[i].key == key && peers[i].status == Status::Succeeded);
             } else {
@@ -323,8 +323,8 @@ pub proof fn lemma_successful_membership(peers: Seq<Entry>, key: Distance)
                 assert(0 <= last < peers.len() && peers[last].key == key && peers[last].status == Status::Succeeded);
             }
         }
-        if exists|i: int| 0 <= i < peers.len() && peers[i].key == key && peers[i].status == Status::Succeeded {
-            let i = choose|i: int| 0 <= i < peers.len() && peers[i].key == key && peers[i].status == Status::Succeeded;
+        if exists|i: int| #![auto] 0 <= i < peers.len() && peers[i].key == key && peers[i].status == Status::Succeeded {
+            let i = choose|i: int| #![auto] 0 <= i < peers.len() && peers[i].key == key && peers[i].status == Status::Succeeded;
             if i < peers.len() - 1 {
                 assert(previous[i].key == key && previous[i].status == Status::Succeeded);
                 assert(prev_results.contains(key));
@@ -337,7 +337,7 @@ pub proof fn lemma_successful_membership(peers: Seq<Entry>, key: Distance)
 }
 
 pub proof fn lemma_successful_unique(peers: Seq<Entry>)
-    requires forall|i: int, j: int| 0 <= i < j < peers.len() ==> peers[i].key != peers[j].key,
+    requires forall|i: int, j: int| #![auto] 0 <= i < j < peers.len() ==> peers[i].key != peers[j].key,
     ensures successful(peers).no_duplicates(),
     decreases peers.len(),
 {
@@ -411,7 +411,7 @@ impl Fixed {
         let mut i = 0;
         while i < self.peers.len()
             invariant 0 <= i <= self.peers.len(),
-                forall|j: int| 0 <= j < i ==> self.peers@[j].key != key,
+                forall|j: int| #![auto] 0 <= j < i ==> self.peers@[j].key != key,
             decreases self.peers.len() - i,
         {
             if self.peers[i].key.equal(&key) { return Some(i); }
@@ -508,10 +508,10 @@ impl Fixed {
             self.backlog@ == old(self).backlog@, self.cursor == old(self).cursor,
             self.parallelism == old(self).parallelism, self.finished == old(self).finished,
             self.log@.take(old(self).log@.len() as int) == old(self).log@,
-            updated <==> !old(self).finished && exists|i: int| 0 <= i < old(self).peers.len()
+            updated <==> !old(self).finished && exists|i: int| #![auto] 0 <= i < old(self).peers.len()
                 && old(self).peers@[i].key == key && old(self).peers@[i].status == Status::Waiting,
             !updated ==> self.state() == old(self).state(),
-            updated ==> exists|i: int| 0 <= i < old(self).peers.len()
+            updated ==> exists|i: int| #![auto] 0 <= i < old(self).peers.len()
                 && old(self).peers@[i].key == key
                 && self.peers@ == old(self).peers@.update(i, Entry {
                     status: if success { Status::Succeeded } else { Status::Failed }, ..old(self).peers@[i]
@@ -550,10 +550,10 @@ impl Fixed {
             self.backlog@ == old(self).backlog@, self.cursor == old(self).cursor,
             self.parallelism == old(self).parallelism, self.finished == old(self).finished,
             self.log@.take(old(self).log@.len() as int) == old(self).log@,
-            updated <==> !old(self).finished && exists|i: int| 0 <= i < old(self).peers.len()
+            updated <==> !old(self).finished && exists|i: int| #![auto] 0 <= i < old(self).peers.len()
                 && old(self).peers@[i].key == key && old(self).peers@[i].status == Status::Waiting,
             !updated ==> self.state() == old(self).state(),
-            updated ==> exists|i: int| 0 <= i < old(self).peers.len()
+            updated ==> exists|i: int| #![auto] 0 <= i < old(self).peers.len()
                 && old(self).peers@[i].key == key
                 && self.peers@ == old(self).peers@.update(i, Entry { status: Status::Succeeded, ..old(self).peers@[i] })
                 && self.num_waiting + 1 == old(self).num_waiting,
@@ -565,10 +565,10 @@ impl Fixed {
             self.backlog@ == old(self).backlog@, self.cursor == old(self).cursor,
             self.parallelism == old(self).parallelism, self.finished == old(self).finished,
             self.log@.take(old(self).log@.len() as int) == old(self).log@,
-            updated <==> !old(self).finished && exists|i: int| 0 <= i < old(self).peers.len()
+            updated <==> !old(self).finished && exists|i: int| #![auto] 0 <= i < old(self).peers.len()
                 && old(self).peers@[i].key == key && old(self).peers@[i].status == Status::Waiting,
             !updated ==> self.state() == old(self).state(),
-            updated ==> exists|i: int| 0 <= i < old(self).peers.len()
+            updated ==> exists|i: int| #![auto] 0 <= i < old(self).peers.len()
                 && old(self).peers@[i].key == key
                 && self.peers@ == old(self).peers@.update(i, Entry { status: Status::Failed, ..old(self).peers@[i] })
                 && self.num_waiting + 1 == old(self).num_waiting,
@@ -600,7 +600,7 @@ impl Fixed {
         requires self.inv(),
         ensures out@ == successful(self.peers@), out@.no_duplicates(),
             forall|key: Distance| out@.contains(key) <==>
-                exists|i: int| 0 <= i < self.peers.len()
+                exists|i: int| #![auto] 0 <= i < self.peers.len()
                     && self.peers@[i].key == key && self.peers@[i].status == Status::Succeeded,
     {
         let mut out = Vec::new();
@@ -620,7 +620,7 @@ impl Fixed {
             lemma_successful_unique(self.peers@);
             assert(self.peers@.take(self.peers.len() as int) =~= self.peers@);
             assert forall|key: Distance| out@.contains(key) <==>
-                (exists|j: int| 0 <= j < self.peers.len()
+                (exists|j: int| #![auto] 0 <= j < self.peers.len()
                     && self.peers@[j].key == key && self.peers@[j].status == Status::Succeeded) by {
                 lemma_successful_membership(self.peers@, key);
             }

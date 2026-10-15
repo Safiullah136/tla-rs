@@ -75,18 +75,18 @@ pub open spec fn bounded_cache(cache: Seq<Distance>, key: Distance, bound: nat) 
 pub proof fn lemma_cache_insert(cache: Seq<Distance>, key: Distance)
     requires ordered(cache),
     ensures ordered(insert_keys(cache, key)), insert_keys(cache, key).len() <= cache.len() + 1,
-        forall|d: Distance| insert_keys(cache, key).contains(d) == (cache.contains(d) || d == key),
+        forall|d: Distance| #![auto] insert_keys(cache, key).contains(d) == (cache.contains(d) || d == key),
 {
     lemma_insert(cache, Seq::new(cache.len(), |i: int| PeerState::NotContacted), key);
 }
 pub proof fn lemma_cache_bound(cache: Seq<Distance>, key: Distance, bound: nat)
     requires ordered(cache), cache.len() <= bound,
     ensures ordered(bounded_cache(cache, key, bound)), bounded_cache(cache, key, bound).len() <= bound,
-        forall|i: int| 0 <= i < bounded_cache(cache, key, bound).len() ==>
+        forall|i: int| #![auto] 0 <= i < bounded_cache(cache, key, bound).len() ==>
             bounded_cache(cache, key, bound)[i] == key || cache.contains(bounded_cache(cache, key, bound)[i]),
 {
     lemma_cache_insert(cache, key);
-    assert forall|i: int| 0 <= i < bounded_cache(cache, key, bound).len() implies
+    assert forall|i: int| #![auto] 0 <= i < bounded_cache(cache, key, bound).len() implies
         bounded_cache(cache, key, bound)[i] == key || cache.contains(bounded_cache(cache, key, bound)[i]) by {
         assert(insert_keys(cache, key).contains(insert_keys(cache, key)[i]));
     }
@@ -258,7 +258,7 @@ impl Publication {
             self.votes@ == old(self).votes@,
             self.log@.take(old(self).log@.len() as int) == old(self).log@,
             self.log@.len() == old(self).log@.len() + 1,
-            forall|i: int| 0 <= i < self.cache@.len() ==> self.cache@[i] == distance || old(self).cache@.contains(self.cache@[i]),
+            forall|i: int| #![auto] 0 <= i < self.cache@.len() ==> self.cache@[i] == distance || old(self).cache@.contains(self.cache@[i]),
     {
         let ghost pre = self.state();
         let i = find_slot(&self.cache, distance);

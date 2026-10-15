@@ -116,14 +116,14 @@ pub proof fn lemma_insertion_writes(s: State, key: Distance, writes: Seq<Write>)
 
 pub proof fn lemma_seed(input: Seq<Distance>)
     ensures ordered(seed_prefix(input)), seed_prefix(input).len() <= input.len(),
-        forall|key: Distance| seed_prefix(input).contains(key) == input.contains(key),
+        forall|key: Distance| #![auto] seed_prefix(input).contains(key) == input.contains(key),
     decreases input.len(),
 {
     if input.len() > 0 {
         lemma_seed(input.drop_last());
         let keys = seed_prefix(input.drop_last());
         lemma_insert(keys, Seq::new(keys.len(), |i: int| PeerState::NotContacted), input.last());
-        assert forall|key: Distance| seed_prefix(input).contains(key) == input.contains(key) by {
+        assert forall|key: Distance| #![auto] seed_prefix(input).contains(key) == input.contains(key) by {
             lemma_contains_drop_last(input, key);
         }
     }
@@ -136,11 +136,11 @@ pub proof fn lemma_progress_extend(s: State, base: State, prefix: Seq<Distance>,
 {
     lemma_discovered(base, prefix);
     if made_progress(s, prefix) && s.keys.len() >= s.k {
-        let i = choose|i: int| 0 <= i < prefix.len() && !s.keys.contains(prefix[i]) && distance_lt(prefix[i], response_range(s));
+        let i = choose|i: int| #![auto] 0 <= i < prefix.len() && !s.keys.contains(prefix[i]) && distance_lt(prefix[i], response_range(s));
         assert(prefix.push(key)[i] == prefix[i]);
     }
     if made_progress(s, prefix.push(key)) && s.keys.len() >= s.k {
-        let i = choose|i: int| 0 <= i < prefix.push(key).len()
+        let i = choose|i: int| #![auto] 0 <= i < prefix.push(key).len()
             && !s.keys.contains(prefix.push(key)[i]) && distance_lt(prefix.push(key)[i], response_range(s));
         if i < prefix.len() { assert(made_progress(s, prefix)); }
         else if prefix.contains(key) {

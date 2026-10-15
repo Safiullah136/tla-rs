@@ -136,7 +136,7 @@ pub open spec fn capacity(s: State) -> nat {
 }
 pub open spec fn completion_ready(peers: Seq<PeerState>, k: nat) -> bool {
     (forall|j: int| 0 <= j < peers.len() ==> resolved(#[trigger] peers[j]))
-    || exists|end: int| 0 <= end <= peers.len()
+    || exists|end: int| #![auto] 0 <= end <= peers.len()
         && count_success(peers.take(end)) >= k
         && (forall|j: int| 0 <= j < end ==> resolved(#[trigger] peers[j]))
 }
@@ -329,8 +329,8 @@ pub proof fn lemma_insert(keys: Seq<Distance>, peers: Seq<PeerState>, key: Dista
     ensures
         ordered(insert_keys(keys, key)), insert_keys(keys, key).len() == insert_peers(keys, peers, key).len(),
         count_waiting(insert_peers(keys, peers, key)) == count_waiting(peers),
-        forall|d: Distance| insert_keys(keys, key).contains(d) == (keys.contains(d) || d == key),
-        forall|i: int| #![trigger keys[i]] 0 <= i < keys.len() ==> exists|j: int| 0 <= j < insert_keys(keys, key).len()
+        forall|d: Distance| #![auto] insert_keys(keys, key).contains(d) == (keys.contains(d) || d == key),
+        forall|i: int| #![trigger keys[i]] 0 <= i < keys.len() ==> exists|j: int| #![auto] 0 <= j < insert_keys(keys, key).len()
             && insert_keys(keys, key)[j] == keys[i] && insert_peers(keys, peers, key)[j] == peers[i],
 {
     lemma_slot_exists(keys, key);
@@ -350,7 +350,7 @@ pub proof fn lemma_insert(keys: Seq<Distance>, peers: Seq<PeerState>, key: Dista
                 assert(0 <= a < b < keys.len());
             }
         }
-        assert forall|d: Distance| insert_keys(keys, key).contains(d) == (keys.contains(d) || d == key) by {
+        assert forall|d: Distance| #![auto] insert_keys(keys, key).contains(d) == (keys.contains(d) || d == key) by {
             if insert_keys(keys, key).contains(d) {
                 let j = choose|j: int| 0 <= j < insert_keys(keys, key).len() && insert_keys(keys, key)[j] == d;
                 if j != n { assert(keys.contains(d)); }
@@ -362,14 +362,14 @@ pub proof fn lemma_insert(keys: Seq<Distance>, peers: Seq<PeerState>, key: Dista
             }
             if d == key { assert(insert_keys(keys, key)[n] == d); }
         }
-        assert forall|i: int| #![trigger keys[i]] 0 <= i < keys.len() implies exists|j: int| 0 <= j < insert_keys(keys, key).len()
+        assert forall|i: int| #![trigger keys[i]] 0 <= i < keys.len() implies exists|j: int| #![auto] 0 <= j < insert_keys(keys, key).len()
             && insert_keys(keys, key)[j] == keys[i] && insert_peers(keys, peers, key)[j] == peers[i] by {
             let j = if i < n { i } else { i + 1 };
             assert(0 <= j < insert_keys(keys, key).len()
                 && insert_keys(keys, key)[j] == keys[i] && insert_peers(keys, peers, key)[j] == peers[i]);
         }
     } else {
-        assert forall|i: int| #![trigger keys[i]] 0 <= i < keys.len() implies exists|j: int| 0 <= j < insert_keys(keys, key).len()
+        assert forall|i: int| #![trigger keys[i]] 0 <= i < keys.len() implies exists|j: int| #![auto] 0 <= j < insert_keys(keys, key).len()
             && insert_keys(keys, key)[j] == keys[i] && insert_peers(keys, peers, key)[j] == peers[i] by {
             assert(0 <= i < insert_keys(keys, key).len()
                 && insert_keys(keys, key)[i] == keys[i] && insert_peers(keys, peers, key)[i] == peers[i]);
@@ -416,7 +416,7 @@ pub proof fn lemma_discovered(s: State, closer: Seq<Distance>)
         discovered(s, closer).finished == s.finished,
         discovered(s, closer).k == s.k, discovered(s, closer).alpha == s.alpha,
         discovered(s, closer).stalled == s.stalled, discovered(s, closer).no_progress == s.no_progress,
-        forall|key: Distance| discovered(s, closer).keys.contains(key) == (s.keys.contains(key) || closer.contains(key)),
+        forall|key: Distance| #![auto] discovered(s, closer).keys.contains(key) == (s.keys.contains(key) || closer.contains(key)),
         forall|i: int| #![trigger s.keys[i]] 0 <= i < s.keys.len() ==> exists|j: int| 0 <= j < discovered(s, closer).keys.len()
             && discovered(s, closer).keys[j] == s.keys[i] && discovered(s, closer).peers[j] == s.peers[i],
     decreases closer.len(),
@@ -425,13 +425,13 @@ pub proof fn lemma_discovered(s: State, closer: Seq<Distance>)
         lemma_discovered(s, closer.drop_last());
         let p = discovered(s, closer.drop_last());
         lemma_insert(p.keys, p.peers, closer.last());
-        assert forall|key: Distance| discovered(s, closer).keys.contains(key) == (s.keys.contains(key) || closer.contains(key)) by {
+        assert forall|key: Distance| #![auto] discovered(s, closer).keys.contains(key) == (s.keys.contains(key) || closer.contains(key)) by {
             lemma_contains_drop_last(closer, key);
         }
         assert forall|i: int| #![trigger s.keys[i]] 0 <= i < s.keys.len() implies exists|j: int| 0 <= j < discovered(s, closer).keys.len()
             && discovered(s, closer).keys[j] == s.keys[i] && discovered(s, closer).peers[j] == s.peers[i] by {
             let t = choose|t: int| 0 <= t < p.keys.len() && p.keys[t] == s.keys[i] && p.peers[t] == s.peers[i];
-            let j = choose|j: int| 0 <= j < insert_keys(p.keys, closer.last()).len()
+            let j = choose|j: int| #![auto] 0 <= j < insert_keys(p.keys, closer.last()).len()
                 && insert_keys(p.keys, closer.last())[j] == p.keys[t]
                 && insert_peers(p.keys, p.peers, closer.last())[j] == p.peers[t];
             assert(0 <= j < discovered(s, closer).keys.len()

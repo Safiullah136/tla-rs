@@ -77,7 +77,7 @@ pub proof fn theorem_sample_membership(samples: Seq<Sample>, local: Distance, ta
     requires sampled(samples, local, target),
     ensures unique(flatten(samples)),
         forall|key: Distance| flatten(samples).contains(key) ==
-            (exists|i: int| 0 <= i < samples.len() && samples[i].keys.contains(key)),
+            (exists|i: int| #![auto] 0 <= i < samples.len() && samples[i].keys.contains(key)),
     decreases samples.len(),
 {
     if samples.len() > 0 {
@@ -85,8 +85,8 @@ pub proof fn theorem_sample_membership(samples: Seq<Sample>, local: Distance, ta
         theorem_schedule(xor(local, target));
         let prefix = flatten(samples.drop_last());
         let last = samples.last();
-        assert forall|key: Distance| prefix.contains(key) implies !last.keys.contains(key) by {
-            let i = choose|i: int| 0 <= i < samples.drop_last().len() && samples.drop_last()[i].keys.contains(key);
+        assert forall|key: Distance| #![auto] prefix.contains(key) implies !last.keys.contains(key) by {
+            let i = choose|i: int| #![auto] 0 <= i < samples.drop_last().len() && samples.drop_last()[i].keys.contains(key);
             assert(samples.drop_last()[i] == samples[i]);
             if last.keys.contains(key) {
                 let a = choose|a: int| 0 <= a < samples[i].keys.len() && samples[i].keys[a] == key;
@@ -100,19 +100,19 @@ pub proof fn theorem_sample_membership(samples: Seq<Sample>, local: Distance, ta
             if i < prefix.len() && j >= prefix.len() { assert(prefix.contains(flatten(samples)[i])); assert(last.keys.contains(flatten(samples)[j])); }
         }
         assert forall|key: Distance| flatten(samples).contains(key) ==
-            (exists|i: int| 0 <= i < samples.len() && samples[i].keys.contains(key)) by {
+            (exists|i: int| #![auto] 0 <= i < samples.len() && samples[i].keys.contains(key)) by {
             lemma_concat_contains(prefix, last.keys, key);
             if prefix.contains(key) {
-                let i = choose|i: int| 0 <= i < samples.drop_last().len() && samples.drop_last()[i].keys.contains(key);
+                let i = choose|i: int| #![auto] 0 <= i < samples.drop_last().len() && samples.drop_last()[i].keys.contains(key);
                 assert(samples[i].keys.contains(key));
-                assert(exists|i: int| 0 <= i < samples.len() && samples[i].keys.contains(key));
+                assert(exists|i: int| #![auto] 0 <= i < samples.len() && samples[i].keys.contains(key));
             }
             if last.keys.contains(key) { assert(samples[samples.len() as int - 1].keys.contains(key)); }
-            if exists|i: int| 0 <= i < samples.len() && samples[i].keys.contains(key) {
-                let i = choose|i: int| 0 <= i < samples.len() && samples[i].keys.contains(key);
+            if exists|i: int| #![auto] 0 <= i < samples.len() && samples[i].keys.contains(key) {
+                let i = choose|i: int| #![auto] 0 <= i < samples.len() && samples[i].keys.contains(key);
                 if i < samples.len() - 1 {
                     assert(samples.drop_last()[i].keys.contains(key));
-                    assert(exists|i: int| 0 <= i < samples.drop_last().len() && samples.drop_last()[i].keys.contains(key));
+                    assert(exists|i: int| #![auto] 0 <= i < samples.drop_last().len() && samples.drop_last()[i].keys.contains(key));
                     assert(prefix.contains(key));
                 }
             }
@@ -125,7 +125,7 @@ pub proof fn theorem_nearest(samples: Seq<Sample>, local: Distance, target: Dist
     requires sampled(samples, local, target),
     ensures sorted(flatten(samples), target), unique(flatten(samples)),
         forall|key: Distance| flatten(samples).contains(key) ==
-            (exists|i: int| 0 <= i < samples.len() && accessed(samples[i].before, samples[i].now).keys.contains(key)),
+            (exists|i: int| #![auto] 0 <= i < samples.len() && accessed(samples[i].before, samples[i].now).keys.contains(key)),
     decreases samples.len(),
 {
     theorem_sample_membership(samples, local, target);
@@ -142,7 +142,7 @@ pub proof fn theorem_nearest(samples: Seq<Sample>, local: Distance, target: Dist
                 let b = flatten(samples)[j];
                 assert(prefix[i] == a);
                 assert(prefix.contains(a));
-                let k = choose|k: int| 0 <= k < samples.drop_last().len() && samples.drop_last()[k].keys.contains(a);
+                let k = choose|k: int| #![auto] 0 <= k < samples.drop_last().len() && samples.drop_last()[k].keys.contains(a);
                 assert(samples.drop_last()[k] == samples[k]);
                 let n = choose|n: int| 0 <= n < samples[k].keys.len() && samples[k].keys[n] == a;
                 assert(last.keys[j - prefix.len()] == b);
@@ -152,13 +152,13 @@ pub proof fn theorem_nearest(samples: Seq<Sample>, local: Distance, target: Dist
             }
         }
         assert forall|key: Distance| flatten(samples).contains(key) ==
-            (exists|i: int| 0 <= i < samples.len() && accessed(samples[i].before, samples[i].now).keys.contains(key)) by {
+            (exists|i: int| #![auto] 0 <= i < samples.len() && accessed(samples[i].before, samples[i].now).keys.contains(key)) by {
             if flatten(samples).contains(key) {
-                let i = choose|i: int| 0 <= i < samples.len() && samples[i].keys.contains(key);
+                let i = choose|i: int| #![auto] 0 <= i < samples.len() && samples[i].keys.contains(key);
                 theorem_sort(accessed(samples[i].before, samples[i].now).keys, target);
             }
-            if exists|i: int| 0 <= i < samples.len() && accessed(samples[i].before, samples[i].now).keys.contains(key) {
-                let i = choose|i: int| 0 <= i < samples.len() && accessed(samples[i].before, samples[i].now).keys.contains(key);
+            if exists|i: int| #![auto] 0 <= i < samples.len() && accessed(samples[i].before, samples[i].now).keys.contains(key) {
+                let i = choose|i: int| #![auto] 0 <= i < samples.len() && accessed(samples[i].before, samples[i].now).keys.contains(key);
                 theorem_sort(accessed(samples[i].before, samples[i].now).keys, target);
             }
         }

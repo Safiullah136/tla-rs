@@ -81,7 +81,7 @@ impl Lookup {
         while i < peers.len()
             invariant
                 0 <= i <= peers.len(), keys.len() == i,
-                forall|j: int| 0 <= j < keys.len() ==> keys@[j].words == [0u64, 0u64, 0u64, j as u64],
+                forall|j: int| #![auto] 0 <= j < keys.len() ==> keys@[j].words == [0u64, 0u64, 0u64, j as u64],
                 num_waiting == count_waiting(peers@.take(i as int)),
             decreases peers.len() - i,
         {
@@ -229,7 +229,7 @@ impl Lookup {
             updated == callback_ready(old(self).state(), peer),
             !updated ==> *self == *old(self),
             updated ==> self.state() == success_state(old(self).state(), peer, closer@),
-            forall|key: Distance| self.keys@.contains(key) ==
+            forall|key: Distance| #![auto] self.keys@.contains(key) ==
                 (old(self).keys@.contains(key) || (updated && closer@.contains(key))),
             closer.len() == 0 ==> self.keys@ == old(self).keys@
                 && count_uncontacted(self.peers@) == count_uncontacted(old(self).peers@),
@@ -419,12 +419,12 @@ impl Lookup {
                 0 <= i <= self.peers.len(),
                 self.num_waiting <= entry_waiting,
                 limit == self.capacity(), at_capacity == (entry_waiting >= limit),
-                forall|j: int| i <= j < self.peers.len() ==> self.peers@[j] == entry_peers[j],
+                forall|j: int| #![auto] i <= j < self.peers.len() ==> self.peers@[j] == entry_peers[j],
                 forall|j: int| 0 <= j < i ==> self.peers@[j] != PeerState::NotContacted,
                 match result_counter {
                     Some(cnt) => cnt == count_success(self.peers@.take(i as int))
                         && cnt < self.k
-                        && (forall|j: int| 0 <= j < i ==> resolved(self.peers@[j])),
+                        && (forall|j: int| #![auto] 0 <= j < i ==> resolved(self.peers@[j])),
                     None => true,
                 },
             decreases self.peers.len() - i,
@@ -464,7 +464,7 @@ impl Lookup {
                         result_counter = Some(cnt);
                         if cnt >= self.k {
                             proof {
-                                assert forall|j: int| 0 <= j < i + 1 implies resolved(self.peers@[j]) by {};
+                                assert forall|j: int| #![auto] 0 <= j < i + 1 implies resolved(self.peers@[j]) by {};
                                 assert(completion_ready(self.peers@, self.k as nat)) by {
                                     assert(count_success(self.peers@.take(i as int + 1)) >= self.k);
                                 }
@@ -517,7 +517,7 @@ impl Lookup {
             Poll::Waiting
         } else {
             proof {
-                assert forall|j: int| 0 <= j < self.peers.len() implies resolved(self.peers@[j]) by {
+                assert forall|j: int| #![auto] 0 <= j < self.peers.len() implies resolved(self.peers@[j]) by {
                     if waiting(self.peers@[j]) { lemma_waiting_positive(self.peers@, j); }
                 };
             }

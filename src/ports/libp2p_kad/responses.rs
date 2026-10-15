@@ -6,13 +6,13 @@ use super::{correlation::{self, Context, Token, Kind, Disposition}, fixed::{self
 
 verus! {
 pub open spec fn succeeded(peers: Seq<Entry>, key: Distance) -> bool {
-    exists|i: int| 0 <= i < peers.len() && peers[i].key == key && peers[i].status == Status::Succeeded
+    exists|i: int| #![auto] 0 <= i < peers.len() && peers[i].key == key && peers[i].status == Status::Succeeded
 }
 pub open spec fn linked(peers: Seq<Entry>, votes: Seq<Distance>) -> bool {
     forall|i: int| 0 <= i < votes.len() ==> succeeded(peers, #[trigger] votes[i])
 }
 pub open spec fn ready(s: fixed::State, peer: Distance) -> bool {
-    !s.finished && exists|i: int| 0 <= i < s.peers.len() && s.peers[i].key == peer && s.peers[i].status == Status::Waiting
+    !s.finished && exists|i: int| #![auto] 0 <= i < s.peers.len() && s.peers[i].key == peer && s.peers[i].status == Status::Waiting
 }
 
 proof fn lemma_callback_link(s: fixed::State, votes: Seq<Distance>, index: int, status: Status)
@@ -24,7 +24,7 @@ proof fn lemma_callback_link(s: fixed::State, votes: Seq<Distance>, index: int, 
     let changed = s.peers.update(index, Entry { status, ..s.peers[index] });
     assert forall|i: int| 0 <= i < votes.len() implies succeeded(changed, #[trigger] votes[i]) && votes[i] != s.peers[index].key by {
         assert(succeeded(s.peers, votes[i]));
-        let j = choose|j: int| 0 <= j < s.peers.len() && s.peers[j].key == votes[i] && s.peers[j].status == Status::Succeeded;
+        let j = choose|j: int| #![auto] 0 <= j < s.peers.len() && s.peers[j].key == votes[i] && s.peers[j].status == Status::Succeeded;
         assert(j != index);
         assert(s.peers[j].key != s.peers[index].key);
         assert(changed[j] == s.peers[j]);
@@ -60,9 +60,9 @@ pub fn put_response(peers: &mut Fixed, publication: &mut Publication, context: &
             let changed = peers.on_failure(source);
             proof {
                 if changed {
-                    let i = choose|i: int| 0 <= i < before.peers.len() && before.peers[i].key == source
+                    let i = choose|i: int| #![auto] 0 <= i < before.peers.len() && before.peers[i].key == source
                         && peers.peers@ == before.peers.update(i, Entry { status: Status::Failed, ..before.peers[i] });
-                    let waiting = choose|j: int| 0 <= j < before.peers.len() && before.peers[j].key == source && before.peers[j].status == Status::Waiting;
+                    let waiting = choose|j: int| #![auto] 0 <= j < before.peers.len() && before.peers[j].key == source && before.peers[j].status == Status::Waiting;
                     assert(i == waiting);
                     lemma_callback_link(before, votes, i, Status::Failed);
                 }
@@ -73,9 +73,9 @@ pub fn put_response(peers: &mut Fixed, publication: &mut Publication, context: &
             let changed = peers.on_success(source);
             if !changed { return false; }
             proof {
-                let i = choose|i: int| 0 <= i < before.peers.len() && before.peers[i].key == source
+                let i = choose|i: int| #![auto] 0 <= i < before.peers.len() && before.peers[i].key == source
                     && peers.peers@ == before.peers.update(i, Entry { status: Status::Succeeded, ..before.peers[i] });
-                let waiting = choose|j: int| 0 <= j < before.peers.len() && before.peers[j].key == source && before.peers[j].status == Status::Waiting;
+                let waiting = choose|j: int| #![auto] 0 <= j < before.peers.len() && before.peers[j].key == source && before.peers[j].status == Status::Waiting;
                 assert(i == waiting);
                 lemma_callback_link(before, votes, i, Status::Succeeded);
             }

@@ -38,7 +38,7 @@ pub open spec fn navigable_cut(world: Seq<Distance>, seeds: Seq<Distance>,
 {
     (ordered(known) && known.len() > 0 && subset(known, world) && subset(seeds, known)
         && !subset(world.take(prefix_length(world, k)), known)) ==>
-    exists|i: int| 0 <= i < known.len() && i < k && referrals.dom().contains(known[i])
+    exists|i: int| #![auto] 0 <= i < known.len() && i < k && referrals.dom().contains(known[i])
         && !subset(referrals[known[i]], known)
 }
 pub open spec fn k_navigable(world: Seq<Distance>, seeds: Seq<Distance>,
@@ -52,7 +52,7 @@ pub proof fn lemma_completed_prefix(s: State)
     ensures forall|i: int| 0 <= i < s.keys.len() && i < s.k ==> #[trigger] s.peers[i] == PeerState::Succeeded,
 {
     if !(forall|i: int| 0 <= i < s.peers.len() ==> resolved(#[trigger] s.peers[i])) {
-        let end = choose|end: int| 0 <= end <= s.peers.len()
+        let end = choose|end: int| #![auto] 0 <= end <= s.peers.len()
             && count_success(s.peers.take(end)) >= s.k
             && (forall|i: int| 0 <= i < end ==> resolved(#[trigger] s.peers[i]));
         lemma_count_bounds(s.peers.take(end));
@@ -141,7 +141,7 @@ pub proof fn theorem_global_closest(s: State, world: Seq<Distance>, seeds: Seq<D
     lemma_completed_prefix(s);
     assert(navigable_cut(world, seeds, referrals, s.k, s.keys));
     if !subset(world.take(prefix_length(world, s.k)), s.keys) {
-        let i = choose|i: int| 0 <= i < s.keys.len() && i < s.k && referrals.dom().contains(s.keys[i])
+        let i = choose|i: int| #![auto] 0 <= i < s.keys.len() && i < s.k && referrals.dom().contains(s.keys[i])
             && !subset(referrals[s.keys[i]], s.keys);
         assert(s.peers[i] == PeerState::Succeeded);
         assert(subset(referrals[s.keys[i]], s.keys));

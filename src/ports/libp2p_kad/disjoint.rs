@@ -61,7 +61,7 @@ pub struct Delivery {
 /// Admission is the OR of actual child callback results in this invocation,
 /// not the result of the first (owning) child alone.
 pub open spec fn accepted_suffix(deliveries: Seq<Delivery>, begin: nat) -> bool {
-    exists|d: int| begin <= d < deliveries.len() && deliveries[d].updated
+    exists|d: int| #![auto] begin <= d < deliveries.len() && deliveries[d].updated
 }
 
 pub proof fn lemma_accepted_push(deliveries: Seq<Delivery>, begin: nat, delivery: Delivery)
@@ -70,14 +70,14 @@ pub proof fn lemma_accepted_push(deliveries: Seq<Delivery>, begin: nat, delivery
         == (accepted_suffix(deliveries, begin) || delivery.updated),
 {
     if accepted_suffix(deliveries, begin) {
-        let d = choose|d: int| begin <= d < deliveries.len() && deliveries[d].updated;
+        let d = choose|d: int| #![auto] begin <= d < deliveries.len() && deliveries[d].updated;
         assert(deliveries.push(delivery)[d].updated);
     }
     if delivery.updated {
         assert(deliveries.push(delivery)[deliveries.len() as int].updated);
     }
     if accepted_suffix(deliveries.push(delivery), begin) {
-        let d = choose|d: int| begin <= d < deliveries.push(delivery).len()
+        let d = choose|d: int| #![auto] begin <= d < deliveries.push(delivery).len()
             && deliveries.push(delivery)[d].updated;
         if d < deliveries.len() {
             assert(deliveries[d].updated);
@@ -95,7 +95,7 @@ pub open spec fn schedule_cursor(schedule: Seq<nat>, paths: nat) -> nat {
 
 pub open spec fn schedule_wf(schedule: Seq<nat>, paths: nat) -> bool {
     &&& paths > 0
-    &&& forall|i: int| 0 <= i < schedule.len() ==>
+    &&& forall|i: int| #![auto] 0 <= i < schedule.len() ==>
         schedule[i] < paths && schedule[i] == schedule_cursor(schedule.take(i), paths)
 }
 
@@ -155,7 +155,7 @@ pub open spec fn contacted(contacts: Seq<Contact>, peer: Distance) -> bool {
 }
 
 pub open spec fn authorized(contacts: Seq<Contact>, path: nat, peer: Distance) -> bool {
-    exists|i: int| 0 <= i < contacts.len() && contacts[i].key == peer && contacts[i].initiated_by == path
+    exists|i: int| #![auto] 0 <= i < contacts.len() && contacts[i].key == peer && contacts[i].initiated_by == path
 }
 
 /// One concrete callback delivery in this invocation's suffix, with the full
@@ -164,7 +164,7 @@ pub open spec fn delivery_at_path(
     deliveries: Seq<Delivery>, begin: nat, contacts: Seq<Contact>, path: int,
     peer: Distance, success: bool, closer: Seq<Distance>,
 ) -> bool {
-    exists|d: int| begin <= d < deliveries.len()
+    exists|d: int| #![auto] begin <= d < deliveries.len()
         && deliveries[d].path == path && deliveries[d].peer == peer
         && deliveries[d].success == success
         && deliveries[d].closer == if success && authorized(contacts, path as nat, peer) {
@@ -180,7 +180,7 @@ pub proof fn lemma_delivery_prefix(
         delivery_at_path(before, begin, contacts, path, peer, success, closer),
     ensures delivery_at_path(after, begin, contacts, path, peer, success, closer),
 {
-    let d = choose|d: int| begin <= d < before.len()
+    let d = choose|d: int| #![auto] begin <= d < before.len()
         && before[d].path == path && before[d].peer == peer
         && before[d].success == success
         && before[d].closer == if success && authorized(contacts, path as nat, peer) {
@@ -190,7 +190,7 @@ pub proof fn lemma_delivery_prefix(
 }
 
 pub open spec fn knows(seeds: Seq<Distance>, deliveries: Seq<Delivery>, path: nat, key: Distance) -> bool {
-    seeds.contains(key) || exists|i: int| 0 <= i < deliveries.len()
+    seeds.contains(key) || exists|i: int| #![auto] 0 <= i < deliveries.len()
         && deliveries[i].path == path && deliveries[i].success && deliveries[i].updated
         && deliveries[i].closer.contains(key)
 }
@@ -226,11 +226,11 @@ pub proof fn lemma_empty_closer_suffix(
     begin: nat, before: Seq<Delivery>, after: Seq<Delivery>,
 )
     requires prefix(before, after),
-        forall|d: int| begin <= d < before.len() ==> before[d].closer.len() == 0,
-        forall|d: int| before.len() <= d < after.len() ==> after[d].closer.len() == 0,
-    ensures forall|d: int| begin <= d < after.len() ==> after[d].closer.len() == 0,
+        forall|d: int| #![auto] begin <= d < before.len() ==> before[d].closer.len() == 0,
+        forall|d: int| #![auto] before.len() <= d < after.len() ==> after[d].closer.len() == 0,
+    ensures forall|d: int| #![auto] begin <= d < after.len() ==> after[d].closer.len() == 0,
 {
-    assert forall|d: int| begin <= d < after.len() implies after[d].closer.len() == 0 by {
+    assert forall|d: int| #![auto] begin <= d < after.len() implies after[d].closer.len() == 0 by {
         if d < before.len() {
             assert(after[d] == before[d]);
             assert(before[d].closer.len() == 0);
@@ -242,16 +242,16 @@ pub proof fn lemma_empty_closer_suffix(
 
 pub open spec fn certificates_extend(before: Seq<Lookup>, after: Seq<Lookup>) -> bool {
     &&& before.len() == after.len()
-    &&& forall|i: int| 0 <= i < before.len() ==>
+    &&& forall|i: int| #![auto] 0 <= i < before.len() ==>
         after[i].inv() && after[i].initial == before[i].initial
         && prefix(before[i].log@, after[i].log@)
 }
 
 pub proof fn lemma_certificates_reflexive(children: Seq<Lookup>)
-    requires forall|i: int| 0 <= i < children.len() ==> children[i].inv(),
+    requires forall|i: int| #![auto] 0 <= i < children.len() ==> children[i].inv(),
     ensures certificates_extend(children, children),
 {
-    assert forall|i: int| 0 <= i < children.len() implies
+    assert forall|i: int| #![auto] 0 <= i < children.len() implies
         children[i].inv() && children[i].initial == children[i].initial
             && prefix(children[i].log@, children[i].log@) by {
         lemma_prefix_reflexive(children[i].log@);
@@ -260,7 +260,7 @@ pub proof fn lemma_certificates_reflexive(children: Seq<Lookup>)
 
 pub proof fn lemma_certificate_frame(before: Seq<Lookup>, after: Seq<Lookup>, changed: int)
     requires before.len() == after.len(), 0 <= changed < before.len(),
-        forall|i: int| 0 <= i < before.len() ==> before[i].inv(),
+        forall|i: int| #![auto] 0 <= i < before.len() ==> before[i].inv(),
         forall|i: int| 0 <= i < before.len() && i != changed ==> after[i] == before[i],
         after[changed].inv(), after[changed].initial == before[changed].initial,
         before[changed].log@.len() <= after[changed].log@.len(),
@@ -268,7 +268,7 @@ pub proof fn lemma_certificate_frame(before: Seq<Lookup>, after: Seq<Lookup>, ch
     ensures certificates_extend(before, after),
 {
     lemma_prefix_from_take(before[changed].log@, after[changed].log@);
-    assert forall|i: int| 0 <= i < before.len() implies
+    assert forall|i: int| #![auto] 0 <= i < before.len() implies
         after[i].inv() && after[i].initial == before[i].initial
             && prefix(before[i].log@, after[i].log@) by {
         if i != changed { lemma_prefix_reflexive(before[i].log@); }
@@ -279,7 +279,7 @@ pub proof fn lemma_certificates_transitive(a: Seq<Lookup>, b: Seq<Lookup>, c: Se
     requires certificates_extend(a, b), certificates_extend(b, c),
     ensures certificates_extend(a, c),
 {
-    assert forall|i: int| 0 <= i < a.len() implies
+    assert forall|i: int| #![auto] 0 <= i < a.len() implies
         c[i].inv() && c[i].initial == a[i].initial && prefix(a[i].log@, c[i].log@) by {
         lemma_prefix_transitive(a[i].log@, b[i].log@, c[i].log@);
     }
@@ -289,7 +289,7 @@ pub proof fn lemma_certificates_transitive(a: Seq<Lookup>, b: Seq<Lookup>, c: Se
 /// deliberately without a composite-level result-count truncation.
 pub open spec fn merged_result_contract(children: Seq<Lookup>, out: Seq<Distance>) -> bool {
     &&& super::model::ordered(out)
-    &&& forall|key: Distance| out.contains(key) <==> exists|i: int|
+    &&& forall|key: Distance| out.contains(key) <==> exists|i: int| #![auto]
         0 <= i < children.len()
         && result_keys(children[i].keys@, children[i].peers@, children[i].k as nat).contains(key)
 }
@@ -309,12 +309,12 @@ impl Disjoint {
         &&& self.next_path < self.children.len()
         &&& schedule_wf(self.schedule@, self.children.len() as nat)
         &&& self.next_path == schedule_cursor(self.schedule@, self.children.len() as nat)
-        &&& forall|i: int| 0 <= i < self.children.len() ==> self.children@[i].inv()
-        &&& forall|i: int| 0 <= i < self.contacted_peers.len() ==>
+        &&& forall|i: int| #![auto] 0 <= i < self.children.len() ==> self.children@[i].inv()
+        &&& forall|i: int| #![auto] 0 <= i < self.contacted_peers.len() ==>
             self.contacted_peers@[i].initiated_by < self.children.len()
-        &&& forall|i: int, j: int| 0 <= i < j < self.contacted_peers.len() ==>
+        &&& forall|i: int, j: int| #![auto] 0 <= i < j < self.contacted_peers.len() ==>
             self.contacted_peers@[i].key != self.contacted_peers@[j].key
-        &&& forall|i: int| 0 <= i < self.deliveries@.len() ==>
+        &&& forall|i: int| #![auto] 0 <= i < self.deliveries@.len() ==>
             self.deliveries@[i].path < self.children.len()
             && (self.deliveries@[i].closer.len() > 0 ==>
                 self.deliveries@[i].success
@@ -329,7 +329,7 @@ impl Disjoint {
         ensures s.inv(), s.children.len() == alpha, s.contacted_peers.len() == 0,
             s.next_path == 0, s.schedule@.len() == 0, s.deliveries@.len() == 0,
             s.seeds@ == seed_keys(keys@),
-            forall|i: int| 0 <= i < s.children.len() ==>
+            forall|i: int| #![auto] 0 <= i < s.children.len() ==>
                 s.children@[i].keys@ == seed_keys(keys@),
     {
         // Upstream takes twenty inputs before cloning the seed vector.
@@ -357,7 +357,7 @@ impl Disjoint {
             invariant 0 <= i <= alpha, children.len() == i,
                 k > 0, alpha > 0,
                 seed_keys(seeds@) == seed_view,
-                forall|p: int| 0 <= p < children.len() ==> children@[p].inv()
+                forall|p: int| #![auto] 0 <= p < children.len() ==> children@[p].inv()
                     && children@[p].keys@ == seed_view,
             decreases alpha - i,
         {
@@ -389,7 +389,7 @@ impl Disjoint {
         let mut i = 0;
         while i < self.contacted_peers.len()
             invariant 0 <= i <= self.contacted_peers.len(),
-                forall|j: int| 0 <= j < i ==> self.contacted_peers@[j].key != peer,
+                forall|j: int| #![auto] 0 <= j < i ==> self.contacted_peers@[j].key != peer,
             decreases self.contacted_peers.len() - i,
         {
             if self.contacted_peers[i].key.equal(&peer) { return Some(i); }
@@ -416,13 +416,13 @@ impl Disjoint {
                 #[trigger] authorized(self.contacted_peers@, path, peer)
                     == authorized(old(self).contacted_peers@, path, peer) by {
                 if authorized(old(self).contacted_peers@, path, peer) {
-                    let c = choose|c: int| 0 <= c < old(self).contacted_peers.len()
+                    let c = choose|c: int| #![auto] 0 <= c < old(self).contacted_peers.len()
                         && old(self).contacted_peers@[c].key == peer
                         && old(self).contacted_peers@[c].initiated_by == path;
                     assert(self.contacted_peers@[c].key == peer && self.contacted_peers@[c].initiated_by == path);
                 }
                 if authorized(self.contacted_peers@, path, peer) {
-                    let c = choose|c: int| 0 <= c < self.contacted_peers.len()
+                    let c = choose|c: int| #![auto] 0 <= c < self.contacted_peers.len()
                         && self.contacted_peers@[c].key == peer && self.contacted_peers@[c].initiated_by == path;
                     assert(old(self).contacted_peers@[c].key == peer && old(self).contacted_peers@[c].initiated_by == path);
                 }
@@ -481,7 +481,7 @@ impl Disjoint {
                 && self.children@[i].keys@.contains(key) implies knows(self.seeds@, self.deliveries@, i as nat, key) by {
                 if old(self).children@[i].keys@.contains(key) {
                     if !self.seeds@.contains(key) {
-                        let d = choose|d: int| 0 <= d < old(self).deliveries@.len()
+                        let d = choose|d: int| #![auto] 0 <= d < old(self).deliveries@.len()
                             && old(self).deliveries@[d].path == i && old(self).deliveries@[d].success
                             && old(self).deliveries@[d].updated && old(self).deliveries@[d].closer.contains(key);
                         assert(self.deliveries@[d] == old(self).deliveries@[d]);
@@ -517,7 +517,7 @@ impl Disjoint {
             assert forall|i: int, key: Distance| 0 <= i < self.children.len()
                 && self.children@[i].keys@.contains(key) implies knows(self.seeds@, self.deliveries@, i as nat, key) by {
                 if !self.seeds@.contains(key) {
-                    let d = choose|d: int| 0 <= d < old(self).deliveries@.len()
+                    let d = choose|d: int| #![auto] 0 <= d < old(self).deliveries@.len()
                         && old(self).deliveries@[d].path == i && old(self).deliveries@[d].success
                         && old(self).deliveries@[d].updated && old(self).deliveries@[d].closer.contains(key);
                     assert(self.deliveries@[d] == old(self).deliveries@[d]);
@@ -533,7 +533,7 @@ impl Disjoint {
             self.seeds == old(self).seeds, self.schedule == old(self).schedule,
             self.next_path == old(self).next_path,
             self.contacted_peers.len() == old(self).contacted_peers.len(),
-            forall|i: int| 0 <= i < self.contacted_peers.len() ==>
+            forall|i: int| #![auto] 0 <= i < self.contacted_peers.len() ==>
                 self.contacted_peers@[i].response == if updated && self.contacted_peers@[i].key == peer {
                     Response::Succeeded
                 } else { old(self).contacted_peers@[i].response },
@@ -541,7 +541,7 @@ impl Disjoint {
             contacted(old(self).contacted_peers@, peer) ==>
                 authorized(self.contacted_peers@,
                     self.deliveries@[old(self).deliveries@.len() as int].path, peer),
-            forall|i: int| 0 <= i < self.contacted_peers.len() ==>
+            forall|i: int| #![auto] 0 <= i < self.contacted_peers.len() ==>
                 self.contacted_peers@[i].key == old(self).contacted_peers@[i].key
                 && self.contacted_peers@[i].initiated_by == old(self).contacted_peers@[i].initiated_by,
             !contacted(old(self).contacted_peers@, peer) ==> !updated && *self == *old(self),
@@ -581,14 +581,14 @@ impl Disjoint {
                 certificates_extend(old(self).children@, self.children@),
                 prefix(old(self).deliveries@, self.deliveries@), empty.len() == 0,
                 self.contacted_peers.len() == old(self).contacted_peers.len(),
-                forall|j: int| 0 <= j < self.contacted_peers.len() ==>
+                forall|j: int| #![auto] 0 <= j < self.contacted_peers.len() ==>
                     self.contacted_peers@[j].response == if updated && self.contacted_peers@[j].key == peer {
                         Response::Succeeded
                     } else { old(self).contacted_peers@[j].response },
                 updated == accepted_suffix(self.deliveries@, old(self).deliveries@.len()),
                 index < self.contacted_peers.len(), self.contacted_peers@[index as int].key == peer,
                 self.deliveries@[old(self).deliveries@.len() as int].path == owner,
-                forall|j: int| 0 <= j < self.contacted_peers.len() ==>
+                forall|j: int| #![auto] 0 <= j < self.contacted_peers.len() ==>
                     self.contacted_peers@[j].key == old(self).contacted_peers@[j].key
                     && self.contacted_peers@[j].initiated_by == old(self).contacted_peers@[j].initiated_by,
                 authorized(self.contacted_peers@, owner as nat, peer),
@@ -643,7 +643,7 @@ impl Disjoint {
             self.seeds == old(self).seeds, self.schedule == old(self).schedule,
             self.next_path == old(self).next_path,
             self.contacted_peers.len() == old(self).contacted_peers.len(),
-            forall|i: int| 0 <= i < self.contacted_peers.len() ==>
+            forall|i: int| #![auto] 0 <= i < self.contacted_peers.len() ==>
                 self.contacted_peers@[i].response == if updated && self.contacted_peers@[i].key == peer {
                     Response::Failed
                 } else { old(self).contacted_peers@[i].response },
@@ -651,7 +651,7 @@ impl Disjoint {
             contacted(old(self).contacted_peers@, peer) ==>
                 authorized(self.contacted_peers@,
                     self.deliveries@[old(self).deliveries@.len() as int].path, peer),
-            forall|i: int| 0 <= i < self.contacted_peers.len() ==>
+            forall|i: int| #![auto] 0 <= i < self.contacted_peers.len() ==>
                 self.contacted_peers@[i].key == old(self).contacted_peers@[i].key
                 && self.contacted_peers@[i].initiated_by == old(self).contacted_peers@[i].initiated_by,
             !contacted(old(self).contacted_peers@, peer) ==> !updated && *self == *old(self),
@@ -689,7 +689,7 @@ impl Disjoint {
                 certificates_extend(old(self).children@, self.children@),
                 prefix(old(self).deliveries@, self.deliveries@),
                 self.contacted_peers.len() == old(self).contacted_peers.len(),
-                forall|j: int| 0 <= j < self.contacted_peers.len() ==>
+                forall|j: int| #![auto] 0 <= j < self.contacted_peers.len() ==>
                     self.contacted_peers@[j].response == if updated && self.contacted_peers@[j].key == peer {
                         Response::Failed
                     } else { old(self).contacted_peers@[j].response },
@@ -697,7 +697,7 @@ impl Disjoint {
                 index < self.contacted_peers.len(), self.contacted_peers@[index as int].key == peer,
                 self.deliveries@[old(self).deliveries@.len() as int].path == owner,
                 authorized(self.contacted_peers@, owner as nat, peer),
-                forall|j: int| 0 <= j < self.contacted_peers.len() ==>
+                forall|j: int| #![auto] 0 <= j < self.contacted_peers.len() ==>
                     self.contacted_peers@[j].key == old(self).contacted_peers@[j].key
                     && self.contacted_peers@[j].initiated_by == old(self).contacted_peers@[j].initiated_by,
                 self.deliveries@.len() == old(self).deliveries@.len() + 1 + i - if owner < i { 1int } else { 0int },
@@ -755,7 +755,7 @@ impl Disjoint {
             forall|i: int| 0 <= i < self.children.len() && i != path ==>
                 self.children@[i] == old(self).children@[i],
             prefix(old(self).deliveries@, self.deliveries@),
-            forall|d: int| old(self).deliveries@.len() <= d < self.deliveries@.len() ==>
+            forall|d: int| #![auto] old(self).deliveries@.len() <= d < self.deliveries@.len() ==>
                 self.deliveries@[d].closer.len() == 0,
             match poll {
                 DisjointPoll::Contact(peer) => !contacted(old(self).contacted_peers@, peer)
@@ -780,7 +780,7 @@ impl Disjoint {
                 forall|i: int| 0 <= i < self.children.len() && i != path ==>
                     self.children@[i] == old(self).children@[i],
                 prefix(old(self).deliveries@, self.deliveries@),
-                forall|d: int| old(self).deliveries@.len() <= d < self.deliveries@.len() ==>
+                forall|d: int| #![auto] old(self).deliveries@.len() <= d < self.deliveries@.len() ==>
                     self.deliveries@[d].closer.len() == 0,
             decreases count_uncontacted(self.children@[path as int].peers@),
         {
@@ -816,10 +816,10 @@ impl Disjoint {
                         None => {
                             self.contacted_peers.push(Contact { key: peer, initiated_by: path, response: Response::Waiting });
                             proof {
-                                assert forall|d: int| 0 <= d < self.deliveries@.len()
+                                assert forall|d: int| #![auto] 0 <= d < self.deliveries@.len()
                                     && self.deliveries@[d].closer.len() > 0 implies
                                     authorized(self.contacted_peers@, self.deliveries@[d].path, self.deliveries@[d].peer) by {
-                                    let c = choose|c: int| 0 <= c < old(self).contacted_peers.len()
+                                    let c = choose|c: int| #![auto] 0 <= c < old(self).contacted_peers.len()
                                         && old(self).contacted_peers@[c].key == self.deliveries@[d].peer
                                         && old(self).contacted_peers@[c].initiated_by == self.deliveries@[d].path;
                                     assert(self.contacted_peers@[c] == old(self).contacted_peers@[c]);
@@ -843,7 +843,7 @@ impl Disjoint {
             forall|i: int, j: int| old(self).schedule@.len() <= i < j < self.schedule@.len() ==>
                 self.schedule@[i] != self.schedule@[j],
             prefix(old(self).deliveries@, self.deliveries@),
-            forall|i: int| old(self).deliveries@.len() <= i < self.deliveries@.len() ==>
+            forall|i: int| #![auto] old(self).deliveries@.len() <= i < self.deliveries@.len() ==>
                 self.deliveries@[i].closer.len() == 0,
             match poll {
                 DisjointPoll::Contact(peer) => !contacted(old(self).contacted_peers@, peer)
@@ -853,7 +853,7 @@ impl Disjoint {
                 _ => self.contacted_peers@ == old(self).contacted_peers@,
             },
             matches!(poll, DisjointPoll::Finished) ==>
-                forall|i: int| 0 <= i < self.children.len() ==> self.children@[i].finished,
+                forall|i: int| #![auto] 0 <= i < self.children.len() ==> self.children@[i].finished,
     {
         let mut state = DisjointPoll::Finished;
         let mut visited = 0;
@@ -869,10 +869,10 @@ impl Disjoint {
                 prefix(old(self).schedule@, self.schedule@),
                 self.schedule@.len() == old(self).schedule@.len() + visited,
                 prefix(old(self).deliveries@, self.deliveries@),
-                forall|d: int| old(self).deliveries@.len() <= d < self.deliveries@.len() ==>
+                forall|d: int| #![auto] old(self).deliveries@.len() <= d < self.deliveries@.len() ==>
                     self.deliveries@[d].closer.len() == 0,
                 !matches!(state, DisjointPoll::Contact(_)),
-                matches!(state, DisjointPoll::Finished) ==> forall|d: int|
+                matches!(state, DisjointPoll::Finished) ==> forall|d: int| #![auto]
                     old(self).schedule@.len() <= d < self.schedule@.len() ==>
                         self.children@[self.schedule@[d] as int].finished,
                 now as int + peer_timeout as int <= u64::MAX,
@@ -888,7 +888,7 @@ impl Disjoint {
                 self.schedule = Ghost(before_schedule.push(path as nat));
                 lemma_prefix_push(before_schedule, path as nat);
                 lemma_prefix_transitive(old(self).schedule@, before_schedule, self.schedule@);
-                assert forall|i: int| 0 <= i < self.schedule@.len() implies
+                assert forall|i: int| #![auto] 0 <= i < self.schedule@.len() implies
                     self.schedule@[i] < self.children.len()
                     && self.schedule@[i] == schedule_cursor(self.schedule@.take(i), self.children.len() as nat) by {
                     if i < before_schedule.len() { assert(self.schedule@.take(i) =~= before_schedule.take(i)); }
@@ -914,7 +914,7 @@ impl Disjoint {
                 DisjointPoll::Finished => {
                     proof {
                         if matches!(state, DisjointPoll::Finished) {
-                            assert forall|d: int| old(self).schedule@.len() <= d < self.schedule@.len()
+                            assert forall|d: int| #![auto] old(self).schedule@.len() <= d < self.schedule@.len()
                                 implies self.children@[self.schedule@[d] as int].finished by {
                                 if d == self.schedule@.len() - 1 {
                                     assert(self.schedule@[d] == path);
@@ -933,7 +933,7 @@ impl Disjoint {
                 old(self).schedule@.len() as int,
                 (self.schedule@.len() - old(self).schedule@.len()) as nat);
             if matches!(state, DisjointPoll::Finished) {
-                assert forall|i: int| 0 <= i < self.children.len() implies self.children@[i].finished by {
+                assert forall|i: int| #![auto] 0 <= i < self.children.len() implies self.children@[i].finished by {
                     lemma_cycle_covers(self.schedule@, self.children.len() as nat,
                         old(self).schedule@.len() as int, i as nat);
                     let d = choose|d: int| old(self).schedule@.len() <= d < self.schedule@.len()
@@ -946,12 +946,12 @@ impl Disjoint {
     }
 
     pub fn is_finished(&self) -> (finished: bool)
-        ensures finished == (forall|i: int| 0 <= i < self.children.len() ==> self.children@[i].finished),
+        ensures finished == (forall|i: int| #![auto] 0 <= i < self.children.len() ==> self.children@[i].finished),
     {
         let mut i = 0;
         while i < self.children.len()
             invariant 0 <= i <= self.children.len(),
-                forall|j: int| 0 <= j < i ==> self.children@[j].finished,
+                forall|j: int| #![auto] 0 <= j < i ==> self.children@[j].finished,
             decreases self.children.len() - i,
         {
             if !self.children[i].finished { return false; }
@@ -966,10 +966,10 @@ impl Disjoint {
             self.contacted_peers@ == old(self).contacted_peers@,
             self.seeds == old(self).seeds, self.schedule == old(self).schedule,
             self.next_path == old(self).next_path, self.deliveries == old(self).deliveries,
-            forall|i: int| 0 <= i < self.children.len() ==>
+            forall|i: int| #![auto] 0 <= i < self.children.len() ==>
                 self.children@[i].finished == (old(self).children@[i].finished
                     || exists|j: int| 0 <= j < peers.len() && authorized(self.contacted_peers@, i as nat, peers@[j])),
-            finished == (forall|i: int| 0 <= i < self.children.len() ==> self.children@[i].finished),
+            finished == (forall|i: int| #![auto] 0 <= i < self.children.len() ==> self.children@[i].finished),
     {
         let mut i = 0;
         proof { lemma_certificates_reflexive(self.children@); }
@@ -979,7 +979,7 @@ impl Disjoint {
                 self.seeds == old(self).seeds, self.schedule == old(self).schedule,
                 self.next_path == old(self).next_path, self.deliveries == old(self).deliveries,
                 certificates_extend(old(self).children@, self.children@),
-                forall|p: int| 0 <= p < self.children.len() ==>
+                forall|p: int| #![auto] 0 <= p < self.children.len() ==>
                     self.children@[p].finished == (old(self).children@[p].finished
                         || exists|j: int| 0 <= j < i && authorized(self.contacted_peers@, p as nat, peers@[j])),
             decreases peers.len() - i,
@@ -1004,7 +1004,7 @@ impl Disjoint {
             self.contacted_peers@ == old(self).contacted_peers@,
             self.seeds == old(self).seeds, self.schedule == old(self).schedule,
             self.next_path == old(self).next_path, self.deliveries == old(self).deliveries,
-            forall|i: int| 0 <= i < self.children.len() ==> self.children@[i].finished,
+            forall|i: int| #![auto] 0 <= i < self.children.len() ==> self.children@[i].finished,
     {
         let mut i = 0;
         proof { lemma_certificates_reflexive(self.children@); }
@@ -1014,7 +1014,7 @@ impl Disjoint {
                 self.seeds == old(self).seeds, self.schedule == old(self).schedule,
                 self.next_path == old(self).next_path, self.deliveries == old(self).deliveries,
                 certificates_extend(old(self).children@, self.children@),
-                forall|j: int| 0 <= j < i ==> self.children@[j].finished,
+                forall|j: int| #![auto] 0 <= j < i ==> self.children@[j].finished,
             decreases self.children.len() - i,
         {
             let ghost before = self.children@;
@@ -1030,7 +1030,7 @@ impl Disjoint {
     pub fn results(&self) -> (out: Vec<Distance>)
         requires self.inv(),
         ensures super::model::ordered(out@),
-            forall|key: Distance| out@.contains(key) <==> exists|i: int|
+            forall|key: Distance| out@.contains(key) <==> exists|i: int| #![auto]
                 0 <= i < self.children.len()
                 && result_keys(self.children@[i].keys@, self.children@[i].peers@,
                     self.children@[i].k as nat).contains(key),
@@ -1040,7 +1040,7 @@ impl Disjoint {
         let mut i = 0;
         while i < self.children.len()
             invariant self.inv(), 0 <= i <= self.children.len(), paths.len() == i,
-                forall|j: int| 0 <= j < paths.len() ==>
+                forall|j: int| #![auto] 0 <= j < paths.len() ==>
                     super::model::ordered(paths@[j]@)
                     && paths@[j]@ == result_keys(self.children@[j].keys@,
                         self.children@[j].peers@, self.children@[j].k as nat),
@@ -1052,17 +1052,17 @@ impl Disjoint {
         let ghost path_views = paths@;
         let out = merge_results(paths);
         proof {
-            assert forall|key: Distance| out@.contains(key) <==> (exists|p: int|
+            assert forall|key: Distance| out@.contains(key) <==> (exists|p: int| #![auto]
                 0 <= p < self.children.len() && result_keys(self.children@[p].keys@,
                     self.children@[p].peers@, self.children@[p].k as nat).contains(key)) by {
                 if out@.contains(key) {
-                    let p = choose|p: int| 0 <= p < path_views.len() && path_views[p]@.contains(key);
+                    let p = choose|p: int| #![auto] 0 <= p < path_views.len() && path_views[p]@.contains(key);
                     assert(result_keys(self.children@[p].keys@, self.children@[p].peers@,
                         self.children@[p].k as nat).contains(key));
                 }
-                if exists|p: int| 0 <= p < self.children.len()
+                if exists|p: int| #![auto] 0 <= p < self.children.len()
                     && result_keys(self.children@[p].keys@, self.children@[p].peers@, self.children@[p].k as nat).contains(key) {
-                    let p = choose|p: int| 0 <= p < self.children.len()
+                    let p = choose|p: int| #![auto] 0 <= p < self.children.len()
                         && result_keys(self.children@[p].keys@, self.children@[p].peers@, self.children@[p].k as nat).contains(key);
                     assert(path_views[p]@.contains(key));
                     assert(all_results(path_views, key));
@@ -1091,7 +1091,7 @@ pub proof fn theorem_global_prefix_in_union(
         assert(closest.contains(closest[i]));
         assert(result_keys(s.children@[path].keys@, s.children@[path].peers@,
             s.children@[path].k as nat).contains(closest[i]));
-        assert(exists|p: int| 0 <= p < s.children.len()
+        assert(exists|p: int| #![auto] 0 <= p < s.children.len()
             && result_keys(s.children@[p].keys@, s.children@[p].peers@,
                 s.children@[p].k as nat).contains(closest[i]));
     }
@@ -1102,12 +1102,12 @@ pub proof fn theorem_global_prefix_in_union(
 pub proof fn theorem_knowledge_ownership(s: Disjoint, path: int, key: Distance)
     requires s.inv(), 0 <= path < s.children.len(),
         s.children@[path].keys@.contains(key), !s.seeds@.contains(key),
-    ensures exists|d: int| 0 <= d < s.deliveries@.len()
+    ensures exists|d: int| #![auto] 0 <= d < s.deliveries@.len()
         && s.deliveries@[d].path == path && s.deliveries@[d].success
         && s.deliveries@[d].updated && s.deliveries@[d].closer.contains(key)
         && authorized(s.contacted_peers@, path as nat, s.deliveries@[d].peer),
 {
-    let d = choose|d: int| 0 <= d < s.deliveries@.len()
+    let d = choose|d: int| #![auto] 0 <= d < s.deliveries@.len()
         && s.deliveries@[d].path == path && s.deliveries@[d].success
         && s.deliveries@[d].updated && s.deliveries@[d].closer.contains(key);
     assert(s.deliveries@[d].closer.len() > 0);
@@ -1115,7 +1115,7 @@ pub proof fn theorem_knowledge_ownership(s: Disjoint, path: int, key: Distance)
 
 pub open spec fn cursors_wf(paths: Seq<Vec<Distance>>, cursors: Seq<usize>) -> bool {
     paths.len() == cursors.len()
-        && forall|i: int| 0 <= i < paths.len() ==>
+        && forall|i: int| #![auto] 0 <= i < paths.len() ==>
             cursors[i] <= paths[i].len() && super::model::ordered(paths[i]@)
 }
 
@@ -1125,7 +1125,7 @@ pub open spec fn remaining(paths: Seq<Vec<Distance>>, cursors: Seq<usize>, key: 
 }
 
 pub open spec fn all_results(paths: Seq<Vec<Distance>>, key: Distance) -> bool {
-    exists|i: int| 0 <= i < paths.len() && paths[i]@.contains(key)
+    exists|i: int| #![auto] 0 <= i < paths.len() && paths[i]@.contains(key)
 }
 
 pub open spec fn remaining_count(paths: Seq<Vec<Distance>>, cursors: Seq<usize>) -> nat
@@ -1180,11 +1180,11 @@ pub proof fn lemma_drop_duplicate(paths: Seq<Vec<Distance>>, cursors: Seq<usize>
 
 pub open spec fn selected(paths: Seq<Vec<Distance>>, cursors: Seq<usize>, end: nat, best: Option<usize>) -> bool {
     match best {
-        None => forall|i: int| 0 <= i < end ==> cursors[i] == paths[i].len(),
+        None => forall|i: int| #![auto] 0 <= i < end ==> cursors[i] == paths[i].len(),
         Some(a) => a < end && if cursors[a as int] == paths[a as int].len() {
-            forall|i: int| 0 <= i < end ==> cursors[i] == paths[i].len()
+            forall|i: int| #![auto] 0 <= i < end ==> cursors[i] == paths[i].len()
         } else {
-            forall|i: int| 0 <= i < end && i != a && cursors[i] < paths[i].len() ==>
+            forall|i: int| #![auto] 0 <= i < end && i != a && cursors[i] < paths[i].len() ==>
                 distance_lt(paths[a as int]@[cursors[a as int] as int], paths[i]@[cursors[i] as int])
         },
     }
@@ -1209,7 +1209,7 @@ pub proof fn lemma_pop_minimum(paths: Seq<Vec<Distance>>, cursors: Seq<usize>, i
             && cursors[i] <= j < paths[i].len() && paths[i]@[j] == key;
         if i != index || j > cursors[index as int] { assert(updated[i] <= j); }
     }
-    assert forall|key: Distance| remaining(paths, updated, key) implies
+    assert forall|key: Distance| #![auto] remaining(paths, updated, key) implies
         distance_lt(minimum, key) && remaining(paths, cursors, key) by {
         let (i, j) = choose|i: int, j: int| 0 <= i < paths.len()
             && updated[i] <= j < paths[i].len() && paths[i]@[j] == key;
@@ -1225,7 +1225,7 @@ pub proof fn lemma_pop_minimum(paths: Seq<Vec<Distance>>, cursors: Seq<usize>, i
 /// This is the upstream ResultIter fold, including eager removal of a duplicate
 /// from the later path even if a still-later path supplies the minimum.
 pub fn merge_results(paths: Vec<Vec<Distance>>) -> (out: Vec<Distance>)
-    requires forall|i: int| 0 <= i < paths.len() ==> super::model::ordered(paths@[i]@),
+    requires forall|i: int| #![auto] 0 <= i < paths.len() ==> super::model::ordered(paths@[i]@),
     ensures super::model::ordered(out@),
         forall|key: Distance| out@.contains(key) == all_results(paths@, key),
 {
@@ -1238,9 +1238,9 @@ pub fn merge_results(paths: Vec<Vec<Distance>>) -> (out: Vec<Distance>)
     { cursors.push(0usize); i += 1; }
     let mut out: Vec<Distance> = Vec::new();
     proof {
-        assert forall|key: Distance| all_results(paths@, key) == remaining(paths@, cursors@, key) by {
+        assert forall|key: Distance| #![auto] all_results(paths@, key) == remaining(paths@, cursors@, key) by {
             if all_results(paths@, key) {
-                let p = choose|p: int| 0 <= p < paths.len() && paths@[p]@.contains(key);
+                let p = choose|p: int| #![auto] 0 <= p < paths.len() && paths@[p]@.contains(key);
                 let j = choose|j: int| 0 <= j < paths@[p].len() && paths@[p]@[j] == key;
                 assert(cursors@[p] <= j);
             }
@@ -1248,7 +1248,7 @@ pub fn merge_results(paths: Vec<Vec<Distance>>) -> (out: Vec<Distance>)
     }
     loop
         invariant cursors_wf(paths@, cursors@), super::model::ordered(out@),
-            forall|key: Distance| all_results(paths@, key) == (out@.contains(key) || remaining(paths@, cursors@, key)),
+            forall|key: Distance| #![auto] all_results(paths@, key) == (out@.contains(key) || remaining(paths@, cursors@, key)),
             forall|o: int, key: Distance| 0 <= o < out.len() && remaining(paths@, cursors@, key) ==>
                 distance_lt(out@[o], key),
         decreases remaining_count(paths@, cursors@),
@@ -1261,7 +1261,7 @@ pub fn merge_results(paths: Vec<Vec<Distance>>) -> (out: Vec<Distance>)
                 selected(paths@, cursors@, j as nat, best),
                 remaining_count(paths@, cursors@) <= entry_count,
                 super::model::ordered(out@),
-                forall|key: Distance| all_results(paths@, key) == (out@.contains(key) || remaining(paths@, cursors@, key)),
+                forall|key: Distance| #![auto] all_results(paths@, key) == (out@.contains(key) || remaining(paths@, cursors@, key)),
                 forall|o: int, key: Distance| 0 <= o < out.len() && remaining(paths@, cursors@, key) ==>
                     distance_lt(out@[o], key),
             decreases paths.len() - j,
@@ -1289,7 +1289,7 @@ pub fn merge_results(paths: Vec<Vec<Distance>>) -> (out: Vec<Distance>)
                             } else if !next_a.less(&next_b) {
                                 proof {
                                     lemma_distance_order(next_a, next_b, next_a);
-                                    assert forall|p: int| 0 <= p < j && cursors@[p] < paths@[p].len() implies
+                                    assert forall|p: int| #![auto] 0 <= p < j && cursors@[p] < paths@[p].len() implies
                                         distance_lt(next_b, paths@[p]@[cursors@[p] as int]) by {
                                         lemma_distance_order(next_b, next_a, paths@[p]@[cursors@[p] as int]);
                                     }
@@ -1318,7 +1318,7 @@ pub fn merge_results(paths: Vec<Vec<Distance>>) -> (out: Vec<Distance>)
                     cursors.set(a, next);
                     proof {
                         assert(out@.drop_last() =~= previous_out);
-                        assert forall|value: Distance| all_results(paths@, value)
+                        assert forall|value: Distance| #![auto] all_results(paths@, value)
                             == (out@.contains(value) || remaining(paths@, cursors@, value)) by {
                             super::model::lemma_contains_drop_last(out@, value);
                             assert(remaining(paths@, before, value)

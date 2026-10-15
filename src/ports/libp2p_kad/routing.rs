@@ -173,7 +173,7 @@ pub proof fn lemma_append(s: State, a: Seq<Write>, b: Seq<Write>)
 pub proof fn lemma_insert_keys(keys: Seq<Distance>, i: int, key: Distance)
     requires unique(keys), 0 <= i <= keys.len(), !keys.contains(key),
     ensures unique(insert_at(keys, i, key)), insert_at(keys, i, key).len() == keys.len() + 1,
-        forall|k: Distance| insert_at(keys, i, key).contains(k) == (keys.contains(k) || k == key),
+        forall|k: Distance| #![auto] insert_at(keys, i, key).contains(k) == (keys.contains(k) || k == key),
 {
     let next = insert_at(keys, i, key);
     assert forall|a: int, b: int| 0 <= a < b < next.len() implies #[trigger] next[a] != #[trigger] next[b] by {
@@ -200,7 +200,7 @@ pub proof fn lemma_insert_keys(keys: Seq<Distance>, i: int, key: Distance)
 pub proof fn lemma_erase_keys(keys: Seq<Distance>, i: int)
     requires unique(keys), 0 <= i < keys.len(),
     ensures unique(erase(keys, i)), erase(keys, i).len() + 1 == keys.len(),
-        forall|k: Distance| erase(keys, i).contains(k) == (keys.contains(k) && k != keys[i]),
+        forall|k: Distance| #![auto] erase(keys, i).contains(k) == (keys.contains(k) && k != keys[i]),
 {
     let next = erase(keys, i);
     assert forall|a: int, b: int| 0 <= a < b < next.len() implies #[trigger] next[a] != #[trigger] next[b] by {
@@ -264,7 +264,7 @@ pub proof fn lemma_preserves(s: State, action: Action)
 }
 pub open spec fn partitioned(s: State, local: Distance, index: int) -> bool {
     &&& 0 <= index < 256
-    &&& forall|key: Distance| s.keys.contains(key) ==> geometry::in_bucket(geometry::xor(local, key), index)
+    &&& forall|key: Distance| #![auto] s.keys.contains(key) ==> geometry::in_bucket(geometry::xor(local, key), index)
     &&& match s.pending {
         Some(p) => geometry::in_bucket(geometry::xor(local, p.key), index),
         None => true,
@@ -276,7 +276,7 @@ pub proof fn lemma_room_partition(s: State, local: Distance, index: int, key: Di
     ensures partitioned(room_insert(s, key, status), local, index),
 {
     lemma_insert_keys(s.keys, if status { s.keys.len() as int } else { s.split as int }, key);
-    assert forall|k: Distance| room_insert(s, key, status).keys.contains(k) implies
+    assert forall|k: Distance| #![auto] room_insert(s, key, status).keys.contains(k) implies
         geometry::in_bucket(geometry::xor(local, k), index) by {
         assert(s.keys.contains(k) || k == key);
     }
@@ -286,7 +286,7 @@ pub proof fn lemma_remove_partition(s: State, local: Distance, index: int, i: in
     ensures partitioned(removed(s, i), local, index),
 {
     lemma_erase_keys(s.keys, i);
-    assert forall|k: Distance| removed(s, i).keys.contains(k) implies
+    assert forall|k: Distance| #![auto] removed(s, i).keys.contains(k) implies
         geometry::in_bucket(geometry::xor(local, k), index) by {
         assert(s.keys.contains(k));
     }
@@ -340,7 +340,7 @@ pub proof fn theorem_replay(initial: State, log: Seq<Segment>)
 pub proof fn theorem_connected_retained(s: State, now: u64, i: int)
     requires wf(s), 0 <= i < s.keys.len(), connected(s, i),
     ensures accessed(s, now).keys.contains(s.keys[i]),
-        exists|j: int| connected(accessed(s, now), j) && accessed(s, now).keys[j] == s.keys[i],
+        exists|j: int| #![auto] connected(accessed(s, now), j) && accessed(s, now).keys[j] == s.keys[i],
 {
     if due(s, now) {
         let p = s.pending.unwrap();

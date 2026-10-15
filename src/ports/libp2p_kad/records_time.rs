@@ -169,7 +169,7 @@ pub fn local_get(store: &mut Store, key: Distance, now: u64) -> (r: Option<Recor
                 && old(store).state().records.contains(record@) && store.state() == old(store).state(),
             None => !has_record(store.state().records, key),
         },
-        (exists|record: Value| old(store).state().records.contains(record)
+        (exists|record: Value| #![auto] old(store).state().records.contains(record)
             && record.key == key && !expired(record.expires, now)) ==> r.is_some(),
 {
     proof { assert(store.log@.take(store.log@.len() as int) =~= store.log@); }
@@ -199,7 +199,7 @@ pub fn local_provider(store: &mut Store, key: Distance, peer: Distance, now: u64
                 && old(store).state().providers.contains(p@) && store.state() == old(store).state(),
             None => !has_provider(store.state().providers, key, peer),
         },
-        (exists|p: ProviderValue| old(store).state().providers.contains(p)
+        (exists|p: ProviderValue| #![auto] old(store).state().providers.contains(p)
             && p.key == key && p.peer == peer && !expired(p.expires, now)) ==> r.is_some(),
 {
     proof { assert(store.log@.take(store.log@.len() as int) =~= store.log@); }
@@ -265,16 +265,16 @@ pub fn start_providing(store: &mut Store, key: Distance) -> (r: Result<(), Error
 /// is handled by the outer phase lifecycle, not this normal-exhaustion contract.
 pub fn next_advertisement(iter: &mut Fixed) -> (poll: Poll)
     requires old(iter).inv(), !old(iter).finished, old(iter).num_waiting == 0,
-        forall|i: int| 0 <= i < old(iter).peers.len() ==> old(iter).peers@[i].status == Status::Succeeded,
+        forall|i: int| #![auto] 0 <= i < old(iter).peers.len() ==> old(iter).peers@[i].status == Status::Succeeded,
     ensures iter.inv(), iter.num_waiting == 0, iter.backlog@ == old(iter).backlog@,
-        forall|i: int| 0 <= i < iter.peers.len() ==> iter.peers@[i].status == Status::Succeeded,
+        forall|i: int| #![auto] 0 <= i < iter.peers.len() ==> iter.peers@[i].status == Status::Succeeded,
         match poll {
             Poll::Contact(i) => i < iter.backlog.len() && !iter.finished
                 && !fixed::has_key(old(iter).peers@, iter.backlog@[i as int])
                 && iter.peers@ == old(iter).peers@.push(Entry {
                     key: iter.backlog@[i as int], input_index: i, status: Status::Succeeded }),
             Poll::Finished => iter.finished && iter.cursor == iter.backlog.len()
-                && forall|i: int| 0 <= i < iter.backlog.len() ==> fixed::successful(iter.peers@).contains(iter.backlog@[i]),
+                && forall|i: int| #![auto] 0 <= i < iter.backlog.len() ==> fixed::successful(iter.peers@).contains(iter.backlog@[i]),
             _ => false,
         },
 {
@@ -290,7 +290,7 @@ pub fn next_advertisement(iter: &mut Fixed) -> (poll: Poll)
         let accepted = iter.on_success(peer);
         proof {
             assert(accepted);
-            let at = choose|at: int| 0 <= at < contacted.peers.len() && contacted.peers[at].key == peer
+            let at = choose|at: int| #![auto] 0 <= at < contacted.peers.len() && contacted.peers[at].key == peer
                 && iter.peers@ == contacted.peers.update(at, Entry { status: Status::Succeeded, ..contacted.peers[at] });
             assert(at == before.len());
             assert(iter.peers@ =~= before.push(Entry { key: peer, input_index: index, status: Status::Succeeded }));
@@ -298,11 +298,11 @@ pub fn next_advertisement(iter: &mut Fixed) -> (poll: Poll)
     } else {
         proof {
             assert(poll == Poll::Finished);
-            assert forall|i: int| 0 <= i < iter.backlog.len() implies
+            assert forall|i: int| #![auto] 0 <= i < iter.backlog.len() implies
                 fixed::successful(iter.peers@).contains(iter.backlog@[i]) by {
                 let key = iter.backlog@[i];
                 assert(fixed::has_key(iter.peers@, key));
-                let j = choose|j: int| 0 <= j < iter.peers.len() && iter.peers@[j].key == key;
+                let j = choose|j: int| #![auto] 0 <= j < iter.peers.len() && iter.peers@[j].key == key;
                 assert(iter.peers@[j].status == Status::Succeeded);
                 fixed::lemma_successful_membership(iter.peers@, key);
             }

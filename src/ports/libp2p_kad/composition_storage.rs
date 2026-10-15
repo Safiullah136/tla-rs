@@ -95,7 +95,7 @@ proof fn lemma_successful_origin(keys: Seq<Distance>, peers: Seq<PeerState>, pee
 pub proof fn theorem_success_origin(initial: model::State, log: Seq<ghost_log::Segment>, peer: Distance)
     requires ghost_log::log_wf(initial, log), !succeeded(initial, peer),
         succeeded(ghost_log::replay(initial, log), peer),
-    ensures exists|i: int| 0 <= i < log.len() && success_from(log[i].action, peer),
+    ensures exists|i: int| #![auto] 0 <= i < log.len() && success_from(log[i].action, peer),
     decreases log.len(),
 {
     if log.len() > 0 {
@@ -123,7 +123,7 @@ pub proof fn theorem_success_origin(initial: model::State, log: Seq<ghost_log::S
             }
             assert(succeeded(pre, peer));
             theorem_success_origin(initial, log.drop_last(), peer);
-            let i = choose|i: int| 0 <= i < log.drop_last().len()
+            let i = choose|i: int| #![auto] 0 <= i < log.drop_last().len()
                 && success_from(log.drop_last()[i].action, peer);
             assert(success_from(log[i].action, peer));
         }
@@ -136,7 +136,7 @@ pub proof fn theorem_success_origin(initial: model::State, log: Seq<ghost_log::S
 pub open spec fn honest_stream(stores: Map<Distance, ReplicaLog>, stream: Seq<Reply>,
     clocks: Map<Distance, ReplyClock>, key: Distance) -> bool
 {
-    forall|i: int| 0 <= i < stream.len() ==> stores.dom().contains(stream[i].peer)
+    forall|i: int| #![auto] 0 <= i < stream.len() ==> stores.dom().contains(stream[i].peer)
         && clocks.dom().contains(stream[i].peer)
         && servable(replica_state(stores[stream[i].peer]), key, clocks[stream[i].peer].sent, stream[i].source)
         && wire_clocks(stream[i].source, clocks[stream[i].peer])
@@ -148,11 +148,11 @@ pub open spec fn honest_stream(stores: Map<Distance, ReplicaLog>, stream: Seq<Re
 pub open spec fn delivered_candidates(log: Seq<ghost_log::Segment>, stores: Map<Distance, ReplicaLog>,
     stream: Seq<Reply>, clocks: Map<Distance, ReplyClock>, key: Distance) -> bool
 {
-    forall|i: int, peer: Distance, source: memory::Value|
+    forall|i: int, peer: Distance, source: memory::Value| #![auto]
         0 <= i < log.len() && success_from(log[i].action, peer) && stores.dom().contains(peer)
         && clocks.dom().contains(peer)
         && servable(replica_state(stores[peer]), key, clocks[peer].sent, source) ==>
-        exists|j: int| 0 <= j < stream.len() && stream[j].peer == peer && stream[j].source == source
+        exists|j: int| #![auto] 0 <= j < stream.len() && stream[j].peer == peer && stream[j].source == source
 }
 
 /// A replica overlapping the globally nearest prefix is retrieved under the
@@ -170,7 +170,7 @@ pub proof fn theorem_conditional_retrieval(initial: model::State, log: Seq<ghost
             && lookup::complete_response(log[i].action, referrals),
         lookup::k_navigable(world, initial.keys, referrals, initial.k),
         forall|i: int| 0 <= i < initial.peers.len() ==> initial.peers[i] == PeerState::NotContacted,
-        forall|peer: Distance| stores.dom().contains(peer) ==>
+        forall|peer: Distance| #![auto] stores.dom().contains(peer) ==>
             memory::log_wf(stores[peer].initial, stores[peer].log)
                 && replica_state(stores[peer]).local == peer && clocks.dom().contains(peer),
         0 <= replica_index < lookup::prefix_length(world, initial.k),
@@ -182,10 +182,10 @@ pub proof fn theorem_conditional_retrieval(initial: model::State, log: Seq<ghost
     ensures
         model::result_keys(ghost_log::replay(initial, log).keys,
             ghost_log::replay(initial, log).peers, initial.k).contains(world[replica_index]),
-        exists|j: int| 0 <= j < stream.len() && stream[j].peer == world[replica_index]
+        exists|j: int| #![auto] 0 <= j < stream.len() && stream[j].peer == world[replica_index]
             && stream[j].source == value && same_content(stream[j].value, value)
             && stream[j].value == delivered_value(value, clocks[world[replica_index]]) && accepts(stream[j].value),
-        forall|j: int| 0 <= j < stream.len() ==> stream[j].value.key == key
+        forall|j: int| #![auto] 0 <= j < stream.len() ==> stream[j].value.key == key
             && same_content(stream[j].source, stream[j].value)
             && stream[j].value.expires.is_none() == stream[j].source.expires.is_none()
             && !time::expired(stream[j].value.expires, clocks[stream[j].peer].received),
@@ -210,13 +210,13 @@ pub proof fn theorem_conditional_retrieval(initial: model::State, log: Seq<ghost
         }
     };
     theorem_success_origin(initial, log, peer);
-    let i = choose|i: int| 0 <= i < log.len() && success_from(log[i].action, peer);
-    assert(exists|j: int| 0 <= j < stream.len() && stream[j].peer == peer && stream[j].source == value);
-    let j = choose|j: int| 0 <= j < stream.len() && stream[j].peer == peer && stream[j].source == value;
+    let i = choose|i: int| #![auto] 0 <= i < log.len() && success_from(log[i].action, peer);
+    assert(exists|j: int| #![auto] 0 <= j < stream.len() && stream[j].peer == peer && stream[j].source == value);
+    let j = choose|j: int| #![auto] 0 <= j < stream.len() && stream[j].peer == peer && stream[j].source == value;
     theorem_delivery(value, clocks[peer]);
     assert(stream[j].value == delivered_value(value, clocks[peer]));
     assert(accepts(stream[j].value));
-    assert forall|at: int| 0 <= at < stream.len() implies stream[at].value.key == key
+    assert forall|at: int| #![auto] 0 <= at < stream.len() implies stream[at].value.key == key
         && same_content(stream[at].source, stream[at].value)
         && stream[at].value.expires.is_none() == stream[at].source.expires.is_none()
         && !time::expired(stream[at].value.expires, clocks[stream[at].peer].received) by {
@@ -235,7 +235,7 @@ pub open spec fn winner_writes(log: Seq<memory::Segment>, winner: memory::Value,
     }
 }
 pub open spec fn key_frame(before: memory::State, after: memory::State, key: Distance) -> bool {
-    forall|r: memory::Value| r.key != key ==> (before.records.contains(r) <==> after.records.contains(r))
+    forall|r: memory::Value| #![auto] r.key != key ==> (before.records.contains(r) <==> after.records.contains(r))
 }
 pub open spec fn repair_frame(before: memory::State, after: memory::State, key: Distance) -> bool {
     key_frame(before, after, key) && after.providers == before.providers
@@ -243,8 +243,8 @@ pub open spec fn repair_frame(before: memory::State, after: memory::State, key: 
         && memory::same_limits(before, after)
 }
 pub open spec fn repaired_content(s: memory::State, winner: memory::Value, end: u64) -> bool {
-    (exists|r: memory::Value| s.records.contains(r) && same_content(r, winner))
-        && forall|r: memory::Value| s.records.contains(r) && r.key == winner.key ==>
+    (exists|r: memory::Value| #![auto] s.records.contains(r) && same_content(r, winner))
+        && forall|r: memory::Value| #![auto] s.records.contains(r) && r.key == winner.key ==>
             same_content(r, winner) && !time::expired(r.expires, end)
 }
 
@@ -269,12 +269,12 @@ pub proof fn theorem_store_repair(initial: memory::State, log: Seq<memory::Segme
                 assert(same_content(value, winner) && !time::expired(value.expires, end));
                 assert(memory::step(pre, post, memory::Action::Put { value }));
                 assert(post.records.contains(value));
-                assert(exists|r: memory::Value| post.records.contains(r) && same_content(r, winner));
-                assert forall|r: memory::Value| post.records.contains(r) && r.key == winner.key implies
+                assert(exists|r: memory::Value| #![auto] post.records.contains(r) && same_content(r, winner));
+                assert forall|r: memory::Value| #![auto] post.records.contains(r) && r.key == winner.key implies
                     same_content(r, winner) && !time::expired(r.expires, end) by {
                     assert(r == value);
                 }
-                assert forall|r: memory::Value| r.key != winner.key implies
+                assert forall|r: memory::Value| #![auto] r.key != winner.key implies
                     (initial.records.contains(r) <==> post.records.contains(r)) by {
                     assert(initial.records.contains(r) <==> pre.records.contains(r));
                     assert(post.records.contains(r) <==> r == value || pre.records.contains(r) && r.key != value.key);
@@ -301,34 +301,34 @@ pub proof fn theorem_destination_convergence(replicas: Seq<ReplicaLog>, destinat
             && (destinations.contains(node) ==> replicas[node].log.len() > 0)
             && (!destinations.contains(node) ==> replicas[node].log.len() == 0),
     ensures
-        forall|node: int| destinations.contains(node) ==> repaired_content(replica_state(replicas[node]), winner, end),
-        forall|node: int| 0 <= node < replicas.len() ==>
+        forall|node: int| #![auto] destinations.contains(node) ==> repaired_content(replica_state(replicas[node]), winner, end),
+        forall|node: int| #![auto] 0 <= node < replicas.len() ==>
             repair_frame(replicas[node].initial, replica_state(replicas[node]), winner.key),
-        forall|node: int| 0 <= node < replicas.len() && !destinations.contains(node) ==>
+        forall|node: int| #![auto] 0 <= node < replicas.len() && !destinations.contains(node) ==>
             replica_state(replicas[node]) == replicas[node].initial,
-        forall|node: int, r: memory::Value, now: u64| destinations.contains(node)
+        forall|node: int, r: memory::Value, now: u64| #![auto] destinations.contains(node)
             && replica_state(replicas[node]).records.contains(r) && r.key == winner.key
             && begin <= now <= end ==> !time::expired(r.expires, now),
 {
-    assert forall|node: int| 0 <= node < replicas.len() implies
+    assert forall|node: int| #![auto] 0 <= node < replicas.len() implies
         repair_frame(replicas[node].initial, replica_state(replicas[node]), winner.key) by {
         assert(memory::log_wf(replicas[node].initial, replicas[node].log));
         assert(winner_writes(replicas[node].log, winner, end));
         theorem_store_repair(replicas[node].initial, replicas[node].log, winner, end);
     }
-    assert forall|node: int| destinations.contains(node) implies
+    assert forall|node: int| #![auto] destinations.contains(node) implies
         repaired_content(replica_state(replicas[node]), winner, end) by {
         assert(0 <= node < replicas.len());
         assert(memory::log_wf(replicas[node].initial, replicas[node].log));
         assert(replicas[node].log.len() > 0);
         theorem_store_repair(replicas[node].initial, replicas[node].log, winner, end);
     }
-    assert forall|node: int| 0 <= node < replicas.len() && !destinations.contains(node) implies
+    assert forall|node: int| #![auto] 0 <= node < replicas.len() && !destinations.contains(node) implies
         replica_state(replicas[node]) == replicas[node].initial by {
         assert(memory::log_wf(replicas[node].initial, replicas[node].log));
         assert(replicas[node].log.len() == 0);
     }
-    assert forall|node: int, r: memory::Value, now: u64| destinations.contains(node)
+    assert forall|node: int, r: memory::Value, now: u64| #![auto] destinations.contains(node)
         && replica_state(replicas[node]).records.contains(r) && r.key == winner.key
         && begin <= now <= end implies !time::expired(r.expires, now) by {
         assert(repaired_content(replica_state(replicas[node]), winner, end));
@@ -361,13 +361,13 @@ pub proof fn theorem_lookup_destination_repair(initial: model::State, log: Seq<g
     ensures
         forall|peer: Distance| model::result_keys(ghost_log::replay(initial, log).keys,
             ghost_log::replay(initial, log).peers, initial.k).contains(peer) ==>
-            exists|i: int| 0 <= i < replicas.len() && replica_state(replicas[i]).local == peer
+            exists|i: int| #![auto] 0 <= i < replicas.len() && replica_state(replicas[i]).local == peer
                 && repaired_content(replica_state(replicas[i]), winner, end),
-        forall|i: int| 0 <= i < replicas.len() ==>
+        forall|i: int| #![auto] 0 <= i < replicas.len() ==>
             repair_frame(replicas[i].initial, replica_state(replicas[i]), winner.key),
-        forall|i: int| lookup::prefix_length(world, initial.k) <= i < replicas.len() ==>
+        forall|i: int| #![auto] lookup::prefix_length(world, initial.k) <= i < replicas.len() ==>
             replica_state(replicas[i]) == replicas[i].initial,
-        forall|i: int, r: memory::Value, now: u64| 0 <= i < lookup::prefix_length(world, initial.k)
+        forall|i: int, r: memory::Value, now: u64| #![auto] 0 <= i < lookup::prefix_length(world, initial.k)
             && replica_state(replicas[i]).records.contains(r) && r.key == winner.key
             && begin <= now <= end ==> !time::expired(r.expires, now),
 {
@@ -393,7 +393,7 @@ pub proof fn theorem_lookup_destination_repair(initial: model::State, log: Seq<g
         assert(destinations.contains(i) <==> 0 <= i < lookup::prefix_length(world, initial.k));
     }
     theorem_destination_convergence(replicas, destinations, winner, begin, end);
-    assert forall|i: int| lookup::prefix_length(world, initial.k) <= i < replicas.len() implies
+    assert forall|i: int| #![auto] lookup::prefix_length(world, initial.k) <= i < replicas.len() implies
         replica_state(replicas[i]) == replicas[i].initial by {
         assert(0 <= i < replicas.len());
         assert(!destinations.contains(i));
@@ -402,7 +402,7 @@ pub proof fn theorem_lookup_destination_repair(initial: model::State, log: Seq<g
     }
     assert forall|peer: Distance| model::result_keys(ghost_log::replay(initial, log).keys,
         ghost_log::replay(initial, log).peers, initial.k).contains(peer) implies
-        exists|i: int| 0 <= i < replicas.len() && replica_state(replicas[i]).local == peer
+        exists|i: int| #![auto] 0 <= i < replicas.len() && replica_state(replicas[i]).local == peer
             && repaired_content(replica_state(replicas[i]), winner, end) by {
         let prefix = world.take(lookup::prefix_length(world, initial.k));
         let i = choose|i: int| 0 <= i < prefix.len() && prefix[i] == peer;
@@ -411,7 +411,7 @@ pub proof fn theorem_lookup_destination_repair(initial: model::State, log: Seq<g
         theorem_store_repair(replicas[i].initial, replicas[i].log, winner, end);
         assert(replica_state(replicas[i]).local == peer);
     }
-    assert forall|i: int, r: memory::Value, now: u64| 0 <= i < lookup::prefix_length(world, initial.k)
+    assert forall|i: int, r: memory::Value, now: u64| #![auto] 0 <= i < lookup::prefix_length(world, initial.k)
         && replica_state(replicas[i]).records.contains(r) && r.key == winner.key
         && begin <= now <= end implies !time::expired(r.expires, now) by {
         assert(destinations.contains(i));

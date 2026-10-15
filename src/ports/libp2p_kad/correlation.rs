@@ -103,7 +103,7 @@ impl Allocator {
         requires old(self).inv(), old(self).next < usize::MAX,
         ensures self.inv(), id == old(self).next, self.next == id + 1,
             self.log@ == old(self).log@.push(Allocation { issued: id, counter_after: self.next }),
-            forall|i: int| 0 <= i < old(self).log@.len() ==> old(self).log@[i].issued != id,
+            forall|i: int| #![auto] 0 <= i < old(self).log@.len() ==> old(self).log@[i].issued != id,
     {
         let id = self.next;
         self.next += 1;
@@ -119,7 +119,7 @@ pub proof fn theorem_allocation_trace(pool: &Allocator)
     requires pool.inv(),
     ensures
         forall|i: int| 0 <= i < pool.log@.len() ==> #[trigger] pool.log@[i].counter_after == i + 1,
-        forall|i: int, j: int| 0 <= i < j < pool.log@.len() ==> pool.log@[i].issued != pool.log@[j].issued,
+        forall|i: int, j: int| #![auto] 0 <= i < j < pool.log@.len() ==> pool.log@[i].issued != pool.log@[j].issued,
 {
     assert forall|i: int| 0 <= i < pool.log@.len() implies
         #[trigger] pool.log@[i].counter_after == i + 1 by {

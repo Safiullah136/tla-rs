@@ -53,16 +53,16 @@ pub open spec fn providers(rs: Seq<Provider>) -> Seq<ProviderValue> {
 }
 pub proof fn lemma_values_projection(rs: Seq<Record>)
     ensures forall|v: Value| values(rs).contains(v) <==>
-        exists|i: int| 0 <= i < rs.len() && rs[i]@ == v,
+        exists|i: int| #![auto] 0 <= i < rs.len() && rs[i]@ == v,
 {
     assert forall|v: Value| values(rs).contains(v) <==>
-        (exists|i: int| 0 <= i < rs.len() && rs[i]@ == v) by {
+        (exists|i: int| #![auto] 0 <= i < rs.len() && rs[i]@ == v) by {
         if values(rs).contains(v) {
             let i = choose|i: int| 0 <= i < values(rs).len() && values(rs)[i] == v;
             assert(rs[i]@ == v);
         }
-        if exists|i: int| 0 <= i < rs.len() && rs[i]@ == v {
-            let i = choose|i: int| 0 <= i < rs.len() && rs[i]@ == v;
+        if exists|i: int| #![auto] 0 <= i < rs.len() && rs[i]@ == v {
+            let i = choose|i: int| #![auto] 0 <= i < rs.len() && rs[i]@ == v;
             assert(values(rs)[i] == v);
             assert(values(rs).contains(v));
         }
@@ -70,32 +70,32 @@ pub proof fn lemma_values_projection(rs: Seq<Record>)
 }
 pub proof fn lemma_providers_projection(rs: Seq<Provider>)
     ensures forall|v: ProviderValue| providers(rs).contains(v) <==>
-        exists|i: int| 0 <= i < rs.len() && rs[i]@ == v,
+        exists|i: int| #![auto] 0 <= i < rs.len() && rs[i]@ == v,
 {
     assert forall|v: ProviderValue| providers(rs).contains(v) <==>
-        (exists|i: int| 0 <= i < rs.len() && rs[i]@ == v) by {
+        (exists|i: int| #![auto] 0 <= i < rs.len() && rs[i]@ == v) by {
         if providers(rs).contains(v) {
             let i = choose|i: int| 0 <= i < providers(rs).len() && providers(rs)[i] == v;
             assert(rs[i]@ == v);
         }
-        if exists|i: int| 0 <= i < rs.len() && rs[i]@ == v {
-            let i = choose|i: int| 0 <= i < rs.len() && rs[i]@ == v;
+        if exists|i: int| #![auto] 0 <= i < rs.len() && rs[i]@ == v {
+            let i = choose|i: int| #![auto] 0 <= i < rs.len() && rs[i]@ == v;
             assert(providers(rs)[i] == v);
             assert(providers(rs).contains(v));
         }
     }
 }
 pub open spec fn record_unique(rs: Seq<Value>) -> bool {
-    forall|i: int, j: int| 0 <= i < j < rs.len() ==> rs[i].key != rs[j].key
+    forall|i: int, j: int| #![auto] 0 <= i < j < rs.len() ==> rs[i].key != rs[j].key
 }
 pub open spec fn provider_unique(ps: Seq<ProviderValue>) -> bool {
-    forall|i: int, j: int| 0 <= i < j < ps.len() ==> ps[i].key != ps[j].key || ps[i].peer != ps[j].peer
+    forall|i: int, j: int| #![auto] 0 <= i < j < ps.len() ==> ps[i].key != ps[j].key || ps[i].peer != ps[j].peer
 }
 pub open spec fn has_record(rs: Seq<Value>, key: Distance) -> bool {
-    exists|i: int| 0 <= i < rs.len() && rs[i].key == key
+    exists|i: int| #![auto] 0 <= i < rs.len() && rs[i].key == key
 }
 pub open spec fn has_provider(ps: Seq<ProviderValue>, key: Distance, peer: Distance) -> bool {
-    exists|i: int| 0 <= i < ps.len() && ps[i].key == key && ps[i].peer == peer
+    exists|i: int| #![auto] 0 <= i < ps.len() && ps[i].key == key && ps[i].peer == peer
 }
 pub open spec fn key_count(ps: Seq<ProviderValue>, key: Distance) -> nat
     decreases ps.len(),
@@ -106,9 +106,9 @@ pub open spec fn remove_at<A>(s: Seq<A>, i: int) -> Seq<A> {
     s.take(i) + s.skip(i + 1)
 }
 pub proof fn lemma_push_members<A>(s: Seq<A>, value: A)
-    ensures forall|x: A| s.push(value).contains(x) <==> s.contains(x) || x == value,
+    ensures forall|x: A| #![auto] s.push(value).contains(x) <==> s.contains(x) || x == value,
 {
-    assert forall|x: A| s.push(value).contains(x) <==> s.contains(x) || x == value by {
+    assert forall|x: A| #![auto] s.push(value).contains(x) <==> s.contains(x) || x == value by {
         if s.push(value).contains(x) {
             let i = choose|i: int| 0 <= i < s.push(value).len() && s.push(value)[i] == x;
             if i < s.len() { assert(s[i] == x); assert(s.contains(x)); }
@@ -167,7 +167,7 @@ pub proof fn lemma_remove_members<A>(s: Seq<A>, i: int)
 }
 pub proof fn lemma_count_set(ps: Seq<ProviderValue>, i: int, value: ProviderValue)
     requires 0 <= i < ps.len(), value.key == ps[i].key,
-    ensures forall|key: Distance| key_count(ps.update(i, value), key) == key_count(ps, key),
+    ensures forall|key: Distance| #![auto] key_count(ps.update(i, value), key) == key_count(ps, key),
     decreases ps.len(),
 {
     if i == ps.len() - 1 {
@@ -176,7 +176,7 @@ pub proof fn lemma_count_set(ps: Seq<ProviderValue>, i: int, value: ProviderValu
         assert(ps.update(i, value).drop_last() =~= ps.drop_last().update(i, value));
         lemma_count_set(ps.drop_last(), i, value);
     }
-    assert forall|key: Distance| key_count(ps.update(i, value), key) == key_count(ps, key) by {
+    assert forall|key: Distance| #![auto] key_count(ps.update(i, value), key) == key_count(ps, key) by {
         reveal_with_fuel(key_count, 2);
         if i == ps.len() - 1 {
             assert(ps.update(i, value).last().key == ps.last().key);
@@ -188,7 +188,7 @@ pub proof fn lemma_count_set(ps: Seq<ProviderValue>, i: int, value: ProviderValu
 }
 pub proof fn lemma_count_remove(ps: Seq<ProviderValue>, i: int)
     requires 0 <= i < ps.len(),
-    ensures forall|key: Distance| key_count(remove_at(ps, i), key) as int
+    ensures forall|key: Distance| #![auto] key_count(remove_at(ps, i), key) as int
         == key_count(ps, key) as int - if ps[i].key == key { 1int } else { 0int },
     decreases ps.len(),
 {
@@ -199,7 +199,7 @@ pub proof fn lemma_count_remove(ps: Seq<ProviderValue>, i: int)
         assert(remove_at(ps, i).last() == ps.last());
         lemma_count_remove(ps.drop_last(), i);
     }
-    assert forall|key: Distance| key_count(remove_at(ps, i), key) as int
+    assert forall|key: Distance| #![auto] key_count(remove_at(ps, i), key) as int
         == key_count(ps, key) as int - if ps[i].key == key { 1int } else { 0int } by {
         reveal_with_fuel(key_count, 2);
         if i == ps.len() - 1 {
@@ -211,7 +211,7 @@ pub proof fn lemma_count_remove(ps: Seq<ProviderValue>, i: int)
     }
 }
 pub proof fn lemma_count_absent(ps: Seq<ProviderValue>, key: Distance)
-    requires forall|i: int| 0 <= i < ps.len() ==> ps[i].key != key,
+    requires forall|i: int| #![auto] 0 <= i < ps.len() ==> ps[i].key != key,
     ensures key_count(ps, key) == 0,
     decreases ps.len(),
 {
@@ -219,12 +219,12 @@ pub proof fn lemma_count_absent(ps: Seq<ProviderValue>, key: Distance)
 }
 pub proof fn lemma_count_zero(ps: Seq<ProviderValue>, key: Distance)
     ensures (key_count(ps, key) == 0) <==>
-        (forall|i: int| 0 <= i < ps.len() ==> ps[i].key != key),
+        (forall|i: int| #![auto] 0 <= i < ps.len() ==> ps[i].key != key),
     decreases ps.len(),
 {
     if ps.len() > 0 {
         lemma_count_zero(ps.drop_last(), key);
-        assert forall|i: int| 0 <= i < ps.len() && key_count(ps, key) == 0
+        assert forall|i: int| #![auto] 0 <= i < ps.len() && key_count(ps, key) == 0
             implies ps[i].key != key by {
             if i < ps.len() - 1 { assert(ps.drop_last()[i] == ps[i]); }
             else { assert(ps[i] == ps.last()); }
@@ -249,14 +249,14 @@ pub struct State {
 pub open spec fn wf(s: State) -> bool {
     &&& record_unique(s.records)
     &&& s.records.len() <= s.max_records
-    &&& forall|i: int| 0 <= i < s.records.len() ==> s.records[i].value.len() < s.max_value_bytes
+    &&& forall|i: int| #![auto] 0 <= i < s.records.len() ==> s.records[i].value.len() < s.max_value_bytes
     &&& provider_unique(s.providers)
     &&& s.provider_keys.no_duplicates()
     &&& s.provider_keys.len() <= s.max_provider_keys
-    &&& forall|i: int| 0 <= i < s.providers.len() ==>
+    &&& forall|i: int| #![auto] 0 <= i < s.providers.len() ==>
         s.provider_keys.contains(s.providers[i].key) && key_count(s.providers, s.providers[i].key) <= s.max_per_key
     &&& provider_unique(s.provided)
-    &&& forall|p: ProviderValue| s.provided.contains(p) <==> s.providers.contains(p) && p.peer == s.local
+    &&& forall|p: ProviderValue| #![auto] s.provided.contains(p) <==> s.providers.contains(p) && p.peer == s.local
 }
 
 pub proof fn lemma_record_index(rs: Seq<Value>, i: int)
@@ -326,7 +326,7 @@ pub proof fn lemma_provider_set_unique(ps: Seq<ProviderValue>, i: int, value: Pr
         value.key == ps[i].key, value.peer == ps[i].peer,
     ensures provider_unique(ps.update(i, value)),
 {
-    assert forall|a: int, b: int| 0 <= a < b < ps.update(i, value).len() implies
+    assert forall|a: int, b: int| #![auto] 0 <= a < b < ps.update(i, value).len() implies
         ps.update(i, value)[a].key != ps.update(i, value)[b].key
             || ps.update(i, value)[a].peer != ps.update(i, value)[b].peer by {
         assert(ps.update(i, value)[a].key == ps[a].key);
@@ -339,7 +339,7 @@ pub proof fn lemma_provider_push_unique(ps: Seq<ProviderValue>, value: ProviderV
     requires provider_unique(ps), !has_provider(ps, value.key, value.peer),
     ensures provider_unique(ps.push(value)),
 {
-    assert forall|a: int, b: int| 0 <= a < b < ps.push(value).len() implies
+    assert forall|a: int, b: int| #![auto] 0 <= a < b < ps.push(value).len() implies
         ps.push(value)[a].key != ps.push(value)[b].key
             || ps.push(value)[a].peer != ps.push(value)[b].peer by {
         if b == ps.len() {
@@ -351,7 +351,7 @@ pub proof fn lemma_provider_remove_unique(ps: Seq<ProviderValue>, i: int)
     requires provider_unique(ps), 0 <= i < ps.len(),
     ensures provider_unique(remove_at(ps, i)),
 {
-    assert forall|a: int, b: int| 0 <= a < b < remove_at(ps, i).len() implies
+    assert forall|a: int, b: int| #![auto] 0 <= a < b < remove_at(ps, i).len() implies
         remove_at(ps, i)[a].key != remove_at(ps, i)[b].key
             || remove_at(ps, i)[a].peer != remove_at(ps, i)[b].peer by {
         let x = if a < i { a } else { a + 1 };
@@ -375,28 +375,28 @@ pub proof fn lemma_remove_unique<A>(s: Seq<A>, i: int)
     }
 }
 pub proof fn lemma_record_members(rs: Seq<Value>, key: Distance)
-    ensures has_record(rs, key) <==> exists|r: Value| rs.contains(r) && r.key == key,
+    ensures has_record(rs, key) <==> exists|r: Value| #![auto] rs.contains(r) && r.key == key,
 {
     if has_record(rs, key) {
-        let i = choose|i: int| 0 <= i < rs.len() && rs[i].key == key;
+        let i = choose|i: int| #![auto] 0 <= i < rs.len() && rs[i].key == key;
         assert(rs.contains(rs[i]));
     }
-    if exists|r: Value| rs.contains(r) && r.key == key {
-        let r = choose|r: Value| rs.contains(r) && r.key == key;
+    if exists|r: Value| #![auto] rs.contains(r) && r.key == key {
+        let r = choose|r: Value| #![auto] rs.contains(r) && r.key == key;
         let i = choose|i: int| 0 <= i < rs.len() && rs[i] == r;
         assert(rs[i].key == key);
     }
 }
 pub proof fn lemma_provider_members(ps: Seq<ProviderValue>, key: Distance, peer: Distance)
     ensures has_provider(ps, key, peer) <==>
-        exists|p: ProviderValue| ps.contains(p) && p.key == key && p.peer == peer,
+        exists|p: ProviderValue| #![auto] ps.contains(p) && p.key == key && p.peer == peer,
 {
     if has_provider(ps, key, peer) {
-        let i = choose|i: int| 0 <= i < ps.len() && ps[i].key == key && ps[i].peer == peer;
+        let i = choose|i: int| #![auto] 0 <= i < ps.len() && ps[i].key == key && ps[i].peer == peer;
         assert(ps.contains(ps[i]));
     }
-    if exists|p: ProviderValue| ps.contains(p) && p.key == key && p.peer == peer {
-        let p = choose|p: ProviderValue| ps.contains(p) && p.key == key && p.peer == peer;
+    if exists|p: ProviderValue| #![auto] ps.contains(p) && p.key == key && p.peer == peer {
+        let p = choose|p: ProviderValue| #![auto] ps.contains(p) && p.key == key && p.peer == peer;
         let i = choose|i: int| 0 <= i < ps.len() && ps[i] == p;
         assert(ps[i].key == key && ps[i].peer == peer);
     }
@@ -408,11 +408,11 @@ pub proof fn lemma_provided_link(s: State, key: Distance)
     lemma_provider_members(s.providers, key, s.local);
     lemma_provider_members(s.provided, key, s.local);
     if has_provider(s.providers, key, s.local) {
-        let p = choose|p: ProviderValue| s.providers.contains(p) && p.key == key && p.peer == s.local;
+        let p = choose|p: ProviderValue| #![auto] s.providers.contains(p) && p.key == key && p.peer == s.local;
         assert(s.provided.contains(p));
     }
     if has_provider(s.provided, key, s.local) {
-        let p = choose|p: ProviderValue| s.provided.contains(p) && p.key == key && p.peer == s.local;
+        let p = choose|p: ProviderValue| #![auto] s.provided.contains(p) && p.key == key && p.peer == s.local;
         assert(s.providers.contains(p));
     }
 }
@@ -420,8 +420,8 @@ pub proof fn lemma_count_bound(s: State, key: Distance)
     requires wf(s),
     ensures key_count(s.providers, key) <= s.max_per_key,
 {
-    if exists|i: int| 0 <= i < s.providers.len() && s.providers[i].key == key {
-        let i = choose|i: int| 0 <= i < s.providers.len() && s.providers[i].key == key;
+    if exists|i: int| #![auto] 0 <= i < s.providers.len() && s.providers[i].key == key {
+        let i = choose|i: int| #![auto] 0 <= i < s.providers.len() && s.providers[i].key == key;
         assert(key_count(s.providers, s.providers[i].key) <= s.max_per_key);
     } else {
         lemma_count_absent(s.providers, key);
@@ -469,16 +469,16 @@ pub open spec fn step(pre: State, post: State, a: Action) -> bool {
             &&& value.value.len() < pre.max_value_bytes
             &&& post.providers == pre.providers && post.provided == pre.provided && post.provider_keys == pre.provider_keys
             &&& post.records.contains(value)
-            &&& forall|r: Value| post.records.contains(r) <==> r == value || pre.records.contains(r) && r.key != value.key
+            &&& forall|r: Value| #![auto] post.records.contains(r) <==> r == value || pre.records.contains(r) && r.key != value.key
         },
         Action::Remove { key } => {
             &&& post.providers == pre.providers && post.provided == pre.provided && post.provider_keys == pre.provider_keys
-            &&& forall|r: Value| post.records.contains(r) <==> pre.records.contains(r) && r.key != key
+            &&& forall|r: Value| #![auto] post.records.contains(r) <==> pre.records.contains(r) && r.key != key
         },
         Action::ProviderPut { value } => {
             &&& post.records == pre.records
             &&& post.providers.contains(value)
-            &&& forall|p: ProviderValue| post.providers.contains(p) <==>
+            &&& forall|p: ProviderValue| #![auto] post.providers.contains(p) <==>
                 p == value || pre.providers.contains(p) && (p.key != value.key || p.peer != value.peer)
         },
         Action::ProviderIgnored { key } => post.records == pre.records
@@ -486,7 +486,7 @@ pub open spec fn step(pre: State, post: State, a: Action) -> bool {
             && post.provider_keys.contains(key),
         Action::ProviderRemove { key, peer } => {
             &&& post.records == pre.records
-            &&& forall|p: ProviderValue| post.providers.contains(p) <==>
+            &&& forall|p: ProviderValue| #![auto] post.providers.contains(p) <==>
                 pre.providers.contains(p) && (p.key != key || p.peer != peer)
         },
     }
@@ -529,7 +529,7 @@ pub proof fn lemma_provider_set_transition(pre: State, post: State, i: int,
     lemma_provider_without(pre.providers, i);
     lemma_provider_set_unique(pre.providers, i, value);
     lemma_count_set(pre.providers, i, value);
-    assert forall|j: int| 0 <= j < post.providers.len() implies
+    assert forall|j: int| #![auto] 0 <= j < post.providers.len() implies
         post.provider_keys.contains(post.providers[j].key)
             && key_count(post.providers, post.providers[j].key) <= post.max_per_key by {
         let key = post.providers[j].key;
@@ -537,7 +537,7 @@ pub proof fn lemma_provider_set_transition(pre: State, post: State, i: int,
         assert(pre.provider_keys.contains(key));
         assert(key_count(post.providers, key) == key_count(pre.providers, key));
     }
-    assert forall|p: ProviderValue| post.provided.contains(p) <==>
+    assert forall|p: ProviderValue| #![auto] post.provided.contains(p) <==>
         (post.providers.contains(p) && p.peer == post.local) by {
         assert(pre.provided.contains(p) == (pre.providers.contains(p) && p.peer == pre.local));
     }
@@ -561,15 +561,15 @@ pub proof fn lemma_provider_append_transition(pre: State, post: State, value: Pr
     lemma_provider_push_unique(pre.providers, value);
     assert(post.providers[pre.providers.len() as int] == value);
     assert(post.providers.contains(value));
-    assert forall|p: ProviderValue| pre.providers.contains(p) implies
+    assert forall|p: ProviderValue| #![auto] pre.providers.contains(p) implies
         p.key != value.key || p.peer != value.peer by {
         let j = choose|j: int| 0 <= j < pre.providers.len() && pre.providers[j] == p;
         assert(pre.providers[j].key != value.key || pre.providers[j].peer != value.peer);
     }
-    assert forall|p: ProviderValue| post.providers.contains(p) <==>
+    assert forall|p: ProviderValue| #![auto] post.providers.contains(p) <==>
         (p == value || pre.providers.contains(p) && (p.key != value.key || p.peer != value.peer)) by {}
     assert(post.providers.drop_last() =~= pre.providers);
-    assert forall|j: int| 0 <= j < post.providers.len() implies
+    assert forall|j: int| #![auto] 0 <= j < post.providers.len() implies
         post.provider_keys.contains(post.providers[j].key)
             && key_count(post.providers, post.providers[j].key) <= post.max_per_key by {
         let key = post.providers[j].key;
@@ -581,7 +581,7 @@ pub proof fn lemma_provider_append_transition(pre: State, post: State, value: Pr
             assert(pre.provider_keys.contains(key));
         }
     }
-    assert forall|p: ProviderValue| post.provided.contains(p) <==>
+    assert forall|p: ProviderValue| #![auto] post.provided.contains(p) <==>
         (post.providers.contains(p) && p.peer == post.local) by {
         assert(pre.provided.contains(p) == (pre.providers.contains(p) && p.peer == pre.local));
     }
@@ -592,7 +592,7 @@ pub proof fn lemma_provider_ignore_transition(pre: State, post: State, key: Dist
         post.records == pre.records, post.providers == pre.providers, post.provided == pre.provided,
     ensures wf(post), step(pre, post, Action::ProviderIgnored { key }),
 {
-    assert forall|j: int| 0 <= j < post.providers.len() implies
+    assert forall|j: int| #![auto] 0 <= j < post.providers.len() implies
         post.provider_keys.contains(post.providers[j].key)
             && key_count(post.providers, post.providers[j].key) <= post.max_per_key by {
         assert(pre.provider_keys.contains(pre.providers[j].key));
@@ -721,7 +721,7 @@ impl Store {
     {
         let mut i = 0;
         while i < self.records.len()
-            invariant i <= self.records.len(), forall|j: int| 0 <= j < i ==> self.records@[j].key != key,
+            invariant i <= self.records.len(), forall|j: int| #![auto] 0 <= j < i ==> self.records@[j].key != key,
             decreases self.records.len() - i,
         {
             if self.records[i].key.equal(&key) { return Some(i); }
@@ -768,11 +768,11 @@ impl Store {
                     lemma_record_members(pre.records, value.key);
                     assert(self.state().records[pre.records.len() as int] == value);
                     assert(self.state().records.contains(value));
-                    assert forall|r: Value| pre.records.contains(r) implies r.key != value.key by {
+                    assert forall|r: Value| #![auto] pre.records.contains(r) implies r.key != value.key by {
                         let j = choose|j: int| 0 <= j < pre.records.len() && pre.records[j] == r;
                         assert(pre.records[j].key != value.key);
                     }
-                    assert forall|r: Value| self.state().records.contains(r) <==>
+                    assert forall|r: Value| #![auto] self.state().records.contains(r) <==>
                         (r == value || pre.records.contains(r) && r.key != value.key) by {}
                     reveal_with_fuel(writes, 8);
                     let log = self.close(pre, seq![Write::RecordInsert { value }], Action::Put { value });
@@ -817,7 +817,7 @@ impl Store {
     {
         let mut i = 0;
         while i < self.providers.len()
-            invariant i <= self.providers.len(), forall|j: int| 0 <= j < i ==> self.providers@[j].key != key || self.providers@[j].peer != peer,
+            invariant i <= self.providers.len(), forall|j: int| #![auto] 0 <= j < i ==> self.providers@[j].key != key || self.providers@[j].peer != peer,
             decreases self.providers.len() - i,
         {
             if self.providers[i].key.equal(&key) && self.providers[i].peer.equal(&peer) { return Some(i); }
@@ -832,7 +832,7 @@ impl Store {
     {
         let mut i = 0;
         while i < self.provided.len()
-            invariant i <= self.provided.len(), forall|j: int| 0 <= j < i ==> self.provided@[j].key != key,
+            invariant i <= self.provided.len(), forall|j: int| #![auto] 0 <= j < i ==> self.provided@[j].key != key,
             decreases self.provided.len() - i,
         {
             if self.provided[i].key.equal(&key) { return Some(i); }
@@ -933,7 +933,7 @@ impl Store {
             }
             assert(self.provider_keys@.no_duplicates());
             assert(self.provider_keys.len() <= self.max_provider_keys);
-            assert forall|k: Distance| pre.provider_keys.contains(k) implies self.provider_keys@.contains(k) by {}
+            assert forall|k: Distance| #![auto] pre.provider_keys.contains(k) implies self.provider_keys@.contains(k) by {}
         }
         match existing {
             Some(i) => {
@@ -1070,7 +1070,7 @@ impl Store {
                     lemma_remove_unique(pre.provider_keys, i as int);
                     assert(key_count(self.state().providers, key) == 0);
                     lemma_count_zero(self.state().providers, key);
-                    assert forall|j: int| 0 <= j < self.state().providers.len()
+                    assert forall|j: int| #![auto] 0 <= j < self.state().providers.len()
                         implies self.provider_keys@.contains(self.state().providers[j].key) by {
                         let p = self.state().providers[j];
                         assert(self.state().providers.contains(p));
@@ -1088,7 +1088,7 @@ impl Store {
         proof {
             reveal_with_fuel(writes, 8);
             lemma_provider_members(self.state().providers, key, peer);
-            assert forall|j: int| 0 <= j < self.state().providers.len() implies
+            assert forall|j: int| #![auto] 0 <= j < self.state().providers.len() implies
                 self.provider_keys@.contains(self.state().providers[j].key)
                     && key_count(self.state().providers, self.state().providers[j].key) <= self.max_per_key by {
                 let p = self.state().providers[j];
@@ -1098,7 +1098,7 @@ impl Store {
                 assert(pre.provider_keys.contains(p.key));
                 assert(key_count(self.state().providers, p.key) <= key_count(pre.providers, p.key));
             }
-            assert forall|p: ProviderValue| self.state().provided.contains(p) <==>
+            assert forall|p: ProviderValue| #![auto] self.state().provided.contains(p) <==>
                 (self.state().providers.contains(p) && p.peer == self.local) by {
                 assert(pre.provided.contains(p) == (pre.providers.contains(p) && p.peer == pre.local));
             }

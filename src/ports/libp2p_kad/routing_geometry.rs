@@ -32,7 +32,7 @@ pub open spec fn zero(d: Distance) -> bool {
     d.words[0] == 0 && d.words[1] == 0 && d.words[2] == 0 && d.words[3] == 0
 }
 pub proof fn lemma_word_zero(word: u64)
-    requires forall|i: u64| i < 64 ==> ((word >> i) & 1u64) == 0u64,
+    requires forall|i: u64| #![auto] i < 64 ==> ((word >> i) & 1u64) == 0u64,
     ensures word == 0,
 {
     assert forall|i: u64| i < 64 implies bits::wbit(word, i) == bits::wbit(0u64, i) by {
@@ -46,10 +46,10 @@ pub proof fn lemma_no_bits(d: Distance)
     requires forall|i: int| 0 <= i < 256 ==> !#[trigger] bit(d, i),
     ensures zero(d),
 {
-    assert forall|i: u64| i < 64 implies ((d.words[0] >> i) & 1u64) == 0u64 by { assert(!bit(d, 192 + i)); bits::mask(d.words[0], i); }
-    assert forall|i: u64| i < 64 implies ((d.words[1] >> i) & 1u64) == 0u64 by { assert(!bit(d, 128 + i)); bits::mask(d.words[1], i); }
-    assert forall|i: u64| i < 64 implies ((d.words[2] >> i) & 1u64) == 0u64 by { assert(!bit(d, 64 + i)); bits::mask(d.words[2], i); }
-    assert forall|i: u64| i < 64 implies ((d.words[3] >> i) & 1u64) == 0u64 by { assert(!bit(d, i as int)); bits::mask(d.words[3], i); }
+    assert forall|i: u64| #![auto] i < 64 implies ((d.words[0] >> i) & 1u64) == 0u64 by { assert(!bit(d, 192 + i)); bits::mask(d.words[0], i); }
+    assert forall|i: u64| #![auto] i < 64 implies ((d.words[1] >> i) & 1u64) == 0u64 by { assert(!bit(d, 128 + i)); bits::mask(d.words[1], i); }
+    assert forall|i: u64| #![auto] i < 64 implies ((d.words[2] >> i) & 1u64) == 0u64 by { assert(!bit(d, 64 + i)); bits::mask(d.words[2], i); }
+    assert forall|i: u64| #![auto] i < 64 implies ((d.words[3] >> i) & 1u64) == 0u64 by { assert(!bit(d, i as int)); bits::mask(d.words[3], i); }
     lemma_word_zero(d.words[0]); lemma_word_zero(d.words[1]); lemma_word_zero(d.words[2]); lemma_word_zero(d.words[3]);
 }
 pub proof fn lemma_zero_bit(d: Distance, i: int)
@@ -257,7 +257,7 @@ pub proof fn lemma_sort_insert(keys: Seq<Distance>, target: Distance, key: Dista
     requires sorted(keys, target),
     ensures sorted(sorted_insert(keys, target, key), target),
         sorted_insert(keys, target, key).len() == keys.len() + 1,
-        forall|x: Distance| sorted_insert(keys, target, key).contains(x) == (keys.contains(x) || x == key),
+        forall|x: Distance| #![auto] sorted_insert(keys, target, key).contains(x) == (keys.contains(x) || x == key),
     decreases keys.len(),
 {
     if keys.len() > 0 && !distance_lt(xor(target, key), xor(target, keys[0])) {
@@ -306,13 +306,13 @@ pub proof fn lemma_sort_insert(keys: Seq<Distance>, target: Distance, key: Dista
 }
 pub proof fn theorem_sort(keys: Seq<Distance>, target: Distance)
     ensures sorted(sort(keys, target), target), sort(keys, target).len() == keys.len(),
-        forall|x: Distance| sort(keys, target).contains(x) == keys.contains(x),
+        forall|x: Distance| #![auto] sort(keys, target).contains(x) == keys.contains(x),
     decreases keys.len(),
 {
     if keys.len() > 0 {
         theorem_sort(keys.drop_last(), target);
         lemma_sort_insert(sort(keys.drop_last(), target), target, keys.last());
-        assert forall|x: Distance| sort(keys, target).contains(x) == keys.contains(x) by {
+        assert forall|x: Distance| #![auto] sort(keys, target).contains(x) == keys.contains(x) by {
             super::super::model::lemma_contains_drop_last(keys, x);
         }
     }
