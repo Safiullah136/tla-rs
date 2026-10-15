@@ -159,6 +159,47 @@ point); `grec` (a record's origin and hop count), `gqueries` (the per-query spec
 and `gtab` (the exec table as the log last saw it) are representation state, the ghost half of a relational
 abstraction, as raft-rs's view maps are; none is a history. The port's proofs were otherwise untouched.
 
+**The proof, by the raft-rs accounting (2026-10-15, `scripts/locality/kad_measure.py`: the port's own
+proof modules by role over VIR extents, the ported files by line, each ghost line refinement-related or
+ordinary by the names it uses; raft-rs figures as in `../raftrs/roadmap.md`, Mako's in `../mako/roadmap.md`).**
+
+| Part | kad node port | Mako | raft-rs |
+|---|---|---|---|
+| ghost lines inside the ported files (contract 2,364, proof 3,618, recording 120, spec/proof items 6,100, fields 10) | 12,212, of which 4,043 refinement-related | 2,505 / 409 | 7,511 / ≈2,170 |
+| the port's own proof modules (`view`, `reply`, `table_log`, `query_log`: segment lemmas 913, segment shapes 275, view algebra 344, views 64) | 1,880 (1,596 in items) | 2,560 | 5,958 |
+| the protocol-side ghost-log instance (`ghost_log`, `node_inv`, `compose`; 1,618 before the day's refactor) | 989 | 2,537 | 2,537 |
+| total, library excluded | 15,081 | 7,602 | ≈16,000 |
+
+Refinement only, implementation side: 4,043 + 1,596 ≈ 5,640 lines (Mako ≈ 2,570, raft-rs ≈ 6,650).
+The templated part is small: no ghost operations and no bookkeeping lemmas of the port's own; 109
+recording lines, 275 segment-shape lines (what each call records), 21 frame clauses. The reasoning is
+the segment lemmas (913: a recorded shape is one `node_step`) and the refinement-related proof lines
+inside `behaviour.rs` and the query modules (2,108). The representation layer (views and their algebra)
+is 408 lines.
+
+Covered code: 7,749 exec lines in the ported files (the trusted shims and the transport contract,
+1,146 lines, apart); 332 exec functions, 261 verified bodies, 63 trusted (300 lines: the handler
+boundary, the codec, the clock, the hashes, KG1–KG3). The ratios, on 7,749 (Mako on 3,297, raft-rs on
+7,200 in parentheses):
+
+| Numerator | Lines | Ratio |
+|---|---|---|
+| implementation-side refinement proof | 5,640 | 0.7 : 1 (0.8, 0.9) |
+| + ordinary verification in the ported files (panic and overflow freedom, the data structures' contracts: 8,159) | 13,800 | 1.8 : 1 (1.4, 1.7) |
+| + the protocol-side ghost-log instance | 14,790 | 1.9 : 1 (2.2, 2.0) |
+| + the common library (4,032, eight modules) | 18,820 | 2.4 : 1 (3.2, 2.4) |
+| + the Kademlia spec and its safety proofs (4,190) | 23,010 | 3.0 : 1 (8.8, 5) |
+
+The implementation pays 1.8 lines per covered line, 0.7 of them refinement: the refinement share is the
+smallest of the three, the ordinary share the largest, because rust-libp2p's data structures (the
+k-buckets, the query pool, the closest-peer iterators, the record store) carry contracts of their own
+that Raft's state machine does not need.
+
+What the day's refactor changed in these numbers: the protocol-side instance 1,618 → 989 lines (the node
+log's own push lemmas, segment predicates, send sets and the translation module gone); the port's ghost
+fields 12 → 6; `behaviour.rs` 10,229 → 10,244 (the helpers' contracts gained the replay-view clauses the
+dropped field frames used to carry).
+
 ## Conditional distributed composition
 
 `composition_lookup.rs` proves exact global nearest results for a normally completed actual lookup
