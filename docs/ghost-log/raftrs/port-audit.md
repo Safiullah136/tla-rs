@@ -368,7 +368,7 @@ paragraph in §1 of `../spec/raft-spec.md`; for the sites in the coupling layer,
 
 | Site | The verifier's obligation | Resolution |
 |---|---|---|
-| The term assertion in `send()` after `step` rejects a PreVote | when `self.term == 0`, the reply carries term 0 | raft-rs #511 (already reported by Specula); **B25** host contract: `valid_incoming` drops the pre-votes that a term-0 node would reject; `findings.md` Finding 3 |
+| The term assertion in `send()` after `step` rejects a PreVote | when `self.term == 0`, the reply carries term 0 | raft-rs #511 (reported in 2023, open; Specula lists it as known); **B25** host contract: `valid_incoming` drops the pre-votes that a term-0 node would reject; `findings.md` Finding 3 |
 | `maybe_commit_by_vote` on the path that rejects a PreVote | `LCommitByVote` needs `vote_term <= current_term`, but `m.term` is the candidate's term + 1 | We tried relaxing the spec: the term bound of the commit witness `ServerCommitPrefix` is consumed by the stale-append branch of `log_induction_agree`, so relaxing it leaves the H4 shortcut without an argument (a `ResponsesAgree` counterexample can be built: a commit inherited across terms does not hold for the leader of an intermediate term). The spec is kept, and **B26** blocks this at the boundary; `findings.md` Finding 4 |
 | Replying `MsgAppendResponse` to a lower-term leader under `(check_quorum ∨ pre_vote)` | A send of a modeled type needs a spec action; the packet of `LRejectAppendEntries` is `success:false`, but raft-rs sends a non-rejection with index 0 | View: `success = !reject ∧ index > 0` (index 0 claims no match); the spec's `LRejectAppendEntries` gains a fourth guard `prev == 0 ∧ !has_entry` (an empty AE with prev 0 may also be answered with a rejection at 0: `s_ == s`); the same view also lets `handle_append_entries`'s acceptance reply to an empty AE close to this action. The other route we tried (making the heartbeat reply `success:false`) cascaded in the safety proof into `accept_post` and the refinement oracle, and was abandoned |
 
@@ -1162,6 +1162,22 @@ are its postcondition) and the small wrappers of §7.6.
 | `raft.rs` | `store_hs_core_ok` (B42) states it of the persisted hard state |
 | `scripts/bench/raftrs/conformance/conformance.rs` | the storage walk |
 
+### 6.21 A14: one history, templates and locality, the first steps (2026-10-13)
+
+The port's proof is reorganized without touching diff-1 (`roadmap.md` §3 A14). The ledger of this day:
+
+| Step | What changed in the port |
+|---|---|
+| H1 | The five ghost fields `votes_g`, `match_g`, `next_g`, `served_g`, `conf_g` are gone; `coupling.rs` defines them as open spec functions on `replay(self.log@)`. Their 15 assignment sites and the five clauses of `ghost_frame` went with them. Three proofs moved because `role_inv` reads the replay: `new_from_store` asserts it after the restart segment, `ghost_emit` runs `lemma_emit` before the log changes, `commit_ready` frames the log itself and states the window fact `stable_entries` needs. The five port modules verify in 650 s against 797 s before (verus 0.2026.10.04) |
+| H4 | `scripts/ghost_fields_lint.py` lists the port's ghost fields with their kinds and fails on one outside them; in the lint job. Six remain: `log`, `c`, `universe` (twice), the storage's `hist`, `Snapshot::prefix` |
+| L1 | `refines` is opaque in the log library; no port proof reveals it. Spec definitions visible behind a protocol-level contract: 68 → median 6 |
+| T1 | `src/protocol/ghost_log_core.rs`: the protocol-independent core (`LogProtocol`, `Entry<P>`, replay, boundaries, `refines`, `log_inv`, the push, close, prefix and restrict lemmas). Raft's `Entry` is the core's at `RaftP`; ten of its segment predicates and fourteen lemmas forward to the core. The port verifies unchanged (815 s against 793 s, verus 0.2026.10.12) |
+| H2 | The certificates are marks of the log. `LMark::Ready { number, term, vote, commit }` is recorded by `ghost_mark_ready` in `ready` and `advance_append`, `LMark::Persisted(n)` by `ghost_mark_persisted` in `on_persist_ready`; `Raft::durable` and `Raft::pending` are gone. `certs.rs`: `cert_at(log, p)` reads a certificate off a `Ready` mark; `certs_ok_of` (opaque) says every `Ready` mark's prefix is one, kept by every push but a `Ready` mark (`lemma_certs_push_auto`) and by growth that adds none (`lemma_certs_grow`, with `emit_log` and `append_groups` shown to add none); `durable_cert` is the last `Ready` mark a later `Persisted` mark covers; `last_cert` the last `Ready` mark's; `marks_kept` (the last certificate unchanged) joins `ghost_frame`, `same_ghost` and the apply path's contracts. `new_from_store` records `Ready(0), Persisted(0)` after `prev` and shows `durable_cert` is `prev`; `restart_cert_ok` asks the host for `certs_ok_of(prev)` too. In the library, marks on a fully closed log extend the closed prefix: `is_boundary` and `last_boundary` see through them, `boundaries` still counts Closes (its last entry is at or before the prefix's end), and `theorem_log_refines`, `lemma_boundaries_adjacent` and five witness lemmas of `outputs.rs` allow for the marks. The new leader's sweep of pending records leaves their marks uncovered; nothing reads them |
+| H3 (2026-10-14) | The storage's ghost `hist` is gone. `RaftLog::log_view_over(base)` reads the compacted positions from `base` (the replay's log under the coupling); `Raft::base()`/`Raft::log_view()` in `coupling.rs`; `compacted_floor`, `entry_view_at`, and the lemmas `lemma_view_base`, `lemma_view_same`, `lemma_view_term`, `lemma_view_entry`, `lemma_view_idem` (broadcast), `lemma_stable_snap_view`. `Snapshot::prefix` is `Ghost<Seq<LLogEntry>>` (`eraftpb.rs`, T2 module). Port changes beyond ghost lines: `RaftLog::snapshot`, `RaftCore::prepare_send_snapshot`, `send_append`, `send_append_aggressively` and `maybe_send_append` take a `Ghost(base)` argument (as `Raft::restore` takes `Ghost(from)`); `RaftLog::snapshot` returns the store's result through a `match` so it can set the ghost prefix (`[A14 H3, port]`); the five `Raft`-level call sites bind `let ghost base`. `Storage::spec_entry_*` are partial (the window, the term also at the snapshot position); `MemStorageCore::append`'s proof is about its `entries`; `compact`/`apply_snapshot`/`snapshot` contracts say what is held. `persisted_snapshot_matches` is the snapshot's position and term. `RawNode::store_log_view` → `store_log_agrees`. `append_send_ok` carries `term_known(prev)` and `prev + 1 >= first_index`. Four coupling lemmas gained `self.r.raft_log.wf()`; `lemma_log_conf_free_of_types` asks for a held interval; `lemma_matched_entries` takes the base and `m.index >= committed` |
+
+Also in this round: the `HashSet::with_capacity_and_hasher` shim is gone (vstd 0.2026.10.08 specifies it), so the
+port verifies on 0.2026.10.08 and later only.
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be
@@ -1180,7 +1196,7 @@ are its postcondition) and the small wrappers of §7.6.
   argument. Every other executable line must carry a `[port, T<n>]` label (a transformation category
   from §2) on the same line or a few lines above, and the whole block at the same indentation after
   the label is registered with it. Every `-` line must pair with a registered rewrite. The port's own
-  files (`coupling.rs`, `alpha.rs`, `compose_bridge.rs`, `shims.rs`, `mod.rs`) and the two
+  files (`coupling.rs`, `alpha.rs`, `compose_bridge.rs`, `shims.rs`, `mod.rs`, `outputs.rs`, `certs.rs`) and the two
   hand-written replacement modules (`eraftpb.rs` = T2, `errors.rs` = T8) are outside this rule. Any
   unclassified line is reported (exit code 1); nothing is let through silently. `--stats` /
   `--breakdown` produce the line counts in §10. When the script was introduced it found 7 rewrites

@@ -31,12 +31,13 @@ where a fact carries over.
 not part of this paper. This is a selection study: nothing below has been ported, specified, proved or
 benchmarked, and no candidate is claimed to meet all nine required criteria before a pilot has run.
 
-## 0. Current plan: five case studies (user, 2026-09-30)
+## 0. Current plan: six case studies (user, 2026-09-30; libp2p-kad added 2026-10-04)
 
 | Direction | Case study | Spec it refines | Status |
 |---|---|---|---|
 | 1. Verify a mature system | tikv/raft-rs | Raft (ours, proved) | done (A0–A12) |
 | 1. Verify a mature system | Timely dataflow progress tracking (§4.1) | Timely progress (new; port the authors' Isabelle/TLAPS proofs) | to start: phase 1 |
+| 1. Verify a mature system | rust-libp2p Kademlia DHT (§4.10, `survey/libp2p-kad.md`) | Kademlia routing table, lookup and records (new; from the paper and the libp2p spec) | to start: pilot |
 | 2. Verify an immature system, find bugs | sile/noraft (§5b) | Raft (ours), widened three ways | to start |
 | 2. Verify an immature system, find bugs | omnipaxos (§5b) | Multi-Paxos (new), widened for Sequence Paxos's trim, snapshots and log synchronisation | after the Paxos spec |
 | 3. From a spec to a verified, performant implementation | Multi-Paxos (§5c) | Multi-Paxos (new; proof shape from Chand, Liu, Stoller, FM 2016) | after the Paxos spec |
@@ -47,6 +48,11 @@ specs and three safety proofs, of which Raft's exists. The shared specs are also
 spec trimmed to fit the code?": one abstract spec accepts implementations by different authors at different
 maturity.
 
+**Three mature systems from three protocol families** (user, 2026-10-04): raft-rs (consensus), Timely (dataflow
+progress tracking) and libp2p-kad (overlay routing) are kept together to show the method's generality. libp2p-kad
+has the strongest industrial footprint of the three and a bug story on lookup termination and routing-table
+admission, but its safety properties are local to one node (`survey/libp2p-kad.md` §3, §6).
+
 **Order.**
 1. **Multi-Paxos spec and its safety proof.** It is the critical path, since it unblocks two case studies.
 2. **noraft,** in parallel. It is cheap, since the Raft spec and proof carry over, and it tests early whether the
@@ -55,19 +61,22 @@ maturity.
    integration route first (§3).
 4. **omnipaxos and the performant Multi-Paxos,** both on the Paxos spec. The performant one is benchmarked
    against Summerset MultiPaxos, with Compartmentalized MultiPaxos as the stretch target.
+5. **libp2p-kad pilot** (`survey/libp2p-kad.md` §7): the routing-table and lookup spec with its invariants, then
+   the re-injection of PR #4932's pre-fix iterator against the termination invariant. One to two weeks; it decides
+   whether the study's bug story holds.
 
 **Risks and fallbacks.**
-- **Four of five are consensus protocols,** so reviewers may ask whether the method only works for consensus.
-  Timely is the answer. If its phase 1 fails (overlap, or frontier safety cannot be reached), sctp-proto
-  (§4.2) replaces it; it is also not consensus.
+- **Four of six are consensus protocols,** so reviewers may ask whether the method only works for consensus.
+  Timely and libp2p-kad are the answer. If Timely's phase 1 fails (overlap, or frontier safety cannot be
+  reached), sctp-proto (§4.2) replaces it; it is also not consensus.
 - **For the omnipaxos slot, nodedb-raft** is a fallback bug-hunting candidate if its BUSL licence allows
   publishing a port.
 - **Rabia** is the cheaper-proof fallback for direction 3.
 
 **Presentation.** OSDI's page limit does not allow five equally deep case studies. Two are deep, one for each
 kind of value of the method: raft-rs (verifying existing code) and the performant Multi-Paxos (developing
-from a spec). Three are shorter, each making one point: noraft and omnipaxos (bugs found), Timely (beyond
-consensus).
+from a spec). Four are shorter, each making one point: noraft and omnipaxos (bugs found), Timely and libp2p-kad (beyond
+consensus; libp2p-kad also carries the industrial-impact and interoperability points).
 
 ## 1. Criteria (fixed 2026-09-29)
 
@@ -555,6 +564,17 @@ removed). Commits are the pinned versions the surveys read.
 | Crucible-like or VSR systems elsewhere, Neon, RisingWave, Qdrant, Databend, Readyset, libsql, Arroyo, steno, lapin, h2 | no | Shared state across tasks or threads, or size |
 | iroh-gossip, rust-crdt, differential-dataflow | no | The main value is propagation or convergence, or the core is not a protocol state machine, even though safety forms exist |
 | maghemite (Oxide BGP, BFD, DDM) | keep for the multi-threaded follow-up | Fails only on shape and size; RIB-consistency bugs include #649, seen at a customer site |
+
+### 4.10 rust-libp2p Kademlia (`libp2p-kad`) — added 2026-10-04
+
+Surveyed in `survey/libp2p-kad.md` against the criteria of §1. In short: sequential core of 5,017 non-test lines
+with the per-connection handler as host (criterion 1 passes); the spec must be written from the Kademlia paper
+and the libp2p document, whose routing and lookup rules are non-normative (criterion 3 partial); the safety
+properties are routing-table admission and eviction, lookup termination and result correctness, and record
+quorum and expiry, all local to one node (criterion 2 partial); 15.2M downloads, used by Forest, fuel-core,
+rust-ipfs and Substrate, though Polkadot's default moved to litep2p in 2503-7 (criterion 5); fixed bugs in the
+termination rule (#4932, #4934) and admission (#1611), several panics, two open issues to explain (criterion 7).
+Alternatives rejected on shape: litep2p's Kademlia (async core) and sigp/discv5. Pilot defined in that document's §7.
 
 ## 5. What rounds 3 and 4 got wrong
 

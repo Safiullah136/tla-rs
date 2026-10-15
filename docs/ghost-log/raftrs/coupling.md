@@ -29,7 +29,7 @@ unmarked fields are private implementation state, and writes to them do not ente
 | `current_term` | `RaftCore.term` | direct | written by `reset(term)` |
 | `role` | `RaftCore.state` | Follower/Candidate/Leader direct; PreCandidate outside the gate | written by `become_*` |
 | `has_voted` / `voted_for` | `RaftCore.vote` | `vote != INVALID_ID ⇔ has_voted`, `voted_for = vote` | cleared by `reset`, set to self by `become_candidate`, set to from on the voting path of `step` |
-| `log` | `RaftLog` (unstable + store) | `RaftLog::log_view` (already provided by A3 α) | written by `append` / `maybe_append`; `stable_entries` does not change the view |
+| `log` | `RaftLog` (unstable + store) | `RaftLog::log_view_over(base)` (A3 α; since A14 H3 the compacted positions are read from `base`, the replay's own log: `Raft::log_view()`) | written by `append` / `maybe_append`; `stable_entries` does not change the view |
 | `commit_index` | `RaftLog.committed` | direct | written by `commit_to` / `maybe_commit` |
 | `votes_granted` | `prs.votes: HashMap<u64,bool>` | **V1 role-frozen view** (§1.1) | written by `record_vote`, cleared by `reset_votes` |
 | `match_index` | `prs.progress[id].matched` | **V2 leader-frozen view** (§1.1) | written by `maybe_update`, cleared by `reset` |
@@ -48,7 +48,11 @@ Unmarked (private to the implementation; writes to them are not recorded): `lead
 
 On a role change raft-rs calls `reset()`, which clears `prs.votes` and every `matched`, whereas the spec keeps
 both fields across roles (`LBecomeLeader` keeps `votes_granted` and `LStepDown` keeps `match_index`, as in
-raft.tla). Direct coupling does not close, so we use "role-frozen" views instead of changing the spec:
+raft.tla). Direct coupling does not close, so we use "role-frozen" views instead of changing the spec.
+Since A14 H1 (2026-10-13) the five spec fields raft-rs does not keep (V1–V5) are not ghost fields: `votes_g()`,
+`match_g()`, `next_g()`, `served_g()` and `conf_g()` are spec functions reading the replay of the log, so the
+log is the node's only history (`roadmap.md` §3 A14). Each was a ghost field written beside its `Set` record,
+which `coupled` made equal to the replay's field; the text below keeps the names.
 
 - **V1 `votes_granted`**: a ghost set `votes_g`. While Candidate, `votes_g == {id | prs.votes[id] == true}`
   (an invariant: every `record_vote` is followed by a matching `Set(VotesGranted)`). The view freezes at
@@ -82,7 +86,7 @@ raft.tla). Direct coupling does not close, so we use "role-frozen" views instead
 | `MsgHup` / `MsgBeat` / `MsgPropose` (local) | open a group with a `Tick` trigger | not network messages; they do not enter the view |
 | `MsgRequestPreVote{term, from, index, log_term, commit, commit_term}` (A7-2) | `CommitInfo{term: term − 1, commit, commit_term}` (one component: the pre-vote round itself changes no modeled state, and the model sees only the commit position it carries) | built by `campaign_kind(PreElection)`, with `term = self.term + 1`; on the spec side it is `LShareCommit` (since 2026-09-24; before that it was a `PreVote` message) |
 | `MsgRequestPreVoteResponse{term, from, reject, commit, commit_term}` (A7-2) | reject: `CommitInfo{term, commit, commit_term}`; grant: not modeled (a zero-component message: `msg_view_count` is 0, and no Recv group is opened on receipt: `recv_modeled`) | on the grant path commit is 0/0 (B24; this is now the premise of the view convention that treats grant replies as zero-component messages) |
-| `MsgSnapshot{term, from, snapshot}` (A10) | `Snapshot{term, index: snapshot.index, snap_term: snapshot.term, prefix: ents_view(snapshot.prefix)}` | `prefix` is the snapshot's ghost field (`Snapshot.prefix`: the sender fills it from its log in `RaftLog::snapshot`, it travels with the message, the pending snapshot and the Ready, down to the storage's `apply_snapshot`). The wire carries the data and the `ConfState`, which the view does not read: B40 ties the `ConfState` to the prefix's fold. A message without a snapshot reads as one at position 0, which the boundary refuses |
+| `MsgSnapshot{term, from, snapshot}` (A10) | `Snapshot{term, index: snapshot.index, snap_term: snapshot.term, prefix: snapshot.prefix}` | `prefix` is the snapshot's ghost field (`Snapshot.prefix`, the spec's entries since A14 H3: the sender fills it from its view in `RaftLog::snapshot`, it travels with the message, the pending snapshot and the Ready, down to the receiver's `restore`, which installs it as its replay's log). The wire carries the data and the `ConfState`, which the view does not read: B40 ties the `ConfState` to the prefix's fold. A message without a snapshot reads as one at position 0, which the boundary refuses |
 | `MsgSnapStatus`, `MsgUnreachable`, `MsgTransferLeader`, `MsgTimeoutNow`, `MsgReadIndex`, `MsgCheckQuorum` | none | unmodeled types: zero-semantics messages, outside the certificate (E1 as amended in A7-1); `MsgReadIndex` (a local or forwarded read request) opens a Tick group on the leader side that closes `LReadRequest` |
 
 `send()` fills in `m.term = self.term` for every non-vote message, so the `term` of each AppendEntries or
@@ -347,8 +351,8 @@ What raft-rs itself asks of its caller, in its documentation or in what its code
 |---|---|---|---|
 | B23 | host contract (A5) | `become_leader` asserts `last_index == persisted` (upstream comment: vote messages are sent only after persisting, the log does not change while the node is a candidate, and a single node wins directly) | `step_pre`: a Candidate receiving a VoteResponse ⟹ `persisted == last`; a single voter receiving MsgHup/MsgTimeoutNow ⟹ the same (`singleton_persisted`); likewise for `RawNode::tick`/`campaign`; checked by `valid_incoming` |
 | B27 | API contract (A7-3) | `assign_commit_groups` asserts `group > 0` for every pair `(peer, group)` (upstream docs: "`group_id` should be larger than 0") | requires: `forall i. ids[i].1 > 0`; the host calls it as documented. `commit_group_id` appears in no view, and the assignment preserves `inv` (`lemma_inv_after_group_change`) |
-| B31 | caller precondition (A8) | reusing a context within one leader term: raft-rs matches echoes by context, so requesting the same context again after it has been answered counts leftover old echoes toward the new round (the read index may then lag behind the commit length at request time); the upstream docs make context uniqueness the caller's obligation | spec guard `!pending ∧ !served`; in the port it is the ghost line `read_ctx_fresh` of `step_pre`, which `valid_incoming` cannot check, so it is handed to the caller as a `requires` of `step_checked` / `RawNode::read_index`; the non-defect table in `findings.md` |
-| B41 | host contract (A10) | the sender side of B40: the storage's `snapshot()` is built from the host's persisted hard state and `ConfState` (`MemStorage`: the snapshot at `hard_state.commit`, "we assume all entries up to the commit have been applied", the raft-rs TODO for async apply); its configuration is the prefix's fold only if the host stored the configuration at that commit, which a host that applies committed entries before it takes the next Ready does | not decided by the port: the trusted `Storage::snapshot` contract gives the position, the term, the store's `ConfState` and the entries up to the commit as the ghost prefix; that the `ConfState` is the prefix's configuration is the host's (7.4 item 9) |
+| B31 | caller precondition (A8) | reusing a context within one leader term: raft-rs matches echoes by context, so requesting the same context again after it has been answered counts leftover old echoes toward the new round (the read index may then lag behind the commit length at request time); the upstream docs make context uniqueness the caller's obligation; **2026-10-04: witnessed as Finding 9** (stale read at a deposed leader; the same mechanism is etcd-io/raft#392, fixed upstream there by #397) | spec guard `!pending ∧ !served`; in the port it is the ghost line `read_ctx_fresh` of `step_pre`, which `valid_incoming` cannot check, so it is handed to the caller as a `requires` of `step_checked` / `RawNode::read_index`; the non-defect table in `findings.md` |
+| B41 | host contract (A10) | the sender side of B40: the storage's `snapshot()` is built from the host's persisted hard state and `ConfState` (`MemStorage`: the snapshot at `hard_state.commit`, "we assume all entries up to the commit have been applied", the raft-rs TODO for async apply); its configuration is the prefix's fold only if the host stored the configuration at that commit, which a host that applies committed entries before it takes the next Ready does | not decided by the port: the trusted `Storage::snapshot` contract gives the position, the term and the store's `ConfState` (the ghost prefix is the sender's own view up to the commit, A14 H3); that the `ConfState` is the prefix's configuration is the host's (7.4 item 9) |
 | B42 | host contract (A10) | the hard state the host persisted is one this node handed out, persisted in Ready order: its commit is at most the node's commit index, at most the store's last entry, below the unstable window (the entries up to it were persisted first), and at or above the store's snapshot and the window's start (the host compacts only up to what it applied, which it applied after persisting). (A13) Also: the commit's entry is still stored, or the commit is the store's snapshot position, so that `snapshot` can read its term (the storage conformance test found that raft-rs's `MemStorage::snapshot` panics on a store compacted past its commit; a host that compacts only up to the applied index, which is at most the persisted commit, satisfies it) | `RaftCore::store_hs_core_ok`, a clause of `gate_base` re-established from the trusted `persist_storage_ok` at every `advance` (`RaftLog::snapshot` reads the store's snapshot under it: a real committed position of the leader's log) |
 | B46 | caller contract, half decided in exec (A11) | a restart resumes from a store the node persisted. Decided in exec (`restart_store_ok`, refused with `StoreInvalid`): the hard state's term fits, a persisted commit index lies inside the stored log at or after the window's start, a never-persisted hard state comes with a fresh store, the configured applied index is at most the commit index and is given when the store was compacted. The ghost half (`restart_cert_ok`): the ghost argument `prev` is the certificate of the last Ready the host persisted (a `pending` one at the time, or `durable`) of the previous incarnation, for the same universe, and its replayed state is what the store holds: the hard state (term, vote, commit), the entries (the log view), the configuration. The composition instantiates it (`composition.md` §6) | `RawNode::new_from_store`; `config_in_gate_restart` (the gate but for `applied`) |
 | B47 | host contract (A11) | the configuration and the applied index a restart reads back agree with each other and with the persisted certificate: the stored `ConfState` is the configuration at the certificate's applied configuration index (`conf_index`), whose entries lie at or below the configured `applied`; a host that stores the `ConfState` it applied together with its applied index, before it reports the next Ready persisted, satisfies it | `restart_cert_ok` (ghost) |
@@ -411,7 +415,7 @@ Defects of raft-rs that the verifier flagged and witnesses confirmed on upstream
 | # | Type | Issue | Resolution |
 |---|---|---|---|
 | B25 | host contract (A7-2, **flagged by the verifier**) | raft-rs #511: when a term-0 node rejects a pre-vote (the requester's log is not up to date, or equally long but with lower priority), its reply carries term 0 and the "term should be set" assertion in `send()` fires. Once `abort` carries `requires false`, this becomes an obligation at the entry of `step` | `step_pre`: `MsgRequestPreVote ∧ term == 0 ⟹ !prevote_refused_at_term0(m)` (the rejection condition, transcribed verbatim from `is_up_to_date` and `get_priority` as a spec function); checked and dropped by `valid_incoming`; `findings.md` Finding 3 |
-| B35 | host contract (A9) | a **leader** does not apply its own removal (`gate_role`: a leader is promotable, i.e. a voter of its configuration): raft-rs keeps such a leader in office with no progress of its own and aborts on the next persist or commit (findings.md 5 and 6); TiKV has the leader step down instead. Removing the last voter (raft-rs refuses). Until 2026-09-27 the gate asked this of every node (`gate_base` required `voters ∋ id`); a follower's own removal is inside the gate since (`promotable` becomes false, `wf` no longer ties it to the role). ~~the leader has unanswered reads at apply time~~; brought inside the gate on 2026-09-25: `LReadAnswer` checks the quorum against the current configuration, and the re-check in `post_conf_change` is exactly that action (`settle_reads` is verified) | `Raft::apply_pre(cc)`: a requires of `RawNode::apply_conf_change_v2`. A9-2: likewise a leader does not apply a leave of a joint configuration whose incoming half it is not in, nor its own demotion to learner (the same abort: raft-rs's `post_conf_change` keeps a "removed or demoted" leader in office); entering joint keeps it a voter of the outgoing half. "Removing the last voter" is no longer a host promise: a change the changer refuses (that one, a simple change while joint, a leave while stable) is raft-rs's error, read as the spec's no-op apply (`Ok ⟺ change_applies`) |
+| B35 | host contract (A9) | a **leader** does not apply its own removal (`gate_role`: a leader is promotable, i.e. a voter of its configuration): raft-rs keeps such a leader in office with no progress of its own and aborts on the next persist or commit (findings.md 5 and 6). TiKV applies the change and steps the leader down in the same handler, before any persist or commit (findings.md, second pass against TiKV, 2026-10-07); an "apply, then step down" entry point would admit that. A demotion does not reach those aborts (raft-rs keeps a learner's progress); it is outside only because the spec's leader is a voter. Removing the last voter (raft-rs refuses). Until 2026-09-27 the gate asked this of every node (`gate_base` required `voters ∋ id`); a follower's own removal is inside the gate since (`promotable` becomes false, `wf` no longer ties it to the role). ~~the leader has unanswered reads at apply time~~; brought inside the gate on 2026-09-25: `LReadAnswer` checks the quorum against the current configuration, and the re-check in `post_conf_change` is exactly that action (`settle_reads` is verified) | `Raft::apply_pre(cc)`: a requires of `RawNode::apply_conf_change_v2`. A9-2: likewise a leader does not apply a leave of a joint configuration whose incoming half it is not in, nor its own demotion to learner (the same abort: raft-rs's `post_conf_change` keeps a "removed or demoted" leader in office); entering joint keeps it a voter of the outgoing half. "Removing the last voter" is no longer a host promise: a change the changer refuses (that one, a simple change while joint, a leave while stable) is raft-rs's error, read as the spec's no-op apply (`Ok ⟺ change_applies`) |
 | B36 | boundary condition (A9, 2026-09-27) | `MsgHup` at a node that is not promotable (it applied its own removal): upstream `hup` does not check `promotable` (etcd's does), so `campaign()` on a removed node runs an election it can win and then aborts in `become_leader` (findings.md 7); the spec's `LTimeout` requires a voter (`timeout_ok`) | `step_pre`: `MsgHup ⟹ promotable`; `valid_incoming` decides and refuses it (`tick_election` never campaigns at a non-promotable node, as upstream) |
 | B39 | boundary condition (A10) | a campaign after a persisted, unapplied snapshot: `hup` scans for unapplied configuration entries from `applied + 1` (or from a pending snapshot's end), and a snapshot that the host persisted (`stable_snap`) but has not applied yet has compacted that away; the scan aborts (Finding 8) | `step_pre`: `MsgHup` / `MsgTimeoutNow` (at a promotable node) `⟹ snapshot_applied()` (a snapshot is pending, or `applied + 1 ≥ first_index`); a requires of `tick` / `campaign` (`RawNode` too); `valid_incoming` decides it |
 
@@ -435,18 +439,43 @@ How the proof reads the code (views, composition points, spec relaxations), and 
 | B19 | composition point | a candidate receives a leader's Append/Heartbeat in its own term: raft-rs's `become_follower` clears the vote count, while the spec's follower accept keeps `votes_granted` | first close `LStepAside` (called `LLoseElection` before 2026-09-25; same term, clears the votes, no guard), then close accept as a Follower; both segments share the same Recv trigger |
 | B44 | configuration gate (A10), **lifted in A12** | `max_apply_unpersisted_log_limit` stayed at raft-rs's default 0 inside the gate through A11: only persisted entries were handed out for application, which kept every entry a Ready hands out below a pending snapshot's end (raft-rs's `ready` asserts "has snapshot but also has committed entries"). Since A12 the limit is free; what the assertion rests on is B48 | (was `config_in_gate`) |
 
+## 5b. The port as an instance of the contract framework (A15, 2026-10-14)
+
+`../theory/contract-framework.md` names the method's obligations; the port meets them under the names
+below. The library side is `src/protocol/ghost_log_core.rs`, with Raft as its instance (`RaftP`).
+
+| Framework | In the port |
+|---|---|
+| `H`, `Close` records, `boundaries(H)` | `Raft::log`, `Entry::Close(label)`, `boundaries`/`last_boundary` (marks are transparent) |
+| `Replay`, `MatchesSpec(H, s)` | `replay`, `coupled`: `replay(log) == state_view()` |
+| `Couple(c, H)` | the implementation part of `inv_mid`: `wf`, `gate`, `c_bound`, `coupled`, `role_inv`, `wire_ok`, `promotable_ok` |
+| `Valid(s0, H)` from `enabled` | `RaftP::enabled` is `true`: Raft's local conditions are about the log's shape, not the replayed state, and live in `I(H)` |
+| `I(H)` | `log_wf` (a Close's label fits its group's trigger), `routed`, `certs_ok_of`, `read_outs_ok_of` |
+| `Segment<L>`: `L::pre`, `L::prove`, `Act(a)` | one label type per action: `ActionLabel`; `close_seg`'s requires is `pre`, `action_holds` with `lemma_action_refines_atomic` is `prove` |
+| `Close` (one segment, empty plan) | `close_seg`, `lemma_log_inv_push_close` |
+| `LogInv(H)` | `log_inv`: the framework's form with one action per closed interval |
+| `Tau` segments | marks (`Ready`, `Persisted`): passive records that belong to no segment |
+| `Exchange`, `Reorder` | the core's swap module; no proof of the port uses it |
+| the composition theorem of §5.2 | `theorem_log_refines`, generic through `init_ok`, `next` and the two obligations |
+| the boundary contracts of §5.3, several nodes | `ghost_log_compose`, `compose_bridge`, the host contracts (B45 and the like) |
+
+What the framework leaves open and the port has: the host-boundary marks and the certificates they define,
+and the composition of node logs over a causal schedule.
+
 ## 6. As built (A3 complete, 2026-09-08)
 
-- The port's own file `coupling.rs`: the ghost fields `log / c / votes_g / match_g / next_g` of `Raft` (erased
-  at compile time); the views `msg_view` (§2.1), `state_view` (the α of §1, `has_voted = vote != 0`),
+- The port's own file `coupling.rs`: the ghost fields `log / c` of `Raft` (erased at compile time; the shadows
+  `votes_g / match_g / next_g` were ghost fields until A14 H1 and are accessors on the replay since; the
+  persistence certificates `durable / pending` of A11 were ghost fields until A14 H2 and are the `Ready` and
+  `Persisted` marks of the log since, `certs.rs`); the views `msg_view` (§2.1), `state_view` (the α of §1, `has_voted = vote != 0`),
   `votes_view` (V1) / `match_view` (V2); `coupled() = replay(log) == state_view`; the ghost operations `open_recv / open_tick /
   ghost_set / ghost_send / close_seg`, which only append and never modify. `gate` is the configuration gate
   expressed as state (no snapshot requests, no transfer, the configuration's shape as raft-rs's
   `check_invariants` states it (`conf_shape_ok`: a progress exactly for the voters of both halves and the
   learners, learners no voters, staged learners in the outgoing half; joint configurations and learners are
   inside since A9-2), `votes.dom() ⊆ universe`, and, added in A5, `store.synchronous()`). Since A10 compaction and
-  snapshots are inside: the log view is total (the store's entry history answers for compacted positions, a pending
-  snapshot's ghost prefix for the positions it covers), the gate keeps the dummy position `first_index − 1` known
+  snapshots are inside: the log view is total (since A14 H3 the replay answers for compacted positions, a pending
+  snapshot's ghost prefix for the positions it covers; the store models only what it holds), the gate keeps the dummy position `first_index − 1` known
   when nothing above it is committed (`RaftLog::wf`), and carries the host's hard-state contract (B42) and the
   pending snapshot's admissibility (B40).
 - Segment discipline: `step` opens a Recv group for wire messages (`open_recv_if`) and none for local messages
@@ -556,14 +585,17 @@ raft-rs allows the usage, and the certificate does not cover it. Examples are th
    of an existing range return synchronously, never reporting "temporarily unavailable" (`synchronous`). This
    is a trusted part; see 7.6.
 3. **Apply configuration changes in order (A9).** When the committed log contains a configuration entry, apply
-   it by calling `apply_conf_change_v2` before `advance`, in log order (`apply_ok`).
+   it by calling `apply_conf_change_v2` before `advance`, in log order (`apply_ok`). (2026-10-07: TiKV
+   skips a conf entry its apply worker rejects, without calling `apply_conf_change`; raft-rs is fine
+   with that, but the spec has no "refused by the host" apply yet. See findings.md, second pass.)
 4. **Configuration changes that can be applied (A9, B35).** One change at a time in a stable configuration
    (a voter added or removed, a learner added, a voter demoted, a learner promoted), or a joint entry (several
    changes, or an explicit / implicit transition) followed by a leave; the nodes must belong to the initial
    set. A leader must not apply its own removal or demotion, nor a leave of a joint configuration whose
    incoming half it is not in (raft-rs would crash at the
-   next persist or commit, Findings 5 and 6 in findings.md; TiKV's approach is to have the leader step down
-   first, and a leader that has stepped down applies it like any follower). A change the changer refuses (the
+   next persist or commit, Findings 5 and 6 in findings.md; TiKV applies the change and steps the leader
+   down in the same handler, which this proof does not yet admit, and a leader that has stepped down
+   applies it like any follower). A change the changer refuses (the
    last voter removed, a simple change while joint, a leave while stable) comes back as raft-rs's error and
    counts as applied; the configuration is untouched. A node that has applied its own removal may keep
    running as a follower; do not ask it to `campaign()` (B36: the call is refused).
@@ -575,9 +607,9 @@ raft-rs allows the usage, and the certificate does not cover it. Examples are th
 8. **The group ids passed to `assign_commit_groups` are greater than 0 (B27)**, as the upstream docs require.
 9. **Compaction and snapshots (A10).** Compact the storage only up to the applied index (raft-rs's `compact`
    contract; the port's `compact` asks for at most the last index) and only through the storage's own `compact`;
-   the proof keeps a ghost history of the compacted entries. Apply a Ready's snapshot to the storage
-   (`apply_snapshot`) before its entries and hard state (raft-rs's order), passing the snapshot the Ready handed
-   you (its ghost prefix is what the storage contract records). After a Ready that carried a snapshot, apply it
+   the compacted entries are the replay's (A14 H3: the store models only what it holds). Apply a Ready's snapshot
+   to the storage (`apply_snapshot`) before its entries and hard state (raft-rs's order), passing the snapshot the
+   Ready handed you (the storage contract records its position and term). After a Ready that carried a snapshot, apply it
    (`advance`, or `advance_apply` after `advance_append`) before the next `tick` or `campaign` (B39: raft-rs's
    `hup` aborts otherwise, Finding 8). The hard state you persist is the one the Ready gave you, persisted after
    the entries it covers (B42), and the storage's `ConfState` is the configuration at the persisted commit
@@ -635,7 +667,8 @@ raft-rs allows the usage, and the certificate does not cover it. Examples are th
   learner; the clause was corrected, tested against the real Changer (`scripts/bench/raftrs/conformance/`),
   and is now proved. (`confchange::restore` is verified since A11-2.)
 - **The storage's `compact`, `apply_snapshot` and `snapshot`** (A10, `MemStorage`): trusted bodies with contracts
-  (the entry history kept across compaction, the snapshot's position, term, configuration and ghost prefix), and the
+  (what the store holds afterwards: the window, the snapshot's position and term, the configuration; since A14 H3
+  nothing about a history, and the snapshot's ghost prefix is the sender's view, not the store's), and the
   host's part of them (B41, B42).
 - ~~**Construction in `Raft::new`**: a trusted contract~~ Verified since A11-2 (2026-09-28): the constructor's
   body (the literal, the configuration restored through `restore_gated`, the hard state loaded, the applied index

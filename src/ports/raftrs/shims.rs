@@ -352,17 +352,12 @@ pub mod fx {
         admit();
     }
 
-    /// `HashMap::with_capacity_and_hasher` / `HashSet::with_capacity_and_hasher`
-    /// (vstd only specifies the `RandomState` constructors).
+    /// `HashMap::with_capacity_and_hasher` (vstd only specifies the `RandomState`
+    /// constructors; since 0.2026.10.08 it specifies `HashSet`'s, so that shim is gone)
     pub assume_specification<K, V, S>[ std::collections::HashMap::<K, V, S>::with_capacity_and_hasher ](
         capacity: usize, hasher: S,
     ) -> (m: std::collections::HashMap<K, V, S>)
         ensures m@ == Map::<K, V>::empty();
-
-    pub assume_specification<K, S>[ std::collections::HashSet::<K, S>::with_capacity_and_hasher ](
-        capacity: usize, hasher: S,
-    ) -> (m: std::collections::HashSet<K, S>)
-        ensures m@ == Set::<K>::empty();
     } // verus!
 
     impl FxHasher {
