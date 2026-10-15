@@ -531,4 +531,134 @@ pub proof fn lemma_seg_close<P: LocalInv>(log: Seq<Entry<P>>, label: P::Label, c
         seg_trigger::<P>(log.push(Entry::<P>::Close(label))) == seg_trigger::<P>(log),
 { lemma_seg_close_from::<P>(P::init(), log, label, c); }
 
+// ---------------------------------------------------------------
+// [A14 T3] The ghost operations in proof form
+// ---------------------------------------------------------------
+//
+// For a node whose log is written in ghost code (Mako records a whole group in
+// one ghost assignment and proves its shape afterwards), the operations of
+// `ghost_log_node` as lemmas over the log: each keeps `group_ok` (`log_inv`,
+// `wf`, `routed`) and carries the single-destination routing ticket
+// (`seg_sends_to`) a close discharges. Bodies from Mako's `coupling.rs`
+// (`lemma_g_open` … `lemma_g_close`), generalized.
+
+/// What a group operation keeps: the log refines, is well-formed and routed.
+pub open spec fn group_ok<P: LocalInv>(log: Seq<Entry<P>>, c: P::Consts) -> bool {
+    &&& log_inv::<P>(log, c)
+    &&& wf::<P>(log)
+    &&& routed::<P>(log)
+}
+
+/// Every send of the open segment goes to `d`.
+pub open spec fn seg_sends_to<P: LogProtocol>(log: Seq<Entry<P>>, d: int) -> bool {
+    forall|t: int| last_boundary::<P>(log) <= t < log.len() && (#[trigger] log[t]) is Send ==> log[t]->Send_0 == d
+}
+
+/// Open a group at a boundary with the opener `e` (a receipt or a tick).
+pub proof fn lemma_group_open<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires group_ok::<P>(log, c), fully_closed::<P>(log), is_opener::<P>(e),
+    ensures
+        group_ok::<P>(log.push(e), c),
+        replay::<P>(log.push(e)) == replay::<P>(log),
+        seg_state::<P>(log.push(e)) == replay::<P>(log),
+        seg_sends::<P>(log.push(e)) == Seq::<P::Msg>::empty(),
+        seg_trigger::<P>(log.push(e)) == Option::Some(e),
+        forall|d: int| seg_sends_to::<P>(log.push(e), d),
+{
+    lemma_seg_open::<P>(log, e, c);
+    lemma_routed_push_non_close::<P>(log, e);
+    lemma_fully_closed_props::<P>(log);
+    lemma_last_boundary_push_non_close::<P>(log, e);
+    assert forall|d: int| seg_sends_to::<P>(log.push(e), d) by {
+        assert forall|t: int| last_boundary::<P>(log.push(e)) <= t < log.push(e).len()
+            && (#[trigger] log.push(e)[t]) is Send implies log.push(e)[t]->Send_0 == d by {
+            assert(t == log.len());
+        }
+    }
+}
+
+/// Record a write to a field the protocol tracks.
+pub proof fn lemma_group_set<P: LocalInv>(log: Seq<Entry<P>>, f: P::Field, v: P::Value, c: P::Consts)
+    requires group_ok::<P>(log, c),
+    ensures
+        group_ok::<P>(log.push(Entry::<P>::Set(f, v)), c),
+        replay::<P>(log.push(Entry::<P>::Set(f, v))) == P::apply(replay::<P>(log), f, v),
+        seg_state::<P>(log.push(Entry::<P>::Set(f, v))) == seg_state::<P>(log),
+        seg_sends::<P>(log.push(Entry::<P>::Set(f, v))) == seg_sends::<P>(log),
+        seg_trigger::<P>(log.push(Entry::<P>::Set(f, v))) == seg_trigger::<P>(log),
+        forall|d: int| #[trigger] seg_sends_to::<P>(log, d) ==> seg_sends_to::<P>(log.push(Entry::<P>::Set(f, v)), d),
+{
+    let e: Entry<P> = Entry::Set(f, v);
+    lemma_seg_set::<P>(log, f, v, c);
+    lemma_routed_push_non_close::<P>(log, e);
+    lemma_last_boundary_push_non_close::<P>(log, e);
+    assert forall|d: int| #[trigger] seg_sends_to::<P>(log, d) implies seg_sends_to::<P>(log.push(e), d) by {
+        assert forall|t: int| last_boundary::<P>(log.push(e)) <= t < log.push(e).len()
+            && (#[trigger] log.push(e)[t]) is Send implies log.push(e)[t]->Send_0 == d by {
+            if t < log.len() {
+                assert(log.push(e)[t] == log[t]);
+            }
+        }
+    }
+}
+
+/// Record a message sent to `dst`.
+pub proof fn lemma_group_send<P: LocalInv>(log: Seq<Entry<P>>, dst: int, m: P::Msg, c: P::Consts)
+    requires group_ok::<P>(log, c),
+    ensures
+        group_ok::<P>(log.push(Entry::<P>::Send(dst, m)), c),
+        replay::<P>(log.push(Entry::<P>::Send(dst, m))) == replay::<P>(log),
+        seg_state::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_state::<P>(log),
+        seg_sends::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_sends::<P>(log).push(m),
+        seg_trigger::<P>(log.push(Entry::<P>::Send(dst, m))) == seg_trigger::<P>(log),
+        seg_sends_to::<P>(log, dst) ==> seg_sends_to::<P>(log.push(Entry::<P>::Send(dst, m)), dst),
+{
+    let e: Entry<P> = Entry::Send(dst, m);
+    lemma_seg_send::<P>(log, dst, m, c);
+    lemma_routed_push_non_close::<P>(log, e);
+    lemma_last_boundary_push_non_close::<P>(log, e);
+    if seg_sends_to::<P>(log, dst) {
+        assert forall|t: int| last_boundary::<P>(log.push(e)) <= t < log.push(e).len()
+            && (#[trigger] log.push(e)[t]) is Send implies log.push(e)[t]->Send_0 == dst by {
+            if t < log.len() {
+                assert(log.push(e)[t] == log[t]);
+            }
+        }
+    }
+}
+
+/// Close the open segment as one atomic action. The caller owes the action
+/// (between the segment's start and now, with its sends), the label's binding
+/// to the trigger, and the sends' routing: none, or all to one admitted
+/// destination `d`. A group may hold several segments (a step-down before the
+/// message's own action): the next starts from the closed state, with the same
+/// trigger and nothing sent.
+pub proof fn lemma_group_close<P: LocalInv>(log: Seq<Entry<P>>, label: P::Label, d: int, c: P::Consts)
+    requires
+        group_ok::<P>(log, c),
+        P::action_holds(label, seg_state::<P>(log), replay::<P>(log), c, seg_sends::<P>(log)),
+        P::label_compatible(label, seg_trigger::<P>(log)),
+        seg_sends::<P>(log) == Seq::<P::Msg>::empty()
+            || (seg_sends_to::<P>(log, d) && P::dst_ok(label, seg_trigger::<P>(log), d)),
+    ensures
+        group_ok::<P>(log.push(Entry::<P>::Close(label)), c),
+        fully_closed::<P>(log.push(Entry::<P>::Close(label))),
+        replay::<P>(log.push(Entry::<P>::Close(label))) == replay::<P>(log),
+        seg_trigger::<P>(log.push(Entry::<P>::Close(label))) == seg_trigger::<P>(log),
+        seg_state::<P>(log.push(Entry::<P>::Close(label))) == replay::<P>(log),
+        seg_sends::<P>(log.push(Entry::<P>::Close(label))) == Seq::<P::Msg>::empty(),
+        forall|d2: int| seg_sends_to::<P>(log.push(Entry::<P>::Close(label)), d2),
+{
+    if seg_sends::<P>(log) == Seq::<P::Msg>::empty() {
+        lemma_no_send_entries::<P>(log, last_boundary::<P>(log), log.len() as int);
+    }
+    assert(seg_dsts_ok::<P>(log, label));
+    lemma_seg_close::<P>(log, label, c);
+    lemma_routed_push_close::<P>(log, label);
+    let l2 = log.push(Entry::<P>::Close(label));
+    lemma_fully_closed_props::<P>(l2);
+    assert(last_boundary::<P>(l2) == l2.len());
+    assert(l2.take(l2.len() as int) =~= l2);
+}
+
 } // verus!

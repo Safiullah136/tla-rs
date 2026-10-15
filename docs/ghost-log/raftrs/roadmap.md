@@ -1084,7 +1084,7 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    segment the writes it made and the action it claims, replayed from the lookup's own initial state;
    its executable writes need not be atomic records (a segment closes only after its replay is shown
    to be one action). That is a second encoding of the same theory, so the library gained
-   `protocol/ghost_log_segs.rs` (228 lines): `SegProtocol` (state, write, action; `apply`, `step`, `wf`
+   `protocol/ghost_log_segs.rs` (228 lines; on `main` since 2026-10-15, without the kad instance, which stays on `libp2p-kad-fixes`): `SegProtocol` (state, write, action; `apply`, `step`, `wf`
    and the step-keeps-`wf` obligation), `Segment<Q>`, `replay`, `log_wf`, `close`, `behavior`,
    `is_behavior`, `lemma_segment_at`, `theorem_log_refines`, and `flatten` with `lemma_flatten_replay`:
    a segment list flattened to records (a tick, one `Set` per write, the close) replays, from the same
@@ -1116,9 +1116,9 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    forty places, so making it the core's `Entry<P>` would rewrite them; a translation lemma (its
    `log_inv` implies the core's `log_inv_from` of the translated log) would show the instance without
    touching them, at about 150 lines, and is the way to do it if that log is ever reworked. Done
-   2026-10-15 on `libp2p-kad-fixes`: `protocol/Kademlia/ghost_log_bridge.rs` (370 lines, the
+   2026-10-15 on `libp2p-kad-fixes` (`a337832e`): `protocol/Kademlia/ghost_log_bridge.rs` (370 lines, the
    translation, `lemma_translate_log_inv`, `theorem_node_log_behavior`); the segment encoding gained
-   `enabled`/`Valid` the same day (`../libp2p/first-cut.md`).
+   `enabled`/`Valid` the same day.
 
    Net: −390 lines in the port's glue (+257 −647), +1,013 generic lines in the core. Measured with
    `scripts/locality/`: the glue's bookkeeping lemmas are 690 lines against 1,040 (the rest of the
@@ -1153,6 +1153,13 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    - configuration-change folds.
 5. **A batching template.** The decomposition of a multi-entry append into segments becomes a library lemma,
    with the per-entry obligation as its premise (`rule-based-refactoring.md` R4).
+
+6. **The composition theorem, generic (T6).** The skeleton of Raft's composition (the segments of a
+   closed log, the schedule, the fold of segments into distributed states and its invariant, the theorem)
+   stated once over a `ComposeProtocol` (`protocol/ghost_log_compose.rs`): a protocol supplies its
+   distributed state, how one segment extends it, its step relation, its own fold invariant, the
+   environment premise one segment needs, and the lemma that a certified segment is one step. Raft and
+   Kademlia are its instances. Done 2026-10-15 for the library and Raft (below); Kademlia on its branch.
 
 Targets:
 - what remains templated inside raft-rs is the recording call sites and the instantiation, about 400–500
@@ -1219,7 +1226,9 @@ caller, and the remaining width is what the function does.
 4. **L2–L3 together with T2–T3**, module by module, so that each function is touched once (3–4 weeks).
 5. **H3 and H4** (about a week): the `hist` spike and its decision, then the ghost-field check.
 6. **T4–T5**, when a second implementation needs them (1–2 weeks to start).
-7. **Measure** (2–3 days):
+7. **T6**, the composition theorem generic, once a second protocol's composition exists to shape the
+   interface (done 2026-10-15; Kademlia was the second).
+8. **Measure** (2–3 days):
    - rerun `scripts/locality/` and the ghost-field census;
    - replay one controlled change on both the baseline and the refactored proof. Two candidates: the inverse
      of spec simplification 3 (`94b7f2f6` changed 5 port functions), and a new invariant conjunct of the kind
@@ -1282,6 +1291,44 @@ What the numbers say:
 
 Left of A14 (H3 was done the same day, after this measurement): T3–T5 with the second instance, L2–L3 (L3
 stopped at a measured ceiling: `gate_base`/`coupled` would have to split), and the controlled change.
+
+**T6, the composition theorem generic (2026-10-15).** `protocol/ghost_log_compose.rs` (414 lines)
+holds what Raft's and Kademlia's compositions shared: `node_cert_from`, the segment views of a closed
+log and `lemma_seg_facts` (a segment of a certified log is one action, with a compatible label and
+routed sends), the schedule's `count`, the fold `ds_at` with `ds_props` (every node's component is its
+log replayed to the start of the segment it runs next), `causal` as the conjunction of a per-segment
+environment premise over the fold, and `theorem_compose`. A protocol instantiates `ComposeProtocol`:
+its configuration and per-node constants and initial state, its distributed state with the node
+projection, `dinit`, `dstep` (one node runs one segment: the new node state, the packets, the history
+variables), `dnext`, its own part of the fold invariant (`dinv`), the premise one segment needs
+(`admits`), and two lemmas, `lemma_init` and `lemma_step` (a certified segment the environment admits
+is one `dnext`). Raft's module (`Raft/ghost_log_compose.rs`, 1,012 → 944 lines) is the instance: what
+stays is Raft's (the packet sets with the broadcast rule, the history variables, `lemma_seg_action`,
+the routing of a segment's packets inside `lemma_step`), and every name raft-rs and Mako use is kept as
+a wrapper, so neither changed (`compose_bridge.rs` calls one new lemma, `lemma_ds_props_node`, to read
+the fold invariant in Raft's terms). Kademlia's instance follows on `libp2p-kad-fixes`, over the
+translated node log.
+
+**The second implementation (2026-10-15, branch `mako-library`).** Mako's Raft core was moved from the
+spec of `d7e04ed7` to `main` at `6ae41008`, that is, onto the common library: two edits in its coupling
+(the spec's new `outgoing` field is empty, and the joint-configuration quorum rule reduces to the old
+majority rule when it is), `387 verified, 0 errors` as before (`../mako/roadmap.md` §6). What the T
+target asks of a second implementation, measured on its coupling (2,271 ghost lines): the library calls
+are 4% (127 lines), the views 10%, the segment shapes 11%, the action proofs 64%, other 8%. Mako wrote
+no library code of its own even before the move, since it consumed `Raft::ghost_log`'s names, which the
+library kept as forwarders; so what the templates remove in a second implementation is the repeated
+statements, about a seventh of the coupling, and the action proofs stay where they were. The T target
+"how much of its reasoning it no longer writes" has the answer *none*: the reasoning was never
+templated. T3 (moving the port's bookkeeping lemmas) stays open with no second instance that needs them:
+Mako calls eleven library lemmas (the segment and routing pushes of `ghost_log_local`, through the
+forwarders) and none of the port's.
+
+The same day, Mako's proof was made an instance in full (`../mako/roadmap.md` §6): its four ghost-operation
+wrappers became the library's `lemma_group_open/set/send/close` in `ghost_log_local.rs` (the proof-form
+twins of `ghost_log_node`'s exec operations, for a node whose log is written in ghost code: the first T3
+move, and the first library addition a second instance asked for), and its three ghost caches were
+replaced by replay views (H1 for Mako; `g_log_` is its only ghost field, so H holds for both
+implementations). Mako: 2,714 → 2,560 coupling lines, 383 items, 0 errors, negative controls all seven mutants rejected (B17, B5, B3, B16, B4 and the two relaxed variants, each failing on the named obligation; the baseline copy 383/0).
 
 **Effort.** About 7–9 weeks: H adds about a week to the 6–8 weeks of T and L. H1, the T prototype and L1 are
 the decision points.

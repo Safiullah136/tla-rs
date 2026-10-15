@@ -1,25 +1,21 @@
-//! The composition theorem (A4): N per-node ghost-log certificates, run
+//! The composition theorem (A4) at Raft: N per-node ghost-log certificates, run
 //! under any causal schedule, form a behavior of the distributed model
 //! (`refinement_proof/state_machine.rs`), and therefore satisfy the
 //! cluster-level safety invariant.
 //!
-//! Per node, the ghost-log method delivers a certificate about the node's
-//! log only (`node_cert`): every closed segment is one atomic action of the
-//! spec (`log_inv`), every close is justified by its group's trigger
-//! (`wf`), and every send is routed by the action that made it (`routed`).
-//! `theorem_log_refines` already turns one such log into a single-node
-//! behavior. This module interleaves N logs:
-//!
-//!   * a schedule `sched` says which node runs its next segment at each
-//!     step; the distributed state after `k` steps is `ds_at(.., k)`,
-//!     built by folding the segments (`ds_step`), with the history
-//!     variables advanced by the `ghost_step` equations and the network
-//!     extended by the segment's packets (`seg_pkts`);
-//!   * the one environment assumption is causality (`causal`): a segment
-//!     triggered by a received message ran only after that packet was in
-//!     the model's network, i.e. the transport delivered only messages some
-//!     verified node had put on the wire (raft-rs emission rule E1 makes
-//!     every wire message a copy of a logged `Send`).
+//! [A14 T6] The skeleton (segments of a closed log, the schedule, the fold of
+//! the segments into distributed states and its invariant, the theorem) is the
+//! library's (`protocol::ghost_log_compose`); this module is its Raft instance
+//! (`impl ComposeProtocol for RaftP`): the cluster constants and the per-node
+//! certificate (`node_cert`), the packets a segment puts on the network
+//! (`seg_pkts`: the recorded destinations, broadcasts for a Timeout and a
+//! ShareCommit), the history variables of the distributed model (`hist_step`),
+//! the environment premise (a message-triggered segment ran only after its
+//! packet was in the network), and the one lemma that is Raft's reasoning:
+//! a certified segment is one `RaftDistributedNext` (`lemma_seg_action` and
+//! the routing of its packets). The names raft-rs and Mako use (`certs_ok`,
+//! `sched_ok`, `causal`, `ds_at`, `theorem_compose_safety`, ...) are kept, as
+//! wrappers of the library's.
 //!
 //! Under those premises `behavior_of` is an `IsValidRaftBehavior`, and the
 //! distributed safety proof (`lemma_invariant_holds_throughout_behavior`)
@@ -43,6 +39,10 @@ use crate::protocol::Raft::refinement_proof::state_machine::{
 };
 use crate::protocol::Raft::refinement_proof::invariants::RaftSafetyInvariant;
 use crate::protocol::Raft::refinement_proof::induction::lemma_invariant_holds_throughout_behavior;
+use crate::protocol::ghost_log_compose as gc; // [A14 T6] the library's composition skeleton
+use crate::protocol::ghost_log_compose::ComposeProtocol;
+pub use crate::protocol::ghost_log_compose::{count, lemma_count_nonneg, lemma_count_scheduled};
+
 
 verus! {
 
@@ -80,41 +80,35 @@ pub open spec fn certs_ok(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>) -> bool
 }
 
 // ---------------------------------------------------------------
-// Segments of a closed log
+// Segments of a closed log: the library's views, at Raft
 // ---------------------------------------------------------------
 
+/// [A14 T6] The cluster's configuration, for the library.
+pub struct RaftCfg {
+    pub n: int,
+    pub cfg0: Set<int>,
+}
+
+pub open spec fn raft_cfg(n: int, cfg0: Set<int>) -> RaftCfg {
+    RaftCfg { n, cfg0 }
+}
+
 /// The number of closed segments.
-pub open spec fn nsegs(log: Seq<Entry>) -> int {
-    boundaries(log).len() - 1
-}
+pub open spec fn nsegs(log: Seq<Entry>) -> int { gc::nsegs::<RaftP>(log) }
 
-pub open spec fn seg_lo(log: Seq<Entry>, k: int) -> int {
-    boundaries(log)[k]
-}
+pub open spec fn seg_lo(log: Seq<Entry>, k: int) -> int { gc::seg_lo::<RaftP>(log, k) }
 
-pub open spec fn seg_hi(log: Seq<Entry>, k: int) -> int {
-    boundaries(log)[k + 1]
-}
+pub open spec fn seg_hi(log: Seq<Entry>, k: int) -> int { gc::seg_hi::<RaftP>(log, k) }
 
-pub open spec fn seg_label(log: Seq<Entry>, k: int) -> ActionLabel {
-    close_label(log[seg_hi(log, k) - 1])
-}
+pub open spec fn seg_label(log: Seq<Entry>, k: int) -> ActionLabel { gc::seg_label::<RaftP>(log, k) }
 
-pub open spec fn seg_pre(log: Seq<Entry>, k: int) -> LState {
-    replay(log.take(seg_lo(log, k)))
-}
+pub open spec fn seg_pre(log: Seq<Entry>, k: int) -> LState { gc::seg_pre_from::<RaftP>(init_state(), log, k) }
 
-pub open spec fn seg_post(log: Seq<Entry>, k: int) -> LState {
-    replay(log.take(seg_hi(log, k)))
-}
+pub open spec fn seg_post(log: Seq<Entry>, k: int) -> LState { gc::seg_post_from::<RaftP>(init_state(), log, k) }
 
-pub open spec fn seg_sent(log: Seq<Entry>, k: int) -> Seq<LRaftMessage> {
-    sends_between(log, seg_lo(log, k), seg_hi(log, k))
-}
+pub open spec fn seg_sent(log: Seq<Entry>, k: int) -> Seq<LRaftMessage> { gc::seg_sent::<RaftP>(log, k) }
 
-pub open spec fn seg_trig(log: Seq<Entry>, k: int) -> Option<Entry> {
-    group_trigger(log, seg_hi(log, k) - 1)
-}
+pub open spec fn seg_trig(log: Seq<Entry>, k: int) -> Option<Entry> { gc::seg_trig::<RaftP>(log, k) }
 
 /// The actions the distributed model takes without a received packet.
 pub open spec fn spontaneous(label: ActionLabel) -> bool {
@@ -215,24 +209,7 @@ pub open spec fn seg_pkts(i: int, n: int, log: Seq<Entry>, k: int) -> Set<LRaftP
 // Schedules and the folded distributed state
 // ---------------------------------------------------------------
 
-/// How many of the first `k` schedule steps belong to server `i`: the
-/// index of the segment server `i` runs at its next step.
-pub open spec fn count(sched: Seq<int>, i: int, k: int) -> int
-    decreases k,
-{
-    if k <= 0 {
-        0int
-    } else {
-        count(sched, i, k - 1) + (if sched[k - 1] == i { 1int } else { 0int })
-    }
-}
-
-pub proof fn lemma_count_nonneg(sched: Seq<int>, i: int, k: int)
-    ensures count(sched, i, k) >= 0,
-    decreases k,
-{
-    if k > 0 { lemma_count_nonneg(sched, i, k - 1); }
-}
+// `count`, `lemma_count_nonneg` and `lemma_count_scheduled` are the library's (re-exported above).
 
 /// [A13] A segment triggered by a read answer's receipt is a receive: no spontaneous
 /// label closes such a group (W2 of `wf`, through `label_compatible`).
@@ -253,28 +230,13 @@ pub proof fn lemma_read_answer_not_spontaneous(log: Seq<Entry>, k0: int)
     }
 }
 
-/// [A13] A segment a server has run by step `k` ran at some earlier step.
-pub proof fn lemma_count_scheduled(sched: Seq<int>, i: int, k: int, k0: int)
-    requires 0 <= k <= sched.len(), 0 <= k0 < count(sched, i, k),
-    ensures exists|k1: int| 0 <= k1 < k && #[trigger] sched[k1] == i && count(sched, i, k1) == k0,
-    decreases k,
-{
-    if k > 0 {
-        if sched[k - 1] == i && count(sched, i, k - 1) == k0 {
-            assert(0 <= k - 1 < k && sched[k - 1] == i && count(sched, i, k - 1) == k0);
-        } else {
-            lemma_count_scheduled(sched, i, k - 1, k0);
-        }
-    }
-}
-
 /// Every step names a server that still has a segment to run.
 pub open spec fn sched_ok(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>) -> bool {
-    forall|k: int| 0 <= k < sched.len() ==>
-        0 <= #[trigger] sched[k] < n && count(sched, sched[k], k) < nsegs(logs[sched[k]])
+    gc::sched_ok::<RaftP>(raft_cfg(n, cfg0), logs, sched)
 }
 
-pub open spec fn ds_init(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>) -> RaftDistributedState {
+/// The distributed model's initial state for an `n`-server cluster.
+pub open spec fn ds_init_c(n: int, cfg0: Set<int>) -> RaftDistributedState {
     RaftDistributedState {
         server_states: Seq::new(n as nat, |i: int| init_state()),
         server_constants: Seq::new(n as nat, |i: int| cluster_c(n, cfg0, i)),
@@ -300,6 +262,9 @@ pub open spec fn ds_init(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>) -> RaftD
         read_blocker: Map::<(int, int), int>::empty(),
         ready_reads: Set::<LReadyRead>::empty(),
     }
+}
+pub open spec fn ds_init(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>) -> RaftDistributedState {
+    ds_init_c(n, cfg0)
 }
 
 /// The history variables after one step (the `ghost_step` equations,
@@ -387,11 +352,10 @@ pub open spec fn hist_step(
     }
 }
 
-/// Server `i` runs segment `k` of its log.
-pub open spec fn ds_step(
-    ds: RaftDistributedState, logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, i: int, k: int,
+/// Server `i` runs segment `k` of its log `log`.
+pub open spec fn ds_step_log(
+    ds: RaftDistributedState, n: int, cfg0: Set<int>, i: int, log: Seq<Entry>, k: int,
 ) -> RaftDistributedState {
-    let log = logs[i];
     let h = hist_step(ds, i, seg_pre(log, k), seg_post(log, k), cluster_c(n, cfg0, i), seg_sent(log, k));
     RaftDistributedState {
         server_states: ds.server_states.update(i, seg_post(log, k)),
@@ -400,33 +364,32 @@ pub open spec fn ds_step(
     }
 }
 
+/// Server `i` runs segment `k` of its log.
+pub open spec fn ds_step(
+    ds: RaftDistributedState, logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, i: int, k: int,
+) -> RaftDistributedState {
+    ds_step_log(ds, n, cfg0, i, logs[i], k)
+}
+
 /// The distributed state after the first `k` schedule steps.
-pub open spec fn ds_at(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int) -> RaftDistributedState
-    decreases k,
-{
-    if k <= 0 {
-        ds_init(logs, n, cfg0)
-    } else {
-        ds_step(ds_at(logs, n, cfg0, sched, k - 1), logs, n, cfg0, sched[k - 1], count(sched, sched[k - 1], k - 1))
-    }
+pub open spec fn ds_at(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int) -> RaftDistributedState {
+    gc::ds_at::<RaftP>(raft_cfg(n, cfg0), logs, sched, k)
 }
 
 pub open spec fn behavior_of(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>) -> RaftBehavior {
-    Seq::new((sched.len() + 1) as nat, |k: int| ds_at(logs, n, cfg0, sched, k))
+    gc::behavior_of::<RaftP>(raft_cfg(n, cfg0), logs, sched)
 }
 
 /// The environment assumption: a message-triggered segment ran only after
 /// its packet was in the network (the transport delivers only what some
-/// node sent, to the node it was addressed to).
+/// node sent, to the node it was addressed to). `RaftP::admits` is the
+/// condition at one step; this is the library's `causal` over the fold.
 pub open spec fn causal(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>) -> bool {
-    forall|k: int| 0 <= k < sched.len() ==>
-        (#[trigger] seg_recv(logs[sched[k]], count(sched, sched[k], k))) is Some ==>
-            ds_at(logs, n, cfg0, sched, k).network.contains(
-                seg_pkt(logs[sched[k]], count(sched, sched[k], k), sched[k]))
+    gc::causal::<RaftP>(raft_cfg(n, cfg0), logs, sched)
 }
 
 // ---------------------------------------------------------------
-// Segment structure
+// Segment structure: the library's lemmas, at Raft
 // ---------------------------------------------------------------
 
 /// Consecutive boundaries delimit a closed segment.
@@ -435,67 +398,8 @@ pub proof fn lemma_boundaries_adjacent(log: Seq<Entry>, k: int)
     ensures
         adjacent_boundaries(log, seg_lo(log, k), seg_hi(log, k)),
         seg_lo(log, k) < seg_hi(log, k),
-    decreases log.len(),
 {
-    lemma_boundaries_basic(log);
-    let b = boundaries(log);
-    if log.len() == 0 {
-        assert(b =~= seq![0int]);
-        assert(false);
-    } else {
-        let dl = log.drop_last();
-        lemma_boundaries_basic(dl);
-        let bd = boundaries(dl);
-        if !is_close(log.last()) {
-            assert(b == bd);
-            lemma_boundaries_adjacent(dl, k);
-            let lo = bd[k];
-            let hi = bd[k + 1];
-            assert(hi <= dl.len());
-            assert(adjacent_boundaries(log, lo, hi)) by {
-                assert(log =~= dl.push(log.last()));
-                crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(dl, log.last(), lo);
-                assert(log[hi - 1] == dl[hi - 1]);
-                assert forall|t: int| lo <= t < hi - 1 implies !is_close(#[trigger] log[t]) by {
-                    assert(log[t] == dl[t]);
-                }
-            }
-        } else {
-            assert(b == bd.push(log.len() as int));
-            if k + 1 < bd.len() {
-                lemma_boundaries_adjacent(dl, k);
-                let lo = bd[k];
-                let hi = bd[k + 1];
-                assert(b[k] == lo && b[k + 1] == hi);
-                assert(hi <= dl.len());
-                assert(adjacent_boundaries(log, lo, hi)) by {
-                    assert(log =~= dl.push(log.last()));
-                    crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(dl, log.last(), lo);
-                    assert(log[hi - 1] == dl[hi - 1]);
-                    assert forall|t: int| lo <= t < hi - 1 implies !is_close(#[trigger] log[t]) by {
-                        assert(log[t] == dl[t]);
-                    }
-                }
-            } else {
-                assert(k + 1 == bd.len());
-                let lo = bd[k];
-                // [A14 H2] the last Close's position, at or before the closed prefix's end
-                let hi = log.len() as int;
-                assert(b[k] == lo && b[k + 1] == hi);
-                assert(log =~= dl.push(log.last()));
-                assert(is_boundary(dl, lo)) by {
-                    if lo == dl.len() as int { lemma_last_boundary_is_boundary(dl); assert(lo == last_boundary(dl)); }
-                    else { assert(is_close(dl[lo - 1]) || lo == 0) by { lemma_boundaries_closes(dl); } }
-                }
-                crate::protocol::ghost_log_core::lemma_is_boundary_push::<RaftP>(dl, log.last(), lo);
-                assert(adjacent_boundaries(log, lo, hi)) by {
-                    assert forall|t: int| lo <= t < hi - 1 implies !is_close(#[trigger] log[t]) by {
-                        assert(log[t] == dl[t]);
-                    }
-                }
-            }
-        }
-    }
+    gc::lemma_boundaries_adjacent::<RaftP>(log, k);
 }
 
 /// A segment of a certified log is one atomic action with a compatible
@@ -511,15 +415,8 @@ pub proof fn lemma_seg_facts(log: Seq<Entry>, n: int, cfg0: Set<int>, i: int, k:
         forall|t: int| seg_lo(log, k) <= t < seg_hi(log, k) - 1 && (#[trigger] log[t]) is Send ==>
             dst_ok(seg_label(log, k), seg_trig(log, k), log[t]->Send_0),
 {
-    reveal(crate::protocol::ghost_log_core::refines_from); // [A14 T1] `refines` is the wrapper at `P::init()`
-    lemma_boundaries_basic(log);
-    lemma_boundaries_adjacent(log, k);
-    let lo = seg_lo(log, k);
-    let hi = seg_hi(log, k);
-    assert(log.take(last_boundary(log)) =~= log);
-    assert(refines(log, cluster_c(n, cfg0, i)));
-    assert(segment_refines(log, lo, hi, cluster_c(n, cfg0, i)));
-    assert(segment_routed(log, lo, hi));
+    assert(gc::node_cert_from::<RaftP>(init_state(), log, cluster_c(n, cfg0, i)));
+    gc::lemma_seg_facts::<RaftP>(init_state(), log, cluster_c(n, cfg0, i), k);
 }
 
 // ---------------------------------------------------------------
@@ -710,19 +607,22 @@ pub proof fn lemma_seg_action(
     }
 }
 
-/// The distributed states the fold produces, and what holds of them.
-pub open spec fn ds_props(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int, ds: RaftDistributedState) -> bool {
+/// [A14 T6] Raft's part of the fold invariant: the cluster's shape and the
+/// network's index bounds (the node projection is the library's).
+pub open spec fn ds_inv(n: int, cfg0: Set<int>, ds: RaftDistributedState) -> bool {
     &&& ds.num_servers == n
     &&& ds.server_states.len() == n
     &&& ds.server_constants == Seq::new(n as nat, |i: int| cluster_c(n, cfg0, i))
-    &&& forall|i: int| 0 <= i < n ==> #[trigger] count(sched, i, k) <= nsegs(logs[i])
-    &&& forall|i: int| 0 <= i < n ==>
-            #[trigger] ds.server_states[i] == replay(logs[i].take(seg_lo(logs[i], count(sched, i, k))))
     &&& forall|pkt: LRaftPacket| #[trigger] ds.network.contains(pkt) ==> 0 <= pkt.src < n && 0 <= pkt.dst < n
 }
 
-pub proof fn lemma_ds_props_wf(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int, ds: RaftDistributedState)
-    requires 0 < n <= u64::MAX as int, cfg0_ok(n, cfg0), ds_props(logs, n, cfg0, sched, k, ds),
+/// The distributed states the fold produces, and what holds of them.
+pub open spec fn ds_props(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int, ds: RaftDistributedState) -> bool {
+    gc::ds_props::<RaftP>(raft_cfg(n, cfg0), logs, sched, k, ds)
+}
+
+pub proof fn lemma_inv_wf(n: int, cfg0: Set<int>, ds: RaftDistributedState)
+    requires 0 < n <= u64::MAX as int, cfg0_ok(n, cfg0), ds_inv(n, cfg0, ds),
     ensures WellFormedRaftDistributed(ds),
 {
     assert(ds.server_constants[0] == cluster_c(n, cfg0, 0));
@@ -737,6 +637,35 @@ pub proof fn lemma_ds_props_wf(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sc
     }
 }
 
+/// What the fold keeps of server `i`, in Raft's terms: its state is its log replayed to the
+/// start of the segment it runs next.
+pub proof fn lemma_ds_props_node(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int, ds: RaftDistributedState, i: int)
+    requires ds_props(logs, n, cfg0, sched, k, ds), 0 <= i < n,
+    ensures
+        count(sched, i, k) <= nsegs(logs[i]),
+        ds.server_states[i] == replay(logs[i].take(seg_lo(logs[i], count(sched, i, k)))),
+{
+    assert(RaftP::node_of(ds, i) == ds.server_states[i]);
+}
+
+pub proof fn lemma_ds_props_wf(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int, ds: RaftDistributedState)
+    requires 0 < n <= u64::MAX as int, cfg0_ok(n, cfg0), ds_props(logs, n, cfg0, sched, k, ds),
+    ensures WellFormedRaftDistributed(ds),
+{
+    lemma_inv_wf(n, cfg0, ds);
+}
+
+/// Raft's `certs_ok` is the library's.
+pub proof fn lemma_certs_ok(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>)
+    requires certs_ok(logs, n, cfg0),
+    ensures gc::certs_ok::<RaftP>(raft_cfg(n, cfg0), logs),
+{
+    assert forall|i: int| 0 <= i < n implies
+        gc::node_cert_from::<RaftP>(init_state(), #[trigger] logs[i], cluster_c(n, cfg0, i)) by {
+        assert(node_cert(logs[i], n, cfg0, i));
+    }
+}
+
 pub proof fn lemma_ds_init_ok(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>)
     requires certs_ok(logs, n, cfg0),
     ensures
@@ -744,24 +673,182 @@ pub proof fn lemma_ds_init_ok(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sch
         ds_props(logs, n, cfg0, sched, 0, ds_init(logs, n, cfg0)),
 {
     let ds = ds_init(logs, n, cfg0);
-    assert forall|i: int| 0 <= i < n implies #[trigger] count(sched, i, 0) <= nsegs(logs[i]) by {
-        lemma_boundaries_basic(logs[i]);
-    }
-    assert forall|i: int| 0 <= i < n implies
-        #[trigger] ds.server_states[i] == replay(logs[i].take(seg_lo(logs[i], count(sched, i, 0)))) by {
-        lemma_boundaries_basic(logs[i]);
-        assert(logs[i].take(0) =~= Seq::<Entry>::empty());
-    }
-    assert(ds_props(logs, n, cfg0, sched, 0, ds));
-    lemma_ds_props_wf(logs, n, cfg0, sched, 0, ds);
+    lemma_certs_ok(logs, n, cfg0);
+    gc::lemma_ds_init_props::<RaftP>(raft_cfg(n, cfg0), logs, sched);
+    lemma_inv_wf(n, cfg0, ds);
     assert forall|i: int| #![trigger ds.server_states[i]] #![trigger ds.server_constants[i]] 0 <= i < n implies
         LInit(ds.server_states[i], ds.server_constants[i]) by {
         lemma_init_state_satisfies_linit(cluster_c(n, cfg0, i));
     }
 }
 
+// ---------------------------------------------------------------
+// [A14 T6] Raft as an instance of the library's composition
+// ---------------------------------------------------------------
+
+impl ComposeProtocol for RaftP {
+    type Cfg = RaftCfg;
+    type DState = RaftDistributedState;
+
+    open spec fn n(cfg: RaftCfg) -> int { cfg.n }
+    open spec fn cfg_ok(cfg: RaftCfg) -> bool { 0 < cfg.n <= u64::MAX as int && cfg0_ok(cfg.n, cfg.cfg0) }
+    open spec fn consts(cfg: RaftCfg, i: int) -> LConstants { cluster_c(cfg.n, cfg.cfg0, i) }
+    open spec fn init_of(cfg: RaftCfg, i: int) -> LState { init_state() }
+    open spec fn node_of(ds: RaftDistributedState, i: int) -> LState { ds.server_states[i] }
+    open spec fn dinit(cfg: RaftCfg) -> RaftDistributedState { ds_init_c(cfg.n, cfg.cfg0) }
+    open spec fn dstep(cfg: RaftCfg, ds: RaftDistributedState, i: int, log: Seq<Entry>, k: int) -> RaftDistributedState {
+        ds_step_log(ds, cfg.n, cfg.cfg0, i, log, k)
+    }
+    open spec fn dnext(cfg: RaftCfg, ds: RaftDistributedState, ds_: RaftDistributedState) -> bool { RaftDistributedNext(ds, ds_) }
+    open spec fn dinv(cfg: RaftCfg, ds: RaftDistributedState) -> bool { ds_inv(cfg.n, cfg.cfg0, ds) }
+    /// A message-triggered segment's packet is in the network.
+    open spec fn admits(cfg: RaftCfg, ds: RaftDistributedState, i: int, log: Seq<Entry>, k: int) -> bool {
+        seg_recv(log, k) is Some ==> ds.network.contains(seg_pkt(log, k, i))
+    }
+
+    proof fn lemma_init(cfg: RaftCfg) {
+        let ds = ds_init_c(cfg.n, cfg.cfg0);
+        assert forall|i: int| 0 <= i < cfg.n implies #[trigger] ds.server_states[i] == init_state() by {}
+    }
+
+    /// One segment is one `RaftDistributedNext`: the segment's action
+    /// (`lemma_seg_action`), its packets' routing, the history variables.
+    proof fn lemma_step(cfg: RaftCfg, ds: RaftDistributedState, i: int, log: Seq<Entry>, seg: int) {
+        let n = cfg.n;
+        let cfg0 = cfg.cfg0;
+        let c = cluster_c(n, cfg0, i);
+        let ds_ = ds_step_log(ds, n, cfg0, i, log, seg);
+        let s = seg_pre(log, seg);
+        let s_ = seg_post(log, seg);
+        let sent = seg_sent(log, seg);
+        let rf = seg_recv(log, seg);
+        let target = seg_target(log, seg);
+        assert(node_cert(log, n, cfg0, i));
+        lemma_seg_facts(log, n, cfg0, i, seg);
+        lemma_boundaries_basic(log);
+        assert(ds.server_states[i] == s);
+        assert(ds_.server_states[i] == s_);
+        assert forall|j: int| 0 <= j < n && j != i implies #[trigger] ds_.server_states[j] == ds.server_states[j] by {}
+        // -- the new packets --
+        if rf is Some {
+            assert(ds.network.contains(seg_pkt(log, seg, i)));
+        }
+        assert forall|pkt: LRaftPacket| #![trigger ds_.network.contains(pkt)] #![trigger ds.network.contains(pkt)]
+            ds_.network.contains(pkt) && !ds.network.contains(pkt) implies {
+                &&& pkt.src == i
+                &&& 0 <= pkt.dst < n
+                &&& (exists|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x])
+                &&& pkt_routed_msg(rf, target, pkt)
+            } by {
+            assert(seg_pkts(i, n, log, seg).contains(pkt));
+            let label = seg_label(log, seg);
+            if label is Timeout || label is ShareCommit {
+                lemma_bcast_pkts_contains(i, n, sent, pkt);
+            } else {
+                lemma_dir_pkts_contains(i, log, seg_lo(log, seg), seg_hi(log, seg), pkt);
+                let t = choose|t: int| seg_lo(log, seg) <= t < seg_hi(log, seg) && (#[trigger] log[t]) is Send && log[t]->Send_1 == pkt.msg
+                    && pkt.dst == pkt_dst(log[t]->Send_0, pkt.msg);
+                let d = log[t]->Send_0;
+                assert(log[t] == Entry::Send(d, pkt.msg));
+                assert(t < seg_hi(log, seg) - 1);
+                lemma_send_in_sends_between(log, seg_lo(log, seg), seg_hi(log, seg), t, d, pkt.msg);
+                assert(dst_ok(label, seg_trig(log, seg), d));
+                match label {
+                    ActionLabel::SendAppendEntries { follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx } => {
+                        assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent));
+                        vstd::set_lib::lemma_int_range(0, n);
+                        assert(c.servers.contains(follower));
+                        assert(!(pkt.msg is ReadIndexResp));
+                        assert(pkt.dst == follower);
+                    },
+                    // [A10] a snapshot goes to its follower, like an append
+                    ActionLabel::SendSnapshot { follower, snap_index } => {
+                        assert(LSendSnapshot(s, s_, c, follower, snap_index, sent));
+                        vstd::set_lib::lemma_int_range(0, n);
+                        assert(c.servers.contains(follower));
+                        assert(!(pkt.msg is ReadIndexResp));
+                        assert(pkt.dst == follower);
+                    },
+                    ActionLabel::ClientRequest { .. } | ActionLabel::AdvanceCommitIndex { .. }
+                    | ActionLabel::BecomeLeader | ActionLabel::StepAside => {
+                        // no sends
+                        assert(sent == Seq::<LRaftMessage>::empty());
+                        assert(false);
+                    },
+                    // [A8] a read's answers are ReadIndexResp packets, routed freely;
+                    // a request and an echo count send nothing
+                    ActionLabel::ReadAnswer { ctx } => {
+                        assert(LReadAnswer(s, s_, c, ctx, sent));
+                        assert(rf is None);
+                        assert(target is None);
+                        assert(pkt_routed(rf, target, pkt.dst));
+                        let x = choose|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x];
+                        lemma_read_answer_origin(s, s_, c, ctx, sent, x);
+                        vstd::set_lib::lemma_int_range(0, n);
+                        assert(c.servers.contains(pkt.msg->ReadIndexResp_origin));
+                    },
+                    ActionLabel::ReadRequest { ctx, has_origin, origin } => {
+                        assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
+                        assert(sent == Seq::<LRaftMessage>::empty());
+                        assert(false);
+                    },
+                    ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
+                        assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
+                        assert(sent == Seq::<LRaftMessage>::empty());
+                        assert(false);
+                    },
+                    ActionLabel::TakeReadAnswer => {
+                        assert(LTakeReadAnswer(s, s_, c, sent));
+                        assert(sent == Seq::<LRaftMessage>::empty());
+                        assert(false);
+                    },
+                    _ => {
+                        let src = rf->0;
+                        assert(seg_trig(log, seg) == Option::Some(Entry::Recv(src, seg_pkt(log, seg, i).msg)));
+                        // the message-triggered labels answer with vote / append / echo messages
+                        assert(!(pkt.msg is ReadIndexResp));
+                        assert(pkt.dst == src);
+                        assert(ds.network.contains(seg_pkt(log, seg, i)));
+                        assert(seg_pkt(log, seg, i).src == src);
+                    },
+                }
+            }
+            assert(pkt.src == i);
+            assert(0 <= pkt.dst < n);
+            assert(exists|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x]);
+            assert(pkt_routed_msg(rf, target, pkt));
+        }
+        assert forall|pkt: LRaftPacket| #[trigger] ds_.network.contains(pkt) implies 0 <= pkt.src < n && 0 <= pkt.dst < n by {
+            if !ds.network.contains(pkt) {
+                assert(0 <= pkt.src < n);
+            }
+        }
+        assert(ds_inv(n, cfg0, ds_));
+        // -- the distributed step --
+        lemma_inv_wf(n, cfg0, ds);
+        lemma_inv_wf(n, cfg0, ds_);
+        lemma_seg_action(ds, log, n, cfg0, i, seg);
+        assert(ds.server_states[i] == s);
+        assert(ds.server_constants[i] == c);
+        assert(ds_.server_states[i] == s_);
+        assert(RaftActionProducesT(ds, i, s, s_, c, sent, rf, target));
+        assert(ghost_step(ds, ds_, i, s, s_, c, sent));
+        assert(forall|pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt));
+        assert(RaftServerStepWithNetwork(ds, ds_, i));
+        assert forall|j: int| #![trigger ds_.server_states[j]]
+            0 <= j < n && j != i implies ds_.server_states[j] == ds.server_states[j] by {}
+        assert(exists|sid: int| #![trigger ds.server_states[sid]] {
+            &&& 0 <= sid < n
+            &&& (forall|j: int| #![trigger ds_.server_states[j]] 0 <= j < n && j != sid ==> ds_.server_states[j] == ds.server_states[j])
+            &&& RaftServerStepWithNetwork(ds, ds_, sid)
+        }) by {
+            assert(ds.server_states[i] == s);
+        }
+    }
+}
+
 /// One schedule step is one `RaftDistributedNext`, and keeps the fold's
-/// invariants.
+/// invariants (the library's lemma, at Raft).
 pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int)
     requires
         certs_ok(logs, n, cfg0), sched_ok(logs, n, cfg0, sched), causal(logs, n, cfg0, sched),
@@ -771,157 +858,8 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
         RaftDistributedNext(ds_at(logs, n, cfg0, sched, k), ds_at(logs, n, cfg0, sched, k + 1)),
         ds_props(logs, n, cfg0, sched, k + 1, ds_at(logs, n, cfg0, sched, k + 1)),
 {
-    let ds = ds_at(logs, n, cfg0, sched, k);
-    let i = sched[k];
-    assert(0 <= sched[k] < n && count(sched, sched[k], k) < nsegs(logs[sched[k]]));
-    let seg = count(sched, i, k);
-    lemma_count_nonneg(sched, i, k);
-    let log = logs[i];
-    let c = cluster_c(n, cfg0, i);
-    let ds_ = ds_at(logs, n, cfg0, sched, k + 1);
-    assert(ds_ == ds_step(ds, logs, n, cfg0, i, seg));
-    let s = seg_pre(log, seg);
-    let s_ = seg_post(log, seg);
-    let sent = seg_sent(log, seg);
-    let rf = seg_recv(log, seg);
-    let target = seg_target(log, seg);
-    lemma_seg_facts(log, n, cfg0, i, seg);
-    lemma_boundaries_basic(log);
-
-    // -- the fold's invariants after the step --
-    assert forall|j: int| 0 <= j < n implies #[trigger] count(sched, j, k + 1) <= nsegs(logs[j]) by {
-        if j == i {
-            assert(count(sched, i, k + 1) == seg + 1);
-        } else {
-            assert(count(sched, j, k + 1) == count(sched, j, k));
-        }
-    }
-    assert forall|j: int| 0 <= j < n implies
-        #[trigger] ds_.server_states[j] == replay(logs[j].take(seg_lo(logs[j], count(sched, j, k + 1)))) by {
-        if j == i {
-            assert(count(sched, i, k + 1) == seg + 1);
-            assert(ds_.server_states[i] == s_);
-        } else {
-            assert(count(sched, j, k + 1) == count(sched, j, k));
-            assert(ds_.server_states[j] == ds.server_states[j]);
-        }
-    }
-    // -- the new packets --
-    if rf is Some {
-        assert(ds.network.contains(seg_pkt(log, seg, i)));
-    }
-    assert forall|pkt: LRaftPacket| #![trigger ds_.network.contains(pkt)] #![trigger ds.network.contains(pkt)]
-        ds_.network.contains(pkt) && !ds.network.contains(pkt) implies {
-            &&& pkt.src == i
-            &&& 0 <= pkt.dst < n
-            &&& (exists|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x])
-            &&& pkt_routed_msg(rf, target, pkt)
-        } by {
-        assert(seg_pkts(i, n, log, seg).contains(pkt));
-        let label = seg_label(log, seg);
-        if label is Timeout || label is ShareCommit {
-            lemma_bcast_pkts_contains(i, n, sent, pkt);
-        } else {
-            lemma_dir_pkts_contains(i, log, seg_lo(log, seg), seg_hi(log, seg), pkt);
-            let t = choose|t: int| seg_lo(log, seg) <= t < seg_hi(log, seg) && (#[trigger] log[t]) is Send && log[t]->Send_1 == pkt.msg
-                && pkt.dst == pkt_dst(log[t]->Send_0, pkt.msg);
-            let d = log[t]->Send_0;
-            assert(log[t] == Entry::Send(d, pkt.msg));
-            assert(t < seg_hi(log, seg) - 1);
-            lemma_send_in_sends_between(log, seg_lo(log, seg), seg_hi(log, seg), t, d, pkt.msg);
-            assert(dst_ok(label, seg_trig(log, seg), d));
-            match label {
-                ActionLabel::SendAppendEntries { follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx } => {
-                    assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent));
-                    vstd::set_lib::lemma_int_range(0, n);
-                    assert(c.servers.contains(follower));
-                    assert(!(pkt.msg is ReadIndexResp));
-                    assert(pkt.dst == follower);
-                },
-                // [A10] a snapshot goes to its follower, like an append
-                ActionLabel::SendSnapshot { follower, snap_index } => {
-                    assert(LSendSnapshot(s, s_, c, follower, snap_index, sent));
-                    vstd::set_lib::lemma_int_range(0, n);
-                    assert(c.servers.contains(follower));
-                    assert(!(pkt.msg is ReadIndexResp));
-                    assert(pkt.dst == follower);
-                },
-                ActionLabel::ClientRequest { .. } | ActionLabel::AdvanceCommitIndex { .. }
-                | ActionLabel::BecomeLeader | ActionLabel::StepAside => {
-                    // no sends
-                    assert(sent == Seq::<LRaftMessage>::empty());
-                    assert(false);
-                },
-                // [A8] a read's answers are ReadIndexResp packets, routed freely;
-                // a request and an echo count send nothing
-                ActionLabel::ReadAnswer { ctx } => {
-                    assert(LReadAnswer(s, s_, c, ctx, sent));
-                    assert(rf is None);
-                    assert(target is None);
-                    assert(pkt_routed(rf, target, pkt.dst));
-                    let x = choose|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x];
-                    lemma_read_answer_origin(s, s_, c, ctx, sent, x);
-                    vstd::set_lib::lemma_int_range(0, n);
-                    assert(c.servers.contains(pkt.msg->ReadIndexResp_origin));
-                },
-                ActionLabel::ReadRequest { ctx, has_origin, origin } => {
-                    assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
-                    assert(sent == Seq::<LRaftMessage>::empty());
-                    assert(false);
-                },
-                ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
-                    assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
-                    assert(sent == Seq::<LRaftMessage>::empty());
-                    assert(false);
-                },
-                ActionLabel::TakeReadAnswer => {
-                    assert(LTakeReadAnswer(s, s_, c, sent));
-                    assert(sent == Seq::<LRaftMessage>::empty());
-                    assert(false);
-                },
-                _ => {
-                    let src = rf->0;
-                    assert(seg_trig(log, seg) == Option::Some(Entry::Recv(src, seg_pkt(log, seg, i).msg)));
-                    // the message-triggered labels answer with vote / append / echo messages
-                    assert(!(pkt.msg is ReadIndexResp));
-                    assert(pkt.dst == src);
-                    assert(ds.network.contains(seg_pkt(log, seg, i)));
-                    assert(seg_pkt(log, seg, i).src == src);
-                },
-            }
-        }
-        assert(pkt.src == i);
-        assert(0 <= pkt.dst < n);
-        assert(exists|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x]);
-        assert(pkt_routed_msg(rf, target, pkt));
-    }
-    assert forall|pkt: LRaftPacket| #[trigger] ds_.network.contains(pkt) implies 0 <= pkt.src < n && 0 <= pkt.dst < n by {
-        if !ds.network.contains(pkt) {
-            assert(0 <= pkt.src < n);
-        }
-    }
-    assert(ds_props(logs, n, cfg0, sched, k + 1, ds_));
-
-    // -- the distributed step --
-    lemma_ds_props_wf(logs, n, cfg0, sched, k, ds);
-    lemma_ds_props_wf(logs, n, cfg0, sched, k + 1, ds_);
-    lemma_seg_action(ds, log, n, cfg0, i, seg);
-    assert(ds.server_states[i] == s);
-    assert(ds.server_constants[i] == c);
-    assert(ds_.server_states[i] == s_);
-    assert(RaftActionProducesT(ds, i, s, s_, c, sent, rf, target));
-    assert(ghost_step(ds, ds_, i, s, s_, c, sent));
-    assert(forall|pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt));
-    assert(RaftServerStepWithNetwork(ds, ds_, i));
-    assert forall|j: int| #![trigger ds_.server_states[j]]
-        0 <= j < n && j != i implies ds_.server_states[j] == ds.server_states[j] by {}
-    assert(exists|sid: int| #![trigger ds.server_states[sid]] {
-        &&& 0 <= sid < n
-        &&& (forall|j: int| #![trigger ds_.server_states[j]] 0 <= j < n && j != sid ==> ds_.server_states[j] == ds.server_states[j])
-        &&& RaftServerStepWithNetwork(ds, ds_, sid)
-    }) by {
-        assert(ds.server_states[i] == s);
-    }
+    lemma_certs_ok(logs, n, cfg0);
+    gc::lemma_ds_step_next::<RaftP>(raft_cfg(n, cfg0), logs, sched, k);
 }
 
 // ---------------------------------------------------------------
@@ -935,14 +873,9 @@ pub proof fn lemma_ds_at_props(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sc
     ensures
         ds_props(logs, n, cfg0, sched, k, ds_at(logs, n, cfg0, sched, k)),
         k > 0 ==> RaftDistributedNext(ds_at(logs, n, cfg0, sched, k - 1), ds_at(logs, n, cfg0, sched, k)),
-    decreases k,
 {
-    if k == 0 {
-        lemma_ds_init_ok(logs, n, cfg0, sched);
-    } else {
-        lemma_ds_at_props(logs, n, cfg0, sched, k - 1);
-        lemma_ds_step_next(logs, n, cfg0, sched, k - 1);
-    }
+    lemma_certs_ok(logs, n, cfg0);
+    gc::lemma_ds_at_props::<RaftP>(raft_cfg(n, cfg0), logs, sched, k);
 }
 
 /// [A13] What a step adds to the ready reads: the segment's `ready_of`.
@@ -970,10 +903,9 @@ pub proof fn lemma_ready_reads_monotone(logs: Seq<Seq<Entry>>, n: int, cfg0: Set
         assert(d.ready_reads.subset_of(ds_at(logs, n, cfg0, sched, k2).ready_reads));
     }
 }
-
 /// THE COMPOSITION THEOREM: N certified ghost logs, interleaved by any
 /// schedule under which every received message had been sent, form a
-/// behavior of the distributed Raft model.
+/// behavior of the distributed Raft model (the library's theorem, at Raft).
 pub proof fn theorem_compose(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>)
     requires
         certs_ok(logs, n, cfg0),
@@ -983,12 +915,12 @@ pub proof fn theorem_compose(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sche
         IsValidRaftBehavior(behavior_of(logs, n, cfg0, sched)),
 {
     let b = behavior_of(logs, n, cfg0, sched);
+    lemma_certs_ok(logs, n, cfg0);
     lemma_ds_init_ok(logs, n, cfg0, sched);
+    gc::theorem_compose::<RaftP>(raft_cfg(n, cfg0), logs, sched);
     assert(b[0] == ds_init(logs, n, cfg0));
     assert forall|k: int| #![trigger b[k]] 0 <= k < b.len() - 1 implies RaftDistributedNext(b[k], b[k + 1]) by {
-        lemma_ds_at_props(logs, n, cfg0, sched, k + 1);
-        assert(b[k] == ds_at(logs, n, cfg0, sched, k));
-        assert(b[k + 1] == ds_at(logs, n, cfg0, sched, k + 1));
+        assert(gc::behavior_of::<RaftP>(raft_cfg(n, cfg0), logs, sched)[k] == b[k]);
     }
 }
 
