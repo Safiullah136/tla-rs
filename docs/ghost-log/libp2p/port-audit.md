@@ -37,6 +37,7 @@ the subset restrictions bite.
 |---|---|---|---|---|---|
 | logging | T1 | the `tracing` macros stay in the source; the shim macros expand to nothing, `enabled!` to `false` | 37 macro paths | 0 lines changed (shim) | zero cost: tracing is compiled out unless a subscriber is installed |
 | combinators | T3 | iterator chains → explicit loops; closures inlined | 213 chain hits / 118 closures | 0 | equivalent |
+| proof bindings | T3-bind | [K3-10, 2026-10-16] an application event's result, statistics and step bound to locals before the event is built, so that a proof can name the event (`query_finished`, `query_timeout`) | — | 4 sites | identical code |
 | edition | T3-edition | a `let` chain (edition 2024; the crate compiles as 2021) → a nested `if` with the same evaluation order; none of the seven has an `else` | 7 sites | 7 sites (§4.2) | identical code after desugaring |
 | generics / traits | T4 | the swarm traits stay generic; `Box<dyn ..>` in the handler | 44 generic sites, 2 `dyn` | 0 | — |
 | unsafe removal | T5 | — | 0 | 0 | — |

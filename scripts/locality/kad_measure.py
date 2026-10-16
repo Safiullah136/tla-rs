@@ -15,7 +15,7 @@ ROOT='src/ports/kad/'
 fns=[f for f in json.load(open(S+'/kad-funcs.json')) if (f['module'] or '').startswith('lib::ports::kad')]
 name=lambda f: f['path'].split('::')[-1]
 fname=lambda f: f['file'].split('src/ports/kad/')[-1]
-COUPLING=['view.rs','reply.rs','table_log.rs','query_log.rs']
+COUPLING=['view.rs','reply.rs','table_log.rs','query_log.rs','outputs.rs']  # [K3-10] outputs.rs: the application-event binding
 SHIMS_PREFIX='shims/'
 TRUSTED=['transport.rs']
 # ---- A. the port's own proof modules, by role
@@ -26,6 +26,7 @@ def role(f):
     if fn in ('table_log.rs','query_log.rs'):
         if m=='Spec': return 'segment shapes'
         return 'segment lemmas'
+    if fn=='outputs.rs': return 'output binding (events)'
     return 'other'
 A=collections.Counter(); An=collections.Counter()
 for f in fns:

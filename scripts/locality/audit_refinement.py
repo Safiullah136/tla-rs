@@ -46,6 +46,7 @@ for label,fs,pred,path in [
   ('raft-rs alpha.rs', main, mod('lib::ports::raftrs::alpha'), 'src/ports/raftrs/alpha.rs'),
   ('raft-rs coupling.rs', main, mod('lib::ports::raftrs::coupling'), 'src/ports/raftrs/coupling.rs'),
   ('kad transport.rs (trusted)', main, mod('lib::ports::kad::transport'), 'src/ports/kad/transport.rs'),
+  ('kad outputs.rs (K3-10)', main, mod('lib::ports::kad::outputs'), 'src/ports/kad/outputs.rs'),
   ('Mako coupling.rs', mako, mod('lib::coupling'), 'src/ports/mako/core/src/coupling.rs'),
 ]:
     r=items(fs,pred); print('  %-38s file %5d  in-items %5d  items %3d (spec %3d proof %3d exec %2d)' % (label, lines(path), r['ext'], r['n'], r['spec'], r['proof'], r['exec']))

@@ -100,6 +100,9 @@ sites carry little and the action lemmas carry most.
 | At the sites | recording 112, contract 490, proof 2,151, inline spec/proof items 1,385 (the node's `inv`, `live_ok`, `catch_up`, the output binding `queue_ok_seq`, mostly in `behaviour.rs`); 126 lines name a segment lemma or the close vocabulary | **4,138** |
 | Ordinary verification at the sites | contract 1,906, proof 1,521, items 4,870, recording 11 | 8,308 |
 
+K3-10 (2026-10-16, after this measurement) adds the application-event binding: `outputs.rs` (≈170 lines, faithful) and
+proofs at ten event sites; the table predates it.
+
 Implementation-side refinement: 408 + 1,187 + 4,138 ≈ **5,730** on 7,745 exec lines (0.74 : 1). kad
 keeps its coupling and much of its segment work inline in `behaviour.rs` (the inline items), which is
 why the sites row is large and the module rows small; the deferred catch-up of the routing table
