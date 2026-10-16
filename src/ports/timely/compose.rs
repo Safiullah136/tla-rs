@@ -22,6 +22,7 @@
 use vstd::prelude::*;
 use crate::ports::timely::progress::timestamp::Timestamp;
 use crate::ports::timely::refine::{LAction, LView, local_run, local_step};
+use crate::ports::timely::glog; // [R5 2026-10-16] the workers' logs as the port keeps them
 use crate::protocol::Timely::combined_ext::*;
 use crate::protocol::Timely::exchange_ext::{Ext, inner_part, pos_below, init_config_ext, next_performop_ext, next_recvcap_ext, next_recvupd_ext, next_deliver, next_accept};
 use crate::protocol::Timely::exchange::gii_at;
@@ -1109,6 +1110,109 @@ pub proof fn theorem_frontier_output<T: Timestamp>(c: Comp<T>, k: int, p: int, l
     assert(cc.prop[p] == view(c, p, k).prop);
     let t2 = choose|t2: T| #[trigger] crate::protocol::Timely::order::frontier(c.g.po, cc.prop[p].imp[loc2]).contains(t2) && c.g.po.le(t2, c.g.results_in(t, s));
     lemma_zcount_frontier_mset(c.g.po, cc.prop[p].imp[loc2], t2);
+}
+
+// -------------------------------------------------------------------------------------------
+// [R5 2026-10-16] The composition over the workers' logs as the port keeps them
+// -------------------------------------------------------------------------------------------
+
+/// The composition's inputs with the workers' logs as `glog::Entry` records (the port's
+/// `Subgraph::log_of()`): the dataflow, the scope's external pointstamps, the worker count, the
+/// certified logs, the initial capabilities, the schedule and the decompositions. The views are
+/// not an input: they are the logs' replays (`glog::views_of`).
+#[verifier::reject_recursive_types(T)]
+pub struct CompE<T: Timestamp> {
+    pub g: Dataflow<T, T::Summary>,
+    pub e: Ext<(int, T)>,
+    pub n: int,
+    pub logs: Seq<Seq<glog::Entry<T>>>,
+    pub caps0: Seq<ZMset<(int, T)>>,
+    pub sched: Seq<GEvent<T>>,
+    pub decomp: spec_fn(int) -> Decomp<T>,
+}
+
+/// The initial records (G15), as `records0` on the inputs.
+pub open spec fn records0_e<T: Timestamp>(c: CompE<T>) -> ZMset<(int, T)> {
+    sum_range(|q: int| c.caps0[q], c.n)
+}
+
+/// The run's constants and initial view every worker certifies against.
+pub open spec fn consts_e<T: Timestamp>(c: CompE<T>) -> glog::LConsts<T> { glog::LConsts { g: c.g, e: c.e } }
+pub open spec fn init_e<T: Timestamp>(c: CompE<T>) -> LView<T> { init_view(c.g, records0_e(c)) }
+
+/// The same inputs in the shape the proof below takes: the actions and views read off each log.
+pub open spec fn comp_of<T: Timestamp>(c: CompE<T>) -> Comp<T> {
+    Comp {
+        g: c.g, e: c.e, n: c.n,
+        views: Seq::new(c.n as nat, |p: int| glog::views_of(init_e(c), c.logs[p])),
+        logs: Seq::new(c.n as nat, |p: int| glog::actions_of(c.logs[p])),
+        caps0: c.caps0, sched: c.sched, decomp: c.decomp,
+    }
+}
+
+/// The per-worker certificates on the logs: each is certified from the initial view and closed
+/// (`glog::log_inv`, `glog::fully_closed`: what `Subgraph::lemma_worker_cert_e` delivers), and its
+/// first action is `initialize`'s Propagate; the dataflow, the external classes and the initial
+/// capabilities as for `certs_ok`.
+pub open spec fn certs_ok_e<T: Timestamp>(c: CompE<T>) -> bool {
+    &&& c.n > 0
+    &&& c.logs.len() == c.n && c.caps0.len() == c.n
+    &&& c.g.wf() && c.g.no_zero_cycle()
+    &&& c.e.wf(cri_po(c.g))
+    &&& forall|p: int| 0 <= p < c.n ==> glog::log_inv(consts_e(c), init_e(c), #[trigger] c.logs[p]) && glog::fully_closed(c.logs[p])
+    &&& forall|p: int| 0 <= p < c.n ==> glog::actions_of(#[trigger] c.logs[p]).len() >= 1 && glog::actions_of(c.logs[p])[0] == LAction::<T>::Propagate
+    &&& forall|p: int| 0 <= p < c.n ==> (#[trigger] c.caps0[p]).nonneg()
+    &&& forall|p: int, t: (int, T)| 0 <= p < c.n && c.e.is_ext(t) ==> #[trigger] c.caps0[p].zcount(t) == 0
+}
+
+/// Certified logs give the certificates the proof takes (the bridge, per worker).
+pub proof fn lemma_certs_of<T: Timestamp>(c: CompE<T>)
+    requires certs_ok_e(c),
+    ensures certs_ok(comp_of(c)),
+{
+    let cc = comp_of(c);
+    assert(records0(cc) == records0_e(c));
+    assert forall|p: int| 0 <= p < cc.n implies local_run(cc.g, cc.e, cc.views[p], #[trigger] cc.logs[p]) by {
+        glog::lemma_local_run_of_log(consts_e(c), init_e(c), c.logs[p]);
+    }
+    assert forall|p: int| 0 <= p < cc.n implies (#[trigger] cc.views[p])[0] == init_view(cc.g, records0(cc)) by {
+        glog::lemma_local_run_of_log(consts_e(c), init_e(c), c.logs[p]);
+    }
+}
+
+/// The composition theorem over the port's logs: the schedule describes a behavior of the nested
+/// Combined model.
+pub proof fn theorem_compose_e<T: Timestamp>(c: CompE<T>)
+    requires certs_ok_e(c), sched_ok(comp_of(c)), fifo(comp_of(c)),
+    ensures c_behavior_ext(c.g, c.e, behavior_of(comp_of(c))),
+{
+    lemma_certs_of(c);
+    theorem_compose(comp_of(c));
+}
+
+/// Frontier safety over the port's logs, after every event.
+pub proof fn theorem_compose_safety_e<T: Timestamp>(c: CompE<T>, k: int)
+    requires certs_ok_e(c), sched_ok(comp_of(c)), fifo(comp_of(c)), 0 <= k <= c.sched.len(),
+    ensures safe_combined_ext(c.g, c.e, cconfig_at(comp_of(c), k)),
+{
+    lemma_certs_of(c);
+    theorem_compose_safety(comp_of(c), k);
+}
+
+/// The output theorem over the port's logs: what a worker's log says its inputs were told
+/// (`glog::told_at`, the frontier of its implications there, `Subgraph::lemma_frontier_told`) is
+/// never undercut by the system's pointstamps.
+pub proof fn theorem_frontier_output_e<T: Timestamp>(c: CompE<T>, k: int, p: int, loc1: int, t: T, loc2: int, s: T::Summary)
+    requires
+        certs_ok_e(c), sched_ok(comp_of(c)), fifo(comp_of(c)), 0 <= k <= c.sched.len(),
+        0 <= p < c.n, pos(comp_of(c), p, k) > 0,
+        records(cconfig_at(comp_of(c), k).exch).zcount((loc1, t)) > 0, !c.e.is_tgt((loc1, t)),
+        is_path_sum(c.g, loc1, loc2, s),
+    ensures
+        exists|t2: T| #[trigger] frontier_mset(c.g.po, view(comp_of(c), p, k).prop.imp[loc2]).zcount(t2) > 0 && c.g.po.le(t2, c.g.results_in(t, s)),
+{
+    lemma_certs_of(c);
+    theorem_frontier_output(comp_of(c), k, p, loc1, t, loc2, s);
 }
 
 } // verus!

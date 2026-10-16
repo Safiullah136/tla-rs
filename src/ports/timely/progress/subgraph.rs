@@ -724,6 +724,18 @@ where
         gl::lemma_local_run_of_log(self.consts(), self.init_lview(), self.log_of()); // [R2] the bridge
     }
 
+    /// [R5] The worker's certificate on its log, as `compose::certs_ok_e` takes it: inside the gate,
+    /// for a lawful type and while exact, the log is certified from the initial view and closed, and
+    /// replays to the worker's view.
+    pub proof fn lemma_worker_cert_e(&self)
+        requires self.wf(), self.logs(), laws_hold::<TInner>(), self.gate(), self.view_exact(),
+        ensures
+            gl::log_inv(self.consts(), self.init_lview(), self.log_of()),
+            gl::fully_closed(self.log_of()),
+            gl::replay(self.init_lview(), self.log_of()) == self.lview(),
+    {
+    }
+
     /// [D3] What the methods that touch neither buffer nor the tracker's per-operator state,
     /// worklist and pending batches leave as it was: the view, the log and the gate.
     spec fn view_frame(a: Self, b: Self) -> bool {
