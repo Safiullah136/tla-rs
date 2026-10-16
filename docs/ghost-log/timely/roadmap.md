@@ -274,7 +274,7 @@ identity and the position in its queue, which `Recv(src, m)` already carries.
 | G2 | transport contract (composition) | progress messages between a pair of workers are delivered in order, exactly once; data messages are delivered at most once each | the `Progcaster`'s channel (`worker.broadcast`, `timely_communication`) is a mechanism under a written contract; the `counter` field is not used by the proof |
 | G3 | spec widening or boundary | `PathSummary::results_in` returns `None` on overflow and the tracker drops that implication; the locale's `results_in` is total | either the spec takes a partial `results_in` and the safety statement is restricted to timestamps with headroom, or the port requires headroom as raft-rs does for terms. Decided in D0 |
 | G4 | trusted trait laws | the `Timestamp` / `PathSummary` instances satisfy the laws of §2.1 (in particular `Ord` is a linear extension of `PartialOrder`, which is what makes the heap's pop a globally minimal worklist entry, the guard of `propagate`) | trusted for the std instances and `Product`; stated as trait specs so a user instance is checked where it is written in Verus |
-| G5 | operator contract (until D6) | the batches a child reports at `extract_progress` are a legal `PerformOp`: consumeds are bounded by the messages it received, internals are minted from capabilities it holds (`≤`), produceds are minted under a held capability (`<` in the could-result-in order, which an edge of summary 0 to a different location gives) | trusted at D3 (the Timely analogue of raft-rs's storage trait); D6 verifies `capability.rs` and the counters so that every operator built through `builder_rc` discharges it; user code outside the capability API stays trusted |
+| G5 | operator contract (until D6) | the batches a child reports at `extract_progress` are a legal `PerformOp`: consumeds are bounded by the messages it received, internals are minted from capabilities it holds (`≤`), produceds are minted under a held capability (`<` in the could-result-in order, which an edge of summary 0 to a different location gives) | trusted at D3 (the Timely analogue of raft-rs's storage trait); D6 verifies `capability.rs` and the counters so that every operator built through `builder_rc` discharges it; user code outside the capability API stays trusted **2026-10-16:** the consumeds half is now a recorded event: the hook in `extract_progress` writes one `RecvCap` mark per consumed message before the `PerformOp` segment (§10.1), and `legal_decomp`'s `neg ≤ caps` is checked against the capabilities those marks moved in |
 | G6 | scope | `child.local == false` (nested scopes) and child-0 ports | outside until D7 |
 | G7 | scope | `drop_dataflow`, logging (`TrackerLogger`, `ProgressLogger`), `validate_progress` (debug only), `Drop for Tracker` | logging shimmed as in raft-rs (T1); the rest outside |
 | G8 | not a constraint | the `Scheduler` / `Activations` (which child runs when, `temp_active`, `maybe_shutdown`, the `incomplete` flags) | scheduling policy, not protocol state: unmarked, free |
@@ -283,9 +283,9 @@ identity and the position in its queue, which `Recv(src, m)` already carries.
 | G12 | delivered batches exact (D3, 2026-10-04) | a progress message pulled from the channel has its `exact` flag set | the wire carries the entries; whether the sender's accumulation overflowed is the sender's flag, matched at composition (D4) |
 | G13 | trusted constructor, scope (D3, 2026-10-04) | `Subgraph::assemble` delivers `logs`: an empty ghost log at the scope's initial view, `exact` set | construction is plain Rust (trusted at D2); the view's initial configuration is the tracker's (G11) |
 | G10 | trusted clone (D3, 2026-10-04) | a timestamp's `Clone` is the value (`shims::ghost::clone_of`, T16) | Verus's `Clone` has no contract for a generic `T`; the integers and `Product` are `Copy`, so the claim is true of every timestamp the port runs with; a user type with a non-identity clone would be outside it |
-| G15 | initialization (D4, 2026-10-05) | each worker's `initialize` injects the sum of all workers' initial capabilities (`peers` copies of `T::minimum()` per output, `builder_raw.rs`), holds its own share as `caps0[p]`, and its first logged action is `initialize`'s Propagate; the composition takes the injected records as `records0 = Σ_q caps0[q]` (`compose::certs_ok`) | the per-worker injection is recorded in the ghost field `records` (`inject_initial`); that every worker injects the same multiset and that it is the sum of what the workers hold is a fact about `builder_raw`'s initial capabilities, trusted at D4 (D6 territory) |
+| G15 | initialization (D4, 2026-10-05) | each worker's `initialize` injects the sum of all workers' initial capabilities (`peers` copies of `T::minimum()` per output, `builder_raw.rs`), holds its own share as `caps0[p]`, and its first logged action is `initialize`'s Propagate; the composition takes the injected records as `records0 = Σ_q caps0[q]` (`compose::certs_ok`) | the per-worker injection is recorded in the ghost field `records` (`inject_initial`); that every worker injects the same multiset and that it is the sum of what the workers hold is a fact about `builder_raw`'s initial capabilities, trusted at D4 (D6 territory) **2026-10-16:** "its first logged action is `initialize`'s Propagate" is an explicit premise of `theorem_compose_timely_t` (per log: `nsegs ≥ 1 ∧ seg_label(0) = Propagate`); it is what discharges the model's `init` guard on `RecvUpd` (§10.1) |
 | G14 | construction-time shapes (D3, 2026-10-04) | `build_tracker`'s preconditions: each child's declared summary has one row per input naming only its outputs; each stashed edge names an existing output and input; child 0's shape is `(outputs, inputs)`; each child's edge list has one entry per output | the first two are Timely's own checks (the `assert!`s in `PerOperatorState::new`, the builder's `debug_assert!`s), the last two are how `build` constructs child 0 and the children; `build` is plain Rust (T13), so they are taken on trust at the call |
-| G16 | parent environment (D7, 2026-10-07) | an accepted frontier change lies at the scope's inputs, only advances, keeps the view non-negative, and dominates every input record the worker has not yet seen consumed (`compose::accept_ok`); a delivered record lies at a scope input and is dominated by every worker's view (`compose::deliver_ok`) | hypotheses of `sched_ok` at step 1 (the shape of the spec's `next_accept` / `next_deliver`); step 3 discharges the domination clauses from the parent's `safe_combined` at the scope's input. That `d` lies at child 0's sources is a port fact (`accept_frontier` updates only `Source(0, i)`) not yet in the certificate |
+| G16 | parent environment (D7, 2026-10-07) | an accepted frontier change lies at the scope's inputs, only advances, keeps the view non-negative, and dominates every input record the worker has not yet seen consumed (`compose::accept_ok`); a delivered record lies at a scope input and is dominated by every worker's view (`compose::deliver_ok`) | hypotheses of `sched_ok` at step 1 (the shape of the spec's `next_accept` / `next_deliver`); step 3 discharges the domination clauses from the parent's `safe_combined` at the scope's input. That `d` lies at child 0's sources is a port fact (`accept_frontier` updates only `Source(0, i)`) not yet in the certificate **2026-10-16:** the delivery half is a recorded event: the hook in `harvest_inputs` writes `Deliver` then `RecvCap` marks per record counted at a scope input; `deliver_ok_c` is the `eadmits` of the `Deliver` mark under `causal_t` (§10.1) |
 | G17 | scope wiring (D7, 2026-10-07) | no `PerformOp` mints at a scope input or drops at a scope output; no `RecvCap` takes a scope-output record; no initial capability at child 0 | how the scope is built: inner operators' ports are not node 0's, a harvest drops at the input and mints at its edges' targets, the parent (not an inner worker) consumes at the outputs, child 0 is `PerOperatorState::empty`. Stated beside G5 (`legal_performop`) and G15 (`certs_ok`); D6's discharge of G5 covers the inner operators |
 | G18 | message stamps (D6, 2026-10-07) | a message carrying records carries a non-empty stamp (`pushers::Counter::push`, one tagged `assume`) | excludes D6-1: PR #813's empty `CapabilitySet` sessions break it, and with them the counter's flush gate (`port-audit.md` §4.14–§4.15); without the gate the verifier fails `count_inv` at the data push |
 
@@ -999,7 +999,7 @@ component model), `exact`, `guarded`, `acyclic`, `tables_exact` (flags).
 | R2 | The port writes `Entry` logs: `Subgraph::log: Seq<Entry>`, the instrumentation sites (`recv_actions`, the `PerformOp` pushes, `Accept`, the end of `step`) through `action_seg`; `views` and `seg_ends` go (H1: the view is the replay, the boundaries are the `Close` records); `spec_log()`/`spec_views()` become the bridge's views | **Done 2026-10-16** (`816b1d74`): eight sites through `action_seg` / `recv_segs`, `logs_core` = `log_inv` + `replay == lview`; `Progcaster::spec_source` gives the rank; rolling job on the tree 4459 verified, 0 errors, 0 notes |
 | R3 | `told` as a log function: each frontier change handed to a child is a `Mark`; `outputs_ok` restated over the log. `exact`/`tables_ok` stay as flags (not histories); `records` stays as the run's constant (G15) | **Done 2026-10-16**: `LMark::Told { loc, time, diff }`, `told_at(log, i)` sums the marks at `i`; `outputs_ok` is stated over `told_at(log_of(), i)`; the hand-out loop appends a mark per change under the frame `view_frame_marks` (the log grows by marks only, kept certified by `lemma_marks_keep`); `propagate_pointstamps` ensures the Propagate segment followed by marks. glog + subgraph 75 verified, 0 errors |
 | R4 | `Tracker::trace`: the propagation trace becomes a proof witness, not a field (as raft-rs's H3 removed the storage's `hist`) | **Done 2026-10-16**: `refines()` says the configuration is reachable (`reachable()`: some behavior ends at it); the four extension sites choose the behavior that reached the previous state and extend it; the stored trace, its frames and prefix clauses go. reachability + subgraph 166 verified, 0 errors |
-| R5 | `compose.rs` over `Entry` logs directly (the bridge retired), then as an instance of `ghost_log_compose::ComposeProtocol` (dstep = the worker action applied to the Combined configuration, admits = FIFO + the operator contract + the scope premises) | **First half done 2026-10-16**: `CompE` takes the workers' `Entry` logs (no views: they are the replays), `certs_ok_e` is the per-log certificate (`glog::log_inv` + closed + first action Propagate), `theorem_compose_e` / `theorem_compose_safety_e` / `theorem_frontier_output_e` reduce to the action-level proof through `comp_of` and the bridge; `Subgraph::lemma_worker_cert_e` delivers the certificate. compose + subgraph 104 verified, 0 errors. **Second half deferred**: the Combined model has host events outside any worker's log (`RecvCap`, the arrival of a data message; `Deliver`, the parent's record), and the library's `ComposeProtocol` schedules node segments only; an instance needs the library to admit environment steps (a schedule entry that is a model step with no segment, with its own `admits`), a change to make once on `main` with Raft and kad re-checked |
+| R5 | `compose.rs` over `Entry` logs directly (the bridge retired), then as an instance of `ghost_log_compose::ComposeProtocol` (dstep = the worker action applied to the Combined configuration, admits = FIFO + the operator contract + the scope premises) | **Done 2026-10-16** in two halves. *First*: `CompE` takes the workers' `Entry` logs (no views: they are the replays), `certs_ok_e` is the per-log certificate (`glog::log_inv` + closed + first action Propagate), `theorem_compose_e` / `theorem_compose_safety_e` / `theorem_frontier_output_e` reduce to the action-level proof through `comp_of` and the bridge; `Subgraph::lemma_worker_cert_e` delivers the certificate. *Second*: the Combined model's host events (`RecvCap`, `Deliver`) became **environment marks** in the worker's log, written by two trusted hooks, and the library gained `ComposeProtocolEnv` / `theorem_compose_env` (on `main`, `../raftrs/roadmap.md` T6); `src/ports/timely/compose_env.rs` is the instance (`TCfg`, `dinv_c`, `apply_action`, `estep`/`eadmits`, `theorem_compose_timely`, `theorem_compose_timely_t`). §10.1 below. |
 | R6 | Measurement by the raft-rs accounting (`scripts/locality/timely_measure.py`), the framework row (`../theory/contract-framework.md` §8), the storyline evidence | **Done 2026-10-16** (below) |
 
 **Accounting after** (`scripts/locality/timely_measure.py` over the VIR of the refactored tree; the exec
@@ -1033,6 +1033,62 @@ Against the contract framework (`../theory/contract-framework.md` §8): `Couple`
 `replay == lview` under the gate, the exactness flags and the laws; `Segment`/`Close`/`LogInv` are
 the library's (`group_ok_from`, one `Close` per worker action); `I(H)` is empty (a received message
 carries its sender and FIFO position in its label); `Valid` is `TimelyP::enabled ≡ true`; the output
-coupling is `outputs_ok` over the log's `Told` marks; the composition is Timely's own (`compose.rs`,
-over `CompE`), pending the library's environment steps (R5).
+coupling is `outputs_ok` over the log's `Told` marks; the composition is the library's
+`ComposeProtocolEnv` (`compose_env.rs`, §10.1), the Combined model's host events being environment
+marks of the worker's log.
 
+### 10.1 Environment events as marks (R5, second half, 2026-10-16)
+
+**The problem.** The Combined model (`src/protocol/Timely/combined.rs`, D7's extension) has two steps no
+worker action performs: `RecvCap(p, x)`, a data message carrying capability `x` reaches one of worker
+`p`'s operators (`data_msg −= (p, x)`, `caps[p] += x`), and `Deliver(p, x)`, the parent scope puts
+record `x` on `p`'s scope input (`data_msg += (p, x)`). The code that performs them (the data
+exchange, the pushers of the parent scope) is outside the verified progress core, so no segment of
+the worker's log certifies them; the first-half composition (`compose.rs`) took them as `sched_ok`
+hypotheses, that is, the schedule could insert them anywhere the premises allowed.
+
+**The design chosen** (of two: a side channel of host events next to the logs, or marks in the
+log). The events are **marks in the worker's log**, written by a trusted hook at the boundary where
+the unverified component reports what it did, exactly as raft-rs's `Ready`/`Persisted` marks are. A
+mark is not the component's own log entry; it is the verified core's record of an assumption about
+the component, made at the point where the core *reads the effect* of the event. The library
+(`ghost_log_compose.rs`, `ComposeProtocolEnv`) schedules a log's `Close` records and its environment
+marks alike as events: a Close event runs `dstep` on its segment, a mark event runs `estep` under
+`eadmits`. What the component is trusted for is `eadmits`, stated once per mark kind:
+
+| Mark | Written by (trusted hook) | Reading of the code | `eadmits` (what the component owes) |
+|---|---|---|---|
+| `RecvCap { x: (target, t) }`, one per message | `PerOperatorState::extract_progress`, the consumeds loop, before the caller's `PerformOp` segment | the child reported `delta` consumed messages at `(target, t)`: each was a data message that reached it carrying that capability | `(me, x) ∈ data_msg`, `x` not a scope-output pointstamp |
+| `Deliver { x: (src, t) }` then `RecvCap { x }`, one pair per record | `Subgraph::harvest_inputs`, the drain of `input_messages[input]`, before operator 0's `PerformOp` | `delta` records entered the scope at input `input` at time `t` (counted by the parent's pushers) and operator 0 takes them up | `deliver_ok_c`: `x` at a scope input, dominated by every worker's view (G16); then `RecvCap`'s clause |
+
+A zero or negative count writes nothing. The marks are written only at closed points (`env_ok`, part
+of `logs_core`; `lemma_env_marks_keep`), so the fold's node state is the same at the end of one event
+and the start of the next. `extract_progress` carries the log in and out as ghost arguments (T35);
+`activate_child`'s postcondition is `action_after_marks` (the RecvCap marks, then the segment);
+`init_ready` says "no action yet" (`env_marks_after(empty, log)`) since `initialize`'s injection
+runs the hook too.
+
+**The instance** (`src/ports/timely/compose_env.rs`). `TCfg { g, e, n, caps0 }`; `dinv_c` the
+shape facts; `apply_action` the Combined configuration after a worker action with the view the log
+replays to (`PerformOp` through a chosen legal decomposition, `RecvUpd` popping the FIFO head,
+`Accept` under `accept_ok_c`, `Propagate` setting `init`); `estep`/`eadmits` as in the table;
+`lemma_step` through the library's `lemma_seg_facts` and the action-level proofs of `compose.rs`;
+`theorem_compose_timely` = `theorem_compose_env` + `c_init_ext` of `dinit_c`.
+
+**The receiver's flag.** The model's `RecvUpd` guard includes `init p`. It is not a fact of the
+environment, so `theorem_compose_timely_t` does not ask it: `causal_t` is `causal_env` without the
+flag, and `lemma_causal_of_t` discharges it from the certificates, given G15's clause that each log's
+first segment is a Propagate: `lemma_init_flag` (the flag after `k` events is set iff one of the
+worker's Propagate events ran among them, by induction over `ds_at_env`), `lemma_first_close_event`
+(the first Close of a log is an event closing segment 0), `lemma_recv_after_propagate` (a RecvUpd
+event's segment is ≥ 1, so the Propagate's Close lies before it), and the library's
+`lemma_count_scheduled` (the worker's earlier event ran at an earlier step). The theorem's premises
+are then exactly what the environment owes: the certificates (`certs_ok_env`: `log_inv`, closed,
+`env_ok`), G15's first-Propagate clause, the schedule naming nodes with events left (`sched_ok_env`),
+and `causal_t` (G2's FIFO head, G5's legal decomposition, G16's `accept_ok_c` / `deliver_ok_c`, the
+pool's `(me, x) ∈ data_msg`).
+
+**What stayed trusted.** The two hooks' readings of the counts (the table's third column), stated at
+the hook and here; `initialize` running before the first `step` (G15, the trusted glue outside
+`verus!`); the operator contract's other halves (G5: internals and produceds) still as premises of
+`PerformOp`. Verified: `glog` + `subgraph` + `compose_env` + `compose`, 149 items, 0 errors, 0 trigger notes (2026-10-16).

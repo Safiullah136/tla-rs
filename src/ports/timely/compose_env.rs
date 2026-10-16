@@ -20,7 +20,8 @@ use crate::ports::timely::refine::{LAction, LView, local_step};
 use crate::ports::timely::glog::{TimelyP, LMark, LConsts, Entry};
 use crate::ports::timely::compose::{Decomp, init_view, lemma_restrict_support, lemma_justified_empty};
 use crate::protocol::ghost_log_compose as gc;
-use crate::protocol::ghost_log_compose::{ComposeProtocol, ComposeProtocolEnv};
+use crate::protocol::ghost_log_compose::{ComposeProtocol, ComposeProtocolEnv, count, lemma_count_scheduled, lemma_count_nonneg};
+use crate::protocol::ghost_log_core::{is_close, close_label, boundaries};
 use crate::protocol::Timely::zmset::*;
 use crate::protocol::Timely::combined::{CConfig, cm_all, cri_po, propagate_all as spec_propagate_all, c_next_sendupd, c_next_propagate};
 use crate::protocol::Timely::combined_ext::*;
@@ -477,6 +478,176 @@ pub proof fn theorem_compose_safety_timely<T: Timestamp>(cfg: TCfg<T>, logs: Seq
     let b = gc::behavior_of_env::<TimelyP<T>>(cfg, logs, sched);
     theorem_combined_safe_ext(cfg.g, cfg.e, b, k);
     assert(b[k] == gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k));
+}
+
+// -------------------------------------------------------------------------------------------
+// The receiver is initialized: a fact of the certificates, not a premise
+// -------------------------------------------------------------------------------------------
+
+/// Event `c` of a log closes a Propagate.
+pub open spec fn is_propagate_event<T: Timestamp>(log: Seq<Entry<T>>, c: int) -> bool {
+    gc::ev_is_close::<TimelyP<T>>(log, c) && gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, c)) == LAction::<T>::Propagate
+}
+
+/// The step premises without the receiver's flag: what the environment is asked (G2, G5, G16, the
+/// pool); the flag follows from the certificates (`lemma_causal_of_t`).
+pub open spec fn action_admits_t<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: int, a: LAction<T>) -> bool {
+    match a {
+        LAction::RecvUpd { from, seq, msg } => 0 <= from < cfg.n && ds.exch.msg[from][i].len() > 0 && ds.exch.msg[from][i][0] == msg,
+        _ => action_admits(cfg, ds, i, a),
+    }
+}
+
+pub open spec fn admits_t<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: int, log: Seq<Entry<T>>, k: int) -> bool {
+    if gc::ev_is_close::<TimelyP<T>>(log, k) {
+        action_admits_t(cfg, ds, i, gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, k)))
+    } else {
+        <TimelyP<T> as ComposeProtocolEnv>::eadmits(cfg, ds, i, gc::ev_mark::<TimelyP<T>>(log, k))
+    }
+}
+
+/// The environment assumption Timely's theorem takes: `causal_env` less the receiver's flag.
+pub open spec fn causal_t<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>) -> bool {
+    forall|k: int| 0 <= k < sched.len() ==>
+        admits_t(cfg, gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k), #[trigger] sched[k], logs[sched[k]], count(sched, sched[k], k))
+}
+
+/// Worker `i`'s flag after `k` events is set iff one of its Propagate events ran among them.
+proof fn lemma_init_flag<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>, k: int, i: int)
+    requires 0 <= k <= sched.len(), 0 <= i < cfg.n,
+    ensures
+        gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k).init.len() == cfg.n,
+        gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k).init[i]
+            == exists|j: int| 0 <= j < k && #[trigger] sched[j] == i && is_propagate_event(logs[i], count(sched, i, j)),
+    decreases k,
+{
+    if k == 0 {
+        assert(!gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, 0).init[i]);
+    } else {
+        lemma_init_flag(cfg, logs, sched, k - 1, i);
+        let ds = gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k - 1);
+        let ds_ = gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k);
+        let n = sched[k - 1];
+        let c = count(sched, n, k - 1);
+        let log = logs[n];
+        let fired = n == i && is_propagate_event(log, c);
+        // the flag after: set by the Propagate of `n`, untouched by everything else
+        if gc::ev_is_close::<TimelyP<T>>(log, c) {
+            match gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, c)) {
+                LAction::Propagate => { assert(ds_.init == ds.init.update(n, true)); }
+                _ => { assert(ds_.init == ds.init); }
+            }
+        } else {
+            assert(ds_.init == ds.init);
+        }
+        assert(ds_.init.len() == cfg.n);
+        if fired {
+            assert(ds_.init[i]);
+            assert(sched[k - 1] == i && is_propagate_event(logs[i], count(sched, i, k - 1)));
+        } else {
+            assert(ds_.init[i] == ds.init[i]);
+            if exists|j: int| 0 <= j < k && #[trigger] sched[j] == i && is_propagate_event(logs[i], count(sched, i, j)) {
+                let j = choose|j: int| 0 <= j < k && #[trigger] sched[j] == i && is_propagate_event(logs[i], count(sched, i, j));
+                assert(j < k - 1);
+            }
+        }
+    }
+}
+
+/// Boundaries increase with the index.
+proof fn lemma_boundaries_mono<T: Timestamp>(log: Seq<Entry<T>>, a: int, b: int)
+    requires 0 <= a < b < boundaries::<TimelyP<T>>(log).len(),
+    ensures boundaries::<TimelyP<T>>(log)[a] < boundaries::<TimelyP<T>>(log)[b],
+    decreases b - a,
+{
+    gc::lemma_boundaries_adjacent::<TimelyP<T>>(log, b - 1);
+    if a < b - 1 { lemma_boundaries_mono::<T>(log, a, b - 1); }
+}
+
+/// The first Close of a log with a segment is an event closing segment 0.
+proof fn lemma_first_close_event<T: Timestamp>(log: Seq<Entry<T>>)
+    requires gc::nsegs::<TimelyP<T>>(log) >= 1,
+    ensures exists|c0: int| 0 <= c0 < gc::nevents::<TimelyP<T>>(log) && #[trigger] gc::ev_pos::<TimelyP<T>>(log, c0) == gc::seg_hi::<TimelyP<T>>(log, 0) - 1
+        && gc::ev_is_close::<TimelyP<T>>(log, c0) && gc::segno::<TimelyP<T>>(log, c0) == 0,
+{
+    gc::lemma_boundaries_adjacent::<TimelyP<T>>(log, 0);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TimelyP<T>>(log);
+    let f = gc::seg_hi::<TimelyP<T>>(log, 0) - 1;
+    assert(is_close(log[f]));
+    assert(gc::is_event::<TimelyP<T>>(log[f]));
+    gc::lemma_events_basic::<TimelyP<T>>(log);
+    let c0 = choose|c0: int| 0 <= c0 < gc::nevents::<TimelyP<T>>(log) && #[trigger] gc::ev_pos::<TimelyP<T>>(log, c0) == f;
+    assert(forall|t: int| 0 <= t < f ==> !is_close(#[trigger] log[t]));
+    gc::lemma_boundaries_no_close::<TimelyP<T>>(log, f);
+    assert(gc::segno::<TimelyP<T>>(log, c0) == 0);
+}
+
+/// In a log whose first segment is a Propagate, every RecvUpd event comes after a Propagate event.
+proof fn lemma_recv_after_propagate<T: Timestamp>(log: Seq<Entry<T>>, c: int)
+    requires
+        gc::nsegs::<TimelyP<T>>(log) >= 1, gc::seg_label::<TimelyP<T>>(log, 0) == LAction::<T>::Propagate,
+        0 <= c < gc::nevents::<TimelyP<T>>(log), gc::ev_is_close::<TimelyP<T>>(log, c),
+        gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, c)) is RecvUpd,
+    ensures exists|c0: int| 0 <= c0 < c && is_propagate_event(log, c0),
+{
+    gc::lemma_close_event_segment::<TimelyP<T>>(log, c);
+    let p = gc::ev_pos::<TimelyP<T>>(log, c);
+    let j = gc::segno::<TimelyP<T>>(log, c);
+    assert(j >= 1);
+    lemma_first_close_event::<T>(log);
+    let c0 = choose|c0: int| 0 <= c0 < gc::nevents::<TimelyP<T>>(log) && #[trigger] gc::ev_pos::<TimelyP<T>>(log, c0) == gc::seg_hi::<TimelyP<T>>(log, 0) - 1
+        && gc::ev_is_close::<TimelyP<T>>(log, c0) && gc::segno::<TimelyP<T>>(log, c0) == 0;
+    assert(is_propagate_event(log, c0));
+    // segment j ends after segment 0: the Propagate's Close lies before p
+    lemma_boundaries_mono::<T>(log, 1, j + 1);
+    assert(gc::ev_pos::<TimelyP<T>>(log, c0) < p);
+    if c0 > c { gc::lemma_events_increasing::<TimelyP<T>>(log, c, c0); }
+    assert(c0 < c);
+}
+
+/// The receiver's flag is set at every receive the schedule runs: the certificates' first action is a
+/// Propagate, and a worker's events run in their order.
+pub proof fn lemma_causal_of_t<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>)
+    requires
+        gc::certs_ok_env::<TimelyP<T>>(cfg, logs),
+        forall|i: int| 0 <= i < cfg.n ==> gc::nsegs::<TimelyP<T>>(#[trigger] logs[i]) >= 1 && gc::seg_label::<TimelyP<T>>(logs[i], 0) == LAction::<T>::Propagate,
+        gc::sched_ok_env::<TimelyP<T>>(cfg, logs, sched),
+        causal_t(cfg, logs, sched),
+    ensures gc::causal_env::<TimelyP<T>>(cfg, logs, sched),
+{
+    assert forall|k: int| 0 <= k < sched.len() implies
+        gc::admits_env::<TimelyP<T>>(cfg, gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k), #[trigger] sched[k], logs[sched[k]], count(sched, sched[k], k)) by {
+        let i = sched[k];
+        let c = count(sched, i, k);
+        let log = logs[i];
+        let ds = gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k);
+        assert(admits_t(cfg, ds, i, log, c));
+        if gc::ev_is_close::<TimelyP<T>>(log, c) {
+            let a = gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, c));
+            if let LAction::RecvUpd { from, seq, msg } = a {
+                lemma_count_nonneg(sched, i, k);
+                lemma_recv_after_propagate(log, c);
+                let c0 = choose|c0: int| 0 <= c0 < c && is_propagate_event(log, c0);
+                lemma_count_scheduled(sched, i, k, c0);
+                let j = choose|j: int| 0 <= j < k && #[trigger] sched[j] == i && count(sched, i, j) == c0;
+                lemma_init_flag(cfg, logs, sched, k, i);
+                assert(ds.init[i]);
+            }
+        }
+    }
+}
+
+/// THE COMPOSITION THEOREM with the environment asked only what it owes (G2, G5, G16, the pool).
+pub proof fn theorem_compose_timely_t<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>)
+    requires
+        gc::certs_ok_env::<TimelyP<T>>(cfg, logs),
+        forall|i: int| 0 <= i < cfg.n ==> gc::nsegs::<TimelyP<T>>(#[trigger] logs[i]) >= 1 && gc::seg_label::<TimelyP<T>>(logs[i], 0) == LAction::<T>::Propagate,
+        gc::sched_ok_env::<TimelyP<T>>(cfg, logs, sched),
+        causal_t(cfg, logs, sched),
+    ensures c_behavior_ext(cfg.g, cfg.e, gc::behavior_of_env::<TimelyP<T>>(cfg, logs, sched)),
+{
+    lemma_causal_of_t(cfg, logs, sched);
+    theorem_compose_timely(cfg, logs, sched);
 }
 
 } // verus!

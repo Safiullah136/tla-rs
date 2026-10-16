@@ -710,7 +710,7 @@ where
     pub closed spec fn init_ready(&self) -> bool {
         &&& self.lview().temp == ZMset::<(int, TInner)>::empty()
         &&& pconfig_of(self.pointstamp_tracker) == init_pconfig(self.dataflow())
-        &&& self.log@.len() == 0
+        &&& gl::env_marks_after(Seq::<gl::Entry<TInner>>::empty(), self.log@) // [R5b] no action yet; the hooks' marks may precede it
     }
 
     /// [D4] The worker's certificate, as the composition takes it (`compose::certs_ok`): inside
@@ -1171,7 +1171,7 @@ where
                 let ghost s2 = *self;
                 self.activate_child(index);
                 proof {
-                    assert(s2.log@.is_prefix_of(self.log@)) by { assert(s2.log@ =~= self.log@.subrange(0, s2.log@.len() as int)); }
+                    gl::lemma_action_after_marks_prefix(s2.log@, self.log@, s2.me(), LAction::PerformOp { child: index as int, delta: self.lview().temp.sub(s2.lview().temp) }, self.lview());
                     lemma_prefix_trans(s1.log@, s2.log@, self.log@);
                 }
                 previous = index;
@@ -1249,7 +1249,9 @@ where
     fn activate_child(&mut self, child_index: usize) -> bool
         requires old(self).wf(), child_index < old(self).children@.len(),
         ensures self.wf(),
-            self.log@ == gl::action_seg(old(self).log@, old(self).me(), LAction::PerformOp { child: child_index as int, delta: self.lview().temp.sub(old(self).lview().temp) }, self.lview()),
+            // [R5b] the `RecvCap` marks of the messages the child consumed (the trusted hook in
+            // `extract_progress`), then the PerformOp segment
+            gl::action_after_marks(old(self).log@, self.log@, old(self).me(), LAction::PerformOp { child: child_index as int, delta: self.lview().temp.sub(old(self).lview().temp) }, self.lview()),
             old(self).logs() ==> self.logs(),
     {
         let ghost shape = self.pointstamp_tracker.shape();
@@ -1291,18 +1293,22 @@ where
         if child.local {
             let ghost before = self.local_pointstamp@;
             let ghost queued = self.temp_active@;
-            child.extract_progress(&mut self.local_pointstamp, &mut self.temp_active);
+            let l1 = child.extract_progress(&mut self.local_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
+            self.log = l1;
             proof { Self::lemma_extract_keeps_range(*child, child_index as int, shape, before, self.local_pointstamp@, queued, self.temp_active@); }
         }
         else {
             let ghost before = self.final_pointstamp@;
             let ghost queued = self.temp_active@;
-            child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active);
+            let l1 = child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
+            self.log = l1;
             proof { Self::lemma_extract_keeps_range(*child, child_index as int, shape, before, self.final_pointstamp@, queued, self.temp_active@); }
         }
         // [D3] the PerformOp step of the log: the buffer's view gained the child's change
         let ghost delta = self.lview().temp.sub(s0.lview().temp);
+        let ghost l1 = self.log@; // [R5b] the log with the hook's RecvCap marks
         proof {
+            if s0.logs() { gl::lemma_env_marks_keep(self.consts(), self.init_lview(), s0.log@, l1); }
             // the child keeps its locality (`same_shape`), so the gate is as before
             assert(self.children@.len() == s0.children@.len());
             assert(self.children@[child_index as int].local == s_a.children@[child_index as int].local);
@@ -1328,11 +1334,16 @@ where
                 lemma_image_wf(reloc_loc::<TInner>(shape), zmset_of(self.local_pointstamp@));
                 lemma_add_sub_round(self.lview().temp, v0.temp);
                 assert(local_step(self.dataflow(), self.ext(), v0, LAction::PerformOp { child: child_index as int, delta }, self.lview()));
-                gl::lemma_action_seg(self.consts(), self.init_lview(), s0.log@, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()); // [R2]
+                gl::lemma_action_seg(self.consts(), self.init_lview(), l1, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()); // [R2]
             }
         }
         self.log = Ghost(gl::action_seg(self.log@, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()));
-        proof { gl::lemma_action_seg_closed(s0.log@, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()); }
+        proof {
+            gl::lemma_action_seg_closed(l1, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview());
+            assert(gl::action_after_marks(s0.log@, self.log@, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview())) by {
+                assert(gl::env_marks_after(s0.log@, l1) && self.log@ == gl::action_seg(l1, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()));
+            }
+        }
 
         incomplete
     }
@@ -1514,7 +1525,7 @@ where
             invariant self.wf(), shape == self.pointstamp_tracker.shape(), ninputs == self.inputs,
                 self.inputs == old(self).inputs, self.inputs == 0 ==> *self == *old(self),
                 self.children == old(self).children, self.outputs == old(self).outputs,
-                self.log == old(self).log, self.exact == old(self).exact,
+                gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact,
                 self.records == s0.records,
                 self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                 self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
@@ -1525,7 +1536,7 @@ where
                 invariant self.wf(), shape == self.pointstamp_tracker.shape(), input < self.inputs, ninputs == self.inputs,
                     source == (Location { node: 0, port: Port::Source(input) }),
                     self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
-                    self.log == old(self).log, self.exact == old(self).exact,
+                    gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact,
                     self.records == s0.records,
                     self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                     self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
@@ -1536,7 +1547,7 @@ where
                     invariant self.wf(), shape == self.pointstamp_tracker.shape(), input < self.inputs, ninputs == self.inputs,
                         edges@ == self.children@[0].edges@[input as int]@,
                         self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
-                        self.log == old(self).log, self.exact == old(self).exact,
+                        gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact,
                         self.records == s0.records,
                         self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                         self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
@@ -1544,13 +1555,31 @@ where
                     let target = edges[k];
                     self.local_pointstamp.update((Location::from(target), time.clone()), delta);
                 }
+                // [R5b, trusted hook] `delta` records entered the scope at this input at `time`
+                // (`input_messages`, counted by the parent's pushers): the Combined model's `Deliver`
+                // of each (the parent puts the record on this worker's scope input, G16) and then its
+                // `RecvCap` (operator 0 takes the record up), before the `PerformOp` of operator 0
+                // that consumes them. A zero or negative count records nothing.
+                let ghost x = (loc_index(shape, source), time);
+                let ghost lb = self.log@;
+                let ghost la = lb + gl::rep_mark(gl::LMark::<TInner>::Deliver { x }, delta as int);
+                let ghost lc = la + gl::rep_mark(gl::LMark::<TInner>::RecvCap { x }, delta as int);
+                proof {
+                    gl::lemma_rep_mark_env(lb, gl::LMark::<TInner>::Deliver { x }, delta as int);
+                    gl::lemma_rep_mark_env(la, gl::LMark::<TInner>::RecvCap { x }, delta as int);
+                    gl::lemma_env_marks_trans(lb, la, lc);
+                    gl::lemma_env_marks_trans(old(self).log@, lb, lc);
+                }
+                self.log = Ghost(lc);
                 // [port, D2, T8] `-delta` wraps as the original's does in release (finding D2-1).
                 self.local_pointstamp.update((source, time), crate::ports::timely::shims::num::wrapping_neg_i64(delta));
             }
         }
         // [D7] the PerformOp step of the log: the pre-exchange buffer's view gained the records
         let ghost delta = self.lview().temp.sub(s0.lview().temp);
+        let ghost l1 = self.log@; // [R5b] the log with the hook's Deliver / RecvCap marks
         proof {
+            if s0.logs() { gl::lemma_env_marks_keep(self.consts(), self.init_lview(), s0.log@, l1); }
             if s0.logs() && lh && self.gate() && self.view_exact() {
                 assert(s0.view_exact());
                 let v0 = s0.lview();
@@ -1560,15 +1589,19 @@ where
                 lemma_image_wf(reloc_loc::<TInner>(shape), zmset_of(self.local_pointstamp@));
                 lemma_add_sub_round(self.lview().temp, v0.temp);
                 assert(local_step(g, e, v0, LAction::PerformOp { child: 0, delta }, self.lview()));
-                gl::lemma_action_seg(self.consts(), self.init_lview(), s0.log@, self.me(), LAction::PerformOp { child: 0, delta }, self.lview()); // [R2]
+                gl::lemma_action_seg(self.consts(), self.init_lview(), l1, self.me(), LAction::PerformOp { child: 0, delta }, self.lview()); // [R2]
             }
         }
         if ninputs > 0 {
             self.log = Ghost(gl::action_seg(self.log@, self.me(), LAction::PerformOp { child: 0, delta }, self.lview()));
-            proof { gl::lemma_action_seg_closed(s0.log@, self.me(), LAction::PerformOp { child: 0, delta }, self.lview()); }
+            proof { gl::lemma_action_seg_closed(l1, self.me(), LAction::PerformOp { child: 0, delta }, self.lview()); }
         }
         proof {
-            assert(s0.log@.is_prefix_of(self.log@)) by { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
+            if ninputs > 0 {
+                lemma_prefix_trans(s0.log@, l1, self.log@);
+            } else {
+                assert(s0.log@.is_prefix_of(self.log@)) by { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
+            }
             if s0.logs() {
                 if ninputs > 0 {
                     assert(self.gate() == s0.gate());
@@ -1590,7 +1623,6 @@ where
     fn inject_initial(&mut self)
         requires old(self).wf(), old(self).logs(), old(self).init_ready(),
         ensures self.wf(), self.logs(), self.init_ready(),
-            self.log_of().len() == 0,
     {
         let ghost s0 = *self;
         let ghost shape = self.pointstamp_tracker.shape();
@@ -1602,7 +1634,7 @@ where
                 shape == self.pointstamp_tracker.shape(),
                 self.pointstamp_tracker == s0.pointstamp_tracker,
                 self.local_pointstamp == s0.local_pointstamp,
-                self.log == s0.log, self.exact == s0.exact, self.records == s0.records,
+                gl::env_marks_after(s0.log@, self.log@), self.exact == s0.exact, self.records == s0.records,
                 self.children == s0.children,
                 self.final_pointstamp.exact() ==> s0.final_pointstamp.exact(),
                 self.inputs == s0.inputs && self.outputs == s0.outputs,
@@ -1612,8 +1644,13 @@ where
             let child = &self.children[index];
             let ghost before = self.final_pointstamp@;
             let ghost queued = self.temp_active@;
-            child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active);
-            proof { Self::lemma_extract_keeps_range(*child, index as int, shape, before, self.final_pointstamp@, queued, self.temp_active@); }
+            let ghost lb = self.log@;
+            let l1 = child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
+            self.log = l1;
+            proof {
+                Self::lemma_extract_keeps_range(*child, index as int, shape, before, self.final_pointstamp@, queued, self.temp_active@);
+                gl::lemma_env_marks_trans(s0.log@, lb, self.log@);
+            }
             index += 1;
         }
         let ghost tr = self.pointstamp_tracker;
@@ -1624,15 +1661,17 @@ where
             assert(self.lview().temp == s0.lview().temp);
             assert(self.lview().prop == cm_all(self.dataflow(), pconfig_of(tr), m));
             assert(self.lview() == init_view(self.dataflow(), m));
-            // [R2] the empty log is certified from the initial view, and replays to it
-            assert(self.log@ =~= Seq::<gl::Entry<TInner>>::empty());
-            gl::lemma_empty_log(self.consts(), self.init_lview());
-            assert(gl::env_ok(self.log@)); // [R5b] nothing recorded yet
+            // [R2] the empty log is certified from the initial view, and replays to it; [R5b] the
+            // hooks' marks before any action keep that (no segment yet, `init_ready`)
+            gl::lemma_marks_only_log(self.consts(), self.init_lview(), s0.log@, self.log@);
             // [D4] the output coupling is as before: the tracker (and so the implications) and `told` are untouched
             assert(self.lview().prop.imp == s0.lview().prop.imp);
             assert(self.view_exact() ==> s0.view_exact());
             assert(self.gate() == s0.gate());
-            assert(self.outputs_ok());
+            assert(self.outputs_ok()) by {
+                gl::lemma_env_marks_keep(self.consts(), self.init_lview(), s0.log@, self.log@); // the marks tell nothing
+                assert(s0.outputs_ok());
+            }
         }
     }
 
@@ -2663,9 +2702,14 @@ impl<T: Timestamp> PerOperatorState<T> {
     }
 
     /// Extracts shared progress information and converts to pointstamp changes.
-    fn extract_progress(&self, pointstamps: &mut ChangeBatch<(Location, T)>, temp_active: &mut BinaryHeap<Reverse<usize>>)
+    // [R5b] The two ghost arguments and the ghost result are the scope's log (T35): the consumed
+    // counts the child reports are the `RecvCap` events of the Combined model, recorded here by a
+    // trusted hook before the `PerformOp` the caller closes.
+    fn extract_progress(&self, pointstamps: &mut ChangeBatch<(Location, T)>, temp_active: &mut BinaryHeap<Reverse<usize>>,
+                        Ghost(shape): Ghost<Seq<(int, int)>>, Ghost(log0): Ghost<Seq<gl::Entry<T>>>) -> (log1: Ghost<Seq<gl::Entry<T>>>)
         requires old(pointstamps).wf() && old(pointstamps).wf_ord(), self.edges@.len() == self.shared_progress.outputs(),
         ensures pointstamps.wf() && pointstamps.wf_ord(),
+            gl::env_marks_after(log0, log1@), // [R5b] the RecvCap marks of the consumed messages
             pointstamps.exact() ==> old(pointstamps).exact(),
             forall|i: int| 0 <= i < pointstamps@.len() ==>
                 ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
@@ -2674,6 +2718,8 @@ impl<T: Timestamp> PerOperatorState<T> {
         // [port, D2, T3 / T13] `&mut *self.shared_progress.borrow_mut()`, then `iter_mut().enumerate()`
         // over each of the three batch lists, as the cell's guard and index loops.
         let mut shared_progress = self.shared_progress.borrow_mut();
+        let ghost mut log: Seq<gl::Entry<T>> = log0;
+        proof { gl::lemma_env_marks_refl(log0); }
 
         // Record consumed messages.
         let n_in = shared_progress.consumeds.len();
@@ -2683,6 +2729,7 @@ impl<T: Timestamp> PerOperatorState<T> {
                 forall|i: int| 0 <= i < pointstamps@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                 temp_active@ == old(temp_active)@,
+                gl::env_marks_after(log0, log),
         {
             let target = Location::new_target(self.index, input);
             for (time, delta) in shared_progress.consumeds[input].drain()
@@ -2690,7 +2737,18 @@ impl<T: Timestamp> PerOperatorState<T> {
                     target == (Location { node: self.index, port: Port::Target(input) }),
                     forall|i: int| 0 <= i < pointstamps@.len() ==>
                         ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
+                    gl::env_marks_after(log0, log),
             {
+                // [R5b, trusted hook] `delta` messages reached the child at `(target, time)`, each
+                // carrying that capability: the Combined model's `RecvCap`, one per message, recorded
+                // before the `PerformOp` that consumes them (G5's consumeds clause). A zero or negative
+                // count records nothing.
+                proof {
+                    let m = gl::LMark::<T>::RecvCap { x: (loc_index(shape, target), time) };
+                    gl::lemma_rep_mark_env(log, m, delta as int);
+                    gl::lemma_env_marks_trans(log0, log, log + gl::rep_mark(m, delta as int));
+                    log = log + gl::rep_mark(m, delta as int);
+                }
                 // [port, D2, T8] `-delta` wraps as the original's does in release (finding D2-1).
                 pointstamps.update((target, time), crate::ports::timely::shims::num::wrapping_neg_i64(delta));
             }
@@ -2755,6 +2813,7 @@ impl<T: Timestamp> PerOperatorState<T> {
                 }
             }
         }
+        Ghost(log)
     }
 
     // [port, D2, G7] The debug validator (D8 replays #654 through it); trusted, outside the proof.

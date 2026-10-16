@@ -543,4 +543,121 @@ pub proof fn lemma_env_ok_marks<T: Timestamp>(l0: Seq<Entry<T>>, l1: Seq<Entry<T
     }
 }
 
+// -------------------------------------------------------------------------------------------
+// [R5b] The environment marks the trusted hooks write
+// -------------------------------------------------------------------------------------------
+
+/// `n` copies of the mark `m` (none for `n <= 0`).
+pub open spec fn rep_mark<T: Timestamp>(m: LMark<T>, n: int) -> Seq<Entry<T>>
+    decreases n,
+{
+    if n <= 0 { Seq::<Entry<T>>::empty() } else { rep_mark(m, n - 1).push(CEntry::<TimelyP<T>>::Mark(m)) }
+}
+
+/// `l1` is `l0` followed by environment marks only.
+pub open spec fn env_marks_after<T: Timestamp>(l0: Seq<Entry<T>>, l1: Seq<Entry<T>>) -> bool {
+    &&& l0.is_prefix_of(l1)
+    &&& forall|k: int| l0.len() <= k < l1.len() ==> gc::is_env_mark::<TimelyP<T>>(#[trigger] l1[k])
+}
+
+pub proof fn lemma_env_marks_refl<T: Timestamp>(l0: Seq<Entry<T>>)
+    ensures env_marks_after(l0, l0),
+{
+    assert(l0 =~= l0.subrange(0, l0.len() as int));
+}
+
+pub proof fn lemma_env_marks_trans<T: Timestamp>(l0: Seq<Entry<T>>, l1: Seq<Entry<T>>, l2: Seq<Entry<T>>)
+    requires env_marks_after(l0, l1), env_marks_after(l1, l2),
+    ensures env_marks_after(l0, l2),
+{
+    crate::ports::timely::refine::lemma_prefix_trans(l0, l1, l2);
+    assert forall|k: int| l0.len() <= k < l2.len() implies gc::is_env_mark::<TimelyP<T>>(#[trigger] l2[k]) by {
+        if k < l1.len() { assert(l1[k] == l2.subrange(0, l1.len() as int)[k]); }
+    }
+}
+
+/// Appending copies of an environment mark.
+pub proof fn lemma_rep_mark_env<T: Timestamp>(l0: Seq<Entry<T>>, m: LMark<T>, n: int)
+    requires m is RecvCap || m is Deliver,
+    ensures env_marks_after(l0, l0 + rep_mark(m, n)),
+    decreases n,
+{
+    if n <= 0 {
+        assert(l0 + rep_mark(m, n) =~= l0);
+        lemma_env_marks_refl(l0);
+    } else {
+        lemma_rep_mark_env(l0, m, n - 1);
+        let l1 = l0 + rep_mark(m, n - 1);
+        let e = CEntry::<TimelyP<T>>::Mark(m);
+        assert(l0 + rep_mark(m, n) =~= l1.push(e));
+        assert(env_marks_after(l1, l1.push(e))) by { assert(l1 =~= l1.push(e).subrange(0, l1.len() as int)); }
+        lemma_env_marks_trans(l0, l1, l1.push(e));
+    }
+}
+
+/// Environment marks tell nothing.
+pub proof fn lemma_told_env_marks<T: Timestamp>(l0: Seq<Entry<T>>, l1: Seq<Entry<T>>, i: int)
+    requires env_marks_after(l0, l1),
+    ensures told_at(l1, i) == told_at(l0, i),
+    decreases l1.len() - l0.len(),
+{
+    if l1.len() > l0.len() {
+        let l1p = l1.drop_last();
+        assert(env_marks_after(l0, l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
+        lemma_told_env_marks(l0, l1p, i);
+        let e = l1[l1.len() - 1];
+        assert(gc::is_env_mark::<TimelyP<T>>(e));
+        assert(l1 =~= l1p.push(e));
+        lemma_told_at_push(l1p, e, i);
+        assert(told_at(l1, i) == told_at(l1p, i));
+    } else {
+        assert(l1 =~= l0);
+    }
+}
+
+/// The hooks' marks keep a closed, admissible log closed and admissible, keep it certified with the
+/// same replay when it was, and change nothing told.
+pub proof fn lemma_env_marks_keep<T: Timestamp>(c: LConsts<T>, v0: LView<T>, l0: Seq<Entry<T>>, l1: Seq<Entry<T>>)
+    requires env_marks_after(l0, l1), fully_closed(l0), env_ok(l0),
+    ensures
+        fully_closed(l1), env_ok(l1), l0.is_prefix_of(l1),
+        log_inv(c, v0, l0) ==> log_inv(c, v0, l1) && replay(v0, l1) == replay(v0, l0),
+        forall|i: int| #[trigger] told_at(l1, i) == told_at(l0, i),
+{
+    assert(marks_after(l0, l1));
+    lemma_marks_keep_closed(l0, l1);
+    lemma_env_ok_marks(l0, l1);
+    if log_inv(c, v0, l0) { lemma_marks_keep(c, v0, l0, l1); }
+    assert forall|i: int| #[trigger] told_at(l1, i) == told_at(l0, i) by { lemma_told_env_marks(l0, l1, i); }
+}
+
+/// An action's segment after the hooks' marks: what `activate_child` appends.
+pub open spec fn action_after_marks<T: Timestamp>(l0: Seq<Entry<T>>, l2: Seq<Entry<T>>, me: int, a: LAction<T>, v1: LView<T>) -> bool {
+    exists|l1: Seq<Entry<T>>| #[trigger] env_marks_after(l0, l1) && l2 == action_seg(l1, me, a, v1)
+}
+
+pub proof fn lemma_action_after_marks_prefix<T: Timestamp>(l0: Seq<Entry<T>>, l2: Seq<Entry<T>>, me: int, a: LAction<T>, v1: LView<T>)
+    requires action_after_marks(l0, l2, me, a, v1),
+    ensures l0.is_prefix_of(l2), fully_closed(l2),
+{
+    let l1 = choose|l1: Seq<Entry<T>>| #[trigger] env_marks_after(l0, l1) && l2 == action_seg(l1, me, a, v1);
+    lemma_action_seg_closed(l1, me, a, v1);
+    crate::ports::timely::refine::lemma_prefix_trans(l0, l1, l2);
+}
+
+/// A log of hook marks only (what precedes `initialize`'s first action): certified from any initial
+/// view, closed, admissible, replaying to that view.
+pub proof fn lemma_marks_only_log<T: Timestamp>(c: LConsts<T>, v0: LView<T>, l0: Seq<Entry<T>>, l1: Seq<Entry<T>>)
+    requires env_marks_after(Seq::<Entry<T>>::empty(), l0), env_marks_after(l0, l1),
+    ensures
+        env_marks_after(Seq::<Entry<T>>::empty(), l1),
+        log_inv(c, v0, l1), fully_closed(l1), env_ok(l1), replay(v0, l1) == v0,
+{
+    let empty = Seq::<Entry<T>>::empty();
+    lemma_env_marks_trans(empty, l0, l1);
+    lemma_empty_log(c, v0);
+    assert(env_ok(empty));
+    lemma_env_marks_keep(c, v0, empty, l1);
+}
+
 } // verus!
