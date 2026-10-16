@@ -55,6 +55,7 @@ pub(crate) mod transport; // [port, K3] the handler boundary's trusted contract,
 pub(crate) mod table_log; // [port, K3] the routing table's segments (port-owned)
 pub(crate) mod reply; // [port, K3] the closest-peers reply (port-owned)
 pub(crate) mod query_log; // [port, K3] the queries' segments (port-owned)
+pub(crate) mod outputs; // [port, K3-10] the application events against the spec's outputs (port-owned)
 
 mod proto {
     #![allow(unreachable_pub)]

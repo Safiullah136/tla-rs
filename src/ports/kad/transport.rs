@@ -366,23 +366,33 @@ pub proof fn lemma_sent_ok_of_recorded(id: spec::PeerId, log: Seq<crate::protoco
 }
 
 /// Every `NotifyHandler` in a queue of events for the swarm is a message node `id`'s log records (`sent_ok`).
-pub open spec fn queue_ok_seq<E>(q: Seq<crate::ports::kad::shims::libp2p_swarm::ToSwarm<E, crate::ports::kad::handler::HandlerIn>>,
-                                 id: spec::PeerId, log: Seq<crate::protocol::Kademlia::ghost_log::Entry>) -> bool {
-    forall|i: int| 0 <= i < q.len() ==> ((#[trigger] q[i]) matches crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. }
-        ==> sent_ok(id, log, peer_id, event))
+/// One entry of the swarm queue is certified: a message to the handler is a `Send` the log records (`sent_ok`), an
+/// event for the application is an output the log records (`outputs::event_ok`, [K3-10]).
+pub open spec fn entry_ok(x: crate::ports::kad::shims::libp2p_swarm::ToSwarm<crate::ports::kad::behaviour::Event, crate::ports::kad::handler::HandlerIn>,
+                          id: spec::PeerId, log: Seq<crate::protocol::Kademlia::ghost_log::Entry>) -> bool {
+    &&& (x matches crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. } ==> sent_ok(id, log, peer_id, event))
+    &&& (x matches crate::ports::kad::shims::libp2p_swarm::ToSwarm::GenerateEvent(e) ==> crate::ports::kad::outputs::event_ok(e, log))
+}
+
+/// Every entry of the queue is certified against the log.
+pub open spec fn queue_ok_seq(q: Seq<crate::ports::kad::shims::libp2p_swarm::ToSwarm<crate::ports::kad::behaviour::Event, crate::ports::kad::handler::HandlerIn>>,
+                              id: spec::PeerId, log: Seq<crate::protocol::Kademlia::ghost_log::Entry>) -> bool {
+    forall|i: int| 0 <= i < q.len() ==> entry_ok(#[trigger] q[i], id, log)
 }
 
 /// The queue stays certified as the log grows.
-pub broadcast proof fn lemma_queue_ok_grows<E>(q: Seq<crate::ports::kad::shims::libp2p_swarm::ToSwarm<E, crate::ports::kad::handler::HandlerIn>>,
-                                              id: spec::PeerId, l0: Seq<crate::protocol::Kademlia::ghost_log::Entry>,
-                                              l1: Seq<crate::protocol::Kademlia::ghost_log::Entry>)
+pub broadcast proof fn lemma_queue_ok_grows(q: Seq<crate::ports::kad::shims::libp2p_swarm::ToSwarm<crate::ports::kad::behaviour::Event, crate::ports::kad::handler::HandlerIn>>,
+                                            id: spec::PeerId, l0: Seq<crate::protocol::Kademlia::ghost_log::Entry>,
+                                            l1: Seq<crate::protocol::Kademlia::ghost_log::Entry>)
     requires #[trigger] queue_ok_seq(q, id, l0), #[trigger] crate::protocol::Kademlia::ghost_log::log_grows(l0, l1),
     ensures queue_ok_seq(q, id, l1),
 {
-    assert forall|i: int| 0 <= i < q.len() implies ((#[trigger] q[i]) matches crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. }
-        ==> sent_ok(id, l1, peer_id, event)) by {
+    assert forall|i: int| 0 <= i < q.len() implies entry_ok(#[trigger] q[i], id, l1) by {
         if let crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. } = q[i] {
             lemma_sent_ok_grows(id, l0, l1, peer_id, event);
+        }
+        if let crate::ports::kad::shims::libp2p_swarm::ToSwarm::GenerateEvent(e) = q[i] {
+            crate::ports::kad::outputs::lemma_event_ok_grows(e, l0, l1);
         }
     }
 }

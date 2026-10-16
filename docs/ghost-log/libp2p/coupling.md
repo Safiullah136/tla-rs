@@ -64,7 +64,7 @@ enum Entry {
 | `provided` | `MemoryStore::provided` (the local node's records) | `key ↦ addrs`; see §8 Q2 for the addresses |
 | `next_seq`, `pending`, `issued` | none: ghost fields of `Behaviour` | maintained at each request send (§3.1), response and step end |
 | `next_query`, `queries` | `QueryPool` (`queries`, `next_id`) and each `Query`'s `QueryInfo` and peer iterator | `kind` from `QueryInfo`; `step`: a ghost counter per query, advanced where the spec ends a step; `active`: in the pool and the iterator not finished; `required`: the quorum; `acks`: `PutRecordPhase::PutRecord::success` as a set; `found`: ghost; `cands`: the closest or fixed iterator's peer states, keyed by `peer_rank` of the key's preimage; `referrer`, `replies`: ghost |
-| `outputs` | the `GenerateEvent`s pushed to `queued_events` and the results of the API calls | a ghost `Seq<Output>` appended next to each such push |
+| `outputs` | the `GenerateEvent`s pushed to `queued_events` and the results of the API calls | `replay(log).outputs` (`goutputs`): the `Set` records of the field, one per reporting step. **K3-10 (2026-10-16):** every `OutboundQueryProgressed` the behaviour hands the application whose result the spec reports is bound to a recorded output (`outputs.rs`, `event_ok`; §17) |
 | `table`, `manual` | `KBucketsTable` (K0b) | bucket index from the code's `BucketIndex`, coupled to the spec's uninterpreted `bucket_of` by an axiom of the view (KG1); `manual`: ghost, set by `add_address` |
 
 The view is a spec function `node_view(&Behaviour) -> Node`; the coupling clause of `inv` is `node_view(self) ==
@@ -613,3 +613,38 @@ The coupling needed no new gate. 747 items verify, with no automatically chosen 
 the fork (73 + 4 tests, including its behaviour-level disjoint tests such as
 `disjoint_query_does_not_finish_before_all_paths_did`), and the lifecycle differential is unchanged
 ([evidence/k7-2d-fidelity.txt](evidence/k7-2d-fidelity.txt)).
+
+## 17. K3-10: the application events bound (2026-10-16)
+
+The output binding on the application side (`../theory/contract-framework.md` §1.2, obligation 2; the wire side
+is `transport::sent_ok`, in place since K3). `src/ports/kad/outputs.rs` (port-owned) defines `event_ok(e, log)`:
+for an `OutboundQueryProgressed` whose result the spec reports, some `Set` of the `outputs` field in the log ends
+in an output that says the same; for every other event, true. `queue_ok_seq` (the clause of `inv` over
+`queued_events`) now has one conjunct per kind of entry (`entry_ok`), and `poll_k3` ensures `event_ok` for the
+event it returns, as `query_finished`, `query_timeout` and `bootstrap_finished_k3` do for theirs.
+
+| Event result | Bound to | Where the output is recorded |
+|---|---|---|
+| `GetRecord(Ok(FoundRecord(pr)))` | `Found` / `FoundLocal { query, record }`: same query, `record` agrees with `pr.record` in key, value and publisher (`record_agrees`; the deadline is the clock's, the provenance ghost) | `RecvResponse` (the GET_VALUE reply, `lemma_response`), `ReportLocal` (`get_record`'s local hit) |
+| `GetProviders(Ok(FoundProviders { providers, .. }))` | `Providers` / `ProvidersLocal { query, providers }`, the set of ranks of the event's peers | `RecvResponse` (the GET_PROVIDERS reply), `ReportLocalProviders` (`get_providers`' local hit) |
+| `GetClosestPeers(Ok(GetClosestPeersOk { peers, .. }))` | `Closest { query, peers }`, the set of ranks of `peers` | `ReportClosest` / `ReportPaths` (`query_finished`) |
+| `PutRecord(r)`, `RepublishRecord(r)` | `PutOk` for `Ok`, `PutErr` for `Err`, of the same query and the key `r` names | `ReportPut` (`query_finished`; `query_timeout` with `success = false`) |
+| `Bootstrap(_)`; `GetRecord` / `GetProviders` ending with nothing further or timing out; `GetClosestPeers(Err(Timeout))`; `StartProviding` / `RepublishProvider` | nothing: the spec has no output for them (`ProvideOk` / `ProvideErr` are reported at `start_providing`, where the code emits no event; a provider announcement's finish and a bootstrap's are informational) | — |
+
+The record of an output is read off the segment shape (`outputs::lemma_local_seg_write`, `lemma_full_seg_write`:
+write `i` of a segment is record `len + 1 + i`), so the binding is monotone under `log_grows` without any fact
+about replay (`lemma_event_ok_grows`, folded into `transport::lemma_queue_ok_grows`). For a response arm, which
+queues the event before `log_response` logs the reply, `log_response` takes the queue at entry plus at most that
+one event (`reports_event`) and `lemma_response` says the output pushed is the segment's third write and agrees
+with it (`response_output`).
+
+What changed in the code: `node_ids_k3` (the providers' identities collected into a `HashSet`) gained its
+specification (the set is the peers' identities; `outputs::lemma_ids_ranks` reads it as the spec's providers), and
+at four sites of `query_finished` / `query_timeout` the event's result, statistics and step are bound to locals
+before the event is built so that the proof can name the event (`port-audit.md` §2, T3-bind). Nothing else in the
+exec code moved.
+
+Not bound: the `RoutingUpdated`, `UnroutablePeer`, `RoutablePeer`, `PendingRoutablePeer`, `InboundRequest` and
+`ModeChanged` events (the spec has no outputs for the routing table's or the inbound side's reports); the
+application-visible `QueryStats` and `ProgressStep` fields (not in the spec).
+

@@ -358,10 +358,12 @@ pub fn btree_pop_last_k3<K: Ord, V>(m: &mut std::collections::BTreeMap<K, V>) ->
 }
 
 /// [K3-5] `provider_peers.iter().map(|p| p.node_id).collect()` into a `HashSet`; the call sites use this forward
-/// (T9-call). Not specified: the event's set is not coupled (the spec's output carries the reply's providers).
+/// (T9-call). [K3-10] Specified: the set is the peers' identities (the application event's providers are bound to the
+/// spec's output through it).
 #[verifier::external_body]
 pub fn node_ids_k3(v: &Vec<crate::ports::kad::protocol::KadPeer>)
-    -> std::collections::HashSet<crate::ports::kad::shims::libp2p_identity::PeerId>
+    -> (r: std::collections::HashSet<crate::ports::kad::shims::libp2p_identity::PeerId>)
+    ensures r@ == v@.map_values(|p: crate::ports::kad::protocol::KadPeer| p.node_id).to_set(),
 {
     v.iter().map(|p| p.node_id).collect()
 }
