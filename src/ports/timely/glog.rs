@@ -11,7 +11,7 @@
 //! so the composition (`compose.rs`) keeps its interface while the port moves to this log.
 
 use vstd::prelude::*;
-use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed, boundaries, is_close};
+use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed, boundaries, is_close, is_mark};
 use crate::protocol::ghost_log_local::{LocalInv, group_ok_from, seg_state_from, seg_sends, seg_dsts_ok,
     lemma_group_open_from, lemma_group_set_from, lemma_group_send_from, lemma_group_close_from};
 use crate::protocol::ghost_log_compose::{node_cert_from, nsegs, seg_label, seg_lo, seg_hi, seg_pre_from, seg_post_from, lemma_seg_facts};
@@ -23,7 +23,8 @@ use crate::protocol::Timely::exchange_ext::Ext;
 use crate::ports::timely::progress::timestamp::Timestamp;
 use crate::ports::timely::refine::{LView, LAction, local_step, local_run, RecvRec, batch_msg, recv_views, recv_actions};
 use crate::protocol::ghost_log_core::lemma_empty_log_refines_from;
-use crate::protocol::ghost_log_local::lemma_routed_empty;
+use crate::protocol::ghost_log_local::{lemma_routed_empty, lemma_push_mark_from, lemma_routed_push_non_close};
+use crate::protocol::Timely::zmset::{lemma_add_wf, lemma_single_wf, lemma_empty_wf};
 
 verus! {
 
@@ -41,6 +42,14 @@ pub struct LConsts<T: Timestamp> {
     pub e: Ext<(int, T)>,
 }
 
+/// [R3] A host-boundary mark: a frontier change `(time, diff)` handed to a child at the input of
+/// location `loc` (`shared_progress.frontiers`), the output the operator reads. Marks are passive
+/// for the replay; `told_at` sums them: what each input has been told.
+#[verifier::reject_recursive_types(T)]
+pub enum LMark<T> {
+    Told { loc: int, time: T, diff: int },
+}
+
 /// The protocol of the worker's log, for the core.
 #[verifier::reject_recursive_types(T)]
 pub struct TimelyP<T> {
@@ -54,7 +63,7 @@ impl<T: Timestamp> LogProtocol for TimelyP<T> {
     type Label = LAction<T>;
     type Msg = ZMset<(int, T)>;
     type Consts = LConsts<T>;
-    type Mark = ();
+    type Mark = LMark<T>;
 
     /// Runs start from `init_view(g, records)`, given explicitly to the `_from` forms; `init()` is
     /// only the trait's anchor.
@@ -305,6 +314,142 @@ pub proof fn lemma_recv_segs<T: Timestamp>(c: LConsts<T>, vinit: LView<T>, log: 
         assert(local_step(c.g, c.e, vs[n], acts[n], vs[n + 1]));
         assert(vs[n] == vs0.last());
         lemma_action_seg(c, vinit, rest, me, a, vs.last());
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// [R3] Marks: the frontier changes told, read off the log
+// -------------------------------------------------------------------------------------------
+
+/// What the input at location `i` has been told: the sum of the `Told` marks at `i`.
+pub open spec fn told_at<T: Timestamp>(log: Seq<Entry<T>>, i: int) -> ZMset<T>
+    decreases log.len(),
+{
+    if log.len() == 0 {
+        ZMset::<T>::empty()
+    } else {
+        let rest = told_at(log.drop_last(), i);
+        match log.last() {
+            CEntry::<TimelyP<T>>::Mark(LMark::Told { loc, time, diff }) => if loc == i { rest.add(ZMset::<T>::single(time, diff)) } else { rest },
+            _ => rest,
+        }
+    }
+}
+
+/// The frontiers told, per location.
+pub open spec fn told_of<T: Timestamp>(log: Seq<Entry<T>>, nl: int) -> Seq<ZMset<T>> {
+    Seq::new(nl as nat, |i: int| told_at(log, i))
+}
+
+/// What has been told is a well-formed multiset.
+pub proof fn lemma_told_at_wf<T: Timestamp>(log: Seq<Entry<T>>, i: int)
+    ensures told_at(log, i).wf(),
+    decreases log.len(),
+{
+    if log.len() == 0 {
+        lemma_empty_wf::<T>();
+    } else {
+        lemma_told_at_wf(log.drop_last(), i);
+        if let CEntry::<TimelyP<T>>::Mark(LMark::Told { loc, time, diff }) = log.last() {
+            if loc == i {
+                lemma_single_wf::<T>(time, diff);
+                lemma_add_wf(told_at(log.drop_last(), i), ZMset::<T>::single(time, diff));
+            }
+        }
+    }
+}
+
+/// One record appended: a `Told` mark at `i` adds its change, anything else changes nothing.
+pub broadcast proof fn lemma_told_at_push<T: Timestamp>(log: Seq<Entry<T>>, e: Entry<T>, i: int)
+    ensures #[trigger] told_at(log.push(e), i) == match e {
+        CEntry::<TimelyP<T>>::Mark(LMark::Told { loc, time, diff }) => if loc == i { told_at(log, i).add(ZMset::<T>::single(time, diff)) } else { told_at(log, i) },
+        _ => told_at(log, i),
+    },
+{
+    assert(log.push(e).drop_last() =~= log);
+}
+
+/// An action's segment tells nothing.
+pub broadcast proof fn lemma_told_action_seg<T: Timestamp>(log: Seq<Entry<T>>, me: int, a: LAction<T>, v1: LView<T>, i: int)
+    ensures #[trigger] told_at(action_seg(log, me, a, v1), i) == told_at(log, i),
+{
+    let l1 = log.push(opener_of(a));
+    lemma_told_at_push(log, opener_of(a), i);
+    let l2 = l1.push(CEntry::<TimelyP<T>>::Set(LField::Temp(v1.temp), ()));
+    lemma_told_at_push(l1, CEntry::<TimelyP<T>>::Set(LField::Temp(v1.temp), ()), i);
+    let l3 = l2.push(CEntry::<TimelyP<T>>::Set(LField::Prop(v1.prop), ()));
+    lemma_told_at_push(l2, CEntry::<TimelyP<T>>::Set(LField::Prop(v1.prop), ()), i);
+    let l4 = match a { LAction::SendUpd { msg } => l3.push(CEntry::<TimelyP<T>>::Send(me, msg)), _ => l3 };
+    if let LAction::SendUpd { msg } = a { lemma_told_at_push(l3, CEntry::<TimelyP<T>>::Send(me, msg), i); }
+    lemma_told_at_push(l4, CEntry::<TimelyP<T>>::Close(a), i);
+}
+
+/// A batch of receives tells nothing.
+pub broadcast proof fn lemma_told_recv_segs<T: Timestamp>(log: Seq<Entry<T>>, me: int, g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, v0: LView<T>,
+                                                        shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>, i: int)
+    ensures #[trigger] told_at(recv_segs(log, me, g, e, v0, shape, recs), i) == told_at(log, i),
+    decreases recs.len(),
+{
+    if recs.len() > 0 {
+        lemma_told_recv_segs(log, me, g, e, v0, shape, recs.drop_last(), i);
+        let rest = recv_segs(log, me, g, e, v0, shape, recs.drop_last());
+        let r = recs.last();
+        lemma_told_action_seg(rest, me, LAction::RecvUpd { from: r.from, seq: r.seq, msg: batch_msg(shape, r.msg) }, recv_views(g, e, v0, shape, recs).last(), i);
+    }
+}
+
+/// A mark on a closed, certified log keeps it certified and closed, and the replay as it was.
+pub proof fn lemma_push_mark<T: Timestamp>(c: LConsts<T>, v0: LView<T>, log: Seq<Entry<T>>, m: LMark<T>)
+    requires log_inv(c, v0, log), fully_closed(log),
+    ensures
+        log_inv(c, v0, log.push(CEntry::<TimelyP<T>>::Mark(m))),
+        fully_closed(log.push(CEntry::<TimelyP<T>>::Mark(m))),
+        replay(v0, log.push(CEntry::<TimelyP<T>>::Mark(m))) == replay(v0, log),
+        log.is_prefix_of(log.push(CEntry::<TimelyP<T>>::Mark(m))),
+{
+    lemma_push_mark_from::<TimelyP<T>>(v0, log, m, c);
+    lemma_routed_push_non_close::<TimelyP<T>>(log, CEntry::<TimelyP<T>>::Mark(m));
+    assert(log =~= log.push(CEntry::<TimelyP<T>>::Mark(m)).subrange(0, log.len() as int));
+}
+
+/// `l1` is `l0` followed by marks only.
+pub open spec fn marks_after<T: Timestamp>(l0: Seq<Entry<T>>, l1: Seq<Entry<T>>) -> bool {
+    &&& l0.is_prefix_of(l1)
+    &&& forall|k: int| l0.len() <= k < l1.len() ==> (#[trigger] l1[k]) is Mark
+}
+
+/// Marks after a closed, certified log keep it certified and closed, with the same replay.
+pub proof fn lemma_marks_keep<T: Timestamp>(c: LConsts<T>, v0: LView<T>, l0: Seq<Entry<T>>, l1: Seq<Entry<T>>)
+    requires log_inv(c, v0, l0), fully_closed(l0), marks_after(l0, l1),
+    ensures log_inv(c, v0, l1), fully_closed(l1), replay(v0, l1) == replay(v0, l0),
+    decreases l1.len() - l0.len(),
+{
+    if l1.len() > l0.len() {
+        let l1p = l1.drop_last();
+        assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
+        lemma_marks_keep(c, v0, l0, l1p);
+        if let CEntry::<TimelyP<T>>::Mark(m) = l1.last() {
+            lemma_push_mark(c, v0, l1p, m);
+            assert(l1 =~= l1p.push(CEntry::<TimelyP<T>>::Mark(m)));
+        }
+    } else {
+        assert(l1 =~= l0);
+    }
+}
+
+/// Marks after a closed log keep it closed (no certification needed).
+pub proof fn lemma_marks_keep_closed<T: Timestamp>(l0: Seq<Entry<T>>, l1: Seq<Entry<T>>)
+    requires fully_closed(l0), marks_after(l0, l1),
+    ensures fully_closed(l1),
+    decreases l1.len() - l0.len(),
+{
+    if l1.len() > l0.len() {
+        let l1p = l1.drop_last();
+        assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
+        lemma_marks_keep_closed(l0, l1p);
+        assert(is_mark(l1.last()));
+    } else {
+        assert(l1 =~= l0);
     }
 }
 

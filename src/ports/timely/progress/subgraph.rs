@@ -44,7 +44,7 @@ use crate::ports::timely::refine::lemma_prefix_trans;
 use crate::ports::timely::progress::broadcast::Progcaster;
 use crate::ports::timely::progress::reachability;
 use crate::ports::timely::progress::reachability::Tracker;
-use crate::ports::timely::alpha::{init_pconfig, num_locations, loc_of_index, lemma_index_loc_inverse, po_of};
+use crate::ports::timely::alpha::{init_pconfig, num_locations, loc_of_index, lemma_index_loc_inverse, po_of, lemma_node_offset_mono};
 use crate::ports::timely::refine::{pushed_view, pushes_since, lemma_msg_at_add, lemma_msg_at_single, lemma_msg_at_empty, lemma_msg_at_wf};
 use crate::protocol::Timely::propagate::{frontier_mset, frontier_changes};
 use crate::protocol::Timely::zmset::lemma_sub_wf;
@@ -277,6 +277,8 @@ where
 
 verus! {
 
+broadcast use crate::ports::timely::glog::lemma_told_at_push, crate::ports::timely::glog::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs; // [R3] what is told, read off the log
+
 /// A dataflow subgraph.
 ///
 /// The subgraph type contains the infrastructure required to describe the topology of and track
@@ -343,9 +345,6 @@ where
     // [D4] Ghost: the initial records, the pointstamps `initialize` injected (G15: every worker's
     // initial capabilities); the log's first view is the initial view with them.
     records: Ghost<ZMset<(int, TInner)>>,
-    // [D4] Ghost: per location (by index), the frontier the child has been told at that input: the
-    // sum of the changes handed to its `shared_progress.frontiers` (the output coupling, §2.4).
-    told: Ghost<Seq<ZMset<TInner>>>,
     // [D7] Ghost: whether the scope's table of summaries to its outputs is complete (from
     // `build_tracker`; tied to the fixed parts by `wf`, as G1's flag).
     tables_ok: Ghost<bool>,
@@ -444,7 +443,9 @@ where
     /// [D4] The initial records (what `initialize` injected), for contracts.
     pub closed spec fn spec_records(&self) -> ZMset<(int, TInner)> { self.records@ }
     /// [D4] The frontiers told to the children's inputs, by location index, for contracts.
-    pub closed spec fn spec_told(&self) -> Seq<ZMset<TInner>> { self.told@ }
+    /// [D4, R3] Per location (by index), the frontier the child has been told at that input: the sum
+    /// of the `Told` marks of the log (the output coupling, roadmap §2.4).
+    pub open spec fn spec_told(&self) -> Seq<ZMset<TInner>> { gl::told_of(self.log_of(), num_locations(self.spec_shape())) }
     /// [D4] The scope's shape (its tracker's), for contracts.
     pub closed spec fn spec_shape(&self) -> Seq<(int, int)> { self.pointstamp_tracker.shape() }
 
@@ -683,10 +684,8 @@ where
         let shape = self.pointstamp_tracker.shape();
         self.gate() ==> {
             &&& self.pointstamp_tracker.spec_pushed().len() == 0
-            &&& self.told@.len() == num_locations(shape)
-            &&& forall|i: int| 0 <= i < self.told@.len() ==> (#[trigger] self.told@[i]).wf()
             &&& laws_hold::<TInner>() && self.view_exact() ==> forall|i: int| 0 <= i < num_locations(shape) && (loc_of_index(shape, i).port is Target)
-                ==> #[trigger] self.told@[i] == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i])
+                ==> #[trigger] gl::told_at(self.log_of(), i) == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i])
         }
     }
 
@@ -699,6 +698,9 @@ where
             forall|i: int| 0 <= i < num_locations(self.spec_shape()) && (loc_of_index(self.spec_shape(), i).port is Target)
                 ==> #[trigger] self.spec_told()[i] == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i]),
     {
+        let shape = self.spec_shape();
+        lemma_node_offset_mono(shape, 0, shape.len() as int); // num_locations >= 0: the told sequence has that length
+        assert(num_locations(shape) >= 0);
     }
 
     /// [D4] Ready for `initialize`'s injection: nothing sent, nothing tracked, no action logged
@@ -726,8 +728,37 @@ where
     /// worklist and pending batches leave as it was: the view, the log and the gate.
     spec fn view_frame(a: Self, b: Self) -> bool {
         &&& Self::view_frame_core(a, b)
-        &&& b.told == a.told
         &&& b.pointstamp_tracker.spec_pushed() == a.pointstamp_tracker.spec_pushed()
+    }
+
+    /// [R3] `view_frame_core` with the log grown by marks only (what the hand-out loop of
+    /// `propagate_pointstamps` keeps while it records what each input is told).
+    spec fn view_frame_marks(a: Self, b: Self) -> bool {
+        &&& Tracker::<TInner>::same_view(a.pointstamp_tracker, b.pointstamp_tracker)
+        &&& b.output_capabilities == a.output_capabilities
+        &&& b.pointstamp_tracker.spec_target_changes() == a.pointstamp_tracker.spec_target_changes()
+        &&& b.pointstamp_tracker.spec_source_changes() == a.pointstamp_tracker.spec_source_changes()
+        &&& b.pointstamp_tracker.pending_exact() == a.pointstamp_tracker.pending_exact()
+        &&& b.local_pointstamp == a.local_pointstamp && b.final_pointstamp == a.final_pointstamp
+        &&& b.children == a.children && b.inputs == a.inputs && b.outputs == a.outputs
+        &&& gl::marks_after(a.log@, b.log@) && b.exact == a.exact && b.records == a.records
+    }
+
+    /// [R3] Under the marks frame, the log part of `logs` is as before (marks are passive).
+    proof fn lemma_view_frame_marks_logs(a: Self, b: Self)
+        requires Self::view_frame_marks(a, b), a.logs_core(),
+        ensures b.logs_core(), b.lview() == a.lview(), b.gate() == a.gate(), b.view_exact() == a.view_exact(),
+    {
+        assert(b.pointstamp_tracker.shape() == a.pointstamp_tracker.shape());
+        assert(pending_view(b.pointstamp_tracker) == pending_view(a.pointstamp_tracker));
+        assert(dataflow_of(b.pointstamp_tracker) == dataflow_of(a.pointstamp_tracker));
+        assert(b.lview() == a.lview());
+        assert(b.consts() == a.consts() && b.init_lview() == a.init_lview());
+        if laws_hold::<TInner>() && a.gate() && a.view_exact() {
+            gl::lemma_marks_keep(a.consts(), a.init_lview(), a.log@, b.log@);
+        } else {
+            gl::lemma_marks_keep_closed(a.log@, b.log@);
+        }
     }
 
     /// [D4] `view_frame` without the output side (the pushed changes and `told`).
@@ -790,7 +821,6 @@ where
         &&& b.local_pointstamp == a.local_pointstamp && b.final_pointstamp == a.final_pointstamp
         &&& b.children == a.children && b.inputs == a.inputs && b.outputs == a.outputs
         &&& b.log == a.log && b.exact == a.exact && b.records == a.records
-        &&& b.told == a.told
         &&& b.pointstamp_tracker.spec_pushed() == a.pointstamp_tracker.spec_pushed()
         &&& b.output_capabilities@.len() == a.output_capabilities@.len()
     }
@@ -998,7 +1028,6 @@ where
             log: Ghost::assume_new(),
             exact: Ghost::assume_new(),
             records: Ghost::assume_new(),
-            told: Ghost::assume_new(),
             tables_ok,
         }
     }
@@ -1098,7 +1127,12 @@ where
         }
 
         // Commit and propagate final pointstamps.
+        let ghost sp = *self; // [R3]
         self.propagate_pointstamps();
+        proof {
+            gl::lemma_action_seg_closed(sp.log@, sp.me(), LAction::Propagate, self.lview());
+            lemma_prefix_trans(sp.log@, gl::action_seg(sp.log@, sp.me(), LAction::Propagate, self.lview()), self.log@);
+        }
 
         {   // Enqueue active children; scoped to let borrow drop.
             // [port, D2, T13] `for_extensions(path, |index| temp_active.push(Reverse(index)))`,
@@ -1366,7 +1400,7 @@ where
                 self.inputs == old(self).inputs, self.inputs == 0 ==> *self == *old(self),
                 self.children == old(self).children, self.outputs == old(self).outputs,
                 self.log == old(self).log, self.exact == old(self).exact,
-                self.told == s0.told, self.records == s0.records, self.output_capabilities == s0.output_capabilities,
+                self.records == s0.records, self.output_capabilities == s0.output_capabilities,
                 self.local_pointstamp == s0.local_pointstamp, self.final_pointstamp == s0.final_pointstamp,
                 self.pointstamp_tracker.shape() == shape, Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
                 self.pointstamp_tracker.spec_pushed() == tr0.spec_pushed(), self.pointstamp_tracker.pushed_exact() == tr0.pushed_exact(),
@@ -1377,7 +1411,7 @@ where
                 invariant self.wf(), source.node == 0, source.port == port, port < self.inputs,
                     self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
                     self.log == old(self).log, self.exact == old(self).exact,
-                    self.told == s0.told, self.records == s0.records, self.output_capabilities == s0.output_capabilities,
+                    self.records == s0.records, self.output_capabilities == s0.output_capabilities,
                     self.local_pointstamp == s0.local_pointstamp, self.final_pointstamp == s0.final_pointstamp,
                     self.pointstamp_tracker.shape() == shape, Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
                     self.pointstamp_tracker.spec_pushed() == tr0.spec_pushed(), self.pointstamp_tracker.pushed_exact() == tr0.pushed_exact(),
@@ -1465,7 +1499,7 @@ where
                 self.inputs == old(self).inputs, self.inputs == 0 ==> *self == *old(self),
                 self.children == old(self).children, self.outputs == old(self).outputs,
                 self.log == old(self).log, self.exact == old(self).exact,
-                self.told == s0.told, self.records == s0.records,
+                self.records == s0.records,
                 self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                 self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
         {
@@ -1476,7 +1510,7 @@ where
                     source == (Location { node: 0, port: Port::Source(input) }),
                     self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
                     self.log == old(self).log, self.exact == old(self).exact,
-                    self.told == s0.told, self.records == s0.records,
+                    self.records == s0.records,
                     self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                     self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
             {
@@ -1487,7 +1521,7 @@ where
                         edges@ == self.children@[0].edges@[input as int]@,
                         self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
                         self.log == old(self).log, self.exact == old(self).exact,
-                        self.told == s0.told, self.records == s0.records,
+                        self.records == s0.records,
                         self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                         self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
                 {
@@ -1553,7 +1587,7 @@ where
                 self.pointstamp_tracker == s0.pointstamp_tracker,
                 self.local_pointstamp == s0.local_pointstamp,
                 self.log == s0.log, self.exact == s0.exact, self.records == s0.records,
-                self.told == s0.told, self.children == s0.children,
+                self.children == s0.children,
                 self.final_pointstamp.exact() ==> s0.final_pointstamp.exact(),
                 self.inputs == s0.inputs && self.outputs == s0.outputs,
             decreases n - index,
@@ -1601,7 +1635,8 @@ where
     fn propagate_pointstamps(&mut self)
         requires old(self).wf(),
         ensures self.wf(),
-            self.log@ == gl::action_seg(old(self).log@, old(self).me(), LAction::Propagate, self.lview()),
+            // [R3] the Propagate segment, then the marks of what each input was told
+            gl::marks_after(gl::action_seg(old(self).log@, old(self).me(), LAction::Propagate, self.lview()), self.log@),
             old(self).logs() ==> self.logs(),
     {
         let ghost shape = self.pointstamp_tracker.shape();
@@ -1650,7 +1685,7 @@ where
                     self.local_pointstamp == s0.local_pointstamp, self.children == s0.children,
                     self.inputs == s0.inputs, self.outputs == s0.outputs, e == ext_of::<TInner>(shape),
                     self.log == s0.log, self.exact == s0.exact,
-                    self.told == s0.told, self.records == s0.records,
+                    self.records == s0.records,
                     self.output_capabilities == s0.output_capabilities,
                     self.pointstamp_tracker.spec_pushed() == tr0.spec_pushed(), self.pointstamp_tracker.pushed_exact() == tr0.pushed_exact(),
                     Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
@@ -1795,21 +1830,21 @@ where
         self.pointstamp_tracker.pushed_compact();
         // [D4] the output coupling: each change handed to a child's input is accounted in `told`
         let ghost tr2c = self.pointstamp_tracker;
-        let ghost told0 = self.told@;
+        let ghost logb = self.log@; // [R3] the log before the hand-out: what each input had been told
         let ghost pv = tr2c.spec_pushed();
         let ghost nl = num_locations(shape);
         let ghost ok0 = s0.logs() && s0.gate();
         proof {
             if ok0 {
                 assert(self.gate() == s0.gate());
-                assert(told0.len() == nl);
                 assert(pv.take(0) =~= Seq::<((Location, TInner), i64)>::empty());
                 lemma_zmset_of_empty::<(Location, TInner)>();
                 lemma_image_empty_zmset::<(Location, TInner), (int, TInner)>(f);
                 assert forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
-                    implies #[trigger] self.told@[i] == told0[i].add(msg_at(batch_msg(shape, pv.take(0)), i)) by {
+                    implies #[trigger] gl::told_at(self.log@, i) == gl::told_at(logb, i).add(msg_at(batch_msg(shape, pv.take(0)), i)) by {
                     lemma_msg_at_empty::<TInner>(i);
-                    lemma_add_empty(told0[i]);
+                    gl::lemma_told_at_wf(logb, i);
+                    lemma_add_empty(gl::told_at(logb, i));
                 }
             }
         }
@@ -1820,13 +1855,11 @@ where
                     forall|i: int| 0 <= i < pushed@.len() ==> Tracker::<TInner>::loc_ok(shape, (#[trigger] pushed@[i]).0.0),
                     self.pointstamp_tracker == tr2c, pushed@ == pv,
                     self.output_capabilities == s_p.output_capabilities, self.outputs == s_p.outputs,
-                    Self::view_frame_core(s2, *self),
-                    self.told@.len() == told0.len(), nl == num_locations(shape), f == reloc_loc::<TInner>(shape),
+                    Self::view_frame_marks(s2, *self),
+                    nl == num_locations(shape), f == reloc_loc::<TInner>(shape),
                     ok0 == (s0.logs() && s0.gate()),
-                    ok0 ==> told0.len() == nl,
-                    ok0 ==> forall|i: int| 0 <= i < self.told@.len() ==> (#[trigger] self.told@[i]).wf(),
                     ok0 ==> forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
-                        ==> #[trigger] self.told@[i] == told0[i].add(msg_at(batch_msg(shape, pv.take(k as int)), i)),
+                        ==> #[trigger] gl::told_at(self.log@, i) == gl::told_at(logb, i).add(msg_at(batch_msg(shape, pv.take(k as int)), i)),
             {
                 let location = pushed[k].0.0;
                 // [port, D4, T16] `.clone()` as the shim `clone_of` (G10), so that the accounting names the time
@@ -1844,7 +1877,7 @@ where
 
                 // Targets are actionable, sources are not.
                 self.maybe_shutdown.push(location.node);
-                let ghost told_k = self.told@;
+                let ghost log_k = self.log@;
                 if let Port::Target(port) = location.port {
                     let activate = match self.children[location.node].notify[port] {
                         FrontierInterest::Always => true,
@@ -1858,25 +1891,31 @@ where
                         .borrow_mut()
                         .frontiers[port]
                         .update(time, diff);
-                    // [D4] the frontier told to that input gains the change
-                    self.told = Ghost(self.told@.update(idx, self.told@[idx].add(ZMset::<TInner>::single(time, diff as int))));
+                    // [D4, R3] the frontier told to that input gains the change: a mark of the log
+                    self.log = Ghost(self.log@.push(gl::Entry::<TInner>::Mark(gl::LMark::Told { loc: idx, time, diff: diff as int })));
+                    proof {
+                        assert(log_k =~= self.log@.subrange(0, log_k.len() as int));
+                        assert(s2.log@ =~= self.log@.subrange(0, s2.log@.len() as int));
+                    }
                 }
                 proof {
                     if ok0 {
                         let single_k = ZMset::<(int, TInner)>::single((idx, time), diff as int);
                         assert(batch_msg(shape, pv.take(k + 1)) == batch_msg(shape, pv.take(k as int)).add(single_k));
                         assert forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
-                            implies #[trigger] self.told@[i] == told0[i].add(msg_at(batch_msg(shape, pv.take(k + 1)), i)) by {
+                            implies #[trigger] gl::told_at(self.log@, i) == gl::told_at(logb, i).add(msg_at(batch_msg(shape, pv.take(k + 1)), i)) by {
+                            gl::lemma_told_at_wf(logb, i);
+                            gl::lemma_told_at_wf(log_k, i);
                             lemma_msg_at_add(batch_msg(shape, pv.take(k as int)), single_k, i);
                             lemma_msg_at_single((idx, time), diff as int, i);
                             match location.port {
                                 Port::Target(port) => {
                                     if i == idx {
                                         assert(loc_of_index(shape, i) == location);
-                                        assert(self.told@[i] == told_k[idx].add(ZMset::<TInner>::single(time, diff as int)));
-                                        lemma_add_assoc(told0[i], msg_at(batch_msg(shape, pv.take(k as int)), i), ZMset::<TInner>::single(time, diff as int));
+                                        assert(gl::told_at(self.log@, i) == gl::told_at(log_k, idx).add(ZMset::<TInner>::single(time, diff as int)));
+                                        lemma_add_assoc(gl::told_at(logb, i), msg_at(batch_msg(shape, pv.take(k as int)), i), ZMset::<TInner>::single(time, diff as int));
                                     } else {
-                                        assert(self.told@[i] == told_k[i]);
+                                        assert(gl::told_at(self.log@, i) == gl::told_at(log_k, i));
                                         lemma_msg_at_wf(batch_msg(shape, pv.take(k as int)), i);
                                         lemma_add_empty(msg_at(batch_msg(shape, pv.take(k as int)), i));
                                     }
@@ -1884,17 +1923,10 @@ where
                                 Port::Source(_) => {
                                     assert(loc_of_index(shape, idx) == location);
                                     assert(i != idx);
-                                    assert(self.told@ == told_k);
+                                    assert(self.log@ == log_k);
                                     lemma_msg_at_wf(batch_msg(shape, pv.take(k as int)), i);
                                     lemma_add_empty(msg_at(batch_msg(shape, pv.take(k as int)), i));
                                 }
-                            }
-                        }
-                        assert forall|i: int| 0 <= i < self.told@.len() implies (#[trigger] self.told@[i]).wf() by {
-                            if i == idx && (location.port is Target) {
-                                lemma_add_wf(told_k[idx], ZMset::<TInner>::single(time, diff as int));
-                            } else {
-                                assert(self.told@[i] == told_k[i]);
                             }
                         }
                     }
@@ -1906,7 +1938,7 @@ where
         let ghost s3 = *self;
         proof {
             if s0.logs() {
-                Self::lemma_view_frame_core_logs(s2, *self);
+                Self::lemma_view_frame_marks_logs(s2, *self);
                 // [D4] the output coupling after the hand-out: what each input was told is the frontier of
                 // the new implications there (the old frontier plus the frontier change pushed)
                 assert(self.gate() == s0.gate());
@@ -1928,11 +1960,11 @@ where
                     assert(s0.lview().prop.imp == pconfig_of(tr0).imp);
                     assert(self.lview().prop.imp == pconfig_of(tr2).imp);
                     assert forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
-                        implies #[trigger] self.told@[i] == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i]) by {
+                        implies #[trigger] gl::told_at(self.log@, i) == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i]) by {
                         let po = po_of::<TInner>();
                         let imp1 = pconfig_of(tr1).imp[i];
                         let imp2 = pconfig_of(tr2).imp[i];
-                        assert(told0[i] == frontier_mset(po, imp1));
+                        assert(gl::told_at(logb, i) == frontier_mset(po, imp1));
                         assert(msg_at(pushed_view(tr2), i) == msg_at(pushed_view(tr1), i).add(frontier_changes(po, imp2, imp1)));
                         lemma_msg_at_empty::<TInner>(i);
                         lemma_sub_wf(frontier_mset(po, imp2), frontier_mset(po, imp1));
