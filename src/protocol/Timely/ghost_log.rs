@@ -13,7 +13,7 @@
 //! of a batch of received progress messages (`recv_segs`), which name the port's message records.
 
 use vstd::prelude::*;
-use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed, boundaries, is_close, is_mark};
+use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed, boundaries, is_close, is_mark, sends_between, lemma_sends_between_push, lemma_sends_between_push_send};
 use crate::protocol::ghost_log_local::{LocalInv, group_ok_from, seg_state_from, seg_sends, seg_dsts_ok,
     lemma_group_open_from, lemma_group_set_from, lemma_group_send_from, lemma_group_close_from};
 use crate::protocol::ghost_log_compose::{node_cert_from, nsegs, seg_label, seg_lo, seg_hi, seg_pre_from, seg_post_from, lemma_seg_facts, ComposeProtocolEnv};
@@ -328,9 +328,11 @@ pub proof fn lemma_push_mark<T, S>(c: LConsts<T, S>, v0: LView<T>, log: Seq<Entr
         log_inv(c, v0, log.push(CEntry::<TimelyP<T, S>>::Mark(m))),
         fully_closed(log.push(CEntry::<TimelyP<T, S>>::Mark(m))),
         replay(v0, log.push(CEntry::<TimelyP<T, S>>::Mark(m))) == replay(v0, log),
+        sends_of(log.push(CEntry::<TimelyP<T, S>>::Mark(m))) == sends_of(log),
         log.is_prefix_of(log.push(CEntry::<TimelyP<T, S>>::Mark(m))),
 {
     lemma_push_mark_from::<TimelyP<T, S>>(v0, log, m, c);
+    lemma_sends_of_push(log, CEntry::<TimelyP<T, S>>::Mark(m));
     lemma_routed_push_non_close::<TimelyP<T, S>>(log, CEntry::<TimelyP<T, S>>::Mark(m));
     assert(log =~= log.push(CEntry::<TimelyP<T, S>>::Mark(m)).subrange(0, log.len() as int));
 }
@@ -344,9 +346,10 @@ pub open spec fn marks_after<T, S>(l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S>>) -
 /// Marks after a closed, certified log keep it certified and closed, with the same replay.
 pub proof fn lemma_marks_keep<T, S>(c: LConsts<T, S>, v0: LView<T>, l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S>>)
     requires log_inv(c, v0, l0), fully_closed(l0), marks_after(l0, l1),
-    ensures log_inv(c, v0, l1), fully_closed(l1), replay(v0, l1) == replay(v0, l0),
+    ensures log_inv(c, v0, l1), fully_closed(l1), replay(v0, l1) == replay(v0, l0), sends_of(l1) == sends_of(l0),
     decreases l1.len() - l0.len(),
 {
+    lemma_sends_of_marks(l0, l1);
     if l1.len() > l0.len() {
         let l1p = l1.drop_last();
         assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
@@ -524,8 +527,10 @@ pub proof fn lemma_env_marks_keep<T, S>(c: LConsts<T, S>, v0: LView<T>, l0: Seq<
         fully_closed(l1), env_ok(l1), l0.is_prefix_of(l1),
         log_inv(c, v0, l0) ==> log_inv(c, v0, l1) && replay(v0, l1) == replay(v0, l0),
         forall|i: int| #[trigger] told_at(l1, i) == told_at(l0, i),
+        sends_of(l1) == sends_of(l0),
 {
     assert(marks_after(l0, l1));
+    lemma_sends_of_marks(l0, l1);
     lemma_marks_keep_closed(l0, l1);
     lemma_env_ok_marks(l0, l1);
     if log_inv(c, v0, l0) { lemma_marks_keep(c, v0, l0, l1); }
@@ -553,12 +558,77 @@ pub proof fn lemma_marks_only_log<T, S>(c: LConsts<T, S>, v0: LView<T>, l0: Seq<
     ensures
         env_marks_after(Seq::<Entry<T, S>>::empty(), l1),
         log_inv(c, v0, l1), fully_closed(l1), env_ok(l1), replay(v0, l1) == v0,
+        sends_of(l0) == Seq::<ZMset<(int, T)>>::empty(), sends_of(l1) == Seq::<ZMset<(int, T)>>::empty(),
 {
     let empty = Seq::<Entry<T, S>>::empty();
     lemma_env_marks_trans(empty, l0, l1);
     lemma_empty_log(c, v0);
     assert(env_ok(empty));
     lemma_env_marks_keep(c, v0, empty, l1);
+    lemma_env_marks_keep(c, v0, empty, l0);
+}
+
+// -------------------------------------------------------------------------------------------
+// [R8] The sends projection: what a certified log says the worker handed its transport
+// -------------------------------------------------------------------------------------------
+
+/// The messages of the log's `Send` records, in order (the output binding reads the transport's
+/// record against it: `Subgraph::logs_core`).
+pub open spec fn sends_of<T, S>(log: Seq<Entry<T, S>>) -> Seq<ZMset<(int, T)>> {
+    sends_between::<TimelyP<T, S>>(log, 0, log.len() as int)
+}
+
+/// One record appended: a `Send` adds its message, anything else adds nothing.
+pub broadcast proof fn lemma_sends_of_push<T, S>(log: Seq<Entry<T, S>>, e: Entry<T, S>)
+    ensures #[trigger] sends_of(log.push(e)) == match e {
+        CEntry::<TimelyP<T, S>>::Send(d, m) => sends_of(log).push(m),
+        _ => sends_of(log),
+    },
+{
+    match e {
+        CEntry::<TimelyP<T, S>>::Send(d, m) => { lemma_sends_between_push_send::<TimelyP<T, S>>(log, d, m, 0); }
+        _ => {
+            lemma_sends_between_push::<TimelyP<T, S>>(log, e, 0, log.len() as int);
+            assert(log.push(e)[log.len() as int] == e);
+        }
+    }
+}
+
+/// An action's segment adds a `SendUpd`'s message and nothing else.
+pub broadcast proof fn lemma_sends_of_action_seg<T, S>(log: Seq<Entry<T, S>>, me: int, a: LAction<T>, v1: LView<T>)
+    ensures #[trigger] sends_of(action_seg(log, me, a, v1)) == match a {
+        LAction::SendUpd { msg } => sends_of(log).push(msg),
+        _ => sends_of(log),
+    },
+{
+    let l1 = log.push(opener_of(a));
+    lemma_sends_of_push(log, opener_of(a));
+    let l2 = l1.push(CEntry::<TimelyP<T, S>>::Set(LField::Temp(v1.temp), ()));
+    lemma_sends_of_push(l1, CEntry::<TimelyP<T, S>>::Set(LField::Temp(v1.temp), ()));
+    let l3 = l2.push(CEntry::<TimelyP<T, S>>::Set(LField::Prop(v1.prop), ()));
+    lemma_sends_of_push(l2, CEntry::<TimelyP<T, S>>::Set(LField::Prop(v1.prop), ()));
+    let l4 = match a { LAction::SendUpd { msg } => l3.push(CEntry::<TimelyP<T, S>>::Send(me, msg)), _ => l3 };
+    if let LAction::SendUpd { msg } = a { lemma_sends_of_push(l3, CEntry::<TimelyP<T, S>>::Send(me, msg)); }
+    lemma_sends_of_push(l4, CEntry::<TimelyP<T, S>>::Close(a));
+}
+
+/// Marks add nothing.
+pub proof fn lemma_sends_of_marks<T, S>(l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S>>)
+    requires marks_after(l0, l1),
+    ensures sends_of(l1) == sends_of(l0),
+    decreases l1.len() - l0.len(),
+{
+    if l1.len() > l0.len() {
+        let l1p = l1.drop_last();
+        assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
+        lemma_sends_of_marks(l0, l1p);
+        let e = l1[l1.len() - 1];
+        assert(is_mark(e));
+        assert(l1 =~= l1p.push(e));
+        lemma_sends_of_push(l1p, e);
+    } else {
+        assert(l1 =~= l0);
+    }
 }
 
 } // verus!

@@ -109,7 +109,7 @@ why the sites row is large and the module rows small; the deferred catch-up of t
 
 | Obligation | Role (timely_measure) | Lines |
 |---|---|---|
-| Faithful | views (spec) 297, views: laws and algebra 1,154, the output tables `outputs.rs` / `outview.rs` ≈1,560 (the `Told` marks against the implications' frontiers, the scope-output report) | **≈3,010** |
+| Faithful | views (spec) 297, views: laws and algebra 1,154, the output tables `outputs.rs` / `outview.rs` ≈1,560 (the `Told` marks against the implications' frontiers, the scope-output report); the progress-message binding `spec_sent() == sends_of(log)` (R8, in `logs_core` and the sites) | **≈3,010** |
 | Valid trace | action lemmas 1,534 and their definitions 151 (`refine.rs`: a worklist run is the spec's `propagate_all`, a drained batch is one `RecvUpd` per message, …), the bridge `glog.rs` 90 (the segments of a batch of received messages over the port's records) | **1,775** |
 | Composition | none in the port: `Timely/ghost_log_compose.rs` 583 is protocol-side (the `ComposeProtocolEnv` instance, the two trusted hooks' premises, the discharge of the model's `init` guard, `theorem_frontier_output_t`) | **0** (+583 protocol-side) |
 | Host contract | `acyclic.rs` ≈840 (G1: the zero-summary-cycle check at construction) | ≈840 |

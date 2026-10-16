@@ -277,7 +277,8 @@ where
 
 verus! {
 
-broadcast use crate::protocol::Timely::ghost_log::lemma_told_at_push, crate::protocol::Timely::ghost_log::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs, // [R3] what is told, read off the log
+broadcast use crate::protocol::Timely::ghost_log::lemma_sends_of_action_seg, crate::ports::timely::glog::lemma_sends_of_recv_segs, // [R8] the sends projection
+    crate::protocol::Timely::ghost_log::lemma_told_at_push, crate::protocol::Timely::ghost_log::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs, // [R3] what is told, read off the log
     crate::protocol::Timely::ghost_log::lemma_env_ok_action_seg, crate::ports::timely::glog::lemma_env_ok_recv_segs; // [R5b] environment marks stay at closed points
 
 /// A dataflow subgraph.
@@ -675,8 +676,13 @@ where
         &&& laws_hold::<TInner>() && self.gate() && self.view_exact() ==> {
             &&& gl::log_inv(self.consts(), self.init_lview(), self.log_of())
             &&& gl::replay(self.init_lview(), self.log_of()) == self.lview()
+            // [R8] the output binding: what the transport was handed is what the log's `Send` records say
+            &&& self.spec_sent() == gl::sends_of(self.log_of())
         }
     }
+
+    /// [R8] What the worker has handed its transport (the progcaster's record), for contracts.
+    pub closed spec fn spec_sent(&self) -> Seq<ZMset<(int, TInner)>> { self.progcaster.sent() }
 
     /// [D4] The output coupling (roadmap §2.4): nothing pushed is pending between calls, and the
     /// frontier each child has been told at an input (`told`: the sum of the changes handed to its
@@ -736,6 +742,7 @@ where
             gl::fully_closed(self.log_of()),
             gl::env_ok(self.log_of()),
             gl::replay(self.init_lview(), self.log_of()) == self.lview(),
+            self.spec_sent() == gl::sends_of(self.log_of()), // [R8] the output binding
     {
     }
 
@@ -757,6 +764,7 @@ where
         &&& b.local_pointstamp == a.local_pointstamp && b.final_pointstamp == a.final_pointstamp
         &&& b.children == a.children && b.inputs == a.inputs && b.outputs == a.outputs
         &&& gl::marks_after(a.log@, b.log@) && b.exact == a.exact && b.records == a.records
+        &&& b.progcaster == a.progcaster
     }
 
     /// [R3] Under the marks frame, the log part of `logs` is as before (marks are passive).
@@ -787,6 +795,7 @@ where
         &&& b.local_pointstamp == a.local_pointstamp && b.final_pointstamp == a.final_pointstamp
         &&& b.children == a.children && b.inputs == a.inputs && b.outputs == a.outputs
         &&& b.log == a.log && b.exact == a.exact && b.records == a.records
+        &&& b.progcaster == a.progcaster
     }
 
     proof fn lemma_view_frame_trans(a: Self, b: Self, c: Self)
@@ -839,6 +848,7 @@ where
         &&& b.log == a.log && b.exact == a.exact && b.records == a.records
         &&& b.pointstamp_tracker.spec_pushed() == a.pointstamp_tracker.spec_pushed()
         &&& b.output_capabilities@.len() == a.output_capabilities@.len()
+        &&& b.progcaster == a.progcaster
     }
 
     proof fn lemma_view_frame_noout_logs(a: Self, b: Self)
@@ -1007,7 +1017,8 @@ where
         tables_ok: Ghost<bool>,
     ) -> (r: Self)
         ensures r.wf(),
-            // [D3, G13] trusted: the log starts empty at the scope's initial view
+            // [D3, G13] trusted: the log starts empty at the scope's initial view; [R8] the progcaster
+            // passed in is fresh (`build`), so it has handed the transport nothing (`logs` says so)
             r.logs(), r.log_of().len() == 0, r.spec_exact(),
             // [D3] the scope's dataflow is its tracker's (the field is stored as given)
             r.dataflow() == dataflow_of(pointstamp_tracker),
@@ -1426,7 +1437,7 @@ where
             invariant self.wf(), n == self.inputs, shared.inputs() == self.inputs, shared.outputs() == self.outputs,
                 self.inputs == old(self).inputs, self.inputs == 0 ==> *self == *old(self),
                 self.children == old(self).children, self.outputs == old(self).outputs,
-                self.log == old(self).log, self.exact == old(self).exact,
+                self.log == old(self).log, self.exact == old(self).exact, self.progcaster == old(self).progcaster,
                 self.records == s0.records, self.output_capabilities == s0.output_capabilities,
                 self.local_pointstamp == s0.local_pointstamp, self.final_pointstamp == s0.final_pointstamp,
                 self.pointstamp_tracker.shape() == shape, Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
@@ -1437,7 +1448,7 @@ where
             for (time, value) in shared.frontiers[port].drain()
                 invariant self.wf(), source.node == 0, source.port == port, port < self.inputs,
                     self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
-                    self.log == old(self).log, self.exact == old(self).exact,
+                    self.log == old(self).log, self.exact == old(self).exact, self.progcaster == old(self).progcaster,
                     self.records == s0.records, self.output_capabilities == s0.output_capabilities,
                     self.local_pointstamp == s0.local_pointstamp, self.final_pointstamp == s0.final_pointstamp,
                     self.pointstamp_tracker.shape() == shape, Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
@@ -1525,7 +1536,7 @@ where
             invariant self.wf(), shape == self.pointstamp_tracker.shape(), ninputs == self.inputs,
                 self.inputs == old(self).inputs, self.inputs == 0 ==> *self == *old(self),
                 self.children == old(self).children, self.outputs == old(self).outputs,
-                gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact,
+                gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact, self.progcaster == old(self).progcaster,
                 self.records == s0.records,
                 self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                 self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
@@ -1536,7 +1547,7 @@ where
                 invariant self.wf(), shape == self.pointstamp_tracker.shape(), input < self.inputs, ninputs == self.inputs,
                     source == (Location { node: 0, port: Port::Source(input) }),
                     self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
-                    gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact,
+                    gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact, self.progcaster == old(self).progcaster,
                     self.records == s0.records,
                     self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                     self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
@@ -1547,7 +1558,7 @@ where
                     invariant self.wf(), shape == self.pointstamp_tracker.shape(), input < self.inputs, ninputs == self.inputs,
                         edges@ == self.children@[0].edges@[input as int]@,
                         self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
-                        gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact,
+                        gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact, self.progcaster == old(self).progcaster,
                         self.records == s0.records,
                         self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                         self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
@@ -1635,7 +1646,7 @@ where
                 self.pointstamp_tracker == s0.pointstamp_tracker,
                 self.local_pointstamp == s0.local_pointstamp,
                 gl::env_marks_after(s0.log@, self.log@), self.exact == s0.exact, self.records == s0.records,
-                self.children == s0.children, self.output_capabilities == s0.output_capabilities,
+                self.children == s0.children, self.output_capabilities == s0.output_capabilities, self.progcaster == s0.progcaster,
                 self.final_pointstamp.exact() ==> s0.final_pointstamp.exact(),
                 self.inputs == s0.inputs && self.outputs == s0.outputs,
             decreases n - index,
@@ -1668,7 +1679,7 @@ where
             s0.wf(), s0.logs(), s0.init_ready(), s1.wf(),
             s1.pointstamp_tracker == s0.pointstamp_tracker, s1.local_pointstamp == s0.local_pointstamp,
             gl::env_marks_after(s0.log@, s1.log@), s1.exact == s0.exact, s1.children == s0.children,
-            s1.output_capabilities == s0.output_capabilities,
+            s1.output_capabilities == s0.output_capabilities, s1.progcaster == s0.progcaster,
             s1.inputs == s0.inputs && s1.outputs == s0.outputs,
             s1.final_pointstamp.exact() ==> s0.final_pointstamp.exact(),
             s1.records@ == pending_view(s1.pointstamp_tracker).add(inner_part(s1.ext(), batch_msg(s1.pointstamp_tracker.shape(), s1.final_pointstamp@))),
@@ -1761,7 +1772,7 @@ where
                     // entries processed
                     self.local_pointstamp == s0.local_pointstamp, self.children == s0.children,
                     self.inputs == s0.inputs, self.outputs == s0.outputs, e == ext_of::<TInner>(shape),
-                    self.log == s0.log, self.exact == s0.exact,
+                    self.log == s0.log, self.exact == s0.exact, self.progcaster == s0.progcaster,
                     self.records == s0.records,
                     self.output_capabilities == s0.output_capabilities,
                     self.pointstamp_tracker.spec_pushed() == tr0.spec_pushed(), self.pointstamp_tracker.pushed_exact() == tr0.pushed_exact(),
@@ -2182,24 +2193,42 @@ where
             // [D3] the pre-exchange buffer's exactness is captured before it is emptied
             let ghost e1 = self.exact@ && self.local_pointstamp.exact();
             self.exact = Ghost(e1);
-            self.progcaster.send(&mut self.local_pointstamp);
-            // [D3] the SendUpd step of the log: the buffer's view goes out, the buffer is empty
+            let ghost sb = self.local_pointstamp@;
+            let pushed = self.progcaster.send(&mut self.local_pointstamp);
+            // [D3] the SendUpd step of the log: the buffer's view goes out, the buffer is empty.
+            // [R8] Recorded only when a batch went to the transport: when the compacted buffer was
+            // empty nothing was sent, the buffer's multiset was zero, and the view is as before.
             proof {
                 if s0.logs() && lh && self.gate() && self.view_exact() {
                     assert(s0.view_exact());
+                    reveal(laws_hold);
+                    lemma_key_laws_location();
+                    lemma_key_laws_pair::<Location, TInner>();
                     let v0 = s0.lview();
                     assert(self.lview().prop == v0.prop);
                     assert(self.local_pointstamp@ =~= Seq::<((Location, TInner), i64)>::empty());
                     lemma_zmset_of_empty::<(Location, TInner)>();
                     lemma_image_empty_zmset::<(Location, TInner), (int, TInner)>(reloc_loc::<TInner>(shape));
                     assert(self.lview().temp == ZMset::<(int, TInner)>::empty());
-                    assert(local_step(self.dataflow(), self.ext(), v0, LAction::SendUpd { msg: v0.temp }, self.lview()));
-                    gl::lemma_action_seg(self.consts(), self.init_lview(), s0.log@, self.me(), LAction::SendUpd { msg: v0.temp }, self.lview()); // [R2]
+                    if pushed@ {
+                        assert(local_step(self.dataflow(), self.ext(), v0, LAction::SendUpd { msg: v0.temp }, self.lview()));
+                        gl::lemma_action_seg(self.consts(), self.init_lview(), s0.log@, self.me(), LAction::SendUpd { msg: v0.temp }, self.lview()); // [R2]
+                        // the transport got the buffer as the spec's multiset: the segment's `Send`
+                        assert(self.progcaster.sent() == s0.progcaster.sent().push(batch_msg(shape, sb)));
+                        assert(batch_msg(shape, sb) == v0.temp);
+                    } else {
+                        // nothing went out: the buffer was zero, so the view is unchanged and no segment is due
+                        assert(zmset_of(sb) == ZMset::<(Location, TInner)>::empty());
+                        assert(v0.temp == ZMset::<(int, TInner)>::empty());
+                        assert(self.lview() == v0);
+                    }
                 }
             }
-            self.log = Ghost(gl::action_seg(self.log@, self.me(), LAction::SendUpd { msg: s0.lview().temp }, self.lview()));
-            proof { gl::lemma_action_seg_closed(s0.log@, self.me(), LAction::SendUpd { msg: s0.lview().temp }, self.lview()); }
-            proof { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
+            self.log = Ghost(if pushed@ { gl::action_seg(self.log@, self.me(), LAction::SendUpd { msg: s0.lview().temp }, self.lview()) } else { self.log@ });
+            proof {
+                if pushed@ { gl::lemma_action_seg_closed(s0.log@, self.me(), LAction::SendUpd { msg: s0.lview().temp }, self.lview()); }
+                assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int));
+            }
         } else {
             proof { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
         }
