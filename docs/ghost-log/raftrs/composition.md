@@ -1,5 +1,9 @@
 # The composition theorem for the raft-rs port (A4)
 
+> Since 2026-10-15 (A14 T6) the construction of §2 is the library's, `src/protocol/ghost_log_compose.rs`,
+> stated for any protocol; `src/protocol/Raft/ghost_log_compose.rs` is its Raft instance and keeps every
+> name below as a wrapper. The record of the move is in [roadmap.md](roadmap.md) §3 A14.
+
 Date: 2026-09-08. Sites: `src/protocol/Raft/ghost_log_compose.rs` (method layer, independent of the
 implementation), `src/ports/raftrs/compose_bridge.rs` (the bridge from the port to the certificates),
 `src/protocol/Raft/ghost_log.rs` (routing fields on Entry + the `routed` predicate),

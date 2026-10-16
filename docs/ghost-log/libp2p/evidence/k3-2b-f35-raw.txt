@@ -1,0 +1,15 @@
+# failure-log #35 (KAD-07 at the store): MemoryStore::add_provider against the trait's contract, KG12 removed
+# 2026-10-08, on ec0b4d08 + the K3-2b edits, pinned Verus 0.2026.08.02.b677dd5
+# --verify-only-module ports::kad::record::store::memory --verify-function MemoryStore::add_provider --triggers-mode selective
+error: postcondition not satisfied
+   --> src/ports/kad/record/store/memory.rs:565:13
+565 | /             res is Ok && crate::ports::kad::view::peer_rank(record.provider) == self.owner_rank_m() ==>
+566 | |                 self.providers_view_m() == old(self).providers_view_m().insert(class(record), record),
+    | |_____________________________________________________________________________________________________^ failed this postcondition
+...
+644 |               return Ok(());
+    |               ------------- at this exit
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 155 warnings emitted
+

@@ -1,0 +1,5 @@
+# The core's trusted surface: the functions verify.sh allows to be
+# #[verifier::external_body]. One per line, with why. Code entries only shrink; a stated
+# host assumption (an axiom) is added only with its line in host-contract.md §7.
+blocks_for               u64::div_ceil, which vstd does not specify (log.rs)
+axiom_value_view_clone   a command's value view survives a clone: the host contract, host-contract.md §2/§7 (coupling.rs; added 2026-10-16 for the output coupling)

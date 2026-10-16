@@ -1,0 +1,4 @@
+# KAD-04 case D witness on unmodified upstream rust-libp2p 4c083786, 2026-10-08; 5 runs, counted
+# bash scripts/bench/libp2p-kad/stale_republish/run.sh
+      5 STALE_REPUBLISH replaced=false: queries_in_pool_at_replacement=100 (90 to Z + the run's publications) x_store_values_after=["old"] first_put_per_key_old_value=11 first_put_per_key_new_value=0
+      5 STALE_REPUBLISH replaced=true: queries_in_pool_at_replacement=100 (90 to Z + the run's publications) x_store_values_after=["new"] first_put_per_key_old_value=11 first_put_per_key_new_value=0

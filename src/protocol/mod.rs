@@ -2,6 +2,7 @@
 pub mod Jetpack; // recovery-layer single-process spec (R1 slice, Phase 51.1-51.8 + 51.13)
 pub mod ChainReplication;
 pub mod EPaxos;
+pub mod Kademlia; // [K0] Kademlia node spec (docs/ghost-log/libp2p/roadmap.md)
 pub mod LeaderElection;
 pub mod PBFT;
 pub mod Paxos;
@@ -12,3 +13,11 @@ pub mod Timely; // [D0] Timely progress tracking (docs/ghost-log/timely/roadmap.
 pub mod TwoPhase;
 pub mod VerticalPaxos;
 pub mod common;
+pub mod ghost_log_core; // [A14 T1] the protocol-independent ghost-log core (prototype)
+pub mod ghost_log_certs; // [A14 T1] certificates as positions in the log, generic over the marks
+pub mod ghost_log_wire; // [A14 T1] the send rule: queued wire messages are copies of recorded sends
+pub mod ghost_log_outputs; // [A14 T1] outputs witnessed by segments
+pub mod ghost_log_local; // [A14 T1] a protocol's log-shape conditions (wf, routing) and the segment views
+pub mod ghost_log_node; // [A14 T1] the ghost operations over a node that keeps a log
+pub mod ghost_log_segs; // [A14 T1] the segment-list encoding (libp2p-kad's), and its flattening to the entry stream
+pub mod ghost_log_compose; // [A14 T6] the composition theorem for any protocol (Raft and Kademlia are its instances)

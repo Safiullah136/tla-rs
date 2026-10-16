@@ -1,0 +1,816 @@
+diff --git a/src/addresses.rs b/src/addresses.rs
+index c2168be6..bf690ca3 100644
+--- a/src/addresses.rs
++++ b/src/addresses.rs
+@@ -98,11 +98,18 @@ impl Addresses {
+ 
+     /// Replaces an old address with a new address.
+     ///
+-    /// Returns true if the previous address was found and replaced with a clone
+-    /// of the new address, returns false otherwise.
++    /// Returns true if the previous address was found, false otherwise.
++    /// If the new address already exists, the old address is removed, preserving
++    /// the non-empty, distinct-address invariant and the remaining order.
+     pub fn replace(&mut self, old: &Multiaddr, new: &Multiaddr) -> bool {
+-        if let Some(a) = self.addrs.iter_mut().find(|a| *a == old) {
+-            *a = new.clone();
++        if let Some(pos) = self.addrs.iter().position(|a| a == old) {
++            if old != new {
++                if self.addrs.iter().any(|a| a == new) {
++                    self.addrs.remove(pos);
++                } else {
++                    self.addrs[pos] = new.clone();
++                }
++            }
+             return true;
+         }
+ 
+diff --git a/src/behaviour.rs b/src/behaviour.rs
+index c1fa242d..5226c166 100644
+--- a/src/behaviour.rs
++++ b/src/behaviour.rs
+@@ -908,6 +908,11 @@ where
+     where
+         I: ExactSizeIterator<Item = PeerId>,
+     {
++        // The public quorum contract counts distinct destinations. Reuse the
++        // iterator's buffer when handing this canonical set to the fixed query.
++        let mut peers = peers.collect::<Vec<_>>();
++        peers.sort_unstable();
++        peers.dedup();
+         let quorum = if peers.len() > 0 {
+             quorum.eval(NonZeroUsize::new(peers.len()).expect("> 0"))
+         } else {
+@@ -1216,15 +1221,18 @@ where
+     }
+ 
+     /// Processes discovered peers from a successful request in an iterative `Query`.
+-    fn discovered<'a, I>(&'a mut self, query_id: &QueryId, source: &PeerId, peers: I)
++    fn discovered<'a, I>(&'a mut self, query_id: &QueryId, source: &PeerId, peers: I) -> bool
+     where
+         I: Iterator<Item = &'a KadPeer> + Clone,
+     {
+         let local_id = self.kbuckets.local_key().preimage();
+         let others_iter = peers.filter(|p| &p.node_id != local_id);
+         if let Some(query) = self.queries.get_mut(query_id) {
++            if !query.on_success(source, others_iter.clone().map(|kp| kp.node_id)) {
++                return false;
++            }
+             tracing::trace!(peer=%source, query=?query_id, "Request to peer in query succeeded");
+-            for peer in others_iter.clone() {
++            for peer in others_iter {
+                 tracing::trace!(
+                     ?peer,
+                     %source,
+@@ -1234,7 +1242,9 @@ where
+                 let addrs = peer.multiaddrs.iter().cloned().collect();
+                 query.peers.addresses.insert(peer.node_id, addrs);
+             }
+-            query.on_success(source, others_iter.map(|kp| kp.node_id))
++            true
++        } else {
++            false
+         }
+     }
+ 
+@@ -1866,7 +1876,11 @@ where
+             .map(|ttl| now + exp_decrease(ttl, num_beyond_k));
+         // The smaller TTL prevails. Only if neither TTL is set is the record
+         // stored "forever".
+-        record.expires = record.expires.or(expiration).min(expiration);
++        record.expires = match (record.expires, expiration) {
++            (Some(incoming), Some(local)) => Some(incoming.min(local)),
++            (Some(incoming), None) => Some(incoming),
++            (None, local) => local,
++        };
+ 
+         if let Some(job) = self.put_record_job.as_mut() {
+             // Ignore the record in the next run of the replication
+@@ -2285,6 +2299,31 @@ where
+         connection: ConnectionId,
+         event: THandlerOutEvent<Self>,
+     ) {
++        // Validate against retained query data before accepting any response
++        // effects. Transport authentication alone does not bind key/value fields.
++        let response_id = match &event {
++            HandlerEvent::FindNodeRes { query_id, .. }
++            | HandlerEvent::GetProvidersRes { query_id, .. }
++            | HandlerEvent::GetRecordRes { query_id, .. }
++            | HandlerEvent::PutRecordRes { query_id, .. }
++            | HandlerEvent::QueryError { query_id, .. } => Some(*query_id),
++            _ => None,
++        };
++        if let Some(id) = response_id {
++            let Some(query) = self.queries.get_mut(&id.query) else {
++                return;
++            };
++            if query.request_id() != id {
++                return;
++            }
++            if !matches!(&event, HandlerEvent::QueryError { .. })
++                && !query.info.matches_response(&event)
++            {
++                query.on_failure(&source);
++                return;
++            }
++        }
++
+         match event {
+             HandlerEvent::ProtocolConfirmed { endpoint } => {
+                 debug_assert!(self.connected_peers.contains(&source));
+@@ -2334,6 +2373,7 @@ where
+                 closer_peers,
+                 query_id,
+             } => {
++                let query_id = query_id.query;
+                 self.discovered(&query_id, &source, closer_peers.iter());
+             }
+ 
+@@ -2367,8 +2407,11 @@ where
+                 provider_peers,
+                 query_id,
+             } => {
++                let query_id = query_id.query;
+                 let peers = closer_peers.iter().chain(provider_peers.iter());
+-                self.discovered(&query_id, &source, peers);
++                if !self.discovered(&query_id, &source, peers) {
++                    return;
++                }
+                 if let Some(query) = self.queries.get_mut(&query_id) {
+                     let stats = *query.stats();
+                     if let QueryInfo::GetProviders {
+@@ -2399,6 +2442,7 @@ where
+                 }
+             }
+             HandlerEvent::QueryError { query_id, error } => {
++                let query_id = query_id.query;
+                 tracing::debug!(
+                     peer=%source,
+                     query=?query_id,
+@@ -2463,6 +2507,10 @@ where
+                 closer_peers,
+                 query_id,
+             } => {
++                let query_id = query_id.query;
++                if !self.discovered(&query_id, &source, closer_peers.iter()) {
++                    return;
++                }
+                 if let Some(query) = self.queries.get_mut(&query_id) {
+                     let stats = *query.stats();
+                     if let QueryInfo::GetRecord {
+@@ -2505,8 +2553,6 @@ where
+                         }
+                     }
+                 }
+-
+-                self.discovered(&query_id, &source, closer_peers.iter());
+             }
+ 
+             HandlerEvent::PutRecord { record, request_id } => {
+@@ -2514,8 +2560,11 @@ where
+             }
+ 
+             HandlerEvent::PutRecordRes { query_id, .. } => {
++                let query_id = query_id.query;
+                 if let Some(query) = self.queries.get_mut(&query_id) {
+-                    query.on_success(&source, vec![]);
++                    if !query.on_success(&source, std::iter::empty()) {
++                        return;
++                    }
+                     if let QueryInfo::PutRecord {
+                         phase: PutRecordPhase::PutRecord { success, .. },
+                         quorum,
+@@ -2638,7 +2687,7 @@ where
+                         }
+                     }
+                     QueryPoolState::Waiting(Some((query, peer_id))) => {
+-                        let event = query.info.to_request(query.id());
++                        let event = query.info.to_request(query.request_id());
+                         // TODO: AddProvider requests yield no response, so the query completes
+                         // as soon as all requests have been sent. However, the handler should
+                         // better emit an event when the request has been sent (and report
+@@ -2649,7 +2698,7 @@ where
+                             ..
+                         } = &query.info
+                         {
+-                            query.on_success(&peer_id, vec![])
++                            query.on_success(&peer_id, vec![]);
+                         }
+ 
+                         if self.connected_peers.contains(&peer_id) {
+@@ -3265,9 +3314,31 @@ pub enum QueryInfo {
+ }
+ 
+ impl QueryInfo {
++    /// Expected response shape and payload, without copying request buffers.
++    fn matches_response(&self, response: &HandlerEvent) -> bool {
++        match (self, response) {
++            (
++                QueryInfo::Bootstrap { .. }
++                | QueryInfo::GetClosestPeers { .. }
++                | QueryInfo::PutRecord { phase: PutRecordPhase::GetClosestPeers, .. }
++                | QueryInfo::AddProvider { phase: AddProviderPhase::GetClosestPeers, .. },
++                HandlerEvent::FindNodeRes { .. },
++            ) => true,
++            (QueryInfo::GetProviders { .. }, HandlerEvent::GetProvidersRes { .. }) => true,
++            (QueryInfo::GetRecord { key, .. }, HandlerEvent::GetRecordRes { record, .. }) => {
++                record.as_ref().is_none_or(|record| record.key == *key)
++            }
++            (
++                QueryInfo::PutRecord { record, phase: PutRecordPhase::PutRecord { .. }, .. },
++                HandlerEvent::PutRecordRes { key, value, .. },
++            ) => record.key == *key && record.value == *value,
++            _ => false,
++        }
++    }
++
+     /// Creates an event for a handler to issue an outgoing request in the
+     /// context of a query.
+-    fn to_request(&self, query_id: QueryId) -> HandlerIn {
++    fn to_request(&self, query_id: crate::query::QueryPhaseId) -> HandlerIn {
+         match &self {
+             QueryInfo::Bootstrap { peer, .. } => HandlerIn::FindNodeReq {
+                 key: peer.to_bytes(),
+diff --git a/src/behaviour/test.rs b/src/behaviour/test.rs
+index 39b7273e..68808541 100644
+--- a/src/behaviour/test.rs
++++ b/src/behaviour/test.rs
+@@ -1477,21 +1477,25 @@ fn network_behaviour_on_address_change() {
+ fn get_providers_single() {
+     fn prop(key: record::Key) {
+         let (_, mut single_swarm) = build_node();
+-        single_swarm
++        let providing = single_swarm
+             .behaviour_mut()
+             .start_providing(key.clone())
+             .expect("could not provide");
+ 
+         let rt = Runtime::new().unwrap();
+         rt.block_on(async {
+-            match single_swarm.next().await.unwrap() {
+-                SwarmEvent::Behaviour(Event::OutboundQueryProgressed {
+-                    result: QueryResult::StartProviding(Ok(_)),
+-                    ..
+-                }) => {}
+-                SwarmEvent::Behaviour(Event::ModeChanged { .. }) => {}
+-                SwarmEvent::Behaviour(e) => panic!("Unexpected event: {e:?}"),
+-                _ => {}
++            loop {
++                match single_swarm.next().await.unwrap() {
++                    SwarmEvent::Behaviour(Event::OutboundQueryProgressed {
++                        id,
++                        result: QueryResult::StartProviding(Ok(_)),
++                        step,
++                        ..
++                    }) if id == providing && step.last => break,
++                    SwarmEvent::Behaviour(Event::ModeChanged { .. }) => {}
++                    SwarmEvent::Behaviour(e) => panic!("Unexpected event: {e:?}"),
++                    _ => {}
++                }
+             }
+         });
+ 
+diff --git a/src/handler.rs b/src/handler.rs
+index 0f18d77e..47f7eb18 100644
+--- a/src/handler.rs
++++ b/src/handler.rs
+@@ -37,7 +37,7 @@ use libp2p_swarm::{
+ };
+ 
+ use crate::{
+-    QueryId,
++    query::QueryPhaseId,
+     behaviour::Mode,
+     protocol::{
+         KadInStreamSink, KadOutStreamSink, KadPeer, KadRequestMsg, KadResponseMsg, ProtocolConfig,
+@@ -66,7 +66,7 @@ pub struct Handler {
+ 
+     /// List of active outbound streams.
+     outbound_substreams:
+-        futures_bounded::FuturesTupleSet<io::Result<Option<KadResponseMsg>>, QueryId>,
++        futures_bounded::FuturesTupleSet<io::Result<Option<KadResponseMsg>>, QueryPhaseId>,
+ 
+     /// Contains one [`oneshot::Sender`] per outbound stream that we have requested.
+     pending_streams:
+@@ -74,7 +74,7 @@ pub struct Handler {
+ 
+     /// List of outbound substreams that are waiting to become active next.
+     /// Contains the request we want to send, and the user data if we expect an answer.
+-    pending_messages: VecDeque<(KadRequestMsg, QueryId)>,
++    pending_messages: VecDeque<(KadRequestMsg, QueryPhaseId)>,
+ 
+     /// List of active inbound substreams with the state they are in.
+     inbound_substreams: SelectAll<InboundSubstreamState>,
+@@ -123,7 +123,7 @@ enum InboundSubstreamState {
+     Cancelled,
+ 
+     Poisoned {
+-        phantom: PhantomData<QueryId>,
++        phantom: PhantomData<QueryPhaseId>,
+     },
+ }
+ 
+@@ -205,7 +205,7 @@ pub enum HandlerEvent {
+         /// Results of the request.
+         closer_peers: Vec<KadPeer>,
+         /// The user data passed to the `FindNodeReq`.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ 
+     /// Same as `FindNodeReq`, but should also return the entries of the local providers list for
+@@ -224,7 +224,7 @@ pub enum HandlerEvent {
+         /// Known providers for this key.
+         provider_peers: Vec<KadPeer>,
+         /// The user data passed to the `GetProvidersReq`.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ 
+     /// An error happened when performing a query.
+@@ -232,7 +232,7 @@ pub enum HandlerEvent {
+         /// The error that happened.
+         error: HandlerQueryErr,
+         /// The user data passed to the query.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ 
+     /// The peer announced itself as a provider of a key.
+@@ -258,7 +258,7 @@ pub enum HandlerEvent {
+         /// Nodes closest to the key.
+         closer_peers: Vec<KadPeer>,
+         /// The user data passed to the `GetValue`.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ 
+     /// Request to put a value in the dht records
+@@ -275,7 +275,7 @@ pub enum HandlerEvent {
+         /// The value of the stored record.
+         value: Vec<u8>,
+         /// The user data passed to the `PutValue`.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ }
+ 
+@@ -334,7 +334,7 @@ pub enum HandlerIn {
+         /// Identifier of the node.
+         key: Vec<u8>,
+         /// ID of the query that generated this request.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ 
+     /// Response to a `FindNodeReq`.
+@@ -353,7 +353,7 @@ pub enum HandlerIn {
+         /// Identifier being searched.
+         key: record::Key,
+         /// ID of the query that generated this request.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ 
+     /// Response to a `GetProvidersReq`.
+@@ -378,7 +378,7 @@ pub enum HandlerIn {
+         /// Known provider for this key.
+         provider: KadPeer,
+         /// ID of the query that generated this request.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ 
+     /// Request to retrieve a record from the DHT.
+@@ -386,7 +386,7 @@ pub enum HandlerIn {
+         /// The key of the record.
+         key: record::Key,
+         /// ID of the query that generated this request.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ 
+     /// Response to a `GetRecord` request.
+@@ -403,7 +403,7 @@ pub enum HandlerIn {
+     PutRecord {
+         record: Record,
+         /// ID of the query that generated this request.
+-        query_id: QueryId,
++        query_id: QueryPhaseId,
+     },
+ 
+     /// Response to a `PutRecord`.
+@@ -554,7 +554,7 @@ impl Handler {
+ 
+     /// Takes the given [`KadRequestMsg`] and composes it into an outbound request-response protocol
+     /// handshake using a [`oneshot::channel`].
+-    fn queue_new_stream(&mut self, id: QueryId, msg: KadRequestMsg) {
++    fn queue_new_stream(&mut self, id: QueryPhaseId, msg: KadRequestMsg) {
+         let (sender, receiver) = oneshot::channel();
+ 
+         self.pending_streams.push_back(sender);
+@@ -1013,8 +1013,8 @@ impl futures::Stream for InboundSubstreamState {
+ }
+ 
+ /// Process a Kademlia message that's supposed to be a response to one of our requests.
+-fn process_kad_response(event: KadResponseMsg, query_id: QueryId) -> HandlerEvent {
+-    // TODO: must check that the response corresponds to the request
++fn process_kad_response(event: KadResponseMsg, query_id: QueryPhaseId) -> HandlerEvent {
++    // Behaviour validates response kind and fields against this exact query phase.
+     match event {
+         KadResponseMsg::Pong => {
+             // We never send out pings.
+diff --git a/src/jobs.rs b/src/jobs.rs
+index 21dfa45d..13eceb21 100644
+--- a/src/jobs.rs
++++ b/src/jobs.rs
+@@ -136,6 +136,9 @@ pub(crate) struct PutRecordJob {
+     next_publish: Option<Instant>,
+     publish_interval: Option<Duration>,
+     record_ttl: Option<Duration>,
++    // Preserve the snapshot's original expiry for exact store revalidation.
++    // Only the outgoing copy receives the publication run's default deadline.
++    publish_at: Option<Instant>,
+     skipped: HashSet<record::Key>,
+     inner: PeriodicJob<vec::IntoIter<Record>>,
+ }
+@@ -158,6 +161,7 @@ impl PutRecordJob {
+             next_publish,
+             publish_interval,
+             record_ttl,
++            publish_at: None,
+             skipped: HashSet::new(),
+             inner: PeriodicJob {
+                 interval: replicate_interval,
+@@ -213,19 +217,14 @@ impl PutRecordJob {
+                     if self.skipped.contains(&r.key) || (!publish && is_publisher) {
+                         None
+                     } else {
+-                        let mut record = r.into_owned();
+-                        if publish && is_publisher {
+-                            record.expires = record
+-                                .expires
+-                                .or_else(|| self.record_ttl.map(|ttl| now + ttl));
+-                        }
+-                        Some(record)
++                        Some(r.into_owned())
+                     }
+                 })
+                 .collect::<Vec<_>>()
+                 .into_iter();
+ 
+             // Schedule the next publishing run.
++            self.publish_at = publish.then_some(now);
+             if publish {
+                 self.next_publish = self.publish_interval.map(|i| now + i);
+             }
+@@ -236,11 +235,23 @@ impl PutRecordJob {
+         }
+ 
+         if let PeriodicJobState::Running(records) = &mut self.inner.state {
+-            for r in records {
++            for mut r in records {
++                if !store.get(&r.key).is_some_and(|current| current.as_ref() == &r) {
++                    continue;
++                }
+                 if r.is_expired(now) {
+                     store.remove(&r.key)
+                 } else {
+-                    return Poll::Ready(r);
++                    if r.publisher.as_ref() == Some(&self.local_id) {
++                        r.expires = r.expires.or_else(|| {
++                            self.publish_at.and_then(|at| self.record_ttl.map(|ttl| at + ttl))
++                        });
++                    }
++                    // An outgoing default TTL may have elapsed while waiting;
++                    // it must not delete an unbounded original publication.
++                    if !r.is_expired(now) {
++                        return Poll::Ready(r);
++                    }
+                 }
+             }
+ 
+@@ -318,6 +329,16 @@ impl AddProviderJob {
+ 
+         if let PeriodicJobState::Running(keys) = &mut self.inner.state {
+             for r in keys {
++                // ProviderRecord::eq compares only key/provider, so compare
++                // expiry and addresses too. Stream the local index without an
++                // allocation and finish the borrow before a possible removal.
++                let current = store.provided().any(|p| {
++                    p.key == r.key && p.provider == r.provider
++                        && p.expires == r.expires && p.addresses == r.addresses
++                });
++                if !current {
++                    continue;
++                }
+                 if r.is_expired(now) {
+                     store.remove_provider(&r.key, &r.provider)
+                 } else {
+diff --git a/src/kbucket.rs b/src/kbucket.rs
+index a86bed86..f7ac5f17 100644
+--- a/src/kbucket.rs
++++ b/src/kbucket.rs
+@@ -374,7 +374,7 @@ struct ClosestBucketsIter {
+ /// Operating states of a `ClosestBucketsIter`.
+ enum ClosestBucketsIterState {
+     /// The starting state of the iterator yields the first bucket index and
+-    /// then transitions to `ZoomIn`.
++    /// then transitions to `ZoomIn`, or directly to `ZoomOut` for bucket `0`.
+     Start(BucketIndex),
+     /// The iterator "zooms in" to yield the next bucket containing nodes that
+     /// are incrementally closer to the local node but further from the `target`.
+@@ -428,12 +428,20 @@ impl Iterator for ClosestBucketsIter {
+     fn next(&mut self) -> Option<Self::Item> {
+         match self.state {
+             ClosestBucketsIterState::Start(i) => {
+-                self.state = ClosestBucketsIterState::ZoomIn(i);
++                self.state = if i.get() == 0 {
++                    ClosestBucketsIterState::ZoomOut(i)
++                } else {
++                    ClosestBucketsIterState::ZoomIn(i)
++                };
+                 Some(i)
+             }
+             ClosestBucketsIterState::ZoomIn(i) => {
+                 if let Some(i) = self.next_in(i) {
+-                    self.state = ClosestBucketsIterState::ZoomIn(i);
++                    self.state = if i.get() == 0 {
++                        ClosestBucketsIterState::ZoomOut(i)
++                    } else {
++                        ClosestBucketsIterState::ZoomIn(i)
++                    };
+                     Some(i)
+                 } else {
+                     let i = BucketIndex(0);
+diff --git a/src/protocol.rs b/src/protocol.rs
+index 15c9e020..00c19ba7 100644
+--- a/src/protocol.rs
++++ b/src/protocol.rs
+@@ -598,7 +598,13 @@ fn record_to_proto(record: Record) -> proto::Record {
+             .map(|t| {
+                 let now = Instant::now();
+                 if t > now {
+-                    (t - now).as_secs() as u32
++                    let remaining = t - now;
++                    // Zero means unbounded on the wire, not less than a second.
++                    // Relative TTL can still extend the deadline by transit and
++                    // less than one second of rounding; it is not a hard expiry.
++                    let seconds = remaining.as_secs()
++                        .saturating_add(u64::from(remaining.subsec_nanos() != 0));
++                    seconds.min(u64::from(u32::MAX)) as u32
+                 } else {
+                     1 // because 0 means "does not expire"
+                 }
+diff --git a/src/query.rs b/src/query.rs
+index a006321f..265ba18c 100644
+--- a/src/query.rs
++++ b/src/query.rs
+@@ -115,7 +115,8 @@ impl QueryPool {
+         assert!(!self.queries.contains_key(&id));
+         let parallelism = self.config.replication_factor;
+         let peer_iter = QueryPeerIter::Fixed(FixedPeersIter::new(peers, parallelism));
+-        let query = Query::new(id, peer_iter, info);
++        let request_id = QueryPhaseId { query: id, generation: self.next_query_id() };
++        let query = Query::new(request_id, peer_iter, info);
+         self.queries.insert(id, query);
+     }
+ 
+@@ -163,13 +164,15 @@ impl QueryPool {
+             QueryPeerIter::Closest(ClosestPeersIter::with_config(cfg, target, peers))
+         };
+ 
+-        let query = Query::new(id, peer_iter, info);
++        assert!(!self.queries.contains_key(&id));
++        let request_id = QueryPhaseId { query: id, generation: self.next_query_id() };
++        let query = Query::new(request_id, peer_iter, info);
+         self.queries.insert(id, query);
+     }
+ 
+     fn next_query_id(&mut self) -> QueryId {
+         let id = QueryId(self.next_id);
+-        self.next_id = self.next_id.wrapping_add(1);
++        self.next_id = self.next_id.checked_add(1).expect("query ID space exhausted");
+         id
+     }
+ 
+@@ -240,6 +243,14 @@ impl QueryPool {
+ #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+ pub struct QueryId(usize);
+ 
++/// Internal context for one query phase. The public query ID survives
++/// continuations; the generation does not, so old stream events cannot cross phases.
++#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
++pub struct QueryPhaseId {
++    pub(crate) query: QueryId,
++    generation: QueryId,
++}
++
+ impl std::fmt::Display for QueryId {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         write!(f, "{}", self.0)
+@@ -280,8 +291,8 @@ impl Default for QueryConfig {
+ 
+ /// A query in a `QueryPool`.
+ pub(crate) struct Query {
+-    /// The unique ID of the query.
+-    id: QueryId,
++    /// Public query identity and unique phase generation.
++    request_id: QueryPhaseId,
+     /// The peer iterator that drives the query state.
+     pub(crate) peers: QueryPeers,
+     /// Execution statistics of the query.
+@@ -337,9 +348,9 @@ enum QueryPeerIter {
+ 
+ impl Query {
+     /// Creates a new query without starting it.
+-    fn new(id: QueryId, peer_iter: QueryPeerIter, info: QueryInfo) -> Self {
++    fn new(request_id: QueryPhaseId, peer_iter: QueryPeerIter, info: QueryInfo) -> Self {
+         Query {
+-            id,
++            request_id,
+             info,
+             peers: QueryPeers {
+                 addresses: Default::default(),
+@@ -352,7 +363,11 @@ impl Query {
+ 
+     /// Gets the unique ID of the query.
+     pub(crate) fn id(&self) -> QueryId {
+-        self.id
++        self.request_id.query
++    }
++
++    pub(crate) fn request_id(&self) -> QueryPhaseId {
++        self.request_id
+     }
+ 
+     /// Gets the current execution statistics of the query.
+@@ -375,7 +390,7 @@ impl Query {
+     /// Informs the query that the attempt to contact `peer` succeeded,
+     /// possibly resulting in new peers that should be incorporated into
+     /// the query, if applicable.
+-    pub(crate) fn on_success<I>(&mut self, peer: &PeerId, new_peers: I)
++    pub(crate) fn on_success<I>(&mut self, peer: &PeerId, new_peers: I) -> bool
+     where
+         I: IntoIterator<Item = PeerId>,
+     {
+@@ -387,6 +402,7 @@ impl Query {
+         if updated {
+             self.stats.success += 1;
+         }
++        updated
+     }
+ 
+     /// Advances the state of the underlying peer iterator.
+diff --git a/src/query/peers/closest/disjoint.rs b/src/query/peers/closest/disjoint.rs
+index 3cf5fa6c..a1fe32ed 100644
+--- a/src/query/peers/closest/disjoint.rs
++++ b/src/query/peers/closest/disjoint.rs
+@@ -121,9 +121,11 @@ impl ClosestDisjointPeersIter {
+ 
+             for (i, iter) in &mut self.iters.iter_mut().enumerate() {
+                 if IteratorIndex(i) != *initiated_by {
+-                    // This iterator never triggered an actual request to the
+-                    // given peer - thus ignore the returned boolean.
+-                    iter.on_failure(peer);
++                    let accepted = iter.on_failure(peer);
++                    if accepted && !updated {
++                        *response = ResponseState::Failed;
++                        updated = true;
++                    }
+                 }
+             }
+         }
+@@ -176,10 +178,13 @@ impl ClosestDisjointPeersIter {
+                     // Only report the success to all remaining not-first
+                     // iterators. Do not pass the `closer_peers` in order to
+                     // uphold the S/Kademlia disjoint paths guarantee.
+-                    //
+-                    // This iterator never triggered an actual request to the
+-                    // given peer - thus ignore the returned boolean.
+-                    iter.on_success(peer, std::iter::empty());
++                    // A non-owning path can still accept after the owner finishes.
++                    // Cache once, at the first accepting child.
++                    let accepted = iter.on_success(peer, std::iter::empty());
++                    if accepted && !updated {
++                        *response = ResponseState::Succeeded;
++                        updated = true;
++                    }
+                 }
+             }
+         }
+diff --git a/src/record/store.rs b/src/record/store.rs
+index ee40f568..57417017 100644
+--- a/src/record/store.rs
++++ b/src/record/store.rs
+@@ -38,10 +38,14 @@ pub enum Error {
+     #[error("the store cannot contain any more records")]
+     MaxRecords,
+ 
+-    /// The store is at capacity w.r.t. the total number of stored provider records.
+-    #[error("the store cannot contain any more provider records")]
++    /// The store is at capacity w.r.t. distinct keys with provider lists.
++    #[error("the store cannot contain any more provider keys")]
+     MaxProvidedKeys,
+ 
++    /// A key's provider list cannot retain the local provider's intent.
++    #[error("the key cannot contain any more providers")]
++    MaxProvidersPerKey,
++
+     /// The store cannot store this value because it is too large.
+     #[error("the value is too large to be stored")]
+     ValueTooLarge,
+diff --git a/src/record/store/memory.rs b/src/record/store/memory.rs
+index 074c49d3..5cbb4a13 100644
+--- a/src/record/store/memory.rs
++++ b/src/record/store/memory.rs
+@@ -49,14 +49,16 @@ pub struct MemoryStore {
+ pub struct MemoryStoreConfig {
+     /// The maximum number of records.
+     pub max_records: usize,
+-    /// The maximum size of record values, in bytes.
++    /// The exclusive upper bound on record value size, in bytes.
+     pub max_value_bytes: usize,
+     /// The maximum number of providers stored for a key.
+     ///
+     /// This should match up with the chosen replication factor.
++    /// New remote providers at capacity are ignored; a new local provider
++    /// returns [`Error::MaxProvidersPerKey`] instead of losing local intent.
+     pub max_providers_per_key: usize,
+-    /// The maximum number of provider records for which the
+-    /// local node is the provider.
++    /// The maximum number of distinct keys in the provider map, including
++    /// keys with only remote providers.
+     pub max_provided_keys: usize,
+ }
+ 
+@@ -150,6 +152,12 @@ impl RecordStore for MemoryStore {
+                 if self.config.max_provided_keys == num_keys {
+                     return Err(Error::MaxProvidedKeys);
+                 }
++                // A failed local start must not create an empty provider key.
++                if self.local_key.preimage() == &record.provider
++                    && self.config.max_providers_per_key == 0
++                {
++                    return Err(Error::MaxProvidersPerKey);
++                }
+                 e
+             }
+         }
+@@ -167,10 +175,12 @@ impl RecordStore for MemoryStore {
+             }
+         }
+ 
+-        // If the providers list is full, we ignore the new provider.
+-        // This strategy can mitigate Sybil attacks, in which an attacker
+-        // floods the network with fake provider records.
++        // Retain the first-arrival policy for remote providers, but never
++        // report local start_providing success while discarding local intent.
+         if providers.len() == self.config.max_providers_per_key {
++            if self.local_key.preimage() == &record.provider {
++                return Err(Error::MaxProvidersPerKey);
++            }
+             return Ok(());
+         }
+ 
+@@ -311,6 +321,40 @@ mod tests {
+         assert!(!store.providers(&rec.key).contains(&rec));
+     }
+ 
++    #[test]
++    fn local_provider_capacity_is_an_error_without_eviction() {
++        let local = PeerId::random();
++        let remote = PeerId::random();
++        let key = Key::from(random_multihash());
++        let mut store = MemoryStore::with_config(local, MemoryStoreConfig {
++            max_providers_per_key: 1,
++            ..Default::default()
++        });
++        let remote_record = ProviderRecord::new(key.clone(), remote, Vec::new());
++        store.add_provider(remote_record.clone()).unwrap();
++        assert!(matches!(
++            store.add_provider(ProviderRecord::new(key.clone(), local, Vec::new())),
++            Err(Error::MaxProvidersPerKey)
++        ));
++        assert_eq!(store.providers(&key), vec![remote_record]);
++        assert_eq!(store.provided().count(), 0);
++    }
++
++    #[test]
++    fn zero_local_provider_capacity_does_not_allocate_a_key() {
++        let local = PeerId::random();
++        let mut store = MemoryStore::with_config(local, MemoryStoreConfig {
++            max_providers_per_key: 0,
++            ..Default::default()
++        });
++        assert!(matches!(
++            store.add_provider(ProviderRecord::new(random_multihash(), local, Vec::new())),
++            Err(Error::MaxProvidersPerKey)
++        ));
++        assert!(store.providers.is_empty());
++        assert!(store.provided.is_empty());
++    }
++
+     #[test]
+     fn max_provided_keys() {
+         let mut store = MemoryStore::new(PeerId::random());

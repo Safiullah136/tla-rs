@@ -1,0 +1,122 @@
+# K7-2d: performance rerun with disjoint workloads (port at 33a4010e, fork from make_fork.sh)
+# 2026-10-08, release build, toolchain 1.98.1; 128 cores, load average ~23; perf/run.sh (7 runs, network 3 runs)
+## upstream
+PERF add_addresses_5000: median_ms=8.511 min_ms=6.719 max_ms=11.005
+PERF queries_2000_and_poll: median_ms=777.686 min_ms=749.195 max_ms=812.849
+PERF queries_2000_and_poll_disjoint: median_ms=1726.931 min_ms=1701.004 max_ms=1750.784
+PERF store_ops: median_ms=208.635 min_ms=197.726 max_ms=210.846
+PERF network_lookups_30nodes_60: median_ms=1685.470 min_ms=1586.246 max_ms=1774.315
+PERF network_lookups_30nodes_60_disjoint: median_ms=1749.725 min_ms=1712.412 max_ms=10865.769
+## fork (the verified port)
+PERF add_addresses_5000: median_ms=7.849 min_ms=6.766 max_ms=12.742
+PERF queries_2000_and_poll: median_ms=1131.827 min_ms=1087.894 max_ms=1185.345
+PERF queries_2000_and_poll_disjoint: median_ms=2196.443 min_ms=2170.837 max_ms=2199.826
+PERF store_ops: median_ms=198.186 min_ms=167.032 max_ms=205.563
+PERF network_lookups_30nodes_60: median_ms=1752.451 min_ms=1718.378 max_ms=1858.815
+PERF network_lookups_30nodes_60_disjoint: median_ms=31542.106 min_ms=11988.997 max_ms=42351.306
+## the disjoint network workload alone, 10 runs each (PERF_ONLY=net PERF_DISJOINT=1 PERF_SLOW=1): lookups over 1 s
+### upstream (run in parallel with the fork run below)
+PERF slow lookups (index, ms): [(42, 10181), (53, 10008)]
+PERF net_run: disjoint=true ms=20809
+PERF slow lookups (index, ms): [(43, 10162)]
+PERF net_run: disjoint=true ms=10765
+PERF slow lookups (index, ms): [(46, 10268)]
+PERF net_run: disjoint=true ms=10864
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1748
+PERF slow lookups (index, ms): [(44, 10455), (45, 10012)]
+PERF net_run: disjoint=true ms=21149
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1742
+PERF slow lookups (index, ms): [(48, 10201)]
+PERF net_run: disjoint=true ms=10789
+PERF slow lookups (index, ms): [(48, 10200), (50, 10010)]
+PERF net_run: disjoint=true ms=20865
+PERF slow lookups (index, ms): [(47, 10080)]
+PERF net_run: disjoint=true ms=10679
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1784
+### fork (run in parallel with the upstream run above)
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1920
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1889
+PERF slow lookups (index, ms): [(43, 10454)]
+PERF net_run: disjoint=true ms=11070
+PERF slow lookups (index, ms): [(47, 10415)]
+PERF net_run: disjoint=true ms=11036
+PERF slow lookups (index, ms): [(45, 10206)]
+PERF net_run: disjoint=true ms=10816
+PERF slow lookups (index, ms): [(56, 10025), (58, 10561)]
+PERF net_run: disjoint=true ms=22492
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1940
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1879
+PERF slow lookups (index, ms): [(47, 10486)]
+PERF net_run: disjoint=true ms=11104
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1947
+### upstream with only the KAD-10 correction (third_party/libp2p-kad-correctness.patch, disjoint.rs hunk)
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1712
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1736
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1680
+PERF slow lookups (index, ms): [(41, 10232), (43, 10027)]
+PERF net_run: disjoint=true ms=20915
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1747
+PERF slow lookups (index, ms): [(46, 10368)]
+PERF net_run: disjoint=true ms=10981
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1640
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1754
+PERF slow lookups (index, ms): [(43, 10213)]
+PERF net_run: disjoint=true ms=10811
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1752
+### upstream, disjoint paths off (control)
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1654
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1612
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1592
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1736
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1654
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1686
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1555
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1737
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1713
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=false ms=1729
+### fork alone, disjoint
+PERF slow lookups (index, ms): [(42, 10488), (44, 10011), (55, 10452)]
+PERF net_run: disjoint=true ms=31674
+PERF slow lookups (index, ms): [(41, 10262), (44, 10011)]
+PERF net_run: disjoint=true ms=20983
+PERF slow lookups (index, ms): [(42, 10409), (45, 10012)]
+PERF net_run: disjoint=true ms=21132
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1962
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1937
+PERF slow lookups (index, ms): [(53, 10016)]
+PERF net_run: disjoint=true ms=11941
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1900
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=2099
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1858
+PERF slow lookups (index, ms): []
+PERF net_run: disjoint=true ms=1874

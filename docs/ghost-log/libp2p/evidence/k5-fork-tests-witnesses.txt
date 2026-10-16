@@ -1,0 +1,136 @@
+# K5 step 1: upstream kad's test suite and the K2/K3 witnesses, on the fork (kad = the verified port) vs upstream
+# 2026-10-08, port at 9398fd98, upstream rust-libp2p 4c083786, toolchain 1.98.1 (Verus's), vstd 3cf18325
+# fork: scripts/bench/libp2p-kad/fork/make_fork.sh; tests: cargo test -p libp2p-kad (in each tree)
+## cargo test -p libp2p-kad
+fork:     unit 73 passed, 0 failed (42.19 s); tests/client_mode.rs 4 passed
+upstream: unit 73 passed, 0 failed (42.44 s); tests/client_mode.rs 4 passed
+## witnesses (scripts/bench/libp2p-kad/fork/witnesses.sh): output on the fork vs upstream
+job_interval: same (6 lines)
+pending_timeout: same (2 lines)
+remote_ttl: same (7 lines)
+k3_witnesses: same (6 lines)
+client_mode: same (3 lines)
+late_reply: same (2 lines)
+stale_republish: same (2 lines)
+## the fork's outputs
+CLIENT_MODE control_client_silent: c_mode=Client c_queried=false routing_updated_c=false c_in_x_table=false x_lookup=ok:0 c_mode_now=Client
+CLIENT_MODE control_server_queries: c_mode=Server c_queried=true routing_updated_c=true c_in_x_table=true x_lookup=ok:1 c_mode_now=Server
+CLIENT_MODE client_queries: c_mode=Client c_queried=true routing_updated_c=true c_in_x_table=true x_lookup=ok:0 c_mode_now=Client
+JOB_INTERVAL control_none: construct_or_first_poll_panicked=false
+JOB_INTERVAL replication: construct_or_first_poll_panicked=true
+JOB_INTERVAL publication: construct_or_first_poll_panicked=true
+JOB_INTERVAL provider_publication: construct_or_first_poll_panicked=true
+JOB_INTERVAL replication_max: construct_or_first_poll_panicked=true
+JOB_INTERVAL provider_publication_max: construct_or_first_poll_panicked=true
+KAD14 factor=20: peers_in_table=10 find_node_reply_closer_peers=Some(10)
+KAD14 factor=3: peers_in_table=10 find_node_reply_closer_peers=Some(10)
+KAD15 stop_providing=false: x_still_provides=true add_provider_reached_y=true y_stores_x_as_provider=true
+KAD15 stop_providing=true: x_still_provides=false add_provider_reached_y=true y_stores_x_as_provider=true
+KAD16 y_returns_provider_p=false: p_not_among_closer_peers=true p_sent_get_providers=false
+KAD16 y_returns_provider_p=true: p_not_among_closer_peers=true p_sent_get_providers=true
+LATE_REPLY control_no_dial_failure: dial_failed=false found_from_y=true failures=0 successes=0
+LATE_REPLY dial_failure_in_flight: dial_failed=true found_from_y=true failures=1 successes=0
+PENDING_TIMEOUT control_default: panicked=false pending_peer_is_b=true
+PENDING_TIMEOUT max: panicked=true
+REMOTE_TTL local_put_record_default: panicked=false
+REMOTE_TTL local_put_record_ttl_max: panicked=true
+REMOTE_TTL local_put_record_to_ttl_max: panicked=true
+REMOTE_TTL record_control_default: x_panicked=false x_received_request=true
+REMOTE_TTL record_ttl_max: x_panicked=true
+REMOTE_TTL provider_control_default: x_panicked=false x_received_request=true
+REMOTE_TTL provider_ttl_max: x_panicked=true
+STALE_REPUBLISH replaced=false: queries_in_pool_at_replacement=100 (90 to Z + the run's publications) x_store_values_after=["old"] first_put_per_key_old_value=11 first_put_per_key_new_value=0
+STALE_REPUBLISH replaced=true: queries_in_pool_at_replacement=100 (90 to Z + the run's publications) x_store_values_after=["new"] first_put_per_key_old_value=11 first_put_per_key_new_value=0
+## the first cut's witnesses (KAD-01 to KAD-10; integration/prepare.py --fork): default, --records, --routing, KAD-10's disjoint traces
+upstream (target/integration) vs port (target/integration-port): 82 lines each, identical (diff empty)
+## the port's output
+GET_VALUE matching_key=true: FoundRecord=true; corrected=false
+GET_VALUE matching_key=false: FoundRecord=true; corrected=false
+PUT_VALUE matching_key=true matching_value=true: quorum_one_success=true; corrected=false
+PUT_VALUE matching_key=false matching_value=true: quorum_one_success=true; corrected=false
+PUT_VALUE matching_key=true matching_value=false: quorum_one_success=true; corrected=false
+PUT_VALUE matching_key=false matching_value=false: quorum_one_success=true; corrected=false
+PUT_VALUE duplicate_destination quorum_all_succeeded=false; corrected=false
+GET_VALUE wrong_response_kind success=1 failure=0
+BOOTSTRAP previous_phase_response_accepted=true; corrected=false
+PUT_VALUE discovery/store public_id_retained=true fresh_phase=false valid_ack_succeeded=true
+ADD_PROVIDER discovered_destination=true completed_without_remote_confirmation=true
+DISJOINT_GET owner_finished=true nonowner_waiting=true matching_record_delivered=true
+BOUNDARY: real codec/handler/Behaviour response checks; Swarm source identity injected, no network attack claimed
+RECORD_WIRE none: ttl=0 finite=false
+RECORD_WIRE subsecond: ttl=0 finite=false
+RECORD_WIRE expired: ttl=1 finite=true
+RECORD_WIRE large: ttl=8 finite=true
+RECORD_JOB stale_expired_snapshot: replacement_survives=false emitted=false
+PROVIDER_JOB stale_expired_snapshot: replacement_survives=false emitted=false
+PROVIDER_JOB stopped_after_snapshot: emitted=true; not_remote_revocation
+PROVIDER_JOB replaced_addresses: stale_emitted=true
+RECORD_QUORUM ordinary_replication_factor=7 required=4 reachable=0
+RECORD_QUORUM custom_destinations=2 distinct=1 required=2 local_store_unchanged=true
+RECORD_QUORUM custom_destinations=0 required=1
+RECORD_CACHE bound=0 missing=3 nearest_retained=0 no_automatic_repair=true
+RECORD_CACHE bound=2 missing=3 nearest_retained=2 no_automatic_repair=true
+PROVIDER_COMPLETION empty_discovery_success=true local_stop=true remote_receipt_not_claimed=true
+RECORD_INBOUND filtered=false ack=true stored=true offered=false finite=false
+RECORD_INBOUND filtered=true ack=true stored=false offered=true finite=false
+PROVIDER_SATURATION started=true local_intent_retained=false
+LOCAL_ADMISSION publication_started=true local_value_present=true durability_not_claimed
+routing-distance-one count=2 bucket0_visits=2 indices=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255]
+routing-interleaving 1 5;i:1:D;i:2:C;t:5;a
+inserted;nodes=[(1, false)];split=None;pending=None;deadline=None
+pending:1;nodes=[(1, false)];split=None;pending=Some((2, true));deadline=Some(5)
+none;nodes=[(1, false)];split=None;pending=Some((2, true));deadline=Some(5)
+applied:2:Some(1);nodes=[(2, true)];split=Some(0);pending=None;deadline=None
+routing-interleaving 1 5;i:1:D;i:2:C;t:4;u:1:C;t:5;a
+inserted;nodes=[(1, false)];split=None;pending=None;deadline=None
+pending:1;nodes=[(1, false)];split=None;pending=Some((2, true));deadline=Some(5)
+none;nodes=[(1, false)];split=None;pending=Some((2, true));deadline=Some(5)
+none;nodes=[(1, true)];split=Some(0);pending=None;deadline=None
+none;nodes=[(1, true)];split=Some(0);pending=None;deadline=None
+none;nodes=[(1, true)];split=Some(0);pending=None;deadline=None
+routing-interleaving 1 5;i:1:D;i:2:C;t:5;a;u:1:C
+inserted;nodes=[(1, false)];split=None;pending=None;deadline=None
+pending:1;nodes=[(1, false)];split=None;pending=Some((2, true));deadline=Some(5)
+none;nodes=[(1, false)];split=None;pending=Some((2, true));deadline=Some(5)
+applied:2:Some(1);nodes=[(2, true)];split=Some(0);pending=None;deadline=None
+none;nodes=[(2, true)];split=Some(0);pending=None;deadline=None
+routing-interleaving 2 5;i:1:D;i:2:C;i:3:C;r:1;t:4;a;t:5;a
+inserted;nodes=[(1, false)];split=None;pending=None;deadline=None
+inserted;nodes=[(1, false), (2, true)];split=Some(1);pending=None;deadline=None
+pending:1;nodes=[(1, false), (2, true)];split=Some(1);pending=Some((3, true));deadline=Some(5)
+none;nodes=[(2, true)];split=Some(0);pending=Some((3, true));deadline=Some(5)
+none;nodes=[(2, true)];split=Some(0);pending=Some((3, true));deadline=Some(5)
+none;nodes=[(2, true)];split=Some(0);pending=Some((3, true));deadline=Some(5)
+none;nodes=[(2, true)];split=Some(0);pending=Some((3, true));deadline=Some(5)
+applied:3:None;nodes=[(2, true), (3, true)];split=Some(0);pending=None;deadline=None
+routing-interleaving 3 5;i:1:D;i:2:D;i:3:C;i:4:C;r:1;i:5:D;t:5;a
+inserted;nodes=[(1, false)];split=None;pending=None;deadline=None
+inserted;nodes=[(1, false), (2, false)];split=None;pending=None;deadline=None
+inserted;nodes=[(1, false), (2, false), (3, true)];split=Some(2);pending=None;deadline=None
+pending:1;nodes=[(1, false), (2, false), (3, true)];split=Some(2);pending=Some((4, true));deadline=Some(5)
+none;nodes=[(2, false), (3, true)];split=Some(1);pending=Some((4, true));deadline=Some(5)
+inserted;nodes=[(2, false), (5, false), (3, true)];split=Some(2);pending=Some((4, true));deadline=Some(5)
+none;nodes=[(2, false), (5, false), (3, true)];split=Some(2);pending=Some((4, true));deadline=Some(5)
+applied:4:Some(2);nodes=[(5, false), (3, true), (4, true)];split=Some(1);pending=None;deadline=None
+routing-interleaving 3 0;i:1:D;i:2:D;i:3:C;i:4:C;p:D;a
+inserted;nodes=[(1, false)];split=None;pending=None;deadline=None
+inserted;nodes=[(1, false), (2, false)];split=None;pending=None;deadline=None
+inserted;nodes=[(1, false), (2, false), (3, true)];split=Some(2);pending=None;deadline=None
+pending:1;nodes=[(1, false), (2, false), (3, true)];split=Some(2);pending=Some((4, true));deadline=Some(0)
+none;nodes=[(1, false), (2, false), (3, true)];split=Some(2);pending=Some((4, false));deadline=Some(0)
+applied:4:Some(1);nodes=[(2, false), (4, false), (3, true)];split=Some(2);pending=None;deadline=None
+routing-interleaving 1 0;i:1:C;i:2:C;a
+inserted;nodes=[(1, true)];split=Some(0);pending=None;deadline=None
+full;nodes=[(1, true)];split=Some(0);pending=None;deadline=None
+none;nodes=[(1, true)];split=Some(0);pending=None;deadline=None
+routing-address-replace [/ip4/127.0.0.1/tcp/1002/p2p/15Y, /ip4/127.0.0.1/tcp/1002/p2p/15Y]
+[{"event":"new","children":[{"keys":[2, 3],"states":["N","N"],"waiting":0,"mode":"I:0","results":[]},{"keys":[2, 3],"states":["N","N"],"waiting":0,"mode":"I:0","results":[]}],"contacts":[],"next_path":0,"finished":false,"results":[]},{"event":"contact:2","children":[{"keys":[2, 3],"states":["W:5","N"],"waiting":1,"mode":"I:0","results":[]},{"keys":[2, 3],"states":["N","N"],"waiting":0,"mode":"I:0","results":[]}],"contacts":[[2,0,"W"]],"next_path":1,"finished":false,"results":[]},{"event":"contact:3","children":[{"keys":[2, 3],"states":["W:5","N"],"waiting":1,"mode":"I:0","results":[]},{"keys":[2, 3],"states":["W:5","W:5"],"waiting":2,"mode":"I:0","results":[]}],"contacts":[[2,0,"W"],[3,1,"W"]],"next_path":0,"finished":false,"results":[]},{"event":"at_capacity","children":[{"keys":[2, 3],"states":["W:5","W:5"],"waiting":2,"mode":"I:0","results":[]},{"keys":[2, 3],"states":["W:5","W:5"],"waiting":2,"mode":"I:0","results":[]}],"contacts":[[2,0,"W"],[3,1,"W"]],"next_path":0,"finished":false,"results":[]},{"event":"success:true","children":[{"keys":[1, 2, 3],"states":["N","S","W:5"],"waiting":1,"mode":"I:0","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"I:1","results":[2]}],"contacts":[[2,0,"S"],[3,1,"W"]],"next_path":0,"finished":false,"results":[2]},{"event":"contact:1","children":[{"keys":[1, 2, 3],"states":["W:5","S","W:5"],"waiting":2,"mode":"I:0","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"I:1","results":[2]}],"contacts":[[1,0,"W"],[2,0,"S"],[3,1,"W"]],"next_path":1,"finished":false,"results":[2]},{"event":"at_capacity","children":[{"keys":[1, 2, 3],"states":["W:5","S","W:5"],"waiting":2,"mode":"I:0","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"F","results":[2]}],"contacts":[[1,0,"W"],[2,0,"S"],[3,1,"W"]],"next_path":1,"finished":false,"results":[2]},{"event":"success:false","children":[{"keys":[1, 2, 3],"states":["W:5","S","S"],"waiting":1,"mode":"I:1","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"F","results":[2]}],"contacts":[[1,0,"W"],[2,0,"S"],[3,1,"W"]],"next_path":1,"finished":false,"results":[2]},{"event":"results","children":[{"keys":[1, 2, 3],"states":["W:5","S","S"],"waiting":1,"mode":"I:1","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"F","results":[2]}],"contacts":[[1,0,"W"],[2,0,"S"],[3,1,"W"]],"next_path":1,"finished":false,"results":[2]}]
+[{"event":"new","children":[{"keys":[2, 3],"states":["N","N"],"waiting":0,"mode":"I:0","results":[]},{"keys":[2, 3],"states":["N","N"],"waiting":0,"mode":"I:0","results":[]}],"contacts":[],"next_path":0,"finished":false,"results":[]},{"event":"contact:2","children":[{"keys":[2, 3],"states":["W:5","N"],"waiting":1,"mode":"I:0","results":[]},{"keys":[2, 3],"states":["N","N"],"waiting":0,"mode":"I:0","results":[]}],"contacts":[[2,0,"W"]],"next_path":1,"finished":false,"results":[]},{"event":"contact:3","children":[{"keys":[2, 3],"states":["W:5","N"],"waiting":1,"mode":"I:0","results":[]},{"keys":[2, 3],"states":["W:5","W:5"],"waiting":2,"mode":"I:0","results":[]}],"contacts":[[2,0,"W"],[3,1,"W"]],"next_path":0,"finished":false,"results":[]},{"event":"at_capacity","children":[{"keys":[2, 3],"states":["W:5","W:5"],"waiting":2,"mode":"I:0","results":[]},{"keys":[2, 3],"states":["W:5","W:5"],"waiting":2,"mode":"I:0","results":[]}],"contacts":[[2,0,"W"],[3,1,"W"]],"next_path":0,"finished":false,"results":[]},{"event":"success:true","children":[{"keys":[1, 2, 3],"states":["N","S","W:5"],"waiting":1,"mode":"I:0","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"I:1","results":[2]}],"contacts":[[2,0,"S"],[3,1,"W"]],"next_path":0,"finished":false,"results":[2]},{"event":"contact:1","children":[{"keys":[1, 2, 3],"states":["W:5","S","W:5"],"waiting":2,"mode":"I:0","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"I:1","results":[2]}],"contacts":[[1,0,"W"],[2,0,"S"],[3,1,"W"]],"next_path":1,"finished":false,"results":[2]},{"event":"at_capacity","children":[{"keys":[1, 2, 3],"states":["W:5","S","W:5"],"waiting":2,"mode":"I:0","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"F","results":[2]}],"contacts":[[1,0,"W"],[2,0,"S"],[3,1,"W"]],"next_path":1,"finished":false,"results":[2]},{"event":"failure:false","children":[{"keys":[1, 2, 3],"states":["W:5","S","F"],"waiting":1,"mode":"I:0","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"F","results":[2]}],"contacts":[[1,0,"W"],[2,0,"S"],[3,1,"W"]],"next_path":1,"finished":false,"results":[2]},{"event":"results","children":[{"keys":[1, 2, 3],"states":["W:5","S","F"],"waiting":1,"mode":"I:0","results":[2]},{"keys":[2, 3],"states":["S","W:5"],"waiting":1,"mode":"F","results":[2]}],"contacts":[[1,0,"W"],[2,0,"S"],[3,1,"W"]],"next_path":1,"finished":false,"results":[2]}]
+## the first cut's lifecycle differential (scripts/bench/libp2p-kad/fork/lifecycle_diff.py), port vs upstream, after P-K1
+# lifecycle.py's trace generators; target/integration-port (prepare.py --fork) against target/integration (the original)
+PASS --closest-traces: 1348 complete traces; 119080 exact state/result observations
+PASS --fixed-traces: 520 complete traces; 45940 exact state/result observations
+PASS --disjoint-traces: 743 complete traces; 69619 exact state/result observations
+PASS --routing-traces: 705 complete traces; 71432 exact state/result observations
+PASS --routing-geometry-traces: 408 complete traces; 408 exact state/result observations
+PASS --expiry: 64 complete traces; 64 exact state/result observations

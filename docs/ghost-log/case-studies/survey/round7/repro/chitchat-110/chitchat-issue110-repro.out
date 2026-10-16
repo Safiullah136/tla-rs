@@ -1,0 +1,28 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.82s
+     Running unittests src/lib.rs (/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-consensus/repro/chitchat/target/debug/deps/chitchat-1270cd5a8e275abd)
+
+running 1 test
+B: gc=3 max=4 kvs=[("a", 1, false), ("b", 4, false)]
+mtu=100 delta from B: [NodeDelta { chitchat_id: node-10001:0:127.0.0.1:10001, from_version_excluded: 0, last_gc_version: 3, key_values: [KeyValueMutation { key: "a", value: "1", version: 1, status: Set }], max_version: 1 }]
+A after B's reset: gc=3 max=1 kvs=[("a", 1, false)]
+delta from C: [NodeDelta { chitchat_id: node-10001:0:127.0.0.1:10001, from_version_excluded: 1, last_gc_version: 0, key_values: [KeyValueMutation { key: "k", value: "2", version: 2, status: Set }], max_version: 2 }]
+delta from B (2): [NodeDelta { chitchat_id: node-10001:0:127.0.0.1:10001, from_version_excluded: 2, last_gc_version: 3, key_values: [KeyValueMutation { key: "b", value: "<400-char value>", version: 4, status: Set }], max_version: 4 }]
+A final: gc=3 max=4 kvs=[("a", 1, false), ("b", 4, false), ("k", 2, false)]
+B final: kvs=[("a", 1, false), ("b", 4, false)]
+delta from B (3): []
+
+thread 'state::ghostlog_repro_issue110::deleted_key_resurrected_after_mtu_truncated_reset' panicked at chitchat/src/state.rs:1977:9:
+assertion `left == right` failed: A and B disagree on the owner's live keys
+  left: [("a", 1, false), ("b", 4, false), ("k", 2, false)]
+ right: [("a", 1, false), ("b", 4, false)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test state::ghostlog_repro_issue110::deleted_key_resurrected_after_mtu_truncated_reset ... FAILED
+
+failures:
+
+failures:
+    state::ghostlog_repro_issue110::deleted_key_resurrected_after_mtu_truncated_reset
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 107 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

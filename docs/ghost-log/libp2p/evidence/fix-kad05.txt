@@ -1,0 +1,31 @@
+# Fix KAD-05 (KG25), branch libp2p-kad-fixes, 2026-10-08 (on top of KAD-10, KAD-06, KAD-08, KAD-03)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list), transport::axiom_encoded_with_lifetime deleted
+verification results:: 748 verified, 0 errors (partial verification with `--verify-*`)
+(746 before: + view::axiom_ticks_per_sec_pos (KG3, the clock's unit), + the specification of Duration::subsec_nanos;
+ the deleted axiom became lemma_encoded_with_lifetime)
+automatically chosen triggers: none
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test protocol::tests::record_ttl_keeps_a_finite_lifetime ... ok
+test result: ok. 78 passed; 0 failed (lib: upstream's 73 + the regression tests of KAD-10, -06, -08, -03, -05)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test protocol::tests::record_ttl_keeps_a_finite_lifetime ... FAILED
+assertion `left == right` failed  left: 0  right: 1   (800 ms left: written as ttl 0, "does not expire")
+## the first cut's witnesses (default run, --records, --routing), upstream vs the fork of the fixed port
+upstream 80 lines, port 86 lines (OBSERVE lines left out below)
+15c16,17   (KAD-05, records_protocol.rs)
+< RECORD_WIRE subsecond: ttl=0 finite=false
+> RECORD_WIRE subsecond: ttl=1 finite=true
+17c19   (KAD-05)
+< RECORD_WIRE large: ttl=8 finite=true
+> RECORD_WIRE large: ttl=4294967295 finite=true
+7c7,8, 23c25,26 (KAD-03)   28c31,32 (KAD-06)   32c36,38 (KAD-08): as in the earlier evidence files
+(every other witness line is the same as upstream's)
+## lifecycle differential, fixed port (KAD-10, -06, -08, -03, -05) vs original (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-03: no trace encodes a record)

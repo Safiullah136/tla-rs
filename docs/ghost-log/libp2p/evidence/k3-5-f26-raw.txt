@@ -1,0 +1,14 @@
+# failure-log #26 (KAD-17): on_connection_handler_event_k3 with KG27 (axiom_confirmed_server) removed
+# 2026-10-07, 25652b6e, pinned Verus 0.2026.08.02.b677dd5
+# --verify-only-module ports::kad::behaviour --verify-function on_connection_handler_event_k3 --triggers-mode silent
+error: precondition not satisfied
+    --> src/ports/kad/behaviour.rs:6403:17
+4459 |             new_status == NodeStatus::Connected && address is Some ==> old(self).gcfg@.servers.contains(peer_rank(peer)),
+     |             ------------------------------------------------------------------------------------------------------------ failed precondition
+...
+6403 |                 self.connection_updated(source, address, NodeStatus::Connected);
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 156 warnings emitted
+

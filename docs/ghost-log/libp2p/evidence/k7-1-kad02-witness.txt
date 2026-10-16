@@ -1,0 +1,13 @@
+# K7-1: KAD-02 without the application's finish (scripts/bench/libp2p-kad/integration/rpc.rs, bootstrap_timeout_phase)
+# 2026-10-08; a bootstrap phase times out (query timeout 300 ms) with its requests out, the bootstrap continues, and the
+# reply to the timed-out phase's request is counted as the next phase's success
+## upstream (target/integration, rust-libp2p 4c083786), 5 runs
+BOOTSTRAP_TIMEOUT phase1_finished=true phase2_requests=2 phase2_timed_out=true previous_phase_response_accepted=true; corrected=false
+BOOTSTRAP_TIMEOUT phase1_finished=true phase2_requests=2 phase2_timed_out=true previous_phase_response_accepted=true; corrected=false
+BOOTSTRAP_TIMEOUT phase1_finished=true phase2_requests=2 phase2_timed_out=true previous_phase_response_accepted=true; corrected=false
+BOOTSTRAP_TIMEOUT phase1_finished=true phase2_requests=2 phase2_timed_out=true previous_phase_response_accepted=true; corrected=false
+BOOTSTRAP_TIMEOUT phase1_finished=true phase2_requests=2 phase2_timed_out=true previous_phase_response_accepted=true; corrected=false
+## the verified port (target/integration-port, prepare.py --fork)
+BOOTSTRAP_TIMEOUT phase1_finished=true phase2_requests=2 phase2_timed_out=true previous_phase_response_accepted=true; corrected=false
+## the first cut's corrected source (target/integration-fixed)
+BOOTSTRAP_TIMEOUT phase1_finished=true phase2_requests=2 phase2_timed_out=true previous_phase_response_accepted=false; corrected=true

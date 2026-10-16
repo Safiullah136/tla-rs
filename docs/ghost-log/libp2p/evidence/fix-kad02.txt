@@ -1,0 +1,33 @@
+# Fix KAD-02 (KG37), branch libp2p-kad-fixes, 2026-10-09 (on top of the earlier fixes)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list): transport::axiom_phase_reply_gate deleted
+verification results:: 759 verified, 0 errors (partial verification with `--verify-*`)
+automatically chosen triggers: none
+trusted, new or restated: axiom_response now also states that the request answered has the step of the event's token
+(the handler hands back the token it was given, KG2; the behaviour tags a request with its query's phase, which
+`pq_ok` makes the step); query::axiom_phase_bounded (KG17: a query's phase stays below usize::MAX)
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test behaviour::test::reply_of_an_ended_phase_is_dropped ... ok
+test result: ok. 88 passed; 0 failed (lib: upstream's 73 + 15 regression tests; the handler's own tests included)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, token = the query identifier)
+test behaviour::test::reply_of_an_ended_phase_is_dropped ... FAILED
+assertion `left == right` failed: the reply to the ended phase's request is not taken by the next phase  left: 1  right: 0
+## the first cut's witnesses (rpc.rs, default run), upstream vs the fork of the fixed port
+< BOOTSTRAP previous_phase_response_accepted=true; corrected=false
+> BOOTSTRAP previous_phase_response_accepted=false; corrected=false
+< PUT_VALUE discovery/store public_id_retained=true fresh_phase=false valid_ack_succeeded=true
+> PUT_VALUE discovery/store public_id_retained=true fresh_phase=true valid_ack_succeeded=true
+(the publication keeps its public identifier, its store phase gets a fresh token, and a matching acknowledgement
+ still succeeds; the first cut's corrected source prints the same)
+BOOTSTRAP_TIMEOUT (filtered from the comparison as timing-based; 3 runs of each binary):
+upstream: BOOTSTRAP_TIMEOUT phase1_finished=true phase2_requests=2 phase2_timed_out=true previous_phase_response_accepted=true  (3/3)
+fork:     BOOTSTRAP_TIMEOUT phase1_finished=true phase2_requests=2 phase2_timed_out=true previous_phase_response_accepted=false (3/3)
+(every other line as after KAD-11/12/13)
+## lifecycle differential (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-11/12/13)

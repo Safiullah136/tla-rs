@@ -1,0 +1,29 @@
+# Fix KAD-06 (KG13), branch libp2p-kad-fixes, 2026-10-08 (on top of the KAD-10 fix)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list), the gate `record_ttl is Some` deleted (inv, 4 requires, Config::kg13)
+verification results:: 746 verified, 0 errors (partial verification with `--verify-*`)
+automatically chosen triggers: none
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test behaviour::test::received_record_keeps_its_deadline_without_local_ttl ... ok
+test result: ok. 75 passed; 0 failed (lib: upstream's 73 + KAD-10's test + received_record_keeps_its_deadline_without_local_ttl)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test behaviour::test::received_record_keeps_its_deadline_without_local_ttl ... FAILED
+panicked at protocols/kad/src/behaviour/test.rs:1733:5: the received record keeps a finite deadline
+(node 1, `record_ttl = None`, stored the record that node 0 sent with a deadline one hour away as `expires: None`)
+## the first cut's witnesses (default run, --records, --routing), upstream vs the fork of the fixed port
+## (fork/witnesses_first_cut.sh; KAD_WITNESS_OBSERVE: an assertion of the witnessed outcome prints OBSERVE, not panics)
+upstream 80 lines, port 81 lines
+28c28,29
+< RECORD_INBOUND filtered=false ack=true stored=true offered=false finite=false
+---
+> OBSERVE .../observe_records_witness.rs:63 differs from the witnessed outcome
+> RECORD_INBOUND filtered=false ack=true stored=true offered=false finite=true
+(KAD-06's witness: the received 60 s deadline is kept. Every other witness line is the same as upstream's.)
+## lifecycle differential, fixed port (KAD-10 + KAD-06) vs original (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --fixed-traces: 520 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --disjoint-traces: 134 traces equal, 609 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --routing-traces: 705 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --routing-geometry-traces: 408 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+PASS --expiry: 64 traces equal, 0 differing first where KAD-10's fix records an outcome, 0 unexplained
+(the same as with KAD-10 alone: no trace stores a received record without a local TTL)

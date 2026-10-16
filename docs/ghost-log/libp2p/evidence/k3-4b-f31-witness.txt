@@ -1,0 +1,4 @@
+# failure-log #31 witness on unmodified upstream rust-libp2p 4c083786, 2026-10-07; 5 runs, counted
+# bash scripts/bench/libp2p-kad/late_reply/run.sh
+      5 LATE_REPLY control_no_dial_failure: dial_failed=false found_from_y=true failures=0 successes=0
+      5 LATE_REPLY dial_failure_in_flight: dial_failed=true found_from_y=true failures=1 successes=0

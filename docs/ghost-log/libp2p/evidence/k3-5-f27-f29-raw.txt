@@ -1,0 +1,64 @@
+# K3-5b, 2026-10-07: the lookup response arms (FindNodeRes, GetRecordRes, GetProvidersRes) through lemma_response.
+# Pinned Verus, c3ae0675+working tree; command: verus --crate-type=dylib src/lib.rs <K3 modules> --triggers-mode selective --multiple-errors 40
+# Everything else in the three arms verifies (543 verified); lemma_response fails at exactly these assertions.
+# [a][c][f][h]: failure-log #27 (a reply of another kind); [d]: #28 (a GET_VALUE record for another key); [g]: #29 (GET_PROVIDERS providers learnt as candidates).
+
+            let t = crate::ports::kad::transport::decoded_at(pkt);
+            let closer = match pkt.body {
+                spec::Body::GetValueResp { closer, .. } => closer,
+                spec::Body::GetProvidersResp { closer, .. } => closer,
+                spec::Body::FindNodeResp { closer } => closer,
+                _ => Seq::empty(),
+            };
+            match pkt.body {
+                spec::Body::FindNodeResp { .. } => {
+                    assert(req.kind is FindNode); // K3-5b [a]: a FIND_NODE reply answers a FIND_NODE request
+                    assert(rs.to_set().remove(id) == closer.to_set().remove(id)); // K3-5b [b]: the peers learnt are the reply's
+                },
+                spec::Body::GetValueResp { .. } => {
+                    assert(req.kind is Get); // K3-5b [c]: a GET_VALUE reply answers a GET_VALUE request
+                    assert(spec::request_matches(req.kind, pkt.body)); // K3-5b [d]: its record has the requested key
+                    assert(rs.to_set().remove(id) == closer.to_set().remove(id)); // K3-5b [e]: the peers learnt are the reply's
+                },
+                spec::Body::GetProvidersResp { .. } => {
+                    assert(req.kind is GetProviders); // K3-5b [f]: a GET_PROVIDERS reply answers a GET_PROVIDERS request
+                    assert(rs.to_set().remove(id) == closer.to_set().remove(id)); // K3-5b [g]: the peers learnt are the reply's
+                },
+                _ => {
+                    assert(spec::request_matches(req.kind, pkt.body)); // K3-5b [h]: a PUT_VALUE echo to a lookup request
+                    assert(false);
+                },
+
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:5621:28
+5621 |                     assert(req.kind is FindNode); // K3-5b [a]: a FIND_NODE reply answers a FIND_NODE request
+     |                            ^^^^^^^^^^^^^^^^^^^^ assertion failed
+--
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:5625:28
+5625 |                     assert(req.kind is Get); // K3-5b [c]: a GET_VALUE reply answers a GET_VALUE request
+     |                            ^^^^^^^^^^^^^^^ assertion failed
+--
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:5626:28
+5626 |                     assert(spec::request_matches(req.kind, pkt.body)); // K3-5b [d]: its record has the requested key
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+--
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:5630:28
+5630 |                     assert(req.kind is GetProviders); // K3-5b [f]: a GET_PROVIDERS reply answers a GET_PROVIDERS request
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+--
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:5631:28
+5631 |                     assert(rs.to_set().remove(id) == closer.to_set().remove(id)); // K3-5b [g]: the peers learnt are the reply's
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+--
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:5634:28
+5634 |                     assert(spec::request_matches(req.kind, pkt.body)); // K3-5b [h]: a PUT_VALUE echo to a lookup request
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+--
+verification results:: 543 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 6 previous errors; 156 warnings emitted
+

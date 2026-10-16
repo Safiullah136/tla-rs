@@ -85,6 +85,25 @@ liveness/efficiency (no safety clause can flag it).
   reachable by calling `Raft::campaign` directly. Either give the wrapper `campaign_kind`'s
   preconditions or route it through `hup`.
 
+## 2b. The sibling implementation: etcd/raft's recent safety issues (added 2026-10-04)
+
+raft-rs is a port of etcd/raft, so etcd/raft's issue tracker is a second history for the same code. Its
+recent safety-relevant issues, checked against our proof:
+
+| etcd/raft issue | What it says | In raft-rs at `ad13f3d9` | What our proof says |
+|---|---|---|---|
+| #392 (2026-02, closed by #397 and #398, 2026-03) | With retried or duplicated `ReadIndex` requests (same context), a late heartbeat echo validates the whole pending queue; a read at a deposed leader is answered with a stale index. Contributed to etcd-io/etcd#20418 (Antithesis: stale reads under process pauses). Fixed by making heartbeat contexts unique per-leader indices. | **Present.** `read_only.rs` is the old design; witnessed as **Finding 9** (`witness_readindex_ctx.rs`). | Flagged independently at A8 (2026-09-23) as the spec guard `!pending ∧ !served` on `LReadRequest`; carried as caller contract B31. Refinement-level: without the guard, `ReadsLinearizable` fails. |
+| #456 (2026-06, open) | etcd's own TLA+ model lacks the "no committed, unapplied configuration entry" campaign guard and so permits split-brain during joint changes; the Go code has the guard. | Guard present (`hup`, the fix of #225). | This is E1's guard: `timeout_ok` in our spec, load-bearing in `lemma_conf_lag_inductive`. Our spec has what etcd's TLA+ model is missing. |
+| #234 (2024-10, closed) | Split brain under async storage writes when a follower's apply lags a membership change. | Same code. | Maintainers: the campaign guard prevents it (a node with a committed, unapplied conf entry cannot campaign). Same guard as above; our proof covers the argument they gave by hand. |
+| #372 (2026-01, closed by the reporter) | `EnterJoint` lets `{1,2,3}` → `{3}` without quorum overlap; could lose committed entries. | Same code. | Not a bug: leaving the joint state needs a joint quorum, so node 3 must have caught up first. Our Changer verification (A13) proves `change_legal` per step; the joint-quorum commit rule is in the spec. |
+| #280 (2025-03) | Figure 8: a leader elected without all committed entries. | — | Expected Raft behaviour (the entries were not committed); the spec's `LAdvanceCommitIndex` commits only with a current-term entry. |
+| #197, #138 (open) | Follower panics on a commit-index regression after disk loss; lagging follower commit after message drops. | Same code. | Host misuse (lost state) and liveness. |
+| PR #300 (2025-05, closed; resolved in etcd-io/etcd#20055) | `MustSync` should be true when `HardState.Commit` changes, otherwise a restart finds `applied > commit`; a reviewer suggests `Commit = max(Commit, Applied)` at restart instead. | raft-rs's `Ready.must_sync` has the same rule (E2's #372 fixed entries, not commit); raft-rs docs say the commit need not be stored. | Our certificate contract requires the LightReady commit to be stored before sending (f64fac95), i.e. etcd's maintainers' position; B49 / Finding 1 is the `applied > commit` consequence. |
+
+Reading: etcd/raft's 2026 history contains one genuine safety bug (#392), and it is one our verifier had
+flagged on raft-rs seven months later without knowing of it. Its "spec bug" #456 is a guard our spec
+already carries because the safety proof needs it.
+
 ## 3. The experiments (not yet run)
 
 Each experiment is one patch under `scripts/bench/raftrs/historical/` applied to a temporary copy
