@@ -25,7 +25,8 @@
 use vstd::prelude::*;
 use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay_from, log_inv_from, refines_from, segment_refines_from,
     fully_closed, boundaries, close_label, sends_between, group_trigger, adjacent_boundaries, is_boundary, is_close,
-    last_boundary, lemma_boundaries_basic, lemma_boundaries_closes, lemma_is_boundary_push, lemma_last_boundary_is_boundary};
+    last_boundary, lemma_boundaries_basic, lemma_boundaries_closes, lemma_is_boundary_push, lemma_last_boundary_is_boundary,
+    is_mark, lemma_replay_over_marks_from, lemma_replay_from_push_passive};
 use crate::protocol::ghost_log_local::{LocalInv, wf, routed, segment_routed};
 
 verus! {
@@ -408,6 +409,561 @@ pub proof fn theorem_compose<Q: ComposeProtocol>(cfg: Q::Cfg, logs: Seq<Seq<Entr
     }
     assert forall|k: int| 0 <= k <= sched.len() implies ds_props::<Q>(cfg, logs, sched, k, #[trigger] ds_at::<Q>(cfg, logs, sched, k)) by {
         lemma_ds_at_props::<Q>(cfg, logs, sched, k);
+    }
+}
+
+// ---------------------------------------------------------------
+// [env 2026-10-16] Events: segments and environment marks
+// ---------------------------------------------------------------
+
+/// A protocol whose nodes' logs also carry environment events: marks a trusted hook records when a
+/// component outside the verified region performs a step of the model (Timely's `RecvCap`, the
+/// arrival of a data message at an operator, and `Deliver`, the parent's record on a scope input).
+/// The composition schedules these marks as steps of their own: `estep` is the model's step,
+/// `eadmits` what the state must satisfy for it (the environment premise: what a verified version of
+/// that component would prove), and the lemma says an admitted environment step is one `dnext` that
+/// moves no node's component. Marks that are not environment events (outputs, `Ready`, persistence)
+/// stay passive: `is_env` is false of them.
+pub trait ComposeProtocolEnv: ComposeProtocol {
+    spec fn is_env(m: Self::Mark) -> bool;
+    spec fn estep(cfg: Self::Cfg, ds: Self::DState, i: int, m: Self::Mark) -> Self::DState;
+    spec fn eadmits(cfg: Self::Cfg, ds: Self::DState, i: int, m: Self::Mark) -> bool;
+    proof fn lemma_estep(cfg: Self::Cfg, ds: Self::DState, i: int, m: Self::Mark)
+        requires Self::cfg_ok(cfg), Self::dinv(cfg, ds), 0 <= i < Self::n(cfg), Self::is_env(m), Self::eadmits(cfg, ds, i, m),
+        ensures
+            Self::dinv(cfg, Self::estep(cfg, ds, i, m)),
+            Self::dnext(cfg, ds, Self::estep(cfg, ds, i, m)),
+            forall|j: int| 0 <= j < Self::n(cfg) ==> #[trigger] Self::node_of(Self::estep(cfg, ds, i, m), j) == Self::node_of(ds, j);
+}
+
+pub open spec fn is_env_mark<Q: ComposeProtocolEnv>(e: Entry<Q>) -> bool {
+    e matches Entry::<Q>::Mark(m) && Q::is_env(m)
+}
+
+/// An event record: a Close, or an environment mark.
+pub open spec fn is_event<Q: ComposeProtocolEnv>(e: Entry<Q>) -> bool {
+    is_close(e) || is_env_mark::<Q>(e)
+}
+
+/// The positions of the event records, in order.
+pub open spec fn events<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>) -> Seq<int>
+    decreases log.len(),
+{
+    if log.len() == 0 {
+        Seq::<int>::empty()
+    } else if is_event::<Q>(log.last()) {
+        events::<Q>(log.drop_last()).push(log.len() - 1)
+    } else {
+        events::<Q>(log.drop_last())
+    }
+}
+
+pub open spec fn nevents<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>) -> int { events::<Q>(log).len() as int }
+
+pub open spec fn ev_pos<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int) -> int { events::<Q>(log)[k] }
+
+pub open spec fn ev_is_close<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int) -> bool { is_close(log[ev_pos::<Q>(log, k)]) }
+
+/// The segment a Close event closes: the segments closed before it.
+pub open spec fn segno<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int) -> int {
+    boundaries::<Q>(log.take(ev_pos::<Q>(log, k))).len() - 1
+}
+
+/// The mark of a mark event.
+pub open spec fn ev_mark<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int) -> Q::Mark
+    recommends log[ev_pos::<Q>(log, k)] is Mark,
+{
+    log[ev_pos::<Q>(log, k)]->Mark_0
+}
+
+/// The position a node's component is replayed to before event `k`: a Close event's segment start, a
+/// mark event's own position, the log's end once every event has run.
+pub open spec fn ev_lo<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int) -> int {
+    if k >= nevents::<Q>(log) {
+        log.len() as int
+    } else if ev_is_close::<Q>(log, k) {
+        boundaries::<Q>(log.take(ev_pos::<Q>(log, k))).last()
+    } else {
+        ev_pos::<Q>(log, k)
+    }
+}
+
+/// The position after event `k - 1` (0 before the first).
+pub open spec fn prev_end<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int) -> int {
+    if k <= 0 { 0int } else { ev_pos::<Q>(log, k - 1) + 1 }
+}
+
+/// Environment marks sit at closed points: the hook records one only between segments (the
+/// certificate's extra condition for a protocol with environment events).
+pub open spec fn env_ok<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>) -> bool {
+    forall|q: int| 0 <= q < log.len() && is_env_mark::<Q>(#[trigger] log[q]) ==> fully_closed::<Q>(log.take(q))
+}
+
+// ---- structural facts about the event positions
+
+/// `take(p + 1)` is `take(p)` with `log[p]` pushed.
+pub proof fn lemma_take_push<Q: LogProtocol>(log: Seq<Entry<Q>>, p: int)
+    requires 0 <= p < log.len(),
+    ensures
+        log.take(p + 1) == log.take(p).push(log[p]),
+        log.take(p + 1).drop_last() == log.take(p),
+        log.take(p + 1).last() == log[p],
+        log.take(p + 1).len() == p + 1,
+{
+    assert(log.take(p + 1) =~= log.take(p).push(log[p]));
+    assert(log.take(p).push(log[p]).drop_last() =~= log.take(p));
+}
+
+/// An element of a prefix is the element of the whole.
+pub proof fn lemma_prefix_index(a: Seq<int>, b: Seq<int>, j: int)
+    requires a.is_prefix_of(b), 0 <= j < a.len(),
+    ensures a[j] == b[j],
+{
+    assert(a[j] == b.subrange(0, a.len() as int)[j]);
+}
+
+/// The bounds of an event's position and what stands there.
+pub proof fn lemma_ev_bounds<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int)
+    requires 0 <= k < nevents::<Q>(log),
+    ensures 0 <= ev_pos::<Q>(log, k) < log.len(), is_event::<Q>(log[ev_pos::<Q>(log, k)]),
+{
+    lemma_events_basic::<Q>(log);
+}
+
+pub proof fn lemma_events_basic<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>)
+    ensures
+        forall|k: int| 0 <= k < nevents::<Q>(log) ==> 0 <= #[trigger] ev_pos::<Q>(log, k) < log.len() && is_event::<Q>(log[ev_pos::<Q>(log, k)]),
+        forall|k: int| 0 <= k < nevents::<Q>(log) - 1 ==> #[trigger] ev_pos::<Q>(log, k) < ev_pos::<Q>(log, k + 1),
+        forall|t: int| 0 <= t < log.len() && is_event::<Q>(#[trigger] log[t]) ==> exists|k: int| 0 <= k < nevents::<Q>(log) && #[trigger] ev_pos::<Q>(log, k) == t,
+    decreases log.len(),
+{
+    if log.len() > 0 {
+        let dl = log.drop_last();
+        lemma_events_basic::<Q>(dl);
+        let ed = events::<Q>(dl);
+        let e = events::<Q>(log);
+        assert forall|k: int| 0 <= k < ed.len() implies #[trigger] ev_pos::<Q>(log, k) == ed[k] by {}
+        assert forall|k: int| 0 <= k < nevents::<Q>(log) implies 0 <= #[trigger] ev_pos::<Q>(log, k) < log.len() && is_event::<Q>(log[ev_pos::<Q>(log, k)]) by {
+            if k < ed.len() {
+                assert(ev_pos::<Q>(dl, k) == ed[k]);
+                assert(log[ed[k]] == dl[ed[k]]);
+            }
+        }
+        assert forall|k: int| 0 <= k < nevents::<Q>(log) - 1 implies #[trigger] ev_pos::<Q>(log, k) < ev_pos::<Q>(log, k + 1) by {
+            if k + 1 < ed.len() {
+                assert(ev_pos::<Q>(dl, k) < ev_pos::<Q>(dl, k + 1));
+            } else {
+                // the new event, at len - 1, after every event of dl
+                assert(ev_pos::<Q>(dl, k) < dl.len());
+                assert(ev_pos::<Q>(log, k + 1) == log.len() - 1);
+            }
+        }
+        assert forall|t: int| 0 <= t < log.len() && is_event::<Q>(#[trigger] log[t]) implies exists|k: int| 0 <= k < nevents::<Q>(log) && #[trigger] ev_pos::<Q>(log, k) == t by {
+            if t < log.len() - 1 {
+                assert(dl[t] == log[t]);
+                let k = choose|k: int| 0 <= k < nevents::<Q>(dl) && #[trigger] ev_pos::<Q>(dl, k) == t;
+                assert(ev_pos::<Q>(log, k) == t);
+            } else {
+                assert(ev_pos::<Q>(log, e.len() - 1) == t);
+            }
+        }
+    }
+}
+
+/// Event positions increase with the index.
+pub proof fn lemma_events_increasing<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, m: int, k: int)
+    requires 0 <= m < k < nevents::<Q>(log),
+    ensures ev_pos::<Q>(log, m) < ev_pos::<Q>(log, k),
+    decreases k - m,
+{
+    lemma_events_basic::<Q>(log);
+    if m + 1 < k { lemma_events_increasing::<Q>(log, m + 1, k); }
+}
+
+/// No event record lies strictly between consecutive events, before the first, or after the last.
+pub proof fn lemma_events_gap<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int, t: int)
+    requires 0 <= k <= nevents::<Q>(log), prev_end::<Q>(log, k) <= t < log.len(),
+        k < nevents::<Q>(log) ==> t < ev_pos::<Q>(log, k),
+    ensures !is_event::<Q>(log[t]),
+{
+    lemma_events_basic::<Q>(log);
+    if is_event::<Q>(log[t]) {
+        let m = choose|m: int| 0 <= m < nevents::<Q>(log) && #[trigger] ev_pos::<Q>(log, m) == t;
+        if m < k { if m < k - 1 { lemma_events_increasing::<Q>(log, m, k - 1); } assert(false); }
+        else { if m > k { lemma_events_increasing::<Q>(log, k, m); } assert(false); }
+    }
+}
+
+/// The boundaries of a prefix are a prefix of the boundaries.
+pub proof fn lemma_boundaries_take<Q: LogProtocol>(log: Seq<Entry<Q>>, q: int)
+    requires 0 <= q <= log.len(),
+    ensures boundaries::<Q>(log.take(q)).is_prefix_of(boundaries::<Q>(log)),
+    decreases log.len(),
+{
+    if q == log.len() {
+        assert(log.take(q) =~= log);
+        assert(boundaries::<Q>(log) =~= boundaries::<Q>(log).subrange(0, boundaries::<Q>(log).len() as int));
+    } else {
+        let dl = log.drop_last();
+        assert(log.take(q) =~= dl.take(q));
+        lemma_boundaries_take::<Q>(dl, q);
+        let bq = boundaries::<Q>(dl.take(q));
+        let bd = boundaries::<Q>(dl);
+        let b = boundaries::<Q>(log);
+        if is_close(log.last()) {
+            assert(b == bd.push(log.len() as int));
+        } else {
+            assert(b == bd);
+        }
+        assert(bq =~= b.subrange(0, bq.len() as int));
+    }
+}
+
+/// With the last Close before `q` at `p`, the prefix's last boundary is `p + 1`.
+pub proof fn lemma_boundaries_last_close<Q: LogProtocol>(log: Seq<Entry<Q>>, q: int, p: int)
+    requires 0 <= p < q <= log.len(), is_close(log[p]), forall|t: int| p < t < q ==> !is_close(#[trigger] log[t]),
+    ensures boundaries::<Q>(log.take(q)).last() == p + 1, boundaries::<Q>(log.take(q)).len() >= 2,
+    decreases q,
+{
+    if q == p + 1 {
+        lemma_take_push::<Q>(log, p);
+        lemma_boundaries_basic::<Q>(log.take(p));
+        assert(boundaries::<Q>(log.take(q)) == boundaries::<Q>(log.take(p)).push(p + 1));
+    } else {
+        lemma_boundaries_last_close::<Q>(log, q - 1, p);
+        lemma_take_push::<Q>(log, q - 1);
+        assert(!is_close(log[q - 1]));
+        assert(boundaries::<Q>(log.take(q)) == boundaries::<Q>(log.take(q - 1)));
+    }
+}
+
+/// With no Close before `q`, the prefix has the one boundary 0.
+pub proof fn lemma_boundaries_no_close<Q: LogProtocol>(log: Seq<Entry<Q>>, q: int)
+    requires 0 <= q <= log.len(), forall|t: int| 0 <= t < q ==> !is_close(#[trigger] log[t]),
+    ensures boundaries::<Q>(log.take(q)) =~= seq![0int],
+    decreases q,
+{
+    if q == 0 {
+        assert(log.take(0) =~= Seq::<Entry<Q>>::empty());
+    } else {
+        lemma_boundaries_no_close::<Q>(log, q - 1);
+        lemma_take_push::<Q>(log, q - 1);
+        assert(!is_close(log[q - 1]));
+        assert(boundaries::<Q>(log.take(q)) == boundaries::<Q>(log.take(q - 1)));
+    }
+}
+
+/// A Close event is a segment of the log: its number is below `nsegs`, its segment ends right after
+/// the Close and starts at `ev_lo`.
+pub proof fn lemma_close_event_segment<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int)
+    requires 0 <= k < nevents::<Q>(log), ev_is_close::<Q>(log, k),
+    ensures
+        0 <= segno::<Q>(log, k) < nsegs::<Q>(log),
+        seg_hi::<Q>(log, segno::<Q>(log, k)) == ev_pos::<Q>(log, k) + 1,
+        seg_lo::<Q>(log, segno::<Q>(log, k)) == ev_lo::<Q>(log, k),
+{
+    lemma_ev_bounds::<Q>(log, k);
+    let p = ev_pos::<Q>(log, k);
+    let bp = boundaries::<Q>(log.take(p));
+    lemma_boundaries_basic::<Q>(log.take(p));
+    let j = bp.len() - 1;
+    lemma_take_push::<Q>(log, p);
+    assert(boundaries::<Q>(log.take(p + 1)) == bp.push(p + 1));
+    lemma_boundaries_take::<Q>(log, p + 1);
+    let b = boundaries::<Q>(log);
+    assert(bp.push(p + 1).is_prefix_of(b));
+    lemma_prefix_index(bp.push(p + 1), b, j);
+    lemma_prefix_index(bp.push(p + 1), b, j + 1);
+    assert(b[j] == bp[j] && b[j + 1] == p + 1);
+    assert(j + 1 < b.len());
+}
+
+/// The prefix before event `k` (or the whole log past the last event) is closed and holds no Close
+/// after the previous event's end.
+proof fn lemma_ev_frame<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int) -> (q: int)
+    requires fully_closed::<Q>(log), env_ok::<Q>(log), 0 <= k <= nevents::<Q>(log),
+    ensures
+        q == (if k < nevents::<Q>(log) { ev_pos::<Q>(log, k) } else { log.len() as int }),
+        0 <= prev_end::<Q>(log, k) <= q <= log.len(),
+        !(k < nevents::<Q>(log) && ev_is_close::<Q>(log, k)) ==> fully_closed::<Q>(log.take(q)),
+        forall|t: int| prev_end::<Q>(log, k) <= t < q ==> !is_close(#[trigger] log[t]),
+        k < nevents::<Q>(log) && !ev_is_close::<Q>(log, k) ==> is_env_mark::<Q>(log[q]),
+        k > 0 ==> 0 <= ev_pos::<Q>(log, k - 1) < log.len(),
+{
+    let q: int = if k < nevents::<Q>(log) { ev_pos::<Q>(log, k) } else { log.len() as int };
+    if k < nevents::<Q>(log) { lemma_ev_bounds::<Q>(log, k); }
+    if k > 0 { lemma_ev_bounds::<Q>(log, k - 1); if k < nevents::<Q>(log) { lemma_events_increasing::<Q>(log, k - 1, k); } }
+    if k < nevents::<Q>(log) {
+        if !ev_is_close::<Q>(log, k) { assert(is_env_mark::<Q>(log[q])); assert(fully_closed::<Q>(log.take(q))); }
+    } else { assert(log.take(q) =~= log); }
+    assert forall|t: int| prev_end::<Q>(log, k) <= t < q implies !is_close(#[trigger] log[t]) by { lemma_events_gap::<Q>(log, k, t); }
+    q
+}
+
+/// Between the end of event `k - 1` and the start of event `k` the log holds marks only (on a
+/// closed log whose environment marks sit at closed points), so the replay is the same at both.
+pub proof fn lemma_ev_state<Q: ComposeProtocolEnv>(s0: Q::State, log: Seq<Entry<Q>>, k: int)
+    requires fully_closed::<Q>(log), env_ok::<Q>(log), 0 <= k <= nevents::<Q>(log),
+    ensures replay_from::<Q>(s0, log.take(ev_lo::<Q>(log, k))) == replay_from::<Q>(s0, log.take(prev_end::<Q>(log, k))),
+{
+    if k == 0 {
+        lemma_ev_state_first::<Q>(s0, log);
+    } else if ev_is_close::<Q>(log, k - 1) {
+        lemma_ev_state_close_before::<Q>(s0, log, k);
+    } else {
+        lemma_ev_state_mark_before::<Q>(s0, log, k);
+    }
+}
+
+/// `lemma_ev_state` for the first event: nothing but marks before it.
+proof fn lemma_ev_state_first<Q: ComposeProtocolEnv>(s0: Q::State, log: Seq<Entry<Q>>)
+    requires fully_closed::<Q>(log), env_ok::<Q>(log),
+    ensures replay_from::<Q>(s0, log.take(ev_lo::<Q>(log, 0))) == replay_from::<Q>(s0, log.take(0)),
+{
+    let q = lemma_ev_frame::<Q>(log, 0);
+    lemma_boundaries_no_close::<Q>(log, q);
+    if 0 < nevents::<Q>(log) && ev_is_close::<Q>(log, 0) {
+        assert(ev_lo::<Q>(log, 0) == 0);
+    } else {
+        // a mark event, or no event: the closed prefix take(q) has the one boundary 0, so [0, q) are marks
+        let lq = log.take(q);
+        lemma_boundaries_basic::<Q>(lq);
+        assert(boundaries::<Q>(lq).last() == 0);
+        assert(last_boundary::<Q>(lq) == q);
+        assert forall|t: int| 0 <= t < q implies is_mark(#[trigger] log[t]) by { assert(lq[t] == log[t]); }
+        lemma_replay_over_marks_from::<Q>(s0, log, 0, q);
+        assert(ev_lo::<Q>(log, 0) == q);
+    }
+}
+
+/// `lemma_ev_state` when event `k - 1` is a Close at `pp`: the next segment starts at `pp + 1`, or
+/// the entries from `pp + 1` to the mark (or the end) are marks.
+proof fn lemma_ev_state_close_before<Q: ComposeProtocolEnv>(s0: Q::State, log: Seq<Entry<Q>>, k: int)
+    requires fully_closed::<Q>(log), env_ok::<Q>(log), 1 <= k <= nevents::<Q>(log), ev_is_close::<Q>(log, k - 1),
+    ensures replay_from::<Q>(s0, log.take(ev_lo::<Q>(log, k))) == replay_from::<Q>(s0, log.take(prev_end::<Q>(log, k))),
+{
+    let q = lemma_ev_frame::<Q>(log, k);
+    let pp = ev_pos::<Q>(log, k - 1);
+    let a = pp + 1;
+    assert(is_close(log[pp]));
+    lemma_boundaries_last_close::<Q>(log, q, pp);
+    if k < nevents::<Q>(log) && ev_is_close::<Q>(log, k) {
+        // consecutive Closes: the segment starts right after the previous one
+        assert(ev_lo::<Q>(log, k) == a);
+    } else {
+        let lq = log.take(q);
+        lemma_boundaries_basic::<Q>(lq);
+        assert(last_boundary::<Q>(lq) == q);
+        assert(boundaries::<Q>(lq).last() == a);
+        assert forall|t: int| a <= t < q implies is_mark(#[trigger] log[t]) by { assert(lq[t] == log[t]); }
+        lemma_replay_over_marks_from::<Q>(s0, log, a, q);
+        assert(ev_lo::<Q>(log, k) == q);
+    }
+}
+
+/// `lemma_ev_state` when event `k - 1` is a mark: the entries from the segment start before it up to
+/// `q` are marks, so the replay at the segment start, at the mark's end and at `ev_lo(k)` agree.
+proof fn lemma_ev_state_mark_before<Q: ComposeProtocolEnv>(s0: Q::State, log: Seq<Entry<Q>>, k: int)
+    requires fully_closed::<Q>(log), env_ok::<Q>(log), 1 <= k <= nevents::<Q>(log), !ev_is_close::<Q>(log, k - 1),
+    ensures replay_from::<Q>(s0, log.take(ev_lo::<Q>(log, k))) == replay_from::<Q>(s0, log.take(prev_end::<Q>(log, k))),
+{
+    let q = lemma_ev_frame::<Q>(log, k);
+    lemma_ev_bounds::<Q>(log, k - 1);
+    let pp = ev_pos::<Q>(log, k - 1);
+    let a = pp + 1;
+    assert(is_env_mark::<Q>(log[pp]));
+    assert(fully_closed::<Q>(log.take(pp)));
+    // the prefix before pp is closed: from its last boundary up to pp, marks
+    let lpp = log.take(pp);
+    lemma_boundaries_basic::<Q>(lpp);
+    let lb = boundaries::<Q>(lpp).last();
+    assert(last_boundary::<Q>(lpp) == pp);
+    assert(0 <= lb <= pp);
+    assert forall|t: int| lb <= t < pp implies is_mark(#[trigger] log[t]) by { assert(lpp[t] == log[t]); }
+    assert(is_mark(log[pp]));
+    // no Close in [lb, q)
+    assert forall|t: int| lb <= t < q implies !is_close(#[trigger] log[t]) by {
+        if t <= pp { assert(is_mark(log[t])); }
+    }
+    // so take(q)'s last boundary is lb too
+    lemma_boundaries_closes::<Q>(lpp);
+    if lb == 0 {
+        lemma_boundaries_no_close::<Q>(log, q);
+    } else {
+        assert(is_close(lpp[lb - 1]));
+        assert(log[lb - 1] == lpp[lb - 1]);
+        lemma_boundaries_last_close::<Q>(log, q, lb - 1);
+    }
+    assert(boundaries::<Q>(log.take(q)).last() == lb);
+    if k < nevents::<Q>(log) && ev_is_close::<Q>(log, k) {
+        assert(ev_lo::<Q>(log, k) == lb);
+        lemma_replay_over_marks_from::<Q>(s0, log, lb, a);
+    } else {
+        let lq = log.take(q);
+        lemma_boundaries_basic::<Q>(lq);
+        assert(last_boundary::<Q>(lq) == q);
+        assert forall|t: int| a <= t < q implies is_mark(#[trigger] log[t]) by { assert(lq[t] == log[t]); }
+        lemma_replay_over_marks_from::<Q>(s0, log, a, q);
+        assert(ev_lo::<Q>(log, k) == q);
+    }
+}
+
+// ---- the fold over events
+
+/// A certificate with environment marks: the node's certificate, and its marks at closed points.
+pub open spec fn certs_ok_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>) -> bool {
+    &&& certs_ok::<Q>(cfg, logs)
+    &&& forall|i: int| 0 <= i < Q::n(cfg) ==> env_ok::<Q>(#[trigger] logs[i])
+}
+
+/// Every step names a node that still has an event to run.
+pub open spec fn sched_ok_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>) -> bool {
+    forall|k: int| 0 <= k < sched.len() ==>
+        0 <= #[trigger] sched[k] < Q::n(cfg) && count(sched, sched[k], k) < nevents::<Q>(logs[sched[k]])
+}
+
+/// Node `i` runs its event `k`: a segment through `dstep`, an environment mark through `estep`.
+pub open spec fn dstep_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, ds: Q::DState, i: int, log: Seq<Entry<Q>>, k: int) -> Q::DState {
+    if ev_is_close::<Q>(log, k) { Q::dstep(cfg, ds, i, log, segno::<Q>(log, k)) } else { Q::estep(cfg, ds, i, ev_mark::<Q>(log, k)) }
+}
+
+pub open spec fn admits_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, ds: Q::DState, i: int, log: Seq<Entry<Q>>, k: int) -> bool {
+    if ev_is_close::<Q>(log, k) { Q::admits(cfg, ds, i, log, segno::<Q>(log, k)) } else { Q::eadmits(cfg, ds, i, ev_mark::<Q>(log, k)) }
+}
+
+pub open spec fn ds_at_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>, k: int) -> Q::DState
+    decreases k,
+{
+    if k <= 0 {
+        Q::dinit(cfg)
+    } else {
+        dstep_env::<Q>(cfg, ds_at_env::<Q>(cfg, logs, sched, k - 1), sched[k - 1], logs[sched[k - 1]], count(sched, sched[k - 1], k - 1))
+    }
+}
+
+pub open spec fn behavior_of_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>) -> Seq<Q::DState> {
+    Seq::new((sched.len() + 1) as nat, |k: int| ds_at_env::<Q>(cfg, logs, sched, k))
+}
+
+/// The environment assumption: every scheduled event is admitted by the state it runs from.
+pub open spec fn causal_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>) -> bool {
+    forall|k: int| 0 <= k < sched.len() ==>
+        admits_env::<Q>(cfg, ds_at_env::<Q>(cfg, logs, sched, k), #[trigger] sched[k], logs[sched[k]], count(sched, sched[k], k))
+}
+
+pub open spec fn ds_props_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>, k: int, ds: Q::DState) -> bool {
+    &&& Q::dinv(cfg, ds)
+    &&& forall|i: int| 0 <= i < Q::n(cfg) ==> #[trigger] count(sched, i, k) <= nevents::<Q>(logs[i])
+    &&& forall|i: int| 0 <= i < Q::n(cfg) ==>
+            #[trigger] Q::node_of(ds, i) == replay_from::<Q>(Q::init_of(cfg, i), logs[i].take(ev_lo::<Q>(logs[i], count(sched, i, k))))
+}
+
+pub proof fn lemma_ds_init_props_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>)
+    requires certs_ok_env::<Q>(cfg, logs),
+    ensures ds_props_env::<Q>(cfg, logs, sched, 0, Q::dinit(cfg)),
+{
+    Q::lemma_init(cfg);
+    let ds = Q::dinit(cfg);
+    assert forall|i: int| 0 <= i < Q::n(cfg) implies
+        #[trigger] Q::node_of(ds, i) == replay_from::<Q>(Q::init_of(cfg, i), logs[i].take(ev_lo::<Q>(logs[i], count(sched, i, 0)))) by {
+        assert(count(sched, i, 0) == 0);
+        lemma_ev_state::<Q>(Q::init_of(cfg, i), logs[i], 0);
+        assert(logs[i].take(0) =~= Seq::<Entry<Q>>::empty());
+    }
+}
+
+/// One schedule step is one step of the model, and keeps the fold's invariant.
+pub proof fn lemma_ds_step_next_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>, k: int)
+    requires
+        certs_ok_env::<Q>(cfg, logs), sched_ok_env::<Q>(cfg, logs, sched), causal_env::<Q>(cfg, logs, sched),
+        0 <= k < sched.len(),
+        ds_props_env::<Q>(cfg, logs, sched, k, ds_at_env::<Q>(cfg, logs, sched, k)),
+    ensures
+        Q::dnext(cfg, ds_at_env::<Q>(cfg, logs, sched, k), ds_at_env::<Q>(cfg, logs, sched, k + 1)),
+        ds_props_env::<Q>(cfg, logs, sched, k + 1, ds_at_env::<Q>(cfg, logs, sched, k + 1)),
+{
+    let ds = ds_at_env::<Q>(cfg, logs, sched, k);
+    let i = sched[k];
+    assert(0 <= sched[k] < Q::n(cfg) && count(sched, sched[k], k) < nevents::<Q>(logs[sched[k]]));
+    let ev = count(sched, i, k);
+    lemma_count_nonneg(sched, i, k);
+    let log = logs[i];
+    let s0 = Q::init_of(cfg, i);
+    let ds_ = ds_at_env::<Q>(cfg, logs, sched, k + 1);
+    assert(ds_ == dstep_env::<Q>(cfg, ds, i, log, ev));
+    assert(admits_env::<Q>(cfg, ds, i, log, ev));
+    assert(node_cert_from::<Q>(s0, log, Q::consts(cfg, i)));
+    lemma_events_basic::<Q>(log);
+    let p = ev_pos::<Q>(log, ev);
+    lemma_ev_state::<Q>(s0, log, ev + 1);
+    assert(prev_end::<Q>(log, ev + 1) == p + 1);
+    if ev_is_close::<Q>(log, ev) {
+        lemma_close_event_segment::<Q>(log, ev);
+        let j = segno::<Q>(log, ev);
+        assert(Q::node_of(ds, i) == seg_pre_from::<Q>(s0, log, j));
+        Q::lemma_step(cfg, ds, i, log, j);
+        assert(Q::node_of(ds_, i) == seg_post_from::<Q>(s0, log, j));
+        assert(seg_post_from::<Q>(s0, log, j) == replay_from::<Q>(s0, log.take(p + 1)));
+    } else {
+        let m = ev_mark::<Q>(log, ev);
+        assert(Q::is_env(m));
+        Q::lemma_estep(cfg, ds, i, m);
+        assert(Q::node_of(ds_, i) == Q::node_of(ds, i));
+        assert(log.take(p + 1) =~= log.take(p).push(log[p]));
+        lemma_replay_from_push_passive::<Q>(s0, log.take(p), log[p]);
+        assert(ev_lo::<Q>(log, ev) == p);
+    }
+    assert forall|j: int| 0 <= j < Q::n(cfg) implies #[trigger] count(sched, j, k + 1) <= nevents::<Q>(logs[j]) by {
+        if j == i { assert(count(sched, i, k + 1) == ev + 1); } else { assert(count(sched, j, k + 1) == count(sched, j, k)); }
+    }
+    assert forall|j: int| 0 <= j < Q::n(cfg) implies
+        #[trigger] Q::node_of(ds_, j) == replay_from::<Q>(Q::init_of(cfg, j), logs[j].take(ev_lo::<Q>(logs[j], count(sched, j, k + 1)))) by {
+        if j == i {
+            assert(count(sched, i, k + 1) == ev + 1);
+        } else {
+            assert(count(sched, j, k + 1) == count(sched, j, k));
+            assert(Q::node_of(ds_, j) == Q::node_of(ds, j));
+        }
+    }
+}
+
+pub proof fn lemma_ds_at_props_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>, k: int)
+    requires
+        certs_ok_env::<Q>(cfg, logs), sched_ok_env::<Q>(cfg, logs, sched), causal_env::<Q>(cfg, logs, sched),
+        0 <= k <= sched.len(),
+    ensures
+        ds_props_env::<Q>(cfg, logs, sched, k, ds_at_env::<Q>(cfg, logs, sched, k)),
+        k > 0 ==> Q::dnext(cfg, ds_at_env::<Q>(cfg, logs, sched, k - 1), ds_at_env::<Q>(cfg, logs, sched, k)),
+    decreases k,
+{
+    if k == 0 {
+        lemma_ds_init_props_env::<Q>(cfg, logs, sched);
+    } else {
+        lemma_ds_at_props_env::<Q>(cfg, logs, sched, k - 1);
+        lemma_ds_step_next_env::<Q>(cfg, logs, sched, k - 1);
+    }
+}
+
+/// THE COMPOSITION THEOREM WITH ENVIRONMENT EVENTS: N certified ghost logs whose environment marks
+/// sit at closed points, interleaved by any schedule of their events the environment admits, form a
+/// behavior of the protocol's distributed model.
+pub proof fn theorem_compose_env<Q: ComposeProtocolEnv>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>)
+    requires certs_ok_env::<Q>(cfg, logs), sched_ok_env::<Q>(cfg, logs, sched), causal_env::<Q>(cfg, logs, sched),
+    ensures
+        behavior_of_env::<Q>(cfg, logs, sched).len() == sched.len() + 1,
+        behavior_of_env::<Q>(cfg, logs, sched)[0] == Q::dinit(cfg),
+        forall|k: int| #![trigger behavior_of_env::<Q>(cfg, logs, sched)[k]] 0 <= k < sched.len() ==>
+            Q::dnext(cfg, behavior_of_env::<Q>(cfg, logs, sched)[k], behavior_of_env::<Q>(cfg, logs, sched)[k + 1]),
+        forall|k: int| 0 <= k <= sched.len() ==> ds_props_env::<Q>(cfg, logs, sched, k, #[trigger] ds_at_env::<Q>(cfg, logs, sched, k)),
+{
+    let b = behavior_of_env::<Q>(cfg, logs, sched);
+    assert forall|k: int| #![trigger b[k]] 0 <= k < sched.len() implies Q::dnext(cfg, b[k], b[k + 1]) by {
+        lemma_ds_at_props_env::<Q>(cfg, logs, sched, k + 1);
+        assert(b[k] == ds_at_env::<Q>(cfg, logs, sched, k));
+        assert(b[k + 1] == ds_at_env::<Q>(cfg, logs, sched, k + 1));
+    }
+    assert forall|k: int| 0 <= k <= sched.len() implies ds_props_env::<Q>(cfg, logs, sched, k, #[trigger] ds_at_env::<Q>(cfg, logs, sched, k)) by {
+        lemma_ds_at_props_env::<Q>(cfg, logs, sched, k);
     }
 }
 
