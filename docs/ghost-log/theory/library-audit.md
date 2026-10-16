@@ -1,0 +1,167 @@
+# The common library and its four instances: an audit by lines (2026-10-16)
+
+What the shared ghost-log library is, what it does, and what each refactored case study pays on top of
+it, split by the three obligations of the method: the log is **faithful** to the code (the framework's
+`Couple`, with the output and input bindings), the log is a **valid trace** of the spec (`Segment` /
+`Close` / `LogInv`), and the per-node certificates **compose** into a behavior of the distributed model.
+Ordinary verification (panic and overflow freedom, data-structure contracts) is counted apart, and so
+are the specs with their safety proofs.
+
+Measured on branch `timely-1` at the state of 2026-10-16 (`main` merged in at `4e2a796f`; raft-rs, Mako
+and kad are as on `main`, Timely as on the branch). Sources: `scripts/locality/audit_refinement.py`
+(the library, the instances, the action-discharge lines at the sites), and the four existing accounting
+scripts (`glue_families.py` + `port_refinement_lines.py` for raft-rs, `mako_measure.py`,
+`kad_measure.py`, `timely_measure.py`) over the VIR of the crate (and of Mako's crate). Lines are
+physical lines; "in items" is the union of the VIR extents of the functions, so headers, comments and
+`use` lines are not in it. The per-line classification of the exec files is by the names a line uses,
+as in the earlier accountings: read it as a split, not a census.
+
+## 1. The common library (`src/protocol/ghost_log_*.rs`)
+
+| Module | Lines (in items) | Items (spec / proof / exec) | What it states once | Used by |
+|---|---|---|---|---|
+| `ghost_log_core` | 1,320 (1,018) | 116 (55 / 61 / 0), 3 traits | `LogProtocol` (state, field, value, label, message, mark, constants; `init`, `apply`, `enabled`, `action_holds`); `Entry<P>` (Recv/Tick/Set/Send/Close/Mark); `replay`, `valid`; `boundaries`, `last_boundary` (marks after a boundary extend the closed prefix); `refines` (opaque), `log_inv`, `fully_closed`; the push / close / prefix / restrict lemmas; the entry theorem; the swap (`Exchange`) module | all four |
+| `ghost_log_local` | 739 (573) | 46 (16 / 30 / 0), 1 trait | `LocalInv` (`label_compatible`: what makes a label's parameters witnesses; `dst_ok`: where sends may go); `wf`, `routed`; the open segment as a handler sees it (`seg_state`, `seg_sends`, `seg_trigger`); the group lemmas `lemma_group_open/set/send/close_from` (one closed segment written in proof mode) | all four |
+| `ghost_log_node` | 180 (128) | 12 (4 / 0 / 8), 1 trait | `LogNode`: the exec-mode ghost operations (open, record, send, mark, close, roll back) over one primitive `push` and its frame | raft-rs |
+| `ghost_log_certs` | 385 (258) | 39 (20 / 19 / 0), 1 trait | `CertProtocol`: `Ready` / `Persisted` marks, a certificate as the log before a `Ready`, `certs_ok`, `durable_cert`, survival under every kind of growth | raft-rs |
+| `ghost_log_wire` | 264 (190) | 25 (13 / 12 / 0), 1 trait | `WireView`: a queued wire message is a copy of recorded sends (`comps_recorded`), one wire message standing for several spec messages; `emit_msg` / `emit_log` shapes | raft-rs |
+| `ghost_log_outputs` | 440 (347) | 22 (7 / 15 / 0) | `Witness`, `outs_ok`: an output handed to the host is justified by a segment (its states or its trigger) | raft-rs |
+| `ghost_log_segs` | 290 (204) | 28 (13 / 15 / 0), 1 trait | `SegProtocol`: the segment-list encoding (writes need not be atomic records), `flatten` to the entry stream | kad lookup log (branch `libp2p-kad-fixes` only) |
+| `ghost_log_compose` | 970 (758) | 78 (48 / 30 / 0), 2 traits | `ComposeProtocol`: segments of a closed log (`seg_lo/hi`, `seg_pre/post_from`, `seg_label`, `seg_sent`, `lemma_seg_facts`), the schedule (`count`, `sched_ok`), the fold `ds_at` and its invariant, `causal`, `theorem_compose`; `ComposeProtocolEnv` (2026-10-16): environment marks as scheduled events (`events`, `segno`, `env_ok`, `estep` / `eadmits`, `theorem_compose_env`) | all four (Timely through `Env`) |
+| **total** | **4,588 (3,476)** | **366 (176 / 182 / 8), 52 trait methods in 11 traits** | | |
+
+Beside it: `src/examples/ghost_log_toy/` (736 lines, 35 items, five negative mutants rejected) is the
+library's own test, the framework's appending service with batching, snapshot and recovery
+(`contract-framework.md` §6, §8).
+
+What the library does *not* contain, by design: the coupling predicate (`Couple` is the
+implementation's), the views (how concrete values read as the spec's), and the action proofs (that a
+segment's start and end states are one spec step). Those are the instances' work and are measured below.
+
+## 2. The four instances, side by side
+
+The protocol-side instance is the protocol's `LogProtocol` / `LocalInv` / `ComposeProtocol` impl: its
+labels and triggers, its `action_holds`, its distributed step; raft-rs and Mako share Raft's.
+
+| | raft-rs | Mako | libp2p-kad (node port) | Timely |
+|---|---|---|---|---|
+| Spec (lines) | Raft 2,708 (`raft.rs`, `raft_composite.rs`, `raft_refinement.rs`, `read_index.rs`, `membership.rs`, `types.rs`) | same spec, exported at `6ae41008` | ≈1,100 (`types`, `node`, `lookup_defs`, `dist`) | ≈5,000 (`graph`, `order`, `zmset`, `finsum`, `image`, `propagate`, `exchange`, `combined*`, `exchange_ext`, `scope_out`) |
+| Spec safety proof (lines) | 17,739 (`refinement_proof/`) | same | ≈3,400 (`lifetime`, `binding`, `lookup`, `global`, `routing`, `paths`, `node_inv`) | ≈3,300 (`*_safety`, `exchange_inv`, `exchange_mono`, `exchange_nl`, `justified`) |
+| Protocol-side log instance (in items) | `Raft/ghost_log.rs` 1,056 + `ghost_log_fields.rs` 50 (generated) | same | `Kademlia/ghost_log.rs` 276 | `timely/glog.rs` 486 |
+| Composition instance (in items) | `Raft/ghost_log_compose.rs` 742 + `raftrs/compose_bridge.rs` 146 | `Raft/ghost_log_compose.rs` 742 + 37 in `coupling.rs` | `Kademlia/compose.rs` 294 | `compose.rs` 935 + `compose_env.rs` 526 |
+| Implementation proof modules (in items) | 4,335 (`coupling`, `certs`, `outputs`, `alpha`, `rankidx`) | 2,407 (`coupling.rs`) | 1,595 (`view`, `reply`, `table_log`, `query_log`) + 264 trusted (`transport.rs`) | 6,700 (`alpha`, `refine`, `outputs`, `outview`, `acyclic`; `glog` and the two compose modules counted above) |
+| Ghost lines inside the exec files | 7,413 added over the A2 baseline, of which 2,273 refinement-related | 2,613, of which 494 | 12,456, of which 4,138 | 7,520, of which 1,681 |
+| Covered exec code | 7,265 original lines (98% verbatim) | 3,297 exec lines (279 of 283 bodies verified) | 7,745 exec lines + 1,146 shims (261 of 332 bodies verified, 63 `external_body`) | 3,808 exec lines + 1,318 shims (279 of 309 bodies verified, 21 `external_body`) |
+
+## 3. The implementation-side refinement proof by obligation
+
+Per instance, the implementation's own proof modules by function role (VIR extents), mapped onto the
+three obligations; then the refinement-related ghost lines at the sites in the exec files. The role
+splits are those the four accounting scripts print; the mapping of roles onto obligations is this
+document's and is stated in each table.
+
+### 3.1 raft-rs
+
+| Obligation | Role (glue_families) | Lines |
+|---|---|---|
+| Faithful: the coupling and its maintenance | views 265, view algebra 682, invariant bundles / send rule / certificates / labels (`other predicates`) 614, bookkeeping lemmas 675, gate predicates 140, exec helpers 143, ghost operations 500 | **3,019** |
+| Valid trace: a closed segment is one action | action lemmas 384, batching decomposition 457, protocol reasoning 474 | **1,315** |
+| Composition | `compose_bridge.rs` 146 (the port's invariant as the library's certificate); the Raft instance `ghost_log_compose.rs` 742 is protocol-side | **146** (+742 shared) |
+| At the sites (exec files, refinement-related) | recording 294, contract 805, proof 1,174; of these, 45 lines name an action lemma or `close_seg` / `settle` (the action check sits inside the ghost operations) | **2,273** |
+| Ordinary verification at the sites | 2,927 ordinary + 520 ambiguous (naming both sides) | 3,447 |
+
+Implementation-side refinement: 3,019 + 1,315 + 146 + 2,273 ≈ **6,750** lines on 7,265 covered lines
+(0.93 : 1). The ghost operations are counted as faithful because they write the log; the action
+condition they check at `Close` is discharged by the action lemmas of the next row.
+
+### 3.2 Mako
+
+| Obligation | Role (mako_measure) | Lines |
+|---|---|---|
+| Faithful | views 184, view algebra 133, `ginv` and other predicates 104, the output binding `sends_recorded` / `payload_ok` family 251 | **672** |
+| Valid trace | action lemmas 1,001, segment shapes 300 (what each call records), batching decomposition 279, protocol reasoning 118 | **1,698** |
+| Composition | `lemma_node_cert`, `cluster_logs`, `theorem_mako_safety` | **37** (+742 shared) |
+| At the sites | recording 66, contract 136, proof 289, items 3; 33 lines name an action / batching / protocol lemma | **494** |
+| Ordinary verification at the sites | contract 959, proof 549, items 605 | 2,113 |
+
+Implementation-side refinement: 672 + 1,698 + 37 + 494 ≈ **2,900** on 3,297 exec lines (0.88 : 1).
+Mako writes each segment in proof mode at the end of the call (the library's group lemmas), so the
+sites carry little and the action lemmas carry most.
+
+### 3.3 libp2p-kad (node port)
+
+| Obligation | Role (kad_measure) | Lines |
+|---|---|---|
+| Faithful | views 34 + 30 (the reply), view algebra 38 + 306 (the closest-peers reply); the trusted inbound axioms `transport.rs` 264 (KG2 / KG3: what a delivered event means) | **408** (+264 trusted) |
+| Valid trace | segment shapes 275, segment lemmas 912 (`table_log.rs`: a one-bucket change as the segment that logs it; `query_log.rs`: a query start as its segments) | **1,187** |
+| Composition | `Kademlia/compose.rs` 294 (protocol-side; the port's `inv` carries `log_inv` and `fully_closed`, so no bridge module) | **0** (+294 protocol-side) |
+| At the sites | recording 112, contract 490, proof 2,151, inline spec/proof items 1,385 (the node's `inv`, `live_ok`, `catch_up`, the output binding `queue_ok_seq`, mostly in `behaviour.rs`); 126 lines name a segment lemma or the close vocabulary | **4,138** |
+| Ordinary verification at the sites | contract 1,906, proof 1,521, items 4,870, recording 11 | 8,308 |
+
+Implementation-side refinement: 408 + 1,187 + 4,138 ≈ **5,730** on 7,745 exec lines (0.74 : 1). kad
+keeps its coupling and much of its segment work inline in `behaviour.rs` (the inline items), which is
+why the sites row is large and the module rows small; the deferred catch-up of the routing table
+(`contract-framework.md` §8.1, rule 2) is in that row.
+
+### 3.4 Timely
+
+| Obligation | Role (timely_measure) | Lines |
+|---|---|---|
+| Faithful | views (spec) 305, views: laws and algebra 1,154, field accessors 116, the output tables `outputs.rs` / `outview.rs` ≈1,560 (the `Told` marks against the implications' frontiers, the scope-output report) | **≈3,130** |
+| Valid trace | instance shapes and bridge 96, segment lemmas through the library 371, action lemmas: definitions 332, action lemmas 1,534 (`refine.rs`: a worklist run is the spec's `propagate_all`, a drained batch is one `RecvUpd` per message, …) | **2,333** |
+| Composition | `compose.rs` 975 (the action-level composition over `Entry` logs, `theorem_frontier_output_e`), `compose_env.rs` 526 (the `ComposeProtocolEnv` instance, the two trusted hooks' premises, the discharge of the model's `init` guard) | **1,501** |
+| Host contract | `acyclic.rs` ≈840 (G1: the zero-summary-cycle check at construction) | ≈840 |
+| At the sites | recording 36, contract 168, proof 1,222, items 300 (`compose_env.rs`'s 523 ghost lines taken out of the script's exec-file count); 179 lines name a `refine.rs` lemma or `local_step` / `action_seg` | **1,681** |
+| Ordinary verification at the sites | contract 2,247, proof 1,838, items 2,221 | 5,829 |
+
+Implementation-side refinement: 3,130 + 2,333 + 1,501 + 1,681 ≈ **8,650** on 3,808 exec lines
+(2.3 : 1; `timely/roadmap.md` §10). Timely pays more per covered line because its views carry an
+algebra (the propagation configuration, `cm_all`) and its composition runs over a FIFO network with
+host events; neither has a counterpart in the Raft ports.
+
+### 3.5 Summary
+
+| | raft-rs | Mako | kad | Timely |
+|---|---|---|---|---|
+| Faithful (modules) | 3,019 | 672 | 408 (+264 trusted) | ≈3,130 |
+| Valid trace (modules) | 1,315 | 1,698 | 1,187 | 2,333 |
+| Composition (own) | 146 | 37 | 0 | 1,501 |
+| At the sites (refinement) | 2,273 | 494 | 4,138 | 1,681 |
+| **Implementation-side refinement** | **≈6,750** | **≈2,900** | **≈5,730** | **≈8,650** |
+| Ordinary verification at the sites | 3,447 | 2,113 | 8,308 | 5,829 |
+| Protocol-side instance + composition (shared where noted) | 1,106 + 742 | (shared) | 276 + 294 | 486 + (in own) |
+| Ratio, refinement : covered exec | 0.93 | 0.88 | 0.74 | 2.3 |
+
+Three readings. (1) The library's 3,476 lines in items replace what each instance wrote for itself
+before the refactor (Raft's library alone was 2,801 lines in 2026-09); the instances now hold the
+protocol's labels and `action_holds` (276 to 1,106 lines) and nothing of the entry, replay, boundary
+or composition machinery. (2) The faithful / valid-trace balance differs by how a port writes its log:
+raft-rs records at every write site and discharges actions in `close_seg` (faithful 3,019 against
+valid trace 1,315), Mako writes a segment at the end of a call and proves it with action lemmas
+(672 against 1,698), kad does both inline. (3) Composition is small where the library's theorem
+applies directly (raft-rs 146, Mako 37, kad 0) and large where the protocol has an environment the
+library had to be taught (Timely 1,501, of which the environment-event instance is 526).
+
+## 4. What is trusted, per instance (outside the lines above)
+
+| | Trusted statements | Where |
+|---|---|---|
+| raft-rs | the host boundary (`Ready` / `Persisted` marks, the storage walk), the transport (causal schedule as premise), the message codec view | `raftrs/coupling.md` §5 B-rows, `raftrs/composition.md` |
+| Mako | the shell's event premises and message views (`host-contract.md`), the transport | `mako/host-contract.md` |
+| kad | KG1 injective views, KG2 / KG3 inbound axioms (`transport.rs`, 264 lines), the handler and codec, the trusted maintenance handler of KAD-17 | `libp2p/coupling.md` §3, §6 |
+| Timely | G1–G18 (`timely/roadmap.md` §3.2): the transport (G2), trait laws (G4), the operator contract's internals / produceds halves (G5), the two hooks' readings of the counts (§10.1), the parent's deliveries (G16), `initialize` before the first `step` (G15) | `timely/roadmap.md` §3.2, §10.1 |
+
+## 5. How to reproduce
+
+```bash
+# VIR of the main crate and of Mako's crate (no verification)
+verus --crate-type=dylib src/lib.rs --no-verify --log vir --log vir-option=no_type
+python3 scripts/locality/parse_vir.py .verus-log/crate.vir OUT/funcs.json
+SPEC_EXPORT_DIR=OUT/mako-spec src/ports/mako/verify.sh --verus verus --no-verify --log vir --log vir-option=no_type --log-dir OUT/mako-vir
+python3 scripts/locality/parse_vir.py OUT/mako-vir/crate.vir OUT/mako-funcs.json
+# the tables of §1, §2 (instances) and the site lines of §3
+S=OUT python3 scripts/locality/audit_refinement.py
+# the role splits of §3 (kad_measure and timely_measure read kad-funcs.json / timely-funcs.json: copies of funcs.json)
+python3 scripts/locality/glue_families.py OUT/funcs.json; python3 scripts/locality/port_refinement_lines.py OUT/funcs.json
+S=OUT python3 scripts/locality/mako_measure.py; S=OUT python3 scripts/locality/kad_measure.py; S=OUT python3 scripts/locality/timely_measure.py
+```
