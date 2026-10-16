@@ -1635,7 +1635,7 @@ where
                 self.pointstamp_tracker == s0.pointstamp_tracker,
                 self.local_pointstamp == s0.local_pointstamp,
                 gl::env_marks_after(s0.log@, self.log@), self.exact == s0.exact, self.records == s0.records,
-                self.children == s0.children,
+                self.children == s0.children, self.output_capabilities == s0.output_capabilities,
                 self.final_pointstamp.exact() ==> s0.final_pointstamp.exact(),
                 self.inputs == s0.inputs && self.outputs == s0.outputs,
             decreases n - index,
@@ -1655,24 +1655,45 @@ where
         }
         let ghost tr = self.pointstamp_tracker;
         let ghost m = pending_view(tr).add(inner_part(self.ext(), batch_msg(shape, self.final_pointstamp@)));
-        let ghost v0 = self.lview();
         self.records = Ghost(m);
-        proof {
-            assert(self.lview().temp == s0.lview().temp);
-            assert(self.lview().prop == cm_all(self.dataflow(), pconfig_of(tr), m));
-            assert(self.lview() == init_view(self.dataflow(), m));
-            // [R2] the empty log is certified from the initial view, and replays to it; [R5b] the
-            // hooks' marks before any action keep that (no segment yet, `init_ready`)
-            gl::lemma_marks_only_log(self.consts(), self.init_lview(), s0.log@, self.log@);
-            // [D4] the output coupling is as before: the tracker (and so the implications) and `told` are untouched
-            assert(self.lview().prop.imp == s0.lview().prop.imp);
-            assert(self.view_exact() ==> s0.view_exact());
-            assert(self.gate() == s0.gate());
-            assert(self.outputs_ok()) by {
-                gl::lemma_env_marks_keep(self.consts(), self.init_lview(), s0.log@, self.log@); // the marks tell nothing
-                assert(s0.outputs_ok());
-            }
+        proof { Self::lemma_inject_initial_end(s0, *self); }
+    }
+
+    /// [D4, R7] The end of `inject_initial`, as its own query (the function is at the solver's limit
+    /// in a full-crate run): with the records set to what the injection put in the post-exchange
+    /// buffer, the view is the initial view of those records, the log (the hooks' marks only) is
+    /// certified from it, and the output coupling is as before.
+    proof fn lemma_inject_initial_end(s0: Self, s1: Self)
+        requires
+            s0.wf(), s0.logs(), s0.init_ready(), s1.wf(),
+            s1.pointstamp_tracker == s0.pointstamp_tracker, s1.local_pointstamp == s0.local_pointstamp,
+            gl::env_marks_after(s0.log@, s1.log@), s1.exact == s0.exact, s1.children == s0.children,
+            s1.output_capabilities == s0.output_capabilities,
+            s1.inputs == s0.inputs && s1.outputs == s0.outputs,
+            s1.final_pointstamp.exact() ==> s0.final_pointstamp.exact(),
+            s1.records@ == pending_view(s1.pointstamp_tracker).add(inner_part(s1.ext(), batch_msg(s1.pointstamp_tracker.shape(), s1.final_pointstamp@))),
+        ensures s1.logs(), s1.init_ready(),
+    {
+        let tr = s1.pointstamp_tracker;
+        let m = s1.records@;
+        assert(s1.lview() == init_view(s1.dataflow(), m)) by {
+            assert(s1.lview().temp == s0.lview().temp);
+            assert(s1.lview().prop == cm_all(s1.dataflow(), pconfig_of(tr), m));
         }
+        // [R2] the empty log is certified from the initial view, and replays to it; [R5b] the
+        // hooks' marks before any action keep that (no segment yet, `init_ready`)
+        assert(s1.logs_core() && s1.init_ready()) by {
+            gl::lemma_marks_only_log(s1.consts(), s1.init_lview(), s0.log@, s1.log@);
+        }
+        // [D4] the output coupling is as before: the tracker (and so the implications) and `told` are untouched
+        assert(s1.view_exact() ==> s0.view_exact());
+        assert(s1.gate() == s0.gate());
+        assert(s1.outputs_ok()) by {
+            assert(s1.lview().prop.imp == s0.lview().prop.imp);
+            gl::lemma_env_marks_keep(s1.consts(), s1.init_lview(), s0.log@, s1.log@); // the marks tell nothing
+            assert(s0.outputs_ok());
+        }
+        assert(s1.scope_out_ok());
     }
 
     /// This method performs several steps that for reasons of correctness must
