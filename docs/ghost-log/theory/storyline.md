@@ -261,6 +261,7 @@ own. It pays 1.4 lines of proof per covered line, 0.8 of them refinement (raft-r
 | raft-rs and Mako sharing the composition | `src/ports/raftrs/compose_bridge.rs`; branch `work/mako-raft-log-refinement` | §6 | In place |
 | Mako as a second instance of the library, on the current specification; its templated share | branch `work/mako-raft-log-refinement`, `../mako/roadmap.md` §6, `scripts/locality/mako_measure.py` | §6: the templated part paid once (8% against 29%); the log the only ghost state of both implementations | Measured 2026-10-15 |
 | The cost split of raft-rs's proof | `scripts/locality/` on branch `raft-rs` | §6 | Measured 2026-10-12 |
+| Outputs bound to the log in all three implementations: what the shell sends is a recorded `Send` (raft-rs `wire_ok`; Mako `sends_recorded` over `step`'s reply; kad `queue_ok_seq` in `inv`, `poll_k3`) | `4926d80a`, `aca96353`; `../mako/host-contract.md` §0/§2, `../libp2p/coupling.md` §3.1 | §4, §7 | On main 2026-10-15/16 |
 | IronFleet's one-step interface and its crash limitation | IronFleet, SOSP 2015, §3.5 and §8 | §2 | Checked against the paper |
 
 ## 9. Next steps

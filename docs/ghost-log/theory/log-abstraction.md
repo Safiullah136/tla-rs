@@ -671,6 +671,7 @@ protocol-independent rule, proved once, but the rows do not collapse into a sing
 | A volatile state write | "write `x`; handle `B`; write `z`" (§8.6) | the write | the segment stays open; readers record a dependency (R2) and expose nothing before it is committable (R3) | no one reads `z` in between, or the remainder commutes with what ran (R6, C1) |
 | A durable write | group commit before the flush | the write | nothing that depends on it is exposed before the write is done | the crash cut point (R3; the faulty variant of §8.5) |
 | Handling a received message | receives batched and handled later | the handling action | the message affects no output before it is handled | a receive changes no protocol state until it is handled |
+| A record of an effect already made | kad's table maintenance, done by the application's walks outside any entry point and logged by the next entry point that touches the table (`catch_up`, 2026-10-16: contract-framework §8.1 "deferred catch-up") | the segment itself | before the next entry point reads the table through the log | the effect commutes with every segment logged in between: they did not read the table (`live_ok` states the difference between the live and the logged table as maintenance steps) |
 | The linearisation point | speculative read with retry (O5, §9.6) | the read and its snapshot | decided at the send: the segment is placed back at its read (R7, below) | the retained history; not covered by R1–R6 |
 
 **R7, retroactive commit (proposed, not proved).** R6 validates a segment's reads at its commit point.
