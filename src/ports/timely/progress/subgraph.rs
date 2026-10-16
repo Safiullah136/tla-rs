@@ -277,7 +277,8 @@ where
 
 verus! {
 
-broadcast use crate::ports::timely::glog::lemma_told_at_push, crate::ports::timely::glog::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs; // [R3] what is told, read off the log
+broadcast use crate::ports::timely::glog::lemma_told_at_push, crate::ports::timely::glog::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs, // [R3] what is told, read off the log
+    crate::ports::timely::glog::lemma_env_ok_action_seg, crate::ports::timely::glog::lemma_env_ok_recv_segs; // [R5b] environment marks stay at closed points
 
 /// A dataflow subgraph.
 ///
@@ -670,6 +671,7 @@ where
     /// [D3] The log part of `logs`.
     pub open spec fn logs_core(&self) -> bool {
         &&& gl::fully_closed(self.log_of())
+        &&& gl::env_ok(self.log_of()) // [R5b] environment marks only between segments
         &&& laws_hold::<TInner>() && self.gate() && self.view_exact() ==> {
             &&& gl::log_inv(self.consts(), self.init_lview(), self.log_of())
             &&& gl::replay(self.init_lview(), self.log_of()) == self.lview()
@@ -732,6 +734,7 @@ where
         ensures
             gl::log_inv(self.consts(), self.init_lview(), self.log_of()),
             gl::fully_closed(self.log_of()),
+            gl::env_ok(self.log_of()),
             gl::replay(self.init_lview(), self.log_of()) == self.lview(),
     {
     }
@@ -771,6 +774,7 @@ where
         } else {
             gl::lemma_marks_keep_closed(a.log@, b.log@);
         }
+        gl::lemma_env_ok_marks(a.log@, b.log@); // [R5b]
     }
 
     /// [D4] `view_frame` without the output side (the pushed changes and `told`).
@@ -1623,6 +1627,7 @@ where
             // [R2] the empty log is certified from the initial view, and replays to it
             assert(self.log@ =~= Seq::<gl::Entry<TInner>>::empty());
             gl::lemma_empty_log(self.consts(), self.init_lview());
+            assert(gl::env_ok(self.log@)); // [R5b] nothing recorded yet
             // [D4] the output coupling is as before: the tracker (and so the implications) and `told` are untouched
             assert(self.lview().prop.imp == s0.lview().prop.imp);
             assert(self.view_exact() ==> s0.view_exact());

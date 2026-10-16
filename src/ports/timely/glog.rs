@@ -14,7 +14,8 @@ use vstd::prelude::*;
 use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed, boundaries, is_close, is_mark};
 use crate::protocol::ghost_log_local::{LocalInv, group_ok_from, seg_state_from, seg_sends, seg_dsts_ok,
     lemma_group_open_from, lemma_group_set_from, lemma_group_send_from, lemma_group_close_from};
-use crate::protocol::ghost_log_compose::{node_cert_from, nsegs, seg_label, seg_lo, seg_hi, seg_pre_from, seg_post_from, lemma_seg_facts};
+use crate::protocol::ghost_log_compose::{node_cert_from, nsegs, seg_label, seg_lo, seg_hi, seg_pre_from, seg_post_from, lemma_seg_facts, ComposeProtocolEnv};
+use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_core::{lemma_boundaries_basic, lemma_replay_over_marks_from};
 use crate::protocol::Timely::zmset::*;
 use crate::protocol::Timely::propagate::PConfig;
@@ -48,6 +49,12 @@ pub struct LConsts<T: Timestamp> {
 #[verifier::reject_recursive_types(T)]
 pub enum LMark<T> {
     Told { loc: int, time: T, diff: int },
+    /// [R5b] Environment events, recorded by a trusted hook where a component outside the verified
+    /// progress core performs a step of the Combined model: a data message carrying the capability
+    /// `x` reaches one of this worker's operators (`RecvCap`), the parent scope puts the record `x`
+    /// on this worker's scope input (`Deliver`). The composition (`compose_env.rs`) schedules them.
+    RecvCap { x: (int, T) },
+    Deliver { x: (int, T) },
 }
 
 /// The protocol of the worker's log, for the core.
@@ -448,6 +455,89 @@ pub proof fn lemma_marks_keep_closed<T: Timestamp>(l0: Seq<Entry<T>>, l1: Seq<En
         assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
         lemma_marks_keep_closed(l0, l1p);
         assert(is_mark(l1.last()));
+    } else {
+        assert(l1 =~= l0);
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// [R5b] Environment marks sit at closed points (the composition's `env_ok`)
+// -------------------------------------------------------------------------------------------
+
+/// The composition's condition on a worker's log: every environment mark (`RecvCap`, `Deliver`) was
+/// recorded between segments.
+pub open spec fn env_ok<T: Timestamp>(log: Seq<Entry<T>>) -> bool {
+    gc::env_ok::<TimelyP<T>>(log)
+}
+
+/// Appending records that are not environment marks keeps the condition.
+pub proof fn lemma_env_ok_extend<T: Timestamp>(l0: Seq<Entry<T>>, l1: Seq<Entry<T>>)
+    requires env_ok(l0), l0.is_prefix_of(l1), forall|k: int| l0.len() <= k < l1.len() ==> !gc::is_env_mark::<TimelyP<T>>(#[trigger] l1[k]),
+    ensures env_ok(l1),
+{
+    assert forall|q: int| 0 <= q < l1.len() && gc::is_env_mark::<TimelyP<T>>(#[trigger] l1[q]) implies fully_closed(l1.take(q)) by {
+        assert(q < l0.len());
+        assert(l0[q] == l1[q]);
+        assert(l1.take(q) =~= l0.take(q));
+    }
+}
+
+/// An action's segment keeps the condition.
+pub broadcast proof fn lemma_env_ok_action_seg<T: Timestamp>(log: Seq<Entry<T>>, me: int, a: LAction<T>, v1: LView<T>)
+    requires env_ok(log),
+    ensures #[trigger] env_ok(action_seg(log, me, a, v1)),
+{
+    lemma_action_seg_closed(log, me, a, v1);
+    let seg = action_seg(log, me, a, v1);
+    assert forall|k: int| log.len() <= k < seg.len() implies !gc::is_env_mark::<TimelyP<T>>(#[trigger] seg[k]) by {
+        // the opener, two Sets, an optional Send and the Close: none is a mark
+        let l1 = log.push(opener_of(a));
+        let l2 = l1.push(CEntry::<TimelyP<T>>::Set(LField::Temp(v1.temp), ()));
+        let l3 = l2.push(CEntry::<TimelyP<T>>::Set(LField::Prop(v1.prop), ()));
+        if let LAction::SendUpd { msg } = a {
+            let l4 = l3.push(CEntry::<TimelyP<T>>::Send(me, msg));
+            assert(seg == l4.push(CEntry::<TimelyP<T>>::Close(a)));
+        } else {
+            assert(seg == l3.push(CEntry::<TimelyP<T>>::Close(a)));
+        }
+    }
+    lemma_env_ok_extend(log, seg);
+}
+
+/// A batch of receives keeps the condition.
+pub broadcast proof fn lemma_env_ok_recv_segs<T: Timestamp>(log: Seq<Entry<T>>, me: int, g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, v0: LView<T>,
+                                                          shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>)
+    requires env_ok(log),
+    ensures #[trigger] env_ok(recv_segs(log, me, g, e, v0, shape, recs)),
+    decreases recs.len(),
+{
+    if recs.len() > 0 {
+        lemma_env_ok_recv_segs(log, me, g, e, v0, shape, recs.drop_last());
+        let rest = recv_segs(log, me, g, e, v0, shape, recs.drop_last());
+        let r = recs.last();
+        lemma_env_ok_action_seg(rest, me, LAction::RecvUpd { from: r.from, seq: r.seq, msg: batch_msg(shape, r.msg) }, recv_views(g, e, v0, shape, recs).last());
+    }
+}
+
+/// Marks after a closed log keep the condition: each sits at a closed point.
+pub proof fn lemma_env_ok_marks<T: Timestamp>(l0: Seq<Entry<T>>, l1: Seq<Entry<T>>)
+    requires env_ok(l0), fully_closed(l0), marks_after(l0, l1),
+    ensures env_ok(l1),
+    decreases l1.len() - l0.len(),
+{
+    if l1.len() > l0.len() {
+        let l1p = l1.drop_last();
+        assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
+        lemma_env_ok_marks(l0, l1p);
+        lemma_marks_keep_closed(l0, l1p);
+        assert forall|q: int| 0 <= q < l1.len() && gc::is_env_mark::<TimelyP<T>>(#[trigger] l1[q]) implies fully_closed(l1.take(q)) by {
+            if q < l1p.len() {
+                assert(l1p[q] == l1[q]);
+                assert(l1.take(q) =~= l1p.take(q));
+            } else {
+                assert(l1.take(q) =~= l1p);
+            }
+        }
     } else {
         assert(l1 =~= l0);
     }

@@ -693,7 +693,7 @@ pub proof fn lemma_queues_same<T: Timestamp>(c: Comp<T>, k: int)
 }
 
 /// `restrict` to its own support is the identity on a canonical multiset.
-proof fn lemma_restrict_support<T>(m: ZMset<T>)
+pub proof fn lemma_restrict_support<T>(m: ZMset<T>)
     requires m.wf(),
     ensures restrict(m, m.support()) == m,
 {
@@ -704,7 +704,7 @@ proof fn lemma_restrict_support<T>(m: ZMset<T>)
 }
 
 /// `justified` of nothing.
-proof fn lemma_justified_empty<T>(po: PO<T>, caps: ZMset<T>)
+pub proof fn lemma_justified_empty<T>(po: PO<T>, caps: ZMset<T>)
     ensures justified(po, caps, ZMset::<T>::empty()),
 {
     assert forall|t: T| #[trigger] ZMset::<T>::empty().zcount(t) > 0 implies false by { lemma_zcount_empty::<T>(t); }
