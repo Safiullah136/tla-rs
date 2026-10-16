@@ -976,3 +976,29 @@ lazy compaction, demand-driven sending and nesting.
 - Does `subgraph.rs` 734 (a frontier change for a shut-down operator) have a reachable path? The model's
   `change_multiplicity` guard suggests not, but shutdown is decided by `cap_counts == 0 ∧ implications
   empty`, which is a different test.
+
+## 10. Refactor onto the common library (opened 2026-10-16)
+
+The line closed (§0.1) before the common library existed (`src/protocol/ghost_log_*.rs`, 2026-10-14/15).
+Its proof keeps its own log shape: `Subgraph::log` is a sequence of spec actions (`LAction`), with a
+parallel sequence of views (`views`), the segment ends of each `schedule()` (`seg_ends`), the
+frontiers told (`told`), the injected records, two flags, and in the tracker a trace of propagation
+configurations (`trace`). The refactor makes it the third instance of the library, as Mako and kad are,
+and measures what that buys. The branch `timely-1` was merged with `main` first (`bcc3b27a`; one Raft
+rolling-split conflict taken from `main`, the README keeps both lines' rows).
+
+**Accounting before** (ghost state beside the log): `Subgraph` — `views`, `seg_ends`, `told` (history
+caches: H fails), `records` (the run's constant), `exact`, `tables_ok` (flags); `Tracker` — `trace` (a
+component model), `exact`, `guarded`, `acyclic`, `tables_exact` (flags).
+
+**Steps.**
+
+| Step | What | Status |
+|---|---|---|
+| R1 | `src/ports/timely/glog.rs`: `TimelyP<T>` as a `LogProtocol`/`LocalInv` instance (state `LView`, fields `Temp`/`Prop`, labels = `LAction`, messages = progress multisets); one segment per worker action (`action_seg`, proved by the library's group lemmas); the bridge `actions_of` / `views_of` with `lemma_local_run_of_log`: a certified log yields the old `local_run`, so `compose.rs` is untouched at first | |
+| R2 | The port writes `Entry` logs: `Subgraph::log: Seq<Entry>`, the instrumentation sites (`recv_actions`, the `PerformOp` pushes, `Accept`, the end of `step`) through `action_seg`; `views` and `seg_ends` go (H1: the view is the replay, the boundaries are the `Close` records); `spec_log()`/`spec_views()` become the bridge's views | |
+| R3 | `told` as a log function: each frontier change handed to a child is a `Mark`; `outputs_ok` restated over the log. `exact`/`tables_ok` stay as flags (not histories); `records` stays as the run's constant (G15) | |
+| R4 | `Tracker::trace`: the propagation trace becomes a proof witness returned by `propagate_all`, not a field (as raft-rs's H3 removed the storage's `hist`) | |
+| R5 | `compose.rs` over `Entry` logs directly (the bridge retired), then as an instance of `ghost_log_compose::ComposeProtocol` (dstep = the worker action applied to the Combined configuration, admits = FIFO + the operator contract + the scope premises) | |
+| R6 | Measurement by the raft-rs accounting (`scripts/locality/timely_measure.py`), the framework row (`../theory/contract-framework.md` §8), the storyline evidence | |
+

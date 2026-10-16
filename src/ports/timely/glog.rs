@@ -1,0 +1,211 @@
+//! [R1 2026-10-16] The worker's ghost log as an instance of the common core
+//! (`crate::protocol::ghost_log_core`), the third after Raft and Kademlia.
+//!
+//! Before the refactor (`roadmap.md` §10) the port's log was a sequence of spec actions (`LAction`)
+//! with the views kept beside it (`local_run`). Here the log is the core's `Entry<TimelyP<T>>`: a
+//! segment opens with a `Tick` (or the `Recv` of a progress message), records the worker's two
+//! components as whole-field `Set`s (`Temp`, `Prop`), the broadcast as a `Send`, and closes with the
+//! action as its label. `replay_from` folds the `Set`s over the initial view; `log_inv` is the
+//! library's `group_ok_from` (every closed segment is one `local_step`). The bridge at the end
+//! (`actions_of`, `views_of`, `lemma_local_run_of_log`) reads the old `local_run` off a certified log,
+//! so the composition (`compose.rs`) keeps its interface while the port moves to this log.
+
+use vstd::prelude::*;
+use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed, boundaries, is_close};
+use crate::protocol::ghost_log_local::{LocalInv, group_ok_from, seg_state_from, seg_sends, seg_dsts_ok,
+    lemma_group_open_from, lemma_group_set_from, lemma_group_send_from, lemma_group_close_from};
+use crate::protocol::ghost_log_compose::{node_cert_from, nsegs, seg_label, seg_lo, seg_hi, seg_pre_from, seg_post_from, lemma_seg_facts};
+use crate::protocol::ghost_log_core::{lemma_boundaries_basic, lemma_replay_over_marks_from};
+use crate::protocol::Timely::zmset::*;
+use crate::protocol::Timely::propagate::PConfig;
+use crate::protocol::Timely::graph::Dataflow;
+use crate::protocol::Timely::exchange_ext::Ext;
+use crate::ports::timely::progress::timestamp::Timestamp;
+use crate::ports::timely::refine::{LView, LAction, local_step, local_run};
+
+verus! {
+
+/// One component of the worker's view, with its new value.
+#[verifier::reject_recursive_types(T)]
+pub enum LField<T> {
+    Temp(ZMset<(int, T)>),
+    Prop(PConfig<T>),
+}
+
+/// The run's constants: the dataflow and the scope's external pointstamps.
+#[verifier::reject_recursive_types(T)]
+pub struct LConsts<T: Timestamp> {
+    pub g: Dataflow<T, T::Summary>,
+    pub e: Ext<(int, T)>,
+}
+
+/// The protocol of the worker's log, for the core.
+#[verifier::reject_recursive_types(T)]
+pub struct TimelyP<T> {
+    _t: core::marker::PhantomData<T>,
+}
+
+impl<T: Timestamp> LogProtocol for TimelyP<T> {
+    type State = LView<T>;
+    type Field = LField<T>;
+    type Value = ();
+    type Label = LAction<T>;
+    type Msg = ZMset<(int, T)>;
+    type Consts = LConsts<T>;
+    type Mark = ();
+
+    /// Runs start from `init_view(g, records)`, given explicitly to the `_from` forms; `init()` is
+    /// only the trait's anchor.
+    open spec fn init() -> LView<T> { LView { temp: ZMset::<(int, T)>::empty(), prop: arbitrary() } }
+    open spec fn apply(s: LView<T>, f: LField<T>, v: ()) -> LView<T> {
+        match f {
+            LField::Temp(m) => LView { temp: m, prop: s.prop },
+            LField::Prop(p) => LView { temp: s.temp, prop: p },
+        }
+    }
+    open spec fn enabled(s: LView<T>, e: CEntry<Self>) -> bool { true }
+    /// The label is the action; it holds when the action's local step relates the two views and the
+    /// segment sent exactly what the action sends (a broadcast's message, nothing otherwise).
+    open spec fn action_holds(label: LAction<T>, s: LView<T>, s_: LView<T>, c: LConsts<T>, sent: Seq<ZMset<(int, T)>>) -> bool {
+        &&& local_step(c.g, c.e, s, label, s_)
+        &&& match label { LAction::SendUpd { msg } => sent == seq![msg], _ => sent.len() == 0 }
+    }
+    open spec fn init_ok(s: LView<T>, c: LConsts<T>) -> bool { s.temp == ZMset::<(int, T)>::empty() }
+    open spec fn next(s: LView<T>, s_: LView<T>, c: LConsts<T>) -> bool {
+        exists|a: LAction<T>| local_step(c.g, c.e, s, a, s_)
+    }
+    proof fn lemma_init_ok(c: LConsts<T>) {}
+    proof fn lemma_action_next(label: LAction<T>, s: LView<T>, s_: LView<T>, c: LConsts<T>, sent: Seq<ZMset<(int, T)>>) {
+        assert(local_step(c.g, c.e, s, label, s_));
+    }
+}
+
+/// The shape conditions: a receive's segment opens with the `Recv` of exactly the message the label
+/// names (the FIFO position `seq` is the label's); every other action opens with a `Tick`. A
+/// broadcast's destination is not a routing condition (the composition expands it).
+impl<T: Timestamp> LocalInv for TimelyP<T> {
+    open spec fn label_compatible(label: LAction<T>, trigger: Option<CEntry<Self>>) -> bool {
+        match label {
+            LAction::RecvUpd { from, seq, msg } => trigger == Some(CEntry::<Self>::Recv(from, msg)),
+            _ => trigger == Some(CEntry::<Self>::Tick),
+        }
+    }
+    open spec fn dst_ok(label: LAction<T>, trigger: Option<CEntry<Self>>, dst: int) -> bool { true }
+}
+
+/// A record of the worker's log.
+pub type Entry<T> = CEntry<TimelyP<T>>;
+
+/// The view the log reaches from `v0`.
+pub open spec fn replay<T: Timestamp>(v0: LView<T>, log: Seq<Entry<T>>) -> LView<T> {
+    replay_from::<TimelyP<T>>(v0, log)
+}
+
+/// What the worker certifies: every closed segment is one `local_step`, with the library's shape
+/// conditions.
+pub open spec fn log_inv<T: Timestamp>(c: LConsts<T>, v0: LView<T>, log: Seq<Entry<T>>) -> bool {
+    group_ok_from::<TimelyP<T>>(v0, log, c)
+}
+
+/// No segment is in progress.
+pub open spec fn fully_closed<T: Timestamp>(log: Seq<Entry<T>>) -> bool {
+    cfully_closed::<TimelyP<T>>(log)
+}
+
+/// The opener of action `a`'s segment.
+pub open spec fn opener_of<T: Timestamp>(a: LAction<T>) -> Entry<T> {
+    match a {
+        LAction::RecvUpd { from, seq, msg } => CEntry::<TimelyP<T>>::Recv(from, msg),
+        _ => CEntry::<TimelyP<T>>::Tick,
+    }
+}
+
+/// The log after one action's segment: the opener, both components written whole, the broadcast's
+/// `Send` (to the worker's own rank, `me`: the composition expands it), the close.
+pub open spec fn action_seg<T: Timestamp>(log: Seq<Entry<T>>, me: int, a: LAction<T>, v1: LView<T>) -> Seq<Entry<T>> {
+    let l1 = log.push(opener_of(a)).push(CEntry::<TimelyP<T>>::Set(LField::Temp(v1.temp), ())).push(CEntry::<TimelyP<T>>::Set(LField::Prop(v1.prop), ()));
+    let l2 = match a { LAction::SendUpd { msg } => l1.push(CEntry::<TimelyP<T>>::Send(me, msg)), _ => l1 };
+    l2.push(CEntry::<TimelyP<T>>::Close(a))
+}
+
+/// Every send of a segment is admitted (routing is not a condition here).
+proof fn lemma_dsts_ok<T: Timestamp>(log: Seq<Entry<T>>, label: LAction<T>)
+    ensures seg_dsts_ok::<TimelyP<T>>(log, label),
+{
+}
+
+/// An action whose local step takes the replayed view to `v1` closes as one segment: the log stays
+/// certified and closed, and replays to `v1`.
+pub proof fn lemma_action_seg<T: Timestamp>(c: LConsts<T>, v0: LView<T>, log: Seq<Entry<T>>, me: int, a: LAction<T>, v1: LView<T>)
+    requires
+        log_inv(c, v0, log), fully_closed(log),
+        local_step(c.g, c.e, replay(v0, log), a, v1),
+    ensures
+        log_inv(c, v0, action_seg(log, me, a, v1)),
+        fully_closed(action_seg(log, me, a, v1)),
+        replay(v0, action_seg(log, me, a, v1)) == v1,
+        action_seg(log, me, a, v1).len() > log.len(),
+        forall|i: int| 0 <= i < log.len() ==> #[trigger] action_seg(log, me, a, v1)[i] == log[i],
+{
+    let s = replay(v0, log);
+    let e = opener_of(a);
+    lemma_group_open_from::<TimelyP<T>>(v0, log, e, c);
+    let l1 = log.push(e);
+    lemma_group_set_from::<TimelyP<T>>(v0, l1, LField::Temp(v1.temp), (), c);
+    let l2 = l1.push(CEntry::<TimelyP<T>>::Set(LField::Temp(v1.temp), ()));
+    lemma_group_set_from::<TimelyP<T>>(v0, l2, LField::Prop(v1.prop), (), c);
+    let l3 = l2.push(CEntry::<TimelyP<T>>::Set(LField::Prop(v1.prop), ()));
+    assert(replay_from::<TimelyP<T>>(v0, l3) == v1);
+    let l4 = match a { LAction::SendUpd { msg } => l3.push(CEntry::<TimelyP<T>>::Send(me, msg)), _ => l3 };
+    if let LAction::SendUpd { msg } = a {
+        lemma_group_send_from::<TimelyP<T>>(v0, l3, me, msg, c);
+        assert(seg_sends::<TimelyP<T>>(l4) =~= seq![msg]);
+    }
+    assert(seg_state_from::<TimelyP<T>>(v0, l4) == s);
+    assert(TimelyP::<T>::action_holds(a, seg_state_from::<TimelyP<T>>(v0, l4), replay_from::<TimelyP<T>>(v0, l4), c, seg_sends::<TimelyP<T>>(l4)));
+    lemma_dsts_ok(l4, a);
+    lemma_group_close_from::<TimelyP<T>>(v0, l4, a, c);
+}
+
+// -------------------------------------------------------------------------------------------
+// The bridge to the old shape: the actions and views a certified log carries
+// -------------------------------------------------------------------------------------------
+
+/// The actions of a closed log, in order: its segments' labels.
+pub open spec fn actions_of<T: Timestamp>(log: Seq<Entry<T>>) -> Seq<LAction<T>> {
+    Seq::new(nsegs::<TimelyP<T>>(log) as nat, |k: int| seg_label::<TimelyP<T>>(log, k))
+}
+
+/// The views along a closed log: the replay at each boundary (the first is `v0`).
+pub open spec fn views_of<T: Timestamp>(v0: LView<T>, log: Seq<Entry<T>>) -> Seq<LView<T>> {
+    Seq::new((nsegs::<TimelyP<T>>(log) + 1) as nat, |k: int| replay_from::<TimelyP<T>>(v0, log.take(boundaries::<TimelyP<T>>(log)[k])))
+}
+
+/// A certified, closed log carries the old `local_run`: its views run along its actions from `v0`
+/// and end at its replay.
+pub proof fn lemma_local_run_of_log<T: Timestamp>(c: LConsts<T>, v0: LView<T>, log: Seq<Entry<T>>)
+    requires log_inv(c, v0, log), fully_closed(log),
+    ensures
+        local_run(c.g, c.e, views_of(v0, log), actions_of(log)),
+        views_of(v0, log).len() >= 1,
+        views_of(v0, log)[0] == v0,
+        views_of(v0, log).last() == replay(v0, log),
+        actions_of(log).len() == nsegs::<TimelyP<T>>(log),
+{
+    let vs = views_of(v0, log);
+    let acts = actions_of(log);
+    let bs = boundaries::<TimelyP<T>>(log);
+    lemma_boundaries_basic::<TimelyP<T>>(log);
+    assert(node_cert_from::<TimelyP<T>>(v0, log, c));
+    assert(log.take(0) =~= Seq::<Entry<T>>::empty());
+    assert forall|k: int| 0 <= k < acts.len() implies local_step(c.g, c.e, vs[k], #[trigger] acts[k], vs[k + 1]) by {
+        lemma_seg_facts::<TimelyP<T>>(v0, log, c, k);
+        assert(vs[k] == seg_pre_from::<TimelyP<T>>(v0, log, k));
+        assert(vs[k + 1] == seg_post_from::<TimelyP<T>>(v0, log, k));
+    }
+    // the tail past the last boundary is marks only, which the replay ignores
+    lemma_replay_over_marks_from::<TimelyP<T>>(v0, log, bs.last(), log.len() as int);
+    assert(log.take(log.len() as int) =~= log);
+}
+
+} // verus!
