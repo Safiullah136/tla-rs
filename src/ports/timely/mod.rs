@@ -67,9 +67,7 @@ pub mod order;
 pub mod progress;
 pub mod alpha;
 pub mod refine;
-pub mod glog; // [R1 2026-10-16] the worker's log as an instance of the common core
-pub mod compose_env; // [R5b 2026-10-16] the composition as an instance of the library's, with environment events
-pub mod compose;
+pub mod glog; // [R1, R7 2026-10-16] the bridge to the worker's ghost log (protocol-side: `protocol::Timely::ghost_log`)
 pub mod outputs;
 pub mod acyclic;
 pub mod outview;

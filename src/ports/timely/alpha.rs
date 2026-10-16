@@ -18,6 +18,7 @@
 //! node 1, ...), and the tracker's nested lists are the spec's `summary`.
 
 use vstd::prelude::*;
+pub use crate::protocol::Timely::worker::init_pconfig; // [R7 2026-10-16] protocol-side
 use crate::ports::timely::order::{PartialOrder, Product};
 use crate::ports::timely::progress::timestamp::{Root, Timestamp, PathSummary};
 use crate::ports::timely::progress::{ChangeBatch, Location, Port, Target, Source};
@@ -1112,16 +1113,6 @@ pub open spec fn imp_at<T: Timestamp>(tr: Tracker<T>, l: Location) -> ZMset<T> {
 /// The worklist at a location (the spec's `work`).
 pub open spec fn work_at<T: Timestamp>(tr: Tracker<T>, l: Location) -> ZMset<T> {
     worklist_at(tr.spec_worklist(), l)
-}
-
-/// The propagation configuration with nothing tracked (a fresh tracker's: G11).
-pub open spec fn init_pconfig<T, S>(g: Dataflow<T, S>) -> PConfig<T> {
-    PConfig {
-        nl: g.nl,
-        pts: Seq::new(g.nl as nat, |l: int| ZMset::<T>::empty()),
-        imp: Seq::new(g.nl as nat, |l: int| ZMset::<T>::empty()),
-        work: Seq::new(g.nl as nat, |l: int| ZMset::<T>::empty()),
-    }
 }
 
 /// A tracker, as the spec's propagation configuration.

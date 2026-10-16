@@ -48,7 +48,7 @@ use crate::ports::timely::alpha::{init_pconfig, num_locations, loc_of_index, lem
 use crate::ports::timely::refine::{pushed_view, pushes_since, lemma_msg_at_add, lemma_msg_at_single, lemma_msg_at_empty, lemma_msg_at_wf};
 use crate::protocol::Timely::propagate::{frontier_mset, frontier_changes};
 use crate::protocol::Timely::zmset::lemma_sub_wf;
-use crate::ports::timely::compose::init_view;
+use crate::protocol::Timely::ghost_log_compose::init_view;
 use crate::ports::timely::glog as gl; // [R2 2026-10-16] the log as an instance of the common core
 use crate::ports::timely::glog::LConsts;
 use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, stash_edges, lemma_builder_dataflow, conn_flat};
@@ -277,8 +277,8 @@ where
 
 verus! {
 
-broadcast use crate::ports::timely::glog::lemma_told_at_push, crate::ports::timely::glog::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs, // [R3] what is told, read off the log
-    crate::ports::timely::glog::lemma_env_ok_action_seg, crate::ports::timely::glog::lemma_env_ok_recv_segs; // [R5b] environment marks stay at closed points
+broadcast use crate::protocol::Timely::ghost_log::lemma_told_at_push, crate::protocol::Timely::ghost_log::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs, // [R3] what is told, read off the log
+    crate::protocol::Timely::ghost_log::lemma_env_ok_action_seg, crate::ports::timely::glog::lemma_env_ok_recv_segs; // [R5b] environment marks stay at closed points
 
 /// A dataflow subgraph.
 ///

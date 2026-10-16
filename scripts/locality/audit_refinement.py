@@ -36,9 +36,10 @@ for label,fs,pred,path in [
   ('Raft ghost_log_compose.rs', main, mod('lib::protocol::Raft::ghost_log_compose'), 'src/protocol/Raft/ghost_log_compose.rs'),
   ('Kademlia ghost_log.rs', main, mod('lib::protocol::Kademlia::ghost_log'), 'src/protocol/Kademlia/ghost_log.rs'),
   ('Kademlia compose.rs', main, mod('lib::protocol::Kademlia::compose'), 'src/protocol/Kademlia/compose.rs'),
-  ('Timely glog.rs', main, mod('lib::ports::timely::glog'), 'src/ports/timely/glog.rs'),
-  ('Timely compose.rs', main, mod('lib::ports::timely::compose'), 'src/ports/timely/compose.rs'),
-  ('Timely compose_env.rs', main, mod('lib::ports::timely::compose_env'), 'src/ports/timely/compose_env.rs'),
+  ('Timely worker.rs', main, mod('lib::protocol::Timely::worker'), 'src/protocol/Timely/worker.rs'),
+  ('Timely ghost_log.rs', main, mod('lib::protocol::Timely::ghost_log'), 'src/protocol/Timely/ghost_log.rs'),
+  ('Timely ghost_log_compose.rs', main, mod('lib::protocol::Timely::ghost_log_compose'), 'src/protocol/Timely/ghost_log_compose.rs'),
+  ('timely glog.rs (bridge)', main, mod('lib::ports::timely::glog'), 'src/ports/timely/glog.rs'),
   ('raft-rs compose_bridge.rs', main, lambda f: (f.get('file') or '').endswith('ports/raftrs/compose_bridge.rs'), 'src/ports/raftrs/compose_bridge.rs'),
   ('raft-rs certs.rs', main, mod('lib::ports::raftrs::certs'), 'src/ports/raftrs/certs.rs'),
   ('raft-rs outputs.rs', main, mod('lib::ports::raftrs::outputs'), 'src/ports/raftrs/outputs.rs'),
@@ -81,5 +82,5 @@ files=[p for p in glob.glob('src/ports/kad/**/*.rs', recursive=True) if os.path.
 n,per=scan(files, extents(main, lambda f: f.startswith('src/ports/kad')), rx, 'src/ports/kad'); print('  kad      %4d lines (%d segment lemmas + snode/full_seg/close)  top: %s' % (n, len(kl), per.most_common(4)))
 tl=sorted({f['path'].split('::')[-1] for f in main if (f.get('module') or '')=='lib::ports::timely::refine' and f['mode']=='Proof'})
 rx=re.compile(r'\b(' + '|'.join(map(re.escape,tl)) + r')\b|local_step|lemma_action_seg|recv_segs|lemma_seg_facts|action_seg\(')
-files=[p for p in glob.glob('src/ports/timely/**/*.rs', recursive=True) if os.path.relpath(p,'src/ports/timely') not in ('glog.rs','alpha.rs','refine.rs','compose.rs','compose_env.rs','outputs.rs','outview.rs','acyclic.rs','shims.rs','mod.rs')]
+files=[p for p in glob.glob('src/ports/timely/**/*.rs', recursive=True) if os.path.relpath(p,'src/ports/timely') not in ('glog.rs','alpha.rs','refine.rs','outputs.rs','outview.rs','acyclic.rs','shims.rs','mod.rs')]
 n,per=scan(files, extents(main, lambda f: f.startswith('src/ports/timely')), rx, 'src/ports/timely'); print('  Timely   %4d lines (%d refine.rs lemmas + local_step/action_seg)  top: %s' % (n, len(tl), per.most_common(4)))

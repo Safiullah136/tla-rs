@@ -7,8 +7,10 @@ it, split by the three obligations of the method: the log is **faithful** to the
 Ordinary verification (panic and overflow freedom, data-structure contracts) is counted apart, and so
 are the specs with their safety proofs.
 
-Measured on branch `timely-1` at the state of 2026-10-16 (`main` merged in at `4e2a796f`; raft-rs, Mako
-and kad are as on `main`, Timely as on the branch). Sources: `scripts/locality/audit_refinement.py`
+Measured on 2026-10-16 after Timely's R7 (its log and composition instances moved to the protocol side,
+`src/protocol/Timely/{worker,ghost_log,ghost_log_compose}.rs`, the action-level composition route retired),
+so that the four instances have the same layout: protocol-side instance, implementation-side proof
+modules, a bridge in the port. Sources: `scripts/locality/audit_refinement.py`
 (the library, the instances, the action-discharge lines at the sites), and the four existing accounting
 scripts (`glue_families.py` + `port_refinement_lines.py` for raft-rs, `mako_measure.py`,
 `kad_measure.py`, `timely_measure.py`) over the VIR of the crate (and of Mako's crate). Lines are
@@ -47,9 +49,9 @@ labels and triggers, its `action_holds`, its distributed step; raft-rs and Mako 
 |---|---|---|---|---|
 | Spec (lines) | Raft 2,708 (`raft.rs`, `raft_composite.rs`, `raft_refinement.rs`, `read_index.rs`, `membership.rs`, `types.rs`) | same spec, exported at `6ae41008` | ≈1,100 (`types`, `node`, `lookup_defs`, `dist`) | ≈5,000 (`graph`, `order`, `zmset`, `finsum`, `image`, `propagate`, `exchange`, `combined*`, `exchange_ext`, `scope_out`) |
 | Spec safety proof (lines) | 17,739 (`refinement_proof/`) | same | ≈3,400 (`lifetime`, `binding`, `lookup`, `global`, `routing`, `paths`, `node_inv`) | ≈3,300 (`*_safety`, `exchange_inv`, `exchange_mono`, `exchange_nl`, `justified`) |
-| Protocol-side log instance (in items) | `Raft/ghost_log.rs` 1,056 + `ghost_log_fields.rs` 50 (generated) | same | `Kademlia/ghost_log.rs` 276 | `timely/glog.rs` 486 |
-| Composition instance (in items) | `Raft/ghost_log_compose.rs` 742 + `raftrs/compose_bridge.rs` 146 | `Raft/ghost_log_compose.rs` 742 + 37 in `coupling.rs` | `Kademlia/compose.rs` 294 | `compose.rs` 935 + `compose_env.rs` 526 |
-| Implementation proof modules (in items) | 4,335 (`coupling`, `certs`, `outputs`, `alpha`, `rankidx`) | 2,407 (`coupling.rs`) | 1,595 (`view`, `reply`, `table_log`, `query_log`) + 264 trusted (`transport.rs`) | 6,700 (`alpha`, `refine`, `outputs`, `outview`, `acyclic`; `glog` and the two compose modules counted above) |
+| Protocol-side log instance (in items) | `Raft/ghost_log.rs` 1,056 + `ghost_log_fields.rs` 50 (generated) | same | `Kademlia/ghost_log.rs` 276 | `Timely/ghost_log.rs` 396 + `worker.rs` 35 |
+| Composition instance (in items) | `Raft/ghost_log_compose.rs` 742 + `raftrs/compose_bridge.rs` 146 | `Raft/ghost_log_compose.rs` 742 + 37 in `coupling.rs` | `Kademlia/compose.rs` 294 | `Timely/ghost_log_compose.rs` 583 |
+| Implementation proof modules (in items) | 4,335 (`coupling`, `certs`, `outputs`, `alpha`, `rankidx`) | 2,407 (`coupling.rs`) | 1,595 (`view`, `reply`, `table_log`, `query_log`) + 264 trusted (`transport.rs`) | 5,626 (`alpha`, `refine`, `outputs`, `outview`, `acyclic`, and the bridge `glog.rs` 90) |
 | Ghost lines inside the exec files | 7,413 added over the A2 baseline, of which 2,273 refinement-related | 2,613, of which 494 | 12,456, of which 4,138 | 7,520, of which 1,681 |
 | Covered exec code | 7,265 original lines (98% verbatim) | 3,297 exec lines (279 of 283 bodies verified) | 7,745 exec lines + 1,146 shims (261 of 332 bodies verified, 63 `external_body`) | 3,808 exec lines + 1,318 shims (279 of 309 bodies verified, 21 `external_body`) |
 
@@ -107,30 +109,32 @@ why the sites row is large and the module rows small; the deferred catch-up of t
 
 | Obligation | Role (timely_measure) | Lines |
 |---|---|---|
-| Faithful | views (spec) 305, views: laws and algebra 1,154, field accessors 116, the output tables `outputs.rs` / `outview.rs` ≈1,560 (the `Told` marks against the implications' frontiers, the scope-output report) | **≈3,130** |
-| Valid trace | instance shapes and bridge 96, segment lemmas through the library 371, action lemmas: definitions 332, action lemmas 1,534 (`refine.rs`: a worklist run is the spec's `propagate_all`, a drained batch is one `RecvUpd` per message, …) | **2,333** |
-| Composition | `compose.rs` 975 (the action-level composition over `Entry` logs, `theorem_frontier_output_e`), `compose_env.rs` 526 (the `ComposeProtocolEnv` instance, the two trusted hooks' premises, the discharge of the model's `init` guard) | **1,501** |
+| Faithful | views (spec) 297, views: laws and algebra 1,154, the output tables `outputs.rs` / `outview.rs` ≈1,560 (the `Told` marks against the implications' frontiers, the scope-output report) | **≈3,010** |
+| Valid trace | action lemmas 1,534 and their definitions 151 (`refine.rs`: a worklist run is the spec's `propagate_all`, a drained batch is one `RecvUpd` per message, …), the bridge `glog.rs` 90 (the segments of a batch of received messages over the port's records) | **1,775** |
+| Composition | none in the port: `Timely/ghost_log_compose.rs` 583 is protocol-side (the `ComposeProtocolEnv` instance, the two trusted hooks' premises, the discharge of the model's `init` guard, `theorem_frontier_output_t`) | **0** (+583 protocol-side) |
 | Host contract | `acyclic.rs` ≈840 (G1: the zero-summary-cycle check at construction) | ≈840 |
-| At the sites | recording 36, contract 168, proof 1,222, items 300 (`compose_env.rs`'s 523 ghost lines taken out of the script's exec-file count); 179 lines name a `refine.rs` lemma or `local_step` / `action_seg` | **1,681** |
-| Ordinary verification at the sites | contract 2,247, proof 1,838, items 2,221 | 5,829 |
+| At the sites | recording 36, contract 168, proof 1,222, items 255; 179 lines name a `refine.rs` lemma or `local_step` / `action_seg` | **1,681** |
+| Ordinary verification at the sites | contract 2,246, proof 1,838, items 1,744 | 5,829 |
 
-Implementation-side refinement: 3,130 + 2,333 + 1,501 + 1,681 ≈ **8,650** on 3,808 exec lines
-(2.3 : 1; `timely/roadmap.md` §10). Timely pays more per covered line because its views carry an
-algebra (the propagation configuration, `cm_all`) and its composition runs over a FIFO network with
-host events; neither has a counterpart in the Raft ports.
+Implementation-side refinement: 3,010 + 1,775 + 1,681 ≈ **6,470** on 3,808 exec lines (1.7 : 1; before R7
+≈8,650 and 2.3 : 1, the difference being the instance and composition now protocol-side and the retired
+action-level route). Timely still pays more per covered line than the Raft ports because its views carry
+an algebra (the propagation configuration, `cm_all`) and its tracker's refinement sits in the sites of
+`reachability.rs`; neither has a counterpart in the Raft ports.
 
 ### 3.5 Summary
 
 | | raft-rs | Mako | kad | Timely |
 |---|---|---|---|---|
-| Faithful (modules) | 3,019 | 672 | 408 (+264 trusted) | ≈3,130 |
-| Valid trace (modules) | 1,315 | 1,698 | 1,187 | 2,333 |
-| Composition (own) | 146 | 37 | 0 | 1,501 |
+| Faithful (modules) | 3,019 | 672 | 408 (+264 trusted) | ≈3,010 |
+| Valid trace (modules) | 1,315 | 1,698 | 1,187 | 1,775 |
+| Composition (own) | 146 | 37 | 0 | 0 |
 | At the sites (refinement) | 2,273 | 494 | 4,138 | 1,681 |
-| **Implementation-side refinement** | **≈6,750** | **≈2,900** | **≈5,730** | **≈8,650** |
+| **Implementation-side refinement** | **≈6,750** | **≈2,900** | **≈5,730** | **≈6,470** |
 | Ordinary verification at the sites | 3,447 | 2,113 | 8,308 | 5,829 |
-| Protocol-side instance + composition (shared where noted) | 1,106 + 742 | (shared) | 276 + 294 | 486 + (in own) |
-| Ratio, refinement : covered exec | 0.93 | 0.88 | 0.74 | 2.3 |
+| Protocol-side log instance | 1,106 | (shared) | 276 | 431 |
+| Protocol-side composition instance | 742 | (shared) | 294 | 583 |
+| Ratio, refinement : covered exec | 0.93 | 0.88 | 0.74 | 1.7 |
 
 Three readings. (1) The library's 3,476 lines in items replace what each instance wrote for itself
 before the refactor (Raft's library alone was 2,801 lines in 2026-09); the instances now hold the
@@ -138,9 +142,10 @@ protocol's labels and `action_holds` (276 to 1,106 lines) and nothing of the ent
 or composition machinery. (2) The faithful / valid-trace balance differs by how a port writes its log:
 raft-rs records at every write site and discharges actions in `close_seg` (faithful 3,019 against
 valid trace 1,315), Mako writes a segment at the end of a call and proves it with action lemmas
-(672 against 1,698), kad does both inline. (3) Composition is small where the library's theorem
-applies directly (raft-rs 146, Mako 37, kad 0) and large where the protocol has an environment the
-library had to be taught (Timely 1,501, of which the environment-event instance is 526).
+(672 against 1,698), kad does both inline. (3) With the same layout in all four, the implementation's
+own composition work is a bridge or nothing (raft-rs 146, Mako 37, kad 0, Timely 0); what differs is the
+protocol-side composition instance (Raft 742, Kademlia 294, Timely 583), and Timely's is the one that
+needed the library's environment events.
 
 ## 4. What is trusted, per instance (outside the lines above)
 

@@ -748,7 +748,7 @@ at the call site.
 
 ### 4.5 D4: the composition (started 2026-10-05)
 
-`src/ports/timely/compose.rs` (port-owned, no original). The composition theorem for `N` workers,
+`src/ports/timely/compose.rs` (port-owned, no original; since R7, 2026-10-16, `src/protocol/Timely/ghost_log_compose.rs` on the protocol side, with `glog.rs` the port's bridge). The composition theorem for `N` workers,
 in the shape of raft-rs's (`../raftrs/composition.md`): certificates in, a schedule in, a spec
 behavior out.
 

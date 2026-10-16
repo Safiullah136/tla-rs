@@ -1327,7 +1327,7 @@ The marks are written by a trusted hook at the boundary where the unverified com
 raft-rs's `Ready`/`Persisted` marks are; `eadmits` is what that component is trusted for, in one place,
 and the slot a verified version of it would fill with a certificate of its own. The existing
 `theorem_compose` and its instances are untouched (31 items verified in the module; Raft's and kad's
-instance modules re-verified). The Timely instance landed on `timely-1` the same day (`src/ports/timely/compose_env.rs`, the two trusted hooks, and the discharge of the model's `init` guard from the certificates; `../timely/roadmap.md` §10.1).
+instance modules re-verified). The Timely instance landed on `timely-1` the same day (`src/protocol/Timely/ghost_log_compose.rs`, protocol-side since R7, the two trusted hooks, and the discharge of the model's `init` guard from the certificates; `../timely/roadmap.md` §10.1).
 
 **The second implementation (2026-10-15, branch `work/mako-raft-log-refinement`).** Mako's Raft core was moved from the
 spec of `d7e04ed7` to `main` at `6ae41008`, that is, onto the common library: two edits in its coupling

@@ -762,7 +762,7 @@ received progress message is the head of its queue as sent; a consumed data mess
 `theorem_frontier_output` (§2.4). The index space is the worker rank, as for raft-rs (`rank` of §1.1 of
 `../raftrs/composition.md`, with `peers` the universe).
 
-Status 2026-10-05: the core is done (`src/ports/timely/compose.rs`, §1 row D4; the ledger is
+Status 2026-10-05: the core is done (`src/ports/timely/compose.rs`, §1 row D4; since R7 (2026-10-16) `src/protocol/Timely/ghost_log_compose.rs`, the action-level route retired; the ledger is
 `port-audit.md` §4.5). Differences from the plan: the schedule is a sequence of events, not of closes
 (a `Local { p }` event performs `p`'s next logged action; the per-`schedule()` segments, `seg_ends`, are
 not needed for safety, since every logged action is a spec action on its own); the capability side
@@ -1001,6 +1001,7 @@ component model), `exact`, `guarded`, `acyclic`, `tables_exact` (flags).
 | R4 | `Tracker::trace`: the propagation trace becomes a proof witness, not a field (as raft-rs's H3 removed the storage's `hist`) | **Done 2026-10-16**: `refines()` says the configuration is reachable (`reachable()`: some behavior ends at it); the four extension sites choose the behavior that reached the previous state and extend it; the stored trace, its frames and prefix clauses go. reachability + subgraph 166 verified, 0 errors |
 | R5 | `compose.rs` over `Entry` logs directly (the bridge retired), then as an instance of `ghost_log_compose::ComposeProtocol` (dstep = the worker action applied to the Combined configuration, admits = FIFO + the operator contract + the scope premises) | **Done 2026-10-16** in two halves. *First*: `CompE` takes the workers' `Entry` logs (no views: they are the replays), `certs_ok_e` is the per-log certificate (`glog::log_inv` + closed + first action Propagate), `theorem_compose_e` / `theorem_compose_safety_e` / `theorem_frontier_output_e` reduce to the action-level proof through `comp_of` and the bridge; `Subgraph::lemma_worker_cert_e` delivers the certificate. *Second*: the Combined model's host events (`RecvCap`, `Deliver`) became **environment marks** in the worker's log, written by two trusted hooks, and the library gained `ComposeProtocolEnv` / `theorem_compose_env` (on `main`, `../raftrs/roadmap.md` T6); `src/ports/timely/compose_env.rs` is the instance (`TCfg`, `dinv_c`, `apply_action`, `estep`/`eadmits`, `theorem_compose_timely`, `theorem_compose_timely_t`). §10.1 below. |
 | R6 | Measurement by the raft-rs accounting (`scripts/locality/timely_measure.py`), the framework row (`../theory/contract-framework.md` §8), the storyline evidence | **Done 2026-10-16** (below) |
+| R7 | Layout as Raft's and Kademlia's: the log instance and the composition instance on the protocol side, the port keeping a bridge | **Done 2026-10-16**: `src/protocol/Timely/worker.rs` (the worker model `LView`/`LAction`/`local_step`/`local_run` and `init_pconfig`, over `Dataflow<T, S>`; `refine.rs` and `alpha.rs` re-export them), `src/protocol/Timely/ghost_log.rs` (the instance `TimelyP<T, S>`, `action_seg`, `told_at`, the marks and environment-mark lemmas), `src/protocol/Timely/ghost_log_compose.rs` (the `ComposeProtocolEnv` instance with `theorem_compose_safety_t` and `theorem_frontier_output_t` over `causal_t`); `src/ports/timely/glog.rs` is the bridge (type aliases fixing `S = T::Summary`, re-exports, `recv_segs` over the port's `RecvRec`). The action-level route (`compose.rs`: `Comp`, `GEvent`, `CompE`, `theorem_compose_e`) is retired: its output theorem is restated over the library's fold. |
 
 **Accounting after** (`scripts/locality/timely_measure.py` over the VIR of the refactored tree; the exec
 files by line, the port's own proof modules by function role).
@@ -1034,7 +1035,7 @@ Against the contract framework (`../theory/contract-framework.md` §8): `Couple`
 the library's (`group_ok_from`, one `Close` per worker action); `I(H)` is empty (a received message
 carries its sender and FIFO position in its label); `Valid` is `TimelyP::enabled ≡ true`; the output
 coupling is `outputs_ok` over the log's `Told` marks; the composition is the library's
-`ComposeProtocolEnv` (`compose_env.rs`, §10.1), the Combined model's host events being environment
+`ComposeProtocolEnv` (`src/protocol/Timely/ghost_log_compose.rs`, §10.1; R7 moved it to the protocol side), the Combined model's host events being environment
 marks of the worker's log.
 
 ### 10.1 Environment events as marks (R5, second half, 2026-10-16)
@@ -1068,7 +1069,7 @@ and the start of the next. `extract_progress` carries the log in and out as ghos
 `init_ready` says "no action yet" (`env_marks_after(empty, log)`) since `initialize`'s injection
 runs the hook too.
 
-**The instance** (`src/ports/timely/compose_env.rs`). `TCfg { g, e, n, caps0 }`; `dinv_c` the
+**The instance** (`src/protocol/Timely/ghost_log_compose.rs`; written as `src/ports/timely/compose_env.rs`, moved by R7). `TCfg { g, e, n, caps0 }`; `dinv_c` the
 shape facts; `apply_action` the Combined configuration after a worker action with the view the log
 replays to (`PerformOp` through a chosen legal decomposition, `RecvUpd` popping the FIFO head,
 `Accept` under `accept_ok_c`, `Propagate` setting `init`); `estep`/`eadmits` as in the table;

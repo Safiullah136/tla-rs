@@ -23,6 +23,7 @@ use crate::protocol::Timely::order::{frontier, PO};
 use core::cmp::Ordering;
 use vstd::std_specs::cmp::OrdSpec;
 use crate::ports::timely::order::PartialOrder;
+pub use crate::protocol::Timely::worker::{LView, LAction, local_step, local_run}; // [R7 2026-10-16] the worker model, protocol-side
 
 verus! {
 
@@ -1445,30 +1446,6 @@ pub open spec fn batch_msg<T>(shape: Seq<(int, int)>, s: Seq<((Location, T), i64
     image(reloc_loc::<T>(shape), zmset_of(s))
 }
 
-/// What one worker sees and changes of a Combined configuration: its unsent progress (`temp`)
-/// and its propagation state (`prop`, with the pointstamp changes received but not yet applied
-/// folded in, since the spec's RecvUpd applies them at once).
-#[verifier::reject_recursive_types(T)]
-pub struct LView<T> {
-    pub temp: ZMset<(int, T)>,
-    pub prop: PConfig<T>,
-}
-
-/// A worker's local action, as the ghost log records it: the spec's four worker actions.
-/// `PerformOp` carries the change a child reported (its legality is the operator contract,
-/// G5, checked at composition); `SendUpd` the message broadcast; `RecvUpd` the message
-/// received with its sender and sequence number; `Propagate` has no data.
-#[verifier::reject_recursive_types(T)]
-pub enum LAction<T> {
-    PerformOp { child: int, delta: ZMset<(int, T)> },
-    SendUpd { msg: ZMset<(int, T)> },
-    RecvUpd { from: int, seq: int, msg: ZMset<(int, T)> },
-    Propagate,
-    /// [D7] The parent's frontier accepted at the scope's inputs (`accept_frontier`): the change
-    /// `d` at child 0's sources, applied to the worker's pointstamps as a received message is.
-    Accept { d: ZMset<(int, T)> },
-}
-
 /// [D7] The external pointstamps of a scope with this shape: child 0's sources (the scope's
 /// inputs) and targets (its outputs). At the root scope child 0 has no ports and both classes are
 /// empty, so the inner part of every message is the message.
@@ -1477,25 +1454,6 @@ pub open spec fn ext_of<T>(shape: Seq<(int, int)>) -> Ext<(int, T)> {
         src: |x: (int, T)| 0 <= x.0 < num_locations(shape) && loc_of_index(shape, x.0).node == 0 && (loc_of_index(shape, x.0).port is Source),
         tgt: |x: (int, T)| 0 <= x.0 < num_locations(shape) && loc_of_index(shape, x.0).node == 0 && (loc_of_index(shape, x.0).port is Target),
     }
-}
-
-/// The local effect of each action (the spec's action restricted to the worker's components).
-/// [D7] A received message is applied in its inner part; the external part is the scope's
-/// report to its parent.
-pub open spec fn local_step<T: Timestamp>(g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, v0: LView<T>, a: LAction<T>, v1: LView<T>) -> bool {
-    match a {
-        LAction::PerformOp { child, delta } => v1 == (LView { temp: v0.temp.add(delta), prop: v0.prop }),
-        LAction::SendUpd { msg } => msg == v0.temp && v1 == (LView { temp: ZMset::<(int, T)>::empty(), prop: v0.prop }),
-        LAction::RecvUpd { from, seq, msg } => v1 == (LView { temp: v0.temp, prop: cm_all(g, v0.prop, inner_part(e, msg)) }),
-        LAction::Propagate => v1.temp == v0.temp && spec_propagate_all(g, v0.prop, v1.prop),
-        LAction::Accept { d } => v1 == (LView { temp: v0.temp, prop: cm_all(g, v0.prop, d) }),
-    }
-}
-
-/// `views` are the states along `log`.
-pub open spec fn local_run<T: Timestamp>(g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, views: Seq<LView<T>>, log: Seq<LAction<T>>) -> bool {
-    &&& views.len() == log.len() + 1
-    &&& forall|i: int| 0 <= i < log.len() ==> local_step(g, e, views[i], #[trigger] log[i], views[i + 1])
 }
 
 pub proof fn lemma_local_run_extend<T: Timestamp>(g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, views: Seq<LView<T>>, log: Seq<LAction<T>>, a: LAction<T>, v: LView<T>)

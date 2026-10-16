@@ -13,23 +13,20 @@ ROOT='src/ports/timely/'
 fns=[f for f in json.load(open(S+'/timely-funcs.json')) if (f['module'] or '').startswith('lib::ports::timely')]
 name=lambda f: f['path'].split('::')[-1]
 fname=lambda f: f['file'].split('src/ports/timely/')[-1]
-COUPLING=['glog.rs','alpha.rs','refine.rs','compose.rs','outputs.rs','outview.rs','acyclic.rs']
+COUPLING=['glog.rs','alpha.rs','refine.rs','outputs.rs','outview.rs','acyclic.rs']  # [R7] compose.rs/compose_env.rs moved to src/protocol/Timely (measured by audit_refinement.py)
 SHIMS=['shims.rs']
 # ---- A. the port's own proof modules, by role
 def role(f):
     fn=fname(f); m=f['mode']; n=name(f)
-    if fn=='glog.rs':
-        if n.startswith('arrow_'): return 'instance (field accessors)'
-        return 'instance: shapes, bridge (spec)' if m=='Spec' else 'instance: segment lemmas (library calls)'
+    if fn=='glog.rs': return 'bridge: receives (spec)' if m=='Spec' else 'bridge: receives (proof)'  # [R7] the instance itself is protocol-side
     if fn=='alpha.rs': return 'views (spec)' if m=='Spec' else 'views: laws and algebra'
     if fn=='refine.rs': return 'action lemmas: definitions' if m=='Spec' else 'action lemmas'
-    if fn=='compose.rs': return 'composition (spec)' if m=='Spec' else 'composition (proof)'
     return 'output tables and the gate (D4/D7/G1)'
 A=collections.Counter(); An=collections.Counter()
 for f in fns:
     if fname(f) in COUPLING:
         n=f['line_hi']-f['line_lo']+1; A[role(f)]+=n; An[role(f)]+=1
-print('=== A. the port\'s own proof modules (glog, alpha, refine, compose, outputs, outview, acyclic), by role (VIR extents)')
+print('=== A. the port\'s own proof modules (glog bridge, alpha, refine, outputs, outview, acyclic), by role (VIR extents)')
 tot=sum(A.values())
 for k,v in sorted(A.items(), key=lambda x:-x[1]): print('  %-44s %5d lines %3d items' % (k,v,An[k]))
 print('  total in items', tot, '; files', sum(sum(1 for _ in open(ROOT+c)) for c in COUPLING))

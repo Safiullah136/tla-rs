@@ -1,24 +1,26 @@
-//! [R5b 2026-10-16] Timely as an instance of the library's composition with environment events
-//! (`crate::protocol::ghost_log_compose::ComposeProtocolEnv`, `theorem_compose_env`).
+//! [R5b, R7 2026-10-16] Timely's composition as an instance of the library's, with environment events
+//! (`crate::protocol::ghost_log_compose::ComposeProtocolEnv`, `theorem_compose_env`); protocol-side
+//! since R7, as Raft's `ghost_log_compose.rs` and Kademlia's `compose.rs` are.
 //!
 //! The distributed state is the nested Combined model's configuration (`CConfig`); a worker's component
 //! is its view (`temp`, `prop`). A segment of a worker's log (one `LAction`) moves the configuration as
 //! the model's action does, read off the segment's label and the worker's view after it (`apply_action`);
 //! an environment mark (`LMark::RecvCap`, `LMark::Deliver`) moves it as the model's `RecvCap` / `Deliver`
-//! do. The premises a step needs of the state (`admits`, `eadmits`) are the environment premises of
-//! `compose.rs` restated over a state instead of a schedule position: a `PerformOp` has a legal
-//! decomposition (G5), a receive takes the head of its FIFO queue (G2), an accepted frontier and a
-//! delivered record meet the parent's premises (G16), a consumed capability is in the pool. The library's
-//! fold then gives the behavior (`theorem_compose_env`), and the model's safety theorem applies.
-//!
-//! `compose.rs` (D4/D7) is the composition over an explicit schedule of actions and host events with the
-//! views as inputs; it stays as the reference. This module is the same theorem in the library's shape.
+//! do. The premises a step needs of the state (`admits`, `eadmits`) are the environment premises over a
+//! state: a `PerformOp` has a legal decomposition (G5), a receive takes the head of its FIFO queue (G2),
+//! an accepted frontier and a delivered record meet the parent's premises (G16), a consumed capability is
+//! in the pool. The library's fold gives the behavior (`theorem_compose_env`), the model's safety theorem
+//! applies (`theorem_compose_safety_t`), and the output theorem (`theorem_frontier_output_t`) says what a
+//! worker's log told its operators is never undercut. The receiver's `init` flag is not a premise: it
+//! follows from the certificates (`lemma_causal_of_t`), given that each log's first segment is
+//! `initialize`'s Propagate (G15).
 
 use vstd::prelude::*;
-use crate::ports::timely::progress::timestamp::Timestamp;
-use crate::ports::timely::refine::{LAction, LView, local_step};
-use crate::ports::timely::glog::{TimelyP, LMark, LConsts, Entry};
-use crate::ports::timely::compose::{Decomp, init_view, lemma_restrict_support, lemma_justified_empty};
+use crate::protocol::Timely::worker::{LView, LAction, local_step, init_pconfig};
+use crate::protocol::Timely::ghost_log::{TimelyP, LMark, LConsts, Entry};
+use crate::protocol::Timely::propagate::{frontier_mset, lemma_zcount_frontier_mset};
+use crate::protocol::Timely::graph::is_path_sum;
+use crate::protocol::Timely::exchange::lemma_zcount_restrict;
 use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_compose::{ComposeProtocol, ComposeProtocolEnv, count, lemma_count_scheduled, lemma_count_nonneg};
 use crate::protocol::ghost_log_core::{is_close, close_label, boundaries};
@@ -33,21 +35,55 @@ use crate::protocol::Timely::propagate::PConfig;
 
 verus! {
 
+/// The decomposition of a `PerformOp` the operator contract supplies (G5): the capabilities
+/// dropped, those minted into data messages (with their receivers), those minted for the worker.
+#[verifier::reject_recursive_types(T)]
+pub struct Decomp<T> {
+    pub neg: ZMset<(int, T)>,
+    pub mint_msg: ZMset<(int, (int, T))>,
+    pub mint_self: ZMset<(int, T)>,
+}
+
+/// A worker's view at the start: nothing to send, the records `m` applied to the empty
+/// configuration (what `Subgraph::initialize`'s injection of the initial capabilities gives).
+pub open spec fn init_view<T, S>(g: Dataflow<T, S>, m: ZMset<(int, T)>) -> LView<T> {
+    LView { temp: ZMset::empty(), prop: cm_all(g, init_pconfig(g), m) }
+}
+
+/// `restrict` to its own support is the identity on a canonical multiset.
+pub proof fn lemma_restrict_support<T>(m: ZMset<T>)
+    requires m.wf(),
+    ensures restrict(m, m.support()) == m,
+{
+    let r = restrict(m, m.support());
+    lemma_from_counts_wf(m.support(), |t: T| if m.support().contains(t) { m.zcount(t) } else { 0 });
+    assert forall|t: T| #[trigger] r.zcount(t) == m.zcount(t) by { lemma_zcount_restrict(m, m.support(), t); }
+    lemma_ext(r, m);
+}
+
+/// `justified` of nothing.
+pub proof fn lemma_justified_empty<T>(po: PO<T>, caps: ZMset<T>)
+    ensures justified(po, caps, ZMset::<T>::empty()),
+{
+    assert forall|t: T| #[trigger] ZMset::<T>::empty().zcount(t) > 0 implies false by { lemma_zcount_empty::<T>(t); }
+}
+
 /// The composition's configuration: the dataflow, the scope's external pointstamps, the worker count and
 /// the initial capabilities (G15: every worker injects their sum).
 #[verifier::reject_recursive_types(T)]
-pub struct TCfg<T: Timestamp> {
-    pub g: Dataflow<T, T::Summary>,
+#[verifier::reject_recursive_types(S)]
+pub struct TCfg<T, S> {
+    pub g: Dataflow<T, S>,
     pub e: Ext<(int, T)>,
     pub n: int,
     pub caps0: Seq<ZMset<(int, T)>>,
 }
 
-pub open spec fn records0_c<T: Timestamp>(cfg: TCfg<T>) -> ZMset<(int, T)> {
+pub open spec fn records0_c<T, S>(cfg: TCfg<T, S>) -> ZMset<(int, T)> {
     sum_range(|q: int| cfg.caps0[q], cfg.n)
 }
 
-pub open spec fn init_c<T: Timestamp>(cfg: TCfg<T>) -> LView<T> {
+pub open spec fn init_c<T, S>(cfg: TCfg<T, S>) -> LView<T> {
     init_view(cfg.g, records0_c(cfg))
 }
 
@@ -57,7 +93,7 @@ pub open spec fn init_c<T: Timestamp>(cfg: TCfg<T>) -> LView<T> {
 
 /// G5 at a state: the decomposition `d` of a `PerformOp` with change `delta` by worker `p` is legal
 /// against the capabilities `p` holds (`compose::legal_performop`, over `ds` instead of a position).
-pub open spec fn legal_decomp<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, p: int, delta: ZMset<(int, T)>, d: Decomp<T>) -> bool {
+pub open spec fn legal_decomp<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>, p: int, delta: ZMset<(int, T)>, d: Decomp<T>) -> bool {
     let po = cri_po(cfg.g);
     let caps = ds.exch.caps[p];
     &&& d.neg.nonneg() && d.mint_msg.nonneg() && d.mint_self.nonneg()
@@ -72,12 +108,12 @@ pub open spec fn legal_decomp<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, p: int
 }
 
 /// The decomposition the step takes (one legal decomposition; the operator contract supplies it).
-pub open spec fn decomp_of<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, p: int, delta: ZMset<(int, T)>) -> Decomp<T> {
+pub open spec fn decomp_of<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>, p: int, delta: ZMset<(int, T)>) -> Decomp<T> {
     choose|d: Decomp<T>| legal_decomp(cfg, ds, p, delta, d)
 }
 
 /// G16 at a state: the parent's frontier change `d` accepted by `q` (`compose::accept_ok`).
-pub open spec fn accept_ok_c<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, q: int, d: ZMset<(int, T)>) -> bool {
+pub open spec fn accept_ok_c<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>, q: int, d: ZMset<(int, T)>) -> bool {
     let po = cri_po(cfg.g);
     let x0 = ds.exch;
     let v = x0.glob[q];
@@ -88,7 +124,7 @@ pub open spec fn accept_ok_c<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, q: int,
 }
 
 /// G16 at a state: the parent's record `x` delivered to `p` (`compose::deliver_ok`).
-pub open spec fn deliver_ok_c<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, p: int, x: (int, T)) -> bool {
+pub open spec fn deliver_ok_c<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>, p: int, x: (int, T)) -> bool {
     &&& 0 <= p < cfg.n
     &&& cfg.e.is_src(x)
     &&& forall|q: int| 0 <= q < cfg.n ==> pos_below(cri_po(cfg.g), #[trigger] ds.exch.glob[q], x)
@@ -99,7 +135,7 @@ pub open spec fn deliver_ok_c<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, p: int
 // -------------------------------------------------------------------------------------------
 
 /// Worker `i` performs action `a`, its view after it being `v1`: the configuration as the model moves it.
-pub open spec fn apply_action<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: int, a: LAction<T>, v1: LView<T>) -> CConfig<T> {
+pub open spec fn apply_action<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, a: LAction<T>, v1: LView<T>) -> CConfig<T> {
     let x = ds.exch;
     match a {
         LAction::PerformOp { child, delta } => {
@@ -141,7 +177,7 @@ pub open spec fn apply_action<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: int
 }
 
 /// What a step needs of the state (the environment premises, and the FIFO head for a receive).
-pub open spec fn action_admits<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: int, a: LAction<T>) -> bool {
+pub open spec fn action_admits<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, a: LAction<T>) -> bool {
     match a {
         LAction::PerformOp { child, delta } => exists|d: Decomp<T>| legal_decomp(cfg, ds, i, delta, d),
         LAction::SendUpd { msg } => true,
@@ -153,7 +189,7 @@ pub open spec fn action_admits<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: in
 }
 
 /// The shape facts the fold keeps, and the buffers canonical.
-pub open spec fn dinv_c<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>) -> bool {
+pub open spec fn dinv_c<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>) -> bool {
     &&& ds.exch.n == cfg.n
     &&& ds.exch.temp.len() == cfg.n && ds.exch.msg.len() == cfg.n && ds.exch.glob.len() == cfg.n && ds.exch.caps.len() == cfg.n
     &&& forall|p: int| 0 <= p < cfg.n ==> #[trigger] ds.exch.msg[p].len() == cfg.n
@@ -161,7 +197,7 @@ pub open spec fn dinv_c<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>) -> bool {
     &&& forall|p: int| 0 <= p < cfg.n ==> (#[trigger] ds.exch.temp[p]).wf()
 }
 
-pub open spec fn dinit_c<T: Timestamp>(cfg: TCfg<T>) -> CConfig<T> {
+pub open spec fn dinit_c<T, S>(cfg: TCfg<T, S>) -> CConfig<T> {
     let n = cfg.n;
     CConfig {
         exch: EConfig {
@@ -177,12 +213,12 @@ pub open spec fn dinit_c<T: Timestamp>(cfg: TCfg<T>) -> CConfig<T> {
     }
 }
 
-impl<T: Timestamp> ComposeProtocol for TimelyP<T> {
-    type Cfg = TCfg<T>;
+impl<T, S> ComposeProtocol for TimelyP<T, S> {
+    type Cfg = TCfg<T, S>;
     type DState = CConfig<T>;
 
-    open spec fn n(cfg: TCfg<T>) -> int { cfg.n }
-    open spec fn cfg_ok(cfg: TCfg<T>) -> bool {
+    open spec fn n(cfg: TCfg<T, S>) -> int { cfg.n }
+    open spec fn cfg_ok(cfg: TCfg<T, S>) -> bool {
         &&& cfg.n > 0
         &&& cfg.caps0.len() == cfg.n
         &&& cfg.g.wf() && cfg.g.no_zero_cycle()
@@ -190,32 +226,32 @@ impl<T: Timestamp> ComposeProtocol for TimelyP<T> {
         &&& forall|p: int| 0 <= p < cfg.n ==> (#[trigger] cfg.caps0[p]).nonneg()
         &&& forall|p: int, t: (int, T)| 0 <= p < cfg.n && cfg.e.is_ext(t) ==> #[trigger] cfg.caps0[p].zcount(t) == 0
     }
-    open spec fn consts(cfg: TCfg<T>, i: int) -> LConsts<T> { LConsts { g: cfg.g, e: cfg.e } }
-    open spec fn init_of(cfg: TCfg<T>, i: int) -> LView<T> { init_c(cfg) }
+    open spec fn consts(cfg: TCfg<T, S>, i: int) -> LConsts<T, S> { LConsts { g: cfg.g, e: cfg.e } }
+    open spec fn init_of(cfg: TCfg<T, S>, i: int) -> LView<T> { init_c(cfg) }
     open spec fn node_of(ds: CConfig<T>, i: int) -> LView<T> { LView { temp: ds.exch.temp[i], prop: ds.prop[i] } }
-    open spec fn dinit(cfg: TCfg<T>) -> CConfig<T> { dinit_c(cfg) }
-    open spec fn dstep(cfg: TCfg<T>, ds: CConfig<T>, i: int, log: Seq<Entry<T>>, k: int) -> CConfig<T> {
-        apply_action(cfg, ds, i, gc::seg_label::<TimelyP<T>>(log, k), gc::seg_post_from::<TimelyP<T>>(init_c(cfg), log, k))
+    open spec fn dinit(cfg: TCfg<T, S>) -> CConfig<T> { dinit_c(cfg) }
+    open spec fn dstep(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, log: Seq<Entry<T, S>>, k: int) -> CConfig<T> {
+        apply_action(cfg, ds, i, gc::seg_label::<TimelyP<T, S>>(log, k), gc::seg_post_from::<TimelyP<T, S>>(init_c(cfg), log, k))
     }
-    open spec fn dnext(cfg: TCfg<T>, ds: CConfig<T>, ds_: CConfig<T>) -> bool { c_next_ext(cfg.g, cfg.e, ds, ds_) }
-    open spec fn dinv(cfg: TCfg<T>, ds: CConfig<T>) -> bool { dinv_c(cfg, ds) }
-    open spec fn admits(cfg: TCfg<T>, ds: CConfig<T>, i: int, log: Seq<Entry<T>>, k: int) -> bool {
-        action_admits(cfg, ds, i, gc::seg_label::<TimelyP<T>>(log, k))
+    open spec fn dnext(cfg: TCfg<T, S>, ds: CConfig<T>, ds_: CConfig<T>) -> bool { c_next_ext(cfg.g, cfg.e, ds, ds_) }
+    open spec fn dinv(cfg: TCfg<T, S>, ds: CConfig<T>) -> bool { dinv_c(cfg, ds) }
+    open spec fn admits(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, log: Seq<Entry<T, S>>, k: int) -> bool {
+        action_admits(cfg, ds, i, gc::seg_label::<TimelyP<T, S>>(log, k))
     }
 
-    proof fn lemma_init(cfg: TCfg<T>) {
+    proof fn lemma_init(cfg: TCfg<T, S>) {
         let ds = dinit_c(cfg);
         assert forall|p: int| 0 <= p < cfg.n implies (#[trigger] ds.exch.temp[p]).wf() by { lemma_empty_wf::<(int, T)>(); }
         assert forall|i: int| 0 <= i < cfg.n implies #[trigger] Self::node_of(ds, i) == init_c(cfg) by {}
     }
 
-    proof fn lemma_step(cfg: TCfg<T>, ds: CConfig<T>, i: int, log: Seq<Entry<T>>, k: int) {
+    proof fn lemma_step(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, log: Seq<Entry<T, S>>, k: int) {
         let c = LConsts { g: cfg.g, e: cfg.e };
         let s0 = init_c(cfg);
-        gc::lemma_seg_facts::<TimelyP<T>>(s0, log, c, k);
-        let a = gc::seg_label::<TimelyP<T>>(log, k);
-        let v0 = gc::seg_pre_from::<TimelyP<T>>(s0, log, k);
-        let v1 = gc::seg_post_from::<TimelyP<T>>(s0, log, k);
+        gc::lemma_seg_facts::<TimelyP<T, S>>(s0, log, c, k);
+        let a = gc::seg_label::<TimelyP<T, S>>(log, k);
+        let v0 = gc::seg_pre_from::<TimelyP<T, S>>(s0, log, k);
+        let v1 = gc::seg_post_from::<TimelyP<T, S>>(s0, log, k);
         assert(local_step(cfg.g, cfg.e, v0, a, v1));
         assert(v0 == Self::node_of(ds, i));
         lemma_apply_action(cfg, ds, i, a, v0, v1);
@@ -223,9 +259,9 @@ impl<T: Timestamp> ComposeProtocol for TimelyP<T> {
 }
 
 /// The step of each action is the model's, keeps the shape and moves only worker `i`'s component.
-proof fn lemma_apply_action<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: int, a: LAction<T>, v0: LView<T>, v1: LView<T>)
+proof fn lemma_apply_action<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, a: LAction<T>, v0: LView<T>, v1: LView<T>)
     requires
-        <TimelyP<T> as ComposeProtocol>::cfg_ok(cfg), dinv_c(cfg, ds), 0 <= i < cfg.n,
+        <TimelyP<T, S> as ComposeProtocol>::cfg_ok(cfg), dinv_c(cfg, ds), 0 <= i < cfg.n,
         v0 == (LView { temp: ds.exch.temp[i], prop: ds.prop[i] }),
         local_step(cfg.g, cfg.e, v0, a, v1),
         action_admits(cfg, ds, i, a),
@@ -310,9 +346,9 @@ proof fn lemma_apply_action<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: int, 
     }
 }
 
-impl<T: Timestamp> ComposeProtocolEnv for TimelyP<T> {
+impl<T, S> ComposeProtocolEnv for TimelyP<T, S> {
     open spec fn is_env(m: LMark<T>) -> bool { m is RecvCap || m is Deliver }
-    open spec fn estep(cfg: TCfg<T>, ds: CConfig<T>, i: int, m: LMark<T>) -> CConfig<T> {
+    open spec fn estep(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, m: LMark<T>) -> CConfig<T> {
         let x = ds.exch;
         match m {
             LMark::RecvCap { x: cap } => CConfig {
@@ -330,14 +366,14 @@ impl<T: Timestamp> ComposeProtocolEnv for TimelyP<T> {
             _ => ds,
         }
     }
-    open spec fn eadmits(cfg: TCfg<T>, ds: CConfig<T>, i: int, m: LMark<T>) -> bool {
+    open spec fn eadmits(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, m: LMark<T>) -> bool {
         match m {
             LMark::RecvCap { x: cap } => 0 <= i < cfg.n && ds.exch.data_msg.zcount((i, cap)) > 0 && !cfg.e.is_tgt(cap),
             LMark::Deliver { x: rec } => deliver_ok_c(cfg, ds, i, rec),
             _ => false,
         }
     }
-    proof fn lemma_estep(cfg: TCfg<T>, ds: CConfig<T>, i: int, m: LMark<T>) {
+    proof fn lemma_estep(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, m: LMark<T>) {
         let g = cfg.g;
         let e = cfg.e;
         let x0 = ds.exch;
@@ -362,8 +398,8 @@ impl<T: Timestamp> ComposeProtocolEnv for TimelyP<T> {
 // -------------------------------------------------------------------------------------------
 
 /// The fold's initial state is the model's initial configuration (`compose::lemma_init`, over `dinit_c`).
-proof fn lemma_dinit_init<T: Timestamp>(cfg: TCfg<T>)
-    requires <TimelyP<T> as ComposeProtocol>::cfg_ok(cfg),
+proof fn lemma_dinit_init<T, S>(cfg: TCfg<T, S>)
+    requires <TimelyP<T, S> as ComposeProtocol>::cfg_ok(cfg),
     ensures c_init_ext(cfg.g, cfg.e, dinit_c(cfg)),
 {
     let g = cfg.g;
@@ -451,33 +487,33 @@ proof fn lemma_frontier_empty_c<T>(po: PO<T>, t: T)
 /// with their environment marks at closed points, interleaved by any schedule of their events the
 /// environment admits (G2's FIFO heads, G5's decompositions, G16's parent premises, the pool), form a
 /// behavior of the nested Combined model.
-pub proof fn theorem_compose_timely<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>)
+pub proof fn theorem_compose_timely<T, S>(cfg: TCfg<T, S>, logs: Seq<Seq<Entry<T, S>>>, sched: Seq<int>)
     requires
-        gc::certs_ok_env::<TimelyP<T>>(cfg, logs),
-        gc::sched_ok_env::<TimelyP<T>>(cfg, logs, sched),
-        gc::causal_env::<TimelyP<T>>(cfg, logs, sched),
-    ensures c_behavior_ext(cfg.g, cfg.e, gc::behavior_of_env::<TimelyP<T>>(cfg, logs, sched)),
+        gc::certs_ok_env::<TimelyP<T, S>>(cfg, logs),
+        gc::sched_ok_env::<TimelyP<T, S>>(cfg, logs, sched),
+        gc::causal_env::<TimelyP<T, S>>(cfg, logs, sched),
+    ensures c_behavior_ext(cfg.g, cfg.e, gc::behavior_of_env::<TimelyP<T, S>>(cfg, logs, sched)),
 {
-    gc::theorem_compose_env::<TimelyP<T>>(cfg, logs, sched);
+    gc::theorem_compose_env::<TimelyP<T, S>>(cfg, logs, sched);
     lemma_dinit_init(cfg);
-    let b = gc::behavior_of_env::<TimelyP<T>>(cfg, logs, sched);
+    let b = gc::behavior_of_env::<TimelyP<T, S>>(cfg, logs, sched);
     assert(b[0] == dinit_c(cfg));
     assert forall|i: int| 0 <= i < b.len() - 1 implies c_next_ext(cfg.g, cfg.e, #[trigger] b[i], b[i + 1]) by {}
 }
 
 /// Frontier safety after every event of such a schedule (`safe_combined_ext`).
-pub proof fn theorem_compose_safety_timely<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>, k: int)
+pub proof fn theorem_compose_safety_timely<T, S>(cfg: TCfg<T, S>, logs: Seq<Seq<Entry<T, S>>>, sched: Seq<int>, k: int)
     requires
-        gc::certs_ok_env::<TimelyP<T>>(cfg, logs),
-        gc::sched_ok_env::<TimelyP<T>>(cfg, logs, sched),
-        gc::causal_env::<TimelyP<T>>(cfg, logs, sched),
+        gc::certs_ok_env::<TimelyP<T, S>>(cfg, logs),
+        gc::sched_ok_env::<TimelyP<T, S>>(cfg, logs, sched),
+        gc::causal_env::<TimelyP<T, S>>(cfg, logs, sched),
         0 <= k <= sched.len(),
-    ensures safe_combined_ext(cfg.g, cfg.e, gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k)),
+    ensures safe_combined_ext(cfg.g, cfg.e, gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k)),
 {
     theorem_compose_timely(cfg, logs, sched);
-    let b = gc::behavior_of_env::<TimelyP<T>>(cfg, logs, sched);
+    let b = gc::behavior_of_env::<TimelyP<T, S>>(cfg, logs, sched);
     theorem_combined_safe_ext(cfg.g, cfg.e, b, k);
-    assert(b[k] == gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k));
+    assert(b[k] == gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -485,55 +521,55 @@ pub proof fn theorem_compose_safety_timely<T: Timestamp>(cfg: TCfg<T>, logs: Seq
 // -------------------------------------------------------------------------------------------
 
 /// Event `c` of a log closes a Propagate.
-pub open spec fn is_propagate_event<T: Timestamp>(log: Seq<Entry<T>>, c: int) -> bool {
-    gc::ev_is_close::<TimelyP<T>>(log, c) && gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, c)) == LAction::<T>::Propagate
+pub open spec fn is_propagate_event<T, S>(log: Seq<Entry<T, S>>, c: int) -> bool {
+    gc::ev_is_close::<TimelyP<T, S>>(log, c) && gc::seg_label::<TimelyP<T, S>>(log, gc::segno::<TimelyP<T, S>>(log, c)) == LAction::<T>::Propagate
 }
 
 /// The step premises without the receiver's flag: what the environment is asked (G2, G5, G16, the
 /// pool); the flag follows from the certificates (`lemma_causal_of_t`).
-pub open spec fn action_admits_t<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: int, a: LAction<T>) -> bool {
+pub open spec fn action_admits_t<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, a: LAction<T>) -> bool {
     match a {
         LAction::RecvUpd { from, seq, msg } => 0 <= from < cfg.n && ds.exch.msg[from][i].len() > 0 && ds.exch.msg[from][i][0] == msg,
         _ => action_admits(cfg, ds, i, a),
     }
 }
 
-pub open spec fn admits_t<T: Timestamp>(cfg: TCfg<T>, ds: CConfig<T>, i: int, log: Seq<Entry<T>>, k: int) -> bool {
-    if gc::ev_is_close::<TimelyP<T>>(log, k) {
-        action_admits_t(cfg, ds, i, gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, k)))
+pub open spec fn admits_t<T, S>(cfg: TCfg<T, S>, ds: CConfig<T>, i: int, log: Seq<Entry<T, S>>, k: int) -> bool {
+    if gc::ev_is_close::<TimelyP<T, S>>(log, k) {
+        action_admits_t(cfg, ds, i, gc::seg_label::<TimelyP<T, S>>(log, gc::segno::<TimelyP<T, S>>(log, k)))
     } else {
-        <TimelyP<T> as ComposeProtocolEnv>::eadmits(cfg, ds, i, gc::ev_mark::<TimelyP<T>>(log, k))
+        <TimelyP<T, S> as ComposeProtocolEnv>::eadmits(cfg, ds, i, gc::ev_mark::<TimelyP<T, S>>(log, k))
     }
 }
 
 /// The environment assumption Timely's theorem takes: `causal_env` less the receiver's flag.
-pub open spec fn causal_t<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>) -> bool {
+pub open spec fn causal_t<T, S>(cfg: TCfg<T, S>, logs: Seq<Seq<Entry<T, S>>>, sched: Seq<int>) -> bool {
     forall|k: int| 0 <= k < sched.len() ==>
-        admits_t(cfg, gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k), #[trigger] sched[k], logs[sched[k]], count(sched, sched[k], k))
+        admits_t(cfg, gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k), #[trigger] sched[k], logs[sched[k]], count(sched, sched[k], k))
 }
 
 /// Worker `i`'s flag after `k` events is set iff one of its Propagate events ran among them.
-proof fn lemma_init_flag<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>, k: int, i: int)
+proof fn lemma_init_flag<T, S>(cfg: TCfg<T, S>, logs: Seq<Seq<Entry<T, S>>>, sched: Seq<int>, k: int, i: int)
     requires 0 <= k <= sched.len(), 0 <= i < cfg.n,
     ensures
-        gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k).init.len() == cfg.n,
-        gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k).init[i]
+        gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k).init.len() == cfg.n,
+        gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k).init[i]
             == exists|j: int| 0 <= j < k && #[trigger] sched[j] == i && is_propagate_event(logs[i], count(sched, i, j)),
     decreases k,
 {
     if k == 0 {
-        assert(!gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, 0).init[i]);
+        assert(!gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, 0).init[i]);
     } else {
         lemma_init_flag(cfg, logs, sched, k - 1, i);
-        let ds = gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k - 1);
-        let ds_ = gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k);
+        let ds = gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k - 1);
+        let ds_ = gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k);
         let n = sched[k - 1];
         let c = count(sched, n, k - 1);
         let log = logs[n];
         let fired = n == i && is_propagate_event(log, c);
         // the flag after: set by the Propagate of `n`, untouched by everything else
-        if gc::ev_is_close::<TimelyP<T>>(log, c) {
-            match gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, c)) {
+        if gc::ev_is_close::<TimelyP<T, S>>(log, c) {
+            match gc::seg_label::<TimelyP<T, S>>(log, gc::segno::<TimelyP<T, S>>(log, c)) {
                 LAction::Propagate => { assert(ds_.init == ds.init.update(n, true)); }
                 _ => { assert(ds_.init == ds.init); }
             }
@@ -555,75 +591,75 @@ proof fn lemma_init_flag<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, s
 }
 
 /// Boundaries increase with the index.
-proof fn lemma_boundaries_mono<T: Timestamp>(log: Seq<Entry<T>>, a: int, b: int)
-    requires 0 <= a < b < boundaries::<TimelyP<T>>(log).len(),
-    ensures boundaries::<TimelyP<T>>(log)[a] < boundaries::<TimelyP<T>>(log)[b],
+proof fn lemma_boundaries_mono<T, S>(log: Seq<Entry<T, S>>, a: int, b: int)
+    requires 0 <= a < b < boundaries::<TimelyP<T, S>>(log).len(),
+    ensures boundaries::<TimelyP<T, S>>(log)[a] < boundaries::<TimelyP<T, S>>(log)[b],
     decreases b - a,
 {
-    gc::lemma_boundaries_adjacent::<TimelyP<T>>(log, b - 1);
-    if a < b - 1 { lemma_boundaries_mono::<T>(log, a, b - 1); }
+    gc::lemma_boundaries_adjacent::<TimelyP<T, S>>(log, b - 1);
+    if a < b - 1 { lemma_boundaries_mono::<T, S>(log, a, b - 1); }
 }
 
 /// The first Close of a log with a segment is an event closing segment 0.
-proof fn lemma_first_close_event<T: Timestamp>(log: Seq<Entry<T>>)
-    requires gc::nsegs::<TimelyP<T>>(log) >= 1,
-    ensures exists|c0: int| 0 <= c0 < gc::nevents::<TimelyP<T>>(log) && #[trigger] gc::ev_pos::<TimelyP<T>>(log, c0) == gc::seg_hi::<TimelyP<T>>(log, 0) - 1
-        && gc::ev_is_close::<TimelyP<T>>(log, c0) && gc::segno::<TimelyP<T>>(log, c0) == 0,
+proof fn lemma_first_close_event<T, S>(log: Seq<Entry<T, S>>)
+    requires gc::nsegs::<TimelyP<T, S>>(log) >= 1,
+    ensures exists|c0: int| 0 <= c0 < gc::nevents::<TimelyP<T, S>>(log) && #[trigger] gc::ev_pos::<TimelyP<T, S>>(log, c0) == gc::seg_hi::<TimelyP<T, S>>(log, 0) - 1
+        && gc::ev_is_close::<TimelyP<T, S>>(log, c0) && gc::segno::<TimelyP<T, S>>(log, c0) == 0,
 {
-    gc::lemma_boundaries_adjacent::<TimelyP<T>>(log, 0);
-    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TimelyP<T>>(log);
-    let f = gc::seg_hi::<TimelyP<T>>(log, 0) - 1;
+    gc::lemma_boundaries_adjacent::<TimelyP<T, S>>(log, 0);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TimelyP<T, S>>(log);
+    let f = gc::seg_hi::<TimelyP<T, S>>(log, 0) - 1;
     assert(is_close(log[f]));
-    assert(gc::is_event::<TimelyP<T>>(log[f]));
-    gc::lemma_events_basic::<TimelyP<T>>(log);
-    let c0 = choose|c0: int| 0 <= c0 < gc::nevents::<TimelyP<T>>(log) && #[trigger] gc::ev_pos::<TimelyP<T>>(log, c0) == f;
+    assert(gc::is_event::<TimelyP<T, S>>(log[f]));
+    gc::lemma_events_basic::<TimelyP<T, S>>(log);
+    let c0 = choose|c0: int| 0 <= c0 < gc::nevents::<TimelyP<T, S>>(log) && #[trigger] gc::ev_pos::<TimelyP<T, S>>(log, c0) == f;
     assert(forall|t: int| 0 <= t < f ==> !is_close(#[trigger] log[t]));
-    gc::lemma_boundaries_no_close::<TimelyP<T>>(log, f);
-    assert(gc::segno::<TimelyP<T>>(log, c0) == 0);
+    gc::lemma_boundaries_no_close::<TimelyP<T, S>>(log, f);
+    assert(gc::segno::<TimelyP<T, S>>(log, c0) == 0);
 }
 
 /// In a log whose first segment is a Propagate, every RecvUpd event comes after a Propagate event.
-proof fn lemma_recv_after_propagate<T: Timestamp>(log: Seq<Entry<T>>, c: int)
+proof fn lemma_recv_after_propagate<T, S>(log: Seq<Entry<T, S>>, c: int)
     requires
-        gc::nsegs::<TimelyP<T>>(log) >= 1, gc::seg_label::<TimelyP<T>>(log, 0) == LAction::<T>::Propagate,
-        0 <= c < gc::nevents::<TimelyP<T>>(log), gc::ev_is_close::<TimelyP<T>>(log, c),
-        gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, c)) is RecvUpd,
+        gc::nsegs::<TimelyP<T, S>>(log) >= 1, gc::seg_label::<TimelyP<T, S>>(log, 0) == LAction::<T>::Propagate,
+        0 <= c < gc::nevents::<TimelyP<T, S>>(log), gc::ev_is_close::<TimelyP<T, S>>(log, c),
+        gc::seg_label::<TimelyP<T, S>>(log, gc::segno::<TimelyP<T, S>>(log, c)) is RecvUpd,
     ensures exists|c0: int| 0 <= c0 < c && is_propagate_event(log, c0),
 {
-    gc::lemma_close_event_segment::<TimelyP<T>>(log, c);
-    let p = gc::ev_pos::<TimelyP<T>>(log, c);
-    let j = gc::segno::<TimelyP<T>>(log, c);
+    gc::lemma_close_event_segment::<TimelyP<T, S>>(log, c);
+    let p = gc::ev_pos::<TimelyP<T, S>>(log, c);
+    let j = gc::segno::<TimelyP<T, S>>(log, c);
     assert(j >= 1);
-    lemma_first_close_event::<T>(log);
-    let c0 = choose|c0: int| 0 <= c0 < gc::nevents::<TimelyP<T>>(log) && #[trigger] gc::ev_pos::<TimelyP<T>>(log, c0) == gc::seg_hi::<TimelyP<T>>(log, 0) - 1
-        && gc::ev_is_close::<TimelyP<T>>(log, c0) && gc::segno::<TimelyP<T>>(log, c0) == 0;
+    lemma_first_close_event::<T, S>(log);
+    let c0 = choose|c0: int| 0 <= c0 < gc::nevents::<TimelyP<T, S>>(log) && #[trigger] gc::ev_pos::<TimelyP<T, S>>(log, c0) == gc::seg_hi::<TimelyP<T, S>>(log, 0) - 1
+        && gc::ev_is_close::<TimelyP<T, S>>(log, c0) && gc::segno::<TimelyP<T, S>>(log, c0) == 0;
     assert(is_propagate_event(log, c0));
     // segment j ends after segment 0: the Propagate's Close lies before p
-    lemma_boundaries_mono::<T>(log, 1, j + 1);
-    assert(gc::ev_pos::<TimelyP<T>>(log, c0) < p);
-    if c0 > c { gc::lemma_events_increasing::<TimelyP<T>>(log, c, c0); }
+    lemma_boundaries_mono::<T, S>(log, 1, j + 1);
+    assert(gc::ev_pos::<TimelyP<T, S>>(log, c0) < p);
+    if c0 > c { gc::lemma_events_increasing::<TimelyP<T, S>>(log, c, c0); }
     assert(c0 < c);
 }
 
 /// The receiver's flag is set at every receive the schedule runs: the certificates' first action is a
 /// Propagate, and a worker's events run in their order.
-pub proof fn lemma_causal_of_t<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>)
+pub proof fn lemma_causal_of_t<T, S>(cfg: TCfg<T, S>, logs: Seq<Seq<Entry<T, S>>>, sched: Seq<int>)
     requires
-        gc::certs_ok_env::<TimelyP<T>>(cfg, logs),
-        forall|i: int| 0 <= i < cfg.n ==> gc::nsegs::<TimelyP<T>>(#[trigger] logs[i]) >= 1 && gc::seg_label::<TimelyP<T>>(logs[i], 0) == LAction::<T>::Propagate,
-        gc::sched_ok_env::<TimelyP<T>>(cfg, logs, sched),
+        gc::certs_ok_env::<TimelyP<T, S>>(cfg, logs),
+        forall|i: int| 0 <= i < cfg.n ==> gc::nsegs::<TimelyP<T, S>>(#[trigger] logs[i]) >= 1 && gc::seg_label::<TimelyP<T, S>>(logs[i], 0) == LAction::<T>::Propagate,
+        gc::sched_ok_env::<TimelyP<T, S>>(cfg, logs, sched),
         causal_t(cfg, logs, sched),
-    ensures gc::causal_env::<TimelyP<T>>(cfg, logs, sched),
+    ensures gc::causal_env::<TimelyP<T, S>>(cfg, logs, sched),
 {
     assert forall|k: int| 0 <= k < sched.len() implies
-        gc::admits_env::<TimelyP<T>>(cfg, gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k), #[trigger] sched[k], logs[sched[k]], count(sched, sched[k], k)) by {
+        gc::admits_env::<TimelyP<T, S>>(cfg, gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k), #[trigger] sched[k], logs[sched[k]], count(sched, sched[k], k)) by {
         let i = sched[k];
         let c = count(sched, i, k);
         let log = logs[i];
-        let ds = gc::ds_at_env::<TimelyP<T>>(cfg, logs, sched, k);
+        let ds = gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k);
         assert(admits_t(cfg, ds, i, log, c));
-        if gc::ev_is_close::<TimelyP<T>>(log, c) {
-            let a = gc::seg_label::<TimelyP<T>>(log, gc::segno::<TimelyP<T>>(log, c));
+        if gc::ev_is_close::<TimelyP<T, S>>(log, c) {
+            let a = gc::seg_label::<TimelyP<T, S>>(log, gc::segno::<TimelyP<T, S>>(log, c));
             if let LAction::RecvUpd { from, seq, msg } = a {
                 lemma_count_nonneg(sched, i, k);
                 lemma_recv_after_propagate(log, c);
@@ -638,16 +674,68 @@ pub proof fn lemma_causal_of_t<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T
 }
 
 /// THE COMPOSITION THEOREM with the environment asked only what it owes (G2, G5, G16, the pool).
-pub proof fn theorem_compose_timely_t<T: Timestamp>(cfg: TCfg<T>, logs: Seq<Seq<Entry<T>>>, sched: Seq<int>)
+pub proof fn theorem_compose_timely_t<T, S>(cfg: TCfg<T, S>, logs: Seq<Seq<Entry<T, S>>>, sched: Seq<int>)
     requires
-        gc::certs_ok_env::<TimelyP<T>>(cfg, logs),
-        forall|i: int| 0 <= i < cfg.n ==> gc::nsegs::<TimelyP<T>>(#[trigger] logs[i]) >= 1 && gc::seg_label::<TimelyP<T>>(logs[i], 0) == LAction::<T>::Propagate,
-        gc::sched_ok_env::<TimelyP<T>>(cfg, logs, sched),
+        gc::certs_ok_env::<TimelyP<T, S>>(cfg, logs),
+        forall|i: int| 0 <= i < cfg.n ==> gc::nsegs::<TimelyP<T, S>>(#[trigger] logs[i]) >= 1 && gc::seg_label::<TimelyP<T, S>>(logs[i], 0) == LAction::<T>::Propagate,
+        gc::sched_ok_env::<TimelyP<T, S>>(cfg, logs, sched),
         causal_t(cfg, logs, sched),
-    ensures c_behavior_ext(cfg.g, cfg.e, gc::behavior_of_env::<TimelyP<T>>(cfg, logs, sched)),
+    ensures c_behavior_ext(cfg.g, cfg.e, gc::behavior_of_env::<TimelyP<T, S>>(cfg, logs, sched)),
 {
     lemma_causal_of_t(cfg, logs, sched);
     theorem_compose_timely(cfg, logs, sched);
+}
+
+// -------------------------------------------------------------------------------------------
+// Safety and the output theorem, over what the environment owes
+// -------------------------------------------------------------------------------------------
+
+/// Frontier safety after every event of such a schedule (`safe_combined_ext`), under `causal_t`.
+pub proof fn theorem_compose_safety_t<T, S>(cfg: TCfg<T, S>, logs: Seq<Seq<Entry<T, S>>>, sched: Seq<int>, k: int)
+    requires
+        gc::certs_ok_env::<TimelyP<T, S>>(cfg, logs),
+        forall|i: int| 0 <= i < cfg.n ==> gc::nsegs::<TimelyP<T, S>>(#[trigger] logs[i]) >= 1 && gc::seg_label::<TimelyP<T, S>>(logs[i], 0) == LAction::<T>::Propagate,
+        gc::sched_ok_env::<TimelyP<T, S>>(cfg, logs, sched),
+        causal_t(cfg, logs, sched),
+        0 <= k <= sched.len(),
+    ensures safe_combined_ext(cfg.g, cfg.e, gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k)),
+{
+    lemma_causal_of_t(cfg, logs, sched);
+    theorem_compose_safety_timely(cfg, logs, sched, k);
+}
+
+/// THE OUTPUT THEOREM (roadmap §2.4), over the library's fold: after any event, the frontier a worker
+/// `p` that has completed a Propagate has told its operators at an input `loc2` (`Subgraph::lemma_frontier_told`:
+/// the frontier of its view's implications there, as a 0/1 multiset) has an element at or below where
+/// any pointstamp in the system (a record `(loc1, t)` not at a scope output) could result in along any
+/// path summary `s` to `loc2`: no operator is told a frontier the system's pointstamps could still undercut.
+pub proof fn theorem_frontier_output_t<T, S>(cfg: TCfg<T, S>, logs: Seq<Seq<Entry<T, S>>>, sched: Seq<int>, k: int, p: int, loc1: int, t: T, loc2: int, s: S)
+    requires
+        gc::certs_ok_env::<TimelyP<T, S>>(cfg, logs),
+        forall|i: int| 0 <= i < cfg.n ==> gc::nsegs::<TimelyP<T, S>>(#[trigger] logs[i]) >= 1 && gc::seg_label::<TimelyP<T, S>>(logs[i], 0) == LAction::<T>::Propagate,
+        gc::sched_ok_env::<TimelyP<T, S>>(cfg, logs, sched),
+        causal_t(cfg, logs, sched),
+        0 <= k <= sched.len(), 0 <= p < cfg.n,
+        exists|j: int| 0 <= j < k && #[trigger] sched[j] == p && is_propagate_event(logs[p], count(sched, p, j)),
+        records(gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k).exch).zcount((loc1, t)) > 0, !cfg.e.is_tgt((loc1, t)),
+        is_path_sum(cfg.g, loc1, loc2, s),
+    ensures
+        exists|t2: T| #[trigger] frontier_mset(cfg.g.po, <TimelyP<T, S> as ComposeProtocol>::node_of(gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k), p).prop.imp[loc2]).zcount(t2) > 0
+            && cfg.g.po.le(t2, cfg.g.results_in(t, s)),
+{
+    theorem_compose_safety_t(cfg, logs, sched, k);
+    let ds = gc::ds_at_env::<TimelyP<T, S>>(cfg, logs, sched, k);
+    lemma_causal_of_t(cfg, logs, sched);
+    gc::lemma_ds_at_props_env::<TimelyP<T, S>>(cfg, logs, sched, k); // the fold's shape: `ds.exch.n == cfg.n`
+    assert(ds.exch.n == cfg.n);
+    lemma_init_flag(cfg, logs, sched, k, p);
+    assert(ds.init[p]);
+    assert(records(ds.exch).zcount((loc1, t)) > 0 && is_path_sum(cfg.g, loc1, loc2, s) && ds.init[p]);
+    assert(exists|t2: T| #[trigger] crate::protocol::Timely::order::frontier(cfg.g.po, ds.prop[p].imp[loc2]).contains(t2) && cfg.g.po.le(t2, cfg.g.results_in(t, s)));
+    let t2 = choose|t2: T| #[trigger] crate::protocol::Timely::order::frontier(cfg.g.po, ds.prop[p].imp[loc2]).contains(t2) && cfg.g.po.le(t2, cfg.g.results_in(t, s));
+    lemma_zcount_frontier_mset(cfg.g.po, ds.prop[p].imp[loc2], t2);
+    assert(<TimelyP<T, S> as ComposeProtocol>::node_of(ds, p).prop == ds.prop[p]);
+    assert(frontier_mset(cfg.g.po, <TimelyP<T, S> as ComposeProtocol>::node_of(ds, p).prop.imp[loc2]).zcount(t2) > 0 && cfg.g.po.le(t2, cfg.g.results_in(t, s)));
 }
 
 } // verus!
