@@ -85,10 +85,16 @@ replay(self.log@)`. The `QueryPool`, now opaque, is opened in step K3-6 (§7); t
 | `HandlerEvent::{FindNodeRes, GetRecordRes, GetProvidersRes, PutRecordRes} { .., query_id, rpc }` | the matching response body on `rpc` | `RecvResponse` or `RecvMismatch` |
 | `HandlerEvent::QueryError { query_id, rpc }` | none (a transport failure) | a lookup candidate fails (`Timeout`); for a publication, no segment |
 
-`rpc` is the added `Ghost<RpcId>`. A request queued in `Query::pending_rpcs` because the peer is not connected is
-sent, in the spec's sense, when the behaviour hands it to the handler after the dial (`on_connection_established`
-drains `pending_rpcs`), so the `SendRequest` segment closes there. The emission rule: every request `HandlerIn`
-queued for the handler is a copy of a `Send` in the log (`wire_ok`, as raft-rs's E1).
+`rpc` is the added `Ghost<RpcId>`. The `SendRequest` segment closes at the poll that builds the request
+(`log_sent`), whether the request goes to the handler at once or is parked in `Query::pending_rpcs` until the
+dial completes; the parked request's later handoff (`preload_new_handler`) is outside the verified region
+(KG20). **The emission rule, proved 2026-10-16** (the analogue of raft-rs's `wire_ok` and Mako's
+`sends_recorded`): every `NotifyHandler` in `queued_events` whose event goes on the wire (a request or a reply;
+a stream reset or a mode change does not) is a `Send` the log records, from this node to the peer's rank, with a
+body the event says (`transport::says`: a request's `request_body` at some encoding reading and provenance, a
+reply's `reply_body_ok`). The rule is a conjunct of `inv` (`transport::queue_ok_seq`), kept by every entry point,
+and `poll_k3` ensures it of the event it hands the swarm (`transport::sent_ok`). What the handler is trusted for
+is then only that it encodes the message it was given (KG20).
 
 ### 3.2 Inbound requests and their replies
 

@@ -252,4 +252,120 @@ pub open spec fn announced_addrs(ev: crate::ports::kad::handler::HandlerIn) -> S
     match ev { crate::ports::kad::handler::HandlerIn::AddProvider { provider, .. } => addrs_view(provider.multiaddrs@), _ => Set::empty() }
 }
 
+// ===========================================================================
+// [outputs 2026-10-15] The sender's side of §3: what a message the behaviour queues for the handler says on the
+// wire, and that the log records it (behaviour.rs `queue_ok_seq`, `poll_k3`). The emission rule of coupling.md
+// §3.1 ("every request `HandlerIn` queued for the handler is a copy of a `Send` in the log"), proved, and the
+// replies with it. What stays with KG20 is the handler: it encodes the message it was given.
+// ===========================================================================
+
+/// What a reply the behaviour hands the handler says on the wire, as the spec's body: the closer peers by rank,
+/// the providers as a set, a served record's key and value (its lifetime is the handler's encoding, KG20).
+pub open spec fn reply_body_ok(ev: crate::ports::kad::handler::HandlerIn, body: spec::Body) -> bool {
+    match ev {
+        crate::ports::kad::handler::HandlerIn::FindNodeRes { closer_peers, .. } =>
+            body == spec::Body::FindNodeResp { closer: closer_peers@.map_values(|p: crate::ports::kad::protocol::KadPeer| peer_rank(p.node_id)) },
+        crate::ports::kad::handler::HandlerIn::GetProvidersRes { closer_peers, provider_peers, .. } =>
+            body == spec::Body::GetProvidersResp {
+                providers: provider_peers@.map_values(|p: crate::ports::kad::protocol::KadPeer| peer_rank(p.node_id)).to_set(),
+                closer: closer_peers@.map_values(|p: crate::ports::kad::protocol::KadPeer| peer_rank(p.node_id)) },
+        crate::ports::kad::handler::HandlerIn::PutRecordRes { key, value, .. } =>
+            body == spec::Body::PutValueResp { key: key_view(key), value: value_of(value@) },
+        crate::ports::kad::handler::HandlerIn::GetRecordRes { record, closer_peers, .. } =>
+            body matches spec::Body::GetValueResp { record: w, closer }
+            && closer == closer_peers@.map_values(|p: crate::ports::kad::protocol::KadPeer| peer_rank(p.node_id))
+            && (match (record, w) {
+                (None, None) => true,
+                (Some(r), Some(wr)) => wr.key == key_view(r.key) && wr.value == value_of(r.value@),
+                _ => false,
+            }),
+        _ => false,
+    }
+}
+
+/// A message to the handler that goes on the wire: a stream reset or a mode change does not.
+pub open spec fn is_message(ev: crate::ports::kad::handler::HandlerIn) -> bool {
+    !(ev is Reset || ev is ReconfigureMode)
+}
+
+/// Message `ev` says `body` on the wire: a request's body at some encoding reading with some provenance
+/// (`request_body`), or a reply's (`reply_body_ok`).
+pub open spec fn says(ev: crate::ports::kad::handler::HandlerIn, body: spec::Body) -> bool {
+    match ev {
+        crate::ports::kad::handler::HandlerIn::Reset(_) | crate::ports::kad::handler::HandlerIn::ReconfigureMode { .. } => false,
+        crate::ports::kad::handler::HandlerIn::FindNodeRes { .. } | crate::ports::kad::handler::HandlerIn::GetProvidersRes { .. }
+        | crate::ports::kad::handler::HandlerIn::PutRecordRes { .. } | crate::ports::kad::handler::HandlerIn::GetRecordRes { .. } =>
+            reply_body_ok(ev, body),
+        _ => exists|t: nat, origin: Option<nat>, hops: nat| #[trigger] request_body(ev, t, origin, hops) == Some(body),
+    }
+}
+
+/// The log of node `id` records a send of message `ev` to `peer`: a `Send` from this node to the peer's rank whose
+/// body `ev` says. A message that does not go on the wire needs no record.
+pub open spec fn sent_ok(id: spec::PeerId, log: Seq<crate::protocol::Kademlia::ghost_log::Entry>, peer: PeerId,
+                         ev: crate::ports::kad::handler::HandlerIn) -> bool {
+    !is_message(ev) || exists|k: int| 0 <= k < log.len() && #[trigger] send_at(log, k, id, peer, ev)
+}
+
+/// Record `k` of the log is a `Send` from node `id` to `peer` whose body `ev` says.
+pub open spec fn send_at(log: Seq<crate::protocol::Kademlia::ghost_log::Entry>, k: int, id: spec::PeerId, peer: PeerId,
+                         ev: crate::ports::kad::handler::HandlerIn) -> bool {
+    log[k] matches crate::protocol::Kademlia::ghost_log::Entry::Send(d, pkt)
+        && pkt.src == id && pkt.dst == peer_rank(peer) && says(ev, pkt.body)
+}
+
+/// The record stays as the log grows.
+pub broadcast proof fn lemma_sent_ok_grows(id: spec::PeerId, l0: Seq<crate::protocol::Kademlia::ghost_log::Entry>,
+                                           l1: Seq<crate::protocol::Kademlia::ghost_log::Entry>, peer: PeerId,
+                                           ev: crate::ports::kad::handler::HandlerIn)
+    requires #[trigger] crate::protocol::Kademlia::ghost_log::log_grows(l0, l1), #[trigger] sent_ok(id, l0, peer, ev),
+    ensures sent_ok(id, l1, peer, ev),
+{
+    if is_message(ev) {
+        let k = choose|k: int| 0 <= k < l0.len() && #[trigger] send_at(l0, k, id, peer, ev);
+        assert(l1[k] == l0[k]);
+        assert(send_at(l1, k, id, peer, ev));
+    }
+}
+
+/// A recorded packet from this node to `peer` whose body `ev` says is a record of `ev`'s send.
+pub proof fn lemma_sent_ok_of_recorded(id: spec::PeerId, log: Seq<crate::protocol::Kademlia::ghost_log::Entry>, p: spec::Packet,
+                                       peer: PeerId, ev: crate::ports::kad::handler::HandlerIn)
+    requires
+        crate::protocol::Kademlia::ghost_log::recorded(log, p),
+        p.src == id, p.dst == peer_rank(peer), says(ev, p.body),
+    ensures sent_ok(id, log, peer, ev),
+{
+    let k = choose|k: int| 0 <= k < log.len()
+        && #[trigger] log[k] == crate::protocol::Kademlia::ghost_log::Entry::Send(p.dst as int, p);
+    assert(send_at(log, k, id, peer, ev));
+}
+
+/// Every `NotifyHandler` in a queue of events for the swarm is a message node `id`'s log records (`sent_ok`).
+pub open spec fn queue_ok_seq<E>(q: Seq<crate::ports::kad::shims::libp2p_swarm::ToSwarm<E, crate::ports::kad::handler::HandlerIn>>,
+                                 id: spec::PeerId, log: Seq<crate::protocol::Kademlia::ghost_log::Entry>) -> bool {
+    forall|i: int| 0 <= i < q.len() ==> ((#[trigger] q[i]) matches crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. }
+        ==> sent_ok(id, log, peer_id, event))
+}
+
+/// The queue stays certified as the log grows.
+pub broadcast proof fn lemma_queue_ok_grows<E>(q: Seq<crate::ports::kad::shims::libp2p_swarm::ToSwarm<E, crate::ports::kad::handler::HandlerIn>>,
+                                              id: spec::PeerId, l0: Seq<crate::protocol::Kademlia::ghost_log::Entry>,
+                                              l1: Seq<crate::protocol::Kademlia::ghost_log::Entry>)
+    requires #[trigger] queue_ok_seq(q, id, l0), #[trigger] crate::protocol::Kademlia::ghost_log::log_grows(l0, l1),
+    ensures queue_ok_seq(q, id, l1),
+{
+    assert forall|i: int| 0 <= i < q.len() implies ((#[trigger] q[i]) matches crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. }
+        ==> sent_ok(id, l1, peer_id, event)) by {
+        if let crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. } = q[i] {
+            lemma_sent_ok_grows(id, l0, l1, peer_id, event);
+        }
+    }
+}
+
+/// An event for the swarm that puts a message on the wire: a `NotifyHandler` whose event is one (`is_message`).
+pub open spec fn carries_message<E>(x: crate::ports::kad::shims::libp2p_swarm::ToSwarm<E, crate::ports::kad::handler::HandlerIn>) -> bool {
+    x matches crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { event, .. } && is_message(event)
+}
+
 } // verus!

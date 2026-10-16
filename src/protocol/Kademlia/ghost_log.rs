@@ -328,4 +328,73 @@ pub broadcast proof fn lemma_full_seg_grows(log: Seq<Entry>, now: nat, recv: Opt
     }
 }
 
+// ===========================================================================
+// [outputs 2026-10-15] Where a segment's packets sit in the log, for the port's output coupling: every message
+// the behaviour queues for the handler is a `Send` the log records (behaviour.rs `queue_ok_seq`).
+// ===========================================================================
+
+/// The log records a send of packet `p` (to its own destination).
+pub open spec fn recorded(log: Seq<Entry>, p: Packet) -> bool {
+    exists|k: int| 0 <= k < log.len() && #[trigger] log[k] == Entry::Send(p.dst as int, p)
+}
+
+/// The writes keep the log below them and add exactly `fs.len()` records.
+pub proof fn lemma_push_sets_shape(log: Seq<Entry>, fs: Seq<Field>)
+    ensures
+        push_sets(log, fs).len() == log.len() + fs.len(),
+        forall|k: int| 0 <= k < log.len() ==> #[trigger] push_sets(log, fs)[k] == log[k],
+    decreases fs.len(),
+{
+    if fs.len() > 0 { lemma_push_sets_shape(log, fs.drop_last()); }
+}
+
+/// The sends keep the log below them and put packet `i` at `log.len() + i`.
+pub proof fn lemma_push_sends_shape(log: Seq<Entry>, ps: Seq<Packet>)
+    ensures
+        push_sends(log, ps).len() == log.len() + ps.len(),
+        forall|k: int| 0 <= k < log.len() ==> #[trigger] push_sends(log, ps)[k] == log[k],
+        forall|i: int| 0 <= i < ps.len() ==> #[trigger] push_sends(log, ps)[log.len() + i] == Entry::Send(ps[i].dst as int, ps[i]),
+    decreases ps.len(),
+{
+    if ps.len() > 0 {
+        lemma_push_sends_shape(log, ps.drop_last());
+        let rest = push_sends(log, ps.drop_last());
+        let whole = push_sends(log, ps);
+        assert forall|i: int| 0 <= i < ps.len() implies #[trigger] whole[log.len() + i] == Entry::Send(ps[i].dst as int, ps[i]) by {
+            if i < ps.len() - 1 {
+                assert(ps.drop_last()[i] == ps[i]);
+                assert(whole[log.len() + i] == rest[log.len() + i]);
+            } else {
+                assert(whole[log.len() + i] == Entry::Send(ps.last().dst as int, ps.last()));
+            }
+        }
+    }
+}
+
+/// A segment's packets are its `Send` records.
+pub proof fn lemma_full_seg_recorded(log: Seq<Entry>, now: nat, recv: Option<Packet>, fs: Seq<Field>, ps: Seq<Packet>, step: Step)
+    ensures forall|i: int| 0 <= i < ps.len() ==> recorded(full_seg(log, now, recv, fs, ps, step), #[trigger] ps[i]),
+{
+    let l1 = log.push(Entry::Tick);
+    lemma_push_sets_shape(l1, fs);
+    let l2 = push_sets(l1, fs);
+    lemma_push_sends_shape(l2, ps);
+    let l3 = push_sends(l2, ps);
+    let whole = full_seg(log, now, recv, fs, ps, step);
+    assert forall|i: int| 0 <= i < ps.len() implies recorded(whole, #[trigger] ps[i]) by {
+        let k = l2.len() + i;
+        assert(l3[k] == Entry::Send(ps[i].dst as int, ps[i]));
+        assert(whole[k] == l3[k]);
+    }
+}
+
+/// A recorded packet stays recorded as the log grows.
+pub broadcast proof fn lemma_recorded_grows(l0: Seq<Entry>, l1: Seq<Entry>, p: Packet)
+    requires #[trigger] log_grows(l0, l1), #[trigger] recorded(l0, p),
+    ensures recorded(l1, p),
+{
+    let k = choose|k: int| 0 <= k < l0.len() && #[trigger] l0[k] == Entry::Send(p.dst as int, p);
+    assert(l1[k] == l0[k]);
+}
+
 } // verus!

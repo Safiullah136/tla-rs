@@ -225,6 +225,36 @@ fields 12 → 6; `behaviour.rs` 10,229 → 10,245 (the helpers' contracts gained
 dropped field frames used to carry, and every entry point the growth clause). Measured after the growth
 fix below.
 
+## Output coupling (2026-10-16)
+
+The emission rule of coupling.md §3.1 had been stated, not proved: the log recorded `Send`s, and the
+handler was assumed to send what they describe. It is now a theorem about the node's output queue, the
+analogue of raft-rs's `wire_ok` and Mako's `sends_recorded` for a core whose outputs wait in
+`queued_events` until the swarm polls.
+
+- `transport.rs` (+116): the sender's side of the message views. `reply_body_ok` reads a reply's spec body
+  from the `HandlerIn` (closer peers by rank, providers as a set, a served record's key and value);
+  `says` covers requests too (some encoding reading and provenance, `request_body`); `sent_ok(id, log, peer,
+  ev)` is "the log has a `Send` from `id` to `peer`'s rank whose body `ev` says", trivially true for a stream
+  reset or a mode change; `queue_ok_seq` lifts it over a queue; two broadcast lemmas keep both as the log
+  grows.
+- `protocol/Kademlia/ghost_log.rs` (+69): `recorded(log, pkt)` and the structural lemmas that place a
+  segment's packets in the log (`lemma_full_seg_recorded`).
+- `behaviour.rs` (+≈170): `inv` gains `queue_ok_seq(queued_events@, gid, glog@)`; `poll_k3` ensures
+  `sent_ok` of any `NotifyHandler` it returns (the queue's head was certified when queued); six queueing
+  sites prove their message recorded (the two PUT echoes, the three served replies, the poll's request
+  through `log_sent`, whose contract now states the one event that may sit on the queue ahead of its
+  record). The ghost helpers that re-establish `inv` learn the queue clause (`log_sent`, `log_response`, the
+  four table loggers); two helpers that never touched it now say so (`provider_peers`, `table_addrs_k3`).
+  Two trusted shell functions state what they queue: `applied_event_k3` (one event for the application,
+  returns an event) and `determine_mode_from_external_addresses` (`ModeChanged` for the application,
+  `ReconfigureMode` for the handlers: nothing for the wire).
+
+The exec code is unchanged. Module verification: `ports::kad::behaviour`, `ports::kad::transport`,
+`protocol::Kademlia::ghost_log` 257 verified, 0 errors, no automatically chosen triggers; the gate's rolling
+job over the whole crate after the commit. Not bound yet: `GenerateEvent` (the events for the application)
+against the spec's `outputs`; the `pending_rpcs` drain stays with KG20.
+
 ## Conditional distributed composition
 
 `composition_lookup.rs` proves exact global nearest results for a normally completed actual lookup
