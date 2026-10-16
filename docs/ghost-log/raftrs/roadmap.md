@@ -1312,6 +1312,23 @@ over the node log (the core's records directly since `218aa450`): a timed model 
 followed by a node step, `admits` the clock bound plus the consumed packet in the network in time); its
 `compose.rs` dropped its own boundary lemmas, segment views and fold invariant (`../libp2p/first-cut.md`).
 
+**Environment events (2026-10-16).** Timely's Combined model has steps no worker's log can certify:
+`RecvCap` (a data message reaches an operator and its capability changes hands) and `Deliver` (the parent
+scope puts a record on a scope input) are performed by components outside the verified progress core.
+`ghost_log_compose.rs` gained a second fold for such protocols (`ComposeProtocolEnv: ComposeProtocol`,
+`theorem_compose_env`): the events of a log are its `Close` records and its *environment marks* (marks
+the protocol's `is_env` selects; output and host marks stay passive), a schedule counts events, a Close
+event runs `dstep` on its segment (`segno`, with `lemma_close_event_segment` tying the event to the
+segment views) and a mark event runs the protocol's `estep` under its premise `eadmits`, which the
+protocol's `lemma_estep` shows to be one `dnext` that moves no node's component. The certificate gains
+`env_ok` (environment marks sit at closed points), so the fold's node state, the replay to `ev_lo`, is
+the same at the end of one event and the start of the next (`lemma_ev_state`: only marks lie between).
+The marks are written by a trusted hook at the boundary where the unverified component acts, as
+raft-rs's `Ready`/`Persisted` marks are; `eadmits` is what that component is trusted for, in one place,
+and the slot a verified version of it would fill with a certificate of its own. The existing
+`theorem_compose` and its instances are untouched (31 items verified in the module; Raft's and kad's
+instance modules re-verified). The Timely instance follows on `timely-1` (`../timely/roadmap.md` §10 R5).
+
 **The second implementation (2026-10-15, branch `work/mako-raft-log-refinement`).** Mako's Raft core was moved from the
 spec of `d7e04ed7` to `main` at `6ae41008`, that is, onto the common library: two edits in its coupling
 (the spec's new `outgoing` field is empty, and the joint-configuration quorum rule reduces to the old
