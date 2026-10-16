@@ -1000,5 +1000,39 @@ component model), `exact`, `guarded`, `acyclic`, `tables_exact` (flags).
 | R3 | `told` as a log function: each frontier change handed to a child is a `Mark`; `outputs_ok` restated over the log. `exact`/`tables_ok` stay as flags (not histories); `records` stays as the run's constant (G15) | **Done 2026-10-16**: `LMark::Told { loc, time, diff }`, `told_at(log, i)` sums the marks at `i`; `outputs_ok` is stated over `told_at(log_of(), i)`; the hand-out loop appends a mark per change under the frame `view_frame_marks` (the log grows by marks only, kept certified by `lemma_marks_keep`); `propagate_pointstamps` ensures the Propagate segment followed by marks. glog + subgraph 75 verified, 0 errors |
 | R4 | `Tracker::trace`: the propagation trace becomes a proof witness, not a field (as raft-rs's H3 removed the storage's `hist`) | **Done 2026-10-16**: `refines()` says the configuration is reachable (`reachable()`: some behavior ends at it); the four extension sites choose the behavior that reached the previous state and extend it; the stored trace, its frames and prefix clauses go. reachability + subgraph 166 verified, 0 errors |
 | R5 | `compose.rs` over `Entry` logs directly (the bridge retired), then as an instance of `ghost_log_compose::ComposeProtocol` (dstep = the worker action applied to the Combined configuration, admits = FIFO + the operator contract + the scope premises) | **First half done 2026-10-16**: `CompE` takes the workers' `Entry` logs (no views: they are the replays), `certs_ok_e` is the per-log certificate (`glog::log_inv` + closed + first action Propagate), `theorem_compose_e` / `theorem_compose_safety_e` / `theorem_frontier_output_e` reduce to the action-level proof through `comp_of` and the bridge; `Subgraph::lemma_worker_cert_e` delivers the certificate. compose + subgraph 104 verified, 0 errors. **Second half deferred**: the Combined model has host events outside any worker's log (`RecvCap`, the arrival of a data message; `Deliver`, the parent's record), and the library's `ComposeProtocol` schedules node segments only; an instance needs the library to admit environment steps (a schedule entry that is a model step with no segment, with its own `admits`), a change to make once on `main` with Raft and kad re-checked |
-| R6 | Measurement by the raft-rs accounting (`scripts/locality/timely_measure.py`), the framework row (`../theory/contract-framework.md` §8), the storyline evidence | |
+| R6 | Measurement by the raft-rs accounting (`scripts/locality/timely_measure.py`), the framework row (`../theory/contract-framework.md` §8), the storyline evidence | **Done 2026-10-16** (below) |
+
+**Accounting after** (`scripts/locality/timely_measure.py` over the VIR of the refactored tree; the exec
+files by line, the port's own proof modules by function role).
+
+| Part | Lines |
+|---|---|
+| ghost state beside the log | `Subgraph`: `records` (the run's constant), `exact`, `tables_ok`; `Tracker`: `exact`, `guarded`, `acyclic`, `tables_exact`. No history: H holds (before: `views`, `seg_ends`, `told`, `trace` were histories) |
+| the port's own proof modules (`glog`, `alpha`, `refine`, `compose`, `outputs`, `outview`, `acyclic`; 8,641 lines, 7,059 in items) | the instance `glog.rs` 359 (shapes and bridge 81, segment lemmas through the library's group lemmas 224, accessors 54); views 1,459 (definitions 305, laws and algebra 1,154); the action lemmas 1,866 (definitions 332, proofs 1,534); the composition 975; the output tables and the gate (D4/D7/G1) 2,400 |
+| ghost lines inside the exec files (`progress/`, `order.rs`, `dataflow/`; the shims apart) | 7,472, of which refinement-related 1,620 (contract 163, proof 1,182, recording 24, spec/proof items 251) and ordinary 5,842 (panic and overflow freedom, the data-structure contracts of D2: `frontier`, `timestamp`, `order`, `change_batch`) |
+| the spec and its safety proof (`src/protocol/Timely`, D0 and D7's extension) | 8,342 |
+| covered exec code | 3,805 lines (the shims 1,318 apart); 309 exec functions, 279 verified bodies, 21 `external_body` (103 lines) |
+
+Refinement only, implementation side: 7,059 + 1,620 ≈ 8,680 lines, 2.3 : 1 on the covered code
+(raft-rs 0.9, Mako 0.8, kad 0.7). Timely pays more per covered line because the refinement is
+deeper: the propagation algebra (`refine.rs`: a worklist run as the spec's `propagate_all`, 1,866
+lines), the output-summary contracts (2,400) and the composition over a FIFO network with host
+events (975) have no counterpart in the Raft ports. With the ordinary verification of the exec
+files (5,842) the ratio is 3.8 : 1; with the spec and its safety proof, 6.0 : 1. The templated part
+is the instance plus the recording lines, about 380 lines, 4% of the refinement proof (Mako 8%, kad
+7%, raft-rs 29%): as for Mako and kad, the library removes the repeated statements, and the
+reasoning that is Timely's stays.
+
+What the refactor removed, in lines: `subgraph.rs` 2,836 → 2,913 with `glog.rs` added (456): the
+views, segment ends and the told cache with their frames and extension lemmas went, the eight sites
+now call `action_seg` / `recv_segs`, and the hand-out loop records marks; `reachability.rs` lost 115
+lines of trace bookkeeping (the stored trace, its frames and prefix chains) for a `choose` at each of
+the four extension sites.
+
+Against the contract framework (`../theory/contract-framework.md` §8): `Couple` is `logs_core`'s
+`replay == lview` under the gate, the exactness flags and the laws; `Segment`/`Close`/`LogInv` are
+the library's (`group_ok_from`, one `Close` per worker action); `I(H)` is empty (a received message
+carries its sender and FIFO position in its label); `Valid` is `TimelyP::enabled ≡ true`; the output
+coupling is `outputs_ok` over the log's `Told` marks; the composition is Timely's own (`compose.rs`,
+over `CompE`), pending the library's environment steps (R5).
 
