@@ -343,7 +343,7 @@ impl<T: Timestamp> Builder<T> {
     pub fn build(self, logger: Option<logging::TrackerLogger<T>>) -> (r: (Tracker<T>, Connectivity<T::Summary>))
         requires self.wf(), self.shape@.len() > 0, check_pre(self),
         ensures r.0.wf(),
-            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(),
             tables_of(r.0, self),
             pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
             r.0.spec_pushed().len() == 0,
@@ -1016,7 +1016,6 @@ pub struct Tracker<T:Timestamp> {
     // exactly tracked (`exact`: every accumulation within `i64`, every `results_in` total, every
     // batch exact) and lawfully driven (`guarded`: every pointstamp change at a time its
     // implications cover, the operator contract G5).
-    trace: Ghost<Seq<PConfig<T>>>,
     exact: Ghost<bool>,
     guarded: Ghost<bool>,
     // [G1] Ghost: whether the gated `build` checked the graph for zero cycles (`acyclic_ok`).
@@ -1374,7 +1373,11 @@ impl<T: Timestamp> Tracker<T> {
     pub closed spec fn spec_source_exact(&self) -> bool { self.source_changes.exact() }
 
     /// [D3] The ghost trace and flags, for contracts.
-    pub closed spec fn spec_trace(&self) -> Seq<PConfig<T>> { self.trace@ }
+    /// [R4 2026-10-16] The configuration is reachable in the propagation model: some behavior ends at it.
+    /// (The behavior was a stored ghost trace, a second history beside the worker's log; now a witness.)
+    pub open spec fn reachable(&self) -> bool {
+        exists|b: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(*self), b) && b.last() == pconfig_of(*self)
+    }
     pub closed spec fn spec_exact(&self) -> bool { self.exact@ }
     pub closed spec fn spec_guarded(&self) -> bool { self.guarded@ }
 
@@ -1384,10 +1387,7 @@ impl<T: Timestamp> Tracker<T> {
     /// view needs. Established by the trusted constructor, kept by every method.
     pub open spec fn refines(&self) -> bool {
         &&& structural(*self)
-        &&& laws_hold::<T>() && self.spec_exact() && self.spec_guarded() ==> {
-            &&& propagate_behavior(dataflow_of(*self), self.spec_trace())
-            &&& self.spec_trace().last() == pconfig_of(*self)
-        }
+        &&& laws_hold::<T>() && self.spec_exact() && self.spec_guarded() ==> self.reachable()
     }
 
     /// [D3] What a method that touches neither the per-operator state nor the worklist (nor the
@@ -1395,7 +1395,7 @@ impl<T: Timestamp> Tracker<T> {
     pub open spec fn same_view(a: Self, b: Self) -> bool {
         &&& pconfig_of(a) == pconfig_of(b)
         &&& a.shape() == b.shape() && a.spec_nodes() == b.spec_nodes() && a.spec_edges() == b.spec_edges()
-        &&& a.spec_trace() == b.spec_trace() && a.spec_exact() == b.spec_exact() && a.spec_guarded() == b.spec_guarded()
+        &&& a.spec_exact() == b.spec_exact() && a.spec_guarded() == b.spec_guarded()
         // [D7] the output side: the pending output batches and the scope-output tables
         &&& a.spec_out_all() == b.spec_out_all() && a.spec_tsums() == b.spec_tsums() && a.spec_ssums() == b.spec_ssums()
     }
@@ -1438,7 +1438,7 @@ impl<T: Timestamp> Tracker<T> {
         requires
             a.spec_per_operator() == b.spec_per_operator(), a.spec_worklist() == b.spec_worklist(),
             a.spec_nodes() == b.spec_nodes(), a.spec_edges() == b.spec_edges(),
-            a.spec_trace() == b.spec_trace(), a.spec_exact() == b.spec_exact(), a.spec_guarded() == b.spec_guarded(),
+            a.spec_exact() == b.spec_exact(), a.spec_guarded() == b.spec_guarded(),
             a.spec_out_all() == b.spec_out_all(), a.spec_tsums() == b.spec_tsums(), a.spec_ssums() == b.spec_ssums(),
         ensures Self::same_view(a, b), a.refines() ==> b.refines(),
     {
@@ -1450,7 +1450,7 @@ impl<T: Timestamp> Tracker<T> {
         requires
             a.per_operator@ == b.per_operator@, a.worklist@ == b.worklist@,
             a.nodes == b.nodes, a.edges == b.edges,
-            a.trace == b.trace, a.exact == b.exact, a.guarded == b.guarded,
+            a.exact == b.exact, a.guarded == b.guarded,
             a.output_changes@ == b.output_changes@, a.target_summaries == b.target_summaries, a.source_summaries == b.source_summaries,
         ensures Self::same_view(a, b), a.refines() ==> b.refines(),
     {
@@ -1464,7 +1464,7 @@ impl<T: Timestamp> Tracker<T> {
         requires
             a.spec_per_operator() == b.spec_per_operator(), a.spec_worklist() == b.spec_worklist(),
             a.spec_nodes() == b.spec_nodes(), a.spec_edges() == b.spec_edges(),
-            a.spec_trace() == b.spec_trace(), a.spec_exact() == b.spec_exact(), a.spec_guarded() == b.spec_guarded(),
+            a.spec_exact() == b.spec_exact(), a.spec_guarded() == b.spec_guarded(),
         ensures pconfig_of(a) == pconfig_of(b), a.shape() == b.shape(), dataflow_of(a) == dataflow_of(b), a.refines() ==> b.refines(),
     {
         Self::lemma_pconfig_frame(a, b);
@@ -1780,7 +1780,7 @@ impl<T:Timestamp> Tracker<T> {
     pub fn allocate_from(builder: Builder<T>, logger: Option<logging::TrackerLogger<T>>) -> (r: (Self, Connectivity<T::Summary>))
         requires builder.wf(), builder.shape@.len() > 0, builder_pre(builder),
         ensures r.0.wf(),
-            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(),
             tables_of(r.0, builder),
             pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
             r.0.spec_pushed().len() == 0,
@@ -1822,7 +1822,7 @@ impl<T:Timestamp> Tracker<T> {
             r.0.spec_tables_exact() == exact@,
             // [D3, G11] trusted: the tracker is structural (duplicate-free tables, an indexable
             // shape), exact and guarded, and its trace is the spec's initial configuration
-            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(),
             // [D3, G11] trusted: the tables are the builder's (`per_operator` from `shape`,
             // `nodes` the connectivities flattened by the `flat_map` below, `edges` copied)
             tables_of(r.0, builder),
@@ -1924,7 +1924,6 @@ impl<T:Timestamp> Tracker<T> {
             output_changes,
             total_counts: 0,
             logger,
-            trace: Ghost::assume_new(),
             exact: Ghost::assume_new(),
             guarded: Ghost::assume_new(),
             acyclic: Ghost(false),
@@ -1947,7 +1946,6 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
             self.refines(),
             self.spec_exact() ==> old(self).spec_exact(), self.spec_guarded() ==> old(self).spec_guarded(),
-            old(self).spec_trace().is_prefix_of(self.spec_trace()),
             // [D3] the Combined model's view of a `propagate_all`: the pending changes applied at
             // once (`cm_all`, the RecvUpd's effect), then the spec's `propagate_all` to a
             // configuration whose worklists are empty
@@ -2062,7 +2060,6 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
             self.refines(),
             self.spec_exact() ==> old(self).spec_exact(), self.spec_guarded() ==> old(self).spec_guarded(),
-            old(self).spec_trace().is_prefix_of(self.spec_trace()),
             // [D3] the Combined model's view: the batch applied at once (`cm_all`), the batch empty
             self.spec_target_changes().len() == 0,
             self.spec_exact() ==> old(self).spec_target_exact(),
@@ -2132,7 +2129,6 @@ impl<T:Timestamp> Tracker<T> {
                     self.refines(),
                     self.exact@ ==> old(self).exact@,
                     self.guarded@ ==> old(self).guarded@,
-                    old(self).trace@.is_prefix_of(self.trace@),
                     lh == laws_hold::<T>(), shape == Self::shape_of(old(self).per_operator@),
                     g == dataflow_of(*old(self)), c_old == pconfig_of(*old(self)), f == reloc_target::<T>(shape),
                     start <= items@.len(),
@@ -2194,7 +2190,7 @@ impl<T:Timestamp> Tracker<T> {
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::target_ok(shape, target),
                         location == (Location { node: target.node, port: Port::Target(target.port) }),
-                        self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
+                        self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
                         lh == laws_hold::<T>(),
                         it.seq() == chs, it.index() <= chs.len(),
                         forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
@@ -2314,15 +2310,11 @@ impl<T:Timestamp> Tracker<T> {
                     }
                     Self::lemma_close_cm_run(t0, t2, location, run, chs);
                     if lh && t2.exact@ && t2.guarded@ {
-                        lemma_behavior_append(dataflow_of(t0), t0.trace@, b);
+                        // [R4] the behavior that reached t0, extended by the run's chain
+                        let tr = choose|tr: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(t0), tr) && tr.last() == pconfig_of(t0);
+                        lemma_behavior_append(dataflow_of(t0), tr, b);
+                        assert(propagate_behavior(dataflow_of(t2), tr + b.drop_first()));
                     }
-                }
-                self.trace = Ghost(self.trace@ + b.drop_first());
-                proof {
-                    Self::lemma_pconfig_frame(t2, *self);
-                    Self::lemma_structural_frame(t2, *self);
-                    assert(t0.trace@.is_prefix_of(self.trace@)) by { assert(t0.trace@ =~= self.trace@.subrange(0, t0.trace@.len() as int)); }
-                    lemma_prefix_trans(old(self).trace@, t0.trace@, self.trace@);
                     assert(dataflow_of(*self) == dataflow_of(t0));
                     assert(self.refines());
                     // [D3] the run applied is `cm_all` of the run's entries, so the processed prefix grows by it
@@ -2409,7 +2401,6 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
             self.refines(),
             self.spec_exact() ==> old(self).spec_exact(), self.spec_guarded() ==> old(self).spec_guarded(),
-            old(self).spec_trace().is_prefix_of(self.spec_trace()),
             // [D3] the Combined model's view: the batch applied at once (`cm_all`), the batch empty
             self.spec_source_changes().len() == 0,
             self.spec_exact() ==> old(self).spec_source_exact(),
@@ -2479,7 +2470,6 @@ impl<T:Timestamp> Tracker<T> {
                     self.refines(),
                     self.exact@ ==> old(self).exact@,
                     self.guarded@ ==> old(self).guarded@,
-                    old(self).trace@.is_prefix_of(self.trace@),
                     lh == laws_hold::<T>(), shape == Self::shape_of(old(self).per_operator@),
                     g == dataflow_of(*old(self)), c_old == pconfig_of(*old(self)), f == reloc_source::<T>(shape),
                     start <= items@.len(),
@@ -2538,7 +2528,7 @@ impl<T:Timestamp> Tracker<T> {
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::source_ok(shape, source),
                         location == (Location { node: source.node, port: Port::Source(source.port) }),
-                        self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
+                        self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
                         lh == laws_hold::<T>(),
                         it.seq() == chs, it.index() <= chs.len(),
                         forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
@@ -2658,15 +2648,11 @@ impl<T:Timestamp> Tracker<T> {
                     }
                     Self::lemma_close_cm_run(t0, t2, location, run, chs);
                     if lh && t2.exact@ && t2.guarded@ {
-                        lemma_behavior_append(dataflow_of(t0), t0.trace@, b);
+                        // [R4] the behavior that reached t0, extended by the run's chain
+                        let tr = choose|tr: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(t0), tr) && tr.last() == pconfig_of(t0);
+                        lemma_behavior_append(dataflow_of(t0), tr, b);
+                        assert(propagate_behavior(dataflow_of(t2), tr + b.drop_first()));
                     }
-                }
-                self.trace = Ghost(self.trace@ + b.drop_first());
-                proof {
-                    Self::lemma_pconfig_frame(t2, *self);
-                    Self::lemma_structural_frame(t2, *self);
-                    assert(t0.trace@.is_prefix_of(self.trace@)) by { assert(t0.trace@ =~= self.trace@.subrange(0, t0.trace@.len() as int)); }
-                    lemma_prefix_trans(old(self).trace@, t0.trace@, self.trace@);
                     assert(dataflow_of(*self) == dataflow_of(t0));
                     assert(self.refines());
                     // [D3] the run applied is `cm_all` of the run's entries, so the processed prefix grows by it
@@ -2750,7 +2736,6 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
             self.refines(),
             self.spec_exact() ==> old(self).spec_exact(), self.spec_guarded() == old(self).spec_guarded(),
-            old(self).spec_trace().is_prefix_of(self.spec_trace()),
             // [D3] the Combined model's view: the worklist drained is the spec's `propagate_all`
             self.spec_worklist().len() == 0,
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_source_changes() == old(self).spec_source_changes(),
@@ -2779,7 +2764,6 @@ impl<T:Timestamp> Tracker<T> {
                 self.refines(),
                 self.exact@ ==> old(self).exact@,
                 self.guarded@ == old(self).guarded@,
-                old(self).trace@.is_prefix_of(self.trace@),
                 lh == laws_hold::<T>(), g == dataflow_of(*old(self)), shape == Self::shape_of(old(self).per_operator@),
                 // [D4] the pushed changes grew by the frontier changes of the implications
                 self.pushed_changes.exact() ==> old(self).pushed_changes.exact(),
@@ -2830,7 +2814,7 @@ impl<T:Timestamp> Tracker<T> {
                     Self::shape_of(self.per_operator@) == shape,
                     self.per_operator == t0.per_operator, self.nodes == t0.nodes, self.edges == t0.edges,
                     self.pushed_changes == t0.pushed_changes,
-                    self.trace == t0.trace, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
+                    self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
                     lh == laws_hold::<T>(),
                     r == (time, location, diff0),
                     // [D3] the popped entries are the run's: its total so far, exact while flagged
@@ -2918,7 +2902,7 @@ impl<T:Timestamp> Tracker<T> {
                                 Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                 Self::loc_ok(shape, location),
                                 location.port == Port::Target(port_index),
-                                self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
+                                self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded,
                                 self.exact@ ==> ex1, lh == laws_hold::<T>(),
                                 entries_all == self.nodes.spec_entries(location.node as int, port_index as int),
                                 it.seq() == chs, it.index() <= chs.len(),
@@ -2952,7 +2936,7 @@ impl<T:Timestamp> Tracker<T> {
                                     Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                     Self::loc_ok(shape, location),
                                     location.port == Port::Target(port_index),
-                                    self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
+                                    self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded,
                                     self.exact@ ==> exj, exj ==> ex1, lh == laws_hold::<T>(),
                                     self.pushed_changes == pj,
                                     entries@ == self.nodes.spec_entries(location.node as int, port_index as int),
@@ -3033,26 +3017,17 @@ impl<T:Timestamp> Tracker<T> {
                                 lemma_pushes_since_trans(*old(self), t0, *self);
                             }
                             if lh && self.exact@ && self.guarded@ {
-                                lemma_behavior_extend(dataflow_of(t0), t0.trace@, pconfig_of(*self));
+                                // [R4] the behavior that reached t0, extended by this step
+                                assert(t0.exact@ && t0.guarded@);
+                                let tr = choose|tr: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(t0), tr) && tr.last() == pconfig_of(t0);
+                                lemma_behavior_extend(dataflow_of(t0), tr, pconfig_of(*self));
+                                assert(propagate_behavior(dataflow_of(*self), tr.push(pconfig_of(*self))));
                             }
                         }
-                        // (a ghost field written: the whole-struct views are re-established through
-                        // the frame lemmas, since `pconfig_of` closes over the tracker value)
                         let ghost t2 = *self;
-                        self.trace = Ghost(self.trace@.push(pconfig_of(*self)));
                         proof {
-                            Self::lemma_pconfig_frame(t2, *self);
-                            Self::lemma_structural_frame(t2, *self);
-                            assert(t0.trace@.is_prefix_of(self.trace@));
-                            lemma_prefix_trans(old(self).trace@, t0.trace@, self.trace@);
                             assert(dataflow_of(*self) == dataflow_of(t0));
-                            assert(self.trace@.last() == pconfig_of(*self));
-                            if lh && self.exact@ && self.guarded@ {
-                                assert(t0.exact@ && t0.guarded@);
-                                assert(propagate_behavior(dataflow_of(t0), self.trace@));
-                            }
                             assert(self.refines());
-                            // [D4] the trace write left the pushed changes and the implications as they were
                             Self::lemma_imp_same(t2, *self);
                             if lh && self.exact@ && self.pushed_changes.exact() {
                                 lemma_pushes_since_same(*old(self), t2, *self);
@@ -3088,7 +3063,7 @@ impl<T:Timestamp> Tracker<T> {
                                 Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                 Self::loc_ok(shape, location),
                                 location.port == Port::Source(port_index),
-                                self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
+                                self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded,
                                 self.exact@ ==> ex1, lh == laws_hold::<T>(),
                                 targets_all == self.edges.spec_entries(location.node as int, port_index as int),
                                 it.seq() == chs, it.index() <= chs.len(),
@@ -3122,7 +3097,7 @@ impl<T:Timestamp> Tracker<T> {
                                     Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                     Self::loc_ok(shape, location),
                                     location.port == Port::Source(port_index),
-                                    self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
+                                    self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded,
                                     self.exact@ ==> exj, exj ==> ex1, lh == laws_hold::<T>(),
                                     self.pushed_changes == pj,
                                     targets@ == self.edges.spec_entries(location.node as int, port_index as int),
@@ -3190,26 +3165,17 @@ impl<T:Timestamp> Tracker<T> {
                                 lemma_pushes_since_trans(*old(self), t0, *self);
                             }
                             if lh && self.exact@ && self.guarded@ {
-                                lemma_behavior_extend(dataflow_of(t0), t0.trace@, pconfig_of(*self));
+                                // [R4] the behavior that reached t0, extended by this step
+                                assert(t0.exact@ && t0.guarded@);
+                                let tr = choose|tr: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(t0), tr) && tr.last() == pconfig_of(t0);
+                                lemma_behavior_extend(dataflow_of(t0), tr, pconfig_of(*self));
+                                assert(propagate_behavior(dataflow_of(*self), tr.push(pconfig_of(*self))));
                             }
                         }
-                        // (a ghost field written: the whole-struct views are re-established through
-                        // the frame lemmas, since `pconfig_of` closes over the tracker value)
                         let ghost t2 = *self;
-                        self.trace = Ghost(self.trace@.push(pconfig_of(*self)));
                         proof {
-                            Self::lemma_pconfig_frame(t2, *self);
-                            Self::lemma_structural_frame(t2, *self);
-                            assert(t0.trace@.is_prefix_of(self.trace@));
-                            lemma_prefix_trans(old(self).trace@, t0.trace@, self.trace@);
                             assert(dataflow_of(*self) == dataflow_of(t0));
-                            assert(self.trace@.last() == pconfig_of(*self));
-                            if lh && self.exact@ && self.guarded@ {
-                                assert(t0.exact@ && t0.guarded@);
-                                assert(propagate_behavior(dataflow_of(t0), self.trace@));
-                            }
                             assert(self.refines());
-                            // [D4] the trace write left the pushed changes and the implications as they were
                             Self::lemma_imp_same(t2, *self);
                             if lh && self.exact@ && self.pushed_changes.exact() {
                                 lemma_pushes_since_same(*old(self), t2, *self);
@@ -3232,8 +3198,7 @@ impl<T:Timestamp> Tracker<T> {
                     if lh && self.exact@ && self.guarded@ {
                         assert(ksum == 0);
                         Self::lemma_pconfig_frame(t0, *self);
-                        assert(self.trace@ == t0.trace@);
-                        assert(self.trace@.last() == pconfig_of(*self));
+                        assert(self.reachable()); // [R4] the same configuration, the same witness
                     }
                     if lh && self.exact@ {
                         Self::lemma_pconfig_frame(t0, *self);
@@ -3400,7 +3365,7 @@ impl<T:Timestamp> Tracker<T> {
             // `lemma_view_frame` once the drain is consumed; the borrow forbids it here)
             self.spec_per_operator() == old(self).spec_per_operator(), self.spec_worklist() == old(self).spec_worklist(),
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
-            self.spec_trace() == old(self).spec_trace(), self.spec_exact() == old(self).spec_exact(), self.spec_guarded() == old(self).spec_guarded(),
+            self.spec_exact() == old(self).spec_exact(), self.spec_guarded() == old(self).spec_guarded(),
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_source_changes() == old(self).spec_source_changes(), self.pending_exact() == old(self).pending_exact(),
             self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
             // [D7] the output's batch is handed out whole (its multiset, while exact) and left empty;

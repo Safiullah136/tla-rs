@@ -781,7 +781,6 @@ where
         &&& pconfig_of(a.pointstamp_tracker) == pconfig_of(b.pointstamp_tracker)
         &&& a.pointstamp_tracker.shape() == b.pointstamp_tracker.shape()
         &&& a.pointstamp_tracker.spec_nodes() == b.pointstamp_tracker.spec_nodes() && a.pointstamp_tracker.spec_edges() == b.pointstamp_tracker.spec_edges()
-        &&& a.pointstamp_tracker.spec_trace() == b.pointstamp_tracker.spec_trace()
         &&& a.pointstamp_tracker.spec_exact() == b.pointstamp_tracker.spec_exact() && a.pointstamp_tracker.spec_guarded() == b.pointstamp_tracker.spec_guarded()
         &&& a.pointstamp_tracker.spec_tsums() == b.pointstamp_tracker.spec_tsums() && a.pointstamp_tracker.spec_ssums() == b.pointstamp_tracker.spec_ssums()
         &&& b.pointstamp_tracker.spec_outputs() == a.pointstamp_tracker.spec_outputs()
@@ -2293,7 +2292,7 @@ fn build_tracker<T: Timestamp>(
         // [G1, G14] the locations are countable in a `usize` (the check's in-degree table)
         num_locations(children_shape(old(children)@)) <= usize::MAX,
     ensures
-        r.0.wf(), r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+        r.0.wf(), r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(),
         // [G1] the gated `build` checked the graph: no cycle of zero summaries
         r.0.spec_acyclic(),
         r.2@.wf(), tables_of(r.0, r.2@),
