@@ -522,7 +522,7 @@ impl<C: Clone> RaftCore<C> {
                             pre0.g_log_@
                         };
                         assert forall|d: int, m: glr::protocol::Raft::types::LRaftMessage|
-                            #[trigger] crate::coupling::tick_sends_has(self.log_view(), self.config_members_@, self.my_rank(), t.sends_@, d, m)
+                            #[trigger] crate::coupling::tick_sends_has(self.config_members_@, self.my_rank(), t.sends_@, d, m)
                             implies crate::coupling::recorded_send(pre0.g_log_@, self.g_log_@, d, m) by {
                             crate::coupling::lemma_tick_sends_has_recorded(pre0.g_log_@, base, t.sends_@,
                                 self.log_view(), self.config_members_@, self.my_rank(), d, m);

@@ -25,6 +25,20 @@ CORE = HERE / "core" / "src"
 
 # name -> (what is put back, [(file, old, new)], text the failure must mention)
 MUTANTS = {
+    "OUT-payload": (
+        "the AppendEntries payload cleared before the tick hands it to the shell (the output coupling of 2026-10-16)",
+        [("heartbeat.rs",
+          "        let ghost sv = send;  // [M12]\n"
+          "        let ghost sends0 = tick.sends_@;  // [M12]\n"
+          "        tick.sends_.push(send);",
+          "        send.cmds_ = Vec::new();\n"
+          "        send.terms_ = Vec::new();\n"
+          "        send.entry_term_ = 0;\n"
+          "        let ghost sv = send;  // [M12]\n"
+          "        let ghost sends0 = tick.sends_@;  // [M12]\n"
+          "        tick.sends_.push(send);")],
+        "payload_ok(",
+    ),
     "B17": (
         "the round end without the premise that the server leads",
         [("heartbeat.rs",

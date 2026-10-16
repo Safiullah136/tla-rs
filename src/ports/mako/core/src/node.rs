@@ -122,6 +122,14 @@ impl<C> RaftCore<C> {
 
     // The peer table and its site list, of one length, are the
     // configuration without this server.
+    /// [outputs 2026-10-16] `inv` is opaque outside this module; this exposes its configuration part
+    /// (under the gate the log's base is 1, so the view's index k is the raft index k + 1).
+    pub proof fn lemma_inv_config(&self)
+        requires self.inv(),
+        ensures self.inv_config(),
+    {
+    }
+
     pub open spec fn inv_peers(&self) -> bool {
         &&& self.peers_.spec_len() == self.peer_sites_@.len()
         &&& self.peer_sites_@.len()

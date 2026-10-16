@@ -7216,7 +7216,7 @@ where
         let ghost log0 = self.glog@;
         let ghost v0 = self.node_view();
         let ghost mut pkt: spec::Packet = arbitrary();
-        proof { pkt = crate::ports::kad::transport::axiom_inbound_put(source, self.gid(), record); }
+        proof { pkt = crate::ports::kad::transport::axiom_inbound_put(source, self.gid(), record, request_id); }
         let ghost w = match pkt.body { spec::Body::PutValue { record: w } => w, _ => arbitrary() };
         if record.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
             // If the (alleged) publisher is the local node, do nothing. The record of
@@ -8420,7 +8420,7 @@ where
                 let ghost kb = crate::ports::kad::kbucket::kb_of(key@);
                 let ghost mut pkt: spec::Packet = arbitrary();
                 proof {
-                    pkt = crate::ports::kad::transport::axiom_inbound_find_node(source, self.gid(), key@);
+                    pkt = crate::ports::kad::transport::axiom_inbound_find_node(source, self.gid(), key@, request_id);
                     crate::ports::kad::kbucket::axiom_borrow_vec(key);
                 }
                 // [port, K3-5, T9-call] `.collect::<Vec<_>>()` -> the forward `collect_vec`
@@ -8489,7 +8489,7 @@ where
                 let ghost src = peer_rank(source);
                 let ghost kb = crate::ports::kad::kbucket::kb_of(key@);
                 let ghost mut pkt: spec::Packet = arbitrary();
-                proof { pkt = crate::ports::kad::transport::axiom_inbound_get_providers(source, self.gid(), key); }
+                proof { pkt = crate::ports::kad::transport::axiom_inbound_get_providers(source, self.gid(), key, request_id); }
                 let provider_peers = self.provider_peers(&key, &source);
                 // [port, K3-5, I] the reading the reply's providers were all live at
                 let ghost t = choose|t: nat| #[trigger] providers_live(self.node_view(), crate::ports::kad::view::key_view(key),
@@ -8669,7 +8669,7 @@ where
                 let ghost mut pkt: spec::Packet = arbitrary();
                 let ghost mut tnow: nat = self.gnow@; // [port, K3-5, I] the clock reading, once it is taken
                 let ghost mut ttl: Option<nat> = None; // [port, K3-5, I] the lifetime the reply's record is encoded with
-                proof { pkt = crate::ports::kad::transport::axiom_inbound_get_value(source, self.gid(), key); }
+                proof { pkt = crate::ports::kad::transport::axiom_inbound_get_value(source, self.gid(), key, request_id); }
                 // Lookup the record locally.
                 let record = match self.store.get(&key) {
                     Some(record) => {
@@ -8756,6 +8756,8 @@ where
                     if let Some(r) = rec0 {
                         assert(r == self.store.records_view()[kv]);
                         assert(vs.store[kv] == record_view(self.store.records_view()[kv], self.grec@[kv]));
+                        // the lifetime is the record's deadline encoded at the handler's reading
+                        assert(ttl == crate::ports::kad::transport::proto_ttl(r.expires, crate::ports::kad::transport::reply_encoded_at(pkt)));
                     }
                     crate::ports::kad::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@,
                         snode::reply(vs, pkt, spec::Body::GetValueResp { record: wrec, closer }, tnow), source, ev);

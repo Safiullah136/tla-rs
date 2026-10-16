@@ -2568,15 +2568,97 @@ pub open spec fn recorded_send(l0: Seq<Entry>, l: Seq<Entry>, d: int, m: LRaftMe
     exists|k: int| l0.len() <= k < l.len() && #[trigger] l[k] == Entry::Send(d, m)
 }
 
-/// Component i of send j: to the follower's rank, coupling::send_msg's message.
-pub open spec fn tick_send_at<C>(log: Seq<LLogEntry>, cfg: Seq<u16>, me: int, sends: Seq<AppendSend<C>>, j: int, i: int) -> (int, LRaftMessage) {
-    (rank(cfg, sends[j].site_id_), send_msg(log, me, sends[j].term_ as int, sends[j].prev_log_index_ as int,
-        sends[j].prev_log_term_ as int, sends[j].commit_index_ as int, sends[j].payload_ != AppendPayload::HEARTBEAT, i))
+// ---- [outputs 2026-10-16] The payload the shell sends: `AppendSend`'s own `cmds_`, `terms_` and
+// `entry_term_`, not a re-reading of the log. `payload_ok` ties them to the leader's log, which
+// `heartbeat_tick` proves of every send; `payload_msg` is the wire message built from them, and
+// `lemma_payload_msg` shows it is the segment's `send_msg`.
+
+/// Trusted (the host contract, host-contract.md §2 and §7): a command's value view survives a clone.
+/// `value_view` is uninterpreted and `C: Clone` is the host's type, so this is a stated assumption
+/// about the host's `Clone`, not a theorem.
+#[verifier::external_body]
+pub proof fn axiom_value_view_clone<C: Clone>(a: C, r: C)
+    requires vstd::prelude::cloned::<C>(a, r),
+    ensures value_view(r) == value_view(a),
+{
 }
 
-/// `(d, m)` is some component of some AppendEntries the tick hands the shell, as the spec sees it.
-pub open spec fn tick_sends_has<C>(log: Seq<LLogEntry>, cfg: Seq<u16>, me: int, sends: Seq<AppendSend<C>>, d: int, m: LRaftMessage) -> bool {
-    exists|j: int, i: int| 0 <= j < sends.len() && 0 <= i < send_count(sends[j]) && (d, m) == #[trigger] tick_send_at(log, cfg, me, sends, j, i)
+/// The term the payload carries for its entry `i`: the raw entry's `entry_term_`, a batch's `terms_[i]`.
+pub open spec fn payload_term<C>(s: AppendSend<C>, i: int) -> int {
+    if s.payload_ == AppendPayload::RAW_ENTRY { s.entry_term_ as int } else { s.terms_@[i] as int }
+}
+
+/// Component `i` of the AppendEntries the shell builds from `s`: the header's fields and, with entries,
+/// the payload's entry `i` behind its predecessor (the header's prev term for `i = 0`).
+pub open spec fn payload_msg<C>(s: AppendSend<C>, me: int, i: int) -> LRaftMessage {
+    let prev = s.prev_log_index_ as int;
+    if s.payload_ != AppendPayload::HEARTBEAT {
+        LRaftMessage::AppendEntries {
+            term: s.term_ as int,
+            leader: me,
+            prev_index: prev + i,
+            prev_term: if i == 0 { s.prev_log_term_ as int } else { payload_term(s, i - 1) },
+            entry_term: payload_term(s, i),
+            value: value_view(s.cmds_@[i]),
+            entry_change: LConfChange::NoChange,
+            has_entry: true,
+            leader_commit: s.commit_index_ as int,
+            read_ctx: 0,
+        }
+    } else {
+        send_msg(Seq::<LLogEntry>::empty(), me, s.term_ as int, prev, s.prev_log_term_ as int, s.commit_index_ as int, false, 0)
+    }
+}
+
+/// The payload is the leader's log from `prev + 1` through `sent_end_index_`: a heartbeat carries
+/// nothing; a raw entry carries entry `prev + 1` with its term in `entry_term_`; a batch carries the
+/// `send_count` entries with their terms in `terms_`. Indices into `log` are the view's (base 1).
+pub open spec fn payload_ok<C>(s: AppendSend<C>, log: Seq<LLogEntry>) -> bool {
+    let prev = s.prev_log_index_ as int;
+    if s.payload_ == AppendPayload::HEARTBEAT {
+        s.cmds_@.len() == 0
+    } else if s.payload_ == AppendPayload::RAW_ENTRY {
+        &&& s.cmds_@.len() == 1
+        &&& s.sent_end_index_ as int == prev + 1
+        &&& 0 <= prev < log.len()
+        &&& value_view(s.cmds_@[0]) == log[prev].value
+        &&& s.entry_term_ as int == log[prev].term
+    } else {
+        let n = send_count(s);
+        &&& 1 <= n
+        &&& s.cmds_@.len() == n
+        &&& s.terms_@.len() == n
+        &&& 0 <= prev
+        &&& prev + n <= log.len()
+        &&& forall|i: int| 0 <= i < n ==> value_view(#[trigger] s.cmds_@[i]) == log[prev + i].value
+        &&& forall|i: int| 0 <= i < n ==> (#[trigger] s.terms_@[i]) as int == log[prev + i].term
+    }
+}
+
+/// A payload the log backs builds the segment's messages.
+pub proof fn lemma_payload_msg<C>(s: AppendSend<C>, log: Seq<LLogEntry>, me: int, i: int)
+    requires payload_ok(s, log), 0 <= i < send_count(s),
+    ensures payload_msg(s, me, i) == send_msg(log, me, s.term_ as int, s.prev_log_index_ as int, s.prev_log_term_ as int,
+        s.commit_index_ as int, s.payload_ != AppendPayload::HEARTBEAT, i),
+{
+    if s.payload_ == AppendPayload::HEARTBEAT {
+    } else if s.payload_ == AppendPayload::RAW_ENTRY {
+        assert(i == 0);
+    } else {
+        assert(value_view(s.cmds_@[i]) == log[s.prev_log_index_ as int + i].value);
+        assert(s.terms_@[i] as int == log[s.prev_log_index_ as int + i].term);
+        if i > 0 { assert(s.terms_@[i - 1] as int == log[s.prev_log_index_ as int + i - 1].term); }
+    }
+}
+
+/// Component i of send j: to the follower's rank, the message built from the payload (`payload_msg`).
+pub open spec fn tick_send_at<C>(cfg: Seq<u16>, me: int, sends: Seq<AppendSend<C>>, j: int, i: int) -> (int, LRaftMessage) {
+    (rank(cfg, sends[j].site_id_), payload_msg(sends[j], me, i))
+}
+
+/// `(d, m)` is some component of some AppendEntries the tick hands the shell, read from its payload.
+pub open spec fn tick_sends_has<C>(cfg: Seq<u16>, me: int, sends: Seq<AppendSend<C>>, d: int, m: LRaftMessage) -> bool {
+    exists|j: int, i: int| 0 <= j < sends.len() && 0 <= i < send_count(sends[j]) && (d, m) == #[trigger] tick_send_at(cfg, me, sends, j, i)
 }
 
 /// The shell sends `m` to the server of rank `d` from reply `r` (host-contract.md §2, the sender's
@@ -2604,7 +2686,7 @@ pub open spec fn reply_send<C, W: InboundBatch<C>>(pre: &RaftCore<C>, post: &Raf
             _ => false,
         },
         Event::TickHeartbeat { .. } => match *r {
-            Reply::Tick(t) => tick_sends_has(post.log_view(), post.config_members_@, post.my_rank(), t.sends_@, d, m),
+            Reply::Tick(t) => tick_sends_has(post.config_members_@, post.my_rank(), t.sends_@, d, m),
             _ => false,
         },
         _ => false,
@@ -2733,10 +2815,12 @@ proof fn lemma_tick_sends_log_keeps<C>(l: Seq<Entry>, sends: Seq<AppendSend<C>>,
 
 /// A tick's segments record every component of every send.
 pub proof fn lemma_tick_sends_recorded<C>(l: Seq<Entry>, sends: Seq<AppendSend<C>>, log: Seq<LLogEntry>, cfg: Seq<u16>, me: int, k: int)
-    requires 0 <= k <= sends.len(),
+    requires
+        0 <= k <= sends.len(),
+        forall|j: int| 0 <= j < k ==> payload_ok(#[trigger] sends[j], log),
     ensures forall|j: int, i: int| 0 <= j < k && 0 <= i < send_count(sends[j]) ==>
-        recorded_send(l, tick_sends_log(l, sends, log, cfg, me, k), (#[trigger] tick_send_at(log, cfg, me, sends, j, i)).0,
-            tick_send_at(log, cfg, me, sends, j, i).1),
+        recorded_send(l, tick_sends_log(l, sends, log, cfg, me, k), (#[trigger] tick_send_at(cfg, me, sends, j, i)).0,
+            tick_send_at(cfg, me, sends, j, i).1),
     decreases k,
 {
     if k > 0 {
@@ -2750,8 +2834,8 @@ pub proof fn lemma_tick_sends_recorded<C>(l: Seq<Entry>, sends: Seq<AppendSend<C
         lemma_send_segs_keeps(rest, log, me, f, s.term_ as int, s.prev_log_index_ as int, s.prev_log_term_ as int, s.commit_index_ as int, he, send_count(s));
         lemma_send_segs_send(rest, log, me, f, s.term_ as int, s.prev_log_index_ as int, s.prev_log_term_ as int, s.commit_index_ as int, he, send_count(s));
         assert forall|j: int, i: int| 0 <= j < k && 0 <= i < send_count(sends[j]) implies
-            recorded_send(l, whole, (#[trigger] tick_send_at(log, cfg, me, sends, j, i)).0, tick_send_at(log, cfg, me, sends, j, i).1) by {
-            let p = tick_send_at(log, cfg, me, sends, j, i);
+            recorded_send(l, whole, (#[trigger] tick_send_at(cfg, me, sends, j, i)).0, tick_send_at(cfg, me, sends, j, i).1) by {
+            let p = tick_send_at(cfg, me, sends, j, i);
             if j < k - 1 {
                 assert(recorded_send(l, rest, p.0, p.1));
                 let kk = choose|kk: int| l.len() <= kk < rest.len() && #[trigger] rest[kk] == Entry::Send(p.0, p.1);
@@ -2759,6 +2843,7 @@ pub proof fn lemma_tick_sends_recorded<C>(l: Seq<Entry>, sends: Seq<AppendSend<C
                 assert(recorded_send(l, whole, p.0, p.1));
             } else {
                 let m = send_msg(log, me, s.term_ as int, s.prev_log_index_ as int, s.prev_log_term_ as int, s.commit_index_ as int, he, i);
+                lemma_payload_msg(s, log, me, i);
                 assert(p == (f, m));
                 assert(recorded_send(rest, whole, f, m));
                 let kk = choose|kk: int| rest.len() <= kk < whole.len() && #[trigger] whole[kk] == Entry::Send(f, m);
@@ -2774,10 +2859,11 @@ pub proof fn lemma_tick_sends_recorded<C>(l: Seq<Entry>, sends: Seq<AppendSend<C
 pub proof fn lemma_tick_sends_has_recorded<C>(l0: Seq<Entry>, l: Seq<Entry>, sends: Seq<AppendSend<C>>, log: Seq<LLogEntry>, cfg: Seq<u16>, me: int, d: int, m: LRaftMessage)
     requires
         l0.len() <= l.len(),
-        tick_sends_has(log, cfg, me, sends, d, m),
+        forall|j: int| 0 <= j < sends.len() ==> payload_ok(#[trigger] sends[j], log),
+        tick_sends_has(cfg, me, sends, d, m),
     ensures recorded_send(l0, tick_sends_log(l, sends, log, cfg, me, sends.len() as int), d, m),
 {
-    let (j, i) = choose|j: int, i: int| 0 <= j < sends.len() && 0 <= i < send_count(sends[j]) && (d, m) == #[trigger] tick_send_at(log, cfg, me, sends, j, i);
+    let (j, i) = choose|j: int, i: int| 0 <= j < sends.len() && 0 <= i < send_count(sends[j]) && (d, m) == #[trigger] tick_send_at(cfg, me, sends, j, i);
     lemma_tick_sends_recorded(l, sends, log, cfg, me, sends.len() as int);
     let whole = tick_sends_log(l, sends, log, cfg, me, sends.len() as int);
     let kk = choose|kk: int| l.len() <= kk < whole.len() && #[trigger] whole[kk] == Entry::Send(d, m);

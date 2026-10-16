@@ -441,6 +441,7 @@ impl<C> AppendSend<C> {
             r.prev_log_term_ == 0,
             r.commit_index_ == commit_index,
             r.sent_end_index_ == prev_log_index,
+            r.cmds_@.len() == 0, r.terms_@.len() == 0, // [outputs] no payload yet
     {
         AppendSend {
             ord_: ord,
@@ -527,8 +528,12 @@ fn heartbeat_select_payload<C: Clone>(core: &mut RaftCore<C>, ord: usize, site_i
         prev_log_index as int <= old(core).raft_log_.spec_last_index(),
         old(send).prev_log_index_ == prev_log_index,
         old(send).payload_ == AppendPayload::HEARTBEAT,
+        old(send).cmds_@.len() == 0, old(send).terms_@.len() == 0, // [outputs] no payload yet
     ensures
         *final(core) == *old(core),
+        // [outputs] under the gate (the log's base is 1), the payload the shell sends is the log from
+        // prev + 1 to the end recorded
+        !r && old(core).ginv() && old(core).gated_ ==> crate::coupling::payload_ok(*final(send), old(core).log_view()),
         // [M12] the payload: none (the heartbeat at prev), or entries of the
         // log from prev + 1 to the end it records; the RPC's other fields
         // kept
@@ -578,6 +583,15 @@ fn heartbeat_select_payload<C: Clone>(core: &mut RaftCore<C>, ord: usize, site_i
                     send.payload_ = AppendPayload::RAW_ENTRY;
                     send.sent_end_index_ =
                         raft_server_append_sent_end(prev_log_index, 1);
+                    proof { // [outputs] the one command is the log's entry prev + 1
+                        crate::coupling::axiom_value_view_clone(entry.spec_cmd(), send.cmds_@[0]);
+                        if core.ginv() && core.gated_ {
+                            core.lemma_inv_config(); core.raft_log_.lemma_wf_bounds();
+                            assert(*entry == core.raft_log_.view()[prev_log_index as int]);
+                            assert(core.raft_log_.view()[prev_log_index as int].spec_term() >= 0); // ginv's log_entries_ok
+                            assert(core.log_view()[prev_log_index as int] == crate::coupling::entry_view(core.raft_log_.view()[prev_log_index as int]));
+                        }
+                    }
                     // The kind tag identifies the payload better than the
                     // inner shared_ptr's raw address ever did.
                     let kind: i32 = entry.kind();
@@ -639,6 +653,11 @@ fn heartbeat_select_payload<C: Clone>(core: &mut RaftCore<C>, ord: usize, site_i
                 batched as int == idx as int - batch_start_idx as int,
                 send.payload_ == AppendPayload::HEARTBEAT,
                 send.sent_end_index_ == old(send).sent_end_index_,
+                // [outputs] the batch so far, with its terms, is the log from prev + 1
+                send.cmds_@.len() == batched as int,
+                send.terms_@.len() == batched as int,
+                core.ginv() && core.gated_ ==> forall|i: int| 0 <= i < batched ==> crate::coupling::value_view(#[trigger] send.cmds_@[i]) == core.log_view()[prev_log_index as int + i].value,
+                core.ginv() && core.gated_ ==> forall|i: int| 0 <= i < batched ==> (#[trigger] send.terms_@[i]) as int == core.log_view()[prev_log_index as int + i].term,
             invariant
                 core.inv(),
                 (prev_log_index as int) < u64::MAX,
@@ -648,6 +667,7 @@ fn heartbeat_select_payload<C: Clone>(core: &mut RaftCore<C>, ord: usize, site_i
                 send.site_id_ == old(send).site_id_,
                 send.term_ == old(send).term_,
                 send.prev_log_index_ == old(send).prev_log_index_,
+                send.prev_log_index_ == prev_log_index, // [outputs] the requires, which the loop body does not see
                 send.prev_log_term_ == old(send).prev_log_term_,
                 send.commit_index_ == old(send).commit_index_,
             ensures
@@ -656,11 +676,17 @@ fn heartbeat_select_payload<C: Clone>(core: &mut RaftCore<C>, ord: usize, site_i
                     &&& batched == 0
                     &&& send.sent_end_index_ as int == prev_log_index as int + 1
                     &&& prev_log_index as int + 1 <= core.raft_log_.spec_last_index()
+                    &&& (core.ginv() && core.gated_ ==> crate::coupling::payload_ok(*send, core.log_view())) // [outputs]
                 },
                 send.payload_ != AppendPayload::RAW_ENTRY ==> {
                     &&& send.payload_ == AppendPayload::HEARTBEAT
                     &&& send.sent_end_index_ == old(send).sent_end_index_
                     &&& (skip_follower || prev_log_index as int + batched as int <= core.raft_log_.spec_last_index())
+                    // [outputs] the batch, with its terms, is the log from prev + 1
+                    &&& send.cmds_@.len() == batched as int
+                    &&& send.terms_@.len() == batched as int
+                    &&& (core.ginv() && core.gated_ ==> forall|i: int| 0 <= i < batched ==> crate::coupling::value_view(#[trigger] send.cmds_@[i]) == core.log_view()[prev_log_index as int + i].value)
+                    &&& (core.ginv() && core.gated_ ==> forall|i: int| 0 <= i < batched ==> (#[trigger] send.terms_@[i]) as int == core.log_view()[prev_log_index as int + i].term)
                 },
                 send.site_id_ == old(send).site_id_,
                 send.term_ == old(send).term_,
@@ -690,9 +716,19 @@ fn heartbeat_select_payload<C: Clone>(core: &mut RaftCore<C>, ord: usize, site_i
             }
             batch_bytes = batch_bytes.saturating_add(entry_bytes);
             if entry.unwrap().is_tpc_commit() {
+                let ghost b_before = batched as int;
                 send.cmds_.push(entry.unwrap().cmd().clone());  // [move, M11]
                 send.terms_.push(entry_term);
                 batched += 1;
+                proof { // [outputs] the entry taken is the log's entry idx = prev + 1 + batched
+                    crate::coupling::axiom_value_view_clone(entry.unwrap().spec_cmd(), send.cmds_@[b_before]);
+                    if core.ginv() && core.gated_ {
+                        core.lemma_inv_config(); core.raft_log_.lemma_wf_bounds();
+                        assert(*entry.unwrap() == core.raft_log_.view()[idx as int - 1]);
+                        assert(core.raft_log_.view()[idx as int - 1].spec_term() >= 0); // ginv's log_entries_ok
+                        assert(core.log_view()[prev_log_index as int + b_before] == crate::coupling::entry_view(core.raft_log_.view()[idx as int - 1]));
+                    }
+                }
             } else {
                 let kind: i32 = entry.unwrap().kind();
                 if batched == 0 {
@@ -706,6 +742,15 @@ fn heartbeat_select_payload<C: Clone>(core: &mut RaftCore<C>, ord: usize, site_i
                     send.entry_term_ = entry_term as u64;
                     send.sent_end_index_ =
                         raft_server_append_sent_end(prev_log_index, 1);
+                    proof { // [outputs] the one command is the log's entry prev + 1 (batched == 0, so idx == prev + 1)
+                        crate::coupling::axiom_value_view_clone(entry.unwrap().spec_cmd(), send.cmds_@[0]);
+                        if core.ginv() && core.gated_ {
+                            core.lemma_inv_config(); core.raft_log_.lemma_wf_bounds();
+                            assert(*entry.unwrap() == core.raft_log_.view()[prev_log_index as int]);
+                            assert(core.raft_log_.view()[prev_log_index as int].spec_term() >= 0); // ginv's log_entries_ok
+                            assert(core.log_view()[prev_log_index as int] == crate::coupling::entry_view(core.raft_log_.view()[prev_log_index as int]));
+                        }
+                    }
                 } else {
                     out.log(RAFT_LOG_INFO,
                         "[BATCH_STOP] site={} idx={}: ending batch before non-TpcCommitCommand kind={}",
@@ -736,6 +781,13 @@ fn heartbeat_select_payload<C: Clone>(core: &mut RaftCore<C>, ord: usize, site_i
         send.payload_ = AppendPayload::BATCH;
         send.sent_end_index_ = raft_server_append_sent_end(prev_log_index,
                                                            batched);
+        proof { // [outputs] the batch is the log from prev + 1 through sent_end
+            if core.ginv() && core.gated_ {
+                core.lemma_inv_config(); core.raft_log_.lemma_wf_bounds();
+                core.raft_log_.lemma_wf_bounds();
+                assert(crate::coupling::payload_ok(*send, core.log_view()));
+            }
+        }
         let batch_end_idx: u64 = send.sent_end_index_;
         let truncated: bool = batch_end_idx < core.raft_log_.last_index();
         out.log(RAFT_LOG_INFO,
@@ -792,6 +844,8 @@ pub fn heartbeat_tick<C: Clone>(core: &mut RaftCore<C>, is_leader: bool,
                     }),
                     r.sends_@, final(core).log_view(), final(core).config_members_@,
                     final(core).my_rank(), r.sends_@.len() as int)
+            // [outputs] every send's payload is the log it was built from (coupling::payload_ok)
+            &&& forall|j: int| 0 <= j < r.sends_@.len() ==> crate::coupling::payload_ok(#[trigger] r.sends_@[j], final(core).log_view())
         },
 {
     let ghost pre = *core;
@@ -895,6 +949,7 @@ pub fn heartbeat_tick<C: Clone>(core: &mut RaftCore<C>, is_leader: bool,
             on ==> core.ginv(),
             on ==> core.g_log_@ == crate::coupling::tick_sends_log(mid.g_log_@, tick.sends_@,
                 mid.log_view(), mid.config_members_@, mid.my_rank(), tick.sends_@.len() as int),
+            on ==> forall|j: int| 0 <= j < tick.sends_@.len() ==> crate::coupling::payload_ok(#[trigger] tick.sends_@[j], mid.log_view()), // [outputs]
         decreases n0 - ord,
     {
         let peer: u16 = core.peer_site_at(ord);

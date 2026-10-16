@@ -35,7 +35,9 @@ Verus checks, over the core crate (`core/`) and the spec pinned in
   call's reply, read through the sender's column of §2 (`reply_send`), is a
   `Send` record the call appended. The reply is the only thing the shell
   sends from, so the sender's side of the message views is a theorem about
-  the core's return value, not a reading of its code (added 2026-10-15).
+  the core's return value, not a reading of its code (added 2026-10-15; the
+  tick's messages are read from the `AppendSend` payload since 2026-10-16,
+  under one stated assumption, §7).
 - **The per-node certificate** (`lemma_node_cert`): such a core's ghost log
   is the composition's `node_cert` for its n-member cluster and its rank.
 - **The cluster theorem** (`theorem_mako_safety`): n such cores, under any
@@ -88,7 +90,7 @@ site's index in the sorted configuration, the spec's server id.
 |---|---|---|---|
 | RequestVote | `campaign_msg`: the campaign's term, the candidate's rank, its log's last index and last term (`start_election`, one broadcast) | `request_vote_msg`: `can_term`, `rank(can_id)`, `lst_log_idx`, `lst_log_term` (`raft_on_request_vote`) | `CampaignStart`'s term, `site_id_`, `lst_idx_`, `lst_term_`, unchanged |
 | vote reply | the voter's GrantVote / RejectVote answer: its term, the decision, its rank (`vote_group`) | `vote_reply_view(voter, granted, reply_term)` (`election_settle`) | the reply term and decision; the voter is the callback's peer (F1) |
-| AppendEntries | one component per entry (`send_msg`): the leader's entry `prev + i + 1` behind its predecessor, the leader's term and rank, the commit read in the same call (F3); without entries, prev and its term with commit `min(commit, prev)` (V1) (`heartbeat_tick`) | the same, per component (`comp_msg`, `empty_msg`) from the RPC's fields and the payload's entries (`raft_on_append_entries`) | `AppendSend`'s term, site, prev, prev term and commit, and the entries' terms and commands (`InboundBatch::spec_entries` is the leader's entries; a command's value view survives the codec and clones) |
+| AppendEntries | one component per entry (`send_msg`): the leader's entry `prev + i + 1` behind its predecessor, the leader's term and rank, the commit read in the same call (F3); without entries, prev and its term with commit `min(commit, prev)` (V1) (`heartbeat_tick`). The shell builds the wire message from `AppendSend`'s header and its payload `cmds_`, `terms_`, `entry_term_`; `payload_ok` (proved of every send) says the payload is the log from `prev + 1` through `sent_end_index_`, and `payload_msg` reads the component from the payload, so `sends_recorded` binds what is actually handed over, not a re-reading of the log (2026-10-16) | the same, per component (`comp_msg`, `empty_msg`) from the RPC's fields and the payload's entries (`raft_on_append_entries`) | `AppendSend`'s term, site, prev, prev term and commit, and the entries' terms and commands (`InboundBatch::spec_entries` is the leader's entries; a command's value view survives the codec and clones) |
 | append reply | the follower's answer per component: success with match `prev + i + 1`, or a refusal at its term with match 0 (`ae_log`); only the last component's answer goes on the wire | `reply_msg(follower, status, term, last)`: match = `last` on success, 0 on refusal (`heartbeat_on_reply`) | `ok`, the term, and on success `accepted_through = prev + count`; the follower is the slot's |
 
 **The sender's column is proved** (`reply_send`, `core/src/coupling.rs`;
@@ -183,7 +185,12 @@ term at least 0; V2.
 
 ## 7. Trusted code
 
-Inside the core, one function: `blocks_for` (`u64::div_ceil`, which vstd
-does not specify; `src/ports/mako/trusted.txt`). The value view of a
-command, `value_view`, is uninterpreted: the proof needs only that every
-server reads a command the same way (the codec's fidelity, §2).
+Inside the core, one function and one axiom (`src/ports/mako/trusted.txt`):
+`blocks_for` (`u64::div_ceil`, which vstd does not specify), and
+`axiom_value_view_clone`: a command's value view survives a clone. The value
+view of a command, `value_view`, is uninterpreted: the proof needs only that
+every server reads a command the same way (the codec's fidelity, §2); the
+axiom is the same assumption for the clone the tick puts in `AppendSend`
+(`C: Clone` is the host's type, so nothing about its `clone` is provable),
+stated once and named, where before 2026-10-16 it was implicit in the wire
+column of §2.

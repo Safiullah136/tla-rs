@@ -32,11 +32,12 @@ pub open spec fn delivers_record(pkt: spec::Packet, record: Record) -> bool {
 /// Trusted (KG2): a `HandlerEvent::PutRecord { record, .. }` from `source` is a PUT_VALUE packet from
 /// `source` to this node, on a stream `source` opened, whose record decodes to `record` (`record_from_proto`
 /// at the handler's reading).
-pub proof fn axiom_inbound_put(source: PeerId, me: spec::PeerId, record: Record) -> (pkt: spec::Packet)
+pub proof fn axiom_inbound_put(source: PeerId, me: spec::PeerId, record: Record, request_id: crate::ports::kad::handler::RequestId) -> (pkt: spec::Packet)
     ensures
         pkt.dst == me,
         pkt.src == peer_rank(source),
         pkt.rpc.requester == pkt.src,
+        pkt.rpc == stream_rpc(request_id), // [outputs] the stream the handler's request id names
         delivers_record(pkt, record),
 {
     admit();
@@ -58,25 +59,28 @@ pub proof fn axiom_inbound_add_provider(source: PeerId, me: spec::PeerId, key: c
 
 /// [K3-5] Trusted (KG2): a `HandlerEvent::FindNodeReq { key, .. }` from `source` is a FIND_NODE packet from `source` to
 /// this node, on a stream `source` opened, for the key with bytes `key`.
-pub proof fn axiom_inbound_find_node(source: PeerId, me: spec::PeerId, key: Seq<u8>) -> (pkt: spec::Packet)
+pub proof fn axiom_inbound_find_node(source: PeerId, me: spec::PeerId, key: Seq<u8>, request_id: crate::ports::kad::handler::RequestId) -> (pkt: spec::Packet)
     ensures
         pkt.dst == me, pkt.src == peer_rank(source), pkt.rpc.requester == pkt.src,
+        pkt.rpc == stream_rpc(request_id), // [outputs]
         pkt.body == (spec::Body::FindNode { key: crate::ports::kad::view::key_of(key) }),
 { admit(); arbitrary() }
 
 /// [K3-5] Trusted (KG2): a `HandlerEvent::GetRecord { key, .. }` from `source` is a GET_VALUE packet from `source` to this
 /// node, on a stream `source` opened, for `key`.
-pub proof fn axiom_inbound_get_value(source: PeerId, me: spec::PeerId, key: crate::ports::kad::record::Key) -> (pkt: spec::Packet)
+pub proof fn axiom_inbound_get_value(source: PeerId, me: spec::PeerId, key: crate::ports::kad::record::Key, request_id: crate::ports::kad::handler::RequestId) -> (pkt: spec::Packet)
     ensures
         pkt.dst == me, pkt.src == peer_rank(source), pkt.rpc.requester == pkt.src,
+        pkt.rpc == stream_rpc(request_id), // [outputs]
         pkt.body == (spec::Body::GetValue { key: key_view(key) }),
 { admit(); arbitrary() }
 
 /// [K3-5] Trusted (KG2): a `HandlerEvent::GetProvidersReq { key, .. }` from `source` is a GET_PROVIDERS packet from
 /// `source` to this node, on a stream `source` opened, for `key`.
-pub proof fn axiom_inbound_get_providers(source: PeerId, me: spec::PeerId, key: crate::ports::kad::record::Key) -> (pkt: spec::Packet)
+pub proof fn axiom_inbound_get_providers(source: PeerId, me: spec::PeerId, key: crate::ports::kad::record::Key, request_id: crate::ports::kad::handler::RequestId) -> (pkt: spec::Packet)
     ensures
         pkt.dst == me, pkt.src == peer_rank(source), pkt.rpc.requester == pkt.src,
+        pkt.rpc == stream_rpc(request_id), // [outputs]
         pkt.body == (spec::Body::GetProviders { key: key_view(key) }),
 { admit(); arbitrary() }
 
@@ -259,8 +263,26 @@ pub open spec fn announced_addrs(ev: crate::ports::kad::handler::HandlerIn) -> S
 // replies with it. What stays with KG20 is the handler: it encodes the message it was given.
 // ===========================================================================
 
+/// [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's
+/// `RpcId`. The inbound axioms deliver a request's packet on it, and a reply queued with that `request_id`
+/// travels on it (`rpc_ok`), so the reply the shell sends is the reply the log records, not just one like it.
+pub uninterp spec fn stream_rpc(request_id: crate::ports::kad::handler::RequestId) -> spec::RpcId;
+
+/// A reply's packet is on the stream its `request_id` names; a request's stream is the handler's (KG2: it
+/// tags the stream with the query, which `axiom_response` reads back).
+pub open spec fn rpc_ok(ev: crate::ports::kad::handler::HandlerIn, pkt: spec::Packet) -> bool {
+    match ev {
+        crate::ports::kad::handler::HandlerIn::FindNodeRes { request_id, .. }
+        | crate::ports::kad::handler::HandlerIn::GetProvidersRes { request_id, .. }
+        | crate::ports::kad::handler::HandlerIn::PutRecordRes { request_id, .. }
+        | crate::ports::kad::handler::HandlerIn::GetRecordRes { request_id, .. } => pkt.rpc == stream_rpc(request_id),
+        _ => true,
+    }
+}
+
 /// What a reply the behaviour hands the handler says on the wire, as the spec's body: the closer peers by rank,
-/// the providers as a set, a served record's key and value (its lifetime is the handler's encoding, KG20).
+/// the providers as a set, a served record's key, value and publisher, and a lifetime that is the record's
+/// deadline encoded at some reading (`proto_ttl`; the reading is the handler's, KG20).
 pub open spec fn reply_body_ok(ev: crate::ports::kad::handler::HandlerIn, body: spec::Body) -> bool {
     match ev {
         crate::ports::kad::handler::HandlerIn::FindNodeRes { closer_peers, .. } =>
@@ -276,7 +298,9 @@ pub open spec fn reply_body_ok(ev: crate::ports::kad::handler::HandlerIn, body: 
             && closer == closer_peers@.map_values(|p: crate::ports::kad::protocol::KadPeer| peer_rank(p.node_id))
             && (match (record, w) {
                 (None, None) => true,
-                (Some(r), Some(wr)) => wr.key == key_view(r.key) && wr.value == value_of(r.value@),
+                (Some(r), Some(wr)) => wr.key == key_view(r.key) && wr.value == value_of(r.value@)
+                    && wr.publisher == (match r.publisher { Some(p) => peer_rank(p), None => anon_rank() })
+                    && (exists|t: nat| wr.ttl == #[trigger] proto_ttl(r.expires, t)),
                 _ => false,
             }),
         _ => false,
@@ -311,7 +335,7 @@ pub open spec fn sent_ok(id: spec::PeerId, log: Seq<crate::protocol::Kademlia::g
 pub open spec fn send_at(log: Seq<crate::protocol::Kademlia::ghost_log::Entry>, k: int, id: spec::PeerId, peer: PeerId,
                          ev: crate::ports::kad::handler::HandlerIn) -> bool {
     log[k] matches crate::protocol::Kademlia::ghost_log::Entry::Send(d, pkt)
-        && pkt.src == id && pkt.dst == peer_rank(peer) && says(ev, pkt.body)
+        && pkt.src == id && pkt.dst == peer_rank(peer) && says(ev, pkt.body) && rpc_ok(ev, pkt)
 }
 
 /// The record stays as the log grows.
@@ -333,7 +357,7 @@ pub proof fn lemma_sent_ok_of_recorded(id: spec::PeerId, log: Seq<crate::protoco
                                        peer: PeerId, ev: crate::ports::kad::handler::HandlerIn)
     requires
         crate::protocol::Kademlia::ghost_log::recorded(log, p),
-        p.src == id, p.dst == peer_rank(peer), says(ev, p.body),
+        p.src == id, p.dst == peer_rank(peer), says(ev, p.body), rpc_ok(ev, p),
     ensures sent_ok(id, log, peer, ev),
 {
     let k = choose|k: int| 0 <= k < log.len()

@@ -281,6 +281,19 @@ term with match `prev + count`) carry it; the four arms of `step` call them.
 of the shell is the wire column: it sends the reply's content, unchanged, to
 the peer it names.
 
+*Second pass (2026-10-16), after an outside check.* The tick's messages had
+been rebuilt from the leader's log by the header's fields; a mutant that
+cleared `cmds_`/`terms_` before the send still verified. Now `payload_ok`
+states that an `AppendSend`'s payload (`cmds_`, `terms_`, `entry_term_`) is
+the log from `prev + 1` through `sent_end_index_`, `heartbeat_select_payload`
+proves it where the payload is built (loop invariants over the batch), and
+`payload_msg` reads each component from the payload, with `lemma_payload_msg`
+tying it to the segment's `send_msg`. One assumption had to be named:
+`axiom_value_view_clone` (a command's value view survives the clone the tick
+takes; `C: Clone` is the host's), the second entry of `trusted.txt`. `394
+verified, 0 errors`; `negative.py` gained the mutant `OUT-payload`, rejected
+at `payload_ok`.
+
 Against the contract framework (`../theory/contract-framework.md` §8),
 Mako's row now reads like raft-rs's: `Couple` is `ginv`'s
 `replay == state_view` with the view read from the replay where the code

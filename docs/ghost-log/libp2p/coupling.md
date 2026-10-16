@@ -93,8 +93,12 @@ dial completes; the parked request's later handoff (`preload_new_handler`) is ou
 a stream reset or a mode change does not) is a `Send` the log records, from this node to the peer's rank, with a
 body the event says (`transport::says`: a request's `request_body` at some encoding reading and provenance, a
 reply's `reply_body_ok`). The rule is a conjunct of `inv` (`transport::queue_ok_seq`), kept by every entry point,
-and `poll_k3` ensures it of the event it hands the swarm (`transport::sent_ok`). What the handler is trusted for
-is then only that it encodes the message it was given (KG20).
+and `poll_k3` ensures it of the event it hands the swarm (`transport::sent_ok`). A reply is also bound to its
+stream: `rpc_ok` asks the recorded packet's `rpc` to be `stream_rpc(request_id)`, the stream the inbound
+axioms delivered the request on (KG2 (ii), as a trusted view), and a served record's publisher and the shape
+of its lifetime (`proto_ttl` of the record's deadline at some reading) are part of `reply_body_ok`. What the
+handler is trusted for is then: it encodes the message it was given, a reply travels on the stream its
+`request_id` names, and a request's stream is tagged with its query (KG2, read back by `axiom_response`).
 
 ### 3.2 Inbound requests and their replies
 

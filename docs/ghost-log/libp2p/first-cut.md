@@ -255,6 +255,15 @@ The exec code is unchanged. Module verification: `ports::kad::behaviour`, `ports
 job over the whole crate after the commit. Not bound yet: `GenerateEvent` (the events for the application)
 against the spec's `outputs`; the `pending_rpcs` drain stays with KG20.
 
+*Second pass (the same day), after an outside check.* `sent_ok` had matched a reply by sender, receiver and
+part of the body: a reply with another `request_id`, or a served record with its deadline dropped, passed.
+Now `rpc_ok` binds a reply's recorded packet to `stream_rpc(request_id)`, a trusted view of the stream the
+inbound axioms delivered the request on (each gained a `request_id` argument and the ensures
+`pkt.rpc == stream_rpc(request_id)`), and `reply_body_ok` covers a served record's publisher and lifetime
+shape (`exists t. ttl == proto_ttl(expires, t)`). The request side keeps its stream identity in KG2 (the
+handler tags the stream with the query; `axiom_response` reads it back). 257 verified, 0 errors, no chosen
+triggers.
+
 ## Conditional distributed composition
 
 `composition_lookup.rs` proves exact global nearest results for a normally completed actual lookup
