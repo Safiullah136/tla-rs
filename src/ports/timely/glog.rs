@@ -21,7 +21,9 @@ use crate::protocol::Timely::propagate::PConfig;
 use crate::protocol::Timely::graph::Dataflow;
 use crate::protocol::Timely::exchange_ext::Ext;
 use crate::ports::timely::progress::timestamp::Timestamp;
-use crate::ports::timely::refine::{LView, LAction, local_step, local_run};
+use crate::ports::timely::refine::{LView, LAction, local_step, local_run, RecvRec, batch_msg, recv_views, recv_actions};
+use crate::protocol::ghost_log_core::lemma_empty_log_refines_from;
+use crate::protocol::ghost_log_local::lemma_routed_empty;
 
 verus! {
 
@@ -206,6 +208,104 @@ pub proof fn lemma_local_run_of_log<T: Timestamp>(c: LConsts<T>, v0: LView<T>, l
     // the tail past the last boundary is marks only, which the replay ignores
     lemma_replay_over_marks_from::<TimelyP<T>>(v0, log, bs.last(), log.len() as int);
     assert(log.take(log.len() as int) =~= log);
+}
+
+// -------------------------------------------------------------------------------------------
+// The empty log, closedness without certification, and a batch of receives
+// -------------------------------------------------------------------------------------------
+
+/// The empty log is certified and closed, and replays to its start.
+pub proof fn lemma_empty_log<T: Timestamp>(c: LConsts<T>, v0: LView<T>)
+    ensures log_inv(c, v0, Seq::<Entry<T>>::empty()), fully_closed(Seq::<Entry<T>>::empty()),
+        replay(v0, Seq::<Entry<T>>::empty()) == v0,
+{
+    lemma_empty_log_refines_from::<TimelyP<T>>(v0, c);
+    lemma_routed_empty::<TimelyP<T>>();
+}
+
+/// A segment closes the log and keeps it (no certification needed: the shape alone).
+pub proof fn lemma_action_seg_closed<T: Timestamp>(log: Seq<Entry<T>>, me: int, a: LAction<T>, v1: LView<T>)
+    ensures
+        fully_closed(action_seg(log, me, a, v1)),
+        log.is_prefix_of(action_seg(log, me, a, v1)),
+        action_seg(log, me, a, v1).len() > log.len(),
+{
+    let seg = action_seg(log, me, a, v1);
+    assert(is_close(seg.last()));
+    assert(log =~= seg.subrange(0, log.len() as int));
+}
+
+/// The segments of a batch of received messages, in order: each a `RecvUpd` of the message's
+/// multiset, closing at the view `recv_views` gives it.
+pub open spec fn recv_segs<T: Timestamp>(log: Seq<Entry<T>>, me: int, g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, v0: LView<T>,
+                                         shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>) -> Seq<Entry<T>>
+    decreases recs.len(),
+{
+    if recs.len() == 0 {
+        log
+    } else {
+        let r = recs.last();
+        action_seg(recv_segs(log, me, g, e, v0, shape, recs.drop_last()), me,
+            LAction::RecvUpd { from: r.from, seq: r.seq, msg: batch_msg(shape, r.msg) }, recv_views(g, e, v0, shape, recs).last())
+    }
+}
+
+/// The batch's segments close the log and keep it.
+pub proof fn lemma_recv_segs_closed<T: Timestamp>(log: Seq<Entry<T>>, me: int, g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, v0: LView<T>,
+                                                  shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>)
+    requires fully_closed(log),
+    ensures
+        fully_closed(recv_segs(log, me, g, e, v0, shape, recs)),
+        log.is_prefix_of(recv_segs(log, me, g, e, v0, shape, recs)),
+    decreases recs.len(),
+{
+    if recs.len() > 0 {
+        lemma_recv_segs_closed(log, me, g, e, v0, shape, recs.drop_last());
+        let rest = recv_segs(log, me, g, e, v0, shape, recs.drop_last());
+        let r = recs.last();
+        lemma_action_seg_closed(rest, me, LAction::RecvUpd { from: r.from, seq: r.seq, msg: batch_msg(shape, r.msg) }, recv_views(g, e, v0, shape, recs).last());
+        let whole = recv_segs(log, me, g, e, v0, shape, recs);
+        assert(log =~= whole.subrange(0, log.len() as int));
+    } else {
+        assert(log =~= log.subrange(0, log.len() as int));
+    }
+}
+
+/// A batch of receives whose views run along its actions (`lemma_recv_run`) closes as one segment
+/// each: the log stays certified and closed and replays to the last view.
+pub proof fn lemma_recv_segs<T: Timestamp>(c: LConsts<T>, vinit: LView<T>, log: Seq<Entry<T>>, me: int, v0: LView<T>,
+                                           shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>)
+    requires
+        log_inv(c, vinit, log), fully_closed(log), replay(vinit, log) == v0,
+        local_run(c.g, c.e, recv_views(c.g, c.e, v0, shape, recs), recv_actions(shape, recs)),
+    ensures
+        log_inv(c, vinit, recv_segs(log, me, c.g, c.e, v0, shape, recs)),
+        fully_closed(recv_segs(log, me, c.g, c.e, v0, shape, recs)),
+        replay(vinit, recv_segs(log, me, c.g, c.e, v0, shape, recs)) == recv_views(c.g, c.e, v0, shape, recs).last(),
+    decreases recs.len(),
+{
+    let vs = recv_views(c.g, c.e, v0, shape, recs);
+    let acts = recv_actions(shape, recs);
+    if recs.len() == 0 {
+    } else {
+        let recs0 = recs.drop_last();
+        let vs0 = recv_views(c.g, c.e, v0, shape, recs0);
+        let acts0 = recv_actions(shape, recs0);
+        assert(vs0 =~= vs.drop_last());
+        assert(acts0 =~= acts.drop_last());
+        assert forall|i: int| 0 <= i < acts0.len() implies local_step(c.g, c.e, vs0[i], #[trigger] acts0[i], vs0[i + 1]) by {
+            assert(acts0[i] == acts[i] && vs0[i] == vs[i] && vs0[i + 1] == vs[i + 1]);
+        }
+        lemma_recv_segs(c, vinit, log, me, v0, shape, recs0);
+        let rest = recv_segs(log, me, c.g, c.e, v0, shape, recs0);
+        let r = recs.last();
+        let a = LAction::RecvUpd { from: r.from, seq: r.seq, msg: batch_msg(shape, r.msg) };
+        let n = acts.len() - 1;
+        assert(acts[n] == a);
+        assert(local_step(c.g, c.e, vs[n], acts[n], vs[n + 1]));
+        assert(vs[n] == vs0.last());
+        lemma_action_seg(c, vinit, rest, me, a, vs.last());
+    }
 }
 
 } // verus!

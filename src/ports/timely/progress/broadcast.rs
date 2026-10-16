@@ -184,6 +184,9 @@ pub struct Progcaster<T:Timestamp> {
 impl<T:Timestamp+Send> Progcaster<T> {
     /// [D2] The dataflow shape the channel carries (the subgraph's well-formedness ties it to
     /// its tracker's).
+    /// [R2] The worker's rank (the `source` field): where its broadcasts are recorded as sent from.
+    pub closed spec fn spec_source(&self) -> int { self.source as int }
+
     pub closed spec fn shape(&self) -> Seq<(int, int)> {
         self.channel.shape()
     }
