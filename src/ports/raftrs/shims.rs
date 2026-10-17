@@ -144,6 +144,16 @@ pub fn set_to_vec<S: core::hash::BuildHasher>(s: &std::collections::HashSet<u64,
     out
 }
 
+/// `v.drain(..n)` (T3: `Vec::drain` has no vstd spec; A16). Trusted one-liner: the first `n`
+/// elements are dropped, the rest keep their order.
+#[verifier::external_body]
+pub fn vec_drain_front<T>(v: &mut Vec<T>, n: usize)
+    requires n <= old(v).len(),
+    ensures v@ == old(v)@.skip(n as int),
+{
+    v.drain(..n);
+}
+
 /// `core::mem::take(v)` for a Vec (T3: `mem::take` is outside the subset). Trusted one-liner.
 #[verifier::external_body]
 pub fn take_vec<T>(v: &mut Vec<T>) -> (out: Vec<T>)

@@ -474,11 +474,11 @@ impl MemStorageCore {
     /// # Panics
     ///
     /// Panics if the snapshot index is less than the storage's first index.
-    /// [A10] Trusted body; the contract: the store is reset to the snapshot (its
-    /// position with its term; the stored window is empty after it), the hard state's
-    /// commit is the snapshot's index and its term at least the snapshot's. A snapshot
-    /// below the stored window is refused (`SnapshotOutOfDate`) and changes nothing.
-    #[verifier::external_body]
+    /// [A10] The contract: the store is reset to the snapshot (its position with its
+    /// term; the stored window is empty after it), the hard state's commit is the
+    /// snapshot's index and its term at least the snapshot's. A snapshot below the
+    /// stored window is refused (`SnapshotOutOfDate`) and changes nothing.
+    /// [A16] Body verified (it was trusted until 2026-10-17).
     pub fn apply_snapshot(&mut self, mut snapshot: Snapshot) -> (r: Result<()>)
         requires old(self).wf(),
             snapshot.spec_metadata().index < u64::MAX,
@@ -517,11 +517,12 @@ impl MemStorageCore {
         Ok(())
     }
 
-    /// [A10] Trusted body; the contract is `Storage::snapshot`'s for a request at 0:
-    /// the snapshot at the hard state's commit, its term from the window or the
-    /// snapshot metadata, the stored conf state. [A14 H3] The ghost prefix is left
-    /// empty: `RaftLog::snapshot` sets it. The two aborts are the requires.
-    #[verifier::external_body]
+    /// [A10] The contract is `Storage::snapshot`'s for a request at 0: the snapshot at
+    /// the hard state's commit, its term from the window or the snapshot metadata, the
+    /// stored conf state. [A14 H3] The ghost prefix is left empty: `RaftLog::snapshot`
+    /// sets it. The two aborts are the requires. [A16] Body verified (trusted until
+    /// 2026-10-17): the metadata is built and set (T5: `mut_metadata()` returns a `&mut`),
+    /// the `Ordering` match is an if-chain (T3: `u64::cmp` has no vstd spec).
     fn snapshot(&self) -> (s: Snapshot)
         requires self.wf(), self.spec_snapshot_index() <= self.spec_hard_state().commit <= self.spec_last_index(),
             self.spec_hard_state().commit == self.spec_snapshot_index() || self.spec_first_index() <= self.spec_hard_state().commit, // [A13] see the trait's `snapshot`
@@ -537,23 +538,23 @@ impl MemStorageCore {
         // We assume all entries whose indexes are less than `hard_state.commit`
         // have been applied, so use the latest commit index to construct the snapshot.
         // TODO: This is not true for async ready.
-        let meta = snapshot.mut_metadata();
+        let mut meta = SnapshotMetadata::default(); // [port, T5 A16] was `snapshot.mut_metadata()`; set below
         meta.index = self.raft_state.hard_state.commit;
-        meta.term = match meta.index.cmp(&self.snapshot_metadata.index) {
-            cmp::Ordering::Equal => self.snapshot_metadata.term,
-            cmp::Ordering::Greater => {
-                let offset = self.entries[0].index;
-                self.entries[(meta.index - offset) as usize].term
-            }
-            cmp::Ordering::Less => {
-                panic!(
-                    "commit {} < snapshot_metadata.index {}",
-                    meta.index, self.snapshot_metadata.index
-                );
-            }
+        // [port, T3 A16] `match meta.index.cmp(&self.snapshot_metadata.index)` as an if-chain
+        meta.term = if meta.index == self.snapshot_metadata.index {
+            self.snapshot_metadata.term
+        } else if meta.index > self.snapshot_metadata.index {
+            let offset = self.entries[0].index;
+            self.entries[(meta.index - offset) as usize].term
+        } else {
+            panic!(
+                "commit {} < snapshot_metadata.index {}",
+                meta.index, self.snapshot_metadata.index
+            );
         };
 
         meta.set_conf_state(self.raft_state.conf_state.clone());
+        snapshot.set_metadata(meta);
         snapshot
     }
 
@@ -564,12 +565,12 @@ impl MemStorageCore {
     /// # Panics
     ///
     /// Panics if `compact_index` is higher than `Storage::last_index(&self) + 1`.
-    /// [A10] Trusted body; the contract: the stored window now starts at
-    /// `compact_index` (or where it was, when that is later); the log's end, the
-    /// entries still stored and the snapshot's position and term stay. The host
-    /// compacts inside the log (at most up to its last entry: raft-rs's `MemStorage`
-    /// would otherwise forget its end).
-    #[verifier::external_body]
+    /// [A10] The contract: the stored window now starts at `compact_index` (or where
+    /// it was, when that is later); the log's end, the entries still stored and the
+    /// snapshot's position and term stay. The host compacts inside the log (at most up
+    /// to its last entry: raft-rs's `MemStorage` would otherwise forget its end).
+    /// [A16] Body verified (trusted until 2026-10-17); `drain(..offset)` through the
+    /// `vec_drain_front` shim (T3).
     pub fn compact(&mut self, compact_index: u64) -> (r: Result<()>)
         requires old(self).wf(), compact_index <= old(self).spec_last_index(),
         ensures
@@ -601,7 +602,7 @@ impl MemStorageCore {
 
         if let Some(entry) = self.entries.first() {
             let offset = compact_index - entry.index;
-            self.entries.drain(..offset as usize);
+            crate::ports::raftrs::shims::vec_drain_front(&mut self.entries, offset as usize); // [port, T3 A16] `drain(..offset)`
         }
         Ok(())
     }

@@ -581,7 +581,7 @@ impl Snapshot {
     }
     #[verifier::external_body] // Option::take + unwrap_or_default
     pub fn take_metadata(&mut self) -> (out: SnapshotMetadata)
-        ensures old(self).metadata.is_some() ==> out == old(self).metadata.unwrap(), self.metadata.is_none(), *self == (Snapshot { metadata: None, ..*old(self) }),
+        ensures out == old(self).spec_metadata(), self.metadata.is_none(), // [A16] `unwrap_or_default` is `spec_metadata` *self == (Snapshot { metadata: None, ..*old(self) }),
     { self.metadata.take().unwrap_or_default() }
     /// raft-proto: a snapshot is empty iff its metadata index is 0.
     pub fn is_empty(&self) -> bool { self.get_metadata().index == 0 }

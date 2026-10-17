@@ -1465,7 +1465,7 @@ of the baseline; the toy verifies on the core with its negative controls; `coupl
 **Effort.** About a week: 2–3 days for the core merge, 1–2 days for the toy, a day for the bookkeeping
 lemmas and the docs.
 
-### A16: the audit surface (planned 2026-10-17; steps 1 and 2 done the same day)
+### A16: the audit surface (planned 2026-10-17; steps 1, 2 and 6 done the same day)
 
 **Goal.** What a human must read to trust the raft-rs theorem is one directory and one generated index,
 and it is about 400 lines of raft-rs's own definitions plus the Raft spec; everything else is machine-checked.
@@ -1523,7 +1523,7 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
    lines, spec functions and the one axiom only). Moved by a script from the VIR extents: every spec
    function of the surface that lived in `coupling.rs`, `alpha.rs`, `rankidx.rs` or `outputs.rs`, plus
    `alpha.rs`'s remaining vocabulary (`gated_*`, `entry_view`, `ents_view`) and `outputs.rs`'s remaining
-   definitions. `coupling.rs` (4,670 → 4,055 lines), `alpha.rs` and `outputs.rs` keep the proofs and
+   definitions. `coupling.rs` (4,670 → 4,047 lines), `alpha.rs` and `outputs.rs` keep the proofs and
    re-export the names, so every existing path resolves; `rankidx.rs` is gone (its three functions are
    in `views.rs`; `certs.rs` imports from there). The proof-side invariant variants (`inv_core`,
    `inv_mid_no_outs`, `inv_but_wire`, the frames, `snapshot_applied`) stay in `coupling.rs`: they are
@@ -1560,6 +1560,20 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
    ensures then stop being trust and become theorems); keep a `trusted.txt` manifest as Mako's
    `verify.sh` does, checked by the lint job: every `external_body` / `assume` of the port is listed with
    its reason, and the list only shrinks. Expected: 219 → ≈100 lines, all of them shims or host axioms.
+
+   *Done 2026-10-17 (first pass).* `src/ports/raftrs/surface/trusted.txt` lists every `external_body`,
+   `assume_specification`, `uninterp` and `admit` of the port (77 items on 69 lines) with its reason;
+   `scripts/trusted_manifest_lint.py` runs in the lint job and fails on an unlisted trusted item or a
+   stale line. Verified: `storage::apply_snapshot`, `compact` (through a `vec_drain_front` one-liner),
+   `snapshot` (the metadata built and set; `port-audit.md` §6.22) and `Config::validate` (its messages
+   from a by-code helper, as `cc_error`; it now states the `election_tick <= usize::MAX / 2` bound its
+   doubling needs, which `Raft::new` already required). `try_batching`, `request_snapshot` and
+   `send_request_snapshot` stay trusted as paths outside the gate (`send_pre` requires `!batch_append`),
+   named as such in the manifest. Trusted lines in the index: 219 → 169 (70 → 68 items); the case's own
+   940 → 890. What remains is the protobuf codegen replacement (`eraftpb.rs`, 36 items, 81 lines: field
+   accessors whose bodies are `mem::take` / `Option::take`), the shims (14 items, 36 lines), the two
+   logger constructors, the `&mut`-returning accessors and the outside-gate paths. The ≈100 target needs
+   the accessors modelled otherwise (step 3's schema could emit them), not more proofs.
 
 7. **The spec's accessors apart** (half a day). The generated `arrow_*` accessors are listed separately in
    the index so that the spec's hand-written 2.4k is the figure quoted; the model-checkable twin

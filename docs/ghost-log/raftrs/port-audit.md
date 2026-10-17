@@ -1178,6 +1178,20 @@ The port's proof is reorganized without touching diff-1 (`roadmap.md` §3 A14). 
 Also in this round: the `HashSet::with_capacity_and_hasher` shim is gone (vstd 0.2026.10.08 specifies it), so the
 port verifies on 0.2026.10.08 and later only.
 
+### 6.22 A16: the audit surface (2026-10-17)
+
+The definitions a reviewer reads moved into `src/ports/raftrs/surface/` (`roadmap.md` §3 A16, step 2; no
+diff-1 change, every path re-exported), and three trusted bodies became verified (step 6). The ledger:
+
+| Step | What changed in the port |
+|---|---|
+| 2 | `surface/{views,scope,couple,bindings}.rs` hold the spec functions of the audit surface, moved verbatim from `coupling.rs`, `alpha.rs`, `rankidx.rs` (deleted) and `outputs.rs`; those files keep their proofs and `pub use` the names. Pure move: the index (`audit-surface.md`) is unchanged in every category |
+| 6, T3 | `storage::compact`: `self.entries.drain(..offset)` through the trusted one-liner `shims::vec_drain_front` (`Vec::drain` has no vstd spec; contract `v@ == old(v)@.skip(n)`); the body is verified (was `external_body`) |
+| 6, T5 | `storage::snapshot`: `let meta = snapshot.mut_metadata(); meta.index = ..` builds the metadata and `set_metadata`s it (a returned `&mut` is not modelled); `match meta.index.cmp(..)` as an if-chain (T3: `u64::cmp` has no vstd spec); the body is verified |
+| 6 | `storage::apply_snapshot`: verified unchanged. `Snapshot::take_metadata`'s contract sharpened to the truth, `out == old(self).spec_metadata()` (`unwrap_or_default` *is* `spec_metadata`; before it said nothing when the field was absent) |
+| 6, T3 | `Config::validate`: the eight `ConfigInvalid` messages (`format!`, `to_owned`, outside the subset) come from the trusted `config_error(code, a, b)`, texts unchanged by code, as `Changer::cc_error` ([A13]); the body is verified. It now requires `election_tick <= usize::MAX / 2`, which `max_election_tick`'s doubling needs and `Raft::new` already requires (A11-2): raft-rs's `validate` itself would overflow there |
+| 6 | `surface/trusted.txt`: every `external_body`, `assume_specification`, `uninterp` and `admit` of the port, one line each with its reason; `scripts/trusted_manifest_lint.py` (lint job) fails on an unlisted trusted item and on a stale line. `try_batching`, `request_snapshot`, `send_request_snapshot` stay trusted as paths outside the gate (`send_pre` requires `!batch_append`; the request_snapshot path is set aside): their contracts carry no obligation inside it |
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be

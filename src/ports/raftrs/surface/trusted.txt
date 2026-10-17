@@ -1,0 +1,85 @@
+# The trusted surface of the raft-rs port (A16): what the verifier takes on faith, one line each, with why.
+# `<file>:<name>[*count]  <kind>  <reason>`, the file relative to src/ports/raftrs. Checked by
+# scripts/trusted_manifest_lint.py (the lint job): an unlisted trusted item fails, and so does a listed one
+# that is no longer trusted. The list only shrinks; a line is added only with its reason, in the commit that
+# adds the item. Kinds: external_body (a body the verifier does not see; its contract is the trust),
+# assume_spec (a std function vstd does not specify), uninterp (an uninterpreted spec function: the subject of
+# an axiom), admit (a proof taken as an axiom). The index of the whole surface:
+# docs/ghost-log/raftrs/audit-surface.md.
+
+# -- codec and generated protobuf accessors (eraftpb.rs replaces raft-proto's codegen: T2) --------------------
+eraftpb.rs:compute_size*5            external_body  exact protobuf3 wire size (five message types); trusted arithmetic, see the module doc
+eraftpb.rs:conf_state_eq             external_body  raft-proto's `eq_without_order`: two conf states equal as sets; body trusted, contract = mutual containment
+eraftpb.rs:empty_bytes               external_body  the shared empty payload (`bytes::Bytes::new`), a static allocation
+eraftpb.rs:get_conf_state            external_body  absent field reads as the proto default: a reference into a static default value
+eraftpb.rs:get_metadata              external_body  absent field reads as the proto default: a reference into a static default value
+eraftpb.rs:get_snapshot              external_body  absent field reads as the proto default: a reference into a static default value
+eraftpb.rs:mut_changes               external_body  returned `&mut` into a field, modelled like vstd's `vec_index_mut`
+eraftpb.rs:mut_entries               external_body  returned `&mut` into a field, modelled like vstd's `vec_index_mut`
+eraftpb.rs:mut_learners              external_body  returned `&mut` into a field, modelled like vstd's `vec_index_mut`
+eraftpb.rs:mut_learners_next         external_body  returned `&mut` into a field, modelled like vstd's `vec_index_mut`
+eraftpb.rs:mut_voters                external_body  returned `&mut` into a field, modelled like vstd's `vec_index_mut`
+eraftpb.rs:mut_voters_outgoing       external_body  returned `&mut` into a field, modelled like vstd's `vec_index_mut`
+eraftpb.rs:mut_conf_state            external_body  `Option::get_or_insert_with` + returned `&mut`, not modelled: reached on gated paths only
+eraftpb.rs:mut_metadata              external_body  `Option::get_or_insert_with` + returned `&mut`, not modelled: reached on gated paths only
+eraftpb.rs:mut_snapshot              external_body  `Option::get_or_insert_with` + returned `&mut`, not modelled: reached on gated paths only
+eraftpb.rs:parse_conf_change_v1      external_body  the codec (`merge_from_bytes`, a fixed layout): its reading of the bytes is by definition `spec_cc_v1` (surface/views.rs)
+eraftpb.rs:parse_conf_change_v2      external_body  the codec (`merge_from_bytes`): its reading of the bytes is by definition `spec_cc_v2` (surface/views.rs)
+eraftpb.rs:take_changes              external_body  `core::mem::take`, outside the Verus subset; contract: the field out, an empty one left
+eraftpb.rs:take_context*4            external_body  `core::mem::take`, outside the Verus subset (four message types)
+eraftpb.rs:take_data*2               external_body  `core::mem::take`, outside the Verus subset (two message types)
+eraftpb.rs:take_entries              external_body  `core::mem::take`, outside the Verus subset
+eraftpb.rs:take_learners             external_body  `core::mem::take`, outside the Verus subset
+eraftpb.rs:take_learners_next        external_body  `core::mem::take`, outside the Verus subset
+eraftpb.rs:take_voters               external_body  `core::mem::take`, outside the Verus subset
+eraftpb.rs:take_voters_outgoing      external_body  `core::mem::take`, outside the Verus subset
+eraftpb.rs:take_conf_state           external_body  `Option::take` + `unwrap_or_default`, outside the subset; contract: the field out, `None` left
+eraftpb.rs:take_metadata             external_body  `Option::take` + `unwrap_or_default`, outside the subset; contract: the field out, `None` left
+eraftpb.rs:take_snapshot             external_body  `Option::take` + `unwrap_or_default`, outside the subset; contract: the field out, `None` left
+
+# -- the codec's abstract reading and the payload view (surface/views.rs) --------------------------------------
+surface/views.rs:value_view          uninterp       the spec's command value of a payload: one fixed reading of the bytes, used on both ends; never interpreted
+surface/views.rs:spec_cc_v1          uninterp       what the codec reads a ConfChange payload as (`None` when undecodable); `parse_conf_change_v1` returns it
+surface/views.rs:spec_cc_v2          uninterp       what the codec reads a ConfChangeV2 payload as; `parse_conf_change_v2` returns it
+surface/views.rs:axiom_spec_cc_v2_empty  external_body  protobuf: an empty payload decodes to the default message (no field set), so the Auto transition with no change ([A9-2])
+
+# -- std containers and primitives vstd does not specify (shims.rs: T3, T6, T7) ---------------------------------
+shims.rs:abort                       external_body  the panic escape hatch (`fatal!`/`assert!`/`unreachable!` inside `verus!`): diverges, never returns
+shims.rs:abort_alloc                 external_body  the one deliberately trusted abort left: raft-rs's `debug_assert`s about `Vec` capacity ([0b-0])
+shims.rs:bytes_eq                    external_body  byte-slice `==` (no vstd spec); trusted one-liner, contract: equality of the sequences
+shims.rs:clone_id_set                external_body  `HashSet<u64>::clone` (no vstd spec); trusted one-liner, contract: same set
+shims.rs:keys_of                     external_body  snapshot of a map's keys (`iter_mut` loops rewritten as key snapshot + `get_mut`, T3); contract: the key set, no duplicates
+shims.rs:set_to_vec                  external_body  a set's elements as a Vec (`iter().cloned().collect()`, no vstd spec); contract: the set, no duplicates
+shims.rs:slice_to_vec                external_body  `s.to_vec()` (no vstd spec); contract: the same sequence (every `Clone` handed in copies by value)
+shims.rs:take_vec                    external_body  `core::mem::take` for a Vec (outside the subset); trusted one-liner
+shims.rs:vec_drain_front             external_body  `v.drain(..n)` (no vstd spec); trusted one-liner, contract: the first `n` elements dropped, the rest in order (A16; was `storage::compact`'s whole body)
+shims.rs:vec_subrange_clone          external_body  `v[lo..hi].to_vec()` (no vstd spec); trusted one-liner, contract: the subrange
+shims.rs:sort_u64_asc                external_body  std's `sort_unstable` (T6); contract: a sorted permutation
+shims.rs:sort_index_desc             external_body  std's `sort_unstable_by` on quorum indices, descending (T6); contract: a sorted permutation, same multiset
+shims.rs:random_range                external_body  xorshift64* for timeout jitter (atomics outside the subset); contract: a value in the range
+shims.rs:key_of                      uninterp       the key a borrowed `&Q` denotes, pinned to identity when `Key == Q` (the port's only case: `u64`)
+shims.rs:axiom_key_of                admit          `key_of` is the identity when `Key == Q`
+shims.rs:axiom_fx_builds_valid_hashers  admit       like vstd's axiom for `RandomState`: `FxHasher` is deterministic and hashes equal keys equally (T7)
+shims.rs:axiom_vec_u8_obeys_key_model   admit       `Vec<u8>` obeys vstd's hash-table key model (hash deterministic, `==`/`clone` by the bytes) (T7)
+shims.rs:lemma_vec_u8_same_key       admit          two byte vectors with the same contents are the same key (the key model's second clause for `Vec<u8>`) (T7)
+shims.rs:get_mut                     assume_spec    `HashMap::get_mut`, modelled like vstd's `vec_index_mut`: starts at the stored value, the map keeps what the caller leaves
+shims.rs:capacity                    assume_spec    `Vec::capacity`, read only as "is the buffer allocated" (Inflights' lazy allocation); any value
+shims.rs:shrink_to                   assume_spec    `Vec::shrink_to` never changes the contents
+shims.rs:with_capacity_and_hasher    assume_spec    `HashMap::with_capacity_and_hasher` (vstd specifies only the `RandomState` constructors): an empty map
+
+# -- raft-rs's own functions whose bodies are not verified (raft.rs, tracker.rs, …): host conveniences and paths outside the gate ---
+config.rs:config_error               external_body  raft-rs's `ConfigInvalid` messages, built with `format!` outside the verified region, by code (A16; was `validate`'s whole body); nothing relied on about the value
+confchange/changer.rs:cc_error       external_body  raft-rs's `ConfChangeError` messages, built with `format!` outside the verified region ([A13])
+raft.rs:try_batching                 external_body  outside the gate: reached only with `batch_append` on, which `send_pre` excludes (B6); its contract (`self` unchanged, `pr` well formed) carries no obligation inside the gate
+raft.rs:campaign                     external_body  byte-string campaign tags are outside the subset: this entry point maps the tag and calls the verified body (T3)
+raft.rs:campaign_transfer_context    external_body  `CAMPAIGN_TRANSFER` as an owned context (a byte-string constant, T3)
+raft.rs:inflight_buffers_size        external_body  [A2 R1] a diagnostic sum over the progress table (`size_of`), no contract relied on
+raft.rs:mut_prs                      external_body  returned `&mut` to the progress tracker, modelled like vstd's `vec_index_mut` ([A2])
+raft.rs:mut_store                    external_body  returned `&mut` to the store ([A2 R1]); host convenience, no contract beyond `wf`
+raft.rs:request_snapshot             external_body  outside the gate (the request_snapshot path is set aside, roadmap §3 "left outside the gate"); no caller inside it
+raft.rs:send_request_snapshot        external_body  outside the gate (the request_snapshot path); no caller inside it
+raft.rs:with_default_logger          external_body  constructs the `slog` logger (outside the subset) and calls the verified constructor; host convenience
+raw_node.rs:with_default_logger      external_body  constructs the `slog` logger and calls the verified constructor; host convenience
+tracker.rs:clear                     external_body  `HashMap::clear` / `HashSet::clear` through `DerefMut` have no vstd model ([A10]); contract: empty tables
+quorum/majority.rs:extend_from       external_body  raft-rs's own `HashSet::extend` kept (its `reserve` fixes the iteration order the broadcasts follow); contract: the union ([A13])
+util.rs:iter                         external_body  `first.union(second).cloned()` as an iterator (T3): the distinct values of two sets

@@ -187,11 +187,12 @@ impl Config {
     }
 
     /// Runs validations against the config.
-    /// [port, A2] external_body: the error messages are built with `format!`
-    /// (outside the subset); the checks themselves are stated as the
-    /// postcondition, which is what `Raft::new` relies on.
-    #[verifier::external_body]
+    /// [port, A2] The checks are stated as the postcondition, which is what `Raft::new`
+    /// relies on. [A16] Body verified (trusted until 2026-10-17): the error messages,
+    /// built with `format!` (outside the subset), come from `config_error` by code, as
+    /// `Changer`'s `cc_error` does ([A13]).
     pub fn validate(&self) -> (r: Result<()>)
+        requires self.election_tick <= usize::MAX / 2, // [A16] `max_election_tick` doubles it (raft-rs's latent overflow; `Raft::new` requires it, A11-2)
         ensures r is Ok ==> {
             &&& self.id != INVALID_ID
             &&& self.heartbeat_tick > 0
@@ -204,56 +205,58 @@ impl Config {
         },
     {
         if self.id == INVALID_ID {
-            return Err(Error::ConfigInvalid("invalid node id".to_owned()));
+            return Err(config_error(0, 0, 0));
         }
 
         if self.heartbeat_tick == 0 {
-            return Err(Error::ConfigInvalid(
-                "heartbeat tick must greater than 0".to_owned(),
-            ));
+            return Err(config_error(1, 0, 0));
         }
 
         if self.election_tick <= self.heartbeat_tick {
-            return Err(Error::ConfigInvalid(
-                "election tick must be greater than heartbeat tick".to_owned(),
-            ));
+            return Err(config_error(2, 0, 0));
         }
 
         let min_timeout = self.min_election_tick();
         let max_timeout = self.max_election_tick();
         if min_timeout < self.election_tick {
-            return Err(Error::ConfigInvalid(format!(
-                "min election tick {} must not be less than election_tick {}",
-                min_timeout, self.election_tick
-            )));
+            return Err(config_error(3, min_timeout, self.election_tick));
         }
 
         if min_timeout >= max_timeout {
-            return Err(Error::ConfigInvalid(format!(
-                "min election tick {min_timeout} should be less than max election tick {max_timeout}"
-            )));
+            return Err(config_error(4, min_timeout, max_timeout));
         }
 
         if self.max_inflight_msgs == 0 {
-            return Err(Error::ConfigInvalid(
-                "max inflight messages must be greater than 0".to_owned(),
-            ));
+            return Err(config_error(5, 0, 0));
         }
 
         if self.read_only_option == ReadOnlyOption::LeaseBased && !self.check_quorum {
-            return Err(Error::ConfigInvalid(
-                "read_only_option == LeaseBased requires check_quorum == true".into(),
-            ));
+            return Err(config_error(6, 0, 0));
         }
 
         if self.max_uncommitted_size < self.max_size_per_msg {
-            return Err(Error::ConfigInvalid(
-                "max uncommitted size should greater than max_size_per_msg".to_owned(),
-            ));
+            return Err(config_error(7, 0, 0));
         }
 
         Ok(())
     }
+}
+
+/// [A16] raft-rs's `ConfigInvalid` messages, built outside the verified region (`format!` and
+/// `to_owned` are outside what Verus compiles): the texts are the originals, by code, with the
+/// two numbers the third and fourth messages print. Nothing is relied on about the value.
+#[verifier::external_body]
+fn config_error(code: u8, a: usize, b: usize) -> Error {
+    Error::ConfigInvalid(match code {
+        0 => "invalid node id".to_owned(),
+        1 => "heartbeat tick must greater than 0".to_owned(),
+        2 => "election tick must be greater than heartbeat tick".to_owned(),
+        3 => format!("min election tick {} must not be less than election_tick {}", a, b),
+        4 => format!("min election tick {a} should be less than max election tick {b}"),
+        5 => "max inflight messages must be greater than 0".to_owned(),
+        6 => "read_only_option == LeaseBased requires check_quorum == true".into(),
+        _ => "max uncommitted size should greater than max_size_per_msg".to_owned(),
+    })
 }
 
 } // verus!
