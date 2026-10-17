@@ -31,7 +31,8 @@ as in the earlier accountings: read it as a split, not a census.
 | `ghost_log_outputs` | 440 (347) | 22 (7 / 15 / 0) | `Witness`, `outs_ok`: an output handed to the host is justified by a segment (its states or its trigger) | raft-rs |
 | `ghost_log_segs` | 290 (204) | 28 (13 / 15 / 0), 1 trait | `SegProtocol`: the segment-list encoding (writes need not be atomic records), `flatten` to the entry stream | kad lookup log (branch `libp2p-kad-fixes` only) |
 | `ghost_log_compose` | 970 (758) | 78 (48 / 30 / 0), 2 traits | `ComposeProtocol`: segments of a closed log (`seg_lo/hi`, `seg_pre/post_from`, `seg_label`, `seg_sent`, `lemma_seg_facts`), the schedule (`count`, `sched_ok`), the fold `ds_at` and its invariant, `causal`, `theorem_compose`; `ComposeProtocolEnv` (2026-10-16): environment marks as scheduled events (`events`, `segno`, `env_ok`, `estep` / `eadmits`, `theorem_compose_env`) | all four (Timely through `Env`) |
-| **total** | **4,588 (3,476)** | **366 (176 / 182 / 8), 52 trait methods in 11 traits** | | |
+| `ghost_log_bind` (2026-10-17) | 176 (110) | 17 (6 / 11 / 0) | the output binding (obligation 2): an emitted output is *witnessed* by a record (`recorded`, `witnessed`; `bound` over a queue of outputs, each needing a witness or nothing, with the growth / extension / pop lemmas), or the transport's record equals the sends projection (`sends_of`, push and marks lemmas); monotone under growth by construction (`extends`) | kad (`sent_ok`, `queue_ok_seq`, `event_ok`), Timely (`sends_of`); raft-rs's `wire_ok` and read outputs are the earlier protocol-shaped forms |
+| **total** | **4,764 (3,586)** | **383 (182 / 193 / 8), 52 trait methods in 11 traits** | | |
 
 Beside it: `src/examples/ghost_log_toy/` (736 lines, 35 items, five negative mutants rejected) is the
 library's own test, the framework's appending service with batching, snapshot and recovery
@@ -40,6 +41,8 @@ library's own test, the framework's appending service with batching, snapshot an
 What the library does *not* contain, by design: the coupling predicate (`Couple` is the
 implementation's), the views (how concrete values read as the spec's), and the action proofs (that a
 segment's start and end states are one spec step). Those are the instances' work and are measured below.
+What an output *needs* of a record (a `Send` to this peer with this body; a write of the outputs field ending
+in this result) is the instance's too; the shape of the binding and its monotonicity are the library's.
 
 ## 2. The four instances, side by side
 
@@ -50,9 +53,9 @@ labels and triggers, its `action_holds`, its distributed step; raft-rs and Mako 
 |---|---|---|---|---|
 | Spec (lines) | Raft 2,708 (`raft.rs`, `raft_composite.rs`, `raft_refinement.rs`, `read_index.rs`, `membership.rs`, `types.rs`) | same spec, exported at `6ae41008` | ≈1,100 (`types`, `node`, `lookup_defs`, `dist`) | ≈5,000 (`graph`, `order`, `zmset`, `finsum`, `image`, `propagate`, `exchange`, `combined*`, `exchange_ext`, `scope_out`) |
 | Spec safety proof (lines) | 17,739 (`refinement_proof/`) | same | ≈3,400 (`lifetime`, `binding`, `lookup`, `global`, `routing`, `paths`, `node_inv`) | ≈3,300 (`*_safety`, `exchange_inv`, `exchange_mono`, `exchange_nl`, `justified`) |
-| Protocol-side log instance (in items) | `Raft/ghost_log.rs` 1,056 + `ghost_log_fields.rs` 50 (generated) | same | `Kademlia/ghost_log.rs` 276 | `Timely/ghost_log.rs` 453 + `worker.rs` 35 |
+| Protocol-side log instance (in items) | `Raft/ghost_log.rs` 1,056 + `ghost_log_fields.rs` 50 (generated) | same | `Kademlia/ghost_log.rs` 276 | `Timely/ghost_log.rs` 437 + `worker.rs` 35 |
 | Composition instance (in items) | `Raft/ghost_log_compose.rs` 742 + `raftrs/compose_bridge.rs` 146 | `Raft/ghost_log_compose.rs` 742 + 37 in `coupling.rs` | `Kademlia/compose.rs` 294 | `Timely/ghost_log_compose.rs` 583 |
-| Implementation proof modules (in items) | 4,335 (`coupling`, `certs`, `outputs`, `alpha`, `rankidx`) | 2,407 (`coupling.rs`) | 1,750 (`view`, `reply`, `table_log`, `query_log`, `outputs`) + 270 trusted (`transport.rs`) | 5,638 (`alpha`, `refine`, `outputs`, `outview`, `acyclic`, and the bridge `glog.rs` 102) |
+| Implementation proof modules (in items) | 4,335 (`coupling`, `certs`, `outputs`, `alpha`, `rankidx`) | 2,407 (`coupling.rs`) | 1,753 (`view`, `reply`, `table_log`, `query_log`, `outputs`) + 274 trusted (`transport.rs`) | 5,638 (`alpha`, `refine`, `outputs`, `outview`, `acyclic`, and the bridge `glog.rs` 102) |
 | Ghost lines inside the exec files | 7,413 added over the A2 baseline, of which 2,273 refinement-related | 2,613, of which 494 | 12,635, of which 4,268 | 7,576, of which 1,703 |
 | Covered exec code | 7,265 original lines (98% verbatim) | 3,297 exec lines (279 of 283 bodies verified) | 7,719 exec lines + 1,145 shims (261 of 332 bodies verified, 63 `external_body`) | 3,811 exec lines + 1,318 shims (279 of 309 bodies verified, 21 `external_body`) |
 
@@ -95,13 +98,13 @@ sites carry little and the action lemmas carry most.
 
 | Obligation | Role (kad_measure) | Lines |
 |---|---|---|
-| Faithful | views 34 + 30 (the reply), view algebra 38 + 306 (the closest-peers reply), the application-event binding `outputs.rs` 155 (K3-10: `event_ok`); the trusted inbound axioms `transport.rs` 270 (KG2 / KG3: what a delivered event means) | **563** (+270 trusted) |
+| Faithful | views 34 + 30 (the reply), view algebra 38 + 306 (the closest-peers reply), the application-event binding `outputs.rs` 158 (K3-10: `event_ok`, on the library's `ghost_log_bind`); the trusted inbound axioms `transport.rs` 274 (KG2 / KG3: what a delivered event means; `send_need`, `entry_need`) | **566** (+274 trusted) |
 | Valid trace | segment shapes 275, segment lemmas 912 (`table_log.rs`: a one-bucket change as the segment that logs it; `query_log.rs`: a query start as its segments) | **1,187** |
 | Composition | `Kademlia/compose.rs` 294 (protocol-side; the port's `inv` carries `log_inv` and `fully_closed`, so no bridge module) | **0** (+294 protocol-side) |
 | At the sites | recording 117, contract 494, proof 2,255, inline spec/proof items 1,402 (the node's `inv`, `live_ok`, `catch_up`, the output bindings `queue_ok_seq` / `reports_event`, mostly in `behaviour.rs`); 238 lines name a segment lemma or the close vocabulary | **4,268** |
 | Ordinary verification at the sites | contract 1,921, proof 1,533, items 4,892, recording 11 | 8,357 |
 
-Implementation-side refinement: 563 + 1,187 + 4,268 ≈ **6,020** on 7,719 exec lines (0.78 : 1). kad
+Implementation-side refinement: 566 + 1,187 + 4,268 ≈ **6,020** on 7,719 exec lines (0.78 : 1). kad
 keeps its coupling and much of its segment work inline in `behaviour.rs` (the inline items), which is
 why the sites row is large and the module rows small; the deferred catch-up of the routing table
 (`contract-framework.md` §8.1, rule 2) is in that row.
@@ -127,17 +130,17 @@ an algebra (the propagation configuration, `cm_all`) and its tracker's refinemen
 
 | | raft-rs | Mako | kad | Timely |
 |---|---|---|---|---|
-| Faithful (modules) | 3,019 | 672 | 563 (+270 trusted) | ≈3,010 |
+| Faithful (modules) | 3,019 | 672 | 566 (+274 trusted) | ≈3,010 |
 | Valid trace (modules) | 1,315 | 1,698 | 1,187 | 1,787 |
 | Composition (own) | 146 | 37 | 0 | 0 |
 | At the sites (refinement) | 2,273 | 494 | 4,268 | 1,703 |
 | **Implementation-side refinement** | **≈6,750** | **≈2,900** | **≈6,020** | **≈6,500** |
 | Ordinary verification at the sites | 3,447 | 2,113 | 8,357 | 5,863 |
-| Protocol-side log instance | 1,106 | (shared) | 276 | 488 |
+| Protocol-side log instance | 1,106 | (shared) | 276 | 472 |
 | Protocol-side composition instance | 742 | (shared) | 294 | 583 |
 | Ratio, refinement : covered exec | 0.93 | 0.88 | 0.78 | 1.7 |
 
-Three readings. (1) The library's 3,476 lines in items replace what each instance wrote for itself
+Three readings. (1) The library's 3,586 lines in items replace what each instance wrote for itself
 before the refactor (Raft's library alone was 2,801 lines in 2026-09); the instances now hold the
 protocol's labels and `action_holds` (276 to 1,106 lines) and nothing of the entry, replay, boundary
 or composition machinery. (2) The faithful / valid-trace balance differs by how a port writes its log:

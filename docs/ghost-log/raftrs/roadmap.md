@@ -1312,6 +1312,16 @@ over the node log (the core's records directly since `218aa450`): a timed model 
 followed by a node step, `admits` the clock bound plus the consumed packet in the network in time); its
 `compose.rs` dropped its own boundary lemmas, segment views and fold invariant (`../libp2p/first-cut.md`).
 
+**The output binding (2026-10-17).** `src/protocol/ghost_log_bind.rs`: an output the implementation hands out is
+*witnessed* by a record of its log (`recorded`, `witnessed`; `bound` over a queue of outputs with `need: O ->
+Option<Entry -> bool>`, so an output the protocol records nothing for needs nothing; `lemma_bound_grows` /
+`lemma_bound_extend` / `lemma_bound_pop`), or the transport's record equals the log's sends projection
+(`sends_of`, with the push and marks lemmas). Both are monotone under growth by construction (`extends`: a
+witness is a position). libp2p-kad's `sent_ok` / `queue_ok_seq` / `event_ok` (K3-10) and Timely's `sends_of` (R8)
+are its instances; raft-rs's `wire_ok` (`ghost_log_wire`, a `Send` per component of a wire message) and its read
+outputs (`ghost_log_outputs`, a segment as the witness) are the earlier, protocol-shaped forms of the same idea. 11
+lemmas, all instances re-verified unchanged.
+
 **Environment events (2026-10-16).** Timely's Combined model has steps no worker's log can certify:
 `RecvCap` (a data message reaches an operator and its capability changes hands) and `Deliver` (the parent
 scope puts a record on a scope input) are performed by components outside the verified progress core.

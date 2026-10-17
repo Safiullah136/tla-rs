@@ -633,7 +633,11 @@ event it returns, as `query_finished`, `query_timeout` and `bootstrap_finished_k
 
 The record of an output is read off the segment shape (`outputs::lemma_local_seg_write`, `lemma_full_seg_write`:
 write `i` of a segment is record `len + 1 + i`), so the binding is monotone under `log_grows` without any fact
-about replay (`lemma_event_ok_grows`, folded into `transport::lemma_queue_ok_grows`). For a response arm, which
+about replay (`lemma_event_ok_grows`, folded into `transport::lemma_queue_ok_grows`). Since 2026-10-17 the
+witness, the queue and its three lemmas are the library's (`src/protocol/ghost_log_bind.rs`: `witnessed`, `bound`,
+`lemma_bound_grows` / `_extend` / `_pop`); `transport::send_need`, `entry_need` and `outputs::event_need` /
+`out_need` say what each kind of entry needs of a record, and `sent_ok` / `queue_ok_seq` / `event_ok` keep their
+names as the instances. For a response arm, which
 queues the event before `log_response` logs the reply, `log_response` takes the queue at entry plus at most that
 one event (`reports_event`) and `lemma_response` says the output pushed is the segment's third write and agrees
 with it (`response_output`).

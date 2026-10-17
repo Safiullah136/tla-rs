@@ -2251,9 +2251,7 @@ pub(crate) proof fn lemma_queue_extend(q0: Seq<ToSwarm<Event, HandlerIn>>, q1: S
     ensures queue_ok_seq(q1, id, l1),
 {
     crate::ports::kad::transport::lemma_queue_ok_grows(q0, id, l0, l1);
-    assert forall|i: int| 0 <= i < q1.len() implies entry_ok(#[trigger] q1[i], id, l1) by {
-        if i < q0.len() { assert(q1[i] == q0[i]); }
-    }
+    crate::protocol::ghost_log_bind::lemma_bound_extend(q0, q1, l1, crate::ports::kad::transport::entry_need(id));
 }
 
 /// The queue after its head is taken stays certified, and the head was recorded.
@@ -2266,9 +2264,7 @@ pub(crate) proof fn lemma_queue_pop(q0: Seq<ToSwarm<Event, HandlerIn>>, q1: Seq<
         queue_ok_seq(q1, id, log),
         entry_ok(q0[0], id, log),
 {
-    assert forall|i: int| 0 <= i < q1.len() implies entry_ok(#[trigger] q1[i], id, log) by {
-        assert(q1[i] == q0[i + 1]);
-    }
+    crate::protocol::ghost_log_bind::lemma_bound_pop(q0, q1, log, crate::ports::kad::transport::entry_need(id));
 }
 
 /// [port, K3] The request `to_request` builds for a query with info `info` and identifier `query_id` ([fix, KAD-02] the

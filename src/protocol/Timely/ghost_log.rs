@@ -13,7 +13,7 @@
 //! of a batch of received progress messages (`recv_segs`), which name the port's message records.
 
 use vstd::prelude::*;
-use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed, boundaries, is_close, is_mark, sends_between, lemma_sends_between_push, lemma_sends_between_push_send};
+use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed, boundaries, is_close, is_mark};
 use crate::protocol::ghost_log_local::{LocalInv, group_ok_from, seg_state_from, seg_sends, seg_dsts_ok,
     lemma_group_open_from, lemma_group_set_from, lemma_group_send_from, lemma_group_close_from};
 use crate::protocol::ghost_log_compose::{node_cert_from, nsegs, seg_label, seg_lo, seg_hi, seg_pre_from, seg_post_from, lemma_seg_facts, ComposeProtocolEnv};
@@ -572,10 +572,10 @@ pub proof fn lemma_marks_only_log<T, S>(c: LConsts<T, S>, v0: LView<T>, l0: Seq<
 // [R8] The sends projection: what a certified log says the worker handed its transport
 // -------------------------------------------------------------------------------------------
 
-/// The messages of the log's `Send` records, in order (the output binding reads the transport's
-/// record against it: `Subgraph::logs_core`).
+/// The messages of the log's `Send` records, in order (the library's `sends_of`; the output binding reads the
+/// transport's record against it: `Subgraph::logs_core`).
 pub open spec fn sends_of<T, S>(log: Seq<Entry<T, S>>) -> Seq<ZMset<(int, T)>> {
-    sends_between::<TimelyP<T, S>>(log, 0, log.len() as int)
+    crate::protocol::ghost_log_bind::sends_of::<TimelyP<T, S>>(log)
 }
 
 /// One record appended: a `Send` adds its message, anything else adds nothing.
@@ -585,13 +585,7 @@ pub broadcast proof fn lemma_sends_of_push<T, S>(log: Seq<Entry<T, S>>, e: Entry
         _ => sends_of(log),
     },
 {
-    match e {
-        CEntry::<TimelyP<T, S>>::Send(d, m) => { lemma_sends_between_push_send::<TimelyP<T, S>>(log, d, m, 0); }
-        _ => {
-            lemma_sends_between_push::<TimelyP<T, S>>(log, e, 0, log.len() as int);
-            assert(log.push(e)[log.len() as int] == e);
-        }
-    }
+    crate::protocol::ghost_log_bind::lemma_sends_of_push::<TimelyP<T, S>>(log, e);
 }
 
 /// An action's segment adds a `SendUpd`'s message and nothing else.
@@ -612,23 +606,13 @@ pub broadcast proof fn lemma_sends_of_action_seg<T, S>(log: Seq<Entry<T, S>>, me
     lemma_sends_of_push(l4, CEntry::<TimelyP<T, S>>::Close(a));
 }
 
-/// Marks add nothing.
+/// Marks add nothing (the library's lemma; `marks_after` is its `extends` plus the marks).
 pub proof fn lemma_sends_of_marks<T, S>(l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S>>)
     requires marks_after(l0, l1),
     ensures sends_of(l1) == sends_of(l0),
-    decreases l1.len() - l0.len(),
 {
-    if l1.len() > l0.len() {
-        let l1p = l1.drop_last();
-        assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
-        lemma_sends_of_marks(l0, l1p);
-        let e = l1[l1.len() - 1];
-        assert(is_mark(e));
-        assert(l1 =~= l1p.push(e));
-        lemma_sends_of_push(l1p, e);
-    } else {
-        assert(l1 =~= l0);
-    }
+    assert forall|i: int| 0 <= i < l0.len() implies l1[i] == #[trigger] l0[i] by { assert(l0[i] == l1.subrange(0, l0.len() as int)[i]); }
+    crate::protocol::ghost_log_bind::lemma_sends_of_marks::<TimelyP<T, S>>(l0, l1);
 }
 
 } // verus!

@@ -9,6 +9,7 @@
 //! Port-owned file, no upstream counterpart.
 use vstd::prelude::*;
 use crate::protocol::Kademlia::{types as spec, ghost_log as gl};
+use crate::protocol::ghost_log_bind as bind;
 use crate::ports::kad::behaviour::{Event, QueryResult, GetRecordOk, GetProvidersOk, GetClosestPeersOk, PutRecordOk, PutRecordError, PeerInfo};
 use crate::ports::kad::protocol::KadPeer;
 use crate::ports::kad::record::Record;
@@ -17,11 +18,29 @@ use crate::ports::kad::view::{key_view, peer_rank, value_of, anon_rank};
 
 verus! {
 
-/// The output record `k` of the log writes, if record `k` writes the outputs: the last element written.
-pub open spec fn recorded(log: Seq<gl::Entry>, k: int) -> Option<spec::Output> {
-    match log[k] {
+/// The output a record writes, if it writes the outputs: the last element written.
+pub open spec fn recorded_output(e: gl::Entry) -> Option<spec::Output> {
+    match e {
         gl::Entry::Set(gl::Field::Outputs(s), _) => if s.len() > 0 { Some(s.last()) } else { None },
         _ => None,
+    }
+}
+
+/// The output record `k` of the log writes, if it writes the outputs.
+pub open spec fn recorded(log: Seq<gl::Entry>, k: int) -> Option<spec::Output> {
+    if 0 <= k < log.len() { recorded_output(log[k]) } else { None }
+}
+
+/// What an output predicate asks of a record: that it writes an output the predicate holds of (the library's witness).
+pub open spec fn out_need(p: spec_fn(spec::Output) -> bool) -> spec_fn(gl::Entry) -> bool {
+    |e: gl::Entry| recorded_output(e) matches Some(o) && p(o)
+}
+
+/// What event `e` needs of the log, as the library's `bound` takes it: nothing, or a record of an output that says the same.
+pub open spec fn event_need(e: Event) -> Option<spec_fn(gl::Entry) -> bool> {
+    match event_pred(e) {
+        None => None,
+        Some(p) => Some(out_need(p)),
     }
 }
 
@@ -89,16 +108,17 @@ pub open spec fn event_pred(e: Event) -> Option<spec_fn(spec::Output) -> bool> {
     }
 }
 
-/// Record `k` of the log writes an output `p` holds of.
+/// Record `k` of the log writes an output `p` holds of (the library's `recorded`, with `out_need(p)`).
 pub open spec fn output_recorded(log: Seq<gl::Entry>, k: int, p: spec_fn(spec::Output) -> bool) -> bool {
-    0 <= k < log.len() && (recorded(log, k) matches Some(o) && p(o))
+    bind::recorded(log, k, out_need(p))
 }
 
-/// Event `e` is bound: the spec reports nothing for it, or the log records an output that says what it says.
+/// Event `e` is bound: the spec reports nothing for it, or the log records an output that says what it says (the
+/// library's `out_ok` with `event_need`).
 pub open spec fn event_ok(e: Event, log: Seq<gl::Entry>) -> bool {
     match event_pred(e) {
         None => true,
-        Some(p) => exists|k: int| #[trigger] output_recorded(log, k, p),
+        Some(p) => bind::witnessed(log, out_need(p)),
     }
 }
 
@@ -107,18 +127,7 @@ pub proof fn lemma_event_ok_grows(e: Event, l0: Seq<gl::Entry>, l1: Seq<gl::Entr
     requires event_ok(e, l0), gl::log_grows(l0, l1),
     ensures event_ok(e, l1),
 {
-    if let Some(p) = event_pred(e) {
-        let k = choose|k: int| #[trigger] output_recorded(l0, k, p);
-        assert(l1[k] == l0[k]);
-        assert(output_recorded(l1, k, p));
-    }
-}
-
-/// An event with a recorded output is bound.
-pub proof fn lemma_event_ok_of_recorded(e: Event, log: Seq<gl::Entry>, k: int)
-    requires event_pred(e) matches Some(p) && output_recorded(log, k, p),
-    ensures event_ok(e, log),
-{
+    if let Some(p) = event_pred(e) { bind::lemma_witnessed_grows(l0, l1, out_need(p)); }
 }
 
 /// The output recorded at `k` says what event `e` says: the event is bound.
@@ -127,7 +136,7 @@ pub proof fn lemma_event_ok_witness(e: Event, log: Seq<gl::Entry>, k: int, o: sp
     ensures event_ok(e, log),
 {
     let p = event_pred(e).unwrap();
-    assert(output_recorded(log, k, p));
+    bind::lemma_witnessed_at(log, k, out_need(p));
 }
 
 /// The writes of a segment sit after its opener: `push_sets` appends one `Set` per field, in order.

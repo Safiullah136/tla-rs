@@ -324,18 +324,26 @@ pub open spec fn says(ev: crate::ports::kad::handler::HandlerIn, body: spec::Bod
     }
 }
 
-/// The log of node `id` records a send of message `ev` to `peer`: a `Send` from this node to the peer's rank whose
-/// body `ev` says. A message that does not go on the wire needs no record.
+/// What a message `ev` to `peer` needs of node `id`'s log: a `Send` from this node to the peer's rank whose body `ev`
+/// says, on the stream `ev` names (the library's witness, `ghost_log_bind`).
+pub open spec fn send_need(id: spec::PeerId, peer: PeerId, ev: crate::ports::kad::handler::HandlerIn)
+    -> spec_fn(crate::protocol::Kademlia::ghost_log::Entry) -> bool
+{
+    |e: crate::protocol::Kademlia::ghost_log::Entry| e matches crate::protocol::Kademlia::ghost_log::Entry::Send(d, pkt)
+        && pkt.src == id && pkt.dst == peer_rank(peer) && says(ev, pkt.body) && rpc_ok(ev, pkt)
+}
+
+/// The log of node `id` records a send of message `ev` to `peer`. A message that does not go on the wire needs no
+/// record.
 pub open spec fn sent_ok(id: spec::PeerId, log: Seq<crate::protocol::Kademlia::ghost_log::Entry>, peer: PeerId,
                          ev: crate::ports::kad::handler::HandlerIn) -> bool {
-    !is_message(ev) || exists|k: int| 0 <= k < log.len() && #[trigger] send_at(log, k, id, peer, ev)
+    !is_message(ev) || crate::protocol::ghost_log_bind::witnessed(log, send_need(id, peer, ev))
 }
 
 /// Record `k` of the log is a `Send` from node `id` to `peer` whose body `ev` says.
 pub open spec fn send_at(log: Seq<crate::protocol::Kademlia::ghost_log::Entry>, k: int, id: spec::PeerId, peer: PeerId,
                          ev: crate::ports::kad::handler::HandlerIn) -> bool {
-    log[k] matches crate::protocol::Kademlia::ghost_log::Entry::Send(d, pkt)
-        && pkt.src == id && pkt.dst == peer_rank(peer) && says(ev, pkt.body) && rpc_ok(ev, pkt)
+    crate::protocol::ghost_log_bind::recorded(log, k, send_need(id, peer, ev))
 }
 
 /// The record stays as the log grows.
@@ -345,11 +353,7 @@ pub broadcast proof fn lemma_sent_ok_grows(id: spec::PeerId, l0: Seq<crate::prot
     requires #[trigger] crate::protocol::Kademlia::ghost_log::log_grows(l0, l1), #[trigger] sent_ok(id, l0, peer, ev),
     ensures sent_ok(id, l1, peer, ev),
 {
-    if is_message(ev) {
-        let k = choose|k: int| 0 <= k < l0.len() && #[trigger] send_at(l0, k, id, peer, ev);
-        assert(l1[k] == l0[k]);
-        assert(send_at(l1, k, id, peer, ev));
-    }
+    if is_message(ev) { crate::protocol::ghost_log_bind::lemma_witnessed_grows(l0, l1, send_need(id, peer, ev)); }
 }
 
 /// A recorded packet from this node to `peer` whose body `ev` says is a record of `ev`'s send.
@@ -362,22 +366,34 @@ pub proof fn lemma_sent_ok_of_recorded(id: spec::PeerId, log: Seq<crate::protoco
 {
     let k = choose|k: int| 0 <= k < log.len()
         && #[trigger] log[k] == crate::protocol::Kademlia::ghost_log::Entry::Send(p.dst as int, p);
-    assert(send_at(log, k, id, peer, ev));
+    crate::protocol::ghost_log_bind::lemma_witnessed_at(log, k, send_need(id, peer, ev));
 }
 
-/// Every `NotifyHandler` in a queue of events for the swarm is a message node `id`'s log records (`sent_ok`).
-/// One entry of the swarm queue is certified: a message to the handler is a `Send` the log records (`sent_ok`), an
-/// event for the application is an output the log records (`outputs::event_ok`, [K3-10]).
+/// What an entry of the swarm queue needs of node `id`'s log: a message to the handler, a `Send` record (`send_need`);
+/// an event for the application, a write of the outputs field that says the same (`outputs::event_need`, [K3-10]);
+/// anything else, nothing.
+pub open spec fn entry_need(id: spec::PeerId)
+    -> spec_fn(crate::ports::kad::shims::libp2p_swarm::ToSwarm<crate::ports::kad::behaviour::Event, crate::ports::kad::handler::HandlerIn>)
+        -> Option<spec_fn(crate::protocol::Kademlia::ghost_log::Entry) -> bool>
+{
+    |x: crate::ports::kad::shims::libp2p_swarm::ToSwarm<crate::ports::kad::behaviour::Event, crate::ports::kad::handler::HandlerIn>| match x {
+        crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. } =>
+            if is_message(event) { Some(send_need(id, peer_id, event)) } else { None },
+        crate::ports::kad::shims::libp2p_swarm::ToSwarm::GenerateEvent(e) => crate::ports::kad::outputs::event_need(e),
+        _ => None,
+    }
+}
+
+/// One entry of the swarm queue is certified against the log (the library's `out_ok`).
 pub open spec fn entry_ok(x: crate::ports::kad::shims::libp2p_swarm::ToSwarm<crate::ports::kad::behaviour::Event, crate::ports::kad::handler::HandlerIn>,
                           id: spec::PeerId, log: Seq<crate::protocol::Kademlia::ghost_log::Entry>) -> bool {
-    &&& (x matches crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. } ==> sent_ok(id, log, peer_id, event))
-    &&& (x matches crate::ports::kad::shims::libp2p_swarm::ToSwarm::GenerateEvent(e) ==> crate::ports::kad::outputs::event_ok(e, log))
+    crate::protocol::ghost_log_bind::out_ok(x, log, entry_need(id))
 }
 
-/// Every entry of the queue is certified against the log.
+/// Every entry of the queue is certified against the log (the library's `bound`).
 pub open spec fn queue_ok_seq(q: Seq<crate::ports::kad::shims::libp2p_swarm::ToSwarm<crate::ports::kad::behaviour::Event, crate::ports::kad::handler::HandlerIn>>,
                               id: spec::PeerId, log: Seq<crate::protocol::Kademlia::ghost_log::Entry>) -> bool {
-    forall|i: int| 0 <= i < q.len() ==> entry_ok(#[trigger] q[i], id, log)
+    crate::protocol::ghost_log_bind::bound(q, log, entry_need(id))
 }
 
 /// The queue stays certified as the log grows.
@@ -387,14 +403,7 @@ pub broadcast proof fn lemma_queue_ok_grows(q: Seq<crate::ports::kad::shims::lib
     requires #[trigger] queue_ok_seq(q, id, l0), #[trigger] crate::protocol::Kademlia::ghost_log::log_grows(l0, l1),
     ensures queue_ok_seq(q, id, l1),
 {
-    assert forall|i: int| 0 <= i < q.len() implies entry_ok(#[trigger] q[i], id, l1) by {
-        if let crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. } = q[i] {
-            lemma_sent_ok_grows(id, l0, l1, peer_id, event);
-        }
-        if let crate::ports::kad::shims::libp2p_swarm::ToSwarm::GenerateEvent(e) = q[i] {
-            crate::ports::kad::outputs::lemma_event_ok_grows(e, l0, l1);
-        }
-    }
+    crate::protocol::ghost_log_bind::lemma_bound_grows(q, l0, l1, entry_need(id));
 }
 
 /// An event for the swarm that puts a message on the wire: a `NotifyHandler` whose event is one (`is_message`).
