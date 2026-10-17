@@ -408,32 +408,44 @@ findings with their replay on the newest upstream (`findings.md`).
 
 ## 12. The audit surface (A16 applied, 2026-10-17)
 
-raft-rs's A16 (`../raftrs/roadmap.md` §3) applied to the node port, as far as the port's shape allows.
+raft-rs's A16 (`../raftrs/roadmap.md` §3) applied to the node port, in two passes the same day: first the
+clause predicates and the manifest, then (after the question "why is kad not finished") the rest, with one
+visibility edit to diff-1 (`port-audit.md` §4.6).
 
 - **The index.** [audit-surface.md](audit-surface.md) (since the first run of `scripts/locality/audit_surface.py`,
   roots: `Kademlia::compose::theorem_compose`, the behaviour's `inv`, `poll_k3`), checked in the rolling job.
-  The port's own surface: 933 lines, of which views 162 (`view.rs` 28, the rest the query, bucket and
-  record views beside their structures), coupling 110, bindings 170 (`transport.rs` 97, `outputs.rs` 70),
-  trusted 491 (the contracts of the trusted items the closure reaches), structural 24 apart.
-- **The directory.** `src/ports/kad/surface/`: `couple.rs` holds the 22 clause predicates of `inv` over the
-  pool, the routing table and the store (`query_inv`, `queries_view`, `puts_ok`, `waits_ok`, `announce_ok`,
-  `boot_ok`, `live_ok`, `table_inv`, `table_of`, `own_ok` and their helpers), moved verbatim out of
-  `behaviour.rs` (10,564 → 10,307 lines), which keeps the lemmas and re-exports the names; the port
-  re-verifies as it was (`behaviour` + `couple` 219/0 at rlimit 10) and the index is unchanged in every
-  category. What stays where it was, and why: `inv` and `node_view` (55 of the coupling's 110 lines) read the
-  behaviour's private fields, which diff-1 keeps private; `view.rs`, `transport.rs` and `outputs.rs` were
-  dedicated port-owned files before A16 and are imported from most of the port (`view::` alone from ten
-  files), so they keep their paths and the directory's `mod.rs` names them.
+  The port's own surface after the move: 915 lines, of which views 162 (`surface/views.rs` 28,
+  `surface/couple.rs` 18 for `queries_view` / `table_of`, the rest the query, bucket and record views
+  beside their structures), coupling 92 (`surface/couple.rs` 83; `behaviour.rs` 8: the replay accessors and
+  the two one-line wrappers), bindings 170 (`surface/transport.rs` 97, `surface/outputs.rs` 70), trusted 491
+  (the contracts of the trusted items the closure reaches); the generated node view 20 apart
+  (`views-generated`), structural 24 apart.
+- **The directory.** `src/ports/kad/surface/`: `views.rs` (was `view.rs`), `views_gen.rs` (the node view,
+  generated), `transport.rs` and `outputs.rs` (moved from the port's root; every `crate::ports::kad::view::`,
+  `transport::`, `outputs::` path rewritten), `couple.rs` (the 22 clause predicates of `inv`, `inv_body`
+  and `jobs_ok`, moved verbatim out of `behaviour.rs`, which keeps the lemmas and re-exports the names),
+  `view_schema.json`, `trusted.txt`. `behaviour.rs`: 10,564 → 10,257 lines. The port re-verifies as it was
+  (the whole port, 645/0 at rlimit 10).
+- **What it took, and the two wrappers.** The clauses read the behaviour's private fields; the 27 fields are
+  `pub(crate)` since A16 (visibility only, recorded in the ledger). `inv` and `node_view` are named in the
+  contracts of the port's public entry points, and Verus lets a public contract name a `pub` function only,
+  while a `pub open` body may not read `pub(crate)` fields; so `behaviour.rs` keeps each as a one-line
+  `pub closed` wrapper (`inv(&self) { self.inv_body() }`, `node_view(&self) { self.node_view_body() }`) and the
+  definitions live in `surface/couple.rs` and `surface/views_gen.rs`. A reviewer reads the definitions; the
+  wrappers are the price of the port's public API.
 - **The trusted manifest.** `surface/trusted.txt`: every `external_body`, `assume_specification`, `uninterp`
   and `admit` of `src/ports/kad`, 213 items on 187 lines (125 external bodies, 47 uninterpreted views and
   model constants, 12 std specifications, 3 admitted axioms), each with its reason, the KG row named where
   one applies; `scripts/trusted_manifest_lint.py --port src/ports/kad --manifest src/ports/kad/surface/trusted.txt`
-  in the lint job. The reasons are the items' own doc lines cut to one; a reviewer who wants the full
-  statement follows the file and name.
-- **No gate table, no view table.** The port has no gate predicate: what the theorem covers is said by the
-  KG host assumptions (§5, the admitted axioms and uninterpreted facts of `transport.rs` and `view.rs`,
-  all in the manifest) and by `inv`'s clauses. The node view reads private fields, so a generated
-  `views_gen.rs` could not hold it; the hand-written `node_view` (20 lines) stays the reviewer's text.
+  in the lint job. The reasons are the items' own doc lines cut to one.
+- **The node view as a table.** `surface/view_schema.json` → `surface/views_gen.rs` (`node_view_body`) and
+  [views.md](views.md): the 12 fields of the spec's `Node`, each with its expression, behaviour field and
+  note. The messages have no single view: the wire and application bindings are predicates
+  (`transport.rs`, `outputs.rs`).
+- **The scope as a derived table.** The port has no gate predicate: what the theorem covers is said by the
+  KG host assumptions (§5, `coupling.md` §6) that enter the proof as admitted axioms and uninterpreted facts,
+  and by `inv`'s clauses. [gate.md](gate.md) lists every trusted item whose reason names a KG row, by row
+  (`scripts/kad_scope_table.py`, derived from the manifest, `--check` in the lint job). It is a view of the
+  manifest, not a second source.
 
 Nothing here changes the proof or its result; it changes where a reviewer looks.
-

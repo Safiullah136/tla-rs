@@ -83,9 +83,9 @@ pub trait RecordStore {
     fn get(&self, k: &Key) -> (r: Option<Cow<'_, Record>>)
         ensures // [port, K3] contract (KG5): the stored record, if any
             match r {
-                Some(c) => self.records_view().contains_key(crate::ports::kad::view::key_view(*k))
-                    && crate::ports::kad::shims::std_specs::cow_rec(c) == self.records_view()[crate::ports::kad::view::key_view(*k)],
-                None => !self.records_view().contains_key(crate::ports::kad::view::key_view(*k)),
+                Some(c) => self.records_view().contains_key(crate::ports::kad::surface::views::key_view(*k))
+                    && crate::ports::kad::shims::std_specs::cow_rec(c) == self.records_view()[crate::ports::kad::surface::views::key_view(*k)],
+                None => !self.records_view().contains_key(crate::ports::kad::surface::views::key_view(*k)),
             };
 
     /// [port, K3] The stored records, by the spec's key (KG5: the trait's contract).
@@ -100,7 +100,7 @@ pub trait RecordStore {
     /// Puts a record into the store.
     fn put(&mut self, r: Record) -> (res: Result<()>)
         ensures // [port, K3] contract (KG5): stored on success, unchanged on an error
-            res is Ok ==> self.records_view() == old(self).records_view().insert(crate::ports::kad::view::key_view(r.key), r),
+            res is Ok ==> self.records_view() == old(self).records_view().insert(crate::ports::kad::surface::views::key_view(r.key), r),
             res is Err ==> self.records_view() == old(self).records_view(),
             self.providers_view() == old(self).providers_view(),
             self.owner_rank() == old(self).owner_rank();
@@ -108,7 +108,7 @@ pub trait RecordStore {
     /// Removes the record with the given key from the store.
     fn remove(&mut self, k: &Key)
         ensures // [port, K3] contract (KG5)
-            self.records_view() == old(self).records_view().remove(crate::ports::kad::view::key_view(*k)),
+            self.records_view() == old(self).records_view().remove(crate::ports::kad::surface::views::key_view(*k)),
             self.providers_view() == old(self).providers_view(),
             self.owner_rank() == old(self).owner_rank();
 
@@ -127,21 +127,21 @@ pub trait RecordStore {
             res is Err ==> self.providers_view() == old(self).providers_view(),
             res is Ok ==> self.providers_view() == old(self).providers_view()
                 || self.providers_view() == old(self).providers_view().insert(
-                    (crate::ports::kad::view::key_view(record.key), crate::ports::kad::view::peer_rank(record.provider)), record),
+                    (crate::ports::kad::surface::views::key_view(record.key), crate::ports::kad::surface::views::peer_rank(record.provider)), record),
             // [port, K3] the owner's own record is kept on success ([fix, KAD-07] MemoryStore reports
             // `MaxProvidersPerKey` when the key's provider list is full; it dropped the record and reported `Ok`, KG12)
-            res is Ok && crate::ports::kad::view::peer_rank(record.provider) == self.owner_rank() ==>
+            res is Ok && crate::ports::kad::surface::views::peer_rank(record.provider) == self.owner_rank() ==>
                 self.providers_view() == old(self).providers_view().insert(
-                    (crate::ports::kad::view::key_view(record.key), crate::ports::kad::view::peer_rank(record.provider)), record),
+                    (crate::ports::kad::surface::views::key_view(record.key), crate::ports::kad::surface::views::peer_rank(record.provider)), record),
             self.owner_rank() == old(self).owner_rank();
 
     /// Gets a copy of the stored provider records for the given key.
     fn providers(&self, key: &Key) -> (r: Vec<ProviderRecord>)
         ensures // [port, K3] contract (KG5): copies of the key's provider records, each provider once
-            forall|i: int| 0 <= i < r@.len() ==> self.providers_view().contains_key((crate::ports::kad::view::key_view(*key),
-                crate::ports::kad::view::peer_rank((#[trigger] r@[i]).provider)))
-                && self.providers_view()[(crate::ports::kad::view::key_view(*key), crate::ports::kad::view::peer_rank(r@[i].provider))] == r@[i],
-            r@.map_values(|p: ProviderRecord| crate::ports::kad::view::peer_rank(p.provider)).no_duplicates();
+            forall|i: int| 0 <= i < r@.len() ==> self.providers_view().contains_key((crate::ports::kad::surface::views::key_view(*key),
+                crate::ports::kad::surface::views::peer_rank((#[trigger] r@[i]).provider)))
+                && self.providers_view()[(crate::ports::kad::surface::views::key_view(*key), crate::ports::kad::surface::views::peer_rank(r@[i].provider))] == r@[i],
+            r@.map_values(|p: ProviderRecord| crate::ports::kad::surface::views::peer_rank(p.provider)).no_duplicates();
 
     /// Gets an iterator over all stored provider records for which the
     /// node owning the store is itself the provider.
@@ -152,7 +152,7 @@ pub trait RecordStore {
         ensures // [port, K3] contract (KG5)
             self.records_view() == old(self).records_view(),
             self.providers_view() == old(self).providers_view().remove(
-                (crate::ports::kad::view::key_view(*k), crate::ports::kad::view::peer_rank(*p))),
+                (crate::ports::kad::surface::views::key_view(*k), crate::ports::kad::surface::views::peer_rank(*p))),
             self.owner_rank() == old(self).owner_rank();
 }
 

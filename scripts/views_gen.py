@@ -64,9 +64,15 @@ def rust(sc):
     if sc.get('messages'):
         o.append("    }\n}\n\n")
     o.append(sc.get('impl', 'impl<T: Storage> Raft<T>') + " {\n")
-    o.append(f"    /// alpha: {sc['state']['says']} The table: `views.md` §1.\n")
-    o.append("    pub open spec fn state_view(&self) -> LState {\n        LState {\n")
-    for f, e, _site, _says in sc['state']['fields']:
+    st = sc['state']
+    o.append(f"    /// alpha: {st['says']} The table: `views.md` §1.\n")
+    for a in st.get('attrs', []):
+        o.append(f"    {a}\n")
+    o.append(f"    {st.get('vis', 'pub')} open spec fn {st.get('fn', 'state_view')}(&self) -> {st.get('type', 'LState')} {{\n")
+    for name, e in st.get('lets', []):
+        o.append(f"        let {name} = {e};\n")
+    o.append(f"        {st.get('type', 'LState')} {{\n")
+    for f, e, _site, _says in st['fields']:
         o.append(f"            {f}: {e},\n")
     o.append("        }\n    }\n}\n\n} // verus!\n")
     return ''.join(o)
@@ -84,7 +90,10 @@ def md(sc):
              "verbatim; the views they call (`rank`, `log_view`, `entry_value`, `ctx_view`, the replay accessors) are in\n"
              "`views.rs` and `bindings.rs`, indexed in `audit-surface.md`.") + "\n\n")
     says = sc['state']['says']
-    o.append(f"## 1. The node as the spec's state (`state_view`)\n\n{says[0].upper() + says[1:]}\n\n")
+    st = sc['state']
+    o.append(f"## 1. The node as the spec's state (`{st.get('fn', 'state_view')}`)\n\n{says[0].upper() + says[1:]}\n\n")
+    if st.get('lets'):
+        o.append('With ' + ', '.join(f"`{n}` = `{esc(e)}`" for n, e in st['lets']) + '.\n\n')
     o.append(f"| spec field | reads as | {sc.get('site_label', 'raft-rs site')} | notes |\n|---|---|---|---|\n")
     for f, e, site, says in sc['state']['fields']:
         o.append(f"| `{f}` | `{esc(e)}` | {site} | {says} |\n")

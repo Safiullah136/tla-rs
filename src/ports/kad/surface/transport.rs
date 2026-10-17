@@ -9,7 +9,7 @@ use crate::protocol::Kademlia::types as spec;
 use crate::ports::kad::shims::libp2p_identity::PeerId;
 use crate::ports::kad::shims::web_time::Instant;
 use crate::ports::kad::record::Record;
-use crate::ports::kad::view::{key_view, peer_rank, value_of, deadline_view, addrs_view, anon_rank, time_of};
+use crate::ports::kad::surface::views::{key_view, peer_rank, value_of, deadline_view, addrs_view, anon_rank, time_of};
 
 verus! {
 
@@ -63,7 +63,7 @@ pub proof fn axiom_inbound_find_node(source: PeerId, me: spec::PeerId, key: Seq<
     ensures
         pkt.dst == me, pkt.src == peer_rank(source), pkt.rpc.requester == pkt.src,
         pkt.rpc == stream_rpc(request_id), // [outputs]
-        pkt.body == (spec::Body::FindNode { key: crate::ports::kad::view::key_of(key) }),
+        pkt.body == (spec::Body::FindNode { key: crate::ports::kad::surface::views::key_of(key) }),
 { admit(); arbitrary() }
 
 /// [K3-5] Trusted (KG2): a `HandlerEvent::GetRecord { key, .. }` from `source` is a GET_VALUE packet from `source` to this
@@ -178,12 +178,12 @@ pub open spec fn proto_ttl(expires: Option<Instant>, t: nat) -> Option<nat> {
     match expires {
         None => None,
         Some(e) => if time_of(e) > t {
-                let tps = crate::ports::kad::view::ticks_per_sec();
+                let tps = crate::ports::kad::surface::views::ticks_per_sec();
                 let left = (time_of(e) - t) as nat;
                 let q = left / tps;
                 let secs = if q >= 0xffff_ffff { 0xffff_ffffnat } else if left % tps > 0 { q + 1 } else { q };
                 if secs == 0 { None } else { Some(secs * tps) }
-            } else { Some(crate::ports::kad::view::ticks_per_sec()) },
+            } else { Some(crate::ports::kad::surface::views::ticks_per_sec()) },
     }
 }
 
@@ -192,7 +192,7 @@ pub open spec fn proto_ttl(expires: Option<Instant>, t: nat) -> Option<nat> {
 pub open spec fn request_body(ev: crate::ports::kad::handler::HandlerIn, t: nat, origin: Option<nat>, hops: nat) -> Option<spec::Body> {
     match ev {
         crate::ports::kad::handler::HandlerIn::FindNodeReq { key, .. } =>
-            Some(spec::Body::FindNode { key: crate::ports::kad::view::key_of(key@) }),
+            Some(spec::Body::FindNode { key: crate::ports::kad::surface::views::key_of(key@) }),
         crate::ports::kad::handler::HandlerIn::GetRecord { key, .. } => Some(spec::Body::GetValue { key: key_view(key) }),
         crate::ports::kad::handler::HandlerIn::GetProvidersReq { key, .. } => Some(spec::Body::GetProviders { key: key_view(key) }),
         crate::ports::kad::handler::HandlerIn::PutRecord { record, .. } => Some(spec::Body::PutValue { record: spec::WireRecord {
@@ -210,15 +210,15 @@ pub open spec fn request_body(ev: crate::ports::kad::handler::HandlerIn, t: nat,
 pub proof fn lemma_proto_ttl_le(expires: Option<Instant>, t: nat, t_enc: nat)
     requires t <= t_enc,
     ensures match (deadline_view(expires), proto_ttl(expires, t_enc)) {
-        (Some(e), Some(d)) => e > t ==> d <= (e - t) + crate::ports::kad::view::ticks_per_sec(),
+        (Some(e), Some(d)) => e > t ==> d <= (e - t) + crate::ports::kad::surface::views::ticks_per_sec(),
         _ => true,
     },
 {
-    let tps = crate::ports::kad::view::ticks_per_sec();
+    let tps = crate::ports::kad::surface::views::ticks_per_sec();
     if let Some(i) = expires {
         let e = time_of(i);
         if e > t_enc {
-            crate::ports::kad::view::axiom_ticks_per_sec_pos();
+            crate::ports::kad::surface::views::axiom_ticks_per_sec_pos();
             let left = (e - t_enc) as nat;
             let q = left / tps;
             let secs = if q >= 0xffff_ffff { 0xffff_ffffnat } else if left % tps > 0 { q + 1 } else { q };
@@ -239,8 +239,8 @@ pub proof fn lemma_encoded_with_lifetime(expires: Option<Instant>, t_enc: nat)
 {
     if let Some(i) = expires {
         if time_of(i) > t_enc {
-            crate::ports::kad::view::axiom_ticks_per_sec_pos();
-            let tps = crate::ports::kad::view::ticks_per_sec();
+            crate::ports::kad::surface::views::axiom_ticks_per_sec_pos();
+            let tps = crate::ports::kad::surface::views::ticks_per_sec();
             let left = (time_of(i) - t_enc) as nat;
             let q = left / tps;
             vstd::arithmetic::div_mod::lemma_fundamental_div_mod(left as int, tps as int);
@@ -379,7 +379,7 @@ pub open spec fn entry_need(id: spec::PeerId)
     |x: crate::ports::kad::shims::libp2p_swarm::ToSwarm<crate::ports::kad::behaviour::Event, crate::ports::kad::handler::HandlerIn>| match x {
         crate::ports::kad::shims::libp2p_swarm::ToSwarm::NotifyHandler { peer_id, event, .. } =>
             if is_message(event) { Some(send_need(id, peer_id, event)) } else { None },
-        crate::ports::kad::shims::libp2p_swarm::ToSwarm::GenerateEvent(e) => crate::ports::kad::outputs::event_need(e),
+        crate::ports::kad::shims::libp2p_swarm::ToSwarm::GenerateEvent(e) => crate::ports::kad::surface::outputs::event_need(e),
         _ => None,
     }
 }

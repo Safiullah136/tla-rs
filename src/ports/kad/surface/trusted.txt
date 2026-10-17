@@ -227,22 +227,22 @@ shims/web_time.rs:sub                                external_body  `Instant` as
 shims/web_time.rs:ticks*2                            external_body  `Instant` as a tick count (KG3): the clock's reading, its arithmetic and comparison by ticks
 shims/web_time.rs:ticks                              uninterp       `Instant` as a tick count (KG3): the clock's reading, its arithmetic and comparison by ticks
 
-# transport.rs
-transport.rs:axiom_handled_after                     admit          Trusted (KG3, a monotonic clock): a reading the behaviour takes while handling an event is not earlier than the handler's reading when it de
-transport.rs:axiom_inbound_add_provider              admit          Trusted (KG2): a `HandlerEvent::AddProvider { key, provider }` from `source` is an ADD_PROVIDER packet from `source` to this node naming `pr
-transport.rs:axiom_inbound_put                       admit          Trusted (KG2): a `HandlerEvent::PutRecord { record, .. }` from `source` is a PUT_VALUE packet from `source` to this node, on a stream `sourc
-transport.rs:decoded_at                              uninterp       The clock reading at which the handler decoded the packet (the relative TTL became a deadline then).
-transport.rs:encoded_at                              uninterp       [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the c
-transport.rs:reply_encoded_at                        uninterp       [K3-5, KG20] The clock reading at which the handler encodes the reply the behaviour queued for the request `pkt` (`record_to_proto` reads th
-transport.rs:stream_rpc                              uninterp       [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliv
+# surface/transport.rs
+surface/transport.rs:axiom_handled_after                     admit          Trusted (KG3, a monotonic clock): a reading the behaviour takes while handling an event is not earlier than the handler's reading when it de
+surface/transport.rs:axiom_inbound_add_provider              admit          Trusted (KG2): a `HandlerEvent::AddProvider { key, provider }` from `source` is an ADD_PROVIDER packet from `source` to this node naming `pr
+surface/transport.rs:axiom_inbound_put                       admit          Trusted (KG2): a `HandlerEvent::PutRecord { record, .. }` from `source` is a PUT_VALUE packet from `source` to this node, on a stream `sourc
+surface/transport.rs:decoded_at                              uninterp       The clock reading at which the handler decoded the packet (the relative TTL became a deadline then).
+surface/transport.rs:encoded_at                              uninterp       [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the c
+surface/transport.rs:reply_encoded_at                        uninterp       [K3-5, KG20] The clock reading at which the handler encodes the reply the behaviour queued for the request `pkt` (`record_to_proto` reads th
+surface/transport.rs:stream_rpc                              uninterp       [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliv
 
-# view.rs
-view.rs:addr_of                                      uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
-view.rs:anon_rank                                    uninterp       The publisher a record without one is read as (the spec's records always name a publisher).
-view.rs:key_of                                       uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
-view.rs:key_of_kb                                    uninterp       [port, K3] The spec's key a target's hashed bytes stand for (the walk's target).
-view.rs:model_n                                      uninterp       The model instance's constants that a node does not know (K4 fixes them): the number of peers, the servers, and the clock ticks per second (
-view.rs:model_servers                                uninterp       the model's server set: the spec's constant, not a value of the code
-view.rs:rank_of                                      uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
-view.rs:ticks_per_sec                                uninterp       the clock's granularity in ticks per second (KG3), positive
-view.rs:value_of                                     uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
+# surface/views.rs
+surface/views.rs:addr_of                                      uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
+surface/views.rs:anon_rank                                    uninterp       The publisher a record without one is read as (the spec's records always name a publisher).
+surface/views.rs:key_of                                       uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
+surface/views.rs:key_of_kb                                    uninterp       [port, K3] The spec's key a target's hashed bytes stand for (the walk's target).
+surface/views.rs:model_n                                      uninterp       The model instance's constants that a node does not know (K4 fixes them): the number of peers, the servers, and the clock ticks per second (
+surface/views.rs:model_servers                                uninterp       the model's server set: the spec's constant, not a value of the code
+surface/views.rs:rank_of                                      uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
+surface/views.rs:ticks_per_sec                                uninterp       the clock's granularity in ticks per second (KG3), positive
+surface/views.rs:value_of                                     uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)

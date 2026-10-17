@@ -46,7 +46,7 @@ use vstd::std_specs::iter::IteratorSpec; // [port, K3]
 use crate::protocol::Kademlia::types as spec; // [port, K3]
 use crate::ports::kad::kbucket::{kb_of, kb_dist, dist_val}; // [port, K3]
 use crate::ports::kad::shims::libp2p_identity::peer_bytes; // [port, K3]
-use crate::ports::kad::view::peer_rank; // [port, K3]
+use crate::ports::kad::surface::views::peer_rank; // [port, K3]
 
 verus! { // [port, K2] the waiting counter, the progress counter, the result counter and the timeout
 
@@ -164,7 +164,7 @@ proof fn lemma_entry_inj(d1: Distance, p1: Peer, d2: Distance, p2: Peer, t: KeyB
     requires entry_ok(d1, p1, t), entry_ok(d2, p2, t), rank_of_entry(p1) == rank_of_entry(p2),
     ensures d1 == d2,
 {
-    broadcast use crate::ports::kad::view::axiom_views_injective,
+    broadcast use crate::ports::kad::surface::views::axiom_views_injective,
         crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective;
     assert(peer_bytes(p1.key.spec_preimage()) == peer_bytes(p2.key.spec_preimage()));
 }
@@ -239,7 +239,7 @@ proof fn lemma_peer_at(m: Map<Distance, Peer>, t: KeyBytes, peer: PeerId, d: Dis
     if cands_of(m).contains_key(peer_rank(peer)) {
         let e = choose|e: Distance| #[trigger] m.contains_key(e) && rank_of_entry(m[e]) == peer_rank(peer);
         assert(entry_ok(e, m[e], t));
-        broadcast use crate::ports::kad::view::axiom_views_injective;
+        broadcast use crate::ports::kad::surface::views::axiom_views_injective;
         assert(peer_bytes(m[e].key.spec_preimage()) == peer_bytes(peer));
         assert(m[e].key.spec_preimage() == peer);
         crate::ports::kad::kbucket::axiom_dist_val_injective(e, d);
@@ -267,9 +267,9 @@ proof fn lemma_cands_dom(m: Map<Distance, Peer>, r: spec::PeerId)
 /// [port, K3] An entry's spec distance to the target is its distance key.
 proof fn lemma_entry_dist(d: Distance, p: Peer, t: KeyBytes)
     requires entry_ok(d, p, t),
-    ensures spec::dist(crate::ports::kad::view::key_of_kb(t), rank_of_entry(p)) == dist_val(d),
+    ensures spec::dist(crate::ports::kad::surface::views::key_of_kb(t), rank_of_entry(p)) == dist_val(d),
 {
-    crate::ports::kad::view::axiom_dist_kb(t, p.key.spec_preimage());
+    crate::ports::kad::surface::views::axiom_dist_kb(t, p.key.spec_preimage());
 }
 
 /// [port, K3] A peer that answered, failed or timed out.
@@ -409,9 +409,9 @@ proof fn lemma_rank_answered(m: Map<Distance, Peer>, t: KeyBytes, a: Seq<Distanc
         forall|x: int, y: int| 0 <= x < y < a.len() ==> dist_val(#[trigger] a[x]) < dist_val(#[trigger] a[y]),
         forall|x: spec::PeerId| #[trigger] succ.contains(x) <==> exists|j: int| 0 <= j < a.len() && #[trigger] rank_of_entry(m[a[j]]) == x,
         0 <= i < a.len(),
-    ensures crate::protocol::Kademlia::lookup_defs::rank(succ, crate::ports::kad::view::key_of_kb(t), rank_of_entry(m[a[i]])) == i,
+    ensures crate::protocol::Kademlia::lookup_defs::rank(succ, crate::ports::kad::surface::views::key_of_kb(t), rank_of_entry(m[a[i]])) == i,
 {
-    let key = crate::ports::kad::view::key_of_kb(t);
+    let key = crate::ports::kad::surface::views::key_of_kb(t);
     let f = |e: Distance| rank_of_entry(m[e]);
     let nearer = succ.filter(|q: spec::PeerId| spec::dist(key, q) < spec::dist(key, f(a[i])));
     let first = a.take(i).map_values(f);
@@ -454,11 +454,11 @@ proof fn lemma_result_closest(m: Map<Distance, Peer>, t: KeyBytes, ks: Seq<Dista
         key_order(m, ks),
     ensures
         result_of(m, ks, n).no_duplicates(),
-        crate::protocol::Kademlia::lookup_defs::closest_set(cands_of(m), n, crate::ports::kad::view::key_of_kb(t),
+        crate::protocol::Kademlia::lookup_defs::closest_set(cands_of(m), n, crate::ports::kad::surface::views::key_of_kb(t),
             result_of(m, ks, n).to_set()),
 {
     use crate::protocol::Kademlia::lookup_defs::{succeeded, rank};
-    let key = crate::ports::kad::view::key_of_kb(t);
+    let key = crate::ports::kad::surface::views::key_of_kb(t);
     let c = cands_of(m);
     let a = answered_seq(m, ks);
     lemma_answered_seq(m, ks);
@@ -523,9 +523,9 @@ proof fn lemma_ready_counted(m: Map<Distance, Peer>, t: KeyBytes, ks: Seq<Distan
         key_order(m, ks), 0 <= i < ks.len(),
         forall|j: int| 0 <= j <= i ==> resolved_state(m[#[trigger] ks[j]].state),
         answered_upto(m, ks, i + 1).len() >= n,
-    ensures crate::protocol::Kademlia::lookup_defs::ready(cands_of(m), n, crate::ports::kad::view::key_of_kb(t)),
+    ensures crate::protocol::Kademlia::lookup_defs::ready(cands_of(m), n, crate::ports::kad::surface::views::key_of_kb(t)),
 {
-    let key = crate::ports::kad::view::key_of_kb(t);
+    let key = crate::ports::kad::surface::views::key_of_kb(t);
     let c = cands_of(m);
     let d0 = dist_val(ks[i]);
     let vs = answered_upto(m, ks, i + 1);
@@ -574,7 +574,7 @@ proof fn lemma_ready_counted(m: Map<Distance, Peer>, t: KeyBytes, ks: Seq<Distan
 proof fn lemma_ready_all(m: Map<Distance, Peer>, t: KeyBytes, n: nat)
     requires
         forall|e: Distance| #[trigger] m.contains_key(e) ==> entry_ok(e, m[e], t) && resolved_state(m[e].state),
-    ensures crate::protocol::Kademlia::lookup_defs::ready(cands_of(m), n, crate::ports::kad::view::key_of_kb(t)),
+    ensures crate::protocol::Kademlia::lookup_defs::ready(cands_of(m), n, crate::ports::kad::surface::views::key_of_kb(t)),
 {
     let c = cands_of(m);
     assert forall|p: spec::PeerId| #[trigger] c.contains_key(p) implies crate::protocol::Kademlia::lookup_defs::resolved(c[p]) by {
@@ -621,7 +621,7 @@ impl ClosestPeersIter {
         ensures
             rs.no_duplicates(),
             crate::protocol::Kademlia::lookup_defs::closest_set(self.cands(), self.spec_num_results(),
-                crate::ports::kad::view::key_of_kb(self.spec_target()), rs.to_set()),
+                crate::ports::kad::surface::views::key_of_kb(self.spec_target()), rs.to_set()),
     {
         let ks = choose|ks: Seq<Distance>| #[trigger] key_order(self.closest_peers@, ks)
             && rs == result_of(self.closest_peers@, ks, self.config.num_results.get() as nat);
@@ -1020,7 +1020,7 @@ impl ClosestPeersIter {
             self.spec_num_results() == old(self).spec_num_results(),
             // [port, K3] the lookup finishes only when the spec lets it (`ready`)
             (r is Finished && !old(self).spec_finished()) ==> crate::protocol::Kademlia::lookup_defs::ready(self.cands(),
-                self.spec_num_results(), crate::ports::kad::view::key_of_kb(self.spec_target())),
+                self.spec_num_results(), crate::ports::kad::surface::views::key_of_kb(self.spec_target())),
     {
         if let State::Finished = self.state {
             return PeersIterState::Finished;

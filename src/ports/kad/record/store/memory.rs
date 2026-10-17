@@ -167,50 +167,50 @@ impl RecordStore for MemoryStore {
 verus! { // [port, K3-2b] the store's views and their algebra
 /// [port, K3-2b] Records by the spec's key (KG1: `key_view` is injective).
 pub open spec fn rv(m: Map<Key, Record>) -> Map<crate::protocol::Kademlia::types::Key, Record> {
-    Map::new(m.dom().map(|k: Key| crate::ports::kad::view::key_view(k)),
-        |sk: crate::protocol::Kademlia::types::Key| m[choose|k: Key| #[trigger] m.contains_key(k) && crate::ports::kad::view::key_view(k) == sk])
+    Map::new(m.dom().map(|k: Key| crate::ports::kad::surface::views::key_view(k)),
+        |sk: crate::protocol::Kademlia::types::Key| m[choose|k: Key| #[trigger] m.contains_key(k) && crate::ports::kad::surface::views::key_view(k) == sk])
 }
 
 proof fn lemma_rv_insert(m: Map<Key, Record>, k: Key, r: Record)
-    ensures rv(m.insert(k, r)) == rv(m).insert(crate::ports::kad::view::key_view(k), r),
+    ensures rv(m.insert(k, r)) == rv(m).insert(crate::ports::kad::surface::views::key_view(k), r),
 {
     broadcast use crate::ports::kad::record::axiom_key_view_injective;
     let a = rv(m.insert(k, r));
-    let b = rv(m).insert(crate::ports::kad::view::key_view(k), r);
+    let b = rv(m).insert(crate::ports::kad::surface::views::key_view(k), r);
     assert forall|sk: crate::protocol::Kademlia::types::Key| a.contains_key(sk) <==> b.contains_key(sk) by {
         if a.contains_key(sk) {
-            let k2 = choose|k2: Key| #[trigger] m.insert(k, r).dom().contains(k2) && crate::ports::kad::view::key_view(k2) == sk;
-            if k2 != k { assert(m.contains_key(k2)); assert(m.dom().map(|k: Key| crate::ports::kad::view::key_view(k)).contains(crate::ports::kad::view::key_view(k2))); }
+            let k2 = choose|k2: Key| #[trigger] m.insert(k, r).dom().contains(k2) && crate::ports::kad::surface::views::key_view(k2) == sk;
+            if k2 != k { assert(m.contains_key(k2)); assert(m.dom().map(|k: Key| crate::ports::kad::surface::views::key_view(k)).contains(crate::ports::kad::surface::views::key_view(k2))); }
         }
-        if b.contains_key(sk) && sk != crate::ports::kad::view::key_view(k) {
-            let k2 = choose|k2: Key| #[trigger] m.dom().contains(k2) && crate::ports::kad::view::key_view(k2) == sk;
+        if b.contains_key(sk) && sk != crate::ports::kad::surface::views::key_view(k) {
+            let k2 = choose|k2: Key| #[trigger] m.dom().contains(k2) && crate::ports::kad::surface::views::key_view(k2) == sk;
             assert(m.insert(k, r).contains_key(k2));
-            assert(m.insert(k, r).dom().map(|k: Key| crate::ports::kad::view::key_view(k)).contains(crate::ports::kad::view::key_view(k2)));
+            assert(m.insert(k, r).dom().map(|k: Key| crate::ports::kad::surface::views::key_view(k)).contains(crate::ports::kad::surface::views::key_view(k2)));
         }
-        if sk == crate::ports::kad::view::key_view(k) {
+        if sk == crate::ports::kad::surface::views::key_view(k) {
             assert(m.insert(k, r).contains_key(k));
-            assert(m.insert(k, r).dom().map(|k: Key| crate::ports::kad::view::key_view(k)).contains(crate::ports::kad::view::key_view(k)));
+            assert(m.insert(k, r).dom().map(|k: Key| crate::ports::kad::surface::views::key_view(k)).contains(crate::ports::kad::surface::views::key_view(k)));
         }
     }
     assert(a =~= b);
 }
 
 proof fn lemma_rv_remove(m: Map<Key, Record>, k: Key)
-    ensures rv(m.remove(k)) == rv(m).remove(crate::ports::kad::view::key_view(k)),
+    ensures rv(m.remove(k)) == rv(m).remove(crate::ports::kad::surface::views::key_view(k)),
 {
     broadcast use crate::ports::kad::record::axiom_key_view_injective;
     let a = rv(m.remove(k));
-    let b = rv(m).remove(crate::ports::kad::view::key_view(k));
+    let b = rv(m).remove(crate::ports::kad::surface::views::key_view(k));
     assert forall|sk: crate::protocol::Kademlia::types::Key| a.contains_key(sk) <==> b.contains_key(sk) by {
         if a.contains_key(sk) {
-            let k2 = choose|k2: Key| #[trigger] m.remove(k).dom().contains(k2) && crate::ports::kad::view::key_view(k2) == sk;
+            let k2 = choose|k2: Key| #[trigger] m.remove(k).dom().contains(k2) && crate::ports::kad::surface::views::key_view(k2) == sk;
             assert(m.contains_key(k2));
-            assert(m.dom().map(|k: Key| crate::ports::kad::view::key_view(k)).contains(crate::ports::kad::view::key_view(k2)));
+            assert(m.dom().map(|k: Key| crate::ports::kad::surface::views::key_view(k)).contains(crate::ports::kad::surface::views::key_view(k2)));
         }
         if b.contains_key(sk) {
-            let k2 = choose|k2: Key| #[trigger] m.dom().contains(k2) && crate::ports::kad::view::key_view(k2) == sk;
+            let k2 = choose|k2: Key| #[trigger] m.dom().contains(k2) && crate::ports::kad::surface::views::key_view(k2) == sk;
             assert(m.remove(k).contains_key(k2));
-            assert(m.remove(k).dom().map(|k: Key| crate::ports::kad::view::key_view(k)).contains(crate::ports::kad::view::key_view(k2)));
+            assert(m.remove(k).dom().map(|k: Key| crate::ports::kad::surface::views::key_view(k)).contains(crate::ports::kad::surface::views::key_view(k2)));
         }
     }
     assert(a =~= b);
@@ -218,22 +218,22 @@ proof fn lemma_rv_remove(m: Map<Key, Record>, k: Key)
 
 proof fn lemma_rv_get(m: Map<Key, Record>, k: Key)
     ensures
-        rv(m).contains_key(crate::ports::kad::view::key_view(k)) == m.contains_key(k),
-        m.contains_key(k) ==> rv(m)[crate::ports::kad::view::key_view(k)] == m[k],
+        rv(m).contains_key(crate::ports::kad::surface::views::key_view(k)) == m.contains_key(k),
+        m.contains_key(k) ==> rv(m)[crate::ports::kad::surface::views::key_view(k)] == m[k],
 {
     broadcast use crate::ports::kad::record::axiom_key_view_injective;
-    if rv(m).contains_key(crate::ports::kad::view::key_view(k)) {
-        let k2 = choose|k2: Key| #[trigger] m.dom().contains(k2) && crate::ports::kad::view::key_view(k2) == crate::ports::kad::view::key_view(k);
+    if rv(m).contains_key(crate::ports::kad::surface::views::key_view(k)) {
+        let k2 = choose|k2: Key| #[trigger] m.dom().contains(k2) && crate::ports::kad::surface::views::key_view(k2) == crate::ports::kad::surface::views::key_view(k);
         assert(k2 == k);
     }
     if m.contains_key(k) {
-        assert(m.dom().map(|k: Key| crate::ports::kad::view::key_view(k)).contains(crate::ports::kad::view::key_view(k)));
+        assert(m.dom().map(|k: Key| crate::ports::kad::surface::views::key_view(k)).contains(crate::ports::kad::surface::views::key_view(k)));
     }
 }
 
 /// [port, K3-2b] A provider record's class: what `ProviderRecord`'s `Eq` and `Hash` compare (the key, the provider).
 pub open spec fn class(p: ProviderRecord) -> (crate::protocol::Kademlia::types::Key, crate::protocol::Kademlia::types::PeerId) {
-    (crate::ports::kad::view::key_view(p.key), crate::ports::kad::view::peer_rank(p.provider))
+    (crate::ports::kad::surface::views::key_view(p.key), crate::ports::kad::surface::views::peer_rank(p.provider))
 }
 
 /// [port, K3-2b] Trusted (std's `HashSet` under `ProviderRecord`'s `Eq` and `Hash`, which compare the class only): the
@@ -276,7 +276,7 @@ pub open spec fn wf_parts(pm: Map<Key, PList>, pv: Map<PKey, ProviderRecord>, ps
     owner: crate::protocol::Kademlia::types::PeerId) -> bool {
     &&& forall|k: Key, i: int| pm.contains_key(k) && 0 <= i < pm[k]@.len() ==> (#[trigger] pm[k]@[i]).key == k
     &&& forall|k: Key, i: int, j: int| pm.contains_key(k) && 0 <= i < pm[k]@.len() && 0 <= j < pm[k]@.len()
-            && crate::ports::kad::view::peer_rank((#[trigger] pm[k]@[i]).provider) == crate::ports::kad::view::peer_rank((#[trigger] pm[k]@[j]).provider)
+            && crate::ports::kad::surface::views::peer_rank((#[trigger] pm[k]@[i]).provider) == crate::ports::kad::surface::views::peer_rank((#[trigger] pm[k]@[j]).provider)
             ==> i == j
     &&& forall|k: Key, i: int| pm.contains_key(k) && 0 <= i < pm[k]@.len()
             ==> pv.contains_key(class(#[trigger] pm[k]@[i])) && pv[class(pm[k]@[i])] == pm[k]@[i]
@@ -288,7 +288,7 @@ pub open spec fn wf_parts(pm: Map<Key, PList>, pv: Map<PKey, ProviderRecord>, ps
 /// [port, K3-2b] A class in `pv` whose key is `k` comes from `k`'s list.
 proof fn lemma_class_of_key(pm: Map<Key, PList>, pv: Map<PKey, ProviderRecord>, ps: Map<PKey, ProviderRecord>,
     owner: crate::protocol::Kademlia::types::PeerId, k: Key, c: PKey)
-    requires wf_parts(pm, pv, ps, owner), pv.contains_key(c), c.0 == crate::ports::kad::view::key_view(k),
+    requires wf_parts(pm, pv, ps, owner), pv.contains_key(c), c.0 == crate::ports::kad::surface::views::key_view(k),
     ensures pm.contains_key(k), exists|i: int| 0 <= i < pm[k]@.len() && #[trigger] class(pm[k]@[i]) == c,
 {
     broadcast use crate::ports::kad::record::axiom_key_view_injective;
@@ -329,7 +329,7 @@ proof fn lemma_wf_update(pm: Map<Key, PList>, pv: Map<PKey, ProviderRecord>, ps:
         implies pv2.contains_key(class(#[trigger] pm2[k3]@[j])) && pv2[class(pm2[k3]@[j])] == pm2[k3]@[j] by {
         if k3 == k && j != i {
             assert(pm2[k3]@[j] == pm[k]@[j]);
-            if class(pm[k]@[j]) == class(rec) { assert(pm[k]@[j].provider == pm[k]@[i].provider || crate::ports::kad::view::peer_rank(pm[k]@[j].provider) == crate::ports::kad::view::peer_rank(pm[k]@[i].provider)); }
+            if class(pm[k]@[j]) == class(rec) { assert(pm[k]@[j].provider == pm[k]@[i].provider || crate::ports::kad::surface::views::peer_rank(pm[k]@[j].provider) == crate::ports::kad::surface::views::peer_rank(pm[k]@[i].provider)); }
         } else if k3 != k {
             assert(pm2[k3] == pm[k3]);
             if class(pm[k3]@[j]) == class(rec) { assert(pm[k3]@[j].key == k3); }
@@ -357,8 +357,8 @@ proof fn lemma_wf_push(pm: Map<Key, PList>, pv: Map<PKey, ProviderRecord>, ps: M
     let pm2 = pm.insert(k, l2);
     let pv2 = pv.insert(class(rec), rec);
     let n = pm[k]@.len() as int;
-    assert forall|j: int| 0 <= j < n implies crate::ports::kad::view::peer_rank((#[trigger] pm[k]@[j]).provider)
-        != crate::ports::kad::view::peer_rank(rec.provider) by {
+    assert forall|j: int| 0 <= j < n implies crate::ports::kad::surface::views::peer_rank((#[trigger] pm[k]@[j]).provider)
+        != crate::ports::kad::surface::views::peer_rank(rec.provider) by {
         assert(pv.contains_key(class(pm[k]@[j])));
     }
     assert forall|k3: Key, j: int| pm2.contains_key(k3) && 0 <= j < pm2[k3]@.len()
@@ -452,7 +452,7 @@ impl MemoryStore {
 
     /// [port, K3-2b] The local node (the trait's `owner_rank`).
     pub closed spec fn owner_rank_m(&self) -> crate::protocol::Kademlia::types::PeerId {
-        crate::ports::kad::view::peer_rank(self.local_key.spec_preimage())
+        crate::ports::kad::surface::views::peer_rank(self.local_key.spec_preimage())
     }
 
     /// [port, K3-2b] Everything but the records is as in `o`.
@@ -470,16 +470,16 @@ impl MemoryStore {
         requires self.wf_m(),
         ensures forall|c: PKey| #[trigger] self.provided_m().contains_key(c) ==> ({
             let x = self.provided_m()[c];
-            &&& self.providers_view_m().contains_key((crate::ports::kad::view::key_view(x.key), self.owner_rank_m()))
-            &&& self.providers_view_m()[(crate::ports::kad::view::key_view(x.key), self.owner_rank_m())] == x
+            &&& self.providers_view_m().contains_key((crate::ports::kad::surface::views::key_view(x.key), self.owner_rank_m()))
+            &&& self.providers_view_m()[(crate::ports::kad::surface::views::key_view(x.key), self.owner_rank_m())] == x
         }),
     {
         let pm = self.providers@;
         let pv = self.gpv@;
         assert forall|c: PKey| #[trigger] pset(self.provided).contains_key(c) implies ({
             let x = pset(self.provided)[c];
-            &&& pv.contains_key((crate::ports::kad::view::key_view(x.key), self.owner_rank_m()))
-            &&& pv[(crate::ports::kad::view::key_view(x.key), self.owner_rank_m())] == x
+            &&& pv.contains_key((crate::ports::kad::surface::views::key_view(x.key), self.owner_rank_m()))
+            &&& pv[(crate::ports::kad::surface::views::key_view(x.key), self.owner_rank_m())] == x
         }) by {
             assert(pv.contains_key(c));
             let (k, i) = choose|k: Key, i: int| pm.contains_key(k) && 0 <= i < pm[k]@.len() && #[trigger] class(pm[k]@[i]) == c;
@@ -500,16 +500,16 @@ impl MemoryStore {
 verus! { // [port, K2, T13-shell] the trait's method bodies, verbatim but for the T3 rewrites marked
 broadcast use crate::ports::kad::record::axiom_key_key_model, vstd::std_specs::hash::axiom_random_state_builds_valid_hashers,
     vstd::std_specs::hash::axiom_has_resolved_entry, vstd::std_specs::hash::axiom_has_resolved_vacant_entry,
-    vstd::std_specs::hash::axiom_has_resolved_occupied_entry, crate::ports::kad::view::axiom_views_injective,
+    vstd::std_specs::hash::axiom_has_resolved_occupied_entry, crate::ports::kad::surface::views::axiom_views_injective,
     crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective; // [port, K3-2b]
 impl MemoryStore {
     /// [port, K3-2b] the trait's `get`, verified against its contract (KG5 for this store)
     pub fn get(&self, k: &Key) -> (r: Option<Cow<'_, Record>>)
         ensures
             match r {
-                Some(c) => self.records_view_m().contains_key(crate::ports::kad::view::key_view(*k))
-                    && crate::ports::kad::shims::std_specs::cow_rec(c) == self.records_view_m()[crate::ports::kad::view::key_view(*k)],
-                None => !self.records_view_m().contains_key(crate::ports::kad::view::key_view(*k)),
+                Some(c) => self.records_view_m().contains_key(crate::ports::kad::surface::views::key_view(*k))
+                    && crate::ports::kad::shims::std_specs::cow_rec(c) == self.records_view_m()[crate::ports::kad::surface::views::key_view(*k)],
+                None => !self.records_view_m().contains_key(crate::ports::kad::surface::views::key_view(*k)),
             },
     {
         proof { lemma_rv_get(self.records@, *k); }
@@ -522,7 +522,7 @@ impl MemoryStore {
 
     pub fn put(&mut self, r: Record) -> (res: Result<()>)
         ensures // [port, K3-2b] the trait's contract (KG5 for this store)
-            res is Ok ==> self.records_view_m() == old(self).records_view_m().insert(crate::ports::kad::view::key_view(r.key), r),
+            res is Ok ==> self.records_view_m() == old(self).records_view_m().insert(crate::ports::kad::surface::views::key_view(r.key), r),
             res is Err ==> self.records_view_m() == old(self).records_view_m(),
             self.same_but_records(&*old(self)),
     {
@@ -555,7 +555,7 @@ impl MemoryStore {
     }
     pub fn remove(&mut self, k: &Key)
         ensures // [port, K3-2b] the trait's contract (KG5 for this store)
-            self.records_view_m() == old(self).records_view_m().remove(crate::ports::kad::view::key_view(*k)),
+            self.records_view_m() == old(self).records_view_m().remove(crate::ports::kad::surface::views::key_view(*k)),
             self.same_but_records(&*old(self)),
     {
         proof { lemma_rv_remove(self.records@, *k); }
@@ -565,7 +565,7 @@ impl MemoryStore {
     /// [port, K3-2b] enters `verus!`
     pub fn with_config(local_id: PeerId, config: MemoryStoreConfig) -> (r: Self)
         ensures // [port, K3-2b] contract
-            r.wf_m(), r.owner_rank_m() == crate::ports::kad::view::peer_rank(local_id),
+            r.wf_m(), r.owner_rank_m() == crate::ports::kad::surface::views::peer_rank(local_id),
             r.records_view_m() == Map::<crate::protocol::Kademlia::types::Key, Record>::empty(),
             r.providers_view_m() == Map::<(crate::protocol::Kademlia::types::Key, crate::protocol::Kademlia::types::PeerId), ProviderRecord>::empty(),
     {
@@ -589,7 +589,7 @@ impl MemoryStore {
             res is Err ==> self.providers_view_m() == old(self).providers_view_m(),
             res is Ok ==> self.providers_view_m() == old(self).providers_view_m()
                 || self.providers_view_m() == old(self).providers_view_m().insert(class(record), record),
-            res is Ok && crate::ports::kad::view::peer_rank(record.provider) == self.owner_rank_m() ==>
+            res is Ok && crate::ports::kad::surface::views::peer_rank(record.provider) == self.owner_rank_m() ==>
                 self.providers_view_m() == old(self).providers_view_m().insert(class(record), record),
     {
         let num_keys = self.providers.len();
@@ -633,8 +633,8 @@ impl MemoryStore {
             invariant 0 <= i <= providers@.len(),
                 providers@ == l0, *providers == lv, // [port, K3-2b]
                 self.provided == old(self).provided, self.gpv == old(self).gpv,
-                forall|j: int| 0 <= j < i ==> crate::ports::kad::view::peer_rank((#[trigger] l0[j]).provider)
-                    != crate::ports::kad::view::peer_rank(record.provider),
+                forall|j: int| 0 <= j < i ==> crate::ports::kad::surface::views::peer_rank((#[trigger] l0[j]).provider)
+                    != crate::ports::kad::surface::views::peer_rank(record.provider),
             decreases providers@.len() - i,
         {
             if providers[i].provider == record.provider {
@@ -680,7 +680,7 @@ impl MemoryStore {
             if pv0.contains_key(class(record)) {
                 lemma_class_of_key(pm1, pv0, ps0, own, k, class(record));
                 let q = choose|q: int| 0 <= q < pm1[k]@.len() && #[trigger] class(pm1[k]@[q]) == class(record);
-                assert(crate::ports::kad::view::peer_rank(l0[q].provider) == crate::ports::kad::view::peer_rank(record.provider));
+                assert(crate::ports::kad::surface::views::peer_rank(l0[q].provider) == crate::ports::kad::surface::views::peer_rank(record.provider));
             }
         }
         if self.local_key.preimage() == &record.provider {
@@ -700,10 +700,10 @@ impl MemoryStore {
     pub fn providers(&self, key: &Key) -> (r: Vec<ProviderRecord>)
         requires self.wf_m(), // [port, K3-2b] contract: the trait's (KG5 for this store)
         ensures
-            forall|i: int| 0 <= i < r@.len() ==> self.providers_view_m().contains_key((crate::ports::kad::view::key_view(*key),
-                crate::ports::kad::view::peer_rank((#[trigger] r@[i]).provider)))
-                && self.providers_view_m()[(crate::ports::kad::view::key_view(*key), crate::ports::kad::view::peer_rank(r@[i].provider))] == r@[i],
-            r@.map_values(|p: ProviderRecord| crate::ports::kad::view::peer_rank(p.provider)).no_duplicates(),
+            forall|i: int| 0 <= i < r@.len() ==> self.providers_view_m().contains_key((crate::ports::kad::surface::views::key_view(*key),
+                crate::ports::kad::surface::views::peer_rank((#[trigger] r@[i]).provider)))
+                && self.providers_view_m()[(crate::ports::kad::surface::views::key_view(*key), crate::ports::kad::surface::views::peer_rank(r@[i].provider))] == r@[i],
+            r@.map_values(|p: ProviderRecord| crate::ports::kad::surface::views::peer_rank(p.provider)).no_duplicates(),
     {
         // [port, K2, T3] `.map_or_else(Vec::new, |ps| ps.clone().into_vec())` -> the same as a `match`
         match self.providers.get(key) {
@@ -717,13 +717,13 @@ impl MemoryStore {
         ensures
             self.wf_m(), self.same_records(&*old(self)),
             self.providers_view_m() == old(self).providers_view_m().remove(
-                (crate::ports::kad::view::key_view(*key), crate::ports::kad::view::peer_rank(*provider))),
+                (crate::ports::kad::surface::views::key_view(*key), crate::ports::kad::surface::views::peer_rank(*provider))),
     {
         let ghost pm0 = old(self).providers@;
         let ghost pv0 = old(self).gpv@;
         let ghost ps0 = pset(old(self).provided);
         let ghost own = old(self).owner_rank_m();
-        let ghost c = (crate::ports::kad::view::key_view(*key), crate::ports::kad::view::peer_rank(*provider));
+        let ghost c = (crate::ports::kad::surface::views::key_view(*key), crate::ports::kad::surface::views::peer_rank(*provider));
         // [port, K3-2b, T3] `if let Occupied(mut e) = ..` -> a `match` whose other arm does nothing (it resolves the
         // vacant entry, ghost only)
         match self.providers.entry(key.clone()) { hash_map::Entry::Occupied(mut e) => {

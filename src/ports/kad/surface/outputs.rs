@@ -14,7 +14,7 @@ use crate::ports::kad::behaviour::{Event, QueryResult, GetRecordOk, GetProviders
 use crate::ports::kad::protocol::KadPeer;
 use crate::ports::kad::record::Record;
 use crate::ports::kad::shims::libp2p_identity::PeerId;
-use crate::ports::kad::view::{key_view, peer_rank, value_of, anon_rank};
+use crate::ports::kad::surface::views::{key_view, peer_rank, value_of, anon_rank};
 
 verus! {
 

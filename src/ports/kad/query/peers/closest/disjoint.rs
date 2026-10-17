@@ -109,7 +109,7 @@ pub(crate) open spec fn cands_outcome(c: vstd::map::Map<spec::PeerId, spec::Cand
 pub(crate) proof fn lemma_rank_inj(p: PeerId, q: PeerId)
     ensures peer_rank(p) == peer_rank(q) ==> p == q,
 {
-    crate::ports::kad::view::axiom_views_injective(peer_bytes(p), peer_bytes(q));
+    crate::ports::kad::surface::views::axiom_views_injective(peer_bytes(p), peer_bytes(q));
     crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective(p, q);
 }
 
@@ -131,7 +131,7 @@ pub(crate) open spec fn path_stepped(o: ClosestPeersIter, n: ClosestPeersIter, d
     &&& forall|y: spec::PeerId| #[trigger] n.cands().contains_key(y) ==> step_cand(o.cands()[y], n.cands()[y],
             d.rank_contacted(y), d.rank_cache(y), x == Some(y))
     &&& (n.spec_finished() && !o.spec_finished()) ==> crate::protocol::Kademlia::lookup_defs::ready(n.cands(),
-            n.spec_num_results(), crate::ports::kad::view::key_of_kb(n.spec_target()))
+            n.spec_num_results(), crate::ports::kad::surface::views::key_of_kb(n.spec_target()))
 }
 
 /// [port, K7-2] The peer `next` handed out, if any.
@@ -175,7 +175,7 @@ proof fn lemma_step_compose(d: ClosestDisjointPeersIter, o: ClosestPeersIter, m:
             || (m.cands()[y] == spec::Cand::Waiting && n.cands()[y] == spec::Cand::Unresponsive),
         m.spec_finished() ==> n.spec_finished() && n.cands() == m.cands(),
         (n.spec_finished() && !m.spec_finished()) ==> crate::protocol::Kademlia::lookup_defs::ready(n.cands(),
-            n.spec_num_results(), crate::ports::kad::view::key_of_kb(n.spec_target())),
+            n.spec_num_results(), crate::ports::kad::surface::views::key_of_kb(n.spec_target())),
     ensures path_stepped(o, n, d, None),
 {
     assert forall|y: spec::PeerId| #[trigger] n.cands().contains_key(y) implies step_cand(o.cands()[y], n.cands()[y],
@@ -281,7 +281,7 @@ impl ClosestDisjointPeersIter {
     {
         if self.rank_contacted(peer_rank(p)) {
             let q = choose|q: PeerId| #[trigger] self.contacted_peers@.contains_key(q) && peer_rank(q) == peer_rank(p);
-            crate::ports::kad::view::axiom_views_injective(peer_bytes(q), peer_bytes(p));
+            crate::ports::kad::surface::views::axiom_views_injective(peer_bytes(q), peer_bytes(p));
             crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective(q, p);
         }
     }
@@ -475,11 +475,11 @@ impl ClosestDisjointPeersIter {
             rs.no_duplicates(),
             forall|p: spec::PeerId| #[trigger] rs.contains(p) <==> exists|i: int| 0 <= i < self.npaths()
                 && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] self.path(i).cands(),
-                    self.path(0).spec_num_results(), crate::ports::kad::view::key_of_kb(self.spec_target()), p),
+                    self.path(0).spec_num_results(), crate::ports::kad::surface::views::key_of_kb(self.spec_target()), p),
     {
         let rr = choose|rr: Seq<Seq<spec::PeerId>>| #[trigger] self.merged(rr, rs);
         let k = self.path(0).spec_num_results();
-        let key = crate::ports::kad::view::key_of_kb(self.spec_target());
+        let key = crate::ports::kad::surface::views::key_of_kb(self.spec_target());
         assert forall|i: int, p: spec::PeerId| 0 <= i < self.npaths() implies #[trigger] rr[i].contains(p)
             == crate::protocol::Kademlia::lookup_defs::in_closest(self.path(i).cands(), k, key, p) by {
             self.path(i).lemma_result(rr[i]);
@@ -621,13 +621,13 @@ impl ClosestDisjointPeersIter {
             forall|i: int| 0 <= i < d1.npaths() ==> (#[trigger] d1.path(i)).spec_target() == d0.path(i).spec_target()
                 && d1.path(i).spec_num_results() == d0.path(i).spec_num_results()
                 && (d1.path(i).spec_finished() && !d0.path(i).spec_finished() ==> crate::protocol::Kademlia::lookup_defs::ready(
-                    d1.path(i).cands(), d1.path(i).spec_num_results(), crate::ports::kad::view::key_of_kb(d1.path(i).spec_target()))),
+                    d1.path(i).cands(), d1.path(i).spec_num_results(), crate::ports::kad::surface::views::key_of_kb(d1.path(i).spec_target()))),
             d0.agree() ==> d1.agree() && d1.path(0).spec_num_results() == d0.path(0).spec_num_results(),
     {
         assert forall|i: int| 0 <= i < d1.npaths() implies (#[trigger] d1.path(i)).spec_target() == d0.path(i).spec_target()
             && d1.path(i).spec_num_results() == d0.path(i).spec_num_results()
             && (d1.path(i).spec_finished() && !d0.path(i).spec_finished() ==> crate::protocol::Kademlia::lookup_defs::ready(
-                d1.path(i).cands(), d1.path(i).spec_num_results(), crate::ports::kad::view::key_of_kb(d1.path(i).spec_target()))) by {
+                d1.path(i).cands(), d1.path(i).spec_num_results(), crate::ports::kad::surface::views::key_of_kb(d1.path(i).spec_target()))) by {
             assert(path_stepped(d0.path(i), d1.path(i), d0, d1.cx(x, i)));
         }
         if d0.agree() { Self::lemma_shape(d0, d1); }
@@ -1274,7 +1274,7 @@ impl ClosestDisjointPeersIter {
             forall|i: int| 0 <= i < self.npaths() ==> (#[trigger] self.path(i)).spec_target() == old(self).path(i).spec_target()
                 && self.path(i).spec_num_results() == old(self).path(i).spec_num_results()
                 && (self.path(i).spec_finished() && !old(self).path(i).spec_finished() ==> crate::protocol::Kademlia::lookup_defs::ready(
-                    self.path(i).cands(), self.path(i).spec_num_results(), crate::ports::kad::view::key_of_kb(self.path(i).spec_target()))),
+                    self.path(i).cands(), self.path(i).spec_num_results(), crate::ports::kad::surface::views::key_of_kb(self.path(i).spec_target()))),
             // [port, K7-2] contract: each path steps (times out, joins contacted peers, or contacts the peer returned,
             // which no path contacted before and whose request is now waited for)
             forall|p: PeerId| #[trigger] self.is_contacted(p) == (old(self).is_contacted(p) || contact_of(r) == Some(p)),

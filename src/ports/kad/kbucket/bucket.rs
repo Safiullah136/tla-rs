@@ -38,7 +38,7 @@ use vstd::prelude::*; // [port, K2]
 
 verus! { // [port, K2] the bucket's positions: `remove(0)`, `nodes[0]`, `insert(p, ..)`, `p - 1`, `p += 1`
 
-broadcast use crate::ports::kad::view::axiom_ticks_nonneg; // [port, K3]
+broadcast use crate::ports::kad::surface::views::axiom_ticks_nonneg; // [port, K3]
 
 /// A `PendingNode` is a `Node` that is pending insertion into a `KBucket`.
 #[derive(Debug, Clone)]
@@ -154,7 +154,7 @@ pub(crate) struct KBucket<TKey, TVal> {
     pending_timeout: Duration,
 
     /// [port, K3, I] The clock reading of the last `apply_pending` (the time its segment closes at).
-    gnow: crate::ports::kad::view::GhostNat,
+    gnow: crate::ports::kad::surface::views::GhostNat,
 }
 
 /// The result of inserting an entry into a bucket.
@@ -224,7 +224,7 @@ impl<TKey, TVal> KBucket<TKey, TVal> {
                 Some(pd) => Some(crate::protocol::Kademlia::types::PendingEntry {
                     peer: key_rank(pd.node.key),
                     connected: pd.status == NodeStatus::Connected,
-                    deadline: crate::ports::kad::view::time_of(pd.replace),
+                    deadline: crate::ports::kad::surface::views::time_of(pd.replace),
                 }),
                 None => None,
             },
@@ -391,7 +391,7 @@ where
             first_connected_pos: None,
             pending: None,
             pending_timeout: config.pending_timeout,
-            gnow: crate::ports::kad::view::GhostNat { v: Ghost(0) }, // [port, K3, I]
+            gnow: crate::ports::kad::surface::views::GhostNat { v: Ghost(0) }, // [port, K3, I]
         };
         proof { assert(r.ranks() =~= Seq::<nat>::empty()); assert(r.view_b().entries =~= Map::<nat, bool>::empty()); }
         r
@@ -456,7 +456,7 @@ where
         if let Some(pending) = self.pending.take() {
             // [port, K3, I] the reading is bound so that ghost code can name it (same evaluation order)
             let now_r = Instant::now();
-            self.gnow = crate::ports::kad::view::GhostNat { v: Ghost(crate::ports::kad::view::time_of(now_r)) };
+            self.gnow = crate::ports::kad::surface::views::GhostNat { v: Ghost(crate::ports::kad::surface::views::time_of(now_r)) };
             let ghost pk = key_rank(pending.node.key);
             let ghost pc = pending.status == NodeStatus::Connected;
             proof { assert(!rs0.contains(pk)); assert(!m0.contains_key(pk)); }
@@ -574,7 +574,7 @@ where
                     let inserted = pending.node.clone();
                     match self.insert(pending.node, pending.status) {
                         InsertResult::Inserted => {
-                            proof { assert(self.spec_gnow() == crate::ports::kad::view::time_of(now_r)); } // [port, K3]
+                            proof { assert(self.spec_gnow() == crate::ports::kad::surface::views::time_of(now_r)); } // [port, K3]
                             return Some(AppliedPending {
                                 inserted,
                                 evicted: None,
@@ -718,7 +718,7 @@ where
                     } else {
                         // [port, K3, I] the reading is bound so that ghost code can name it (same evaluation order)
                         let now_r = Instant::now();
-                        self.gnow = crate::ports::kad::view::GhostNat { v: Ghost(crate::ports::kad::view::time_of(now_r)) };
+                        self.gnow = crate::ports::kad::surface::views::GhostNat { v: Ghost(crate::ports::kad::surface::views::time_of(now_r)) };
                         self.pending = Some(PendingNode {
                             node,
                             status: NodeStatus::Connected,
@@ -962,7 +962,7 @@ impl<TKey, TVal> Default for KBucket<TKey, TVal> { // [port, K2] outside `verus!
             first_connected_pos: None,
             pending: None,
             pending_timeout: Duration::from_secs(60),
-            gnow: crate::ports::kad::view::GhostNat { v: Ghost::assume_new() }, // [port, K3, I]
+            gnow: crate::ports::kad::surface::views::GhostNat { v: Ghost::assume_new() }, // [port, K3, I]
         }
     }
 }

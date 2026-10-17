@@ -496,7 +496,7 @@ where
         // [port, K3, T9-call] `self.local_key.as_ref()` -> the forwarder `kb_ref`
         let index = BucketIndex::new(&kb_ref(&self.local_key).distance(key))?;
         proof {
-            crate::ports::kad::view::axiom_bucket_coupling(a, b);
+            crate::ports::kad::surface::views::axiom_bucket_coupling(a, b);
             assert(rank_of_kb(a) != rank_of_kb(b));
         }
         let ghost i = index.0 as int;

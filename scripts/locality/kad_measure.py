@@ -15,13 +15,14 @@ ROOT='src/ports/kad/'
 fns=[f for f in json.load(open(S+'/kad-funcs.json')) if (f['module'] or '').startswith('lib::ports::kad')]
 name=lambda f: f['path'].split('::')[-1]
 fname=lambda f: f['file'].split('src/ports/kad/')[-1]
-COUPLING=['view.rs','reply.rs','table_log.rs','query_log.rs','outputs.rs']  # [K3-10] outputs.rs: the application-event binding
+COUPLING=['views.rs','views_gen.rs','couple.rs','reply.rs','table_log.rs','query_log.rs','outputs.rs']  # [K3-10] outputs.rs: the application-event binding; [A16] surface/{views,views_gen,couple}.rs
 SHIMS_PREFIX='shims/'
 TRUSTED=['transport.rs']
 # ---- A. the port's own proof modules, by role
 def role(f):
     n=name(f); fn=fname(f); m=f['mode']
-    if fn=='view.rs': return 'views' if m=='Spec' else 'view algebra'
+    if fn in ('view.rs','views.rs','views_gen.rs'): return 'views' if m=='Spec' else 'view algebra'  # [A16] surface/views.rs
+    if fn=='couple.rs': return 'coupling predicates'
     if fn=='reply.rs': return 'views (the reply)' if m=='Spec' else 'view algebra (the reply)'
     if fn in ('table_log.rs','query_log.rs'):
         if m=='Spec': return 'segment shapes'

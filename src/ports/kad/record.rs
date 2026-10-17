@@ -55,7 +55,7 @@ pub broadcast proof fn axiom_key_key_model()
 { admit(); }
 
 pub broadcast proof fn axiom_key_view_injective(a: Key, b: Key)
-    ensures #[trigger] crate::ports::kad::view::key_view(a) == #[trigger] crate::ports::kad::view::key_view(b) ==> a == b,
+    ensures #[trigger] crate::ports::kad::surface::views::key_view(a) == #[trigger] crate::ports::kad::surface::views::key_view(b) ==> a == b,
 { admit(); }
 
 /// [fix, KAD-04, T9-call] `a == b` for keys: the derived `Eq` compares the bytes (as `axiom_key_key_model` trusts).

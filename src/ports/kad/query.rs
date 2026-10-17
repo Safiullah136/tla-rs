@@ -44,7 +44,7 @@ use vstd::prelude::*; // [port, K2]
 use vstd::std_specs::iter::IteratorSpec; // [port, K3]
 use crate::ports::kad::shims::std_specs::abort; // [port, K3]
 use crate::protocol::Kademlia::types as spec; // [port, K3]
-use crate::ports::kad::view::peer_rank; // [port, K3]
+use crate::ports::kad::surface::views::peer_rank; // [port, K3]
 
 use crate::ports::kad::{
     ALPHA_VALUE, K_VALUE, QueryInfo,
@@ -568,7 +568,7 @@ pub(crate) open spec fn failure_paths(o: Query, n: Query, src: spec::PeerId) -> 
 pub(crate) open spec fn path_after(o: Query, n: Query, i: int, x: Option<spec::PeerId>) -> bool {
     &&& crate::ports::kad::query_log::moved(o.path_cands(i), o.path_done(i), n.path_cands(i), n.path_done(i), o.cands(), x)
     &&& n.path_done(i) && !o.path_done(i) ==> crate::protocol::Kademlia::lookup_defs::ready(n.path_cands(i),
-            n.spec_num_results(), crate::ports::kad::view::key_of_kb(n.spec_target()))
+            n.spec_num_results(), crate::ports::kad::surface::views::key_of_kb(n.spec_target()))
 }
 
 /// [port, K7-2] The paths of `n` are those of `o` after `next`, `p` the peer contacted (if any): every path moved, and
@@ -652,7 +652,7 @@ impl QueryPool {
                             ==> advanced(old(self).pool()[id], final(self).pool()[id])
                     &&& (r is Finished ==> q.spec_finished() && (q.looks_up() && !q.is_disjoint() && !old(self).pool()[q.spec_id()].spec_finished()
                             ==> crate::protocol::Kademlia::lookup_defs::ready(q.cands(), q.spec_num_results(),
-                                crate::ports::kad::view::key_of_kb(q.spec_target()))))
+                                crate::ports::kad::surface::views::key_of_kb(q.spec_target()))))
                 },
                 // nothing to report: every query advanced
                 _ => {
@@ -713,7 +713,7 @@ impl QueryPool {
                     && stepped(orig[qid], cur[qid]) && cur[qid].spec_finished()
                     && (cur[qid].looks_up() && !cur[qid].is_disjoint() && !orig[qid].spec_finished()
                         ==> crate::protocol::Kademlia::lookup_defs::ready(cur[qid].cands(), cur[qid].spec_num_results(),
-                            crate::ports::kad::view::key_of_kb(cur[qid].spec_target()))),
+                            crate::ports::kad::surface::views::key_of_kb(cur[qid].spec_target()))),
                 timeout matches Some(qid) ==> waiting is None && finished is None && orig.contains_key(qid)
                     && !cur[qid].spec_finished(),
             decreases ids.len() - k,
@@ -972,7 +972,7 @@ impl Query {
         ensures
             rs.no_duplicates(),
             crate::protocol::Kademlia::lookup_defs::closest_set(self.cands(), self.spec_num_results(),
-                crate::ports::kad::view::key_of_kb(self.spec_target()), rs.to_set()),
+                crate::ports::kad::surface::views::key_of_kb(self.spec_target()), rs.to_set()),
     {
         if let QueryPeerIter::Closest(i) = self.peers.peer_iter { i.lemma_result(rs); }
     }
@@ -984,23 +984,23 @@ impl Query {
             rs.no_duplicates(),
             forall|p: spec::PeerId| #[trigger] rs.to_set().contains(p) <==> exists|i: int| 0 <= i < self.npaths()
                 && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] self.path_cands(i), self.spec_num_results(),
-                    crate::ports::kad::view::key_of_kb(self.spec_target()), p),
+                    crate::ports::kad::surface::views::key_of_kb(self.spec_target()), p),
     {
         if let QueryPeerIter::ClosestDisjoint(d) = self.peers.peer_iter {
             d.lemma_result(rs);
             assert forall|p: spec::PeerId| #[trigger] rs.to_set().contains(p) <==> exists|i: int| 0 <= i < self.npaths()
                 && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] self.path_cands(i), self.spec_num_results(),
-                    crate::ports::kad::view::key_of_kb(self.spec_target()), p) by {
+                    crate::ports::kad::surface::views::key_of_kb(self.spec_target()), p) by {
                 assert(rs.to_set().contains(p) == rs.contains(p));
                 if rs.contains(p) {
                     let i = choose|i: int| 0 <= i < d.npaths() && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] d.path(i).cands(),
-                        d.path(0).spec_num_results(), crate::ports::kad::view::key_of_kb(d.spec_target()), p);
+                        d.path(0).spec_num_results(), crate::ports::kad::surface::views::key_of_kb(d.spec_target()), p);
                     assert(d.path(i).cands() == self.path_cands(i));
                 }
                 if exists|i: int| 0 <= i < self.npaths() && crate::protocol::Kademlia::lookup_defs::in_closest(
-                    #[trigger] self.path_cands(i), self.spec_num_results(), crate::ports::kad::view::key_of_kb(self.spec_target()), p) {
+                    #[trigger] self.path_cands(i), self.spec_num_results(), crate::ports::kad::surface::views::key_of_kb(self.spec_target()), p) {
                     let i = choose|i: int| 0 <= i < self.npaths() && crate::protocol::Kademlia::lookup_defs::in_closest(
-                        #[trigger] self.path_cands(i), self.spec_num_results(), crate::ports::kad::view::key_of_kb(self.spec_target()), p);
+                        #[trigger] self.path_cands(i), self.spec_num_results(), crate::ports::kad::surface::views::key_of_kb(self.spec_target()), p);
                     assert(d.path(i).cands() == self.path_cands(i));
                 }
             }
@@ -1368,7 +1368,7 @@ impl Query {
                 Some(p) => old(self).cands().insert(peer_rank(p), spec::Cand::Waiting), None => old(self).cands() }),
             self.looks_up() && !self.is_disjoint() && (r is Finished) && !old(self).spec_finished() ==>
                 crate::protocol::Kademlia::lookup_defs::ready(self.cands(), self.spec_num_results(),
-                    crate::ports::kad::view::key_of_kb(self.spec_target())),
+                    crate::ports::kad::surface::views::key_of_kb(self.spec_target())),
             // a publication: a target it was built with
             !self.looks_up() ==> (r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(p)
                 && self.members().contains(p))),

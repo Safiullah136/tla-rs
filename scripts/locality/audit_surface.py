@@ -45,7 +45,7 @@ CASES = {
             ('views', r'view|rank|key_of|value_of|addr|deadline|ticks|time_of|anon|model_config|peer_bytes|bucket_of|cands|seeds_of'
                       r'|^spec_|_of$|_at$|^at$|^it_|npaths|owner|path|^idx$|resp_cand|honest_key|asref_kb|dur_secs|looks_up|gnext_seq|own_snapshot'),
         ],
-        modules={'view': 'views', 'reply': 'views', 'transport': 'bindings', 'outputs': 'bindings'},
+        modules={'view': 'views', 'views': 'views', 'views_gen': 'views-generated', 'reply': 'views', 'transport': 'bindings', 'outputs': 'bindings', 'couple': 'coupling'},
     ),
     'mako': dict(
         # Mako's core is a crate of its own (src/ports/mako/core); its VIR comes from verify.sh with

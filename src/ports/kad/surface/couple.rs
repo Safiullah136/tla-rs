@@ -11,7 +11,7 @@ use crate::protocol::Kademlia::{types as spec, node as snode, ghost_log as gl};
 #[allow(unused_imports)]
 use crate::ports::kad::shims::libp2p_identity::PeerId;
 #[allow(unused_imports)]
-use crate::ports::kad::view::peer_rank;
+use crate::ports::kad::surface::views::peer_rank;
 #[allow(unused_imports)]
 use crate::ports::kad::{
     addresses::Addresses,
@@ -22,6 +22,10 @@ use crate::ports::kad::{
 };
 #[allow(unused_imports)]
 use crate::ports::kad::behaviour::*;
+#[allow(unused_imports)]
+use crate::ports::kad::surface::transport::queue_ok_seq;
+#[allow(unused_imports)]
+use crate::ports::kad::surface::views::*;
 
 verus! {
 
@@ -68,19 +72,19 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     // [port, K7-1] a bootstrap phase is a node lookup of its iterator's target, for the replication parameter's number
     // of peers (coupling.md §15 B3)
     &&& (pq.spec_info() is Bootstrap ==> pq.looks_up() && mq.kind == (spec::QueryKind::FindNode {
-            key: crate::ports::kad::view::key_of_kb(pq.spec_target()), count: pq.spec_num_results() }))
+            key: crate::ports::kad::surface::views::key_of_kb(pq.spec_target()), count: pq.spec_num_results() }))
     &&& (pq.spec_info() matches QueryInfo::Bootstrap { step, .. } ==> !step.last) // [port, K7-1] `step.next()` asserts it
     &&& (pq.spec_info() matches QueryInfo::Bootstrap { peer, .. }
-            ==> crate::ports::kad::view::key_of(crate::ports::kad::shims::libp2p_identity::peer_bytes(peer)) == crate::ports::kad::view::key_of_kb(pq.spec_target()))
+            ==> crate::ports::kad::surface::views::key_of(crate::ports::kad::shims::libp2p_identity::peer_bytes(peer)) == crate::ports::kad::surface::views::key_of_kb(pq.spec_target()))
     &&& (pq.spec_info() matches QueryInfo::GetClosestPeers { num_results, .. } ==> mq.kind == (spec::QueryKind::FindNode {
-            key: crate::ports::kad::view::key_of_kb(pq.spec_target()), count: num_results.get() as nat })
+            key: crate::ports::kad::surface::views::key_of_kb(pq.spec_target()), count: num_results.get() as nat })
             && pq.looks_up() && pq.spec_num_results() == num_results.get() as nat)
     &&& (pq.spec_info() matches QueryInfo::GetClosestPeers { key, .. }
-            ==> crate::ports::kad::view::key_of(key@) == crate::ports::kad::view::key_of_kb(pq.spec_target()))
+            ==> crate::ports::kad::surface::views::key_of(key@) == crate::ports::kad::surface::views::key_of_kb(pq.spec_target()))
     &&& match pq.spec_info() {
             QueryInfo::PutRecord { record, quorum, .. } => mq.required == quorum.get() as nat
                 && (mq.kind matches spec::QueryKind::Put { record: r, .. }
-                    && r == crate::ports::kad::view::record_view(record, (r.origin, r.hops))),
+                    && r == crate::ports::kad::surface::views::record_view(record, (r.origin, r.hops))),
             _ => !(mq.kind is Put),
         }
     &&& mq.active || (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. })
@@ -94,7 +98,7 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     // lookup's target is the spec query's key; a publication to chosen destinations publishes to those only
     &&& (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. })
             || pq.looks_up() == crate::protocol::Kademlia::lookup_defs::is_lookup(mq)
-    &&& pq.looks_up() ==> crate::ports::kad::view::key_of_kb(pq.spec_target()) == crate::protocol::Kademlia::lookup_defs::target_key(mq)
+    &&& pq.looks_up() ==> crate::ports::kad::surface::views::key_of_kb(pq.spec_target()) == crate::protocol::Kademlia::lookup_defs::target_key(mq)
     // a lookup is in its first step (only a publication's lookup ends a step without finishing, and then publishes; K3-5;
     // [K7-1] a bootstrap's later phases are later steps)
     &&& pq.looks_up() && !(pq.spec_info() is Bootstrap) ==> mq.step == 0
@@ -110,21 +114,21 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
             ==> (mq.kind matches spec::QueryKind::Put { targets, .. } && mq.step == (if targets is None { 1nat } else { 0nat })))
     &&& (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. } ==> !pq.looks_up())
     // the keys of the infos are the spec queries'
-    &&& (pq.spec_info() matches QueryInfo::GetRecord { key, .. } ==> mq.kind == (spec::QueryKind::Get { key: crate::ports::kad::view::key_view(key) }))
+    &&& (pq.spec_info() matches QueryInfo::GetRecord { key, .. } ==> mq.kind == (spec::QueryKind::Get { key: crate::ports::kad::surface::views::key_view(key) }))
     // a lookup's progress step is not the last (the response arms take the next one, K3-5)
     &&& (pq.spec_info() matches QueryInfo::GetRecord { step, .. } ==> !step.last)
     &&& (pq.spec_info() matches QueryInfo::GetProviders { step, .. } ==> !step.last)
     &&& (pq.spec_info() matches QueryInfo::GetProviders { key, .. }
-            ==> mq.kind == (spec::QueryKind::GetProviders { key: crate::ports::kad::view::key_view(key) }))
+            ==> mq.kind == (spec::QueryKind::GetProviders { key: crate::ports::kad::surface::views::key_view(key) }))
     &&& (pq.spec_info() matches QueryInfo::AddProvider { key, .. }
-            ==> (mq.kind matches spec::QueryKind::FindNode { key: k, .. } && k == crate::ports::kad::view::key_view(key)))
+            ==> (mq.kind matches spec::QueryKind::FindNode { key: k, .. } && k == crate::ports::kad::surface::views::key_view(key)))
 }
 
 /// [port, K7-2] Every finished path of a disjoint lookup is ready.
 pub(crate) open spec fn paths_ready(pq: Query) -> bool {
     pq.is_disjoint() ==> forall|i: int| 0 <= i < pq.npaths() && #[trigger] pq.path_done(i)
         ==> crate::protocol::Kademlia::lookup_defs::ready(pq.path_cands(i), pq.spec_num_results(),
-            crate::ports::kad::view::key_of_kb(pq.spec_target()))
+            crate::ports::kad::surface::views::key_of_kb(pq.spec_target()))
 }
 
 /// [port, K3-5] A publication's second phase in the pool puts to each target once (`FixedPeersIter` emits each peer once,
@@ -280,6 +284,48 @@ pub(crate) open spec fn table_of(touched: Set<nat>, kb: KBucketsTable<kbucket::K
 pub(crate) open spec fn touched_ok(touched: Set<nat>, kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>) -> bool {
     &&& forall|b: nat| #[trigger] touched.contains(b) ==> b < 256
     &&& forall|b: nat| b < 256 && !touched.contains(b) ==> #[trigger] kb.bucket_view(b as int) == crate::protocol::Kademlia::routing::empty_bucket()
+}
+
+/// [A16] The handler-boundary invariant's definition (`inv_body`; `behaviour.rs` keeps `inv` as a one-line
+/// `pub closed` wrapper because the port's public entry points name it in their contracts and a public
+/// contract may not mention a `pub(crate)` function), with `jobs_ok`.
+impl<TStore: crate::ports::kad::record::store::RecordStore> crate::ports::kad::behaviour::Behaviour<TStore> {
+    /// [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed,
+    /// it replays to the view, and the routing table's local key is the node's.
+    #[verifier::prophetic] // [port, K3] the pool's invariant reads its fixed iterators' backlogs
+    pub(crate) open spec fn inv_body(&self) -> bool {
+        &&& self.wf()
+        &&& gl::log_inv(self.gcfg@, self.gid(), self.glog@)
+        &&& gl::fully_closed(self.glog@)
+        &&& gl::replay(self.gid(), self.glog@) == self.node_view()
+        &&& self.kbuckets.spec_local_key().spec_preimage() == self.local_peer_id
+        &&& kbucket::honest_key(self.kbuckets.spec_local_key()) // [K7-1] the local key is the node's hash (bootstrap's target)
+        &&& self.store.owner_rank() == self.gid()
+        &&& table_inv(self.gtab@, self.gtouched(), self.gid(), self.gcfg@)
+        &&& query_inv(self.queries, self.gqueries@, self.gcfg@)
+        // the live table may be ahead of the logged one by the maintenance the application's walks did (`kbuckets`,
+        // `kbucket`): the next entry point that touches the table logs it first (`catch_up`)
+        &&& live_ok(self.gtab@, self.kbuckets)
+        &&& own_ok(self.store.providers_view(), self.gid())
+        &&& self.jobs_ok() // [K3-7] the periodic jobs (KG24 lifted); [K7-1] automatic bootstrap too (KG22 lifted)
+        // [K7-1] the status counts every bootstrap query of the pool as running (its `on_finish` asserts one is)
+        &&& boot_ok(self.queries, self.bootstrap_status)
+        &&& announce_ok(self.queries, self.local_peer_id)
+        &&& self.gcfg@.granularity == crate::ports::kad::surface::views::ticks_per_sec() // the model's clock (`with_config`)
+        &&& puts_ok(self.queries, self.gpending(), self.gissued()) // [K3-5] a publication puts to each target once
+        &&& waits_ok(self.queries, self.gpending()) // [K3-4b] a lookup waits for a candidate only with a request pending
+        // [outputs] every message queued for the handler is a `Send` the log records; [K3-10] every event queued for
+        // the application is an output it records
+        &&& queue_ok_seq(self.queued_events@, self.gid(), self.glog@)
+    }
+
+    /// [port, K3-7] The periodic jobs are well formed, and a provider job's snapshot holds copies of the node's own
+    /// provider records (which never expire, `own_ok`).
+    #[verifier::prophetic]
+    pub(crate) open spec fn jobs_ok(&self) -> bool {
+        &&& self.add_provider_job matches Some(j) ==> j.wf() && j.own_snapshot(self.store.owner_rank())
+        &&& self.put_record_job matches Some(j) ==> j.wf()
+    }
 }
 
 } // verus!

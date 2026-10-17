@@ -50,13 +50,10 @@ mod kbucket;
 mod protocol;
 mod query;
 mod record;
-pub(crate) mod view; // [port, K3] how the port's values read as the spec's (port-owned)
-pub(crate) mod surface; // [A16] the audit surface: the coupling's clause predicates and the trusted manifest (port-owned)
-pub(crate) mod transport; // [port, K3] the handler boundary's trusted contract, KG2/KG3 (port-owned)
+pub(crate) mod surface; // [A16] the audit surface: views, bindings (transport, outputs), the coupling's clauses, the trusted manifest (port-owned)
 pub(crate) mod table_log; // [port, K3] the routing table's segments (port-owned)
 pub(crate) mod reply; // [port, K3] the closest-peers reply (port-owned)
 pub(crate) mod query_log; // [port, K3] the queries' segments (port-owned)
-pub(crate) mod outputs; // [port, K3-10] the application events against the spec's outputs (port-owned)
 
 mod proto {
     #![allow(unreachable_pub)]

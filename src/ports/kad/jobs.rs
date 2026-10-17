@@ -369,7 +369,7 @@ impl AddProviderJob {
         match self.inner.state {
             PeriodicJobState::Running(it) => forall|i: int| 0 <= i < it.remaining().len()
                 ==> (#[trigger] it.remaining()[i]).expires is None
-                    && crate::ports::kad::view::peer_rank(it.remaining()[i].provider) == owner,
+                    && crate::ports::kad::surface::views::peer_rank(it.remaining()[i].provider) == owner,
             PeriodicJobState::Waiting(..) => true,
         }
     }
@@ -432,7 +432,7 @@ impl AddProviderJob {
             store.owner_rank() == old(store).owner_rank(),
             r matches Poll::Ready(p) ==> p.expires is None,
             // [fix, KAD-04] a copy it hands out is for a key the node still provides
-            r matches Poll::Ready(p) ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(p.key),
+            r matches Poll::Ready(p) ==> store.providers_view().contains_key((crate::ports::kad::surface::views::key_view(p.key),
                 store.owner_rank())),
     {
         if self.inner.check_ready(cx, now) {
@@ -442,7 +442,7 @@ impl AddProviderJob {
             let records = collected.into_iter();
             proof {
                 assert forall|i: int| 0 <= i < records.remaining().len() implies (#[trigger] records.remaining()[i]).expires is None
-                    && crate::ports::kad::view::peer_rank(records.remaining()[i].provider) == store.owner_rank() by {
+                    && crate::ports::kad::surface::views::peer_rank(records.remaining()[i].provider) == store.owner_rank() by {
                     assert(records.remaining()[i] == collected@[i]);
                 }
             }
@@ -457,7 +457,7 @@ impl AddProviderJob {
                 invariant pre.wf(), clock_reading(now), // [port, K2] loop invariant
                     // [port, K3-7]
                     forall|i: int| 0 <= i < (*keys).remaining().len() ==> (#[trigger] (*keys).remaining()[i]).expires is None
-                        && crate::ports::kad::view::peer_rank((*keys).remaining()[i].provider) == store.owner_rank(),
+                        && crate::ports::kad::surface::views::peer_rank((*keys).remaining()[i].provider) == store.owner_rank(),
                     store.records_view() == old(store).records_view(), store.providers_view() == old(store).providers_view(),
                     store.owner_rank() == old(store).owner_rank(),
             {
@@ -485,15 +485,15 @@ impl AddProviderJob {
 /// An announcement (ADD_PROVIDER) goes out only then; [fix, KAD-04] the provider job republishes a key only then. [T3] `store.providers(key).iter().any(|p| p.provider == *local)`
 /// as a loop.
 pub(crate) fn provides_k3<TStore: RecordStore>(store: &TStore, local: &PeerId, key: &record::Key) -> (r: bool)
-    ensures r ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(*key), crate::ports::kad::view::peer_rank(*local))),
+    ensures r ==> store.providers_view().contains_key((crate::ports::kad::surface::views::key_view(*key), crate::ports::kad::surface::views::peer_rank(*local))),
 {
     let providers = store.providers(key);
     let mut i: usize = 0;
     while i < providers.len()
         invariant
             i <= providers@.len(),
-            forall|j: int| 0 <= j < providers@.len() ==> store.providers_view().contains_key((crate::ports::kad::view::key_view(*key),
-                crate::ports::kad::view::peer_rank((#[trigger] providers@[j]).provider))),
+            forall|j: int| 0 <= j < providers@.len() ==> store.providers_view().contains_key((crate::ports::kad::surface::views::key_view(*key),
+                crate::ports::kad::surface::views::peer_rank((#[trigger] providers@[j]).provider))),
         decreases providers@.len() - i,
     {
         if providers[i].provider == *local {
@@ -518,17 +518,17 @@ pub(crate) open spec fn job_removed(o: Map<crate::protocol::Kademlia::types::Key
 
 /// [fix, KAD-04] The record `st` holds under `copy`'s key, if any, has expired at `now`.
 pub(crate) open spec fn removed_expired(st: Map<crate::protocol::Kademlia::types::Key, Record>, copy: Record, now: Instant) -> bool {
-    st.contains_key(crate::ports::kad::view::key_view(copy.key))
-        ==> crate::ports::kad::record::expired_at(st[crate::ports::kad::view::key_view(copy.key)].expires, now)
+    st.contains_key(crate::ports::kad::surface::views::key_view(copy.key))
+        ==> crate::ports::kad::record::expired_at(st[crate::ports::kad::surface::views::key_view(copy.key)].expires, now)
 }
 
 /// [fix, KAD-04] Snapshot copy `copy` is still the record `m` stores under its key: the same key, value and publisher,
 /// with a deadline no later than the stored one's (the spec's `query_record_source`, its first case).
 pub(crate) open spec fn still_stored(m: Map<crate::protocol::Kademlia::types::Key, Record>, copy: Record) -> bool {
-    let k = crate::ports::kad::view::key_view(copy.key);
+    let k = crate::ports::kad::surface::views::key_view(copy.key);
     &&& m.contains_key(k) && m[k].key@ == copy.key@ && m[k].value@ == copy.value@ && m[k].publisher == copy.publisher
-    &&& crate::protocol::Kademlia::types::no_later(crate::ports::kad::view::deadline_view(copy.expires),
-            crate::ports::kad::view::deadline_view(m[k].expires))
+    &&& crate::protocol::Kademlia::types::no_later(crate::ports::kad::surface::views::deadline_view(copy.expires),
+            crate::ports::kad::surface::views::deadline_view(m[k].expires))
 }
 
 /// [fix, KAD-04] Whether `copy` is still the stored record (`still_stored`).
@@ -548,14 +548,14 @@ fn is_still_stored<T: RecordStore>(store: &T, copy: &Record) -> (r: bool)
             };
             proof {
                 broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective,
-                    crate::ports::kad::view::axiom_ticks_nonneg;
-                let k = crate::ports::kad::view::key_view(copy.key);
+                    crate::ports::kad::surface::views::axiom_ticks_nonneg;
+                let k = crate::ports::kad::surface::views::key_view(copy.key);
                 let m = store.records_view();
                 assert(*cur == m[k]);
                 if same_value { assert(cur.value@ == copy.value@); }
                 if same_publisher { assert(cur.publisher == copy.publisher); }
-                if no_later { assert(crate::protocol::Kademlia::types::no_later(crate::ports::kad::view::deadline_view(copy.expires),
-                    crate::ports::kad::view::deadline_view(cur.expires))); }
+                if no_later { assert(crate::protocol::Kademlia::types::no_later(crate::ports::kad::surface::views::deadline_view(copy.expires),
+                    crate::ports::kad::surface::views::deadline_view(cur.expires))); }
             }
             same_key && same_value && same_publisher && no_later
         }
@@ -568,7 +568,7 @@ pub(crate) open spec fn remove_recs(o: Map<crate::protocol::Kademlia::types::Key
     -> Map<crate::protocol::Kademlia::types::Key, Record>
     decreases rm.len(),
 {
-    if rm.len() == 0 { o } else { remove_recs(o, rm.drop_last()).remove(crate::ports::kad::view::key_view(rm.last().key)) }
+    if rm.len() == 0 { o } else { remove_recs(o, rm.drop_last()).remove(crate::ports::kad::surface::views::key_view(rm.last().key)) }
 }
 
 /// [port, K3-7, T9-call] `store.provided().map(|r| r.into_owned()).collect::<Vec<_>>()`: the node's own provider records
@@ -577,10 +577,10 @@ pub(crate) open spec fn remove_recs(o: Map<crate::protocol::Kademlia::types::Key
 fn provided_owned_k3<T: RecordStore>(store: &T) -> (r: Vec<ProviderRecord>)
     ensures
         // [fix, KAD-04] the provider of each is the owner (KG5: what `provided` documents)
-        forall|i: int| 0 <= i < r@.len() ==> crate::ports::kad::view::peer_rank((#[trigger] r@[i]).provider) == store.owner_rank(),
+        forall|i: int| 0 <= i < r@.len() ==> crate::ports::kad::surface::views::peer_rank((#[trigger] r@[i]).provider) == store.owner_rank(),
         forall|i: int| 0 <= i < r@.len() ==> store.providers_view().contains_key(
-                (crate::ports::kad::view::key_view((#[trigger] r@[i]).key), store.owner_rank()))
-            && store.providers_view()[(crate::ports::kad::view::key_view(r@[i].key), store.owner_rank())] == r@[i],
+                (crate::ports::kad::surface::views::key_view((#[trigger] r@[i]).key), store.owner_rank()))
+            && store.providers_view()[(crate::ports::kad::surface::views::key_view(r@[i].key), store.owner_rank())] == r@[i],
 {
     store.provided().map(|r| r.into_owned()).collect::<Vec<_>>()
 }
