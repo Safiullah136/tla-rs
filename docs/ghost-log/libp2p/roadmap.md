@@ -424,7 +424,7 @@ visibility edit to diff-1 (`port-audit.md` §4.6).
   generated), `transport.rs` and `outputs.rs` (moved from the port's root; every `crate::ports::kad::view::`,
   `transport::`, `outputs::` path rewritten), `couple.rs` (the 22 clause predicates of `inv`, `inv_body`
   and `jobs_ok`, moved verbatim out of `behaviour.rs`, which keeps the lemmas and re-exports the names),
-  `view_schema.json`, `trusted.txt`. `behaviour.rs`: 10,564 → 10,257 lines. The port re-verifies as it was
+  `view_schema.json`, `trusted.txt`. `behaviour.rs`: 10,564 → 10,264 lines. The port re-verifies as it was
   (the whole port, 645/0 at rlimit 10).
 - **What it took, and the two wrappers.** The clauses read the behaviour's private fields; the 27 fields are
   `pub(crate)` since A16 (visibility only, recorded in the ledger). `inv` and `node_view` are named in the
