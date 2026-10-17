@@ -74,6 +74,8 @@ jobs:
         run: python3 scripts/ghost_log_gen.py src/protocol/Raft/ghost_log_schema.json --check
       - name: the gate is current with its schema (A16)
         run: python3 scripts/gate_gen.py src/ports/raftrs/surface/gate_schema.json --check
+      - name: the views are current with their schema (A16)
+        run: python3 scripts/views_gen.py src/ports/raftrs/surface/view_schema.json --check
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

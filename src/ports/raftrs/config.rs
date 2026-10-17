@@ -205,37 +205,37 @@ impl Config {
         },
     {
         if self.id == INVALID_ID {
-            return Err(config_error(0, 0, 0));
+            return Err(config_error(0, 0, 0)); // [port, T3 A16] the message from `config_error`, by code
         }
 
         if self.heartbeat_tick == 0 {
-            return Err(config_error(1, 0, 0));
+            return Err(config_error(1, 0, 0)); // [port, T3 A16] the message from `config_error`, by code
         }
 
         if self.election_tick <= self.heartbeat_tick {
-            return Err(config_error(2, 0, 0));
+            return Err(config_error(2, 0, 0)); // [port, T3 A16] the message from `config_error`, by code
         }
 
         let min_timeout = self.min_election_tick();
         let max_timeout = self.max_election_tick();
         if min_timeout < self.election_tick {
-            return Err(config_error(3, min_timeout, self.election_tick));
+            return Err(config_error(3, min_timeout, self.election_tick)); // [port, T3 A16] the message from `config_error`, by code
         }
 
         if min_timeout >= max_timeout {
-            return Err(config_error(4, min_timeout, max_timeout));
+            return Err(config_error(4, min_timeout, max_timeout)); // [port, T3 A16] the message from `config_error`, by code
         }
 
         if self.max_inflight_msgs == 0 {
-            return Err(config_error(5, 0, 0));
+            return Err(config_error(5, 0, 0)); // [port, T3 A16] the message from `config_error`, by code
         }
 
         if self.read_only_option == ReadOnlyOption::LeaseBased && !self.check_quorum {
-            return Err(config_error(6, 0, 0));
+            return Err(config_error(6, 0, 0)); // [port, T3 A16] the message from `config_error`, by code
         }
 
         if self.max_uncommitted_size < self.max_size_per_msg {
-            return Err(config_error(7, 0, 0));
+            return Err(config_error(7, 0, 0)); // [port, T3 A16] the message from `config_error`, by code
         }
 
         Ok(())
@@ -245,6 +245,7 @@ impl Config {
 /// [A16] raft-rs's `ConfigInvalid` messages, built outside the verified region (`format!` and
 /// `to_owned` are outside what Verus compiles): the texts are the originals, by code, with the
 /// two numbers the third and fourth messages print. Nothing is relied on about the value.
+// [port, T3 A16] the eight messages of `validate`, moved here verbatim (the trusted helper, as `cc_error`)
 #[verifier::external_body]
 fn config_error(code: u8, a: usize, b: usize) -> Error {
     Error::ConfigInvalid(match code {

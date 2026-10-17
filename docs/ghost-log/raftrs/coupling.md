@@ -21,6 +21,9 @@ The invariant is `inv = wf ∧ gate ∧ c_bound ∧ coupled ∧ role_inv ∧ wir
 
 ## 1. State field correspondence
 
+> Since A16 (2026-10-17) this table and §2.1 are generated from `src/ports/raftrs/surface/view_schema.json` as
+> `views.md`, the same source as `state_view` and `msg_view`; the tables below are the hand-written originals.
+
 raft-rs fields ↦ spec `LState` fields. Marked fields are the ones the instrumentation must tag with a `Set`;
 unmarked fields are private implementation state, and writes to them do not enter the ghost log.
 

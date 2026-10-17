@@ -30,7 +30,7 @@ CASES = {
             ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$'),
         ],
         modules={'alpha': 'views', 'rankidx': 'views', 'outputs': 'bindings', 'certs': 'coupling',
-                 'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated'},
+                 'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated', 'views_gen': 'views-generated'},
     ),
     'kad': dict(
         title='libp2p-kad (node port)', port='lib::ports::kad',
@@ -65,9 +65,10 @@ CASES = {
     ),
 }
 
-ORDER = ['views', 'scope', 'scope-generated', 'coupling', 'bindings', 'trusted', 'structural', 'other', 'instance', 'library', 'spec', 'spec-generated']
+ORDER = ['views', 'views-generated', 'scope', 'scope-generated', 'coupling', 'bindings', 'trusted', 'structural', 'other', 'instance', 'library', 'spec', 'spec-generated']
 EXPLAIN = {
     'views': 'how the code\'s values read as the spec\'s (the meaning of every comparison the theorem makes)',
+    'views-generated': 'the message and state views generated from `surface/view_schema.json`: read as the tables `views.md`, not as code',
     'scope': 'which executions the theorem covers (the gate, the laws and flags it assumes)',
     'scope-generated': 'the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code',
     'coupling': 'the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates',

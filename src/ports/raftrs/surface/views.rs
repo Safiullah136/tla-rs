@@ -3,6 +3,8 @@
 //! `Message` as the spec's `LRaftMessage` (`msg_view`), a `Raft` as the spec's `LState`
 //! (`state_view`), a raft id as a server index (`rank`), a log entry as an `LLogEntry`
 //! (`log_entry_of`, the conf-change codec), the read queue as the spec's reads.
+//! `msg_view` and `state_view` themselves are generated from `view_schema.json` into
+//! `views_gen.rs` and read as the tables in `docs/ghost-log/raftrs/views.md`.
 //! Spec functions only; the proofs about them live in `coupling.rs` and `alpha.rs`.
 //! Port-owned, no raft-rs counterpart. The index: `docs/ghost-log/raftrs/audit-surface.md`.
 
@@ -22,6 +24,7 @@ use crate::ports::raftrs::ProgressState;
 use super::scope::*;
 use super::couple::*;
 use super::bindings::*;
+pub use super::views_gen::msg_view; // [A16] generated from view_schema.json, with `state_view`
 
 verus! {
 
@@ -241,105 +244,6 @@ pub open spec fn ci_view(m: Message) -> LRaftMessage {
     }
 }
 
-/// A wire message as the spec sees it. A heartbeat is an AppendEntries with
-/// no entry and prev 0/0 (LFollowerHeartbeat); a heartbeat response is a
-/// successful AppendResponse reporting nothing (match 0). An append with an
-/// entry carries that entry's own term and value (the spec's payload).
-pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
-    if m.msg_type == MessageType::MsgRequestVote {
-        LRaftMessage::RequestVote {
-            term: m.term as int,
-            candidate: rank(voters, m.from),
-            last_log_index: m.index as int,
-            last_log_term: m.log_term as int,
-        }
-    } else if m.msg_type == MessageType::MsgRequestVoteResponse {
-        LRaftMessage::VoteResponse {
-            term: m.term as int,
-            granted: !m.reject,
-            voter: rank(voters, m.from),
-        }
-    } else if m.msg_type == MessageType::MsgAppend {
-        LRaftMessage::AppendEntries {
-            term: m.term as int,
-            leader: rank(voters, m.from),
-            prev_index: m.index as int,
-            prev_term: m.log_term as int,
-            entry_term: if m.entries@.len() > 0 { m.entries@[0].term as int } else { 0int },
-            value: if m.entries@.len() > 0 { entry_value(m.entries@[0]) } else { 0int },
-            entry_change: if m.entries@.len() > 0 { entry_change(voters, m.entries@[0]) } else { LConfChange::NoChange },
-            has_entry: m.entries@.len() > 0,
-            leader_commit: m.commit as int,
-            read_ctx: 0int,
-        }
-    } else if m.msg_type == MessageType::MsgHeartbeat {
-        // [A8] a heartbeat carrying a read context is the probe of that read
-        LRaftMessage::AppendEntries {
-            term: m.term as int,
-            leader: rank(voters, m.from),
-            prev_index: 0int,
-            prev_term: 0int,
-            entry_term: 0int,
-            value: 0int,
-            entry_change: LConfChange::NoChange,
-            has_entry: false,
-            leader_commit: m.commit as int,
-            read_ctx: if m.context@.len() > 0 { ctx_view(m.context@) } else { 0int },
-        }
-    } else if m.msg_type == MessageType::MsgAppendResponse {
-        // a refusal's `index` is the rejected prev position (a hint for the
-        // leader's backtrack), not a match claim: the spec's reject carries 0.
-        // [A7] A success at index 0 claims nothing either (raft-rs's answer to a
-        // stale leader under pre_vote / check_quorum, and its answer to an entry-less
-        // append at prev 0): it reads as LRejectAppendEntries's refusal at 0.
-        LRaftMessage::AppendResponse {
-            term: m.term as int,
-            success: !m.reject && m.index > 0,
-            match_index: if m.reject { 0int } else { m.index as int },
-            follower: rank(voters, m.from),
-            read_ctx: 0int,
-        }
-    } else if m.msg_type == MessageType::MsgRequestPreVote || m.msg_type == MessageType::MsgRequestPreVoteResponse {
-        // [A7] a pre-vote message is the commit position it carries (a grant
-        // has no component at all: `msg_view_count`)
-        ci_view(m)
-    } else if m.msg_type == MessageType::MsgReadIndexResp {
-        // [A8] a read answer: the read's context (its bytes, viewed injectively),
-        // the read index, and the follower it goes to (the read's origin)
-        LRaftMessage::ReadIndexResp {
-            term: m.term as int,
-            ctx: if m.entries@.len() > 0 { ctx_view(m.entries@[0].data@) } else { 0int },
-            index: m.index as int,
-            origin: rank(voters, m.to),
-        }
-    } else if m.msg_type == MessageType::MsgSnapshot {
-        // [A10] a snapshot: its position and term, and (ghost) the log prefix it
-        // stands for (a message without a snapshot reads as one at 0, which no
-        // action accepts)
-        if m.snapshot is Some {
-            let s = m.snapshot.unwrap();
-            LRaftMessage::Snapshot {
-                term: m.term as int,
-                index: s.spec_metadata().index as int,
-                snap_term: s.spec_metadata().term as int,
-                prefix: s.prefix@,
-            }
-        } else {
-            LRaftMessage::Snapshot { term: m.term as int, index: 0int, snap_term: 0int, prefix: Seq::<LLogEntry>::empty() }
-        }
-    } else {
-        // MsgHeartbeatResponse (and, vacuously, every unmodeled type)
-        // [A8] a response carrying a read context is the echo of that read's probe
-        LRaftMessage::AppendResponse {
-            term: m.term as int,
-            success: true,
-            match_index: 0int,
-            follower: rank(voters, m.from),
-            read_ctx: if m.context@.len() > 0 { ctx_view(m.context@) } else { 0int },
-        }
-    }
-}
-
 /// [A8] V4: the i-th pending read of a `ReadOnly`, as the spec's record (see
 /// `Raft::read_req_view`).
 pub open spec fn read_req_view_of(ro: crate::ports::raftrs::read_only::ReadOnly, voters: Set<u64>, id: u64, i: int) -> LReadReq {
@@ -437,29 +341,6 @@ impl<T: Storage> Raft<T> {
     /// The log as the spec reads it: the node's window, store and pending snapshot
     /// over the replay's compacted part.
     pub open spec fn log_view(&self) -> Seq<LLogEntry> { self.r.raft_log.log_view_over(self.base()) }
-
-    /// alpha: the node as the spec's per-server state. `has_voted` is
-    /// `vote != INVALID_ID` (raft-rs encodes "no vote" as id 0, which the
-    /// gate keeps out of the id space: `config_in_gate_spec`); the
-    /// candidate / leader bookkeeping is read from the ghost shadows.
-    pub open spec fn state_view(&self) -> LState {
-        LState {
-            current_term: self.r.term as int,
-            role: role_view(self.r.state),
-            has_voted: self.r.vote != 0,
-            voted_for: if self.r.vote == 0 { 0int } else { rank(self.universe(), self.r.vote) },
-            log: self.log_view(),
-            commit_index: self.r.raft_log.committed as int,
-            votes_granted: self.votes_g(),
-            match_index: self.match_g(),
-            next_index: self.next_g(),
-            pending_reads: self.reads_view(),
-            served_ctxs: self.served_g(),
-            config: self.config_view(),
-            outgoing: self.outgoing_view(),
-            conf_index: self.conf_g(),
-        }
-    }
 
     /// [A9-2] The outgoing half of a joint configuration, as server indices
     /// (empty in a stable configuration).

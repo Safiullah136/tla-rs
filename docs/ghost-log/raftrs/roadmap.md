@@ -1465,7 +1465,7 @@ of the baseline; the toy verifies on the core with its negative controls; `coupl
 **Effort.** About a week: 2–3 days for the core merge, 1–2 days for the toy, a day for the bookkeeping
 lemmas and the docs.
 
-### A16: the audit surface (planned 2026-10-17; steps 1, 2, 6 and 4 done the same day)
+### A16: the audit surface (planned 2026-10-17; steps 1, 2, 6, 4 and 3 done the same day)
 
 **Goal.** What a human must read to trust the raft-rs theorem is one directory and one generated index,
 and it is about 400 lines of raft-rs's own definitions plus the Raft spec; everything else is machine-checked.
@@ -1542,6 +1542,22 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
    to apply: `rank_of`, `entry_view`, …). The table is what the reviewer reads; the generator is shared and
    trusted once. Expected: views ≈370 → ≈100 lines of table plus ≈50 of hand-written exceptions
    (`modeled_msg_type`'s shapes, the conf-change codec).
+
+   *Done 2026-10-17 (first pass).* `src/ports/raftrs/surface/view_schema.json` (65 lines): the 14 fields
+   of `state_view` (expression, raft-rs site, view convention) and the 9 readings of `msg_view` (the spec
+   message each wire type reads as, its fields' expressions, a line of notes). `scripts/views_gen.py`
+   writes `surface/views_gen.rs` (`msg_view`, `state_view`; 131 lines, the record literals verbatim, so
+   the port re-verifies as it was) and `views.md` (47 lines: the two tables `coupling.md` §1 and §2.1 kept
+   by hand, now from the same source as the code); `--check` in the lint job. In the index the two are
+   `views-generated` (109 lines, read as the tables); hand-written views 387 → 275, of which 232 in
+   `views.rs` (the codec and conf-change shapes ≈100, `msg_view_at` / `msg_view_count` / `ci_view` 42,
+   the read views 20, the rank and id views) and 43 accessors with their structures (`raft_log.rs`,
+   `storage.rs`, `ghost_fields_gen.rs`, `read_only.rs`; step 7). The case's own: 777 → 665, plus the two
+   tables (93 + 47 lines). The schema is a table of expressions, not of field names with a fixed view
+   function as planned: the field expressions are too varied (conditionals on entry presence, the
+   snapshot's `Option`, the read context) for a column of view functions, and the gain is the same, one
+   source read as a table. Not generated: `msg_view_at` (the i-th component) and the codec views; the
+   entry / log accessors are step 7.
 
 4. **The gate as a feature table** (half a day). `gate_base` / `gate_role` list the configurations and
    message shapes inside the gate as conjunctions; the same content, as a declared list of covered and
