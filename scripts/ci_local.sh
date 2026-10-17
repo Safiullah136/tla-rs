@@ -102,7 +102,9 @@ job_rolling() {
     python3 scripts/trigger_inventory.py parse "$log" --label "$v rolling (triggers-mode selective)" \
         --verus-version "$v" --root . --allow-empty -o "$out/trigger-inventory-rolling.json" &&
     python3 scripts/trigger_inventory.py report "$out/trigger-inventory-rolling.json" -o "$out/trigger-inventory-rolling.md" &&
-    { echo "### Rolling: $v (notes reported, not gated)"; cat "$out/trigger-inventory-rolling.md"; }
+    { echo "### Rolling: $v (notes reported, not gated)"; cat "$out/trigger-inventory-rolling.md"; } &&
+    # the audit-surface budget (A16): the surface may not grow without its index being regenerated
+    scripts/locality/audit_surface_check.sh "$VERUS_ROLLING" "$out/audit-surface" 2>&1 | tee "$out/audit-surface.log"
 }
 
 job_drift() {

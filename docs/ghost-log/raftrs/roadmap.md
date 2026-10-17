@@ -1465,7 +1465,7 @@ of the baseline; the toy verifies on the core with its negative controls; `coupl
 **Effort.** About a week: 2–3 days for the core merge, 1–2 days for the toy, a day for the bookkeeping
 lemmas and the docs.
 
-### A16: the audit surface (planned 2026-10-17; nothing started)
+### A16: the audit surface (planned 2026-10-17; step 1 done the same day)
 
 **Goal.** What a human must read to trust the raft-rs theorem is one directory and one generated index,
 and it is about 400 lines of raft-rs's own definitions plus the Raft spec; everything else is machine-checked.
@@ -1499,6 +1499,18 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
    row per item with its file and line, its category and the one-line doc comment. This is the reviewer's
    entry point. A budget per category goes into the lint job: the surface may not grow without the index
    being regenerated and the growth named in the commit.
+
+   *Done 2026-10-17.* `scripts/locality/audit_surface.py funcs.json raft-rs|kad|timely` writes
+   `raftrs/audit-surface.md`, `libp2p/audit-surface.md`, `timely/audit-surface.md` (roots: the composition
+   theorem, the port's `inv`, the bridge lemmas; kad adds `poll_k3`, Timely the output theorem and
+   `lemma_worker_cert_e`). The budget runs in the rolling job (`scripts/locality/audit_surface_check.sh`:
+   a `--no-verify` VIR dump, about 2.5 minutes, then `--check` against the three indexes; a category that
+   grew fails the job). The name table placed every item (the `other` row is empty for all three). First
+   index, lines of each case's own: raft-rs 940 (views 387, scope 145, coupling 114, bindings 75, trusted
+   219), kad 933 (views 162, coupling 110, bindings 170, trusted 491), Timely 742 (views 302, scope 69,
+   coupling 25, bindings 45, trusted 301). The views row grew against the table above (387 vs ≈370)
+   because the ghost-field accessors and the storage content model are now placed as views rather than
+   left unplaced; the total is the same ≈900 plus structural 89.
 
 2. **One directory** (`src/ports/raftrs/surface/`, a day). The semantic definitions move out of
    `coupling.rs` (4.7k lines, mostly proof) and the exec files into four files that hold nothing else:

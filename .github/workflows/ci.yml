@@ -379,6 +379,9 @@ jobs:
           scons --verus-path=$HOME/verus/verus --skip-dotnet 2>&1 \
             | tee verus-rolling.log
 
+      - name: Audit-surface budget (the surface may not grow without its index, A16)
+        run: scripts/locality/audit_surface_check.sh $HOME/verus/verus audit-surface
+
       # Report only. The committed ceiling of 0 was measured on the pinned
       # release; a rolling build may choose triggers differently, and a note
       # count that has never been measured on this version is not a threshold
