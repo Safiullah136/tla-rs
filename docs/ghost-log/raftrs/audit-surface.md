@@ -11,17 +11,17 @@ Roots: `theorem_compose`, `inv`, `lemma_node_cert`, `lemma_safety_reads`, `lemma
 |---|---|---|---|
 | views | 72 | 275 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
 | views-generated | 2 | 109 | the message and state views generated from `surface/view_schema.json`: read as the tables `views.md`, not as code |
-| scope | 5 | 32 | which executions the theorem covers (the gate, the laws and flags it assumes) |
+| scope | 6 | 44 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | scope-generated | 4 | 90 | the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code |
-| coupling | 20 | 114 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
+| coupling | 17 | 89 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
 | bindings | 15 | 75 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 68 | 169 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
-| structural | 9 | 89 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
+| structural | 11 | 102 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
 | instance | 18 | 62 | the protocol-side log instance (labels, `action_holds`, the composition step) |
 | library | 44 | 213 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 182 | 2136 | the protocol specification (hand-written) |
 | spec-generated | 19 | 703 | generated accessors of the specification (from the schema) |
-| **the case's own (views + scope + coupling + bindings + trusted + other)** | | **665** | |
+| **the case's own (views + scope + coupling + bindings + trusted + other)** | | **652** | |
 
 ## views (72 items, 275 lines)
 
@@ -111,13 +111,14 @@ the message and state views generated from `surface/view_schema.json`: read as t
 | `msg_view` | `src/ports/raftrs/surface/views_gen.rs:17` | 91 | A wire message as the spec sees it (component 0; `msg_view_at` for the others). The table: `views.md` §2. |
 | `state_view` | `src/ports/raftrs/surface/views_gen.rs:111` | 18 | alpha: the node as the spec's per-server state (`LState`). `has_voted` is `vote != INVALID_ID` (raft-rs encodes "no vote" as id 0, which the gate keeps out o... |
 
-## scope (5 items, 32 lines)
+## scope (6 items, 44 lines)
 
 which executions the theorem covers (the gate, the laws and flags it assumes).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
 | `gated_cc_view` | `src/ports/raftrs/surface/scope.rs:62` | 13 | The spec's change a gated change reads as: a voter added or removed, a joint entry with its adds and removes as server indices, or a leave. |
+| `store_hs_core_ok` | `src/ports/raftrs/raft.rs:1590` | 12 | [A10 B42] The store's persisted hard state is one this node handed out and the host persisted in Ready order: its commit is at most this node's, at most the ... |
 | `cs_shape_ok` | `src/ports/raftrs/surface/scope.rs:85` | 10 | [A10] The shape of a `ConfState` a gated tracker produces (`conf_shape_ok`, as raft-rs's `to_conf_state` writes it): there is a voter, learners are no voters... |
 | `gated_cc` | `src/ports/raftrs/surface/scope.rs:38` | 5 | A gated change: a simple change of a node of the universe, an entry into a joint configuration naming nodes of the universe, or a leave (the caller's contrac... |
 | `gated_singles` | `src/ports/raftrs/surface/scope.rs:31` | 3 | [A9-2] The singles of a joint entry inside the gate: changes of non-zero nodes (raft-rs skips node 0; any of the three kinds, learners included). |
@@ -134,16 +135,14 @@ the gate generated from `surface/gate_schema.json`: read as the table `gate.md` 
 | `modeled_msg_type` | `src/ports/raftrs/surface/scope_gen.rs:20` | 12 | The wire message types the spec models; every other type is local or a zero-component wire message (no obligation, `wire_msg_ok`). The table: `gate.md` §1. |
 | `gate` | `src/ports/raftrs/surface/scope_gen.rs:35` | 4 | The first-submission gate as state. The table: `gate.md` §2. |
 
-## coupling (20 items, 114 lines)
+## coupling (17 items, 89 lines)
 
 the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates.
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
 | `inv_mid_sans_promotable` | `src/ports/raftrs/surface/couple.rs:135` | 13 | [A9] `inv_mid` without `promotable_ok`: what `apply_conf_change` has after the progress table changed and before `post_conf_change` sets `promotable` from it. |
-| `store_hs_core_ok` | `src/ports/raftrs/raft.rs:1590` | 12 | [A10 B42] The store's persisted hard state is one this node handed out and the host persisted in Ready order: its commit is at most this node's, at most the ... |
 | `role_inv` | `src/ports/raftrs/surface/couple.rs:96` | 11 | The ghost shadows agree with the tracker in the role that reads them (pre-audit V1/V2): a candidate's votes and a leader's match table. In the other roles th... |
-| `wf_sans_promotable` | `src/ports/raftrs/raft.rs:521` | 10 | `wf` without `promotable_ok`: what holds inside `apply_conf_change` between the progress table's update and `post_conf_change`'s update of `promotable`. |
 | `conf_state_matches` | `src/ports/raftrs/surface/couple.rs:32` | 8 | [A10] A configuration (raft-rs `ConfState`) is the one a log prefix yields (the spec's `prefix_config`), with every id in the universe (the static index space). |
 | `snapshot_ok_ghost` | `src/ports/raftrs/surface/couple.rs:62` | 7 | [A10 B40] What only the sender knows of a snapshot: its ghost prefix describes it (`prefix_ok`), its configuration is the prefix's and has a shape raft-rs's ... |
 | `c_bound` | `src/ports/raftrs/surface/couple.rs:85` | 6 | The ghost constants agree with the configuration: this node's id, the voter set, and the majority threshold (`util::majority`). |
@@ -158,7 +157,6 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 | `compacted_floor` | `src/ports/raftrs/raft_log.rs:187` | 3 | [A14 H3] The positions the node holds no entry of: below the store's window, unless a snapshot is pending (its prefix covers everything below its index). |
 | `coupled` | `src/ports/raftrs/surface/couple.rs:79` | 3 | Coupling: the ghost log replays to the state view. |
 | `log_conf_free` | `src/ports/raftrs/surface/couple.rs:73` | 3 | [A9] No configuration entry in the index interval (lo, hi] of a log (the spec's `no_conf_entry_in`, on the log alone: what the gate states, so that a write t... |
-| `promotable_ok` | `src/ports/raftrs/raft.rs:536` | 3 | A promotable node is a voter of its configuration (either half) and so has a progress of its own (raft-rs sets `promotable` from the applied configuration: a... |
 | `certs_ok_of` | `src/ports/raftrs/certs.rs:111` | 1 | Every `Ready` mark of the log carries a certificate (opaque in the core). |
 
 ## bindings (15 items, 75 lines)
@@ -258,7 +256,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `spec_cc_v2` | `src/ports/raftrs/surface/views.rs:63` | 1 |  |
 | `value_view` | `src/ports/raftrs/surface/views.rs:55` | 1 | The spec's command value of a payload. Left uninterpreted: the refinement only needs one fixed reading of the bytes, used consistently on both ends (a leader... |
 
-## structural (9 items, 89 lines)
+## structural (11 items, 102 lines)
 
 well-formedness of the data structures, pulled in by the invariant; structural, not meaning.
 
@@ -269,9 +267,11 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `wf` | `src/ports/raftrs/read_only.rs:126` | 11 | [A8] The bookkeeping's shape: the queue lists exactly the map's keys, once each, and every status keeps its request, whose payload is the context it is filed... |
 | `conf_shape_ok` | `src/ports/raftrs/tracker.rs:549` | 10 | [A9-2] The shape of a configuration raft-rs's `Changer` accepts and returns (`check_invariants`), with the progress table it goes with: a progress exactly fo... |
 | `wf` | `src/ports/raftrs/tracker/inflights.rs:54` | 10 | [port, A2] Ring-buffer well-formedness, threaded through every method as `requires`/`ensures` (a Verus type invariant would need vstd's Vec mutators to be `n... |
+| `wf_sans_promotable` | `src/ports/raftrs/raft.rs:521` | 10 | `wf` without `promotable_ok`: what holds inside `apply_conf_change` between the progress table's update and `post_conf_change`'s update of `promotable`. |
 | `wf` | `src/ports/raftrs/raft.rs:369` | 6 | [port, A2] Well-formedness of the core: the log is well-formed, the term and the inflight window leave room for the increments raft-rs performs, and the elec... |
 | `wf` | `src/ports/raftrs/tracker/progress.rs:71` | 6 | [port, A2] Well-formedness: the inflight window is well-formed and the log positions leave room for the `+ 1` steps raft-rs takes on them (raft-rs never chec... |
 | `wf` | `src/ports/raftrs/tracker.rs:262` | 4 | [port, A2] Every tracked progress is well-formed and the inflight window size fits `Inflights::new`'s bound. |
+| `promotable_ok` | `src/ports/raftrs/raft.rs:536` | 3 | A promotable node is a voter of its configuration (either half) and so has a progress of its own (raft-rs sets `promotable` from the applied configuration: a... |
 | `wf` | `src/ports/raftrs/storage.rs:127` | 1 | [port, A2] Storage well-formedness: the precondition of every accessor. The contracts below are what `RaftLog` relies on to be free of exec obligations (`unw... |
 
 ## instance (18 items, 62 lines)

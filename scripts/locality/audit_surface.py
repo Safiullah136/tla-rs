@@ -23,10 +23,10 @@ CASES = {
             + [p for p in by if re.search(r'^lib::ports::raftrs::(surface::couple|coupling)::impl&%\d+::inv$', p)]
             + [p for p in by if p.startswith('lib::ports::raftrs_compose_bridge') and by[p]['mode'] == 'Proof'],
         names=[
-            ('scope', r'gate|gated|modeled_msg_type|in_gate|cs_shape|^synchronous$'),
+            ('scope', r'gate|gated|modeled_msg_type|in_gate|cs_shape|^synchronous$|store_hs_core_ok'),  # store_hs_core_ok: a gate clause's body (B42)
             ('bindings', r'^wire_|comps?_recorded|reads_ok|read_witness|outs_ok|local_out|taken_read|read_outs|read_answer'),
-            ('coupling', r'^inv|coupl|frozen|append_state|promotable|conf_state_matches|snapshot_ok|conf_applied|c_bound|role_inv|store_hs|durable|^certs?_ok|log_conf_free|prefix_ok|dummy_term_known|compacted_floor'),
-            ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok'),
+            ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok|wf_sans_promotable|promotable_ok'),  # the wf split around `promotable` is structural
+            ('coupling', r'^inv|coupl|frozen|append_state|conf_state_matches|snapshot_ok|conf_applied|c_bound|role_inv|durable|^certs?_ok|log_conf_free|prefix_ok|dummy_term_known|compacted_floor'),
             ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$'),
         ],
         modules={'alpha': 'views', 'rankidx': 'views', 'outputs': 'bindings', 'certs': 'coupling',

@@ -1465,7 +1465,7 @@ of the baseline; the toy verifies on the core with its negative controls; `coupl
 **Effort.** About a week: 2–3 days for the core merge, 1–2 days for the toy, a day for the bookkeeping
 lemmas and the docs.
 
-### A16: the audit surface (planned 2026-10-17; steps 1, 2, 6, 4 and 3 done the same day)
+### A16: the audit surface (planned 2026-10-17; steps 1–4 and 6 done the same day, 5 assessed, 7 subsumed by 1)
 
 **Goal.** What a human must read to trust the raft-rs theorem is one directory and one generated index,
 and it is about 400 lines of raft-rs's own definitions plus the Raft spec; everything else is machine-checked.
@@ -1586,6 +1586,28 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
    of a conjunct a reviewer has to understand? Mako's `ginv` is the target shape: one equation plus the
    bindings. Expected: ≈120 → ≈40.
 
+   *Assessed 2026-10-17; two reductions identified, both deferred.* The coupling row after steps 2–4 is
+   114 lines in 20 items. Three of them were misplaced by the name table and are now where they belong:
+   `store_hs_core_ok` (12 lines) is the body of the gate clause `store-hard-state` (B42), so scope;
+   `wf_sans_promotable` / `promotable_ok` (13) are the structural `wf` split around `promotable`, so
+   structural. What is left (89 lines, 17 items): `inv` and its two mid variants (21: the conjunction
+   itself), `coupled` (3: the equation), `role_inv` (11), `c_bound` (6), the snapshot and configuration
+   predicates (`snapshot_ok*` 17, `conf_state_matches` 8, `log_conf_free` 3, `conf_applied_floor` 5,
+   `prefix_ok` 4, `dummy_term_known` 4, `compacted_floor` 3), `certs_ok` (4). Of these, two are
+   conjuncts that could be definitions: (a) `c_bound` ties the ghost constants `c` to the universe;
+   with `c` a spec function of the universe instead of a ghost field (the H line's direction: one ghost
+   field fewer), `c_bound` is true by definition. About 190 `c@` uses to rename, 35 `c_bound` sites to
+   drop; a mechanical half-day plus re-verification of `raft.rs`, `raw_node.rs`, `coupling.rs`. (b) The
+   first two clauses of `role_inv` (a candidate's `votes_g` is the tracker's tally, a leader's `match_g`
+   its match table) are the role-frozen views V1/V2 stated as equations; folding them into `state_view`
+   (`votes_granted: if Candidate { votes_view() } else { replay.votes_granted }`) makes them consequences
+   of `coupled`. Every proof that establishes `role_inv` (33 sites) and every unfolding of `state_view`
+   changes; a day with rlimit risk. Together they would take the row to ≈70; the rest are definitions
+   the views and the gate need, not conjuncts to argue away. Neither is started: the gain is 17 lines,
+   and the proofs they touch are the port's largest. Mako's one-equation shape is not reachable here
+   because raft-rs keeps the tally and the match table in the tracker in some roles and not others; the
+   role-frozen views are that fact, wherever they are written.
+
 6. **Shrinking the trusted contracts** (two days). Verify the bodies that are trusted only for lack of
    time: `storage::apply_snapshot`, `compact`, `snapshot`, `config::validate`, `try_batching` (their
    ensures then stop being trust and become theorems); keep a `trusted.txt` manifest as Mako's
@@ -1609,6 +1631,10 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
 7. **The spec's accessors apart** (half a day). The generated `arrow_*` accessors are listed separately in
    the index so that the spec's hand-written 2.4k is the figure quoted; the model-checkable twin
    (`spec/raft-spec.md`) is the spec's own audit aid and is out of this item's scope.
+
+   *Subsumed by step 1 (2026-10-17):* the index has had `spec` (2,136 lines, 182 items, hand-written) and
+   `spec-generated` (703 lines, 19 `arrow_*` accessors) as separate rows from the first run; the figure
+   quoted is the hand-written one.
 
 **Order.** 1 → 2 → 6 → 4 → 3 → 5. The index first, so every later step is measured; the directory next,
 so the moves are done before the generators change what is in it; the trusted manifest third, because it
