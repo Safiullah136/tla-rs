@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Split raft-rs's coupling layer (coupling, certs, outputs, alpha, rankidx) by the role of each function.
+"""Split raft-rs's coupling layer (coupling, certs, outputs, alpha, surface/; rankidx before A16) by the role of each function.
 
 Usage: glue_families.py funcs.json   (funcs.json from parse_vir.py on main)
 
@@ -19,7 +19,7 @@ import sys
 from analyze import load, contract
 
 by = load(sys.argv[1])
-GLUE = {'coupling', 'certs', 'outputs', 'alpha', 'rankidx'}
+GLUE = {'coupling', 'certs', 'outputs', 'alpha', 'rankidx', 'surface'}
 SPEC_ACTIONS = {p for p, f in by.items()
                 if (f['module'] or '').startswith('lib::protocol::Raft')
                 and not (f['module'] or '').startswith('lib::protocol::Raft::ghost_log')

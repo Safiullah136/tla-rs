@@ -9,6 +9,8 @@
 //! context is served when it ends), or a segment whose trigger is the receipt of its
 //! answer (`LTakeReadAnswer` or `LLearnCommit` keeps the `Recv` on record). The names
 //! below are the port's since A13; each forwards to the core at that witness.
+//! [A16] The definitions live in `surface/bindings.rs` (re-exported below); this file keeps
+//! the lemmas about them.
 
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
@@ -16,86 +18,10 @@ use crate::protocol::Raft::ghost_log::{Entry as GEntry, RaftP, replay, seg_state
 use crate::protocol::ghost_log_outputs as core;
 use crate::protocol::ghost_log_outputs::Witness;
 use crate::ports::raftrs::read_only::ReadState;
+// [A16] The definitions moved to the audit surface; the names stay reachable here.
+pub use crate::ports::raftrs::surface::bindings::{ctx_view, read_answer_msg, read_witness, rs_witness, rs_witness_fn, local_read_seg, seg_upto, taken_read_seg, read_out_at, read_out_ok, read_outs_ok_of, openers_at_boundaries, is_read_answer};
 
 verus! {
-
-/// [A8] A read context (its bytes) as the spec's context: an injective
-/// encoding (base 256 with every byte shifted by one, so that no two byte
-/// strings, whatever their lengths, share a code).
-pub open spec fn ctx_view(b: Seq<u8>) -> int
-    decreases b.len(),
-{
-    if b.len() == 0 { 0int } else { ctx_view(b.drop_last()) * 256 + b.last() as int + 1 }
-}
-
-/// `m` is a read answer `(ctx, index)`.
-pub open spec fn read_answer_msg(m: LRaftMessage, ctx: int, index: int) -> bool {
-    match m {
-        LRaftMessage::ReadIndexResp { ctx: c2, index: i2, .. } => c2 == ctx && i2 == index,
-        _ => false,
-    }
-}
-
-/// [A14 T1] The witness of the read output `(ctx, index)`: the segment's states say a
-/// leader answered it locally, or its trigger is the answer's receipt.
-pub open spec fn read_witness(ctx: int, index: int) -> Witness<RaftP> {
-    Witness {
-        states: |pre: LState, post: LState| {
-            &&& pre.role is Leader
-            &&& exists|j: int| 0 <= j < pre.pending_reads.len() && (#[trigger] pre.pending_reads[j]).ctx == ctx
-                    && pre.pending_reads[j].read_index == index && !pre.pending_reads[j].has_origin
-            &&& post.served_ctxs.contains(ctx)
-        },
-        trigger: |e: GEntry| match e {
-            GEntry::Recv(_, m) => read_answer_msg(m, ctx, index),
-            _ => false,
-        },
-    }
-}
-
-/// The witness of a `ReadState`.
-pub open spec fn rs_witness(rs: ReadState) -> Witness<RaftP> {
-    read_witness(ctx_view(rs.request_ctx@), rs.index as int)
-}
-
-pub open spec fn rs_witness_fn() -> spec_fn(ReadState) -> Witness<RaftP> {
-    |r: ReadState| rs_witness(r)
-}
-
-/// [A13] Segment `k0` of `l` (closed) answered the local read `(ctx, index)`.
-pub open spec fn local_read_seg(l: Seq<GEntry>, k0: int, ctx: int, index: int) -> bool {
-    core::seg_states_at::<RaftP>(l, k0, read_witness(ctx, index))
-}
-
-/// The position a segment's trigger is looked up from.
-pub open spec fn seg_upto(l: Seq<GEntry>, k0: int) -> int { core::seg_upto::<RaftP>(l, k0) }
-
-/// [A13] Segment `k0` of `l` received the read answer `(ctx, index)`.
-pub open spec fn taken_read_seg(l: Seq<GEntry>, k0: int, ctx: int, index: int) -> bool {
-    core::seg_trigger_at::<RaftP>(l, k0, read_witness(ctx, index))
-}
-
-/// Segment `q` of `l` witnesses the read output `(ctx, index)`.
-pub open spec fn read_out_at(l: Seq<GEntry>, q: int, ctx: int, index: int) -> bool {
-    core::out_at::<RaftP>(l, q, read_witness(ctx, index))
-}
-
-pub open spec fn read_out_ok(l: Seq<GEntry>, rs: ReadState) -> bool {
-    core::out_ok::<RaftP>(l, rs_witness(rs))
-}
-
-/// Every read output is witnessed in the log (opaque in the core).
-pub open spec fn read_outs_ok_of(rs: Seq<ReadState>, l: Seq<GEntry>) -> bool {
-    core::outs_ok::<RaftP, ReadState>(rs, l, rs_witness_fn())
-}
-
-/// Openers only at boundaries (W1 of the ghost log's `wf`).
-pub open spec fn openers_at_boundaries(l: Seq<GEntry>) -> bool { core::openers_at_boundaries::<RaftP>(l) }
-
-/// The receipt of a read answer (any).
-pub open spec fn is_read_answer(e: GEntry) -> bool {
-    e is Recv && e->Recv_1 is ReadIndexResp
-}
 
 // ---------------------------------------------------------------
 // Lemmas: one call into the core each

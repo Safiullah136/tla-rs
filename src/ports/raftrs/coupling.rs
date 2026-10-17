@@ -1,17 +1,14 @@
 //! [port, A3] The ghost-log coupling of the raft-rs port. Port-owned file
 //! (audit section 4.0), no raft-rs counterpart.
 //!
-//! What lives here:
-//! - the views: how a wire `Message` reads as the spec's `LRaftMessage`
-//!   (pre-audit section 2.1) and how a `Raft` reads as the spec's `LState`
-//!   (`state_view`, pre-audit section 1: V1 votes / V2 match / V3 next are
-//!   ghost fields of `Raft`, frozen by role);
-//! - the handler-boundary invariant `inv`: the ghost log replays to the
-//!   state view (`coupled`), the closed prefix refines the spec (`log_inv`),
-//!   the log is fully closed and well formed, the ghost constants agree with
-//!   the configuration (`c_bound`), the first-submission gate holds
-//!   (`gate`), and every message queued for the wire is a copy of a `Send`
-//!   in the log (`wire_ok`, emission rule E1);
+//! [A16] The definitions this file proves things about live in `surface/`: the views
+//! (how a wire `Message` reads as the spec's `LRaftMessage`, how a `Raft` reads as the
+//! spec's `LState`; `surface/views.rs`), the gate (`surface/scope.rs`), the
+//! handler-boundary invariant `inv` (`surface/couple.rs`) and the wire and read-output
+//! bindings (`surface/bindings.rs`). They are re-exported here, so every `coupling::`
+//! path still resolves. What lives here is the proof:
+//! - the proof-side invariant variants (`inv_core`, `inv_mid_no_outs`, `inv_but_wire`,
+//!   the frames) and the lemmas about the views and the log;
 //! - the ghost-only operations (open_recv / open_tick / ghost_set /
 //!   ghost_send / close_seg): instrumentation's own additions next to the
 //!   port's statements, never replacing them (the instrumentation
@@ -33,7 +30,8 @@ use crate::protocol::Raft::ghost_log::{
     last_boundary, group_trigger, lemma_no_send_entries, lemma_last_boundary_push_non_close,
 };
 use crate::ports::raftrs::eraftpb::{Message, MessageType, ConfState, Snapshot};
-use crate::ports::raftrs::alpha::{value_view, entry_value_view, entry_value, entry_change, change_view, ents_view, entry_view, gated_entry, gated_cc, gated_cc_view, cc_v2_view, is_conf_type, log_entry_of, lemma_change_view, simple_shape, leave_shape, enter_shape, adds_of, removes_of};
+pub use crate::ports::raftrs::surface::{views::*, scope::*, couple::*, bindings::*}; // [A16] the audit surface: the definitions the proofs below are about
+use crate::ports::raftrs::alpha::lemma_change_view;
 use crate::ports::raftrs::eraftpb::{ConfChangeV2, ConfChangeType};
 use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX, INVALID_ID};
 use crate::ports::raftrs::ProgressState;
@@ -56,35 +54,8 @@ pub open spec fn seg_sends_to(log: Seq<GEntry>, d: int) -> bool {
 }
 
 // ---------------------------------------------------------------
-// Message view (pre-audit section 2.1)
+// Lemmas about the message view (`msg_view`, `surface/views.rs`; pre-audit section 2.1)
 // ---------------------------------------------------------------
-
-/// The wire message types the spec models. Everything else is either local
-/// (MsgHup / MsgBeat / MsgPropose / MsgUnreachable, never on the wire) or
-/// outside the first-submission gate (`gated_msg_type_spec`).
-pub open spec fn modeled_msg_type(t: MessageType) -> bool {
-    ||| t == MessageType::MsgRequestVote
-    ||| t == MessageType::MsgRequestVoteResponse
-    ||| t == MessageType::MsgAppend
-    ||| t == MessageType::MsgAppendResponse
-    ||| t == MessageType::MsgHeartbeat
-    ||| t == MessageType::MsgHeartbeatResponse
-    // [A7] pre-vote: the request and the refusal read as the CommitInfo they
-    // carry (spec LShareCommit); a grant carries nothing (`msg_view_count` 0)
-    ||| t == MessageType::MsgRequestPreVote
-    ||| t == MessageType::MsgRequestPreVoteResponse
-    // [A8] a read answer (spec ReadIndexResp); the probe and the echo ride the
-    // heartbeat and its response as their second component (`msg_view_at`)
-    ||| t == MessageType::MsgReadIndexResp
-    // [A10] a snapshot (spec Snapshot: LSendSnapshot / LInstallSnapshot)
-    ||| t == MessageType::MsgSnapshot
-}
-
-/// A wire message as the spec sees it. A heartbeat is an AppendEntries with
-/// no entry and prev 0/0 (LFollowerHeartbeat); a heartbeat response is a
-/// successful AppendResponse reporting nothing (match 0). An append with an
-/// entry carries that entry's own term and value (the spec's payload).
-pub use crate::ports::raftrs::rankidx::{rank, unrank, idx_view}; // [A11] moved out (the persistence certificates name `rank`)
 
 /// [A9] The index view of a subset of the voters lies inside the (static)
 /// configuration: the server indices 0..N-1.
@@ -137,21 +108,6 @@ pub proof fn lemma_idx_view_remove(u: Set<u64>, s: Set<u64>, id: u64)
         assert(s.remove(id).contains(x));
     }
     assert(idx_view(u, s.remove(id)) =~= idx_view(u, s).remove(rank(u, id)));
-}
-
-/// [A10] The shape of a `ConfState` a gated tracker produces (`conf_shape_ok`, as
-/// raft-rs's `to_conf_state` writes it): there is a voter, learners are no voters,
-/// staged learners are outgoing voters only and not yet learners, and a stable
-/// configuration stages nothing and leaves nothing automatically.
-pub open spec fn cs_shape_ok(cs: ConfState) -> bool {
-    let inc = cs.voters@.to_set();
-    let out = cs.voters_outgoing@.to_set();
-    let l = cs.learners@.to_set();
-    let ln = cs.learners_next@.to_set();
-    &&& inc.len() > 0
-    &&& l.disjoint(inc) && l.disjoint(out)
-    &&& ln.subset_of(out) && ln.disjoint(inc) && ln.disjoint(l)
-    &&& out == Set::<u64>::empty() ==> ln == Set::<u64>::empty() && !cs.auto_leave
 }
 
 /// [A11-2] No id a `ConfState` names is 0 (raft-rs's "no node"): what the Changer's
@@ -271,46 +227,6 @@ pub fn cs_shape_check(cs: &ConfState) -> (r: bool)
     true
 }
 
-/// [A10] A configuration (raft-rs `ConfState`) is the one a log prefix yields (the
-/// spec's `prefix_config`), with every id in the universe (the static index space).
-pub open spec fn conf_state_matches(u: Set<u64>, c: LConstants, cs: ConfState, prefix: Seq<LLogEntry>) -> bool {
-    &&& cs.voters@.to_set().subset_of(u)
-    &&& cs.voters_outgoing@.to_set().subset_of(u)
-    &&& cs.learners@.to_set().subset_of(u)
-    &&& cs.learners_next@.to_set().subset_of(u)
-    &&& idx_view(u, cs.voters@.to_set()) == prefix_config(c, prefix).0
-    &&& idx_view(u, cs.voters_outgoing@.to_set()) == prefix_config(c, prefix).1
-}
-
-/// [A10 B40] A snapshot as the boundary admits it (`step_pre` for MsgSnapshot,
-/// the gate for a pending one): the wire half (`snapshot_ok_wire`, decided by
-/// `valid_incoming`) and the ghost half (`snapshot_ok_ghost`, the caller's:
-/// the composition instantiates it from the sender's log).
-pub open spec fn snapshot_ok(u: Set<u64>, c: LConstants, s: Snapshot) -> bool {
-    &&& snapshot_ok_wire(s)
-    &&& snapshot_ok_ghost(u, c, s)
-}
-
-/// [A10 B40] What the wire says of a snapshot: a real position with a real term
-/// (a leader's entries have terms from 1), room for `+ 1`, and a configuration.
-pub open spec fn snapshot_ok_wire(s: Snapshot) -> bool {
-    &&& s.spec_metadata().index >= 1
-    &&& s.spec_metadata().index < u64::MAX
-    &&& s.spec_metadata().term >= 1
-    &&& s.spec_metadata().conf_state is Some
-}
-
-/// [A10 B40] What only the sender knows of a snapshot: its ghost prefix describes
-/// it (`prefix_ok`), its configuration is the prefix's and has a shape raft-rs's
-/// `Changer` restores (`cs_shape_ok`).
-pub open spec fn snapshot_ok_ghost(u: Set<u64>, c: LConstants, s: Snapshot) -> bool {
-    &&& s.prefix_ok()
-    &&& s.spec_metadata().conf_state is Some ==> {
-        &&& conf_state_matches(u, c, s.spec_metadata().conf_state.unwrap(), s.prefix@)
-        &&& cs_shape_ok(s.spec_metadata().conf_state.unwrap())
-    }
-}
-
 /// [A10] A log with no configuration entry yields the initial configuration
 /// (`prefix_config` folds `config_after` / `outgoing_after` over no change).
 pub proof fn lemma_prefix_config_conf_free(c: LConstants, log: Seq<LLogEntry>)
@@ -373,13 +289,6 @@ pub proof fn lemma_idx_view_eq_subset(u: Set<u64>, a: Set<u64>, b: Set<u64>)
         if y != x { lemma_rank_injective(u, x, y); }
     }
     assert(a =~= b);
-}
-
-/// [A9] No configuration entry in the index interval (lo, hi] of a log
-/// (the spec's `no_conf_entry_in`, on the log alone: what the gate states,
-/// so that a write to any other field leaves it untouched).
-pub open spec fn log_conf_free(log: Seq<LLogEntry>, lo: int, hi: int) -> bool {
-    forall|i: int| lo < i <= hi && 1 <= i <= log.len() ==> (#[trigger] log[i - 1]).change is NoChange
 }
 
 pub proof fn lemma_log_conf_free_iff(s: LState, lo: int, hi: int)
@@ -653,15 +562,6 @@ pub proof fn lemma_idx_view_insert(voters: Set<u64>, s: Set<u64>, x: u64)
     assert(idx_view(voters, s1) =~= idx_view(voters, s).insert(rank(voters, x)));
 }
 
-/// The forward / reverse maps between raft ids and index-space keys.
-pub open spec fn rank_key(voters: Set<u64>) -> spec_fn(u64) -> u64 {
-    |x: u64| rank(voters, x) as u64
-}
-
-pub open spec fn unrank_key(voters: Set<u64>) -> spec_fn(u64) -> u64 {
-    |k: u64| unrank(voters, k as int)
-}
-
 /// A rank never exceeds the id it ranks (there are at most `id` ids below it),
 /// so it fits a u64.
 pub proof fn lemma_rank_le_id(voters: Set<u64>, id: u64)
@@ -705,134 +605,8 @@ pub open spec fn recv_modeled(m: Message) -> bool {
     modeled_msg_type(m.msg_type) && !(m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject)
 }
 
-/// The commit position a vote-type message carries, as the spec's CommitInfo
-/// (LShareCommit's packet): the sender's term (a pre-vote request asks for
-/// `term + 1`, so its sender is at `term - 1`), its commit index and that
-/// entry's term. Component 1 of a vote request or answer, component 0 (all
-/// there is) of a pre-vote request or refusal.
-pub open spec fn ci_view(m: Message) -> LRaftMessage {
-    LRaftMessage::CommitInfo {
-        term: if m.msg_type == MessageType::MsgRequestPreVote { m.term - 1 } else { m.term as int },
-        commit: m.commit as int,
-        commit_term: m.commit_term as int,
-    }
-}
-
-pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
-    if m.msg_type == MessageType::MsgRequestVote {
-        LRaftMessage::RequestVote {
-            term: m.term as int,
-            candidate: rank(voters, m.from),
-            last_log_index: m.index as int,
-            last_log_term: m.log_term as int,
-        }
-    } else if m.msg_type == MessageType::MsgRequestVoteResponse {
-        LRaftMessage::VoteResponse {
-            term: m.term as int,
-            granted: !m.reject,
-            voter: rank(voters, m.from),
-        }
-    } else if m.msg_type == MessageType::MsgAppend {
-        LRaftMessage::AppendEntries {
-            term: m.term as int,
-            leader: rank(voters, m.from),
-            prev_index: m.index as int,
-            prev_term: m.log_term as int,
-            entry_term: if m.entries@.len() > 0 { m.entries@[0].term as int } else { 0int },
-            value: if m.entries@.len() > 0 { entry_value(m.entries@[0]) } else { 0int },
-            entry_change: if m.entries@.len() > 0 { entry_change(voters, m.entries@[0]) } else { LConfChange::NoChange },
-            has_entry: m.entries@.len() > 0,
-            leader_commit: m.commit as int,
-            read_ctx: 0int,
-        }
-    } else if m.msg_type == MessageType::MsgHeartbeat {
-        // [A8] a heartbeat carrying a read context is the probe of that read
-        LRaftMessage::AppendEntries {
-            term: m.term as int,
-            leader: rank(voters, m.from),
-            prev_index: 0int,
-            prev_term: 0int,
-            entry_term: 0int,
-            value: 0int,
-            entry_change: LConfChange::NoChange,
-            has_entry: false,
-            leader_commit: m.commit as int,
-            read_ctx: if m.context@.len() > 0 { ctx_view(m.context@) } else { 0int },
-        }
-    } else if m.msg_type == MessageType::MsgAppendResponse {
-        // a refusal's `index` is the rejected prev position (a hint for the
-        // leader's backtrack), not a match claim: the spec's reject carries 0.
-        // [A7] A success at index 0 claims nothing either (raft-rs's answer to a
-        // stale leader under pre_vote / check_quorum, and its answer to an entry-less
-        // append at prev 0): it reads as LRejectAppendEntries's refusal at 0.
-        LRaftMessage::AppendResponse {
-            term: m.term as int,
-            success: !m.reject && m.index > 0,
-            match_index: if m.reject { 0int } else { m.index as int },
-            follower: rank(voters, m.from),
-            read_ctx: 0int,
-        }
-    } else if m.msg_type == MessageType::MsgRequestPreVote || m.msg_type == MessageType::MsgRequestPreVoteResponse {
-        // [A7] a pre-vote message is the commit position it carries (a grant
-        // has no component at all: `msg_view_count`)
-        ci_view(m)
-    } else if m.msg_type == MessageType::MsgReadIndexResp {
-        // [A8] a read answer: the read's context (its bytes, viewed injectively),
-        // the read index, and the follower it goes to (the read's origin)
-        LRaftMessage::ReadIndexResp {
-            term: m.term as int,
-            ctx: if m.entries@.len() > 0 { ctx_view(m.entries@[0].data@) } else { 0int },
-            index: m.index as int,
-            origin: rank(voters, m.to),
-        }
-    } else if m.msg_type == MessageType::MsgSnapshot {
-        // [A10] a snapshot: its position and term, and (ghost) the log prefix it
-        // stands for (a message without a snapshot reads as one at 0, which no
-        // action accepts)
-        if m.snapshot is Some {
-            let s = m.snapshot.unwrap();
-            LRaftMessage::Snapshot {
-                term: m.term as int,
-                index: s.spec_metadata().index as int,
-                snap_term: s.spec_metadata().term as int,
-                prefix: s.prefix@,
-            }
-        } else {
-            LRaftMessage::Snapshot { term: m.term as int, index: 0int, snap_term: 0int, prefix: Seq::<LLogEntry>::empty() }
-        }
-    } else {
-        // MsgHeartbeatResponse (and, vacuously, every unmodeled type)
-        // [A8] a response carrying a read context is the echo of that read's probe
-        LRaftMessage::AppendResponse {
-            term: m.term as int,
-            success: true,
-            match_index: 0int,
-            follower: rank(voters, m.from),
-            read_ctx: if m.context@.len() > 0 { ctx_view(m.context@) } else { 0int },
-        }
-    }
-}
-
-/// [A8] V4: the i-th pending read of a `ReadOnly`, as the spec's record (see
-/// `Raft::read_req_view`).
-pub open spec fn read_req_view_of(ro: crate::ports::raftrs::read_only::ReadOnly, voters: Set<u64>, id: u64, i: int) -> LReadReq {
-    let st = ro.status_at(i);
-    LReadReq {
-        ctx: ctx_view(ro.ctx_at(i)),
-        read_index: st.index as int,
-        has_origin: st.req.from != INVALID_ID && st.req.from != id,
-        origin: rank(voters, st.req.from),
-        acks: idx_view(voters, st.acks@),
-    }
-}
-
-pub open spec fn reads_view_of(ro: crate::ports::raftrs::read_only::ReadOnly, voters: Set<u64>, id: u64) -> Seq<LReadReq> {
-    Seq::new(ro.len() as nat, |i: int| read_req_view_of(ro, voters, id, i))
-}
-
 /// [A8] A read context as the spec's context (defined in `outputs.rs`, which the
 /// broadcast of its lemma needs outside this module).
-pub use crate::ports::raftrs::outputs::ctx_view;
 
 pub proof fn lemma_ctx_view_nonneg(b: Seq<u8>)
     ensures ctx_view(b) >= 0, b.len() > 0 ==> ctx_view(b) >= 1,
@@ -874,20 +648,9 @@ pub proof fn lemma_ctx_view_injective(a: Seq<u8>, b: Seq<u8>)
 
 
 // ---------------------------------------------------------------
-// State view (pre-audit section 1)
+// The send labels, and lemmas about the state view (`state_view`, `surface/views.rs`;
+// pre-audit section 1)
 // ---------------------------------------------------------------
-
-/// PreCandidate is outside the gate (`pre_vote` is off); `role_inv` pins
-/// it away, the view's reading of it is immaterial.
-pub open spec fn role_view(s: StateRole) -> LServerRole {
-    match s {
-        StateRole::Follower => LServerRole::Follower,
-        StateRole::Candidate => LServerRole::Candidate,
-        StateRole::Leader => LServerRole::Leader,
-        // [A7] a pre-candidate has changed no modeled state: it reads as a Follower
-        StateRole::PreCandidate => LServerRole::Follower,
-    }
-}
 
 /// The spec's `LSendAppendEntries` label for a wire append or heartbeat;
 /// [A10] `LSendSnapshot`'s for a snapshot.
@@ -909,47 +672,6 @@ pub open spec fn send_label(voters: Set<u64>, m: Message) -> ActionLabel {
         leader_commit: m.commit as int,
         read_ctx: if m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0 { ctx_view(m.context@) } else { 0int },
     }
-    }
-}
-
-/// [A7-5 BR1] How many semantic messages a wire message bundles: an append
-/// carrying k > 1 entries is k AppendEntries (one per entry, the spec's single
-/// payload); a vote request or answer is the vote plus the CommitInfo it
-/// carries; a granted pre-vote answer is nothing; everything else is one.
-pub open spec fn msg_view_count(m: Message) -> int {
-    if m.msg_type == MessageType::MsgAppend && m.entries@.len() > 1 {
-        m.entries@.len() as int
-    } else if m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse {
-        2int
-    } else if m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject {
-        0int
-    } else {
-        1int
-    }
-}
-
-/// [A7-5 BR1] The i-th semantic message of a wire message (component 0 is
-/// `msg_view`): component i of an append carries entry i at prev
-/// `index + i`, whose term is entry i-1's; same term, leader and commit.
-pub open spec fn msg_view_at(voters: Set<u64>, m: Message, i: int) -> LRaftMessage {
-    if m.msg_type == MessageType::MsgAppend && 0 < i < m.entries@.len() {
-        LRaftMessage::AppendEntries {
-            term: m.term as int,
-            leader: rank(voters, m.from),
-            prev_index: m.index + i,
-            prev_term: m.entries@[i - 1].term as int,
-            entry_term: m.entries@[i].term as int,
-            value: entry_value(m.entries@[i]),
-            entry_change: entry_change(voters, m.entries@[i]),
-            has_entry: true,
-            leader_commit: m.commit as int,
-            read_ctx: 0int,
-        }
-    } else if (m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse) && i == 1 {
-        // the commit position a vote request or answer carries
-        ci_view(m)
-    } else {
-        msg_view(voters, m)
     }
 }
 
@@ -999,16 +721,6 @@ impl crate::protocol::ghost_log_wire::WireView<crate::protocol::Raft::ghost_log:
 
 pub open spec fn raft_wire(voters: Set<u64>) -> RaftWire { RaftWire { voters } }
 
-/// [A7-5 BR1] Component i of `m` has a `Send` in `l` (E1 per component); a
-/// broadcast's recorded destination is free, anything else goes to `m.to`.
-/// (Stated in Raft's terms, so the port's proofs show it from a witness as they
-/// always have; `lemma_comp_recorded_iff` is its reading as the core's.)
-pub open spec fn comp_recorded_in(l: Seq<GEntry>, voters: Set<u64>, m: Message, i: int) -> bool {
-    exists|k: int, d: int| 0 <= k < l.len()
-        && l[k] == GEntry::Send(d, msg_view_at(voters, m, i))
-        && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to))
-}
-
 pub proof fn lemma_comp_recorded_iff(l: Seq<GEntry>, voters: Set<u64>, m: Message, i: int)
     ensures comp_recorded_in(l, voters, m, i) == crate::protocol::ghost_log_wire::comp_recorded::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(l, raft_wire(voters), m, i),
 {
@@ -1025,14 +737,6 @@ pub proof fn lemma_comp_recorded_iff(l: Seq<GEntry>, voters: Set<u64>, m: Messag
             && (w.free_dst(m) || d == w.dst(m));
         assert(l[k] == GEntry::Send(d, msg_view_at(voters, m, i)));
     }
-}
-
-/// [A7-5 BR1] Components `0..n` of `m` are all recorded in `l` (recursive on
-/// purpose: no quantifier, so it transfers between equal logs by congruence).
-pub open spec fn comps_recorded_in(l: Seq<GEntry>, voters: Set<u64>, m: Message, n: int) -> bool
-    decreases n,
-{
-    n <= 0 || (comp_recorded_in(l, voters, m, n - 1) && comps_recorded_in(l, voters, m, n - 1))
 }
 
 /// [A14 T1] The two predicates read as the core's (`protocol::ghost_log_wire`): the
@@ -1833,17 +1537,6 @@ impl<T: Storage> crate::protocol::ghost_log_node::LogNode<crate::protocol::Raft:
 }
 
 impl<T: Storage> Raft<T> {
-    /// The current voters: the incoming half of the configuration (the spec's
-    /// `config`; the gate admits no learners).
-    pub open spec fn voters(&self) -> Set<u64> {
-        self.prs.conf.voters.incoming_view()
-    }
-
-    /// [A9-2] The voters of both halves (the spec's `voters_of`): under the gate,
-    /// exactly the nodes with a progress.
-    pub open spec fn all_voters(&self) -> Set<u64> {
-        self.prs.conf.voters.incoming_view().union(self.prs.conf.voters.outgoing_view())
-    }
 
     /// [A9-2] The outgoing view is empty exactly when the outgoing half is.
     pub proof fn lemma_stable_iff(&self)
@@ -1872,52 +1565,8 @@ impl<T: Storage> Raft<T> {
         lemma_idx_view_union(self.universe(), self.voters(), self.prs.conf.voters.outgoing_view());
     }
 
-    /// [A9] The static universe of ids (see `Raft::universe`): the index
-    /// space of the spec's servers. The current voters are a subset of it.
-    pub open spec fn universe(&self) -> Set<u64> {
-        self.universe@
-    }
-
     // [A14 H1, T2] The spec fields raft-rs does not keep (`votes_g()` ... `conf_g()`) are
     // read from the replay; their accessors are generated (`ghost_fields_gen.rs`).
-
-    /// [A14 H3] The spec log the ghost log replays: what `RaftLog::log_view_over` reads
-    /// at the positions the node holds no entry of (compacted away). Under `coupled`
-    /// the view over it is itself: what the node holds agrees with the replay.
-    pub open spec fn base(&self) -> Seq<LLogEntry> { replay(self.log@).log }
-
-    /// The log as the spec reads it: the node's window, store and pending snapshot
-    /// over the replay's compacted part.
-    pub open spec fn log_view(&self) -> Seq<LLogEntry> { self.r.raft_log.log_view_over(self.base()) }
-
-    /// alpha: the node as the spec's per-server state. `has_voted` is
-    /// `vote != INVALID_ID` (raft-rs encodes "no vote" as id 0, which the
-    /// gate keeps out of the id space: `config_in_gate_spec`); the
-    /// candidate / leader bookkeeping is read from the ghost shadows.
-    pub open spec fn state_view(&self) -> LState {
-        LState {
-            current_term: self.r.term as int,
-            role: role_view(self.r.state),
-            has_voted: self.r.vote != 0,
-            voted_for: if self.r.vote == 0 { 0int } else { rank(self.universe(), self.r.vote) },
-            log: self.log_view(),
-            commit_index: self.r.raft_log.committed as int,
-            votes_granted: self.votes_g(),
-            match_index: self.match_g(),
-            next_index: self.next_g(),
-            pending_reads: self.reads_view(),
-            served_ctxs: self.served_g(),
-            config: self.config_view(),
-            outgoing: self.outgoing_view(),
-            conf_index: self.conf_g(),
-        }
-    }
-
-    /// [A9-2] The outgoing half of a joint configuration, as server indices
-    /// (empty in a stable configuration).
-    pub open spec fn outgoing_view(&self) -> Set<int> {
-        idx_view(self.universe(), self.prs.conf.voters.outgoing_view())
-    }
 
     /// [A9-2] In a stable configuration the outgoing view is empty.
     pub proof fn lemma_outgoing_view_empty(&self)
@@ -1929,47 +1578,6 @@ impl<T: Storage> Raft<T> {
             if self.outgoing_view().contains(x) {
                 let v = choose|v: u64| #[trigger] self.prs.conf.voters.outgoing_view().contains(v) && x == rank(self.universe(), v);
             }
-        }
-    }
-
-    /// [A9] V5: the applied configuration as server indices -- the current
-    /// voters' ranks in the static universe.
-    pub open spec fn config_view(&self) -> Set<int> {
-        idx_view(self.universe(), self.voters())
-    }
-
-    /// [A8] V4: the i-th pending read of the leader's `ReadOnly`, as the
-    /// spec's record: its context (viewed), the commit index it was queued
-    /// with, the follower that forwarded it (none for a local read), and its
-    /// acknowledgers (as server indices).
-    pub open spec fn read_req_view(&self, i: int) -> LReadReq {
-        read_req_view_of(self.r.read_only, self.universe(), self.r.id, i)
-    }
-
-    /// [A8] V4: the leader's read queue, in order. A function of the three
-    /// fields it reads (not a closure over `self`), so that two states that
-    /// agree on them have equal views by congruence.
-    pub open spec fn reads_view(&self) -> Seq<LReadReq> {
-        reads_view_of(self.r.read_only, self.universe(), self.r.id)
-    }
-
-    /// [A8] The read bookkeeping's ties to the configuration: a queued
-    /// request was forwarded by a voter (or is local), its acknowledgers are
-    /// voters, and reads are answered by quorum (`ReadOnlyOption::Safe`, the
-    /// configuration gate).
-    pub open spec fn reads_ok(&self) -> bool {
-        &&& self.r.read_only.option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
-        &&& forall|i: int| 0 <= i < self.r.read_only.len() ==> {
-            let st = #[trigger] self.r.read_only.status_at(i);
-            // [A9] nodes of the universe: a forwarder or acknowledger may have left
-            // the configuration since (the quorum counts voters only)
-            &&& (st.req.from == INVALID_ID || self.universe().contains(st.req.from))
-            &&& st.acks@.subset_of(self.universe())
-            // the leader's own acknowledgement is counted at the request (raft-rs
-            // `add_request`): what the re-check's self-acknowledgement relies on
-            &&& st.acks@.contains(self.r.id)
-            // B32: a queued context is non-empty (its heartbeats carry it)
-            &&& self.r.read_only.ctx_at(i).len() > 0
         }
     }
 
@@ -2252,11 +1860,6 @@ impl<T: Storage> Raft<T> {
         &&& !self.served_g().contains(ctx_view(ctx))
     }
 
-    /// Coupling: the ghost log replays to the state view.
-    pub open spec fn coupled(&self) -> bool {
-        replay(self.log@) == self.state_view()
-    }
-
     /// [A10] The reply an install records (`restore`): an AppendResponse at the
     /// commit index after the step, claiming a match there when it is a real
     /// position (the spec's `LInstallSnapshot`; the wire reply's view).
@@ -2268,165 +1871,6 @@ impl<T: Storage> Raft<T> {
             follower: rank(self.universe(), self.r.id),
             read_ctx: 0int,
         }
-    }
-
-    /// The ghost constants agree with the configuration: this node's id,
-    /// the voter set, and the majority threshold (`util::majority`).
-    pub open spec fn c_bound(&self) -> bool {
-        &&& self.c@.my_id == rank(self.universe(), self.r.id)
-        &&& self.c@.servers == Set::<int>::range(0, self.universe().len() as int)
-        // [A9] the universe is the initial configuration
-        &&& self.c@.init_config == idx_view(self.universe(), self.universe())
-    }
-
-    /// V1: the votes the tracker has recorded as granted (as server indices).
-    pub open spec fn votes_view(&self) -> Set<int> {
-        idx_view(self.universe(), self.prs.votes@.dom().filter(|id: u64| self.prs.votes@[id]))
-    }
-
-    /// V2: the followers' matched positions, without this node's own entry
-    /// and without the zeros a fresh leader starts from (the spec's
-    /// `match_index` starts empty and only ever records acknowledged
-    /// positions, which are >= 1).
-    pub open spec fn match_view(&self) -> Map<u64, u64> {
-        Map::new(
-            self.match_ids().map_by(rank_key(self.universe()), unrank_key(self.universe())),
-            |k: u64| self.prs.progress@[unrank(self.universe(), k as int)].matched,
-        )
-    }
-
-    /// The raft ids the match view records.
-    pub open spec fn match_ids(&self) -> Set<u64> {
-        self.prs.progress@.dom().filter(|id: u64| id != self.r.id && self.prs.progress@[id].matched > 0)
-    }
-
-    /// The ghost shadows agree with the tracker in the role that reads them
-    /// (pre-audit V1/V2): a candidate's votes and a leader's match table.
-    /// In the other roles the shadows are frozen at what the spec's own
-    /// transitions left (`reset` sets votes to {} or {self}, match to {}).
-    pub open spec fn role_inv(&self) -> bool {
-        &&& self.r.state == StateRole::Candidate ==> self.votes_g() == self.votes_view()
-        &&& self.r.state == StateRole::Leader ==> self.match_g() == self.match_view()
-        // [A7] outside a candidacy the tally is empty (the spec only fills it from
-        // Timeout; StepDown / LoseElection clear it): what lets a pre-candidate's
-        // unmarked tally leave no ghost trace
-        &&& (self.r.state == StateRole::Follower || self.r.state == StateRole::PreCandidate) ==> self.votes_g() == Set::<int>::empty()
-        // [A8] reads are queued at the leader only; every other transition resets
-        // the read bookkeeping (raft-rs `reset`), and the spec clears it there
-        &&& self.r.state != StateRole::Leader ==> self.r.read_only.len() == 0 && self.served_g() == Set::<int>::empty()
-    }
-
-    /// The role-dependent part of the gate, broken while an inner mutator
-    /// (reset, become_*) is half way through a role change.
-    pub open spec fn gate_role(&self) -> bool {
-        // a candidate or leader holds its own vote (raft-rs votes for itself
-        // when it campaigns; the vote only moves at a term change)
-        &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::Leader) ==> self.r.vote == self.r.id
-        // [0b-0] a candidate or leader is past term 0 (it incremented the term to campaign);
-        // what keeps the leader's `maybe_commit` term match inside the log
-        &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::Leader) ==> self.r.term >= 1
-        // a leader's progress table stays inside its (append-only) log
-        // ([A10] and a snapshot it sent is a committed position: `prepare_send_snapshot` sends the store's)
-        &&& self.r.state == StateRole::Leader ==> forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
-                self.prs.progress@[id].matched <= self.r.raft_log.spec_last_index()
-                && self.prs.progress@[id].next_idx <= self.r.raft_log.spec_last_index() + 1
-                && self.prs.progress@[id].pending_snapshot <= self.r.raft_log.spec_last_index()
-        // [A9] a leader's configuration entries sit at or below `pending_conf_index`
-        // (raft-rs sets it to the last index on election, to the entry's index on a
-        // proposal): what makes "no pending change" mean "every one applied"
-        &&& self.r.state == StateRole::Leader ==> log_conf_free(self.log_view(), self.r.pending_conf_index as int, self.r.raft_log.spec_last_index())
-        // [A9] a (pre-)candidate found no committed configuration entry waiting to be
-        // applied (raft-rs `hup`'s scan; `maybe_commit_by_vote` re-scans or steps down):
-        // the election guard `timeout_ok` (the spec's `committed_confs_applied`) when the
-        // campaign's segment closes. [A10] Stated from the applied configuration's index
-        // (not the applied cursor): a snapshot's configuration counts as applied.
-        &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate) ==>
-                log_conf_free(self.log_view(), self.conf_g(), self.r.raft_log.committed as int)
-        // [A9 B35] a leader is a voter of its configuration: it has not applied its own
-        // removal (raft-rs keeps such a leader in office without a progress of its own and
-        // aborts on the next commit or persist: `maybe_commit`, `on_persist_entries`;
-        // findings.md 5 and 6). What the host promises through `apply_pre`.
-        &&& self.r.state == StateRole::Leader ==> self.r.promotable
-    }
-
-    /// The first-submission gate as state: what `RawNode::new_gated` checks
-    /// or copies from a gated `Config`, and what no in-gate step changes.
-    pub open spec fn gate(&self) -> bool {
-        &&& self.gate_base()
-        &&& self.gate_role()
-    }
-
-    pub open spec fn gate_base(&self) -> bool {
-        &&& self.r.id != 0
-        // [A10] no `uncompacted` clause any more: compaction and snapshots are inside
-        // the gate (the log view is total through the store's entry history and a
-        // pending snapshot's prefix; `RaftLog::wf` keeps the dummy position known)
-        // [0b-0] the store serves committed reads synchronously (raft-rs aborts otherwise)
-        &&& self.r.raft_log.store.synchronous()
-        &&& self.r.raft_log.spec_last_index() >= 0
-        &&& self.r.pending_request_snapshot == INVALID_INDEX
-        &&& !self.r.batch_append
-        // [A9-2] the configuration's shape (raft-rs `check_invariants`): a progress exactly
-        // for the tracked nodes (the voters of both halves and the learners), learners are
-        // no voters, staged learners are voters of the outgoing half, and an automatic
-        // leave is pending only in a joint configuration
-        &&& self.prs.conf_shape_ok()
-        &&& self.prs.conf.learners@.subset_of(self.universe())
-        &&& self.prs.progress@.dom().subset_of(self.universe())
-        // [A9] the configuration is never empty (raft-rs refuses to remove the last
-        // voter: `apply_pre`); this node itself may have left it (a removed node
-        // keeps running until its host stops it)
-        &&& self.voters().len() > 0
-        // [A9] recorded votes name nodes of the universe (a voter that voted may
-        // have left the configuration since; the tally counts voters only)
-        &&& self.prs.votes@.dom().subset_of(self.universe())
-        // [A9] the voters stay inside the static universe (a change adding an
-        // id outside it is outside the gate); node 0 is no node (raft-rs's
-        // "no vote" / "no node"); the log view ranks in this universe
-        &&& self.voters().subset_of(self.universe())
-        &&& self.prs.conf.voters.outgoing_view().subset_of(self.universe())   // [A9-2]
-        &&& self.all_voters().subset_of(self.universe())
-        &&& self.universe().contains(self.r.id)   // this node is a node of the initial configuration
-        &&& !self.universe().contains(INVALID_ID)
-        &&& self.r.raft_log.universe@ == self.universe()
-        // [A9] the applied configuration index (`conf_g`, the spec's
-        // `conf_index`): a committed position; every configuration entry up to
-        // `applied` has been applied (the host applies them in log order,
-        // `apply_conf_change`, before it advances `applied`: `apply_ok`); until
-        // the first one is, the configuration is the initial one
-        &&& 0 <= self.conf_g() <= self.r.raft_log.committed
-        &&& self.r.raft_log.applied <= self.r.raft_log.committed // (raft-rs's `applied_to` contract)
-        // [A10] up to the applied cursor, or up to the snapshot the log was last restored
-        // from (its configuration came with it): `conf_applied_floor`
-        &&& log_conf_free(self.log_view(), self.conf_g(), self.conf_applied_floor())
-        &&& (self.conf_g() == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())   // [A9-2] and stable
-        // no progress asks for a snapshot (`request_snapshot` is gated); [A10] the `Snapshot`
-        // progress state is inside (a leader's pending snapshot position is bounded in `gate_role`)
-        &&& forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
-                self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
-        // [A8] the read bookkeeping names voters and answers by quorum
-        &&& self.reads_ok()
-        // [A12 B48] a non-zero limit (committed entries handed out for application beyond the
-        // persisted position) is a leader's, raft-rs's scope (its demotion resets it), with no
-        // snapshot pending: what keeps a pending snapshot ahead of every entry handed out
-        &&& self.r.raft_log.max_apply_unpersisted_log_limit > 0 ==>
-                (self.r.state == StateRole::Leader && self.r.raft_log.unstable.snapshot is None)
-        // [A10] the persisted position sits below the unstable window (raft-rs's invariant)
-        &&& self.r.raft_log.persisted < self.r.raft_log.unstable.offset
-        // [A10 B42] the store's persisted hard state is one this node handed out
-        &&& self.r.store_hs_core_ok()
-        // [A10] a pending snapshot is one the boundary admitted
-        &&& self.r.raft_log.unstable.snapshot is Some ==> snapshot_ok(self.universe(), self.c@, self.r.raft_log.unstable.snapshot.unwrap())
-    }
-
-    /// [A10] The position up to which every configuration entry is applied: the
-    /// applied cursor, or the snapshot the log was last restored from when the host
-    /// has not yet applied it (raft-rs's `hup` scans from a pending snapshot's index:
-    /// a snapshot carries its configuration, `restore` installs it).
-    pub open spec fn conf_applied_floor(&self) -> int {
-        let a = self.r.raft_log.applied as int;
-        let f = self.r.raft_log.spec_first_index() - 1;
-        if a >= f { a } else { f }
     }
 
     /// [A10 B39] The node has applied the snapshot its log was last restored from,
@@ -2478,19 +1922,6 @@ impl<T: Storage> Raft<T> {
 
     pub open spec fn has_ready(&self) -> bool {
         crate::ports::raftrs::certs::has_ready(self.log@)
-    }
-
-    /// Every `Ready` mark of the log carries a certificate (`certs_ok_of`, opaque).
-    /// What a crash leaves is the durable one (`durable_cert`); a restart resumes
-    /// from it (`new_from_store`).
-    pub open spec fn certs_ok(&self) -> bool {
-        crate::ports::raftrs::certs::certs_ok_of(self.c@, self.universe(), self.log@)
-    }
-
-    /// [A13 F2] Every read output waiting for the next `Ready` is a completed read,
-    /// witnessed in the ghost log (`outputs.rs`).
-    pub open spec fn read_outs_ok(&self) -> bool {
-        crate::ports::raftrs::outputs::read_outs_ok_of(self.r.read_states@, self.log@)
     }
 
     /// [A14 L3] The conjuncts of `inv_core` a function re-establishes without a
@@ -2625,37 +2056,6 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    /// Emission rule E1: every message of a modeled type queued for the wire
-    /// is this node's and a copy of a `Send` recorded in the ghost log.
-    /// [A7-1] A message of an unmodeled type (pre-vote, forwarded proposal,
-    /// transfer, timeout-now) carries no obligation: it is a wire message
-    /// with zero semantic sends (BR1 with k = 0), outside the certificate;
-    /// the receiving node never opens a `Recv` group for it either.
-    pub open spec fn wire_ok(&self) -> bool {
-        forall|i: int| 0 <= i < self.msgs@.len() ==> self.wire_msg_ok(#[trigger] self.msgs@[i])
-    }
-
-    /// What E1 asks of one queued message.
-    pub open spec fn wire_msg_ok(&self, m: Message) -> bool {
-        modeled_msg_type(m.msg_type) ==> (m.from == self.r.id && self.wire_recorded(m))
-    }
-
-    /// The `Send` a queued wire message copies: same view, and the same
-    /// destination unless it is a broadcast (RequestVote copies go to every
-    /// server from one semantic send).
-    // [A7-5 BR1] every component (an append's entries) has its own Send
-    pub open spec fn wire_recorded(&self, m: Message) -> bool {
-        comps_recorded_in(self.log@, self.universe(), m, msg_view_count(m))
-    }
-
-    /// The mid-action invariant: everything `inv` says except that the log
-    /// is fully closed. What the port's inner mutators (reset, become_*)
-    /// require and preserve while a segment is open.
-    pub open spec fn inv_mid(&self) -> bool {
-        &&& self.inv_mid_sans_promotable()
-        &&& self.promotable_ok()
-    }
-
     /// [A13] The open group was not opened by a read answer's receipt: what a
     /// spontaneous close needs (`label_compatible`, W2). A Tick group, or a group a
     /// message of another type opened.
@@ -2684,32 +2084,9 @@ impl<T: Storage> Raft<T> {
     {
     }
 
-    /// [A9] `inv_mid` without `promotable_ok`: what `apply_conf_change` has after the
-    /// progress table changed and before `post_conf_change` sets `promotable` from it.
-    pub open spec fn inv_mid_sans_promotable(&self) -> bool {
-        &&& self.wf_sans_promotable()
-        &&& self.gate()
-        &&& self.c_bound()
-        &&& self.coupled()
-        &&& self.role_inv()
-        &&& self.wire_ok()
-        &&& log_inv(self.log@, self.c@)
-        &&& log_wf(self.log@)
-        &&& routed(self.log@)
-        &&& self.certs_ok() // [A11]
-        &&& self.read_outs_ok() // [A13 F2]
-    }
-
     /// [A9] `inv` without `promotable_ok` (see `inv_mid_sans_promotable`).
     pub open spec fn inv_sans_promotable(&self) -> bool {
         &&& self.inv_mid_sans_promotable()
-        &&& fully_closed(self.log@)
-    }
-
-    /// The handler-boundary invariant. Deliberately broken mid-action
-    /// (an open segment); re-established at every `close_seg`.
-    pub open spec fn inv(&self) -> bool {
-        &&& self.inv_mid()
         &&& fully_closed(self.log@)
     }
 

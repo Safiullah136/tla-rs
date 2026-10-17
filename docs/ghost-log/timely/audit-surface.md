@@ -76,10 +76,10 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `spec_get` | `src/ports/timely/shims.rs:152` | 3 | The `i`-th inner list. |
 | `spec_hi` | `src/ports/timely/shims.rs:148` | 3 |  |
 | `spec_hi` | `src/ports/timely/shims.rs:178` | 3 |  |
-| `spec_len` | `src/ports/timely/shims.rs:172` | 3 |  |
 | `spec_len` | `src/ports/timely/shims.rs:142` | 3 |  |
-| `spec_lo` | `src/ports/timely/shims.rs:175` | 3 |  |
+| `spec_len` | `src/ports/timely/shims.rs:172` | 3 |  |
 | `spec_lo` | `src/ports/timely/shims.rs:145` | 3 |  |
+| `spec_lo` | `src/ports/timely/shims.rs:175` | 3 |  |
 | `spec_node_entries` | `src/ports/timely/progress/reachability.rs:1352` | 3 | [D3] An operator's internal connectivity from input `p`: `(output, summary)` pairs. |
 | `spec_nodes` | `src/ports/timely/progress/reachability.rs:1358` | 3 | [D3] The connectivity tables themselves (fixed at construction): what the spec's dataflow is built from, so that it is one value across the tracker's states. |
 | `spec_out_batch` | `src/ports/timely/progress/reachability.rs:1327` | 3 | [D7] An output's pending batch (`output_changes[o]`), and whether every output batch's accumulation stayed exact. |
@@ -157,8 +157,8 @@ what the code emits or consumes against what the log records (the framework's ob
 | `outer_fn` | `src/ports/timely/outview.rs:333` | 3 | `to_outer`, as a function. |
 | `res_of` | `src/ports/timely/outview.rs:34` | 3 | A summary's action on a timestamp, as a function. |
 | `spec_pushed` | `src/ports/timely/progress/reachability.rs:1296` | 3 | [D2] The pushed changes, for contracts. |
-| `sent` | `src/ports/timely/progress/broadcast.rs:205` | 1 | [R8] What this caster has handed the transport (the channel's record). |
 | `sent` | `src/ports/timely/progress/broadcast.rs:52` | 1 | [R8] The transport's record: the batches handed to the pusher so far, in order, as the spec's multisets over `(location, time)`. The model of the channel the... |
+| `sent` | `src/ports/timely/progress/broadcast.rs:205` | 1 | [R8] What this caster has handed the transport (the channel's record). |
 | `spec_sent` | `src/ports/timely/progress/subgraph.rs:685` | 1 | [R8] What the worker has handed its transport (the progcaster's record), for contracts. |
 
 ## trusted (108 items, 301 lines)
@@ -246,9 +246,9 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `decrease` | `src/ports/timely/shims.rs:1328` | 1 |  |
 | `inputs` | `src/ports/timely/shims.rs:2080` | 1 | The number of inputs (frontiers / consumeds) the contents carry. |
 | `inputs` | `src/ports/timely/shims.rs:2110` | 1 |  |
+| `is_empty` | `src/ports/timely/shims.rs:2639` | 1 |  |
 | `is_empty` | `src/ports/timely/shims.rs:2697` | 1 |  |
 | `is_empty` | `src/ports/timely/shims.rs:2718` | 1 |  |
-| `is_empty` | `src/ports/timely/shims.rs:2639` | 1 |  |
 | `less_equal` | `src/ports/timely/dataflow/operators/capability.rs:232` | 1 |  |
 | `less_than` | `src/ports/timely/dataflow/operators/capability.rs:230` | 1 |  |
 | `name` | `src/ports/timely/progress/subgraph.rs:1070` | 1 |  |
@@ -259,22 +259,22 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `outputs` | `src/ports/timely/shims.rs:2111` | 1 |  |
 | `path` | `src/ports/timely/progress/subgraph.rs:1073` | 1 |  |
 | `pending` | `src/ports/timely/shims.rs:2237` | 1 |  |
+| `record_count` | `src/ports/timely/shims.rs:2637` | 1 |  |
 | `record_count` | `src/ports/timely/shims.rs:2695` | 1 |  |
 | `record_count` | `src/ports/timely/shims.rs:2716` | 1 |  |
-| `record_count` | `src/ports/timely/shims.rs:2637` | 1 |  |
+| `remaining` | `src/ports/timely/progress/operate.rs:501` | 1 |  |
 | `remaining` | `src/ports/timely/shims.rs:954` | 1 |  |
 | `remaining` | `src/ports/timely/shims.rs:981` | 1 |  |
 | `remaining` | `src/ports/timely/shims.rs:1326` | 1 |  |
-| `remaining` | `src/ports/timely/progress/operate.rs:501` | 1 |  |
 | `schedule` | `src/ports/timely/progress/subgraph.rs:1079` | 1 |  |
 | `sent` | `src/ports/timely/progress/broadcast.rs:52` | 1 | [R8] The transport's record: the batches handed to the pusher so far, in order, as the spec's multisets over `(location, time)`. The model of the channel the... |
 | `shape` | `src/ports/timely/progress/broadcast.rs:47` | 1 |  |
 | `validate_progress` | `src/ports/timely/progress/subgraph.rs:2872` | 1 |  |
 | `view` | `src/ports/timely/shims.rs:419` | 1 |  |
+| `will_return_none` | `src/ports/timely/progress/operate.rs:502` | 1 |  |
 | `will_return_none` | `src/ports/timely/shims.rs:955` | 1 |  |
 | `will_return_none` | `src/ports/timely/shims.rs:982` | 1 |  |
 | `will_return_none` | `src/ports/timely/shims.rs:1327` | 1 |  |
-| `will_return_none` | `src/ports/timely/progress/operate.rs:502` | 1 |  |
 
 ## structural (27 items, 170 lines)
 
@@ -297,15 +297,15 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `distinct_entries` | `src/ports/timely/refine.rs:257` | 3 | No `(output, summary)` pair twice (the builder's antichains), no target twice (one stream per input): the structural clauses the spec's sets need. |
 | `distinct_targets` | `src/ports/timely/refine.rs:261` | 3 |  |
 | `node0_rows_empty` | `src/ports/timely/refine.rs:1619` | 3 | [D7] Node 0 (the scope itself) has no internal connectivity in the tracker's tables (`build_tracker` gives each of its ports `PortConnectivity::default()`). |
-| `shape` | `src/ports/timely/progress/reachability.rs:1275` | 3 | [D2] The tracker's shape, for contracts (the field is private). |
 | `shape` | `src/ports/timely/progress/broadcast.rs:200` | 3 |  |
+| `shape` | `src/ports/timely/progress/reachability.rs:1275` | 3 | [D2] The tracker's shape, for contracts (the field is private). |
 | `shape_nonneg` | `src/ports/timely/alpha.rs:483` | 3 | A shape whose counts are non-negative (every shape of a tracker is). |
 | `shape_of` | `src/ports/timely/progress/reachability.rs:1201` | 3 | [D2] The number of input and output ports of every operator. |
 | `source_ok` | `src/ports/timely/progress/reachability.rs:1207` | 3 |  |
 | `target_ok` | `src/ports/timely/progress/reachability.rs:1204` | 3 |  |
 | `wf` | `src/ports/timely/progress/frontier.rs:601` | 3 | [D2] Both change batches are well-formed (what their methods require). |
-| `wf_ord` | `src/ports/timely/progress/frontier.rs:1180` | 3 | [D3] Both batches' compacted prefixes are canonical (the batches' `wf_ord`). |
 | `wf_ord` | `src/ports/timely/progress/change_batch.rs:201` | 3 | [D3] The compacted prefix is in canonical form (keys strictly sorted), for a lawful key type. With `wf`, the invariant every method keeps; a fresh or cleared... |
+| `wf_ord` | `src/ports/timely/progress/frontier.rs:1180` | 3 | [D3] Both batches' compacted prefixes are canonical (the batches' `wf_ord`). |
 | `bound` | `src/ports/timely/shims.rs:1889` | 1 |  |
 | `obeys_order_spec` | `src/ports/timely/order.rs:32` | 1 | [D3] Whether `less_equal` is specified by `spec_less_equal`: the timestamps are, the antichains (whose `less_equal` runs iterator closures) are not. |
 | `shape` | `src/ports/timely/progress/broadcast.rs:47` | 1 |  |

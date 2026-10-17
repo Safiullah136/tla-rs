@@ -17,7 +17,7 @@ use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::ghost_log::{Entry as GEntry, LMark, wf as log_wf, routed, replay};
 use crate::protocol::Raft::ghost_log::{log_grows, lemma_routed_empty, dangling_opener};
-use crate::ports::raftrs::rankidx::rank;
+use crate::ports::raftrs::surface::views::rank; // [A16]
 use crate::ports::raftrs::eraftpb::HardState;
 
 verus! {

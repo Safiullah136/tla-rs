@@ -19,7 +19,8 @@ CASES = {
     'raft-rs': dict(
         title='raft-rs', port='lib::ports::raftrs', instance=('lib::protocol::Raft::ghost_log',),
         spec=('lib::protocol::Raft',), spec_generated=r'^arrow_',
-        starts=lambda by: ['lib::protocol::Raft::ghost_log_compose::theorem_compose', 'lib::ports::raftrs::coupling::impl&%2::inv']
+        starts=lambda by: ['lib::protocol::Raft::ghost_log_compose::theorem_compose']
+            + [p for p in by if re.search(r'^lib::ports::raftrs::(surface::couple|coupling)::impl&%\d+::inv$', p)]
             + [p for p in by if p.startswith('lib::ports::raftrs_compose_bridge') and by[p]['mode'] == 'Proof'],
         names=[
             ('scope', r'gate|gated|modeled_msg_type|in_gate|cs_shape|^synchronous$'),
@@ -28,7 +29,8 @@ CASES = {
             ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok'),
             ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$'),
         ],
-        modules={'alpha': 'views', 'rankidx': 'views', 'outputs': 'bindings', 'certs': 'coupling'},
+        modules={'alpha': 'views', 'rankidx': 'views', 'outputs': 'bindings', 'certs': 'coupling',
+                 'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings'},
     ),
     'kad': dict(
         title='libp2p-kad (node port)', port='lib::ports::kad',
@@ -122,6 +124,8 @@ def classify(case, by, p):
     if m.startswith(case['port']):
         parts = m.split('::')
         sub = parts[3] if len(parts) > 3 else ''
+        if sub == 'surface' and len(parts) > 4:
+            sub = parts[4]
         for cat, rx in case['names']:
             if re.search(rx, n):
                 return cat
@@ -179,7 +183,7 @@ def render(case, by, starts, items):
         out.append('')
         out.append('| Definition | Where | Lines | Says |')
         out.append('|---|---|---|---|')
-        for p in sorted(ps, key=lambda p: (-ln(by[p]), short(p))):
+        for p in sorted(ps, key=lambda p: (-ln(by[p]), short(p), rel(by[p]['file']), by[p]['line_lo'])):
             f = by[p]
             where = f"`{rel(f['file'])}:{f['line_lo']}`"
             out.append(f"| `{short(p)}` | {where} | {ln(f)} | {doc_comment(f).replace('|', '\\|')} |")

@@ -16,7 +16,7 @@ by = load(sys.argv[1])
 out = sys.argv[2]
 
 # raft-rs modules that belong to the proof glue rather than to the port's code
-GLUE = {'coupling', 'certs', 'outputs', 'compose_bridge', 'alpha', 'rankidx'}
+GLUE = {'coupling', 'certs', 'outputs', 'compose_bridge', 'alpha', 'rankidx', 'surface'}
 
 
 def layer(f):

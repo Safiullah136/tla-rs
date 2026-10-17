@@ -68,7 +68,7 @@ def scan(files, gi, rx, root):
 # raft-rs: the coupling layer's action lemmas = proof fns whose contract names a spec action (L*) or action_holds
 SPEC_ACTIONS={f['path'] for f in main if (f.get('module') or '').startswith('lib::protocol::Raft') and not (f.get('module') or '').startswith('lib::protocol::Raft::ghost_log') and re.match(r'L[A-Z]', f['path'].split('::')[-1])}
 def crefs(f): s=f['sections']; return set(s.get('require',[]))|set(s.get('ensure',[]))|set(s.get('returns',[]))
-GLUE={'coupling','certs','outputs','alpha','rankidx'}
+GLUE={'coupling','certs','outputs','alpha','rankidx', 'surface'}
 rr=[f for f in main if (f.get('module') or '').startswith('lib::ports::raftrs') and len((f['module']).split('::'))>3 and f['module'].split('::')[3] in GLUE and f['mode']=='Proof' and (crefs(f)&SPEC_ACTIONS or any(r.endswith(('::action_holds','::segment_refines')) for r in crefs(f)))]
 names=sorted({f['path'].split('::')[-1] for f in rr})
 rx=re.compile(r'\b(' + '|'.join(map(re.escape,names)) + r'|close_seg|settle|action_holds)\b')

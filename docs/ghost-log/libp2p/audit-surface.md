@@ -147,8 +147,8 @@ what the code emits or consumes against what the log records (the framework's ob
 | `sent_ok` | `src/ports/kad/transport.rs:338` | 4 | The log of node `id` records a send of message `ev` to `peer`. A message that does not go on the wire needs no record. |
 | `is_message` | `src/ports/kad/transport.rs:311` | 3 | A message to the handler that goes on the wire: a stream reset or a mode change does not. |
 | `out_need` | `src/ports/kad/outputs.rs:35` | 3 | What an output predicate asks of a record: that it writes an output the predicate holds of (the library's witness). |
-| `ranks_of` | `src/ports/kad/outputs.rs:92` | 3 | The closest peers reported, as the spec's. |
 | `ranks_of` | `src/ports/kad/kbucket/bucket.rs:332` | 3 |  |
+| `ranks_of` | `src/ports/kad/outputs.rs:92` | 3 | The closest peers reported, as the spec's. |
 | `stream_rpc` | `src/ports/kad/transport.rs:269` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
 
 ## trusted (168 items, 491 lines)
@@ -208,11 +208,11 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `abort` | `src/ports/kad/shims/std_specs.rs:424` | 2 | A panic inside the verified region is a proof failure: every call site must be unreachable (the raft-rs port's `abort`; `-> !` as vstd's `__call_panic`). |
 | `addrs_collect_k3` | `src/ports/kad/shims/std_specs.rs:328` | 2 | [K3-5] `peer.multiaddrs.iter().cloned().collect()` into a query's address list; the call sites use this forward (T9-call). Not specified: the addresses a que... |
 | `bootstrap_targets_k3` | `src/ports/kad/behaviour.rs:6313` | 2 | [port, K7-1, T13-shell] The body of the closure `query_finished`'s bootstrap arm passes to `unwrap_or_else`: a random key in each bucket farther than the fir... |
-| `clone` | `src/ports/kad/shims/libp2p_core.rs:85` | 2 |  |
 | `clone` | `src/ports/kad/behaviour.rs:2890` | 2 |  |
 | `clone` | `src/ports/kad/record.rs:71` | 2 |  |
 | `clone` | `src/ports/kad/record.rs:153` | 2 |  |
 | `clone` | `src/ports/kad/record.rs:219` | 2 |  |
+| `clone` | `src/ports/kad/shims/libp2p_core.rs:85` | 2 |  |
 | `copy_from_slice` | `src/ports/kad/shims/bytes.rs:18` | 2 |  |
 | `cow_record_owned` | `src/ports/kad/shims/std_specs.rs:42` | 2 | [K3] `c.into_owned()` for a `Cow<Record>`: the record it stands for (the borrowed one cloned, `Record`'s clone copying); the call sites use this forward (T9-... |
 | `cow_record_ref` | `src/ports/kad/shims/std_specs.rs:33` | 2 | [K3] `&*c` for a `Cow<Record>` (auto-deref at a method call): the record it stands for; the call sites use this forward (T9-call). |
@@ -255,8 +255,8 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `btree_pop_last_k3` | `src/ports/kad/shims/std_specs.rs:356` | 1 |  |
 | `bucket_order` | `src/ports/kad/reply.rs:14` | 1 | A bucket's entries in the order the walk reads them: sorted by distance to `key` (the `sort_by` of `ClosestIter`). |
 | `build` | `src/ports/kad/shims/libp2p_swarm.rs:105` | 1 |  |
-| `cmp` | `src/ports/kad/shims/web_time.rs:50` | 1 |  |
 | `cmp` | `src/ports/kad/kbucket/key.rs:391` | 1 |  |
+| `cmp` | `src/ports/kad/shims/web_time.rs:50` | 1 |  |
 | `debug_assert_k3` | `src/ports/kad/shims/std_specs.rs:301` | 1 | [K3-5] `debug_assert!(c)`: a check of debug builds; the call sites use this forward (T9-call: the macro's panic path is not in the verified language). Releas... |
 | `decoded_at` | `src/ports/kad/transport.rs:17` | 1 | The clock reading at which the handler decoded the packet (the relative TTL became a deadline then). |
 | `default` | `src/ports/kad/shims/libp2p_swarm.rs:159` | 1 |  |
@@ -267,18 +267,18 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `dur_secs` | `src/ports/kad/shims/web_time.rs:62` | 1 | A duration's whole seconds (what `as_secs` returns). |
 | `dur_ticks` | `src/ports/kad/shims/web_time.rs:80` | 1 | The length of a duration, in the same units as `ticks`. |
 | `encoded_at` | `src/ports/kad/transport.rs:166` | 1 | [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the clock for a publis... |
-| `eq` | `src/ports/kad/shims/web_time.rs:28` | 1 |  |
-| `eq` | `src/ports/kad/shims/libp2p_identity.rs:35` | 1 |  |
-| `eq` | `src/ports/kad/shims/libp2p_core.rs:80` | 1 |  |
 | `eq` | `src/ports/kad/kbucket/key.rs:382` | 1 |  |
+| `eq` | `src/ports/kad/shims/libp2p_core.rs:80` | 1 |  |
+| `eq` | `src/ports/kad/shims/libp2p_identity.rs:35` | 1 |  |
+| `eq` | `src/ports/kad/shims/web_time.rs:28` | 1 |  |
 | `exact_len` | `src/ports/kad/shims/std_specs.rs:256` | 1 | `ExactSizeIterator::len`: the number of items left, a function of the iterator. |
 | `extend_addrs_k3` | `src/ports/kad/behaviour.rs:1665` | 1 | [port, K3-9, T9-call] `v.extend(addrs.iter().cloned())` with a query's address book (the transport's, D9): not specified. |
 | `external_addrs_k3` | `src/ports/kad/shims/libp2p_swarm.rs:245` | 1 | [K3, T9-call] `addrs.iter().cloned().collect()`: the node's external addresses, as a vector. |
 | `fin` | `src/ports/kad/shims/std_specs.rs:86` | 1 |  |
 | `fin` | `src/ports/kad/shims/std_specs.rs:124` | 1 |  |
-| `from_spec` | `src/ports/kad/shims/bytes.rs:25` | 1 |  |
 | `from_spec` | `src/ports/kad/kbucket/key.rs:153` | 1 |  |
 | `from_spec` | `src/ports/kad/record.rs:118` | 1 |  |
+| `from_spec` | `src/ports/kad/shims/bytes.rs:25` | 1 |  |
 | `honest_key` | `src/ports/kad/kbucket/key.rs:314` | 1 | [port, K3] A key whose bytes are its peer's hash (every key the behaviour builds from a peer is `Key::from(peer)`). |
 | `inline_size` | `src/ports/kad/shims/smallvec.rs:86` | 1 | The inline capacity `N` the crate would keep on the stack (signature-level). |
 | `instant_add` | `src/ports/kad/shims/web_time.rs:87` | 1 | `i + d`, when representable. |
@@ -302,8 +302,8 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `on_swarm_event` | `src/ports/kad/shims/libp2p_swarm.rs:309` | 1 |  |
 | `orig` | `src/ports/kad/shims/std_specs.rs:84` | 1 |  |
 | `orig` | `src/ports/kad/shims/std_specs.rs:122` | 1 |  |
-| `partial_cmp` | `src/ports/kad/shims/web_time.rs:54` | 1 |  |
 | `partial_cmp` | `src/ports/kad/kbucket/key.rs:387` | 1 |  |
+| `partial_cmp` | `src/ports/kad/shims/web_time.rs:54` | 1 |  |
 | `peer_bytes` | `src/ports/kad/shims/libp2p_identity.rs:15` | 1 | The peer id's byte encoding (what `to_bytes` returns). |
 | `peer_id` | `src/ports/kad/shims/libp2p_swarm.rs:99` | 1 |  |
 | `pos` | `src/ports/kad/query/peers/closest/disjoint.rs:67` | 1 |  |
@@ -335,8 +335,8 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `udom` | `src/ports/kad/query/peers/closest/disjoint.rs:300` | 5 | [port, K7-2] The contacted peers and the candidates of the first `n` paths. |
 | `bounded_opt` | `src/ports/kad/jobs.rs:168` | 3 | [port, K2] An optional duration that is bounded when present. |
 | `uowner` | `src/ports/kad/query/peers/closest/disjoint.rs:335` | 3 | [port, K7-2] The spec's owners: the path whose request reached each contacted peer. |
-| `wf` | `src/ports/kad/jobs.rs:174` | 3 | [port, K2] The job's interval is bounded and positive. |
 | `wf` | `src/ports/kad/behaviour.rs:2807` | 3 | [port, K2] The configured lifetimes can be added to a clock reading. |
+| `wf` | `src/ports/kad/jobs.rs:174` | 3 | [port, K2] The job's interval is bounded and positive. |
 | `wf` | `src/ports/kad/jobs.rs:181` | 3 | [port, K2] The job's durations are bounded and its interval positive. |
 | `bounded_dur` | `src/ports/kad/shims/web_time.rs:59` | 1 | A duration short enough to add to any instant the clock reports (KG3: the configured intervals and TTLs are; `Duration::MAX` is not, and std panics on the ad... |
 | `is_disjoint` | `src/ports/kad/query.rs:1065` | 1 | [port, K7-2] The lookup runs disjoint paths. The path views read the iterator only (`QueryPeerIter`'s). |

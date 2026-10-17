@@ -27,71 +27,71 @@ how the code's values read as the spec's (the meaning of every comparison the th
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `msg_view` | `src/ports/raftrs/coupling.rs:721` | 94 |  |
-| `msg_view_at` | `src/ports/raftrs/coupling.rs:934` | 21 | [A7-5 BR1] The i-th semantic message of a wire message (component 0 is `msg_view`): component i of an append carries entry i at prev `index + i`, whose term ... |
-| `state_view` | `src/ports/raftrs/coupling.rs:1897` | 18 | alpha: the node as the spec's per-server state. `has_voted` is `vote != INVALID_ID` (raft-rs encodes "no vote" as id 0, which the gate keeps out of the id sp... |
+| `msg_view` | `src/ports/raftrs/surface/views.rs:244` | 94 |  |
+| `msg_view_at` | `src/ports/raftrs/surface/views.rs:387` | 21 |  |
+| `state_view` | `src/ports/raftrs/surface/views.rs:441` | 18 |  |
 | `entry_view_at` | `src/ports/raftrs/raft_log.rs:193` | 13 | [A14 H3] The entry at `idx` as the spec reads it, `base` answering below the floor; at the store's snapshot position the store still knows the term. |
-| `last_change` | `src/ports/raftrs/alpha.rs:120` | 11 | [A9-2] The kind a node's last change in a batch gives it: raft-rs applies the singles in order, so the last one decides (`IncrChangeMap::contains`). |
-| `msg_view_count` | `src/ports/raftrs/coupling.rs:919` | 11 | [A7-5 BR1] How many semantic messages a wire message bundles: an append carrying k > 1 entries is k AppendEntries (one per entry, the spec's single payload);... |
-| `read_req_view_of` | `src/ports/raftrs/coupling.rs:818` | 10 | [A8] V4: the i-th pending read of a `ReadOnly`, as the spec's record (see `Raft::read_req_view`). |
-| `payload_cc` | `src/ports/raftrs/alpha.rs:68` | 9 | The change a conf-typed payload decodes to (`None`: a command, or bytes the codec rejects). |
-| `role_view` | `src/ports/raftrs/coupling.rs:882` | 9 | PreCandidate is outside the gate (`pre_vote` is off); `role_inv` pins it away, the view's reading of it is immaterial. |
+| `last_change` | `src/ports/raftrs/surface/views.rs:140` | 11 | [A9-2] The kind a node's last change in a batch gives it: raft-rs applies the singles in order, so the last one decides (`IncrChangeMap::contains`). |
+| `msg_view_count` | `src/ports/raftrs/surface/views.rs:372` | 11 |  |
+| `read_req_view_of` | `src/ports/raftrs/surface/views.rs:341` | 10 |  |
+| `payload_cc` | `src/ports/raftrs/surface/views.rs:94` | 9 | The change a conf-typed payload decodes to (`None`: a command, or bytes the codec rejects). |
+| `role_view` | `src/ports/raftrs/surface/views.rs:358` | 9 |  |
 | `spec_data_at` | `src/ports/raftrs/raft_log.rs:164` | 9 | (the payload of a pending snapshot's prefix position is not held: the prefix is the spec's, `entry_view_at` reads it whole) |
 | `spec_term_at` | `src/ports/raftrs/raft_log.rs:152` | 9 |  |
 | `spec_type_at` | `src/ports/raftrs/raft_log.rs:175` | 9 | [A9] the entry's type (a command or a configuration entry) |
-| `ci_view` | `src/ports/raftrs/coupling.rs:713` | 7 | The commit position a vote-type message carries, as the spec's CommitInfo (LShareCommit's packet): the sender's term (a pre-vote request asks for `term + 1`,... |
-| `change_view` | `src/ports/raftrs/alpha.rs:259` | 6 | [A9] The membership change an entry (its type and payload) carries. |
-| `match_view` | `src/ports/raftrs/coupling.rs:2291` | 6 | V2: the followers' matched positions, without this node's own entry and without the zeros a fresh leader starts from (the spec's `match_index` starts empty a... |
+| `ci_view` | `src/ports/raftrs/surface/views.rs:236` | 7 | The commit position a vote-type message carries, as the spec's CommitInfo (LShareCommit's packet): the sender's term (a pre-vote request asks for `term + 1`,... |
+| `change_view` | `src/ports/raftrs/surface/views.rs:189` | 6 | [A9] The membership change an entry (its type and payload) carries. |
+| `match_view` | `src/ports/raftrs/surface/views.rs:496` | 6 |  |
 | `spec_metadata` | `src/ports/raftrs/eraftpb.rs:522` | 6 | The value `get_metadata` observes: the field, or the proto default. |
-| `ctx_view` | `src/ports/raftrs/outputs.rs:25` | 5 | [A8] A read context (its bytes) as the spec's context: an injective encoding (base 256 with every byte shifted by one, so that no two byte strings, whatever ... |
-| `enter_shape` | `src/ports/raftrs/alpha.rs:106` | 5 | [A9-2] An entry into a joint configuration (raft-rs `ConfChangeV2::enter_joint` is Some: an explicit or implicit transition, or more than one change) of at l... |
-| `simple_shape` | `src/ports/raftrs/alpha.rs:82` | 5 | A simple change's shape (decidable at the boundary): one AddNode / RemoveNode / AddLearnerNode (raft-rs `Changer::simple`; `enter_joint()` is None for it) of... |
+| `ctx_view` | `src/ports/raftrs/surface/bindings.rs:50` | 5 | [A8] A read context (its bytes) as the spec's context: an injective encoding (base 256 with every byte shifted by one, so that no two byte strings, whatever ... |
+| `enter_shape` | `src/ports/raftrs/surface/views.rs:126` | 5 | [A9-2] An entry into a joint configuration (raft-rs `ConfChangeV2::enter_joint` is Some: an explicit or implicit transition, or more than one change) of at l... |
+| `simple_shape` | `src/ports/raftrs/surface/views.rs:108` | 5 | A simple change's shape (decidable at the boundary): one AddNode / RemoveNode / AddLearnerNode (raft-rs `Changer::simple`; `enter_joint()` is None for it) of... |
 | `spec_last_index` | `src/ports/raftrs/raft_log.rs:351` | 5 |  |
-| `leave_shape` | `src/ports/raftrs/alpha.rs:91` | 4 | [A9-2] A leave of a joint configuration: an empty V2 change with the Auto transition (raft-rs `ConfChangeV2::leave_joint`; `commit_apply`'s automatic leave i... |
-| `removes_of` | `src/ports/raftrs/alpha.rs:154` | 4 |  |
+| `leave_shape` | `src/ports/raftrs/surface/views.rs:117` | 4 | [A9-2] A leave of a joint configuration: an empty V2 change with the Auto transition (raft-rs `ConfChangeV2::leave_joint`; `commit_apply`'s automatic leave i... |
+| `removes_of` | `src/ports/raftrs/surface/views.rs:174` | 4 |  |
 | `spec_first_index` | `src/ports/raftrs/raft_log.rs:346` | 4 | The indices `first_index()` / `last_index()` return. |
-| `adds_of` | `src/ports/raftrs/alpha.rs:150` | 3 | [A9-2] The nodes a batch makes voters (their last change is AddNode) and the ones it takes out of the voters (RemoveNode, or AddLearnerNode: a learner takes ... |
-| `all_voters` | `src/ports/raftrs/coupling.rs:1844` | 3 | [A9-2] The voters of both halves (the spec's `voters_of`): under the gate, exactly the nodes with a progress. |
-| `cc_v1_view` | `src/ports/raftrs/alpha.rs:62` | 3 |  |
-| `cc_v2_view` | `src/ports/raftrs/alpha.rs:58` | 3 |  |
-| `config_view` | `src/ports/raftrs/coupling.rs:1937` | 3 | [A9] V5: the applied configuration as server indices -- the current voters' ranks in the static universe. |
-| `entry_value_view` | `src/ports/raftrs/alpha.rs:273` | 3 | [A9] The spec's command value of an entry: a configuration entry carries no command (the spec's `LProposeConfChange` writes value 0). |
-| `ids_of` | `src/ports/raftrs/alpha.rs:140` | 3 | [A9-2] The nodes a batch names. |
-| `idx_view` | `src/ports/raftrs/rankidx.rs:25` | 3 | A set of raft ids as a set of server indices. |
+| `adds_of` | `src/ports/raftrs/surface/views.rs:170` | 3 | [A9-2] The nodes a batch makes voters (their last change is AddNode) and the ones it takes out of the voters (RemoveNode, or AddLearnerNode: a learner takes ... |
+| `all_voters` | `src/ports/raftrs/surface/views.rs:418` | 3 |  |
+| `cc_v1_view` | `src/ports/raftrs/surface/views.rs:88` | 3 |  |
+| `cc_v2_view` | `src/ports/raftrs/surface/views.rs:84` | 3 |  |
+| `config_view` | `src/ports/raftrs/surface/views.rs:468` | 3 |  |
+| `entry_value_view` | `src/ports/raftrs/surface/views.rs:198` | 3 | [A9] The spec's command value of an entry: a configuration entry carries no command (the spec's `LProposeConfChange` writes value 0). |
+| `ids_of` | `src/ports/raftrs/surface/views.rs:160` | 3 | [A9-2] The nodes a batch names. |
+| `idx_view` | `src/ports/raftrs/surface/views.rs:43` | 3 | A set of raft ids as a set of server indices. |
 | `incoming_view` | `src/ports/raftrs/quorum/joint.rs:30` | 3 | [port, A3] The two halves as seen by specifications (the fields are crate-private, which Verus reads as opaque outside this module). |
-| `is_conf_type` | `src/ports/raftrs/alpha.rs:48` | 3 |  |
-| `log_entry_of` | `src/ports/raftrs/alpha.rs:278` | 3 | A log position as the spec sees it. |
+| `is_conf_type` | `src/ports/raftrs/surface/views.rs:74` | 3 |  |
+| `log_entry_of` | `src/ports/raftrs/surface/views.rs:203` | 3 | A log position as the spec sees it. |
 | `log_view_over` | `src/ports/raftrs/raft_log.rs:207` | 3 |  |
-| `match_ids` | `src/ports/raftrs/coupling.rs:2299` | 3 | The raft ids the match view records. |
+| `match_ids` | `src/ports/raftrs/surface/views.rs:504` | 3 |  |
 | `outgoing_view` | `src/ports/raftrs/quorum/joint.rs:34` | 3 |  |
-| `outgoing_view` | `src/ports/raftrs/coupling.rs:1918` | 3 | [A9-2] The outgoing half of a joint configuration, as server indices (empty in a stable configuration). |
-| `rank` | `src/ports/raftrs/rankidx.rs:15` | 3 | The spec's server index of a raft id: its rank in the (static) voter set. The distributed model (refinement_proof/) indexes servers 0..N-1 with `my_id == ind... |
-| `rank_key` | `src/ports/raftrs/coupling.rs:657` | 3 | The forward / reverse maps between raft ids and index-space keys. |
-| `reads_view` | `src/ports/raftrs/coupling.rs:1952` | 3 | [A8] V4: the leader's read queue, in order. A function of the three fields it reads (not a closure over `self`), so that two states that agree on them have e... |
-| `reads_view_of` | `src/ports/raftrs/coupling.rs:829` | 3 |  |
-| `singles_in` | `src/ports/raftrs/alpha.rs:164` | 3 | [A9-2] The nodes a batch names are nodes of the universe. |
+| `outgoing_view` | `src/ports/raftrs/surface/views.rs:462` | 3 |  |
+| `rank` | `src/ports/raftrs/surface/views.rs:33` | 3 | The spec's server index of a raft id: its rank in the (static) voter set. The distributed model (refinement_proof/) indexes servers 0..N-1 with `my_id == ind... |
+| `rank_key` | `src/ports/raftrs/surface/views.rs:223` | 3 | The forward / reverse maps between raft ids and index-space keys. |
+| `reads_view` | `src/ports/raftrs/surface/views.rs:483` | 3 |  |
+| `reads_view_of` | `src/ports/raftrs/surface/views.rs:352` | 3 |  |
+| `singles_in` | `src/ports/raftrs/surface/views.rs:184` | 3 | [A9-2] The nodes a batch names are nodes of the universe. |
 | `status_at` | `src/ports/raftrs/read_only.rs:109` | 3 | [A8] The status of the i-th pending read. |
 | `tracked_ids` | `src/ports/raftrs/tracker.rs:540` | 3 | Returns the Candidate's eligibility in the current election.  If it is still eligible, it should continue polling nodes and checking. Eventually, the electio... |
-| `universe` | `src/ports/raftrs/coupling.rs:1877` | 3 | [A9] The static universe of ids (see `Raft::universe`): the index space of the spec's servers. The current voters are a subset of it. |
-| `unrank` | `src/ports/raftrs/rankidx.rs:20` | 3 | The raft id at a server index (the inverse of `rank` on the voters). |
-| `unrank_key` | `src/ports/raftrs/coupling.rs:661` | 3 |  |
-| `voters` | `src/ports/raftrs/coupling.rs:1838` | 3 | The current voters: the incoming half of the configuration (the spec's `config`; the gate admits no learners). |
+| `universe` | `src/ports/raftrs/surface/views.rs:424` | 3 |  |
+| `unrank` | `src/ports/raftrs/surface/views.rs:38` | 3 | The raft id at a server index (the inverse of `rank` on the voters). |
+| `unrank_key` | `src/ports/raftrs/surface/views.rs:227` | 3 |  |
+| `voters` | `src/ports/raftrs/surface/views.rs:412` | 3 |  |
 | `voters_view` | `src/ports/raftrs/quorum/majority.rs:515` | 3 | [port, A2] The voter set as seen by specifications (the field is private). |
-| `votes_view` | `src/ports/raftrs/coupling.rs:2283` | 3 | V1: the votes the tracker has recorded as granted (as server indices). |
+| `votes_view` | `src/ports/raftrs/surface/views.rs:488` | 3 |  |
 | `INVALID_ID` | `src/ports/raftrs/raft.rs:91` | 1 | A constant represents invalid id of raft. |
 | `INVALID_INDEX` | `src/ports/raftrs/raft.rs:93` | 1 | A constant represents invalid index of raft log. |
-| `base` | `src/ports/raftrs/coupling.rs:1887` | 1 | [A14 H3] The spec log the ghost log replays: what `RaftLog::log_view_over` reads at the positions the node holds no entry of (compacted away). Under `coupled... |
+| `base` | `src/ports/raftrs/surface/views.rs:431` | 1 |  |
 | `conf_g` | `src/ports/raftrs/ghost_fields_gen.rs:29` | 1 | [A9] V5: the spec's `conf_index`: the log index of the applied configuration (0 until the first change is applied; raft-rs keeps `pending_conf_index`, the le... |
 | `ctx_at` | `src/ports/raftrs/read_only.rs:106` | 1 | [A8] The context of the i-th pending read (its bytes). |
-| `entry_change` | `src/ports/raftrs/alpha.rs:283` | 1 |  |
-| `entry_value` | `src/ports/raftrs/alpha.rs:282` | 1 |  |
+| `entry_change` | `src/ports/raftrs/surface/views.rs:209` | 1 |  |
+| `entry_value` | `src/ports/raftrs/surface/views.rs:207` | 1 |  |
 | `len` | `src/ports/raftrs/read_only.rs:103` | 1 | [A8] The number of pending reads. |
-| `log_view` | `src/ports/raftrs/coupling.rs:1891` | 1 | The log as the spec reads it: the node's window, store and pending snapshot over the replay's compacted part. |
+| `log_view` | `src/ports/raftrs/surface/views.rs:435` | 1 | [A14 H3] The spec log the ghost log replays: what `RaftLog::log_view_over` reads at the positions the node holds no entry of (compacted away). Under `coupled... |
 | `match_g` | `src/ports/raftrs/ghost_fields_gen.rs:20` | 1 | V2: the spec's `match_index`, frozen outside Leader. |
 | `next_g` | `src/ports/raftrs/ghost_fields_gen.rs:23` | 1 | V3: the spec's `next_index`. |
 | `served_g` | `src/ports/raftrs/ghost_fields_gen.rs:26` | 1 | [A8] V4: the spec's `served_ctxs`: the read contexts answered at this leader term (raft-rs forgets them). |
-| `spec_cc_v1` | `src/ports/raftrs/alpha.rs:33` | 1 | [A9] What the codec (`PbMessageExt::merge_from_bytes`, a fixed layout) reads a payload as: `None` when it rejects the bytes. Left uninterpreted; the exec par... |
-| `spec_cc_v2` | `src/ports/raftrs/alpha.rs:34` | 1 |  |
+| `spec_cc_v1` | `src/ports/raftrs/surface/views.rs:58` | 1 | [A9] What the codec (`PbMessageExt::merge_from_bytes`, a fixed layout) reads a payload as: `None` when it rejects the bytes. Left uninterpreted; the exec par... |
+| `spec_cc_v2` | `src/ports/raftrs/surface/views.rs:60` | 1 |  |
 | `spec_entry_data` | `src/ports/raftrs/storage.rs:152` | 1 |  |
 | `spec_entry_term` | `src/ports/raftrs/storage.rs:151` | 1 | [port, A3] Content model (the α of the stored log): the term and the payload of the entry at `idx`, meaningful for `spec_first_index() <= idx <= spec_last_in... |
 | `spec_entry_type` | `src/ports/raftrs/storage.rs:154` | 1 | [A9] and its type (a command or a configuration entry) |
@@ -99,7 +99,7 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `spec_hard_state` | `src/ports/raftrs/storage.rs:158` | 1 | [port, A3] The hard state `initial_state` reports (the gated constructor checks it is the zero state: restart is not modeled). |
 | `spec_last_index` | `src/ports/raftrs/storage.rs:131` | 1 |  |
 | `spec_snapshot_index` | `src/ports/raftrs/storage.rs:137` | 1 | [A10] The index of the snapshot the store last applied (0 for a store that never applied one). It sits below `first_index` and is the one position below the ... |
-| `value_view` | `src/ports/raftrs/alpha.rs:27` | 1 | The spec's command value of a payload. Left uninterpreted: the refinement only needs one fixed reading of the bytes, used consistently on both ends (a leader... |
+| `value_view` | `src/ports/raftrs/surface/views.rs:52` | 1 | The spec's command value of a payload. Left uninterpreted: the refinement only needs one fixed reading of the bytes, used consistently on both ends (a leader... |
 | `votes_g` | `src/ports/raftrs/ghost_fields_gen.rs:17` | 1 | V1: the spec's `votes_granted`, frozen outside Candidate. |
 
 ## scope (9 items, 145 lines)
@@ -108,14 +108,14 @@ which executions the theorem covers (the gate, the laws and flags it assumes).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `gate_base` | `src/ports/raftrs/coupling.rs:2359` | 62 |  |
-| `gate_role` | `src/ports/raftrs/coupling.rs:2321` | 30 | The role-dependent part of the gate, broken while an inner mutator (reset, become_*) is half way through a role change. |
-| `modeled_msg_type` | `src/ports/raftrs/coupling.rs:65` | 17 | The wire message types the spec models. Everything else is either local (MsgHup / MsgBeat / MsgPropose / MsgUnreachable, never on the wire) or outside the fi... |
-| `gated_cc_view` | `src/ports/raftrs/alpha.rs:195` | 13 | The spec's change a gated change reads as: a voter added or removed, a joint entry with its adds and removes as server indices, or a leave. |
-| `cs_shape_ok` | `src/ports/raftrs/coupling.rs:146` | 10 | [A10] The shape of a `ConfState` a gated tracker produces (`conf_shape_ok`, as raft-rs's `to_conf_state` writes it): there is a voter, learners are no voters... |
-| `gated_cc` | `src/ports/raftrs/alpha.rs:171` | 5 | A gated change: a simple change of a node of the universe, an entry into a joint configuration naming nodes of the universe, or a leave (the caller's contrac... |
-| `gate` | `src/ports/raftrs/coupling.rs:2354` | 4 | The first-submission gate as state: what `RawNode::new_gated` checks or copies from a gated `Config`, and what no in-gate step changes. |
-| `gated_singles` | `src/ports/raftrs/alpha.rs:98` | 3 | [A9-2] The singles of a joint entry inside the gate: changes of non-zero nodes (raft-rs skips node 0; any of the three kinds, learners included). |
+| `gate_base` | `src/ports/raftrs/surface/scope.rs:157` | 62 |  |
+| `gate_role` | `src/ports/raftrs/surface/scope.rs:119` | 30 | The role-dependent part of the gate, broken while an inner mutator (reset, become_*) is half way through a role change. |
+| `modeled_msg_type` | `src/ports/raftrs/surface/scope.rs:83` | 17 | The wire message types the spec models. Everything else is either local (MsgHup / MsgBeat / MsgPropose / MsgUnreachable, never on the wire) or outside the fi... |
+| `gated_cc_view` | `src/ports/raftrs/surface/scope.rs:61` | 13 | The spec's change a gated change reads as: a voter added or removed, a joint entry with its adds and removes as server indices, or a leave. |
+| `cs_shape_ok` | `src/ports/raftrs/surface/scope.rs:105` | 10 | [A10] The shape of a `ConfState` a gated tracker produces (`conf_shape_ok`, as raft-rs's `to_conf_state` writes it): there is a voter, learners are no voters... |
+| `gated_cc` | `src/ports/raftrs/surface/scope.rs:37` | 5 | A gated change: a simple change of a node of the universe, an entry into a joint configuration naming nodes of the universe, or a leave (the caller's contrac... |
+| `gate` | `src/ports/raftrs/surface/scope.rs:152` | 4 | The first-submission gate as state: what `RawNode::new_gated` checks or copies from a gated `Config`, and what no in-gate step changes. |
+| `gated_singles` | `src/ports/raftrs/surface/scope.rs:30` | 3 | [A9-2] The singles of a joint entry inside the gate: changes of non-zero nodes (raft-rs skips node 0; any of the three kinds, learners included). |
 | `synchronous` | `src/ports/raftrs/storage.rs:164` | 1 | [0b-0] The store serves in-range reads synchronously (never `LogTemporarilyUnavailable`). raft-rs aborts on that error when it gathers committed entries for ... |
 
 ## coupling (20 items, 114 lines)
@@ -124,24 +124,24 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `inv_mid_sans_promotable` | `src/ports/raftrs/coupling.rs:2689` | 13 | [A9] `inv_mid` without `promotable_ok`: what `apply_conf_change` has after the progress table changed and before `post_conf_change` sets `promotable` from it. |
+| `inv_mid_sans_promotable` | `src/ports/raftrs/surface/couple.rs:135` | 13 | [A9] `inv_mid` without `promotable_ok`: what `apply_conf_change` has after the progress table changed and before `post_conf_change` sets `promotable` from it. |
 | `store_hs_core_ok` | `src/ports/raftrs/raft.rs:1590` | 12 | [A10 B42] The store's persisted hard state is one this node handed out and the host persisted in Ready order: its commit is at most this node's, at most the ... |
-| `role_inv` | `src/ports/raftrs/coupling.rs:2307` | 11 | The ghost shadows agree with the tracker in the role that reads them (pre-audit V1/V2): a candidate's votes and a leader's match table. In the other roles th... |
+| `role_inv` | `src/ports/raftrs/surface/couple.rs:96` | 11 | The ghost shadows agree with the tracker in the role that reads them (pre-audit V1/V2): a candidate's votes and a leader's match table. In the other roles th... |
 | `wf_sans_promotable` | `src/ports/raftrs/raft.rs:521` | 10 | `wf` without `promotable_ok`: what holds inside `apply_conf_change` between the progress table's update and `post_conf_change`'s update of `promotable`. |
-| `conf_state_matches` | `src/ports/raftrs/coupling.rs:276` | 8 | [A10] A configuration (raft-rs `ConfState`) is the one a log prefix yields (the spec's `prefix_config`), with every id in the universe (the static index space). |
-| `snapshot_ok_ghost` | `src/ports/raftrs/coupling.rs:306` | 7 | [A10 B40] What only the sender knows of a snapshot: its ghost prefix describes it (`prefix_ok`), its configuration is the prefix's and has a shape raft-rs's ... |
-| `c_bound` | `src/ports/raftrs/coupling.rs:2275` | 6 | The ghost constants agree with the configuration: this node's id, the voter set, and the majority threshold (`util::majority`). |
-| `snapshot_ok_wire` | `src/ports/raftrs/coupling.rs:296` | 6 | [A10 B40] What the wire says of a snapshot: a real position with a real term (a leader's entries have terms from 1), room for `+ 1`, and a configuration. |
-| `conf_applied_floor` | `src/ports/raftrs/coupling.rs:2426` | 5 | [A10] The position up to which every configuration entry is applied: the applied cursor, or the snapshot the log was last restored from when the host has not... |
+| `conf_state_matches` | `src/ports/raftrs/surface/couple.rs:32` | 8 | [A10] A configuration (raft-rs `ConfState`) is the one a log prefix yields (the spec's `prefix_config`), with every id in the universe (the static index space). |
+| `snapshot_ok_ghost` | `src/ports/raftrs/surface/couple.rs:62` | 7 | [A10 B40] What only the sender knows of a snapshot: its ghost prefix describes it (`prefix_ok`), its configuration is the prefix's and has a shape raft-rs's ... |
+| `c_bound` | `src/ports/raftrs/surface/couple.rs:85` | 6 | The ghost constants agree with the configuration: this node's id, the voter set, and the majority threshold (`util::majority`). |
+| `snapshot_ok_wire` | `src/ports/raftrs/surface/couple.rs:52` | 6 | [A10 B40] What the wire says of a snapshot: a real position with a real term (a leader's entries have terms from 1), room for `+ 1`, and a configuration. |
+| `conf_applied_floor` | `src/ports/raftrs/surface/couple.rs:112` | 5 | [A10] The position up to which every configuration entry is applied: the applied cursor, or the snapshot the log was last restored from when the host has not... |
 | `dummy_term_known` | `src/ports/raftrs/raft_log.rs:283` | 4 | [A10] The dummy position `first_index - 1`: raft-rs's `term` answers there only when the position is the snapshot the log was last restored from (a pending o... |
-| `inv` | `src/ports/raftrs/coupling.rs:2711` | 4 | The handler-boundary invariant. Deliberately broken mid-action (an open segment); re-established at every `close_seg`. |
-| `inv_mid` | `src/ports/raftrs/coupling.rs:2654` | 4 | The mid-action invariant: everything `inv` says except that the log is fully closed. What the port's inner mutators (reset, become_*) require and preserve wh... |
+| `inv` | `src/ports/raftrs/surface/couple.rs:151` | 4 | The handler-boundary invariant. Deliberately broken mid-action (an open segment); re-established at every `close_seg`. |
+| `inv_mid` | `src/ports/raftrs/surface/couple.rs:128` | 4 | The mid-action invariant: everything `inv` says except that the log is fully closed. What the port's inner mutators (reset, become_*) require and preserve wh... |
 | `prefix_ok` | `src/ports/raftrs/eraftpb.rs:530` | 4 | [A10] The ghost prefix describes the snapshot: one entry per position 1..=index, the last with the snapshot's term. |
-| `snapshot_ok` | `src/ports/raftrs/coupling.rs:289` | 4 | [A10 B40] A snapshot as the boundary admits it (`step_pre` for MsgSnapshot, the gate for a pending one): the wire half (`snapshot_ok_wire`, decided by `valid... |
-| `certs_ok` | `src/ports/raftrs/coupling.rs:2486` | 3 | Every `Ready` mark of the log carries a certificate (`certs_ok_of`, opaque). What a crash leaves is the durable one (`durable_cert`); a restart resumes from ... |
+| `snapshot_ok` | `src/ports/raftrs/surface/couple.rs:45` | 4 | [A10 B40] A snapshot as the boundary admits it (`step_pre` for MsgSnapshot, the gate for a pending one): the wire half (`snapshot_ok_wire`, decided by `valid... |
+| `certs_ok` | `src/ports/raftrs/surface/couple.rs:121` | 3 | Every `Ready` mark of the log carries a certificate (`certs_ok_of`, opaque). What a crash leaves is the durable one (`durable_cert`); a restart resumes from ... |
 | `compacted_floor` | `src/ports/raftrs/raft_log.rs:187` | 3 | [A14 H3] The positions the node holds no entry of: below the store's window, unless a snapshot is pending (its prefix covers everything below its index). |
-| `coupled` | `src/ports/raftrs/coupling.rs:2256` | 3 | Coupling: the ghost log replays to the state view. |
-| `log_conf_free` | `src/ports/raftrs/coupling.rs:381` | 3 | [A9] No configuration entry in the index interval (lo, hi] of a log (the spec's `no_conf_entry_in`, on the log alone: what the gate states, so that a write t... |
+| `coupled` | `src/ports/raftrs/surface/couple.rs:79` | 3 | Coupling: the ghost log replays to the state view. |
+| `log_conf_free` | `src/ports/raftrs/surface/couple.rs:73` | 3 | [A9] No configuration entry in the index interval (lo, hi] of a log (the spec's `no_conf_entry_in`, on the log alone: what the gate states, so that a write t... |
 | `promotable_ok` | `src/ports/raftrs/raft.rs:536` | 3 | A promotable node is a voter of its configuration (either half) and so has a progress of its own (raft-rs sets `promotable` from the applied configuration: a... |
 | `certs_ok_of` | `src/ports/raftrs/certs.rs:111` | 1 | Every `Ready` mark of the log carries a certificate (opaque in the core). |
 
@@ -151,21 +151,21 @@ what the code emits or consumes against what the log records (the framework's ob
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `reads_ok` | `src/ports/raftrs/coupling.rs:1960` | 15 | [A8] The read bookkeeping's ties to the configuration: a queued request was forwarded by a voter (or is local), its acknowledgers are voters, and reads are a... |
-| `read_witness` | `src/ports/raftrs/outputs.rs:41` | 14 | [A14 T1] The witness of the read output `(ctx, index)`: the segment's states say a leader answered it locally, or its trigger is the answer's receipt. |
-| `read_answer_msg` | `src/ports/raftrs/outputs.rs:32` | 6 | `m` is a read answer `(ctx, index)`. |
-| `comp_recorded_in` | `src/ports/raftrs/coupling.rs:1006` | 5 | [A7-5 BR1] Component i of `m` has a `Send` in `l` (E1 per component); a broadcast's recorded destination is free, anything else goes to `m.to`. (Stated in Ra... |
-| `comps_recorded_in` | `src/ports/raftrs/coupling.rs:1032` | 5 | [A7-5 BR1] Components `0..n` of `m` are all recorded in `l` (recursive on purpose: no quantifier, so it transfers between equal logs by congruence). |
-| `local_read_seg` | `src/ports/raftrs/outputs.rs:66` | 3 | [A13] Segment `k0` of `l` (closed) answered the local read `(ctx, index)`. |
-| `read_out_at` | `src/ports/raftrs/outputs.rs:79` | 3 | Segment `q` of `l` witnesses the read output `(ctx, index)`. |
-| `read_outs_ok` | `src/ports/raftrs/coupling.rs:2492` | 3 | [A13 F2] Every read output waiting for the next `Ready` is a completed read, witnessed in the ghost log (`outputs.rs`). |
-| `read_outs_ok_of` | `src/ports/raftrs/outputs.rs:88` | 3 | Every read output is witnessed in the log (opaque in the core). |
-| `rs_witness` | `src/ports/raftrs/outputs.rs:57` | 3 | The witness of a `ReadState`. |
-| `rs_witness_fn` | `src/ports/raftrs/outputs.rs:61` | 3 |  |
-| `taken_read_seg` | `src/ports/raftrs/outputs.rs:74` | 3 | [A13] Segment `k0` of `l` received the read answer `(ctx, index)`. |
-| `wire_msg_ok` | `src/ports/raftrs/coupling.rs:2639` | 3 | What E1 asks of one queued message. |
-| `wire_ok` | `src/ports/raftrs/coupling.rs:2634` | 3 | Emission rule E1: every message of a modeled type queued for the wire is this node's and a copy of a `Send` recorded in the ghost log. [A7-1] A message of an... |
-| `wire_recorded` | `src/ports/raftrs/coupling.rs:2647` | 3 |  |
+| `reads_ok` | `src/ports/raftrs/surface/bindings.rs:130` | 15 | [A8] The read bookkeeping's ties to the configuration: a queued request was forwarded by a voter (or is local), its acknowledgers are voters, and reads are a... |
+| `read_witness` | `src/ports/raftrs/surface/bindings.rs:66` | 14 | [A14 T1] The witness of the read output `(ctx, index)`: the segment's states say a leader answered it locally, or its trigger is the answer's receipt. |
+| `read_answer_msg` | `src/ports/raftrs/surface/bindings.rs:57` | 6 | `m` is a read answer `(ctx, index)`. |
+| `comp_recorded_in` | `src/ports/raftrs/surface/bindings.rs:33` | 5 | [A7-5 BR1] Component i of `m` has a `Send` in `l` (E1 per component); a broadcast's recorded destination is free, anything else goes to `m.to`. (Stated in Ra... |
+| `comps_recorded_in` | `src/ports/raftrs/surface/bindings.rs:41` | 5 | [A7-5 BR1] Components `0..n` of `m` are all recorded in `l` (recursive on purpose: no quantifier, so it transfers between equal logs by congruence). |
+| `local_read_seg` | `src/ports/raftrs/surface/bindings.rs:91` | 3 | [A13] Segment `k0` of `l` (closed) answered the local read `(ctx, index)`. |
+| `read_out_at` | `src/ports/raftrs/surface/bindings.rs:104` | 3 | Segment `q` of `l` witnesses the read output `(ctx, index)`. |
+| `read_outs_ok` | `src/ports/raftrs/surface/bindings.rs:148` | 3 | [A13 F2] Every read output waiting for the next `Ready` is a completed read, witnessed in the ghost log (`outputs.rs`). |
+| `read_outs_ok_of` | `src/ports/raftrs/surface/bindings.rs:113` | 3 | Every read output is witnessed in the log (opaque in the core). |
+| `rs_witness` | `src/ports/raftrs/surface/bindings.rs:82` | 3 | The witness of a `ReadState`. |
+| `rs_witness_fn` | `src/ports/raftrs/surface/bindings.rs:86` | 3 |  |
+| `taken_read_seg` | `src/ports/raftrs/surface/bindings.rs:99` | 3 | [A13] Segment `k0` of `l` received the read answer `(ctx, index)`. |
+| `wire_msg_ok` | `src/ports/raftrs/surface/bindings.rs:163` | 3 | What E1 asks of one queued message. |
+| `wire_ok` | `src/ports/raftrs/surface/bindings.rs:158` | 3 | Emission rule E1: every message of a modeled type queued for the wire is this node's and a copy of a `Send` recorded in the ghost log. [A7-1] A message of an... |
+| `wire_recorded` | `src/ports/raftrs/surface/bindings.rs:171` | 3 |  |
 
 ## trusted (70 items, 219 lines)
 
@@ -182,7 +182,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `try_batching` | `src/ports/raftrs/raft.rs:1516` | 9 |  |
 | `conf_state_eq` | `src/ports/raftrs/eraftpb.rs:1116` | 8 | raft-proto `confstate.rs` [A10] Trusted body (`eq_without_order` is mutual containment): the two configurations agree as sets. |
 | `sort_index_desc` | `src/ports/raftrs/shims.rs:205` | 8 |  |
-| `axiom_spec_cc_v2_empty` | `src/ports/raftrs/alpha.rs:40` | 5 | [A9-2] An empty payload decodes to the default message (protobuf: no field set): the Auto transition with no changes, which is `commit_apply`'s automatic lea... |
+| `axiom_spec_cc_v2_empty` | `src/ports/raftrs/surface/views.rs:66` | 5 | [A9-2] An empty payload decodes to the default message (protobuf: no field set): the Auto transition with no changes, which is `commit_apply`'s automatic lea... |
 | `get_snapshot` | `src/ports/raftrs/eraftpb.rs:708` | 4 |  |
 | `sort_u64_asc` | `src/ports/raftrs/shims.rs:187` | 4 | T6: the sorts raft-rs does through `sort_unstable[_by]`. Trusted bodies (std's sort); the contracts state what the callers rely on. Route A of the probe (a v... |
 | `campaign` | `src/ports/raftrs/raft.rs:3051` | 3 |  |
@@ -240,9 +240,9 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `mut_conf_state` | `src/ports/raftrs/eraftpb.rs:465` | 1 |  |
 | `mut_metadata` | `src/ports/raftrs/eraftpb.rs:579` | 1 |  |
 | `mut_snapshot` | `src/ports/raftrs/eraftpb.rs:722` | 1 |  |
-| `spec_cc_v1` | `src/ports/raftrs/alpha.rs:33` | 1 | [A9] What the codec (`PbMessageExt::merge_from_bytes`, a fixed layout) reads a payload as: `None` when it rejects the bytes. Left uninterpreted; the exec par... |
-| `spec_cc_v2` | `src/ports/raftrs/alpha.rs:34` | 1 |  |
-| `value_view` | `src/ports/raftrs/alpha.rs:27` | 1 | The spec's command value of a payload. Left uninterpreted: the refinement only needs one fixed reading of the bytes, used consistently on both ends (a leader... |
+| `spec_cc_v1` | `src/ports/raftrs/surface/views.rs:58` | 1 | [A9] What the codec (`PbMessageExt::merge_from_bytes`, a fixed layout) reads a payload as: `None` when it rejects the bytes. Left uninterpreted; the exec par... |
+| `spec_cc_v2` | `src/ports/raftrs/surface/views.rs:60` | 1 |  |
+| `value_view` | `src/ports/raftrs/surface/views.rs:52` | 1 | The spec's command value of a payload. Left uninterpreted: the refinement only needs one fixed reading of the bytes, used consistently on both ends (a leader... |
 
 ## structural (9 items, 89 lines)
 
@@ -255,8 +255,8 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `wf` | `src/ports/raftrs/read_only.rs:126` | 11 | [A8] The bookkeeping's shape: the queue lists exactly the map's keys, once each, and every status keeps its request, whose payload is the context it is filed... |
 | `conf_shape_ok` | `src/ports/raftrs/tracker.rs:549` | 10 | [A9-2] The shape of a configuration raft-rs's `Changer` accepts and returns (`check_invariants`), with the progress table it goes with: a progress exactly fo... |
 | `wf` | `src/ports/raftrs/tracker/inflights.rs:54` | 10 | [port, A2] Ring-buffer well-formedness, threaded through every method as `requires`/`ensures` (a Verus type invariant would need vstd's Vec mutators to be `n... |
-| `wf` | `src/ports/raftrs/tracker/progress.rs:71` | 6 | [port, A2] Well-formedness: the inflight window is well-formed and the log positions leave room for the `+ 1` steps raft-rs takes on them (raft-rs never chec... |
 | `wf` | `src/ports/raftrs/raft.rs:369` | 6 | [port, A2] Well-formedness of the core: the log is well-formed, the term and the inflight window leave room for the increments raft-rs performs, and the elec... |
+| `wf` | `src/ports/raftrs/tracker/progress.rs:71` | 6 | [port, A2] Well-formedness: the inflight window is well-formed and the log positions leave room for the `+ 1` steps raft-rs takes on them (raft-rs never chec... |
 | `wf` | `src/ports/raftrs/tracker.rs:262` | 4 | [port, A2] Every tracked progress is well-formed and the inflight window size fits `Inflights::new`'s bound. |
 | `wf` | `src/ports/raftrs/storage.rs:127` | 1 | [port, A2] Storage well-formedness: the precondition of every accessor. The contracts below are what `RaftLog` relies on to be free of exec obligations (`unw... |
 

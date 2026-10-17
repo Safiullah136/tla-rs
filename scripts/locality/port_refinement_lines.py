@@ -26,7 +26,7 @@ import port_diff2_lint as L  # noqa: E402
 from analyze import load, closure, crate  # noqa: E402
 
 by = load(sys.argv[1])
-GLUE = {'coupling', 'certs', 'outputs', 'compose_bridge', 'alpha', 'rankidx'}
+GLUE = {'coupling', 'certs', 'outputs', 'compose_bridge', 'alpha', 'rankidx', 'surface'}
 
 
 def layer(f):
@@ -72,7 +72,7 @@ role = collections.Counter()
 boiler = mech = 0
 for fname, lines in L.hunks(diff):
     base = fname.split('/')[-1]
-    if base in L.PORT_OWN or base in L.WHOLE_FILE_T or base in ('certs.rs', 'rankidx.rs'):
+    if base in L.PORT_OWN or base in L.WHOLE_FILE_T or base in ('certs.rs',):
         continue
     regions = L.ghost_regions(fname)
     for kind, text, cat in L.classify_hunk(lines, regions, {}):

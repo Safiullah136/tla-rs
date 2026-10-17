@@ -24,7 +24,7 @@ and reasoning about the code (A14's baseline):
 
 | Script | What it splits |
 |---|---|
-| `glue_families.py funcs.json` | The coupling layer (`coupling`, `certs`, `outputs`, `alpha`, `rankidx`), by the role of each function: ghost operations, action lemmas, views, gate and other predicates, and the remaining lemmas by name family (bookkeeping, view algebra, protocol reasoning, batching decomposition) |
+| `glue_families.py funcs.json` | The coupling layer (`coupling`, `certs`, `outputs`, `alpha`, `surface/` (A16; `rankidx` before it)), by the role of each function: ghost operations, action lemmas, views, gate and other predicates, and the remaining lemmas by name family (bookkeeping, view algebra, protocol reasoning, batching decomposition) |
 | `protocol_level.py funcs.json metrics.json` | The 125 protocol-level contracts of the port (a contract whose M1 closure touches the log or the glue, generated writers left out) and the inner ones outside `raw_node.rs`: median M1-full, M1-visible, M2, and the spec and log definitions visible behind a contract. A14's L numbers |
 | `port_refinement_lines.py funcs.json` | The ghost lines added to the port modules (diff-2): refinement-related or ordinary verification, by the definitions each line names; the refinement lines then by role (recording, contract, proof) and how many of them are boilerplate. Run it from the repository root, on the commit the VIR was taken from |
 | `audit_surface.py funcs.json raft-rs\|kad\|timely [--check INDEX]` | The audit surface of a case (A16): the visible closure of the final theorem, the port's `inv` and the bridge (spec functions unfolded, opaque library predicates stopped at), each definition placed by module and a name table into views / scope / coupling / bindings / structural / instance / library / spec, plus the port's `external_body` contracts as `trusted`; written as `docs/ghost-log/<case>/audit-surface.md`. `--check` fails when a category's lines exceed the checked-in index. `audit_surface_check.sh <verus> <outdir>` runs the dump, the parse and the three checks (the rolling CI job) |
@@ -46,7 +46,7 @@ python3 scripts/locality/glue_families.py OUT/funcs.json
 python3 scripts/locality/port_refinement_lines.py OUT/funcs.json
 python3 scripts/locality/protocol_level.py OUT/funcs.json OUT/metrics.json
 # 5. M3 history: every commit touching the port directory (a few minutes)
-python3 scripts/locality/hist.py . src/ports/raftrs coupling,certs,outputs,compose_bridge,alpha,rankidx OUT/hist.json [REF]
+python3 scripts/locality/hist.py . src/ports/raftrs coupling,certs,outputs,compose_bridge,alpha,surface/ OUT/hist.json [REF]
 ```
 
 `hist.py` finds function extents in each file version with a brace-depth scan. Checked against the VIR

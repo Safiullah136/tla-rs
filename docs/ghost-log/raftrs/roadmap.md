@@ -1465,7 +1465,7 @@ of the baseline; the toy verifies on the core with its negative controls; `coupl
 **Effort.** About a week: 2–3 days for the core merge, 1–2 days for the toy, a day for the bookkeeping
 lemmas and the docs.
 
-### A16: the audit surface (planned 2026-10-17; step 1 done the same day)
+### A16: the audit surface (planned 2026-10-17; steps 1 and 2 done the same day)
 
 **Goal.** What a human must read to trust the raft-rs theorem is one directory and one generated index,
 and it is about 400 lines of raft-rs's own definitions plus the Raft spec; everything else is machine-checked.
@@ -1518,6 +1518,22 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
    `Couple ∧ LogInv ∧ bindings ∧ wf`), `bindings.rs` (`wire_ok`, `reads_ok` with their `need`
    predicates). Proofs stay where they are and import. Pure moves and re-exports; the port re-verifies
    unchanged. `wf` stays with its data structure but is named in `couple.rs` as the structural clause.
+
+   *Done 2026-10-17.* `src/ports/raftrs/surface/{views,scope,couple,bindings}.rs` (509 / 221 / 157 / 176
+   lines, spec functions and the one axiom only). Moved by a script from the VIR extents: every spec
+   function of the surface that lived in `coupling.rs`, `alpha.rs`, `rankidx.rs` or `outputs.rs`, plus
+   `alpha.rs`'s remaining vocabulary (`gated_*`, `entry_view`, `ents_view`) and `outputs.rs`'s remaining
+   definitions. `coupling.rs` (4,670 → 4,055 lines), `alpha.rs` and `outputs.rs` keep the proofs and
+   re-export the names, so every existing path resolves; `rankidx.rs` is gone (its three functions are
+   in `views.rs`; `certs.rs` imports from there). The proof-side invariant variants (`inv_core`,
+   `inv_mid_no_outs`, `inv_but_wire`, the frames, `snapshot_applied`) stay in `coupling.rs`: they are
+   steps of the proof, not the statement. Pure move: the index is unchanged in every category (940 own
+   lines); the port re-verifies as it was (surface + `alpha` + `outputs` + `certs` 41/0, `coupling` +
+   bridge 145/0 at rlimit 10). Where the surface now sits: views 293 of 387 lines in `views.rs` (the
+   rest are the log and storage accessors with their structures, `raft_log.rs` 52, `storage.rs` 7, …;
+   step 7), scope 144 of 145 in `scope.rs` (`synchronous` in `storage.rs`), coupling 77 of 114 in
+   `couple.rs` (`raft.rs` 25: `store_hs_core_ok`, `wf_sans_promotable`, `promotable_ok`; `raft_log.rs` 7),
+   bindings 75 of 75 in `bindings.rs`.
 
 3. **Views from a schema** (one to two days). `msg_view` (94 lines of `match` over the protobuf message)
    and the entry / log accessors are generated from a mapping table, as `Raft/ghost_log_fields.rs` is
