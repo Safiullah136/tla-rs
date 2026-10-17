@@ -51,6 +51,7 @@ mod protocol;
 mod query;
 mod record;
 pub(crate) mod view; // [port, K3] how the port's values read as the spec's (port-owned)
+pub(crate) mod surface; // [A16] the audit surface: the coupling's clause predicates and the trusted manifest (port-owned)
 pub(crate) mod transport; // [port, K3] the handler boundary's trusted contract, KG2/KG3 (port-owned)
 pub(crate) mod table_log; // [port, K3] the routing table's segments (port-owned)
 pub(crate) mod reply; // [port, K3] the closest-peers reply (port-owned)

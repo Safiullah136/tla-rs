@@ -330,8 +330,10 @@ K3 adds ghost state and proof only (`coupling.md` §5); these rows record what i
 
 ### 4.4 The port's own files
 
-`src/ports/kad/shims.rs` and `src/ports/kad/shims/*.rs` (twenty modules, §3.2); `scripts/port_seed_kad.py`;
-`scripts/port_diff_kad.sh`.
+`src/ports/kad/shims.rs` and `src/ports/kad/shims/*.rs` (twenty modules, §3.2); `view.rs`, `transport.rs`, `outputs.rs`
+(the views and the bindings, K3); since A16 (2026-10-17) `surface/couple.rs` (the clauses of `inv` over the pool, the
+table and the store, moved out of `behaviour.rs`) and `surface/trusted.txt` (every trusted item, with its reason);
+`scripts/port_seed_kad.py`; `scripts/port_diff_kad.sh`.
 
 ## 5. Compile status (K1 acceptance)
 

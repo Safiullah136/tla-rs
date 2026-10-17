@@ -405,3 +405,35 @@ findings with their replay on the newest upstream (`findings.md`).
   `Validator.Select` suggests?
 - The querier forwards found records to cache candidates without storing them; does that need its own
   action, or is it `SendPut` from a query's found set, as written above?
+
+## 12. The audit surface (A16 applied, 2026-10-17)
+
+raft-rs's A16 (`../raftrs/roadmap.md` §3) applied to the node port, as far as the port's shape allows.
+
+- **The index.** [audit-surface.md](audit-surface.md) (since the first run of `scripts/locality/audit_surface.py`,
+  roots: `Kademlia::compose::theorem_compose`, the behaviour's `inv`, `poll_k3`), checked in the rolling job.
+  The port's own surface: 933 lines, of which views 162 (`view.rs` 28, the rest the query, bucket and
+  record views beside their structures), coupling 110, bindings 170 (`transport.rs` 97, `outputs.rs` 70),
+  trusted 491 (the contracts of the trusted items the closure reaches), structural 24 apart.
+- **The directory.** `src/ports/kad/surface/`: `couple.rs` holds the 22 clause predicates of `inv` over the
+  pool, the routing table and the store (`query_inv`, `queries_view`, `puts_ok`, `waits_ok`, `announce_ok`,
+  `boot_ok`, `live_ok`, `table_inv`, `table_of`, `own_ok` and their helpers), moved verbatim out of
+  `behaviour.rs` (10,564 → 10,307 lines), which keeps the lemmas and re-exports the names; the port
+  re-verifies as it was (`behaviour` + `couple` 219/0 at rlimit 10) and the index is unchanged in every
+  category. What stays where it was, and why: `inv` and `node_view` (55 of the coupling's 110 lines) read the
+  behaviour's private fields, which diff-1 keeps private; `view.rs`, `transport.rs` and `outputs.rs` were
+  dedicated port-owned files before A16 and are imported from most of the port (`view::` alone from ten
+  files), so they keep their paths and the directory's `mod.rs` names them.
+- **The trusted manifest.** `surface/trusted.txt`: every `external_body`, `assume_specification`, `uninterp`
+  and `admit` of `src/ports/kad`, 213 items on 187 lines (125 external bodies, 47 uninterpreted views and
+  model constants, 12 std specifications, 3 admitted axioms), each with its reason, the KG row named where
+  one applies; `scripts/trusted_manifest_lint.py --port src/ports/kad --manifest src/ports/kad/surface/trusted.txt`
+  in the lint job. The reasons are the items' own doc lines cut to one; a reviewer who wants the full
+  statement follows the file and name.
+- **No gate table, no view table.** The port has no gate predicate: what the theorem covers is said by the
+  KG host assumptions (§5, the admitted axioms and uninterpreted facts of `transport.rs` and `view.rs`,
+  all in the manifest) and by `inv`'s clauses. The node view reads private fields, so a generated
+  `views_gen.rs` could not hold it; the hand-written `node_view` (20 lines) stays the reviewer's text.
+
+Nothing here changes the proof or its result; it changes where a reviewer looks.
+

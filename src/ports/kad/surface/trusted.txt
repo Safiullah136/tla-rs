@@ -1,0 +1,248 @@
+# The trusted surface of the kad node port (A16, 2026-10-17): what the verifier takes on faith in src/ports/kad, one
+# line each, with why. `<file>:<name>[*count]  <kind>  <reason>`, the file relative to src/ports/kad. Checked by
+# scripts/trusted_manifest_lint.py --port src/ports/kad --manifest src/ports/kad/surface/trusted.txt (the lint job):
+# an unlisted trusted item fails, and so does a listed one that is no longer trusted. The list only shrinks. Kinds:
+# external_body (a body the verifier does not see; its contract is the trust), assume_spec (a std function vstd does
+# not specify), uninterp (an uninterpreted spec function: a value view, a model constant, a host fact), admit (a proof
+# taken as an axiom: the KG rows, docs/ghost-log/libp2p/coupling.md §6). The reasons are the items' own doc lines,
+# cut to one; KG<n> names the host assumption. The index: docs/ghost-log/libp2p/audit-surface.md.
+
+
+# behaviour.rs
+behaviour.rs:addrs_vec_k3                            external_body  [port, K3-9, T9-call] `a.iter().cloned().collect::<Vec<_>>()` on a table entry's addresses (the transport's, D9): not specified.
+behaviour.rs:applied_event_k3                        external_body  [port, K3, T13-shell] The applied-candidate arm of `NetworkBehaviour::poll`, verbatim: it reports a candidate the table applied, walking to
+behaviour.rs:bootstrap_on_low_peers                  external_body  A new peer has been inserted in the routing table but we check if the routing table is currently small (less that `K_VALUE` peers are presen
+behaviour.rs:bootstrap_targets_k3                    external_body  [port, K7-1, T13-shell] The body of the closure `query_finished`'s bootstrap arm passes to `unwrap_or_else`: a random key in each bucket far
+behaviour.rs:clone                                   external_body  a derived `Clone` outside the subset; contract: the clone reads as the original
+behaviour.rs:determine_mode_from_external_addresses  external_body  [port, K3-4b] trusted for what it states: the node's own mode and the events announcing it
+behaviour.rs:entry_addrs_k3                          external_body  [port, K3-5, T9-call] `e.view().map(|e| e.node.value.clone().into_vec())` on an entry (`provider_peers`): the addresses of a present or pend
+behaviour.rs:extend_addrs_k3                         external_body  [port, K3-9, T9-call] `v.extend(addrs.iter().cloned())` with a query's address book (the transport's, D9): not specified.
+behaviour.rs:find_closest_local_peers                external_body  Finds the closest peers to a `key` in the context of a request by the `source` peer, such that the `source` peer is never included in the re
+behaviour.rs:kbucket                                 external_body  Returns the k-bucket for the distance to the given key.  Returns `None` if the given key refers to the local key.
+behaviour.rs:kbuckets                                external_body  Returns an iterator over all non-empty buckets in the routing table.
+behaviour.rs:replace_eq_k3                           external_body  [port, K3-4b, T9-call] `for addr in addrs.iter_mut() { if addr == old { *addr = new.clone(); } }` on a query's address book (the transport's
+behaviour.rs:retain_ne_k3                            external_body  [port, K3-4b, T9-call] `addrs.retain(|a| a != address)` on a query's address book (the transport's, D9): not specified.
+behaviour.rs:unread_now                              uninterp       [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof.
+
+# bootstrap.rs
+bootstrap.rs:on_finish                               external_body  [port, K7-1] the waker; trusted for what it states
+bootstrap.rs:on_started                              external_body  [port, K7-1] timers; trusted for what it states
+bootstrap.rs:poll_next_bootstrap                     external_body  [port, K3] futures and wakers; trusted for what it states
+bootstrap.rs:reset_timers                            external_body  [port, K7-1] timers; trusted for what it states
+bootstrap.rs:trigger                                 external_body  Trigger a bootstrap now or after the configured `automatic_throttle` if configured.
+
+# jobs.rs
+jobs.rs:check_ready                                  external_body  Returns `true` if the job is currently not running but ready to be run, `false` otherwise.
+jobs.rs:provided_owned_k3                            external_body  [port, K3-7, T9-call] `store.provided().map(|r| r.into_owned()).collect::<Vec<_>>()`: the node's own provider records (KG5: `provided` yield
+
+# kbucket.rs
+kbucket.rs:bucket                                    external_body  Returns the bucket for the distance to the given key. [port, K3] moved into `verus!` with its contract  Returns `None` if the given key refe
+kbucket.rs:closest_keys                              external_body  Returns an iterator over the keys closest to `target`, ordered by increasing distance.
+kbucket.rs:count_nodes_between                       external_body  Counts the number of nodes between the local node and the node closest to `target`.  The number of nodes between the local node and the targ
+kbucket.rs:iter                                      external_body  Returns an iterator over all buckets. [port, K3] moved into `verus!` with its contract  The buckets are ordered by proximity to the `local_k
+kbucket.rs:range                                     external_body  Returns the minimum inclusive and maximum inclusive distance for this bucket.
+
+# kbucket/bucket.rs
+kbucket/bucket.rs:as_pending                         external_body  Returns a reference to the pending node of the bucket, if there is any with a matching key.
+kbucket/bucket.rs:get_mut                            external_body  Gets a mutable reference to the node identified by the given key.  Returns `None` if the given key does not refer to a node in the bucket.
+kbucket/bucket.rs:position                           external_body  Gets the position of an node in the bucket.
+
+# kbucket/key.rs
+kbucket/key.rs:app_key_bytes                         uninterp       [port, K3, KG23] The bytes an application's key stands for: the bytes it is hashed from and converted to.
+kbucket/key.rs:asref_kb                              uninterp       [port, K3] The key bytes a value lends (its `AsRef<KeyBytes>`); pinned for keys and key bytes.
+kbucket/key.rs:borrow_bytes                          uninterp       [port, K3] The bytes a preimage hashes (its `Borrow<[u8]>`); pinned for the preimages the port uses.
+kbucket/key.rs:cmp                                   external_body  a derived trait impl (`cmp`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+kbucket/key.rs:dist_bit                              uninterp       [port, K3] Bit `i` of a distance (the `U256`'s `bit(i)`).
+kbucket/key.rs:dist_val                              uninterp       [port, K2] The distance as an integer (the `U256`'s value).
+kbucket/key.rs:distance*3                            external_body  Computes the distance of the keys according to the XOR metric.
+kbucket/key.rs:distance_bit                          external_body  [port, K3, T9-call] `d.0.bit(i)`: the field of the opaque `Distance` is read through this forwarder.
+kbucket/key.rs:eq                                    external_body  a derived trait impl (`eq`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+kbucket/key.rs:from                                  external_body  [port, K2] hashes the peer id (SHA-256, a shim)
+kbucket/key.rs:from_spec                             uninterp       the inverse of the byte view, used in specifications only (an uninterpreted witness)
+kbucket/key.rs:honest_key                            uninterp       [port, K3] A key whose bytes are its peer's hash (every key the behaviour builds from a peer is `Key::from(peer)`).
+kbucket/key.rs:ilog2                                 external_body  Returns the integer part of the base 2 logarithm of the [`Distance`].  Returns `None` if the distance is zero.
+kbucket/key.rs:into_kb                               uninterp       [port, K3] The hashed bytes a target converts into (`Into<KeyBytes>`).
+kbucket/key.rs:into_kbucket_key_k3                   external_body  [port, K3, T9-call, KG23] `key.clone().into()` into a `Key<K>`: trusted to hash the key's bytes (the application's key type converts to its
+kbucket/key.rs:into_vec_k3                           external_body  [port, K3, T9-call, KG23] `key.into()` into a `Vec<u8>`: the key's bytes.
+kbucket/key.rs:kb_dist                               uninterp       [port, K3] The XOR distance of two keys, as an integer.
+kbucket/key.rs:kb_of                                 external_body  the key's hashed bytes (sha256, outside the subset): the uninterpreted view `kb_of` and the function that returns it (KG1)
+kbucket/key.rs:kb_of                                 uninterp       the key's hashed bytes (sha256, outside the subset): the uninterpreted view `kb_of` and the function that returns it (KG1)
+kbucket/key.rs:kb_ref                                external_body  [port, K3, T9-call] A generic `x.as_ref()` with `x: U: AsRef<KeyBytes>`, through a forwarder that states which bytes it lends (vstd has no s
+kbucket/key.rs:new                                   external_body  Constructs a new `Key` by running the given value through a random oracle.  The preimage of type `T` is preserved. See [`Key::preimage`] and
+kbucket/key.rs:partial_cmp                           external_body  a derived trait impl (`partial_cmp`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+kbucket/key.rs:rank_of_kb                            uninterp       [port, K3] The peer a key's bytes belong to, as the spec's rank (trusted injective, KG1; pinned to `peer_rank` for peer keys in `view.rs`).
+
+# protocol.rs
+protocol.rs:invalid_data_msg                         external_body  an `io::Error` message built with `format!`, outside the subset; nothing relied on
+
+# query.rs
+query.rs:add_fixed                                   external_body  Gets a reference to the `QueryConfig` used by the pool. Adds a query to the pool that contacts a fixed set of peers.
+query.rs:add_iter_closest                            external_body  Adds a query to the pool that iterates towards the closest peers to the target.
+query.rs:continue_fixed                              external_body  [port, K3] the generic collection; trusted for the glue (the body is verified)
+query.rs:continue_iter_closest                       external_body  Adds a query to the pool that iterates towards the closest peers to the target.
+query.rs:into_peerids_iter                           external_body  Consumes the peers iterator, producing a final `Iterator` over the discovered `PeerId`s.
+query.rs:k_value                                     external_body  [port, K3, T9-call] `K_VALUE`, a constant outside `verus!`.
+query.rs:merge                                       external_body  Merges these stats with the given stats of another query, e.g. to accumulate statistics from a multi-phase query.  Counters are merged cumul
+query.rs:peerinfos_k3                                external_body  [port, K3, T9-call] `peers.into_peerinfos_iter()` (whose `mut self` the verifier does not take): the lookup's result, each peer with its add
+
+# query/peers/closest.rs
+query/peers/closest.rs:default                       external_body  [port, K3] reads `ALPHA_VALUE`/`K_VALUE` (constants outside `verus!`); 10 s is bounded
+query/peers/closest.rs:into_result                   external_body  Consumes the iterator, returning the closest peers.
+
+# query/peers/closest/disjoint.rs
+query/peers/closest/disjoint.rs:keys_clone_k3        external_body  [port, K7-2, T9-call] `peers.clone()` for a vector of keys (`Copy`): the same keys.
+query/peers/closest/disjoint.rs:n                    external_body  [port, K7-2, T3] `iter_order`'s value: `(0..n).map(IteratorIndex as fn(usize) -> IteratorIndex).cycle()`. Trusted for what it states: a posi
+query/peers/closest/disjoint.rs:n                    uninterp       [port, K7-2, T3] `iter_order`'s value: `(0..n).map(IteratorIndex as fn(usize) -> IteratorIndex).cycle()`. Trusted for what it states: a posi
+query/peers/closest/disjoint.rs:new                  external_body  the disjoint-paths iterator's constructor (its `Vec` of paths built by `collect`, outside the subset); contract: the paths' views
+query/peers/closest/disjoint.rs:next_k3              external_body  `iter_order.next().expect("Cycle never ends.")` (a cycle over a non-empty range never ends).
+query/peers/closest/disjoint.rs:pos                  uninterp       the position of a peer in a path, used in specifications only
+
+# record.rs
+record.rs:clone*3                                    external_body  a derived trait impl (`clone`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+record.rs:from_spec                                  uninterp       the inverse of the byte view, used in specifications only (an uninterpreted witness)
+record.rs:into_key                                   uninterp       [port, K3] The key a value converts into (`Into<Key>`).
+record.rs:key_eq                                     external_body  [fix, KAD-04, T9-call] `a == b` for keys: the derived `Eq` compares the bytes (as `axiom_key_key_model` trusts).
+record.rs:new                                        external_body  Creates a new provider record for insertion into a `RecordStore`.
+record.rs:to_vec                                     external_body  Copies the bytes of the key into a new vector.
+
+# record/store/memory.rs
+record/store/memory.rs:pset                          uninterp       [port, K3-2b] Trusted (std's `HashSet` under `ProviderRecord`'s `Eq` and `Hash`, which compare the class only): the records a set holds, by
+record/store/memory.rs:pset_insert_k3                external_body  [port, K3-2b, T9-call] `s.insert(p)`: `p` enters the set unless one of its class is there (std keeps that one).
+record/store/memory.rs:pset_new_k3                   external_body  [port, K3-2b, T9-call] `HashSet::default()`: an empty set.
+record/store/memory.rs:pset_remove_k3                external_body  [port, K3-2b, T9-call] `s.remove(p)`: the record of `p`'s class leaves the set.
+
+# reply.rs
+reply.rs:bucket_order                                uninterp       A bucket's entries in the order the walk reads them: sorted by distance to `key` (the `sort_by` of `ClosestIter`).
+reply.rs:sched_dist                                  uninterp       [port, K3] The distance of the target's key from the node's (the `Distance` the walk's schedule follows).
+
+# shims/bytes.rs
+shims/bytes.rs:copy_from_slice                       external_body  `bytes::Bytes`, which vstd does not specify; contract: the bytes view
+shims/bytes.rs:from_spec                             uninterp       the inverse of the byte view, used in specifications only (an uninterpreted witness)
+
+# shims/fnv.rs
+shims/fnv.rs:axiom_fnv_builds_valid_hashers          external_body  [K2] Opaque to the verifier.
+
+# shims/futures_timer.rs
+shims/futures_timer.rs:delay_fired                   external_body  the timer fired: the clock crossed its deadline (KG3); the uninterpreted fact and the poll that reports it
+shims/futures_timer.rs:delay_fired                   uninterp       the timer fired: the clock crossed its deadline (KG3); the uninterpreted fact and the poll that reports it
+shims/futures_timer.rs:new                           external_body  a timer set for a duration (`futures_timer::Delay::new`)
+
+# shims/libp2p_core.rs
+shims/libp2p_core.rs:addr_bytes                      external_body  A multiaddress, held as its byte encoding (parsing into components is the crate's, KG7). [K2] Opaque to the verifier.
+shims/libp2p_core.rs:addr_bytes                      uninterp       A multiaddress, held as its byte encoding (parsing into components is the crate's, KG7). [K2] Opaque to the verifier.
+shims/libp2p_core.rs:clone                           external_body  a derived trait impl (`clone`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+shims/libp2p_core.rs:eq                              external_body  a derived trait impl (`eq`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+shims/libp2p_core.rs:with_p2p                        external_body  Appends `/p2p/<peer>` unless the address already ends with it. (The crate also refuses an address that ends with a different peer's `/p2p`;
+shims/libp2p_core.rs:wrap                            external_body  A multihash with at most `S` digest bytes: code, size, digest (`multihash::Multihash<S>`). [K2] Opaque to the verifier.
+
+# shims/libp2p_identity.rs
+shims/libp2p_identity.rs:eq                          external_body  a derived trait impl (`eq`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+shims/libp2p_identity.rs:from_bytes                  external_body  the `PeerId` codec (the identity hash), outside the subset; contract: the bytes view (KG1)
+shims/libp2p_identity.rs:peer_bytes                  external_body  [K2] Opaque to the verifier; two peer ids are equal exactly when their byte encodings are.
+shims/libp2p_identity.rs:peer_bytes                  uninterp       [K2] Opaque to the verifier; two peer ids are equal exactly when their byte encodings are.
+shims/libp2p_identity.rs:to_bytes                    external_body  the `PeerId` codec (the identity hash), outside the subset; contract: the bytes view (KG1)
+
+# shims/libp2p_swarm.rs
+shims/libp2p_swarm.rs:build                          external_body  [K3]
+shims/libp2p_swarm.rs:clone*2                        external_body  [K2] Opaque to the verifier.
+shims/libp2p_swarm.rs:default*6                      external_body  [K2] Opaque to the verifier.
+shims/libp2p_swarm.rs:external_addrs_k3*3            external_body  [K3-4b] Opaque to the verifier (`Clone`, `Copy`, `Debug` are written out below the block).
+shims/libp2p_swarm.rs:listen_external_addrs_k3       external_body  [K3-5, T9-call] `listen.iter().chain(external.iter()).cloned().collect::<Vec<_>>()`: the node's listen addresses, then its external ones, as
+shims/libp2p_swarm.rs:new*2                          external_body  [K3-4b] Opaque to the verifier.
+shims/libp2p_swarm.rs:on_swarm_event*2               external_body  [K3-4b] the address set's own update
+shims/libp2p_swarm.rs:peer_id*3                      external_body  [K2] Opaque to the verifier.
+
+# shims/sha2.rs
+shims/sha2.rs:as_slice                               external_body  A 32-byte digest (`hybrid_array::Array<u8, U32>`); only `u8` / `U32` occur. [K2] Opaque to the verifier.
+
+# shims/smallvec.rs
+shims/smallvec.rs:inline_size                        external_body  The inline capacity `N` the crate would keep on the stack (signature-level).
+shims/smallvec.rs:push                               external_body  `SmallVec`, which vstd does not specify; contract as `Vec`'s
+shims/smallvec.rs:remove                             external_body  `SmallVec`, which vstd does not specify; contract as `Vec`'s
+shims/smallvec.rs:set                                external_body  Writes slot `index` (the target of T3 rewrites of `*slot = value` found through `iter_mut`).
+shims/smallvec.rs:shrink_to_fit                      external_body  `SmallVec`, which vstd does not specify; contract as `Vec`'s
+
+# shims/std_specs.rs
+shims/std_specs.rs:abort*3                           external_body  the panic escape hatch for code inside `verus!` (diverges, never returns)
+shims/std_specs.rs:addrs_collect_k3                  external_body  [K3-5] `peer.multiaddrs.iter().cloned().collect()` into a query's address list; the call sites use this forward (T9-call). Not specified: th
+shims/std_specs.rs:addrs_insert_k3                   external_body  [K3-5] `m.insert(k, v);` on a query's address map (the old value dropped); the call sites use this forward (T9-call). Not specified, as `add
+shims/std_specs.rs:as_secs                           assume_spec    `Duration::as_secs`: the whole seconds.
+shims/std_specs.rs:btree_get_mut                     external_body  `m.get_mut(k)` on a `BTreeMap`, which the pinned vstd does not specify (the rolling one does, so an `assume_specification` here would clash
+shims/std_specs.rs:btree_insert_k3                   external_body  [K3-5] `m.insert(k, v)`, `m.len()`, `m.pop_last()` on a `BTreeMap` (a GET query's caching candidates); the call sites use these forwards (T9
+shims/std_specs.rs:btree_iter_mut                    external_body  [perf, P-K2] `m.iter_mut()` (T9-call): see `BTreeIterMutK`.
+shims/std_specs.rs:btree_len_k3                      external_body  `BTreeMap` operations vstd does not specify (K3); contract: the map view
+shims/std_specs.rs:btree_pop_last_k3                 external_body  `BTreeMap` operations vstd does not specify (K3); contract: the map view
+shims/std_specs.rs:checked_shr                       assume_spec    `u64::checked_shr`: `None` exactly when the shift is 64 or more; a right shift never grows the value.
+shims/std_specs.rs:collect_vec                       external_body  [K3] `it.collect::<Vec<_>>()`: the items the iterator yields, in order (vstd's `collect` specification is a default the opaque `impl Iterato
+shims/std_specs.rs:cow_peer_owned                    external_body  [K3] `c.into_owned()` for a `Cow<PeerId>`: the peer it stands for; the call sites use this forward (T9-call; the generic `Cow` specification
+shims/std_specs.rs:cow_record_owned                  external_body  [K3] `c.into_owned()` for a `Cow<Record>`: the record it stands for (the borrowed one cloned, `Record`'s clone copying); the call sites use
+shims/std_specs.rs:cow_record_ref                    external_body  [K3] `&*c` for a `Cow<Record>` (auto-deref at a method call): the record it stands for; the call sites use this forward (T9-call).
+shims/std_specs.rs:debug_assert_k3                   external_body  [K3-5] `debug_assert!(c)`: a check of debug builds; the call sites use this forward (T9-call: the macro's panic path is not in the verified
+shims/std_specs.rs:deref                             assume_spec    `Cow` reads through to the borrowed or owned value.
+shims/std_specs.rs:exact_len*2                       external_body  an iterator's exact length (`ExactSizeIterator::len`, no vstd spec)
+shims/std_specs.rs:exact_len                         uninterp       an iterator's exact length (`ExactSizeIterator::len`, no vstd spec)
+shims/std_specs.rs:exact_size_len                    external_body  `i.len()` for an `ExactSizeIterator` (the rolling vstd declares the trait and the pinned one does not, so a trait specification here would c
+shims/std_specs.rs:fin*2                             uninterp       the final / original value behind a `&mut` in a shim's specification (vstd's `old`/`final` for a type it does not cover)
+shims/std_specs.rs:finish*2                          external_body  The end of the walk (the iterator is dropped): the values not lent keep their values.
+shims/std_specs.rs:from_secs                         assume_spec    `Duration::from_secs`: a duration of exactly `secs` whole seconds. (With `axiom_max_dur_secs`, at most `u32::MAX` seconds can be added to a
+shims/std_specs.rs:hash_iter_mut                     external_body  [perf, P-K2] `m.iter_mut()` (T9-call): see `HashIterMutK`.
+shims/std_specs.rs:hash_keys                         external_body  [K3] The keys of a `HashMap`, collected in the map's iteration order (the order `iter_mut` visits them; a loop over these keys with `get_mut
+shims/std_specs.rs:into_iter_len_k3                  external_body  [K7-1] `it.len()` for the bootstrap's targets (`ExactSizeIterator::len` of a `vec::IntoIter`); the count only goes into the progress event (
+shims/std_specs.rs:into_owned                        assume_spec    `Cow::into_owned` yields the owned value (signature-level: the copy is not related to the borrowed value here; no K2 obligation reads it).
+shims/std_specs.rs:is_zero                           assume_spec    [fix, KAD-11] `Duration::is_zero`: a duration of no ticks (std's contract, in the clock's units, KG3).
+shims/std_specs.rs:next*2                            external_body  `it.next()`: the next entry in key order.
+shims/std_specs.rs:next_target_k3                    external_body  [K7-1, KG36] `it.next()` for the bootstrap's targets (T9-call). Trusted: the targets the bootstrap walks are peers' keys (`kbucket::Key::fro
+shims/std_specs.rs:node_ids_k3                       external_body  [K3-5] `provider_peers.iter().map(|p| p.node_id).collect()` into a `HashSet`; the call sites use this forward (T9-call). [K3-10] Specified:
+shims/std_specs.rs:nonzero_min                       external_body  [K3] `NonZeroUsize::min(a, b)`: the smaller of the two (vstd specifies no `Ord` for `NonZero`); the call sites use this forward (T9-call).
+shims/std_specs.rs:or                                assume_spec    `Option::or`: the option itself if it is `Some`, otherwise the alternative.
+shims/std_specs.rs:or_else                           assume_spec    `Option::or_else`: the option itself if it is `Some`, otherwise what `f` returns.
+shims/std_specs.rs:or_insert_with                    assume_spec    `Entry::or_insert_with`: the entry's value, inserted from `default()` when vacant.
+shims/std_specs.rs:orig*2                            uninterp       the final / original value behind a `&mut` in a shim's specification (vstd's `old`/`final` for a type it does not cover)
+shims/std_specs.rs:refs_chain_k3                     external_body  [K3-5] `a.iter().chain(b.iter())` collected; the call sites use this forward (T9-call).
+shims/std_specs.rs:refs_k3                           external_body  [K3-5] `v.iter()` collected: the references a loop over `v` visits, in order (`discovered`'s argument); the call sites use this forward (T9-
+shims/std_specs.rs:remaining*2                       external_body  [perf, P-K2] Trusted (std's `BTreeMap::iter_mut`): the entries in increasing key order, each value lent mutably once. `remaining` are the ke
+shims/std_specs.rs:remaining*2                       uninterp       [perf, P-K2] Trusted (std's `BTreeMap::iter_mut`): the entries in increasing key order, each value lent mutably once. `remaining` are the ke
+shims/std_specs.rs:shrink_to_fit                     assume_spec    `Vec::shrink_to_fit` releases spare capacity; the contents are unchanged.
+shims/std_specs.rs:subsec_nanos                      assume_spec    [fix, KAD-05] `Duration::subsec_nanos`: the fractional part in nanoseconds, below one second (std's contract).
+shims/std_specs.rs:to_owned                          assume_spec    `x.to_owned()` on a `Clone` type: std's blanket `impl<T: Clone> ToOwned for T` is `x.clone()`. [K3]
+shims/std_specs.rs:vec_deque_is_empty                external_body  [K3] `q.is_empty()` on a `VecDeque` (vstd does not specify it; a global `assume_specification` is avoided, see `cow_rec`); the call sites us
+shims/std_specs.rs:waker_k3                          external_body  [K3] `cx.waker().clone()`: the task's waker; the call sites use this forward (T9-call).
+
+# shims/uint.rs
+shims/uint.rs:default                                external_body  [K2] Opaque to the verifier (a field of `kbucket::Distance`).
+
+# shims/web_time.rs
+shims/web_time.rs:add                                external_body  `Instant` as a tick count (KG3): the clock's reading, its arithmetic and comparison by ticks
+shims/web_time.rs:cmp                                external_body  a derived trait impl (`cmp`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+shims/web_time.rs:dur_secs                           uninterp       A duration's whole seconds (what `as_secs` returns).
+shims/web_time.rs:dur_ticks                          uninterp       The length of a duration, in the same units as `ticks`.
+shims/web_time.rs:eq                                 external_body  a derived trait impl (`eq`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+shims/web_time.rs:instant_add                        uninterp       `i + d`, when representable.
+shims/web_time.rs:instant_add_ok                     uninterp       `i + d` is representable (std panics otherwise: "overflow when adding duration to instant").
+shims/web_time.rs:instant_sub                        uninterp       `later - earlier` as a duration. std saturates at zero (since Rust 1.60), as does `web_time`, so the subtraction has no precondition.
+shims/web_time.rs:max_dur_secs                       uninterp       The largest number of whole seconds that can be added to a clock reading: trusted (KG3) to be at least `u32::MAX` (about 136 years), which h
+shims/web_time.rs:now                                external_body  `Instant` as a tick count (KG3): the clock's reading, its arithmetic and comparison by ticks
+shims/web_time.rs:partial_cmp                        external_body  a derived trait impl (`partial_cmp`) outside the subset; contract: by the value view (bytes, ticks) (T3)
+shims/web_time.rs:sub                                external_body  `Instant` as a tick count (KG3): the clock's reading, its arithmetic and comparison by ticks
+shims/web_time.rs:ticks*2                            external_body  `Instant` as a tick count (KG3): the clock's reading, its arithmetic and comparison by ticks
+shims/web_time.rs:ticks                              uninterp       `Instant` as a tick count (KG3): the clock's reading, its arithmetic and comparison by ticks
+
+# transport.rs
+transport.rs:axiom_handled_after                     admit          Trusted (KG3, a monotonic clock): a reading the behaviour takes while handling an event is not earlier than the handler's reading when it de
+transport.rs:axiom_inbound_add_provider              admit          Trusted (KG2): a `HandlerEvent::AddProvider { key, provider }` from `source` is an ADD_PROVIDER packet from `source` to this node naming `pr
+transport.rs:axiom_inbound_put                       admit          Trusted (KG2): a `HandlerEvent::PutRecord { record, .. }` from `source` is a PUT_VALUE packet from `source` to this node, on a stream `sourc
+transport.rs:decoded_at                              uninterp       The clock reading at which the handler decoded the packet (the relative TTL became a deadline then).
+transport.rs:encoded_at                              uninterp       [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the c
+transport.rs:reply_encoded_at                        uninterp       [K3-5, KG20] The clock reading at which the handler encodes the reply the behaviour queued for the request `pkt` (`record_to_proto` reads th
+transport.rs:stream_rpc                              uninterp       [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliv
+
+# view.rs
+view.rs:addr_of                                      uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
+view.rs:anon_rank                                    uninterp       The publisher a record without one is read as (the spec's records always name a publisher).
+view.rs:key_of                                       uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
+view.rs:key_of_kb                                    uninterp       [port, K3] The spec's key a target's hashed bytes stand for (the walk's target).
+view.rs:model_n                                      uninterp       The model instance's constants that a node does not know (K4 fixes them): the number of peers, the servers, and the clock ticks per second (
+view.rs:model_servers                                uninterp       the model's server set: the spec's constant, not a value of the code
+view.rs:rank_of                                      uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)
+view.rs:ticks_per_sec                                uninterp       the clock's granularity in ticks per second (KG3), positive
+view.rs:value_of                                     uninterp       a byte string as the spec's opaque object; trusted injective (KG1: distinct bytes are distinct protocol objects)

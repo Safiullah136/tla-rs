@@ -54,6 +54,7 @@ use vstd::std_specs::iter::IteratorSpec; // [port, K3] the closest-peers iterato
 use crate::ports::kad::shims::web_time::bounded_dur; // [port, K2]
 use crate::protocol::Kademlia::{types as spec, node as snode, ghost_log as gl}; // [port, K3]
 use crate::ports::kad::view::{peer_rank, record_view, provider_view, model_config}; // [port, K3]
+pub(crate) use crate::ports::kad::surface::couple::*; // [A16] the clauses of `inv` that are predicates over the pool, the table and the store
 
 pub use crate::ports::kad::query::QueryStats;
 use crate::ports::kad::{
@@ -332,14 +333,6 @@ impl<TStore: RecordStore> Behaviour<TStore> {
     }
 }
 
-/// [port, K3] The node's own provider records never expire (`start_providing` stores them without a deadline and
-/// `provider_received` refuses a record naming the node), so expiring a provider record never touches `provided`.
-/// Opaque.
-#[verifier::opaque]
-pub(crate) open spec fn own_ok(pv: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId) -> bool {
-    forall|k: spec::Key| #[trigger] pv.contains_key((k, id)) ==> pv[(k, id)].expires is None
-}
-
 pub(crate) proof fn lemma_own_insert(pv: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId, k: spec::Key,
     p: spec::PeerId, r: ProviderRecord)
     requires own_ok(pv, id), p != id || r.expires is None,
@@ -359,100 +352,6 @@ pub(crate) proof fn lemma_own_remove(pv: Map<(spec::Key, spec::PeerId), Provider
     assert forall|k2: spec::Key| #[trigger] pv.remove(kp).contains_key((k2, id)) implies pv.remove(kp)[(k2, id)].expires is None by {
         assert(pv.contains_key((k2, id)));
     }
-}
-
-/// [port, K3] The acknowledgements of a query: the peers a PUT's second phase has stored the record at.
-pub(crate) open spec fn acks_of(info: QueryInfo) -> Set<spec::PeerId> {
-    match info {
-        QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { success, .. }, .. } =>
-            success@.map_values(|p: PeerId| peer_rank(p)).to_set(),
-        _ => Set::empty(),
-    }
-}
-
-/// [port, K3] A query of the pool as the spec's (coupling.md §9 D2): its candidates while it looks up, its
-/// acknowledgements; the rest is ghost.
-pub(crate) open spec fn query_view(pq: Query, mq: spec::Query) -> spec::Query {
-    spec::Query { cands: if pq.looks_up() { pq.cands() } else { mq.cands }, acks: acks_of(pq.spec_info()),
-        // [port, K7-2] a disjoint lookup's paths: each path's candidates and end, how each candidate was learned (ghost)
-        paths: if pq.is_disjoint() { Seq::new(pq.npaths(), |i: int| spec::Path { cands: pq.path_cands(i),
-            referrer: mq.paths[i].referrer, done: pq.path_done(i) }) } else { mq.paths },
-        owner: if pq.is_disjoint() { pq.owner() } else { mq.owner },
-        ..mq }
-}
-
-/// [port, K3] A pool query and its ghost record agree (coupling.md §10): [K7-1] a bootstrap phase is a node lookup; a
-/// closest-peers lookup is for its target's key; a publication's quorum and record are its info's (E3); the query
-/// is active, unless it is a provider publication's second phase, whose spec query has ended (D3).
-pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
-    // [port, K7-2] a disjoint lookup has the spec's paths, one per path of the code; a path that has finished is ready
-    // (in the gate's scope only `next` finishes a lookup's path: `finish` and `try_finish` are not called on a lookup)
-    // (a publication's second phase keeps its lookup's record, paths included: the spec publishes to their results)
-    &&& pq.looks_up() ==> pq.is_disjoint() == (mq.paths.len() > 0)
-    &&& (pq.looks_up() || pq.spec_info() is PutRecord) ==> pq.spec_phase() == mq.step // [fix, KAD-02, KAD-01] a lookup's,
-                                                                                      // a record publication's phase is its step
-    &&& pq.is_disjoint() ==> mq.paths.len() == pq.npaths()
-    &&& paths_ready(pq)
-    // [port, K7-1] a bootstrap phase is a node lookup of its iterator's target, for the replication parameter's number
-    // of peers (coupling.md §15 B3)
-    &&& (pq.spec_info() is Bootstrap ==> pq.looks_up() && mq.kind == (spec::QueryKind::FindNode {
-            key: crate::ports::kad::view::key_of_kb(pq.spec_target()), count: pq.spec_num_results() }))
-    &&& (pq.spec_info() matches QueryInfo::Bootstrap { step, .. } ==> !step.last) // [port, K7-1] `step.next()` asserts it
-    &&& (pq.spec_info() matches QueryInfo::Bootstrap { peer, .. }
-            ==> crate::ports::kad::view::key_of(crate::ports::kad::shims::libp2p_identity::peer_bytes(peer)) == crate::ports::kad::view::key_of_kb(pq.spec_target()))
-    &&& (pq.spec_info() matches QueryInfo::GetClosestPeers { num_results, .. } ==> mq.kind == (spec::QueryKind::FindNode {
-            key: crate::ports::kad::view::key_of_kb(pq.spec_target()), count: num_results.get() as nat })
-            && pq.looks_up() && pq.spec_num_results() == num_results.get() as nat)
-    &&& (pq.spec_info() matches QueryInfo::GetClosestPeers { key, .. }
-            ==> crate::ports::kad::view::key_of(key@) == crate::ports::kad::view::key_of_kb(pq.spec_target()))
-    &&& match pq.spec_info() {
-            QueryInfo::PutRecord { record, quorum, .. } => mq.required == quorum.get() as nat
-                && (mq.kind matches spec::QueryKind::Put { record: r, .. }
-                    && r == crate::ports::kad::view::record_view(record, (r.origin, r.hops))),
-            _ => !(mq.kind is Put),
-        }
-    &&& mq.active || (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. })
-    // a publication's acknowledging peers are listed once each (the spec's acknowledgements are a set; the response
-    // arm that adds to the list keeps this, K3-5)
-    &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { success, .. }, .. } ==> success@.no_duplicates())
-    // a publication that has met its quorum is finished (the response arm calls `try_finish`, K3-5)
-    &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { success, .. }, quorum, .. }
-            ==> (success@.len() >= quorum.get() ==> pq.spec_finished()))
-    // the code looks up exactly when the spec does (a provider publication's second phase is no spec query, D3); a
-    // lookup's target is the spec query's key; a publication to chosen destinations publishes to those only
-    &&& (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. })
-            || pq.looks_up() == crate::protocol::Kademlia::lookup_defs::is_lookup(mq)
-    &&& pq.looks_up() ==> crate::ports::kad::view::key_of_kb(pq.spec_target()) == crate::protocol::Kademlia::lookup_defs::target_key(mq)
-    // a lookup is in its first step (only a publication's lookup ends a step without finishing, and then publishes; K3-5;
-    // [K7-1] a bootstrap's later phases are later steps)
-    &&& pq.looks_up() && !(pq.spec_info() is Bootstrap) ==> mq.step == 0
-    &&& (mq.kind matches spec::QueryKind::Put { targets: Some(t), .. }
-            ==> forall|p: PeerId| #[trigger] pq.members().contains(p) ==> t.contains(peer_rank(p)))
-    // a publication's first phase is the lookup of an ordinary publication; its second phase publishes
-    &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::GetClosestPeers, .. }
-            ==> pq.looks_up() && (mq.kind matches spec::QueryKind::Put { targets: None, .. }))
-    &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. } ==> !pq.looks_up())
-    // a publication's second phase is in its publication step: the second step of an ordinary publication, the first of a
-    // publication to chosen destinations (K3-5b)
-    &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. }
-            ==> (mq.kind matches spec::QueryKind::Put { targets, .. } && mq.step == (if targets is None { 1nat } else { 0nat })))
-    &&& (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. } ==> !pq.looks_up())
-    // the keys of the infos are the spec queries'
-    &&& (pq.spec_info() matches QueryInfo::GetRecord { key, .. } ==> mq.kind == (spec::QueryKind::Get { key: crate::ports::kad::view::key_view(key) }))
-    // a lookup's progress step is not the last (the response arms take the next one, K3-5)
-    &&& (pq.spec_info() matches QueryInfo::GetRecord { step, .. } ==> !step.last)
-    &&& (pq.spec_info() matches QueryInfo::GetProviders { step, .. } ==> !step.last)
-    &&& (pq.spec_info() matches QueryInfo::GetProviders { key, .. }
-            ==> mq.kind == (spec::QueryKind::GetProviders { key: crate::ports::kad::view::key_view(key) }))
-    &&& (pq.spec_info() matches QueryInfo::AddProvider { key, .. }
-            ==> (mq.kind matches spec::QueryKind::FindNode { key: k, .. } && k == crate::ports::kad::view::key_view(key)))
-}
-
-/// [port, K7-2] Every finished path of a disjoint lookup is ready.
-pub(crate) open spec fn paths_ready(pq: Query) -> bool {
-    pq.is_disjoint() ==> forall|i: int| 0 <= i < pq.npaths() && #[trigger] pq.path_done(i)
-        ==> crate::protocol::Kademlia::lookup_defs::ready(pq.path_cands(i), pq.spec_num_results(),
-            crate::ports::kad::view::key_of_kb(pq.spec_target()))
 }
 
 /// [port, K7-2] `next` keeps the finished paths ready: a path it finishes is ready, a finished path stays as it was.
@@ -504,53 +403,6 @@ pub(crate) proof fn lemma_view_frame(q0: Query, q1: Query, mq: spec::Query)
     ensures query_view(q1, mq) == query_view(q0, mq),
 {
     assert(query_view(q1, mq).paths =~= query_view(q0, mq).paths);
-}
-
-/// [port, K3-5] A publication's second phase in the pool puts to each target once (`FixedPeersIter` emits each peer once,
-/// and a PUT_VALUE request leaves only for the target just emitted): its PUT_VALUE requests went to emitted targets,
-/// distinct ones; a pending one goes to a target that has not acknowledged; the acknowledging targets were emitted.
-/// (A query's PUT_VALUE requests are all of its second phase: its first phase looks up.) Opaque.
-#[verifier::opaque]
-#[verifier::prophetic]
-pub(crate) open spec fn puts_ok(pool: QueryPool, pending: Map<nat, spec::Request>, issued: Map<nat, spec::Request>) -> bool {
-    forall|q: QueryId| #[trigger] pool.pool().contains_key(q)
-        && (pool.pool()[q].spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. })
-        ==> put_targets_ok(pool.pool()[q], q.idx(), pending, issued)
-}
-
-/// [port, K3-5] `puts_ok` for one publication `pq`, the spec's query `m`.
-#[verifier::prophetic]
-pub(crate) open spec fn put_targets_ok(pq: Query, m: nat, pending: Map<nat, spec::Request>, issued: Map<nat, spec::Request>) -> bool {
-    let em = pq.emitted().map(|p: PeerId| peer_rank(p));
-    &&& acks_of(pq.spec_info()).subset_of(em)
-    &&& forall|seq: nat| #[trigger] issued.contains_key(seq) && issued[seq].query == m && issued[seq].kind is Put
-            ==> em.contains(issued[seq].peer)
-    &&& forall|s1: nat, s2: nat| #[trigger] issued.contains_key(s1) && #[trigger] issued.contains_key(s2) && s1 != s2
-            && issued[s1].query == m && issued[s1].kind is Put && issued[s2].query == m && issued[s2].kind is Put
-            ==> issued[s1].peer != issued[s2].peer
-    &&& forall|seq: nat| #[trigger] pending.contains_key(seq) && pending[seq].query == m && pending[seq].kind is Put
-            ==> !acks_of(pq.spec_info()).contains(pending[seq].peer)
-}
-
-/// [port, K3-4b] A lookup in the pool that has not finished has, for each candidate it waits for (waiting or timed out),
-/// a pending lookup request to that candidate (coupling.md §12 C3). Opaque.
-#[verifier::opaque]
-#[verifier::prophetic]
-pub(crate) open spec fn waits_ok(pool: QueryPool, pending: Map<nat, spec::Request>) -> bool {
-    forall|q: QueryId| #[trigger] pool.pool().contains_key(q) ==> waits_q(pool.pool()[q], q.idx(), pending)
-}
-
-/// [port, K3-4b] `waits_ok` for one query `pq`, the spec's query `m`.
-#[verifier::prophetic]
-pub(crate) open spec fn waits_q(pq: Query, m: nat, pending: Map<nat, spec::Request>) -> bool {
-    pq.looks_up() && !pq.spec_finished() ==> forall|p: spec::PeerId| #[trigger] pq.cands().contains_key(p)
-        && crate::protocol::Kademlia::lookup::awaiting(pq.cands()[p]) ==> has_req(pending, m, p)
-}
-
-/// [port, K3-4b] A pending lookup request of query `m` to `p`.
-pub(crate) open spec fn has_req(pending: Map<nat, spec::Request>, m: nat, p: spec::PeerId) -> bool {
-    exists|seq: nat| #[trigger] pending.contains_key(seq) && pending[seq].query == m && pending[seq].peer == p
-        && crate::protocol::Kademlia::lookup_defs::lookup_kind(pending[seq].kind)
 }
 
 /// [port, K3-4b] Query `q1` was `q0`: if it is a lookup that has not finished, `q0` was one, and `q1` waits for no
@@ -687,23 +539,6 @@ pub(crate) proof fn lemma_puts_sub(pool: QueryPool, pend0: Map<nat, spec::Reques
     lemma_puts_frame(pool, pool, pend0, pend1, iss);
 }
 
-/// [port, K3] Every provider announcement in the pool names the node itself (`query_finished` takes the local peer
-/// as the provider). Opaque.
-#[verifier::opaque]
-pub(crate) open spec fn announce_ok(pool: QueryPool, me: PeerId) -> bool {
-    forall|q: QueryId| #[trigger] pool.pool().contains_key(q) ==> announced(pool.pool()[q].spec_info(), me)
-}
-
-/// [port, K3] What `announce_ok` asks of one query: a provider announcement names the node; [port, K7-1] a bootstrap's
-/// first phase looks up the node's own identity (`query_finished`'s `debug_assert_eq!`).
-pub(crate) open spec fn announced(info: QueryInfo, me: PeerId) -> bool {
-    match info {
-        QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } => provider_id == me,
-        QueryInfo::Bootstrap { peer, remaining: None, .. } => peer == me,
-        _ => true,
-    }
-}
-
 /// [port, K3] `announce_ok` carried over to a pool whose queries keep their infos, or are new and announce nothing
 /// else than the node.
 pub(crate) proof fn lemma_announce_frame(p0: QueryPool, p1: QueryPool, me: PeerId)
@@ -719,43 +554,6 @@ pub(crate) proof fn lemma_announce_frame(p0: QueryPool, p1: QueryPool, me: PeerI
             assert(p0.pool().contains_key(q));
         }
     }
-}
-
-/// [port, K3] The spec's queries: the pool's, and the ghost record of those the pool has removed.
-pub(crate) open spec fn queries_view(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>) -> Map<spec::QueryId, spec::Query> {
-    Map::new(meta.dom(), |m: spec::QueryId| match pool.at(m) { Some(pq) => query_view(pq, meta[m]), None => meta[m] })
-}
-
-/// [port, K3] The queries (K3-6): the pool is well formed; every query the spec
-/// knows is older than the next identifier; every pool query has a ghost record it agrees with (`pq_ok`). An active
-/// query the pool no longer holds is one whose end the behaviour is about to log (K3-6d: the pool removed it, its
-/// view frozen in the ghost record). Opaque.
-#[verifier::opaque]
-#[verifier::prophetic]
-pub(crate) open spec fn query_inv(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config) -> bool {
-    &&& pool.wf()
-    &&& c.replication == pool.spec_config().replication_factor.get() as nat
-    &&& forall|m: spec::QueryId| #[trigger] meta.contains_key(m) ==> m < pool.spec_next_id()
-    &&& forall|m: spec::QueryId| #[trigger] pool.at(m) is Some ==> meta.contains_key(m) && pq_ok(pool.at(m).unwrap(), meta[m])
-            // a lookup in the pool has not finished (the pool returns it when it does; K3-5: every lookup, not only a
-            // closest-peers query)
-            && (pool.at(m).unwrap().looks_up() ==> !pool.at(m).unwrap().spec_finished())
-            // an ordinary publication publishes to peers among the closest its lookup found (D4)
-            && publishes_among_closest(pool.at(m).unwrap(), meta[m], c)
-            // a lookup other than a closest-peers query aims at the replication parameter
-            && (pool.at(m).unwrap().looks_up() && !(pool.at(m).unwrap().spec_info() is GetClosestPeers)
-                ==> pool.at(m).unwrap().spec_num_results() == c.replication)
-}
-
-/// [port, K7-1] The pool's bootstrap queries.
-pub(crate) open spec fn boot_set(pool: QueryPool) -> Set<QueryId> {
-    pool.pool().dom().filter(|q: QueryId| pool.pool()[q].spec_info() is Bootstrap)
-}
-
-/// [port, K7-1] The status counts every bootstrap query of the pool as running (its `on_finish` asserts one is).
-#[verifier::opaque]
-pub(crate) open spec fn boot_ok(pool: QueryPool, st: bootstrap::Status) -> bool {
-    boot_set(pool).finite() && boot_set(pool).len() <= st.requests()
 }
 
 /// [port, K7-1] A pool whose bootstrap queries were bootstrap queries of `p0`, under a count no lower, keeps `boot_ok`.
@@ -835,22 +633,6 @@ pub(crate) proof fn lemma_boot_back(p1: QueryPool, s1: bootstrap::Status, p2: Qu
         assert(boot_set(p2).subset_of(boot_set(p1)));
         vstd::set_lib::lemma_len_subset(boot_set(p2), boot_set(p1));
     }
-}
-
-/// [port, K3] An ordinary publication's second phase publishes to peers among the closest its lookup found (D4).
-pub(crate) open spec fn publishes_among_closest(pq: Query, mq: spec::Query, c: spec::Config) -> bool {
-    match mq.kind {
-        spec::QueryKind::Put { targets: None, record } => !pq.looks_up() ==> forall|p: PeerId| #[trigger] pq.members().contains(p)
-            ==> put_target(mq, c.replication, record.key, peer_rank(p)),
-        _ => true,
-    }
-}
-
-/// [port, K3] An ordinary publication's target: among the closest peers its lookup found; [K7-2] with disjoint paths,
-/// or in one path's result (`SendRequest`'s guard).
-pub(crate) open spec fn put_target(mq: spec::Query, k: nat, key: spec::Key, p: spec::PeerId) -> bool {
-    crate::protocol::Kademlia::lookup_defs::among_closest(mq.cands, k, key, p)
-        || exists|i: int| 0 <= i < mq.paths.len() && crate::protocol::Kademlia::lookup_defs::in_closest(#[trigger] mq.paths[i].cands, k, key, p)
 }
 
 /// [port, K3] The peers a lookup starts from (`add_iter_closest`): the first `K_VALUE` keys the walk gave, as peers.
@@ -2555,20 +2337,6 @@ pub(crate) proof fn lemma_continue_view(pool: QueryPool, p0: QueryPool, r: Query
     }
 }
 
-/// [port, K3] The live table `k` is the logged table `t` with each bucket maintained at most once. Opaque.
-#[verifier::opaque]
-pub(crate) open spec fn live_ok(t: KBucketsTable<kbucket::Key<PeerId>, Addresses>, k: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
-    -> bool
-{
-    &&& k.table_wf()
-    &&& k.spec_local_key() == t.spec_local_key()
-    &&& k.local_rank() == t.local_rank()
-    &&& k.spec_bucket_size() == t.spec_bucket_size()
-    &&& k.num_buckets() == t.num_buckets()
-    &&& forall|j: int| #![trigger k.bucket_view(j)] 0 <= j < 256 ==> exists|g: nat|
-            #[trigger] crate::ports::kad::table_log::maint(t.bucket_view(j), k.bucket_view(j), g, t.spec_bucket_size())
-}
-
 /// [port, K3] A well-formed table is its own live table.
 pub(crate) proof fn lemma_live_refl(k: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
     requires k.table_wf(),
@@ -2602,30 +2370,6 @@ pub(crate) proof fn lemma_live_walk(t: KBucketsTable<kbucket::Key<PeerId>, Addre
         crate::ports::kad::table_log::lemma_maint_compose(t.bucket_view(j), k.bucket_view(j), k2.bucket_view(j), g1,
             k2.bucket_at(j).spec_gnow(), t.spec_bucket_size());
     }
-}
-
-/// [port, K3] The routing table (K3-8): well formed, the node's, of the model's capacity, untouched buckets empty.
-/// Opaque: only the table's call sites look inside.
-#[verifier::opaque]
-pub(crate) open spec fn table_inv(kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>, touched: Set<nat>, id: spec::PeerId,
-    c: spec::Config) -> bool
-{
-    &&& kb.table_wf()
-    &&& kb.local_rank() == id
-    &&& kb.spec_bucket_size() == c.bucket_size
-    &&& touched_ok(touched, kb)
-    &&& c.replication == 20 // KG16: the closer-peers replies' length (failure-log #13)
-}
-
-/// [port, K3] The spec's table that the touched buckets of `kb` make.
-pub(crate) open spec fn table_of(touched: Set<nat>, kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>) -> Map<nat, spec::Bucket> {
-    Map::new(touched, |b: nat| kb.bucket_view(b as int))
-}
-
-/// [port, K3] Only buckets of the table are touched, and an untouched bucket is empty.
-pub(crate) open spec fn touched_ok(touched: Set<nat>, kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>) -> bool {
-    &&& forall|b: nat| #[trigger] touched.contains(b) ==> b < 256
-    &&& forall|b: nat| b < 256 && !touched.contains(b) ==> #[trigger] kb.bucket_view(b as int) == crate::protocol::Kademlia::routing::empty_bucket()
 }
 
 /// [port, K3] With the touched buckets in order, the spec's bucket `b` is the code's.
