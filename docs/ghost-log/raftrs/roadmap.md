@@ -1465,6 +1465,92 @@ of the baseline; the toy verifies on the core with its negative controls; `coupl
 **Effort.** About a week: 2–3 days for the core merge, 1–2 days for the toy, a day for the bookkeeping
 lemmas and the docs.
 
+### A16: the audit surface (planned 2026-10-17; nothing started)
+
+**Goal.** What a human must read to trust the raft-rs theorem is one directory and one generated index,
+and it is about 400 lines of raft-rs's own definitions plus the Raft spec; everything else is machine-checked.
+
+**Where the number comes from.** The *audit surface* of a case is the visible closure of its final
+theorem (`Raft/ghost_log_compose::theorem_compose`, the port's `inv`, the compose bridge): every
+definition the statement depends on, spec functions unfolded, opaque library predicates stopped at
+(`scripts/locality/analyze.py::closure`, `stop_opaque`). Measured on `main` `b4c32b8c` for raft-rs:
+
+| Part | Lines | Items | What it is |
+|---|---|---|---|
+| views (code values as the spec's) | ≈370 | ~60 | `msg_view` 94, `state_view` 18, `entry_view_at` 13, the log's `spec_term_at` / `spec_data_at` / … accessors |
+| gate / scope | 144 | 8 | `gate_base` 62, `gate_role` 30, `modeled_msg_type` 17: which executions the theorem covers |
+| coupling and certificates | ≈120 | ~15 | `inv` / `inv_mid` 17, `role_inv` 11, `conf_state_matches`, `snapshot_ok_*`, `certs_ok` |
+| output / input bindings | 51 | 8 | `reads_ok` / `read_witness`, `wire_ok` / `comps_recorded` |
+| trusted contracts (`external_body` ensures) | 219 | 70 | `storage::apply_snapshot` 19, `compact` 15, `snapshot` 9, `config::validate` 11, `try_batching` 9, the shims (sort, random, protobuf accessors) |
+| **raft-rs's own, total** | **≈900** | | |
+| structural well-formedness (`wf` of the data structures) | 89 | 9 | pulled in by `inv`; structural, not meaning |
+| the Raft spec (visible) | 2,839 | 201 | shared with Mako; ≈2.4k hand-written (`raft.rs`, `read_index.rs`, `raft_composite.rs`, `raft_refinement.rs`), the rest generated accessors |
+| the protocol-side instance (`Raft/ghost_log.rs`: labels, `action_holds`) | 62 | 18 | |
+| the library (visible) | 213 | 44 | shared by the four cases, read once |
+
+Against it: 3.8k port-side proof lines, 17.7k spec-proof lines and 7.3k ported code lines nobody reads for
+correctness. The surface is small already; the plan makes it smaller, fixed in shape, and findable.
+
+**Steps.**
+
+1. **The index** (`scripts/locality/audit_surface.py`, half a day). Compute the closure per case, classify
+   each definition (views / scope / coupling / bindings / trusted / structural / spec / instance / library,
+   by module and a name table kept in the script), and emit `docs/ghost-log/<case>/audit-surface.md`: one
+   row per item with its file and line, its category and the one-line doc comment. This is the reviewer's
+   entry point. A budget per category goes into the lint job: the surface may not grow without the index
+   being regenerated and the growth named in the commit.
+
+2. **One directory** (`src/ports/raftrs/surface/`, a day). The semantic definitions move out of
+   `coupling.rs` (4.7k lines, mostly proof) and the exec files into four files that hold nothing else:
+   `views.rs` (the views and accessors), `scope.rs` (the gate), `couple.rs` (`inv` in the framework's shape,
+   `Couple ∧ LogInv ∧ bindings ∧ wf`), `bindings.rs` (`wire_ok`, `reads_ok` with their `need`
+   predicates). Proofs stay where they are and import. Pure moves and re-exports; the port re-verifies
+   unchanged. `wf` stays with its data structure but is named in `couple.rs` as the structural clause.
+
+3. **Views from a schema** (one to two days). `msg_view` (94 lines of `match` over the protobuf message)
+   and the entry / log accessors are generated from a mapping table, as `Raft/ghost_log_fields.rs` is
+   generated from `ghost_log_schema.json` today (`scripts/ghost_log_gen.py`): a `view_schema.json` says,
+   per wire message type, which spec message it is and which field reads as which (with the view function
+   to apply: `rank_of`, `entry_view`, …). The table is what the reviewer reads; the generator is shared and
+   trusted once. Expected: views ≈370 → ≈100 lines of table plus ≈50 of hand-written exceptions
+   (`modeled_msg_type`'s shapes, the conf-change codec).
+
+4. **The gate as a feature table** (half a day). `gate_base` / `gate_role` list the configurations and
+   message shapes inside the gate as conjunctions; the same content, as a declared list of covered and
+   excluded features with the B-row that explains each exclusion, generates the predicates. The table is
+   also the paper's "what is outside the gate". Expected: 144 → ≈40 lines read.
+
+5. **Coupling slimming** (one to two days, the uncertain one). The clauses beside `replay == state_view`
+   (`role_inv`, `conf_state_matches`, `snapshot_ok_*`, the `_sans_promotable` split, `conf_applied_floor`,
+   `c_bound`) exist because the view reads ghost fields or because a fact of the code is needed at every
+   boundary. For each: can it be a consequence (a lemma from `inv`'s core) or a clause of a view, instead
+   of a conjunct a reviewer has to understand? Mako's `ginv` is the target shape: one equation plus the
+   bindings. Expected: ≈120 → ≈40.
+
+6. **Shrinking the trusted contracts** (two days). Verify the bodies that are trusted only for lack of
+   time: `storage::apply_snapshot`, `compact`, `snapshot`, `config::validate`, `try_batching` (their
+   ensures then stop being trust and become theorems); keep a `trusted.txt` manifest as Mako's
+   `verify.sh` does, checked by the lint job: every `external_body` / `assume` of the port is listed with
+   its reason, and the list only shrinks. Expected: 219 → ≈100 lines, all of them shims or host axioms.
+
+7. **The spec's accessors apart** (half a day). The generated `arrow_*` accessors are listed separately in
+   the index so that the spec's hand-written 2.4k is the figure quoted; the model-checkable twin
+   (`spec/raft-spec.md`) is the spec's own audit aid and is out of this item's scope.
+
+**Order.** 1 → 2 → 6 → 4 → 3 → 5. The index first, so every later step is measured; the directory next,
+so the moves are done before the generators change what is in it; the trusted manifest third, because it
+is a lint rule and catches regressions while the rest proceeds.
+
+**Target.** raft-rs's own surface ≈900 → ≈350–400 lines, in `src/ports/raftrs/surface/` plus
+`trusted.txt`, indexed by `docs/ghost-log/raftrs/audit-surface.md`; the same script run on Mako, kad and
+Timely, whose surfaces (kad ≈466 + 491 trusted, Timely ≈611 + 301) get their own indexes, and whose
+directories follow when raft-rs's shape has settled.
+
+**What this is for.** The claim in the paper is not "nobody reads proofs" (any machine-checked proof gives
+that) but "what a human reads is a fixed, small, findable interface: views, scope, coupling, bindings,
+trusted contracts, and the spec". The index makes it measurable; the directory makes it findable; steps 3
+to 6 make it small.
+
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
 - **lease read** and **the clock semantics of check_quorum itself**: they depend on timing assumptions
