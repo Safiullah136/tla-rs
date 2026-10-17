@@ -1465,7 +1465,7 @@ of the baseline; the toy verifies on the core with its negative controls; `coupl
 **Effort.** About a week: 2–3 days for the core merge, 1–2 days for the toy, a day for the bookkeeping
 lemmas and the docs.
 
-### A16: the audit surface (planned 2026-10-17; steps 1, 2 and 6 done the same day)
+### A16: the audit surface (planned 2026-10-17; steps 1, 2, 6 and 4 done the same day)
 
 **Goal.** What a human must read to trust the raft-rs theorem is one directory and one generated index,
 and it is about 400 lines of raft-rs's own definitions plus the Raft spec; everything else is machine-checked.
@@ -1548,6 +1548,21 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
    excluded features with the B-row that explains each exclusion, generates the predicates. The table is
    also the paper's "what is outside the gate". Expected: 144 → ≈40 lines read.
 
+   *Done 2026-10-17.* `src/ports/raftrs/surface/gate_schema.json` (59 lines): the 26 clauses of `gate_base`
+   and the 6 of `gate_role`, each with an id, a kind (15 feature gates, 17 state invariants), its Verus
+   expression verbatim, one line of explanation and the B row or item that explains it; the 10 modeled
+   wire types with their reading, the unmodeled ones with why. `scripts/gate_gen.py` writes
+   `surface/scope_gen.rs` (`gate`, `gate_base`, `gate_role`, `modeled_msg_type`; 119 lines, the
+   conjuncts unchanged, so the port re-verifies as it was) and `gate.md` (93 lines: the clause tables,
+   feature gates apart from invariants, and the message types); `--check` in the lint job. In the index
+   the generated predicates are a category of their own (`scope-generated`, 90 lines, read as the table);
+   hand-written scope is what is left in `scope.rs`, the shapes of a gated change and of a gated
+   `ConfState` (32 lines, 5 items). The reviewer reads `gate.md` instead of the two predicates: 144 lines
+   of conjuncts → a 32-row table plus 32 lines of shapes. The case's own, with the table counted as its
+   93 lines: 890 → 777 + 93 = 870; the gain here is legibility (each clause named, classified and
+   explained, the feature gates separable for the paper), not much size. The invariant clauses are step
+   5's question: which of the 17 are consequences of `inv`'s core rather than conjuncts.
+
 5. **Coupling slimming** (one to two days, the uncertain one). The clauses beside `replay == state_view`
    (`role_inv`, `conf_state_matches`, `snapshot_ok_*`, the `_sans_promotable` split, `conf_applied_floor`,
    `c_bound`) exist because the view reads ghost fields or because a fact of the code is needed at every
@@ -1594,6 +1609,10 @@ trusted contracts, and the spec". The index makes it measurable; the directory m
 to 6 make it small.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
+
+> Since A16 (2026-10-17) the gate itself is generated from `src/ports/raftrs/surface/gate_schema.json`;
+> the clause-by-clause table, feature gates with their B rows apart from the state invariants, is
+> `gate.md`. The list below is the narrative behind it.
 
 - **lease read** and **the clock semantics of check_quorum itself**: they depend on timing assumptions
   and cannot be proved in a clock-free spec.

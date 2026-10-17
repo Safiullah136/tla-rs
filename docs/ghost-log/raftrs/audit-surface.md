@@ -10,7 +10,8 @@ Roots: `theorem_compose`, `inv`, `lemma_node_cert`, `lemma_safety_reads`, `lemma
 | Category | Items | Lines | What it is |
 |---|---|---|---|
 | views | 74 | 387 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
-| scope | 9 | 145 | which executions the theorem covers (the gate, the laws and flags it assumes) |
+| scope | 5 | 32 | which executions the theorem covers (the gate, the laws and flags it assumes) |
+| scope-generated | 4 | 90 | the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code |
 | coupling | 20 | 114 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
 | bindings | 15 | 75 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 68 | 169 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
@@ -19,7 +20,7 @@ Roots: `theorem_compose`, `inv`, `lemma_node_cert`, `lemma_safety_reads`, `lemma
 | library | 44 | 213 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 182 | 2136 | the protocol specification (hand-written) |
 | spec-generated | 19 | 703 | generated accessors of the specification (from the schema) |
-| **the case's own (views + scope + coupling + bindings + trusted + other)** | | **890** | |
+| **the case's own (views + scope + coupling + bindings + trusted + other)** | | **777** | |
 
 ## views (74 items, 387 lines)
 
@@ -102,21 +103,28 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `value_view` | `src/ports/raftrs/surface/views.rs:52` | 1 | The spec's command value of a payload. Left uninterpreted: the refinement only needs one fixed reading of the bytes, used consistently on both ends (a leader... |
 | `votes_g` | `src/ports/raftrs/ghost_fields_gen.rs:17` | 1 | V1: the spec's `votes_granted`, frozen outside Candidate. |
 
-## scope (9 items, 145 lines)
+## scope (5 items, 32 lines)
 
 which executions the theorem covers (the gate, the laws and flags it assumes).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `gate_base` | `src/ports/raftrs/surface/scope.rs:157` | 62 |  |
-| `gate_role` | `src/ports/raftrs/surface/scope.rs:119` | 30 | The role-dependent part of the gate, broken while an inner mutator (reset, become_*) is half way through a role change. |
-| `modeled_msg_type` | `src/ports/raftrs/surface/scope.rs:83` | 17 | The wire message types the spec models. Everything else is either local (MsgHup / MsgBeat / MsgPropose / MsgUnreachable, never on the wire) or outside the fi... |
-| `gated_cc_view` | `src/ports/raftrs/surface/scope.rs:61` | 13 | The spec's change a gated change reads as: a voter added or removed, a joint entry with its adds and removes as server indices, or a leave. |
-| `cs_shape_ok` | `src/ports/raftrs/surface/scope.rs:105` | 10 | [A10] The shape of a `ConfState` a gated tracker produces (`conf_shape_ok`, as raft-rs's `to_conf_state` writes it): there is a voter, learners are no voters... |
-| `gated_cc` | `src/ports/raftrs/surface/scope.rs:37` | 5 | A gated change: a simple change of a node of the universe, an entry into a joint configuration naming nodes of the universe, or a leave (the caller's contrac... |
-| `gate` | `src/ports/raftrs/surface/scope.rs:152` | 4 | The first-submission gate as state: what `RawNode::new_gated` checks or copies from a gated `Config`, and what no in-gate step changes. |
-| `gated_singles` | `src/ports/raftrs/surface/scope.rs:30` | 3 | [A9-2] The singles of a joint entry inside the gate: changes of non-zero nodes (raft-rs skips node 0; any of the three kinds, learners included). |
+| `gated_cc_view` | `src/ports/raftrs/surface/scope.rs:62` | 13 | The spec's change a gated change reads as: a voter added or removed, a joint entry with its adds and removes as server indices, or a leave. |
+| `cs_shape_ok` | `src/ports/raftrs/surface/scope.rs:85` | 10 | [A10] The shape of a `ConfState` a gated tracker produces (`conf_shape_ok`, as raft-rs's `to_conf_state` writes it): there is a voter, learners are no voters... |
+| `gated_cc` | `src/ports/raftrs/surface/scope.rs:38` | 5 | A gated change: a simple change of a node of the universe, an entry into a joint configuration naming nodes of the universe, or a leave (the caller's contrac... |
+| `gated_singles` | `src/ports/raftrs/surface/scope.rs:31` | 3 | [A9-2] The singles of a joint entry inside the gate: changes of non-zero nodes (raft-rs skips node 0; any of the three kinds, learners included). |
 | `synchronous` | `src/ports/raftrs/storage.rs:164` | 1 | [0b-0] The store serves in-range reads synchronously (never `LogTemporarilyUnavailable`). raft-rs aborts on that error when it gathers committed entries for ... |
+
+## scope-generated (4 items, 90 lines)
+
+the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code.
+
+| Definition | Where | Lines | Says |
+|---|---|---|---|
+| `gate_base` | `src/ports/raftrs/surface/scope_gen.rs:41` | 56 | The role-independent clauses: what `RawNode::new_gated` checks or copies, and what no in-gate step changes. |
+| `gate_role` | `src/ports/raftrs/surface/scope_gen.rs:99` | 18 | The role-dependent clauses, broken while an inner mutator (reset, become_*) is half way through a role change. |
+| `modeled_msg_type` | `src/ports/raftrs/surface/scope_gen.rs:20` | 12 | The wire message types the spec models; every other type is local or a zero-component wire message (no obligation, `wire_msg_ok`). The table: `gate.md` §1. |
+| `gate` | `src/ports/raftrs/surface/scope_gen.rs:35` | 4 | The first-submission gate as state. The table: `gate.md` §2. |
 
 ## coupling (20 items, 114 lines)
 
