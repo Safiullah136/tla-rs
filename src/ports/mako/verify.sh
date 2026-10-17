@@ -61,10 +61,26 @@ if [ $rc -ne 0 ] || [ -z "$summary" ] || ! echo "$summary" | grep -q ' 0 errors'
   echo "verify: FAILED"; exit 1
 fi
 
-# the trusted surface: every external_body function, by name
-trusted="$(grep -h -A4 '#\[verifier::external_body\]' "$HERE"/core/src/*.rs \
-           | grep -oE 'fn [a-z_][a-z0-9_]*' | sed 's/^fn //' | sort -u)"
-allowed="$(grep -vE '^\s*(#|$)' "$HERE/trusted.txt" | awk '{print $1}' | sort -u)"
-extra="$(comm -23 <(echo "$trusted") <(echo "$allowed") | grep -v '^$' || true)"
-[ -z "$extra" ] || { echo "verify: FAILED (trusted but not in trusted.txt: $extra)"; exit 1; }
-echo "verify: ok (trusted: $(echo $trusted))"
+# the trusted surface (A16): every external_body / uninterp / admit of core/src is in trusted.txt with
+# its reason, and nothing stale is
+(cd "$REPO" && python3 scripts/trusted_manifest_lint.py --port src/ports/mako/core/src --manifest src/ports/mako/trusted.txt) \
+  || { echo "verify: FAILED (trusted.txt)"; exit 1; }
+
+# the generated gate and state view are current with their schemas (A16)
+(cd "$REPO" && python3 scripts/gate_gen.py src/ports/mako/core/src/surface/gate_schema.json --check \
+            && python3 scripts/views_gen.py src/ports/mako/core/src/surface/view_schema.json --check) \
+  || { echo "verify: FAILED (a generated file is stale: regenerate from its schema)"; exit 1; }
+
+# the audit surface (A16): the index docs/ghost-log/mako/audit-surface.md may not be exceeded. A second
+# Verus run without verification dumps the VIR (about 30 s); skip with AUDIT_SURFACE=0.
+if [ "${AUDIT_SURFACE:-1}" != "0" ]; then
+  VIR="$OUT/vir"; rm -rf "$VIR"; mkdir -p "$VIR"
+  "$VERUS" --crate-type=lib "$HERE/core/src/lib.rs" --extern glr="$OUT/libglr.rlib" --import glr="$OUT/glr.vir" \
+    --no-verify --log vir --log vir-option=no_type --log-dir "$VIR" > "$OUT/vir.log" 2>&1 || true
+  [ -s "$VIR/crate.vir" ] || { echo "verify: FAILED (no VIR for the audit surface, see $OUT/vir.log)"; exit 1; }
+  (cd "$REPO" && python3 scripts/locality/parse_vir.py "$VIR/crate.vir" "$VIR/funcs.json" > /dev/null \
+     && python3 scripts/locality/audit_surface.py "$VIR/funcs.json" mako --check docs/ghost-log/mako/audit-surface.md) \
+    || { echo "verify: FAILED (audit surface)"; exit 1; }
+  rm -f "$VIR/crate.vir"
+fi
+echo "verify: ok"

@@ -27,6 +27,9 @@ pub mod event;
 // [M12] the proof side: Verus only (scripts/verus/verify_core.sh)
 #[cfg(verus_keep_ghost)]
 pub mod coupling;
+// [A16] the audit surface: the definitions the proof is about (verify.sh checks the index)
+#[cfg(verus_keep_ghost)]
+pub mod surface;
 
 pub use helpers::*;
 pub use logging::*;

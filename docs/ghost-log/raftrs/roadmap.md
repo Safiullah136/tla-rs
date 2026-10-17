@@ -1643,7 +1643,8 @@ is a lint rule and catches regressions while the rest proceeds.
 **Target.** raft-rs's own surface ≈900 → ≈350–400 lines, in `src/ports/raftrs/surface/` plus
 `trusted.txt`, indexed by `docs/ghost-log/raftrs/audit-surface.md`; the same script run on Mako, kad and
 Timely, whose surfaces (kad ≈466 + 491 trusted, Timely ≈611 + 301) get their own indexes, and whose
-directories follow when raft-rs's shape has settled.
+directories follow when raft-rs's shape has settled. *Mako followed the same day* (`../mako/roadmap.md` §7:
+index, `core/src/surface/`, manifest, the gate and the state view from schemas; own 333 → 273 + two tables).
 
 **What this is for.** The claim in the paper is not "nobody reads proofs" (any machine-checked proof gives
 that) but "what a human reads is a fixed, small, findable interface: views, scope, coupling, bindings,

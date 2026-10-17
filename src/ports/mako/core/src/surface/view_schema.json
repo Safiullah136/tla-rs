@@ -1,0 +1,32 @@
+{
+  "out": "src/ports/mako/core/src/surface/views_gen.rs",
+  "doc_out": "docs/ghost-log/mako/views.md",
+  "title": "The state view of Mako's core",
+  "md_intro": "How the core's state reads as the spec's `LState`: the view the theorem's `replay == state_view` equation (`ginv`, `couple.rs`) goes through, as a table. The expressions are the generated `state_view` (`src/ports/mako/core/src/surface/views_gen.rs`) verbatim; the views it calls (`rank`, `role_view`, `log_view`, the replay accessors) are in `views.rs`, indexed in `audit-surface.md`. The messages have no single view: each reply kind reads as the spec's message in `bindings.rs` (`reply_send`, `payload_msg`, `ae_view`).",
+  "uses": [
+    "#[allow(unused_imports)]", "use crate::*;", "use vstd::prelude::*;",
+    "#[allow(unused_imports)]", "use glr::protocol::Raft::types::*;",
+    "#[allow(unused_imports)]", "use super::views::*;"
+  ],
+  "impl": "impl<C> RaftCore<C>",
+  "site_label": "core field",
+  "state": {
+    "says": "the core as the spec's per-server state (`LState`). `has_voted` is `vote_for_ != RAFT_SERVER_INVALID_SITE_ID`; the votes, match and next tables are read from the replay of the ghost log, the core's only history (H, 2026-10-15); reads, joint configurations and configuration entries are outside the gate and read as the spec's empty values.",
+    "fields": [
+      ["current_term", "self.current_term_ as int", "`current_term_`", "direct"],
+      ["role", "self.role_view()", "`is_leader_`, `election_in_progress_`, `election_term_`", "Leader; Candidate while a campaign of the current term runs; else Follower"],
+      ["has_voted", "self.vote_for_ != RAFT_SERVER_INVALID_SITE_ID", "`vote_for_`", "the sentinel is \"no vote\""],
+      ["voted_for", "if self.vote_for_ != RAFT_SERVER_INVALID_SITE_ID {\n                rank(self.config_members_@, self.vote_for_)\n            } else {\n                0int\n            }", "`vote_for_`", "the vote's rank in the sorted configuration"],
+      ["log", "self.log_view()", "`raft_log_`", "each entry's term and its command's `value_view` (uninterpreted: the host contract's codec fidelity)"],
+      ["commit_index", "self.commit_index_ as int", "`commit_index_`", "direct"],
+      ["votes_granted", "self.votes_view()", "replay", "the campaign's tally, from the ghost log"],
+      ["match_index", "self.match_view()", "replay (the exec table `peers_` never exceeds it: `v2`)", "the leader's match table, from the ghost log"],
+      ["next_index", "self.next_view()", "replay", "the leader's next table, from the ghost log (a shadow)"],
+      ["pending_reads", "Seq::<LReadReq>::empty()", "none", "reads are outside the gate"],
+      ["served_ctxs", "Set::<int>::empty()", "none", "reads are outside the gate"],
+      ["config", "Set::<int>::range(0, self.n_view())", "`config_members_`", "the static configuration: every member is a voter, ranks 0..n"],
+      ["outgoing", "Set::<int>::empty()", "none", "no joint configuration under the gate (the spec's field since A9-2)"],
+      ["conf_index", "0int", "none", "no configuration entries under the gate"]
+    ]
+  }
+}

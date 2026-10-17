@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""The trusted manifest of the raft-rs port (A16 step 6): every contract the verifier takes on faith in
-src/ports/raftrs is listed in src/ports/raftrs/surface/trusted.txt with its reason, and the list only
-shrinks. Trusted = an `#[verifier::external_body]` function, an `assume_specification`, an `uninterp spec fn`
-(an axiom's subject), or a function whose body ends in `admit()`.
+"""The trusted manifest of a port (A16 step 6): every contract the verifier takes on faith in the port's
+source tree is listed in its manifest with its reason, and the list only shrinks. Trusted = an
+`#[verifier::external_body]` function, an `assume_specification`, an `uninterp spec fn` (an axiom's
+subject), or a function whose body ends in `admit()`.
 
-  python3 scripts/trusted_manifest_lint.py             # check: fail if something trusted is not listed,
+  python3 scripts/trusted_manifest_lint.py             # raft-rs: fail if something trusted is not listed,
                                                        # or something listed is no longer trusted (stale)
-  python3 scripts/trusted_manifest_lint.py --skeleton  # print a manifest for the current tree (to edit)
+  python3 scripts/trusted_manifest_lint.py --port src/ports/mako/core/src --manifest src/ports/mako/trusted.txt
+  python3 scripts/trusted_manifest_lint.py [...] --skeleton   # print a manifest for the current tree (to edit)
 
 Manifest line: `<file>:<name>[*<count>]  <kind>  <reason>`; `#` starts a comment. The file is relative to
-src/ports/raftrs; the count is for a name trusted more than once in a file (protobuf accessors of several
+the port directory; the count is for a name trusted more than once in a file (protobuf accessors of several
 message types); the kind is external_body / assume_spec / uninterp / admit.
 """
 import glob, os, re, sys
@@ -18,6 +19,10 @@ from collections import Counter
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 PORT = os.path.join(ROOT, 'src', 'ports', 'raftrs')
 MANIFEST = os.path.join(PORT, 'surface', 'trusted.txt')
+if '--port' in sys.argv:
+    PORT = os.path.join(ROOT, sys.argv[sys.argv.index('--port') + 1])
+if '--manifest' in sys.argv:
+    MANIFEST = os.path.join(ROOT, sys.argv[sys.argv.index('--manifest') + 1])
 FN = re.compile(r'\bfn\s+([A-Za-z_][A-Za-z0-9_]*)')
 
 
@@ -94,7 +99,7 @@ def load_manifest():
 def main():
     found, docs = scan()
     if '--skeleton' in sys.argv:
-        print('# The trusted surface of the raft-rs port (A16): what the verifier takes on faith, one line each, with why.')
+        print(f'# The trusted surface of {os.path.relpath(PORT, ROOT)} (A16): what the verifier takes on faith, one line each, with why.')
         print('# `<file>:<name>[*count]  <kind>  <reason>`. Checked by scripts/trusted_manifest_lint.py: an unlisted trusted')
         print('# item fails the lint, and so does a listed one that is no longer trusted. The list only shrinks.')
         cur = None

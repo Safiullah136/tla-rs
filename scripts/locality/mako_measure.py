@@ -26,7 +26,7 @@ FAM={
 }
 fam_of={n:k for k,v in FAM.items() for n in v.split()}
 fam=collections.Counter(); famn=collections.Counter(); unassigned=[]
-coup=[f for f in fns if f['module']=='lib::coupling' and f['file'].endswith('coupling.rs')]
+coup=[f for f in fns if (f['module']=='lib::coupling' or f['module'].startswith('lib::surface')) and ('coupling.rs' in f['file'] or '/surface/' in f['file'])]  # [A16] surface/ holds the definitions
 for f in coup:
     n=f['line_hi']-f['line_lo']+1; k=fam_of.get(name(f))
     if k is None: unassigned.append((name(f),f['mode'],n)); k='unassigned'

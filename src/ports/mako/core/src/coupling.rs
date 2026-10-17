@@ -29,6 +29,9 @@ use glr::protocol::Raft::ghost_log::*;
 use glr::protocol::Raft::membership::*;
 #[allow(unused_imports)]
 use glr::protocol::Raft::ghost_log_compose::cluster_c;
+// [A16] the definitions this file proves things about: the audit surface, re-exported so every
+// `coupling::` path still resolves
+pub use crate::surface::{views::*, scope::*, couple::*, bindings::*}; // (`state_view`, `coupled` are methods: views_gen.rs, scope_gen.rs)
 
 verus! {
 
@@ -42,14 +45,6 @@ verus! {
 // ===========================================================================
 // Ranks: a site's index in the sorted configuration, the spec's server id
 // ===========================================================================
-
-pub open spec fn rank(m: Seq<u16>, site: u16) -> int {
-    if m.contains(site) {
-        choose|k: int| 0 <= k < m.len() && m[k] == site
-    } else {
-        m.len() as int
-    }
-}
 
 pub proof fn lemma_rank_bounds(m: Seq<u16>, site: u16)
     requires m.contains(site),
@@ -102,146 +97,15 @@ pub proof fn lemma_rank_of(m: Seq<u16>, k: int)
 }
 
 // ===========================================================================
-// The core as the spec sees it
+// The core as the spec sees it: the views and ginv are in `surface/` (A16); here, the
+// base case
 // ===========================================================================
 
-// The spec's match index for rank r (absent: 0).
-pub open spec fn match_of(m: Map<u64, u64>, r: int) -> int {
-    if m.contains_key(r as u64) { m[r as u64] as int } else { 0 }
-}
+impl<C> RaftCore<C> {
 
-// What a command means to the spec: uninterpreted, so every node reads a
-// command the same way (the codec's fidelity is the host contract's).
-pub uninterp spec fn value_view<C>(cmd: C) -> int;
-
-pub open spec fn entry_view<C>(e: RaftEntry<C>) -> LLogEntry {
-    LLogEntry {
-        term: e.spec_term() as int,
-        value: value_view(e.spec_cmd()),
-        change: LConfChange::NoChange,
-    }
 }
 
 impl<C> RaftCore<C> {
-    // The cluster's size, this server's spec id, and the spec's constants
-    // (the static configuration: every member is a voter).
-    pub open spec fn n_view(&self) -> int {
-        self.config_members_@.len() as int
-    }
-
-    pub open spec fn my_rank(&self) -> int {
-        rank(self.config_members_@, self.site_id_)
-    }
-
-    pub open spec fn c_view(&self) -> LConstants {
-        cluster_c(self.n_view(), Set::<int>::range(0, self.n_view()), self.my_rank())
-    }
-
-    // Leader; Candidate while a campaign of the current term runs; else
-    // Follower.
-    pub open spec fn role_view(&self) -> LServerRole {
-        if self.is_leader_ {
-            LServerRole::Leader
-        } else if self.election_in_progress_ && self.election_term_ as int == self.current_term_ as int {
-            LServerRole::Candidate
-        } else {
-            LServerRole::Follower
-        }
-    }
-
-    pub open spec fn log_view(&self) -> Seq<LLogEntry> {
-        self.raft_log_.view().map_values(|e: RaftEntry<C>| entry_view(e))
-    }
-
-    // [H 2026-10-15] The spec fields the core keeps no copy of -- the votes a
-    // campaign holds, the leader's match and next tables -- are read from the
-    // replay of the ghost log: the log is the core's only history (the
-    // method's H; raft-rs's H1). They were three ghost caches before.
-    pub open spec fn votes_view(&self) -> Set<int> {
-        replay(self.g_log_@).votes_granted
-    }
-
-    pub open spec fn match_view(&self) -> Map<u64, u64> {
-        replay(self.g_log_@).match_index
-    }
-
-    pub open spec fn next_view(&self) -> Map<u64, u64> {
-        replay(self.g_log_@).next_index
-    }
-
-    pub open spec fn state_view(&self) -> LState {
-        LState {
-            current_term: self.current_term_ as int,
-            role: self.role_view(),
-            has_voted: self.vote_for_ != RAFT_SERVER_INVALID_SITE_ID,
-            voted_for: if self.vote_for_ != RAFT_SERVER_INVALID_SITE_ID {
-                rank(self.config_members_@, self.vote_for_)
-            } else {
-                0int
-            },
-            log: self.log_view(),
-            commit_index: self.commit_index_ as int,
-            votes_granted: self.votes_view(),
-            match_index: self.match_view(),
-            next_index: self.next_view(),
-            pending_reads: Seq::<LReadReq>::empty(),
-            served_ctxs: Set::<int>::empty(),
-            config: Set::<int>::range(0, self.n_view()),
-            outgoing: Set::<int>::empty(), // [spec 2026-10-15] no joint configuration under the gate (A9-2 added the field)
-            conf_index: 0int,
-        }
-    }
-
-    // What the ghost log certifies at every step boundary, and the facts
-    // the coupling keeps beside it: no snapshot boundary term (snapshots
-    // are off under the gate, and only they write it), no configured site
-    // is the "no vote" sentinel, and a leader or a candidate voted for
-    // itself.
-    pub open spec fn ginv(&self) -> bool {
-        &&& group_ok(self.g_log_@, self.c_view())
-        &&& fully_closed(self.g_log_@)
-        &&& replay(self.g_log_@) == self.state_view()
-        &&& self.snapterm_ == 0
-        &&& !self.config_members_@.contains(RAFT_SERVER_INVALID_SITE_ID)
-        &&& (!(self.role_view() is Follower) ==> self.vote_for_ == self.site_id_)
-        &&& (self.role_view() is Candidate ==> self.votes_view().contains(self.my_rank()))
-        &&& self.log_entries_ok()
-        &&& self.v2()
-    }
-
-    // V2 (plan §4.3): a leader's match index for a follower never exceeds
-    // the spec's (absent: 0), so the spec's quorum covers the exec's. The
-    // exec raises it by max(); the spec writes it only when it rises past.
-    pub open spec fn v2(&self) -> bool {
-        self.is_leader_ ==> forall|o: int| 0 <= o < self.peers_.spec_len()
-            ==> (#[trigger] self.peers_.spec_match(o)) as int
-                <= match_of(self.match_view(), rank(self.config_members_@, self.peer_sites_@[o]))
-    }
-
-    // Every log entry's command has a value (bugs-found B16: the follower's
-    // conflict scan reads a slot without one as absent), and its term is a
-    // term (the handlers compare terms as u64).
-    pub open spec fn log_entries_ok(&self) -> bool {
-        forall|k: int| 0 <= k < self.raft_log_.view().len()
-            ==> (#[trigger] self.raft_log_.view()[k]).spec_has_value()
-                && self.raft_log_.view()[k].spec_term() >= 0
-    }
-}
-
-impl<C> RaftCore<C> {
-    // A core as RaftCore::new builds it (ghost): the spec's initial state,
-    // an empty ghost log, no configuration yet.
-    pub open spec fn fresh(&self) -> bool {
-        &&& self.g_log_@ == Seq::<Entry>::empty()
-        &&& self.current_term_ == 0
-        &&& !self.is_leader_
-        &&& !self.election_in_progress_
-        &&& self.vote_for_ == RAFT_SERVER_INVALID_SITE_ID
-        &&& self.raft_log_.view().len() == 0
-        &&& self.commit_index_ == 0
-        &&& self.config_members_@.len() == 0
-        &&& self.snapterm_ == 0
-    }
 }
 
 // A fresh core is the spec's initial state, with an empty log: what makes
@@ -749,16 +613,6 @@ pub proof fn lemma_vote_group<C>(pre: &RaftCore<C>, post: &RaftCore<C>, can_id: 
 // and broadcasts its RequestVote; Tick-opened
 // ===========================================================================
 
-// The RequestVote a started campaign broadcasts, as the spec sees it.
-pub open spec fn campaign_msg(me: int, r: CampaignStart) -> LRaftMessage {
-    LRaftMessage::RequestVote {
-        term: r.term_ as int,
-        candidate: me,
-        last_log_index: r.lst_idx_ as int,
-        last_log_term: r.lst_term_ as int,
-    }
-}
-
 // The campaign's segment. A broadcast records one send (dst_ok admits any
 // destination; the composition copies it to every server).
 pub open spec fn timeout_log(l: Seq<Entry>, me: int, m: LRaftMessage) -> Seq<Entry> {
@@ -894,18 +748,6 @@ pub proof fn lemma_timeout_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, r: Cam
 // voter is the reply's peer (F1), at its rank.
 pub open spec fn vote_reply_view(cfg: Seq<u16>, voter: u16, granted: bool, term: i64) -> LRaftMessage {
     LRaftMessage::VoteResponse { term: term as int, granted, voter: rank(cfg, voter) }
-}
-
-// What the shell hands a settlement (the host contract): the configured
-// size; replies from other members (the peer each callback was made for,
-// F1); a grant at the campaign's term (the reply answers this campaign's
-// request, and a voter grants at the request's term).
-pub open spec fn settle_inputs_ok<C>(core: &RaftCore<C>, voters: Seq<u16>, granted: Seq<bool>,
-                                     terms: Seq<i64>, term: u64, n_total: u64) -> bool {
-    &&& n_total as int == core.config_members_@.len()
-    &&& forall|k: int| 0 <= k < voters.len()
-            ==> core.config_members_@.contains(#[trigger] voters[k]) && voters[k] != core.site_id_
-    &&& forall|k: int| 0 <= k < granted.len() && #[trigger] granted[k] ==> terms[k] as int == term as int
 }
 
 // The entries a settlement adds from position `lo`: no sends, and every
@@ -1422,33 +1264,6 @@ pub proof fn lemma_comp_logs_prev<C>(log0: Seq<LLogEntry>, prev: int, es: Seq<Ra
     }
 }
 
-// An inbound AppendEntries as the spec sees it: the leader's rank, the
-// RPC's term, prev, prev term and commit, the payload's entries, and this
-// server's rank (the answers' sender).
-pub struct AeView<C> {
-    pub ldr: int,
-    pub term: int,
-    pub prev: int,
-    pub prev_term: int,
-    pub lc: int,
-    pub es: Seq<RaftEntry<C>>,
-    pub me: int,
-}
-
-// The view of the RPC raft_on_append_entries handles.
-pub open spec fn ae_view<C, W: InboundBatch<C>>(core: &RaftCore<C>, wire: &W, leader: u16, term: u64,
-                                              prev: u64, prev_term: u64, lc: u64) -> AeView<C> {
-    AeView {
-        ldr: rank(core.config_members_@, leader),
-        term: term as int,
-        prev: prev as int,
-        prev_term: prev_term as int,
-        lc: lc as int,
-        es: wire.spec_entries(),
-        me: core.my_rank(),
-    }
-}
-
 // The exec's append result is the spec's components: the old log cut at the
 // first write (f0 past prev), then the batch from there.
 pub proof fn lemma_ae_result<C>(old_v: Seq<RaftEntry<C>>, new_v: Seq<RaftEntry<C>>, es: Seq<RaftEntry<C>>,
@@ -1541,10 +1356,6 @@ pub open spec fn ae_reject_label<C>(x: AeView<C>) -> ActionLabel {
         ae_prev_term: x.prev_term,
         ae_has_entry: x.es.len() > 0,
     }
-}
-
-pub open spec fn ae_answer<C>(x: AeView<C>, term: int, success: bool, match_index: int) -> LRaftMessage {
-    LRaftMessage::AppendResponse { term, success, match_index, follower: x.me, read_ctx: 0 }
 }
 
 // ae_commit_after: the commit raised to the carried commit, capped at the
@@ -2235,42 +2046,6 @@ pub proof fn lemma_advance_ginv<C>(pre: &RaftCore<C>, post: &RaftCore<C>, idx: u
 // same call (F3)
 // ===========================================================================
 
-// Component i of the leader's AppendEntries, as the spec sees it: the log's
-// entry prev + i + 1 behind its predecessor (the RPC's prev for i = 0); or,
-// without entries, prev and its term, with V1's commit min(commit, prev).
-// The follower's comp_msg / empty_msg are this message (the host contract:
-// the wire carries the leader's entries).
-pub open spec fn send_msg(log: Seq<LLogEntry>, me: int, term: int, prev: int, prev_term: int, lc: int,
-                          has_entry: bool, i: int) -> LRaftMessage {
-    if has_entry {
-        LRaftMessage::AppendEntries {
-            term,
-            leader: me,
-            prev_index: prev + i,
-            prev_term: if i == 0 { prev_term } else { log[prev + i - 1].term },
-            entry_term: log[prev + i].term,
-            value: log[prev + i].value,
-            entry_change: LConfChange::NoChange,
-            has_entry: true,
-            leader_commit: lc,
-            read_ctx: 0,
-        }
-    } else {
-        LRaftMessage::AppendEntries {
-            term,
-            leader: me,
-            prev_index: prev,
-            prev_term,
-            entry_term: 0,
-            value: 0,
-            entry_change: LConfChange::NoChange,
-            has_entry: false,
-            leader_commit: if lc <= prev { lc } else { prev },
-            read_ctx: 0,
-        }
-    }
-}
-
 pub open spec fn sae_label(f: int, m: LRaftMessage) -> ActionLabel {
     ActionLabel::SendAppendEntries {
         follower: f,
@@ -2353,12 +2128,6 @@ pub proof fn lemma_send_segs(l: Seq<Entry>, c: LConstants, log: Seq<LLogEntry>, 
     }
 }
 
-// How many components a send carries: one for a heartbeat, else its
-// entries.
-pub open spec fn send_count<C>(s: AppendSend<C>) -> int {
-    if s.payload_ == AppendPayload::HEARTBEAT { 1 } else { s.sent_end_index_ as int - s.prev_log_index_ as int }
-}
-
 // A tick's sends, in order, each its components' segments.
 pub open spec fn tick_sends_log<C>(l: Seq<Entry>, sends: Seq<AppendSend<C>>, log: Seq<LLogEntry>,
                                    cfg: Seq<u16>, me: int, k: int) -> Seq<Entry>
@@ -2435,51 +2204,7 @@ pub proof fn lemma_same_fields_ginv<C>(b: &RaftCore<C>, a: &RaftCore<C>)
 // ===========================================================================
 
 impl<C> RaftCore<C> {
-    // Beyond admits: the gate for the protocol's events; Setup's order on a
-    // fresh core; a proposal while leading, with a value (bugs-found B16);
-    // a reply's role read under mtx_ and F9's admission for messages; a
-    // round end while leading (bugs-found B17).
-    pub open spec fn coupled<W: InboundBatch<C>>(&self, ev: &Event<'_, C, W>) -> bool {
-        match *ev {
-            Event::SetIdentity { .. } => self.g_log_@.len() == 0,
-            Event::Configure { members } => {
-                &&& self.g_log_@.len() == 0
-                &&& !members@.contains(RAFT_SERVER_INVALID_SITE_ID)
-            },
-            Event::Propose { has_value, .. } => self.is_leader_ && has_value,
-            Event::StartElection { .. } => self.gated_,
-            Event::SettleElection { term, voters, granted, reply_terms, n_total, failover, .. } => {
-                &&& self.gated_
-                &&& failover
-                &&& settle_inputs_ok(self, voters@, granted@, reply_terms@, term, n_total)
-            },
-            Event::RecvRequestVote { can_id, .. } => {
-                &&& self.gated_
-                &&& self.config_members_@.contains(can_id)
-                &&& can_id != self.site_id_
-            },
-            Event::RecvAppendEntries { leader_site_id, .. } => self.gated_ && leader_site_id != self.site_id_,
-            Event::TickHeartbeat { .. } => self.gated_,
-            Event::RecvAppendReply { status, last_log_index, is_leader, .. } => {
-                &&& self.gated_
-                &&& is_leader == self.is_leader_
-                &&& (status ==> last_log_index as int <= self.raft_log_.spec_last_index())
-            },
-            Event::RoundEnd { is_leader } => self.gated_ && is_leader == self.is_leader_ && is_leader,
-            _ => true,
-        }
-    }
 
-    // step_checked's: its admission (F9) supplies the messages' sender
-    // facts and a reply's bound on the leader's log.
-    pub open spec fn coupled_checked<W: InboundBatch<C>>(&self, ev: &Event<'_, C, W>) -> bool {
-        match *ev {
-            Event::RecvRequestVote { .. } => self.gated_,
-            Event::RecvAppendEntries { .. } => self.gated_,
-            Event::RecvAppendReply { is_leader, .. } => self.gated_ && is_leader == self.is_leader_,
-            _ => self.coupled(ev),
-        }
-    }
 }
 
 // RebuildPeerTables: the peer table rebuilt at match 0, nothing the spec
@@ -2517,18 +2242,6 @@ pub proof fn lemma_node_cert<C>(core: &RaftCore<C>)
 {
 }
 
-// The cluster theorem, instantiated (plan Phase 8's goal): n servers, each
-// a core that keeps ginv, in an n-member configuration, at its own rank.
-// Under any schedule of their ghost logs' segments that is causal -- the
-// host contract (docs/verus/host-contract.md): the transport delivers only
-// what a verified server's ghost log sent, and each server's segments run
-// in its log's order -- the distributed model's safety invariant holds
-// after every step: at most one leader per term, logs that match, committed
-// entries never lost (glr ghost_log_compose.rs, theorem_compose_safety).
-pub open spec fn cluster_logs<C>(cores: Seq<RaftCore<C>>) -> Seq<Seq<Entry>> {
-    Seq::new(cores.len(), |i: int| cores[i].g_log_@)
-}
-
 pub proof fn theorem_mako_safety<C>(cores: Seq<RaftCore<C>>, n: int, sched: Seq<int>, k: int)
     requires
         0 < n,
@@ -2563,52 +2276,10 @@ pub proof fn theorem_mako_safety<C>(cores: Seq<RaftCore<C>>, n: int, sched: Seq<
 // assumed (raft-rs's wire_ok, for a core whose outputs are return values).
 // ===========================================================================
 
-/// A send recorded by the call that took the log from `l0` to `l`.
-pub open spec fn recorded_send(l0: Seq<Entry>, l: Seq<Entry>, d: int, m: LRaftMessage) -> bool {
-    exists|k: int| l0.len() <= k < l.len() && #[trigger] l[k] == Entry::Send(d, m)
-}
-
 // ---- [outputs 2026-10-16] The payload the shell sends: `AppendSend`'s own `cmds_`, `terms_` and
 // `entry_term_`, not a re-reading of the log. `payload_ok` ties them to the leader's log, which
 // `heartbeat_tick` proves of every send; `payload_msg` is the wire message built from them, and
 // `lemma_payload_msg` shows it is the segment's `send_msg`.
-
-/// Trusted (the host contract, host-contract.md §2 and §7): a command's value view survives a clone.
-/// `value_view` is uninterpreted and `C: Clone` is the host's type, so this is a stated assumption
-/// about the host's `Clone`, not a theorem.
-#[verifier::external_body]
-pub proof fn axiom_value_view_clone<C: Clone>(a: C, r: C)
-    requires vstd::prelude::cloned::<C>(a, r),
-    ensures value_view(r) == value_view(a),
-{
-}
-
-/// The term the payload carries for its entry `i`: the raw entry's `entry_term_`, a batch's `terms_[i]`.
-pub open spec fn payload_term<C>(s: AppendSend<C>, i: int) -> int {
-    if s.payload_ == AppendPayload::RAW_ENTRY { s.entry_term_ as int } else { s.terms_@[i] as int }
-}
-
-/// Component `i` of the AppendEntries the shell builds from `s`: the header's fields and, with entries,
-/// the payload's entry `i` behind its predecessor (the header's prev term for `i = 0`).
-pub open spec fn payload_msg<C>(s: AppendSend<C>, me: int, i: int) -> LRaftMessage {
-    let prev = s.prev_log_index_ as int;
-    if s.payload_ != AppendPayload::HEARTBEAT {
-        LRaftMessage::AppendEntries {
-            term: s.term_ as int,
-            leader: me,
-            prev_index: prev + i,
-            prev_term: if i == 0 { s.prev_log_term_ as int } else { payload_term(s, i - 1) },
-            entry_term: payload_term(s, i),
-            value: value_view(s.cmds_@[i]),
-            entry_change: LConfChange::NoChange,
-            has_entry: true,
-            leader_commit: s.commit_index_ as int,
-            read_ctx: 0,
-        }
-    } else {
-        send_msg(Seq::<LLogEntry>::empty(), me, s.term_ as int, prev, s.prev_log_term_ as int, s.commit_index_ as int, false, 0)
-    }
-}
 
 /// The payload is the leader's log from `prev + 1` through `sent_end_index_`: a heartbeat carries
 /// nothing; a raw entry carries entry `prev + 1` with its term in `entry_term_`; a batch carries the
@@ -2649,53 +2320,6 @@ pub proof fn lemma_payload_msg<C>(s: AppendSend<C>, log: Seq<LLogEntry>, me: int
         assert(s.terms_@[i] as int == log[s.prev_log_index_ as int + i].term);
         if i > 0 { assert(s.terms_@[i - 1] as int == log[s.prev_log_index_ as int + i - 1].term); }
     }
-}
-
-/// Component i of send j: to the follower's rank, the message built from the payload (`payload_msg`).
-pub open spec fn tick_send_at<C>(cfg: Seq<u16>, me: int, sends: Seq<AppendSend<C>>, j: int, i: int) -> (int, LRaftMessage) {
-    (rank(cfg, sends[j].site_id_), payload_msg(sends[j], me, i))
-}
-
-/// `(d, m)` is some component of some AppendEntries the tick hands the shell, read from its payload.
-pub open spec fn tick_sends_has<C>(cfg: Seq<u16>, me: int, sends: Seq<AppendSend<C>>, d: int, m: LRaftMessage) -> bool {
-    exists|j: int, i: int| 0 <= j < sends.len() && 0 <= i < send_count(sends[j]) && (d, m) == #[trigger] tick_send_at(cfg, me, sends, j, i)
-}
-
-/// The shell sends `m` to the server of rank `d` from reply `r` (host-contract.md §2, the sender's
-/// column, as the spec sees it). A campaign's RequestVote (one record, to this server's own rank:
-/// the broadcast, which the composition expands); a vote's answer, to the candidate; an
-/// AppendEntries' answer, to the leader (its match is the inclusive end the call proved, 0 on a
-/// refusal); a tick's AppendEntries, per component, to each follower. The other replies send
-/// nothing.
-pub open spec fn reply_send<C, W: InboundBatch<C>>(pre: &RaftCore<C>, post: &RaftCore<C>, ev: &Event<'_, C, W>, r: &Reply<C>, d: int, m: LRaftMessage) -> bool {
-    match *ev {
-        Event::StartElection { .. } => match *r {
-            Reply::Campaign(c) => c.started_ && d == pre.my_rank() && m == campaign_msg(pre.my_rank(), c),
-            _ => false,
-        },
-        Event::RecvRequestVote { can_id, .. } => match *r {
-            Reply::Vote { term, granted } => d == rank(pre.config_members_@, can_id)
-                && m == LRaftMessage::VoteResponse { term: term as int, granted: granted != 0, voter: pre.my_rank() },
-            _ => false,
-        },
-        Event::RecvAppendEntries { wire, leader_site_id, leader_current_term, leader_prev_log_index, leader_prev_log_term, leader_commit_index, .. } => match *r {
-            Reply::Append { ok, term, last_log_index, .. } => {
-                let x = ae_view(pre, wire, leader_site_id, leader_current_term, leader_prev_log_index, leader_prev_log_term, leader_commit_index);
-                d == x.ldr && m == ae_answer(x, term as int, ok != 0, if ok != 0 { last_log_index as int } else { 0int })
-            },
-            _ => false,
-        },
-        Event::TickHeartbeat { .. } => match *r {
-            Reply::Tick(t) => tick_sends_has(post.config_members_@, post.my_rank(), t.sends_@, d, m),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// Every message the shell sends from reply `r` is a send the call recorded.
-pub open spec fn sends_recorded<C, W: InboundBatch<C>>(pre: &RaftCore<C>, post: &RaftCore<C>, ev: &Event<'_, C, W>, r: &Reply<C>) -> bool {
-    forall|d: int, m: LRaftMessage| #[trigger] reply_send(pre, post, ev, r, d, m) ==> recorded_send(pre.g_log_@, post.g_log_@, d, m)
 }
 
 /// A campaign's group records its RequestVote.

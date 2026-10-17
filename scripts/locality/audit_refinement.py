@@ -48,7 +48,7 @@ for label,fs,pred,path in [
   ('kad transport.rs (trusted)', main, mod('lib::ports::kad::transport'), 'src/ports/kad/transport.rs'),
   ('kad outputs.rs (K3-10)', main, mod('lib::ports::kad::outputs'), 'src/ports/kad/outputs.rs'),
   ('Kademlia defer.rs (K3-11)', main, mod('lib::protocol::Kademlia::defer'), 'src/protocol/Kademlia/defer.rs'),
-  ('Mako coupling.rs', mako, mod('lib::coupling'), 'src/ports/mako/core/src/coupling.rs'),
+  ('Mako coupling.rs + surface/', mako, lambda f: (f.get('module') or '').startswith(('lib::coupling', 'lib::surface')), 'src/ports/mako/core/src/coupling.rs'),
 ]:
     r=items(fs,pred); print('  %-38s file %5d  in-items %5d  items %3d (spec %3d proof %3d exec %2d)' % (label, lines(path), r['ext'], r['n'], r['spec'], r['proof'], r['exec']))
 print('=== C. action-discharge lines at the sites (exec files): ghost lines naming an action lemma or the close/step vocabulary')
@@ -76,7 +76,7 @@ files=[p for p in glob.glob('src/ports/raftrs/**/*.rs', recursive=True) if os.pa
 n,per=scan(files, extents(main, lambda f: f.startswith('src/ports/raftrs')), rx, 'src/ports/raftrs'); print('  raft-rs  %4d lines (%d action lemmas + close_seg/settle)  top: %s' % (n, len(names), per.most_common(4)))
 MAKO_ACT='lemma_new_ginv lemma_load_config lemma_step_aside lemma_step_aside_ginv lemma_same_view_ginv lemma_client_request_ginv lemma_step_down_seg lemma_vote_group lemma_timeout_ginv lemma_become_leader lemma_settle_step_down lemma_settle_won lemma_settle_aside lemma_fae_seg lemma_append_entries lemma_recv_step_down lemma_har_ginv lemma_reply_stutter lemma_advance_ginv lemma_same_fields_ginv lemma_rebuild_ginv lemma_grant_groups lemma_fae_groups lemma_send_segs lemma_tick_sends_push lemma_comp_logs lemma_comp_logs_prev lemma_settle_quorum lemma_commit_quorum'.split()
 rx=re.compile(r'\b(' + '|'.join(MAKO_ACT) + r')\b')
-files=[p for p in glob.glob('src/ports/mako/core/src/*.rs') if os.path.basename(p)!='coupling.rs']
+files=[p for p in glob.glob('src/ports/mako/core/src/*.rs') if os.path.basename(p)!='coupling.rs']  # surface/ is coupling-side, not here
 n,per=scan(files, extents(mako, lambda f: 'mako' in f or f.endswith('.rs')), rx, 'src/ports/mako/core/src'); print('  Mako     %4d lines (%d action/batching/protocol lemmas)  top: %s' % (n, len(MAKO_ACT), per.most_common(4)))
 kl=sorted({f['path'].split('::')[-1] for f in main if (f.get('module') or '') in ('lib::ports::kad::table_log','lib::ports::kad::query_log') and f['mode']=='Proof'})
 rx=re.compile(r'\b(' + '|'.join(map(re.escape,kl)) + r')\b|snode::|action_holds|full_seg|lemma_close|close_label')

@@ -47,6 +47,22 @@ CASES = {
         ],
         modules={'view': 'views', 'reply': 'views', 'transport': 'bindings', 'outputs': 'bindings'},
     ),
+    'mako': dict(
+        # Mako's core is a crate of its own (src/ports/mako/core); its VIR comes from verify.sh with
+        # `--no-verify --log vir`, and the spec is the imported crate `glr` (the exported protocol/).
+        title='Mako (the Raft core)', port='lib::', instance=('glr::protocol::Raft::ghost_log',),
+        spec=('glr::protocol::Raft',), spec_generated=r'^arrow_',
+        starts=lambda by: ['lib::coupling::theorem_mako_safety']
+            + [p for p in by if re.search(r'^lib::(coupling::impl&%\d+::ginv|event::impl&%\d+::step(_checked)?|node::impl&%\d+::inv)$', p)],
+        names=[
+            ('scope', r'^coupled|^admits|settle_inputs_ok|^gated'),
+            ('bindings', r'sends_recorded|reply_send|recorded_send|payload_|tick_send|send_count|ae_view|ae_answer|campaign_msg|send_msg|^AeView|reply_msg|vote_reply_view|request_vote_msg'),
+            ('coupling', r'^ginv$|^v2$|log_entries_ok|^fresh$|group_ok|cluster_logs'),
+            ('structural', r'^inv$|inv_config|inv_peers|^wf|spec_len$|spec_has_value|sorted|spec_last_index|spec_cap|raft_index_limit'),
+            ('views', r'view$|^rank$|match_of|n_view|my_rank|^spec_|at_phys|RAFT_SERVER_INVALID'),
+        ],
+        modules={'scope_gen': 'scope-generated', 'views_gen': 'views-generated'},
+    ),
     'timely': dict(
         title='Timely (progress core)', port='lib::ports::timely',
         instance=('lib::protocol::Timely::ghost_log', 'lib::protocol::Timely::ghost_log_compose', 'lib::protocol::Timely::worker'),
@@ -117,17 +133,17 @@ def classify(case, by, p):
     f = by[p]
     m = f.get('module') or ''
     n = short(p)
-    if m.startswith('lib::protocol::ghost_log_'):
+    if m.startswith('lib::protocol::ghost_log_') or m.startswith('glr::protocol::ghost_log_'):
         return 'library'
     if any(m.startswith(i) for i in case['instance']):
         return 'instance'
     if any(m.startswith(s) for s in case['spec']):
         return 'spec-generated' if re.search(case['spec_generated'], n) else 'spec'
     if m.startswith(case['port']):
-        parts = m.split('::')
-        sub = parts[3] if len(parts) > 3 else ''
-        if sub == 'surface' and len(parts) > 4:
-            sub = parts[4]
+        rel = m[len(case['port']):].strip(':').split('::')   # the module path below the port's root
+        sub = rel[0] if rel and rel[0] else ''
+        if sub == 'surface' and len(rel) > 1:
+            sub = rel[1]
         if sub in case['modules'] and case['modules'][sub].endswith('-generated'):
             return case['modules'][sub]
         for cat, rx in case['names']:

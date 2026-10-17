@@ -83,6 +83,9 @@ condition they check at `Close` is discharged by the action lemmas of the next r
 
 ### 3.2 Mako
 
+> A16 (2026-10-17): the definitions of the surface moved from `coupling.rs` (2,873 → 2,493 lines) into
+> `core/src/surface/`; the counts below predate it and are unchanged in total (a pure move).
+
 | Obligation | Role (mako_measure) | Lines |
 |---|---|---|
 | Faithful | views 184, view algebra 133, `ginv` and other predicates 104, the output binding `sends_recorded` / `payload_ok` family 251 | **672** |

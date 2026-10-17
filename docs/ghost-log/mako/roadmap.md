@@ -124,7 +124,7 @@ shadow, and vote refusals at or below the campaign term are unmodelled
 
 ## 4. Status and next steps
 
-The proof is complete for the gate above. Possible next steps, none scheduled:
+The proof is complete for the gate above (its audit surface: §7). Possible next steps, none scheduled:
 
 1. ~~**Spec subsumption or retargeting.**~~ Done 2026-10-15: the coupling
    is proved against the current spec (§6). What the gate leaves outside
@@ -304,3 +304,34 @@ written*: Mako assigns a whole group in ghost code and proves its shape
 afterwards (the proof-form operations), raft-rs records as it executes
 (the exec operations). Both are instances; the library now has both
 surfaces.
+
+## 7. The audit surface (A16 applied, 2026-10-17)
+
+raft-rs's A16 (`../raftrs/roadmap.md` §3) applied to the core, the same day and in the same shape.
+
+- **The index.** `scripts/locality/audit_surface.py funcs.json mako` writes [audit-surface.md](audit-surface.md):
+  every definition the theorem's statement depends on (`theorem_mako_safety`, `ginv`, `step` and
+  `step_checked`'s contracts, the core's `inv`), classified. `verify.sh` dumps the core's VIR after
+  verifying (a second Verus run without verification, about 30 s) and fails if a category grew beyond the
+  index (`AUDIT_SURFACE=0` skips it).
+- **One directory.** `core/src/surface/{views,scope,couple,bindings}.rs` hold the spec functions of the
+  surface, moved verbatim from `coupling.rs` (2,873 → 2,493 lines), which keeps the proofs and
+  re-exports the names. Verification only, like `coupling.rs`.
+- **The trusted manifest.** `trusted.txt` is in the shared format (`<file>:<name>  <kind>  <reason>`) and
+  checked by `scripts/trusted_manifest_lint.py --port src/ports/mako/core/src --manifest
+  src/ports/mako/trusted.txt` from `verify.sh`, recursively (the old grep missed `surface/`); three items:
+  `blocks_for`, `value_view`, `axiom_value_view_clone`.
+- **The gate as a table.** `surface/gate_schema.json` → `surface/scope_gen.rs` (`coupled`, `coupled_checked`)
+  and [gate.md](gate.md): the premise of each event, 8 feature premises (the gate `gated_`, Finding 1's
+  round-end premise) and 5 state premises (Setup's order, the role read under the lock), each with what it
+  says and the row that explains it. `admits` stays beside the events.
+- **The state view as a table.** `surface/view_schema.json` → `surface/views_gen.rs` (`state_view`) and
+  [views.md](views.md): the 14 fields, each with its expression, core field and note. Mako's messages have
+  no single view (each reply kind reads as the spec's message in `bindings.rs`), so there is no message
+  table.
+
+The core's own surface, by the index (`views + scope + coupling + bindings + trusted`): 333 lines before,
+273 after (views 84, scope 43, coupling 24, bindings 115, trusted 7), plus the two tables (40 + 34 lines) and
+the structural `inv` / `wf` (100). Against it: 2.5k lines of proof in `coupling.rs` and the lemmas in the
+exec files, which nobody reads for correctness. The proof is unchanged: 394 verified, 0 errors.
+
