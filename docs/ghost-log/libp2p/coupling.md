@@ -652,3 +652,26 @@ Not bound: the `RoutingUpdated`, `UnroutablePeer`, `RoutablePeer`, `PendingRouta
 `ModeChanged` events (the spec has no outputs for the routing table's or the inbound side's reports); the
 application-visible `QueryStats` and `ProgressStep` fields (not in the spec).
 
+## 18. K3-11: the deferred maintenance as the library's `Exchange` (2026-10-17)
+
+§8.1 of `../theory/contract-framework.md` recorded the gap: `live_ok` and `catch_up` show that the difference between
+the live table and the logged one can be filled by legal segments, but not that logging the maintenance *after* the
+segments logged in between is the same as the real order. That is now a library rule with a kad instance.
+
+- `src/protocol/ghost_log_defer.rs` (the library): a segment as what it records (`Seg`), `seg_holds`, `commute` (from
+  every state the two segments' writes compose either way, and each holds from the state the other leaves exactly when
+  it holds from the state before), `lemma_swap_segs` (the framework's `Exchange` for two adjacent segments) and
+  `lemma_defer` (a segment `d` logged after a chain it preceded: when it commutes with every segment of the chain, the
+  real order `log ++ d ++ chain` is certified too and ends in the same state).
+- `src/protocol/Kademlia/defer.rs` (the instance): `table_step` (the nine routing steps), `table_free` (every step but
+  those and the four that read the table: `ServeGet`, `ServeGetProviders`, `ServeFindNode` through `closest_reply`,
+  `Seed` through `in_table`); `lemma_free_frame` (a table-free step holds from a state with another table as from the
+  original, and leaves the table as it finds it), `lemma_table_frame` (a routing step reads and writes nothing but
+  `table` and `manual`), `lemma_maint_commutes` (a maintenance segment, one `Set(Table)` under a routing step, commutes
+  with every table-free segment), and `theorem_deferred_maintenance`.
+
+What stays a discipline of the port rather than a theorem: an entry point that reads or writes the table calls
+`catch_up` first (§8, K3-8g), so every segment logged while maintenance is pending is table-free, which is the
+theorem's side condition. The theorem is not wired into `inv`: the port's certificate is the logged order, which it
+proves directly; the rule says that certificate is also the real order's.
+

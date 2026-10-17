@@ -32,7 +32,8 @@ as in the earlier accountings: read it as a split, not a census.
 | `ghost_log_segs` | 290 (204) | 28 (13 / 15 / 0), 1 trait | `SegProtocol`: the segment-list encoding (writes need not be atomic records), `flatten` to the entry stream | kad lookup log (branch `libp2p-kad-fixes` only) |
 | `ghost_log_compose` | 970 (758) | 78 (48 / 30 / 0), 2 traits | `ComposeProtocol`: segments of a closed log (`seg_lo/hi`, `seg_pre/post_from`, `seg_label`, `seg_sent`, `lemma_seg_facts`), the schedule (`count`, `sched_ok`), the fold `ds_at` and its invariant, `causal`, `theorem_compose`; `ComposeProtocolEnv` (2026-10-16): environment marks as scheduled events (`events`, `segno`, `env_ok`, `estep` / `eadmits`, `theorem_compose_env`) | all four (Timely through `Env`) |
 | `ghost_log_bind` (2026-10-17) | 176 (110) | 17 (6 / 11 / 0) | the output binding (obligation 2): an emitted output is *witnessed* by a record (`recorded`, `witnessed`; `bound` over a queue of outputs, each needing a witness or nothing, with the growth / extension / pop lemmas), or the transport's record equals the sends projection (`sends_of`, push and marks lemmas); monotone under growth by construction (`extends`) | kad (`sent_ok`, `queue_ok_seq`, `event_ok`), Timely (`sends_of`); raft-rs's `wire_ok` and read outputs are the earlier protocol-shaped forms |
-| **total** | **4,764 (3,586)** | **383 (182 / 193 / 8), 52 trait methods in 11 traits** | | |
+| `ghost_log_defer` (2026-10-17) | 272 (194) | 17 (11 / 6 / 0) | deferred segments, the framework's `Exchange` at the segment level: a segment as what it records (`Seg`), `seg_holds`, `lemma_push_seg` (a holding segment extends a certified log, through the group lemmas), `commute` (neither segment reads what the other writes), `lemma_swap_segs`, `lemma_defer` (a segment logged after a chain it preceded gives the same certificate as the real order) | kad's routing-table maintenance (`Kademlia/defer.rs`, 184 lines: `table_free`, the two frame lemmas, `lemma_maint_commutes`, `theorem_deferred_maintenance`) |
+| **total** | **5,036 (3,780)** | **400 (193 / 199 / 8), 52 trait methods in 11 traits** | | |
 
 Beside it: `src/examples/ghost_log_toy/` (736 lines, 35 items, five negative mutants rejected) is the
 library's own test, the framework's appending service with batching, snapshot and recovery
@@ -53,7 +54,7 @@ labels and triggers, its `action_holds`, its distributed step; raft-rs and Mako 
 |---|---|---|---|---|
 | Spec (lines) | Raft 2,708 (`raft.rs`, `raft_composite.rs`, `raft_refinement.rs`, `read_index.rs`, `membership.rs`, `types.rs`) | same spec, exported at `6ae41008` | ≈1,100 (`types`, `node`, `lookup_defs`, `dist`) | ≈5,000 (`graph`, `order`, `zmset`, `finsum`, `image`, `propagate`, `exchange`, `combined*`, `exchange_ext`, `scope_out`) |
 | Spec safety proof (lines) | 17,739 (`refinement_proof/`) | same | ≈3,400 (`lifetime`, `binding`, `lookup`, `global`, `routing`, `paths`, `node_inv`) | ≈3,300 (`*_safety`, `exchange_inv`, `exchange_mono`, `exchange_nl`, `justified`) |
-| Protocol-side log instance (in items) | `Raft/ghost_log.rs` 1,056 + `ghost_log_fields.rs` 50 (generated) | same | `Kademlia/ghost_log.rs` 276 | `Timely/ghost_log.rs` 437 + `worker.rs` 35 |
+| Protocol-side log instance (in items) | `Raft/ghost_log.rs` 1,056 + `ghost_log_fields.rs` 50 (generated) | same | `Kademlia/ghost_log.rs` 276 (+ `defer.rs` 132, K3-11: the deferral instance) | `Timely/ghost_log.rs` 437 + `worker.rs` 35 |
 | Composition instance (in items) | `Raft/ghost_log_compose.rs` 742 + `raftrs/compose_bridge.rs` 146 | `Raft/ghost_log_compose.rs` 742 + 37 in `coupling.rs` | `Kademlia/compose.rs` 294 | `Timely/ghost_log_compose.rs` 583 |
 | Implementation proof modules (in items) | 4,335 (`coupling`, `certs`, `outputs`, `alpha`, `rankidx`) | 2,407 (`coupling.rs`) | 1,753 (`view`, `reply`, `table_log`, `query_log`, `outputs`) + 274 trusted (`transport.rs`) | 5,638 (`alpha`, `refine`, `outputs`, `outview`, `acyclic`, and the bridge `glog.rs` 102) |
 | Ghost lines inside the exec files | 7,413 added over the A2 baseline, of which 2,273 refinement-related | 2,613, of which 494 | 12,635, of which 4,268 | 7,576, of which 1,703 |
@@ -140,7 +141,7 @@ an algebra (the propagation configuration, `cm_all`) and its tracker's refinemen
 | Protocol-side composition instance | 742 | (shared) | 294 | 583 |
 | Ratio, refinement : covered exec | 0.93 | 0.88 | 0.78 | 1.7 |
 
-Three readings. (1) The library's 3,586 lines in items replace what each instance wrote for itself
+Three readings. (1) The library's 3,780 lines in items replace what each instance wrote for itself
 before the refactor (Raft's library alone was 2,801 lines in 2026-09); the instances now hold the
 protocol's labels and `action_holds` (276 to 1,106 lines) and nothing of the entry, replay, boundary
 or composition machinery. (2) The faithful / valid-trace balance differs by how a port writes its log:

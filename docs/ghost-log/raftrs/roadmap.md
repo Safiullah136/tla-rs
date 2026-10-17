@@ -1312,6 +1312,17 @@ over the node log (the core's records directly since `218aa450`): a timed model 
 followed by a node step, `admits` the clock bound plus the consumed packet in the network in time); its
 `compose.rs` dropped its own boundary lemmas, segment views and fold invariant (`../libp2p/first-cut.md`).
 
+**The deferral (2026-10-17).** `src/protocol/ghost_log_defer.rs`: the framework's `Exchange` at the segment level, in
+the one form a case study uses. A segment is what it records (`Seg`: opener, writes and sends, label); `seg_holds`
+says it holds from a state; `lemma_push_seg` extends a certified, closed log by a segment that holds (through the
+group lemmas); two segments `commute` when from every state their writes compose either way and each holds from the
+state the other leaves exactly when it holds from the state before; `lemma_swap_segs` exchanges two adjacent
+commuting segments, and `lemma_defer` moves a segment logged after a chain back to where it was performed: both
+orders certified, same end state. The instance is libp2p-kad's routing-table maintenance (`Kademlia/defer.rs`:
+`table_free`, the two frame lemmas, `lemma_maint_commutes`, `theorem_deferred_maintenance`), closing the gap §8.1
+rule 2 of the framework recorded. The record-level swap module at the end of `ghost_log_core` stays as the
+fine-grained form; no instance uses it.
+
 **The output binding (2026-10-17).** `src/protocol/ghost_log_bind.rs`: an output the implementation hands out is
 *witnessed* by a record of its log (`recorded`, `witnessed`; `bound` over a queue of outputs with `need: O ->
 Option<Entry -> bool>`, so an output the protocol records nothing for needs nothing; `lemma_bound_grows` /

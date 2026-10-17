@@ -24,7 +24,7 @@ def items(fs, pred):
 def mod(prefix): return lambda f: (f.get('module') or '')==prefix or (f.get('module') or '').startswith(prefix+'::')
 print('=== A. the common library (src/protocol/ghost_log_*.rs)')
 tot=collections.Counter()
-for m in ['core','local','node','certs','wire','outputs','segs','compose','bind']:
+for m in ['core','local','node','certs','wire','outputs','segs','compose','bind','defer']:
     p='src/protocol/ghost_log_%s.rs'%m; r=items(main, mod('lib::protocol::ghost_log_'+m)); r['file']=lines(p)
     print('  %-9s file %5d  in-items %5d  items %3d (spec %3d proof %3d exec %2d; trait decls %2d in %d traits)' % (m, r['file'], r['ext'], r['n'], r['spec'], r['proof'], r['exec'], r['decls'], r['traits']))
     for k in ('file','ext','n','spec','proof','exec','decls'): tot[k]+=r[k]
@@ -47,6 +47,7 @@ for label,fs,pred,path in [
   ('raft-rs coupling.rs', main, mod('lib::ports::raftrs::coupling'), 'src/ports/raftrs/coupling.rs'),
   ('kad transport.rs (trusted)', main, mod('lib::ports::kad::transport'), 'src/ports/kad/transport.rs'),
   ('kad outputs.rs (K3-10)', main, mod('lib::ports::kad::outputs'), 'src/ports/kad/outputs.rs'),
+  ('Kademlia defer.rs (K3-11)', main, mod('lib::protocol::Kademlia::defer'), 'src/protocol/Kademlia/defer.rs'),
   ('Mako coupling.rs', mako, mod('lib::coupling'), 'src/ports/mako/core/src/coupling.rs'),
 ]:
     r=items(fs,pred); print('  %-38s file %5d  in-items %5d  items %3d (spec %3d proof %3d exec %2d)' % (label, lines(path), r['ext'], r['n'], r['spec'], r['proof'], r['exec']))

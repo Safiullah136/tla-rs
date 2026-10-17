@@ -285,6 +285,8 @@ Replay(s0,P++K) = Replay(s0,P++R)
 
 交换和分段的具体前提，从实际日志 `H` 的来源事实与当前解释前缀 `P` 的回放状态共同导出。规则通过事件或版本身份关联两者，并证明所需的对应关系；`I(H)` 不会因为回放结果相等，就自动成为重排前缀上的 `I(P)`。
 
+（落地，2026-10-17）库里 `Exchange` 的落地形态是**段级**的（`src/protocol/ghost_log_defer.rs`）：一个段由它记下的东西给出（`Seg`：开启记录、写与发送、label），`seg_holds(s, a)` 说它从状态 `s` 起成立（动作成立、label 与开启记录相容、发送去向合法）；两段 `commute(a, b)` 指从任何状态出发写的复合不分先后、且各自从对方留下的状态起成立当且仅当从原状态起成立（谁也不读对方写的东西）。`lemma_swap_segs` 是 §4.2 的 `Exchange` 在相邻两段上的形式；`lemma_defer` 是它迭代后的“事后补记”规则：一个段 `d` 实际发生在段序列 `segs` 之前、却记在其后，只要 `d` 与 `segs` 中每一段可交换，真实顺序 `log ++ d ++ segs` 与记录顺序 `log ++ segs ++ d` 给出同一份证书、回放到同一状态。记录级的 `swap`/`reorder`（核心末尾）仍在，但实例用的是段级。第一个实例是 kad 的路由表维护（§8.1 规则 2，`src/protocol/Kademlia/defer.rs`）。
+
 ### 4.3 `Segment`：返回已验证的效果段
 
 关闭证明先通过 `Exchange/Reorder` 整理效果顺序，再取出完整片段 `g`。`Segment` 按具体 label 类型实例化，返回已验证的段对象 `CertifiedSegment`，包含事件序列 `events:Seq<E>` 和共同标签 `label`（`Act(a)/Tau`）。`P` 是当前段之前的解释日志，`s` 是 `P` 对应的 spec 状态。
@@ -734,7 +736,7 @@ Crash 可以留下开放尾部。整条日志仍要准确记录 RAM、存储和�
 | 接口 | 文档（§） | 已落地 | 差距 |
 |---|---|---|---|
 | `Segment`（类型化段对象） | §4.3 | 库有 `ghost_log_segs::Segment<Q>`（`SegProtocol`），用于 kad 的 lookup 日志（分支 `libp2p-kad-fixes`）；三个生产节点日志走核心的 group 引理（`lemma_group_open/set/send/close`、kad 的 `full_seg`），一段一动作 | 生产代码不构造段对象；段的"类型"是 `Close` 的 label |
-| `Exchange`/`Reorder` | §4.2 | 核心末尾的 swap 模块（`ExchangeWith`、`Exchange`、`valid_from` 上陈述）；**没有使用者**——toy（`ghost_log_toy`）开头明确写了"无交换，每个动作自己关闭段" | 生产代码从不重排：见下面的两条适配规则 |
+| `Exchange`/`Reorder` | §4.2 | 核心末尾的 swap 模块（记录级 `ExchangeWith`、`Exchange`、`valid_from` 上陈述）无使用者；**2026-10-17 起段级版本 `ghost_log_defer`（`Seg`、`commute`、`lemma_swap_segs`、`lemma_defer`）有一个使用者**：kad 的路由表维护（`Kademlia/defer.rs`：`table_free` 步与维护步两两可交换，`theorem_deferred_maintenance`） | 生产代码仍不在关闭时重排；§4.2 的规则以“事后补记”的形式用到，见下面规则 2 |
 | 回放与观察 | §1.2 | 核心的 `replay_from` 只折叠 `Set`；发送由 `seg_sends` 与 `Send` 记录投影 | 回放相等不蕴含发送观察相等；I/O 一侧靠输出/输入绑定（§1.2 义务 2、3） |
 | 闭合前缀末端 | §1.2 | 核心 `last_boundary`：紧跟边界的 `Mark` 延长闭合前缀 | 本文的 `boundaries(H).last()` 只看 `Close` |
 | 多动作 `Close` | §4.4 | 核心的 `Close` 一段一动作（`action_holds` 看一个 label） | 一次调用关闭多个动作 = 同一调用内连续多段（Mako `fae_groups` 每条目一段，raft-rs 的 batch 同） |
@@ -745,6 +747,6 @@ Crash 可以留下开放尾部。整条日志仍要准确记录 RAM、存储和�
 **两条适配规则（实践里代替 `Exchange` 的东西）。**
 
 1. *batch 展开。* 一次调用处理一个 batch（多条日志条目、一个 tick 的多条 AppendEntries）时，不把它当一个跨多条记录的动作去交换，而是在同一调用里连续关闭多个单动作段：每段自己的 `Set` 和 `Send`，自己的 label。输出按段投影：上线的那条应答是最后一段的 `Send`（Mako 的 `ae_log`/`lemma_ae_log_send`），每个分量各自一段（`send_segs`）。这样 `Exchange` 的前提（相邻效果可交换）根本不出现。
-2. *事后补记（deferred catch-up）。* 效果先在日志外发生、稍后补记为段。kad 的做法是一条不变式 `live_ok`：活路由表与日志里的表之间的差恰好是若干合法的维护步，下一个碰表的入口用 `catch_up` 把这些步补成段。已证明的只有这一点："差异可以由合法段补齐"；它**没有**量化中间各段的读写依赖，所以不能说成已证的通用交换规则——"中间没人读过被改字段"也只是可交换的必要条件之一。要把它提成一般规则，得在库里陈述并证明：补记段与中间每一段两两可交换（§4.2 的 `Exchange` 前提），kad 的情形是其一个实例。
+2. *事后补记（deferred catch-up）。* 效果先在日志外发生、稍后补记为段。kad 的做法是一条不变式 `live_ok`：活路由表与日志里的表之间的差恰好是若干合法的维护步，下一个碰表的入口用 `catch_up` 把这些步补成段。**2026-10-17 起这是库里证过的一般规则**（`ghost_log_defer::lemma_defer`）：补记段与中间每一段两两可交换（`commute`，即 §4.2 的 `Exchange` 前提）⇒ 真实顺序与记录顺序是同一份证书、同一个终态；kad 的实例（`Kademlia/defer.rs`）证明了维护步只读写 `table`/`manual`、而除四个读表的步与九个 routing 步之外的每个步都不碰它们（`lemma_table_frame`、`lemma_free_frame`），因而两两可交换（`lemma_maint_commutes`）。port 侧仍留一条纪律而非定理：碰表的入口先 `catch_up`——这保证维护被推迟经过的段都是 table-free 的，是定理的边条件。
 
 这两条和 §6 的三个 pattern 一样，都不改 `Close` 与 `LogInv` 的定义；它们限定的是实现如何把效果排成段。

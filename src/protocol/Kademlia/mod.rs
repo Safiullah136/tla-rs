@@ -15,3 +15,4 @@ pub mod ghost_log;
 pub mod node_inv;
 pub mod compose;
 pub mod paths;
+pub mod defer; // [K3-11] the deferred table maintenance as an instance of the library's deferral
