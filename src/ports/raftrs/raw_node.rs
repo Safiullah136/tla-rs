@@ -269,7 +269,9 @@ impl Ready {
     /// If it contains a MsgSnap message, the application MUST report back to raft
     /// when the snapshot has been received or has failed by calling ReportSnapshot.
     #[inline]
-    pub fn messages(&self) -> &[Message] {
+    pub fn messages(&self) -> (r: &[Message])
+        ensures r@ == self.spec_messages(), // [A17b] the getter returns the certified outbox (or nothing)
+    {
         if !self.is_persisted_msg {
             self.light.messages()
         } else {
@@ -279,7 +281,10 @@ impl Ready {
 
     /// Take the Messages.
     #[inline]
-    pub fn take_messages(&mut self) -> Vec<Message> {
+    pub fn take_messages(&mut self) -> (out: Vec<Message>)
+        ensures out@ == old(self).spec_messages(), self.spec_messages().len() == 0, // [A17b]
+            self.spec_persisted_messages() == old(self).spec_persisted_messages(),
+    {
         if !self.is_persisted_msg {
             self.light.take_messages()
         } else {
@@ -290,12 +295,25 @@ impl Ready {
     /// Persisted Messages specifies outbound messages to be sent AFTER the HardState,
     /// Entries and Snapshot are persisted to stable storage.
     #[inline]
-    pub fn persisted_messages(&self) -> &[Message] {
+    pub fn persisted_messages(&self) -> (r: &[Message])
+        ensures r@ == self.spec_persisted_messages(), // [A17b]
+    {
         if self.is_persisted_msg {
             self.light.messages()
         } else {
             &[]
         }
+    }
+
+    /// [A17b] What `messages` / `take_messages` hand out: the Ready's outbox (`spec_light_messages`, the sequence the
+    /// entry theorems certify) unless it is to be sent after persisting, then nothing.
+    pub closed spec fn spec_messages(&self) -> Seq<Message> {
+        if !self.is_persisted_msg { self.light.messages@ } else { Seq::empty() }
+    }
+
+    /// [A17b] What `persisted_messages` hands out: the outbox when it is to be sent after persisting, else nothing.
+    pub closed spec fn spec_persisted_messages(&self) -> Seq<Message> {
+        if self.is_persisted_msg { self.light.messages@ } else { Seq::empty() }
     }
 
     /// Take the Persisted Messages.
@@ -375,7 +393,9 @@ impl LightReady {
 
     /// Take the Messages.
     #[inline]
-    pub fn take_messages(&mut self) -> Vec<Message> {
+    pub fn take_messages(&mut self) -> (out: Vec<Message>)
+        ensures out@ == old(self).spec_messages(), self.spec_messages().len() == 0, // [A17b]
+    {
         crate::ports::raftrs::shims::take_vec(&mut self.messages)
     }
 }

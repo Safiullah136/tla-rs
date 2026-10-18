@@ -7571,6 +7571,7 @@ where
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
             b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, record), // [fix, KAD-01]
             b0.inv(), Self::responded(b0.queries, p1, qid, src, cs), cs == rs.to_set().remove(b0.gid()),
+            crate::ports::kad::surface::transport::response_premise(b0.node_view(), src, qid.idx(), ph as nat, body, record), // [A17b, KG2] the host's premise
             // the peers the code learnt from: a reply's closer peers ([fix, KAD-16] a GET_PROVIDERS reply's too, not its
             // providers)
             match body {
@@ -7615,7 +7616,7 @@ where
             // [port, K3-4b] the response answers a request the node issued to `src` for the lookup (KG2), a lookup
             // request (its kind matches a lookup reply, KG28); the lookup waits for `src`, so its request to `src` is
             // pending (`waits_ok`), and it is that one (no lookup contacts a peer twice within a step)
-            let pkt = crate::ports::kad::surface::transport::axiom_response(v0, src, m, ph as nat, body, record);
+            let pkt = choose|pkt: spec::Packet| crate::ports::kad::surface::transport::response_pkt(v0, src, m, ph as nat, body, record, pkt); // [A17b]
             let seq = pkt.rpc.seq;
             assert(mq.active); // [port, K7-1] at any step (a bootstrap's later phases are later steps)
             // [port, K7-1] the request answered is of the query's current step ([fix, KAD-02] its token's phase is the
@@ -7910,6 +7911,7 @@ where
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02]
             b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, None), // [fix, KAD-01]
             b0.inv(), Self::put_responded(b0.queries, p1, qid, src), body is PutValueResp,
+            crate::ports::kad::surface::transport::response_premise(b0.node_view(), src, qid.idx(), ph as nat, body, None), // [A17b, KG2] the host's premise
             b0.queries.pool().contains_key(qid),
             b0.queries.pool()[qid].spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. },
         ensures
@@ -7940,7 +7942,7 @@ where
         q0.lemma_cands_lookup();
         q1.lemma_cands_lookup();
         // the echo answers a PUT_VALUE request (KG28): one of the publication step's, so the pending one to `src`
-        let pkt = crate::ports::kad::surface::transport::axiom_response(v0, src, m, ph as nat, body, None);
+        let pkt = choose|pkt: spec::Packet| crate::ports::kad::surface::transport::response_pkt(v0, src, m, ph as nat, body, None, pkt); // [A17b]
         let seq = pkt.rpc.seq;
         // the echo matches the request it answers ([fix, KAD-01] the dispatcher checked it, and a request of the current
         // step has the step's kind, `step_ok`; KG28 before)
@@ -8045,6 +8047,7 @@ where
     proof fn lemma_put_response(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body, ph: usize)
         -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
         requires b0.inv(), Self::put_responded(b0.queries, p1, qid, src), body is PutValueResp,
+            crate::ports::kad::surface::transport::response_premise(b0.node_view(), src, qid.idx(), ph as nat, body, None), // [A17b, KG2] the host's premise
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
             b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, None), // [fix, KAD-01]
         ensures
@@ -8085,6 +8088,7 @@ where
             b0.inv(),
             *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
             Self::put_responded(b0.queries, old(self).queries, qid, src), body is PutValueResp,
+            crate::ports::kad::surface::transport::response_premise(b0.node_view(), src, qid.idx(), ph as nat, body, None), // [A17b, KG2] the host's premise
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
@@ -8130,6 +8134,7 @@ where
                     && (old(self).queued_events@.last() matches ToSwarm::GenerateEvent(e) && reports_event(e, qid, body, record))
                     && reports_output(b0.queries, qid, peer_rank(src), body, record)),
             Self::responded(b0.queries, old(self).queries, qid, src, cs), cs == rs.to_set().remove(b0.gid()),
+            crate::ports::kad::surface::transport::response_premise(b0.node_view(), src, qid.idx(), ph as nat, body, record), // [A17b, KG2] the host's premise
             match body {
                 spec::Body::FindNodeResp { closer } => rs == closer,
                 spec::Body::GetValueResp { closer, .. } => rs == closer,
@@ -8206,9 +8211,10 @@ where
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
     #[verifier::rlimit(40)] // [port, K3-5] eleven arms
     fn on_connection_handler_event_k3(&mut self, source: PeerId, connection: ConnectionId, event: HandlerEvent)
-        requires old(self).inv(), old(self).event_premise(source, &event), // [A17] KG27: the host's premise of the event
+        requires old(self).inv(), old(self).event_premise(source, &event), // [A17] KG27, KG2: the host's premise of the event
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
+        let ghost ev0 = event; // [A17b] the event as the host handed it: its premise is stated of this one
         // [fix, KAD-02] The outcome of a request is taken only by the phase of the query that sent it; the outcome of a
         // request of a phase that has ended (a bootstrap's earlier phase, a publication's lookup) is dropped. Upstream
         // matched an outcome to its query by the query's identifier alone, which a query keeps across its phases.
@@ -8335,6 +8341,10 @@ where
                 let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
                 proof { Self::lemma_learnt_responded(b0.queries, b0.queries, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
                 proof { lemma_reported_refs(peers_v, closer_peers@, self.local_peer_id, Seq::empty()); }
+                proof { // [A17b, KG2] the host's premise of this event, at the node's view at entry
+                    assert(ev == ev0);
+                    assert(closer =~= crate::ports::kad::surface::scope::closer_of(closer_peers@));
+                }
                 self.log_response(Ghost(b0), Ghost(query_id), Ghost(source), Ghost(spec::Body::FindNodeResp { closer }),
                     Ghost(None), Ghost(cs), Ghost(closer), Ghost(ph));
             }
@@ -8480,6 +8490,11 @@ where
                     }
                     lemma_reported_refs(pc, closer_peers@, self.local_peer_id, Seq::empty());
                     assert(closer + Seq::<KadPeer>::empty().map_values(|p: KadPeer| peer_rank(p.node_id)) =~= closer);
+                }
+                proof { // [A17b, KG2] the host's premise of this event, at the node's view at entry
+                    assert(ev == ev0);
+                    assert(closer =~= crate::ports::kad::surface::scope::closer_of(closer_peers@));
+                    assert(provs =~= crate::ports::kad::surface::scope::closer_of(provider_peers@).to_set());
                 }
                 self.log_response(Ghost(b0), Ghost(query_id), Ghost(source),
                     Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(None), Ghost(cs), Ghost(closer), Ghost(ph));
@@ -8704,6 +8719,10 @@ where
                 // [port, K3-5, I] one segment: `RecvResponse` (GET_VALUE)
                 let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
                 proof { lemma_reported_refs(peers_v, closer_peers@, self.local_peer_id, Seq::empty()); }
+                proof { // [A17b, KG2] the host's premise of this event, at the node's view at entry
+                    assert(ev == ev0);
+                    assert(closer =~= crate::ports::kad::surface::scope::closer_of(closer_peers@));
+                }
                 self.log_response(Ghost(b0), Ghost(query_id), Ghost(source),
                     Ghost(spec::Body::GetValueResp { record: None, closer }), Ghost(rec), Ghost(cs), Ghost(closer), Ghost(ph));
             }
@@ -8793,6 +8812,7 @@ where
                     }
                 }
                 // [port, K3-5, I] one segment: `RecvResponse` (an acknowledgement), or none
+                proof { assert(ev == ev0); } // [A17b, KG2] the host's premise of this event, at the node's view at entry
                 self.log_put_response(Ghost(b0), Ghost(query_id), Ghost(source), Ghost(body), Ghost(ph));
             }
         };

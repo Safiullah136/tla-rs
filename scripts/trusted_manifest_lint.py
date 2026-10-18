@@ -11,7 +11,7 @@ subject), or a function whose body contains `admit()` (on its own line or inline
 
 Manifest line: `<file>:<name>[*<count>]  <kind>  <reason>`; `#` starts a comment. The file is relative to
 the port directory; the count is for a name trusted more than once in a file (protobuf accessors of several
-message types); the kind is external_body / external_type (an `external_body` attribute on a type: a std type the shim hides) / assume_spec / uninterp / admit.
+message types); the kind is external_body / external_type (an `external_body` attribute on a type: a std type the shim hides) / assume_spec / uninterp / admit / assume (an `assume(..)` in a proof body).
 """
 import glob, os, re, sys
 from collections import Counter
@@ -65,6 +65,13 @@ def scan():
                 name = FN.search(s).group(1)
                 found[(rel, name, 'uninterp')] += 1
                 docs.setdefault((rel, name), doc_at(lines, i))
+            elif re.search(r'\bassume\(', s.split('//')[0]):     # an `assume(..)` in a proof: a stated hypothesis (A17b)
+                j = i
+                while j >= 0 and not FN.search(lines[j].split('//')[0]):
+                    j -= 1
+                name = FN.search(lines[j].split('//')[0]).group(1)
+                found[(rel, name, 'assume')] += 1
+                docs.setdefault((rel, name), doc_at(lines, j))
             elif re.search(r'\badmit\(\)', s.split('//')[0]):   # anywhere on the line (`{ admit(); }` too), not in a comment
                 j = i
                 while j >= 0 and not FN.search(lines[j].split('//')[0]):

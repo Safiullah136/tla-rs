@@ -9,7 +9,8 @@ Usage (from the repository root, with funcs.json from parse_vir.py on the commit
   python3 scripts/locality/audit_surface.py funcs.json timely   > docs/ghost-log/timely/audit-surface.md
   python3 scripts/locality/audit_surface.py funcs.json raft-rs --check docs/ghost-log/raftrs/audit-surface.md
 The classification is by module and by a name table kept here; an item the table does not place is listed
-under "other" so that it is read, not lost. --check recomputes the summary and fails if a category grew.
+under "other" so that it is read, not lost. --check recomputes the definition sets per category and the entry-point /
+host-contract tables (names, files, requires / ensures names) and fails on any difference (A17b).
 """
 import glob, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,6 +35,7 @@ CASES = {
                  'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated', 'views_gen': 'views-generated'},
         entries=[('lib::ports::raftrs::raw_node', 'src/ports/raftrs/raw_node.rs', [])],
         host_traits=['lib::ports::raftrs::storage::Storage'],
+        instance_types=['protocol::Raft::ghost_log::RaftP'],
     ),
     'kad': dict(
         title='libp2p-kad (node port)', port='lib::ports::kad',
@@ -51,6 +53,7 @@ CASES = {
         modules={'view': 'views', 'views': 'views', 'views_gen': 'views-generated', 'reply': 'views', 'transport': 'bindings', 'outputs': 'bindings', 'couple': 'coupling', 'scope': 'scope'},
         entries=[('lib::ports::kad::behaviour', 'src/ports/kad/behaviour.rs', ['on_connection_handler_event_k3', 'on_swarm_event_k3', 'poll_k3', 'on_dial_failure'])],
         host_traits=['lib::ports::kad::record::store::RecordStore'],
+        instance_types=['protocol::Kademlia::ghost_log::KadNodeP'],
     ),
     'mako': dict(
         # Mako's core is a crate of its own (src/ports/mako/core); its VIR comes from verify.sh with
@@ -61,7 +64,8 @@ CASES = {
             + [p for p in by if re.search(r'^lib::(coupling::impl&%\d+::ginv|event::impl&%\d+::step(_checked)?|node::impl&%\d+::inv)$', p)],
         names=[
             ('scope', r'^coupled|^admits|settle_inputs_ok|^gated'),
-            ('bindings', r'sends_recorded|reply_send|recorded_send|payload_|tick_send|send_count|ae_view|ae_answer|campaign_msg|send_msg|^AeView|reply_msg|vote_reply_view|request_vote_msg'),
+            ('bindings', r'sends_recorded|reply_send|recorded_send|payload_|tick_send|send_count|ae_view|ae_answer|campaign_msg|send_msg|^AeView|reply_msg|vote_reply_view|request_vote_msg'
+                         r'|recv|inbound|ae_comp|comp_msg|empty_msg|first_msg'),   # [A17b] the receiver's column
             ('coupling', r'^ginv$|^v2$|log_entries_ok|^fresh$|group_ok|cluster_logs'),
             ('structural', r'^inv$|inv_config|inv_peers|^wf|spec_len$|spec_has_value|sorted|spec_last_index|spec_cap|raft_index_limit'),
             ('views', r'view$|^rank$|match_of|n_view|my_rank|^spec_|at_phys|RAFT_SERVER_INVALID'),
@@ -69,6 +73,7 @@ CASES = {
         modules={'scope_gen': 'scope-generated', 'views_gen': 'views-generated'},
         entries=[('lib::event', '', ['step', 'step_checked'])],
         host_traits=['lib::node::InboundBatch'],
+        instance_types=['protocol::Raft::ghost_log::RaftP'],
         provenance=lambda: mako_provenance(),
     ),
     'timely': dict(
@@ -91,6 +96,7 @@ CASES = {
         entry_trait_impls=['lib::ports::timely::progress::operate::Operate', 'lib::ports::timely::shims::scheduling::Schedule'],
         host_traits=['lib::ports::timely::progress::timestamp::Timestamp', 'lib::ports::timely::progress::timestamp::PathSummary',
                      'lib::ports::timely::order::PartialOrder', 'lib::ports::timely::progress::timestamp::refines::Refines'],
+        instance_types=['protocol::Timely::ghost_log::TimelyP'],
     ),
 }
 
@@ -229,6 +235,30 @@ def host_traits(case, by):
     return sorted(set(out))
 
 
+def trait_impls(case, by):
+    """[A17b] The protocol instance's trait method implementations, by the declaration they implement: when the
+    closure reaches `LogProtocol::action_holds` (the library's declaration), the instance's `action_holds` (what
+    `TimelyP` / `RaftP` / `KadNodeP` says a segment is) is what a reviewer must read. Matched by the `Self` type
+    of the impl (`:trait_typ_args ( ( Typ Datatype ( Dt Path <type> ..`), the type named by its path's tail."""
+    out = {}
+    types = tuple(case.get('instance_types', []))
+    for p, f in by.items():
+        k = f.get('kind') or ''
+        if 'TraitMethodImpl' not in k or 'line_lo' not in f:
+            continue
+        m = re.search(r':method \( Fun :path (\S+) \)', k)
+        t = re.search(r'Dt Path (\S+)', k)
+        if m and t and any(t.group(1) == ty or t.group(1).endswith('::' + ty) for ty in types):
+            out.setdefault(m.group(1), []).append(p)
+    return out
+
+
+def row_key(p, f, name):
+    """What the checked-in table says of an entry point or a host-trait method: its name, file and the names of
+    its requires / ensures (a premise added or dropped changes the row)."""
+    return (name, rel(f['file']), ' '.join(requires_names(f)) or '(none)', ' '.join(ensures_names(f)) or '(none)')
+
+
 def requires_names(f):
     return sorted({q.split('::')[-1] for q in f['sections'].get('require', []) if not q.startswith(('vstd::', 'core::', 'alloc::', 'std::', 'builtin::'))})
 
@@ -243,10 +273,12 @@ def surface(case, by):
     entries = entry_points(case, by)
     traits = host_traits(case, by)
     roots = set(starts) | set(entries) | set(traits)
+    impls = trait_impls(case, by)
+    expand = lambda p, f: impls.get(p, [])   # a trait method declaration stands for the instance's implementation
     # unfold every spec function except the common library's opaque predicates (`refines`, `certs_ok_of`, ...):
     # the port's own opaque predicates (`query_inv`, `maint`, `pq_ok`) are what a reviewer must read
     lib_opaque = lambda f: bool(f.get('opaque')) and (f.get('module') or '').split('::', 1)[-1].startswith('protocol::ghost_log_')
-    cl = closure(by, roots, True, stop_pred=lib_opaque)
+    cl = closure(by, roots, True, stop_pred=lib_opaque, expand=expand)
     items = {}
     for p in cl:
         f = by[p]
@@ -256,7 +288,7 @@ def surface(case, by):
     trusted = [p for p, f in by.items() if (f.get('module') or '').startswith(case['port']) and f.get('external_body') and 'line_lo' in f]
     items['trusted'] = trusted
     # the trusted items' contracts are part of the surface too: unfold what they name
-    cl2 = closure(by, set(trusted), True, stop_pred=lib_opaque) - cl
+    cl2 = closure(by, set(trusted), True, stop_pred=lib_opaque, expand=expand) - cl
     for p in cl2:
         f = by[p]
         if f['mode'] == 'Spec' and 'line_lo' in f:
@@ -338,16 +370,27 @@ def summary(items, by):
 
 
 def doc_items(text):
-    """The (category, name, file) rows of a checked-in index."""
+    """The (category, name, file) rows of a checked-in index, and (A17b) the rows of its entry-point and host-contract
+    tables as `row_key` tuples (under the keys `_entries` / `_traits`)."""
     out = {}
     cat = None
     for l in text.split('\n'):
         m = re.match(r'^## ([a-z-]+) \(\d+ items', l)
         if m:
             cat = m.group(1); out.setdefault(cat, set()); continue
+        if l.startswith('## Entry points'):
+            cat = '_entries'; out.setdefault(cat, set()); continue
+        if l.startswith('## Host contracts'):
+            cat = '_traits'; out.setdefault(cat, set()); continue
+        if l.startswith('## '):
+            cat = None; continue
         if cat and l.startswith('| `'):
             cs = l.split('|')
-            out[cat].add((cs[1].strip('` '), cs[2].strip('` ').rsplit(':', 1)[0]))   # drop the `:line` only (`glr@...:src/...` keeps its colon)
+            name, where = cs[1].strip('` '), cs[2].strip('` ').rsplit(':', 1)[0]   # drop the `:line` only (`glr@...:src/...` keeps its colon)
+            if cat.startswith('_'):
+                out[cat].add((name, where, ' '.join(x.strip('` ') for x in cs[3].split(',')).strip(), ' '.join(x.strip('` ') for x in cs[4].split(',')).strip()))
+            else:
+                out[cat].add((name, where))
     return out
 
 
@@ -366,13 +409,15 @@ def main():
             bad.append('no root found at all')
         old = doc_items(open(sys.argv[4]).read())
         new = {cat: {(short(p), rel(by[p]['file'])) for p in ps} for cat, ps in items.items() if ps}
+        new['_entries'] = {row_key(p, by[p], short(p)) for p in entries}           # [A17b] the two tables are checked too
+        new['_traits'] = {row_key(p, by[p], '::'.join(p.split('::')[-2:])) for p in traits}
         for cat in sorted(set(old) | set(new)):
             a, b = old.get(cat, set()), new.get(cat, set())
             if cat not in old:
-                bad.append(f'new category {cat} ({len(b)} items) not in the index')
+                bad.append(f'new {"table" if cat.startswith("_") else "category"} {cat.strip("_")} ({len(b)} items) not in the index')
             elif a != b:
-                added = sorted(n for n, _ in b - a); gone = sorted(n for n, _ in a - b)
-                bad.append(f'{cat}: ' + (f'+{len(added)} {added[:8]}' if added else '') + (f' -{len(gone)} {gone[:8]}' if gone else ''))
+                added = sorted(n for n, *_ in b - a); gone = sorted(n for n, *_ in a - b)
+                bad.append(f'{cat.strip("_")}: ' + (f'+{len(added)} {added[:8]}' if added else '') + (f' -{len(gone)} {gone[:8]}' if gone else ''))
         lines_old = {cat: int(m) for cat, m in re.findall(r'^\| ([a-z-]+) \| \d+ \| (\d+) \|', open(sys.argv[4]).read(), re.M)}
         deltas = [f'{cat} {lines_old.get(cat, 0)} -> {l}' for cat, l in summary(items, by).items() if l != lines_old.get(cat, 0)]
         if bad:

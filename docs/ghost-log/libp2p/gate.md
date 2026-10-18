@@ -45,7 +45,6 @@ that names no row is a shim or a mechanism outside the subset, listed in the man
 | `surface/transport.rs:axiom_inbound_get_providers` | admit | [K3-5] Trusted (KG2): a `HandlerEvent::GetProvidersReq { key, .. }` from `source` is a GET_PROVIDERS packet from `source` to this node, on a |
 | `surface/transport.rs:axiom_inbound_get_value` | admit | [K3-5] Trusted (KG2): a `HandlerEvent::GetRecord { key, .. }` from `source` is a GET_VALUE packet from `source` to this node, on a stream `s |
 | `surface/transport.rs:axiom_inbound_put` | admit | Trusted (KG2): a `HandlerEvent::PutRecord { record, .. }` from `source` is a PUT_VALUE packet from `source` to this node, on a stream `sourc |
-| `surface/transport.rs:axiom_response` | admit | [K3-5] Trusted (KG2): a response event for query `m` from `source` is a response packet from `source` to this node on the stream of a reques |
 | `surface/transport.rs:stream_rpc` | uninterp | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliv |
 
 ## KG3
@@ -127,4 +126,4 @@ that names no row is a shim or a mechanism outside the subset, listed in the man
 
 ## Counts
 
-61 trusted items name a KG row; 11 rows named.
+60 trusted items name a KG row; 11 rows named.

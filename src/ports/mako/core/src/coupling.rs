@@ -2494,4 +2494,230 @@ pub proof fn lemma_tick_sends_has_recorded<C>(l0: Seq<Entry>, l: Seq<Entry>, sen
     assert(l0.len() <= kk);
 }
 
+// ---- [A17b 2026-10-18] What a group receives (the receiver's column of host-contract.md §2) ----
+
+/// `l` extends `l0` with no reception.
+pub open spec fn no_recv_after(l0: Seq<Entry>, l: Seq<Entry>) -> bool {
+    &&& l0.len() <= l.len()
+    &&& forall|k: int| 0 <= k < l0.len() ==> l[k] == l0[k]
+    &&& forall|k: int| l0.len() <= k < l.len() ==> !((#[trigger] l[k]) is Recv)
+}
+
+/// Every reception `l` adds to `l0` is of `m` from `s`.
+pub open spec fn recvs_only(l0: Seq<Entry>, l: Seq<Entry>, s: int, m: LRaftMessage) -> bool {
+    &&& l0.len() <= l.len()
+    &&& forall|k: int| 0 <= k < l0.len() ==> l[k] == l0[k]
+    &&& forall|k: int| l0.len() <= k < l.len() ==> ((#[trigger] l[k]) matches Entry::Recv(s2, m2) ==> s2 == s && m2 == m)
+}
+
+/// Every reception `l` adds to `l0` is a component of `x` from its leader (`ae_comp`).
+pub open spec fn ae_recvs_ok<C>(l0: Seq<Entry>, l: Seq<Entry>, x: AeView<C>) -> bool {
+    &&& l0.len() <= l.len()
+    &&& forall|k: int| 0 <= k < l0.len() ==> l[k] == l0[k]
+    &&& forall|k: int| l0.len() <= k < l.len() ==> ((#[trigger] l[k]) matches Entry::Recv(s, m) ==> s == x.ldr && ae_comp(x, m))
+}
+
+pub proof fn lemma_no_recv_refl(l: Seq<Entry>)
+    ensures no_recv_after(l, l),
+{
+}
+
+pub proof fn lemma_no_recv_push(l: Seq<Entry>, e: Entry)
+    requires !(e is Recv),
+    ensures no_recv_after(l, l.push(e)),
+{
+}
+
+pub proof fn lemma_no_recv_trans(a: Seq<Entry>, b: Seq<Entry>, c: Seq<Entry>)
+    requires no_recv_after(a, b), no_recv_after(b, c),
+    ensures no_recv_after(a, c),
+{
+    assert forall|k: int| a.len() <= k < c.len() implies !((#[trigger] c[k]) is Recv) by {
+        if k < b.len() { assert(c[k] == b[k]); }
+    }
+}
+
+/// `no_recv_after(a, b)` needs `b` to keep `a`: the pushes below do.
+pub proof fn lemma_no_recv_step_down(l: Seq<Entry>, t: int)
+    ensures no_recv_after(l, step_down_seg(l, t)),
+{
+}
+
+pub proof fn lemma_no_recv_step_aside(l: Seq<Entry>)
+    ensures no_recv_after(l, step_aside_log(l)),
+{
+}
+
+pub proof fn lemma_no_recv_fae_seg<C>(l: Seq<Entry>, x: AeView<C>, m: LRaftMessage, log: Seq<LLogEntry>, commit: int, mi: int)
+    ensures no_recv_after(l, fae_seg(l, x, m, log, commit, mi)),
+{
+}
+
+pub proof fn lemma_recvs_only_of_no_recv(l0: Seq<Entry>, l: Seq<Entry>, s: int, m: LRaftMessage)
+    requires no_recv_after(l0, l),
+    ensures recvs_only(l0, l, s, m),
+{
+}
+
+pub proof fn lemma_recvs_only_push(l0: Seq<Entry>, l: Seq<Entry>, s: int, m: LRaftMessage)
+    requires no_recv_after(l0, l),
+    ensures recvs_only(l0, l.push(Entry::Recv(s, m)), s, m),
+{
+}
+
+pub proof fn lemma_recvs_only_extend(l0: Seq<Entry>, a: Seq<Entry>, b: Seq<Entry>, s: int, m: LRaftMessage)
+    requires recvs_only(l0, a, s, m), no_recv_after(a, b),
+    ensures recvs_only(l0, b, s, m),
+{
+    assert forall|k: int| l0.len() <= k < b.len() implies ((#[trigger] b[k]) matches Entry::Recv(s2, m2) ==> s2 == s && m2 == m) by {
+        if k < a.len() { assert(b[k] == a[k]); }
+    }
+}
+
+/// A vote's group receives the request and nothing else.
+pub proof fn lemma_vote_group_recvs(l: Seq<Entry>, src: int, m: LRaftMessage, stepped: bool, granted: bool, reply_term: int, me: int)
+    ensures recvs_only(l, vote_group(l, src, m, stepped, granted, reply_term, me), src, m),
+{
+    let l1 = l.push(Entry::Recv(src, m));
+    let l2 = if stepped { step_down_seg(l1, m->RequestVote_term) } else { l1 };
+    let l3 = if granted {
+        l2.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true)))
+            .push(Entry::Set(LogField::VotedFor, LogValue::VInt(m->RequestVote_candidate)))
+    } else {
+        l2
+    };
+    let v = vote_group(l, src, m, stepped, granted, reply_term, me);
+    lemma_no_recv_refl(l);
+    lemma_recvs_only_push(l, l, src, m);
+    if stepped { lemma_no_recv_step_down(l1, m->RequestVote_term); } else { lemma_no_recv_refl(l1); }
+    lemma_recvs_only_extend(l, l1, l2, src, m);
+    if granted {
+        lemma_no_recv_push(l2, Entry::Set(LogField::HasVoted, LogValue::VBool(true)));
+        lemma_no_recv_push(l2.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true))), Entry::Set(LogField::VotedFor, LogValue::VInt(m->RequestVote_candidate)));
+        lemma_no_recv_trans(l2, l2.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true))), l3);
+    } else {
+        lemma_no_recv_refl(l2);
+    }
+    lemma_recvs_only_extend(l, l2, l3, src, m);
+    let l4 = l3.push(Entry::Send(src, LRaftMessage::VoteResponse { term: reply_term, granted, voter: me }));
+    lemma_no_recv_push(l3, Entry::Send(src, LRaftMessage::VoteResponse { term: reply_term, granted, voter: me }));
+    lemma_no_recv_push(l4, Entry::Close(vote_label(m, granted)));
+    lemma_no_recv_trans(l3, l4, v);
+    lemma_recvs_only_extend(l, l3, v, src, m);
+}
+
+pub proof fn lemma_ae_recvs_of_no_recv<C>(l0: Seq<Entry>, l: Seq<Entry>, x: AeView<C>)
+    requires no_recv_after(l0, l),
+    ensures ae_recvs_ok(l0, l, x),
+{
+}
+
+pub proof fn lemma_ae_recvs_push<C>(l0: Seq<Entry>, l: Seq<Entry>, x: AeView<C>, m: LRaftMessage)
+    requires ae_recvs_ok(l0, l, x), ae_comp(x, m),
+    ensures ae_recvs_ok(l0, l.push(Entry::Recv(x.ldr, m)), x),
+{
+}
+
+pub proof fn lemma_ae_recvs_extend<C>(l0: Seq<Entry>, a: Seq<Entry>, b: Seq<Entry>, x: AeView<C>)
+    requires ae_recvs_ok(l0, a, x), no_recv_after(a, b),
+    ensures ae_recvs_ok(l0, b, x),
+{
+    assert forall|k: int| l0.len() <= k < b.len() implies ((#[trigger] b[k]) matches Entry::Recv(s, m) ==> s == x.ldr && ae_comp(x, m)) by {
+        if k < a.len() { assert(b[k] == a[k]); }
+    }
+}
+
+pub proof fn lemma_ae_recvs_trans<C>(l0: Seq<Entry>, a: Seq<Entry>, b: Seq<Entry>, x: AeView<C>)
+    requires ae_recvs_ok(l0, a, x), ae_recvs_ok(a, b, x),
+    ensures ae_recvs_ok(l0, b, x),
+{
+    assert forall|k: int| l0.len() <= k < b.len() implies ((#[trigger] b[k]) matches Entry::Recv(s, m) ==> s == x.ldr && ae_comp(x, m)) by {
+        if k < a.len() { assert(b[k] == a[k]); }
+    }
+}
+
+/// Components 1..i-1 after `l2`: each one's `Recv` is a component of `x`.
+pub proof fn lemma_fae_groups_recvs<C>(l2: Seq<Entry>, x: AeView<C>, log0: Seq<LLogEntry>, c0: int, i: int)
+    requires 0 < i <= x.es.len(),
+    ensures ae_recvs_ok(l2, fae_groups(l2, x, log0, c0, i), x),
+    decreases i,
+{
+    let rest = fae_groups(l2, x, log0, c0, i - 1);
+    let opened = if i == 1 { rest } else { rest.push(Entry::Recv(x.ldr, comp_msg(x, i - 1))) };
+    let whole = fae_groups(l2, x, log0, c0, i);
+    if i == 1 {
+        lemma_no_recv_refl(l2);
+        lemma_ae_recvs_of_no_recv(l2, l2, x);
+    } else {
+        lemma_fae_groups_recvs(l2, x, log0, c0, i - 1);
+        assert(ae_comp(x, comp_msg(x, i - 1)));
+        lemma_ae_recvs_push(l2, rest, x, comp_msg(x, i - 1));
+    }
+    lemma_no_recv_fae_seg(opened, x, comp_msg(x, i - 1), comp_logs(log0, x.prev, x.es, i), comp_commit(c0, x.lc, x.prev, i), x.prev + i);
+    lemma_ae_recvs_extend(l2, opened, whole, x);
+}
+
+/// An AppendEntries' group receives the batch's components from its leader and nothing else.
+pub proof fn lemma_ae_log_recvs<C>(l0: Seq<Entry>, x: AeView<C>, stepped: bool, aside: bool, accepted: bool,
+                                   log0: Seq<LLogEntry>, c0: int, cur: int)
+    ensures ae_recvs_ok(l0, ae_log(l0, x, stepped, aside, accepted, log0, c0, cur), x),
+{
+    let l1 = l0.push(Entry::Recv(x.ldr, first_msg(x)));
+    let l2 = if stepped { step_down_seg(l1, x.term) } else { l1 };
+    let whole = ae_log(l0, x, stepped, aside, accepted, log0, c0, cur);
+    lemma_no_recv_refl(l0);
+    lemma_ae_recvs_of_no_recv(l0, l0, x);
+    assert(ae_comp(x, first_msg(x)));
+    lemma_ae_recvs_push(l0, l0, x, first_msg(x));
+    if stepped { lemma_no_recv_step_down(l1, x.term); } else { lemma_no_recv_refl(l1); }
+    lemma_ae_recvs_extend(l0, l1, l2, x);
+    if !accepted {
+        let ls = l2.push(Entry::Send(x.ldr, ae_answer(x, cur, false, 0)));
+        let lr = ls.push(Entry::Close(ae_reject_label(x)));
+        lemma_no_recv_push(l2, Entry::Send(x.ldr, ae_answer(x, cur, false, 0)));
+        lemma_no_recv_push(ls, Entry::Close(ae_reject_label(x)));
+        lemma_no_recv_trans(l2, ls, lr);
+        if aside { lemma_no_recv_step_aside(lr); lemma_no_recv_trans(l2, lr, whole); }
+        lemma_ae_recvs_extend(l0, l2, whole, x);
+    } else if x.es.len() == 0 {
+        lemma_no_recv_fae_seg(l2, x, empty_msg(x), log0, raise_commit(c0, x.lc, x.prev), x.prev);
+        lemma_ae_recvs_extend(l0, l2, whole, x);
+    } else {
+        lemma_fae_groups_recvs(l2, x, log0, c0, x.es.len() as int);
+        lemma_ae_recvs_trans(l0, l2, whole, x);
+    }
+}
+
+/// A reply's group receives the reply and nothing else.
+pub proof fn lemma_reply_log_recvs(l: Seq<Entry>, l0: Seq<Entry>, f: int, m: LRaftMessage, gm: Map<u64, u64>, gn: Map<u64, u64>)
+    requires reply_log_ok(l, l0, f, m, gm, gn), m is AppendResponse ==> m->AppendResponse_read_ctx == 0,
+    ensures recvs_only(l0, l, f, m),
+{
+    lemma_no_recv_refl(l0);
+    if l == l0 {
+        lemma_recvs_only_of_no_recv(l0, l, f, m);
+    } else if l == step_down_seg(l0.push(Entry::Recv(f, m)), msg_term(m)) {
+        lemma_recvs_only_push(l0, l0, f, m);
+        lemma_no_recv_step_down(l0.push(Entry::Recv(f, m)), msg_term(m));
+        lemma_recvs_only_extend(l0, l0.push(Entry::Recv(f, m)), l, f, m);
+    } else {
+        let (term, nmi) = (m->AppendResponse_term, m->AppendResponse_match_index);
+        let r = LRaftMessage::AppendResponse { term, success: true, match_index: nmi, follower: f, read_ctx: 0 };
+        match m {
+            LRaftMessage::AppendResponse { term: t2, success, match_index, follower, read_ctx } => { assert(r == m); },
+            _ => {},
+        }
+        let l1 = l0.push(Entry::Recv(f, r));
+        let l2 = l1.push(Entry::Set(LogField::MatchIndex, LogValue::VU64Map(gm.insert(f as u64, nmi as u64))));
+        let l3 = l2.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(gn.insert(f as u64, u64_inc(nmi as u64)))));
+        lemma_recvs_only_push(l0, l0, f, m);
+        lemma_no_recv_push(l1, Entry::Set(LogField::MatchIndex, LogValue::VU64Map(gm.insert(f as u64, nmi as u64))));
+        lemma_no_recv_push(l2, Entry::Set(LogField::NextIndex, LogValue::VU64Map(gn.insert(f as u64, u64_inc(nmi as u64)))));
+        lemma_no_recv_push(l3, Entry::Close(har_label(f, term, nmi)));
+        lemma_no_recv_trans(l1, l2, l3);
+        lemma_no_recv_trans(l1, l3, l);
+        lemma_recvs_only_extend(l0, l1, l, f, m);
+    }
+}
+
 } // verus!

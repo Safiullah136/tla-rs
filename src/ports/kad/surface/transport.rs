@@ -120,20 +120,29 @@ pub open spec fn delivers_reply_record(pkt: spec::Packet, rec: Option<spec::Wire
 /// [fix, KAD-02] The event carries the token the request was handed to the handler with (`QueryPhaseId`): its phase
 /// `phase` is the step of the request it answers. The handler hands back the token it was given (KG2); the behaviour
 /// gives a request its query's phase (`to_request(query.request_id())`), which is the spec query's step (`pq_ok`).
-pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat, phase: nat, body: spec::Body,
-    record: Option<Record>) -> (pkt: spec::Packet)
-    ensures
-        pkt.src == peer_rank(source), pkt.dst == v.id, pkt.rpc.requester == v.id,
-        v.issued.contains_key(pkt.rpc.seq), v.issued[pkt.rpc.seq].peer == pkt.src, v.issued[pkt.rpc.seq].query == m,
-        v.issued[pkt.rpc.seq].step == phase, // [fix, KAD-02]
-        v.pending.contains_key(pkt.rpc.seq) || v.issued[pkt.rpc.seq].step != v.queries[m].step || !v.queries[m].active
-            || crate::protocol::Kademlia::lookup_defs::lookup_kind(v.issued[pkt.rpc.seq].kind), // [K3-4b]
-        match body {
-            spec::Body::GetValueResp { closer, .. } => pkt.body matches spec::Body::GetValueResp { record: rec, closer: cl }
-                && cl == closer && delivers_reply_record(pkt, rec, record),
-            _ => pkt.body == body,
-        },
-{ admit(); arbitrary() }
+/// [A17b 2026-10-18] Until A17b this was `axiom_response(v, ..) -> pkt`, an admitted lemma over every `v`, false at a node
+/// with nothing issued; it is now the predicate below, and the host's premise of the event (`scope::event_premise`,
+/// the `*Res` arms) is that some packet satisfies it at the node's view when the event arrives.
+pub open spec fn response_pkt(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat, phase: nat, body: spec::Body,
+    record: Option<Record>, pkt: spec::Packet) -> bool {
+    &&& pkt.src == peer_rank(source) &&& pkt.dst == v.id &&& pkt.rpc.requester == v.id
+    &&& v.issued.contains_key(pkt.rpc.seq) &&& v.issued[pkt.rpc.seq].peer == pkt.src &&& v.issued[pkt.rpc.seq].query == m
+    &&& v.issued[pkt.rpc.seq].step == phase // [fix, KAD-02]
+    &&& (v.pending.contains_key(pkt.rpc.seq) || v.issued[pkt.rpc.seq].step != v.queries[m].step || !v.queries[m].active
+        || crate::protocol::Kademlia::lookup_defs::lookup_kind(v.issued[pkt.rpc.seq].kind)) // [K3-4b]
+    &&& match body {
+        spec::Body::GetValueResp { closer, .. } => pkt.body matches spec::Body::GetValueResp { record: rec, closer: cl }
+            && cl == closer && delivers_reply_record(pkt, rec, record),
+        _ => pkt.body == body,
+    }
+}
+
+/// [A17b] The host's premise of a response event (KG2): a packet as `response_pkt` says exists. Stated of the node's
+/// view at the entry (`Behaviour::response_premise`); the proof takes the packet by `choose`.
+pub open spec fn response_premise(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat, phase: nat, body: spec::Body,
+    record: Option<Record>) -> bool {
+    exists|pkt: spec::Packet| #[trigger] response_pkt(v, source, m, phase, body, record, pkt)
+}
 
 /// Trusted (KG3, a monotonic clock): a reading the behaviour takes while handling an event is not earlier
 /// than the handler's reading when it decoded the event's packet. Called only with a reading taken after

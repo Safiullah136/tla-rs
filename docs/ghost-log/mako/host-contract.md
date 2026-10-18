@@ -102,8 +102,15 @@ decision, to the candidate's rank), the append reply (`Reply::Append`'s
 also ensures that an acceptance carries the leader's term and
 `prev + count`, so the wire's match is the component's), and each component
 of each `AppendSend` of a tick (`send_msg` from the tick's log, `send_count`
-components). The other replies send nothing. The receiver's column stays
-where it was: what the handlers record from their arguments.
+components). The other replies send nothing. **The receiver's column is
+proved for the four inbound events** (`recvs_from_input`,
+`core/src/surface/bindings.rs`; 2026-10-18, A17b): `step` ensures that every
+`Recv` the call appended is one the event stands for (`event_recv`: the
+request from `rank(can_id)`, the batch's components from the leader
+(`ae_comp`), the reply from the slot's follower, a tally's vote replies), and
+`step_checked` ensures it against the event as F9 reads it
+(`recvs_from_input_checked`). That the other events append no `Recv` is true
+of their shapes but not yet stated as a theorem.
 
 **Never recorded as received** (unmodelled input, so not part of
 causality): the unavailable answers (`ServeVote`'s "no" at the candidate's

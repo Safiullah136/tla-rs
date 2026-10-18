@@ -4,8 +4,12 @@
 # job): an unlisted trusted item fails, and so does a listed one that is no longer trusted. The list only shrinks.
 # Kinds: external_body (a body the verifier does not see; its contract is the trust), assume_spec (a std function vstd
 # does not specify), uninterp (an uninterpreted spec function: a hook of the shim iterators, a transport record), admit
-# (none). The two trusted hooks of the environment events (R5b) are external bodies in progress/. The reasons are
+# (none), assume (an `assume(..)` in a proof body: the D6-1 gate in `Counter::push`, A17b). The two trusted hooks of the
+# environment events (R5b) are external bodies in progress/. The reasons are
 # the items' own doc lines, cut to one. The index: docs/ghost-log/timely/audit-surface.md.
+
+# dataflow/channels/pushers/counter.rs
+dataflow/channels/pushers/counter.rs:push          assume         [D6-1, G18] a message carrying records carries a time (`spec_record_count() > 0 ==> stamp.len() > 0`): the gate on upstream PR #813's empty `CapabilitySet`, under which `count_inv` cannot be restored (port-audit.md §4.15; verify_d6_1.sh removes it to show the failure)
 
 # dataflow/operators/capability.rs
 dataflow/operators/capability.rs:Capability          external_type  the capability type (an `Rc` behind it) hidden from the verifier; its order delegates to the timestamp's
@@ -94,7 +98,7 @@ shims.rs:peek                                        external_body  a std collec
 shims.rs:pending                                     uninterp       the batches a `Progcaster` has pulled and not yet applied, as a spec value; used in specifications only
 shims.rs:pop                                         external_body  a std collection method of the shim container types (`BinaryHeap`, `VecDeque`, the columnar `Vecs`) that vstd does not specify (`pop`); contract: the sequence view
 shims.rs:push                                        external_body  a std collection method of the shim container types (`BinaryHeap`, `VecDeque`, the columnar `Vecs`) that vstd does not specify (`push`); contract: the sequence view
-shims.rs:record_count*3                              external_body  timely's logging of message counts (a `Rc<RefCell>` logger outside the subset); nothing relied on
+shims.rs:record_count*3                              external_body  `Accountable::record_count` of a `Vec` / `Rc` / `Arc` container; contract `r == spec_record_count() && r >= 0`, which the flush accounting of `Counter::push` (D6) relies on
 shims.rs:release                                     external_body  Ends the borrow (the guard's drop, made explicit): the invariant must hold again.
 shims.rs:remaining*3                                 uninterp       vstd's iterator-contract hooks for a shim iterator (`remaining`); used in specifications only
 shims.rs:retain                                      external_body  `retain`: keeps a subsequence (which one is the predicate's business).

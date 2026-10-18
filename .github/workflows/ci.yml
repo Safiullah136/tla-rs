@@ -305,6 +305,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # Mako's verify.sh rebuilds the frozen spec with `git archive <commit>` (A17b: a shallow clone has no such object)
 
       - name: Resolve latest rolling release
         id: verus

@@ -13,12 +13,12 @@ The port's public entry points, with the names their `requires` clauses use: wha
 
 | Entry point | Where | Requires names | Ensures names |
 |---|---|---|---|
-| `into_key` | `src/ports/kad/behaviour.rs:9825` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:9817` | (none) | (none) |
-| `into_key` | `src/ports/kad/behaviour.rs:9867` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:9859` | (none) | (none) |
-| `into_key` | `src/ports/kad/behaviour.rs:9898` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:9891` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:9845` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9837` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:9887` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9879` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:9918` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9911` | (none) | (none) |
 | `add_address` | `src/ports/kad/behaviour.rs:4015` | `inv` | `inv`, `log_grows`, `log_of` |
 | `bootstrap` | `src/ports/kad/behaviour.rs:4818` | `inv` | `inv`, `log_grows`, `log_of` |
 | `find_closest_local_peers` | `src/ports/kad/behaviour.rs:4389` | (none) | `closest_of`, `peer_rank`, `spec_bytes`, `walked` |
@@ -28,9 +28,9 @@ The port's public entry points, with the names their `requires` clauses use: wha
 | `get_record` | `src/ports/kad/behaviour.rs:4412` | `inv` | `inv`, `log_grows`, `log_of` |
 | `kbucket` | `src/ports/kad/behaviour.rs:4281` | (none) | `walked` |
 | `kbuckets` | `src/ports/kad/behaviour.rs:4268` | (none) | `walked` |
-| `on_connection_handler_event_k3` | `src/ports/kad/behaviour.rs:8208` | `event_premise`, `inv` | `inv`, `log_grows`, `log_of` |
-| `on_dial_failure` | `src/ports/kad/behaviour.rs:9228` | `dial_premise`, `inv` | `inv`, `log_grows`, `log_of` |
-| `on_swarm_event_k3` | `src/ports/kad/behaviour.rs:8803` | `inv`, `swarm_premise` | `inv`, `log_grows`, `log_of` |
+| `on_connection_handler_event_k3` | `src/ports/kad/behaviour.rs:8213` | `event_premise`, `inv` | `inv`, `log_grows`, `log_of` |
+| `on_dial_failure` | `src/ports/kad/behaviour.rs:9248` | `dial_premise`, `inv` | `inv`, `log_grows`, `log_of` |
+| `on_swarm_event_k3` | `src/ports/kad/behaviour.rs:8823` | `inv`, `swarm_premise` | `inv`, `log_grows`, `log_of` |
 | `poll_k3` | `src/ports/kad/behaviour.rs:6869` | `inv` | `event_ok`, `gid`, `inv`, `log_grows`, `log_of`, `sent_ok` |
 | `put_record` | `src/ports/kad/behaviour.rs:4547` | `inv` | `inv`, `log_grows`, `log_of` |
 | `put_record_to` | `src/ports/kad/behaviour.rs:4651` | `inv` | `inv`, `log_grows`, `log_of` |
@@ -40,10 +40,10 @@ The port's public entry points, with the names their `requires` clauses use: wha
 | `start_providing` | `src/ports/kad/behaviour.rs:4897` | `inv` | `inv`, `log_grows`, `log_of` |
 | `stop_providing` | `src/ports/kad/behaviour.rs:5012` | `inv` | `inv`, `log_grows`, `log_of` |
 | `with_config` | `src/ports/kad/behaviour.rs:3006` | `kg16`, `owner_rank`, `peer_rank`, `providers_view`, `records_view` | `inv`, `wf` |
-| `into_key` | `src/ports/kad/behaviour.rs:9727` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:9718` | (none) | (none) |
-| `into_key` | `src/ports/kad/behaviour.rs:9772` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:9763` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:9747` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9738` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:9792` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9783` | (none) | (none) |
 
 ## Host contracts: traits implemented outside the verified region
 
@@ -65,19 +65,19 @@ Method declarations whose contracts every implementation the host supplies is as
 
 | Category | Items | Lines | What it is |
 |---|---|---|---|
-| views | 118 | 261 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
+| views | 119 | 264 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
 | views-generated | 1 | 20 | the message and state views generated from `surface/view_schema.json`: read as the tables `views.md`, not as code |
-| scope | 3 | 18 | which executions the theorem covers (the gate, the laws and flags it assumes) |
+| scope | 4 | 32 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | coupling | 67 | 343 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
-| bindings | 26 | 183 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
+| bindings | 29 | 212 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 171 | 496 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 33 | 88 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
-| instance | 17 | 55 | the protocol-side log instance (labels, `action_holds`, the composition step) |
-| library | 36 | 197 | the common library's visible definitions (shared by the four cases, read once) |
+| instance | 24 | 85 | the protocol-side log instance (labels, `action_holds`, the composition step) |
+| library | 37 | 200 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 64 | 767 | the protocol specification (hand-written) |
-| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1301** | |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1347** | |
 
-## views (118 items, 261 lines)
+## views (119 items, 264 lines)
 
 how the code's values read as the spec's (the meaning of every comparison the theorem makes).
 
@@ -106,6 +106,7 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `spec_target` | `src/ports/kad/query.rs:1151` | 4 | [port, K3] The lookup's target and the number of results it aims at ([K7-2] every path's). |
 | `ucands` | `src/ports/kad/query/peers/closest/disjoint.rs:308` | 4 | [port, K7-2] The spec's union view (coupling.md §16 C1): every peer a path knows or some path contacted, its state the outcome of the one request to it. |
 | `addrs_view` | `src/ports/kad/surface/views.rs:101` | 3 |  |
+| `closer_of` | `src/ports/kad/surface/scope.rs:57` | 3 | The peers of a reply, as the model names them (the `closer` / `providers` of its body). |
 | `contacted_ranks` | `src/ports/kad/query/peers/closest/disjoint.rs:295` | 3 | [port, K7-2] The ranks of the contacted peers. |
 | `deadline_view` | `src/ports/kad/surface/views.rs:97` | 3 |  |
 | `entries_of` | `src/ports/kad/kbucket/bucket.rs:340` | 3 | The entries by rank, with their connection status. |
@@ -137,7 +138,7 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `dist_val` | `src/ports/kad/kbucket/key.rs:287` | 1 | [port, K2] The distance as an integer (the `U256`'s value). |
 | `dur_secs` | `src/ports/kad/shims/web_time.rs:62` | 1 | A duration's whole seconds (what `as_secs` returns). |
 | `dur_ticks` | `src/ports/kad/shims/web_time.rs:80` | 1 | The length of a duration, in the same units as `ticks`. |
-| `encoded_at` | `src/ports/kad/surface/transport.rs:149` | 1 | [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the clock for a publis... |
+| `encoded_at` | `src/ports/kad/surface/transport.rs:158` | 1 | [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the clock for a publis... |
 | `from_spec` | `src/ports/kad/kbucket/key.rs:153` | 1 |  |
 | `from_spec` | `src/ports/kad/record.rs:118` | 1 |  |
 | `from_spec` | `src/ports/kad/shims/bytes.rs:25` | 1 |  |
@@ -210,15 +211,16 @@ the message and state views generated from `surface/view_schema.json`: read as t
 |---|---|---|---|
 | `node_view_body` | `src/ports/kad/surface/views_gen.rs:20` | 20 | alpha: how the behaviour reads as the spec's node (`coupling.md` §2). The request counter, the pending and issued requests, the outputs, the manual peers and... |
 
-## scope (3 items, 18 lines)
+## scope (4 items, 32 lines)
 
 which executions the theorem covers (the gate, the laws and flags it assumes).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `event_premise` | `src/ports/kad/surface/scope.rs:26` | 9 | [KG27] The host's premise of a handler event: a peer that confirms the protocol on a connection this node dialed runs in server mode (the model's servers). [... |
-| `swarm_premise` | `src/ports/kad/surface/scope.rs:45` | 6 | [KG2] The host's premise of a swarm event (`on_swarm_event`): `dial_premise` for a dial failure, nothing else. |
-| `dial_premise` | `src/ports/kad/surface/scope.rs:40` | 3 | [KG2] The host's premise of a dial failure: the swarm reports `DialPeerConditionFalse` only with the condition of a dial it refused, and the behaviour dials ... |
+| `event_premise` | `src/ports/kad/surface/scope.rs:29` | 20 | [KG27] The host's premise of a handler event: a peer that confirms the protocol on a connection this node dialed runs in server mode (the model's servers). [... |
+| `swarm_premise` | `src/ports/kad/surface/scope.rs:69` | 6 | [KG2] The host's premise of a swarm event (`on_swarm_event`): `dial_premise` for a dial failure, nothing else. |
+| `dial_premise` | `src/ports/kad/surface/scope.rs:64` | 3 | [KG2] The host's premise of a dial failure: the swarm reports `DialPeerConditionFalse` only with the condition of a dial it refused, and the behaviour dials ... |
+| `response_premise` | `src/ports/kad/surface/scope.rs:51` | 3 | [A17b, KG2] `transport::response_premise` at this node's view, for the query and the phase the token names. |
 
 ## coupling (67 items, 343 lines)
 
@@ -294,19 +296,21 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 | `sched_start` | `src/ports/kad/kbucket.rs:697` | 1 | [port, K3] The schedule's first bucket: the integer logarithm of the distance (bucket 0 at distance zero). |
 | `unread_now` | `src/ports/kad/behaviour.rs:2037` | 1 | [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof. |
 
-## bindings (26 items, 183 lines)
+## bindings (29 items, 212 lines)
 
 what the code emits or consumes against what the log records (the framework's obligations 2 and 3).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `reply_body_ok` | `src/ports/kad/surface/transport.rs:269` | 23 | What a reply the behaviour hands the handler says on the wire, as the spec's body: the closer peers by rank, the providers as a set, a served record's key, v... |
-| `request_body` | `src/ports/kad/surface/transport.rs:175` | 15 | [K3-6d, KG20] What a request the behaviour hands to the handler says on the wire: its body, a published record encoded at reading `t` (`origin`, `hops`: the ... |
+| `reply_body_ok` | `src/ports/kad/surface/transport.rs:278` | 23 | What a reply the behaviour hands the handler says on the wire, as the spec's body: the closer peers by rank, the providers as a set, a served record's key, v... |
+| `request_body` | `src/ports/kad/surface/transport.rs:184` | 15 | [K3-6d, KG20] What a request the behaviour hands to the handler says on the wire: its body, a published record encoded at reading `t` (`origin`, `hops`: the ... |
 | `event_pred` | `src/ports/kad/surface/outputs.rs:97` | 13 | What the spec's output must say for event `e`, if the spec reports anything for it. |
-| `proto_ttl` | `src/ports/kad/surface/transport.rs:160` | 12 | [K3-6d] The lifetime `record_to_proto` writes for a record with deadline `expires`, encoded at reading `t`, as the spec's relative lifetime in ticks: none fo... |
-| `entry_need` | `src/ports/kad/surface/transport.rs:358` | 11 | What an entry of the swarm queue needs of node `id`'s log: a message to the handler, a `Send` record (`send_need`); an event for the application, a write of ... |
-| `rpc_ok` | `src/ports/kad/surface/transport.rs:256` | 9 | A reply's packet is on the stream its `request_id` names; a request's stream is the handler's (KG2: it tags the stream with the query, which `axiom_response`... |
-| `says` | `src/ports/kad/surface/transport.rs:300` | 9 | Message `ev` says `body` on the wire: a request's body at some encoding reading with some provenance (`request_body`), or a reply's (`reply_body_ok`). |
+| `response_pkt` | `src/ports/kad/surface/transport.rs:126` | 13 | [K3-5] Trusted (KG2): a response event for query `m` from `source` is a response packet from `source` to this node on the stream of a request the node issued... |
+| `delivers_reply_record` | `src/ports/kad/surface/transport.rs:99` | 12 | [K3-5] A GET_VALUE reply's record, as the handler delivered it: none, or a wire record that decodes, at the handler's reading, to the record delivered (`reco... |
+| `proto_ttl` | `src/ports/kad/surface/transport.rs:169` | 12 | [K3-6d] The lifetime `record_to_proto` writes for a record with deadline `expires`, encoded at reading `t`, as the spec's relative lifetime in ticks: none fo... |
+| `entry_need` | `src/ports/kad/surface/transport.rs:367` | 11 | What an entry of the swarm queue needs of node `id`'s log: a message to the handler, a `Send` record (`send_need`); an event for the application, a write of ... |
+| `rpc_ok` | `src/ports/kad/surface/transport.rs:265` | 9 | A reply's packet is on the stream its `request_id` names; a request's stream is the handler's (KG2: it tags the stream with the query, which `axiom_response`... |
+| `says` | `src/ports/kad/surface/transport.rs:309` | 9 | Message `ev` says `body` on the wire: a request's body at some encoding reading with some provenance (`request_body`), or a reply's (`reply_body_ok`). |
 | `found_output` | `src/ports/kad/surface/outputs.rs:56` | 7 | Output `o` reports record `r` for query `q`, found at a peer or in the node's own store. |
 | `providers_output` | `src/ports/kad/surface/outputs.rs:65` | 7 | Output `o` reports providers `ps` for query `q`, from a peer or from the node's own store. |
 | `put_key` | `src/ports/kad/surface/outputs.rs:74` | 7 | The key a publication's result names. |
@@ -315,17 +319,18 @@ what the code emits or consumes against what the log records (the framework's ob
 | `event_ok` | `src/ports/kad/surface/outputs.rs:118` | 6 | Event `e` is bound: the spec reports nothing for it, or the log records an output that says what it says (the library's `out_ok` with `event_need`). |
 | `recorded_ok` | `src/ports/kad/query/peers/closest/disjoint.rs:376` | 6 |  |
 | `recorded_output` | `src/ports/kad/surface/outputs.rs:22` | 6 | The output a record writes, if it writes the outputs: the last element written. |
-| `send_need` | `src/ports/kad/surface/transport.rs:312` | 6 | What a message `ev` to `peer` needs of node `id`'s log: a `Send` from this node to the peer's rank whose body `ev` says, on the stream `ev` names (the librar... |
+| `send_need` | `src/ports/kad/surface/transport.rs:321` | 6 | What a message `ev` to `peer` needs of node `id`'s log: a `Send` from this node to the peer's rank whose body `ev` says, on the stream `ev` names (the librar... |
 | `record_agrees` | `src/ports/kad/surface/outputs.rs:49` | 5 | The spec's record `w` is the port's `r`: key, value and publisher (the deadline is the clock's reading, the provenance is ghost). |
 | `entry_ok` | `src/ports/kad/query/peers/closest.rs:137` | 4 | [port, K3] An entry's key is its peer's hash, and the entry sits at its distance from the target. |
-| `queue_ok_seq` | `src/ports/kad/surface/transport.rs:377` | 4 | Every entry of the queue is certified against the log (the library's `bound`). |
-| `sent_ok` | `src/ports/kad/surface/transport.rs:321` | 4 | The log of node `id` records a send of message `ev` to `peer`. A message that does not go on the wire needs no record. |
-| `carries_message` | `src/ports/kad/surface/transport.rs:393` | 3 | An event for the swarm that puts a message on the wire: a `NotifyHandler` whose event is one (`is_message`). |
-| `is_message` | `src/ports/kad/surface/transport.rs:294` | 3 | A message to the handler that goes on the wire: a stream reset or a mode change does not. |
+| `queue_ok_seq` | `src/ports/kad/surface/transport.rs:386` | 4 | Every entry of the queue is certified against the log (the library's `bound`). |
+| `response_premise` | `src/ports/kad/surface/transport.rs:142` | 4 | [A17b] The host's premise of a response event (KG2): a packet as `response_pkt` says exists. Stated of the node's view at the entry (`Behaviour::response_pre... |
+| `sent_ok` | `src/ports/kad/surface/transport.rs:330` | 4 | The log of node `id` records a send of message `ev` to `peer`. A message that does not go on the wire needs no record. |
+| `carries_message` | `src/ports/kad/surface/transport.rs:402` | 3 | An event for the swarm that puts a message on the wire: a `NotifyHandler` whose event is one (`is_message`). |
+| `is_message` | `src/ports/kad/surface/transport.rs:303` | 3 | A message to the handler that goes on the wire: a stream reset or a mode change does not. |
 | `out_need` | `src/ports/kad/surface/outputs.rs:35` | 3 | What an output predicate asks of a record: that it writes an output the predicate holds of (the library's witness). |
 | `ranks_of` | `src/ports/kad/kbucket/bucket.rs:332` | 3 |  |
 | `ranks_of` | `src/ports/kad/surface/outputs.rs:92` | 3 | The closest peers reported, as the spec's. |
-| `stream_rpc` | `src/ports/kad/surface/transport.rs:252` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
+| `stream_rpc` | `src/ports/kad/surface/transport.rs:261` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
 
 ## trusted (171 items, 496 lines)
 
@@ -445,7 +450,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `dist_val` | `src/ports/kad/kbucket/key.rs:287` | 1 | [port, K2] The distance as an integer (the `U256`'s value). |
 | `dur_secs` | `src/ports/kad/shims/web_time.rs:62` | 1 | A duration's whole seconds (what `as_secs` returns). |
 | `dur_ticks` | `src/ports/kad/shims/web_time.rs:80` | 1 | The length of a duration, in the same units as `ticks`. |
-| `encoded_at` | `src/ports/kad/surface/transport.rs:149` | 1 | [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the clock for a publis... |
+| `encoded_at` | `src/ports/kad/surface/transport.rs:158` | 1 | [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the clock for a publis... |
 | `eq` | `src/ports/kad/kbucket/key.rs:382` | 1 |  |
 | `eq` | `src/ports/kad/shims/libp2p_core.rs:80` | 1 |  |
 | `eq` | `src/ports/kad/shims/libp2p_identity.rs:35` | 1 |  |
@@ -496,7 +501,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `reply_encoded_at` | `src/ports/kad/surface/transport.rs:89` | 1 | [K3-5, KG20] The clock reading at which the handler encodes the reply the behaviour queued for the request `pkt` (`record_to_proto` reads the clock for a ser... |
 | `retain_ne_k3` | `src/ports/kad/behaviour.rs:1413` | 1 | [port, K3-4b, T9-call] `addrs.retain(\|a\| a != address)` on a query's address book (the transport's, D9): not specified. |
 | `sched_dist` | `src/ports/kad/reply.rs:315` | 1 | [port, K3] The distance of the target's key from the node's (the `Distance` the walk's schedule follows). |
-| `stream_rpc` | `src/ports/kad/surface/transport.rs:252` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
+| `stream_rpc` | `src/ports/kad/surface/transport.rs:261` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
 | `sub` | `src/ports/kad/shims/web_time.rs:119` | 1 |  |
 | `ticks` | `src/ports/kad/shims/web_time.rs:20` | 1 | The instant as a point in time (abstract units). |
 | `ticks_per_sec` | `src/ports/kad/surface/views.rs:47` | 1 |  |
@@ -545,23 +550,30 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `remaining` | `src/ports/kad/shims/std_specs.rs:121` | 1 |  |
 | `wf` | `src/ports/kad/jobs.rs:363` | 1 | [port, K2] The job's interval is bounded and positive. |
 
-## instance (17 items, 55 lines)
+## instance (24 items, 85 lines)
 
 the protocol-side log instance (labels, `action_holds`, the composition step).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
+| `apply_set` | `src/protocol/Kademlia/ghost_log.rs:90` | 15 |  |
 | `steps_of` | `src/protocol/Kademlia/compose.rs:172` | 10 |  |
+| `dstep` | `src/protocol/Kademlia/compose.rs:82` | 8 | Node `i` runs segment `k`: the clock moves to the segment's reading, the node to its state after the segment, the network gains its packets. |
 | `causal` | `src/protocol/Kademlia/compose.rs:158` | 6 | The environment: a segment that consumes a packet runs after the packet was sent, in time. |
 | `behavior_of` | `src/protocol/Kademlia/compose.rs:166` | 5 | Each schedule entry is two steps of the model: the clock moves to the segment's reading, then the node runs it. |
 | `sched_ok` | `src/protocol/Kademlia/compose.rs:142` | 5 | Every entry names a node with a segment left to run, and the clock readings never go back. |
 | `certs_ok` | `src/protocol/Kademlia/compose.rs:131` | 4 | What a verified node certifies: its log satisfies `log_inv` with its index as its identity, and it is fully closed (every entry point closes its segments). N... |
 | `log_grows` | `src/protocol/Kademlia/ghost_log.rs:124` | 4 | The log only grows: `post` extends `pre`. Stated element-wise so that two growths chain without a lemma (the port's entry points prove it from the segments t... |
 | `ds_at` | `src/protocol/Kademlia/compose.rs:153` | 3 | The distributed state after the first `k` schedule entries (the library's fold). |
+| `ds_init` | `src/protocol/Kademlia/compose.rs:148` | 3 |  |
 | `fully_closed` | `src/protocol/Kademlia/ghost_log.rs:118` | 3 | No segment is in progress. |
 | `log_inv` | `src/protocol/Kademlia/ghost_log.rs:113` | 3 | What the node certifies between its entry points: every closed segment is one `node_step` (the core's `log_inv_from`), with the library's shape conditions. |
 | `now_at` | `src/protocol/Kademlia/compose.rs:137` | 3 | The clock reading of the `k`-th scheduled segment. |
 | `replay` | `src/protocol/Kademlia/ghost_log.rs:107` | 3 | The state the log reaches from `init_node(id)`. |
+| `apply` | `src/protocol/Kademlia/ghost_log.rs:62` | 1 |  |
+| `dinit` | `src/protocol/Kademlia/compose.rs:79` | 1 |  |
+| `dst_ok` | `src/protocol/Kademlia/ghost_log.rs:84` | 1 |  |
+| `label_compatible` | `src/protocol/Kademlia/ghost_log.rs:83` | 1 |  |
 | `nsegs` | `src/protocol/Kademlia/compose.rs:30` | 1 |  |
 | `seg_label` | `src/protocol/Kademlia/compose.rs:37` | 1 | The label of segment `k`: the step it closes as, with the clock reading and the packet consumed of its `Open`. |
 | `seg_now` | `src/protocol/Kademlia/compose.rs:40` | 1 | The clock reading of segment `k`. |
@@ -569,7 +581,7 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `seg_sent` | `src/protocol/Kademlia/compose.rs:49` | 1 | The packets segment `k` sends. |
 | `seg_step` | `src/protocol/Kademlia/compose.rs:46` | 1 | The spec step segment `k` closes as. |
 
-## library (36 items, 197 lines)
+## library (37 items, 200 lines)
 
 the common library's visible definitions (shared by the four cases, read once).
 
@@ -604,6 +616,7 @@ the common library's visible definitions (shared by the four cases, read once).
 | `seg_hi` | `src/protocol/ghost_log_compose.rs:61` | 3 |  |
 | `seg_label` | `src/protocol/ghost_log_compose.rs:65` | 3 |  |
 | `seg_lo` | `src/protocol/ghost_log_compose.rs:57` | 3 |  |
+| `seg_post_from` | `src/protocol/ghost_log_compose.rs:73` | 3 |  |
 | `seg_sent` | `src/protocol/ghost_log_compose.rs:77` | 3 |  |
 | `witnessed` | `src/protocol/ghost_log_bind.rs:34` | 3 | Some record of the log witnesses `p`. |
 | `apply` | `src/protocol/ghost_log_core.rs:51` | 1 | The effect of one field write on the state. |

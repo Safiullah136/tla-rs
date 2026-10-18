@@ -289,7 +289,7 @@ maintenance jobs, record filtering as a nondeterministic application choice.
 | # | Type | Issue | Resolution |
 |---|---|---|---|
 | KG1 | trusted | `PeerId` and record keys enter the spec through SHA-256; distinct identities have distinct keys | hash injectivity is assumed, as the first cut does |
-| KG2 | transport contract | a request stream carries at most one response, and the response reaches the request that opened the stream; the `Swarm` authenticates the source; [K3-4b] the swarm never refuses a dial whose condition is `Always`, the behaviour dialing with the default condition: since A17 (2026-10-18) the premise `dial_premise` / `swarm_premise` of `on_swarm_event_k3` (`surface/scope.rs`), the host's promise about the event it hands in; it was an unconditional axiom (`axiom_dial_condition(error)` for every `error`), false as stated | the handler's substream bookkeeping and libp2p's security layer are mechanisms under a written contract |
+| KG2 | transport contract | a request stream carries at most one response, and the response reaches the request that opened the stream; the `Swarm` authenticates the source; [K3-4b] the swarm never refuses a dial whose condition is `Always`, the behaviour dialing with the default condition: since A17 (2026-10-18) the premise `dial_premise` / `swarm_premise` of `on_swarm_event_k3` (`surface/scope.rs`), the host's promise about the event it hands in; it was an unconditional axiom (`axiom_dial_condition(error)` for every `error`), false as stated; [K3-5] a response event answers a request this node issued to its source for the query and phase its token names, with the body the arm reads (`transport::response_pkt`): since A17b (2026-10-18) the premise `response_premise` of the four `*Res` arms of `event_premise`, stated of the node's view at the entry; it was `axiom_response(v, ..)`, an admitted lemma over every node `v`, false at a node with nothing issued | the handler's substream bookkeeping and libp2p's security layer are mechanisms under a written contract |
 | KG3 | trusted | `Instant` is monotonic and every node reads the global clock of the model; a second is a positive number of ticks (`view::axiom_ticks_per_sec_pos`, added on branch `libp2p-kad-fixes` for KAD-05) | clock skew is outside the spec |
 | KG4 | environment | record filtering, `Validator`-style selection, the application's own PUTs and removals | nondeterministic choices of the spec |
 | KG5 | trusted | `RecordStore` implementations other than `MemoryStore` | a trait contract, as raft-rs's `Storage`. [K3-2b] `MemoryStore` is proved against it (its methods verified, its views defined), except for what std's collections do under `ProviderRecord`'s class-only `Eq`/`Hash` (`pset`, three forwards) and that a `HashSet` iterator yields its records |
@@ -484,4 +484,22 @@ roots the public entry points (31: `Behaviour`'s API and the four `_k3` bodies, 
 The honest figure for the port's own surface is 1,301 lines (views 261, scope 18: the three event premises,
 coupling 343, bindings 183, trusted 496), not the 915 of §12, which was the closure of the theorem and `inv`
 alone.
+
+**A17b (2026-10-18, the second review).** The review of `859d4c76` found the tenth axiom of the same shape:
+`axiom_response(v: Node, source, m, phase, body, record) -> pkt`, admitted with no `requires`, promised for
+*every* node `v` a packet whose request `v.issued` holds; at `init_node(0)`, whose `issued` is empty, it
+proves `false` (the reviewer's probe verified). It is now the predicate `transport::response_pkt(v, source, m,
+phase, body, record, pkt)` (the former `ensures`), and the host's premise of a response event is that some
+packet satisfies it at the node's view when the event arrives: `event_premise`'s four `*Res` arms call
+`Behaviour::response_premise(source, query_id, body, record)` with the body the arm reads from the event
+(`closer_of(closer_peers)`, the providers, the record, the PUT echo's key and value), and `lemma_response` /
+`lemma_put_ack` take the packet by `choose`. The three clock axioms (`axiom_handled_after`,
+`axiom_encoded_after`, `axiom_reply_encoded_after`: a reading taken now against the handler's reading of the
+event's packet, for every `now`) have the same universal shape but are consistent (the clock functions are
+uninterpreted; the trivial model satisfies them); they are KG3's monotonic clock, listed as admits, and not
+yet attached to the reading they speak of. The manifest: 258 items on 248 lines. The index now also resolves
+the library's trait method declarations to the protocol instance's implementations (`KadNodeP`'s
+`action_holds`, `cfg_ok`, ...: seven more instance rows), and its check compares the entry-point and
+host-contract tables too. The own figure is 1,347 (views 264, scope 32, coupling 343, bindings 212, trusted
+496).
 

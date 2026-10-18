@@ -279,7 +279,6 @@ surface/transport.rs:axiom_inbound_get_providers     admit          [K3-5] Trust
 surface/transport.rs:axiom_inbound_get_value         admit          [K3-5] Trusted (KG2): a `HandlerEvent::GetRecord { key, .. }` from `source` is a GET_VALUE packet from `source` to this node, on a stream `s
 surface/transport.rs:axiom_inbound_put               admit          Trusted (KG2): a `HandlerEvent::PutRecord { record, .. }` from `source` is a PUT_VALUE packet from `source` to this node, on a stream `sourc
 surface/transport.rs:axiom_reply_encoded_after       admit          [K3-5] Trusted (KG3, KG20): the handler encodes a reply no earlier than a reading the behaviour took while it handled the request.
-surface/transport.rs:axiom_response                  admit          [K3-5] Trusted (KG2): a response event for query `m` from `source` is a response packet from `source` to this node on the stream of a reques
 surface/transport.rs:decoded_at                      uninterp       The clock reading at which the handler decoded the packet (the relative TTL became a deadline then).
 surface/transport.rs:encoded_at                      uninterp       [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the c
 surface/transport.rs:reply_encoded_at                uninterp       [K3-5, KG20] The clock reading at which the handler encodes the reply the behaviour queued for the request `pkt` (`record_to_proto` reads th

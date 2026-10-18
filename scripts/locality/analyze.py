@@ -50,11 +50,12 @@ def spec_refs(f):
     return out
 
 
-def closure(by, start, mode_contract_only, stop_opaque=False, stop_pred=None):
+def closure(by, start, mode_contract_only, stop_opaque=False, stop_pred=None, expand=None):
     """start: set of paths. Spec fns are unfolded (body+contract); exec/proof
     fns contribute their contract only. `stop_opaque` stops at every opaque spec fn;
     `stop_pred(f)` (if given) decides per function where unfolding stops (A17: only
-    the common library's opaque predicates, not the port's own)."""
+    the common library's opaque predicates, not the port's own). `expand(p, f)` adds paths a reached
+    function stands for (A17b: a trait method declaration stands for the instance's implementation)."""
     seen = set()
     stack = [p for p in start if crate(p)]
     while stack:
@@ -73,6 +74,8 @@ def closure(by, start, mode_contract_only, stop_opaque=False, stop_pred=None):
                 nxt = spec_refs(f)
         else:
             nxt = contract(f) if mode_contract_only else spec_refs(f)
+        if expand is not None:
+            nxt = set(nxt) | set(expand(p, f))
         for q in nxt:
             if crate(q) and q not in seen:
                 stack.append(q)

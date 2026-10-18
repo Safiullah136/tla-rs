@@ -2,7 +2,9 @@
 // the ghost log recorded (`sends_recorded`: every send `reply_send` names is a `Send` the call
 // appended). The reply's messages as the spec's: a campaign's RequestVote, a vote answer, an
 // append answer (`ae_view`, the batch as the spec sees it), a tick's appends (`payload_msg`, one
-// AppendEntries per entry of the payload). Spec functions only; the proofs are in `coupling.rs`.
+// AppendEntries per entry of the payload). [A17b 2026-10-18] And the receiver's column: what the ghost
+// log received, the shell handed in (`recvs_from_input`: every `Recv` the call appended is one `event_recv`
+// names for the event). Spec functions only; the proofs are in `coupling.rs`.
 // The index: `docs/ghost-log/mako/audit-surface.md`.
 
 #[allow(unused_imports)]
@@ -24,6 +26,8 @@ use super::views::*;
 use super::scope::*;
 #[allow(unused_imports)]
 use super::couple::*;
+#[allow(unused_imports)]
+use crate::coupling::{comp_msg, empty_msg, reply_msg, request_vote_msg, vote_reply_view}; // [A17b] the messages the receiver's column names
 
 verus! {
 
@@ -187,6 +191,74 @@ pub open spec fn reply_send<C, W: InboundBatch<C>>(pre: &RaftCore<C>, post: &Raf
 /// Every message the shell sends from reply `r` is a send the call recorded.
 pub open spec fn sends_recorded<C, W: InboundBatch<C>>(pre: &RaftCore<C>, post: &RaftCore<C>, ev: &Event<'_, C, W>, r: &Reply<C>) -> bool {
     forall|d: int, m: LRaftMessage| #[trigger] reply_send(pre, post, ev, r, d, m) ==> recorded_send(pre.g_log_@, post.g_log_@, d, m)
+}
+
+// ---- [A17b 2026-10-18] The receiver's column: what the ghost log receives is what the shell handed in ----
+
+/// The inbound events: the four that carry a message (or a tally of messages) from another server.
+pub open spec fn inbound<C, W: InboundBatch<C>>(ev: &Event<'_, C, W>) -> bool {
+    ||| ev is RecvRequestVote
+    ||| ev is RecvAppendEntries
+    ||| ev is RecvAppendReply
+    ||| ev is SettleElection
+}
+
+/// One of the messages an AppendEntries event stands for, as the spec sees it: the empty message of a
+/// batch without entries, else one component per entry (`comp_msg`).
+pub open spec fn ae_comp<C>(x: AeView<C>, m: LRaftMessage) -> bool {
+    if x.es.len() == 0 { m == empty_msg(x) } else { exists|i: int| 0 <= i < x.es.len() && m == #[trigger] comp_msg(x, i) }
+}
+
+/// Event `ev` stands for the reception of `m` from the server of rank `s` (host-contract.md §2, the
+/// receiver's column, as the spec sees it): a vote request from its candidate; an AppendEntries batch's
+/// components from its leader (`ae_view`); an append reply from the follower its slot was sent to; a
+/// settled tally's vote replies, one per voter. The other events stand for no reception.
+pub open spec fn event_recv<C, W: InboundBatch<C>>(pre: &RaftCore<C>, ev: &Event<'_, C, W>, s: int, m: LRaftMessage) -> bool {
+    let cfg = pre.config_members_@;
+    match *ev {
+        Event::RecvRequestVote { can_id, can_term, lst_log_idx, lst_log_term, .. } =>
+            s == rank(cfg, can_id) && m == request_vote_msg(cfg, can_id, can_term, lst_log_idx, lst_log_term),
+        Event::RecvAppendEntries { wire, leader_site_id, leader_current_term, leader_prev_log_index, leader_prev_log_term, leader_commit_index, .. } => {
+            let x = ae_view(pre, wire, leader_site_id, leader_current_term, leader_prev_log_index, leader_prev_log_term, leader_commit_index);
+            s == x.ldr && ae_comp(x, m)
+        },
+        Event::RecvAppendReply { ord, status, term, last_log_index, .. } => {
+            let f = pre.pending_rpcs_.spec_follower(ord as int);
+            s == rank(cfg, f) && m == reply_msg(cfg, f, status, term, last_log_index)
+        },
+        Event::SettleElection { voters, granted, reply_terms, .. } =>
+            exists|k: int| 0 <= k < voters@.len() && s == rank(cfg, voters@[k]) && m == #[trigger] vote_reply_view(cfg, voters@[k], granted@[k], reply_terms@[k]),
+        _ => false,
+    }
+}
+
+/// Every reception the call recorded for an inbound event is one the event stands for: the ghost log
+/// receives nothing the shell did not hand in. (The other events append no `Recv`; that half is not yet
+/// stated as a theorem, roadmap.md §7.)
+pub open spec fn recvs_from_input<C, W: InboundBatch<C>>(pre: &RaftCore<C>, post: &RaftCore<C>, ev: &Event<'_, C, W>) -> bool {
+    inbound(ev) ==> forall|k: int| pre.g_log_@.len() <= k < post.g_log_@.len()
+        ==> ((#[trigger] post.g_log_@[k]) matches Entry::Recv(s, m) ==> event_recv(pre, ev, s, m))
+}
+
+/// `event_recv` as `step_checked` reads the event [F9]: a success reply claiming more than this leader's log
+/// is read as the unavailable replica's reply (`status` false, term 0, index 0); every other event as it is.
+pub open spec fn event_recv_checked<C, W: InboundBatch<C>>(pre: &RaftCore<C>, ev: &Event<'_, C, W>, s: int, m: LRaftMessage) -> bool {
+    match *ev {
+        Event::RecvAppendReply { ord, status, last_log_index, .. } =>
+            if status && last_log_index as int > pre.raft_log_.spec_last_index() {
+                let f = pre.pending_rpcs_.spec_follower(ord as int);
+                s == rank(pre.config_members_@, f) && m == reply_msg(pre.config_members_@, f, false, 0, 0)
+            } else {
+                event_recv(pre, ev, s, m)
+            },
+        _ => event_recv(pre, ev, s, m),
+    }
+}
+
+/// `recvs_from_input` for `step_checked`: against the event as F9 reads it.
+pub open spec fn recvs_from_input_checked<C, W: InboundBatch<C>>(pre: &RaftCore<C>, post: &RaftCore<C>, ev: &Event<'_, C, W>) -> bool {
+    inbound(ev) ==> forall|k: int| pre.g_log_@.len() <= k < post.g_log_@.len()
+        ==> ((#[trigger] post.g_log_@[k]) matches Entry::Recv(s, m) ==> event_recv_checked(pre, ev, s, m))
 }
 
 } // verus!

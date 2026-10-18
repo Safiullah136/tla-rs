@@ -1528,6 +1528,22 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
    17 `Storage` methods), not 665; the 665 was the closure of the theorem and `inv` alone, which left the
    host's side of the contract out.
 
+   *Second revision 2026-10-18 (A17b, after the review of `859d4c76`).* Three more gaps. (i) The closure
+   stopped at the library's trait method *declarations* (`LogProtocol::action_holds`,
+   `ComposeProtocol::cfg_ok`), so the protocol instance's implementations, what `RaftP` / `KadNodeP` /
+   `TimelyP` say a segment is and what a configuration needs (`no_zero_cycle` in Timely's `cfg_ok`), were
+   not indexed: a reviewer read the framework's interface and not the instance. Now each case names its
+   instance type and a declaration reached stands for that type's implementation (`trait_impls`, matched by
+   the impl's `Self` type in the VIR). (ii) The check compared the definition sets per category but not the
+   two tables it had just added: deleting the entry-point or host-contract section passed. Now the tables
+   are compared too, by name, file and the names of their `requires` / `ensures`. (iii) `Ready::messages` /
+   `take_messages` / `persisted_messages` and `LightReady::take_messages` had no postcondition binding
+   their result to the certified outbox (`spec_light_messages`), so a reviewer read their bodies; they now
+   ensure it (`spec_messages`, `spec_persisted_messages`). Also: the trusted-manifest scanner now takes
+   `assume(..)` in a proof body as a kind (Timely's D6-1 gate was unlisted), and the rolling CI job checks
+   out the full history, which Mako's `verify.sh` needs (`git archive` of the frozen spec commit). The own
+   figures: raft-rs 1,090 (the getters' contracts), kad 1,347, Timely 804, Mako 375 (the receiver's column).
+
 2. **One directory** (`src/ports/raftrs/surface/`, a day). The semantic definitions move out of
    `coupling.rs` (4.7k lines, mostly proof) and the exec files into four files that hold nothing else:
    `views.rs` (the views and accessors), `scope.rs` (the gate), `couple.rs` (`inv` in the framework's shape,

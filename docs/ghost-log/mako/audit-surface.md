@@ -15,8 +15,8 @@ The port's public entry points, with the names their `requires` clauses use: wha
 
 | Entry point | Where | Requires names | Ensures names |
 |---|---|---|---|
-| `step` | `src/ports/mako/core/src/event.rs:374` | `admits`, `inv` | `coupled`, `ginv`, `inv`, `sends_recorded` |
-| `step_checked` | `src/ports/mako/core/src/event.rs:327` | `admits`, `inv` | `coupled_checked`, `ginv`, `inv`, `sends_recorded` |
+| `step` | `src/ports/mako/core/src/event.rs:397` | `admits`, `inv` | `coupled`, `ginv`, `inv`, `recvs_from_input`, `sends_recorded` |
+| `step_checked` | `src/ports/mako/core/src/event.rs:327` | `admits`, `inv` | `coupled_checked`, `ginv`, `inv`, `recvs_from_input_checked`, `sends_recorded` |
 
 ## Host contracts: traits implemented outside the verified region
 
@@ -31,21 +31,21 @@ Method declarations whose contracts every implementation the host supplies is as
 
 | Category | Items | Lines | What it is |
 |---|---|---|---|
-| views | 26 | 84 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
+| views | 27 | 90 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
 | views-generated | 1 | 22 | the message and state views generated from `surface/view_schema.json`: read as the tables `views.md`, not as code |
 | scope | 2 | 43 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | scope-generated | 2 | 51 | the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code |
 | coupling | 4 | 24 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
-| bindings | 12 | 115 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
+| bindings | 23 | 211 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 4 | 7 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 17 | 100 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
-| instance | 31 | 267 | the protocol-side log instance (labels, `action_holds`, the composition step) |
-| library | 26 | 154 | the common library's visible definitions (shared by the four cases, read once) |
+| instance | 40 | 515 | the protocol-side log instance (labels, `action_holds`, the composition step) |
+| library | 27 | 169 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 115 | 1115 | the protocol specification (hand-written) |
 | spec-generated | 20 | 740 | generated accessors of the specification (from the schema) |
-| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **273** | |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **375** | |
 
-## views (26 items, 84 lines)
+## views (27 items, 90 lines)
 
 how the code's values read as the spec's (the meaning of every comparison the theorem makes).
 
@@ -54,6 +54,7 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `role_view` | `src/ports/mako/core/src/surface/views.rs:83` | 9 |  |
 | `entry_view` | `src/ports/mako/core/src/surface/views.rs:48` | 7 |  |
 | `rank` | `src/ports/mako/core/src/surface/views.rs:31` | 7 |  |
+| `spec_follower` | `src/ports/mako/core/src/pending.rs:61` | 6 |  |
 | `at_phys` | `src/ports/mako/core/src/log.rs:186` | 3 |  |
 | `c_view` | `src/ports/mako/core/src/surface/views.rs:77` | 3 |  |
 | `log_view` | `src/ports/mako/core/src/surface/views.rs:93` | 3 |  |
@@ -115,24 +116,35 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 | `v2` | `src/ports/mako/core/src/surface/couple.rs:64` | 5 |  |
 | `cluster_logs` | `src/ports/mako/core/src/surface/couple.rs:39` | 3 |  |
 
-## bindings (12 items, 115 lines)
+## bindings (23 items, 211 lines)
 
 what the code emits or consumes against what the log records (the framework's obligations 2 and 3).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `send_msg` | `src/ports/mako/core/src/surface/bindings.rs:76` | 30 |  |
-| `reply_send` | `src/ports/mako/core/src/surface/bindings.rs:161` | 25 | The shell sends `m` to the server of rank `d` from reply `r` (host-contract.md §2, the sender's column, as the spec sees it). A campaign's RequestVote (one r... |
-| `payload_msg` | `src/ports/mako/core/src/surface/bindings.rs:125` | 19 | Component `i` of the AppendEntries the shell builds from `s`: the header's fields and, with entries, the payload's entry `i` behind its predecessor (the head... |
-| `ae_view` | `src/ports/mako/core/src/surface/bindings.rs:54` | 12 |  |
-| `campaign_msg` | `src/ports/mako/core/src/surface/bindings.rs:31` | 8 |  |
-| `ae_answer` | `src/ports/mako/core/src/surface/bindings.rs:67` | 3 |  |
-| `payload_term` | `src/ports/mako/core/src/surface/bindings.rs:119` | 3 | The term the payload carries for its entry `i`: the raw entry's `entry_term_`, a batch's `terms_[i]`. |
-| `recorded_send` | `src/ports/mako/core/src/surface/bindings.rs:114` | 3 | A send recorded by the call that took the log from `l0` to `l`. |
-| `send_count` | `src/ports/mako/core/src/surface/bindings.rs:109` | 3 |  |
-| `sends_recorded` | `src/ports/mako/core/src/surface/bindings.rs:188` | 3 | Every message the shell sends from reply `r` is a send the call recorded. |
-| `tick_send_at` | `src/ports/mako/core/src/surface/bindings.rs:146` | 3 | Component i of send j: to the follower's rank, the message built from the payload (`payload_msg`). |
-| `tick_sends_has` | `src/ports/mako/core/src/surface/bindings.rs:151` | 3 | `(d, m)` is some component of some AppendEntries the tick hands the shell, read from its payload. |
+| `send_msg` | `src/ports/mako/core/src/surface/bindings.rs:78` | 30 |  |
+| `reply_send` | `src/ports/mako/core/src/surface/bindings.rs:163` | 25 | The shell sends `m` to the server of rank `d` from reply `r` (host-contract.md §2, the sender's column, as the spec sees it). A campaign's RequestVote (one r... |
+| `payload_msg` | `src/ports/mako/core/src/surface/bindings.rs:127` | 19 |  |
+| `event_recv` | `src/ports/mako/core/src/surface/bindings.rs:214` | 18 | Event `ev` stands for the reception of `m` from the server of rank `s` (host-contract.md §2, the receiver's column, as the spec sees it): a vote request from... |
+| `comp_msg` | `src/ports/mako/core/src/coupling.rs:1299` | 14 |  |
+| `empty_msg` | `src/ports/mako/core/src/coupling.rs:1316` | 14 |  |
+| `ae_view` | `src/ports/mako/core/src/surface/bindings.rs:56` | 12 |  |
+| `event_recv_checked` | `src/ports/mako/core/src/surface/bindings.rs:243` | 12 |  |
+| `reply_msg` | `src/ports/mako/core/src/coupling.rs:1682` | 9 |  |
+| `request_vote_msg` | `src/ports/mako/core/src/coupling.rs:429` | 9 |  |
+| `campaign_msg` | `src/ports/mako/core/src/surface/bindings.rs:33` | 8 |  |
+| `inbound` | `src/ports/mako/core/src/surface/bindings.rs:197` | 6 |  |
+| `recvs_from_input` | `src/ports/mako/core/src/surface/bindings.rs:236` | 4 | Every reception the call recorded for an inbound event is one the event stands for: the ghost log |
+| `recvs_from_input_checked` | `src/ports/mako/core/src/surface/bindings.rs:257` | 4 |  |
+| `ae_answer` | `src/ports/mako/core/src/surface/bindings.rs:69` | 3 |  |
+| `ae_comp` | `src/ports/mako/core/src/surface/bindings.rs:206` | 3 |  |
+| `payload_term` | `src/ports/mako/core/src/surface/bindings.rs:121` | 3 |  |
+| `recorded_send` | `src/ports/mako/core/src/surface/bindings.rs:116` | 3 |  |
+| `send_count` | `src/ports/mako/core/src/surface/bindings.rs:111` | 3 |  |
+| `sends_recorded` | `src/ports/mako/core/src/surface/bindings.rs:190` | 3 |  |
+| `tick_send_at` | `src/ports/mako/core/src/surface/bindings.rs:148` | 3 |  |
+| `tick_sends_has` | `src/ports/mako/core/src/surface/bindings.rs:153` | 3 |  |
+| `vote_reply_view` | `src/ports/mako/core/src/coupling.rs:749` | 3 |  |
 
 ## trusted (4 items, 7 lines)
 
@@ -169,19 +181,23 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `wf` | `src/ports/mako/core/src/authority.rs:449` | 3 |  |
 | `wf` | `src/ports/mako/core/src/authority.rs:771` | 3 |  |
 
-## instance (31 items, 267 lines)
+## instance (40 items, 515 lines)
 
 the protocol-side log instance (labels, `action_holds`, the composition step).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
+| `label_compatible` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:399` | 183 | Contract ① binding: which action labels a given trigger can justify, and how the label's parameters must match the trigger's payload. This is what makes labe... |
 | `hist_step` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:307` | 82 |  |
+| `dst_ok` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:1224` | 28 | The destinations the action `label`, triggered by `trigger`, admits. |
 | `ds_init` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:277` | 27 |  |
+| `apply_set` | `glr@1bb2f142:src/protocol/Raft/ghost_log_fields.rs:74` | 19 | Apply one `Set` to the abstract state. A type-mismatched (field, value) pair is a no-op; well-formedness rules those out, and treating them as stutter keeps ... |
 | `init_state` | `glr@1bb2f142:src/protocol/Raft/ghost_log_fields.rs:52` | 18 | The unique initial state. |
 | `spontaneous` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:120` | 15 |  |
 | `dir_pkts` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:171` | 13 |  |
 | `bcast_pkts` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:194` | 11 |  |
 | `ds_step` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:391` | 11 |  |
+| `msg_term` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:371` | 11 | Every Raft message carries a term. |
 | `seg_recv` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:137` | 10 |  |
 | `count` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:220` | 9 |  |
 | `ds_at` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:404` | 9 |  |
@@ -192,6 +208,7 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `cluster_c` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:55` | 3 | The constants of server `i` in an `n`-server cluster: the distributed model's index space (`WellFormedRaftDistributed`). |
 | `nsegs` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:87` | 3 | [A14 T6] The cluster's configuration, for the library. |
 | `pkt_dst` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:189` | 3 |  |
+| `read_answer_trigger` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:390` | 3 | [A13] The receipt of a read answer (raft-rs `MsgReadIndexResp`): the one trigger a spontaneous action may not close, so that a received answer's segment is a... |
 | `replay` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:215` | 3 | Fold the log into the abstract state. Only `Set` entries change state. [A14 T1] The core's `replay` at Raft. |
 | `seg_hi` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:95` | 3 |  |
 | `seg_label` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:99` | 3 |  |
@@ -200,20 +217,25 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `seg_pre` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:103` | 3 |  |
 | `seg_sent` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:111` | 3 |  |
 | `seg_trig` | `glr@1bb2f142:src/protocol/Raft/ghost_log_compose.rs:115` | 3 |  |
+| `apply` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:187` | 1 |  |
 | `boundaries` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:1021` | 1 | The segment boundaries of a log, in order: position 0, plus the position just after every Close. |
 | `close_label` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:225` | 1 |  |
+| `dst_ok` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:206` | 1 |  |
 | `fully_closed` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:361` | 1 | Everything is closed: no open segment at all. The handler-boundary discipline of contract ①: a top-level handler receives a fully closed log and returns a fu... |
 | `group_ok` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:1299` | 1 | What a group operation keeps: `log_inv`, `wf` and `routed`. |
 | `group_trigger` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:385` | 1 | The trigger of the group that position `upto` belongs to: the nearest opener strictly before `upto`. None if there is no opener yet. |
+| `init` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:186` | 1 |  |
+| `label_compatible` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:205` | 1 |  |
 | `sends_between` | `glr@1bb2f142:src/protocol/Raft/ghost_log.rs:239` | 1 | The messages sent in log positions `[lo, hi)`, in order. |
 
-## library (26 items, 154 lines)
+## library (27 items, 169 lines)
 
 the common library's visible definitions (shared by the four cases, read once).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
 | `arrow_Close_0` | `glr@1bb2f142:src/protocol/ghost_log_core.rs:75` | 15 |  |
+| `arrow_Recv_1` | `glr@1bb2f142:src/protocol/ghost_log_core.rs:75` | 15 |  |
 | `arrow_Send_0` | `glr@1bb2f142:src/protocol/ghost_log_core.rs:75` | 15 |  |
 | `last_boundary` | `glr@1bb2f142:src/protocol/ghost_log_core.rs:171` | 13 | The end of the closed prefix: the position after the last Close and the marks that follow it (0 if none). The open segment starts there. |
 | `replay_from` | `glr@1bb2f142:src/protocol/ghost_log_core.rs:1042` | 13 | Replay from a given state (the framework's `Replay(x, H)`). |

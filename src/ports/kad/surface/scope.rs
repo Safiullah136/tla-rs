@@ -13,8 +13,11 @@ use crate::ports::kad::shims::libp2p_identity::PeerId;
 use crate::ports::kad::shims::libp2p_core::ConnectedPoint;
 use crate::ports::kad::shims::libp2p_swarm::{FromSwarm, DialFailure, DialError, dial_opts};
 use crate::ports::kad::handler::HandlerEvent;
-use crate::ports::kad::surface::views::peer_rank;
-use crate::ports::kad::record::store::RecordStore;
+use crate::ports::kad::surface::views::{peer_rank, key_view, value_of};
+use crate::ports::kad::surface::transport;
+use crate::ports::kad::protocol::KadPeer;
+use crate::ports::kad::query::QueryPhaseId;
+use crate::ports::kad::record::{Record, store::RecordStore};
 use crate::ports::kad::behaviour::Behaviour;
 
 verus! {
@@ -29,9 +32,30 @@ impl<TStore: RecordStore> Behaviour<TStore> {
                 ConnectedPoint::Dialer { .. } => self.gcfg@.servers.contains(peer_rank(source)),
                 ConnectedPoint::Listener { .. } => true,
             },
+            // [A17b, KG2] a response answers a request this node issued to `source` for the query and phase the token
+            // names, with the body the arm reads from it (`transport::response_pkt`); until A17b `axiom_response`
+            HandlerEvent::FindNodeRes { ref closer_peers, ref query_id } =>
+                self.response_premise(source, *query_id, spec::Body::FindNodeResp { closer: closer_of(closer_peers@) }, None),
+            HandlerEvent::GetProvidersRes { ref closer_peers, ref provider_peers, ref query_id } =>
+                self.response_premise(source, *query_id,
+                    spec::Body::GetProvidersResp { providers: closer_of(provider_peers@).to_set(), closer: closer_of(closer_peers@) }, None),
+            HandlerEvent::GetRecordRes { ref record, ref closer_peers, ref query_id } =>
+                self.response_premise(source, *query_id, spec::Body::GetValueResp { record: None, closer: closer_of(closer_peers@) }, *record),
+            HandlerEvent::PutRecordRes { ref key, ref value, ref query_id } =>
+                self.response_premise(source, *query_id, spec::Body::PutValueResp { key: key_view(*key), value: value_of(value@) }, None),
             _ => true,
         }
     }
+
+    /// [A17b, KG2] `transport::response_premise` at this node's view, for the query and the phase the token names.
+    pub(crate) open spec fn response_premise(&self, source: PeerId, id: QueryPhaseId, body: spec::Body, record: Option<Record>) -> bool {
+        transport::response_premise(self.node_view(), source, id.query.idx(), id.phase as nat, body, record)
+    }
+}
+
+/// The peers of a reply, as the model names them (the `closer` / `providers` of its body).
+pub open spec fn closer_of(ps: Seq<KadPeer>) -> Seq<spec::PeerId> {
+    ps.map_values(|p: KadPeer| peer_rank(p.node_id))
 }
 
 /// [KG2] The host's premise of a dial failure: the swarm reports `DialPeerConditionFalse` only with the condition

@@ -1153,3 +1153,10 @@ surface is 804 lines (views 332, scope 61, coupling 31, bindings 79, trusted 301
 methods of the scope (`set_external_summary`, `get_internal_summary`, ...) are shells outside `verus!` and
 do not appear: they are the host's entry, trusted as such (`port-audit.md` §3).
 
+*A17b (2026-10-18).* The second review found the D6-1 gate (`assume(record_count > 0 ==> stamp.len() > 0)`
+in `Counter::push`, G18) absent from the trusted manifest, which the scanner did not look for; it is listed
+now, as the kind `assume`, and the manifest's line for `record_count` no longer says "nothing relied on": the
+flush accounting of `Counter::push` relies on its contract. The index now resolves the library's trait
+declarations to `TimelyP`'s implementations (`action_holds`, `cfg_ok` with `no_zero_cycle`, ...: instance 108
+→ 219 lines, spec +56); the own figure stays 804.
+

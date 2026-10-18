@@ -341,3 +341,16 @@ the trait the shell implements (`decode_terms`, `entry_at`, ...: their contracts
 unfolds the trusted contracts, and marks every row of the frozen spec export `glr@1bb2f142:` with a
 provenance note, since those line numbers are the export's, not this checkout's. The own figure stays 273.
 
+*A17b (2026-10-18).* The receiver's column of `host-contract.md` §2 is now a theorem for the four inbound
+events: `step` ensures `recvs_from_input(pre, post, &ev)` (`core/src/surface/bindings.rs`), every `Recv` the
+call appended is a reception the event stands for (`event_recv`: the vote request from its candidate, the
+batch's components from its leader (`ae_comp`), the append reply from the slot's follower, a settled tally's
+vote replies), and `step_checked` ensures it against the event as F9 reads it (`recvs_from_input_checked`: a
+success past this leader's log is the unavailable reply). The proofs read the handlers' log shapes
+(`vote_group`, `ae_log`, `reply_log_ok`, `settle_entries_ok`) through `recvs_only` / `ae_recvs_ok` and the
+no-reception lemmas of the Set / Send / Close pushes (`coupling.rs`, "What a group receives"). Not yet
+stated: that the other events append no `Recv` (true of their shapes, `timeout_log`, `tick_sends_log`,
+`advance_log`, ...; not a theorem). The index also resolves the spec's trait declarations to `RaftP`'s
+implementations (instance 267 → 515 lines). The own figure is 375 (bindings 115 → 136 plus the message
+constructors `comp_msg` / `empty_msg` and `spec_follower` the column names); 411 verified, 0 errors.
+

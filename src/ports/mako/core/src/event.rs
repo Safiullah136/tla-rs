@@ -338,6 +338,9 @@ impl<C: Clone> RaftCore<C> {
             // [outputs 2026-10-15] what the shell sends from the reply, the call recorded
             old(self).ginv() && old(self).coupled_checked(&ev) ==>
                 (r matches Some(reply) ==> crate::coupling::sends_recorded(old(self), final(self), &ev, &reply)),
+            // [A17b 2026-10-18] what the ghost log received, the shell handed in, read as F9 reads it
+            // (coupling::event_recv_checked: a success past this leader's log is the unavailable reply)
+            old(self).ginv() && old(self).coupled_checked(&ev) ==> crate::coupling::recvs_from_input_checked(old(self), final(self), &ev),
             match ev {
                 Event::RecvAppendEntries { .. } => r matches Some(reply) ==> reply is Append,
                 Event::RecvRequestVote { .. } => r matches Some(reply) ==> reply is Vote,
@@ -345,6 +348,8 @@ impl<C: Clone> RaftCore<C> {
                 _ => r is Some,
             },
     {
+        let ghost ev0 = ev;
+        let ghost pre0 = *self;
         if !self.message_admitted(&ev) {
             return None;
         }
@@ -364,9 +369,27 @@ impl<C: Clone> RaftCore<C> {
                         ord, status, term, last_log_index, is_leader, stopped, failover,
                     }
                 };
-                Some(self.step(reply, out))
+                let ghost reply0 = reply;
+                let r = self.step(reply, out);
+                proof { // [A17b] the receptions, read as the reply `step` saw
+                    if pre0.ginv() && pre0.coupled_checked(&ev0) {
+                        assert(crate::coupling::recvs_from_input(&pre0, self, &reply0));
+                        assert(crate::coupling::recvs_from_input_checked(&pre0, self, &ev0));
+                    }
+                }
+                Some(r)
             },
-            other => Some(self.step(other, out)),
+            other => {
+                let ghost other0 = other;
+                let r = self.step(other, out);
+                proof { // [A17b] not an append reply: F9 reads the event as it is
+                    if pre0.ginv() && pre0.coupled_checked(&ev0) {
+                        assert(crate::coupling::recvs_from_input(&pre0, self, &other0));
+                        assert(crate::coupling::recvs_from_input_checked(&pre0, self, &ev0));
+                    }
+                }
+                Some(r)
+            },
         }
     }
 
@@ -384,6 +407,9 @@ impl<C: Clone> RaftCore<C> {
             // recorded (coupling::reply_send: the sender's column of
             // host-contract.md §2, proved)
             old(self).ginv() && old(self).coupled(&ev) ==> crate::coupling::sends_recorded(old(self), final(self), &ev, &r),
+            // [A17b 2026-10-18] what the ghost log received, the shell handed in (coupling::event_recv:
+            // the receiver's column of host-contract.md §2, proved for the four inbound events)
+            old(self).ginv() && old(self).coupled(&ev) ==> crate::coupling::recvs_from_input(old(self), final(self), &ev),
             match ev {
                 Event::SetIdentity { .. } | Event::Configure { .. }
                 | Event::RebuildPeers { .. } | Event::AbandonRound
@@ -446,10 +472,28 @@ impl<C: Clone> RaftCore<C> {
                 term, loc_id, voters, granted, reply_terms, n_total, timed_out,
                 stopped, looping, failover, election_debug,
             } => {
-                Reply::Settled(self.election_settle(term, loc_id, voters, granted,
-                                                    reply_terms, n_total, timed_out,
-                                                    stopped, looping, failover,
-                                                    election_debug, out))
+                let settled = self.election_settle(term, loc_id, voters, granted,
+                                                   reply_terms, n_total, timed_out,
+                                                   stopped, looping, failover,
+                                                   election_debug, out);
+                proof {
+                    // [A17b] every reception the settlement recorded is one of the replies handed in
+                    if pre0.ginv() && pre0.coupled(&ev0) {
+                        let cfg = pre0.config_members_@;
+                        assert forall|k: int| pre0.g_log_@.len() <= k < self.g_log_@.len()
+                            implies ((#[trigger] self.g_log_@[k]) matches glr::protocol::Raft::ghost_log::Entry::Recv(s, m)
+                                ==> crate::coupling::event_recv(&pre0, &ev0, s, m)) by {
+                            if self.g_log_@[k] is Recv {
+                                let j = choose|j: int| 0 <= j < voters@.len() && self.g_log_@[k]
+                                    == glr::protocol::Raft::ghost_log::Entry::Recv(crate::coupling::rank(cfg, voters@[j]),
+                                        #[trigger] crate::coupling::vote_reply_view(cfg, voters@[j], granted@[j], reply_terms@[j]));
+                                assert(0 <= j < voters@.len());
+                            }
+                        }
+                        assert(crate::coupling::recvs_from_input(&pre0, self, &ev0));
+                    }
+                }
+                Reply::Settled(settled)
             },
             Event::ResetElectionTimer { now, timeout_us } => {
                 Reply::TimerReset(self.reset_election_timer(now, timeout_us))
@@ -473,6 +517,13 @@ impl<C: Clone> RaftCore<C> {
                             crate::coupling::request_vote_msg(pre0.config_members_@, can_id, can_term, lst_log_idx, lst_log_term),
                             crate::coupling::vote_steps(stopped, candidate_is_current_voter, can_term, lst_log_term, pre0.current_term_),
                             granted != 0, term as int, pre0.my_rank());
+                        // [A17b] the group receives the request and nothing else
+                        crate::coupling::lemma_vote_group_recvs(pre0.g_log_@,
+                            crate::coupling::rank(pre0.config_members_@, can_id),
+                            crate::coupling::request_vote_msg(pre0.config_members_@, can_id, can_term, lst_log_idx, lst_log_term),
+                            crate::coupling::vote_steps(stopped, candidate_is_current_voter, can_term, lst_log_term, pre0.current_term_),
+                            granted != 0, term as int, pre0.my_rank());
+                        assert(crate::coupling::recvs_from_input(&pre0, self, &ev0));
                     }
                 }
                 Reply::Vote { term, granted }
@@ -503,6 +554,10 @@ impl<C: Clone> RaftCore<C> {
                                 pre0.log_view(), pre0.commit_index_ as int, term as int);
                         crate::coupling::lemma_ae_log_send(pre0.g_log_@, x, stepped, aside, acc,
                             pre0.log_view(), pre0.commit_index_ as int, term as int);
+                        // [A17b] the group receives the batch's components from its leader and nothing else
+                        crate::coupling::lemma_ae_log_recvs(pre0.g_log_@, x, stepped, aside, acc,
+                            pre0.log_view(), pre0.commit_index_ as int, term as int);
+                        assert(crate::coupling::recvs_from_input(&pre0, self, &ev0));
                     }
                 }
                 Reply::Append { report, ok, term, last_log_index }
@@ -534,9 +589,19 @@ impl<C: Clone> RaftCore<C> {
             Event::RecvAppendReply {
                 ord, status, term, last_log_index, is_leader, stopped, failover,
             } => {
-                Reply::AppendReply(heartbeat_on_reply(self, ord, status, term,
-                                                      last_log_index, is_leader,
-                                                      stopped, failover, out))
+                let rr = heartbeat_on_reply(self, ord, status, term, last_log_index, is_leader,
+                                            stopped, failover, out);
+                proof {
+                    // [A17b] the group receives the reply from the follower its slot was sent to, and nothing else
+                    if pre0.ginv() && pre0.coupled(&ev0) {
+                        let cfg = pre0.config_members_@;
+                        let fl = pre0.pending_rpcs_.spec_follower(ord as int);
+                        crate::coupling::lemma_reply_log_recvs(self.g_log_@, pre0.g_log_@, crate::coupling::rank(cfg, fl),
+                            crate::coupling::reply_msg(cfg, fl, status, term, last_log_index), pre0.match_view(), pre0.next_view());
+                        assert(crate::coupling::recvs_from_input(&pre0, self, &ev0));
+                    }
+                }
+                Reply::AppendReply(rr)
             },
             Event::AbandonRound => {
                 heartbeat_abandon_round(self);

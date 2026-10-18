@@ -54,9 +54,9 @@ Method declarations whose contracts every implementation the host supplies is as
 | bindings | 19 | 79 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 108 | 301 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 48 | 234 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
-| instance | 19 | 108 | the protocol-side log instance (labels, `action_holds`, the composition step) |
-| library | 55 | 258 | the common library's visible definitions (shared by the four cases, read once) |
-| spec | 91 | 446 | the protocol specification (hand-written) |
+| instance | 35 | 219 | the protocol-side log instance (labels, `action_holds`, the composition step) |
+| library | 56 | 261 | the common library's visible definitions (shared by the four cases, read once) |
+| spec | 104 | 502 | the protocol specification (hand-written) |
 | **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **804** | |
 
 ## views (91 items, 332 lines)
@@ -406,33 +406,49 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `will_return_none` | `src/ports/timely/shims.rs:982` | 1 |  |
 | `will_return_none` | `src/ports/timely/shims.rs:1327` | 1 |  |
 
-## instance (19 items, 108 lines)
+## instance (35 items, 219 lines)
 
 the protocol-side log instance (labels, `action_holds`, the composition step).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
+| `apply_action` | `src/protocol/Timely/ghost_log_compose.rs:138` | 40 | Worker `i` performs action `a`, its view after it being `v1`: the configuration as the model moves it. |
+| `estep` | `src/protocol/Timely/ghost_log_compose.rs:351` | 18 |  |
+| `dinit_c` | `src/protocol/Timely/ghost_log_compose.rs:200` | 15 |  |
 | `legal_decomp` | `src/protocol/Timely/ghost_log_compose.rs:96` | 13 | G5 at a state: the decomposition `d` of a `PerformOp` with change `delta` by worker `p` is legal against the capabilities `p` holds (`compose::legal_performo... |
 | `told_at` | `src/protocol/Timely/ghost_log.rs:262` | 13 | What the input at location `i` has been told: the sum of the `Told` marks at `i`. |
 | `action_admits` | `src/protocol/Timely/ghost_log_compose.rs:180` | 10 | What a step needs of the state (the environment premises, and the FIFO head for a receive). |
 | `accept_ok_c` | `src/protocol/Timely/ghost_log_compose.rs:116` | 9 | G16 at a state: the parent's frontier change `d` accepted by `q` (`compose::accept_ok`). |
+| `cfg_ok` | `src/protocol/Timely/ghost_log_compose.rs:221` | 8 |  |
 | `init_pconfig` | `src/protocol/Timely/worker.rs:60` | 8 | The propagation configuration with nothing tracked (a fresh tracker's: G11). |
 | `admits_t` | `src/protocol/Timely/ghost_log_compose.rs:537` | 7 |  |
 | `eadmits` | `src/protocol/Timely/ghost_log_compose.rs:369` | 7 |  |
 | `action_admits_t` | `src/protocol/Timely/ghost_log_compose.rs:530` | 6 | The step premises without the receiver's flag: what the environment is asked (G2, G5, G16, the pool); the flag follows from the certificates (`lemma_causal_o... |
+| `apply` | `src/protocol/Timely/ghost_log.rs:81` | 6 |  |
+| `label_compatible` | `src/protocol/Timely/ghost_log.rs:108` | 6 |  |
 | `deliver_ok_c` | `src/protocol/Timely/ghost_log_compose.rs:127` | 5 | G16 at a state: the parent's record `x` delivered to `p` (`compose::deliver_ok`). |
 | `causal_t` | `src/protocol/Timely/ghost_log_compose.rs:546` | 4 | The environment assumption Timely's theorem takes: `causal_env` less the receiver's flag. |
 | `env_marks_after` | `src/protocol/Timely/ghost_log.rs:462` | 4 | `l1` is `l0` followed by environment marks only. |
+| `decomp_of` | `src/protocol/Timely/ghost_log_compose.rs:111` | 3 | The decomposition the step takes (one legal decomposition; the operator contract supplies it). |
+| `dstep` | `src/protocol/Timely/ghost_log_compose.rs:233` | 3 |  |
 | `env_ok` | `src/protocol/Timely/ghost_log.rs:388` | 3 | The composition's condition on a worker's log: every environment mark (`RecvCap`, `Deliver`) was recorded between segments. |
 | `fully_closed` | `src/protocol/Timely/ghost_log.rs:132` | 3 | No segment is in progress. |
+| `init_c` | `src/protocol/Timely/ghost_log_compose.rs:86` | 3 |  |
 | `init_view` | `src/protocol/Timely/ghost_log_compose.rs:49` | 3 | A worker's view at the start: nothing to send, the records `m` applied to the empty configuration (what `Subgraph::initialize`'s injection of the initial cap... |
 | `is_propagate_event` | `src/protocol/Timely/ghost_log_compose.rs:524` | 3 | Event `c` of a log closes a Propagate. |
 | `log_inv` | `src/protocol/Timely/ghost_log.rs:127` | 3 | What the worker certifies: every closed segment is one `local_step`, with the library's shape conditions. |
+| `records0_c` | `src/protocol/Timely/ghost_log_compose.rs:82` | 3 |  |
 | `replay` | `src/protocol/Timely/ghost_log.rs:121` | 3 | The view the log reaches from `v0`. |
 | `sends_of` | `src/protocol/Timely/ghost_log.rs:577` | 3 | The messages of the log's `Send` records, in order (the library's `sends_of`; the output binding reads the transport's record against it: `Subgraph::logs_cor... |
+| `consts` | `src/protocol/Timely/ghost_log_compose.rs:229` | 1 |  |
+| `dinit` | `src/protocol/Timely/ghost_log_compose.rs:232` | 1 |  |
+| `dst_ok` | `src/protocol/Timely/ghost_log.rs:114` | 1 |  |
+| `init_of` | `src/protocol/Timely/ghost_log_compose.rs:230` | 1 |  |
+| `is_env` | `src/protocol/Timely/ghost_log_compose.rs:350` | 1 |  |
+| `n` | `src/protocol/Timely/ghost_log_compose.rs:220` | 1 |  |
 | `node_of` | `src/protocol/Timely/ghost_log_compose.rs:231` | 1 |  |
 
-## library (55 items, 258 lines)
+## library (56 items, 261 lines)
 
 the common library's visible definitions (shared by the four cases, read once).
 
@@ -475,6 +491,7 @@ the common library's visible definitions (shared by the four cases, read once).
 | `routed` | `src/protocol/ghost_log_local.rs:86` | 3 | Every closed segment is routed. |
 | `seg_hi` | `src/protocol/ghost_log_compose.rs:61` | 3 |  |
 | `seg_label` | `src/protocol/ghost_log_compose.rs:65` | 3 |  |
+| `seg_post_from` | `src/protocol/ghost_log_compose.rs:73` | 3 |  |
 | `segno` | `src/protocol/ghost_log_compose.rs:468` | 3 | The segment a Close event closes: the segments closed before it. |
 | `sends_of` | `src/protocol/ghost_log_bind.rs:138` | 3 | The messages of the log's `Send` records, in order. |
 | `apply` | `src/protocol/ghost_log_core.rs:51` | 1 | The effect of one field write on the state. |
@@ -494,7 +511,7 @@ the common library's visible definitions (shared by the four cases, read once).
 | `nevents` | `src/protocol/ghost_log_compose.rs:461` | 1 |  |
 | `node_of` | `src/protocol/ghost_log_compose.rs:233` | 1 | Node `i`'s state in a distributed state. |
 
-## spec (91 items, 446 lines)
+## spec (104 items, 502 lines)
 
 the protocol specification (hand-written).
 
@@ -509,6 +526,7 @@ the protocol specification (hand-written).
 | `next_recvupd_ext` | `src/protocol/Timely/exchange_ext.rs:122` | 10 | Worker `q` receives `p`'s oldest message and applies its inner part; the external part is the scope's report to the parent. |
 | `next_performop_ext` | `src/protocol/Timely/exchange_ext.rs:134` | 9 | A `PerformOp` that mints nothing at the inputs and drops nothing at the outputs. |
 | `next_recvcap` | `src/protocol/Timely/exchange.rs:208` | 9 | Worker `p` receives a data message carrying pointstamp `t`: the capability moves from the pool to `p`. |
+| `wf` | `src/protocol/Timely/graph.rs:173` | 9 | The `dataflow_topology` locale's assumptions (without `no_zero_cycle`, which only the combined protocol needs). The laws are opaque so that a proof reveals o... |
 | `c_init_ext` | `src/protocol/Timely/combined_ext.rs:26` | 8 |  |
 | `c_next_performop_ext` | `src/protocol/Timely/combined_ext.rs:35` | 8 |  |
 | `cm_all` | `src/protocol/Timely/combined.rs:162` | 8 | Applying a progress message to a worker's pointstamps: every location's counts change by the message's, and every worklist takes the change of its pointstamp... |
@@ -526,22 +544,28 @@ the protocol specification (hand-written).
 | `shape_ok` | `src/protocol/Timely/propagate.rs:35` | 6 |  |
 | `slice` | `src/protocol/Timely/exchange.rs:50` | 6 | The pointstamps the pool holds for receiver `p` (`{# t. (p, t) in M #}`). |
 | `sum_complete` | `src/protocol/Timely/scope_out.rs:24` | 6 | A table `sum_to(l, o)` of summaries from location `l` to the scope's output `o` (at location `oloc(o)`) is complete for the locations `not_out` when every pa... |
+| `wf` | `src/protocol/Timely/graph.rs:64` | 6 | The `graph` locale's assumptions on labels: a partial order, 0 the least element, `+` monotone, a monoid. Opaque laws, revealed where used. |
 | `c_behavior_ext` | `src/protocol/Timely/combined_ext.rs:327` | 5 |  |
 | `c_next_deliver` | `src/protocol/Timely/combined_ext.rs:60` | 5 | The parent's data: a record enters the pool for worker `p` (premise: every view dominates it). |
 | `c_next_recvcap_ext` | `src/protocol/Timely/combined_ext.rs:44` | 5 |  |
 | `c_next_sendupd` | `src/protocol/Timely/combined.rs:211` | 5 |  |
 | `init_config` | `src/protocol/Timely/propagate.rs:234` | 5 | Initially nothing is implied and every worklist holds its location's pointstamp frontier. |
+| `monoid_law` | `src/protocol/Timely/graph.rs:56` | 5 | A monoid: 0 is neutral and `+` is associative. |
 | `next` | `src/protocol/Timely/propagate.rs:287` | 5 |  |
 | `path_sum` | `src/protocol/Timely/graph.rs:270` | 5 | The summary of a path: the labels added up in path order (`sum_path_weights`). |
 | `propagate_behavior` | `src/protocol/Timely/propagate_safety.rs:356` | 5 |  |
+| `results_in_mono_law` | `src/protocol/Timely/graph.rs:157` | 5 | `results_in` is monotone in both arguments. |
 | `sum_range` | `src/protocol/Timely/zmset.rs:263` | 5 | `f(0) + ... + f(n-1)` (the empty multiset when `n <= 0`). |
 | `sum_seq` | `src/protocol/Timely/zmset.rs:426` | 5 | The sum of a sequence of multisets (`sum_list`), for the message queues. |
 | `sum_set` | `src/protocol/Timely/finsum.rs:12` | 5 |  |
 | `sum_set_z` | `src/protocol/Timely/finsum.rs:208` | 5 |  |
+| `wf` | `src/protocol/Timely/exchange_ext.rs:45` | 5 | The classes are disjoint; the `tgt` class is upward closed (nothing leaves a scope output) and the `src` class downward closed (nothing enters a scope input)... |
 | `wf` | `src/protocol/Timely/order.rs:28` | 5 | Reflexive, antisymmetric, transitive. |
 | `cri_le` | `src/protocol/Timely/combined.rs:38` | 4 | `(l1, t1)` could result in `(l2, t2)`: they are equal, or some path summary from `l1` to `l2` takes `t1` to at most `t2`. (Equality is included so that the o... |
 | `next_recvcap_ext` | `src/protocol/Timely/exchange_ext.rs:145` | 4 | A `RecvCap` that takes no scope-output record. |
+| `no_zero_cycle` | `src/protocol/Timely/graph.rs:184` | 4 | A proper cycle strictly advances every timestamp (`no_zero_cycle`). |
 | `propagate_chain` | `src/protocol/Timely/combined.rs:177` | 4 | A chain of `propagate` steps. |
+| `results_in_compose_law` | `src/protocol/Timely/graph.rs:165` | 4 | `followed_by_summary`: summaries compose. |
 | `add` | `src/protocol/Timely/zmset.rs:51` | 3 |  |
 | `after_fn` | `src/protocol/Timely/propagate.rs:75` | 3 | The summand of `after_summary`: `m` pushed through one summary. |
 | `after_summary` | `src/protocol/Timely/propagate.rs:80` | 3 | `m` pushed through every summary of an antichain (`after_summary`). |
@@ -571,8 +595,12 @@ the protocol specification (hand-written).
 | `minting_self` | `src/protocol/Timely/order.rs:89` | 3 | Minting conditions of `PerformOp`: a self-minted pointstamp has a capability at or below it; a message-minted one strictly below it. |
 | `msg_at` | `src/protocol/Timely/combined.rs:155` | 3 | The pointstamps `m` of a progress message, per location (`slice` takes the first component). |
 | `neg` | `src/protocol/Timely/zmset.rs:55` | 3 |  |
+| `no_self_edge_law` | `src/protocol/Timely/graph.rs:145` | 3 | No self edges. |
 | `nonneg` | `src/protocol/Timely/zmset.rs:68` | 3 |  |
+| `order_law` | `src/protocol/Timely/graph.rs:38` | 3 | The summaries are partially ordered. |
 | `plus` | `src/protocol/Timely/graph.rs:32` | 3 |  |
+| `plus_mono_law` | `src/protocol/Timely/graph.rs:50` | 3 | `+` is monotone. |
+| `po` | `src/protocol/Timely/graph.rs:24` | 3 |  |
 | `pos_below` | `src/protocol/Timely/exchange_ext.rs:53` | 3 | A positive entry at or below `t` (`!nonpos_upto`, in positive form). |
 | `propagate_all` | `src/protocol/Timely/combined.rs:183` | 3 | Isabelle `propagate_all`: `c1` is reached from `c0` by propagating until every worklist is empty. |
 | `propagate_step` | `src/protocol/Timely/combined.rs:172` | 3 | One `propagate` step, at some location and timestamp. |
@@ -580,6 +608,7 @@ the protocol specification (hand-written).
 | `res_fn` | `src/protocol/Timely/propagate.rs:70` | 3 | `results_in` with the summary fixed, as a function of the timestamp. |
 | `restrict` | `src/protocol/Timely/exchange.rs:247` | 3 | The part of `m` at the pointstamps in `tt`. |
 | `results_in` | `src/protocol/Timely/graph.rs:135` | 3 |  |
+| `results_in_zero_law` | `src/protocol/Timely/graph.rs:151` | 3 | `results_in t 0 = t`. |
 | `single` | `src/protocol/Timely/zmset.rs:41` | 3 | `n` copies of `t` (`n` may be negative; 0 gives the empty multiset). |
 | `sub` | `src/protocol/Timely/zmset.rs:59` | 3 |  |
 | `summary` | `src/protocol/Timely/graph.rs:131` | 3 |  |
@@ -587,6 +616,7 @@ the protocol specification (hand-written).
 | `supported` | `src/protocol/Timely/order.rs:73` | 3 | A positive entry at `t` is supported: some strictly smaller entry is negative. |
 | `timestamps` | `src/protocol/Timely/exchange.rs:69` | 3 | The pointstamps of the pool, receivers forgotten (`timestamps`). |
 | `zcount` | `src/protocol/Timely/zmset.rs:27` | 3 | The count of `t`; 0 outside the map's domain. |
+| `zero_le_law` | `src/protocol/Timely/graph.rs:44` | 3 | 0 is the least summary. |
 | `is_ext` | `src/protocol/Timely/exchange_ext.rs:38` | 1 |  |
 | `is_inner` | `src/protocol/Timely/exchange_ext.rs:39` | 1 |  |
 | `is_src` | `src/protocol/Timely/exchange_ext.rs:36` | 1 |  |

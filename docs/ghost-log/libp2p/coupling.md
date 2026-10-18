@@ -98,7 +98,7 @@ stream: `rpc_ok` asks the recorded packet's `rpc` to be `stream_rpc(request_id)`
 axioms delivered the request on (KG2 (ii), as a trusted view), and a served record's publisher and the shape
 of its lifetime (`proto_ttl` of the record's deadline at some reading) are part of `reply_body_ok`. What the
 handler is trusted for is then: it encodes the message it was given, a reply travels on the stream its
-`request_id` names, and a request's stream is tagged with its query (KG2, read back by `axiom_response`).
+`request_id` names, and a request's stream is tagged with its query (KG2, read back by `response_pkt`, the premise `response_premise` of the response arms since A17b, 2026-10-18; `axiom_response` before).
 
 ### 3.2 Inbound requests and their replies
 
@@ -356,7 +356,7 @@ PUT_VALUE request of the publication's own step (KG28 with the request steps of 
 pending one to the source.
 
 **K3-5 as finished (2026-10-07).** Every handler event is coupled. The trusted clauses it added are KG2's request
-and outcome clauses (`axiom_inbound_*`, `axiom_request_outcome`, `axiom_response`), KG20's reply encoding
+and outcome clauses (`axiom_inbound_*`, `axiom_request_outcome`, `axiom_response`; the last is the entry premise `response_premise` since A17b), KG20's reply encoding
 (`reply_encoded_at`), and the three gates of code violations, KG27 (KAD-17, failure-log #26), KG28 (KAD-01) and KG29
 (KAD-16). KAD-02, the other finding this step was expected to meet, needs a query phase that a late reply can
 reach after an external `finish`; inside the gate (no bootstrap, `query_mut` outside the verified region) the
@@ -393,7 +393,7 @@ candidates are its ghost record); its request stays pending in the spec. The poo
 trusted clause: the swarm never reports it (KG2).
 
 **C4. The outcome clauses of KG2, restated.** K3-5 states that an outcome on a stream concerns a request that is
-still pending while its query's step lasts (`axiom_request_outcome`, `axiom_response`): a stream yields one outcome,
+still pending while its query's step lasts (`axiom_request_outcome`, `axiom_response`, now `response_pkt`): a stream yields one outcome,
 and only an outcome removed a pending request. C3 removes pending requests without an outcome: the request may be
 in flight on another connection (a dial failure while connected) or parked in the query's `pending_rpcs`, which
 the dial failure does not clear and the next connection to the peer sends. So the two clauses lose "pending" and
