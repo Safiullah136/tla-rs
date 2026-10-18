@@ -72,6 +72,8 @@ jobs:
         run: python3 scripts/trusted_manifest_lint.py
       - name: trusted manifest of the kad port (A16)
         run: python3 scripts/trusted_manifest_lint.py --port src/ports/kad --manifest src/ports/kad/surface/trusted.txt
+      - name: trusted manifest of the Timely port (A16)
+        run: python3 scripts/trusted_manifest_lint.py --port src/ports/timely --manifest src/ports/timely/surface/trusted.txt
       - name: generated ghost-log fields are current (A14 T2)
         run: python3 scripts/ghost_log_gen.py src/protocol/Raft/ghost_log_schema.json --check
       - name: the gate is current with its schema (A16)
@@ -80,6 +82,8 @@ jobs:
         run: python3 scripts/views_gen.py src/ports/raftrs/surface/view_schema.json --check
       - name: kad's node view and scope table are current (A16)
         run: python3 scripts/views_gen.py src/ports/kad/surface/view_schema.json --check && python3 scripts/kad_scope_table.py --check
+      - name: Timely's laws are current with their schema (A16)
+        run: python3 scripts/gate_gen.py src/ports/timely/surface/gate_schema.json --check
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

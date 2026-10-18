@@ -44,7 +44,11 @@ def scan():
             elif 'assume_specification' in s and not s.startswith('//'):
                 text = ' '.join(lines[i:i+30])
                 a = text.find('[', text.find('assume_specification'))   # the `[path]` after the generics
-                path = text[a + 1:text.find(']', a)] if a >= 0 else '?'
+                depth = 0; b = a
+                for b in range(a, len(text)):                            # the matching bracket (`[T; N]` inside)
+                    depth += (text[b] == '[') - (text[b] == ']')
+                    if depth == 0: break
+                path = text[a + 1:b] if a >= 0 else '?'
                 while re.search(r'<[^<>]*>', path):      # strip the generics, nested ones included
                     path = re.sub(r'<[^<>]*>', '', path)
                 name = [s.strip() for s in path.split('::') if s.strip()][-1]   # `get_mut::<Q>` leaves a trailing `::`

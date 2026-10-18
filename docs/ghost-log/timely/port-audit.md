@@ -170,6 +170,9 @@ Every rewrite is on a `use` line, a path inside a type or expression (`crate::�
 
 ### 4.2 The port's own files (no counterpart in the original)
 
+> Since A16 (2026-10-17) the audit surface `src/ports/timely/surface/` is port-own too: `views.rs`, `views_gen.rs`,
+> `scope.rs`, `scope_gen.rs`, `couple.rs`, `bindings.rs`, `view_schema.json`, `gate_schema.json`, `trusted.txt` (§4.17).
+
 | File | Lines | Role |
 |---|---|---|
 | `mod.rs` | 31 | the module tree and the two crate-level items (`ExchangeData`, `Bincode`) of timely's `lib.rs` the progress module reaches |
@@ -1363,6 +1366,18 @@ Checked while here, in the light of D6-1: the only place in `dataflow/` and `pro
 count batch's emptiness as a signal is `Counter`'s gate. The same gate sits inside `enter`
 (`IngressNub` wraps its `Tee` in a `Counter`), so an empty-stamp message entering a scope whose first
 operator exchanges is lost the same way: a second path to D6-1, not a second defect.
+
+### 4.17 A16: the audit surface (2026-10-17)
+
+raft-rs's A16 (`../raftrs/roadmap.md` §3) applied to the port (`roadmap.md` §11). No diff-1 change; the proofs
+stay where they were.
+
+| Edit | File | What changed | Class |
+|---|---|---|---|
+| A16 | `alpha.rs` | the four law bundles (`key_laws`, `order_laws`, `ord_compat`, `antichain_laws`) moved verbatim to `surface/scope.rs`; `laws_hold` is generated from `surface/gate_schema.json` as `surface/scope_gen.rs` (the conjuncts verbatim); `alpha.rs` re-exports the names. Its 49 view functions stay: moving them to `surface/views.rs` (tried) pushed `summarize_outputs`'s final loop (`progress/reachability.rs`, 28M of ≈30M rlimit on `main`) over the default limit, and a doubled limit made the solver wander for over half an hour | port-own file |
+| A16 | `outview.rs` | its 23 spec functions moved verbatim to `surface/bindings.rs` (`to_outer_mono`, `refines_laws` to `surface/scope.rs`); the lemmas stay, the names are re-exported | port-own file |
+| A16 | `progress/subgraph.rs` | unchanged. `logs_core`, `logs` and `lview` were to move to `surface/couple.rs` and a generated `surface/views_gen.rs` (with the scope's fields `pub(crate)` and one-line wrappers left, as kad's); withdrawn: any spec function over `Subgraph<TOuter, TInner>` in another module, method or free function, makes Verus 0.2026.10.12 panic (`vir/src/sst_to_air.rs:510`). The three stay here and the index points at them | none |
+| A16 | `surface/trusted.txt` | every `external_body`, `assume_specification` and `uninterp` of `src/ports/timely`, 128 items on 87 lines, each with its reason; `scripts/trusted_manifest_lint.py --port src/ports/timely --manifest src/ports/timely/surface/trusted.txt` in the lint job | manifest |
 
 ## 5. Compile status (D1 acceptance)
 

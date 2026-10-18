@@ -13,13 +13,16 @@ ROOT='src/ports/timely/'
 fns=[f for f in json.load(open(S+'/timely-funcs.json')) if (f['module'] or '').startswith('lib::ports::timely')]
 name=lambda f: f['path'].split('::')[-1]
 fname=lambda f: f['file'].split('src/ports/timely/')[-1]
-COUPLING=['glog.rs','alpha.rs','refine.rs','outputs.rs','outview.rs','acyclic.rs']  # [R7] compose.rs/compose_env.rs moved to src/protocol/Timely (measured by audit_refinement.py)
+COUPLING=['glog.rs','alpha.rs','refine.rs','outputs.rs','outview.rs','acyclic.rs','views.rs','views_gen.rs','scope.rs','scope_gen.rs','couple.rs','bindings.rs']  # [A16] surface/  # [R7] compose.rs/compose_env.rs moved to src/protocol/Timely (measured by audit_refinement.py)
 SHIMS=['shims.rs']
 # ---- A. the port's own proof modules, by role
 def role(f):
     fn=fname(f); m=f['mode']; n=name(f)
     if fn=='glog.rs': return 'bridge: receives (spec)' if m=='Spec' else 'bridge: receives (proof)'  # [R7] the instance itself is protocol-side
-    if fn=='alpha.rs': return 'views (spec)' if m=='Spec' else 'views: laws and algebra'
+    if fn in ('alpha.rs','views.rs','views_gen.rs'): return 'views (spec)' if m=='Spec' else 'views: laws and algebra'  # [A16] the spec functions are in surface/
+    if fn in ('scope.rs','scope_gen.rs'): return 'scope: the laws'
+    if fn=='couple.rs': return 'coupling: logs'
+    if fn=='bindings.rs': return 'output view (spec)' if m=='Spec' else 'output view: lemmas'
     if fn=='refine.rs': return 'action lemmas: definitions' if m=='Spec' else 'action lemmas'
     return 'output tables and the gate (D4/D7/G1)'
 A=collections.Counter(); An=collections.Counter()

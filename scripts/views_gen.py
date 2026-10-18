@@ -63,18 +63,24 @@ def rust(sc):
             o.append(record(e['as'], e['fields'], 8))
     if sc.get('messages'):
         o.append("    }\n}\n\n")
-    o.append(sc.get('impl', 'impl<T: Storage> Raft<T>') + " {\n")
     st = sc['state']
-    o.append(f"    /// alpha: {st['says']} The table: `views.md` §1.\n")
+    recv = st.get('receiver')   # a free function over an explicit receiver instead of a method
+    pad = '' if recv else '    '
+    if not recv:
+        o.append(sc.get('impl', 'impl<T: Storage> Raft<T>') + " {\n")
+    o.append(f"{pad}/// alpha: {st['says']} The table: `views.md` §1.\n")
     for a in st.get('attrs', []):
-        o.append(f"    {a}\n")
-    o.append(f"    {st.get('vis', 'pub')} open spec fn {st.get('fn', 'state_view')}(&self) -> {st.get('type', 'LState')} {{\n")
+        o.append(f"{pad}{a}\n")
+    if recv:
+        o.append(f"{st.get('vis', 'pub')} open spec fn {st.get('fn', 'state_view')}{recv['generics']}({recv['name']}: {recv['type']}) -> {st.get('type', 'LState')} {{\n")
+    else:
+        o.append(f"    {st.get('vis', 'pub')} open spec fn {st.get('fn', 'state_view')}(&self) -> {st.get('type', 'LState')} {{\n")
     for name, e in st.get('lets', []):
-        o.append(f"        let {name} = {e};\n")
-    o.append(f"        {st.get('type', 'LState')} {{\n")
+        o.append(f"{pad}    let {name} = {e};\n")
+    o.append(f"{pad}    {st.get('literal', st.get('type', 'LState'))} {{\n")
     for f, e, _site, _says in st['fields']:
-        o.append(f"            {f}: {e},\n")
-    o.append("        }\n    }\n}\n\n} // verus!\n")
+        o.append(f"{pad}        {f}: {e},\n")
+    o.append(f"{pad}    }}\n{pad}}}\n" + ("" if recv else "}\n") + "\n} // verus!\n")
     return ''.join(o)
 
 

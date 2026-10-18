@@ -66,6 +66,7 @@ pub mod shims;
 pub mod order;
 pub mod progress;
 pub mod alpha;
+pub mod surface; // [A16] the audit surface: views, scope (the laws), coupling, bindings, the trusted manifest
 pub mod refine;
 pub mod glog; // [R1, R7 2026-10-16] the bridge to the worker's ghost log (protocol-side: `protocol::Timely::ghost_log`)
 pub mod outputs;

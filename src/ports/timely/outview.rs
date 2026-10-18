@@ -7,6 +7,9 @@
 //! of `propagate_all` establish it run by run; `drain_output_at` empties a batch into the scope's
 //! `output_capabilities`.
 use vstd::prelude::*;
+// [A16] the view's definitions moved to the audit surface; the names stay reachable here
+pub use crate::ports::timely::surface::bindings::{ent_cnt, ent_img, entries_parts, loc_entries, not_out_of, oc_cnt, oc_cnt_v, oc_exact_v, oloc_of, out_cnt, out_mterm, out_term, out_view, outer_fn, outs_since, res_of, row_of, rows_dist, same_tables, sum_to_parts, tables_ok_parts};
+pub use crate::ports::timely::surface::scope::{to_outer_mono, refines_laws};
 use crate::ports::timely::alpha::*;
 use crate::ports::timely::progress::{Location, Port};
 use crate::ports::timely::progress::timestamp::{Timestamp, PathSummary};
@@ -29,73 +32,6 @@ use crate::protocol::Timely::graph::Dataflow;
 use crate::ports::timely::progress::change_batch::ChangeBatch;
 
 verus! {
-
-/// A summary's action on a timestamp, as a function.
-pub open spec fn res_of<T: Timestamp>(s: T::Summary) -> spec_fn(T) -> T {
-    |t: T| s.spec_results_in(t)
-}
-
-/// The count at `u` of the images of `f` under the entries of `es` that are for output `o`.
-pub open spec fn ent_cnt<T: Timestamp>(es: Seq<(usize, T::Summary)>, o: int, f: ZMset<T>, u: T) -> int
-    decreases es.len(),
-{
-    if es.len() == 0 {
-        0
-    } else {
-        ent_cnt::<T>(es.drop_last(), o, f, u) + if es.last().0 as int == o { image_count(res_of::<T>(es.last().1), f, u) } else { 0 }
-    }
-}
-
-/// A location's scope-output table entries, from the two tables.
-pub open spec fn entries_parts<S>(tsums: Vecs<Vecs<Vec<(usize, S)>>>, ssums: Vecs<Vecs<Vec<(usize, S)>>>, l: Location) -> Seq<(usize, S)> {
-    match l.port {
-        Port::Target(p) => tsums.spec_entries(l.node as int, p as int),
-        Port::Source(q) => ssums.spec_entries(l.node as int, q as int),
-    }
-}
-
-/// A location's scope-output table entries.
-pub open spec fn loc_entries<T: Timestamp>(tr: Tracker<T>, l: Location) -> Seq<(usize, T::Summary)> {
-    entries_parts(tr.spec_tsums(), tr.spec_ssums(), l)
-}
-
-/// The contribution of location index `i` to output `o` at `u`.
-pub open spec fn out_term<T: Timestamp>(tr: Tracker<T>, o: int, u: T) -> spec_fn(int) -> int {
-    |i: int| ent_cnt::<T>(loc_entries(tr, loc_of_index(tr.shape(), i)), o, frontier_mset(po_of::<T>(), glob_at(tr, loc_of_index(tr.shape(), i))), u)
-}
-
-/// The output view: the count at `u` of the images, at output `o`, of every location's
-/// pointstamp frontier.
-pub open spec fn out_cnt<T: Timestamp>(tr: Tracker<T>, o: int, u: T) -> int {
-    sum_int(out_term(tr, o, u), num_locations(tr.shape()))
-}
-
-/// An output's pending batch, as a count.
-pub open spec fn oc_cnt<T: Timestamp>(tr: Tracker<T>, o: int, u: T) -> int {
-    zmset_of(tr.spec_out_batch(o)).zcount(u)
-}
-
-/// A list of output batches: one's count, and whether all stayed exact (for loops in which the
-/// tracker is borrowed).
-pub open spec fn oc_cnt_v<T>(v: Seq<ChangeBatch<T>>, o: int, u: T) -> int {
-    zmset_of(v[o]@).zcount(u)
-}
-
-pub open spec fn oc_exact_v<T>(v: Seq<ChangeBatch<T>>) -> bool {
-    forall|o: int| 0 <= o < v.len() ==> (#[trigger] v[o]).exact()
-}
-
-/// From `a` to `b`, each output's pending batch grew by the change of the output view.
-pub open spec fn outs_since<T: Timestamp>(a: Tracker<T>, b: Tracker<T>) -> bool {
-    forall|o: int, u: T| 0 <= o < b.spec_outputs() ==>
-        #[trigger] oc_cnt(b, o, u) + out_cnt(a, o, u) == oc_cnt(a, o, u) + out_cnt(b, o, u)
-}
-
-/// The scope-output tables of two trackers agree.
-pub open spec fn same_tables<T: Timestamp>(a: Tracker<T>, b: Tracker<T>) -> bool {
-    &&& b.spec_tsums() == a.spec_tsums()
-    &&& b.spec_ssums() == a.spec_ssums()
-}
 
 // -------------------------------------------------------------------------------------------
 // The algebra
@@ -329,23 +265,6 @@ pub proof fn lemma_outs_since_same_pts<T: Timestamp>(a: Tracker<T>, b: Tracker<T
 // The output view as a multiset, and its image in the outer timestamps (the scope's side)
 // -------------------------------------------------------------------------------------------
 
-/// `to_outer`, as a function.
-pub open spec fn outer_fn<TI: Timestamp + Refines<TO>, TO: Timestamp>() -> spec_fn(TI) -> TO {
-    |t: TI| t.spec_to_outer()
-}
-
-/// The images of `f` under the entries of `es` that are for output `o`, as a multiset.
-pub open spec fn ent_img<T: Timestamp>(es: Seq<(usize, T::Summary)>, o: int, f: ZMset<T>) -> ZMset<T>
-    decreases es.len(),
-{
-    if es.len() == 0 {
-        ZMset::empty()
-    } else {
-        let r = ent_img::<T>(es.drop_last(), o, f);
-        if es.last().0 as int == o { r.add(image(res_of::<T>(es.last().1), f)) } else { r }
-    }
-}
-
 pub proof fn lemma_zcount_ent_img<T: Timestamp>(es: Seq<(usize, T::Summary)>, o: int, f: ZMset<T>, u: T)
     ensures ent_img::<T>(es, o, f).zcount(u) == ent_cnt::<T>(es, o, f, u),
     decreases es.len(),
@@ -359,17 +278,6 @@ pub proof fn lemma_zcount_ent_img<T: Timestamp>(es: Seq<(usize, T::Summary)>, o:
             lemma_zcount_image(res_of::<T>(es.last().1), f, u);
         }
     }
-}
-
-/// The location terms of the output view, as multisets.
-pub open spec fn out_mterm<T: Timestamp>(tr: Tracker<T>, o: int) -> spec_fn(int) -> ZMset<T> {
-    |i: int| ent_img::<T>(loc_entries(tr, loc_of_index(tr.shape(), i)), o, frontier_mset(po_of::<T>(), pconfig_of(tr).pts[i]))
-}
-
-/// The output view, as a multiset: the images, at output `o`, of every location's pointstamp
-/// frontier under that location's table entries.
-pub open spec fn out_view<T: Timestamp>(tr: Tracker<T>, o: int) -> ZMset<T> {
-    sum_range(out_mterm(tr, o), num_locations(tr.shape()))
 }
 
 pub proof fn lemma_zcount_out_view<T: Timestamp>(tr: Tracker<T>, o: int, u: T)
@@ -450,53 +358,6 @@ pub proof fn lemma_zmset_of_map<TI, TO>(s: Seq<(TI, i64)>, f: spec_fn(TI) -> TO,
 // scope's inputs (`allocate_from`'s distribution of `summarize_outputs`'s rows)
 // -------------------------------------------------------------------------------------------
 
-pub open spec fn sum_to_parts<T: Timestamp>(shape: Seq<(int, int)>, tsums: Nodes<T>, ssums: Nodes<T>, ss: Seq<PortConnectivity<T::Summary>>) -> spec_fn(int, int) -> Set<T::Summary> {
-    |l: int, o: int| if 0 <= l < num_locations(shape) && n0_source(shape, l) {
-        match loc_of_index(shape, l).port {
-            Port::Source(i) => conn_summaries(ss[i as int].spec_entries(), o),
-            Port::Target(_) => Set::empty(),
-        }
-    } else {
-        summaries_to(entries_parts(tsums, ssums, loc_of_index(shape, l)), o)
-    }
-}
-
-/// The scope's output `o`, by location index, and the locations that are not scope outputs.
-pub open spec fn oloc_of(shape: Seq<(int, int)>) -> spec_fn(int) -> int {
-    |o: int| loc_index(shape, crate::ports::timely::outputs::output_loc(o))
-}
-pub open spec fn not_out_of(shape: Seq<(int, int)>) -> spec_fn(int) -> bool {
-    |l: int| !(0 <= l < num_locations(shape) && n0_target(shape, l))
-}
-
-/// The scope's table is complete for its graph, if the flag says so (opaque: a function of the
-/// fixed parts only, so every method of the scope keeps it for free, as G1's flag).
-#[verifier::opaque]
-pub open spec fn tables_ok_parts<T: Timestamp>(flag: bool, shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges,
-    tsums: Nodes<T>, ssums: Nodes<T>, ss: Seq<PortConnectivity<T::Summary>>) -> bool {
-    flag ==> sum_complete(dataflow_of_parts::<T>(shape, nodes, edges), sum_to_parts::<T>(shape, tsums, ssums, ss), oloc_of(shape), not_out_of(shape), shape[0].0)
-}
-
-/// A location's row of a table of summaries to the outputs (none: no summaries).
-pub open spec fn row_of<S>(tbl: OutTable<S>, l: Location) -> Seq<(usize, Antichain<S>)> {
-    if exists|i: int| 0 <= i < tbl.len() && #[trigger] tbl[i].0 == l {
-        tbl[choose|i: int| 0 <= i < tbl.len() && #[trigger] tbl[i].0 == l].1.spec_entries()
-    } else {
-        Seq::empty()
-    }
-}
-
-/// `allocate_from`'s distribution of the rows (T28): a child's port gets its row flattened into
-/// the tracker's tables, a scope input its row as the scope summary's.
-pub open spec fn rows_dist<T: Timestamp>(shape: Seq<(int, int)>, tsums: Nodes<T>, ssums: Nodes<T>, ss: Seq<PortConnectivity<T::Summary>>, tbl: OutTable<T::Summary>) -> bool {
-    &&& forall|n: int, p: int| 1 <= n < shape.len() && 0 <= p < shape[n].0 ==>
-        #[trigger] tsums.spec_entries(n, p) == conn_flat(row_of(tbl, Location { node: n as usize, port: Port::Target(p as usize) }))
-    &&& forall|n: int, q: int| 1 <= n < shape.len() && 0 <= q < shape[n].1 ==>
-        #[trigger] ssums.spec_entries(n, q) == conn_flat(row_of(tbl, Location { node: n as usize, port: Port::Source(q as usize) }))
-    &&& ss.len() == shape[0].1
-    &&& forall|q: int| 0 <= q < shape[0].1 ==> #[trigger] ss[q].spec_entries() == row_of(tbl, Location { node: 0, port: Port::Source(q as usize) })
-}
-
 /// A complete table with one row per location, distributed by `allocate_from`, makes the scope's
 /// table complete for its graph.
 pub proof fn lemma_tables_complete<T: Timestamp>(b: Builder<T>, tbl: OutTable<T::Summary>, shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges,
@@ -563,11 +424,6 @@ pub proof fn lemma_tables_complete<T: Timestamp>(b: Builder<T>, tbl: OutTable<T:
         assert(st(l, o).contains(s2));
         assert(g.sm.le(s2, s));
     }
-}
-
-/// `to_outer` is monotone (a `Refines` law; proved for the instances below).
-pub open spec fn to_outer_mono<TI: Timestamp + Refines<TO>, TO: Timestamp>() -> bool {
-    forall|a: TI, b: TI| #[trigger] a.spec_less_equal(&b) ==> a.spec_to_outer().spec_less_equal(&b.spec_to_outer())
 }
 
 pub proof fn lemma_ent_cnt_nonneg<T: Timestamp>(es: Seq<(usize, T::Summary)>, o: int, f: ZMset<T>, u: T)
@@ -659,19 +515,6 @@ pub proof fn lemma_to_outer_mono_root_usize()
 pub proof fn lemma_to_outer_mono_product<TO: Timestamp, TI: Timestamp>()
     ensures to_outer_mono::<crate::ports::timely::order::Product<TO, TI>, TO>(),
 {
-}
-
-/// [D7 step 3] The `Refines` laws the composition of two levels needs: `to_inner` and `summarize`
-/// are specified, `to_outer` undoes `to_inner`, both conversions are monotone, and `summarize` is an
-/// upper bound (the outer action of a summarized path is at or below the inner action read back
-/// out), as the trait's documentation demands.
-pub open spec fn refines_laws<TI: Timestamp + Refines<TO>, TO: Timestamp>() -> bool {
-    &&& TI::obeys_refines_spec()
-    &&& forall|t: TO| #[trigger] TI::spec_to_inner(t).spec_to_outer() == t
-    &&& forall|a: TO, b: TO| #[trigger] a.spec_less_equal(&b) ==> TI::spec_to_inner(a).spec_less_equal(&TI::spec_to_inner(b))
-    &&& to_outer_mono::<TI, TO>()
-    &&& forall|t: TO, s: TI::Summary| #![trigger TI::spec_summarize(s).spec_results_in(t), s.spec_results_in(TI::spec_to_inner(t))]
-        TI::spec_summarize(s).spec_results_in(t).spec_less_equal(&s.spec_results_in(TI::spec_to_inner(t)).spec_to_outer())
 }
 
 /// A timestamp refining itself obeys the laws (its order reflexive).

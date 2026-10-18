@@ -9,8 +9,9 @@ Roots: `theorem_compose_timely_t`, `theorem_frontier_output_t`, `logs`, `lemma_w
 
 | Category | Items | Lines | What it is |
 |---|---|---|---|
-| views | 81 | 302 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
-| scope | 12 | 69 | which executions the theorem covers (the gate, the laws and flags it assumes) |
+| views | 77 | 284 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
+| scope | 15 | 50 | which executions the theorem covers (the gate, the laws and flags it assumes) |
+| scope-generated | 1 | 50 | the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code |
 | coupling | 7 | 25 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
 | bindings | 13 | 45 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 108 | 301 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
@@ -18,56 +19,52 @@ Roots: `theorem_compose_timely_t`, `theorem_frontier_output_t`, `logs`, `lemma_w
 | instance | 18 | 104 | the protocol-side log instance (labels, `action_holds`, the composition step) |
 | library | 55 | 258 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 89 | 437 | the protocol specification (hand-written) |
-| **the case's own (views + scope + coupling + bindings + trusted + other)** | | **742** | |
+| **the case's own (views + scope + coupling + bindings + trusted + other)** | | **705** | |
 
-## views (81 items, 302 lines)
+## views (77 items, 284 lines)
 
 how the code's values read as the spec's (the meaning of every comparison the theorem makes).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `dataflow_of_parts` | `src/ports/timely/alpha.rs:1169` | 12 | The spec's dataflow from a tracker's fixed parts (shape and connectivity tables): its locations, its summaries, and the timestamp type's order, monoid and ac... |
-| `worklist_at` | `src/ports/timely/alpha.rs:1089` | 11 | The worklist entries at one location, as a multiset of times. |
-| `ent_img` | `src/ports/timely/outview.rs:338` | 10 | The images of `f` under the entries of `es` that are for output `o`, as a multiset. |
+| `dataflow_of_parts` | `src/ports/timely/alpha.rs:1119` | 12 | The spec's dataflow from a tracker's fixed parts (shape and connectivity tables): its locations, its summaries, and the timestamp type's order, monoid and ac... |
+| `worklist_at` | `src/ports/timely/alpha.rs:1039` | 11 | The worklist entries at one location, as a multiset of times. |
+| `ent_img` | `src/ports/timely/surface/bindings.rs:130` | 10 | The images of `f` under the entries of `es` that are for output `o`, as a multiset. |
 | `lview` | `src/ports/timely/progress/subgraph.rs:510` | 10 | [D3] The worker's view: its unsent progress is the pre-exchange buffer; its propagation state is the tracker's with every pointstamp change it has received (... |
-| `pconfig_of` | `src/ports/timely/alpha.rs:1119` | 10 | A tracker, as the spec's propagation configuration. |
-| `summaries_to` | `src/ports/timely/alpha.rs:1131` | 10 | The summaries recorded for output `o` in an operator's connectivity entries. |
-| `loc_of_index` | `src/ports/timely/alpha.rs:472` | 9 | The location at index `i`. |
+| `pconfig_of` | `src/ports/timely/alpha.rs:1069` | 10 | A tracker, as the spec's propagation configuration. |
+| `summaries_to` | `src/ports/timely/alpha.rs:1081` | 10 | The summaries recorded for output `o` in an operator's connectivity entries. |
+| `loc_of_index` | `src/ports/timely/alpha.rs:434` | 9 | The location at index `i`. |
 | `view` | `src/ports/timely/shims.rs:922` | 8 |  |
-| `key_laws` | `src/ports/timely/alpha.rs:751` | 7 | The laws a key type's `==` and `cmp` must satisfy for compaction to be the multiset: the executable comparisons are their specs, equality is `==`, and `cmp` ... |
-| `sm_of` | `src/ports/timely/alpha.rs:51` | 7 | The spec's summary monoid of `T::Summary`: `spec_less_equal`, `spec_zero`, `spec_followed_by`. |
-| `summary_between_parts` | `src/ports/timely/alpha.rs:1150` | 7 | The spec's `summary(l1, l2)`: inside an operator, from an input to an output, the connectivity's summaries; along an edge, from an output to the input it fee... |
+| `sm_of` | `src/ports/timely/alpha.rs:54` | 7 | The spec's summary monoid of `T::Summary`: `spec_less_equal`, `spec_zero`, `spec_followed_by`. |
+| `summary_between_parts` | `src/ports/timely/alpha.rs:1100` | 7 | The spec's `summary(l1, l2)`: inside an operator, from an input to an output, the connectivity's summaries; along an edge, from an output to the input it fee... |
 | `ext_of` | `src/ports/timely/refine.rs:1452` | 6 | [D7] The external pointstamps of a scope with this shape: child 0's sources (the scope's inputs) and targets (its outputs). At the root scope child 0 has no ... |
-| `loc_index` | `src/ports/timely/alpha.rs:452` | 6 | The location's index. |
+| `loc_index` | `src/ports/timely/alpha.rs:414` | 6 | The location's index. |
 | `spec_port` | `src/ports/timely/progress/reachability.rs:1305` | 6 | [D3] The state of a port (its pointstamps and implications), for the view. |
-| `abs_sum` | `src/ports/timely/alpha.rs:598` | 5 | The total absolute delta of the entries (the bound under which `i64` arithmetic on them is exact: every partial sum of a subset is within it). |
+| `abs_sum` | `src/ports/timely/alpha.rs:560` | 5 | The total absolute delta of the entries (the bound under which `i64` arithmetic on them is exact: every partial sum of a subset is within it). |
 | `count_true` | `src/ports/timely/progress/subgraph.rs:356` | 5 | [D2] The number of `true` flags (the meaning of `incomplete_count`). |
-| `node_of_index_from` | `src/ports/timely/alpha.rs:461` | 5 | The operator whose locations hold index `i`: the first `n` (from `from`) with `i < node_offset(n + 1)`. |
-| `node_offset` | `src/ports/timely/alpha.rs:440` | 5 | The index of operator `n`'s first location. |
-| `order_laws` | `src/ports/timely/alpha.rs:1404` | 5 | The order laws of a `PartialOrder` type: `less_equal` / `less_than` are their specs, and the spec is a partial order. |
-| `is_frontier_of` | `src/ports/timely/alpha.rs:1484` | 4 | `fr` lists the frontier of `m`, each element once (the `frontier` field of a `MutableAntichain` against the multiset of its updates). |
+| `node_of_index_from` | `src/ports/timely/alpha.rs:423` | 5 | The operator whose locations hold index `i`: the first `n` (from `from`) with `i < node_offset(n + 1)`. |
+| `node_offset` | `src/ports/timely/alpha.rs:402` | 5 | The index of operator `n`'s first location. |
+| `is_frontier_of` | `src/ports/timely/alpha.rs:1415` | 4 | `fr` lists the frontier of `m`, each element once (the `frontier` field of a `MutableAntichain` against the multiset of its updates). |
 | `pending_view` | `src/ports/timely/refine.rs:1383` | 4 | The pointstamp changes a tracker holds for its next `propagate_all` (both batches), as the spec's message multiset: what the Combined model's RecvUpd applies... |
-| `abs_i64` | `src/ports/timely/alpha.rs:605` | 3 | `\|x\|` of a delta, as an integer (`\|i64::MIN\|` is `i64::MAX + 1`). |
-| `antichain_laws` | `src/ports/timely/alpha.rs:1417` | 3 | Everything `MutableAntichain`'s functional contract assumes of its element type. |
-| `antichain_view` | `src/ports/timely/alpha.rs:1074` | 3 | A mutable antichain, as the multiset of its accumulated updates (`frontier` and `changes` are derived from it). |
+| `abs_i64` | `src/ports/timely/alpha.rs:567` | 3 | `\|x\|` of a delta, as an integer (`\|i64::MIN\|` is `i64::MAX + 1`). |
+| `antichain_view` | `src/ports/timely/alpha.rs:1024` | 3 | A mutable antichain, as the multiset of its accumulated updates (`frontier` and `changes` are derived from it). |
 | `batch_msg` | `src/ports/timely/refine.rs:1445` | 3 | A pointstamp batch (keyed by location) as the spec's message multiset over `(location, time)`. |
-| `canonical` | `src/ports/timely/alpha.rs:819` | 3 | The canonical form `ChangeBatch::compact` leaves: keys strictly sorted (by `Ord`), hence distinct, so each entry carries exactly its key's count (`lemma_cano... |
-| `clean_canonical` | `src/ports/timely/alpha.rs:1062` | 3 | The compacted prefix of a batch is canonical (the `ChangeBatch` invariant's D3 clause). |
+| `canonical` | `src/ports/timely/alpha.rs:769` | 3 | The canonical form `ChangeBatch::compact` leaves: keys strictly sorted (by `Ord`), hence distinct, so each entry carries exactly its key's count (`lemma_cano... |
+| `clean_canonical` | `src/ports/timely/alpha.rs:1012` | 3 | The compacted prefix of a batch is canonical (the `ChangeBatch` invariant's D3 clause). |
 | `dataflow` | `src/ports/timely/progress/subgraph.rs:455` | 3 | [D3] The spec's dataflow of this scope (its tracker's). |
-| `dataflow_of` | `src/ports/timely/alpha.rs:1183` | 3 | A tracker, as the spec's dataflow. |
-| `edge_to` | `src/ports/timely/alpha.rs:1143` | 3 | Whether the edge list holds a target. |
+| `dataflow_of` | `src/ports/timely/alpha.rs:1133` | 3 | A tracker, as the spec's dataflow. |
+| `edge_to` | `src/ports/timely/alpha.rs:1093` | 3 | Whether the edge list holds a target. |
 | `ext` | `src/ports/timely/progress/subgraph.rs:460` | 3 | [D7] The scope's external pointstamps: child 0's ports (none at the root). |
-| `glob_at` | `src/ports/timely/alpha.rs:1104` | 3 | The tracked pointstamps at a location (the spec's `pts`, which is `glob`). |
-| `imp_at` | `src/ports/timely/alpha.rs:1109` | 3 | The implications at a location (the spec's `imp`). |
-| `in_frontier` | `src/ports/timely/alpha.rs:1469` | 3 | `t` is in the frontier of `m`: a minimal element among those with positive count. |
-| `node_of_index` | `src/ports/timely/alpha.rs:467` | 3 |  |
-| `num_locations` | `src/ports/timely/alpha.rs:447` | 3 | The number of locations. |
-| `ord_compat` | `src/ports/timely/alpha.rs:1412` | 3 | `Ord` is a linear extension of the partial order (roadmap G4: what makes the sorted compacted updates rebuild the frontier without displacing an element). |
-| `po_of` | `src/ports/timely/alpha.rs:46` | 3 | The spec's partial order on `T`: `spec_less_equal`. |
+| `glob_at` | `src/ports/timely/alpha.rs:1054` | 3 | The tracked pointstamps at a location (the spec's `pts`, which is `glob`). |
+| `imp_at` | `src/ports/timely/alpha.rs:1059` | 3 | The implications at a location (the spec's `imp`). |
+| `in_frontier` | `src/ports/timely/alpha.rs:1400` | 3 | `t` is in the frontier of `m`: a minimal element among those with positive count. |
+| `node_of_index` | `src/ports/timely/alpha.rs:429` | 3 |  |
+| `num_locations` | `src/ports/timely/alpha.rs:409` | 3 | The number of locations. |
+| `po_of` | `src/ports/timely/alpha.rs:49` | 3 | The spec's partial order on `T`: `spec_less_equal`. |
 | `reloc_loc` | `src/ports/timely/refine.rs:1440` | 3 | A location-keyed entry's key, relocated. |
 | `reloc_source` | `src/ports/timely/refine.rs:1377` | 3 | A source-keyed entry's key, relocated. |
 | `reloc_target` | `src/ports/timely/refine.rs:1372` | 3 | A target-keyed entry's key, relocated. |
-| `results_in_of` | `src/ports/timely/alpha.rs:60` | 3 | The spec's `results_in`: the summary's action, total. |
+| `results_in_of` | `src/ports/timely/alpha.rs:63` | 3 | The spec's `results_in`: the summary's action, total. |
 | `spec_changes` | `src/ports/timely/progress/frontier.rs:615` | 3 | [D3] The pending frontier changes (the `changes` batch, drained by `update_iter`). |
 | `spec_clean` | `src/ports/timely/progress/change_batch.rs:70` | 3 | [D2] The `clean` field, for contracts (the field is private). |
 | `spec_edge_entries` | `src/ports/timely/progress/reachability.rs:1623` | 3 | [D3] The targets of the edges from output `o` of operator `n`. |
@@ -89,9 +86,9 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `spec_worklist` | `src/ports/timely/progress/reachability.rs:1313` | 3 | [D3] The worklist's entries, for the view. |
 | `tracks` | `src/ports/timely/progress/frontier.rs:1196` | 3 | [D3] The functional invariant: for a lawful element type, while the updates are exact, `frontier` lists (once each) the frontier of the updates' multiset: it... |
 | `view` | `src/ports/timely/progress/change_batch.rs:49` | 3 |  |
-| `work_at` | `src/ports/timely/alpha.rs:1114` | 3 | The worklist at a location (the spec's `work`). |
-| `zmset_of` | `src/ports/timely/alpha.rs:585` | 3 | The signed multiset a list of `(key, delta)` entries folds to (a `fold_left`, so vstd's permutation lemma applies: compaction permutes the entries). |
-| `zmset_step` | `src/ports/timely/alpha.rs:579` | 3 | One entry folded into a signed multiset. |
+| `work_at` | `src/ports/timely/alpha.rs:1064` | 3 | The worklist at a location (the spec's `work`). |
+| `zmset_of` | `src/ports/timely/alpha.rs:547` | 3 | The signed multiset a list of `(key, delta)` entries folds to (a `fold_left`, so vstd's permutation lemma applies: compaction permutes the entries). |
+| `zmset_step` | `src/ports/timely/alpha.rs:541` | 3 | One entry folded into a signed multiset. |
 | `inputs` | `src/ports/timely/shims.rs:2080` | 1 | The number of inputs (frontiers / consumeds) the contents carry. |
 | `log_of` | `src/ports/timely/progress/subgraph.rs:435` | 1 | [D3] The ghost log, its views and its segment ends, for contracts. [R2] The log itself. |
 | `outputs` | `src/ports/timely/shims.rs:2082` | 1 | The number of outputs (internals / produceds) the contents carry. |
@@ -108,24 +105,35 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `view` | `src/ports/timely/shims.rs:419` | 1 |  |
 | `view` | `src/ports/timely/shims.rs:665` | 1 |  |
 
-## scope (12 items, 69 lines)
+## scope (15 items, 50 lines)
 
 which executions the theorem covers (the gate, the laws and flags it assumes).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `laws_hold` | `src/ports/timely/alpha.rs:67` | 37 | The laws the dataflow needs of a timestamp type, stated on the spec functions of its traits. Opaque: fifteen quantified clauses, revealed where a proof needs... |
+| `key_laws` | `src/ports/timely/surface/scope.rs:79` | 7 | The laws a key type's `==` and `cmp` must satisfy for compaction to be the multiset: the executable comparisons are their specs, equality is `==`, and `cmp` ... |
 | `gate` | `src/ports/timely/progress/subgraph.rs:494` | 5 | [D3] The configuration gate (roadmap §3.1): the root scope (no ports at child 0, so no pointstamp leaves for the parent) with local children only (every chil... |
+| `order_laws` | `src/ports/timely/surface/scope.rs:89` | 5 | The order laws of a `PartialOrder` type: `less_equal` / `less_than` are their specs, and the spec is a partial order. |
 | `out_flags` | `src/ports/timely/progress/subgraph.rs:532` | 5 | [D7] The flags under which the scope's output side is accounted exactly: lawful types at both levels, the tracker exact (every `results_in` total, G3) with e... |
 | `view_exact` | `src/ports/timely/progress/subgraph.rs:501` | 5 | [D3] Every batch the view reads is exact (sticky flags; the headroom assumption). |
-| `tables_ok_parts` | `src/ports/timely/outview.rs:475` | 4 | The scope's table is complete for its graph, if the flag says so (opaque: a function of the fixed parts only, so every method of the scope keeps it for free,... |
+| `tables_ok_parts` | `src/ports/timely/surface/bindings.rs:175` | 4 | The scope's table is complete for its graph, if the flag says so (opaque: a function of the fixed parts only, so every method of the scope keeps it for free,... |
 | `acyclic_flag_ok` | `src/ports/timely/acyclic.rs:64` | 3 | [G1] The tracker's ghost flag is justified by its graph: set only by the gated `build`, after the check. Opaque, and a function of the tables, so that every ... |
+| `antichain_laws` | `src/ports/timely/surface/scope.rs:102` | 3 | Everything `MutableAntichain`'s functional contract assumes of its element type. |
 | `exact` | `src/ports/timely/progress/change_batch.rs:65` | 3 | [D3] Every accumulation so far was within `i64`: the batch's entries fold to the multiset the operations describe (`zmset_of`). Set by `new` / `clear`, clear... |
+| `ord_compat` | `src/ports/timely/surface/scope.rs:97` | 3 | `Ord` is a linear extension of the partial order (roadmap G4: what makes the sorted compacted updates rebuild the frontier without displacing an element). |
 | `spec_out_exact` | `src/ports/timely/progress/reachability.rs:1330` | 3 |  |
 | `pending_exact` | `src/ports/timely/progress/reachability.rs:1371` | 1 |  |
 | `spec_exact` | `src/ports/timely/progress/reachability.rs:1381` | 1 |  |
 | `spec_guarded` | `src/ports/timely/progress/reachability.rs:1382` | 1 |  |
 | `updates_exact` | `src/ports/timely/progress/frontier.rs:621` | 1 | [D3] The batches' exactness flags (`ChangeBatch::exact`): the updates' multiset is the one the operations describe; the pending changes are the frontier deltas. |
+
+## scope-generated (1 items, 50 lines)
+
+the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code.
+
+| Definition | Where | Lines | Says |
+|---|---|---|---|
+| `laws_hold` | `src/ports/timely/surface/scope_gen.rs:20` | 50 | The laws the dataflow needs of a timestamp type, stated on the spec functions of its traits. Opaque: fifteen quantified clauses, revealed where a proof needs... |
 
 ## coupling (7 items, 25 lines)
 
@@ -148,14 +156,14 @@ what the code emits or consumes against what the log records (the framework's ob
 | Definition | Where | Lines | Says |
 |---|---|---|---|
 | `outputs_ok` | `src/ports/timely/progress/subgraph.rs:691` | 8 | [D4] The output coupling (roadmap §2.4): nothing pushed is pending between calls, and the frontier each child has been told at an input (`told`: the sum of t... |
-| `entries_parts` | `src/ports/timely/outview.rs:50` | 6 | A location's scope-output table entries, from the two tables. |
+| `entries_parts` | `src/ports/timely/surface/bindings.rs:74` | 6 | A location's scope-output table entries, from the two tables. |
 | `out_pending` | `src/ports/timely/progress/subgraph.rs:541` | 6 | [D7] The scope's output side in flight (roadmap §3.3.3): each output capability, plus what the tracker's output batch still holds, is the output view (the im... |
 | `scope_out_ok` | `src/ports/timely/progress/subgraph.rs:550` | 4 | [D7] Between calls nothing is pending at the outputs: each output capability is the output view's image. |
-| `loc_entries` | `src/ports/timely/outview.rs:58` | 3 | A location's scope-output table entries. |
-| `out_mterm` | `src/ports/timely/outview.rs:365` | 3 | The location terms of the output view, as multisets. |
-| `out_view` | `src/ports/timely/outview.rs:371` | 3 | The output view, as a multiset: the images, at output `o`, of every location's pointstamp frontier under that location's table entries. |
-| `outer_fn` | `src/ports/timely/outview.rs:333` | 3 | `to_outer`, as a function. |
-| `res_of` | `src/ports/timely/outview.rs:34` | 3 | A summary's action on a timestamp, as a function. |
+| `loc_entries` | `src/ports/timely/surface/bindings.rs:82` | 3 | A location's scope-output table entries. |
+| `out_mterm` | `src/ports/timely/surface/bindings.rs:142` | 3 | The location terms of the output view, as multisets. |
+| `out_view` | `src/ports/timely/surface/bindings.rs:148` | 3 | The output view, as a multiset: the images, at output `o`, of every location's pointstamp frontier under that location's table entries. |
+| `outer_fn` | `src/ports/timely/surface/bindings.rs:125` | 3 | `to_outer`, as a function. |
+| `res_of` | `src/ports/timely/surface/bindings.rs:58` | 3 | A summary's action on a timestamp, as a function. |
 | `spec_pushed` | `src/ports/timely/progress/reachability.rs:1296` | 3 | [D2] The pushed changes, for contracts. |
 | `sent` | `src/ports/timely/progress/broadcast.rs:52` | 1 | [R8] The transport's record: the batches handed to the pusher so far, in order, as the spec's multisets over `(location, time)`. The model of the channel the... |
 | `sent` | `src/ports/timely/progress/broadcast.rs:205` | 1 | [R8] What this caster has handed the transport (the channel's record). |
@@ -299,7 +307,7 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `node0_rows_empty` | `src/ports/timely/refine.rs:1619` | 3 | [D7] Node 0 (the scope itself) has no internal connectivity in the tracker's tables (`build_tracker` gives each of its ports `PortConnectivity::default()`). |
 | `shape` | `src/ports/timely/progress/broadcast.rs:200` | 3 |  |
 | `shape` | `src/ports/timely/progress/reachability.rs:1275` | 3 | [D2] The tracker's shape, for contracts (the field is private). |
-| `shape_nonneg` | `src/ports/timely/alpha.rs:483` | 3 | A shape whose counts are non-negative (every shape of a tracker is). |
+| `shape_nonneg` | `src/ports/timely/alpha.rs:445` | 3 | A shape whose counts are non-negative (every shape of a tracker is). |
 | `shape_of` | `src/ports/timely/progress/reachability.rs:1201` | 3 | [D2] The number of input and output ports of every operator. |
 | `source_ok` | `src/ports/timely/progress/reachability.rs:1207` | 3 |  |
 | `target_ok` | `src/ports/timely/progress/reachability.rs:1204` | 3 |  |

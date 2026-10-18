@@ -77,7 +77,8 @@ CASES = {
             ('views', r'view|pconfig_of|dataflow_of|zmset_of|batch_msg|reloc|loc_index|loc_of_index|num_locations|node_offset|ext_of|worklist|pending|frontier|image|ent_img|summaries|conn|tables_of|stash|builder'
                       r'|^spec_|count_true|^dataflow$|^ext$|^inputs$|^outputs$|log_of|tracks'),
         ],
-        modules={'alpha': 'views', 'outview': 'bindings', 'outputs': 'bindings', 'acyclic': 'scope', 'glog': 'instance'},
+        modules={'alpha': 'views', 'outview': 'bindings', 'outputs': 'bindings', 'acyclic': 'scope', 'glog': 'instance',
+                 'views': 'views', 'views_gen': 'views-generated', 'scope': 'scope', 'scope_gen': 'scope-generated', 'couple': 'coupling', 'bindings': 'bindings'},
     ),
 }
 

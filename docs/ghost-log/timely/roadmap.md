@@ -1094,3 +1094,54 @@ pool's `(me, x) ∈ data_msg`).
 the hook and here; `initialize` running before the first `step` (G15, the trusted glue outside
 `verus!`); the operator contract's other halves (G5: internals and produceds) still as premises of
 `PerformOp`. Verified: `glog` + `subgraph` + `compose_env` + `compose`, 149 items, 0 errors, 0 trigger notes (2026-10-16).
+
+## 11. The audit surface (A16 applied, 2026-10-17)
+
+raft-rs's A16 (`../raftrs/roadmap.md` §3) applied to the port, as far as Verus allows (one upstream panic and one
+near-limit proof, below); the ledger: `port-audit.md` §4.17.
+
+- **The index.** [audit-surface.md](audit-surface.md) (roots: `theorem_compose_timely_t`, `theorem_frontier_output_t`,
+  the scope's `lemma_worker_cert_e` and `logs`), checked in the rolling job. The port's own surface: 705 lines (771
+  before), of which views 284 (`alpha.rs` 139, `shims.rs` 39, the tracker's 31 and the refinement module's 22 beside
+  their structures, the scope's 22 with `lview`), scope 50 hand-written (the law bundles 18 in `surface/scope.rs`,
+  `Subgraph::gate` / `view_exact` / `out_flags` 15 in `progress/subgraph.rs`, the acyclicity flag), coupling 25
+  (`logs_core` / `logs` 18 in `progress/subgraph.rs`, the tracker's `refines` / `reachable` 7), bindings 45
+  (`surface/bindings.rs` 21, the scope's `outputs_ok` / `out_pending` / `scope_out_ok` 19), trusted 301 (the contracts of
+  the trusted items the closure reaches). Generated apart: `laws_hold` 50 (read as `gate.md`); structural 170 apart
+  (the tracker's `frame_parts` and the `wf`s).
+- **The directory.** `src/ports/timely/surface/`: `scope.rs` (the four law bundles of `alpha.rs` and the two of
+  `outview.rs`), `scope_gen.rs` (`laws_hold`, generated), `bindings.rs` (the 21 spec functions of `outview.rs`, moved
+  verbatim; `outview.rs`, 694 → 537 lines, keeps the lemmas and re-exports the names), `gate_schema.json`,
+  `trusted.txt`. The port re-verifies as it was.
+- **What stays where it was, and why.** Three things, each for a reason of Verus's, not of the method's:
+  (1) the views stay in `alpha.rs` (1,825 → 1,756 lines: only the law bundles left it), a dedicated port-own file since
+  D3. Moving its 49 spec functions to `surface/views.rs` (tried) pushed `summarize_outputs`'s final loop
+  (`progress/reachability.rs`) over the default rlimit: that proof uses 28M of the budget's ≈30M on `main` already,
+  and the move changed only the declaration order of the SMT context; with the budget doubled the solver wandered
+  for over half an hour instead of failing. With the views back in `alpha.rs` the module verifies as before (110/0),
+  so they are indexed where they are; (2) `gate`, `view_exact`, `out_flags`, `outputs_ok`, `out_pending`,
+  `scope_out_ok`, `spec_sent` and the accessors read the scope's fields and are `closed`, as in kad; (3) `logs_core`,
+  `logs` and `lview` were to move (the coupling to `surface/couple.rs`, the view generated from a schema, as kad's
+  `inv_body` and `node_view_body`), and the attempt is withdrawn: any spec function over `Subgraph<TOuter, TInner>`
+  defined in another module, as an inherent method or as a free function over `&Subgraph`, makes Verus 0.2026.10.12
+  panic (`vir/src/sst_to_air.rs:510`, `Option::unwrap` on `None`, in that module's run and in the whole-crate run).
+  kad's `impl Behaviour` in `surface/couple.rs` does not; what differs is `Subgraph`'s `reject_recursive_types`
+  attributes and `where` bounds. Until the cause is found upstream, the three stay where they are and the index
+  points at them; the worker view (`lview`, 10 lines) is hand-written and has no table.
+- **The trusted manifest.** `surface/trusted.txt`: every `external_body`, `assume_specification` and `uninterp` of
+  `src/ports/timely`, 128 items on 87 lines (71 external bodies, 13 uninterpreted hooks and transport records, 3 std
+  specifications; no `admit`), each with its reason; `scripts/trusted_manifest_lint.py --port src/ports/timely
+  --manifest src/ports/timely/surface/trusted.txt` in the lint job. 189 of the 301 trusted lines are `shims.rs`'s
+  (the cells, heaps and columnar containers timely builds on, which vstd does not specify); the two environment hooks
+  of R5b are in `progress/`.
+- **The laws as a table.** `surface/gate_schema.json` (the generator's `predicate` form) → `surface/scope_gen.rs`
+  (`laws_hold`, the 22 conjuncts verbatim, each with its id, kind and explanation) and [gate.md](gate.md): 5 clauses
+  say the traits' methods are specified at all, 17 are the laws (the two partial orders, the summary monoid, the
+  action). The table names the configuration gate (`Subgraph::gate`, 5 hand-written lines: the root scope with local
+  children) and `view_exact` beside them: together they are what every theorem of the port assumes. The laws are
+  theorems for `u32`, `u64`, `usize`, `Root` and `Product` (`alpha.rs`); for any other `Timestamp` type they are the
+  assumption.
+
+Nothing here changes the proof or its result; it changes where a reviewer looks. Of the four cases, Timely's
+surface is the least gathered: a near-limit proof and an upstream panic kept its views and its coupling in the
+files they were in. The index is what makes that acceptable: it says where each item is.
