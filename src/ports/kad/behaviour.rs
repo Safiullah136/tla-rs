@@ -55,6 +55,7 @@ use crate::ports::kad::shims::web_time::bounded_dur; // [port, K2]
 use crate::protocol::Kademlia::{types as spec, node as snode, ghost_log as gl}; // [port, K3]
 use crate::ports::kad::surface::views::{peer_rank, record_view, provider_view, model_config}; // [port, K3]
 pub(crate) use crate::ports::kad::surface::couple::*; // [A16] the clauses of `inv` that are predicates over the pool, the table and the store
+use crate::ports::kad::surface::scope::{dial_premise, swarm_premise}; // [A17] the host's premises of the swarm's events
 
 pub use crate::ports::kad::query::QueryStats;
 use crate::ports::kad::{
@@ -4841,7 +4842,6 @@ where
             Err(NoKnownPeers())
         } else {
             let ghost st0 = self.bootstrap_status;
-            proof { bootstrap::axiom_bootstraps_bounded(st0.requests()); }
             self.bootstrap_status.on_started();
             proof {
                 lemma_boot_started(self.queries, st0, self.bootstrap_status);
@@ -5913,7 +5913,6 @@ where
 
                 // [port, K7-1, T9-call] `remaining.next()` -> the forward `next_target_k3` (KG36)
                 if let Some(target) = crate::ports::kad::shims::std_specs::next_target_k3(&mut remaining) {
-                    proof { bootstrap::axiom_bootstrap_phases_bounded(step.count.get() as nat); }
                     let info = QueryInfo::Bootstrap {
                         peer: *target.preimage(),
                         remaining: Some(remaining),
@@ -6383,7 +6382,6 @@ where
                 };
                 if let Some((target, remaining)) = next
                 {
-                    proof { bootstrap::axiom_bootstrap_phases_bounded(step.count.get() as nat); }
                     let info = QueryInfo::Bootstrap {
                         peer: target.into_preimage(),
                         remaining: Some(remaining),
@@ -8208,7 +8206,7 @@ where
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
     #[verifier::rlimit(40)] // [port, K3-5] eleven arms
     fn on_connection_handler_event_k3(&mut self, source: PeerId, connection: ConnectionId, event: HandlerEvent)
-        requires old(self).inv(),
+        requires old(self).inv(), old(self).event_premise(source, &event), // [A17] KG27: the host's premise of the event
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // [fix, KAD-02] The outcome of a request is taken only by the phase of the query that sent it; the outcome of a
@@ -8256,9 +8254,8 @@ where
                     ConnectedPoint::Dialer { address, .. } => Some(address),
                     ConnectedPoint::Listener { .. } => None,
                 };
-                // [port, K3-5, I] a peer that confirms the protocol on a connection the node dialed runs in server mode
-                // (KG2, KG27)
-                proof { if address is Some { crate::ports::kad::surface::transport::axiom_confirmed_server(self.gcfg@, source); } }
+                // [port, K3-5, I] a peer that confirms the protocol on a connection the node dialed runs in server mode:
+                // KG27, the host's premise of this event (`event_premise`, `surface/scope.rs`; it was an unconditional axiom)
 
                 self.connection_updated(source, address, NodeStatus::Connected);
             }
@@ -8444,8 +8441,8 @@ where
                             ..
                         } = &mut query.info
                         {
-                            proof { axiom_count_bounded(*providers_found, provider_peers@.len()); } // [port, K3-5, KG17]
-                            *providers_found += provider_peers.len();
+                            // [port, T-A17] `+=` aborts instead of wrapping (KG17 was a universal axiom)
+                            *providers_found = crate::ports::kad::shims::std_specs::checked_add_usize(*providers_found, provider_peers.len());
                             // [port, K3-5, T9-call] `provider_peers.iter().map(|p| p.node_id).collect()` -> `node_ids_k3`
                             let providers = crate::ports::kad::shims::std_specs::node_ids_k3(&provider_peers);
                             proof { crate::ports::kad::surface::outputs::lemma_ids_ranks(provider_peers@); } // [outputs, K3-10] the providers, as the spec's
@@ -8463,7 +8460,6 @@ where
                                     stats,
                                 },
                             ));
-                            proof { axiom_step_bounded(*step); } // [port, K3-5, KG17]
                             *step = step.next();
                         }
                     }
@@ -8681,7 +8677,6 @@ where
                                     },
                                 ));
 
-                                proof { axiom_step_bounded(*step); } // [port, K3-5, KG17]
                                 *step = step.next();
                             } else {
                                 crate::ports::kad::shims::tracing::trace!(record=?key, %source, "Record not found at source");
@@ -8806,7 +8801,7 @@ where
     /// [port, K3-4b, T13-shell] `NetworkBehaviour::on_swarm_event`'s body: the swarm's connection events (coupling.md §12).
     #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
     fn on_swarm_event_k3(&mut self, event: FromSwarm)
-        requires old(self).inv(), // [port, K3-4b] contract
+        requires old(self).inv(), swarm_premise(&event), // [port, K3-4b] contract; [A17] KG2: the host's premise of the event
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         let ghost b0 = *self; // [port, K3-4b, I]
@@ -9231,7 +9226,7 @@ where
 
     #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
     fn on_dial_failure(&mut self, ev: DialFailure)
-        requires old(self).inv(), // [port, K3-4b] contract
+        requires old(self).inv(), dial_premise(&ev), // [port, K3-4b] contract; [A17] KG2: the host's premise of the event
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
     {
         // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
@@ -9286,8 +9281,8 @@ where
                 // failure to the queries.
             }
             DialError::DialPeerConditionFalse(dial_opts::PeerCondition::Always) => {
-                // [port, K3-4b, KG2] the behaviour dials only with the default condition (`DisconnectedAndNotDialing`)
-                proof { crate::ports::kad::surface::transport::axiom_dial_condition(error); }
+                // [port, K3-4b, KG2] the behaviour dials only with the default condition (`DisconnectedAndNotDialing`): the
+                // host's premise of the event (`dial_premise`, `surface/scope.rs`; it was an unconditional axiom), so this arm is unreachable
                 // [port, K3-4b, T9-call] `unreachable!(..)` -> `abort`
                 crate::ports::kad::shims::std_specs::abort("DialPeerCondition::Always can not trigger DialPeerConditionFalse.");
             }
@@ -9593,14 +9588,6 @@ pub struct ProgressStep {
     pub last: bool,
 }
 
-/// [port, K3-5, KG17] Trusted (environment): a query is bounded by its timeout, so its progress step and its provider
-/// count stay below `usize::MAX`. Called only with a query's step, or with its count and a reply's provider list.
-proof fn axiom_step_bounded(s: ProgressStep)
-    ensures s.count.get() < usize::MAX,
-{ admit(); }
-proof fn axiom_count_bounded(n: usize, k: nat)
-    ensures n + k <= usize::MAX,
-{ admit(); }
 
 impl ProgressStep {
     fn first() -> (r: Self)
@@ -9621,12 +9608,13 @@ impl ProgressStep {
     }
 
     fn next(&self) -> (r: Self)
-        requires !self.last, self.count.get() < usize::MAX, // [port, K3] contract
+        requires !self.last, // [port, K3] contract
         ensures r.count.get() == self.count.get() + 1, !r.last,
     {
         // [port, K3] `assert!(!self.last)` -> `abort` (requires false)
         if self.last { crate::ports::kad::shims::std_specs::abort("assertion failed: !self.last"); }
-        let count = NonZeroUsize::new(self.count.get() + 1).expect("Adding 1 not to result in 0.");
+        // [port, T-A17] `+ 1` aborts instead of wrapping (KG17 was a universal axiom)
+        let count = NonZeroUsize::new(crate::ports::kad::shims::std_specs::checked_inc_usize(self.count.get())).expect("Adding 1 not to result in 0.");
 
         Self { count, last: false }
     }

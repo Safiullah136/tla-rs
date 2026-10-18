@@ -1512,6 +1512,22 @@ correctness. The surface is small already; the plan makes it smaller, fixed in s
    because the ghost-field accessors and the storage content model are now placed as views rather than
    left unplaced; the total is the same ≈900 plus structural 89.
 
+   *Revised 2026-10-18 (A17, after the outside review of `13644fb5`).* The index as first written stopped
+   unfolding at *every* opaque predicate, not only the library's, so a port's own opaque definitions
+   (`query_inv`, `maint`, `pq_ok` in kad) and what they name were missing; it did not unfold the trusted
+   contracts' names; it had no roots for the public entry points, so the host's obligations
+   (`persist_storage_ok`, `apply_ok`, `headroom` on `RawNode`'s API) and the contracts of the traits a host
+   implements (`Storage`) were absent; and its `--check` compared line totals only, so an empty function
+   list or a new category passed. Now: unfolding stops only at `protocol::ghost_log_*`'s opaque predicates;
+   the trusted items' contracts are unfolded; the `pub fn`s of the entry file (and named `_k3` bodies) and
+   the method declarations of the host-implemented traits are roots, listed in two new sections with the
+   names of their `requires` / `ensures`; a category `obligations` holds what those premises name; the
+   check requires every root to exist and compares the definition sets per category (a new category or a
+   changed item fails), reporting line deltas beside. The honest figures for raft-rs's own surface: 1,071
+   lines (views 361, scope 75, obligations 292, coupling 94, bindings 80, trusted 169; 57 entry points,
+   17 `Storage` methods), not 665; the 665 was the closure of the theorem and `inv` alone, which left the
+   host's side of the contract out.
+
 2. **One directory** (`src/ports/raftrs/surface/`, a day). The semantic definitions move out of
    `coupling.rs` (4.7k lines, mostly proof) and the exec files into four files that hold nothing else:
    `views.rs` (the views and accessors), `scope.rs` (the gate), `couple.rs` (`inv` in the framework's shape,

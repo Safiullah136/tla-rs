@@ -79,11 +79,6 @@ pub(crate) fn k_value() -> (r: NonZeroUsize)
     K_VALUE
 }
 
-/// [port, K3, KG19] Trusted (environment): fewer than `usize::MAX` queries are started, so the identifier never wraps.
-proof fn axiom_query_ids_bounded(n: usize)
-    ensures n < usize::MAX,
-{ admit(); }
-
 impl QueryPool {
     /// [port, K3] The pool's queries, by identifier.
     pub(crate) closed spec fn pool(&self) -> Map<QueryId, Query> { self.queries@ }
@@ -481,9 +476,9 @@ impl QueryPool {
             r.0 == old(self).next_id, self.next_id == old(self).next_id + 1,
             self.queries == old(self).queries, self.config == old(self).config,
     {
-        proof { axiom_query_ids_bounded(self.next_id); } // [port, K3, KG19]
         let id = QueryId(self.next_id);
-        self.next_id = self.next_id.wrapping_add(1);
+        // [port, T-A17] `wrapping_add(1)` aborts instead of wrapping (KG19 was a universal axiom; a wrapped identifier would be reused)
+        self.next_id = crate::ports::kad::shims::std_specs::checked_inc_usize(self.next_id);
         id
     }
 
@@ -813,12 +808,6 @@ verus! { // [port, K2]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Structural)] // [port, K3, T9-derive] Structural: exec `==` visible to specs
 pub struct QueryId(usize);
 
-/// [fix, KAD-02] Trusted (KG17, as the other counters): a query's phase stays below `usize::MAX` (a query has a
-/// bootstrap's phases at most, one per bucket, or two).
-pub proof fn axiom_phase_bounded(p: usize)
-    ensures p < usize::MAX,
-{ admit(); }
-
 /// [fix, KAD-02] What the handler carries with a request and hands back with its outcome: the query and the phase of
 /// the query that sent it. The public query identifier survives a query's continuations (a bootstrap's phases, a
 /// publication's two phases); the phase does not, so the outcome of a request of an ended phase is told apart.
@@ -1039,10 +1028,6 @@ impl QueryPeerIter {
 } // verus! [port, K3]
 
 verus! { // [port, K3] the query: its views and the contracts of its peer iterator, lifted
-/// [port, K3, KG17] Trusted (environment): a query is bounded by its timeout, so its counters stay below `u32::MAX`.
-proof fn axiom_query_stats_bounded(s: QueryStats)
-    ensures s.requests < u32::MAX, s.success < u32::MAX, s.failure < u32::MAX,
-{ admit(); }
 
 impl Query {
     /// [port, K3] The query's invariant: its iterator's; [K7-2] with disjoint paths, the paths share the target and the
@@ -1246,8 +1231,7 @@ impl Query {
     pub(crate) fn next_phase(&self) -> (r: usize)
         ensures r == self.spec_phase() + 1,
     {
-        proof { axiom_phase_bounded(self.phase); }
-        self.phase + 1
+        crate::ports::kad::shims::std_specs::checked_inc_usize(self.phase) // [port, T-A17] aborts instead of wrapping (KG17)
     }
 
     /// Gets the current execution statistics of the query.
@@ -1284,8 +1268,7 @@ impl Query {
             QueryPeerIter::Fixed(iter) => iter.on_failure(peer),
         };
         if updated {
-            proof { axiom_query_stats_bounded(self.stats); } // [port, K3, KG17]
-            self.stats.failure += 1;
+            self.stats.failure = crate::ports::kad::shims::std_specs::checked_inc_u32(self.stats.failure); // [port, T-A17] aborts instead of wrapping (KG17)
         }
     }
 
@@ -1341,8 +1324,7 @@ impl Query {
             QueryPeerIter::Fixed(iter) => iter.on_success(peer),
         };
         if updated {
-            proof { axiom_query_stats_bounded(self.stats); } // [port, K3, KG17]
-            self.stats.success += 1;
+            self.stats.success = crate::ports::kad::shims::std_specs::checked_inc_u32(self.stats.success); // [port, T-A17] aborts instead of wrapping (KG17)
         }
         taken // [fix, KAD-18]
     }
@@ -1384,8 +1366,7 @@ impl Query {
         };
 
         if let PeersIterState::Waiting(Some(_)) = state {
-            proof { axiom_query_stats_bounded(self.stats); } // [port, K3, KG17]
-            self.stats.requests += 1;
+            self.stats.requests = crate::ports::kad::shims::std_specs::checked_inc_u32(self.stats.requests); // [port, T-A17] aborts instead of wrapping (KG17)
         }
 
         state

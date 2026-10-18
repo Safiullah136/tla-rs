@@ -18,14 +18,14 @@ verus! {
 /// The wire message types the spec models; every other type is local or a zero-component wire
 /// message (no obligation, `wire_msg_ok`). The table: `gate.md` §1.
 pub open spec fn modeled_msg_type(t: MessageType) -> bool {
-    ||| t == MessageType::MsgRequestVote // the spec's RequestVote
-    ||| t == MessageType::MsgRequestVoteResponse // the spec's RequestVoteResponse
-    ||| t == MessageType::MsgAppend // AppendEntries; one spec send per entry carried (`msg_view_at`), a heartbeat-shaped append carries none
+    ||| t == MessageType::MsgRequestVote // the spec's RequestVote, and the CommitInfo it carries (`ci_view`)
+    ||| t == MessageType::MsgRequestVoteResponse // the spec's VoteResponse, and the CommitInfo it carries
+    ||| t == MessageType::MsgAppend // AppendEntries; an append with k > 1 entries is k components, one per entry at prev `index + i` (`msg_view_at`); an append with one or no entry is one component (with no entry: `has_entry: false`, the follower's heartbeat-shaped append)
     ||| t == MessageType::MsgAppendResponse // AppendResponse (match or reject)
-    ||| t == MessageType::MsgHeartbeat // an AppendEntries with no entry and prev 0/0 (LFollowerHeartbeat); [A8] the read probe rides it as a second component
-    ||| t == MessageType::MsgHeartbeatResponse // a successful AppendResponse reporting nothing (match 0); [A8] the read echo rides it
+    ||| t == MessageType::MsgHeartbeat // an AppendEntries with no entry and prev 0/0 (LFollowerHeartbeat); [A8] a non-empty `context` is the read probe, read as the `read_ctx` field (one component; until 2026-09-25 it was a second one)
+    ||| t == MessageType::MsgHeartbeatResponse // a successful AppendResponse reporting nothing (match 0); [A8] a non-empty `context` is the read echo, read as the `read_ctx` field
     ||| t == MessageType::MsgRequestPreVote // [A7] pre-vote: reads as the CommitInfo it carries (LShareCommit)
-    ||| t == MessageType::MsgRequestPreVoteResponse // [A7] a refusal reads as a CommitInfo; a grant carries nothing (`msg_view_count` 0)
+    ||| t == MessageType::MsgRequestPreVoteResponse // [A7] a refusal reads as a CommitInfo; a grant carries nothing
     ||| t == MessageType::MsgReadIndexResp // [A8] a read answer (ReadIndexResp)
     ||| t == MessageType::MsgSnapshot // [A10] a snapshot (LSendSnapshot / LInstallSnapshot)
 }

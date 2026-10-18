@@ -418,6 +418,27 @@ pub struct ExContext<'a>(std::task::Context<'a>);
 #[verifier::external_type_specification]
 pub struct ExPoll<T>(std::task::Poll<T>);
 
+/// [A17] A counter's `+= 1` that aborts instead of wrapping. KG17 / KG19 / KG35 (a query's progress step, provider
+/// count and statistics, the query identifiers, the bootstrap counters) were universal axioms
+/// (`axiom_step_bounded(s) ensures s.count < usize::MAX` for every `s`), which are false as stated; the honest
+/// encoding is this: the port aborts where upstream would wrap (the ledger's T-A17), and no assumption is left.
+#[verifier::external_body]
+pub fn checked_inc_usize(n: usize) -> (r: usize)
+    ensures r == n + 1,
+{ n.checked_add(1).expect("counter overflow (KG17/KG19/KG35: upstream wraps here)") }
+
+/// [A17] `a += b` for a provider count, aborting instead of wrapping (KG17).
+#[verifier::external_body]
+pub fn checked_add_usize(a: usize, b: usize) -> (r: usize)
+    ensures r == a + b,
+{ a.checked_add(b).expect("counter overflow (KG17: upstream wraps here)") }
+
+/// [A17] A `u32` statistic's `+= 1`, aborting instead of wrapping (KG17).
+#[verifier::external_body]
+pub fn checked_inc_u32(n: u32) -> (r: u32)
+    ensures r == n + 1,
+{ n.checked_add(1).expect("counter overflow (KG17: upstream wraps here)") }
+
 /// A panic inside the verified region is a proof failure: every call site must be unreachable
 /// (the raft-rs port's `abort`; `-> !` as vstd's `__call_panic`).
 #[verifier::external_body]

@@ -335,3 +335,9 @@ The core's own surface, by the index (`views + scope + coupling + bindings + tru
 the structural `inv` / `wf` (100). Against it: 2.5k lines of proof in `coupling.rs` and the lemmas in the
 exec files, which nobody reads for correctness. The proof is unchanged: 394 verified, 0 errors.
 
+*Revised 2026-10-18 (A17).* The index now roots `step` and `step_checked` (listed with the names of their
+`requires`: `inv`, `admits`, and the host's premises) and the four method declarations of `InboundBatch`,
+the trait the shell implements (`decode_terms`, `entry_at`, ...: their contracts are assumed of the shell),
+unfolds the trusted contracts, and marks every row of the frozen spec export `glr@1bb2f142:` with a
+provenance note, since those line numbers are the export's, not this checkout's. The own figure stays 273.
+

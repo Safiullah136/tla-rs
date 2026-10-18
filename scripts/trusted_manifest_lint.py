@@ -2,7 +2,7 @@
 """The trusted manifest of a port (A16 step 6): every contract the verifier takes on faith in the port's
 source tree is listed in its manifest with its reason, and the list only shrinks. Trusted = an
 `#[verifier::external_body]` function, an `assume_specification`, an `uninterp spec fn` (an axiom's
-subject), or a function whose body ends in `admit()`.
+subject), or a function whose body contains `admit()` (on its own line or inline, `{ admit(); }`).
 
   python3 scripts/trusted_manifest_lint.py             # raft-rs: fail if something trusted is not listed,
                                                        # or something listed is no longer trusted (stale)
@@ -11,7 +11,7 @@ subject), or a function whose body ends in `admit()`.
 
 Manifest line: `<file>:<name>[*<count>]  <kind>  <reason>`; `#` starts a comment. The file is relative to
 the port directory; the count is for a name trusted more than once in a file (protobuf accessors of several
-message types); the kind is external_body / assume_spec / uninterp / admit.
+message types); the kind is external_body / external_type (an `external_body` attribute on a type: a std type the shim hides) / assume_spec / uninterp / admit.
 """
 import glob, os, re, sys
 from collections import Counter
@@ -24,6 +24,7 @@ if '--port' in sys.argv:
 if '--manifest' in sys.argv:
     MANIFEST = os.path.join(ROOT, sys.argv[sys.argv.index('--manifest') + 1])
 FN = re.compile(r'\bfn\s+([A-Za-z_][A-Za-z0-9_]*)')
+TYPE = re.compile(r'\b(?:struct|enum|union)\s+([A-Za-z_][A-Za-z0-9_]*)')
 
 
 def scan():
@@ -36,11 +37,17 @@ def scan():
             s = l.strip()
             if s.startswith('#[verifier::external_body]') or s.startswith('#[verifier(external_body)]'):
                 j = i + 1
-                while j < len(lines) and not FN.search(lines[j]):
+                # the item the attribute is on: the next function, or the next type (a struct the shim hides)
+                while j < len(lines) and not FN.search(lines[j].split('//')[0]) and not TYPE.search(lines[j].split('//')[0]):
                     j += 1
-                name = FN.search(lines[j]).group(1)
-                found[(rel, name, 'external_body')] += 1
-                docs.setdefault((rel, name), doc_at(lines, i))
+                m = FN.search(lines[j].split('//')[0])
+                if m:
+                    found[(rel, m.group(1), 'external_body')] += 1
+                    docs.setdefault((rel, m.group(1)), doc_at(lines, i))
+                else:
+                    name = TYPE.search(lines[j].split('//')[0]).group(1)
+                    found[(rel, name, 'external_type')] += 1
+                    docs.setdefault((rel, name), doc_at(lines, i))
             elif 'assume_specification' in s and not s.startswith('//'):
                 text = ' '.join(lines[i:i+30])
                 a = text.find('[', text.find('assume_specification'))   # the `[path]` after the generics
@@ -58,11 +65,11 @@ def scan():
                 name = FN.search(s).group(1)
                 found[(rel, name, 'uninterp')] += 1
                 docs.setdefault((rel, name), doc_at(lines, i))
-            elif re.match(r'admit\(\);?$', s):
+            elif re.search(r'\badmit\(\)', s.split('//')[0]):   # anywhere on the line (`{ admit(); }` too), not in a comment
                 j = i
-                while j >= 0 and not FN.search(lines[j]):
+                while j >= 0 and not FN.search(lines[j].split('//')[0]):
                     j -= 1
-                name = FN.search(lines[j]).group(1)
+                name = FN.search(lines[j].split('//')[0]).group(1)
                 found[(rel, name, 'admit')] += 1
                 docs.setdefault((rel, name), doc_at(lines, j))
     return found, docs

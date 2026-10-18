@@ -94,14 +94,6 @@ pub proof fn axiom_reply_encoded_after(pkt: spec::Packet, now: Instant)
     ensures time_of(now) <= reply_encoded_at(pkt),
 { admit(); }
 
-/// [K3-4b] Trusted (KG2): the swarm reports `DialPeerConditionFalse` only with the condition of a dial it refused; the
-/// behaviour dials with the default condition (`DisconnectedAndNotDialing`, `poll`), and a condition of `Always` is
-/// never refused, so the code's `unreachable!` arm is not reached.
-pub proof fn axiom_dial_condition(error: &crate::ports::kad::shims::libp2p_swarm::DialError)
-    ensures !(*error matches crate::ports::kad::shims::libp2p_swarm::DialError::DialPeerConditionFalse(
-        crate::ports::kad::shims::libp2p_swarm::dial_opts::PeerCondition::Always)),
-{ admit(); }
-
 /// [K3-5] A GET_VALUE reply's record, as the handler delivered it: none, or a wire record that decodes, at the handler's
 /// reading, to the record delivered (`record_from_proto`, as for an inbound PUT_VALUE).
 pub open spec fn delivers_reply_record(pkt: spec::Packet, rec: Option<spec::WireRecord>, record: Option<Record>) -> bool {
@@ -142,15 +134,6 @@ pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: Pe
             _ => pkt.body == body,
         },
 { admit(); arbitrary() }
-
-/// [K3-5] Trusted (KG27): a peer that confirms the protocol on a connection the node dialed runs in server mode.
-/// [fix, KAD-17] The handler confirms only when the remote accepts a Kademlia stream the node opened, or advertises
-/// the protocol; a client-mode peer does neither (the kad-dht specification). Before the fix it also confirmed on the
-/// first inbound stream, so a client-mode peer the node dialed that opened a stream was reported too (failure-log #26):
-/// a code violation then, a trusted fact about the handler and the peers now.
-pub proof fn axiom_confirmed_server(c: spec::Config, source: PeerId)
-    ensures c.servers.contains(peer_rank(source)),
-{ admit(); }
 
 /// Trusted (KG3, a monotonic clock): a reading the behaviour takes while handling an event is not earlier
 /// than the handler's reading when it decoded the event's packet. Called only with a reading taken after

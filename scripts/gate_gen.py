@@ -71,10 +71,11 @@ def md(sc):
              "from the same schema). A **feature** clause leaves something outside, named with the B row or item\n"
              f"that explains it ({sc['rows']}); an **invariant** clause is a fact of a correct raft-rs run that the\n"
              "gated constructor establishes and every in-gate step keeps. The clauses are the exact conjuncts of the\n"
-             "predicates, in order.\n\n")
-    o.append("## 1. Wire message types\n\n| Modeled | As |\n|---|---|\n")
+             "predicates, in order; the **Expression** column is the conjunct itself, verbatim, and **Says** is the schema's\n"
+             "hand-written explanation of it (read the expression, use the explanation).\n\n")
+    o.append("## 1. Wire message types\n\n| Modeled | Components (`msg_view_count`) | As |\n|---|---|---|\n")
     for m in sc['modeled_msg_types']:
-        o.append(f"| `{m['type']}` | {m['says']} |\n")
+        o.append(f"| `{m['type']}` | {m.get('count', '1')} | {m['says']} |\n")
     o.append("\n| Not modeled | Why | Row |\n|---|---|---|\n")
     for m in sc['unmodeled_msg_types']:
         o.append(f"| `{m['type']}` | {m['why']} | {m.get('ref', '')} |\n")
@@ -84,9 +85,10 @@ def md(sc):
             rows = [c for c in sc[key] if c['kind'] == kind]
             if not rows:
                 continue
-            o.append(f"### {name}\n\n| Clause | Role | Says | Row |\n|---|---|---|---|\n")
+            o.append(f"### {name}\n\n| Clause | Role | Expression | Says | Row |\n|---|---|---|---|---|\n")
             for c in rows:
-                o.append(f"| `{c['id']}` | {c.get('role', 'any').replace('|', ' / ')} | {c['says']} | {c.get('ref', '')} |\n")
+                e = ' '.join(l.strip() for l in c['expr'].split('\n')).replace('|', '\\|')
+                o.append(f"| `{c['id']}` | {c.get('role', 'any').replace('|', ' / ')} | `{e}` | {c['says']} | {c.get('ref', '')} |\n")
             o.append("\n")
     nf = sum(1 for k in ('gate_base', 'gate_role') for c in sc[k] if c['kind'] == 'feature')
     ni = sum(1 for k in ('gate_base', 'gate_role') for c in sc[k] if c['kind'] == 'invariant')
@@ -170,9 +172,10 @@ def md_predicate(sc):
     o.append('\n'.join(sc['md_intro']) + '\n\n')
     for i, pred in enumerate(sc['predicates'], 1):
         o.append(f"## {i}. `{pred['name']}`\n\n" + ' '.join(pred['doc']) + '\n\n')
-        o.append('| Clause | Kind | Says | Row |\n|---|---|---|---|\n')
+        o.append('| Clause | Kind | Expression | Says | Row |\n|---|---|---|---|---|\n')
         for c in pred['clauses']:
-            o.append(f"| `{c['id']}` | {c['kind']} | {c['says']} | {c.get('ref', '')} |\n")
+            e = ' '.join(l.strip() for l in c['expr'].split('\n')).replace('|', '\\|')
+            o.append(f"| `{c['id']}` | {c['kind']} | `{e}` | {c['says']} | {c.get('ref', '')} |\n")
         o.append('\n')
     n = sum(len(p['clauses']) for p in sc['predicates'])
     o.append(f"## Counts\n\n{n} clauses in {len(sc['predicates'])} predicate(s).\n")

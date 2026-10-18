@@ -4,7 +4,7 @@
 #
 # Usage:
 #   scripts/ci_local.sh                 # all six jobs
-#   scripts/ci_local.sh verify lint     # a subset: format test lint verify rolling drift
+#   scripts/ci_local.sh verify lint     # a subset: format test lint verify rolling drift mako
 #   scripts/ci_local.sh --report        # also post each job's result as a commit status of HEAD
 #                                       # (context "ci-local/<job>"), so the PR shows the checks;
 #                                       # refuses when the working tree is dirty
@@ -29,7 +29,7 @@ out="$repo/ci-local/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$out"
 report=0; jobs_wanted=()
 for a in "$@"; do case "$a" in --report) report=1;; *) jobs_wanted+=("$a");; esac; done
-[ ${#jobs_wanted[@]} -eq 0 ] && jobs_wanted=(format test lint verify rolling drift)
+[ ${#jobs_wanted[@]} -eq 0 ] && jobs_wanted=(format test lint verify rolling drift mako)
 sha=$(git rev-parse HEAD)
 repo_slug=$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')
 if [ $report -eq 1 ] && [ -n "$(git status --porcelain)" ]; then
@@ -115,6 +115,12 @@ job_rolling() {
     scripts/locality/audit_surface_check.sh "$VERUS_ROLLING" "$out/audit-surface" 2>&1 | tee "$out/audit-surface.log"
 }
 
+job_mako() {
+    # Mako's core is a crate of its own (A17): verify.sh rebuilds the frozen spec export under ci-local, verifies the
+    # core with the rolling Verus, and runs its manifest, schema and index checks
+    SPEC_EXPORT_DIR="$out/mako-spec" src/ports/mako/verify.sh --verus "$VERUS_ROLLING" 2>&1 | tee "$out/mako.log"
+}
+
 job_drift() {
     # the matrix rebuild rewrites the tracked artifacts (git_rev, timings); CI runs in a
     # throwaway checkout, so restore here whatever was clean before the run
@@ -131,7 +137,7 @@ job_drift() {
 
 # --- run them in parallel, one log each, then summarize -------------------------------
 declare -A pid start
-for j in format test lint verify rolling drift; do
+for j in format test lint verify rolling drift mako; do
     want "$j" || continue
     post_status "$j" pending "running on $(hostname)"
     start[$j]=$(date +%s)
@@ -141,7 +147,7 @@ done
 
 status=0
 printf '%-8s %-7s %7s   %s\n' JOB RESULT TIME LOG
-for j in format test lint verify rolling drift; do
+for j in format test lint verify rolling drift mako; do
     want "$j" || continue
     wait "${pid[$j]}"
     rc=$(sed -n 's/^exit=//p' "$out/$j.log" | tail -1)

@@ -50,9 +50,11 @@ def spec_refs(f):
     return out
 
 
-def closure(by, start, mode_contract_only, stop_opaque=False):
+def closure(by, start, mode_contract_only, stop_opaque=False, stop_pred=None):
     """start: set of paths. Spec fns are unfolded (body+contract); exec/proof
-    fns contribute their contract only."""
+    fns contribute their contract only. `stop_opaque` stops at every opaque spec fn;
+    `stop_pred(f)` (if given) decides per function where unfolding stops (A17: only
+    the common library's opaque predicates, not the port's own)."""
     seen = set()
     stack = [p for p in start if crate(p)]
     while stack:
@@ -64,7 +66,8 @@ def closure(by, start, mode_contract_only, stop_opaque=False):
         if f is None:
             continue
         if f['mode'] == 'Spec':
-            if stop_opaque and f.get('opaque'):
+            stop = stop_pred(f) if stop_pred is not None else (stop_opaque and f.get('opaque'))
+            if stop:
                 nxt = contract(f)
             else:
                 nxt = spec_refs(f)

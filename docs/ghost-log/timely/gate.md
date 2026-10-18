@@ -14,30 +14,30 @@ A **law** clause is one of them; the **spec** clauses say the traits' exec metho
 
 The laws the dataflow needs of a timestamp type, stated on the spec functions of its traits. Opaque: fifteen quantified clauses, revealed where a proof needs them.
 
-| Clause | Kind | Says | Row |
-|---|---|---|---|
-| `order-spec` | spec | the timestamp's `PartialOrder` methods are specified (`spec_less_equal`, `spec_less_than`) | G9 |
-| `summary-order-spec` | spec | the summary's too |  |
-| `summary-spec` | spec | `results_in` and `followed_by` are specified (`spec_results_in`, `spec_followed_by`) |  |
-| `eq-spec` | spec | equality is specified (what `less_than`'s `!=` needs; vstd for the integers, G9 for the rest) | G9 |
-| `summary-eq-spec` | spec | the summary's too |  |
-| `key-laws` | law | the timestamps are lawful keys: `==` / `cmp` are their specs, `cmp` a total order consistent with `==` |  |
-| `ord-compat` | law | `Ord` extends the partial order | G4 |
-| `strict-order` | law | `less_than` is the strict order |  |
-| `refl` | law | the timestamp order is reflexive |  |
-| `antisym` | law | and antisymmetric |  |
-| `trans` | law | and transitive |  |
-| `s-refl` | law | the summary order is reflexive |  |
-| `s-antisym` | law | and antisymmetric |  |
-| `s-trans` | law | and transitive |  |
-| `zero-least` | law | zero is the least summary |  |
-| `compose-mono` | law | composition is monotone (triggered on the composed terms: a trigger on `spec_less_equal` matches the conclusion and the solver loops) |  |
-| `zero-right` | law | zero is neutral on the right |  |
-| `zero-left` | law | and on the left |  |
-| `compose-assoc` | law | composition is associative |  |
-| `act-zero` | law | the action: zero acts as the identity |  |
-| `act-mono` | law | the action is monotone in both arguments |  |
-| `act-compose` | law | and composes |  |
+| Clause | Kind | Expression | Says | Row |
+|---|---|---|---|---|
+| `order-spec` | spec | `<T as PartialOrder>::obeys_order_spec()` | the timestamp's `PartialOrder` methods are specified (`spec_less_equal`, `spec_less_than`) | G9 |
+| `summary-order-spec` | spec | `<T::Summary as PartialOrder>::obeys_order_spec()` | the summary's too |  |
+| `summary-spec` | spec | `T::Summary::obeys_summary_spec()` | `results_in` and `followed_by` are specified (`spec_results_in`, `spec_followed_by`) |  |
+| `eq-spec` | spec | `<T as PartialEqSpec>::obeys_eq_spec()` | equality is specified (what `less_than`'s `!=` needs; vstd for the integers, G9 for the rest) | G9 |
+| `summary-eq-spec` | spec | `<T::Summary as PartialEqSpec>::obeys_eq_spec()` | the summary's too |  |
+| `key-laws` | law | `key_laws::<T>()` | the timestamps are lawful keys: `==` / `cmp` are their specs, `cmp` a total order consistent with `==` |  |
+| `ord-compat` | law | `ord_compat::<T>()` | `Ord` extends the partial order | G4 |
+| `strict-order` | law | `forall\|a: T, b: T\| #[trigger] a.spec_less_than(&b) <==> a.spec_less_equal(&b) && a != b` | `less_than` is the strict order |  |
+| `refl` | law | `forall\|a: T\| #[trigger] a.spec_less_equal(&a)` | the timestamp order is reflexive |  |
+| `antisym` | law | `forall\|a: T, b: T\| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&a) ==> a == b` | and antisymmetric |  |
+| `trans` | law | `forall\|a: T, b: T, c: T\| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&c) ==> a.spec_less_equal(&c)` | and transitive |  |
+| `s-refl` | law | `forall\|a: T::Summary\| #[trigger] a.spec_less_equal(&a)` | the summary order is reflexive |  |
+| `s-antisym` | law | `forall\|a: T::Summary, b: T::Summary\| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&a) ==> a == b` | and antisymmetric |  |
+| `s-trans` | law | `forall\|a: T::Summary, b: T::Summary, c: T::Summary\| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&c) ==> a.spec_less_equal(&c)` | and transitive |  |
+| `zero-least` | law | `forall\|s: T::Summary\| #[trigger] T::Summary::spec_zero().spec_less_equal(&s)` | zero is the least summary |  |
+| `compose-mono` | law | `forall\|s1: T::Summary, s2: T::Summary, s3: T::Summary, s4: T::Summary\| #![trigger s1.spec_followed_by(&s3), s2.spec_followed_by(&s4)] s1.spec_less_equal(&s2) && s3.spec_less_equal(&s4) ==> s1.spec_followed_by(&s3).spec_less_equal(&s2.spec_followed_by(&s4))` | composition is monotone (triggered on the composed terms: a trigger on `spec_less_equal` matches the conclusion and the solver loops) |  |
+| `zero-right` | law | `forall\|s: T::Summary\| #[trigger] s.spec_followed_by(&T::Summary::spec_zero()) == s` | zero is neutral on the right |  |
+| `zero-left` | law | `forall\|s: T::Summary\| #[trigger] T::Summary::spec_zero().spec_followed_by(&s) == s` | and on the left |  |
+| `compose-assoc` | law | `forall\|a: T::Summary, b: T::Summary, c: T::Summary\| #[trigger] a.spec_followed_by(&b).spec_followed_by(&c) == a.spec_followed_by(&b.spec_followed_by(&c))` | composition is associative |  |
+| `act-zero` | law | `forall\|t: T\| #[trigger] T::Summary::spec_zero().spec_results_in(t) == t` | the action: zero acts as the identity |  |
+| `act-mono` | law | `forall\|t1: T, t2: T, s1: T::Summary, s2: T::Summary\| #![trigger s1.spec_results_in(t1), s2.spec_results_in(t2)] t1.spec_less_equal(&t2) && s1.spec_less_equal(&s2) ==> s1.spec_results_in(t1).spec_less_equal(&s2.spec_results_in(t2))` | the action is monotone in both arguments |  |
+| `act-compose` | law | `forall\|t: T, s1: T::Summary, s2: T::Summary\| #[trigger] s2.spec_results_in(s1.spec_results_in(t)) == s1.spec_followed_by(&s2).spec_results_in(t)` | and composes |  |
 
 ## Counts
 

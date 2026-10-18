@@ -1145,3 +1145,11 @@ near-limit proof, below); the ledger: `port-audit.md` §4.17.
 Nothing here changes the proof or its result; it changes where a reviewer looks. Of the four cases, Timely's
 surface is the least gathered: a near-limit proof and an upstream panic kept its views and its coupling in the
 files they were in. The index is what makes that acceptable: it says where each item is.
+
+*Revised 2026-10-18 (A17).* With the index unfolding the port's own opaque predicates, rooting the scope's
+`pub fn`s and `Schedule` impl and the host-implemented timestamp traits (`Timestamp`, `PathSummary`,
+`PartialOrder`, `Refines`: 20 method declarations), and unfolding the trusted contracts, the port's own
+surface is 804 lines (views 332, scope 61, coupling 31, bindings 79, trusted 301), not 705. The `Operate`
+methods of the scope (`set_external_summary`, `get_internal_summary`, ...) are shells outside `verus!` and
+do not appear: they are the host's entry, trusted as such (`port-audit.md` §3).
+

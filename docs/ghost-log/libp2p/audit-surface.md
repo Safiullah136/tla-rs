@@ -7,20 +7,77 @@ plus the contracts the verifier takes on faith. Everything else is machine-check
 
 Roots: `theorem_compose`, `inv`, `poll_k3`
 
+## Entry points and their premises
+
+The port's public entry points, with the names their `requires` clauses use: what the host must establish before each call (the obligations the review of 2026-10-18 asked for), and what their `ensures` promise. The definitions named are indexed below.
+
+| Entry point | Where | Requires names | Ensures names |
+|---|---|---|---|
+| `into_key` | `src/ports/kad/behaviour.rs:9825` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9817` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:9867` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9859` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:9898` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9891` | (none) | (none) |
+| `add_address` | `src/ports/kad/behaviour.rs:4015` | `inv` | `inv`, `log_grows`, `log_of` |
+| `bootstrap` | `src/ports/kad/behaviour.rs:4818` | `inv` | `inv`, `log_grows`, `log_of` |
+| `find_closest_local_peers` | `src/ports/kad/behaviour.rs:4389` | (none) | `closest_of`, `peer_rank`, `spec_bytes`, `walked` |
+| `get_closest_peers` | `src/ports/kad/behaviour.rs:4296` | `inv` | `inv`, `log_grows`, `log_of` |
+| `get_n_closest_peers` | `src/ports/kad/behaviour.rs:4312` | `inv` | `inv`, `log_grows`, `log_of` |
+| `get_providers` | `src/ports/kad/behaviour.rs:5053` | `inv` | `inv`, `log_grows`, `log_of` |
+| `get_record` | `src/ports/kad/behaviour.rs:4412` | `inv` | `inv`, `log_grows`, `log_of` |
+| `kbucket` | `src/ports/kad/behaviour.rs:4281` | (none) | `walked` |
+| `kbuckets` | `src/ports/kad/behaviour.rs:4268` | (none) | `walked` |
+| `on_connection_handler_event_k3` | `src/ports/kad/behaviour.rs:8208` | `event_premise`, `inv` | `inv`, `log_grows`, `log_of` |
+| `on_dial_failure` | `src/ports/kad/behaviour.rs:9228` | `dial_premise`, `inv` | `inv`, `log_grows`, `log_of` |
+| `on_swarm_event_k3` | `src/ports/kad/behaviour.rs:8803` | `inv`, `swarm_premise` | `inv`, `log_grows`, `log_of` |
+| `poll_k3` | `src/ports/kad/behaviour.rs:6869` | `inv` | `event_ok`, `gid`, `inv`, `log_grows`, `log_of`, `sent_ok` |
+| `put_record` | `src/ports/kad/behaviour.rs:4547` | `inv` | `inv`, `log_grows`, `log_of` |
+| `put_record_to` | `src/ports/kad/behaviour.rs:4651` | `inv` | `inv`, `log_grows`, `log_of` |
+| `remove_address` | `src/ports/kad/behaviour.rs:4158` | `inv` | `inv`, `log_grows`, `log_of` |
+| `remove_peer` | `src/ports/kad/behaviour.rs:4224` | `inv` | `inv`, `log_grows`, `log_of` |
+| `remove_record` | `src/ports/kad/behaviour.rs:4756` | `inv` | `inv`, `log_grows`, `log_of` |
+| `start_providing` | `src/ports/kad/behaviour.rs:4897` | `inv` | `inv`, `log_grows`, `log_of` |
+| `stop_providing` | `src/ports/kad/behaviour.rs:5012` | `inv` | `inv`, `log_grows`, `log_of` |
+| `with_config` | `src/ports/kad/behaviour.rs:3006` | `kg16`, `owner_rank`, `peer_rank`, `providers_view`, `records_view` | `inv`, `wf` |
+| `into_key` | `src/ports/kad/behaviour.rs:9727` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9718` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:9772` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:9763` | (none) | (none) |
+
+## Host contracts: traits implemented outside the verified region
+
+Method declarations whose contracts every implementation the host supplies is assumed to meet (the verified implementations in this tree meet them; any other is trusted to).
+
+| Method | Where | Requires names | Ensures names |
+|---|---|---|---|
+| `RecordStore::add_provider` | `src/ports/kad/record/store.rs:123` | (none) | `key_view`, `owner_rank`, `peer_rank`, `providers_view`, `records_view` |
+| `RecordStore::get` | `src/ports/kad/record/store.rs:83` | (none) | `cow_rec`, `key_view`, `records_view` |
+| `RecordStore::owner_rank` | `src/ports/kad/record/store.rs:95` | (none) | (none) |
+| `RecordStore::provided` | `src/ports/kad/record/store.rs:148` | (none) | (none) |
+| `RecordStore::providers` | `src/ports/kad/record/store.rs:139` | (none) | `key_view`, `peer_rank`, `providers_view` |
+| `RecordStore::providers_view` | `src/ports/kad/record/store.rs:98` | (none) | (none) |
+| `RecordStore::put` | `src/ports/kad/record/store.rs:101` | (none) | `key_view`, `owner_rank`, `providers_view`, `records_view` |
+| `RecordStore::records` | `src/ports/kad/record/store.rs:116` | (none) | (none) |
+| `RecordStore::records_view` | `src/ports/kad/record/store.rs:92` | (none) | (none) |
+| `RecordStore::remove` | `src/ports/kad/record/store.rs:109` | (none) | `key_view`, `owner_rank`, `providers_view`, `records_view` |
+| `RecordStore::remove_provider` | `src/ports/kad/record/store.rs:151` | (none) | `key_view`, `owner_rank`, `peer_rank`, `providers_view`, `records_view` |
+
 | Category | Items | Lines | What it is |
 |---|---|---|---|
-| views | 69 | 162 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
+| views | 118 | 261 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
 | views-generated | 1 | 20 | the message and state views generated from `surface/view_schema.json`: read as the tables `views.md`, not as code |
-| coupling | 20 | 92 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
-| bindings | 23 | 170 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
-| trusted | 168 | 491 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
-| structural | 10 | 24 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
+| scope | 3 | 18 | which executions the theorem covers (the gate, the laws and flags it assumes) |
+| coupling | 67 | 343 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
+| bindings | 26 | 183 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
+| trusted | 171 | 496 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
+| structural | 33 | 88 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
 | instance | 17 | 55 | the protocol-side log instance (labels, `action_holds`, the composition step) |
 | library | 36 | 197 | the common library's visible definitions (shared by the four cases, read once) |
-| spec | 63 | 766 | the protocol specification (hand-written) |
-| **the case's own (views + scope + coupling + bindings + trusted + other)** | | **915** | |
+| spec | 64 | 767 | the protocol specification (hand-written) |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1301** | |
 
-## views (69 items, 162 lines)
+## views (118 items, 261 lines)
 
 how the code's values read as the spec's (the meaning of every comparison the theorem makes).
 
@@ -32,50 +89,86 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `own_snapshot` | `src/ports/kad/jobs.rs:368` | 8 | [port, K3-7] The snapshot the job holds: copies of the node's own provider records, which never expire; [fix, KAD-04] their provider is the node, `owner`. |
 | `query_view` | `src/ports/kad/surface/couple.rs:51` | 8 | [port, K3] A query of the pool as the spec's (coupling.md §9 D2): its candidates while it looks up, its acknowledgements; the rest is ghost. |
 | `acks_of` | `src/ports/kad/surface/couple.rs:41` | 7 | [port, K3] The acknowledgements of a query: the peers a PUT's second phase has stored the record at. |
-| `at` | `src/ports/kad/query.rs:98` | 5 | [port, K3] The pool's query numbered `m`, if any. |
-| `cands` | `src/ports/kad/query.rs:1068` | 4 | [port, K3] The lookup's candidates (none for a publication); [K7-2] with disjoint paths, the union view. |
+| `num_results_of` | `src/ports/kad/query.rs:527` | 7 | [port, K3] The number of results a lookup aims at (`continue_iter_closest`): the application's for a closest-peers query, `K_VALUE` for a bootstrap, the repl... |
+| `spec_finished` | `src/ports/kad/query.rs:1142` | 7 | [port, K3] The iterator has finished. |
+| `without` | `src/ports/kad/reply.rs:34` | 7 | `s` without `x` (the requester), in order. |
+| `reply` | `src/ports/kad/reply.rs:43` | 6 | The reply: the walk without the requester, its first `n`. |
+| `at` | `src/ports/kad/query.rs:93` | 5 | [port, K3] The pool's query numbered `m`, if any. |
+| `closest_of` | `src/ports/kad/behaviour.rs:197` | 5 | [port, K3] The reply `find_closest_local_peers` gives from this table for a target with hashed bytes `kb`: the schedule's walk (`kbucket::sched`, verified), ... |
+| `log2` | `src/ports/kad/kbucket/key.rs:434` | 5 | [port, K3] The integer part of the base-2 logarithm. |
+| `paths_ready` | `src/ports/kad/surface/couple.rs:128` | 5 | [port, K7-2] Every finished path of a disjoint lookup is ready. |
+| `walk` | `src/ports/kad/reply.rs:27` | 5 | The walk: the buckets the schedule `sch` names, in order, each read in `bucket_order`. |
+| `cands` | `src/ports/kad/query.rs:1053` | 4 | [port, K3] The lookup's candidates (none for a publication); [K7-2] with disjoint paths, the union view. |
 | `cands_of` | `src/ports/kad/query/peers/closest.rs:157` | 4 | [port, K3] The candidates: each entry's peer with its state. |
 | `resp_cand` | `src/ports/kad/query/peers/closest/disjoint.rs:117` | 4 | [port, K7-2] A response state as the spec's candidate state (the spec's union view of a contacted peer). |
+| `result_of` | `src/ports/kad/query/peers/closest.rs:399` | 4 | [port, K3] The lookup's result (`into_result`): the first `n` answered entries in distance order, read as peers. |
+| `spec_num_results` | `src/ports/kad/query.rs:1155` | 4 |  |
+| `spec_target` | `src/ports/kad/query.rs:1151` | 4 | [port, K3] The lookup's target and the number of results it aims at ([K7-2] every path's). |
 | `ucands` | `src/ports/kad/query/peers/closest/disjoint.rs:308` | 4 | [port, K7-2] The spec's union view (coupling.md §16 C1): every peer a path knows or some path contacted, its state the outcome of the one request to it. |
 | `addrs_view` | `src/ports/kad/surface/views.rs:101` | 3 |  |
 | `contacted_ranks` | `src/ports/kad/query/peers/closest/disjoint.rs:295` | 3 | [port, K7-2] The ranks of the contacted peers. |
 | `deadline_view` | `src/ports/kad/surface/views.rs:97` | 3 |  |
 | `entries_of` | `src/ports/kad/kbucket/bucket.rs:340` | 3 | The entries by rank, with their connection status. |
-| `it_npaths` | `src/ports/kad/query.rs:1023` | 3 |  |
-| `it_owner` | `src/ports/kad/query.rs:1032` | 3 |  |
-| `it_path_cands` | `src/ports/kad/query.rs:1026` | 3 |  |
-| `it_path_done` | `src/ports/kad/query.rs:1029` | 3 |  |
-| `looks_up` | `src/ports/kad/query.rs:1060` | 3 | [port, K3] The query looks up (a closest iterator; [K7-2] or disjoint paths) rather than publishes (a fixed one). |
+| `it_npaths` | `src/ports/kad/query.rs:1012` | 3 |  |
+| `it_owner` | `src/ports/kad/query.rs:1021` | 3 |  |
+| `it_path_cands` | `src/ports/kad/query.rs:1015` | 3 |  |
+| `it_path_done` | `src/ports/kad/query.rs:1018` | 3 |  |
+| `looks_up` | `src/ports/kad/query.rs:1045` | 3 | [port, K3] The query looks up (a closest iterator; [K7-2] or disjoint paths) rather than publishes (a fixed one). |
 | `provider_view` | `src/ports/kad/surface/views.rs:117` | 3 |  |
 | `rank_cache` | `src/ports/kad/query/peers/closest/disjoint.rs:256` | 3 |  |
 | `rank_contacted` | `src/ports/kad/query/peers/closest/disjoint.rs:253` | 3 | [port, K7-2] Peer rank `y` was contacted by some path, and the outcome recorded for it. |
 | `rank_owner` | `src/ports/kad/query/peers/closest/disjoint.rs:259` | 3 |  |
+| `spec_finished` | `src/ports/kad/query/peers/closest/disjoint.rs:290` | 3 | [port, K7-2] Every path finished. |
 | `table_of` | `src/ports/kad/surface/couple.rs:279` | 3 | [port, K3] The spec's table that the touched buckets of `kb` make. |
 | `addr_bytes` | `src/ports/kad/shims/libp2p_core.rs:72` | 1 | The address's byte encoding; two addresses are equal exactly when their encodings are. |
 | `addr_of` | `src/ports/kad/surface/views.rs:20` | 1 |  |
 | `anon_rank` | `src/ports/kad/surface/views.rs:23` | 1 | The publisher a record without one is read as (the spec's records always name a publisher). |
+| `app_key_bytes` | `src/ports/kad/kbucket/key.rs:322` | 1 | [port, K3, KG23] The bytes an application's key stands for: the bytes it is hashed from and converted to. |
 | `asref_kb` | `src/ports/kad/kbucket/key.rs:234` | 1 | [port, K3] The key bytes a value lends (its `AsRef<KeyBytes>`); pinned for keys and key bytes. |
+| `borrow_bytes` | `src/ports/kad/kbucket/key.rs:231` | 1 | [port, K3] The bytes a preimage hashes (its `Borrow<[u8]>`); pinned for the preimages the port uses. |
 | `bucket_at` | `src/ports/kad/kbucket.rs:431` | 1 | [port, K3] Bucket `i`, and the applied-pending queue, for contracts. |
+| `bucket_order` | `src/ports/kad/reply.rs:14` | 1 | A bucket's entries in the order the walk reads them: sorted by distance to `key` (the `sort_by` of `ClosestIter`). |
 | `bucket_view` | `src/ports/kad/kbucket.rs:435` | 1 | [port, K3] Bucket `i` as the spec's. |
+| `cache_of` | `src/ports/kad/query/peers/closest/disjoint.rs:249` | 1 |  |
 | `cands` | `src/ports/kad/query/peers/closest.rs:607` | 1 | [port, K3] The lookup's candidates and their states (the spec's `cands`). |
 | `conn_at` | `src/ports/kad/kbucket/bucket.rs:337` | 1 | Position `i` is in the connected suffix that starts at `f`. |
+| `decoded_at` | `src/ports/kad/surface/transport.rs:17` | 1 | The clock reading at which the handler decoded the packet (the relative TTL became a deadline then). |
+| `dist_bit` | `src/ports/kad/kbucket/key.rs:290` | 1 | [port, K3] Bit `i` of a distance (the `U256`'s `bit(i)`). |
+| `dist_val` | `src/ports/kad/kbucket/key.rs:287` | 1 | [port, K2] The distance as an integer (the `U256`'s value). |
 | `dur_secs` | `src/ports/kad/shims/web_time.rs:62` | 1 | A duration's whole seconds (what `as_secs` returns). |
 | `dur_ticks` | `src/ports/kad/shims/web_time.rs:80` | 1 | The length of a duration, in the same units as `ticks`. |
-| `gnext_seq` | `src/ports/kad/behaviour.rs:168` | 1 |  |
+| `encoded_at` | `src/ports/kad/surface/transport.rs:149` | 1 | [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the clock for a publis... |
+| `from_spec` | `src/ports/kad/kbucket/key.rs:153` | 1 |  |
+| `from_spec` | `src/ports/kad/record.rs:118` | 1 |  |
+| `from_spec` | `src/ports/kad/shims/bytes.rs:25` | 1 |  |
+| `gnext_seq` | `src/ports/kad/behaviour.rs:169` | 1 |  |
 | `honest_key` | `src/ports/kad/kbucket/key.rs:314` | 1 | [port, K3] A key whose bytes are its peer's hash (every key the behaviour builds from a peer is `Key::from(peer)`). |
-| `idx` | `src/ports/kad/query.rs:833` | 1 | [port, K3] The identifier as a number. |
+| `idx` | `src/ports/kad/query.rs:822` | 1 | [port, K3] The identifier as a number. |
+| `instant_add` | `src/ports/kad/shims/web_time.rs:87` | 1 | `i + d`, when representable. |
+| `instant_add_ok` | `src/ports/kad/shims/web_time.rs:89` | 1 | `i + d` is representable (std panics otherwise: "overflow when adding duration to instant"). |
+| `instant_sub` | `src/ports/kad/shims/web_time.rs:109` | 1 | `later - earlier` as a duration. std saturates at zero (since Rust 1.60), as does `web_time`, so the subtraction has no precondition. |
+| `into_kb` | `src/ports/kad/kbucket/key.rs:342` | 1 | [port, K3] The hashed bytes a target converts into (`Into<KeyBytes>`). |
+| `into_key` | `src/ports/kad/record.rs:244` | 1 | [port, K3] The key a value converts into (`Into<Key>`). |
+| `kb_dist` | `src/ports/kad/kbucket/key.rs:245` | 1 | [port, K3] The XOR distance of two keys, as an integer. |
+| `kb_of` | `src/ports/kad/kbucket/key.rs:228` | 1 | [port, K3] The hashed bytes of a byte string (SHA-256 into the key space; trusted injective, KG1). |
 | `key_of` | `src/ports/kad/surface/views.rs:17` | 1 |  |
+| `key_of_kb` | `src/ports/kad/surface/views.rs:88` | 1 | [port, K3] The spec's key a target's hashed bytes stand for (the walk's target). |
 | `key_rank` | `src/ports/kad/kbucket/bucket.rs:330` | 1 | [port, K3] The spec rank of a key (the peer its bytes belong to). |
 | `key_view` | `src/ports/kad/surface/views.rs:85` | 1 |  |
-| `log_of` | `src/ports/kad/behaviour.rs:176` | 1 | [port, K4] The node's ghost log. |
+| `local_rank` | `src/ports/kad/kbucket.rs:390` | 1 | [port, K3] The local node's rank. |
+| `log_of` | `src/ports/kad/behaviour.rs:177` | 1 | [port, K4] The node's ghost log. |
 | `max_dur_secs` | `src/ports/kad/shims/web_time.rs:66` | 1 | The largest number of whole seconds that can be added to a clock reading: trusted (KG3) to be at least `u32::MAX` (about 136 years), which holds for std's an... |
-| `npaths` | `src/ports/kad/query.rs:1074` | 1 | [port, K7-2] The disjoint paths (none without): their number, each path's candidates and end, the owners. |
+| `model_n` | `src/ports/kad/surface/views.rs:45` | 1 | The model instance's constants that a node does not know (K4 fixes them): the number of peers, the servers, and the clock ticks per second (the wire TTL's gr... |
+| `model_servers` | `src/ports/kad/surface/views.rs:46` | 1 |  |
+| `node_at` | `src/ports/kad/kbucket/bucket.rs:216` | 1 | [port, K3] The node at a position, for contracts. |
+| `npaths` | `src/ports/kad/query.rs:1059` | 1 | [port, K7-2] The disjoint paths (none without): their number, each path's candidates and end, the owners. |
 | `npaths` | `src/ports/kad/query/peers/closest/disjoint.rs:245` | 1 | [port, K7-2] The number of paths, each path, and the contacted peers: owner and outcome. |
-| `owner` | `src/ports/kad/query.rs:1077` | 1 |  |
+| `owner` | `src/ports/kad/query.rs:1062` | 1 |  |
+| `owner_of` | `src/ports/kad/query/peers/closest/disjoint.rs:248` | 1 |  |
 | `owner_rank` | `src/ports/kad/record/store.rs:95` | 1 | [port, K3] The rank of the node that owns the store (the local node). |
 | `path` | `src/ports/kad/query/peers/closest/disjoint.rs:246` | 1 |  |
-| `path_cands` | `src/ports/kad/query.rs:1075` | 1 |  |
-| `path_done` | `src/ports/kad/query.rs:1076` | 1 |  |
+| `path_cands` | `src/ports/kad/query.rs:1060` | 1 |  |
+| `path_done` | `src/ports/kad/query.rs:1061` | 1 |  |
 | `peer_bytes` | `src/ports/kad/shims/libp2p_identity.rs:15` | 1 | The peer id's byte encoding (what `to_bytes` returns). |
 | `peer_rank` | `src/ports/kad/surface/views.rs:94` | 1 |  |
 | `providers_view` | `src/ports/kad/record/store.rs:98` | 1 | [port, K3] The stored provider records, by the spec's key and the provider's rank. |
@@ -84,17 +177,30 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `rank_of_kb` | `src/ports/kad/kbucket/key.rs:238` | 1 | [port, K3] The peer a key's bytes belong to, as the spec's rank (trusted injective, KG1; pinned to `peer_rank` for peer keys in `view.rs`). |
 | `ranks` | `src/ports/kad/kbucket/bucket.rs:207` | 1 | [port, K3] The spec rank of each entry, in bucket order. |
 | `records_view` | `src/ports/kad/record/store.rs:92` | 1 | [port, K3] The stored records, by the spec's key (KG5: the trait's contract). |
+| `reply_encoded_at` | `src/ports/kad/surface/transport.rs:89` | 1 | [K3-5, KG20] The clock reading at which the handler encodes the reply the behaviour queued for the request `pkt` (`record_to_proto` reads the clock for a ser... |
+| `spec_bucket_size` | `src/ports/kad/kbucket.rs:438` | 1 | [port, K3] The bucket capacity, for contracts. |
+| `spec_bytes` | `src/ports/kad/kbucket/key.rs:92` | 1 | [port, K3] The hashed bytes, for contracts. |
+| `spec_config` | `src/ports/kad/query.rs:90` | 1 | [port, K3] The pool's configuration. |
 | `spec_finished` | `src/ports/kad/query/peers/closest.rs:610` | 1 | [port, K3] The iterator has finished. |
-| `spec_info` | `src/ports/kad/query.rs:1177` | 1 |  |
+| `spec_finished` | `src/ports/kad/query/peers/fixed.rs:119` | 1 | [port, K3] The iterator has finished. |
+| `spec_gnow` | `src/ports/kad/kbucket/bucket.rs:210` | 1 | [port, K3] The clock reading of the last `apply_pending` or of the insertion that set the candidate. |
+| `spec_id` | `src/ports/kad/query.rs:1161` | 1 | [port, K3] The identifier and the query-specific state. |
+| `spec_info` | `src/ports/kad/query.rs:1162` | 1 |  |
 | `spec_local_key` | `src/ports/kad/kbucket.rs:387` | 1 | [port, K3] The local key, for contracts. |
-| `spec_next_id` | `src/ports/kad/query.rs:92` | 1 | [port, K3] The next identifier. |
+| `spec_next_id` | `src/ports/kad/query.rs:87` | 1 | [port, K3] The next identifier. |
+| `spec_num_results` | `src/ports/kad/query/peers/closest.rs:633` | 1 |  |
+| `spec_phase` | `src/ports/kad/query.rs:1228` | 1 | [fix, KAD-02] The query's phase. |
 | `spec_preimage` | `src/ports/kad/kbucket/key.rs:89` | 1 | [port, K3] The preimage, for contracts. |
+| `spec_status` | `src/ports/kad/kbucket/bucket.rs:71` | 1 | [port, K3] The status and the node, for contracts. |
+| `spec_target` | `src/ports/kad/query/peers/closest.rs:632` | 1 | [port, K3] The target's hashed bytes, and the number of results the lookup aims at. |
+| `spec_target` | `src/ports/kad/query/peers/closest/disjoint.rs:250` | 1 |  |
 | `ticks` | `src/ports/kad/shims/web_time.rs:20` | 1 | The instant as a point in time (abstract units). |
 | `ticks_per_sec` | `src/ports/kad/surface/views.rs:47` | 1 |  |
 | `time_of` | `src/ports/kad/surface/views.rs:95` | 1 |  |
 | `value_of` | `src/ports/kad/surface/views.rs:18` | 1 |  |
 | `view` | `src/ports/kad/record.rs:81` | 1 |  |
 | `view` | `src/ports/kad/shims/bytes.rs:13` | 1 |  |
+| `view` | `src/ports/kad/shims/smallvec.rs:18` | 1 |  |
 
 ## views-generated (1 items, 20 lines)
 
@@ -104,92 +210,152 @@ the message and state views generated from `surface/view_schema.json`: read as t
 |---|---|---|---|
 | `node_view_body` | `src/ports/kad/surface/views_gen.rs:20` | 20 | alpha: how the behaviour reads as the spec's node (`coupling.md` §2). The request counter, the pending and issued requests, the outputs, the manual peers and... |
 
-## coupling (20 items, 92 lines)
+## scope (3 items, 18 lines)
+
+which executions the theorem covers (the gate, the laws and flags it assumes).
+
+| Definition | Where | Lines | Says |
+|---|---|---|---|
+| `event_premise` | `src/ports/kad/surface/scope.rs:26` | 9 | [KG27] The host's premise of a handler event: a peer that confirms the protocol on a connection this node dialed runs in server mode (the model's servers). [... |
+| `swarm_premise` | `src/ports/kad/surface/scope.rs:45` | 6 | [KG2] The host's premise of a swarm event (`on_swarm_event`): `dial_premise` for a dial failure, nothing else. |
+| `dial_premise` | `src/ports/kad/surface/scope.rs:40` | 3 | [KG2] The host's premise of a dial failure: the swarm reports `DialPeerConditionFalse` only with the condition of a dial it refused, and the behaviour dials ... |
+
+## coupling (67 items, 343 lines)
 
 the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates.
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
+| `pq_ok` | `src/ports/kad/surface/couple.rs:63` | 63 | [port, K3] A pool query and its ghost record agree (coupling.md §10): [K7-1] a bootstrap phase is a node lookup; a closest-peers lookup is for its target's k... |
 | `inv_body` | `src/ports/kad/surface/couple.rs:296` | 25 | [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed, it replays to the view, and the routing table's local key i... |
+| `pending_applied` | `src/ports/kad/kbucket/bucket.rs:298` | 16 | [port, K3] What `apply_pending` does to the spec's bucket (`roomy`: the bucket had room): unchanged; or the pending candidate, due at the reading `gnow`, is ... |
 | `query_inv` | `src/ports/kad/surface/couple.rs:209` | 14 | [port, K3] The queries (K3-6): the pool is well formed; every query the spec knows is older than the next identifier; every pool query has a ghost record it ... |
 | `live_ok` | `src/ports/kad/surface/couple.rs:253` | 11 | [port, K3] The live table `k` is the logged table `t` with each bucket maintained at most once. Opaque. |
+| `put_targets_ok` | `src/ports/kad/surface/couple.rs:148` | 11 | [port, K3-5] `puts_ok` for one publication `pq`, the spec's query `m`. |
+| `maint` | `src/ports/kad/table_log.rs:20` | 9 | What applying a bucket's pending candidate at the reading `gnow` can do to the spec's bucket (`cap`: the bucket's capacity); `kbucket::bucket::pending_applie... |
 | `table_inv` | `src/ports/kad/surface/couple.rs:268` | 9 | [port, K3] The routing table (K3-8): well formed, the node's, of the model's capacity, untouched buckets empty. Opaque: only the table's call sites look inside. |
+| `announced` | `src/ports/kad/surface/couple.rs:190` | 7 | [port, K3] What `announce_ok` asks of one query: a provider announcement names the node; [port, K7-1] a bootstrap's first phase looks up the node's own ident... |
+| `answered_seq` | `src/ports/kad/query/peers/closest.rs:324` | 7 | [port, K3] The answered entries of `ks`, in order. |
+| `keeps_keys` | `src/ports/kad/kbucket/bucket.rs:244` | 7 | [port, K3] `o` is `self` with at most the nodes' values changed (what a lent `&mut TVal` can do). |
+| `publishes_among_closest` | `src/ports/kad/surface/couple.rs:236` | 7 | [port, K3] An ordinary publication's second phase publishes to peers among the closest its lookup found (D4). |
+| `walked` | `src/ports/kad/behaviour.rs:235` | 7 | [port, K3] `new` is `self` after a walk over its buckets in which each applied its pending candidate at most (what the application's `kbuckets()`/`kbucket()`... |
+| `zin` | `src/ports/kad/kbucket.rs:700` | 7 | [port, K3] Zooming in from bucket `i`: the set bits of the distance below `i`, downwards. |
+| `zout` | `src/ports/kad/kbucket.rs:709` | 7 | [port, K3] Zooming out from bucket `i`: the clear bits of the distance above `i`, upwards, up to bucket 255. |
+| `waiting_ok` | `src/ports/kad/query/peers/closest/disjoint.rs:383` | 6 |  |
+| `bucket_maint` | `src/ports/kad/kbucket.rs:178` | 5 | [port, K3] Bucket `nb` is `ob`, or `ob` after `apply_pending` (what the closest-keys iterator does to a bucket). |
+| `key_order` | `src/ports/kad/query/peers/closest.rs:279` | 5 | [port, K3] `ks` lists the entries' distances, each once, increasing. |
+| `merged` | `src/ports/kad/query/peers/closest/disjoint.rs:459` | 5 | [port, K7-2] `rr` are the paths' results and `rs` merges them (every peer of some path's result, once). |
 | `puts_ok` | `src/ports/kad/surface/couple.rs:140` | 5 | [port, K3-5] A publication's second phase in the pool puts to each target once (`FixedPeersIter` emits each peer once, and a PUT_VALUE request leaves only fo... |
+| `agree` | `src/ports/kad/query/peers/closest/disjoint.rs:391` | 4 | [port, K7-2] The paths share the target and the number of results. |
+| `has_req` | `src/ports/kad/surface/couple.rs:176` | 4 | [port, K3-4b] A pending lookup request of query `m` to `p`. |
 | `jobs_ok` | `src/ports/kad/surface/couple.rs:325` | 4 | [port, K3-7] The periodic jobs are well formed, and a provider job's snapshot holds copies of the node's own provider records (which never expire, `own_ok`). |
+| `placed` | `src/ports/kad/kbucket.rs:172` | 4 | [port, K3] Every entry and the pending candidate of `bk` sit in bucket `i` of the node `me`, and none is `me`. |
+| `put_target` | `src/ports/kad/surface/couple.rs:246` | 4 | [port, K3] An ordinary publication's target: among the closest peers its lookup found; [K7-2] with disjoint paths, or in one path's result (`SendRequest`'s g... |
+| `result_is` | `src/ports/kad/query.rs:906` | 4 | [port, K3] The lookup's result is `rs`, the closest iterator's (a publication's: unconstrained here); [K7-2] the disjoint iterator's, its paths' results merged. |
+| `result_is` | `src/ports/kad/query/peers/closest.rs:613` | 4 | [port, K3] `rs` is the lookup's result: the first `num_results` answered peers, in distance order. |
+| `touched_ok` | `src/ports/kad/surface/couple.rs:284` | 4 | [port, K3] Only buckets of the table are touched, and an untouched bucket is empty. |
+| `waits_q` | `src/ports/kad/surface/couple.rs:170` | 4 | [port, K3-4b] `waits_ok` for one query `pq`, the spec's query `m`. |
 | `announce_ok` | `src/ports/kad/surface/couple.rs:184` | 3 | [port, K3] Every provider announcement in the pool names the node itself (`query_finished` takes the local peer as the provider). Opaque. |
 | `boot_ok` | `src/ports/kad/surface/couple.rs:231` | 3 | [port, K7-1] The status counts every bootstrap query of the pool as running (its `on_finish` asserts one is). |
+| `boot_set` | `src/ports/kad/surface/couple.rs:225` | 3 | [port, K7-1] The pool's bootstrap queries. |
+| `class` | `src/ports/kad/record/store/memory.rs:235` | 3 | [port, K3-2b] A provider record's class: what `ProviderRecord`'s `Eq` and `Hash` compare (the key, the provider). |
+| `cow_rec` | `src/ports/kad/shims/std_specs.rs:26` | 3 | [K3] The record a `Cow<Record>` stands for. (The generic `Cow` specifications above stay signature-level: an `assume_specification` is global, and stating mo... |
+| `disabled` | `src/ports/kad/bootstrap.rs:43` | 3 | [port, K3, KG22] Automatic bootstrap is off: no periodic interval, no throttle (so no throttle timer). |
+| `emitted` | `src/ports/kad/query.rs:1137` | 3 | [port, K3-5] The targets a publication has emitted (none for a lookup). |
+| `holds` | `src/ports/kad/kbucket.rs:401` | 3 | [port, K3] Some bucket holds the peer `r`. |
+| `keeps_key` | `src/ports/kad/kbucket/bucket.rs:75` | 3 | [port, K3] `o` is `self` with at most the node's value changed. |
+| `members` | `src/ports/kad/query.rs:1132` | 3 | [port, K3] The publication's targets (none for a lookup). |
+| `mid0` | `src/ports/kad/kbucket.rs:719` | 3 | [fix, KAD-08] Bucket 0 between the zoom-in and the zoom-out, unless the schedule has named it already: as its start (`sched_start` is 0) or as the zoom-in's ... |
 | `own_ok` | `src/ports/kad/surface/couple.rs:36` | 3 | [port, K3] The node's own provider records never expire (`start_providing` stores them without a deadline and `provider_received` refuses a record naming the... |
 | `queries_view` | `src/ports/kad/surface/couple.rs:199` | 3 | [port, K3] The spec's queries: the pool's, and the ghost record of those the pool has removed. |
+| `result_is` | `src/ports/kad/query/peers/closest/disjoint.rs:467` | 3 | [port, K7-2] The lookup's result (`into_result`: a `ResultIter` over the paths' results, closest first): the paths' results merged, without duplicates. |
+| `sched` | `src/ports/kad/kbucket.rs:724` | 3 | [port, K3] The whole schedule, as `ClosestBucketsIter` yields it ([fix, KAD-08] each bucket once). |
+| `waiting_set` | `src/ports/kad/query/peers/closest.rs:103` | 3 | [port, K2] The peers the iterator is waiting for. |
+| `waiting_set` | `src/ports/kad/query/peers/fixed.rs:79` | 3 | [port, K2] The peers the iterator is waiting for. |
 | `waits_ok` | `src/ports/kad/surface/couple.rs:164` | 3 | [port, K3-4b] A lookup in the pool that has not finished has, for each candidate it waits for (waiting or timed out), a pending lookup request to that candid... |
-| `gid` | `src/ports/kad/behaviour.rs:162` | 1 | [port, K3] The node's rank. |
-| `gissued` | `src/ports/kad/behaviour.rs:170` | 1 |  |
+| `emitted` | `src/ports/kad/query/peers/fixed.rs:122` | 1 | [port, K3-5] The peers the iterator has emitted (each once). |
+| `gid` | `src/ports/kad/behaviour.rs:163` | 1 | [port, K3] The node's rank. |
+| `gissued` | `src/ports/kad/behaviour.rs:171` | 1 |  |
 | `glearned` | `src/ports/kad/query/peers/closest/disjoint.rs:332` | 1 | [fix, KAD-10] The peers learned from recorded replies. |
-| `gmanual` | `src/ports/kad/behaviour.rs:172` | 1 |  |
-| `goutputs` | `src/ports/kad/behaviour.rs:171` | 1 |  |
-| `gpending` | `src/ports/kad/behaviour.rs:169` | 1 |  |
-| `gtouched` | `src/ports/kad/behaviour.rs:173` | 1 |  |
-| `inv` | `src/ports/kad/behaviour.rs:187` | 1 | [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed, it replays to the view, and the routing table's local key i... |
-| `node_view` | `src/ports/kad/behaviour.rs:181` | 1 | [port, K3] How the behaviour reads as the spec's node (coupling.md §2). [A16] The definition is generated from `surface/view_schema.json` (`surface/views_gen... |
+| `gmanual` | `src/ports/kad/behaviour.rs:173` | 1 |  |
+| `goutputs` | `src/ports/kad/behaviour.rs:172` | 1 |  |
+| `gpending` | `src/ports/kad/behaviour.rs:170` | 1 |  |
+| `gtouched` | `src/ports/kad/behaviour.rs:174` | 1 |  |
+| `inv` | `src/ports/kad/behaviour.rs:188` | 1 | [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed, it replays to the view, and the routing table's local key i... |
+| `is_contacted` | `src/ports/kad/query/peers/closest/disjoint.rs:247` | 1 |  |
+| `kg16` | `src/ports/kad/behaviour.rs:2623` | 1 | [port, K3, KG16] The gate fixes the replication factor at `K_VALUE` (20): the closer-peers replies have `K_VALUE` entries whatever the configured factor, con... |
+| `members` | `src/ports/kad/query/peers/fixed.rs:116` | 1 | [port, K3] The peers the iterator was built with. |
+| `node_view` | `src/ports/kad/behaviour.rs:182` | 1 | [port, K3] How the behaviour reads as the spec's node (coupling.md §2). [A16] The definition is generated from `surface/view_schema.json` (`surface/views_gen... |
+| `outcomes_ok` | `src/ports/kad/query/peers/closest/disjoint.rs:374` | 1 | [port, K7-2] The recorded outcomes are consistent: no path that has not finished still waits for a peer whose outcome is recorded (every path waiting took it... |
+| `pool` | `src/ports/kad/query.rs:84` | 1 | [port, K3] The pool's queries, by identifier. |
+| `pset` | `src/ports/kad/record/store/memory.rs:241` | 1 | [port, K3-2b] Trusted (std's `HashSet` under `ProviderRecord`'s `Eq` and `Hash`, which compare the class only): the records a set holds, by class. |
+| `requests` | `src/ports/kad/bootstrap.rs:48` | 1 | [port, K7-1] The number of bootstrap requests the status counts as running. |
+| `sched_dist` | `src/ports/kad/reply.rs:315` | 1 | [port, K3] The distance of the target's key from the node's (the `Distance` the walk's schedule follows). |
+| `sched_start` | `src/ports/kad/kbucket.rs:697` | 1 | [port, K3] The schedule's first bucket: the integer logarithm of the distance (bucket 0 at distance zero). |
+| `unread_now` | `src/ports/kad/behaviour.rs:2037` | 1 | [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof. |
 
-## bindings (23 items, 170 lines)
+## bindings (26 items, 183 lines)
 
 what the code emits or consumes against what the log records (the framework's obligations 2 and 3).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `reply_body_ok` | `src/ports/kad/surface/transport.rs:286` | 23 | What a reply the behaviour hands the handler says on the wire, as the spec's body: the closer peers by rank, the providers as a set, a served record's key, v... |
-| `request_body` | `src/ports/kad/surface/transport.rs:192` | 15 | [K3-6d, KG20] What a request the behaviour hands to the handler says on the wire: its body, a published record encoded at reading `t` (`origin`, `hops`: the ... |
+| `reply_body_ok` | `src/ports/kad/surface/transport.rs:269` | 23 | What a reply the behaviour hands the handler says on the wire, as the spec's body: the closer peers by rank, the providers as a set, a served record's key, v... |
+| `request_body` | `src/ports/kad/surface/transport.rs:175` | 15 | [K3-6d, KG20] What a request the behaviour hands to the handler says on the wire: its body, a published record encoded at reading `t` (`origin`, `hops`: the ... |
 | `event_pred` | `src/ports/kad/surface/outputs.rs:97` | 13 | What the spec's output must say for event `e`, if the spec reports anything for it. |
-| `proto_ttl` | `src/ports/kad/surface/transport.rs:177` | 12 | [K3-6d] The lifetime `record_to_proto` writes for a record with deadline `expires`, encoded at reading `t`, as the spec's relative lifetime in ticks: none fo... |
-| `entry_need` | `src/ports/kad/surface/transport.rs:375` | 11 | What an entry of the swarm queue needs of node `id`'s log: a message to the handler, a `Send` record (`send_need`); an event for the application, a write of ... |
-| `rpc_ok` | `src/ports/kad/surface/transport.rs:273` | 9 | A reply's packet is on the stream its `request_id` names; a request's stream is the handler's (KG2: it tags the stream with the query, which `axiom_response`... |
-| `says` | `src/ports/kad/surface/transport.rs:317` | 9 | Message `ev` says `body` on the wire: a request's body at some encoding reading with some provenance (`request_body`), or a reply's (`reply_body_ok`). |
+| `proto_ttl` | `src/ports/kad/surface/transport.rs:160` | 12 | [K3-6d] The lifetime `record_to_proto` writes for a record with deadline `expires`, encoded at reading `t`, as the spec's relative lifetime in ticks: none fo... |
+| `entry_need` | `src/ports/kad/surface/transport.rs:358` | 11 | What an entry of the swarm queue needs of node `id`'s log: a message to the handler, a `Send` record (`send_need`); an event for the application, a write of ... |
+| `rpc_ok` | `src/ports/kad/surface/transport.rs:256` | 9 | A reply's packet is on the stream its `request_id` names; a request's stream is the handler's (KG2: it tags the stream with the query, which `axiom_response`... |
+| `says` | `src/ports/kad/surface/transport.rs:300` | 9 | Message `ev` says `body` on the wire: a request's body at some encoding reading with some provenance (`request_body`), or a reply's (`reply_body_ok`). |
 | `found_output` | `src/ports/kad/surface/outputs.rs:56` | 7 | Output `o` reports record `r` for query `q`, found at a peer or in the node's own store. |
 | `providers_output` | `src/ports/kad/surface/outputs.rs:65` | 7 | Output `o` reports providers `ps` for query `q`, from a peer or from the node's own store. |
 | `put_key` | `src/ports/kad/surface/outputs.rs:74` | 7 | The key a publication's result names. |
 | `put_output_matches` | `src/ports/kad/surface/outputs.rs:83` | 7 | Output `o` reports publication `q`'s outcome `r`: `PutOk` for a success, `PutErr` for a failure, of the key named. |
 | `event_need` | `src/ports/kad/surface/outputs.rs:40` | 6 | What event `e` needs of the log, as the library's `bound` takes it: nothing, or a record of an output that says the same. |
 | `event_ok` | `src/ports/kad/surface/outputs.rs:118` | 6 | Event `e` is bound: the spec reports nothing for it, or the log records an output that says what it says (the library's `out_ok` with `event_need`). |
+| `recorded_ok` | `src/ports/kad/query/peers/closest/disjoint.rs:376` | 6 |  |
 | `recorded_output` | `src/ports/kad/surface/outputs.rs:22` | 6 | The output a record writes, if it writes the outputs: the last element written. |
-| `send_need` | `src/ports/kad/surface/transport.rs:329` | 6 | What a message `ev` to `peer` needs of node `id`'s log: a `Send` from this node to the peer's rank whose body `ev` says, on the stream `ev` names (the librar... |
+| `send_need` | `src/ports/kad/surface/transport.rs:312` | 6 | What a message `ev` to `peer` needs of node `id`'s log: a `Send` from this node to the peer's rank whose body `ev` says, on the stream `ev` names (the librar... |
 | `record_agrees` | `src/ports/kad/surface/outputs.rs:49` | 5 | The spec's record `w` is the port's `r`: key, value and publisher (the deadline is the clock's reading, the provenance is ghost). |
-| `queue_ok_seq` | `src/ports/kad/surface/transport.rs:394` | 4 | Every entry of the queue is certified against the log (the library's `bound`). |
-| `sent_ok` | `src/ports/kad/surface/transport.rs:338` | 4 | The log of node `id` records a send of message `ev` to `peer`. A message that does not go on the wire needs no record. |
-| `is_message` | `src/ports/kad/surface/transport.rs:311` | 3 | A message to the handler that goes on the wire: a stream reset or a mode change does not. |
+| `entry_ok` | `src/ports/kad/query/peers/closest.rs:137` | 4 | [port, K3] An entry's key is its peer's hash, and the entry sits at its distance from the target. |
+| `queue_ok_seq` | `src/ports/kad/surface/transport.rs:377` | 4 | Every entry of the queue is certified against the log (the library's `bound`). |
+| `sent_ok` | `src/ports/kad/surface/transport.rs:321` | 4 | The log of node `id` records a send of message `ev` to `peer`. A message that does not go on the wire needs no record. |
+| `carries_message` | `src/ports/kad/surface/transport.rs:393` | 3 | An event for the swarm that puts a message on the wire: a `NotifyHandler` whose event is one (`is_message`). |
+| `is_message` | `src/ports/kad/surface/transport.rs:294` | 3 | A message to the handler that goes on the wire: a stream reset or a mode change does not. |
 | `out_need` | `src/ports/kad/surface/outputs.rs:35` | 3 | What an output predicate asks of a record: that it writes an output the predicate holds of (the library's witness). |
 | `ranks_of` | `src/ports/kad/kbucket/bucket.rs:332` | 3 |  |
 | `ranks_of` | `src/ports/kad/surface/outputs.rs:92` | 3 | The closest peers reported, as the spec's. |
-| `stream_rpc` | `src/ports/kad/surface/transport.rs:269` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
+| `stream_rpc` | `src/ports/kad/surface/transport.rs:252` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
 
-## trusted (168 items, 491 lines)
+## trusted (171 items, 496 lines)
 
 contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `continue_iter_closest` | `src/ports/kad/query.rs:328` | 34 |  |
-| `add_iter_closest` | `src/ports/kad/query.rs:265` | 29 |  |
+| `continue_iter_closest` | `src/ports/kad/query.rs:323` | 34 |  |
+| `add_iter_closest` | `src/ports/kad/query.rs:260` | 29 |  |
 | `closest_keys` | `src/ports/kad/kbucket.rs:579` | 17 | Returns an iterator over the keys closest to `target`, ordered by increasing distance. |
-| `add_fixed` | `src/ports/kad/query.rs:242` | 14 |  |
-| `continue_fixed` | `src/ports/kad/query.rs:378` | 14 |  |
-| `find_closest_local_peers` | `src/ports/kad/behaviour.rs:4388` | 11 | Finds the closest peers to a `key` in the context of a request by the `source` peer, such that the `source` peer is never included in the result.  Takes peer... |
+| `add_fixed` | `src/ports/kad/query.rs:237` | 14 |  |
+| `continue_fixed` | `src/ports/kad/query.rs:373` | 14 |  |
+| `find_closest_local_peers` | `src/ports/kad/behaviour.rs:4389` | 11 | Finds the closest peers to a `key` in the context of a request by the `source` peer, such that the `source` peer is never included in the result.  Takes peer... |
 | `bootstrap_on_low_peers` | `src/ports/kad/behaviour.rs:5846` | 10 | A new peer has been inserted in the routing table but we check if the routing table is currently small (less that `K_VALUE` peers are present) and only trigg... |
 | `determine_mode_from_external_addresses` | `src/ports/kad/behaviour.rs:5256` | 10 |  |
 | `bucket` | `src/ports/kad/kbucket.rs:546` | 9 | Returns the bucket for the distance to the given key. [port, K3] moved into `verus!` with its contract  Returns `None` if the given key refers to the local key. |
 | `next` | `src/ports/kad/shims/std_specs.rs:91` | 9 | `it.next()`: the next entry in key order. |
 | `next` | `src/ports/kad/shims/std_specs.rs:129` | 9 | `it.next()`: the next entry in the map's iteration order. |
-| `applied_event_k3` | `src/ports/kad/behaviour.rs:6837` | 8 | [port, K3, T13-shell] The applied-candidate arm of `NetworkBehaviour::poll`, verbatim: it reports a candidate the table applied, walking to its bucket (which... |
+| `applied_event_k3` | `src/ports/kad/behaviour.rs:6835` | 8 | [port, K3, T13-shell] The applied-candidate arm of `NetworkBehaviour::poll`, verbatim: it reports a candidate the table applied, walking to its bucket (which... |
 | `btree_get_mut` | `src/ports/kad/shims/std_specs.rs:222` | 7 | `m.get_mut(k)` on a `BTreeMap`, which the pinned vstd does not specify (the rolling one does, so an `assume_specification` here would clash there); the call ... |
 | `check_ready` | `src/ports/kad/jobs.rs:127` | 7 | Returns `true` if the job is currently not running but ready to be run, `false` otherwise. |
 | `iter` | `src/ports/kad/kbucket.rs:521` | 7 | Returns an iterator over all buckets. [port, K3] moved into `verus!` with its contract  The buckets are ordered by proximity to the `local_key`, i.e. the fir... |
-| `kbucket` | `src/ports/kad/behaviour.rs:4280` | 7 | Returns the k-bucket for the distance to the given key.  Returns `None` if the given key refers to the local key. |
+| `kbucket` | `src/ports/kad/behaviour.rs:4281` | 7 | Returns the k-bucket for the distance to the given key.  Returns `None` if the given key refers to the local key. |
 | `provided_owned_k3` | `src/ports/kad/jobs.rs:577` | 7 | [port, K3-7, T9-call] `store.provided().map(\|r\| r.into_owned()).collect::<Vec<_>>()`: the node's own provider records (KG5: `provided` yields the stored prov... |
 | `btree_iter_mut` | `src/ports/kad/shims/std_specs.rs:183` | 6 | [perf, P-K2] `m.iter_mut()` (T9-call): see `BTreeIterMutK`. |
 | `get_mut` | `src/ports/kad/kbucket/bucket.rs:942` | 6 | Gets a mutable reference to the node identified by the given key.  Returns `None` if the given key does not refer to a node in the bucket. |
 | `new` | `src/ports/kad/kbucket/key.rs:77` | 6 | Constructs a new `Key` by running the given value through a random oracle.  The preimage of type `T` is preserved. See [`Key::preimage`] and [`Key::into_prei... |
 | `as_pending` | `src/ports/kad/kbucket/bucket.rs:420` | 5 | Returns a reference to the pending node of the bucket, if there is any with a matching key. |
 | `hash_iter_mut` | `src/ports/kad/shims/std_specs.rs:153` | 5 | [perf, P-K2] `m.iter_mut()` (T9-call): see `HashIterMutK`. |
-| `on_finish` | `src/ports/kad/bootstrap.rs:139` | 5 |  |
+| `on_finish` | `src/ports/kad/bootstrap.rs:125` | 5 |  |
 | `position` | `src/ports/kad/kbucket/bucket.rs:924` | 5 | Gets the position of an node in the bucket. |
 | `pset_insert_k3` | `src/ports/kad/record/store/memory.rs:253` | 5 | [port, K3-2b, T9-call] `s.insert(p)`: `p` enters the set unless one of its class is there (std keeps that one). |
 | `refs_chain_k3` | `src/ports/kad/shims/std_specs.rs:316` | 5 | [K3-5] `a.iter().chain(b.iter())` collected; the call sites use this forward (T9-call). |
@@ -198,12 +364,12 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `distance` | `src/ports/kad/kbucket/key.rs:110` | 4 | Computes the distance of the keys according to the XOR metric. |
 | `distance` | `src/ports/kad/kbucket/key.rs:209` | 4 | Computes the distance of the keys according to the XOR metric. |
 | `ilog2` | `src/ports/kad/kbucket/key.rs:445` | 4 | Returns the integer part of the base 2 logarithm of the [`Distance`].  Returns `None` if the distance is zero. |
-| `into_peerids_iter` | `src/ports/kad/query.rs:925` | 4 |  |
+| `into_peerids_iter` | `src/ports/kad/query.rs:914` | 4 |  |
 | `into_result` | `src/ports/kad/query/peers/closest.rs:1317` | 4 | Consumes the iterator, returning the closest peers. |
-| `kbuckets` | `src/ports/kad/behaviour.rs:4267` | 4 | Returns an iterator over all non-empty buckets in the routing table. |
+| `kbuckets` | `src/ports/kad/behaviour.rs:4268` | 4 | Returns an iterator over all non-empty buckets in the routing table. |
 | `new` | `src/ports/kad/record.rs:254` | 4 | Creates a new provider record for insertion into a `RecordStore`. |
-| `peerinfos_k3` | `src/ports/kad/query.rs:960` | 4 | [port, K3, T9-call] `peers.into_peerinfos_iter()` (whose `mut self` the verifier does not take): the lookup's result, each peer with its addresses. |
-| `poll_next_bootstrap` | `src/ports/kad/bootstrap.rs:166` | 4 |  |
+| `peerinfos_k3` | `src/ports/kad/query.rs:949` | 4 | [port, K3, T9-call] `peers.into_peerinfos_iter()` (whose `mut self` the verifier does not take): the lookup's result, each peer with its addresses. |
+| `poll_next_bootstrap` | `src/ports/kad/bootstrap.rs:152` | 4 |  |
 | `collect_vec` | `src/ports/kad/shims/std_specs.rs:290` | 3 | [K3] `it.collect::<Vec<_>>()`: the items the iterator yields, in order (vstd's `collect` specification is a default the opaque `impl Iterator` types do not r... |
 | `cow_peer_owned` | `src/ports/kad/shims/std_specs.rs:384` | 3 | [K3] `c.into_owned()` for a `Cow<PeerId>`: the peer it stands for; the call sites use this forward (T9-call; the generic `Cow` specifications stay signature-... |
 | `finish` | `src/ports/kad/shims/std_specs.rs:106` | 3 | The end of the walk (the iterator is dropped): the values not lent keep their values. |
@@ -212,13 +378,15 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `next_k3` | `src/ports/kad/query/peers/closest/disjoint.rs:78` | 3 | `iter_order.next().expect("Cycle never ends.")` (a cycle over a non-empty range never ends). |
 | `next_target_k3` | `src/ports/kad/shims/std_specs.rs:205` | 3 | [K7-1, KG36] `it.next()` for the bootstrap's targets (T9-call). Trusted: the targets the bootstrap walks are peers' keys (`kbucket::Key::from(PeerId::random(... |
 | `node_ids_k3` | `src/ports/kad/shims/std_specs.rs:364` | 3 | [K3-5] `provider_peers.iter().map(\|p\| p.node_id).collect()` into a `HashSet`; the call sites use this forward (T9-call). [K3-10] Specified: the set is the pe... |
-| `on_started` | `src/ports/kad/bootstrap.rs:125` | 3 |  |
 | `remove` | `src/ports/kad/shims/smallvec.rs:37` | 3 |  |
 | `set` | `src/ports/kad/shims/smallvec.rs:57` | 3 | Writes slot `index` (the target of T3 rewrites of `*slot = value` found through `iter_mut`). |
-| `abort` | `src/ports/kad/shims/std_specs.rs:424` | 2 | A panic inside the verified region is a proof failure: every call site must be unreachable (the raft-rs port's `abort`; `-> !` as vstd's `__call_panic`). |
+| `abort` | `src/ports/kad/shims/std_specs.rs:445` | 2 | A panic inside the verified region is a proof failure: every call site must be unreachable (the raft-rs port's `abort`; `-> !` as vstd's `__call_panic`). |
 | `addrs_collect_k3` | `src/ports/kad/shims/std_specs.rs:328` | 2 | [K3-5] `peer.multiaddrs.iter().cloned().collect()` into a query's address list; the call sites use this forward (T9-call). Not specified: the addresses a que... |
-| `bootstrap_targets_k3` | `src/ports/kad/behaviour.rs:6015` | 2 | [port, K7-1, T13-shell] The body of the closure `query_finished`'s bootstrap arm passes to `unwrap_or_else`: a random key in each bucket farther than the fir... |
-| `clone` | `src/ports/kad/behaviour.rs:2592` | 2 |  |
+| `bootstrap_targets_k3` | `src/ports/kad/behaviour.rs:6014` | 2 | [port, K7-1, T13-shell] The body of the closure `query_finished`'s bootstrap arm passes to `unwrap_or_else`: a random key in each bucket farther than the fir... |
+| `checked_add_usize` | `src/ports/kad/shims/std_specs.rs:432` | 2 | [A17] `a += b` for a provider count, aborting instead of wrapping (KG17). |
+| `checked_inc_u32` | `src/ports/kad/shims/std_specs.rs:438` | 2 | [A17] A `u32` statistic's `+= 1`, aborting instead of wrapping (KG17). |
+| `checked_inc_usize` | `src/ports/kad/shims/std_specs.rs:426` | 2 | [A17] A counter's `+= 1` that aborts instead of wrapping. KG17 / KG19 / KG35 (a query's progress step, provider count and statistics, the query identifiers, ... |
+| `clone` | `src/ports/kad/behaviour.rs:2593` | 2 |  |
 | `clone` | `src/ports/kad/record.rs:71` | 2 |  |
 | `clone` | `src/ports/kad/record.rs:153` | 2 |  |
 | `clone` | `src/ports/kad/record.rs:219` | 2 |  |
@@ -228,7 +396,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `cow_record_ref` | `src/ports/kad/shims/std_specs.rs:33` | 2 | [K3] `&*c` for a `Cow<Record>` (auto-deref at a method call): the record it stands for; the call sites use this forward (T9-call). |
 | `default` | `src/ports/kad/query/peers/closest.rs:1479` | 2 |  |
 | `distance_bit` | `src/ports/kad/kbucket/key.rs:294` | 2 | [port, K3, T9-call] `d.0.bit(i)`: the field of the opaque `Distance` is read through this forwarder. |
-| `entry_addrs_k3` | `src/ports/kad/behaviour.rs:1389` | 2 | [port, K3-5, T9-call] `e.view().map(\|e\| e.node.value.clone().into_vec())` on an entry (`provider_peers`): the addresses of a present or pending entry; the en... |
+| `entry_addrs_k3` | `src/ports/kad/behaviour.rs:1390` | 2 | [port, K3-5, T9-call] `e.view().map(\|e\| e.node.value.clone().into_vec())` on an entry (`provider_peers`): the addresses of a present or pending entry; the en... |
 | `exact_size_len` | `src/ports/kad/shims/std_specs.rs:261` | 2 | `i.len()` for an `ExactSizeIterator` (the rolling vstd declares the trait and the pinned one does not, so a trait specification here would clash there); the ... |
 | `from` | `src/ports/kad/kbucket/key.rs:157` | 2 |  |
 | `from_bytes` | `src/ports/kad/shims/libp2p_identity.rs:41` | 2 |  |
@@ -242,20 +410,21 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `new` | `src/ports/kad/query/peers/closest/disjoint.rs:70` | 2 |  |
 | `nonzero_min` | `src/ports/kad/shims/std_specs.rs:270` | 2 | [K3] `NonZeroUsize::min(a, b)`: the smaller of the two (vstd specifies no `Ord` for `NonZero`); the call sites use this forward (T9-call). |
 | `now` | `src/ports/kad/shims/web_time.rs:74` | 2 |  |
+| `on_started` | `src/ports/kad/bootstrap.rs:111` | 2 |  |
 | `pset_new_k3` | `src/ports/kad/record/store/memory.rs:264` | 2 | [port, K3-2b, T9-call] `HashSet::default()`: an empty set. |
 | `pset_remove_k3` | `src/ports/kad/record/store/memory.rs:245` | 2 | [port, K3-2b, T9-call] `s.remove(p)`: the record of `p`'s class leaves the set. |
 | `push` | `src/ports/kad/shims/smallvec.rs:50` | 2 |  |
 | `refs_k3` | `src/ports/kad/shims/std_specs.rs:308` | 2 | [K3-5] `v.iter()` collected: the references a loop over `v` visits, in order (`discovered`'s argument); the call sites use this forward (T9-call). |
-| `reset_timers` | `src/ports/kad/bootstrap.rs:113` | 2 |  |
+| `reset_timers` | `src/ports/kad/bootstrap.rs:99` | 2 |  |
 | `shrink_to_fit` | `src/ports/kad/shims/smallvec.rs:44` | 2 |  |
 | `to_bytes` | `src/ports/kad/shims/libp2p_identity.rs:47` | 2 |  |
 | `to_vec` | `src/ports/kad/record.rs:93` | 2 | Copies the bytes of the key into a new vector. |
-| `trigger` | `src/ports/kad/bootstrap.rs:88` | 2 | Trigger a bootstrap now or after the configured `automatic_throttle` if configured. |
+| `trigger` | `src/ports/kad/bootstrap.rs:74` | 2 | Trigger a bootstrap now or after the configured `automatic_throttle` if configured. |
 | `vec_deque_is_empty` | `src/ports/kad/shims/std_specs.rs:394` | 2 | [K3] `q.is_empty()` on a `VecDeque` (vstd does not specify it; a global `assume_specification` is avoided, see `cow_rec`); the call sites use this forward (T... |
 | `add` | `src/ports/kad/shims/web_time.rs:104` | 1 |  |
 | `addr_bytes` | `src/ports/kad/shims/libp2p_core.rs:72` | 1 | The address's byte encoding; two addresses are equal exactly when their encodings are. |
 | `addr_of` | `src/ports/kad/surface/views.rs:20` | 1 |  |
-| `addrs_vec_k3` | `src/ports/kad/behaviour.rs:1398` | 1 | [port, K3-9, T9-call] `a.iter().cloned().collect::<Vec<_>>()` on a table entry's addresses (the transport's, D9): not specified. |
+| `addrs_vec_k3` | `src/ports/kad/behaviour.rs:1399` | 1 | [port, K3-9, T9-call] `a.iter().cloned().collect::<Vec<_>>()` on a table entry's addresses (the transport's, D9): not specified. |
 | `anon_rank` | `src/ports/kad/surface/views.rs:23` | 1 | The publisher a record without one is read as (the spec's records always name a publisher). |
 | `app_key_bytes` | `src/ports/kad/kbucket/key.rs:322` | 1 | [port, K3, KG23] The bytes an application's key stands for: the bytes it is hashed from and converted to. |
 | `asref_kb` | `src/ports/kad/kbucket/key.rs:234` | 1 | [port, K3] The key bytes a value lends (its `AsRef<KeyBytes>`); pinned for keys and key bytes. |
@@ -276,13 +445,13 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `dist_val` | `src/ports/kad/kbucket/key.rs:287` | 1 | [port, K2] The distance as an integer (the `U256`'s value). |
 | `dur_secs` | `src/ports/kad/shims/web_time.rs:62` | 1 | A duration's whole seconds (what `as_secs` returns). |
 | `dur_ticks` | `src/ports/kad/shims/web_time.rs:80` | 1 | The length of a duration, in the same units as `ticks`. |
-| `encoded_at` | `src/ports/kad/surface/transport.rs:166` | 1 | [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the clock for a publis... |
+| `encoded_at` | `src/ports/kad/surface/transport.rs:149` | 1 | [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq` (`record_to_proto` reads the clock for a publis... |
 | `eq` | `src/ports/kad/kbucket/key.rs:382` | 1 |  |
 | `eq` | `src/ports/kad/shims/libp2p_core.rs:80` | 1 |  |
 | `eq` | `src/ports/kad/shims/libp2p_identity.rs:35` | 1 |  |
 | `eq` | `src/ports/kad/shims/web_time.rs:28` | 1 |  |
 | `exact_len` | `src/ports/kad/shims/std_specs.rs:256` | 1 | `ExactSizeIterator::len`: the number of items left, a function of the iterator. |
-| `extend_addrs_k3` | `src/ports/kad/behaviour.rs:1405` | 1 | [port, K3-9, T9-call] `v.extend(addrs.iter().cloned())` with a query's address book (the transport's, D9): not specified. |
+| `extend_addrs_k3` | `src/ports/kad/behaviour.rs:1406` | 1 | [port, K3-9, T9-call] `v.extend(addrs.iter().cloned())` with a query's address book (the transport's, D9): not specified. |
 | `external_addrs_k3` | `src/ports/kad/shims/libp2p_swarm.rs:245` | 1 | [K3, T9-call] `addrs.iter().cloned().collect()`: the node's external addresses, as a vector. |
 | `fin` | `src/ports/kad/shims/std_specs.rs:86` | 1 |  |
 | `fin` | `src/ports/kad/shims/std_specs.rs:124` | 1 |  |
@@ -304,7 +473,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `key_of_kb` | `src/ports/kad/surface/views.rs:88` | 1 | [port, K3] The spec's key a target's hashed bytes stand for (the walk's target). |
 | `listen_external_addrs_k3` | `src/ports/kad/shims/libp2p_swarm.rs:252` | 1 | [K3-5, T9-call] `listen.iter().chain(external.iter()).cloned().collect::<Vec<_>>()`: the node's listen addresses, then its external ones, as a vector. |
 | `max_dur_secs` | `src/ports/kad/shims/web_time.rs:66` | 1 | The largest number of whole seconds that can be added to a clock reading: trusted (KG3) to be at least `u32::MAX` (about 136 years), which holds for std's an... |
-| `merge` | `src/ports/kad/query.rs:1585` | 1 |  |
+| `merge` | `src/ports/kad/query.rs:1566` | 1 |  |
 | `model_n` | `src/ports/kad/surface/views.rs:45` | 1 | The model instance's constants that a node does not know (K4 fixes them): the number of peers, the servers, and the clock ticks per second (the wire TTL's gr... |
 | `model_servers` | `src/ports/kad/surface/views.rs:46` | 1 |  |
 | `n` | `src/ports/kad/query/peers/closest/disjoint.rs:66` | 1 |  |
@@ -323,34 +492,57 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `rank_of_kb` | `src/ports/kad/kbucket/key.rs:238` | 1 | [port, K3] The peer a key's bytes belong to, as the spec's rank (trusted injective, KG1; pinned to `peer_rank` for peer keys in `view.rs`). |
 | `remaining` | `src/ports/kad/shims/std_specs.rs:83` | 1 |  |
 | `remaining` | `src/ports/kad/shims/std_specs.rs:121` | 1 |  |
-| `replace_eq_k3` | `src/ports/kad/behaviour.rs:1419` | 1 | [port, K3-4b, T9-call] `for addr in addrs.iter_mut() { if addr == old { *addr = new.clone(); } }` on a query's address book (the transport's, D9): not specif... |
+| `replace_eq_k3` | `src/ports/kad/behaviour.rs:1420` | 1 | [port, K3-4b, T9-call] `for addr in addrs.iter_mut() { if addr == old { *addr = new.clone(); } }` on a query's address book (the transport's, D9): not specif... |
 | `reply_encoded_at` | `src/ports/kad/surface/transport.rs:89` | 1 | [K3-5, KG20] The clock reading at which the handler encodes the reply the behaviour queued for the request `pkt` (`record_to_proto` reads the clock for a ser... |
-| `retain_ne_k3` | `src/ports/kad/behaviour.rs:1412` | 1 | [port, K3-4b, T9-call] `addrs.retain(\|a\| a != address)` on a query's address book (the transport's, D9): not specified. |
+| `retain_ne_k3` | `src/ports/kad/behaviour.rs:1413` | 1 | [port, K3-4b, T9-call] `addrs.retain(\|a\| a != address)` on a query's address book (the transport's, D9): not specified. |
 | `sched_dist` | `src/ports/kad/reply.rs:315` | 1 | [port, K3] The distance of the target's key from the node's (the `Distance` the walk's schedule follows). |
-| `stream_rpc` | `src/ports/kad/surface/transport.rs:269` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
+| `stream_rpc` | `src/ports/kad/surface/transport.rs:252` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
 | `sub` | `src/ports/kad/shims/web_time.rs:119` | 1 |  |
 | `ticks` | `src/ports/kad/shims/web_time.rs:20` | 1 | The instant as a point in time (abstract units). |
 | `ticks_per_sec` | `src/ports/kad/surface/views.rs:47` | 1 |  |
-| `unread_now` | `src/ports/kad/behaviour.rs:2036` | 1 | [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof. |
+| `unread_now` | `src/ports/kad/behaviour.rs:2037` | 1 | [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof. |
 | `value_of` | `src/ports/kad/surface/views.rs:18` | 1 |  |
 | `waker_k3` | `src/ports/kad/shims/std_specs.rs:402` | 1 | [K3] `cx.waker().clone()`: the task's waker; the call sites use this forward (T9-call). |
 | `with_p2p` | `src/ports/kad/shims/libp2p_core.rs:94` | 1 | Appends `/p2p/<peer>` unless the address already ends with it. (The crate also refuses an address that ends with a different peer's `/p2p`; detecting that ne... |
 
-## structural (10 items, 24 lines)
+## structural (33 items, 88 lines)
 
 well-formedness of the data structures, pulled in by the invariant; structural, not meaning.
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
+| `wf` | `src/ports/kad/kbucket/bucket.rs:196` | 9 | [port, K2] The bucket's invariant: room for a node, at most `capacity` nodes, the first connected position names a node, and the pending timeout can be added... |
+| `wf` | `src/ports/kad/query/peers/fixed.rs:105` | 9 | [port, K2] The counter of a waiting iterator is the number of peers it waits for. |
+| `wf` | `src/ports/kad/query.rs:1036` | 7 | [port, K3] The query's invariant: its iterator's; [K7-2] with disjoint paths, the paths share the target and the number of results, and the recorded outcomes... |
+| `wf` | `src/ports/kad/query/peers/closest.rs:598` | 7 | [port, K2] The counters' invariant. |
+| `table_wf` | `src/ports/kad/kbucket.rs:442` | 6 | [port, K3] The table's invariant: 256 well-formed buckets of the configured capacity, every entry and pending candidate in the bucket the spec's `bucket_of` ... |
+| `wf` | `src/ports/kad/query/peers/closest/disjoint.rs:238` | 6 | [port, K7-2] The iterator's invariant: its paths', one cycle position per path, owners among the paths. |
 | `udom` | `src/ports/kad/query/peers/closest/disjoint.rs:300` | 5 | [port, K7-2] The contacted peers and the candidates of the first `n` paths. |
+| `wf` | `src/ports/kad/query.rs:193` | 4 | [port, K3] The pool's invariant: every query is well formed, filed under its own identifier, and older than the next identifier. |
 | `bounded_opt` | `src/ports/kad/jobs.rs:168` | 3 | [port, K2] An optional duration that is bounded when present. |
 | `uowner` | `src/ports/kad/query/peers/closest/disjoint.rs:335` | 3 | [port, K7-2] The spec's owners: the path whose request reached each contacted peer. |
-| `wf` | `src/ports/kad/behaviour.rs:2509` | 3 | [port, K2] The configured lifetimes can be added to a clock reading. |
+| `wf` | `src/ports/kad/behaviour.rs:2510` | 3 | [port, K2] The configured lifetimes can be added to a clock reading. |
 | `wf` | `src/ports/kad/jobs.rs:174` | 3 | [port, K2] The job's interval is bounded and positive. |
 | `wf` | `src/ports/kad/jobs.rs:181` | 3 | [port, K2] The job's durations are bounded and its interval positive. |
+| `NUM_BUCKETS` | `src/ports/kad/kbucket.rs:99` | 1 |  |
 | `bounded_dur` | `src/ports/kad/shims/web_time.rs:59` | 1 | A duration short enough to add to any instant the clock reports (KG3: the configured intervals and TTLs are; `Duration::MAX` is not, and std panics on the ad... |
-| `is_disjoint` | `src/ports/kad/query.rs:1065` | 1 | [port, K7-2] The lookup runs disjoint paths. The path views read the iterator only (`QueryPeerIter`'s). |
-| `it_disjoint` | `src/ports/kad/query.rs:1022` | 1 | [port, K7-2] The disjoint paths' views (`Query`'s read them through the iterator). |
+| `cap` | `src/ports/kad/kbucket/bucket.rs:236` | 1 |  |
+| `delay_fired` | `src/ports/kad/shims/futures_timer.rs:17` | 1 |  |
+| `exact_len` | `src/ports/kad/shims/std_specs.rs:256` | 1 | `ExactSizeIterator::len`: the number of items left, a function of the iterator. |
+| `fin` | `src/ports/kad/shims/std_specs.rs:86` | 1 |  |
+| `fin` | `src/ports/kad/shims/std_specs.rs:124` | 1 |  |
+| `has_room` | `src/ports/kad/kbucket/bucket.rs:238` | 1 | [port, K3] The bucket has room for another node. |
+| `index` | `src/ports/kad/kbucket/bucket.rs:374` | 1 | [port, K2] The index a position names. |
+| `is_disjoint` | `src/ports/kad/query.rs:1050` | 1 | [port, K7-2] The lookup runs disjoint paths. The path views read the iterator only (`QueryPeerIter`'s). |
+| `it_disjoint` | `src/ports/kad/query.rs:1011` | 1 | [port, K7-2] The disjoint paths' views (`Query`'s read them through the iterator). |
+| `n` | `src/ports/kad/query/peers/closest/disjoint.rs:66` | 1 |  |
+| `num_buckets` | `src/ports/kad/kbucket.rs:406` | 1 | [port, K3] The number of buckets, for contracts. |
+| `num_nodes` | `src/ports/kad/kbucket/bucket.rs:235` | 1 | [port, K2] The number of nodes, the capacity, and the status of a position, for contracts. |
+| `orig` | `src/ports/kad/shims/std_specs.rs:84` | 1 |  |
+| `orig` | `src/ports/kad/shims/std_specs.rs:122` | 1 |  |
+| `pos` | `src/ports/kad/query/peers/closest/disjoint.rs:67` | 1 |  |
+| `remaining` | `src/ports/kad/shims/std_specs.rs:83` | 1 |  |
+| `remaining` | `src/ports/kad/shims/std_specs.rs:121` | 1 |  |
 | `wf` | `src/ports/kad/jobs.rs:363` | 1 | [port, K2] The job's interval is bounded and positive. |
 
 ## instance (17 items, 55 lines)
@@ -420,7 +612,7 @@ the common library's visible definitions (shared by the four cases, read once).
 | `dstep` | `src/protocol/ghost_log_compose.rs:238` | 1 | Node `i` runs segment `k` of its log: the node's new state, the packets it put on the network, the history variables. |
 | `label_compatible` | `src/protocol/ghost_log_local.rs:29` | 1 | Which action labels the group's trigger can justify, and how the label's parameters must match the trigger's payload. |
 
-## spec (63 items, 766 lines)
+## spec (64 items, 767 lines)
 
 the protocol specification (hand-written).
 
@@ -485,6 +677,7 @@ the protocol specification (hand-written).
 | `timely` | `src/protocol/Kademlia/dist.rs:28` | 3 |  |
 | `wire_of` | `src/protocol/Kademlia/node.rs:114` | 3 |  |
 | `wire_out` | `src/protocol/Kademlia/node.rs:120` | 3 | [K3-6d, failure-log #22] The record a publication sends at `now`: the record itself while it is live; once its deadline has passed, a fresh origination (orig... |
+| `awaiting` | `src/protocol/Kademlia/lookup.rs:20` | 1 |  |
 | `awaiting_cand` | `src/protocol/Kademlia/lookup_defs.rs:121` | 1 | The candidate is waited for (`Waiting`, or `Unresponsive`: timed out, its reply still accepted). |
 | `bucket_of` | `src/protocol/Kademlia/types.rs:36` | 1 | The routing-table bucket of `p` at node `me`: the length of the prefix their keys share (spec, "Kademlia routing table": `k` peers per shared prefix length).... |
 | `dist` | `src/protocol/Kademlia/types.rs:40` | 1 | The XOR distance from key `target` to peer `p`'s key, as a number (spec, "Distance"). Left uninterpreted; the lookup theorems state what they need of it as p... |

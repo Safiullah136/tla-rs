@@ -11,7 +11,7 @@ Usage (from the repository root, with funcs.json from parse_vir.py on the commit
 The classification is by module and by a name table kept here; an item the table does not place is listed
 under "other" so that it is read, not lost. --check recomputes the summary and fails if a category grew.
 """
-import json, os, re, sys
+import glob, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze import load, closure  # noqa: E402
 
@@ -24,13 +24,16 @@ CASES = {
             + [p for p in by if p.startswith('lib::ports::raftrs_compose_bridge') and by[p]['mode'] == 'Proof'],
         names=[
             ('scope', r'gate|gated|modeled_msg_type|in_gate|cs_shape|^synchronous$|store_hs_core_ok'),  # store_hs_core_ok: a gate clause's body (B42)
+            ('obligations', r'persist|restart|certified|store_log_agrees|ready_matches|snap_records|start_floor|start_applied|start_commit|headroom|apply_pre|apply_ok|step_pre|prevote_refused|would_commit|read_ctx_fresh|snapshot_applied|has_ready|last_cert|singleton_persisted'),
             ('bindings', r'^wire_|comps?_recorded|reads_ok|read_witness|outs_ok|local_out|taken_read|read_outs|read_answer'),
             ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok|wf_sans_promotable|promotable_ok'),  # the wf split around `promotable` is structural
             ('coupling', r'^inv|coupl|frozen|append_state|conf_state_matches|snapshot_ok|conf_applied|c_bound|role_inv|durable|^certs?_ok|log_conf_free|prefix_ok|dummy_term_known|compacted_floor'),
-            ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$'),
+            ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$|same_as|^arrow_|is_perm|key_of'),
         ],
         modules={'alpha': 'views', 'rankidx': 'views', 'outputs': 'bindings', 'certs': 'coupling',
                  'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated', 'views_gen': 'views-generated'},
+        entries=[('lib::ports::raftrs::raw_node', 'src/ports/raftrs/raw_node.rs', [])],
+        host_traits=['lib::ports::raftrs::storage::Storage'],
     ),
     'kad': dict(
         title='libp2p-kad (node port)', port='lib::ports::kad',
@@ -40,12 +43,14 @@ CASES = {
             + [p for p in by if re.search(r'^lib::ports::kad::behaviour::impl&%\d+::(inv|poll_k3)$', p)],
         names=[
             ('bindings', r'sent_ok|send_at|send_need|entry_need|entry_ok|queue_ok|event_ok|event_pred|event_need|out_need|recorded|found_output|providers_output|put_output_matches|put_key|ranks_of|reports_event|response_output|says|request_body|reply_body_ok|rpc_ok|is_message|carries_message|stream_rpc|proto_ttl|delivers_reply'),
-            ('coupling', r'^inv$|live_ok|table_inv|touched_ok|query_inv|pq_ok|queries_view|puts_ok|waits_ok|boot_ok|announce_ok|jobs_ok|own_ok|node_view|^g[a-z]+$'),
-            ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|is_disjoint|it_disjoint|udom|uowner'),
+            ('coupling', r'^inv$|live_ok|table_inv|touched_ok|query_inv|pq_ok|queries_view|puts_ok|waits_ok|boot_ok|announce_ok|jobs_ok|own_ok|node_view|^g[a-z]+$|^maint$|bucket_maint|pending_applied|keeps_key|walked|^zin$|^zout$|placed|^holds$|^mid0$|^sched|^class$|^pset$|cow_rec|answered_seq|waiting_ok|waiting_set|merged|^agree$|result_is|emitted|members|outcomes_ok|is_contacted|^pool$|key_order|^requests$|disabled|kg16|unread_now'),
+            ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|is_disjoint|it_disjoint|udom|uowner|NUM_BUCKETS|num_buckets|num_nodes|^cap$|has_room|^index$|^n$|^pos$|^fin$|^orig$|^remaining$|exact_len|delay_fired'),
             ('views', r'view|rank|key_of|value_of|addr|deadline|ticks|time_of|anon|model_config|peer_bytes|bucket_of|cands|seeds_of'
-                      r'|^spec_|_of$|_at$|^at$|^it_|npaths|owner|path|^idx$|resp_cand|honest_key|asref_kb|dur_secs|looks_up|gnext_seq|own_snapshot'),
+                      r'|^spec_|_of$|_at$|^at$|^it_|npaths|owner|path|^idx$|resp_cand|honest_key|asref_kb|dur_secs|looks_up|gnext_seq|own_snapshot|log2|dist_bit|dist_val|kb_dist|into_kb|into_key|from_spec|borrow_bytes|app_key_bytes|instant_'),
         ],
-        modules={'view': 'views', 'views': 'views', 'views_gen': 'views-generated', 'reply': 'views', 'transport': 'bindings', 'outputs': 'bindings', 'couple': 'coupling'},
+        modules={'view': 'views', 'views': 'views', 'views_gen': 'views-generated', 'reply': 'views', 'transport': 'bindings', 'outputs': 'bindings', 'couple': 'coupling', 'scope': 'scope'},
+        entries=[('lib::ports::kad::behaviour', 'src/ports/kad/behaviour.rs', ['on_connection_handler_event_k3', 'on_swarm_event_k3', 'poll_k3', 'on_dial_failure'])],
+        host_traits=['lib::ports::kad::record::store::RecordStore'],
     ),
     'mako': dict(
         # Mako's core is a crate of its own (src/ports/mako/core); its VIR comes from verify.sh with
@@ -62,6 +67,9 @@ CASES = {
             ('views', r'view$|^rank$|match_of|n_view|my_rank|^spec_|at_phys|RAFT_SERVER_INVALID'),
         ],
         modules={'scope_gen': 'scope-generated', 'views_gen': 'views-generated'},
+        entries=[('lib::event', '', ['step', 'step_checked'])],
+        host_traits=['lib::node::InboundBatch'],
+        provenance=lambda: mako_provenance(),
     ),
     'timely': dict(
         title='Timely (progress core)', port='lib::ports::timely',
@@ -70,24 +78,29 @@ CASES = {
         starts=lambda by: ['lib::protocol::Timely::ghost_log_compose::theorem_compose_timely_t', 'lib::protocol::Timely::ghost_log_compose::theorem_frontier_output_t']
             + [p for p in by if re.search(r'^lib::ports::timely::progress::subgraph::impl&%\d+::(lemma_worker_cert_e|logs)$', p)],
         names=[
-            ('scope', r'^gate$|laws_hold|acyclic|tables_ok|tables_exact|exact$|view_exact|out_flags|guarded'),
+            ('scope', r'^gate$|laws_hold|acyclic|tables_ok|tables_exact|exact$|view_exact|out_flags|guarded|obeys_summary_spec'),
             ('bindings', r'told|outputs_ok|scope_out|out_pending|sent|sends_of|spec_sent|out_view|outs_since|pushed'),
             ('coupling', r'logs_core|^logs$|init_ready|refines|reachable|records|init_lview|consts'),
-            ('structural', r'^wf$|_wf$|wf_at|wf_ord|well_formed|bounded|shape|frame_parts|same_view|loc_ok|^structural$|distinct_|frame_ok|source_ok|target_ok|node0_rows_empty|obeys_order_spec|^bound$'),
+            ('structural', r'^wf$|_wf$|wf_at|wf_ord|well_formed|bounded|shape|frame_parts|same_view|loc_ok|^structural$|distinct_|frame_ok|source_ok|target_ok|node0_rows_empty|obeys_order_spec|^bound$|exposes|count_inv|nonzero_delta|key_in|keys_subset|^remaining$|will_return_none|^decrease$|^batch$'),
             ('views', r'view|pconfig_of|dataflow_of|zmset_of|batch_msg|reloc|loc_index|loc_of_index|num_locations|node_offset|ext_of|worklist|pending|frontier|image|ent_img|summaries|conn|tables_of|stash|builder'
-                      r'|^spec_|count_true|^dataflow$|^ext$|^inputs$|^outputs$|log_of|tracks'),
+                      r'|^spec_|count_true|^dataflow$|^ext$|^inputs$|^outputs$|log_of|tracks|n0_source|n0_target'),
         ],
         modules={'alpha': 'views', 'outview': 'bindings', 'outputs': 'bindings', 'acyclic': 'scope', 'glog': 'instance',
                  'views': 'views', 'views_gen': 'views-generated', 'scope': 'scope', 'scope_gen': 'scope-generated', 'couple': 'coupling', 'bindings': 'bindings'},
+        entries=[('lib::ports::timely::progress::subgraph', 'src/ports/timely/progress/subgraph.rs', [])],
+        entry_trait_impls=['lib::ports::timely::progress::operate::Operate', 'lib::ports::timely::shims::scheduling::Schedule'],
+        host_traits=['lib::ports::timely::progress::timestamp::Timestamp', 'lib::ports::timely::progress::timestamp::PathSummary',
+                     'lib::ports::timely::order::PartialOrder', 'lib::ports::timely::progress::timestamp::refines::Refines'],
     ),
 }
 
-ORDER = ['views', 'views-generated', 'scope', 'scope-generated', 'coupling', 'bindings', 'trusted', 'structural', 'other', 'instance', 'library', 'spec', 'spec-generated']
+ORDER = ['views', 'views-generated', 'scope', 'scope-generated', 'obligations', 'coupling', 'bindings', 'trusted', 'structural', 'other', 'instance', 'library', 'spec', 'spec-generated']
 EXPLAIN = {
     'views': 'how the code\'s values read as the spec\'s (the meaning of every comparison the theorem makes)',
     'views-generated': 'the message and state views generated from `surface/view_schema.json`: read as the tables `views.md`, not as code',
     'scope': 'which executions the theorem covers (the gate, the laws and flags it assumes)',
     'scope-generated': 'the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code',
+    'obligations': 'what the host must establish at the public entry points (the names in their `requires`) and the facts the proof keeps for them (certificates, persistence, restart): the host\'s side of the contract',
     'coupling': 'the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates',
     'bindings': 'what the code emits or consumes against what the log records (the framework\'s obligations 2 and 3)',
     'trusted': 'contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host)',
@@ -100,7 +113,35 @@ EXPLAIN = {
 }
 
 
+def mako_provenance():
+    """The spec Mako is proved against is the frozen export `glr` (spec/SPEC_VERSION.toml), not this checkout's
+    `src/protocol/`: the index says so, and prefixes those paths."""
+    try:
+        m = open('src/ports/mako/spec/SPEC_VERSION.toml').read()
+        base = re.search(r'^base_commit = "([0-9a-f]+)"', m, re.M).group(1)
+        n = len(glob.glob('src/ports/mako/spec/patches/*.patch'))
+        return (f"**Provenance.** The spec and the library this core is proved against are the frozen export `glr` = this "
+                f"repository at `{base}` with {n} patches (`src/ports/mako/spec/SPEC_VERSION.toml`, rebuilt by `verify.sh`), "
+                f"not the current checkout: rows marked `glr@{base[:8]}:` point into that export (`verify.sh`'s `target/spec-export/`), "
+                f"and their line numbers are the export's.")
+    except Exception as e:
+        return f'**Provenance.** (SPEC_VERSION.toml not readable: {e})'
+
+
+GLR_BASE = None
+GLR_RELATIVE = False   # set for the Mako case: its frozen spec export is compiled inside its own directory, so the
+                       # export's spans are relative (`src/protocol/...`) while the core's are absolute
+
+
 def rel(path):
+    if 'mako-spec/' in path or 'spec-export/' in path or (GLR_RELATIVE and not path.startswith('/')):
+        global GLR_BASE
+        if GLR_BASE is None:
+            try:
+                GLR_BASE = re.search(r'^base_commit = "([0-9a-f]+)"', open('src/ports/mako/spec/SPEC_VERSION.toml').read(), re.M).group(1)[:8]
+            except Exception:
+                GLR_BASE = 'frozen'
+        return f'glr@{GLR_BASE}:' + ('src/' + path.split('/src/', 1)[1] if '/src/' in path else path)
     return 'src/' + path.split('/src/', 1)[1] if '/src/' in path else path
 
 
@@ -156,9 +197,56 @@ def classify(case, by, p):
     return 'other'
 
 
+def entry_points(case, by):
+    """The public entry points of the port: the `pub fn`s of the named files (plus the names listed), matched to
+    the VIR by module and name. Their contracts are the host's obligations."""
+    out = []
+    for mod, path, extra in case.get('entries', []):
+        names = set(extra)
+        try:
+            names |= set(re.findall(r'^\s*pub fn ([A-Za-z_][A-Za-z0-9_]*)', open(path).read(), re.M))
+        except OSError:
+            pass
+        for p, f in by.items():
+            if f.get('module') == mod and f['mode'] == 'Exec' and p.split('::')[-1] in names and 'line_lo' in f:
+                out.append(p)
+    for trait in case.get('entry_trait_impls', []):   # the trait impls that are the API (Timely's `Operate`)
+        for p, f in by.items():
+            if 'TraitMethodImpl' in (f.get('kind') or '') and f':trait_path {trait} ' in (f.get('kind') or '') and 'line_lo' in f \
+                    and any(f.get('module') == mod for mod, _, _ in case.get('entries', [])):
+                out.append(p)
+    return sorted(set(out))
+
+
+def host_traits(case, by):
+    """The method declarations of traits the host implements (`Storage`, `RecordStore`, `InboundBatch`, the
+    timestamp traits): their contracts are assumed of every implementation outside the verified region."""
+    out = []
+    for trait in case.get('host_traits', []):
+        for p, f in by.items():
+            if 'TraitMethodDecl' in (f.get('kind') or '') and f':trait_path {trait} ' in (f.get('kind') or '') and 'line_lo' in f:
+                out.append(p)
+    return sorted(set(out))
+
+
+def requires_names(f):
+    return sorted({q.split('::')[-1] for q in f['sections'].get('require', []) if not q.startswith(('vstd::', 'core::', 'alloc::', 'std::', 'builtin::'))})
+
+
+def ensures_names(f):
+    return sorted({q.split('::')[-1] for q in f['sections'].get('ensure', []) if not q.startswith(('vstd::', 'core::', 'alloc::', 'std::', 'builtin::'))})
+
+
 def surface(case, by):
     starts = [p for p in case['starts'](by) if p in by]
-    cl = closure(by, set(starts), True, stop_opaque=True)
+    missing_roots = [p for p in case['starts'](by) if p not in by]
+    entries = entry_points(case, by)
+    traits = host_traits(case, by)
+    roots = set(starts) | set(entries) | set(traits)
+    # unfold every spec function except the common library's opaque predicates (`refines`, `certs_ok_of`, ...):
+    # the port's own opaque predicates (`query_inv`, `maint`, `pq_ok`) are what a reviewer must read
+    lib_opaque = lambda f: bool(f.get('opaque')) and (f.get('module') or '').split('::', 1)[-1].startswith('protocol::ghost_log_')
+    cl = closure(by, roots, True, stop_pred=lib_opaque)
     items = {}
     for p in cl:
         f = by[p]
@@ -167,20 +255,53 @@ def surface(case, by):
         items.setdefault(classify(case, by, p), []).append(p)
     trusted = [p for p, f in by.items() if (f.get('module') or '').startswith(case['port']) and f.get('external_body') and 'line_lo' in f]
     items['trusted'] = trusted
-    return starts, items
+    # the trusted items' contracts are part of the surface too: unfold what they name
+    cl2 = closure(by, set(trusted), True, stop_pred=lib_opaque) - cl
+    for p in cl2:
+        f = by[p]
+        if f['mode'] == 'Spec' and 'line_lo' in f:
+            cat = classify(case, by, p)
+            if p not in items.get(cat, []):
+                items.setdefault(cat, []).append(p)
+    return starts, items, missing_roots, entries, traits
 
 
-def render(case, by, starts, items):
+def render(case, by, starts, items, missing_roots=(), entries=(), traits=()):
     out = []
     out.append(f"# The audit surface of {case['title']}")
     out.append('')
+    if case.get('provenance'):
+        out.append(case['provenance']())
+        out.append('')
     out.append('What a human must read to trust the theorem: every definition its statement depends on (the visible closure of the')
     out.append('final theorem, the certificate and the bindings; spec functions unfolded, the library\'s opaque predicates stopped at),')
     out.append('plus the contracts the verifier takes on faith. Everything else is machine-checked. Generated by')
     out.append('`scripts/locality/audit_surface.py`; regenerate when the surface changes (`raftrs/roadmap.md` §3 A16).')
     out.append('')
-    out.append('Roots: ' + ', '.join('`' + short(p) + '`' for p in starts))
+    out.append('Roots: ' + ', '.join('`' + short(p) + '`' for p in starts) + (f"; **missing: {', '.join(missing_roots)}**" if missing_roots else ''))
     out.append('')
+    if entries:
+        out.append('## Entry points and their premises')
+        out.append('')
+        out.append("The port's public entry points, with the names their `requires` clauses use: what the host must establish before each call (the obligations the review of 2026-10-18 asked for), and what their `ensures` promise. The definitions named are indexed below.")
+        out.append('')
+        out.append('| Entry point | Where | Requires names | Ensures names |')
+        out.append('|---|---|---|---|')
+        for p in entries:
+            f = by[p]
+            out.append(f"| `{short(p)}` | `{rel(f['file'])}:{f['line_lo']}` | {', '.join('`' + n + '`' for n in requires_names(f)) or '(none)'} | {', '.join('`' + n + '`' for n in ensures_names(f)) or '(none)'} |")
+        out.append('')
+    if traits:
+        out.append('## Host contracts: traits implemented outside the verified region')
+        out.append('')
+        out.append("Method declarations whose contracts every implementation the host supplies is assumed to meet (the verified implementations in this tree meet them; any other is trusted to).")
+        out.append('')
+        out.append('| Method | Where | Requires names | Ensures names |')
+        out.append('|---|---|---|---|')
+        for p in traits:
+            f = by[p]
+            out.append(f"| `{'::'.join(p.split('::')[-2:])}` | `{rel(f['file'])}:{f['line_lo']}` | {', '.join('`' + n + '`' for n in requires_names(f)) or '(none)'} | {', '.join('`' + n + '`' for n in ensures_names(f)) or '(none)'} |")
+        out.append('')
     out.append('| Category | Items | Lines | What it is |')
     out.append('|---|---|---|---|')
     tot_own = 0
@@ -189,10 +310,10 @@ def render(case, by, starts, items):
         if not ps:
             continue
         n = len(ps); l = sum(ln(by[p]) for p in ps)
-        if cat in ('views', 'scope', 'coupling', 'bindings', 'trusted', 'other'):
+        if cat in ('views', 'scope', 'obligations', 'coupling', 'bindings', 'trusted', 'other'):
             tot_own += l
         out.append(f'| {cat} | {n} | {l} | {EXPLAIN[cat]} |')
-    out.append(f'| **the case\'s own (views + scope + coupling + bindings + trusted + other)** | | **{tot_own}** | |')
+    out.append(f'| **the case\'s own (views + scope + obligations + coupling + bindings + trusted + other)** | | **{tot_own}** | |')
     out.append('')
     for cat in ORDER:
         ps = items.get(cat, [])
@@ -216,24 +337,50 @@ def summary(items, by):
     return {cat: sum(ln(by[p]) for p in items.get(cat, [])) for cat in ORDER}
 
 
+def doc_items(text):
+    """The (category, name, file) rows of a checked-in index."""
+    out = {}
+    cat = None
+    for l in text.split('\n'):
+        m = re.match(r'^## ([a-z-]+) \(\d+ items', l)
+        if m:
+            cat = m.group(1); out.setdefault(cat, set()); continue
+        if cat and l.startswith('| `'):
+            cs = l.split('|')
+            out[cat].add((cs[1].strip('` '), cs[2].strip('` ').rsplit(':', 1)[0]))   # drop the `:line` only (`glr@...:src/...` keeps its colon)
+    return out
+
+
 def main():
     funcs, which = sys.argv[1], sys.argv[2]
     case = CASES[which]
+    global GLR_RELATIVE
+    GLR_RELATIVE = which == 'mako'
     by = load(funcs)
-    starts, items = surface(case, by)
+    starts, items, missing_roots, entries, traits = surface(case, by)
     if len(sys.argv) > 4 and sys.argv[3] == '--check':
-        old = open(sys.argv[4]).read()
-        grew = []
-        for cat, l in summary(items, by).items():
-            m = re.search(r'^\| ' + re.escape(cat) + r' \| \d+ \| (\d+) \|', old, re.M)
-            if m and l > int(m.group(1)):
-                grew.append(f'{cat}: {m.group(1)} -> {l}')
-        if grew:
-            print('audit surface grew without the index being regenerated: ' + '; '.join(grew), file=sys.stderr)
+        bad = []
+        if missing_roots:
+            bad.append('roots missing from the VIR: ' + ', '.join(missing_roots))
+        if not starts:
+            bad.append('no root found at all')
+        old = doc_items(open(sys.argv[4]).read())
+        new = {cat: {(short(p), rel(by[p]['file'])) for p in ps} for cat, ps in items.items() if ps}
+        for cat in sorted(set(old) | set(new)):
+            a, b = old.get(cat, set()), new.get(cat, set())
+            if cat not in old:
+                bad.append(f'new category {cat} ({len(b)} items) not in the index')
+            elif a != b:
+                added = sorted(n for n, _ in b - a); gone = sorted(n for n, _ in a - b)
+                bad.append(f'{cat}: ' + (f'+{len(added)} {added[:8]}' if added else '') + (f' -{len(gone)} {gone[:8]}' if gone else ''))
+        lines_old = {cat: int(m) for cat, m in re.findall(r'^\| ([a-z-]+) \| \d+ \| (\d+) \|', open(sys.argv[4]).read(), re.M)}
+        deltas = [f'{cat} {lines_old.get(cat, 0)} -> {l}' for cat, l in summary(items, by).items() if l != lines_old.get(cat, 0)]
+        if bad:
+            print('audit surface differs from the index (regenerate it and name the change in the commit):\n  ' + '\n  '.join(bad) + ('\n  lines: ' + '; '.join(deltas) if deltas else ''), file=sys.stderr)
             sys.exit(1)
-        print('audit surface within the index')
+        print(f'audit surface matches the index ({sum(len(v) for v in new.values())} items, {len(starts)} roots, {len(entries)} entry points, {len(traits)} host-trait methods)')
         return
-    print(render(case, by, starts, items))
+    print(render(case, by, starts, items, missing_roots, entries, traits))
 
 
 if __name__ == '__main__':
