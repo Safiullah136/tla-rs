@@ -1,8 +1,10 @@
 # Ghost-log 证明框架：从效果记录到合法动作段
 
-设计日期：2026-10-13。本版从我们的两大证明义务出发，定义具体 contract 及组合定理。它是后续 proof 重构的目标设计，公式和接口为数学／Verus 风格伪代码。§8 的小实验已验证核心组合定理及三个 pattern 的简化实例；设计与代码的对应和差异集中列在该节，生产 case study 的 proof 尚未迁移。
+设计日期：2026-10-13。本版从我们的两大证明义务出发，定义具体 contract 及组合定理。它是后续 proof 重构的目标设计，公式和接口为数学／Verus 风格伪代码。§8 的小实验已验证核心组合定理及三个 pattern 的简化实例；设计与代码的对应和差异集中列在该节，生产 case study 的 proof 尚未迁移。§9 扩展共享内存并发，并给出已验证的多线程实例。
 
 **整条日志始终与实际代码保持耦合；每个区间关闭时，证明其中的效果构成合法动作段。公共定理将已闭合部分组合为 spec 执行。**
+
+协议状态、执行进度和阶段均从日志派生，避免额外维护可独立更新的 ghost 状态。局部历史快照用于证明已有事实，权限凭据用于约束谁可以追加记录；二者都不能成为另一份业务状态来源。
 
 框架用 contract 约定各部分需要保证什么：`Couple` 用谓词表达实现与日志的耦合要求，由相关函数作为不变式保持；`Exchange/Segment/Close` 用前提与结论约定交换、动作段及关闭证明。我们借鉴 Lion 的是“精确定义证明义务及其组合”的做法；对象和契约从 ghost-log 自己的证明过程推导。
 
@@ -427,7 +429,7 @@ Inv(c,H) ≜
     ∧ Valid(s0,H) ∧ I(H)
 ```
 
-每个相关实现函数都在入口要求 `Inv`，在出口保证更新后的 `Inv`。除自身的参数与功能条件外，统一要求：
+每个相关实现函数都在入口要求 `Inv`，在出口保证更新后的 `Inv`。共享状态的并发入口将这项要求放到锁的取得与归还处，并额外保证日志只增，见 §9。除自身的参数与功能条件外，统一要求：
 
 ```text
 requires:
@@ -552,7 +554,7 @@ Close(H,p,[g1,g2,g3],s)
 
 如果查询回复在区间关闭前已经被客户端接收，基础闭合定理尚未解释这一新增观察，需要 §7 的补全或观察边界契约。已验证的小实验只允许在闭合边界交付消息。
 
-推广到任意长度 batch 时，需要构造相应的交换计划和段序列，再调用同一个 `Close`。请求和交付记录也要由各自的段规则处理。
+沿用这里的交换路线推广到任意长度 batch 时，需要构造相应的交换计划和段序列，再调用同一个 `Close`。§9 采用另一条已验证的路线：归纳构造动作路径，再交给同一个关闭 contract。请求和交付记录也要由各自的段规则处理。
 
 ### 6.3 Snapshot：关闭一个表示保持的停顿段
 
@@ -698,9 +700,9 @@ Crash 可以留下开放尾部。整条日志仍要准确记录 RAM、存储和�
 | shared-pattern framework：`experiments/ghost-log/shared-pattern-framework/framework.rs` | 交换、分段组合及可选补全检查 | 复用组合构造，补全与闭合接口分开 |
 | [contract-example](../../../experiments/ghost-log/contract-example/README.md) | 类型化 Exchange/Segment、统一 Close、LogInv 组合定理，以及实际代码的 Couple/Inv 保持；自带一份框架实现 | 本设计的可行性实验，交换读法；`ghost_log_toy` 是它在共享核心上的版本 |
 
-表中 group-commit 与 shared-pattern 两项是此前尚未提交的本地实验。新增的 `contract-example` 使用 `--no-cheating` 通过 Verus：`76 verified, 0 errors`，并已编译运行；三个正确调用对照通过，六个错误实现或错误证明调用均被拒绝，其中包括绕过关闭认证直接追加 `Close`。
+表中 group-commit 与 shared-pattern 两项是此前尚未提交的本地实验。`contract-example` 的原顺序版本使用 `--no-cheating` 通过 Verus：`76 verified, 0 errors`，并已编译运行；三个正确调用对照通过，六个错误实现或错误证明调用均被拒绝，其中包括绕过关闭认证直接追加 `Close`。
 
-该实验的 batch 固定为两个值，对满足函数前提的任意已闭合历史前缀、值和查询参数成立；前提包括 Ready 模式、容量足够及对应 Ack 尚未发送。snapshot 与 recovery 发生在 batch 闭合后，客户端交付也限定在闭合边界。
+原顺序实例的 batch 固定为两个值，对满足函数前提的任意已闭合历史前缀、值和查询参数成立；前提包括 Ready 模式、容量足够及对应 Ack 尚未发送。snapshot 与 recovery 发生在 batch 闭合后，客户端交付也限定在闭合边界。任意大小 batch 的并发扩展见 §9。
 
 数学接口在代码中的表示如下：
 
@@ -718,14 +720,14 @@ Crash 可以留下开放尾部。整条日志仍要准确记录 RAM、存储和�
 | §6 的设计示例 | 已验证实例 |
 |---|---|
 | 请求身份 `q`、请求视图及请求观察 | 输入直接作为调用参数；状态只有 `entries/sent/received`，观察只包含客户端接收，`I(H)=true` |
-| 先写入多条记录，再发送确认 | 固定两次 `persist`，不包含单次原子 batch flush 的效果分解或任意长度 batch 的关闭构造 |
+| 先写入多条记录，再发送确认 | 原顺序实例固定两次 `persist`；§9 的 `persist(batch)` 已验证一次调用处理任意大小 batch 的效果分解与关闭 |
 | `Compact(j)` 压缩部分 tail | 压缩全部 tail，即 `j=len(tail)`；代码事件 `Compact` 无参数 |
 | 对象、版本 `v`、内容与历史安装位置绑定 | 单个同步持久镜像，直接保持 `disk.rep(D(H))`；没有版本选择或历史安装位置契约 |
 | Loading 及恢复 | `load` 完整复制后才进入 Loading，随后可以再次 crash；未覆盖读取循环内部崩溃 |
 
 这些差异限定了实验的证据范围。`LogInv` 的量词定义、普通事件追加保持、整个开放尾部的关闭及闭合区间组合已经按一般参数验证；请求来源、存储失败、开放动作中途 crash 和生产系统适配仍是后续工作。
 
-小实验已经打通效果记录、Inv 保持、关闭组合以及闭合后的 snapshot/recovery。后续先将 batch 的关闭构造推广到任意长度，再补入实际请求和存储接口，连接目标系统的发布与故障边界；需要更强范围时加入开放前缀扩展。
+小实验已经打通效果记录、Inv 保持、关闭组合以及闭合后的 snapshot/recovery。§9 已验证任意大小的可执行 batch 及其关闭路径。后续补入实际请求和存储接口，连接目标系统的发布与故障边界；需要更强范围时加入开放前缀扩展。
 
 验收检查两件事：每次关闭及约定边界都有具体证明；新增 pattern 后，表示／来源／局部前提变化，而已有动作与组合定理可以复用。基础框架不以补全任意开放前缀作为验收要求。
 
@@ -750,3 +752,93 @@ Crash 可以留下开放尾部。整条日志仍要准确记录 RAM、存储和�
 2. *事后补记（deferred catch-up）。* 效果先在日志外发生、稍后补记为段。kad 的做法是一条不变式 `live_ok`：活路由表与日志里的表之间的差恰好是若干合法的维护步，下一个碰表的入口用 `catch_up` 把这些步补成段。**2026-10-17 起这是库里证过的一般规则**（`ghost_log_defer::lemma_defer`）：补记段与中间每一段两两可交换（`commute`，即 §4.2 的 `Exchange` 前提）⇒ 真实顺序与记录顺序是同一份证书、同一个终态；kad 的实例（`Kademlia/defer.rs`）证明了维护步只读写 `table`/`manual`、而除四个读表的步与九个 routing 步之外的每个步都不碰它们（`lemma_table_frame`、`lemma_free_frame`），因而两两可交换（`lemma_maint_commutes`）。port 侧仍留一条纪律而非定理：碰表的入口先 `catch_up`——这保证维护被推迟经过的段都是 table-free 的，是定理的边条件。
 
 这两条和 §6 的三个 pattern 一样，都不改 `Close` 与 `LogInv` 的定义；它们限定的是实现如何把效果排成段。
+
+## 9. 共享内存并发：最小的锁交接扩展
+
+**普通函数保持原 Inv；锁在交接时提供并恢复它。跨临界区使用的旧事实，通过日志前缀和允许的干扰恢复。**
+
+### 9.1 保留原版函数 contract
+
+并发实例直接使用 [implementation.rs](../../../experiments/ghost-log/contract-example/implementation.rs) 的 Server。原版 Inv、persist/reply/ack/deliver、snapshot/recovery 和公共 Close/组合证明均未修改。[batch.rs](../../../experiments/ghost-log/contract-example/batch.rs) 为同一个 Server 增加任意大小的 persist_batch，仍采用：
+
+```text
+requires Inv(c,H) ∧ 操作前提
+ensures  Inv(c',H') ∧ H' = H + 本次操作的事件
+```
+
+整批 persist 在一次持锁调用内完成，随后每条 Ack 分别加锁。查询可插入各次临界区之间，不能观察部分 batch。
+
+### 9.2 一个 LockInv 和固定的释放 contract
+
+[concurrent_lock.rs](../../../experiments/ghost-log/contract-example/concurrent_lock.rs) 将 Server 放入 Arc<RwLock<…>>。设 H 为当前完整 log，L 为写线程上次交还的完整历史：
+
+```text
+QueryInterference(L,H) = L ⪯ H
+                         ∧ H 在 L 之后只增加 SendReply/Close
+
+LockInv(c,H,L) = Server::Inv(c,H) ∧ Ready(c)
+               ∧ QueryInterference(L,H)
+               ∧ 配对历史凭据属于当前共享对象
+```
+
+Ready 保留原版正常服务操作的调用前提；并发例子没有 crash/recovery。任何 Close 仍须先由原框架认证。LockInv 不增加 Ack 顺序约束，也不规定何时必须关闭日志。
+
+```text
+acquire：取得当前 c、H 和 LockInv
+execute：调用普通实现函数，追加实际效果
+release：恢复 LockInv，并证明 acquired_H ⪯ H'
+```
+
+所有线程使用同一个 release contract。Guard 将真正取得锁时的 acquired_H 与底层锁句柄封装在私有字段中，防止替换采集历史来绕过前缀要求。
+
+### 9.3 无需单独的 ThreadInv
+
+跨锁凭据直接使用 vstd 的 GhostVarAuth<Seq<Event>> / GhostVar<Seq<Event>>，配对值均为 L。锁内保存前者，写线程的 Session 持有后者。只有同时持有两边才能更新配对值；没有自定义资源代数或第二份业务进度。
+
+查询只增加查询记录，保留配对值 L，并通过 QueryInterference 的传递性恢复 LockInv。写线程加锁后先由标准 agree 恢复配对值相等，得到 QueryInterference(L,H)；释放前将配对值一起推进为当前 H'。
+
+没有单独的 ThreadInv(L)。query_interference 从 QueryInterference(L,H) 推导数据序列、Ack 集合与接收序列不变；这是事件回放的性质，无需另外提供 Valid(L)。事件合法性、具体状态与历史的一致性仍由锁内 Inv 保证。Session 的自动类型不变式仅检查配对凭据与共享对象身份相符，不包含协议、进度或关闭条件。
+
+[concurrent.rs](../../../experiments/ghost-log/contract-example/concurrent.rs) 的单临界区业务接口使用同一个模板：
+
+```text
+requires 操作前提
+ensures  服务标识不变
+         operation(L,L',delta,queries)
+         返回值约束（如果有）
+
+operation(L,L',delta,queries)
+    = ∃H. QueryInterference(L,H) ∧ L' = H + delta
+```
+
+persist 的前提是容量足够，delta 为 PersistEvents(batch)；ack 的前提与原版相同，为确认一个已持久化且尚未确认的条目，delta 为 [SendAck(index)]。Inv 在 acquire/release 接口中集中提供和恢复，不要求调用者维护快照的 Valid/LogInv 或额外进度谓词。
+
+entries、Ack 集合、received 的变化通过 persist_effect/ack_effect 从日志关系推导，供调用者按需使用。它们是独立证明的推论，不再作为 exec 后置条件逐项重复，也没有增加 ghost 状态。
+
+多个临界区的函数使用 operation 的顺序组合 operations(L,L',steps,queries)：每一步前可出现允许的干扰，每步自己的事件保持连续。Session::append 的 steps 为整批 Persist 及每条单独的 Ack；operations_one 和 operations_push 证明组合，append_effect 从组合后的历史推导数据和确认结果。因此无需假设所有 Ack 连续发生，也不把函数整体当作一个临界区。
+
+query 不持有写线程的历史凭据，其效果由锁内原版 reply 的 contract 证明，并遵守统一 release 义务。finish 是最终观察边界，继续直接保证完整输出与 spec 执行的对应关系。
+
+### 9.4 Ack 和 Close 的策略可以独立选择
+
+Session::append 在局部循环中按序发送 Ack；该流程的循环不变式不进入 LockInv。公开 ack 接口允许任意合法顺序，out_of_order_ack_witness 验证 Ack(2)、Query、Ack(1) 的完整执行。
+
+普通操作都允许留下开放尾部，即使全部 Ack 已发出。全部线程 join 后，finish 才将当前开放尾部交给 close_complete，随后复用原版 deliver/certificate 交付真实发送队列并构造 spec 执行。Close 之前不交付消息，符合原例的观察纪律。
+
+normalize(s,U) 仍对任意长度的合法效果序列构造动作路径。Persist 对应 Append，SendReply 对应 Query，Receive 对应 Deliver；SendAck 不另增动作。若起点已有条目均已确认，实际回放为 x，见证终态为 t，则：
+
+```text
+t.entries  = x.entries
+t.received = x.received
+t.sent     = x.sent ∪ { Ack(i) | 1 ≤ i ≤ len(x.entries) }
+```
+
+实际 Ack 补齐时两边状态相等，close_complete 将路径交给原有 close_with_path。这个证明不依赖 Ack 的发送顺序，不枚举查询位置，也不要求每次解锁就关闭日志。
+
+### 9.5 完整结论与验证
+
+统一 release contract 保证有限交接序列中，各状态保持 Valid/LogInv，日志只增。[concurrent_framework.rs](../../../experiments/ghost-log/contract-example/concurrent_framework.rs) 证明前缀、允许干扰及调度的公共组合定理。
+
+run 实际启动一个写线程和两个查询线程。完成的 Session 通过 join 返回，主线程在全部 join 后交付实际消息队列。后置条件继续绑定完整输入数据、实际镜像、完整接收序列、合法 spec 执行及全部输入条目的 Ack；没有增加额外的正常执行失败分支。batch_sequence 另证同一 Server 连续处理任意多个不同大小的 batch。
+
+当前证明使用原有内存存储/网络模型与闭合后交付纪律。多写者、跨锁对象、锁外 I/O、原子内存序及活性不在本例范围内。复现命令与实际结果见实验 [README](../../../experiments/ghost-log/contract-example/README.md)。
