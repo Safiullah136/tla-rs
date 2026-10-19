@@ -67,7 +67,8 @@ impl Image {
 
 impl Server {
     /// No query or Ack observes a partially written batch: the caller holds the
-    /// same write guard across the whole operation. Storage remains the original
+    /// mutable borrow across the whole operation (inside one write guard when
+    /// shared). Storage remains the original
     /// successful, synchronous in-memory model.
     #[verifier::rlimit(20)]
     pub fn persist_batch(&mut self, batch: &Vec<u64>)

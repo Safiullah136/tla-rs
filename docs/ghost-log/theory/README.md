@@ -12,6 +12,9 @@
 合法 spec 执行为主线，定义耦合、交换、动作／停顿段及关闭契约，用 batching、snapshot 和
 recovery 说明组合，并将开放前缀补全列为可选扩展。这是后续 proof 重构的目标设计。
 
+[框架中文概述](framework-overview-zh.md) 用访问窗口统一说明顺序与并发程序的证明，
+介绍日志耦合、关闭认证、跨窗口事实和对外观察之间的关系。
+
 [中文 storyline](storyline-zh.md) 围绕 batching、snapshot 和 recovery 说明方法的动机、
 证明思路和复用价值；[配套说明](storyline-zh-notes.md) 记录证据与范围，
 [英文工作稿](storyline.md) 保留更详细的论证。

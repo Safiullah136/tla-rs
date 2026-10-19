@@ -90,116 +90,183 @@ impl SegmentLabel<Service> for StageLabel {
     }
 }
 
-pub open spec fn batch_events(s: State, v: u64, w: u64, limit: usize) -> Seq<Event> {
-    seq![Event::Persist(v), Event::Persist(w),
-        Event::SendReply { limit, ok: limit >= s.entries.len() + 2 },
-        Event::SendAck((s.entries.len() + 1) as usize),
-        Event::SendAck((s.entries.len() + 2) as usize)]
+pub open spec fn acks(n: nat) -> ISet<Msg> {
+    ISet::new(
+        |msg: Msg|
+            match msg {
+                Msg::Ack(i) => 0 < i <= n,
+                _ => false,
+            },
+    )
 }
 
-/// Three typed exchanges normalize a batch at any existing protocol state.
-#[verifier::rlimit(20)]
-pub proof fn batch_plan(s: State, v: u64, w: u64, limit: usize)
-    requires f::valid::<Service>(s,batch_events(s,v,w,limit)),
-    ensures f::plan_valid::<Service>(s,batch_events(s,v,w,limit),seq![2int,1int,3int]),
-{
-    let h = batch_events(s,v,w,limit);
-    let i = (s.entries.len() + 1) as usize;
-    let j = (s.entries.len() + 2) as usize;
-    let q = SendReplyEvent { limit, ok: limit >= s.entries.len() + 2 };
-    reveal_with_fuel(f::replay,6);
-    reveal_with_fuel(f::valid,6);
-    f::typed_swap::<Service,SendReplyEvent,SendAckEvent>(s,h,2,q,SendAckEvent(i));
-    f::extend_plan::<Service>(s,h,Seq::empty(),2);
-    let p1 = seq![2int];
-    let h1 = f::swap(h,2);
-    assert(f::reorder(h,p1) == h1);
-    f::typed_swap::<Service,PersistEvent,SendAckEvent>(s,h1,1,PersistEvent(w),SendAckEvent(i));
-    f::extend_plan::<Service>(s,h,p1,1);
-    let p2 = seq![2int,1int];
-    assert(p1.push(1) =~= p2);
-    let h2 = f::swap(h1,1);
-    assert(f::reorder(h,p2) == h2);
-    f::typed_swap::<Service,SendReplyEvent,SendAckEvent>(s,h2,3,q,SendAckEvent(j));
-    f::extend_plan::<Service>(s,h,p2,3);
-    assert(p2.push(3) =~= seq![2int,1int,3int]);
+pub open spec fn bounded(s: State) -> bool {
+    forall|i: usize| #[trigger] s.sent.contains(Msg::Ack(i)) ==> 0 < i <= s.entries.len()
 }
 
-/// Certify the batch's reordered segments independently of its older history.
-#[verifier::rlimit(20)]
-pub proof fn batch_segments(s: State, v: u64, w: u64, limit: usize)
-    -> (groups: Seq<f::CertifiedSegment<Service>>)
-    requires f::valid::<Service>(s,batch_events(s,v,w,limit)),
-    ensures
-        f::plan_valid::<Service>(s,batch_events(s,v,w,limit),seq![2int,1int,3int]),
-        f::flatten::<Service>(groups)
-            == f::reorder(batch_events(s,v,w,limit),seq![2int,1int,3int]),
-        f::groups_ok::<Service>(s,groups),
-{
-    let r = batch_events(s,v,w,limit);
-    assert(s.entries.len() + 2 <= usize::MAX) by {
-        reveal_with_fuel(f::valid,6);
-        reveal_with_fuel(f::replay,6);
-    }
-    batch_plan(s,v,w,limit);
-    let plan = seq![2int,1int,3int];
-    f::reorder_correct::<Service>(s,r,plan);
-    let k = f::reorder(r,plan);
-    let i = (s.entries.len() + 1) as usize;
-    let j = (s.entries.len() + 2) as usize;
-    let e1 = seq![Event::Persist(v),Event::SendAck(i)];
-    let e2 = seq![Event::Persist(w),Event::SendAck(j)];
-    let e3 = seq![Event::SendReply { limit, ok: limit >= s.entries.len() + 2 }];
-    reveal_with_fuel(f::reorder,4);
-    assert(k =~= e1 + e2 + e3);
-    f::valid_prefix::<Service>(s,k,2);
-    f::valid_prefix::<Service>(s,k,4);
-    assert(k.take(2) =~= e1);
-    assert(k.take(4) =~= e1 + e2);
-    assert(Seq::<Event>::empty() + e1 =~= e1);
-    let g1 = f::segment::<Service,AppendLabel>(s,Seq::empty(),e1,AppendLabel { value:v,index:i });
-    reveal_with_fuel(f::replay,3);
-    let g2 = f::segment::<Service,AppendLabel>(s,e1,e2,AppendLabel { value:w,index:j });
-    f::concat::<Service>(s,e1,e2);
-    let g3 = f::segment::<Service,QueryLabel>(s,e1+e2,e3,QueryLabel { limit });
-    let groups = seq![g1,g2,g3];
-    reveal_with_fuel(f::flatten,4);
-    reveal_with_fuel(f::groups_ok,4);
-    assert(f::flatten::<Service>(groups) =~= k);
-    groups
+pub open spec fn complete(s: State) -> bool {
+    acks(s.entries.len()).subset_of(s.sent)
 }
 
-/// An implementation supplies its actual batch; Close itself stays generic.
-#[verifier::rlimit(20)]
-pub proof fn close_batch_two(
-    h: Seq<Event>, v: u64, w: u64, limit: usize,
-)
+/// A client loop has acknowledged every entry; no shared ordering invariant.
+pub proof fn complete_from_acks(s: State)
     requires
-        f::log_inv::<Service>(m::init(),h),
-        f::valid::<Service>(m::init(),h),
-        h.skip(f::last_boundary::<Service>(h)) == batch_events(
-            f::replay::<Service>(m::init(),h.take(f::last_boundary::<Service>(h))),v,w,limit),
+        forall|i: usize| #[trigger] s.sent.contains(Msg::Ack(i)) == (0 < i <= s.entries.len()),
     ensures
-        f::log_inv::<Service>(m::init(),h.push(Event::Close)),
-        f::valid::<Service>(m::init(),h.push(Event::Close)),
-        f::replay::<Service>(m::init(),h.push(Event::Close)) == f::replay::<Service>(m::init(),h),
+        bounded(s),
+        complete(s),
+{
+    assert forall|msg: Msg| #[trigger] acks(s.entries.len()).contains(msg) implies s.sent.contains(
+        msg,
+    ) by {
+        match msg {
+            Msg::Ack(i) => {
+                assert(s.sent.contains(Msg::Ack(i)));
+            },
+            _ => {},
+        }
+    }
+}
+
+pub open spec fn actions(h: Seq<Event>) -> Seq<Action>
+    decreases h.len(),
+{
+    if h.len() == 0 {
+        Seq::empty()
+    } else {
+        let p = actions(h.drop_last());
+        match h.last() {
+            Event::Persist(v) => p.push(Action::Append(v)),
+            Event::SendReply { limit, .. } => p.push(Action::Query(limit)),
+            Event::Receive(msg) => p.push(Action::Deliver(msg)),
+            _ => p,
+        }
+    }
+}
+
+pub open spec fn witness(s: State, h: Seq<Event>) -> State {
+    f::spec_run::<Service>(s, actions(h))
+}
+
+/// Missing physical Acks occur only in the abstract witness. Actual deliveries
+/// must still have a real send, as required by valid().
+#[verifier::rlimit(20)]
+pub proof fn normalize(s: State, h: Seq<Event>)
+    requires
+        bounded(s),
+        complete(s),
+        f::valid::<Service>(s, h),
+    ensures
+        bounded(f::replay::<Service>(s, h)),
+        f::spec_valid::<Service>(s, actions(h)),
+        witness(s, h).entries == f::replay::<Service>(s, h).entries,
+        witness(s, h).received == f::replay::<Service>(s, h).received,
+        witness(s, h).sent == f::replay::<Service>(s, h).sent.union(
+            acks(f::replay::<Service>(s, h).entries.len()),
+        ),
+        complete(f::replay::<Service>(s, h)) ==> witness(s, h) == f::replay::<Service>(s, h),
+    decreases h.len(),
+{
+    if h.len() == 0 {
+        assert(s.sent.union(acks(s.entries.len())) =~= s.sent);
+    } else {
+        let p = h.drop_last();
+        normalize(s, p);
+        let x = f::replay::<Service>(s, p);
+        let y = witness(s, p);
+        let e = h.last();
+        match e {
+            Event::Persist(v) => {
+                assert(actions(h).drop_last() =~= actions(p));
+                assert(actions(h).last() == Action::Append(v));
+                assert(!y.sent.contains(Msg::Ack((x.entries.len() + 1) as usize)));
+                assert(acks(x.entries.len() + 1) =~= acks(x.entries.len()).insert(
+                    Msg::Ack((x.entries.len() + 1) as usize),
+                ));
+                assert(witness(s, h).sent =~= f::replay::<Service>(s, h).sent.union(
+                    acks(f::replay::<Service>(s, h).entries.len()),
+                ));
+            },
+            Event::SendReply { limit, ok } => {
+                assert(actions(h).drop_last() =~= actions(p));
+                assert(actions(h).last() == Action::Query(limit));
+                assert(witness(s, h).sent =~= f::replay::<Service>(s, h).sent.union(
+                    acks(f::replay::<Service>(s, h).entries.len()),
+                ));
+            },
+            Event::SendAck(i) => {
+                assert(acks(x.entries.len()).contains(Msg::Ack(i)));
+                assert(witness(s, h).sent =~= f::replay::<Service>(s, h).sent.union(
+                    acks(f::replay::<Service>(s, h).entries.len()),
+                ));
+            },
+            Event::Receive(msg) => {
+                assert(actions(h).drop_last() =~= actions(p));
+                assert(actions(h).last() == Action::Deliver(msg));
+                assert(y.sent.contains(msg));
+            },
+            _ => {},
+        }
+        assert(bounded(f::replay::<Service>(s, h)));
+    }
+    if complete(f::replay::<Service>(s, h)) {
+        assert(witness(s, h).sent =~= f::replay::<Service>(s, h).sent);
+    }
+}
+
+pub proof fn actions_preserve_complete(s: State, path: Seq<Action>)
+    requires
+        bounded(s),
+        complete(s),
+        f::spec_valid::<Service>(s, path),
+    ensures
+        bounded(f::spec_run::<Service>(s, path)),
+        complete(f::spec_run::<Service>(s, path)),
+    decreases path.len(),
+{
+    if path.len() > 0 {
+        actions_preserve_complete(s, path.drop_last());
+        let x = f::spec_run::<Service>(s, path.drop_last());
+        match path.last() {
+            Action::Append(_) => {
+                assert(acks(x.entries.len() + 1) =~= acks(x.entries.len()).insert(
+                    Msg::Ack((x.entries.len() + 1) as usize),
+                ));
+            },
+            _ => {},
+        }
+    }
+}
+
+/// Close any fully acknowledged open interval, regardless of batch size,
+/// query count, or whether its effects came from one thread or several.
+#[verifier::rlimit(20)]
+pub proof fn close_complete(h: Seq<Event>)
+    requires
+        f::log_inv::<Service>(m::init(), h),
+        f::valid::<Service>(m::init(), h),
+        f::last_boundary::<Service>(h) < h.len(),
+        complete(f::replay::<Service>(m::init(), h)),
+    ensures
+        f::log_inv::<Service>(m::init(), h.push(Event::Close)),
+        f::valid::<Service>(m::init(), h.push(Event::Close)),
+        f::replay::<Service>(m::init(), h.push(Event::Close)) == f::replay::<Service>(m::init(), h),
         f::last_boundary::<Service>(h.push(Event::Close)) == h.len() + 1,
-        f::boundaries::<Service>(h.push(Event::Close))
-            == f::boundaries::<Service>(h).push((h.len() + 1) as int),
 {
     hide(f::log_inv);
-    hide(f::boundaries);
     hide(f::valid);
     hide(f::replay);
-    f::boundary_range::<Service>(m::init(),h);
+    let prefix_path = f::closed_prefix_refines::<Service>(m::init(), h);
     let b = f::last_boundary::<Service>(h);
     let prefix = h.take(b);
-    let s = f::replay::<Service>(m::init(),prefix);
-    let r = h.skip(b);
-    assert(prefix + r =~= h);
-    f::concat::<Service>(m::init(),prefix,r);
-    let groups = batch_segments(s,v,w,limit);
-    f::close::<Service>(m::init(),h,seq![2int,1int,3int],groups);
+    let tail = h.skip(b);
+    let s = f::replay::<Service>(m::init(), prefix);
+    actions_preserve_complete(m::init(), prefix_path);
+    f::boundary_range::<Service>(m::init(), h);
+    assert(prefix + tail =~= h);
+    f::concat::<Service>(m::init(), prefix, tail);
+    normalize(s, tail);
+    f::close_with_path::<Service>(m::init(), h, actions(tail));
 }
 
 /// Any one-event label uses the same closing wrapper, including Deliver and Tau.

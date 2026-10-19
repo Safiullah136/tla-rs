@@ -24,6 +24,36 @@ SEMANTIC_FAILURE = re.compile(
 
 MUTATIONS = [
     (
+        "row commit records a value different from the physical tuple",
+        "table.rs",
+        "new: *resource.cell.value(),",
+        "new: 0,",
+    ),
+    (
+        "tuple guard cannot authorize a different key",
+        "table.rs",
+        "self.write(key, Tracked(&mut guard), value);",
+        "self.write(0, Tracked(&mut guard), value);",
+    ),
+    (
+        "holding a row lock does not freeze the global history",
+        "table.rs",
+        "let ghost before = ledger.history@;",
+        "let ghost before = ledger.history@; assert(before == g.history());",
+    ),
+    (
+        "row unlock omits its log append",
+        "table.rs",
+        "ledger.history.advance(before + m::delta(response));",
+        "ledger.history.advance(before);",
+    ),
+    (
+        "exchange returns a value not certified by its history",
+        "table.rs",
+        "(old, receipt)",
+        "(0, receipt)",
+    ),
+    (
         "snapshot loses the compacted sum",
         "image.rs",
         "        self.sum = result;",
@@ -68,6 +98,18 @@ MUTATIONS += [
         "batch.rs",
         "            self.push(batch[i],Ghost(data + batch@.take(i as int)));",
         "            self.push(0,Ghost(data + batch@.take(i as int)));",
+    ),
+    (
+        "sequential batch skips its last Ack",
+        "examples.rs",
+        "    while i < batch.len()\n        invariant\n            server.inv()",
+        "    while i < batch.len() && i + 1 < batch.len()\n        invariant\n            server.inv()",
+    ),
+    (
+        "sequential query observes the pre-batch state",
+        "examples.rs",
+        "    server.persist_batch(batch);\n    server.reply(limit);",
+        "    server.reply(limit);\n    server.persist_batch(batch);",
     ),
     (
         "final delivery skips the actual receive operation",
@@ -335,6 +377,77 @@ GROW_BAD = GROW_GOOD.replace("fn growth_control()", "fn history_rewinds()").repl
 )
 
 
+MULTI_PREFIX_GOOD = PROBE_IMPORTS + """
+verus! {
+proof fn prefix_receipt_control() {
+    use crate::history_resource::HistoryAuth;
+    use crate::concurrent_framework::extends;
+    let h = seq![Event::Persist(10)];
+    let next = h.push(Event::Persist(20));
+    let tracked mut auth = HistoryAuth::new(h);
+    let tracked first = auth.snapshot();
+    let tracked second = first.duplicate();
+    assert(next.take(h.len() as int) =~= h);
+    auth.advance(next);
+    auth.resume(&first);
+    auth.resume(&second);
+    assert(extends(first@,auth@));
+    assert(extends(second@,auth@));
+    assert(first@ != auth@);
+}
+}
+"""
+MULTI_STABLE_GOOD = PROBE_IMPORTS + """
+verus! {
+proof fn multiwriter_stability_control() {
+    use crate::multiwriter_rules as mr;
+    let h = seq![Event::Persist(10)];
+    let next = h.push(Event::Persist(20));
+    reveal_with_fuel(f::replay,3);
+    assert(next.take(h.len() as int) =~= h);
+    mr::stable(h,next);
+    assert(mr::state(next).entries[0] == 10);
+    assert(mr::state(next).entries.len() == 2);
+    // The old entry remains valid; equality of the entire sequence does not.
+}
+}
+"""
+MULTI_STABLE_BAD = MULTI_STABLE_GOOD.replace(
+    "// The old entry remains valid; equality of the entire sequence does not.",
+    "assert(mr::state(h).entries == mr::state(next).entries);",
+)
+MULTI_RECHECK_GOOD = PROBE_IMPORTS + """
+verus! {
+#[verifier::rlimit(30)]
+fn ack_recheck_control() {
+    let (shared,Tracked(mut credits)) = crate::multiwriter_lock::Shared::new();
+    let tracked one = credits.split(1);
+    let mut client = crate::multiwriter::Client::new(shared);
+    let mut data = Vec::new(); data.push(10u64);
+    let batch = client.persist(&data,Tracked(one));
+    client.ack_if_needed(Tracked(batch.persisted.borrow()),batch.end);
+    let receipt = client.snapshot();
+    proof { crate::multiwriter_rules::stable(batch.history(),receipt@@); }
+    let sent = client.ack_if_needed(Tracked(receipt.borrow()),batch.end);
+    assert(!sent);
+}
+}
+"""
+MUTATIONS += [
+    ("multiwriter sends Ack without its current check", "multiwriter.rs",
+     "if !found {", "if true {"),
+    ("multiwriter skips its batch acknowledgements", "multiwriter.rs",
+     "while i < batch.end", "while i < batch.start"),
+    ("multiwriter records a different Ack than it sent", "multiwriter.rs",
+     "if sent { seq![Event::SendAck(i)] } else { Seq::empty() }",
+     "if sent { seq![Event::SendAck(0)] } else { Seq::empty() }"),
+    ("history receipt incorrectly promises equality", "history_resource.rs",
+     "ensures extends(p@, self@),", "ensures p@ == self@,"),
+    ("join treats overlapping batches as complete coverage", "multiwriter_rules.rs",
+     "indices(a,a+x.len()).disjoint(indices(b,b+y.len())),", "true,"),
+]
+
+
 def verify(directory, label, expected_errors=False):
     completed = subprocess.run(
         [VERUS, "--crate-type=lib", "--no-cheating", str(directory / "lib.rs")],
@@ -393,6 +506,9 @@ def main():
             ("arbitrary query interleaving control", INTERLEAVING_GOOD),
             ("composed log contract derives data and Ack effects", COMPOSITION_GOOD),
             ("query-only handoff control", HISTORY_GOOD),
+            ("duplicated prefix receipts survive a new writer", MULTI_PREFIX_GOOD),
+            ("existing entry survives another writer", MULTI_STABLE_GOOD),
+            ("already acknowledged entry takes the checked skip branch", MULTI_RECHECK_GOOD),
         ]):
             target = root / f"control-{index}"
             copy_sources(target, baseline)
@@ -425,6 +541,7 @@ def main():
             ("composed log contract rejects queries inside a batch", COMPOSITION_SPLIT_BAD),
             ("composed log contract rejects a missing Ack", COMPOSITION_MISSING_BAD),
             ("query appends a non-query effect at the lock boundary", HISTORY_BAD),
+            ("multiwriter cannot retain whole-state equality", MULTI_STABLE_BAD),
         ]):
             target = root / f"invalid-proof-{index}"
             copy_sources(target, baseline)

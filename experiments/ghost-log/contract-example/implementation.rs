@@ -88,29 +88,6 @@ impl Server {
         s
     }
 
-    /// A completed modeled persistence operation; callers may defer its Ack.
-    pub fn persist(&mut self, value: u64)
-        requires old(self).inv(), old(self).mode == Mode::Ready,
-            old(self).logical().entries.len() < usize::MAX,
-        ensures final(self).inv(), final(self).mode == Mode::Ready,
-            final(self).log@ == old(self).log@.push(Event::Persist(value)),
-            boundaries::<Service>(final(self).log@) == boundaries::<Service>(old(self).log@),
-            final(self).sent@ == old(self).sent@, final(self).received@ == old(self).received@,
-            final(self).logical() == crate::model::effect(old(self).logical(), Event::Persist(value)),
-    {
-        hide(log_inv); hide(valid); hide(replay);
-        let ghost h = self.log@;
-        let ghost data = self.logical().entries;
-        self.disk.push(value, Ghost(data));
-        self.ram.push(value, Ghost(data));
-        proof {
-            append::<Service>(init(), h, Event::Persist(value));
-            log_inv_append::<Service>(init(), h, seq![Event::Persist(value)]);
-            assert(h + seq![Event::Persist(value)] =~= h.push(Event::Persist(value)));
-            self.log@ = h.push(Event::Persist(value));
-        }
-    }
-
     pub fn reply(&mut self, limit: usize) -> (ok: bool)
         requires old(self).inv(), old(self).mode == Mode::Ready,
         ensures final(self).inv(), final(self).mode == Mode::Ready,
@@ -161,42 +138,6 @@ impl Server {
             log_inv_append::<Service>(init(), h, seq![e]);
             assert(h + seq![e] =~= h.push(e));
             self.log@ = h.push(e);
-        }
-    }
-
-    /// Two writes, then a query, then their Acks: no action-aligned call boundary.
-    /// Values, query limit, prior closed history and compressed layout are arbitrary.
-    #[verifier::rlimit(20)]
-    pub fn batch_two(&mut self, first: u64, second: u64, limit: usize)
-        requires old(self).inv(), old(self).closed(), old(self).mode == Mode::Ready,
-            old(self).logical().entries.len() + 2 <= usize::MAX,
-            !old(self).logical().sent.contains(Msg::Ack((old(self).logical().entries.len()+1) as usize)),
-            !old(self).logical().sent.contains(Msg::Ack((old(self).logical().entries.len()+2) as usize)),
-        ensures final(self).inv(), final(self).closed(), final(self).mode == Mode::Ready,
-            final(self).logical().entries == old(self).logical().entries.push(first).push(second),
-            final(self).log@ == (old(self).log@ + batch_events(old(self).logical(),first,second,limit)).push(Event::Close),
-            final(self).sent@ == old(self).sent@ + seq![
-                Msg::Reply {limit,ok:limit >= old(self).logical().entries.len()+2},
-                Msg::Ack((old(self).logical().entries.len()+1) as usize),
-                Msg::Ack((old(self).logical().entries.len()+2) as usize)],
-            final(self).received@ == old(self).received@,
-    {
-        hide(log_inv); hide(valid); hide(replay);
-        let ghost h = self.log@;
-        let ghost initial = self.logical();
-        let base = self.ram.base + self.ram.tail.len();
-        self.persist(first);
-        self.persist(second);
-        self.reply(limit);
-        self.ack(base + 1);
-        self.ack(base + 2);
-        proof {
-            assert(self.log@ =~= h + batch_events(initial,first,second,limit));
-            assert(self.log@.take(h.len() as int) =~= h);
-            assert(self.log@.skip(h.len() as int) =~= batch_events(initial,first,second,limit));
-            close_batch_two(self.log@,first,second,limit);
-            self.couple_close(self.log@);
-            self.log@ = self.log@.push(Event::Close);
         }
     }
 

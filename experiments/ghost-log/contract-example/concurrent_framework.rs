@@ -40,7 +40,10 @@ pub proof fn interference_transitive<E>(
     }
 }
 
-/// An operation sees permitted interference, then appends its own exact effects.
+/// One atomic log commit sees permitted interference, then appends exact effects.
+/// A coarse lock makes the entire critical section such a commit. With row
+/// locks, other rows may commit while this row is held; `acquired` below is the
+/// history at the log commit point, not necessarily at row-lock acquisition.
 pub open spec fn operation<E>(
     before: Seq<E>,
     after: Seq<E>,
@@ -52,8 +55,8 @@ pub open spec fn operation<E>(
         interference(before, acquired, allowed) && after == acquired + delta
 }
 
-/// Sequential composition of critical sections. Each section may be preceded
-/// by allowed interference; its own delta remains contiguous in the history.
+/// Composition of log commits. Each commit may be preceded by allowed
+/// interference; only that commit's delta must be contiguous in the history.
 pub open spec fn operations<E>(
     before: Seq<E>,
     after: Seq<E>,
@@ -167,7 +170,7 @@ pub proof fn certified_prefix_stable<M: f::Model>(s0: M::S, h: Seq<M::E>, k: Seq
     assert(k.take(f::last_boundary::<M>(h)) =~= h.take(f::last_boundary::<M>(h)));
 }
 
-/// Finite schedules contain any number of critical sections, by any threads.
+/// Finite schedules contain any number of log commits, by any threads.
 /// Every adjacent pair discharges the same append-only handoff obligation.
 pub open spec fn schedule_ok<M: f::Model>(s0: M::S, histories: Seq<Seq<M::E>>) -> bool {
     &&& histories.len() > 0
@@ -222,6 +225,60 @@ pub proof fn interleaving_refines<M: f::Model>(s0: M::S, hs: Seq<Seq<M::E>>) -> 
     assert(f::log_inv::<M>(s0, hs[hs.len() - 1]));
     assert(hs.last() == hs[hs.len() - 1]);
     f::closed_prefix_refines::<M>(s0, hs.last())
+}
+
+/// Optional cross-step contract. Each rule proves its implication; no new axiom.
+pub trait ResumeRule {
+    type Context;
+
+    type State;
+
+    type Event;
+
+    spec fn inv(c: Self::State, h: Seq<Self::Event>) -> bool;
+
+    spec fn past(ctx: Self::Context, h0: Seq<Self::Event>) -> bool;
+
+    spec fn check(
+        ctx: Self::Context,
+        h0: Seq<Self::Event>,
+        c: Self::State,
+        h: Seq<Self::Event>,
+    ) -> bool;
+
+    spec fn next_pre(ctx: Self::Context, c: Self::State, h: Seq<Self::Event>) -> bool;
+
+    proof fn establish(
+        ctx: Self::Context,
+        h0: Seq<Self::Event>,
+        c: Self::State,
+        h: Seq<Self::Event>,
+    )
+        requires
+            Self::inv(c, h),
+            extends(h0, h),
+            Self::past(ctx, h0),
+            Self::check(ctx, h0, c, h),
+        ensures
+            Self::next_pre(ctx, c, h),
+    ;
+}
+
+pub proof fn resume<R: ResumeRule>(
+    ctx: R::Context,
+    h0: Seq<R::Event>,
+    c: R::State,
+    h: Seq<R::Event>,
+)
+    requires
+        R::inv(c, h),
+        extends(h0, h),
+        R::past(ctx, h0),
+        R::check(ctx, h0, c, h),
+    ensures
+        R::next_pre(ctx, c, h),
+{
+    R::establish(ctx, h0, c, h);
 }
 
 } // verus!
