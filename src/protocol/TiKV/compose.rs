@@ -1,4 +1,4 @@
-//! [T0] Composition (docs/ghost-log/tikv/roadmap.md §3.1, §3.4): the stores' logs and the environment
+//! [T0, T-slice] Composition (docs/ghost-log/tikv/roadmap.md §3.1, §3.4): the stores' logs and the environment
 //! node's log, interleaved by a causal schedule, form a behaviour of the global spec (`model.rs`).
 //!
 //! The nodes are `cfg.n` stores and one environment node (index `cfg.n`: the TSO and the clients), each
@@ -99,6 +99,8 @@ pub open spec fn home_of_tx(cfg: TCfg, t: int) -> int { primary_home(cfg, t) }
 /// transactions whose primary it hosts; its environment fields are at their initial values.
 pub open spec fn store_ok(cfg: TCfg, s: Proj, i: int) -> bool {
     &&& forall|k: int| #[trigger] s.locks.dom().contains(k) ==> hosted(cfg, k) && home_of(cfg, k) == i
+    &&& forall|k: int| #[trigger] s.lock_min.dom().contains(k) ==> s.locks.dom().contains(k)
+    &&& forall|k: int| #[trigger] s.locks.dom().contains(k) ==> s.lock_min.dom().contains(k)
     &&& forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) ==> hosted(cfg, p.1) && home_of(cfg, p.1) == i
     &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==> hosted(cfg, p.1) && home_of(cfg, p.1) == i
     &&& forall|r: Read| #[trigger] s.reads.contains(r) ==> hosted(cfg, r.key) && home_of(cfg, r.key) == i
@@ -113,7 +115,7 @@ pub open spec fn store_ok(cfg: TCfg, s: Proj, i: int) -> bool {
 
 /// The environment node holds only the environment projection.
 pub open spec fn env_ok(e: Proj) -> bool {
-    &&& e.locks.dom().is_empty() && e.installed.dom().is_empty() && e.rollback.is_empty() && e.reads.is_empty()
+    &&& e.locks.dom().is_empty() && e.lock_min.dom().is_empty() && e.installed.dom().is_empty() && e.rollback.is_empty() && e.reads.is_empty()
     &&& e.commits.dom().is_empty() && e.aborted.is_empty() && e.pushed.dom().is_empty()
     &&& e.commit_auth.dom().is_empty() && e.abort_auth.is_empty()
 }
@@ -123,9 +125,12 @@ pub open spec fn stores_ok(cfg: TCfg, ds: DState) -> bool {
     &&& forall|i: int| 0 <= i < cfg.n ==> store_ok(cfg, #[trigger] ds.stores[i], i)
 }
 
-/// The partition, and the two cross-node facts the local certificates rely on: an installed record's
-/// commit timestamp is its transaction's commit (the primary's), and a transaction pushed is a
-/// transaction begun.
+/// The partition, and the cross-node facts the local certificates rely on: an installed record's commit
+/// timestamp is its transaction's commit (the primary's); a transaction pushed is a transaction begun,
+/// and its primary is still locked by it or it is decided; a lock record's minimum commit timestamp is
+/// at most the spec's `lower[t]`, and equal to it on the primary (so a commit's `commit_ts >=
+/// lock.min_commit_ts` is the spec's `tickets[t] >= lower[t]`, and a read let through by
+/// `min_commit_ts > read_ts` is `readable`).
 pub open spec fn partition_ok(cfg: TCfg, ds: DState) -> bool {
     &&& stores_ok(cfg, ds)
     &&& env_ok(ds.env)
@@ -135,6 +140,24 @@ pub open spec fn partition_ok(cfg: TCfg, ds: DState) -> bool {
             && ds.stores[primary_home(cfg, p.0)].commits[p.0] == ds.stores[i].installed[p]
     &&& forall|i: int, t: int| 0 <= i < cfg.n && #[trigger] ds.stores[i].pushed.dom().contains(t) ==>
         ds.env.initial_floor.dom().contains(t)
+            && tx_known(cfg, t) && 0 <= primary_home(cfg, t) < cfg.n
+            && (ds.stores[primary_home(cfg, t)].locks.dom().contains(cfg.c[t].primary)
+                    && ds.stores[primary_home(cfg, t)].locks[cfg.c[t].primary] == t
+                || ds.stores[primary_home(cfg, t)].commits.dom().contains(t)
+                || ds.stores[primary_home(cfg, t)].aborted.contains(t))
+    &&& forall|i: int, k: int| 0 <= i < cfg.n && #[trigger] ds.stores[i].locks.dom().contains(k) ==>
+        lock_min_ok(cfg, ds, i, k)
+    &&& forall|t: int| #[trigger] ds.env.initial_floor.dom().contains(t) ==>
+        tx_known(cfg, t) && ds.env.initial_floor[t] == cfg.c[t].initial_floor
+}
+
+/// The lock on `k` at store `i`: its record's minimum is at most `lower[t]`, and is `lower[t]` on the primary.
+pub open spec fn lock_min_ok(cfg: TCfg, ds: DState, i: int, k: int) -> bool {
+    let t = ds.stores[i].locks[k];
+    &&& tx_known(cfg, t) && ds.env.initial_floor.dom().contains(t)
+    &&& ds.stores[i].lock_min.dom().contains(k)
+    &&& ds.stores[i].lock_min[k] <= lower_of(cfg, ds, t)
+    &&& (k == cfg.c[t].primary ==> ds.stores[i].lock_min[k] == lower_of(cfg, ds, t))
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -253,11 +276,27 @@ pub proof fn lemma_global_chars(cfg: TCfg, ds: DState)
 // ---------------------------------------------------------------------------------------------------
 
 pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
+    let ev = label.ev;
     match label.action {
         Action::Prewrite { txn: t, .. } => {
-            &&& (label.ev.begun ==> g.lower.dom().contains(t))
-            &&& (label.ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t))
+            &&& (ev.begun ==> g.lower.dom().contains(t))
+            &&& (ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t))
         },
+        Action::IssueCommit { txn: t, ts } => {
+            &&& (ev.pending ==> pending(g, t))
+            &&& (ev.all_locked ==> all_locked(cfg.c, g, t))
+            &&& (ev.lower_ok ==> g.lower.dom().contains(t) && ts >= g.lower[t])
+            &&& (ev.ticket_ok ==> g.lower.dom().contains(t) && (!g.tickets.dom().contains(t) || g.tickets[t] < g.lower[t]))
+        },
+        Action::CommitPrimary { txn: t } => {
+            &&& (ev.begun ==> g.lower.dom().contains(t))
+            &&& (ev.ticket.is_some() ==> g.tickets.dom().contains(t) && g.tickets[t] == ev.ticket.unwrap())
+        },
+        Action::ResolveCommit { txn: t, .. } => {
+            ev.commit.is_some() ==> g.commit_auth.dom().contains(t) && g.commit_auth[t] == ev.commit.unwrap()
+        },
+        Action::ObserveStatus { txn: t } => ev.begun ==> g.lower.dom().contains(t),
+        Action::ReadKey { read: r } => ev.snapshot ==> g.snapshots.contains(r.ts),
         _ => true,
     }
 }
@@ -342,6 +381,7 @@ pub proof fn lemma_global_init(cfg: TCfg)
     lemma_global_chars(cfg, ds);
     assert(g.lower =~= Map::<int, int>::empty());
     assert(g.locks =~= Map::<int, int>::empty());
+    assert forall|i: int, k: int| 0 <= i < cfg.n && #[trigger] ds.stores[i].locks.dom().contains(k) implies lock_min_ok(cfg, ds, i, k) by {}
     assert(g.commits =~= Map::<int, int>::empty());
     assert(g.aborted =~= Set::<int>::empty());
     assert(g.commit_auth =~= Map::<int, int>::empty());
@@ -421,8 +461,92 @@ proof fn lemma_store_fields_same(cfg: TCfg, ds: DState, ds_: DState)
     assert(gpushed(cfg, ds_) =~= gpushed(cfg, ds));
 }
 
+/// After one store's projection is replaced, the composed fields: a field keyed at store `i` reads the new
+/// projection, every other field reads as before; the environment fields are unchanged, and the derived
+/// `lower` moves only through store `i`'s pushes.
+proof fn lemma_update_chars(cfg: TCfg, ds: DState, i: int, s_: Proj)
+    requires
+        stores_ok(cfg, ds), 0 <= i < cfg.n, store_ok(cfg, s_, i),
+    ensures ({
+        let ds_ = update_node(ds, i, s_);
+        let g = global(cfg, ds);
+        let g_ = global(cfg, ds_);
+        &&& stores_ok(cfg, ds_) && ds_.env == ds.env && ds_.stores.len() == cfg.n && ds_.stores[i] == s_
+        &&& forall|j: int| 0 <= j < cfg.n && j != i ==> #[trigger] ds_.stores[j] == ds.stores[j]
+        &&& global_chars(cfg, ds_)
+        &&& g_.clock == g.clock && g_.snapshots == g.snapshots && g_.tickets == g.tickets
+        &&& g_.cancelled == g.cancelled && g_.bypass == g.bypass
+        &&& g_.lower.dom() == g.lower.dom()
+        &&& forall|k: int| hosted(cfg, k) && home_of(cfg, k) != i ==>
+            (#[trigger] g_.locks.dom().contains(k) == g.locks.dom().contains(k)
+                && (g.locks.dom().contains(k) ==> g_.locks[k] == g.locks[k]))
+        &&& forall|k: int| !hosted(cfg, k) ==> !(#[trigger] g_.locks.dom().contains(k)) && !g.locks.dom().contains(k)
+        &&& forall|p: (int, int)| hosted(cfg, p.1) && home_of(cfg, p.1) != i ==>
+            #[trigger] g_.installed.contains(p) == g.installed.contains(p)
+        &&& forall|p: (int, int)| !hosted(cfg, p.1) ==> !(#[trigger] g_.installed.contains(p)) && !g.installed.contains(p)
+        &&& forall|p: (int, int)| hosted(cfg, p.1) && home_of(cfg, p.1) != i ==>
+            #[trigger] g_.rollback.contains(p) == g.rollback.contains(p)
+        &&& forall|p: (int, int)| !hosted(cfg, p.1) ==> !(#[trigger] g_.rollback.contains(p)) && !g.rollback.contains(p)
+        &&& forall|r: Read| hosted(cfg, r.key) && home_of(cfg, r.key) != i ==>
+            #[trigger] g_.reads.contains(r) == g.reads.contains(r)
+        &&& forall|r: Read| !hosted(cfg, r.key) ==> !(#[trigger] g_.reads.contains(r)) && !g.reads.contains(r)
+        &&& forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) ==>
+            (#[trigger] g_.commits.dom().contains(t) == g.commits.dom().contains(t)
+                && (g.commits.dom().contains(t) ==> g_.commits[t] == g.commits[t]))
+        &&& forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) ==>
+            #[trigger] g_.aborted.contains(t) == g.aborted.contains(t)
+        &&& forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) ==>
+            (#[trigger] g_.commit_auth.dom().contains(t) == g.commit_auth.dom().contains(t)
+                && (g.commit_auth.dom().contains(t) ==> g_.commit_auth[t] == g.commit_auth[t]))
+        &&& forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) ==>
+            #[trigger] g_.abort_auth.contains(t) == g.abort_auth.contains(t)
+        &&& forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) ==>
+            (#[trigger] gpushed(cfg, ds_).dom().contains(t) == gpushed(cfg, ds).dom().contains(t)
+                && (gpushed(cfg, ds).dom().contains(t) ==> gpushed(cfg, ds_)[t] == gpushed(cfg, ds)[t]))
+        &&& forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) && g.lower.dom().contains(t) ==>
+            #[trigger] g_.lower[t] == g.lower[t]
+    }),
+{
+    let ds_ = update_node(ds, i, s_);
+    assert(ds_.stores.len() == cfg.n);
+    assert forall|j: int| 0 <= j < cfg.n implies store_ok(cfg, #[trigger] ds_.stores[j], j) by {}
+    lemma_global_chars(cfg, ds);
+    lemma_global_chars(cfg, ds_);
+    let g = global(cfg, ds);
+    let g_ = global(cfg, ds_);
+    assert(g_.lower.dom() =~= g.lower.dom());
+    assert forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) implies
+        (#[trigger] g_.commits.dom().contains(t) == g.commits.dom().contains(t)
+            && (g.commits.dom().contains(t) ==> g_.commits[t] == g.commits[t])) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)] == ds.stores[primary_home(cfg, t)]); }
+    }
+    assert forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) implies
+        #[trigger] g_.aborted.contains(t) == g.aborted.contains(t) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)] == ds.stores[primary_home(cfg, t)]); }
+    }
+    assert forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) implies
+        (#[trigger] g_.commit_auth.dom().contains(t) == g.commit_auth.dom().contains(t)
+            && (g.commit_auth.dom().contains(t) ==> g_.commit_auth[t] == g.commit_auth[t])) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)] == ds.stores[primary_home(cfg, t)]); }
+    }
+    assert forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) implies
+        #[trigger] g_.abort_auth.contains(t) == g.abort_auth.contains(t) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)] == ds.stores[primary_home(cfg, t)]); }
+    }
+    assert forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) implies
+        (#[trigger] gpushed(cfg, ds_).dom().contains(t) == gpushed(cfg, ds).dom().contains(t)
+            && (gpushed(cfg, ds).dom().contains(t) ==> gpushed(cfg, ds_)[t] == gpushed(cfg, ds)[t])) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)] == ds.stores[primary_home(cfg, t)]); }
+    }
+    assert forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) && g.lower.dom().contains(t) implies
+        #[trigger] g_.lower[t] == g.lower[t] by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)] == ds.stores[primary_home(cfg, t)]); }
+        assert(gpushed(cfg, ds_).dom().contains(t) == gpushed(cfg, ds).dom().contains(t));
+    }
+}
+
 /// The lift (roadmap §3.4): `local_cert` on node `i` with `ev_ok` on the composed state is the spec's
-/// `step`, and the partition is kept.
+/// `step`, and the partition is kept. One lemma per supported action (`lemma_compose_<action>`).
 pub proof fn lemma_compose_action(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
     requires
         tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
@@ -434,103 +558,872 @@ pub proof fn lemma_compose_action(cfg: TCfg, ds: DState, i: int, label: TLabel, 
         global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
         partition_ok(cfg, update_node(ds, i, s_)),
 {
+    match label.action {
+        Action::Begin { txn: t } => lemma_compose_begin(cfg, ds, i, label, s_),
+        Action::Snapshot { ts } => lemma_compose_snapshot(cfg, ds, i, label, s_),
+        Action::IssueCommit { txn: t, ts } => lemma_compose_issue_commit(cfg, ds, i, label, s_),
+        Action::Prewrite { txn: t, key: k } => lemma_compose_prewrite(cfg, ds, i, label, s_),
+        Action::CommitPrimary { txn: t } => lemma_compose_commit_primary(cfg, ds, i, label, s_),
+        Action::ResolveCommit { txn: t, key: k } => lemma_compose_resolve_commit(cfg, ds, i, label, s_),
+        Action::ObserveStatus { txn: t } => lemma_compose_observe_status(cfg, ds, i, label, s_),
+        Action::ReadKey { read: r } => lemma_compose_read_key(cfg, ds, i, label, s_),
+        _ => { assert(false); },
+    }
+}
+
+proof fn lemma_compose_begin(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is Begin,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
     let c = cfg.c;
     let g = global(cfg, ds);
     let ds_ = update_node(ds, i, s_);
     let g_ = global(cfg, ds_);
     let s = node_at(ds, i);
+    let ev = label.ev;
     lemma_global_chars(cfg, ds);
     match label.action {
         Action::Begin { txn: t } => {
-            // the environment node: `t > clock`; `t` is not begun (wf: every begun transaction is at or
-            // below the clock), so no store has pushed it and the derived `lower` gains exactly `t`
-            assert(i == cfg.n);
-            assert(ds_.stores == ds.stores);
-            assert(enabled(c, g, label.action));
-            assert(!ds.env.initial_floor.dom().contains(t)) by {
-                if ds.env.initial_floor.dom().contains(t) { assert(g.lower.dom().contains(t)); }
-            }
-            lemma_store_fields_same(cfg, ds, ds_);
-            lemma_global_chars(cfg, ds_);
-            assert(g_.locks =~= g.locks);
-            assert(g_.lower =~= g.lower.insert(t, c[t].initial_floor)) by {
-                assert forall|u: int| #![auto] g_.lower.dom().contains(u) implies g_.lower[u] == g.lower.insert(t, c[t].initial_floor)[u] by {
-                    let pushed = gpushed(cfg, ds_);
-                    if u == t {
-                        assert(!pushed.dom().contains(t)) by {
-                            if pushed.dom().contains(t) {
-                                assert(ds.stores[primary_home(cfg, t)].pushed.dom().contains(t));
-                            }
-                        }
+    // the environment node: `t > clock`; `t` is not begun (wf: every begun transaction is at or
+    // below the clock), so no store has pushed it and the derived `lower` gains exactly `t`
+    assert(i == cfg.n);
+    assert(ds_.stores == ds.stores);
+    assert(enabled(c, g, label.action));
+    assert(!ds.env.initial_floor.dom().contains(t)) by {
+        if ds.env.initial_floor.dom().contains(t) { assert(g.lower.dom().contains(t)); }
+    }
+    lemma_store_fields_same(cfg, ds, ds_);
+    lemma_global_chars(cfg, ds_);
+    assert(g_.locks =~= g.locks);
+    assert(g_.lower =~= g.lower.insert(t, c[t].initial_floor)) by {
+        assert forall|u: int| #![auto] g_.lower.dom().contains(u) implies g_.lower[u] == g.lower.insert(t, c[t].initial_floor)[u] by {
+            let pushed = gpushed(cfg, ds_);
+            if u == t {
+                assert(!pushed.dom().contains(t)) by {
+                    if pushed.dom().contains(t) {
+                        assert(ds.stores[primary_home(cfg, t)].pushed.dom().contains(t));
                     }
                 }
             }
-            assert(g_ == apply(c, g, label.action));
-            assert(partition_ok(cfg, ds_));
-        },
+        }
+    }
+    assert(g_ == apply(c, g, label.action));
+    // the lock minima: `lower_of` is unchanged for every locked transaction (`t` holds no lock)
+    assert forall|j: int, k: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k) implies lock_min_ok(cfg, ds_, j, k) by {
+        let u = ds.stores[j].locks[k];
+        assert(lock_min_ok(cfg, ds, j, k));
+        assert(u != t);
+        assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+proof fn lemma_compose_snapshot(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is Snapshot,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
         Action::Snapshot { ts } => {
-            assert(i == cfg.n);
-            assert(ds_.stores == ds.stores);
-            assert(enabled(c, g, label.action));
-            lemma_store_fields_same(cfg, ds, ds_);
-            lemma_global_chars(cfg, ds_);
-            assert(g_.locks =~= g.locks);
-            assert(g_.lower =~= g.lower);
-            assert(g_ == apply(c, g, label.action));
-            assert(partition_ok(cfg, ds_));
-        },
+    assert(i == cfg.n);
+    assert(ds_.stores == ds.stores);
+    assert(enabled(c, g, label.action));
+    lemma_store_fields_same(cfg, ds, ds_);
+    lemma_global_chars(cfg, ds_);
+    assert(g_.locks =~= g.locks);
+    assert(g_.lower =~= g.lower);
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, k: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k) implies lock_min_ok(cfg, ds_, j, k) by {
+        assert(lock_min_ok(cfg, ds, j, k));
+        assert(lower_of(cfg, ds_, ds.stores[j].locks[k]) == lower_of(cfg, ds, ds.stores[j].locks[k]));
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+proof fn lemma_compose_issue_commit(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is IssueCommit,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::IssueCommit { txn: t, ts } => {
+    // the environment node: the clock and the cancellations are its own, the rest is checked
+    // evidence; the ticket map gains `t`
+    assert(i == cfg.n);
+    assert(ds_.stores == ds.stores);
+    assert(enabled(c, g, label.action));
+    lemma_store_fields_same(cfg, ds, ds_);
+    lemma_global_chars(cfg, ds_);
+    assert(g_.locks =~= g.locks);
+    assert(g_.lower =~= g.lower);
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, k: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k) implies lock_min_ok(cfg, ds_, j, k) by {
+        assert(lock_min_ok(cfg, ds, j, k));
+        assert(lower_of(cfg, ds_, ds.stores[j].locks[k]) == lower_of(cfg, ds, ds.stores[j].locks[k]));
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+proof fn lemma_compose_prewrite(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is Prewrite,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
         Action::Prewrite { txn: t, key: k } => {
-            // a store: the lock, the installed versions and the rollback of `k` are its own; `lower[t]`'s
-            // existence and the decision against `t` are the request's evidence; the commit of every
-            // installed version is the timestamp the record carries (the partition's cross-node fact)
-            assert(i == home_of(cfg, k) && i < cfg.n);
-            assert(hosted(cfg, k));
-            assert(s == ds.stores[i]);
-            assert(!g.locks.dom().contains(k));
-            assert(!g.installed.contains((t, k)));
-            assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t)) && k != c[t].primary));
-            assert forall|u: int| #![auto] g.installed.contains((u, k)) implies g.commits[u] < t by {
-                assert(s.installed.dom().contains((u, k)));
-                assert(s.installed[(u, k)] < t);
-                assert(ds.stores[primary_home(cfg, u)].commits[u] == s.installed[(u, k)]);
-                assert(g.commits.dom().contains(u));
+    // a store: the lock, the installed versions and the rollback of `k` are its own; `lower[t]`'s
+    // existence and the decision against `t` are the request's evidence; the commit of every
+    // installed version is the timestamp the record carries (the partition's cross-node fact)
+    assert(i == home_of(cfg, k) && i < cfg.n);
+    assert(hosted(cfg, k));
+    assert(s == ds.stores[i]);
+    assert(!g.locks.dom().contains(k));
+    assert(!g.installed.contains((t, k)));
+    assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t)) && k != c[t].primary));
+    assert forall|u: int| #![auto] g.installed.contains((u, k)) implies g.commits[u] < t by {
+        assert(s.installed.dom().contains((u, k)));
+        assert(s.installed[(u, k)] < t);
+        assert(ds.stores[primary_home(cfg, u)].commits[u] == s.installed[(u, k)]);
+        assert(g.commits.dom().contains(u));
+    }
+    assert(enabled(c, g, label.action));
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|k2: int| #[trigger] s_.locks.dom().contains(k2) implies hosted(cfg, k2) && home_of(cfg, k2) == i by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(g_.locks =~= g.locks.insert(k, t)) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) || g.locks.insert(k, t).dom().contains(k2) implies
+            g_.locks.dom().contains(k2) == g.locks.insert(k, t).dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks.insert(k, t)[k2]) by {
+            if k2 != k && hosted(cfg, k2) && home_of(cfg, k2) == i {
+                assert(ds_.stores[i].locks.dom().contains(k2) == s.locks.dom().contains(k2));
             }
-            assert(enabled(c, g, label.action));
-            // the partition after: only store `i`'s lock map changed, by one hosted key
-            assert(store_ok(cfg, s_, i)) by {
-                assert forall|k2: int| #[trigger] s_.locks.dom().contains(k2) implies hosted(cfg, k2) && home_of(cfg, k2) == i by {}
+        }
+    }
+    lemma_store_fields_same(cfg, ds, ds_);
+    assert(g_.lower =~= g.lower);
+    assert(g_ == apply(c, g, label.action));
+    // the partition: the new lock's minimum is `c[t].initial_floor`, which is `lower[t]`: `t` has not
+    // been pushed (a pushed transaction holds its primary lock or is decided, and `t` is neither:
+    // its primary is unlocked if `k` is the primary, and it is not committed or aborted ... when
+    // `k` is the primary; when `k` is a secondary, `initial_floor <= lower` suffices)
+    assert forall|j: int, p: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(p) implies
+        tx_known(cfg, p.0) && 0 <= primary_home(cfg, p.0) < cfg.n
+            && ds_.stores[primary_home(cfg, p.0)].commits.dom().contains(p.0)
+            && ds_.stores[primary_home(cfg, p.0)].commits[p.0] == ds_.stores[j].installed[p] by {
+        assert(ds_.stores[j].installed == ds.stores[j].installed);
+        assert(ds_.stores[primary_home(cfg, p.0)].commits == ds.stores[primary_home(cfg, p.0)].commits);
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        assert(ds_.stores[ph].commits == ds.stores[ph].commits && ds_.stores[ph].aborted == ds.stores[ph].aborted);
+        if ds.stores[ph].locks.dom().contains(c[u].primary) && ds.stores[ph].locks[c[u].primary] == u {
+            if ph == i {
+                assert(c[u].primary != k);
+                assert(s_.locks.dom().contains(c[u].primary) && s_.locks[c[u].primary] == u);
             }
-            assert forall|j: int| 0 <= j < cfg.n implies store_ok(cfg, #[trigger] ds_.stores[j], j) by {}
-            assert(stores_ok(cfg, ds_));
-            lemma_store_fields_same(cfg, ds, ds_);
-            lemma_global_chars(cfg, ds_);
-            assert(g_.locks =~= g.locks.insert(k, t)) by {
-                assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) || g.locks.insert(k, t).dom().contains(k2) implies
-                    g_.locks.dom().contains(k2) == g.locks.insert(k, t).dom().contains(k2)
-                    && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks.insert(k, t)[k2]) by {
-                    if k2 != k {
-                        if hosted(cfg, k2) && home_of(cfg, k2) == i {
-                            assert(ds_.stores[i].locks.dom().contains(k2) == s.locks.dom().contains(k2));
-                        }
-                    }
+        }
+    }
+    assert(g.lower.dom().contains(t));
+    assert(ds.env.initial_floor.dom().contains(t));
+    assert(ds.env.initial_floor[t] == c[t].initial_floor);
+    assert(g.lower[t] == lower_of(cfg, ds, t));
+    assert(g.lower[t] >= c[t].initial_floor);
+    assert(lower_of(cfg, ds_, t) == lower_of(cfg, ds, t));
+    if k == c[t].primary {
+        // `t` is not pushed: a pushed transaction holds its primary lock (not: `k` is free), is
+        // committed (not: then `(t, k)` is installed) or is aborted (not: then `(t, k)` is a rollback)
+        assert(!gpushed(cfg, ds).dom().contains(t)) by {
+            if gpushed(cfg, ds).dom().contains(t) {
+                let ph = primary_home(cfg, t);
+                assert(ds.stores[ph].pushed.dom().contains(t));
+                assert(ph == i);
+                if ds.stores[ph].commits.dom().contains(t) {
+                    assert(g.commits.dom().contains(t));
+                    assert(g.installed.contains((t, c[t].primary)));
+                } else if ds.stores[ph].aborted.contains(t) {
+                    assert(g.aborted.contains(t));
+                    assert(g.rollback.contains((t, c[t].primary)));
                 }
             }
-            assert(g_.lower =~= g.lower);
-            assert(g_ == apply(c, g, label.action));
-            assert forall|j: int, p: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(p) implies
-                tx_known(cfg, p.0) && 0 <= primary_home(cfg, p.0) < cfg.n
-                    && ds_.stores[primary_home(cfg, p.0)].commits.dom().contains(p.0)
-                    && ds_.stores[primary_home(cfg, p.0)].commits[p.0] == ds_.stores[j].installed[p] by {
-                assert(ds_.stores[j].installed == ds.stores[j].installed);
-                assert(ds_.stores[primary_home(cfg, p.0)].commits == ds.stores[primary_home(cfg, p.0)].commits);
+        }
+        assert(lower_of(cfg, ds, t) == c[t].initial_floor);
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        if j == i && k2 == k {
+            assert(ds_.stores[j].lock_min[k2] == c[t].initial_floor);
+        } else {
+            assert(ds.stores[j].locks.dom().contains(k2) && ds.stores[j].locks[k2] == ds_.stores[j].locks[k2]);
+            assert(lock_min_ok(cfg, ds, j, k2));
+            let u = ds.stores[j].locks[k2];
+            assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+            assert(ds_.stores[j].lock_min[k2] == ds.stores[j].lock_min[k2]);
+        }
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+proof fn lemma_compose_commit_primary(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is CommitPrimary,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::CommitPrimary { txn: t } => {
+    // the primary's store: pending, the lock and the lock's minimum are its own; the ticket is
+    // evidence; `tickets[t] >= lower[t]` is the lock minimum's check through `lock_min_ok`
+    let p = c[t].primary;
+    let ts = ev.ticket.unwrap();
+    assert(i == primary_home(cfg, t) && i < cfg.n);
+    assert(s == ds.stores[i]);
+    assert(c[t].keys.contains(p));
+    assert(hosted(cfg, p) && home_of(cfg, p) == i);
+    assert(g.lower.dom().contains(t));
+    assert(!g.commits.dom().contains(t) && !g.aborted.contains(t));
+    assert(ds.stores[home_of(cfg, p)].locks.dom().contains(p) && ds.stores[home_of(cfg, p)].locks[p] == t);
+    assert(g.locks.dom().contains(p));
+    assert(owns(g, t, p));
+    assert(g.tickets.dom().contains(t) && g.tickets[t] == ts);
+    assert(lock_min_ok(cfg, ds, i, p));
+    assert(g.lower[t] == lower_of(cfg, ds, t));
+    assert(ts >= g.lower[t]);
+    assert(enabled(c, g, label.action));
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|k2: int| #[trigger] s_.locks.dom().contains(k2) implies hosted(cfg, k2) && home_of(cfg, k2) == i by {}
+        assert forall|q: (int, int)| #[trigger] s_.installed.dom().contains(q) implies hosted(cfg, q.1) && home_of(cfg, q.1) == i by {}
+        assert forall|u: int| #[trigger] s_.commits.dom().contains(u) implies tx_known(cfg, u) && primary_home(cfg, u) == i by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(g_.locks =~= g.locks.remove(p)) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) || g.locks.remove(p).dom().contains(k2) implies
+            g_.locks.dom().contains(k2) == g.locks.remove(p).dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks.remove(p)[k2]) by {
+            if k2 != p && hosted(cfg, k2) && home_of(cfg, k2) == i {
+                assert(ds_.stores[i].locks.dom().contains(k2) == s.locks.dom().contains(k2));
             }
-            assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
-                ds_.env.initial_floor.dom().contains(u) by {
-                assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        }
+    }
+    assert(g_.installed =~= g.installed.insert((t, p))) by {
+        assert forall|q: (int, int)| #![auto] g_.installed.contains(q) == g.installed.insert((t, p)).contains(q) by {
+            if q != (t, p) && hosted(cfg, q.1) && home_of(cfg, q.1) == i {
+                assert(ds_.stores[i].installed.dom().contains(q) == s.installed.dom().contains(q));
             }
-            assert(partition_ok(cfg, ds_));
-        },
-        _ => { assert(false); },
+        }
+    }
+    assert(g_.commits =~= g.commits.insert(t, ts)) by {
+        assert forall|u: int| #![auto] g_.commits.dom().contains(u) || g.commits.insert(t, ts).dom().contains(u) implies
+            g_.commits.dom().contains(u) == g.commits.insert(t, ts).dom().contains(u)
+            && (g_.commits.dom().contains(u) ==> g_.commits[u] == g.commits.insert(t, ts)[u]) by {
+            if u != t && 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i {
+                assert(ds_.stores[i].commits.dom().contains(u) == s.commits.dom().contains(u));
+            }
+        }
+    }
+    assert(g_.rollback =~= g.rollback) by {
+        assert forall|q: (int, int)| #![auto] g_.rollback.contains(q) == g.rollback.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].rollback == s.rollback); }
+        }
+    }
+    assert(g_.reads =~= g.reads) by {
+        assert forall|r: Read| #![auto] g_.reads.contains(r) == g.reads.contains(r) by {
+            if hosted(cfg, r.key) && home_of(cfg, r.key) == i { assert(ds_.stores[i].reads == s.reads); }
+        }
+    }
+    assert(g_.aborted =~= g.aborted) by {
+        assert forall|u: int| #![auto] g_.aborted.contains(u) == g.aborted.contains(u) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].aborted == s.aborted); }
+        }
+    }
+    assert(g_.commit_auth =~= g.commit_auth) by {
+        assert forall|u: int| #![auto] g_.commit_auth.dom().contains(u) == g.commit_auth.dom().contains(u)
+            && (g_.commit_auth.dom().contains(u) ==> g_.commit_auth[u] == g.commit_auth[u]) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].commit_auth == s.commit_auth); }
+        }
+    }
+    assert(g_.abort_auth =~= g.abort_auth) by {
+        assert forall|u: int| #![auto] g_.abort_auth.contains(u) == g.abort_auth.contains(u) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].abort_auth == s.abort_auth); }
+        }
+    }
+    assert(gpushed(cfg, ds_) =~= gpushed(cfg, ds)) by {
+        assert forall|u: int| #![auto] gpushed(cfg, ds_).dom().contains(u) == gpushed(cfg, ds).dom().contains(u)
+            && (gpushed(cfg, ds_).dom().contains(u) ==> gpushed(cfg, ds_)[u] == gpushed(cfg, ds)[u]) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].pushed == s.pushed); }
+        }
+    }
+    assert(g_.lower =~= g.lower);
+    assert(g_ == apply(c, g, label.action));
+    // the partition: the new record `(t, p) -> ts` is `t`'s commit; the pushed-transaction fact for
+    // `t` moves from "primary locked" to "committed"; the lock minima of the other keys are unchanged
+    assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
+        tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n
+            && ds_.stores[primary_home(cfg, q.0)].commits.dom().contains(q.0)
+            && ds_.stores[primary_home(cfg, q.0)].commits[q.0] == ds_.stores[j].installed[q] by {
+        if j == i && q == (t, p) {
+        } else {
+            assert(ds.stores[j].installed.dom().contains(q) && ds.stores[j].installed[q] == ds_.stores[j].installed[q]);
+            let ph = primary_home(cfg, q.0);
+            if ph == i {
+                assert(q.0 != t);
+                assert(s_.commits.dom().contains(q.0) && s_.commits[q.0] == s.commits[q.0]);
+            }
+        }
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        if ph == i {
+            if u == t {
+                assert(s_.commits.dom().contains(t));
+            } else {
+                assert(c[u].primary != p || !(ds.stores[ph].locks.dom().contains(c[u].primary) && ds.stores[ph].locks[c[u].primary] == u));
+                if ds.stores[ph].locks.dom().contains(c[u].primary) && ds.stores[ph].locks[c[u].primary] == u {
+                    assert(s_.locks.dom().contains(c[u].primary) && s_.locks[c[u].primary] == u);
+                }
+            }
+        }
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        assert(ds.stores[j].locks.dom().contains(k2) && ds.stores[j].locks[k2] == ds_.stores[j].locks[k2]);
+        assert(lock_min_ok(cfg, ds, j, k2));
+        let u = ds.stores[j].locks[k2];
+        assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+        assert(ds_.stores[j].lock_min[k2] == ds.stores[j].lock_min[k2]);
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+proof fn lemma_compose_resolve_commit(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is ResolveCommit,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::ResolveCommit { txn: t, key: k } => {
+    // a store: the lock is its own; the primary's reply (`commit_auth[t] == c`) is the evidence,
+    // and `authority_sound` makes it `commits[t]`, so the new record carries `t`'s commit
+    let cts = ev.commit.unwrap();
+    assert(i == home_of(cfg, k) && i < cfg.n);
+    assert(hosted(cfg, k));
+    assert(s == ds.stores[i]);
+    assert(g.commit_auth.dom().contains(t) && g.commit_auth[t] == cts);
+    assert(ds.stores[home_of(cfg, k)].locks.dom().contains(k) && ds.stores[home_of(cfg, k)].locks[k] == t);
+    assert(g.locks.dom().contains(k));
+    assert(owns(g, t, k));
+    assert(enabled(c, g, label.action));
+    assert(g.commits.dom().contains(t) && g.commits[t] == cts);
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|k2: int| #[trigger] s_.locks.dom().contains(k2) implies hosted(cfg, k2) && home_of(cfg, k2) == i by {}
+        assert forall|q: (int, int)| #[trigger] s_.installed.dom().contains(q) implies hosted(cfg, q.1) && home_of(cfg, q.1) == i by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(g_.locks =~= g.locks.remove(k)) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) || g.locks.remove(k).dom().contains(k2) implies
+            g_.locks.dom().contains(k2) == g.locks.remove(k).dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks.remove(k)[k2]) by {
+            if k2 != k && hosted(cfg, k2) && home_of(cfg, k2) == i {
+                assert(ds_.stores[i].locks.dom().contains(k2) == s.locks.dom().contains(k2));
+            }
+        }
+    }
+    assert(g_.installed =~= g.installed.insert((t, k))) by {
+        assert forall|q: (int, int)| #![auto] g_.installed.contains(q) == g.installed.insert((t, k)).contains(q) by {
+            if q != (t, k) && hosted(cfg, q.1) && home_of(cfg, q.1) == i {
+                assert(ds_.stores[i].installed.dom().contains(q) == s.installed.dom().contains(q));
+            }
+        }
+    }
+    assert(g_.rollback =~= g.rollback) by {
+        assert forall|q: (int, int)| #![auto] g_.rollback.contains(q) == g.rollback.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].rollback == s.rollback); }
+        }
+    }
+    assert(g_.reads =~= g.reads) by {
+        assert forall|r: Read| #![auto] g_.reads.contains(r) == g.reads.contains(r) by {
+            if hosted(cfg, r.key) && home_of(cfg, r.key) == i { assert(ds_.stores[i].reads == s.reads); }
+        }
+    }
+    lemma_store_fields_same_tx(cfg, ds, ds_, i);
+    assert(g_.lower =~= g.lower);
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
+        tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n
+            && ds_.stores[primary_home(cfg, q.0)].commits.dom().contains(q.0)
+            && ds_.stores[primary_home(cfg, q.0)].commits[q.0] == ds_.stores[j].installed[q] by {
+        let ph = primary_home(cfg, q.0);
+        assert(ds_.stores[ph].commits == ds.stores[ph].commits);
+        if j == i && q == (t, k) {
+            assert(g.commits[t] == ds.stores[ph].commits[t]);
+        } else {
+            assert(ds.stores[j].installed.dom().contains(q) && ds.stores[j].installed[q] == ds_.stores[j].installed[q]);
+        }
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        assert(ds_.stores[ph].commits == ds.stores[ph].commits && ds_.stores[ph].aborted == ds.stores[ph].aborted);
+        if ph == i && ds.stores[ph].locks.dom().contains(c[u].primary) && ds.stores[ph].locks[c[u].primary] == u {
+            // `k` is `t`'s lock; `u`'s primary lock is `u`'s: a different key unless `u == t`, and `t`
+            // is committed (so `(t, primary)` is installed and the primary is not locked by `t`)
+            if c[u].primary == k {
+                assert(u == t);
+                assert(g.installed.contains((t, c[t].primary)));
+                assert(g.locks.dom().contains(k) && g.locks[k] == t);
+                assert(!g.installed.contains((g.locks[k], k)));
+                assert(false);
+            }
+            assert(s_.locks.dom().contains(c[u].primary) && s_.locks[c[u].primary] == u);
+        }
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        assert(ds.stores[j].locks.dom().contains(k2) && ds.stores[j].locks[k2] == ds_.stores[j].locks[k2]);
+        assert(lock_min_ok(cfg, ds, j, k2));
+        let u = ds.stores[j].locks[k2];
+        assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+        assert(ds_.stores[j].lock_min[k2] == ds.stores[j].lock_min[k2]);
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+proof fn lemma_compose_observe_status(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is ObserveStatus,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::ObserveStatus { txn: t } => {
+    // the primary's store: the status it replies with is its own
+    assert(i == primary_home(cfg, t) && i < cfg.n);
+    assert(0 <= primary_home(cfg, t) < cfg.n);
+    assert(s == ds.stores[i]);
+    assert(g.lower.dom().contains(t));
+    assert(enabled(c, g, label.action));
+    // the action touches only the authority fields
+    if s.commits.dom().contains(t) {
+        assert(s_ == Proj { commit_auth: s.commit_auth.insert(t, s.commits[t]), ..s });
+    } else if s.aborted.contains(t) {
+        assert(s_ == Proj { abort_auth: s.abort_auth.insert(t), ..s });
+    } else {
+        assert(s_ == s);
+    }
+    assert(s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed && s_.locks == s.locks
+        && s_.lock_min == s.lock_min && s_.installed == s.installed && s_.rollback == s.rollback && s_.reads == s.reads);
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|u: int| #[trigger] s_.commit_auth.dom().contains(u) implies tx_known(cfg, u) && primary_home(cfg, u) == i by {}
+        assert forall|u: int| #[trigger] s_.abort_auth.contains(u) implies tx_known(cfg, u) && primary_home(cfg, u) == i by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(ds_.stores[i] == s_);
+    assert(stores_ok(cfg, ds_));
+    assert(global_chars(cfg, ds_));
+    assert(global_chars(cfg, ds));
+    assert(ds.stores.len() == cfg.n && 0 <= i < cfg.n);
+    assert(g_.locks =~= g.locks) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+            if hosted(cfg, k2) && home_of(cfg, k2) == i { assert(ds_.stores[i].locks == s.locks); }
+        }
+    }
+    lemma_store_fields_same_key(cfg, ds, ds_, i);
+    assert(g_.commits =~= g.commits) by {
+        assert forall|u: int| #![auto] g_.commits.dom().contains(u) == g.commits.dom().contains(u)
+            && (g_.commits.dom().contains(u) ==> g_.commits[u] == g.commits[u]) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i {
+                assert(ds_.stores[i].commits == s.commits);
+                assert(g_.commits.dom().contains(u) == ds_.stores[i].commits.dom().contains(u));
+                assert(g.commits.dom().contains(u) == ds.stores[i].commits.dom().contains(u));
+                assert(ds.stores[i].commits == s.commits);
+            }
+        }
+    }
+    assert(g_.aborted =~= g.aborted) by {
+        assert forall|u: int| #![auto] g_.aborted.contains(u) == g.aborted.contains(u) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].aborted == s.aborted); }
+        }
+    }
+    assert(gpushed(cfg, ds_) =~= gpushed(cfg, ds)) by {
+        assert forall|u: int| #![auto] gpushed(cfg, ds_).dom().contains(u) == gpushed(cfg, ds).dom().contains(u)
+            && (gpushed(cfg, ds_).dom().contains(u) ==> gpushed(cfg, ds_)[u] == gpushed(cfg, ds)[u]) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].pushed == s.pushed); }
+        }
+    }
+    assert(g_.lower =~= g.lower);
+    if s.commits.dom().contains(t) {
+        assert(ds.stores[primary_home(cfg, t)].commits.dom().contains(t));
+        assert(g.commits.dom().contains(t));
+        assert(g.commits[t] == ds.stores[primary_home(cfg, t)].commits[t]);
+        assert(ds.stores[primary_home(cfg, t)] == s);
+        assert(g.commits[t] == s.commits[t]);
+        assert(g_.commit_auth =~= g.commit_auth.insert(t, g.commits[t])) by {
+            assert forall|u: int| #![auto] g_.commit_auth.dom().contains(u) || g.commit_auth.insert(t, g.commits[t]).dom().contains(u) implies
+                g_.commit_auth.dom().contains(u) == g.commit_auth.insert(t, g.commits[t]).dom().contains(u)
+                && (g_.commit_auth.dom().contains(u) ==> g_.commit_auth[u] == g.commit_auth.insert(t, g.commits[t])[u]) by {
+                if u != t && 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i {
+                    assert(ds_.stores[i].commit_auth.dom().contains(u) == s.commit_auth.dom().contains(u));
+                }
+            }
+        }
+        assert(g_.abort_auth =~= g.abort_auth) by {
+            assert forall|u: int| #![auto] g_.abort_auth.contains(u) == g.abort_auth.contains(u) by {
+                if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].abort_auth == s.abort_auth); }
+            }
+        }
+    } else if s.aborted.contains(t) {
+        assert(!g.commits.dom().contains(t));
+        assert(g.aborted.contains(t));
+        assert(g_.abort_auth =~= g.abort_auth.insert(t)) by {
+            assert forall|u: int| #![auto] g_.abort_auth.contains(u) == g.abort_auth.insert(t).contains(u) by {
+                if u != t && 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i {
+                    assert(ds_.stores[i].abort_auth.contains(u) == s.abort_auth.contains(u));
+                }
+            }
+        }
+        assert(g_.commit_auth =~= g.commit_auth) by {
+            assert forall|u: int| #![auto] g_.commit_auth.dom().contains(u) == g.commit_auth.dom().contains(u)
+                && (g_.commit_auth.dom().contains(u) ==> g_.commit_auth[u] == g.commit_auth[u]) by {
+                if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].commit_auth == s.commit_auth); }
+            }
+        }
+    } else {
+        assert(!g.commits.dom().contains(t) && !g.aborted.contains(t));
+        assert(s_ == s);
+        assert(ds_.stores =~= ds.stores);
+        assert(ds_ == ds);
+    }
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
+        tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n
+            && ds_.stores[primary_home(cfg, q.0)].commits.dom().contains(q.0)
+            && ds_.stores[primary_home(cfg, q.0)].commits[q.0] == ds_.stores[j].installed[q] by {
+        assert(ds_.stores[j].installed == ds.stores[j].installed);
+        assert(ds_.stores[primary_home(cfg, q.0)].commits == ds.stores[primary_home(cfg, q.0)].commits);
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        assert(ds_.stores[ph].commits == ds.stores[ph].commits && ds_.stores[ph].aborted == ds.stores[ph].aborted && ds_.stores[ph].locks == ds.stores[ph].locks);
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        assert(ds.stores[j].locks == ds_.stores[j].locks && ds.stores[j].lock_min == ds_.stores[j].lock_min);
+        assert(lock_min_ok(cfg, ds, j, k2));
+        assert(lower_of(cfg, ds_, ds.stores[j].locks[k2]) == lower_of(cfg, ds, ds.stores[j].locks[k2]));
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+proof fn lemma_compose_read_key(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is ReadKey,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::ReadKey { read: r } => {
+    // a store: the lock and the records of the key are its own; the snapshot is evidence; a lock let
+    // through by its minimum is readable because the minimum is at most `lower[t]`
+    let k = r.key;
+    assert(i == home_of(cfg, k) && i < cfg.n);
+    assert(hosted(cfg, k));
+    assert(s == ds.stores[i]);
+    assert(g.snapshots.contains(r.ts));
+    assert(readable(c, g, r)) by {
+        if s.locks.dom().contains(k) {
+            let t = s.locks[k];
+            assert(g.locks.dom().contains(k) && g.locks[k] == t);
+            if !(t > r.ts) && c[t].data_keys.contains(k) {
+                assert(s.lock_min.dom().contains(k) && s.lock_min[k] > r.ts);
+                assert(lock_min_ok(cfg, ds, i, k));
+                assert(g.lower.dom().contains(t));
+                assert(g.lower[t] == lower_of(cfg, ds, t));
+                assert(g.lower[t] >= s.lock_min[k]);
+            }
+        } else {
+            assert(!g.locks.dom().contains(k));
+        }
+    }
+    assert(local_latest(c, g, r)) by {
+        if r.writer != 0 {
+            assert(s.installed.dom().contains((r.writer, k)));
+            assert(g.installed.contains((r.writer, k)));
+            assert(g.commits.dom().contains(r.writer) && g.commits[r.writer] == s.installed[(r.writer, k)]);
+        }
+        assert forall|t: int| #![auto] g.installed.contains((t, k)) && c[t].data_keys.contains(k) && g.commits[t] <= r.ts implies
+            r.writer != 0 && g.commits[t] <= g.commits[r.writer] by {
+            assert(s.installed.dom().contains((t, k)));
+            assert(g.commits[t] == s.installed[(t, k)]);
+        }
+    }
+    assert(enabled(c, g, label.action));
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|r2: Read| #[trigger] s_.reads.contains(r2) implies hosted(cfg, r2.key) && home_of(cfg, r2.key) == i by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(g_.locks =~= g.locks) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+            if hosted(cfg, k2) && home_of(cfg, k2) == i { assert(ds_.stores[i].locks == s.locks); }
+        }
+    }
+    assert(g_.installed =~= g.installed) by {
+        assert forall|q: (int, int)| #![auto] g_.installed.contains(q) == g.installed.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].installed == s.installed); }
+        }
+    }
+    assert(g_.rollback =~= g.rollback) by {
+        assert forall|q: (int, int)| #![auto] g_.rollback.contains(q) == g.rollback.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].rollback == s.rollback); }
+        }
+    }
+    assert(g_.reads =~= g.reads.insert(r)) by {
+        assert forall|r2: Read| #![auto] g_.reads.contains(r2) == g.reads.insert(r).contains(r2) by {
+            if r2 != r && hosted(cfg, r2.key) && home_of(cfg, r2.key) == i {
+                assert(ds_.stores[i].reads.contains(r2) == s.reads.contains(r2));
+            }
+        }
+    }
+    lemma_store_fields_same_tx(cfg, ds, ds_, i);
+    assert(g_.lower =~= g.lower);
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
+        tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n
+            && ds_.stores[primary_home(cfg, q.0)].commits.dom().contains(q.0)
+            && ds_.stores[primary_home(cfg, q.0)].commits[q.0] == ds_.stores[j].installed[q] by {
+        assert(ds_.stores[j].installed == ds.stores[j].installed);
+        assert(ds_.stores[primary_home(cfg, q.0)].commits == ds.stores[primary_home(cfg, q.0)].commits);
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        assert(ds_.stores[ph].commits == ds.stores[ph].commits && ds_.stores[ph].aborted == ds.stores[ph].aborted && ds_.stores[ph].locks == ds.stores[ph].locks);
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        assert(ds.stores[j].locks == ds_.stores[j].locks && ds.stores[j].lock_min == ds_.stores[j].lock_min);
+        assert(lock_min_ok(cfg, ds, j, k2));
+        assert(lower_of(cfg, ds_, ds.stores[j].locks[k2]) == lower_of(cfg, ds, ds.stores[j].locks[k2]));
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+/// The per-transaction (primary-store) fields of the composed state are unchanged when store `i`'s
+/// per-transaction projection is.
+proof fn lemma_store_fields_same_tx(cfg: TCfg, ds: DState, ds_: DState, i: int)
+    requires
+        stores_ok(cfg, ds), stores_ok(cfg, ds_), 0 <= i < cfg.n, ds_.env == ds.env,
+        forall|j: int| 0 <= j < cfg.n && j != i ==> #[trigger] ds_.stores[j] == ds.stores[j],
+        ds_.stores[i].commits == ds.stores[i].commits, ds_.stores[i].aborted == ds.stores[i].aborted,
+        ds_.stores[i].pushed == ds.stores[i].pushed, ds_.stores[i].commit_auth == ds.stores[i].commit_auth,
+        ds_.stores[i].abort_auth == ds.stores[i].abort_auth,
+    ensures ({
+        let g = global(cfg, ds);
+        let g_ = global(cfg, ds_);
+        &&& g_.commits =~= g.commits
+        &&& g_.aborted =~= g.aborted
+        &&& g_.commit_auth =~= g.commit_auth
+        &&& g_.abort_auth =~= g.abort_auth
+        &&& gpushed(cfg, ds_) =~= gpushed(cfg, ds)
+    }),
+{
+    lemma_global_chars(cfg, ds);
+    lemma_global_chars(cfg, ds_);
+    let g = global(cfg, ds);
+    let g_ = global(cfg, ds_);
+    assert forall|j: int| 0 <= j < cfg.n implies #[trigger] ds_.stores[j].commits == ds.stores[j].commits
+        && ds_.stores[j].aborted == ds.stores[j].aborted && ds_.stores[j].pushed == ds.stores[j].pushed
+        && ds_.stores[j].commit_auth == ds.stores[j].commit_auth && ds_.stores[j].abort_auth == ds.stores[j].abort_auth by {}
+    assert forall|t: int| #![auto] g_.commits.dom().contains(t) == g.commits.dom().contains(t)
+        && (g_.commits.dom().contains(t) ==> g_.commits[t] == g.commits[t]) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)].commits == ds.stores[primary_home(cfg, t)].commits); }
+    }
+    assert forall|t: int| g_.aborted.contains(t) == g.aborted.contains(t) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)].aborted == ds.stores[primary_home(cfg, t)].aborted); }
+    }
+    assert forall|t: int| #![auto] g_.commit_auth.dom().contains(t) == g.commit_auth.dom().contains(t)
+        && (g_.commit_auth.dom().contains(t) ==> g_.commit_auth[t] == g.commit_auth[t]) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)].commit_auth == ds.stores[primary_home(cfg, t)].commit_auth); }
+    }
+    assert forall|t: int| g_.abort_auth.contains(t) == g.abort_auth.contains(t) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)].abort_auth == ds.stores[primary_home(cfg, t)].abort_auth); }
+    }
+    assert forall|t: int| #![auto] gpushed(cfg, ds_).dom().contains(t) == gpushed(cfg, ds).dom().contains(t)
+        && (gpushed(cfg, ds_).dom().contains(t) ==> gpushed(cfg, ds_)[t] == gpushed(cfg, ds)[t]) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)].pushed == ds.stores[primary_home(cfg, t)].pushed); }
+    }
+}
+
+/// The per-key fields other than the locks are unchanged when store `i`'s are.
+proof fn lemma_store_fields_same_key(cfg: TCfg, ds: DState, ds_: DState, i: int)
+    requires
+        stores_ok(cfg, ds), stores_ok(cfg, ds_), 0 <= i < cfg.n, ds_.env == ds.env,
+        forall|j: int| 0 <= j < cfg.n && j != i ==> #[trigger] ds_.stores[j] == ds.stores[j],
+        ds_.stores[i].installed == ds.stores[i].installed, ds_.stores[i].rollback == ds.stores[i].rollback,
+        ds_.stores[i].reads == ds.stores[i].reads,
+    ensures ({
+        let g = global(cfg, ds);
+        let g_ = global(cfg, ds_);
+        &&& g_.installed =~= g.installed
+        &&& g_.rollback =~= g.rollback
+        &&& g_.reads =~= g.reads
+    }),
+{
+    lemma_global_chars(cfg, ds);
+    lemma_global_chars(cfg, ds_);
+    let g = global(cfg, ds);
+    let g_ = global(cfg, ds_);
+    assert forall|j: int| 0 <= j < cfg.n implies #[trigger] ds_.stores[j].installed == ds.stores[j].installed
+        && ds_.stores[j].rollback == ds.stores[j].rollback && ds_.stores[j].reads == ds.stores[j].reads by {}
+    assert forall|p: (int, int)| g_.installed.contains(p) == g.installed.contains(p) by {
+        if hosted(cfg, p.1) { assert(ds_.stores[home_of(cfg, p.1)].installed == ds.stores[home_of(cfg, p.1)].installed); }
+    }
+    assert forall|p: (int, int)| g_.rollback.contains(p) == g.rollback.contains(p) by {
+        if hosted(cfg, p.1) { assert(ds_.stores[home_of(cfg, p.1)].rollback == ds.stores[home_of(cfg, p.1)].rollback); }
+    }
+    assert forall|r: Read| g_.reads.contains(r) == g.reads.contains(r) by {
+        if hosted(cfg, r.key) { assert(ds_.stores[home_of(cfg, r.key)].reads == ds.stores[home_of(cfg, r.key)].reads); }
     }
 }
 

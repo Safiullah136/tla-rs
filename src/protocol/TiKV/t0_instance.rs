@@ -39,7 +39,7 @@ pub open spec fn cfg0() -> TCfg {
 pub open spec fn begin(t: int) -> TLabel { TLabel { action: Action::Begin { txn: t }, ev: no_ev() } }
 
 pub open spec fn prewrite(t: int, k: int) -> TLabel {
-    TLabel { action: Action::Prewrite { txn: t, key: k }, ev: Ev { begun: true, decided_against: false } }
+    TLabel { action: Action::Prewrite { txn: t, key: k }, ev: Ev { begun: true, ..no_ev() } }
 }
 
 /// The environment node's log: `Begin 10`, then `Begin 20`, in the TSO's issue order.
@@ -108,7 +108,7 @@ proof fn lemma_action_seg_boundaries(cfg: TCfg, log: Seq<Entry>, label: TLabel)
     assert(l1.drop_last() =~= log);
     assert(!is_close::<TikvP>(l1.last()));
     assert(boundaries::<TikvP>(l1) == boundaries::<TikvP>(log));
-    let fs = local_sets(cfg, label.action);
+    let fs = local_sets(cfg, replay(log), label);
     lemma_push_sets_boundaries(l1, fs);
     let l2 = push_sets(l1, fs);
     let seg = action_seg(cfg, log, label);
@@ -123,7 +123,7 @@ proof fn lemma_action_seg_prefix(cfg: TCfg, log: Seq<Entry>, label: TLabel)
         action_seg(cfg, log, label).last() == Entry::Close(label),
 {
     let l1 = log.push(Entry::Tick);
-    let fs = local_sets(cfg, label.action);
+    let fs = local_sets(cfg, replay(log), label);
     lemma_push_sets_prefix(l1, fs);
     let l2 = push_sets(l1, fs);
     let seg = action_seg(cfg, log, label);
@@ -193,7 +193,7 @@ proof fn lemma_store_boundaries()
 
 /// The environment's projection after its two segments.
 pub open spec fn env_after() -> Proj {
-    local_apply(cfg0(), local_apply(cfg0(), proj_init(), Action::Begin { txn: 10 }), Action::Begin { txn: 20 })
+    local_apply(cfg0(), local_apply(cfg0(), proj_init(), no_ev(), Action::Begin { txn: 10 }), no_ev(), Action::Begin { txn: 20 })
 }
 
 proof fn lemma_env_cert()
@@ -205,7 +205,7 @@ proof fn lemma_env_cert()
     lemma_empty_log(cfg, 1);
     assert(local_guard(cfg, 1, proj_init(), no_ev(), Action::Begin { txn: 10 }));
     lemma_action_seg(cfg, 1, Seq::empty(), begin(10));
-    let s1 = local_apply(cfg, proj_init(), Action::Begin { txn: 10 });
+    let s1 = local_apply(cfg, proj_init(), no_ev(), Action::Begin { txn: 10 });
     assert(replay(env_log1()) == s1);
     assert(s1.clock == 10);
     assert(local_guard(cfg, 1, s1, no_ev(), Action::Begin { txn: 20 }));
@@ -214,7 +214,7 @@ proof fn lemma_env_cert()
 
 /// The store's projection after its segment.
 pub open spec fn store_after() -> Proj {
-    local_apply(cfg0(), proj_init(), Action::Prewrite { txn: 10, key: key_a() })
+    local_apply(cfg0(), proj_init(), Ev { begun: true, ..no_ev() }, Action::Prewrite { txn: 10, key: key_a() })
 }
 
 proof fn lemma_store_cert()
@@ -230,7 +230,7 @@ proof fn lemma_store_cert()
     lemma_mark(cfg, 0, m1, TMark::Evidence(Action::Begin { txn: 10 }));
     assert(store_marks() == m1.push(Entry::Mark(TMark::Evidence(Action::Begin { txn: 10 }))));
     assert(replay(store_marks()) == proj_init());
-    assert(local_guard(cfg, 0, proj_init(), Ev { begun: true, decided_against: false }, Action::Prewrite { txn: 10, key: key_a() }));
+    assert(local_guard(cfg, 0, proj_init(), Ev { begun: true, ..no_ev() }, Action::Prewrite { txn: 10, key: key_a() }));
     lemma_action_seg(cfg, 0, store_marks(), prewrite(10, key_a()));
 }
 
