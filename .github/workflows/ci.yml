@@ -78,6 +78,9 @@ jobs:
       - name: trusted manifest of the Timely port (A16)
         working-directory: .
         run: python3 scripts/trusted_manifest_lint.py --port src/ports/timely --manifest src/ports/timely/surface/trusted.txt
+      - name: trusted manifest of the TiKV port (T0)
+        working-directory: .
+        run: python3 scripts/trusted_manifest_lint.py --port src/ports/tikv --manifest src/ports/tikv/surface/trusted.txt
       - name: generated ghost-log fields are current (A14 T2)
         working-directory: .
         run: python3 scripts/ghost_log_gen.py src/protocol/Raft/ghost_log_schema.json --check

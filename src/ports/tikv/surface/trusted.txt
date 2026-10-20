@@ -1,0 +1,7 @@
+# The trusted surface of the TiKV port (T0, 2026-10-20): what the verifier takes on faith in src/ports/tikv, one
+# line each, with why. `<file>:<name>[*count]  <kind>  <reason>`, the file relative to src/ports/tikv. Checked by
+# scripts/trusted_manifest_lint.py --port src/ports/tikv --manifest src/ports/tikv/surface/trusted.txt (the lint
+# job): an unlisted trusted item fails, and so does a listed one that is no longer trusted. Kinds: external_body,
+# external_type, assume_spec, uninterp, admit, assume. Expected from T1a (roadmap §0, §3.6): the codec's two
+# contracts (`Key` order-preserving encoding; `Lock`/`Write` parse∘to_bytes = id, injective), the `Snapshot` /
+# `Engine` shims with the write-effect append, the clock. Empty at T0. The index: docs/ghost-log/tikv/audit-surface.md.

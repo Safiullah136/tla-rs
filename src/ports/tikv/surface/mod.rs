@@ -1,0 +1,7 @@
+//! [T0] The audit surface of the TiKV port (roadmap §4), in the shape of the four refactored cases
+//! (`../../raftrs/surface/mod.rs`): `views.rs` (the applied MVCC state as the spec's per-key fields),
+//! `scope.rs` (the gate on the request, the rely rows, the evidence premises), `couple.rs` (`inv`),
+//! `bindings.rs` (the certificate shape, `reply_ok`, the window contract), `trusted.txt` (what the verifier
+//! takes on faith, checked by `scripts/trusted_manifest_lint.py --port src/ports/tikv`). Empty until T1a:
+//! the spec side (`src/protocol/TiKV/{ghost_log,compose}.rs`) is indexed already
+//! (`docs/ghost-log/tikv/audit-surface.md`).

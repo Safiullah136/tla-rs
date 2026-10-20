@@ -98,6 +98,26 @@ CASES = {
                      'lib::ports::timely::order::PartialOrder', 'lib::ports::timely::progress::timestamp::refines::Refines'],
         instance_types=['protocol::Timely::ghost_log::TimelyP'],
     ),
+    'tikv': dict(
+        # [T0] the spec side only: the node log instance, the composition (stores + the environment node),
+        # the pure-spec instance. The port (src/ports/tikv) is empty until T1a; its entry points and host traits
+        # (the commands' process_write, PointGetter::get, Latches::acquire/release; Snapshot, Engine) are added then.
+        title='TiKV (the transaction layer)', port='lib::ports::tikv',
+        instance=('lib::protocol::TiKV::ghost_log', 'lib::protocol::TiKV::compose', 'lib::protocol::TiKV::t0_instance'),
+        spec=('lib::protocol::TiKV',), spec_generated=r'^$',
+        starts=lambda by: ['lib::protocol::TiKV::compose::theorem_compose_tikv', 'lib::protocol::TiKV::t0_instance::theorem_t0'],
+        names=[
+            ('scope', r'ev_ok|^supported$|env_action|gate'),
+            ('bindings', r'reply_ok|recorded|certificate'),
+            ('coupling', r'^inv$|couple|partition_ok|store_ok|env_ok|stores_ok|local_cert|local_guard|local_apply|global'),
+            ('structural', r'^wf$|_wf$|well_formed|hosted|home_of|primary_home|tx_known|is_env|action_home'),
+            ('views', r'view|^spec_|lower_of|gmap|gset|gpushed|^f_'),
+        ],
+        modules={'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings'},
+        entries=[],
+        host_traits=[],
+        instance_types=['protocol::TiKV::ghost_log::TikvP'],
+    ),
 }
 
 ORDER = ['views', 'views-generated', 'scope', 'scope-generated', 'obligations', 'coupling', 'bindings', 'trusted', 'structural', 'other', 'instance', 'library', 'spec', 'spec-generated']
@@ -411,6 +431,9 @@ def main():
         new = {cat: {(short(p), rel(by[p]['file'])) for p in ps} for cat, ps in items.items() if ps}
         new['_entries'] = {row_key(p, by[p], short(p)) for p in entries}           # [A17b] the two tables are checked too
         new['_traits'] = {row_key(p, by[p], '::'.join(p.split('::')[-2:])) for p in traits}
+        for tab in ('_entries', '_traits'):                                           # a case without the table (T0: no port yet)
+            if not new[tab] and tab not in old:
+                del new[tab]
         for cat in sorted(set(old) | set(new)):
             a, b = old.get(cat, set()), new.get(cat, set())
             if cat not in old:

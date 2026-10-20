@@ -1,0 +1,7 @@
+//! Independent classic optimistic 2PC model and safety proof.
+//! Model-only: implementation refinement and full API coverage are separate gates.
+pub mod model;
+pub mod safety;
+pub mod ghost_log; // [T0] the node log: projections, evidence labels, the local certificate (roadmap §3.1–§3.4)
+pub mod compose; // [T0] the composition: stores + the environment node, the composed state, the lift of local certificates (roadmap §3.1, §3.4)
+pub mod t0_instance; // [T0] the pure-spec composition instance: two out-of-order Begins and one Prewrite (roadmap §5, T0's acceptance)

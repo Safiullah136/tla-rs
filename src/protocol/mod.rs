@@ -9,6 +9,7 @@ pub mod Paxos;
 pub mod PrimaryBackup;
 pub mod RSL;
 pub mod Raft;
+pub mod TiKV; // [T0] the Percolator transaction spec of work/tikv-2pc (docs/ghost-log/tikv/roadmap.md)
 pub mod Timely; // [D0] Timely progress tracking (docs/ghost-log/timely/roadmap.md)
 pub mod TwoPhase;
 pub mod VerticalPaxos;
