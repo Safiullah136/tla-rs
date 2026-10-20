@@ -9,7 +9,8 @@
 use vstd::prelude::*;
 use crate::protocol::TiKV::model::Action;
 use crate::protocol::TiKV::ghost_log::{Proj, TCfg, Ev, TLabel, no_ev, home_of, primary_home, local_guard, local_apply, local_cert};
-use crate::protocol::TiKV::compose::{hosted, tx_known};
+use crate::protocol::TiKV::compose::{hosted, tx_known, DState, partition_ok, stores_ok, store_ok, global, global_chars, lemma_global_chars};
+use crate::protocol::TiKV::model::{State, inv, wf};
 use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, lock_of, short_len, axiom_kid, axiom_kof, axiom_with_ts,
     WRITE_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer};
@@ -801,6 +802,99 @@ pub proof fn lemma_read_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, key: Key, 
     // --- the projection after: the read recorded, the stored fields as they were
     assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed && s_.rollback == s.rollback);
     assert(s_.commits == s.commits && s_.aborted == s.aborted);
+}
+
+
+// ---------------------------------------------------------------------------------------------------
+// The spec-side obligations, discharged: the certificates' hypotheses hold of every reachable composed state
+// (acceptance point 1, `coupling.md` §5)
+// ---------------------------------------------------------------------------------------------------
+
+/// `store_facts` of store `i` follows from the spec's `wf` on the composed state, through `global_chars`.
+pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
+    requires partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n,
+    ensures store_facts(cfg, i, ds.stores[i]),
+{
+    let s = ds.stores[i];
+    let g = global(cfg, ds);
+    lemma_global_chars(cfg, ds);
+    assert forall|k: int| #[trigger] s.locks.dom().contains(k) implies
+        tx_known(cfg, s.locks[k])
+        && !s.installed.dom().contains((s.locks[k], k))
+        && (k == cfg.c[s.locks[k]].primary ==> !s.rollback.contains((s.locks[k], k))) by {
+        assert(hosted(cfg, k) && home_of(cfg, k) == i);
+        assert(g.locks.dom().contains(k));
+        let t = g.locks[k];
+        assert(t == s.locks[k]);
+        assert(g.lower.dom().contains(t));
+        assert(cfg.c.dom().contains(t));
+        assert(!g.installed.contains((t, k)));
+        if k == cfg.c[t].primary {
+            assert(!g.rollback.contains((t, k)));
+        }
+    }
+    assert forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) implies tx_known(cfg, p.0) by {
+        assert(hosted(cfg, p.1) && home_of(cfg, p.1) == i);
+        assert(g.installed.contains(p));
+        assert(g.commits.dom().contains(p.0));
+        assert(g.tickets.dom().contains(p.0));
+        assert(g.lower.dom().contains(p.0));
+    }
+}
+
+/// A commit ticket is fresh at a key the ticket's transaction has not installed: every installed record of the key
+/// carries another transaction's ticket, and no rollback sits at the ticket (`wf`: tickets are distinct and never a
+/// begun transaction's timestamp).
+pub proof fn lemma_fresh_at(cfg: TCfg, ds: DState, i: int, k: int, t: int)
+    requires
+        partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n,
+        global(cfg, ds).tickets.dom().contains(t),
+        !ds.stores[i].installed.dom().contains((t, k)),
+    ensures fresh_at(ds.stores[i], k, global(cfg, ds).tickets[t]),
+{
+    let s = ds.stores[i];
+    let g = global(cfg, ds);
+    let cts = g.tickets[t];
+    lemma_global_chars(cfg, ds);
+    assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != cts by {
+        assert(hosted(cfg, k) && home_of(cfg, k) == i);
+        assert(g.installed.contains((u, k)));
+        assert(g.commits.dom().contains(u));
+        // the record's commit timestamp is `u`'s ticket (the partition), and `u != t`
+        assert(s.installed[(u, k)] == ds.stores[primary_home(cfg, u)].commits[u]);
+        assert(g.commits[u] == ds.stores[primary_home(cfg, u)].commits[u]);
+        assert(g.commits[u] == g.tickets[u]);
+        assert(u != t);
+    }
+    if s.rollback.contains((cts, k)) {
+        assert(hosted(cfg, k) && home_of(cfg, k) == i);
+        assert(g.rollback.contains((cts, k)));
+        assert(g.aborted.contains(cts) || g.cancelled.contains(cts));
+        assert(g.lower.dom().contains(cts));
+        assert(g.tickets[t] != cts);
+    }
+}
+
+/// A begun transaction's start timestamp is no installed record's commit timestamp (`wf`: a ticket is never a begun
+/// transaction's timestamp).
+pub proof fn lemma_fresh_start(cfg: TCfg, ds: DState, i: int, k: int, t: int)
+    requires
+        partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n,
+        global(cfg, ds).lower.dom().contains(t),
+    ensures fresh_start(ds.stores[i], k, t),
+{
+    let s = ds.stores[i];
+    let g = global(cfg, ds);
+    lemma_global_chars(cfg, ds);
+    assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != t by {
+        assert(hosted(cfg, k) && home_of(cfg, k) == i);
+        assert(g.installed.contains((u, k)));
+        assert(g.commits.dom().contains(u));
+        assert(s.installed[(u, k)] == ds.stores[primary_home(cfg, u)].commits[u]);
+        assert(g.commits[u] == ds.stores[primary_home(cfg, u)].commits[u]);
+        assert(g.commits[u] == g.tickets[u]);
+        assert(g.tickets[u] != t);
+    }
 }
 
 } // verus!

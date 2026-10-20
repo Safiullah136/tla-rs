@@ -14,7 +14,7 @@
 | §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | landed 2026-10-20: `src/ports/tikv/surface/couple.rs` (`couple`, `view_after`, verified) |
 | §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite landed 2026-10-20** (the action: `prewrite_outcome`, `lemma_prewrite_cert`; the command: `prewriter_gate`/`prewriter_cert`, the chain over the mutations); **Point read landed 2026-10-20** (`read_value_ok`, `read_lock_ok`, `lemma_read_cert`): all three paths of the slice carry certificates: `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
 | §4 windows, effect and receipt, the latch tokens | planned (roadmap §3.3, §3.5) |
-| §5 the frame table | started 2026-10-20 with Commit's rows and the two spec-side obligations (`store_facts`, `fresh_at`) |
+| §5 the frame table | Commit, Prewrite and ReadKey rows (2026-10-20); the three spec-side obligations (`store_facts`, `fresh_at`, `fresh_start`) **discharged** from `wf` through `global_chars` |
 
 ## 1. The spec side (`ghost_log.rs`, `compose.rs`)
 
@@ -290,7 +290,13 @@ projection of `model.rs`'s `wf` (the `locks` clause) onto store `i`; `fresh_at(s
 tickets[t]` is the projection of `wf`'s ticket distinctness (`tickets[t] != tickets[u]`, `tickets[t] != u` for
 begun `u`) through `installed[(u, k)] = commits[u] = tickets[u]` and rollback positions being begun transactions'
 timestamps; `fresh_start(s, k, t)` for a begun `t` is the same clause of `wf` read the other way (`tickets[u] != t`).
-All three are to be proved of `node_at(ds, i)` for every reachable composed state in `compose.rs`. The client
+All three are **proved** (2026-10-20, `surface/couple.rs`): `lemma_store_facts`, `lemma_fresh_at`, `lemma_fresh_start`
+take `partition_ok(cfg, ds)` and `inv(cfg.c, global(cfg, ds))` — what `dinv` holds of every reachable composed state
+(`theorem_compose_tikv` gives `inv` along the behaviour) — and read the spec's `wf` back through `global_chars`:
+a locked key's transaction is begun hence known, the key is not installed for it, a primary carries no rollback of
+its locker; an installed record's commit timestamp is its transaction's ticket (the partition), tickets are distinct
+and never a begun transaction's timestamp. `lemma_fresh_at` is stated for a key the ticket's transaction has not
+installed (the case the commit certificate is in: the lock is held). The client
 contract's two facts a prewrite certificate takes (`lock_floor(l) == c[t].initial_floor`: the request's
 `min_commit_ts` is the spec's initial floor, floored at `t + 1`; the mutation's kind matches `c[t].data_keys`) are
 hypotheses of the lift, to be stated once as the request-shape premise of the command (roadmap §3.6 (d)).
