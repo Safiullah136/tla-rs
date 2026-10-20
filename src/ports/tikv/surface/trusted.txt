@@ -4,4 +4,16 @@
 # job): an unlisted trusted item fails, and so does a listed one that is no longer trusted. Kinds: external_body,
 # external_type, assume_spec, uninterp, admit, assume. Expected from T1a (roadmap §0, §3.6): the codec's two
 # contracts (`Key` order-preserving encoding; `Lock`/`Write` parse∘to_bytes = id, injective), the `Snapshot` /
-# `Engine` shims with the write-effect append, the clock. Empty at T0. The index: docs/ghost-log/tikv/audit-surface.md.
+# `Engine` shims with the write-effect append, the clock. The index: docs/ghost-log/tikv/audit-surface.md.
+#
+# T1a (2026-10-20): the port compiles outside `verus!`, so the verifier sees no item of it yet and the list of
+# trusted items is still empty. What will be trusted when the files enter `verus!` (T-slice, T1b) is already
+# fixed by the file disposition of docs/ghost-log/tikv/port-audit.md §3: the shims below (hand-written
+# stand-ins for the external crates, and the two codecs and farmhash carried verbatim), `storage/kv/`
+# (the `Snapshot` host trait and the cursor), `storage/mvcc/metrics.rs` (no-ops).
+# shims/kvproto.rs            shims/tikv_util/{mod,memory}.rs   shims/engine_traits.rs   shims/raftstore.rs
+# shims/concurrency_manager.rs shims/collections.rs             shims/bitflags.rs        shims/byteorder.rs
+# shims/error_code.rs         shims/thiserror.rs                shims/pd_client.rs       shims/slog.rs
+# shims/log_wrappers.rs       shims/resource_metering.rs        shims/static_assertions.rs shims/macros.rs
+# shims/tikv_util/codec/ (verbatim)  shims/codec/ (verbatim)   shims/farmhash/ (verbatim)
+# storage/kv/{mod,stats}.rs   storage/kv/cursor.rs (verbatim)   storage/mvcc/metrics.rs

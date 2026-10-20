@@ -1,0 +1,47 @@
+//! Shim for `tikv_util` (T9-import). `codec/` and `keybuilder.rs` are the pinned sources carried verbatim
+//! (the codec is trusted, roadmap §0; seeded by `scripts/port_seed_tikv.py`); the rest are the small
+//! items the ported code names: `Either`, the heap-size accounting, the clock, the panic mark and the
+//! critical-error counter (no-ops here).
+pub mod codec;
+pub mod keybuilder;
+pub mod memory;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Either<L, R> { Left(L), Right(R) }
+
+impl<L, R> Either<L, R> {
+    pub fn as_ref(&self) -> Either<&L, &R> { match self { Either::Left(l) => Either::Left(l), Either::Right(r) => Either::Right(r) } }
+    pub fn as_mut(&mut self) -> Either<&mut L, &mut R> { match self { Either::Left(l) => Either::Left(l), Either::Right(r) => Either::Right(r) } }
+    pub fn left(self) -> Option<L> { match self { Either::Left(l) => Some(l), _ => None } }
+    pub fn right(self) -> Option<R> { match self { Either::Right(r) => Some(r), _ => None } }
+    pub fn is_left(&self) -> bool { matches!(self, Either::Left(_)) }
+    pub fn is_right(&self) -> bool { matches!(self, Either::Right(_)) }
+}
+
+pub mod time {
+    /// A monotonic clock reading (std's).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct Instant(std::time::Instant);
+    impl Instant {
+        pub fn now() -> Instant { Instant(std::time::Instant::now()) }
+        pub fn saturating_elapsed(&self) -> std::time::Duration { self.0.elapsed() }
+        pub fn saturating_duration_since(&self, earlier: Instant) -> std::time::Duration { self.0.saturating_duration_since(earlier.0) }
+    }
+}
+
+pub mod metrics {
+    /// The critical-error counter vector: a no-op here (metrics are not part of the port).
+    pub struct CounterVec;
+    pub struct Counter;
+    impl CounterVec { pub fn with_label_values(&self, _labels: &[&str]) -> Counter { Counter } }
+    impl Counter { pub fn inc(&self) {} }
+    pub static CRITICAL_ERROR: CounterVec = CounterVec;
+}
+
+static PANIC_WHEN_UNEXPECTED_KEY_OR_DATA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PANIC_MARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn panic_when_unexpected_key_or_data() -> bool { PANIC_WHEN_UNEXPECTED_KEY_OR_DATA.load(std::sync::atomic::Ordering::SeqCst) }
+pub fn set_panic_when_unexpected_key_or_data(flag: bool) { PANIC_WHEN_UNEXPECTED_KEY_OR_DATA.store(flag, std::sync::atomic::Ordering::SeqCst) }
+pub fn set_panic_mark() { PANIC_MARK.store(true, std::sync::atomic::Ordering::SeqCst) }
+pub fn panic_mark_is_on() -> bool { PANIC_MARK.load(std::sync::atomic::Ordering::SeqCst) }

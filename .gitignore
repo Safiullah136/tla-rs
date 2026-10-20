@@ -54,4 +54,7 @@ scripts/bench/timely/origbench/target-1971/
 third_party/rust-libp2p/
 third_party/rust-libp2p-corrected/
 scripts/bench/libp2p-kad/out/
+
+# TiKV reference checkout (pinned by third_party/tikv.lock; fetch with scripts/fetch_tikv.sh)
+third_party/tikv/
 !scripts/bench/libp2p-kad/integration/Cargo.lock
