@@ -3,7 +3,8 @@
 > Opened 2026-10-20 on branch `tikv-txn` (one working branch for the line; the earlier `work/tikv-2pc`
 > stays as the source of the spec and the boundary study and is not developed further). Target: TiKV
 > `v8.5.8`, `a1fdd6a59bb9c8a282c15677e1894501a52425cf`, the pin of `work/tikv-2pc`
-> (`third_party/tikv.lock`, `scripts/fetch_tikv.sh`, to be brought over in T0).
+> (`third_party/tikv.lock`, `scripts/fetch_tikv.sh`, to be brought over in T0). Revised the same day after an
+> outside review of the first draft (§9).
 
 This is the fifth case and the first whose verified region will contain shared mutable state: TiKV's
 transaction layer is a per-key-latched scheduler running a synchronous decision core on worker threads.
@@ -18,51 +19,52 @@ that is the reviewer's entry point.
 **What TiKV's transaction layer is.** Percolator over Raft: the decision core (`src/storage/txn/actions`,
 `txn/commands`, `mvcc`) is a set of synchronous functions that take a snapshot and produce a write batch;
 the scheduler (`txn/scheduler.rs`, async) runs them on a worker pool behind per-key latches
-(`txn/latch.rs`) and hands the batch to raftstore, which applies it and calls back; the concurrency
-manager (`components/concurrency_manager`) holds an atomic `max_ts` and an in-memory lock table that the
-async-commit and 1PC paths publish to and that reads consult. The commit protocol and the concurrency
-control are one protocol: a Percolator lock is at once the 2PC prepare record and the CC mutex, so the
-spec states both atomicity (a transaction's primary is decided once, every participant follows) and
-snapshot isolation (a read sees the latest commit at or below its snapshot; concurrent writers of a key
-cannot both commit).
+(`txn/latch.rs`) and hands the batch to raftstore, which applies it to the engine and calls back; the
+concurrency manager (`components/concurrency_manager`) holds an atomic `max_ts` and an in-memory lock
+table that the async-commit and 1PC paths publish to and that reads consult. The commit protocol and the
+concurrency control are one protocol: a Percolator lock is at once the 2PC prepare record and the CC
+mutex, so the spec states both atomicity (a transaction's primary is decided once, every participant
+follows) and snapshot isolation (a read sees the latest commit at or below its snapshot; concurrent
+writers of a key cannot both commit).
 
-**The claim, in three stages** (the staged gate of §2):
+**The claim (T1 + T2, one result):**
 
 ```
-T1  the decision core, classic optimistic requests, verbatim port:
-      [port of actions/commands/mvcc] refines the Percolator spec of work/tikv-2pc; each command, run on a
-      snapshot of the gated configuration, produces a write batch that is one or more spec actions from the
-      snapshot's state (its certificate); point reads satisfy read_correspondence
-T2  the latch layer, under the framework's concurrency contracts:
-      latch acquisition is the access window of §12 (per-key ownership tokens + a history prefix);
-      the apply callback is the commit point (a Mark, the certificate of T1 appended there); a read's
-      snapshot is a certified prefix; the scheduler's async skeleton is the host, under a written contract
-T3  the gate widened to async commit and 1PC:
-      the spec gains the async-commit actions; the concurrency manager (max_ts, lock table) enters the
-      verified region as the shared state through which threads make protocol decisions
-bridge: port fidelity (diff-1 ledger + differential testing against the pinned original)
+Ⓣ:      the verbatim port of TiKV's classic-2PC decision core, run by the verbatim port of its latch
+        layer, refines the Percolator spec of work/tikv-2pc: under the store contract (the engine's
+        write-effect event, snapshots, the apply receipt), the scheduler's skeleton contract and the
+        client/TSO contract, every execution of a store's gated commands and point reads, interleaved
+        across worker threads, is a prefix of a legal spec behaviour; hence the spec's safety
+        (one primary decision per transaction; snapshot isolation) holds of it
+bridge: port fidelity (diff-1 ledger + differential testing against the pinned original, including
+        interleaved multi-threaded histories)
 ```
+
+T1 (the decision core, single-threaded) and T2 (the latch layer as the framework's access window) are
+the two halves of this one claim and are built as one chain (§5). **T3**, widening the gate to async
+commit and bringing the concurrency manager into the verified region, is a separate project with its own
+spec work (§5, last row); it is described so the T1+T2 artifacts leave room for it, and is not scheduled.
 
 **Decisions already taken** (2026-10-20, the user's):
 
 | Decision | Choice | Why |
 |---|---|---|
 | Port or rewrite | **Verbatim port** under the port discipline (`../raftrs/port-audit.md` §1: no logic change, only Verus-rejected syntax, every change in the T ledger) | `work/tikv-2pc`'s core is a rewrite (about 3 % verbatim); its fidelity rests on differential tests alone, which the other four cases do not accept |
-| The codec | **Trusted, with a stated contract**: `Key` encoding, `Lock::to_bytes/parse`, `Write::to_bytes/parse` are `external_body`; the contract is (i) the encoded `(key, ts)` order is the byte order (ts descending), (ii) `parse(to_bytes(x)) == Some(x)` and `to_bytes` is injective | protocol-independent, byte-level; the same choice kad made for protobuf; both properties are load-bearing (version seek, lock inspection) and are listed in `trusted.txt` |
-| The spec | **Reused from `work/tikv-2pc`** (`src/protocol/TiKV/{model,safety}.rs`, 798 lines, verified) for T1–T2; extended in T3 | it already states both halves (atomicity and the SI visibility rule) for the classic gate; PingCAP's `DistributedTransaction.tla` has no async commit, so T3's spec is ours alone |
-| Order | T1 → T2 → T3 | T1 is single-threaded and establishes the port; T2 is the line's reason to exist (the first shared-state instance of §12 on a real system); T3 is where TiKV's bugs live |
+| The codec | **Trusted, with a stated contract**: `Key` encoding, `Lock::to_bytes/parse`, `Write::to_bytes/parse` are `external_body`; the contract is (i) the encoded `(key, ts)` order is the byte order (ts descending), (ii) `parse(to_bytes(x)) == Some(x)` and `to_bytes` is injective; what `parse` returns for legacy encodings is stated too | protocol-independent, byte-level; the same choice kad made for protobuf; both properties are load-bearing (version seek, lock inspection) and are listed in `trusted.txt` |
+| The spec | **Reused from `work/tikv-2pc`** (`src/protocol/TiKV/{model,safety}.rs`, 798 lines, verified) | it already states both halves (atomicity and the SI visibility rule) for the classic gate; PingCAP's `DistributedTransaction.tla` has no async commit, so T3's spec would be ours alone |
+| Order | a thin end-to-end slice first, then widen (§5) | the review of §9: the chain "a command certifies its changes on a snapshot → the changes take effect → the execution is still legal" is the line's actual content and has to close before anything is ported in bulk |
 
 **What is not claimed.** Liveness (the latch spin, deadlock freedom), the async scheduler's own code, the
 Raft replication and RocksDB durability under it (raftstore is the host; `../raftrs/roadmap.md` §4.1 is the
-separate TiKV integration), the byte codec, TiDB's transaction-level isolation (TiKV's interface is an
-MVCC key-value store; the spec's SI is the MVCC-level rule, `../theory/contract-framework.md` §1.4's
-observation), serializability.
+separate TiKV integration; the state the proof talks about is the *applied, visible* state, never
+"persisted"), the byte codec, TiDB's transaction-level isolation (TiKV's interface is an MVCC key-value
+store; the spec's SI is the MVCC-level rule), serializability.
 
 ## 1. What exists, and what is reused
 
 | From `work/tikv-2pc` (Shuai Mu, 2026-10-05 → 2026-10-07; reviewed in `review-2026-10-07.md` there) | Reused? |
 |---|---|
-| `src/protocol/TiKV/{model,safety}.rs`: the Percolator spec (14 actions: Begin, Snapshot, Prewrite, IssueCommit, CommitPrimary, AbortPrimary, Cancel, ResolveCommit, ResolveAbort, PushMin, ObserveStatus, AuthorizeBypass, ReadKey, ReadThrough) with `theorem_safety`, `write_conflict_free`, `read_correspondence`, `repeatable_snapshot`, `theorem_no_reversal`, `lower_bound_excludes` | **yes**, moved as is in T0; extended in T3 |
+| `src/protocol/TiKV/{model,safety}.rs`: the Percolator spec (14 actions: Begin, Snapshot, Prewrite, IssueCommit, CommitPrimary, AbortPrimary, Cancel, ResolveCommit, ResolveAbort, PushMin, ObserveStatus, AuthorizeBypass, ReadKey, ReadThrough) with `theorem_safety`, `write_conflict_free`, `read_correspondence`, `repeatable_snapshot`, `theorem_no_reversal`, `lower_bound_excludes` | **yes**, moved as is in T0 |
 | `docs/ghost-log/tikv-2pc/boundary-study.md`: the reachable boundary (two lock tables, `update_max_ts`'s real promise, SI's bypass/access lists, command preparation vs durable commit, region/persistence, client gates) | **yes**, as the source of the gate and rely rows (§4); copied into this directory as `boundary-study.md` with its date kept |
 | `docs/ghost-log/tikv-2pc/model-plan.md` §7–8: the fidelity ledger of the rewrite, the GC/reply adversarial proofs | as a checklist of which decisions a port must preserve; not as code |
 | `src/ports/tikv/*` (11.5k lines, the decoded rewrite) | **no** |
@@ -70,101 +72,163 @@ observation), serializability.
 | The GC finding (pingcap/tidb#69833, a client-side GC contract gap) | recorded in `findings.md` when the line has findings of its own |
 
 Everything else is new: the port under `src/ports/tikv/` (replacing the rewrite's path), the coupling, the
-surface, the latch instance, the scheduler contract.
+surface, the latch instance, the store and scheduler contracts.
 
-## 2. The staged gate
+## 2. The gate
 
 Requests carry the protocol variant (`use_async_commit`, `try_one_pc`, `for_update_ts`); one TiKV serves
 every variant at once, through the same scheduler, latches and concurrency manager. The gate is the set of
-executions the theorem covers; it widens by stage.
+executions the theorem covers.
 
-| Stage | Inside the gate | Outside, as a rely | Shared state inside the verified region |
+| | Inside the gate | Outside, as a rely | Shared state inside the verified region |
 |---|---|---|---|
-| T1–T2 | classic optimistic requests: `for_update_ts = 0`, `use_async_commit = false`, `try_one_pc = false`; finite-timestamp SI point reads on the leader | the concurrency manager's lock table and the peer's in-memory pessimistic-lock table are **empty** for the modeled keyspace (no async/1PC/pessimistic producer, old locks drained; a configuration bit does not establish this: `boundary-study.md` §1); `max_ts` is bumped (`fetch_max`) and never read for a decision | T1: none (one command on one thread); T2: the latches, `txn_status_cache` (a cache of stable facts), the two empty tables |
-| T3 | plus `use_async_commit = true` (and `try_one_pc` if the spec extension covers it) | pessimistic requests (orthogonal; a later stage if ever) | plus the concurrency manager: `max_ts` read for `min_commit_ts`, the lock table published to by prewrite and consulted by reads |
+| T1+T2 | classic optimistic requests: `for_update_ts = 0`, `use_async_commit = false`, `try_one_pc = false`; finite-timestamp SI point reads on the leader | the concurrency manager's lock table and the peer's in-memory pessimistic-lock table are **empty** for the modeled keyspace (no async/1PC/pessimistic producer, old locks drained; a configuration bit does not establish this: `boundary-study.md` §1); `max_ts` is bumped (`fetch_max`) and never read for a decision | the latches (the queue protocol of §3.5), `txn_status_cache` (a cache of stable facts), the two empty tables |
+| T3 (if taken) | plus `use_async_commit = true` (and `try_one_pc` if the spec extension covers it) | pessimistic requests | plus the concurrency manager: `max_ts` read for `min_commit_ts`, the lock table published to by prewrite and consulted by reads |
 
-The rely of T1–T2 is of the kind A17 taught us to state explicitly (`../libp2p/roadmap.md` §12.1): a
-hypothesis about what the environment produces, written as a `requires` of the entry points, never as an
-axiom over every value. T3 turns it into a theorem.
+The rely is of the kind A17 taught us to state explicitly (`../libp2p/roadmap.md` §12.1): a hypothesis
+about what the environment produces, written as a `requires` of the entry points, never as an axiom over
+every value.
 
 ## 3. The proof structure (the framework instantiated)
 
 Following `../theory/contract-framework.md`; the names are the library's (`src/protocol/ghost_log_*`).
+Each subsection names the obligation the review of §9 attached to it.
 
-**3.1 The log and its replay.** One ghost log per TiKV store (the object whose latches and apply order
-are shared), of the library's `Entry<TikvP>`: `Set` on the spec's fields (`locks`, `commits`, `installed`,
-`rollback`, `tickets`, `lower`, `reads`, ...), `Close(label)` per spec action, `Mark` for the host
-events (a snapshot taken, a batch applied, a reply sent). `replay(s0, H)` is the spec's `State`.
-Client steps (`Begin`, `IssueCommit`, `Cancel`, `Snapshot`) are environment actions in the composition's
-sense (`ComposeProtocolEnv`, as Timely's `RecvCap`/`Deliver`): the request's arrival is the environment
-mark that enables them.
+**3.1 Local log, environment actions, and how a store's log reaches the global spec.** The spec's state is
+global: every transaction's status and participants, a `clock` that `Begin{t}` and `Snapshot{ts}` must
+exceed. A store knows none of that from its own storage, and requests reach it in an order unrelated to
+their timestamps (a request with `start_ts = 20` may arrive before one with `start_ts = 10`), so a store
+cannot record `Begin` at arrival. Therefore:
 
-**3.2 Couple.** `Couple(c, H)`: the store's durable MVCC state (CF_LOCK, CF_WRITE, CF_DEFAULT, read
-through the `Snapshot` trait) is a representation of `replay(s0, H)|durable`: a persisted lock on `k` is
-`locks[k]`, a write record `(k, commit_ts) → start_ts` is `installed`, a rollback record is `rollback`.
-The tentative write buffer of a running command (`MvccTxn`'s `Vec<Modify>`) is the open segment's
-`Set`s, not yet in `H`'s durable projection (`boundary-study.md` §4: "separate tentative and durable
-projections"). In T2 `Couple` is split by ownership (§3 of the framework): a command that holds the
-latches of key set `K` is responsible for `view(c[K]) = replay(s0, H).{locks, installed, rollback}|K`.
+- **Environment actions** (`Begin`, `Snapshot`, `IssueCommit`, `Cancel`, `AuthorizeBypass`: the TSO's
+  issue of a timestamp, the client's decisions) are not in any store's log. They form the environment's
+  own ordered sequence (the composition's `ComposeProtocolEnv`, as Timely's `RecvCap`/`Deliver`); the
+  TSO's monotone issue order is what makes `t > clock` hold.
+- **A request carries evidence** of the environment actions it depends on: its `start_ts` is evidence of
+  `Begin{start_ts}`, a commit request's `commit_ts` of `IssueCommit`, a read's `read_ts` of `Snapshot`. The
+  store's actions `requires` that evidence (the client/TSO contract, §3.6 (d)); they never take the
+  environment action themselves.
+- **A store's log** (`Entry<TikvP>`) records the store's own actions on the keys it hosts: `Prewrite`,
+  `CommitPrimary` / `ResolveCommit`, `AbortPrimary` / `ResolveAbort`, `PushMin`, `ObserveStatus`,
+  `ReadKey` / `ReadThrough`; `Set` on the spec fields partitioned by key (`Lock(k)`, `Installed(t, k)`,
+  `Rollback(t, k)`, `Lower(t)`, `Commit(t)`, `Read(r)`: **per-key fields, never a whole map**, §3.4),
+  `Close(label)` per action, `Mark` for the store events (a snapshot taken, a batch's effect, a reply).
+- **The global behaviour** is the fold of the stores' logs (keys partition over stores, so their `Set`s
+  are on disjoint fields) with the environment sequence, scheduled causally: a store action's evidence
+  points at an earlier environment action. This is the composition layer's job
+  (`src/protocol/TiKV/compose.rs`, an instance of `ghost_log_compose` as Kademlia's `compose.rs` is); the
+  spec's safety theorem is then inherited, not re-proved.
 
-**3.3 Segments and Close.** One command = one or more spec actions, closed in the same call (the
-framework's rule 1, batch expansion, as Mako's `fae_groups`): a prewrite of `n` keys is `n` `Prewrite`
-actions (or a refusal with no action); `commit` is `CommitPrimary` / `ResolveCommit`; `rollback` and
-`cleanup` are `AbortPrimary` / `ResolveAbort` / `Cancel`; `check_txn_status` is `ObserveStatus`
-(+ `PushMin`, + `AbortPrimary` on TTL expiry); `resolve_lock` is a sequence of `ResolveCommit` /
-`ResolveAbort`; a point read is `ReadKey` / `ReadThrough`. `action_holds(label, s, s', sent)` is the
-spec's `step`. Nothing is reordered: no `Exchange` is expected inside the classic gate.
+**3.2 Couple, and the candidate changes outside the log.** `Couple(c, H)`: the store's *applied, visible*
+MVCC state (CF_LOCK, CF_WRITE, CF_DEFAULT, as a `Snapshot` reads it) is a representation of
+`replay(s0, H)` restricted to the store's keys: a persisted lock on `k` is `Lock(k)`, a write record
+`(k, commit_ts) → start_ts` is `Installed`, a rollback record is `Rollback`. In T2 `Couple` is split by
+ownership (framework §3, §12): a command holding the latches of key set `K` is responsible for
+`view(c[K]) = replay(s0, H)|K`; keys outside `K` are other holders' or free.
 
-**3.4 The certificate of a command (T1's theorem shape).** The decision core never sees the log: it sees a
-snapshot and returns a `WriteResult`. Its contract is a certificate, as `../raftrs/roadmap.md` §3 A14
-line "TiKV 2PC: the log is not stored yet; each command yields a certificate that the top theorem chains"
-anticipated:
+A running command's write buffer (`MvccTxn`'s `Vec<Modify>`) is **not** in `H`: it is a *candidate*
+change `Δ`, a ghost sequence of closed segments with a certificate (§3.4) that lives in the command's
+proof state until the store's write-effect event appends it to `H` (§3.3), or is dropped with the buffer
+on failure. A `Set` enters `H` only when it has taken effect; the open segment of the framework is not
+used as a "not yet effective" marker (it cannot be: a `Set` in `H` replays). The candidate is not a second
+business state: it is the proof of a change the store has not made yet.
+
+**3.3 The write-effect event, and the receipt.** Raftstore applies a batch by writing it to the engine
+(`apply.rs`'s `write_to_db`) and only afterwards reports `ApplyRes` to the peer, which invokes the
+scheduler's callback; ordinary reads take snapshots from the engine without latches. So the moment the
+batch becomes visible to readers is the engine write, not the callback, and the two can be far apart
+(`apply.rs:465`: an `ApplyRes` may even be created before its data is flushed). The contract is therefore
+split:
+
+- **Effect**: `Engine::async_write`'s contract says the batch takes effect in one atomic engine event, under
+  the region epoch it was prepared for, at most once; **the same event appends `Δ` to `H`** (a trusted
+  hook of the store contract, the `Mark(Applied)` beside it). This is the store's promise and stays
+  assumed; what the proof removes is any application-level append logic.
+- **Receipt**: the `Finished(OnApplied)` callback is evidence that the effect event has happened; the
+  scheduler uses it to reply and to release the latches, nothing else.
+
+With this, every snapshot is a certified prefix: `snapshot.view() == replay(s0, H_snap)|store` for the `H`
+at the engine event that produced it (the `Snapshot` contract, §3.6 (c)), including snapshots taken
+between a batch's effect and its callback.
+
+**3.4 The certificate of a command, and its stability under interference.** The decision core never sees
+the log: it sees a snapshot and returns a `WriteResult`. Its contract is a certificate:
 
 ```
 process_write(snapshot, cmd) -> (res)
-  requires  snapshot.view() == replay(s0, H_snap).durable        // the snapshot is a certified prefix
-            gate(cmd), rely(H_snap)                                 // §2
-  ensures   res.write_data == Δ.durable_writes                    // what the batch writes is what Δ sets
-            segments(Δ) each action_holds from replay(s0, H_snap ++ earlier segments)
-            reply_ok(res.pr, Δ)                                    // the reply reads the last segment (bindings)
+  requires  snapshot.view() == replay(s0, H_snap)|store          // a certified prefix (3.3)
+            gate(cmd), rely(H_snap), evidence(cmd)                 // §2, §3.1
+  ensures   res.write_data == writes(Δ)                            // what the batch writes is what Δ sets
+            segments(Δ) hold from replay(s0, H_snap)               // each action_holds, in order
+            reply_ok(res.pr, Δ)                                    // the reply reads Δ (bindings)
 ```
 
-`Δ` is a ghost sequence of closed segments. In T1 the host (a trusted hook at the apply callback)
-appends `Δ` to `H` under this contract: the log is reconstructed at apply, as `work/tikv-2pc` did. In T2
-the append is proved: the latches held from before the snapshot until after the apply are the ownership
-tokens of `K`, so `replay(s0, H_apply)|K == replay(s0, H_snap)|K` (no other command touched `K`), and
-`Δ`'s actions hold from `H_apply`'s state as they held from `H_snap`'s (the frame lemma of §12, keys
-outside `K` untouched by `Δ`'s guards: the spec's actions on a key read only that key, the transaction's
-primary, and the transaction's own records).
-
-**3.5 The window of T2** (framework §9.1, §12). For a write command:
+Between `H_snap` and the effect event `H_eff`, other commands on other keys append. The certificate is
+used at `H_eff`, so the architecture's first lemma, **certificate stability**, is:
 
 ```
-acquire(latches of K)  ->  ownership tokens of K  +  Prefix(H_acq)         [window opens]
-snapshot               ->  Mark(Snapshot), H_snap ⪰ H_acq, snapshot.view() == replay(H_snap)|durable
-process_write          ->  the certificate Δ (3.4)                          [pure, single-threaded]
-async_write → apply    ->  Mark(Applied), H_apply = H_commit ++ Δ            [the commit point: one atomic
-                            ghost step at the apply callback, the tokens of K updated]
-release(latches of K)  ->  tokens returned; Prefix(H_apply) kept by the command [window closes]
+holds(Δ, replay(H_snap)) ∧ owned(K, H_snap..H_eff) ∧ frame(Δ, K) ⇒ holds(Δ, replay(H_eff))
 ```
 
-Other commands' windows on disjoint keys overlap this one and append between `H_acq` and `H_apply`; the
-contract is `operation(H_acq, H_receipt, Δ, any_event)` of §11–12. Reads take no latch: a read is a
-window of one atomic step at the snapshot, `ReadKey` closed from `replay(s0, H_snap)` with
-`read_correspondence` as the segment proof. The `txn_status_cache` is read as a stable fact (a committed
-status never reverts, `theorem_no_reversal`). The two empty lock tables are the rely of §2.
+where `owned` says no appended entry between the two sets a field of `K` (the latch tokens, §3.5) and
+`frame(Δ, K)` says every guard and every `Set` of `Δ`'s actions reads and writes only fields of `K`, the
+transaction's own records (`Lower(t)`, `Commit(t)`: protected by the primary's latch when the command is
+the primary's, else stable facts under `theorem_no_reversal`), and environment evidence. Two
+consequences the review made explicit: fields are per key, so a stale certificate cannot overwrite another
+command's `Lock(b)` with a whole-map `Set(locks, ·)`; and `frame` is checked action by action in the slice
+(T-slice, §5) before any bulk port: `check_txn_status` reads the primary's lock (in `K`), `resolve_lock`
+touches the keys of its batch (latched per batch), `commit` reads the lock it replaces (in `K`). An action
+whose guard reads outside `K` and is not a stable fact breaks the chain and must be found here.
 
-**3.6 The host contract (the scheduler's async skeleton, raftstore, the client).** Written, not proved, in
-`host-contract.md` (as Mako's): (a) the latches of every key of a command are acquired before its
-snapshot and released after its apply callback (or after a definite pre-submission discard; an
-undetermined outcome releases nothing: `boundary-study.md` §4.7); (b) `Engine::async_write` applies the
-batch atomically, once, under the region epoch it was prepared for, and calls back `Finished(OnApplied)`
-exactly once; (c) a `Snapshot` reads a consistent state at or after every batch applied before it was
-taken; (d) the client rules of `boundary-study.md` §6 (fresh finite timestamps, fixed primary and
-mutations per start timestamp, all participants prepared before a commit timestamp is issued, commit
-timestamp preserved across retries); (e) the GC contract (safe point below every live start timestamp,
-pingcap/tidb#69833). The `Snapshot` and `Engine` traits are host traits in the index's sense (as
-raft-rs's `Storage`, kad's `RecordStore`): their method declarations are roots, their contracts assumed.
+**3.5 The window of T2: the latch queue is the ownership.** TiKV's latch is not a Rust guard held across
+the command: each key hash has a FIFO of command ids under a slot mutex that is held only while the queue
+is edited; a command owns a key while its id is at the front of that key's queue, from `acquire` (possibly
+after waits and wake-ups, with partial acquisition) through `release`, which pops it and wakes the next.
+So the window contract of framework §12 is not given by a lock type; **it is the thing T2 proves of the
+verbatim `latch.rs`**:
+
+```
+queue invariant: for every key hash, the ids in its queue are distinct; a command is "owner of k" iff its
+                 id is at the front of k's queue; acquire returns true only when the command is owner of
+                 every key of its Lock; release pops the owner and transfers ownership to the next id
+⇒ the ownership token of k (the ghost key permission of §12) is held by exactly the owner, moves at
+   release, and the "A ahead of B on one shared latch ⇒ ahead on all" invariant of latch.rs gives the
+   absence of deadlock-by-ordering (not proved: liveness)
+```
+
+With the tokens, a write command's window is:
+
+```
+acquire(latches of K)   ->  tokens of K  +  Prefix(H_acq)                                  [window opens]
+snapshot                ->  Mark(Snapshot), H_snap ⪰ H_acq, snapshot.view() == replay(H_snap)|store
+process_write           ->  the candidate Δ with its certificate (3.4)                      [pure]
+async_write → effect    ->  H_eff = H_commit ++ Δ at the engine event; certificate stability (3.4)
+                            discharges the segments from replay(H_commit); the tokens of K updated
+callback (receipt)      ->  reply; release(latches of K): tokens handed on, Prefix(H_eff) kept  [closes]
+```
+
+Other commands' windows on disjoint keys overlap this one and append between `H_acq` and `H_eff`
+(`operation(H_acq, H_receipt, Δ, any_event)` of framework §11–12). A **read** takes no latch: its window
+is the one atomic engine event that produced its snapshot; `ReadKey` is closed from `replay(s0, H_snap)`
+in two steps, the snapshot fixing the prefix and `read_ts` selecting the version within it;
+`read_correspondence` is the segment proof and the returned value is bound to it (`reply_ok`). The
+`txn_status_cache` is read as a stable fact (a committed status never reverts). The two empty lock tables
+are the rely of §2.
+
+**3.6 The host contracts** (written, not proved; `host-contract.md`, as Mako's), each row with its owner:
+
+- (a) **Scheduler skeleton**: the latches of every key of a command are acquired before its snapshot and
+  released only after its receipt (or after a definite pre-submission discard; an undetermined outcome
+  releases nothing: `boundary-study.md` §4.7); the callback fires at most once; wake-ups re-enter `acquire`.
+- (b) **Store (Engine)**: the effect event of §3.3: atomic, once, under the prepared epoch, appending `Δ`;
+  `Snapshot::get/get_cf/seek/iter` read the applied state at one effect boundary (§3.3). `Snapshot` and
+  `Engine` are host traits in the index's sense (as raft-rs's `Storage`): declarations rooted, contracts
+  assumed.
+- (c) **Codec**: the two properties of §0.
+- (d) **Client / TSO**: `boundary-study.md` §6 (fresh finite timestamps in issue order, fixed primary and
+  mutations per start timestamp, all participants prepared before a commit timestamp is issued, commit
+  timestamp preserved across retries), restated as the evidence each request carries (§3.1).
+- (e) **GC**: the safe point stays below every live start timestamp (pingcap/tidb#69833).
 
 ## 4. The audit surface: where a human starts
 
@@ -173,71 +237,101 @@ Built from the first commit in the shape of the refactored cases, so that nothin
 
 | Artifact | Path | Holds | Checked by |
 |---|---|---|---|
-| Views | `src/ports/tikv/surface/views.rs`, `view_schema.json` → `views_gen.rs`, [views.md](views.md) | the MVCC state as the spec's `State` (CF_LOCK → `locks`, CF_WRITE → `installed`/`rollback`/`commits`), a `Lock`/`Write` record as the spec's, a request as the spec's action parameters | `views_gen.py --check` in the lint job |
-| Scope | `surface/scope.rs`, `gate_schema.json` → `scope_gen.rs`, [gate.md](gate.md) | the gate (the request flags), the rely rows (the two empty tables, `max_ts` not read), the client premises, each with the `boundary-study.md` row that explains it | `gate_gen.py --check` |
-| Coupling | `surface/couple.rs` | `inv` in the framework's shape: `Couple ∧ log_inv ∧ bindings ∧ wf`; the ownership split of T2 (`couple_k`) | the index |
-| Bindings | `surface/bindings.rs` | the certificate shape of 3.4 (`write_data == Δ.writes`, `reply_ok`), `read_correspondence` as the read binding; in T2 the window contract (`operation`, the apply mark) | the index |
-| Trusted | `surface/trusted.txt` | every `external_body` / `external_type` / `assume_spec` / `uninterp` / `admit` / `assume` of the port with its reason: the codec (two contracts), the `Snapshot`/`Engine` shims, the clock, the apply hook of T1 | `trusted_manifest_lint.py` in the lint job |
-| Index | [audit-surface.md](audit-surface.md) | every definition the theorem's statement depends on, by category; the entry points with their `requires`/`ensures` names; the host traits' method declarations | `audit_surface.py --check` in the rolling job (set-based, tables included) |
+| Views | `src/ports/tikv/surface/views.rs`, `view_schema.json` → `views_gen.rs`, [views.md](views.md) | the applied MVCC state as the spec's per-key fields (CF_LOCK → `Lock(k)`, CF_WRITE → `Installed`/`Rollback`/`Commit`), a `Lock`/`Write` record as the spec's, a request as an action's parameters plus the evidence it carries | `views_gen.py --check` in the lint job |
+| Scope | `surface/scope.rs`, `gate_schema.json` → `scope_gen.rs`, [gate.md](gate.md) | the gate (the request flags), the rely rows (the two empty tables, `max_ts` not read), the evidence premises of §3.1, each with the `boundary-study.md` row that explains it | `gate_gen.py --check` |
+| Coupling | `surface/couple.rs` | `inv` in the framework's shape: `Couple ∧ log_inv ∧ bindings ∧ wf`, the ownership split `couple_k`, the latch queue invariant of §3.5 | the index |
+| Bindings | `surface/bindings.rs` | the certificate shape of §3.4 (`write_data == writes(Δ)`, `reply_ok`), certificate stability's `frame`, `read_correspondence` as the read binding, the window contract (`operation`, the effect mark) | the index |
+| Trusted | `surface/trusted.txt` | every `external_body` / `external_type` / `assume_spec` / `uninterp` / `admit` / `assume` with its reason: the codec (two contracts), the `Snapshot`/`Engine` shims with the effect-event append, the clock | `trusted_manifest_lint.py` in the lint job |
+| Index | [audit-surface.md](audit-surface.md) | every definition the theorem's statement depends on, by category; the entry points with their `requires`/`ensures` names; the host traits' method declarations; the protocol instance (`TikvP`) | `audit_surface.py --check` in the rolling job (set-based, tables included) |
 | Host contract | [host-contract.md](host-contract.md) | §3.6, row by row, with who owns each | by hand |
-| Ledger | [port-audit.md](port-audit.md) | the diff-1 ledger (T1–Tn transformations, each with its reason), the file disposition (ported / shim / excluded), the differential tests | `port_diff2_lint.py` once the port has a baseline |
+| Ledger | [port-audit.md](port-audit.md) | the diff-1 ledger (transformations, each with its reason), the file disposition (ported / shim / excluded), the differential tests | `port_diff2_lint.py` once the port has a baseline |
 
 **Entry points** (the index's roots besides the theorem and `inv`): the `WriteCommand::process_write` of
-the seven gated commands and `ReadCommand::process_read` of the point read, `PointGetter::get`; in T2
-`Latches::acquire` / `release` and the apply hook. **Host traits**: `Snapshot` (`get`, `get_cf`, `iter`,
-`seek`), `Engine::async_write`'s callback. **The instance**: `src/protocol/TiKV/ghost_log.rs`, `impl
-LogProtocol for TikvP` (`action_holds` = the spec's `step`), indexed under `instance` as the other
-four are.
+the gated commands and `ReadCommand::process_read` of the point read, `PointGetter::get`,
+`Latches::acquire` / `release`, the effect hook. **Host traits**: `Snapshot`, `Engine::async_write`.
+**The instance**: `src/protocol/TiKV/ghost_log.rs`, `impl LogProtocol for TikvP` (`action_holds` = the
+spec's `step` on the store's actions), and `compose.rs` (§3.1), indexed under `instance`.
 
-The reviewer reads, in order: `gate.md` (which executions), `views.md` (what the data means),
-`host-contract.md` (what is assumed of the scheduler, raftstore and the client), `trusted.txt`, then the
-index for anything else named in an entry point's contract. The proofs are the machine's.
+The reviewer reads, in order: `gate.md` (which executions, what evidence requests carry), `views.md`
+(what the data means), `host-contract.md` (what is assumed of the scheduler, the store and the client),
+`trusted.txt`, then the index for anything else named in an entry point's contract. The proofs are the
+machine's.
 
-## 5. The steps
+## 5. The steps: a thin slice first, then widen
 
-| Step | Content | Acceptance | Estimate |
-|---|---|---|---|
-| **T0** | Bring over the spec, the pin, `fetch_tikv.sh`, the boundary study; `src/protocol/TiKV/ghost_log.rs` (the `LogProtocol` instance over the spec; `action_holds` = `step`); the `surface/` skeleton with empty schemas and manifest; this roadmap in the README map | spec re-verifies on `main`'s Verus; the gate runs with the new case in the lint and rolling jobs (index `--check` on an empty surface) | 1–2 days |
-| **T1a** | Port `txn_types` (types, `check_ts_conflict`, the codec as shims), `mvcc/txn.rs` (the write buffer), `mvcc/reader/{reader,point_getter}.rs`; the `Snapshot` host trait | compiles in-crate; `pre-port probe` and T ledger as `../libp2p/port-audit.md` §2 | 1 week |
-| **T1b** | Port `actions/{prewrite,commit,cleanup,check_txn_status,common}.rs` and `commands/{prewrite,commit,rollback,cleanup,check_txn_status,resolve_lock,resolve_lock_lite}.rs`, the gate predicate on the request, the excluded branches left in place behind it | compiles; differential test harness against the pinned original on recorded command histories (the eight of `work/tikv-2pc` to start) | 1–2 weeks |
-| **T1c** | The certificates (3.4): views, `couple.rs`, `bindings.rs`; `process_write` of each command verified; `PointGetter::get` with `read_correspondence`; the apply hook as a trusted item with the append contract; the index, the tables, the manifest | rolling green at rlimit 10; `audit-surface.md` with the honest own figure; `gate.md` rows each traced to a boundary-study row | 3–4 weeks |
-| **T2a** | Framework side first, on `experiments/ghost-log/contract-example`: a multi-key commit at one atomic point while several row locks are held; a commit point separate from the unlock (a Mark written by a callback); an unlocked read bound to a certified prefix | 3 new instances verified with negatives; `../theory/contract-framework.md` §12 extended | 1–2 weeks |
-| **T2b** | Port `latch.rs` verbatim and the scheduler's latch-related synchronous parts (`acquire_lock_on_wakeup`, `release_latches`, the task slot); the window contract of 3.5; the apply hook's append proved from the tokens; `txn_status_cache` as stable facts; `host-contract.md` | rolling green; the T1 trusted apply hook leaves the manifest; the own figure updated | 3–4 weeks |
-| **T3a** | The spec extension: async commit's `Prewrite` with secondaries and a participant-computed `min_commit_ts`, `max_ts` as state, commit at the maximum of the minima, reads through the lock table; safety re-proved (no TLA+ to lean on: TiKV's design notes and the code are the sources) | `theorem_safety` on the extended model; the classic actions unchanged | 3–4 weeks |
-| **T3b** | Port the async branches of `prewrite.rs` (the helper at `929–978` of the pin), `check_secondary_locks`, the read path's `read_key_check`; the concurrency manager: `max_ts` as the atomic window of framework §9.2, the lock table's `KeyHandle` (nine `unsafe` sites) as trusted shims with per-key ownership contracts | rolling green; the rely "lock table empty" leaves `gate.md`; the mixed-history regression #16620 reclassified (inside or outside the widened gate, with reasons) | 4–6 weeks |
+| Step | Content | Acceptance |
+|---|---|---|
+| **T0** | Bring over the spec, the pin, `fetch_tikv.sh`, the boundary study; `src/protocol/TiKV/ghost_log.rs` (the `LogProtocol` instance with per-key fields, §3.1) and the composition sketch (`compose.rs`: stores by key partition + environment sequence); the `surface/` skeleton with empty schemas and manifest; this roadmap in the README map | the spec re-verifies on `main`'s Verus; the new case runs in the lint and rolling jobs (index `--check` on an empty surface) |
+| **T1a** | Port `txn_types` (types, `check_ts_conflict`; the codec as shims with the two contracts), `mvcc/txn.rs` (the write buffer), `mvcc/reader/{reader,point_getter}.rs`; the `Snapshot` host trait | compiles in-crate; pre-port probe and T ledger as `../libp2p/port-audit.md` §2 |
+| **T-slice** | **The minimal end-to-end chain** on the verbatim code: multi-key `prewrite`, `commit`, one point read; the certificate of §3.4 for these three; certificate stability with `frame` checked for them; `latch.rs` ported verbatim with the queue invariant of §3.5 and the tokens it yields; the effect-event append and the receipt as the store contract; snapshot binding; the three interleavings as verified drivers and as differential tests: (i) another key commits between a command's snapshot and its effect; (ii) a read whose snapshot falls between a batch's effect and its callback; (iii) a multi-key latch acquired partially, the command parked, woken, completed | rolling green at rlimit 10 on the slice; the three interleavings pass; the frame table for the three actions; `gate.md` / `views.md` / `trusted.txt` / `audit-surface.md` in place. **This is the line's go / no-go point**: if the chain does not close here, the contracts of §3 are wrong and are fixed before anything else is ported |
+| **T1b** | Widen the port to the remaining gated commands (`rollback`, `cleanup`, `check_txn_status`, `resolve_lock`, `resolve_lock_lite`) and `actions/{cleanup,check_txn_status,common}.rs`, the excluded branches left in place behind the gate; `frame` checked for each action | compiles; differential tests on recorded histories (the rewrite's eight to start) |
+| **T1c** | Certificates for all gated commands; the `txn_status_cache` as stable facts; the full index, tables, manifest; `host-contract.md` complete | rolling green; `audit-surface.md` with the honest own figure; every `gate.md` row traced to a boundary-study row |
+| **T2** | The scheduler's latch-related synchronous parts (`acquire_lock_on_wakeup`, `release_latches`, the task slot) ported verbatim and tied to the queue invariant; the full window contract for every command; multi-threaded differential histories with the recorded latch order as the oracle | rolling green; the T1+T2 claim of §0 as a theorem over interleaved executions; `port_diff2_lint` baseline |
+| **T2-fw** (in parallel with T-slice, on `experiments/ghost-log/contract-example`) | three small instances the framework lacks: a queue-based logical lock yielding ownership tokens (not a guard); a commit point separate from the unlock, written by a callback-driven hook; an unlocked read bound to a certified prefix | verified with negatives; `../theory/contract-framework.md` §12 extended |
+| **T3** (separate project, not scheduled) | T3a: the spec extension (async commit's `Prewrite` with secondaries and a participant-computed `min_commit_ts`, `max_ts` as state, commit at the maximum of the minima, reads through the lock table; safety re-proved; no TLA+ to lean on). T3b: the async branches of `prewrite.rs`, `check_secondary_locks`, `read_key_check`; the concurrency manager (`max_ts` as the atomic window of framework §9.2; the lock table's `KeyHandle`, nine `unsafe` sites, as trusted shims with per-key ownership contracts); the rely "lock table empty" leaves `gate.md`; #16620 reclassified | to be estimated when T1+T2 is a theorem |
 
-The estimates assume the port discipline holds (no redesign of TiKV's types) and the pinned Verus of
-`main`. T1c and T2b are the risks (§7).
+No estimates beyond the slice are given here: the slice's outcome sets them. The slice itself is
+expected to take several weeks (types port, three commands, the latch proof, the store contract, three
+interleavings).
 
 ## 6. Fidelity
 
 As the other ports: the diff-1 ledger (`port-audit.md`), `port_diff2_lint.py` against the baseline once
 it exists, and differential testing of the port against the pinned original on recorded command
-histories, extended in T2 with interleaved multi-threaded histories (the scheduler's recorded latch
-order as the oracle). The rewrite's eight histories and its native-RocksDB conformance harness
-(`model-plan.md` §7 of `work/tikv-2pc`) are the starting corpus.
+histories, from T-slice on with interleaved multi-threaded histories (the scheduler's recorded latch order
+as the oracle). The rewrite's eight histories and its native-RocksDB conformance harness (`model-plan.md`
+§7 of `work/tikv-2pc`) are the starting corpus.
 
 ## 7. Risks
 
-1. **The codec contract is wrong in a corner.** Lock-format evolution (fields absent in locks written by
-   older versions) sits inside the trusted `parse`. Mitigation: state `parse`'s result for the legacy
-   encodings explicitly in the contract; a differential test on recorded CF_LOCK bytes.
-2. **The frame lemma of 3.4 fails for some action.** An action whose guard reads a key outside the
-   command's latched set breaks the ownership argument. Known: `check_txn_status` reads the primary's
-   lock, which is in the command's key set; `resolve_lock` scans a range (it latches the keys it
-   touches per batch). To be checked action by action in T1c before T2 relies on it.
-3. **Verus and the port's shape.** `MvccTxn` and the readers are generic over `Snapshot`; iterators
-   (`Cursor`) and `Cow` values may need shims (kad's `std_specs` is the precedent). Budget in T1a.
-4. **rlimit.** The commands' bodies are long match trees; module-mode verification at rlimit 10 is the
-   gate (`../raftrs/roadmap.md` §3, the A16 lesson). Split proofs by command, not by raising the limit.
-5. **The async skeleton's contract is larger than it looks.** Undetermined outcomes, early responses on
-   empty writes, pipelined wakeups: `boundary-study.md` §4 lists them; each becomes a host-contract
-   row. If a row cannot be stated without reading scheduler internals, it is a sign the window of 3.5 is
-   drawn in the wrong place.
+1. **Certificate stability fails for some action** (§3.4): a guard that reads a field outside the latched
+   set and is not a stable fact. The slice checks `frame` for three actions; T1b for the rest. If one
+   fails, the window of §3.5 is drawn in the wrong place for that command (more keys latched, or a stable
+   fact to add), not the framework.
+2. **The store contract is stronger than raftstore gives.** §3.3 assumes one atomic effect event per batch
+   and snapshots at effect boundaries; `apply.rs`'s deferred flush (`:465`) and the multi-batch
+   `resolve_lock` (`boundary-study.md` §5) are where to look. Interleaving (ii) is the test.
+3. **The latch queue proof** (§3.5) is a new kind of proof for the repository (a protocol over a shared
+   queue, not a lock type); partial acquisition and wake-ups are the hard part. T2-fw's first instance
+   de-risks it before the verbatim `latch.rs`.
+4. **The codec contract is wrong in a corner**: lock-format evolution inside the trusted `parse`.
+   Mitigation: the legacy encodings stated explicitly; a differential test on recorded CF_LOCK bytes.
+5. **Verus and the port's shape**: `MvccTxn` and the readers are generic over `Snapshot`; iterators
+   (`Cursor`) and `Cow` values may need shims (kad's `std_specs` is the precedent). Budgeted in T1a.
+6. **rlimit**: long match trees in the commands; module-mode verification at rlimit 10 is the gate
+   (`../raftrs/roadmap.md` §3, the A16 lesson). Split proofs by command, not by raising the limit.
 
 ## 8. Non-goals
 
 Pessimistic transactions and the lock manager (`server/lock_manager`), flashback and import paths, the
 coprocessor and range scans (the scanner), raw KV, follower and stale reads, GC's range enumeration,
 TiDB's transaction-level isolation, deadlock freedom and fairness of the latches, the Raft and RocksDB
-layers (`../raftrs/roadmap.md` §4.1), mixed-version lock formats.
+layers and crash durability (`../raftrs/roadmap.md` §4.1), mixed-version lock formats.
+
+## 9. The review of the first draft (2026-10-20)
+
+An outside review of the draft of the same day accepted the direction (verbatim port; core, concurrency
+and protocol extension kept apart; gate, host contracts and trusted base listed up front) and found five
+places where §3 could not yet serve as the contract of a proof. All five were confirmed against the pinned
+source and the old spec, and this revision is the result:
+
+1. *The callback is not the effect.* Raftstore writes to the engine before `ApplyRes` reaches the peer
+   and the callback runs; reads take engine snapshots without latches. The draft appended the log at the
+   callback, so a read between effect and callback saw data the log did not have. Now §3.3: the effect
+   event (the engine write, part of the store contract) appends `Δ`; the callback is a receipt.
+2. *A snapshot certificate is not usable at effect by holding `K` alone.* Guards read transaction state
+   beyond `K`; a whole-map `Set` from a stale snapshot overwrites another command's lock. Now §3.4:
+   per-key fields, the `frame` condition, and certificate stability as the architecture's first lemma,
+   checked action by action in the slice.
+3. *The write buffer cannot be the open segment.* A `Set` in `H` replays; the open segment cannot mean
+   "not yet effective". Now §3.2: a candidate `Δ` with its certificate, outside `H` until the effect event.
+4. *TiKV's latch is a queue protocol, not a guard.* The exclusivity comes from being at the front of each
+   key's queue across waits and wake-ups; proving that it yields the framework's ownership tokens is T2's
+   core, which the row-lock instances did not cover. Now §3.5 and T2-fw's first instance.
+5. *A store's log does not replay the global spec.* `Begin`/`Snapshot` require `t > clock`; requests
+   arrive out of timestamp order. Now §3.1: environment actions in their own sequence, requests carrying
+   evidence, a store's log holding only the store's per-key actions, the composition folding stores and
+   environment.
+
+The review also moved the order: a thin end-to-end slice with three interleavings before any bulk port,
+T1+T2 as the one claim, T3 estimated separately. §5 follows that.
