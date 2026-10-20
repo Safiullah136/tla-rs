@@ -13,7 +13,7 @@
 | §1 the spec side: projections, evidence, the eight supported actions, the composition lemma | landed 2026-10-20 (`ghost_log.rs`, `compose.rs` verified) |
 | §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | landed 2026-10-20: `src/ports/tikv/surface/couple.rs` (`couple`, `view_after`, verified) |
 | §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite landed 2026-10-20** (the action: `prewrite_outcome`, `lemma_prewrite_cert`; the command: `prewriter_gate`/`prewriter_cert`, the chain over the mutations); **Point read landed 2026-10-20** (`read_value_ok`, `read_lock_ok`, `lemma_read_cert`): all three paths of the slice carry certificates: `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
-| §4 windows, effect and receipt, the latch tokens | planned (roadmap §3.3, §3.5) |
+| §4 the chain as segments (the candidate change `Δ`), certificate stability; windows, effect and receipt, the latch tokens | **the bridge landed 2026-10-20** (`surface/segments.rs`: `lemma_commit_segments`, `lemma_prewrite_segments`; stability `lemma_commit_chain_stable`, `lemma_prewrite_chain_stable`; the frame `lemma_*_chain_untouched`); windows / effect / receipt and the tokens planned (roadmap §3.3, §3.5) |
 | §5 the frame table | Commit, Prewrite and ReadKey rows (2026-10-20); the three spec-side obligations (`store_facts`, `fresh_at`, `fresh_start`) **discharged** from `wf` through `global_chars` |
 
 ## 1. The spec side (`ghost_log.rs`, `compose.rs`)
@@ -267,9 +267,54 @@ with `newest_writer` (the newest data version's start timestamp, 0 when none; ev
 below `ts` is at or below it); the view is unchanged and the Couple holds of the post-projection as it stands.
 `view_ok` gained the positive-timestamp clauses (a TSO timestamp; `writer != 0`).
 
-## 4. Windows, effect and receipt (planned)
+## 4. The chain as segments; windows, effect and receipt
 
-Roadmap §3.3 and §3.5, to be instantiated with the latch tokens (T2-fw) once `latch.rs` is in `verus!`.
+**4.1 The bridge (landed 2026-10-20, `src/ports/tikv/surface/segments.rs`).** A command's certificate (§3) is a
+chain over the keys it processed at the snapshot's view `v`: the buffer states between the keys and each key's
+outcome (`commit_chain`, `prewrite_chain`). The bridge folds such a chain into the store's log, one `action_seg`
+per key the command wrote, and nothing for a duplicate commit, a prewrite of the transaction's own lock, a
+`CheckNotExists`, or an error the command swallowed (those steps leave the buffer as it was):
+
+```
+commit_log(cfg, H, keys, t, cts, outs, j)       the log after the first j keys' segments
+prewrite_log(cfg, H, v, ms, start_ts, outs, j)  (the writing test reads the snapshot's view: prewrite_writes)
+
+lemma_commit_segments / lemma_prewrite_segments  (by induction on j)
+  requires  log_inv(H) ∧ fully_closed(H) ∧ view_ok(v) ∧ couple(cfg, i, v, replay(H)) ∧ store_facts(replay(H))
+            the chain at v; keys_hosted / muts_hosted (encoded, distinct, hosted here, keys of t; for a prewrite the
+            client contract: the mutation kinds name t's data keys, the request's floor is t's initial floor);
+            tx_known(t); fresh_at(replay(H), k, cts) / fresh_start(replay(H), k, t) for every key
+  ensures   log_inv ∧ fully_closed of the log with the first j segments
+            couple(cfg, i, view_after(v, states[j]), replay(that log))      -- the Couple threaded through Δ
+            view_ok(view_after(v, states[j])) ∧ store_facts(replay(that log))
+            the remaining keys still fresh, and untouched by the batch so far
+```
+
+Each step applies the key's certificate (`lemma_commit_cert`, `lemma_prewrite_cert`) at the view the batch has
+reached: the key's facts there are the snapshot's, because the earlier keys' entries do not concern it
+(`lemma_untouched`; keys are distinct), the certificate yields `local_cert`, `lemma_action_seg` appends the
+segment, and the batch's effect on the view (`lemma_commit_batch_view`, `lemma_lock_batch_view`) is the view the
+certificate coupled. Two facts are carried across the keys: `store_facts` (a commit installs `(t, k)` for a known
+`t` and unlocks `k`; a prewrite locks `k` for a known `t` whose guard says `(t, k)` is not installed:
+`lemma_commit_keeps_facts`, `lemma_prewrite_keeps_facts`) and the freshness of the other keys (a commit touches
+only its own key's installed set). A prewrite's long value lands in the default CF, which neither the Couple nor
+`view_ok` reads (`lemma_couple_lock_write`, `lemma_view_ok_lock_write`).
+
+**4.2 Certificate stability (roadmap §3.4, landed with the bridge).** Between the snapshot and the effect, other
+commands' batches are applied; under the latches on the command's keys those batches do not concern them. Both
+chains read only their keys (`lock_at`, the versions, the rollbacks of `kb`), so `lemma_commit_chain_stable` and
+`lemma_prewrite_chain_stable` restate the chain at `view_after(v, delta)` for any `delta` untouched on the keys
+(and `prewrite_log` is the same from either view, `lemma_prewrite_log_stable`); `lemma_commit_chain_untouched` /
+`lemma_prewrite_chain_untouched` give the other half: a chain of other keys is such a `delta`. So interleaving (i)
+of roadmap §5 is a pure-spec composition of these lemmas: `A` snapshots at `H_0`, `B` (other keys) takes effect at
+`H_1 = commit_log(H_0, ..)`, `A` takes effect at `H_2 = commit_log(H_1, ..)` with its chain re-read at `H_1`'s
+view and its freshness facts re-derived from `wf` at `H_1` (`lemma_fresh_at`, §5). The three remaining
+premises at the effect, `couple(cfg, i, v_eff, replay(H_eff))`, `view_ok(v_eff)` and `store_facts`, are the
+store's invariant, which the bridge preserves.
+
+**4.3 Windows, effect and receipt (planned).** Roadmap §3.3 and §3.5, to be instantiated with the latch tokens
+(T2-fw) once `latch.rs` is in `verus!`: the store contract whose effect event appends `commit_log` / `prewrite_log`
+to `H` and whose snapshot is a certified prefix.
 
 ## 5. The frame table
 

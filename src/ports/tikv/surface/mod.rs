@@ -15,3 +15,5 @@ pub mod host_types;
 /// [T-slice] the Couple: the view as the node projection; the write buffer as a change of the view; the commit
 /// certificate
 pub mod couple;
+/// [T-slice] a command's chain as the node log's segments (the candidate change Δ of roadmap §3.2)
+pub mod segments;
