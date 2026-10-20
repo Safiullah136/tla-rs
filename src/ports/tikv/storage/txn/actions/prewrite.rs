@@ -59,6 +59,7 @@ pub open spec fn prewrite_gate(props: TransactionProperties<'_>, m: Mutation, se
     &&& secondary_keys is None && action == PrewriteRequestPessimisticAction::SkipPessimisticCheck
     &&& expected_for_update_ts is None && generation == 0
     &&& !(m is SharedLock)
+    &&& props.start_ts.0 > 0 // a TSO timestamp
     &&& !features_enabled()
 }
 

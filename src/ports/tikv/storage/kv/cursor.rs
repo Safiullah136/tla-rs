@@ -62,7 +62,9 @@ pub uninterp spec fn cur_prefix<I: Iterator>(c: Cursor<I>) -> bool;
 pub open spec fn seek_result<I: Iterator>(c: Cursor<I>, target: Seq<u8>, found: bool) -> bool {
     let m = cur_cf(c);
     if found {
-        least_ge(m, target) is Some && cur_pos(c) == least_ge(m, target)
+        &&& least_ge(m, target) is Some && cur_pos(c) == least_ge(m, target)
+        // (RocksDB's prefix seek: a found key shares the target's user key, or the iterator is invalid)
+        &&& (cur_prefix(c) ==> user_of(cur_pos(c).unwrap()) == user_of(target))
     } else {
         least_ge(m, target) is None || (cur_prefix(c) && user_of(least_ge(m, target).unwrap()) != user_of(target))
     }
@@ -71,7 +73,8 @@ pub open spec fn seek_result<I: Iterator>(c: Cursor<I>, target: Seq<u8>, found: 
 pub open spec fn next_result<I: Iterator>(c: Cursor<I>, from: Seq<u8>, found: bool) -> bool {
     let m = cur_cf(c);
     if found {
-        least_gt(m, from) is Some && cur_pos(c) == least_gt(m, from)
+        &&& least_gt(m, from) is Some && cur_pos(c) == least_gt(m, from)
+        &&& (cur_prefix(c) ==> user_of(cur_pos(c).unwrap()) == user_of(from))
     } else {
         least_gt(m, from) is None || (cur_prefix(c) && user_of(least_gt(m, from).unwrap()) != user_of(from))
     }

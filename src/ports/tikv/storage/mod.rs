@@ -24,12 +24,17 @@ pub use self::{
     },
 };
 
+use vstd::prelude::*;
 pub type Result<T> = std::result::Result<T, Error>;
 pub type Callback<T> = Box<dyn FnOnce(Result<T>) + Send>;
 
 // [port, T9-subset] from TiKV `src/storage/mod.rs:3506-3508`: the one function of the storage root the
 // readers call.
 // checks whether the current isolation level needs to check related locks.
-pub fn need_check_locks(iso_level: IsolationLevel) -> bool {
+verus! { // [T-slice]
+pub fn need_check_locks(iso_level: IsolationLevel) -> (r: bool)
+    ensures r == (iso_level == IsolationLevel::Si || iso_level == IsolationLevel::RcCheckTs)
+{
     matches!(iso_level, IsolationLevel::Si | IsolationLevel::RcCheckTs)
 }
+} // verus!

@@ -239,3 +239,10 @@ storage/txn/commands/prewrite.rs:write_data_default        external_body  `Write
 storage/txn/commands/prewrite.rs:handle_1pc_locks          external_body  1PC: outside the gate (signature level)
 storage/txn/commands/prewrite.rs:fallback_1pc_locks        external_body  1PC: outside the gate (signature level)
 surface/codec.rs:axiom_with_ts_prefix                      admit          a user key sits before its own versions (its encoding is a prefix of its timestamped keys; shorter-prefix-first)
+
+# -- T-slice, the point read (2026-10-20) --
+storage/mvcc/mod.rs:default_not_found_error                external_body  the `DefaultNotFound` error (a reply, or a panic by configuration); trusted at the signature
+storage/mvcc/reader/point_getter.rs:bytes_to_vec           external_body  `value.to_vec()`: a copy of the short value (vstd has no `[T]::to_vec` spec)
+storage/mvcc/reader/point_getter.rs:slice_ge               external_body  `>=` on byte slices (the near-seek path, outside the gate)
+storage/mvcc/reader/point_getter.rs:rc_check_ts_conflict_error external_body  the `WriteConflict { .. }.into()` of an RC-check-TS read (outside the gate)
+storage/mvcc/reader/point_getter.rs:load_data_from_lock    external_body  reading through an access lock: outside the gate (no access locks; signature level)

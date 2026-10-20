@@ -639,6 +639,7 @@ pub proof fn lemma_prewrite_cost_prefix(ms: Seq<Mutation>, primary: Seq<u8>, i: 
 /// counter has room; the host's feature switch off.
 pub open spec fn prewriter_gate<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, ctx: ContextFacts) -> bool {
     &&& view_ok(v)
+    &&& p.start_ts.0 > 0 // a TSO timestamp
     &&& p.kind.optimistic() && !p.kind.skips()
     &&& p.secondary_keys is None && !p.try_one_pc && p.assertion_level == AssertionLevel::Off
     &&& ctx.extra_op == ExtraOp::Noop
@@ -937,7 +938,7 @@ impl<K: PrewriteKind> Prewriter<K> {
     ) -> (r: Result<(Vec<std::result::Result<(), StorageError>>, TimeStamp)>)
         requires
             rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()),
-            old(self).kind.optimistic(), old(self).secondary_keys is None, !old(self).try_one_pc,
+            old(self).kind.optimistic(), old(self).secondary_keys is None, !old(self).try_one_pc, old(self).start_ts.0 > 0,
             old(self).assertion_level == AssertionLevel::Off, extra_op == ExtraOp::Noop, !features_enabled(),
             forall|j: int| 0 <= j < old(self).mutations@.len() ==> is_encoded((#[trigger] old(self).mutations@[j]).spec_mutation().spec_key().0@)
                 && !(old(self).mutations@[j].spec_mutation() is SharedLock),
@@ -1019,7 +1020,7 @@ impl<K: PrewriteKind> Prewriter<K> {
                 self.start_ts == p0.start_ts, self.primary == p0.primary, self.lock_ttl == p0.lock_ttl, self.txn_size == p0.txn_size,
                 self.min_commit_ts == p0.min_commit_ts, self.ctx == p0.ctx, self.secondary_keys is None, !self.try_one_pc,
                 async_commit_pk is None, final_min_commit_ts.0 == 0,
-                p0.kind.optimistic(),
+                p0.kind.optimistic(), p0.start_ts.0 > 0,
                 forall|j: int| 0 <= j < total.len() ==> is_encoded((#[trigger] total[j]).spec_mutation().spec_key().0@)
                     && !(total[j].spec_mutation() is SharedLock),
                 forall|j: int, j2: int| 0 <= j < j2 < total.len() ==>

@@ -12,7 +12,7 @@
 |---|---|
 | §1 the spec side: projections, evidence, the eight supported actions, the composition lemma | landed 2026-10-20 (`ghost_log.rs`, `compose.rs` verified) |
 | §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | landed 2026-10-20: `src/ports/tikv/surface/couple.rs` (`couple`, `view_after`, verified) |
-| §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite landed 2026-10-20** (the action: `prewrite_outcome`, `lemma_prewrite_cert`; the command: `prewriter_gate`/`prewriter_cert`, the chain over the mutations): `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
+| §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite landed 2026-10-20** (the action: `prewrite_outcome`, `lemma_prewrite_cert`; the command: `prewriter_gate`/`prewriter_cert`, the chain over the mutations); **Point read landed 2026-10-20** (`read_value_ok`, `read_lock_ok`, `lemma_read_cert`): all three paths of the slice carry certificates: `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
 | §4 windows, effect and receipt, the latch tokens | planned (roadmap §3.3, §3.5) |
 | §5 the frame table | started 2026-10-20 with Commit's rows and the two spec-side obligations (`store_facts`, `fresh_at`) |
 
@@ -251,6 +251,22 @@ composition's discharge of `store_facts` and `fresh_at` (§5).
 | … else `KeyIsLocked` | `readable` fails: `Stutter` (the client resolves and retries) |
 | `load_data`: `seek_write(key, ts)` from `ts` downwards, skipping `Lock`/`Rollback` records, to the first `Put`/`Delete` → the value / `None` | `ReadKey{ Read{ts, kid k, writer} }` with `writer` the record's `start_ts` (0 if none): `latest_local` by the cursor's order |
 
+**Landed (2026-10-20).** `mvcc/reader/point_getter.rs` is in `verus!`: `PointGetter::get` `requires` the gate (`pg_gate`,
+gate.md G6), `view_ok` and an encoded key, and `ensures` `read_lock_ok` (the lock seen, if any, lets the read
+through: `lock_lets_through` under snapshot isolation) and `read_value_ok` (`Some`: the newest data version at or
+below `ts` is a `Put` and the value is its short value, or the default CF's entry at its start timestamp, or empty
+when values are omitted; `None`: that version is a `Delete`, or there is no data version at or below `ts`:
+`no_data_below`). The proof follows the cursor: a prefix seek to `(key, ts)` lands on the newest version
+(`lemma_seek_found`; the cursor contract now says a found prefix seek shares the target's user key), the loop
+steps to the next older version (`lemma_next_version`, `lemma_next_miss`: nothing in between, nothing below) while
+the versions passed are non-data; the last-change hints and the newer-data / RC paths are dead under the gate. The
+lift is `lemma_read_cert` (`surface/couple.rs`): with the Couple and the store's facts (a locker's and an installed
+record's transaction known to the configuration), `readable_local` from `lock_lets_through` (a lock above the read,
+a `Lock`-kind lock on a non-data key, or a lock minimum above the read; bypass empty, `ts < MAX`), `latest_local`
+with `newest_writer` (the newest data version's start timestamp, 0 when none; every installed data version at or
+below `ts` is at or below it); the view is unchanged and the Couple holds of the post-projection as it stands.
+`view_ok` gained the positive-timestamp clauses (a TSO timestamp; `writer != 0`).
+
 ## 4. Windows, effect and receipt (planned)
 
 Roadmap §3.3 and §3.5, to be instantiated with the latch tokens (T2-fw) once `latch.rs` is in `verus!`.
@@ -266,6 +282,7 @@ argument. Filled with the exec certificates; Commit's rows landed 2026-10-20.
 | the duplicate commit (`handle_lock_not_found` → `Ok(None)`) | none | `Installed(t, k)` (the record found) | stable (append-only), roadmap §3.4 |
 | `Prewrite{t, k}` (`actions::prewrite::prewrite`, the lock written) | `Lock(k)`, `LockMin(k)` | `k` unlocked (in `K`); every installed version of `k` committed before `t` (`Installed(·, k)`, in `K`, append-only: a version appearing later would be a later commit, excluded by the latch on `k`); `!Rollback(t, k)` (in `K`); the start timestamp fresh at `k` (`fresh_start`) | in `K` / in `K` / in `K` / stable: a start timestamp is never a commit timestamp (`wf`), and `installed` is append-only |
 | the duplicate prewrite (the lock is `t`'s own) and `CheckNotExists` | none | `Lock(k) = t` (in `K`) / the versions of `k` (in `K`) | in `K` |
+| `ReadKey{Read{ts, k, writer}}` (`PointGetter::get`) | `Read(r)` | the lock on `k` (none, above `ts`, non-data, or minimum above `ts`); the data versions of `k` at or below `ts` (`Installed(·, k)`) | a read is a one-step window at its snapshot (roadmap §3.1): the facts are those of the certified prefix the snapshot is, nothing is carried across windows |
 
 The spec-side obligations the composition owes the exec certificates (acceptance point 1): `store_facts(cfg,
 i, s)` — a locked key is not installed for its locker, a primary locked by `t` has no rollback of `t` — is the

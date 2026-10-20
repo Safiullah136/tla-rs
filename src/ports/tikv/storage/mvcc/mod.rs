@@ -403,7 +403,9 @@ impl ErrorCodeExt for Error {
 }
 
 /// Generates `DefaultNotFound` error or panic directly based on config.
+verus! { // [port, T-slice] the "default value not found" error (a reply or a panic by configuration), trusted at the signature
 #[inline(never)]
+#[verifier::external_body]
 pub fn default_not_found_error(key: Vec<u8>, hint: &str) -> Error {
     CRITICAL_ERROR
         .with_label_values(&["default value not found"])
@@ -424,6 +426,7 @@ pub fn default_not_found_error(key: Vec<u8>, hint: &str) -> Error {
         Error::from(ErrorInner::DefaultNotFound { key })
     }
 }
+} // verus!
 
 verus! { // [port, T-slice]
 #[derive(Clone, Copy, PartialEq, Eq, Structural, Debug)]

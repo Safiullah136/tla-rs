@@ -8,7 +8,9 @@
 mod point_getter;
 mod reader;
 // [port, T-slice, T9-vis] the readers' specifications, for the actions' contracts
-pub use reader::{rwf, load_lock_result, seek_write_result, newest_put_result, commit_record_result, is_newest_data, is_data};
+pub use reader::{rwf, load_lock_result, seek_write_result, newest_put_result, commit_record_result,
+    lemma_seek_miss, lemma_seek_other_key_core, lemma_restrict_none, lemma_newest_found, newest_loop};
+pub use crate::ports::tikv::surface::views::{is_newest_data, is_data};
 mod scanner;  // [port, T9-subset] a hand-written subset of the module
 
 use crate::ports::tikv::txn_types::{TimeStamp, Write, WriteType};

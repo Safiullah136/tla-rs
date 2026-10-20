@@ -7,7 +7,13 @@
 
 // #[PerformanceCriticalPath
 use std::borrow::Cow;
-
+use vstd::prelude::*;
+use crate::ports::tikv::surface::codec::{is_encoded, with_ts, ts_of, user_of, lex_lt, axiom_with_ts, axiom_with_ts_order_same, axiom_with_ts_order_diff};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, cf_of, least_ge, least_gt, axiom_least_ge, axiom_least_gt, restrict, no_data_below};
+use crate::ports::tikv::storage::mvcc::reader::{is_newest_data, is_data, newest_loop, lemma_seek_miss, lemma_newest_found, lemma_restrict_none};
+use crate::ports::tikv::storage::kv::cursor::{cur_cf, cur_pos, cur_prefix, seek_result, next_result, cb_view, cb_cf, cb_lower, cb_upper, cb_prefix};
+use crate::ports::tikv::txn_types::{ts_set_has, lock_lets_through, write_ref_is};
+use crate::ports::tikv::shims::resource_metering::record_read_keys;
 use crate::ports::tikv::shims::engine_traits::{CF_DEFAULT, CF_LOCK, CF_WRITE};
 use crate::ports::tikv::shims::kvproto::kvrpcpb::{IsolationLevel, WriteConflictReason};
 use crate::ports::tikv::storage::kv::SEEK_BOUND;
@@ -22,20 +28,189 @@ use crate::ports::tikv::storage::{
 };
 
 /// `PointGetter` factory.
+verus! { // [port, T-slice] the point read, with its certificate (`coupling.md` §3, the point read)
+
+broadcast use axiom_with_ts, axiom_least_ge, axiom_least_gt;
+
+/// [T-slice] The getter under the gate (`gate.md` G6): a snapshot-isolation read below the maximum timestamp, no
+/// bypass or access locks, no newer-data check; its write cursor walks the snapshot's CF_WRITE with prefix seeks.
+pub open spec fn pg_gate<S: Snapshot>(pg: PointGetter<S>) -> bool {
+    &&& pg.isolation_level == IsolationLevel::Si
+    &&& pg.met_newer_ts_data == NewerTsCheckState::Unknown
+    &&& pg.ts.0 < u64::MAX
+    &&& forall|t: TimeStamp| !(#[trigger] ts_set_has(pg.bypass_locks, t))
+    &&& forall|t: TimeStamp| !(#[trigger] ts_set_has(pg.access_locks, t))
+    &&& cur_cf(pg.write_cursor) == pg.snapshot.mvcc_view().write && cur_prefix(pg.write_cursor)
+}
+
+/// The getter after a read: the same snapshot and parameters (the cursor moved, the statistics grew).
+pub open spec fn pg_frame<S: Snapshot>(a: PointGetter<S>, b: PointGetter<S>) -> bool {
+    &&& b.snapshot == a.snapshot && b.omit_value == a.omit_value && b.isolation_level == a.isolation_level
+    &&& b.ts == a.ts && b.bypass_locks == a.bypass_locks && b.access_locks == a.access_locks
+    &&& b.met_newer_ts_data == a.met_newer_ts_data
+    &&& cur_cf(b.write_cursor) == cur_cf(a.write_cursor) && cur_prefix(b.write_cursor) == cur_prefix(a.write_cursor)
+}
+
+/// The value an entry carries.
+pub open spec fn entry_value(e: Option<ValueEntry>) -> Option<Value> {
+    match e { Some(e) => Some(e.value), None => None }
+}
+
+/// What a read reports: `Some` is the newest data version's value when it is a `Put` (its short value, or the
+/// default CF's entry at its start timestamp; empty when values are omitted); `None` when the newest data version
+/// at or below the read timestamp is a `Delete`, or there is none. The spec's `Read.writer` is that version's start
+/// timestamp (0 when there is none).
+pub open spec fn read_value_ok(v: MvccView, kb: Seq<u8>, ts: int, omit: bool, r: Option<Value>) -> bool {
+    match r {
+        Some(val) => exists|c: int| #[trigger] is_newest_data(v, kb, ts, c) && {
+            let w = write_at(v, kb, c).unwrap();
+            &&& w.write_type == WriteType::Put
+            &&& (omit ==> val@.len() == 0)
+            &&& (!omit && w.short_value is Some ==> val@ == w.short_value.unwrap()@)
+            &&& (!omit && w.short_value is None ==>
+                v.default.dom().contains(with_ts(kb, w.start_ts.0 as int)) && val@ == v.default[with_ts(kb, w.start_ts.0 as int)])
+        },
+        None => (exists|c: int| #[trigger] is_newest_data(v, kb, ts, c) && write_at(v, kb, c).unwrap().write_type == WriteType::Delete)
+            || no_data_below(v, kb, ts),
+    }
+}
+
+/// The lock the read saw let it through (`lock_lets_through`, snapshot isolation): the spec's `readable`.
+pub open spec fn read_lock_ok(v: MvccView, key: Key, ts: TimeStamp, bypass: TsSet) -> bool {
+    lock_at(v, key.0@) is Some ==> lock_lets_through(lock_at(v, key.0@).unwrap(), key, ts, bypass, false)
+}
+
+/// A prefix seek to `with_ts(kb, ts)` that found `pos`: the newest version of `kb` at or below `ts`.
+pub proof fn lemma_seek_found(v: MvccView, kb: Seq<u8>, ts: int, pos: Seq<u8>)
+    requires view_ok(v), is_encoded(kb), least_ge(v.write, with_ts(kb, ts)) == Some(pos), user_of(pos) == kb,
+    ensures
+        ts_of(pos) is Some, pos == with_ts(kb, ts_of(pos).unwrap()), has_version(v, kb, ts_of(pos).unwrap()),
+        ts_of(pos).unwrap() <= ts,
+        forall|t: int| #[trigger] has_version(v, kb, t) && t <= ts ==> t <= ts_of(pos).unwrap(),
+{
+    let target = with_ts(kb, ts);
+    assert(v.write.dom().contains(pos));
+    let c0 = ts_of(pos).unwrap();
+    assert(pos == with_ts(kb, c0));
+    assert(!lex_lt(pos, target));
+    axiom_with_ts_order_same(kb, c0, ts);
+    assert forall|t: int| #[trigger] has_version(v, kb, t) && t <= ts implies t <= c0 by {
+        axiom_with_ts_order_same(kb, t, ts);
+        assert(!lex_lt(with_ts(kb, t), target));
+        assert(!lex_lt(with_ts(kb, t), pos));
+        axiom_with_ts_order_same(kb, t, c0);
+    }
+}
+
+/// The cursor stepped (`next` under prefix seek) from version `c` of `kb` to `pos`: the next older version, none in
+/// between.
+pub proof fn lemma_next_version(v: MvccView, kb: Seq<u8>, c: int, pos: Seq<u8>)
+    requires view_ok(v), is_encoded(kb), has_version(v, kb, c), least_gt(v.write, with_ts(kb, c)) == Some(pos), user_of(pos) == kb,
+    ensures
+        ts_of(pos) is Some, pos == with_ts(kb, ts_of(pos).unwrap()), has_version(v, kb, ts_of(pos).unwrap()),
+        ts_of(pos).unwrap() < c,
+        forall|t: int| #[trigger] has_version(v, kb, t) && t < c ==> t <= ts_of(pos).unwrap(),
+{
+    let p = with_ts(kb, c);
+    assert(v.write.dom().contains(pos));
+    let c2 = ts_of(pos).unwrap();
+    assert(pos == with_ts(kb, c2));
+    assert(lex_lt(p, pos));
+    axiom_with_ts_order_same(kb, c, c2);
+    assert forall|t: int| #[trigger] has_version(v, kb, t) && t < c implies t <= c2 by {
+        axiom_with_ts_order_same(kb, c, t);
+        assert(lex_lt(p, with_ts(kb, t)));
+        assert(!lex_lt(with_ts(kb, t), pos));
+        axiom_with_ts_order_same(kb, t, c2);
+    }
+}
+
+/// The cursor found no next key of `kb` (prefix seek): no version of `kb` below `c`.
+pub proof fn lemma_next_miss(v: MvccView, kb: Seq<u8>, c: int, cf: Map<Seq<u8>, Seq<u8>>, prefix: bool)
+    requires
+        view_ok(v), is_encoded(kb), has_version(v, kb, c), cf == v.write,
+        least_gt(cf, with_ts(kb, c)) is None
+            || (prefix && user_of(least_gt(cf, with_ts(kb, c)).unwrap()) != user_of(with_ts(kb, c))),
+    ensures forall|t: int| #[trigger] has_version(v, kb, t) ==> t >= c,
+{
+    let p = with_ts(kb, c);
+    axiom_with_ts(kb, c);
+    assert forall|t: int| #[trigger] has_version(v, kb, t) implies t >= c by {
+        if t < c {
+            let q = with_ts(kb, t);
+            assert(cf.dom().contains(q));
+            axiom_with_ts_order_same(kb, c, t);
+            assert(lex_lt(p, q));
+            if least_gt(cf, p) is None {
+                assert(!lex_lt(p, q));
+            } else {
+                let pos = least_gt(cf, p).unwrap();
+                assert(!lex_lt(q, pos));
+                assert(v.write.dom().contains(pos));
+                let k2 = user_of(pos);
+                let c2 = ts_of(pos).unwrap();
+                assert(pos == with_ts(k2, c2));
+                assert(is_encoded(k2));
+                assert(k2 != kb);
+                axiom_with_ts_order_diff(kb, c, k2, c2);
+                axiom_with_ts_order_diff(kb, t, k2, c2);
+                assert(lex_lt(p, pos));
+                assert(lex_lt(kb, k2));
+                assert(lex_lt(q, pos));
+            }
+        }
+    }
+}
+
+/// [port, T-slice, T9-call] `value.to_vec()`: a copy of the bytes (vstd has no `[T]::to_vec` spec).
+#[verifier::external_body]
+fn bytes_to_vec(b: &[u8]) -> (r: Vec<u8>)
+    ensures r@ == b@
+{
+    b.to_vec()
+}
+
+/// [port, T-slice, T9-call] `a >= b` on byte slices (the near-seek path, outside the gate).
+#[verifier::external_body]
+fn slice_ge(a: &[u8], b: &[u8]) -> bool {
+    a >= b
+}
+
+/// [port, T-slice, T9-call] the `WriteConflict { .. }.into()` of an RC-check-TS read (outside the gate).
+#[verifier::external_body]
+fn rc_check_ts_conflict_error(ts: TimeStamp, key_commit_ts: TimeStamp, cursor_key: &[u8]) -> crate::ports::tikv::storage::mvcc::Error {
+    WriteConflict {
+        start_ts: ts,
+        conflict_start_ts: Default::default(),
+        conflict_commit_ts: key_commit_ts,
+        key: cursor_key.into(),
+        primary: vec![],
+        reason: WriteConflictReason::RcCheckTs,
+    }
+    .into()
+}
+
+// [port, T-slice, T9-vis] the fields are `pub` so that the specifications can read them
 pub struct PointGetterBuilder<S: Snapshot> {
-    snapshot: S,
-    fill_cache: bool,
-    omit_value: bool,
-    isolation_level: IsolationLevel,
-    ts: TimeStamp,
-    bypass_locks: TsSet,
-    access_locks: TsSet,
-    check_has_newer_ts_data: bool,
+    pub snapshot: S,
+    pub fill_cache: bool,
+    pub omit_value: bool,
+    pub isolation_level: IsolationLevel,
+    pub ts: TimeStamp,
+    pub bypass_locks: TsSet,
+    pub access_locks: TsSet,
+    pub check_has_newer_ts_data: bool,
 }
 
 impl<S: Snapshot> PointGetterBuilder<S> {
     /// Initialize a new `PointGetterBuilder`.
-    pub fn new(snapshot: S, ts: TimeStamp) -> Self {
+    pub fn new(snapshot: S, ts: TimeStamp) -> (r: Self)
+        ensures
+            r.snapshot == snapshot, r.ts == ts, r.fill_cache, !r.omit_value, r.isolation_level == IsolationLevel::Si,
+            !r.check_has_newer_ts_data,
+            forall|t: TimeStamp| !(#[trigger] ts_set_has(r.bypass_locks, t)),
+            forall|t: TimeStamp| !(#[trigger] ts_set_has(r.access_locks, t)),
+    {
         Self {
             snapshot,
             fill_cache: true,
@@ -53,7 +228,9 @@ impl<S: Snapshot> PointGetterBuilder<S> {
     /// Defaults to `true`.
     #[inline]
     #[must_use]
-    pub fn fill_cache(mut self, fill_cache: bool) -> Self {
+    pub fn fill_cache(mut self, fill_cache: bool) -> (r: Self)
+        ensures r == (PointGetterBuilder { fill_cache: fill_cache, ..self })
+    {
         self.fill_cache = fill_cache;
         self
     }
@@ -66,7 +243,9 @@ impl<S: Snapshot> PointGetterBuilder<S> {
     /// Defaults to `false`.
     #[inline]
     #[must_use]
-    pub fn omit_value(mut self, omit_value: bool) -> Self {
+    pub fn omit_value(mut self, omit_value: bool) -> (r: Self)
+        ensures r == (PointGetterBuilder { omit_value: omit_value, ..self })
+    {
         self.omit_value = omit_value;
         self
     }
@@ -76,7 +255,9 @@ impl<S: Snapshot> PointGetterBuilder<S> {
     /// Defaults to `IsolationLevel::Si`.
     #[inline]
     #[must_use]
-    pub fn isolation_level(mut self, isolation_level: IsolationLevel) -> Self {
+    pub fn isolation_level(mut self, isolation_level: IsolationLevel) -> (r: Self)
+        ensures r == (PointGetterBuilder { isolation_level: isolation_level, ..self })
+    {
         self.isolation_level = isolation_level;
         self
     }
@@ -86,7 +267,9 @@ impl<S: Snapshot> PointGetterBuilder<S> {
     /// Defaults to none.
     #[inline]
     #[must_use]
-    pub fn bypass_locks(mut self, locks: TsSet) -> Self {
+    pub fn bypass_locks(mut self, locks: TsSet) -> (r: Self)
+        ensures r == (PointGetterBuilder { bypass_locks: locks, ..self })
+    {
         self.bypass_locks = locks;
         self
     }
@@ -96,7 +279,9 @@ impl<S: Snapshot> PointGetterBuilder<S> {
     /// Defaults to none.
     #[inline]
     #[must_use]
-    pub fn access_locks(mut self, locks: TsSet) -> Self {
+    pub fn access_locks(mut self, locks: TsSet) -> (r: Self)
+        ensures r == (PointGetterBuilder { access_locks: locks, ..self })
+    {
         self.access_locks = locks;
         self
     }
@@ -107,19 +292,32 @@ impl<S: Snapshot> PointGetterBuilder<S> {
     /// Default is false.
     #[inline]
     #[must_use]
-    pub fn check_has_newer_ts_data(mut self, enabled: bool) -> Self {
+    pub fn check_has_newer_ts_data(mut self, enabled: bool) -> (r: Self)
+        ensures r == (PointGetterBuilder { check_has_newer_ts_data: enabled, ..self })
+    {
         self.check_has_newer_ts_data = enabled;
         self
     }
 
     /// Build `PointGetter` from the current configuration.
-    pub fn build(self) -> Result<PointGetter<S>> {
+    pub fn build(self) -> (r: Result<PointGetter<S>>)
+        ensures r is Ok ==> {
+            let pg = r.unwrap();
+            &&& pg.snapshot == self.snapshot && pg.omit_value == self.omit_value && pg.isolation_level == self.isolation_level
+            &&& pg.ts == self.ts && pg.bypass_locks == self.bypass_locks && pg.access_locks == self.access_locks
+            &&& pg.met_newer_ts_data == (if self.check_has_newer_ts_data { NewerTsCheckState::NotMetYet } else { NewerTsCheckState::Unknown })
+            &&& cur_cf(pg.write_cursor) == self.snapshot.mvcc_view().write && cur_prefix(pg.write_cursor)
+        },
+    {
         let write_cursor = CursorBuilder::new(&self.snapshot, CF_WRITE)
             .fill_cache(self.fill_cache)
             .prefix_seek(true)
             .scan_mode(ScanMode::Mixed)
             .build()?;
-
+        proof {
+            assert(CF_WRITE@ != CF_LOCK@);
+            lemma_restrict_none(self.snapshot.mvcc_view().write);
+        }
         Ok(PointGetter {
             snapshot: self.snapshot,
             omit_value: self.omit_value,
@@ -145,37 +343,46 @@ impl<S: Snapshot> PointGetterBuilder<S> {
 /// locks will be checked first.
 ///
 /// Use `PointGetterBuilder` to build `PointGetter`.
+// [port, T-slice, T9-vis] the fields are `pub` so that the specifications can read them
 pub struct PointGetter<S: Snapshot> {
-    snapshot: S,
-    omit_value: bool,
-    isolation_level: IsolationLevel,
-    ts: TimeStamp,
-    bypass_locks: TsSet,
-    access_locks: TsSet,
-    met_newer_ts_data: NewerTsCheckState,
-
-    statistics: Statistics,
-
-    write_cursor: Cursor<S::Iter>,
+    pub snapshot: S,
+    pub omit_value: bool,
+    pub isolation_level: IsolationLevel,
+    pub ts: TimeStamp,
+    pub bypass_locks: TsSet,
+    pub access_locks: TsSet,
+    pub met_newer_ts_data: NewerTsCheckState,
+    pub statistics: Statistics,
+    pub write_cursor: Cursor<S::Iter>,
 }
 
 impl<S: Snapshot> PointGetter<S> {
     /// Take out and reset the statistics collected so far.
     #[inline]
-    pub fn take_statistics(&mut self) -> Statistics {
+    pub fn take_statistics(&mut self) -> (r: Statistics)
+        ensures pg_frame(*old(self), *self), r == old(self).statistics,
+    {
         std::mem::take(&mut self.statistics)
     }
 
     /// Whether we met newer ts data.
     /// The result is always `Unknown` if `check_has_newer_ts_data` is not set.
     #[inline]
-    pub fn met_newer_ts_data(&self) -> NewerTsCheckState {
+    pub fn met_newer_ts_data(&self) -> (r: NewerTsCheckState)
+        ensures r == self.met_newer_ts_data
+    {
         self.met_newer_ts_data
     }
 
     /// Get the value of a user key.
     #[inline]
-    pub fn get(&mut self, user_key: &Key) -> Result<Option<Value>> {
+    pub fn get(&mut self, user_key: &Key) -> (r: Result<Option<Value>>)
+        requires pg_gate(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(user_key.0@),
+        ensures
+            pg_frame(*old(self), *self), pg_gate(*self),
+            r is Ok ==> read_lock_ok(self.snapshot.mvcc_view(), *user_key, self.ts, self.bypass_locks)
+                && read_value_ok(self.snapshot.mvcc_view(), user_key.0@, self.ts.0 as int, self.omit_value, r.unwrap()),
+    {
         match self.get_entry(user_key, false)? {
             Some(entry) => Ok(Some(entry.value)),
             None => Ok(None),
@@ -194,20 +401,24 @@ impl<S: Snapshot> PointGetter<S> {
         &mut self,
         user_key: &Key,
         load_commit_ts: bool,
-    ) -> Result<Option<ValueEntry>> {
+    ) -> (r: Result<Option<ValueEntry>>)
+        requires pg_gate(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(user_key.0@),
+        ensures
+            pg_frame(*old(self), *self), pg_gate(*self),
+            r is Ok ==> read_lock_ok(self.snapshot.mvcc_view(), *user_key, self.ts, self.bypass_locks)
+                && read_value_ok(self.snapshot.mvcc_view(), user_key.0@, self.ts.0 as int, self.omit_value, entry_value(r.unwrap())),
+    {
         fail_point!("point_getter_get");
         if need_check_locks(self.isolation_level) {
-            // Check locks that signal concurrent writes for `Si` or more recent writes for
-            // `RcCheckTs`.
             if let Some(lock) = self.load_and_check_lock(user_key, !load_commit_ts)? {
-                // When commit timestamp is required, we should not load data from lock.
-                debug_assert!(!load_commit_ts);
-                return self
-                    .load_data_from_lock(user_key, lock)
-                    .map(|o| o.map(ValueEntry::from_value));
+                assert!(!load_commit_ts); // [port, T-slice, T3] `debug_assert!` (the arm is dead under the gate: no access locks)
+                // [port, T-slice, T3] `.map(|o| o.map(ValueEntry::from_value))` as matches (no closures)
+                return match self.load_data_from_lock(user_key, lock) {
+                    Ok(o) => Ok(match o { Some(v) => Some(ValueEntry::from_value(v)), None => None }),
+                    Err(e) => Err(e),
+                };
             }
         }
-
         self.load_data(user_key, load_commit_ts)
     }
 
@@ -232,10 +443,16 @@ impl<S: Snapshot> PointGetter<S> {
         &mut self,
         user_key: &Key,
         extract_access_lock: bool,
-    ) -> Result<Option<Lock>> {
+    ) -> (r: Result<Option<Lock>>)
+        requires pg_gate(*old(self)), view_ok(old(self).snapshot.mvcc_view()),
+        ensures
+            pg_frame(*old(self), *self), pg_gate(*self),
+            r is Ok ==> r.unwrap() is None && read_lock_ok(self.snapshot.mvcc_view(), *user_key, self.ts, self.bypass_locks),
+    {
+        let ghost v = self.snapshot.mvcc_view();
         self.statistics.lock.get += 1;
         let lock_value = self.snapshot.get_cf(CF_LOCK, user_key)?;
-
+        proof { assert(CF_LOCK@ != CF_WRITE@ && CF_LOCK@ != CF_DEFAULT@); }
         if let Some(ref lock_value) = lock_value {
             let lock_or_shared_locks = crate::ports::tikv::txn_types::parse_lock(lock_value)?;
 
@@ -275,10 +492,17 @@ impl<S: Snapshot> PointGetter<S> {
     /// The access_locks will be skipped if `load_commit_ts` is true to ensure a
     /// valid commit timestamp can be fetched, so, set it to false if you
     /// don't need commit_ts to reduce unnecessary performance overhead.
-    fn load_data(&mut self, user_key: &Key, load_commit_ts: bool) -> Result<Option<ValueEntry>> {
+    fn load_data(&mut self, user_key: &Key, load_commit_ts: bool) -> (r: Result<Option<ValueEntry>>)
+        requires pg_gate(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(user_key.0@),
+        ensures
+            pg_frame(*old(self), *self), pg_gate(*self),
+            r is Ok ==> read_value_ok(self.snapshot.mvcc_view(), user_key.0@, self.ts.0 as int, self.omit_value, entry_value(r.unwrap())),
+    {
+        let ghost v = self.snapshot.mvcc_view();
+        let ghost kb = user_key.0@;
+        let ghost ts = self.ts.0 as int;
         let mut use_near_seek = false;
         let mut seek_key = user_key.clone();
-
         if self.met_newer_ts_data == NewerTsCheckState::NotMetYet
             || self.isolation_level == IsolationLevel::RcCheckTs
         {
@@ -300,28 +524,17 @@ impl<S: Snapshot> PointGetter<S> {
                     self.met_newer_ts_data = NewerTsCheckState::Met;
                 }
                 if self.isolation_level == IsolationLevel::RcCheckTs {
-                    // TODO: the more write recent version with `LOCK` or `ROLLBACK` write type
-                    //       could be skipped.
-                    return Err(WriteConflict {
-                        start_ts: self.ts,
-                        conflict_start_ts: Default::default(),
-                        conflict_commit_ts: key_commit_ts,
-                        key: cursor_key.into(),
-                        primary: vec![],
-                        reason: WriteConflictReason::RcCheckTs,
-                    }
-                    .into());
+                    // [port, T-slice, T9-call] the `WriteConflict { .. }.into()` literal (RC-check-TS reads are outside the gate)
+                    return Err(rc_check_ts_conflict_error(self.ts, key_commit_ts, cursor_key));
                 }
             }
         }
 
         seek_key = seek_key.append_ts(self.ts);
         let data_found = if use_near_seek {
-            if self.write_cursor.key(&mut self.statistics.write) >= seek_key.as_encoded().as_slice()
+            // [port, T-slice, T9-call] `>=` on byte slices (the near-seek path is outside the gate)
+            if slice_ge(self.write_cursor.key(&mut self.statistics.write), seek_key.as_encoded().as_slice())
             {
-                // we call near_seek with ScanMode::Mixed set, if the key() > seek_key,
-                // it will call prev() several times, whereas we just want to seek forward here
-                // so cmp them in advance
                 true
             } else {
                 self.write_cursor
@@ -332,22 +545,44 @@ impl<S: Snapshot> PointGetter<S> {
                 .seek(&seek_key, &mut self.statistics.write)?
         };
         if !data_found {
+            proof {
+                lemma_seek_miss(v, kb, ts, cur_cf(self.write_cursor), cur_prefix(self.write_cursor));
+                assert(no_data_below(v, kb, ts));
+            }
             return Ok(None);
         }
-
+        proof {
+            axiom_with_ts(kb, ts);
+            assert(seek_key.0@ == with_ts(kb, ts));
+            assert(user_of(cur_pos(self.write_cursor).unwrap()) == kb);
+            lemma_seek_found(v, kb, ts, cur_pos(self.write_cursor).unwrap());
+        }
+        let ghost mut c: int = ts_of(cur_pos(self.write_cursor).unwrap()).unwrap();
         let mut write = WriteRef::parse(self.write_cursor.value(&mut self.statistics.write))?;
-        // Commit ts of `write` when it is loaded by `last_change` shortcut via
-        // `get_cf`. In that case write cursor still points to a newer version
-        // and its ts must not be used.
         let mut loaded_write_commit_ts = None;
-        let mut owned_value: Vec<u8>; // To work around lifetime problem
-        loop {
+        let mut owned_value: Vec<u8> = Vec::new(); // To work around lifetime problem [port, T-slice, T3] initialized (the verifier has no deferred initialization)
+        loop
+            invariant
+                pg_gate(*self), pg_frame(*old(self), *self), view_ok(v), v == self.snapshot.mvcc_view(),
+                is_encoded(kb), kb == user_key.0@, ts == self.ts.0 as int,
+                cur_pos(self.write_cursor) == Some(with_ts(kb, c)), has_version(v, kb, c), c <= ts,
+                forall|t: int| #[trigger] has_version(v, kb, t) && c < t <= ts ==> !is_data(write_at(v, kb, t).unwrap()),
+                write_ref_is(write, write_at(v, kb, c).unwrap()),
+                loaded_write_commit_ts is None,
+            decreases c,
+        {
+            proof {
+                assert(v.write.dom().contains(with_ts(kb, c)));
+                assert(write.gc_fence is None);
+                assert(write.last_change == LastChange::Unknown);
+                assert(0 < c);
+            }
             if !write.check_gc_fence_as_latest_version(self.ts) {
                 return Ok(None);
             }
-
             match write.write_type {
                 WriteType::Put => {
+                    proof { lemma_newest_found(v, kb, ts, c, c); }
                     let key_commit_ts = if load_commit_ts {
                         if let Some(ts) = loaded_write_commit_ts {
                             Some(ts)
@@ -366,19 +601,20 @@ impl<S: Snapshot> PointGetter<S> {
                     }
                     match write.short_value {
                         Some(value) => {
-                            // Value is carried in `write`.
-                            self.statistics.processed_size += user_key.len() + value.len();
-                            return Ok(Some(ValueEntry::new(value.to_vec(), key_commit_ts)));
+                            // [port, T-slice, T3] `+` on the two lengths wraps (statistics; release builds carry no overflow check)
+                            self.statistics.processed_size += user_key.len().wrapping_add(value.len());
+                            return Ok(Some(ValueEntry::new(bytes_to_vec(value), key_commit_ts))); // [port, T-slice, T9-call] `value.to_vec()`
                         }
                         None => {
                             let start_ts = write.start_ts;
                             let value = self.load_data_from_default_cf(start_ts, user_key)?;
-                            self.statistics.processed_size += user_key.len() + value.len();
+                            self.statistics.processed_size += user_key.len().wrapping_add(value.len()); // [port, T-slice, T3] wraps
                             return Ok(Some(ValueEntry::new(value, key_commit_ts)));
                         }
                     }
                 }
                 WriteType::Delete => {
+                    proof { lemma_newest_found(v, kb, ts, c, c); }
                     return Ok(None);
                 }
                 WriteType::Lock | WriteType::Rollback => {
@@ -414,11 +650,24 @@ impl<S: Snapshot> PointGetter<S> {
                 }
             }
 
+            let ghost c_prev = c;
             if !self.write_cursor.next(&mut self.statistics.write) {
+                proof {
+                    lemma_next_miss(v, kb, c_prev, cur_cf(self.write_cursor), cur_prefix(self.write_cursor));
+                    assert forall|t: int| #[trigger] has_version(v, kb, t) && t <= ts implies !is_data(write_at(v, kb, t).unwrap()) by {
+                        if t > c_prev { assert(!is_data(write_at(v, kb, t).unwrap())); }
+                        else { assert(t == c_prev); }
+                    }
+                    assert(no_data_below(v, kb, ts));
+                }
                 return Ok(None);
             }
+            proof {
+                let pos = cur_pos(self.write_cursor).unwrap();
+                lemma_next_version(v, kb, c_prev, pos);
+                c = ts_of(pos).unwrap();
+            }
             loaded_write_commit_ts = None;
-            // No need to compare user key because it uses prefix seek.
             write = WriteRef::parse(self.write_cursor.value(&mut self.statistics.write))?;
         }
     }
@@ -433,7 +682,13 @@ impl<S: Snapshot> PointGetter<S> {
         &mut self,
         write_start_ts: TimeStamp,
         user_key: &Key,
-    ) -> Result<Value> {
+    ) -> (r: Result<Value>)
+        ensures
+            pg_frame(*old(self), *self), pg_gate(*old(self)) ==> pg_gate(*self),
+            r is Ok ==> self.snapshot.mvcc_view().default.dom().contains(with_ts(user_key.0@, write_start_ts.0 as int))
+                && r.unwrap()@ == self.snapshot.mvcc_view().default[with_ts(user_key.0@, write_start_ts.0 as int)],
+    {
+        proof { assert(CF_DEFAULT@ != CF_LOCK@ && CF_DEFAULT@ != CF_WRITE@); }
         self.statistics.data.get += 1;
         // TODO: We can avoid this clone.
         let value = self
@@ -455,6 +710,7 @@ impl<S: Snapshot> PointGetter<S> {
     ///
     /// The lock belongs to a committed transaction and its commit_ts <= read's
     /// start_ts.
+    #[verifier::external_body] // [port, T-slice] reading through an access lock: outside the gate (no access locks; signature level)
     fn load_data_from_lock(&mut self, user_key: &Key, lock: Lock) -> Result<Option<Value>> {
         debug_assert!(lock.ts < self.ts && lock.min_commit_ts <= self.ts);
         match lock.lock_type {
@@ -484,6 +740,8 @@ impl<S: Snapshot> PointGetter<S> {
         }
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

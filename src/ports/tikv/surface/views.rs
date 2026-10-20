@@ -103,6 +103,8 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         // a lock's short value is short (`SHORT_VALUE_MAX_LEN`, `txn_types/types.rs`: the prewrite inlines values of
         // at most 255 bytes)
         &&& short_len(l.unwrap().short_value) <= 255
+        // a lock's transaction is a TSO timestamp (positive)
+        &&& l.unwrap().ts.0 > 0
     }
     &&& forall|p: Seq<u8>| #[trigger] v.write.dom().contains(p) ==> ts_of(p) is Some && is_encoded(user_of(p))
         && p == with_ts(user_of(p), ts_of(p).unwrap()) && 0 < ts_of(p).unwrap() <= u64::MAX && {
@@ -115,6 +117,36 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         // rollback record at its own
         &&& (w.unwrap().write_type == WriteType::Rollback ==> w.unwrap().start_ts.0 == ts_of(p).unwrap())
         &&& (w.unwrap().write_type != WriteType::Rollback ==> w.unwrap().start_ts.0 < ts_of(p).unwrap())
+        // a record's transaction is a TSO timestamp (positive)
+        &&& w.unwrap().start_ts.0 > 0
+    }
+}
+
+/// A data record: a `Put` or a `Delete` (the others, `Lock` and `Rollback`, are skipped by the readers).
+pub open spec fn is_data(w: Write) -> bool {
+    w.write_type == WriteType::Put || w.write_type == WriteType::Delete
+}
+
+/// Version `t` of `k` is the newest data version at or below `ts`: the versions between it and `ts` are `Lock`
+/// or `Rollback` records.
+pub open spec fn is_newest_data(v: MvccView, k: Seq<u8>, ts: int, t: int) -> bool {
+    &&& has_version(v, k, t) && t <= ts
+    &&& is_data(write_at(v, k, t).unwrap())
+    &&& forall|t2: int| #[trigger] has_version(v, k, t2) && t < t2 <= ts ==> !is_data(write_at(v, k, t2).unwrap())
+}
+
+/// No data version of `k` at or below `ts`.
+pub open spec fn no_data_below(v: MvccView, k: Seq<u8>, ts: int) -> bool {
+    forall|t: int| #[trigger] has_version(v, k, t) && t <= ts ==> !is_data(write_at(v, k, t).unwrap())
+}
+
+/// The spec's `Read.writer` for a read of `k` at `ts`: the newest data version's start timestamp, 0 when there is
+/// none.
+pub open spec fn newest_writer(v: MvccView, k: Seq<u8>, ts: int) -> int {
+    if exists|c: int| #[trigger] is_newest_data(v, k, ts, c) {
+        write_at(v, k, choose|c: int| #[trigger] is_newest_data(v, k, ts, c)).unwrap().start_ts.0 as int
+    } else {
+        0
     }
 }
 

@@ -12,7 +12,10 @@ use crate::protocol::TiKV::ghost_log::{Proj, TCfg, Ev, TLabel, no_ev, home_of, p
 use crate::protocol::TiKV::compose::{hosted, tx_known};
 use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, lock_of, short_len, axiom_kid, axiom_kof, axiom_with_ts,
     WRITE_BYTES_OVERHEAD};
-use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer};
+use crate::protocol::TiKV::model::Read;
+use crate::protocol::TiKV::ghost_log::{readable_local, latest_local};
+use crate::ports::tikv::txn_types::{TsSet, ts_set_has, lock_lets_through};
 use crate::ports::tikv::txn_types::{Lock, LockType, Write, WriteType, TimeStamp, LastChange};
 use crate::ports::tikv::storage::kv::{Modify, cf_size};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock, pending_lock};
@@ -92,9 +95,12 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
 /// be proved of every reachable composed state by the composition (`compose.rs`; an obligation of acceptance
 /// point 1, `coupling.md` §5).
 pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
-    forall|k: int| #[trigger] s.locks.dom().contains(k) ==>
-        !s.installed.dom().contains((s.locks[k], k))
-        && (tx_known(cfg, s.locks[k]) && k == cfg.c[s.locks[k]].primary ==> !s.rollback.contains((s.locks[k], k)))
+    &&& forall|k: int| #[trigger] s.locks.dom().contains(k) ==>
+        tx_known(cfg, s.locks[k])
+        && !s.installed.dom().contains((s.locks[k], k))
+        && (k == cfg.c[s.locks[k]].primary ==> !s.rollback.contains((s.locks[k], k)))
+    // an installed record's transaction is known (`partition_ok`)
+    &&& forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) ==> tx_known(cfg, p.0)
 }
 
 /// A commit timestamp is fresh at key `k`: no installed record of `k` carries it, no rollback of `k` sits at it
@@ -596,6 +602,7 @@ pub open spec fn lock_record_ok(l: Lock) -> bool {
     &&& !l.use_async_commit && !l.use_one_pc && l.for_update_ts.0 == 0
     &&& l.rollback_ts@.len() == 0 && l.last_change == LastChange::Unknown && l.generation == 0
     &&& short_len(l.short_value) <= 255
+    &&& l.ts.0 > 0
 }
 
 /// The certificate of a prewrite on `kb` (roadmap §3.4): from the facts the action read (the key unlocked, no
@@ -697,6 +704,103 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
     } by {
         if q == kb { assert(v_.lock[kb] == b); } else { assert(v.lock.dom().contains(q)); }
     }
+}
+
+
+// ---------------------------------------------------------------------------------------------------
+// The point read of one key (`mvcc/reader/point_getter.rs`): its certificate
+// ---------------------------------------------------------------------------------------------------
+
+/// The evidence a read carries: `Snapshot{ts}` (its read timestamp).
+pub open spec fn read_ev() -> Ev { Ev { snapshot: true, ..no_ev() } }
+
+/// The read the getter certifies: the key, the timestamp, the newest data version's writer (0 when none).
+pub open spec fn read_of(v: MvccView, kb: Seq<u8>, ts: int) -> Read {
+    Read { ts, key: kid(kb), writer: newest_writer(v, kb, ts) }
+}
+
+pub open spec fn read_label(v: MvccView, kb: Seq<u8>, ts: int) -> TLabel {
+    TLabel { action: Action::ReadKey { read: read_of(v, kb, ts) }, ev: read_ev() }
+}
+
+/// The certificate of a point read on `kb` at `ts` (roadmap §3.4; `coupling.md` §3, the point read): from the lock
+/// the getter saw (none, or one that lets the read through under snapshot isolation) and the newest data version it
+/// found (or that there is none), the local guard of `ReadKey` holds of the projection: `readable_local` and
+/// `latest_local` with the version's start timestamp as the writer. The read changes no stored state: the Couple
+/// is untouched.
+pub proof fn lemma_read_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, key: Key, ts: TimeStamp, bypass: TsSet)
+    requires
+        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        is_encoded(key.0@), mine(cfg, i, kid(key.0@)),
+        ts.0 < u64::MAX,
+        forall|t: TimeStamp| !(#[trigger] ts_set_has(bypass, t)),
+        lock_at(v, key.0@) is Some ==> lock_lets_through(lock_at(v, key.0@).unwrap(), key, ts, bypass, false),
+        (exists|c: int| #[trigger] is_newest_data(v, key.0@, ts.0 as int, c)) || no_data_below(v, key.0@, ts.0 as int),
+    ensures
+        local_cert(cfg, i, s, local_apply(cfg, s, read_ev(), Action::ReadKey { read: read_of(v, key.0@, ts.0 as int) }),
+            read_label(v, key.0@, ts.0 as int)),
+        couple(cfg, i, v, local_apply(cfg, s, read_ev(), Action::ReadKey { read: read_of(v, key.0@, ts.0 as int) })),
+{
+    let kb = key.0@;
+    let k = kid(kb);
+    let t = ts.0 as int;
+    let r = read_of(v, kb, t);
+    let s_ = local_apply(cfg, s, read_ev(), Action::ReadKey { read: r });
+    assert(kof(k) == kb);
+    assert(hosted(cfg, k) && home_of(cfg, k) == i);
+    // --- readable: the lock, if any, lets the read through
+    if s.locks.dom().contains(k) {
+        let l = lock_at(v, kb).unwrap();
+        assert(s.locks[k] == l.ts.0 as int);
+        assert(tx_known(cfg, s.locks[k]));
+        assert(l.lock_type != LockType::Pessimistic);
+        if l.ts.0 > ts.0 {
+        } else if l.lock_type == LockType::Lock {
+            assert(!is_data_lock(l));
+            assert(!cfg.c[s.locks[k]].data_keys.contains(k));
+        } else if l.min_commit_ts.0 > ts.0 {
+            assert(s.lock_min[k] == lock_floor(l));
+            assert(s.lock_min[k] > t);
+        } else {
+            assert(false);
+        }
+    }
+    assert(readable_local(cfg, s, r));
+    // --- latest: the writer is the newest data version, and every installed data version is at or below it
+    if exists|c: int| #[trigger] is_newest_data(v, kb, t, c) {
+        let c = choose|c: int| #[trigger] is_newest_data(v, kb, t, c);
+        let w = write_at(v, kb, c).unwrap();
+        assert(v.write.dom().contains(with_ts(kb, c)));
+        assert(r.writer == w.start_ts.0 as int);
+        assert(r.writer != 0);
+        assert(installs(v, kb, r.writer, c));
+        assert(s.installed.dom().contains((r.writer, k)) && s.installed[(r.writer, k)] == c);
+        assert(tx_known(cfg, r.writer));
+        assert(cfg.c[r.writer].data_keys.contains(k));
+        assert forall|u: int| s.installed.dom().contains((u, k)) && cfg.c[u].data_keys.contains(k) && #[trigger] s.installed[(u, k)] <= t
+            implies s.installed[(u, k)] <= c by {
+            let c2 = choose|c2: int| #[trigger] installs(v, kof(k), u, c2);
+            assert(s.installed[(u, k)] == c2);
+            assert(tx_known(cfg, u));
+            assert(is_data_write(write_at(v, kb, c2).unwrap()));
+            if c2 > c { assert(!is_data(write_at(v, kb, c2).unwrap())); }
+        }
+    } else {
+        assert(r.writer == 0);
+        assert forall|u: int| s.installed.dom().contains((u, k)) && cfg.c[u].data_keys.contains(k) && #[trigger] s.installed[(u, k)] <= t
+            implies false by {
+            let c2 = choose|c2: int| #[trigger] installs(v, kof(k), u, c2);
+            assert(s.installed[(u, k)] == c2);
+            assert(tx_known(cfg, u));
+            assert(is_data_write(write_at(v, kb, c2).unwrap()));
+            assert(has_version(v, kb, c2) && c2 <= t);
+        }
+    }
+    assert(latest_local(cfg, s, r));
+    assert(local_guard(cfg, i, s, read_ev(), Action::ReadKey { read: r }));
+    // --- the projection after: the read recorded, the stored fields as they were
+    assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed && s_.rollback == s.rollback);
+    assert(s_.commits == s.commits && s_.aborted == s.aborted);
 }
 
 } // verus!

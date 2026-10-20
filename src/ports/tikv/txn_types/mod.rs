@@ -23,6 +23,10 @@ pub use lock::{
 };
 // [port, T9-derive] use thiserror::Error;  (the derive is expanded at the end of this file)
 pub use timestamp::{TSO_PHYSICAL_SHIFT_BITS, TimeStamp, TsSet};
+// [port, T-slice, T9-vis] the specifications the readers' contracts name
+pub use timestamp::ts_set_has;
+pub use lock::lock_lets_through;
+pub use write::write_ref_is;
 pub use types::{
     Key, KvPair, KvPairEntry, LastChange, Mutation, MutationType, OldValue, OldValues,
     SHORT_VALUE_MAX_LEN, TxnExtra, TxnExtraScheduler, Value, ValueEntry, WriteBatchFlags,

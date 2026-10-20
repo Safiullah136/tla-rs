@@ -24,7 +24,7 @@ use crate::ports::tikv::txn_types::{
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, ts_of, user_of, is_encoded, lex_lt, lock_of, write_of,
     axiom_with_ts, axiom_with_ts_order_same, axiom_with_ts_order_diff, axiom_lex_lt_order, axiom_lex_lt_trans};
-use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, least_ge, axiom_least_ge, restrict, write_matches};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, least_ge, axiom_least_ge, restrict, write_matches, is_data, is_newest_data};
 use crate::ports::tikv::storage::kv::cursor::{cur_cf, cur_pos, cur_prefix, seek_result, cb_view, cb_cf, cb_lower, cb_upper, cb_prefix};
 use crate::ports::tikv::storage::{
     kv::{
@@ -49,19 +49,6 @@ pub open spec fn rwf<S: EngineSnapshot>(r: MvccReader<S>) -> bool {
     &&& r.data_cursor is None && r.lock_cursor is None
     &&& (r.write_cursor is Some ==> cur_cf(r.write_cursor.unwrap()) == r.snapshot.mvcc_view().write
             && cur_prefix(r.write_cursor.unwrap()))
-}
-
-/// A data record: a `Put` or a `Delete` (the others, `Lock` and `Rollback`, are skipped by the readers).
-pub open spec fn is_data(w: Write) -> bool {
-    w.write_type == WriteType::Put || w.write_type == WriteType::Delete
-}
-
-/// Version `t` of `k` is the newest data version at or below `ts`: the versions between it and `ts` are `Lock`
-/// or `Rollback` records.
-pub open spec fn is_newest_data(v: MvccView, k: Seq<u8>, ts: int, t: int) -> bool {
-    &&& has_version(v, k, t) && t <= ts
-    &&& is_data(write_at(v, k, t).unwrap())
-    &&& forall|t2: int| #[trigger] has_version(v, k, t2) && t < t2 <= ts ==> !is_data(write_at(v, k, t2).unwrap())
 }
 
 /// The loop of `get_write_with_commit_ts`, from `ts0` down to `ts`: the versions in `(ts, ts0]` are lock or
@@ -1281,7 +1268,7 @@ pub open spec fn commit_record_result(v: MvccView, k: Seq<u8>, start_ts: TimeSta
 
 /// A seek to `with_ts(k, ts)` that found nothing (or another key's entry, under prefix seek): no version of
 /// `k` at or below `ts`.
-proof fn lemma_seek_miss(v: MvccView, k: Seq<u8>, ts: int, cf: Map<Seq<u8>, Seq<u8>>, prefix: bool)
+pub proof fn lemma_seek_miss(v: MvccView, k: Seq<u8>, ts: int, cf: Map<Seq<u8>, Seq<u8>>, prefix: bool)
     requires
         view_ok(v), is_encoded(k), cf == v.write,
         least_ge(cf, with_ts(k, ts)) is None
@@ -1317,7 +1304,7 @@ proof fn lemma_seek_other_key(v: MvccView, k: Seq<u8>, ts: int, pos: Seq<u8>)
     }
 }
 
-proof fn lemma_seek_other_key_core(v: MvccView, k: Seq<u8>, ts: int, pos: Seq<u8>, t: int)
+pub proof fn lemma_seek_other_key_core(v: MvccView, k: Seq<u8>, ts: int, pos: Seq<u8>, t: int)
     requires
         view_ok(v), is_encoded(k),
         least_ge(v.write, with_ts(k, ts)) == Some(pos), user_of(pos) != k,
@@ -1361,7 +1348,7 @@ proof fn lemma_skip_version(v: MvccView, k: Seq<u8>, ts0: int, ts: int, commit_t
 
 /// `get_write_with_commit_ts` found a data record at `cts`: it is the newest data version at or below `ts0`,
 /// and the only one.
-proof fn lemma_newest_found(v: MvccView, k: Seq<u8>, ts0: int, ts: int, cts: int)
+pub proof fn lemma_newest_found(v: MvccView, k: Seq<u8>, ts0: int, ts: int, cts: int)
     requires
         view_ok(v), newest_loop(v, k, ts0, ts),
         has_version(v, k, cts), cts <= ts, is_data(write_at(v, k, cts).unwrap()),

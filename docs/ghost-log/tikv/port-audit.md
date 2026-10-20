@@ -280,6 +280,17 @@ gain `spec fn`s and contracts (`can_skip_constraint_check`'s contract states the
 keeps its hypotheses inside the implication); `external_body` at the signature for the 1PC helpers and the
 pessimistic command. Trusted items 173 → 178.
 
+**The point read (same day).** `mvcc/reader/point_getter.rs` enters `verus!` (with `storage::need_check_locks`, the
+`resource_metering` shim's counter and `mvcc::default_not_found_error`, the last trusted at the signature). Edits:
+T9-call forwards for `value.to_vec()`, `>=` on byte slices (the near-seek path) and the RC-check-TS conflict
+literal; T3: `.map(|o| o.map(ValueEntry::from_value))` as matches, `debug_assert!` as `assert!` (a dead arm), the
+`owned_value` declaration initialized (no deferred initialization), the two statistics sums wrapping
+(`wrapping_add`: release builds carry no overflow check); `external_body` at the signature for
+`load_data_from_lock` (access locks are outside the gate); the cursor contract's `seek_result`/`next_result` gain
+the prefix clause (a found prefix seek shares the target's user key: RocksDB's `prefix_same_as_start`); the
+specifications `is_data` / `is_newest_data` moved from the reader to `surface/views.rs` (shared with the getter and the
+Couple). Trusted items 178 → 183.
+
 `scripts/port_diff_tikv.sh` after these edits: 32,466 upstream lines, **96.0 % verbatim** (from 96.8 %); the
 decision-core files: `actions/commit.rs` 96.2 %, `commands/commit.rs` 92.2 % (90 lines: the certificate's
 `gate`/`cert` and the loop's invariants), `reader.rs` 97.1 %, `txn.rs` 97.9 %, `lock.rs` 97.8 %, `types.rs` 94.2 %,
