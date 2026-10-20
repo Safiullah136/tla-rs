@@ -3,8 +3,8 @@
 > Opened 2026-10-20 on branch `tikv-txn` (one working branch for the line; the earlier `work/tikv-2pc`
 > stays as the source of the spec and the boundary study and is not developed further). Target: TiKV
 > `v8.5.8`, `a1fdd6a59bb9c8a282c15677e1894501a52425cf`, the pin of `work/tikv-2pc`
-> (`third_party/tikv.lock`, `scripts/fetch_tikv.sh`, to be brought over in T0). Revised twice the same day after
-> outside reviews of the drafts (§9).
+> (`third_party/tikv.lock`, `scripts/fetch_tikv.sh`, to be brought over in T0). Revised three times the same day
+> after outside reviews of the drafts (§9).
 
 This is the fifth case and the first whose verified region will contain shared mutable state: TiKV's
 transaction layer is a per-key-latched scheduler running a synchronous decision core on worker threads.
@@ -101,9 +101,19 @@ their timestamps (a request with `start_ts = 20` may arrive before one with `sta
 cannot record `Begin` at arrival. Therefore:
 
 - **Environment actions** (`Begin`, `Snapshot`, `IssueCommit`, `Cancel`, `AuthorizeBypass`: the TSO's
-  issue of a timestamp, the client's decisions) are not in any store's log. They form the environment's
-  own ordered sequence (the composition's `ComposeProtocolEnv`, as Timely's `RecvCap`/`Deliver`); the
-  TSO's monotone issue order is what makes `t > clock` hold.
+  issue of a timestamp, the client's decisions) are not in any store's log. **The order in which they
+  happen is the TSO's issue order; the order in which a store learns of them is its request arrival
+  order, and the two differ.** So the environment has a history of its own, and the composition must
+  schedule it as a sequence of steps independent of any store's log order. The chosen form (T0 decides
+  between the two; the first is preferred): (i) **the environment as a node** of the plain
+  `ComposeProtocol`: a TSO/client node whose log is written by a trusted hook in issue order, whose node
+  component is the environment projection, and whose entries the stores' actions refer to; the causal
+  schedule (`causal`) requires the referenced environment entry to precede the store action, exactly as a
+  message's `Send` precedes its `Recv` in Raft's instance. (ii) An extension of `ComposeProtocolEnv`
+  that schedules an environment sequence not carried in any node's log. What is **not** done: scheduling
+  `Begin{t}` at the first `Evidence(Begin t)` mark in some store's log (the second draft): with
+  `Begin 20` evidenced before `Begin 10` on one store, `Begin{10}` would be scheduled after `clock = 20`
+  and fail `t > clock`.
 - **A request carries evidence** of the environment actions it depends on: its `start_ts` is evidence of
   `Begin{start_ts}`, a commit request's `commit_ts` of `IssueCommit`, a read's `read_ts` of `Snapshot`. The
   store's actions `requires` that evidence (the client/TSO contract, §3.6 (d)); they never take the
@@ -116,21 +126,29 @@ cannot record `Begin` at arrival. Therefore:
   `Mark` for the store events (a snapshot taken, a batch's effect, a reply) **and for the evidence a
   request brings** (`Evidence(Begin t)`, `Evidence(Snapshot ts)`, `Evidence(IssueCommit t ts)`, ...: a
   `Mark` changes no store field, as `ComposeProtocolEnv` requires of environment marks).
-- **The spec's state, split into projections.** Store projection: `locks`, `installed`, `rollback`,
-  `reads`, `commit_auth` / `abort_auth` (by key, each key on one store). Primary-store projection:
-  `lower[t]`, `commits[t]`, `aborted` (written only by actions of the store that hosts `t`'s primary;
-  read by every store's actions through evidence). Environment projection: `clock`, `snapshots`,
-  `tickets`, `cancelled`, `bypass` (written only by environment actions). A store's `replay` yields its
-  own two projections and nothing else.
-- **The global behaviour** is the fold of the stores' logs with the environment sequence, scheduled
-  causally. The environment sequence is not a separate log: it is scheduled from the evidence marks
-  (`ComposeProtocolEnv`'s `estep`/`eadmits`): the first mark naming `Begin t` in any store's log
-  schedules the environment action `Begin{t}` (its `eadmits` is the TSO contract, `t > clock`), later
-  marks naming the same action are idempotent (`eadmits` holds trivially once the action is in the
-  environment projection). A store action's evidence therefore always points at an environment action
-  scheduled no later than itself. This is `src/protocol/TiKV/compose.rs`, an instance of
-  `ghost_log_compose` + `ComposeProtocolEnv` as Timely's `ghost_log_compose.rs` is; the spec's safety
-  theorem is inherited on the composed state, not re-proved.
+- **The spec's state, split into projections, with `lower` decomposed.** Store projection: `locks`,
+  `installed`, `rollback`, `reads`, `commit_auth` / `abort_auth` (by key, each key on one store).
+  Primary-store projection: `commits[t]`, `aborted`, and `pushed[t]` (the minimum `PushMin` has raised
+  `t` to; absent until the first push), written only by actions of the store hosting `t`'s primary.
+  Environment projection: `clock`, `snapshots`, `tickets`, `cancelled`, `bypass`, and
+  `initial_floor[t]`, written by `Begin{t}`. The old spec's `lower[t]` is **not a field of any
+  projection**: it is derived, `lower[t] = max(initial_floor[t], pushed[t])` (`initial_floor[t]` alone
+  before any push). This is forced: the old `Begin` initializes `lower[t]` and `PushMin` raises it, so the
+  field has two writers in two components, which `ComposeProtocol`'s disjoint components forbid. The
+  decomposition carries a **view lemma**, proved in `compose.rs`: the composed state, with `lower`
+  re-derived, is a state of the old spec, and every old action is the old `step` on it (`Begin` sets only
+  `initial_floor` and `clock`, `PushMin` only `pushed`; the old guards and updates on `lower` hold of the
+  derived value). The old safety theorem is used through this lemma and is not re-proved. A store's
+  `replay` yields its own two projections and nothing else.
+- **The global behaviour** is the causal fold of the stores' logs and the environment node's log (form
+  (i)): components are disjoint by construction (each key's fields on one store, `pushed`/`commits`/
+  `aborted` on the primary's store, the environment projection on the environment node), the schedule
+  orders every store action after the environment entries and the primary-store entries it refers to,
+  and the view lemma turns each composed step into an old-spec step. The evidence marks in the stores'
+  logs are passive (`is_env` false): they name the environment entries a request depends on, for the
+  causal schedule to check, and never position an environment action. This is
+  `src/protocol/TiKV/compose.rs`, an instance of `ghost_log_compose` as Kademlia's and Raft's are, with
+  one extra node kind; the spec's safety theorem is inherited on the composed state, not re-proved.
 
 **3.2 Couple, and the candidate changes outside the log.** `Couple(c, H)`: the store's *applied, visible*
 MVCC state (CF_LOCK, CF_WRITE, CF_DEFAULT, as a `Snapshot` reads it) is a representation of
@@ -177,11 +195,25 @@ process_write(snapshot, cmd) -> (res)
             reply_ok(res.pr, Δ, replay(s0, H_snap))                // the reply reads Δ and the snapshot's facts
 ```
 
-`local_cert` is the spec's `enabled` with the parts that live outside the store's projections replaced by
-evidence: for `Prewrite(t, k)`, "`lower[t]` exists" (established by `Begin{t}`, an environment action the
-store never replays) becomes "the request carries `Evidence(Begin t)`"; "no commit on `k` above `t`" is
-local (`Installed` by key); for `ResolveCommit(t, k)` the commit of `t` is evidence from the primary's
-store (`commit_auth`, the resolver's observation). The **composition lemma** then lifts it:
+`local_cert` has three parts, mirroring the spec's own `step = enabled ∧ n == apply` (model.rs:218):
+
+```
+local_cert(Δ, x, ev) ≜  guard_local(a, x, ev)                 for each action a of Δ, in order:
+                      ∧ x'|store == apply(a, x)|store              the action's local guard, with the
+                      ∧ x'|(store ∖ touched(a)) == x|(store ∖ touched(a))   parts outside the store's projections
+                                                                replaced by the request's evidence;
+                                                                Δ's Sets produce exactly the action's local
+                                                                post-state; nothing else local changes
+```
+
+A guard alone proves a command was allowed, not that it did the right thing: `Prewrite(t, k)` enabled
+does not make an arbitrary write to `k` correct, the `Set(Lock(k), t)` does. The evidence substitution:
+for `Prewrite(t, k)`, "`lower[t]` exists" (established by `Begin{t}`, which no store replays) becomes
+"the request carries `Evidence(Begin t)`" and the guard's use of `lower[t]` reads the derived value from
+`initial_floor` (evidence) and `pushed` (local, if the primary is here; else evidence from the primary's
+store); "no commit on `k` above `t`" is local (`Installed` by key); for `ResolveCommit(t, k)` the commit of
+`t` is evidence from the primary's store (`commit_auth`, the resolver's observation). The **composition
+lemma** then lifts it:
 
 ```
 local_cert(Δ, replay(H_i), ev) ∧ ev ⊆ global_state ∧ global_state|store_i == replay(H_i)
@@ -212,7 +244,7 @@ propositions, not fields, because fields that grow have stable and unstable read
 | "`t` committed at `c`" (`Commit(t) = c`) | yes | `theorem_no_reversal`: `commits` is a submap of every later state |
 | "`t` not committed", "`t` not aborted" | **no** | can change under interference; must be re-read under a latch on `t`'s primary key or be the command's own primary decision |
 | "`lower[t] ≥ m`" | yes | `PushMin` only raises it |
-| "`lower[t] = m`" | **no** | same reason; no action may depend on equality |
+| "`lower[t] = m`" | not across windows | same reason; it cannot be carried unconditionally from one window to the next, but it may be used inside a window that holds the permission excluding `PushMin` (the primary's latch) |
 | "`Installed(u, k)`", "`Rollback(u, k)`" | yes, and in `K` | append-only sets, and `k ∈ K` |
 | "`k` unlocked" | in `K` only | a field of `K`; outside `K` not stable |
 | environment evidence (`Begin t`, `Snapshot ts`, `IssueCommit`) | yes | environment actions are never undone |
@@ -283,8 +315,10 @@ reverts). The two empty lock tables are the rely of §2.
 **3.6 The host contracts** (written, not proved; `host-contract.md`, as Mako's), each row with its owner:
 
 - (a) **Scheduler skeleton**: the latches of every key of a command are acquired before its snapshot and
-  released only after its receipt (or after a definite pre-submission discard; an undetermined outcome
-  releases nothing: `boundary-study.md` §4.7); the callback fires at most once; wake-ups re-enter `acquire`.
+  released only after one of three ends: the receipt of its effect, its completion without a write (the
+  reply sent, §3.5's second branch), or a definite pre-submission discard; an undetermined outcome
+  releases nothing (`boundary-study.md` §4.7); the callback fires at most once; wake-ups re-enter
+  `acquire`.
 - (b) **Store (Engine)**: the effect event of §3.3: atomic, once, under the prepared epoch, appending `Δ`;
   `Snapshot::get/get_cf/seek/iter` read the applied state at one effect boundary (§3.3). `Snapshot` and
   `Engine` are host traits in the index's sense (as raft-rs's `Storage`): declarations rooted, contracts
@@ -330,12 +364,12 @@ machine's.
 
 | Step | Content | Acceptance |
 |---|---|---|
-| **T0** | Bring over the spec, the pin, `fetch_tikv.sh`, the boundary study; `src/protocol/TiKV/ghost_log.rs` (the `LogProtocol` instance with per-key fields, §3.1) and the composition sketch (`compose.rs`: stores by key partition + environment sequence); the `surface/` skeleton with empty schemas and manifest; this roadmap in the README map | the spec re-verifies on `main`'s Verus; the new case runs in the lint and rolling jobs (index `--check` on an empty surface) |
+| **T0** | Bring over the spec, the pin, `fetch_tikv.sh`, the boundary study; `src/protocol/TiKV/ghost_log.rs` (the `LogProtocol` instance with per-key fields and `local_cert` as `action_holds`, §3.1, §3.4) and `compose.rs` (the environment node, the projections with `lower` derived, the view lemma, the per-action composition lemma); **a pure-spec composition instance**: two `Begin`s issued 10 then 20, evidenced at one store in the order 20 then 10, and one `Prewrite` of transaction 10, composed into a behaviour of the old spec; the `surface/` skeleton with empty schemas and manifest; this roadmap in the README map | the spec re-verifies on `main`'s Verus; **the pure-spec instance verifies**: the out-of-order evidence is scheduled correctly, the view lemma re-derives `lower`, the full `local_cert` (guard, effect, frame) of the `Prewrite` lifts to the old `step`; the new case runs in the lint and rolling jobs (index `--check` on an empty surface). No TiKV code is ported before this passes |
 | **T1a** | Port `txn_types` (types, `check_ts_conflict`; the codec as shims with the two contracts), `mvcc/txn.rs` (the write buffer), `mvcc/reader/{reader,point_getter}.rs`; the `Snapshot` host trait | compiles in-crate; pre-port probe and T ledger as `../libp2p/port-audit.md` §2 |
 | **T-slice** | **The minimal end-to-end chain** on the verbatim code: multi-key `prewrite`, `commit` (including the duplicate), one point read; the local certificates of §3.4 for these and the composition lemma lifting them to the spec's `step` on the composed state (§3.1's projections and evidence scheduling instantiated in `compose.rs`); certificate stability with the frame table filled for them; `latch.rs` ported verbatim with the queue invariant of §3.5 and the tokens it yields; the three paths of §3.5 with complete contracts (effect + receipt; completion without a write; snapshot read); the four interleavings as verified drivers and as differential tests: (i) another key commits between a command's snapshot and its effect; (ii) a read whose snapshot falls between a batch's effect and its callback; (iii) a multi-key latch acquired partially, the command parked, woken, completed; (iv) a duplicate commit completing without a write while another key's command is in flight | **Three acceptance points**: (1) the local certificates reach the old spec through the composition lemma (a verified behaviour of the composed state for a run of the slice); (2) the three paths each have a complete contract and a verified instance; (3) the four interleavings pass as regressions, while arbitrary allowed interleavings are covered by the invariants and lemmas, not by enumeration. Plus: rolling green at rlimit 10; the frame table; `gate.md` / `views.md` / `trusted.txt` / `audit-surface.md` in place. **This is the line's go / no-go point**: if the chain does not close here, the contracts of §3 are wrong and are fixed before anything else is ported |
 | **T1b** | Widen the port to the remaining gated commands (`rollback`, `cleanup`, `check_txn_status`, `resolve_lock`, `resolve_lock_lite`) and `actions/{cleanup,check_txn_status,common}.rs`, the excluded branches left in place behind the gate; `frame` checked for each action | compiles; differential tests on recorded histories (the rewrite's eight to start) |
 | **T1c** | Certificates for all gated commands; the `txn_status_cache` as stable facts; the full index, tables, manifest; `host-contract.md` complete | rolling green; `audit-surface.md` with the honest own figure; every `gate.md` row traced to a boundary-study row |
-| **T2** | The scheduler's latch-related synchronous parts (`acquire_lock_on_wakeup`, `release_latches`, the task slot) ported verbatim and tied to the queue invariant; the full window contract for every command; multi-threaded differential histories with the recorded latch order as the oracle | rolling green; the T1+T2 claim of §0 as a theorem over interleaved executions; `port_diff2_lint` baseline |
+| **T2** | The scheduler's latch-related synchronous parts (`acquire_lock_on_wakeup`, `release_latches`, the task slot) ported verbatim and tied to the queue invariant; the full window contract for every command; multi-threaded differential histories aligned by the engine-order mapping of §6 | rolling green; the T1+T2 claim of §0 as a theorem over interleaved executions; `port_diff2_lint` baseline |
 | **T2-fw** (in parallel with T-slice, on `experiments/ghost-log/contract-example`) | three small instances the framework lacks: a queue-based logical lock yielding ownership tokens (not a guard); a commit point separate from the unlock, written by a callback-driven hook; an unlocked read bound to a certified prefix | verified with negatives; `../theory/contract-framework.md` §12 extended |
 | **T3** (separate project, not scheduled) | T3a: the spec extension (async commit's `Prewrite` with secondaries and a participant-computed `min_commit_ts`, `max_ts` as state, commit at the maximum of the minima, reads through the lock table; safety re-proved; no TLA+ to lean on). T3b: the async branches of `prewrite.rs`, `check_secondary_locks`, `read_key_check`; the concurrency manager (`max_ts` as the atomic window of framework §9.2; the lock table's `KeyHandle`, nine `unsafe` sites, as trusted shims with per-key ownership contracts); the rely "lock table empty" leaves `gate.md`; #16620 reclassified | to be estimated when T1+T2 is a theorem |
 
@@ -348,11 +382,14 @@ interleavings).
 As the other ports: the diff-1 ledger (`port-audit.md`), `port_diff2_lint.py` against the baseline once
 it exists, and differential testing of the port against the pinned original on recorded command
 histories, from T-slice on with interleaved multi-threaded histories. The oracle for interleaved runs is
-**the engine's sequence number**, not the latch order: the latch order says nothing about commands on
-disjoint keys or about reads, which take no latch. `write_to_db` returns the `SequenceNumber` of each
-batch's effect and every snapshot carries the sequence it was taken at; recording both aligns each read
-of one execution with the exact set of effects it saw, which is the runtime form of §3.3's "a snapshot is
-a certified prefix". The rewrite's eight histories and its native-RocksDB conformance harness
+**the engine's order**, not the latch order: the latch order says nothing about commands on disjoint keys
+or about reads, which take no latch. There is no ready-made interface for it: `write_to_db` returns a
+`SequenceNumber` only on the `disable_wal` path (`apply.rs:581-615` of the pin) and one engine write may
+carry several commands' batches. The harness therefore builds the mapping itself (instrumentation at the
+apply path or the engine snapshot's sequence) from each command's effect to its position in the engine
+order and from each snapshot to the position it was taken at; with it, each read of one execution is
+aligned with the exact set of effects it saw, which is the runtime form of §3.3's "a snapshot is a
+certified prefix". The rewrite's eight histories and its native-RocksDB conformance harness
 (`model-plan.md` §7 of `work/tikv-2pc`) are the starting corpus.
 
 ## 7. Risks
@@ -427,3 +464,22 @@ on, and found one architectural gap left and three contracts to complete; all co
    state, and interleaving (iv).
 4. *GC and the oracle.* GC is excluded on the modeled keyspace for T1+T2 as a rely (§3.6 (e)); the
    differential oracle is the engine's sequence number, not the latch order (§6).
+
+**Third round (same day).** The third review found two conflicts in the new §3.1 and a definition gap in
+§3.4, all confirmed against `ghost_log_compose.rs` (environment steps move no node component), the old
+spec (`Begin` initializes `lower`; `step = enabled ∧ n == apply`) and `apply.rs` (`write_to_db`'s
+sequence number is optional and only set without WAL):
+
+1. *Scheduling an environment action at its first evidence does not survive out-of-order arrival.* The
+   environment's history is now its own, in issue order, scheduled independently of any store's log
+   (preferred form: the TSO/client as a node of the plain `ComposeProtocol`, its log written by a trusted
+   hook); evidence marks are passive references for the causal schedule.
+2. *`lower` had two writers in two components.* It is now derived from `initial_floor` (environment) and
+   `pushed` (primary store), with a view lemma re-deriving the old spec's state and steps.
+3. *`local_cert` proved only the guard.* It now has the guard, the local effect (`apply` restricted to the
+   store) and the frame on untouched local state, so the composition lemma reaches the old `step`.
+
+Also applied: the stability table's wording for `lower[t] = m`; the scheduler contract's third way to
+release (completion without a write); §6 no longer assumes a ready-made sequence-number interface and the
+T2 row no longer names the latch order as an oracle; T0's acceptance is now a pure-spec composition
+instance (two out-of-order `Begin`s and one `Prewrite`), to pass before any TiKV code is ported.
