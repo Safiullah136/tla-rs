@@ -8,17 +8,29 @@ pub mod memory;
 pub mod deadline;   // seeded verbatim
 pub mod lru;        // seeded verbatim
 
+use vstd::prelude::*;
+
+verus! { // [T-slice] `Either` carries the lock-or-shared-locks value through the verified readers
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[verifier::allow(autoderive_clone_without_spec)]
 pub enum Either<L, R> { Left(L), Right(R) }
 
 impl<L, R> Either<L, R> {
-    pub fn as_ref(&self) -> Either<&L, &R> { match self { Either::Left(l) => Either::Left(l), Either::Right(r) => Either::Right(r) } }
+    pub fn as_ref(&self) -> (r: Either<&L, &R>)
+        ensures match self { Either::Left(l) => r == Either::<&L, &R>::Left(l), Either::Right(x) => r == Either::<&L, &R>::Right(x) }
+    { match self { Either::Left(l) => Either::Left(l), Either::Right(r) => Either::Right(r) } }
+    #[verifier::external]
     pub fn as_mut(&mut self) -> Either<&mut L, &mut R> { match self { Either::Left(l) => Either::Left(l), Either::Right(r) => Either::Right(r) } }
-    pub fn left(self) -> Option<L> { match self { Either::Left(l) => Some(l), _ => None } }
-    pub fn right(self) -> Option<R> { match self { Either::Right(r) => Some(r), _ => None } }
-    pub fn is_left(&self) -> bool { matches!(self, Either::Left(_)) }
-    pub fn is_right(&self) -> bool { matches!(self, Either::Right(_)) }
+    pub fn left(self) -> (r: Option<L>)
+        ensures r == match self { Either::Left(l) => Some(l), Either::Right(_) => None::<L> }
+    { match self { Either::Left(l) => Some(l), _ => None } }
+    pub fn right(self) -> (r: Option<R>)
+        ensures r == match self { Either::Right(x) => Some(x), Either::Left(_) => None::<R> }
+    { match self { Either::Right(r) => Some(r), _ => None } }
+    pub fn is_left(&self) -> (r: bool) ensures r == (self is Left) { matches!(self, Either::Left(_)) }
+    pub fn is_right(&self) -> (r: bool) ensures r == (self is Right) { matches!(self, Either::Right(_)) }
 }
+} // verus!
 
 pub mod time {
     pub use std::time::Duration;

@@ -19,6 +19,7 @@ mod latch;
 // [port, T9-mod] mod task;  (not ported; its items come from the shims)
 
 use std::{error::Error as StdError, io::Error as IoError};
+use vstd::prelude::*;
 
 use crate::ports::tikv::shims::error_code::{self, ErrorCode, ErrorCodeExt};
 use crate::ports::tikv::shims::kvproto::kvrpcpb::LockInfo;
@@ -39,6 +40,7 @@ use crate::ports::tikv::storage::{
     types::{MvccInfo, PessimisticLockResults, PrewriteResult, SecondaryLocksStatus, TxnStatus},
 };
 
+verus! { // [port, T-slice] the result the verified commands build (the other variants' payloads are opaque)
 /// Process result of a command.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
@@ -79,6 +81,7 @@ pub enum ProcessResult {
         succeed: bool,
     },
 }
+} // verus!
 
 impl ProcessResult {
     pub fn maybe_clone(&self) -> Option<ProcessResult> {
@@ -103,6 +106,7 @@ impl ProcessResult {
     }
 }
 
+verus! { // [port, T-slice] the error type the verified decision core constructs and converts through
 #[derive(Debug)]
 pub enum ErrorInner {
     Engine(crate::ports::tikv::storage::kv::Error),
@@ -113,7 +117,7 @@ pub enum ErrorInner {
 
     Mvcc(crate::ports::tikv::storage::mvcc::Error),
 
-    Other(Box<dyn StdError + Sync + Send>),
+    Other(crate::ports::tikv::surface::host_types::DynError), // [port, T-slice, T9-syntax] `Box<dyn Error + Sync + Send>` behind a newtype
 
     Io(IoError),
 
@@ -137,6 +141,7 @@ pub enum ErrorInner {
 
     InvalidMaxTsUpdate(crate::ports::tikv::shims::concurrency_manager::InvalidMaxTsUpdate),
 }
+} // verus!
 
 impl ErrorInner {
     pub fn maybe_clone(&self) -> Option<ErrorInner> {
@@ -183,8 +188,22 @@ impl ErrorInner {
     }
 }
 
+verus! { // [port, T-slice]
 #[derive(Debug)]
 pub struct Error(pub Box<ErrorInner>);
+
+/// [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from
+/// outside: `error_from` is what a conversion yields; converting an `ErrorInner` boxes it.
+pub uninterp spec fn error_from<T>(t: T) -> Error;
+
+pub broadcast proof fn axiom_error_from_inner(e: ErrorInner)
+    ensures *(#[trigger] error_from::<ErrorInner>(e)).0 == e,
+{ admit(); }
+
+pub assume_specification<T: Into<ErrorInner>>[ <Error as From<T>>::from ](err: T) -> (r: Error)
+    ensures r == error_from::<T>(err);
+
+} // verus!
 
 impl Error {
     pub fn maybe_clone(&self) -> Option<Error> {
@@ -196,18 +215,14 @@ impl Error {
     }
 }
 
-impl From<ErrorInner> for Error {
-    #[inline]
-    fn from(e: ErrorInner) -> Self {
-        Error(Box::new(e))
-    }
-}
 
+// [port, T-slice, T9-syntax] TiKV has a specific `From<ErrorInner>` and this blanket as a specialised pair
+// (`default fn`); the verifier's trait checker rejects the overlap, so the blanket alone boxes the converted
+// value (the reflexive `Into` covers `ErrorInner`; the same conversions, no specialisation).
 impl<T: Into<ErrorInner>> From<T> for Error {
     #[inline]
-    default fn from(err: T) -> Self {
-        let err = err.into();
-        err.into()
+    fn from(err: T) -> Self {
+        Error(Box::new(err.into()))
     }
 }
 
@@ -298,7 +313,7 @@ impl std::error::Error for ErrorInner {
             ErrorInner::Codec(source) => Some(source),
             ErrorInner::ProtoBuf(source) => Some(source),
             ErrorInner::Mvcc(source) => Some(source),
-            ErrorInner::Other(source) => Some(&**source),
+            ErrorInner::Other(source) => Some(&*source.0),
             ErrorInner::Io(source) => Some(source),
             ErrorInner::InvalidMaxTsUpdate(source) => Some(source),
             _ => None,
@@ -318,7 +333,7 @@ impl From<crate::ports::tikv::storage::mvcc::Error> for ErrorInner {
     fn from(source: crate::ports::tikv::storage::mvcc::Error) -> Self { ErrorInner::Mvcc(source) }
 }
 impl From<Box<dyn StdError + Sync + Send>> for ErrorInner {
-    fn from(source: Box<dyn StdError + Sync + Send>) -> Self { ErrorInner::Other(source) }
+    fn from(source: Box<dyn StdError + Sync + Send>) -> Self { ErrorInner::Other(crate::ports::tikv::surface::host_types::DynError(source)) }
 }
 impl From<IoError> for ErrorInner {
     fn from(source: IoError) -> Self { ErrorInner::Io(source) }

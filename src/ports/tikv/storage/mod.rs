@@ -8,7 +8,7 @@ pub mod lock_manager;
 pub mod metrics;
 pub mod mvcc;
 pub mod txn;
-mod types;
+pub mod types; // [port, T-slice, T9-vis] the verifier names `MvccInfo` from the audit surface
 
 // [port, T9-subset] the root's imports the ported files name by path (`crate::storage::Context`, ...)
 pub(crate) use crate::ports::tikv::shims::kvproto::kvrpcpb::{Context, IsolationLevel};

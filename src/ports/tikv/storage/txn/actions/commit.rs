@@ -6,6 +6,14 @@
 // Copyright 2020 TiKV Project Authors. Licensed under Apache-2.0.
 
 // #[PerformanceCriticalPath]
+use vstd::prelude::*;
+use crate::ports::tikv::surface::codec::{is_encoded, write_of, lock_of, with_ts, axiom_with_ts, axiom_write_bytes_len, short_len, WRITE_BYTES_OVERHEAD};
+use crate::ports::tikv::storage::kv::cf_size;
+use crate::ports::tikv::shims::engine_traits::CF_WRITE;
+use crate::ports::tikv::surface::views::{view_ok, lock_at, write_matches};
+use crate::ports::tikv::surface::couple::{installs, commit_outcome, commit_fits, commit_batch, commit_bytes, commit_record, write_type_of_lock, per_key_cost};
+use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result, commit_record_result};
+use crate::ports::tikv::storage::mvcc::txn::{pending_lock, buffer_frame, appended_put, appended_del};
 use crate::ports::tikv::shims::tikv_util::Either;
 use crate::ports::tikv::txn_types::{Key, TimeStamp, Write, WriteType};
 
@@ -17,13 +25,27 @@ use crate::ports::tikv::storage::{
     },
 };
 
+verus! { // [port, T-slice] the commit of one key, with its certificate (`surface/couple.rs`)
+
+broadcast use axiom_with_ts, axiom_write_bytes_len;
+
 /// Helper function to handle the case when the lock is not found for our
 /// transaction.
 fn handle_lock_not_found<S: Snapshot>(
     reader: &mut SnapshotReader<S>,
     key: Key,
     commit_ts: TimeStamp,
-) -> MvccResult<Option<ReleasedLock>> {
+) -> (r: MvccResult<Option<ReleasedLock>>)
+    requires rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+    ensures
+        rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot,
+        reader.start_ts == old(reader).start_ts,
+        // a successful return is the duplicate: the transaction's record is installed on the key
+        r is Ok ==> r.unwrap() is None
+            && exists|c: int| #[trigger] installs(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int, c),
+{
+    let ghost v = reader.reader.snapshot.mvcc_view();
+    let ghost start_ts = reader.start_ts;
     match reader.get_txn_commit_record(&key)?.info() {
         Some((_, WriteType::Rollback)) | None => {
             MVCC_CONFLICT_COUNTER.commit_lock_not_found.inc();
@@ -43,8 +65,10 @@ fn handle_lock_not_found<S: Snapshot>(
             .into())
         }
         // Committed by concurrent transaction.
-        Some((_, WriteType::Put)) | Some((_, WriteType::Delete)) | Some((_, WriteType::Lock)) => {
+        // [port, T-slice, T3] the record's commit timestamp is bound (`c` for `_`): the proof names the version
+        Some((c, WriteType::Put)) | Some((c, WriteType::Delete)) | Some((c, WriteType::Lock)) => {
             MVCC_DUPLICATE_CMD_COUNTER_VEC.commit.inc();
+            proof { assert(installs(v, key.0@, start_ts.0 as int, c.0 as int)); }
             Ok(None)
         }
     }
@@ -55,7 +79,27 @@ pub fn commit<S: Snapshot>(
     reader: &mut SnapshotReader<S>,
     key: Key,
     commit_ts: TimeStamp,
-) -> MvccResult<Option<ReleasedLock>> {
+) -> (r: MvccResult<Option<ReleasedLock>>)
+    requires
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        // the command's keys are distinct: nothing of this key is pending in the batch (`gate.md`)
+        pending_lock(old(txn).modifies@, key) is None,
+        // the command built both from its `lock_ts`, and checked `commit_ts > lock_ts`
+        old(txn).start_ts == old(reader).start_ts,
+        old(reader).start_ts.0 < commit_ts.0,
+        // [T-slice] the batch's byte counter does not overflow (a resource bound, `gate.md`)
+        commit_fits(*old(txn), key.0@),
+    ensures
+        rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot,
+        reader.start_ts == old(reader).start_ts,
+        buffer_frame(*old(txn), *txn), txn.new_locks == old(txn).new_locks,
+        txn.write_size <= old(txn).write_size + per_key_cost(key.0@),
+        r is Ok ==> commit_outcome(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, commit_ts,
+            *old(txn), *txn, r.unwrap()),
+{
+    let ghost v = reader.reader.snapshot.mvcc_view();
+    let ghost kb = key.0@;
+    let ghost start_ts = reader.start_ts;
     fail_point!("commit", |err| Err(
         crate::ports::tikv::storage::mvcc::txn::make_txn_error(err, &key, reader.start_ts,).into()
     ));
@@ -138,6 +182,7 @@ pub fn commit<S: Snapshot>(
         }
     };
 
+    let ghost lock0 = lock; // [port, T-slice] the lock as read, before its value is taken for the record
     if !commit {
         // Rollback a stale pessimistic lock (or remove a sub-lock from shared
         // locks). This function must be called by resolve-lock in this case.
@@ -163,14 +208,40 @@ pub fn commit<S: Snapshot>(
     .set_last_change(lock.last_change.clone())
     .set_txn_source(lock.txn_source);
 
-    for ts in &lock.rollback_ts {
-        if *ts == commit_ts {
+    // [port, T-slice, T3] `for ts in &lock.rollback_ts { .. }` as an index loop (the verifier's loops carry
+    // invariants); the same timestamps in the same order
+    let ghost write0 = write;
+    let mut idx: usize = 0;
+    while idx < lock.rollback_ts.len()
+        invariant
+            idx <= lock.rollback_ts@.len(), write == write0,
+            lock.rollback_ts@.len() == 0, // the gate's locks carry no rollback timestamps (`view_ok`)
+        decreases lock.rollback_ts@.len() - idx,
+    {
+        if lock.rollback_ts[idx] == commit_ts {
             write = write.set_overlapped_rollback(true, None);
             break;
         }
+        idx += 1;
     }
 
     txn.put_write(key.clone(), commit_ts, write.as_ref().to_bytes());
+    proof {
+        // the record written: the lock's commit record, and short (the buffer's counter has room for the unlock)
+        let m = txn.modifies@.last();
+        assert(write_of(m->Put_2@) is Some);
+        let w1 = write_of(m->Put_2@).unwrap();
+        assert(w1.short_value is Some <==> lock0.short_value is Some);
+        assert(w1.short_value is Some ==> w1.short_value.unwrap()@ == lock0.short_value.unwrap()@);
+        assert(short_len(lock0.short_value) <= 255);
+        assert(short_len(w1.short_value) <= 255);
+        assert(m->Put_2@.len() <= WRITE_BYTES_OVERHEAD + 255);
+        axiom_with_ts(kb, commit_ts.0 as int);
+        assert(m->Put_1.0@.len() == kb.len() + 8);
+        assert(txn.write_size <= old(txn).write_size + cf_size(CF_WRITE) + kb.len() + 8 + WRITE_BYTES_OVERHEAD + 255);
+        assert(w1.write_type == write_type_of_lock(lock0.lock_type));
+        assert(write_matches(w1, commit_record(lock0, start_ts)));
+    }
     match shared_locks {
         Some(shared_locks) => {
             if shared_locks.is_empty() {
@@ -183,6 +254,8 @@ pub fn commit<S: Snapshot>(
         None => Ok(txn.unlock_key(key, lock.is_pessimistic_txn(), commit_ts)),
     }
 }
+
+} // verus!
 
 #[cfg(test)] // [port, T9-cfg] TiKV exposes its mvcc test helpers to other crates; here they compile only as tests
 pub mod tests {

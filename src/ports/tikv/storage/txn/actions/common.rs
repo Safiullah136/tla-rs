@@ -55,7 +55,7 @@ pub fn next_last_change_info<S: Snapshot>(
                             assert!(matches!(w.write_type, WriteType::Put));
                             Ok(LastChange::make_exist(
                                 last_change_ts,
-                                stat.write.next as u64 + 1,
+                                stat.write.next.0 as u64 + 1, // [port, T-slice, T9-call] `stat.write.next as u64`: the counter is a newtype (storage/kv/stats.rs)
                             ))
                         }
                     }

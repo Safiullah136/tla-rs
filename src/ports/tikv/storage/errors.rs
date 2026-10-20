@@ -15,6 +15,7 @@ use std::{
 };
 
 use crate::ports::tikv::shims::error_code::{self, ErrorCode, ErrorCodeExt};
+use vstd::prelude::*;
 use crate::ports::tikv::shims::kvproto::{errorpb, kvrpcpb, kvrpcpb::ApiVersion};
 // [port, T9-derive] use thiserror::Error;  (the derive is expanded at the end of this file)
 use crate::ports::tikv::shims::tikv_util::deadline::{DeadlineError, set_deadline_exceeded_busy_error};
@@ -27,6 +28,7 @@ use crate::ports::tikv::storage::{
     txn::{self, Error as TxnError, ErrorInner as TxnErrorInner},
 };
 
+verus! { // [port, T-slice] the error type the verified decision core constructs and converts through
 #[derive(Debug)]
 /// Detailed errors for storage operations. This enum also unifies code for
 /// basic error handling functionality in a single place instead of being spread
@@ -40,7 +42,7 @@ pub enum ErrorInner {
 
     Closed,
 
-    Other(Box<dyn StdError + Send + Sync>),
+    Other(crate::ports::tikv::surface::host_types::DynError), // [port, T-slice, T9-syntax] `Box<dyn Error + Sync + Send>` behind a newtype
 
     Io(IoError),
 
@@ -78,6 +80,7 @@ pub enum ErrorInner {
         range: (Option<String>, Option<String>),
     },
 }
+} // verus!
 
 impl ErrorInner {
     pub fn invalid_key_mode(cmd: CommandKind, storage_api_version: ApiVersion, key: &[u8]) -> Self {
@@ -111,21 +114,30 @@ impl From<DeadlineError> for ErrorInner {
 }
 
 /// Errors for storage module. Wrapper type of `ErrorInner`.
+verus! { // [port, T-slice]
 #[derive(Debug)]
 pub struct Error(pub Box<ErrorInner>);
 
-impl From<ErrorInner> for Error {
-    #[inline]
-    fn from(e: ErrorInner) -> Self {
-        Error(Box::new(e))
-    }
-}
+/// [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from
+/// outside: `error_from` is what a conversion yields; converting an `ErrorInner` boxes it.
+pub uninterp spec fn error_from<T>(t: T) -> Error;
 
+pub broadcast proof fn axiom_error_from_inner(e: ErrorInner)
+    ensures *(#[trigger] error_from::<ErrorInner>(e)).0 == e,
+{ admit(); }
+
+pub assume_specification<T: Into<ErrorInner>>[ <Error as From<T>>::from ](err: T) -> (r: Error)
+    ensures r == error_from::<T>(err);
+} // verus!
+
+
+// [port, T-slice, T9-syntax] TiKV has a specific `From<ErrorInner>` and this blanket as a specialised pair
+// (`default fn`); the verifier's trait checker rejects the overlap, so the blanket alone boxes the converted
+// value (the reflexive `Into` covers `ErrorInner`; the same conversions, no specialisation).
 impl<T: Into<ErrorInner>> From<T> for Error {
     #[inline]
-    default fn from(err: T) -> Self {
-        let err = err.into();
-        err.into()
+    fn from(err: T) -> Self {
+        Error(Box::new(err.into()))
     }
 }
 
@@ -638,7 +650,7 @@ impl std::error::Error for ErrorInner {
             ErrorInner::Kv(source) => Some(source),
             ErrorInner::Txn(source) => Some(source),
             ErrorInner::Engine(source) => Some(source),
-            ErrorInner::Other(source) => Some(&**source),
+            ErrorInner::Other(source) => Some(&*source.0),
             ErrorInner::Io(source) => Some(source),
             _ => None,
         }
@@ -654,7 +666,7 @@ impl From<crate::ports::tikv::shims::engine_traits::Error> for ErrorInner {
     fn from(source: crate::ports::tikv::shims::engine_traits::Error) -> Self { ErrorInner::Engine(source) }
 }
 impl From<Box<dyn StdError + Send + Sync>> for ErrorInner {
-    fn from(source: Box<dyn StdError + Send + Sync>) -> Self { ErrorInner::Other(source) }
+    fn from(source: Box<dyn StdError + Send + Sync>) -> Self { ErrorInner::Other(crate::ports::tikv::surface::host_types::DynError(source)) }
 }
 impl From<IoError> for ErrorInner {
     fn from(source: IoError) -> Self { ErrorInner::Io(source) }

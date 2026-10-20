@@ -8,6 +8,7 @@
 //! Core data types.
 
 use std::fmt::Debug;
+use vstd::prelude::*;
 
 use crate::ports::tikv::shims::kvproto::kvrpcpb;
 use crate::ports::tikv::txn_types::{Key, LastChange, Value};
@@ -103,6 +104,7 @@ impl MvccInfo {
     }
 }
 
+verus! { // [port, T-slice] the status a commit reports
 /// Represents the status of a transaction.
 #[derive(PartialEq, Debug)]
 pub enum TxnStatus {
@@ -126,14 +128,18 @@ pub enum TxnStatus {
 }
 
 impl TxnStatus {
-    pub fn uncommitted(lock: Lock, min_commit_ts_pushed: bool) -> Self {
+    pub fn uncommitted(lock: Lock, min_commit_ts_pushed: bool) -> (r: Self)
+        ensures r == (TxnStatus::Uncommitted { lock, min_commit_ts_pushed })
+    {
         Self::Uncommitted {
             lock,
             min_commit_ts_pushed,
         }
     }
 
-    pub fn committed(commit_ts: TimeStamp) -> Self {
+    pub fn committed(commit_ts: TimeStamp) -> (r: Self)
+        ensures r == (TxnStatus::Committed { commit_ts })
+    {
         Self::Committed { commit_ts }
     }
 
@@ -145,6 +151,7 @@ impl TxnStatus {
         )
     }
 }
+} // verus!
 
 #[derive(Debug)]
 pub struct PrewriteResult {

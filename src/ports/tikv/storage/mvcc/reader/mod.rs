@@ -7,9 +7,12 @@
 
 mod point_getter;
 mod reader;
+// [port, T-slice, T9-vis] the readers' specifications, for the actions' contracts
+pub use reader::{rwf, load_lock_result, seek_write_result, newest_put_result, commit_record_result, is_newest_data, is_data};
 mod scanner;  // [port, T9-subset] a hand-written subset of the module
 
 use crate::ports::tikv::txn_types::{TimeStamp, Write, WriteType};
+use vstd::prelude::*;
 
 #[cfg(test)]
 #[cfg(test)] // [port, T9-cfg]
@@ -20,7 +23,8 @@ pub use self::{
     reader::{MvccReader, SnapshotReader},
 };
 
-#[derive(Debug, PartialEq, Clone, Copy)]
+verus! { // [port, T-slice] what the readers return
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)]
 pub enum NewerTsCheckState {
     Unknown,
     Met,
@@ -50,6 +54,7 @@ pub enum TxnCommitRecord {
 }
 
 #[derive(Clone, Debug)]
+#[verifier::allow(autoderive_clone_without_spec)]
 pub struct OverlappedWrite {
     pub write: Write,
     /// GC fence for `overlapped_write`. PTAL at `crate::ports::tikv::txn_types::Write::gc_fence`.
@@ -57,14 +62,22 @@ pub struct OverlappedWrite {
 }
 
 impl TxnCommitRecord {
-    pub fn exist(&self) -> bool {
+    pub fn exist(&self) -> (r: bool)
+        ensures r == !(self is None)
+    {
         match self {
             Self::None { .. } => false,
             Self::SingleRecord { .. } | Self::OverlappedRollback { .. } => true,
         }
     }
 
-    pub fn info(&self) -> Option<(TimeStamp, WriteType)> {
+    pub fn info(&self) -> (r: Option<(TimeStamp, WriteType)>)
+        ensures r == match self {
+            TxnCommitRecord::None { .. } => None::<(TimeStamp, WriteType)>,
+            TxnCommitRecord::SingleRecord { commit_ts, write } => Some((*commit_ts, write.write_type)),
+            TxnCommitRecord::OverlappedRollback { commit_ts } => Some((*commit_ts, WriteType::Rollback)),
+        }
+    {
         match self {
             Self::None { .. } => None,
             Self::SingleRecord { commit_ts, write } => Some((*commit_ts, write.write_type)),
@@ -72,6 +85,7 @@ impl TxnCommitRecord {
         }
     }
 
+    #[verifier::external] // [port, T-slice] panics; not on the slice's paths
     pub fn unwrap_single_record(self) -> (TimeStamp, WriteType) {
         match self {
             Self::SingleRecord { commit_ts, write } => (commit_ts, write.write_type),
@@ -79,6 +93,7 @@ impl TxnCommitRecord {
         }
     }
 
+    #[verifier::external] // [port, T-slice] panics; not on the slice's paths
     pub fn unwrap_overlapped_rollback(self) -> TimeStamp {
         match self {
             Self::OverlappedRollback { commit_ts } => commit_ts,
@@ -87,6 +102,7 @@ impl TxnCommitRecord {
     }
 
     #[inline]
+    #[verifier::external] // [port, T-slice] panics; not on the slice's paths
     pub fn unwrap_none(self, region_id: u64) -> Option<OverlappedWrite> {
         match self {
             Self::None { overlapped_write } => overlapped_write,
@@ -97,3 +113,4 @@ impl TxnCommitRecord {
         }
     }
 }
+} // verus!

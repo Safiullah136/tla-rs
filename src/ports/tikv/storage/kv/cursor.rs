@@ -18,7 +18,15 @@ use crate::ports::tikv::storage::kv::{
     CfStatistics, Error, Iterator, Result, SEEK_BOUND, ScanMode, Snapshot,
     stats::{StatsCollector, StatsKind},
 };
+use vstd::prelude::*;
+use crate::ports::tikv::surface::views::{MvccView, cf_of, restrict, least_ge, least_gt, opt_slice_eq};
+use crate::ports::tikv::surface::codec::user_of;
 
+verus! { // [port, T-slice] the cursor is the engine's iterator wrapper: a trusted host, opaque, specified by the
+// column family it walks (`cur_cf`), its position (`cur_pos`) and whether it seeks within one user key
+// (`cur_prefix`): `scripts`/`docs/ghost-log/tikv/coupling.md` §4
+#[verifier::external_body]
+#[verifier::reject_recursive_types(I)]
 pub struct Cursor<I: Iterator> {
     iter: I,
     scan_mode: ScanMode,
@@ -42,6 +50,34 @@ pub struct Cursor<I: Iterator> {
     missing_range_cache: Option<(Vec<u8>, Vec<u8>)>,
 }
 
+/// The column family the cursor walks (the snapshot's, restricted to the builder's range).
+pub uninterp spec fn cur_cf<I: Iterator>(c: Cursor<I>) -> Map<Seq<u8>, Seq<u8>>;
+/// The key the cursor is on (`None`: invalid).
+pub uninterp spec fn cur_pos<I: Iterator>(c: Cursor<I>) -> Option<Seq<u8>>;
+/// Whether seeks stay within the user key of the target (RocksDB prefix seek; `CursorBuilder::prefix_seek`).
+pub uninterp spec fn cur_prefix<I: Iterator>(c: Cursor<I>) -> bool;
+
+/// What a forward seek to `target` reports: found, on the least key at or above `target`; or not found, when
+/// no key is at or above `target`, or (prefix seek) the least such key is another user key's.
+pub open spec fn seek_result<I: Iterator>(c: Cursor<I>, target: Seq<u8>, found: bool) -> bool {
+    let m = cur_cf(c);
+    if found {
+        least_ge(m, target) is Some && cur_pos(c) == least_ge(m, target)
+    } else {
+        least_ge(m, target) is None || (cur_prefix(c) && user_of(least_ge(m, target).unwrap()) != user_of(target))
+    }
+}
+
+pub open spec fn next_result<I: Iterator>(c: Cursor<I>, from: Seq<u8>, found: bool) -> bool {
+    let m = cur_cf(c);
+    if found {
+        least_gt(m, from) is Some && cur_pos(c) == least_gt(m, from)
+    } else {
+        least_gt(m, from) is None || (cur_prefix(c) && user_of(least_gt(m, from).unwrap()) != user_of(from))
+    }
+}
+} // verus!
+
 macro_rules! near_loop {
     ($cond:expr, $fallback:expr, $st:expr) => {{
         let mut cnt = 0;
@@ -55,7 +91,9 @@ macro_rules! near_loop {
     }};
 }
 
+verus! { // [port, T-slice]
 impl<I: Iterator> Cursor<I> {
+    #[verifier::external] // built through `CursorBuilder::build`, which carries the contract
     pub fn new(iter: I, mode: ScanMode, prefix_seek: bool, missing_range: bool) -> Self {
         Self {
             iter,
@@ -73,6 +111,7 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
+    #[verifier::external]
     fn cache_missing_range(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<()> {
         if !self.missing_range {
             return Ok(());
@@ -95,6 +134,7 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
+    #[verifier::external]
     fn hit_missing_range(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<bool> {
         if !self.missing_range {
             return Ok(false);
@@ -127,6 +167,7 @@ impl<I: Iterator> Cursor<I> {
 
     /// Mark key and value as unread. It will be invoked once cursor is moved.
     #[inline]
+    #[verifier::external]
     fn mark_unread(&self) {
         self.cur_key_has_read.set(false);
         self.cur_value_has_read.set(false);
@@ -135,6 +176,7 @@ impl<I: Iterator> Cursor<I> {
     /// Mark key as read. Returns whether key was marked as read before this
     /// call.
     #[inline]
+    #[verifier::external]
     fn mark_key_read(&self) -> bool {
         self.cur_key_has_read.replace(true)
     }
@@ -142,11 +184,17 @@ impl<I: Iterator> Cursor<I> {
     /// Mark value as read. Returns whether value was marked as read before this
     /// call.
     #[inline]
+    #[verifier::external]
     fn mark_value_read(&self) -> bool {
         self.cur_value_has_read.replace(true)
     }
 
-    pub fn seek(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<bool> {
+    #[verifier::external_body] // [port, T-slice] the host's seek: the least key at or above `key` (contract: `seek_result`)
+    pub fn seek(&mut self, key: &Key, statistics: &mut CfStatistics) -> (r: Result<bool>)
+        ensures
+            cur_cf(*self) == cur_cf(*old(self)), cur_prefix(*self) == cur_prefix(*old(self)),
+            r is Ok ==> seek_result(*self, key.0@, r.unwrap()),
+    {
         fail_point!("kv_cursor_seek", |_| {
             Err(box_err!("kv cursor seek error"))
         });
@@ -189,7 +237,12 @@ impl<I: Iterator> Cursor<I> {
     ///
     /// This method assume the current position of cursor is
     /// around `key`, otherwise you should use `seek` instead.
-    pub fn near_seek(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<bool> {
+    #[verifier::external_body] // [port, T-slice] a seek that first steps from the current position (the same result)
+    pub fn near_seek(&mut self, key: &Key, statistics: &mut CfStatistics) -> (r: Result<bool>)
+        ensures
+            cur_cf(*self) == cur_cf(*old(self)), cur_prefix(*self) == cur_prefix(*old(self)),
+            r is Ok ==> seek_result(*self, key.0@, r.unwrap()),
+    {
         assert_ne!(self.scan_mode, ScanMode::Backward);
         if !self.valid()? {
             return self.seek(key, statistics);
@@ -255,7 +308,12 @@ impl<I: Iterator> Cursor<I> {
     ///
     /// This method assume the current position of cursor is
     /// around `key`, otherwise you should `seek` first.
-    pub fn get(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<Option<&[u8]>> {
+    #[verifier::external_body] // [port, T-slice] a point read through the cursor: the value at `key`, if any
+    pub fn get(&mut self, key: &Key, statistics: &mut CfStatistics) -> (r: Result<Option<&[u8]>>)
+        ensures
+            cur_cf(*self) == cur_cf(*old(self)), cur_prefix(*self) == cur_prefix(*old(self)),
+            r is Ok ==> opt_slice_eq(r.unwrap(), cur_cf(*self).get(key.0@)),
+    {
         if self.scan_mode != ScanMode::Backward {
             if self.near_seek(key, statistics)? && self.key(statistics) == &**key.as_encoded() {
                 return Ok(Some(self.value(statistics)));
@@ -269,6 +327,7 @@ impl<I: Iterator> Cursor<I> {
         Ok(None)
     }
 
+    #[verifier::external] // not on the slice's paths
     pub fn seek_for_prev(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<bool> {
         assert_ne!(self.scan_mode, ScanMode::Forward);
         if self.min_key.as_ref().is_some_and(|k| k >= key.as_encoded()) {
@@ -293,6 +352,7 @@ impl<I: Iterator> Cursor<I> {
     }
 
     /// Find the largest key that is not greater than the specific key.
+    #[verifier::external] // not on the slice's paths
     pub fn near_seek_for_prev(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<bool> {
         assert_ne!(self.scan_mode, ScanMode::Forward);
         if !self.valid()? {
@@ -342,6 +402,7 @@ impl<I: Iterator> Cursor<I> {
         Ok(true)
     }
 
+    #[verifier::external] // not on the slice's paths
     pub fn reverse_seek(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<bool> {
         if !self.seek_for_prev(key, statistics)? {
             return Ok(false);
@@ -360,6 +421,7 @@ impl<I: Iterator> Cursor<I> {
     ///
     /// This method assume the current position of cursor is
     /// around `key`, otherwise you should use `reverse_seek` instead.
+    #[verifier::external] // not on the slice's paths
     pub fn near_reverse_seek(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<bool> {
         if !self.near_seek_for_prev(key, statistics)? {
             return Ok(false);
@@ -373,7 +435,11 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
-    pub fn key(&self, statistics: &mut CfStatistics) -> &[u8] {
+    #[verifier::external_body] // [port, T-slice] the key the cursor is on
+    pub fn key(&self, statistics: &mut CfStatistics) -> (r: &[u8])
+        requires cur_pos(*self) is Some,
+        ensures r@ == cur_pos(*self).unwrap(),
+    {
         let key = self.iter.key();
         if !self.mark_key_read() {
             statistics.flow_stats.read_bytes += key.len();
@@ -383,7 +449,11 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
-    pub fn value(&self, statistics: &mut CfStatistics) -> &[u8] {
+    #[verifier::external_body] // [port, T-slice] the value under the cursor
+    pub fn value(&self, statistics: &mut CfStatistics) -> (r: &[u8])
+        requires cur_pos(*self) is Some,
+        ensures r@ == cur_cf(*self)[cur_pos(*self).unwrap()],
+    {
         let value = self.iter.value();
         if !self.mark_value_read() {
             statistics.flow_stats.read_bytes += value.len();
@@ -392,6 +462,7 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
+    #[verifier::external] // not on the slice's paths
     pub fn seek_to_first(&mut self, statistics: &mut CfStatistics) -> bool {
         assert!(!self.prefix_seek);
         self.mark_unread();
@@ -401,6 +472,7 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
+    #[verifier::external] // not on the slice's paths
     pub fn seek_to_last(&mut self, statistics: &mut CfStatistics) -> bool {
         assert!(!self.prefix_seek);
         self.mark_unread();
@@ -410,6 +482,7 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
+    #[verifier::external]
     pub fn internal_seek(&mut self, key: &Key, statistics: &mut CfStatistics) -> Result<bool> {
         self.mark_unread();
         let _guard =
@@ -418,6 +491,7 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
+    #[verifier::external]
     pub fn internal_seek_for_prev(
         &mut self,
         key: &Key,
@@ -433,7 +507,13 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
-    pub fn next(&mut self, statistics: &mut CfStatistics) -> bool {
+    #[verifier::external_body] // [port, T-slice] one step forward
+    pub fn next(&mut self, statistics: &mut CfStatistics) -> (r: bool)
+        requires cur_pos(*old(self)) is Some,
+        ensures
+            cur_cf(*self) == cur_cf(*old(self)), cur_prefix(*self) == cur_prefix(*old(self)),
+            next_result(*self, cur_pos(*old(self)).unwrap(), r),
+    {
         self.mark_unread();
         let _guard =
             StatsCollector::new(self.iter.metrics_collector(), StatsKind::Next, statistics);
@@ -441,6 +521,7 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline]
+    #[verifier::external] // not on the slice's paths
     pub fn prev(&mut self, statistics: &mut CfStatistics) -> bool {
         self.mark_unread();
         let _guard =
@@ -453,7 +534,10 @@ impl<I: Iterator> Cursor<I> {
     // possibilities: (1) We reached the end of the data. In this case, status()
     // is OK(); (2) there is an error. In this case status() is not OK().
     // So check status when iterator is invalidated.
-    pub fn valid(&self) -> Result<bool> {
+    #[verifier::external_body] // [port, T-slice]
+    pub fn valid(&self) -> (r: Result<bool>)
+        ensures r is Ok ==> r.unwrap() == (cur_pos(*self) is Some),
+    {
         match self.iter.valid() {
             Err(e) => {
                 self.handle_error_status(e)?;
@@ -464,6 +548,7 @@ impl<I: Iterator> Cursor<I> {
     }
 
     #[inline(never)]
+    #[verifier::external]
     fn handle_error_status(&self, e: Error) -> Result<()> {
         // Split out the error case to reduce hot-path code size.
         CRITICAL_ERROR.with_label_values(&["rocksdb iter"]).inc();
@@ -494,6 +579,10 @@ impl<I: Iterator> Cursor<I> {
 
 /// A handy utility to build a snapshot cursor according to various
 /// configurations.
+/// [port, T-slice] The builder is opaque; its specification state is the view it will read, the column family,
+/// the range and the prefix-seek flag.
+#[verifier::external_body]
+#[verifier::reject_recursive_types(S)]
 pub struct CursorBuilder<'a, S: Snapshot> {
     snapshot: &'a S,
     cf: CfName,
@@ -512,9 +601,23 @@ pub struct CursorBuilder<'a, S: Snapshot> {
     missing_range: bool,
 }
 
+pub uninterp spec fn cb_view<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> MvccView;
+pub uninterp spec fn cb_cf<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> CfName;
+pub uninterp spec fn cb_lower<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> Option<Seq<u8>>;
+pub uninterp spec fn cb_upper<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> Option<Seq<u8>>;
+pub uninterp spec fn cb_prefix<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> bool;
+
+/// The builder's specification state is unchanged by a setter.
+pub open spec fn cb_same<'a, S: Snapshot>(a: CursorBuilder<'a, S>, b: CursorBuilder<'a, S>) -> bool {
+    cb_view(a) == cb_view(b) && cb_cf(a)@ == cb_cf(b)@ && cb_lower(a) == cb_lower(b) && cb_upper(a) == cb_upper(b) && cb_prefix(a) == cb_prefix(b)
+}
+
 impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     /// Initialize a new `CursorBuilder`.
-    pub fn new(snapshot: &'a S, cf: CfName) -> Self {
+    #[verifier::external_body] // [port, T-slice]
+    pub fn new(snapshot: &'a S, cf: CfName) -> (r: Self)
+        ensures cb_view(r) == snapshot.mvcc_view(), cb_cf(r)@ == cf@, cb_lower(r) is None, cb_upper(r) is None, !cb_prefix(r),
+    {
         CursorBuilder {
             snapshot,
             cf,
@@ -537,7 +640,10 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     /// Defaults to `true`.
     #[inline]
     #[must_use]
-    pub fn fill_cache(mut self, fill_cache: bool) -> Self {
+    #[verifier::external_body] // [port, T-slice] an engine option; the view and the range are unchanged
+    pub fn fill_cache(mut self, fill_cache: bool) -> (r: Self)
+        ensures cb_same(self, r),
+    {
         self.fill_cache = fill_cache;
         self
     }
@@ -547,7 +653,10 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     /// Defaults to `false`, it means use total order seek.
     #[inline]
     #[must_use]
-    pub fn prefix_seek(mut self, prefix_seek: bool) -> Self {
+    #[verifier::external_body] // [port, T-slice]
+    pub fn prefix_seek(mut self, prefix_seek: bool) -> (r: Self)
+        ensures cb_view(r) == cb_view(self), cb_cf(r)@ == cb_cf(self)@, cb_lower(r) == cb_lower(self), cb_upper(r) == cb_upper(self), cb_prefix(r) == prefix_seek,
+    {
         self.prefix_seek = prefix_seek;
         self
     }
@@ -557,7 +666,10 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     /// Defaults to `ScanMode::Forward`.
     #[inline]
     #[must_use]
-    pub fn scan_mode(mut self, scan_mode: ScanMode) -> Self {
+    #[verifier::external_body] // [port, T-slice] an engine option; the view and the range are unchanged
+    pub fn scan_mode(mut self, scan_mode: ScanMode) -> (r: Self)
+        ensures cb_same(self, r),
+    {
         self.scan_mode = scan_mode;
         self
     }
@@ -568,7 +680,12 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     /// Both default to `None`.
     #[inline]
     #[must_use]
-    pub fn range(mut self, lower: Option<Key>, upper: Option<Key>) -> Self {
+    #[verifier::external_body] // [port, T-slice]
+    pub fn range(mut self, lower: Option<Key>, upper: Option<Key>) -> (r: Self)
+        ensures cb_view(r) == cb_view(self), cb_cf(r)@ == cb_cf(self)@, cb_prefix(r) == cb_prefix(self),
+            cb_lower(r) == (if lower is Some { Some(lower.unwrap().0@) } else { None::<Seq<u8>> }),
+            cb_upper(r) == (if upper is Some { Some(upper.unwrap().0@) } else { None::<Seq<u8>> }),
+    {
         self.lower_bound = lower;
         self.upper_bound = upper;
         self
@@ -579,7 +696,10 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     /// Default is empty.
     #[inline]
     #[must_use]
-    pub fn hint_min_ts(mut self, ts_bound: Option<Bound<TimeStamp>>) -> Self {
+    #[verifier::external_body] // [port, T-slice] an engine option; the view and the range are unchanged
+    pub fn hint_min_ts(mut self, ts_bound: Option<Bound<TimeStamp>>) -> (r: Self)
+        ensures cb_same(self, r),
+    {
         self.hint_min_ts = ts_bound;
         self
     }
@@ -589,34 +709,54 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     /// Default is empty.
     #[inline]
     #[must_use]
-    pub fn hint_max_ts(mut self, ts_bound: Option<Bound<TimeStamp>>) -> Self {
+    #[verifier::external_body] // [port, T-slice] an engine option; the view and the range are unchanged
+    pub fn hint_max_ts(mut self, ts_bound: Option<Bound<TimeStamp>>) -> (r: Self)
+        ensures cb_same(self, r),
+    {
         self.hint_max_ts = ts_bound;
         self
     }
 
     #[inline]
     #[must_use]
-    pub fn key_only(mut self, key_only: bool) -> Self {
+    #[verifier::external_body] // [port, T-slice] an engine option; the view and the range are unchanged
+    pub fn key_only(mut self, key_only: bool) -> (r: Self)
+        ensures cb_same(self, r),
+    {
         self.key_only = key_only;
         self
     }
 
     #[inline]
     #[must_use]
-    pub fn max_skippable_internal_keys(mut self, count: u64) -> Self {
+    #[verifier::external_body] // [port, T-slice] an engine option; the view and the range are unchanged
+    pub fn max_skippable_internal_keys(mut self, count: u64) -> (r: Self)
+        ensures cb_same(self, r),
+    {
         self.max_skippable_internal_keys = count;
         self
     }
 
     #[inline]
     #[must_use]
-    pub fn missing_range(mut self, enabled: bool) -> Self {
+    #[verifier::external_body] // [port, T-slice] an engine option; the view and the range are unchanged
+    pub fn missing_range(mut self, enabled: bool) -> (r: Self)
+        ensures cb_same(self, r),
+    {
         self.missing_range = enabled;
         self
     }
 
     /// Build `Cursor` from the current configuration.
-    pub fn build(self) -> Result<Cursor<S::Iter>> {
+    #[verifier::external_body] // [port, T-slice] the cursor walks the snapshot's column family within the range, invalid at first
+    pub fn build(self) -> (r: Result<Cursor<S::Iter>>)
+        ensures r is Ok ==> {
+            let c = r.unwrap();
+            &&& cur_cf(c) == restrict(cf_of(cb_view(self), cb_cf(self)), cb_lower(self), cb_upper(self))
+            &&& cur_pos(c) is None
+            &&& cur_prefix(c) == cb_prefix(self)
+        },
+    {
         let l_bound = if let Some(b) = self.lower_bound {
             let builder = KeyBuilder::from_vec(b.into_encoded(), DATA_KEY_PREFIX_LEN, 0);
             Some(builder)
@@ -653,6 +793,8 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
         ))
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

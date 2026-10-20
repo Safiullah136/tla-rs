@@ -7,7 +7,7 @@
 pub mod cursor;
 pub mod stats;
 
-use std::{error, fmt, num::NonZeroU64, sync::Arc};
+use std::{error, fmt, sync::Arc};
 
 use crate::ports::tikv::shims::error_code::{self, ErrorCode, ErrorCodeExt};
 use crate::ports::tikv::shims::engine_traits::{CfName, IterOptions, MetricsExt, ReadOptions, CF_DEFAULT, CF_LOCK, CF_WRITE};
@@ -16,17 +16,37 @@ use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
 use crate::ports::tikv::shims::raftstore::store::TxnExt;
 use crate::ports::tikv::shims::tikv_util::memory::HeapSize;
 use crate::ports::tikv::txn_types::{Key, PessimisticLock, TxnExtra, Value};
+use vstd::prelude::*;
+use crate::ports::tikv::surface::views::{MvccView, cf_of, opt_bytes_eq};
 
 pub use cursor::{Cursor, CursorBuilder};
 pub use stats::{CfStatistics, FlowStatistics, Statistics};
 
 pub type ErrorHeader = errorpb::Error;
 
+verus! { // [T-slice] the storage interface the verified decision core reads and writes through
+
 pub const SEEK_BOUND: u64 = 8;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// [T-slice] The bytes a column-family name is charged in a batch entry's size (`Modify::size`).
+pub open spec fn cf_size(cf: CfName) -> int {
+    if cf@ == CF_DEFAULT@ { 0 } else { cf@.len() as int }
+}
+
+/// [T-slice] The size a batch entry is charged (`Modify::size`), as the specification counts it.
+pub open spec fn modify_size(m: Modify) -> int {
+    match m {
+        Modify::Delete(cf, k) => cf_size(cf) + k.0@.len(),
+        Modify::Put(cf, k, v) => cf_size(cf) + k.0@.len() + v@.len(),
+        Modify::PessimisticLock(k, _) => cf_size(CF_LOCK) + k.0@.len(),
+        _ => 0,
+    }
+}
+
 #[derive(Debug, Clone)]
+#[verifier::allow(autoderive_clone_without_spec)]
 pub enum Modify {
     Delete(CfName, Key),
     Put(CfName, Key, Value),
@@ -36,6 +56,7 @@ pub enum Modify {
     Ingest(Box<SstMeta>),
 }
 
+#[verifier::external] // [T-slice] memory accounting (`HeapSize`), not read by the decision core
 impl HeapSize for Modify {
     fn approximate_heap_size(&self) -> usize {
         match self {
@@ -49,7 +70,11 @@ impl HeapSize for Modify {
 }
 
 impl Modify {
-    pub fn size(&self) -> usize {
+    #[verifier::external_body] // [T-slice] a byte count over column-family names (`str::len`); the count is `modify_size`
+    pub fn size(&self) -> (r: usize)
+        requires self is Delete || self is Put || self is PessimisticLock,
+        ensures r == modify_size(*self),
+    {
         let cf = match self {
             Modify::Delete(cf, _) => cf,
             Modify::Put(cf, ..) => cf,
@@ -64,7 +89,10 @@ impl Modify {
             Modify::DeleteRange(..) | Modify::Ingest(_) => unreachable!(),
         }
     }
-    pub fn key(&self) -> &Key {
+    pub fn key(&self) -> (r: &Key)
+        requires !(self is Ingest),
+        ensures *r == self.spec_key(),
+    {
         match self {
             Modify::Delete(_, ref k) => k,
             Modify::Put(_, ref k, _) => k,
@@ -73,9 +101,19 @@ impl Modify {
             Modify::Ingest(_) => unreachable!(),
         }
     }
+    pub open spec fn spec_key(&self) -> Key {
+        match self {
+            Modify::Delete(_, k) => *k,
+            Modify::Put(_, k, _) => *k,
+            Modify::PessimisticLock(k, _) => *k,
+            Modify::DeleteRange(_, k, ..) => *k,
+            Modify::Ingest(_) => arbitrary(),
+        }
+    }
 }
 
 #[derive(Default, Debug, Clone)]
+#[verifier::allow(autoderive_clone_without_spec)]
 pub struct WriteData {
     pub modifies: Vec<Modify>,
     pub extra: TxnExtra,
@@ -85,7 +123,9 @@ pub struct WriteData {
 }
 
 impl WriteData {
-    pub fn new(modifies: Vec<Modify>, extra: TxnExtra) -> Self {
+    pub fn new(modifies: Vec<Modify>, extra: TxnExtra) -> (r: Self)
+        ensures r.modifies == modifies, r.extra == extra, r.deadline is None, r.disk_full_opt == DiskFullOpt::NotAllowedOnFull, !r.avoid_batch
+    {
         Self {
             modifies,
             extra,
@@ -95,10 +135,15 @@ impl WriteData {
         }
     }
 
-    pub fn from_modifies(modifies: Vec<Modify>) -> Self {
+    #[verifier::external_body] // [T-slice] `TxnExtra::default()` (a derived `Default` over a `HashMap`; unspecified by vstd)
+    pub fn from_modifies(modifies: Vec<Modify>) -> (r: Self)
+        ensures r.modifies == modifies, r.extra.old_values@.len() == 0, !r.extra.one_pc, !r.extra.allowed_in_flashback,
+            r.deadline is None, r.disk_full_opt == DiskFullOpt::NotAllowedOnFull, !r.avoid_batch
+    {
         Self::new(modifies, TxnExtra::default())
     }
 
+    #[verifier::external] // [T-slice] a byte total, not read by the decision core
     pub fn size(&self) -> usize {
         let mut total = 0;
         for m in &self.modifies {
@@ -107,11 +152,15 @@ impl WriteData {
         total
     }
 
-    pub fn set_allowed_on_disk_almost_full(&mut self) {
+    pub fn set_allowed_on_disk_almost_full(&mut self)
+        ensures *self == (WriteData { disk_full_opt: DiskFullOpt::AllowedOnAlmostFull, ..*old(self) })
+    {
         self.disk_full_opt = DiskFullOpt::AllowedOnAlmostFull
     }
 
-    pub fn set_disk_full_opt(&mut self, level: DiskFullOpt) {
+    pub fn set_disk_full_opt(&mut self, level: DiskFullOpt)
+        ensures *self == (WriteData { disk_full_opt: level, ..*old(self) })
+    {
         self.disk_full_opt = level
     }
 
@@ -119,20 +168,30 @@ impl WriteData {
     ///
     /// If external correctness depends on isolation of requests, you may need
     /// to set this flag to true.
-    pub fn set_avoid_batch(&mut self, avoid_batch: bool) {
+    pub fn set_avoid_batch(&mut self, avoid_batch: bool)
+        ensures *self == (WriteData { avoid_batch, ..*old(self) })
+    {
         self.avoid_batch = avoid_batch
     }
 }
 
 /// The read side of the store: what the engine gives a command to read from, taken at one effect
-/// boundary (roadmap §3.3). The host trait of §3.6 (b).
+/// boundary (roadmap §3.3). The host trait of §3.6 (b). [T-slice] Its contract: a snapshot denotes a fixed
+/// `MvccView` (the applied state at the effect boundary it was taken at), and every point read returns what
+/// the view holds; iterators are specified through `Cursor` (`cursor.rs`).
 pub trait Snapshot: Sync + Send + Clone {
     type Iter: Iterator;
     type Ext<'a>: SnapshotExt where Self: 'a;
 
-    fn get(&self, key: &Key) -> Result<Option<Value>>;
-    fn get_cf(&self, cf: CfName, key: &Key) -> Result<Option<Value>>;
-    fn get_cf_opt(&self, opts: ReadOptions, cf: CfName, key: &Key) -> Result<Option<Value>>;
+    /// The state this snapshot reads: the three column families at one effect boundary.
+    spec fn mvcc_view(&self) -> MvccView;
+
+    fn get(&self, key: &Key) -> (r: Result<Option<Value>>)
+        ensures r is Ok ==> opt_bytes_eq(r.unwrap(), self.mvcc_view().default.get(key.0@));
+    fn get_cf(&self, cf: CfName, key: &Key) -> (r: Result<Option<Value>>)
+        ensures r is Ok ==> opt_bytes_eq(r.unwrap(), cf_of(self.mvcc_view(), cf).get(key.0@));
+    fn get_cf_opt(&self, opts: ReadOptions, cf: CfName, key: &Key) -> (r: Result<Option<Value>>)
+        ensures r is Ok ==> opt_bytes_eq(r.unwrap(), cf_of(self.mvcc_view(), cf).get(key.0@));
     fn iter(&self, cf: CfName, iter_opt: IterOptions) -> Result<Self::Iter>;
     #[inline]
     fn lower_bound(&self) -> Option<&[u8]> { None }
@@ -144,7 +203,7 @@ pub trait Snapshot: Sync + Send + Clone {
 pub trait SnapshotExt {
     fn get_data_version(&self) -> Option<u64> { None }
     fn is_max_ts_synced(&self) -> bool { true }
-    fn get_term(&self) -> Option<NonZeroU64> { None }
+    fn get_term(&self) -> Option<u64> { None } // [T-slice, T9-subset] `Option<NonZeroU64>` upstream: the verifier has no view of `NonZero`; not read by the slice
     fn get_region_id(&self) -> Option<u64> { None }
     fn get_txn_extra_op(&self) -> TxnExtraOp { TxnExtraOp::Noop }
     fn get_txn_ext(&self) -> Option<&Arc<TxnExt>> { None }
@@ -162,17 +221,19 @@ pub trait Iterator: Send + MetricsExt {
     fn seek_to_first(&mut self) -> Result<bool>;
     fn seek_to_last(&mut self) -> Result<bool>;
     fn valid(&self) -> Result<bool>;
-    fn validate_key(&self, _: &Key) -> Result<()> { Ok(()) }
+    fn validate_key(&self, _key: &Key) -> Result<()> { Ok(()) } // [T-slice, T9-syntax] the parameter named (the verus! macro needs it)
     fn key(&self) -> &[u8];
     fn value(&self) -> &[u8];
 }
 
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)]
 pub enum ScanMode {
     Forward,
     Backward,
     Mixed,
 }
+
+} // verus!
 
 #[derive(Debug)]
 pub enum ErrorInner {

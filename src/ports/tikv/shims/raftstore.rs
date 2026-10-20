@@ -61,9 +61,12 @@ pub mod store {
         fn default() -> Self { TxnExt { pessimistic_locks: RwLock::new(PeerPessimisticLocks::default()) } }
     }
 
-    #[derive(Clone, Debug, Default)]
-    pub struct FlowStatistics { pub read_keys: usize, pub read_bytes: usize }
+    use vstd::prelude::*;
+    verus! { // [T-slice] the flow counters the cursor bumps (wrapping: instrumentation, see storage/kv/stats.rs)
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct FlowStatistics { pub read_keys: crate::ports::tikv::storage::kv::stats::Counter, pub read_bytes: crate::ports::tikv::storage::kv::stats::Counter }
     impl FlowStatistics {
         pub fn add(&mut self, other: &Self) { self.read_bytes = self.read_bytes.saturating_add(other.read_bytes); self.read_keys = self.read_keys.saturating_add(other.read_keys); }
     }
+    } // verus!
 }

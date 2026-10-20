@@ -2,8 +2,10 @@
 //! `label_enum` generates it) and the counters / gauges the ported transaction layer touches. Metrics are
 //! not part of the port.
 #![allow(non_camel_case_types)]
+use vstd::prelude::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+verus! { // [T-slice] the command-kind label is a field of the storage error (in verus!)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Structural)]
 pub enum CommandKind {
     get, raw_batch_get_command, scan, batch_get, buffer_batch_get, batch_get_command, prewrite,
     acquire_pessimistic_lock, acquire_pessimistic_lock_resumed, commit, cleanup, rollback, pessimistic_rollback,
@@ -13,6 +15,8 @@ pub enum CommandKind {
     update_txn_status_cache, raw_get, raw_batch_get, raw_scan, raw_batch_scan, raw_put, raw_batch_put, raw_delete,
     raw_delete_range, raw_batch_delete, raw_get_key_ttl, raw_compare_and_swap, raw_atomic_store, raw_checksum,
 }
+
+} // verus!
 
 impl CommandKind {
     pub fn get_str(&self) -> &'static str { "" }

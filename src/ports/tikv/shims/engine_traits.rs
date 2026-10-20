@@ -2,13 +2,33 @@
 //! the iterator-metrics traits the statistics collector reads, and the read options of a point get.
 use std::ops::Bound;
 use super::tikv_util::keybuilder::KeyBuilder;
+use vstd::prelude::*;
 
+verus! { // [T-slice] the names and traits the verified readers and the cursor's contract name
 pub type CfName = &'static str;
 pub const CF_DEFAULT: CfName = "default";
 pub const CF_LOCK: CfName = "lock";
 pub const CF_WRITE: CfName = "write";
 pub const CF_RAFT: CfName = "raft";
 pub const DATA_KEY_PREFIX_LEN: usize = 1;
+
+pub trait IterMetricsCollector {
+    fn internal_delete_skipped_count(&self) -> u64;
+    fn internal_key_skipped_count(&self) -> u64;
+}
+
+pub trait MetricsExt {
+    type Collector: IterMetricsCollector;
+    fn metrics_collector(&self) -> Self::Collector;
+}
+
+/// A collector that counts nothing (the in-memory engines of the tests and the differential harness).
+pub struct NoMetrics;
+impl IterMetricsCollector for NoMetrics {
+    fn internal_delete_skipped_count(&self) -> u64 { 0 }
+    fn internal_key_skipped_count(&self) -> u64 { 0 }
+}
+} // verus!
 
 #[derive(Clone, Debug, Default)]
 pub struct ReadOptions {
@@ -59,23 +79,6 @@ impl IterOptions {
     pub fn set_key_only(&mut self, v: bool) { self.key_only = v; }
     pub fn set_prefix_same_as_start(&mut self, enable: bool) { self.prefix_same_as_start = enable; }
     pub fn set_max_skippable_internal_keys(&mut self, threshold: u64) { self.max_skippable_internal_keys = threshold; }
-}
-
-pub trait IterMetricsCollector {
-    fn internal_delete_skipped_count(&self) -> u64;
-    fn internal_key_skipped_count(&self) -> u64;
-}
-
-pub trait MetricsExt {
-    type Collector: IterMetricsCollector;
-    fn metrics_collector(&self) -> Self::Collector;
-}
-
-/// A collector that counts nothing (the in-memory engines of the tests and the differential harness).
-pub struct NoMetrics;
-impl IterMetricsCollector for NoMetrics {
-    fn internal_delete_skipped_count(&self) -> u64 { 0 }
-    fn internal_key_skipped_count(&self) -> u64 { 0 }
 }
 
 #[derive(Debug)]

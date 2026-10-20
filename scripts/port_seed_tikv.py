@@ -452,8 +452,22 @@ def strip_derives(line, counts):
     return line[:m.start()] + line[m.end():]
 
 
+# Files that have entered `verus!` (T-slice): they carry hand edits recorded in the ledger and are no longer
+# re-seeded. `--force` skips them; `--force-frozen` overwrites them (and loses the edits).
+FROZEN = {
+    "txn_types/timestamp.rs", "txn_types/types.rs", "txn_types/write.rs", "txn_types/lock.rs",
+    "storage/txn/actions/common.rs", "storage/kv/cursor.rs", "txn_types/mod.rs", "storage/mvcc/txn.rs",
+    "storage/mvcc/mod.rs", "storage/txn/mod.rs", "storage/errors.rs", "storage/mvcc/reader/mod.rs",
+    "storage/mvcc/reader/reader.rs", "storage/txn/actions/commit.rs",
+    "storage/txn/commands/commit.rs", "storage/txn/commands/mod.rs", "storage/txn/commands/macros.rs", "storage/types.rs",
+}
+
+
 def seed(entry, force):
     orig, dest, crate = entry
+    if dest in FROZEN and "--force-frozen" not in sys.argv:
+        print(f"{orig}: frozen (hand edits since T-slice), skipped")
+        return
     root = ROOTS.get(crate, ORIG)
     if root is None:
         print(f"{orig}: the {crate} crate's source is not on this machine (cargo registry), skipped")

@@ -21,6 +21,11 @@ use crate::ports::tikv::txn_types::{
     Value, Write, WriteRef, WriteType,
 };
 
+use vstd::prelude::*;
+use crate::ports::tikv::surface::codec::{with_ts, ts_of, user_of, is_encoded, lex_lt, lock_of, write_of,
+    axiom_with_ts, axiom_with_ts_order_same, axiom_with_ts_order_diff, axiom_lex_lt_order, axiom_lex_lt_trans};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, least_ge, axiom_least_ge, restrict, write_matches};
+use crate::ports::tikv::storage::kv::cursor::{cur_cf, cur_pos, cur_prefix, seek_result, cb_view, cb_cf, cb_lower, cb_upper, cb_prefix};
 use crate::ports::tikv::storage::{
     kv::{
         Cursor, CursorBuilder, Error as KvError, ScanMode, Snapshot as EngineSnapshot, Statistics,
@@ -31,6 +36,59 @@ use crate::ports::tikv::storage::{
         reader::{OverlappedWrite, TxnCommitRecord},
     },
 };
+
+verus! { // [port, T-slice] the readers: one user key at a time, over the snapshot's view
+
+broadcast use axiom_with_ts, axiom_least_ge;
+
+/// [port, T-slice] The reader as the slice uses it: no scan mode, no range, no timestamp hint (a point reader
+/// over a single user key, `SnapshotReader::new`); its write cursor, once built, walks the snapshot's CF_WRITE
+/// with prefix seeks.
+pub open spec fn rwf<S: EngineSnapshot>(r: MvccReader<S>) -> bool {
+    &&& r.scan_mode is None && r.lower_bound is None && r.upper_bound is None && r.hint_min_ts is None
+    &&& r.data_cursor is None && r.lock_cursor is None
+    &&& (r.write_cursor is Some ==> cur_cf(r.write_cursor.unwrap()) == r.snapshot.mvcc_view().write
+            && cur_prefix(r.write_cursor.unwrap()))
+}
+
+/// A data record: a `Put` or a `Delete` (the others, `Lock` and `Rollback`, are skipped by the readers).
+pub open spec fn is_data(w: Write) -> bool {
+    w.write_type == WriteType::Put || w.write_type == WriteType::Delete
+}
+
+/// Version `t` of `k` is the newest data version at or below `ts`: the versions between it and `ts` are `Lock`
+/// or `Rollback` records.
+pub open spec fn is_newest_data(v: MvccView, k: Seq<u8>, ts: int, t: int) -> bool {
+    &&& has_version(v, k, t) && t <= ts
+    &&& is_data(write_at(v, k, t).unwrap())
+    &&& forall|t2: int| #[trigger] has_version(v, k, t2) && t < t2 <= ts ==> !is_data(write_at(v, k, t2).unwrap())
+}
+
+/// The loop of `get_write_with_commit_ts`, from `ts0` down to `ts`: the versions in `(ts, ts0]` are lock or
+/// rollback records.
+pub open spec fn newest_loop(v: MvccView, k: Seq<u8>, ts0: int, ts: int) -> bool {
+    &&& ts <= ts0
+    &&& forall|t2: int| #[trigger] has_version(v, k, t2) && ts < t2 <= ts0 ==> !is_data(write_at(v, k, t2).unwrap())
+}
+
+/// What `seek_write` reports: the newest version of `k` at or below `ts`, or that there is none.
+pub open spec fn seek_write_result(v: MvccView, k: Seq<u8>, ts: int, r: Option<(TimeStamp, Write)>) -> bool {
+    match r {
+        Some((cts, w)) => {
+            &&& has_version(v, k, cts.0 as int) && write_matches(w, write_at(v, k, cts.0 as int).unwrap())
+            &&& cts.0 <= ts
+            &&& forall|t: int| #[trigger] has_version(v, k, t) && t <= ts ==> t <= cts.0
+        },
+        None => forall|t: int| #[trigger] has_version(v, k, t) ==> t > ts,
+    }
+}
+
+/// An unbounded restriction is the map itself.
+pub proof fn lemma_restrict_none(m: Map<Seq<u8>, Seq<u8>>)
+    ensures restrict(m, None, None) == m,
+{
+    assert(restrict(m, None, None) =~= m);
+}
 
 /// Read from an MVCC snapshot, i.e., a logical view of the database at a
 /// specific timestamp (the start_ts).
@@ -48,14 +106,18 @@ pub struct SnapshotReader<S: EngineSnapshot> {
 }
 
 impl<S: EngineSnapshot> SnapshotReader<S> {
-    pub fn new(start_ts: TimeStamp, snapshot: S, fill_cache: bool) -> Self {
+    pub fn new(start_ts: TimeStamp, snapshot: S, fill_cache: bool) -> (r: Self)
+        ensures rwf(r.reader), r.reader.snapshot == snapshot, r.start_ts == start_ts,
+    {
         SnapshotReader {
             reader: MvccReader::new(snapshot, None, fill_cache),
             start_ts,
         }
     }
 
-    pub fn new_with_ctx(start_ts: TimeStamp, snapshot: S, ctx: &Context) -> Self {
+    pub fn new_with_ctx(start_ts: TimeStamp, snapshot: S, ctx: &Context) -> (r: Self)
+        ensures rwf(r.reader), r.reader.snapshot == snapshot, r.start_ts == start_ts,
+    {
         SnapshotReader {
             reader: MvccReader::new_with_ctx(snapshot, None, ctx),
             start_ts,
@@ -63,16 +125,27 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
     }
 
     #[inline(always)]
-    pub fn get_txn_commit_record(&mut self, key: &Key) -> Result<TxnCommitRecord> {
+    pub fn get_txn_commit_record(&mut self, key: &Key) -> (r: Result<TxnCommitRecord>)
+        requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        ensures
+            rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
+            r is Ok ==> commit_record_result(self.reader.snapshot.mvcc_view(), key.0@, self.start_ts, r.unwrap()),
+    {
         self.reader.get_txn_commit_record(key, self.start_ts)
     }
 
     #[inline(always)]
-    pub fn load_lock(&mut self, key: &Key) -> Result<Option<LockOrSharedLocks>> {
+    pub fn load_lock(&mut self, key: &Key) -> (r: Result<Option<LockOrSharedLocks>>)
+        requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()),
+        ensures
+            rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
+            r is Ok ==> load_lock_result(self.reader.snapshot.mvcc_view(), key.0@, r.unwrap()),
+    {
         self.reader.load_lock(key)
     }
 
     #[inline(always)]
+    #[verifier::external_body] // [port, T-slice] not on the slice's paths
     pub fn key_exist(&mut self, key: &Key, ts: TimeStamp) -> Result<bool> {
         Ok(self
             .reader
@@ -81,12 +154,23 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
     }
 
     #[inline(always)]
+    #[verifier::external_body] // [port, T-slice] not on the slice's paths (the point getter reads)
     pub fn get(&mut self, key: &Key, ts: TimeStamp) -> Result<Option<Value>> {
         self.reader.get(key, ts, Some(self.start_ts))
     }
 
     #[inline(always)]
-    pub fn get_write(&mut self, key: &Key, ts: TimeStamp) -> Result<Option<Write>> {
+    pub fn get_write(&mut self, key: &Key, ts: TimeStamp) -> (r: Result<Option<Write>>)
+        requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        ensures
+            rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
+            r is Ok ==> match r.unwrap() {
+                Some(w) => exists|cts: int| #[trigger] is_newest_data(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, cts)
+                    && w.write_type == WriteType::Put && write_matches(w, write_at(self.reader.snapshot.mvcc_view(), key.0@, cts).unwrap()),
+                None => forall|t: int| #[trigger] is_newest_data(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, t) ==>
+                    write_at(self.reader.snapshot.mvcc_view(), key.0@, t).unwrap().write_type == WriteType::Delete,
+            },
+    {
         self.reader.get_write(key, ts, Some(self.start_ts))
     }
 
@@ -95,22 +179,34 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         &mut self,
         key: &Key,
         ts: TimeStamp,
-    ) -> Result<Option<(Write, TimeStamp)>> {
+    ) -> (r: Result<Option<(Write, TimeStamp)>>)
+        requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        ensures
+            rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
+            r is Ok ==> newest_put_result(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, r.unwrap()),
+    {
         self.reader
             .get_write_with_commit_ts(key, ts, Some(self.start_ts))
     }
 
     #[inline(always)]
-    pub fn seek_write(&mut self, key: &Key, ts: TimeStamp) -> Result<Option<(TimeStamp, Write)>> {
+    pub fn seek_write(&mut self, key: &Key, ts: TimeStamp) -> (r: Result<Option<(TimeStamp, Write)>>)
+        requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        ensures
+            rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
+            r is Ok ==> seek_write_result(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, r.unwrap()),
+    {
         self.reader.seek_write(key, ts)
     }
 
     #[inline(always)]
+    #[verifier::external_body] // [port, T-slice] not on the slice's paths
     pub fn load_data(&mut self, key: &Key, write: Write) -> Result<Value> {
         self.reader.load_data(key, write)
     }
 
     #[inline(always)]
+    #[verifier::external_body] // [port, T-slice] old values are not requested under the gate (`extra_op = Noop`)
     pub fn get_old_value(
         &mut self,
         key: &Key,
@@ -123,45 +219,53 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
     }
 
     #[inline(always)]
-    pub fn take_statistics(&mut self) -> Statistics {
+    #[verifier::external_body] // [port, T-slice] `mem::take` of the counters; the reader is otherwise unchanged
+    pub fn take_statistics(&mut self) -> Statistics
+        ensures self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
+            rwf(old(self).reader) ==> rwf(self.reader),
+    {
         std::mem::take(&mut self.reader.statistics)
     }
 }
 
+// [port, T-slice, T9-vis] the fields are `pub` so that the specifications can read them
 pub struct MvccReader<S: EngineSnapshot> {
-    snapshot: S,
+    pub snapshot: S,
     pub statistics: Statistics,
     // cursors are used for speeding up scans.
-    data_cursor: Option<Cursor<S::Iter>>,
-    lock_cursor: Option<Cursor<S::Iter>>,
-    write_cursor: Option<Cursor<S::Iter>>,
+    pub data_cursor: Option<Cursor<S::Iter>>,
+    pub lock_cursor: Option<Cursor<S::Iter>>,
+    pub write_cursor: Option<Cursor<S::Iter>>,
 
-    lower_bound: Option<Key>,
-    upper_bound: Option<Key>,
+    pub lower_bound: Option<Key>,
+    pub upper_bound: Option<Key>,
 
-    hint_min_ts: Option<Bound<TimeStamp>>,
+    pub hint_min_ts: Option<Bound<TimeStamp>>,
 
     /// None means following operations are performed on a single user key,
     /// i.e., different versions of the same key. It can use prefix seek to
     /// speed up reads from the write-cf.
-    scan_mode: Option<ScanMode>,
+    pub scan_mode: Option<ScanMode>,
     // Records the current key for prefix seek. Will Reset the write cursor when switching to
     // another key.
-    current_key: Option<Key>,
+    pub current_key: Option<Key>,
 
-    fill_cache: bool,
+    pub fill_cache: bool,
 
     // The term and the epoch version when the snapshot is created. They will be zero
     // if the two properties are not available.
-    term: u64,
+    pub term: u64,
     #[allow(dead_code)]
-    version: u64,
+    pub version: u64,
 
-    allow_in_flashback: bool,
+    pub allow_in_flashback: bool,
 }
 
 impl<S: EngineSnapshot> MvccReader<S> {
-    pub fn new(snapshot: S, scan_mode: Option<ScanMode>, fill_cache: bool) -> Self {
+    pub fn new(snapshot: S, scan_mode: Option<ScanMode>, fill_cache: bool) -> (r: Self)
+        ensures r.snapshot == snapshot, r.scan_mode == scan_mode, r.lower_bound is None, r.upper_bound is None,
+            r.hint_min_ts is None, r.data_cursor is None, r.lock_cursor is None, r.write_cursor is None, r.current_key is None,
+    {
         Self {
             snapshot,
             statistics: Statistics::default(),
@@ -180,7 +284,10 @@ impl<S: EngineSnapshot> MvccReader<S> {
         }
     }
 
-    pub fn new_with_ctx(snapshot: S, scan_mode: Option<ScanMode>, ctx: &Context) -> Self {
+    pub fn new_with_ctx(snapshot: S, scan_mode: Option<ScanMode>, ctx: &Context) -> (r: Self)
+        ensures r.snapshot == snapshot, r.scan_mode == scan_mode, r.lower_bound is None, r.upper_bound is None,
+            r.hint_min_ts is None, r.data_cursor is None, r.lock_cursor is None, r.write_cursor is None, r.current_key is None,
+    {
         Self {
             snapshot,
             statistics: Statistics::default(),
@@ -200,6 +307,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     }
 
     /// get the value of a user key with the given `start_ts`.
+    #[verifier::external_body] // [port, T-slice] not on the slice's paths (the point getter reads values)
     pub fn get_value(&mut self, key: &Key, start_ts: TimeStamp) -> Result<Option<Value>> {
         if self.scan_mode.is_some() {
             self.create_data_cursor()?;
@@ -220,6 +328,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     }
 
     /// load the value associated with `key` and pointed by `write`
+    #[verifier::external_body] // [port, T-slice] not on the slice's paths
     pub fn load_data(&mut self, key: &Key, write: Write) -> Result<Value> {
         assert_eq!(write.write_type, WriteType::Put);
         if let Some(val) = write.short_value {
@@ -235,7 +344,13 @@ impl<S: EngineSnapshot> MvccReader<S> {
         }
     }
 
-    pub fn load_lock(&mut self, key: &Key) -> Result<Option<LockOrSharedLocks>> {
+    pub fn load_lock(&mut self, key: &Key) -> (r: Result<Option<LockOrSharedLocks>>)
+        requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()),
+        ensures
+            rwf(*self), self.snapshot == old(self).snapshot, self.write_cursor == old(self).write_cursor,
+            self.current_key == old(self).current_key,
+            r is Ok ==> load_lock_result(self.snapshot.mvcc_view(), key.0@, r.unwrap()),
+    {
         if let Some(pessimistic_lock) = self.load_in_memory_pessimistic_lock(key)? {
             return Ok(Some(Either::Left(pessimistic_lock)));
         }
@@ -260,6 +375,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
         Ok(res)
     }
 
+    #[verifier::external] // [port, T-slice] the in-memory lock table's term check: the rely's path (RL1)
     fn check_term_version_status(&self, locks: &PeerPessimisticLocks) -> Result<()> {
         // If the term or region version has changed, do not read the lock table.
         // Instead, just return a StaleCommand or EpochNotMatch error, so the
@@ -286,6 +402,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     /// Scan all types of locks(pessimitic, prewrite) satisfying `filter`
     /// condition from both in-memory pessimitic lock table and the storage
     /// within [start_key, end_key) .
+    #[verifier::external] // [port, T-slice] range scans: outside the slice
     pub fn scan_locks<F>(
         &mut self,
         start_key: Option<&Key>,
@@ -415,6 +532,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
         Ok((locks, has_remain))
     }
 
+    #[verifier::external] // [port, T-slice] pessimistic: outside the gate
     pub fn load_in_memory_pessimistic_lock_range<F>(
         &self,
         start_key: Option<&Key>,
@@ -449,7 +567,12 @@ impl<S: EngineSnapshot> MvccReader<S> {
         }
     }
 
-    fn load_in_memory_pessimistic_lock(&self, key: &Key) -> Result<Option<Lock>> {
+    /// [port, T-slice] RL1 (`gate.md`): under the classic gate the peer's in-memory pessimistic-lock table holds
+    /// nothing, so a successful lookup finds no lock (the term / epoch check may still fail).
+    #[verifier::external_body]
+    fn load_in_memory_pessimistic_lock(&self, key: &Key) -> (r: Result<Option<Lock>>)
+        ensures r is Ok ==> r.unwrap() is None,
+    {
         if let Some(txn_ext) = self.snapshot.ext().get_txn_ext() {
             let locks = txn_ext.pessimistic_locks.read();
             self.check_term_version_status(&locks)?;
@@ -465,7 +588,9 @@ impl<S: EngineSnapshot> MvccReader<S> {
         }
     }
 
-    fn get_scan_mode(&self, allow_backward: bool) -> ScanMode {
+    fn get_scan_mode(&self, allow_backward: bool) -> (r: ScanMode)
+        ensures self.scan_mode is None ==> r == ScanMode::Mixed,
+    {
         match self.scan_mode {
             Some(ScanMode::Forward) => ScanMode::Forward,
             Some(ScanMode::Backward) if allow_backward => ScanMode::Backward,
@@ -478,12 +603,22 @@ impl<S: EngineSnapshot> MvccReader<S> {
     /// before or equal to`ts` Post Condition:
     ///   leave the write_cursor at the first record which key is less or equal
     /// to the `ts` encoded version of `key`
-    pub fn seek_write(&mut self, key: &Key, ts: TimeStamp) -> Result<Option<(TimeStamp, Write)>> {
+    pub fn seek_write(&mut self, key: &Key, ts: TimeStamp) -> (r: Result<Option<(TimeStamp, Write)>>)
+        requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(key.0@),
+        ensures
+            rwf(*self), self.snapshot == old(self).snapshot,
+            r is Ok ==> seek_write_result(self.snapshot.mvcc_view(), key.0@, ts.0 as int, r.unwrap()),
+    {
+        let ghost v = self.snapshot.mvcc_view();
+        let ghost k = key.0@;
+        let ghost target = with_ts(k, ts.0 as int);
         // Get the cursor for write record
         //
         // When it switches to another key in prefix seek mode, creates a new cursor for
         // it because the current position of the cursor is seldom around `key`.
-        if self.scan_mode.is_none() && self.current_key.as_ref().map_or(true, |k| k != key) {
+        // [port, T-slice, T3] `self.current_key.as_ref().map_or(true, |k| k != key)` as a match (no closure)
+        let switched = match self.current_key.as_ref() { None => true, Some(k) => k != key };
+        if self.scan_mode.is_none() && switched {
             self.current_key = Some(key.clone());
             self.write_cursor.take();
         }
@@ -492,7 +627,14 @@ impl<S: EngineSnapshot> MvccReader<S> {
         // find a `ts` encoded key which is less than the `ts` encoded version of the
         // `key`
         let found = cursor.near_seek(&key.clone().append_ts(ts), &mut self.statistics.write)?;
+        proof {
+            // every version of `k` at or below `ts` sits at or after `target` in the engine's order
+            assert forall|t: int| #[trigger] has_version(v, k, t) && t <= ts.0 implies !lex_lt(with_ts(k, t), target) by {
+                axiom_with_ts_order_same(k, t, ts.0 as int);
+            }
+        }
         if !found {
+            proof { lemma_seek_miss(v, k, ts.0 as int, cur_cf(*cursor), cur_prefix(*cursor)); }
             return Ok(None);
         }
         let write_key = cursor.key(&mut self.statistics.write);
@@ -500,7 +642,19 @@ impl<S: EngineSnapshot> MvccReader<S> {
         // check whether the found written_key's "real key" part equals the `key` we
         // want to find
         if !Key::is_user_key_eq(write_key, key.as_encoded()) {
+            proof { lemma_seek_other_key(v, k, ts.0 as int, cur_pos(*cursor).unwrap()); }
             return Ok(None);
+        }
+        proof {
+            let pos = cur_pos(*cursor).unwrap();
+            assert(v.write.dom().contains(pos));
+            assert(pos == with_ts(k, commit_ts.0 as int));
+            assert(!lex_lt(pos, target));
+            axiom_with_ts_order_same(k, commit_ts.0 as int, ts.0 as int);
+            assert forall|t: int| #[trigger] has_version(v, k, t) && t <= ts.0 implies t <= commit_ts.0 by {
+                assert(!lex_lt(with_ts(k, t), pos));
+                axiom_with_ts_order_same(k, t, commit_ts.0 as int);
+            }
         }
         // parse out the write record
         let write = WriteRef::parse(cursor.value(&mut self.statistics.write))?.to_owned();
@@ -522,6 +676,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     /// this function.
     ///
     /// Note that this function does not check for locks on `key`.
+    #[verifier::external_body] // [port, T-slice] not on the slice's paths (the point getter reads values)
     fn get(
         &mut self,
         key: &Key,
@@ -550,10 +705,20 @@ impl<S: EngineSnapshot> MvccReader<S> {
         key: &Key,
         ts: TimeStamp,
         gc_fence_limit: Option<TimeStamp>,
-    ) -> Result<Option<Write>> {
-        Ok(self
-            .get_write_with_commit_ts(key, ts, gc_fence_limit)?
-            .map(|(w, _)| w))
+    ) -> (r: Result<Option<Write>>)
+        requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(key.0@),
+        ensures
+            rwf(*self), self.snapshot == old(self).snapshot,
+            r is Ok ==> match r.unwrap() {
+                Some(w) => exists|cts: int| #[trigger] is_newest_data(self.snapshot.mvcc_view(), key.0@, ts.0 as int, cts)
+                    && w.write_type == WriteType::Put && write_matches(w, write_at(self.snapshot.mvcc_view(), key.0@, cts).unwrap()),
+                None => forall|t: int| #[trigger] is_newest_data(self.snapshot.mvcc_view(), key.0@, ts.0 as int, t) ==>
+                    write_at(self.snapshot.mvcc_view(), key.0@, t).unwrap().write_type == WriteType::Delete,
+            },
+    {
+        // [port, T-slice, T3] `.map(|(w, _)| w)` as a match (no closure)
+        let r = self.get_write_with_commit_ts(key, ts, gc_fence_limit)?;
+        Ok(match r { Some((w, _)) => Some(w), None => None })
     }
 
     /// Gets the write record of the specified key's latest version before
@@ -564,13 +729,40 @@ impl<S: EngineSnapshot> MvccReader<S> {
     pub fn get_write_with_commit_ts(
         &mut self,
         key: &Key,
-        mut ts: TimeStamp,
+        ts_arg: TimeStamp,
         gc_fence_limit: Option<TimeStamp>,
-    ) -> Result<Option<(Write, TimeStamp)>> {
+    ) -> (r: Result<Option<(Write, TimeStamp)>>)
+        requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(key.0@),
+        ensures
+            rwf(*self), self.snapshot == old(self).snapshot,
+            r is Ok ==> newest_put_result(self.snapshot.mvcc_view(), key.0@, ts_arg.0 as int, r.unwrap()),
+    {
+        let ghost v = self.snapshot.mvcc_view();
+        let ghost k = key.0@;
+        // [port, T-slice, T3] `mut ts: TimeStamp` as a parameter `ts_arg` copied into the mutable local `ts`: the
+        // postcondition names the argument, the loop steps the local (the verifier resolves a shadowed name to the
+        // local)
+        let ghost ts0 = ts_arg;
+        let mut ts = ts_arg;
         let mut seek_res = self.seek_write(key, ts)?;
-        loop {
+        loop
+            invariant
+                rwf(*self), self.snapshot == old(self).snapshot, view_ok(v), is_encoded(k), v == self.snapshot.mvcc_view(), k == key.0@,
+                ts0 == ts_arg, // (the loop body sees only its invariants)
+                // the versions between `ts` and the original `ts0` were lock or rollback records
+                newest_loop(v, k, ts0.0 as int, ts.0 as int),
+                seek_write_result(v, k, ts.0 as int, seek_res),
+            decreases ts.0,
+        {
             match seek_res {
                 Some((commit_ts, write)) => {
+                    proof {
+                        // the record is well formed (`view_ok`): no GC fence, no last-change hint
+                        assert(v.write.dom().contains(with_ts(k, commit_ts.0 as int)));
+                        assert(write.gc_fence is None);
+                        assert(write.last_change == LastChange::Unknown);
+                        assert(0 < commit_ts.0);
+                    }
                     if let Some(limit) = gc_fence_limit {
                         if !write.as_ref().check_gc_fence_as_latest_version(limit) {
                             return Ok(None);
@@ -578,9 +770,17 @@ impl<S: EngineSnapshot> MvccReader<S> {
                     }
                     match write.write_type {
                         WriteType::Put => {
+                            proof {
+                                lemma_newest_found(v, k, ts0.0 as int, ts.0 as int, commit_ts.0 as int);
+                                assert(is_newest_data(v, k, ts0.0 as int, commit_ts.0 as int));
+                                assert(write_matches(write, write_at(v, k, commit_ts.0 as int).unwrap()));
+                                assert(v == self.snapshot.mvcc_view());
+                                assert(newest_put_result(v, k, ts0.0 as int, Some((write, commit_ts))));
+                            }
                             return Ok(Some((write, commit_ts)));
                         }
                         WriteType::Delete => {
+                            proof { lemma_newest_found(v, k, ts0.0 as int, ts.0 as int, commit_ts.0 as int); }
                             return Ok(None);
                         }
                         WriteType::Lock | WriteType::Rollback => match write.last_change {
@@ -592,9 +792,10 @@ impl<S: EngineSnapshot> MvccReader<S> {
                                 estimated_versions_to_last_change,
                             } if estimated_versions_to_last_change >= SEEK_BOUND => {
                                 let key_with_ts = key.clone().append_ts(commit_ts);
-                                let Some(value) = self.snapshot.get_cf(CF_WRITE, &key_with_ts)?
-                                else {
-                                    return Ok(None);
+                                // [port, T-slice, T3] `let Some(value) = ..? else { return Ok(None) };` as a match
+                                let value = match self.snapshot.get_cf(CF_WRITE, &key_with_ts)? {
+                                    Some(value) => value,
+                                    None => return Ok(None),
                                 };
                                 self.statistics.write.get += 1;
                                 let write = WriteRef::parse(&value)?.to_owned();
@@ -611,20 +812,32 @@ impl<S: EngineSnapshot> MvccReader<S> {
                             _ => {
                                 if ts.is_zero() {
                                     // this should only happen in tests
+                                    proof { assert(commit_ts.0 <= ts.0); assert(false); }
                                     return Ok(None);
                                 }
+                                proof { lemma_skip_version(v, k, ts0.0 as int, ts.0 as int, commit_ts.0 as int); }
                                 ts = commit_ts.prev();
                             }
                         },
                     }
                 }
-                None => return Ok(None),
+                None => {
+                    proof { lemma_newest_none(v, k, ts0.0 as int, ts.0 as int); }
+                    return Ok(None);
+                }
             }
             seek_res = self.seek_write(key, ts)?;
         }
     }
 
-    fn get_txn_commit_record(&mut self, key: &Key, start_ts: TimeStamp) -> Result<TxnCommitRecord> {
+    fn get_txn_commit_record(&mut self, key: &Key, start_ts: TimeStamp) -> (r: Result<TxnCommitRecord>)
+        requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(key.0@),
+        ensures
+            rwf(*self), self.snapshot == old(self).snapshot,
+            r is Ok ==> commit_record_result(self.snapshot.mvcc_view(), key.0@, start_ts, r.unwrap()),
+    {
+        let ghost v = self.snapshot.mvcc_view();
+        let ghost k = key.0@;
         // It's possible a txn with a small `start_ts` has a greater `commit_ts` than a
         // txn with a greater `start_ts` in pessimistic transaction.
         // I.e., txn_1.commit_ts > txn_2.commit_ts > txn_2.start_ts > txn_1.start_ts.
@@ -632,31 +845,54 @@ impl<S: EngineSnapshot> MvccReader<S> {
         // Scan all the versions from `TimeStamp::max()` to `start_ts`.
         let mut seek_ts = TimeStamp::max();
         let mut gc_fence = TimeStamp::from(0);
-        while let Some((commit_ts, write)) = self.seek_write(key, seek_ts)? {
-            if write.start_ts == start_ts {
-                return Ok(TxnCommitRecord::SingleRecord { commit_ts, write });
-            }
-            if commit_ts == start_ts {
-                if write.has_overlapped_rollback {
-                    return Ok(TxnCommitRecord::OverlappedRollback { commit_ts });
+        // [port, T-slice, T3] `while let Some((commit_ts, write)) = self.seek_write(key, seek_ts)? { .. }` as a loop
+        // with a match (the verifier's loops carry invariants)
+        loop
+            invariant
+                rwf(*self), self.snapshot == old(self).snapshot, view_ok(v), is_encoded(k), v == self.snapshot.mvcc_view(), k == key.0@,
+                // every version above `seek_ts` is neither `start_ts`'s commit record nor at `start_ts`
+                forall|t: int| #[trigger] has_version(v, k, t) && t > seek_ts.0 ==>
+                    write_at(v, k, t).unwrap().start_ts != start_ts && t != start_ts.0,
+            ensures
+                // (at a `break`) no version of `k` is `start_ts`'s commit record
+                forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+            decreases seek_ts.0,
+        {
+            match self.seek_write(key, seek_ts)? {
+                Some((commit_ts, write)) => {
+                    if write.start_ts == start_ts {
+                        return Ok(TxnCommitRecord::SingleRecord { commit_ts, write });
+                    }
+                    if commit_ts == start_ts {
+                        if write.has_overlapped_rollback {
+                            return Ok(TxnCommitRecord::OverlappedRollback { commit_ts });
+                        }
+                        return Ok(TxnCommitRecord::None {
+                            overlapped_write: Some(OverlappedWrite { write, gc_fence }),
+                        });
+                    }
+                    if write.write_type == WriteType::Put || write.write_type == WriteType::Delete {
+                        gc_fence = commit_ts;
+                    }
+                    if commit_ts < start_ts {
+                        proof { lemma_commit_record_none(v, k, start_ts, commit_ts.0 as int); }
+                        break;
+                    }
+                    proof { lemma_commit_record_step(v, k, start_ts, seek_ts.0 as int, commit_ts.0 as int); }
+                    seek_ts = commit_ts.prev();
                 }
-                return Ok(TxnCommitRecord::None {
-                    overlapped_write: Some(OverlappedWrite { write, gc_fence }),
-                });
+                None => {
+                    proof { lemma_commit_record_none_below(v, k, start_ts, seek_ts.0 as int); }
+                    break;
+                }
             }
-            if write.write_type == WriteType::Put || write.write_type == WriteType::Delete {
-                gc_fence = commit_ts;
-            }
-            if commit_ts < start_ts {
-                break;
-            }
-            seek_ts = commit_ts.prev();
         }
         Ok(TxnCommitRecord::None {
             overlapped_write: None,
         })
     }
 
+    #[verifier::external_body] // [port, T-slice] the data cursor is not built by a point reader (`scan_mode` None)
     fn create_data_cursor(&mut self) -> Result<()> {
         if self.data_cursor.is_none() {
             let cursor = CursorBuilder::new(&self.snapshot, CF_DEFAULT)
@@ -669,7 +905,13 @@ impl<S: EngineSnapshot> MvccReader<S> {
         Ok(())
     }
 
-    fn create_write_cursor(&mut self) -> Result<()> {
+    fn create_write_cursor(&mut self) -> (r: Result<()>)
+        requires rwf(*old(self)),
+        ensures
+            rwf(*self), self.snapshot == old(self).snapshot, self.current_key == old(self).current_key,
+            r is Ok ==> self.write_cursor is Some,
+            old(self).write_cursor is Some ==> self.write_cursor == old(self).write_cursor,
+    {
         if self.write_cursor.is_none() {
             let cursor = CursorBuilder::new(&self.snapshot, CF_WRITE)
                 .fill_cache(self.fill_cache)
@@ -680,11 +922,13 @@ impl<S: EngineSnapshot> MvccReader<S> {
                 // `hint_min_ts` filters data by the `commit_ts`.
                 .hint_min_ts(self.hint_min_ts)
                 .build()?;
+            proof { lemma_restrict_none(self.snapshot.mvcc_view().write); }
             self.write_cursor = Some(cursor);
         }
         Ok(())
     }
 
+    #[verifier::external_body] // [port, T-slice] the lock cursor is not built by a point reader (`scan_mode` None)
     fn create_lock_cursor_if_not_exist(&mut self) -> Result<()> {
         if self.lock_cursor.is_none() {
             let cursor = CursorBuilder::new(&self.snapshot, CF_LOCK)
@@ -698,6 +942,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     }
 
     /// Return the first committed key for which `start_ts` equals to `ts`
+    #[verifier::external] // [port, T-slice] range scans: outside the slice
     pub fn seek_ts(&mut self, ts: TimeStamp) -> Result<Option<Key>> {
         assert!(self.scan_mode.is_some());
         self.create_write_cursor()?;
@@ -723,6 +968,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     ///
     /// The return type is `(locks, has_remain)`. `has_remain` indicates whether
     /// there MAY be remaining locks that can be scanned.
+    #[verifier::external] // [port, T-slice] range scans: outside the slice
     pub fn scan_locks_from_storage<F>(
         &mut self,
         start: Option<&Key>,
@@ -801,6 +1047,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     /// `txn::commands::FlashbackToVersionReadPhase`
     /// and `txn::commands::FlashbackToVersion` to achieve the MVCC
     /// overwriting.
+    #[verifier::external] // [port, T-slice] range scans: outside the slice
     pub fn scan_latest_user_keys<F>(
         &mut self,
         start: Option<&Key>,
@@ -868,6 +1115,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
         Ok((keys, has_remain))
     }
 
+    #[verifier::external] // [port, T-slice] range scans: outside the slice
     pub fn scan_keys(
         &mut self,
         mut start: Option<Key>,
@@ -899,6 +1147,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     }
 
     // Get all Value of the given key in CF_DEFAULT
+    #[verifier::external] // [port, T-slice] debugging reads: outside the slice
     pub fn scan_values_in_default(&mut self, key: &Key) -> Result<Vec<(TimeStamp, Value)>> {
         self.create_data_cursor()?;
         let cursor = self.data_cursor.as_mut().unwrap();
@@ -923,6 +1172,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     /// Read the old value for key for CDC.
     /// `prev_write` stands for the previous write record of the key
     /// it must be read in the caller and be passed in for optimization
+    #[verifier::external] // [port, T-slice] old values are not requested under the gate
     fn get_old_value(
         &mut self,
         key: &Key,
@@ -982,11 +1232,14 @@ impl<S: EngineSnapshot> MvccReader<S> {
         self.hint_min_ts = ts_bound;
     }
 
+    #[verifier::external] // [port, T-slice] the snapshot extension (host facts)
     pub fn snapshot_ext(&self) -> S::Ext<'_> {
         self.snapshot.ext()
     }
 
-    pub fn snapshot(&self) -> &S {
+    pub fn snapshot(&self) -> (r: &S)
+        ensures r == &self.snapshot
+    {
         &self.snapshot
     }
 
@@ -994,6 +1247,201 @@ impl<S: EngineSnapshot> MvccReader<S> {
         self.allow_in_flashback = set_allow_in_flashback;
     }
 }
+
+
+/// What `load_lock` reports: the lock on `k`, or that there is none (never a shared-locks record under the gate).
+pub open spec fn load_lock_result(v: MvccView, k: Seq<u8>, r: Option<LockOrSharedLocks>) -> bool {
+    match r {
+        None => !v.lock.dom().contains(k),
+        Some(Either::Left(lock)) => lock_at(v, k) == Some(lock),
+        Some(Either::Right(_)) => false,
+    }
+}
+
+/// What `get_write_with_commit_ts` reports: the newest data version at or below `ts` when it is a `Put` (with
+/// its record), else nothing.
+pub open spec fn newest_put_result(v: MvccView, k: Seq<u8>, ts: int, r: Option<(Write, TimeStamp)>) -> bool {
+    match r {
+        Some((w, cts)) => is_newest_data(v, k, ts, cts.0 as int) && w.write_type == WriteType::Put
+            && write_matches(w, write_at(v, k, cts.0 as int).unwrap()),
+        None => forall|t: int| #[trigger] is_newest_data(v, k, ts, t) ==> write_at(v, k, t).unwrap().write_type == WriteType::Delete,
+    }
+}
+
+/// What `get_txn_commit_record` reports about transaction `start_ts` on `k`: its record, or that `k` has none.
+pub open spec fn commit_record_result(v: MvccView, k: Seq<u8>, start_ts: TimeStamp, r: TxnCommitRecord) -> bool {
+    match r {
+        TxnCommitRecord::SingleRecord { commit_ts, write } =>
+            has_version(v, k, commit_ts.0 as int) && write_matches(write, write_at(v, k, commit_ts.0 as int).unwrap())
+            && write.start_ts == start_ts,
+        TxnCommitRecord::OverlappedRollback { .. } => false,
+        TxnCommitRecord::None { .. } => forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+    }
+}
+
+/// A seek to `with_ts(k, ts)` that found nothing (or another key's entry, under prefix seek): no version of
+/// `k` at or below `ts`.
+proof fn lemma_seek_miss(v: MvccView, k: Seq<u8>, ts: int, cf: Map<Seq<u8>, Seq<u8>>, prefix: bool)
+    requires
+        view_ok(v), is_encoded(k), cf == v.write,
+        least_ge(cf, with_ts(k, ts)) is None
+            || (prefix && user_of(least_ge(cf, with_ts(k, ts)).unwrap()) != user_of(with_ts(k, ts))),
+    ensures forall|t: int| #[trigger] has_version(v, k, t) ==> t > ts,
+{
+    let target = with_ts(k, ts);
+    axiom_with_ts(k, ts);
+    assert forall|t: int| #[trigger] has_version(v, k, t) implies t > ts by {
+        if t <= ts {
+            let p = with_ts(k, t);
+            axiom_with_ts_order_same(k, t, ts);
+            assert(!lex_lt(p, target));
+            assert(cf.dom().contains(p));
+            if least_ge(cf, target) is None {
+                assert(lex_lt(p, target));
+            } else {
+                lemma_seek_other_key_core(v, k, ts, least_ge(cf, target).unwrap(), t);
+            }
+        }
+    }
+}
+
+/// The least entry at or after `with_ts(k, ts)` belongs to another user key: no version of `k` at or below `ts`.
+proof fn lemma_seek_other_key(v: MvccView, k: Seq<u8>, ts: int, pos: Seq<u8>)
+    requires
+        view_ok(v), is_encoded(k),
+        least_ge(v.write, with_ts(k, ts)) == Some(pos), user_of(pos) != k,
+    ensures forall|t: int| #[trigger] has_version(v, k, t) ==> t > ts,
+{
+    assert forall|t: int| #[trigger] has_version(v, k, t) implies t > ts by {
+        if t <= ts { lemma_seek_other_key_core(v, k, ts, pos, t); }
+    }
+}
+
+proof fn lemma_seek_other_key_core(v: MvccView, k: Seq<u8>, ts: int, pos: Seq<u8>, t: int)
+    requires
+        view_ok(v), is_encoded(k),
+        least_ge(v.write, with_ts(k, ts)) == Some(pos), user_of(pos) != k,
+        has_version(v, k, t), t <= ts,
+    ensures false,
+{
+    let target = with_ts(k, ts);
+    let p = with_ts(k, t);
+    axiom_with_ts_order_same(k, t, ts);
+    assert(!lex_lt(p, target));
+    assert(v.write.dom().contains(p));
+    assert(!lex_lt(p, pos));          // minimality of `pos`
+    assert(v.write.dom().contains(pos));
+    let k2 = user_of(pos);
+    let c2 = ts_of(pos).unwrap();
+    assert(pos == with_ts(k2, c2));
+    assert(is_encoded(k2));
+    // `pos` is at or after `target`, so `k2` is not below `k`; `p` is at or after `pos`, so `k` is not below `k2`
+    axiom_with_ts_order_diff(k2, c2, k, ts);
+    axiom_with_ts_order_diff(k, t, k2, c2);
+    axiom_lex_lt_order(k, k2);
+    assert(!lex_lt(pos, target));
+    assert(!lex_lt(k2, k));
+    assert(!lex_lt(k, k2));
+    assert(k == k2);
+}
+
+/// Skipping a lock / rollback version at `commit_ts` keeps the loop's invariant of `get_write_with_commit_ts`:
+/// the versions in `(commit_ts - 1, ts0]` are lock or rollback records.
+proof fn lemma_skip_version(v: MvccView, k: Seq<u8>, ts0: int, ts: int, commit_ts: int)
+    requires
+        view_ok(v), newest_loop(v, k, ts0, ts), 0 < commit_ts <= ts,
+        has_version(v, k, commit_ts), !is_data(write_at(v, k, commit_ts).unwrap()),
+        forall|t: int| #[trigger] has_version(v, k, t) && t <= ts ==> t <= commit_ts,
+    ensures newest_loop(v, k, ts0, commit_ts - 1),
+{
+    assert forall|t2: int| #[trigger] has_version(v, k, t2) && commit_ts - 1 < t2 <= ts0 implies !is_data(write_at(v, k, t2).unwrap()) by {
+        if t2 <= ts { assert(t2 <= commit_ts); assert(t2 == commit_ts); }
+    }
+}
+
+/// `get_write_with_commit_ts` found a data record at `cts`: it is the newest data version at or below `ts0`,
+/// and the only one.
+proof fn lemma_newest_found(v: MvccView, k: Seq<u8>, ts0: int, ts: int, cts: int)
+    requires
+        view_ok(v), newest_loop(v, k, ts0, ts),
+        has_version(v, k, cts), cts <= ts, is_data(write_at(v, k, cts).unwrap()),
+        forall|t: int| #[trigger] has_version(v, k, t) && t <= ts ==> t <= cts,
+    ensures
+        is_newest_data(v, k, ts0, cts),
+        forall|t: int| #[trigger] is_newest_data(v, k, ts0, t) ==> t == cts,
+{
+    assert forall|t2: int| #[trigger] has_version(v, k, t2) && cts < t2 <= ts0 implies !is_data(write_at(v, k, t2).unwrap()) by {
+        if t2 <= ts { assert(t2 <= cts); }
+    }
+    assert forall|t: int| #[trigger] is_newest_data(v, k, ts0, t) implies t == cts by {
+        if t > ts {
+            assert(!is_data(write_at(v, k, t).unwrap()));
+        } else {
+            assert(t <= cts);
+            if t < cts { assert(!is_data(write_at(v, k, cts).unwrap())); }
+        }
+    }
+}
+
+/// `get_write_with_commit_ts` found no version at or below `ts`: there is no data version at or below `ts0`.
+proof fn lemma_newest_none(v: MvccView, k: Seq<u8>, ts0: int, ts: int)
+    requires
+        view_ok(v), newest_loop(v, k, ts0, ts),
+        forall|t: int| #[trigger] has_version(v, k, t) ==> t > ts,
+    ensures forall|t: int| #[trigger] is_newest_data(v, k, ts0, t) ==> is_data(write_at(v, k, t).unwrap()) && false,
+{
+    assert forall|t: int| #[trigger] is_newest_data(v, k, ts0, t) implies false by {
+        assert(t > ts);
+        assert(!is_data(write_at(v, k, t).unwrap()));
+    }
+}
+
+/// `get_txn_commit_record`: below `start_ts` no version can be `start_ts`'s record (a record's start timestamp is
+/// at most its position), so once the scan passes `start_ts` the answer is `None`.
+proof fn lemma_commit_record_none(v: MvccView, k: Seq<u8>, start_ts: TimeStamp, commit_ts: int)
+    requires
+        view_ok(v), commit_ts < start_ts.0,
+        forall|t: int| #[trigger] has_version(v, k, t) && t > commit_ts ==> write_at(v, k, t).unwrap().start_ts != start_ts && t != start_ts.0,
+    ensures forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+{
+    assert forall|t: int| #[trigger] has_version(v, k, t) implies write_at(v, k, t).unwrap().start_ts != start_ts by {
+        if t <= commit_ts {
+            let p = with_ts(k, t);
+            assert(v.write.dom().contains(p));
+            assert(ts_of(p) == Some(t));
+            assert(write_of(v.write[p]).unwrap().start_ts.0 <= t);
+        }
+    }
+}
+
+/// `get_txn_commit_record`: the version found at `commit_ts` is not `start_ts`'s (checked), so the invariant
+/// extends down to `commit_ts - 1`.
+proof fn lemma_commit_record_step(v: MvccView, k: Seq<u8>, start_ts: TimeStamp, seek_ts: int, commit_ts: int)
+    requires
+        view_ok(v), 0 < commit_ts <= seek_ts, has_version(v, k, commit_ts),
+        write_at(v, k, commit_ts).unwrap().start_ts != start_ts, commit_ts != start_ts.0,
+        forall|t: int| #[trigger] has_version(v, k, t) && t <= seek_ts ==> t <= commit_ts,
+        forall|t: int| #[trigger] has_version(v, k, t) && t > seek_ts ==> write_at(v, k, t).unwrap().start_ts != start_ts && t != start_ts.0,
+    ensures
+        forall|t: int| #[trigger] has_version(v, k, t) && t > commit_ts - 1 ==> write_at(v, k, t).unwrap().start_ts != start_ts && t != start_ts.0,
+{
+    assert forall|t: int| #[trigger] has_version(v, k, t) && t > commit_ts - 1 implies
+        write_at(v, k, t).unwrap().start_ts != start_ts && t != start_ts.0 by {
+        if t <= seek_ts { assert(t <= commit_ts); assert(t == commit_ts); }
+    }
+}
+
+/// `get_txn_commit_record`: no version at or below `seek_ts` and none above matches: `None`.
+proof fn lemma_commit_record_none_below(v: MvccView, k: Seq<u8>, start_ts: TimeStamp, seek_ts: int)
+    requires
+        view_ok(v),
+        forall|t: int| #[trigger] has_version(v, k, t) ==> t > seek_ts,
+        forall|t: int| #[trigger] has_version(v, k, t) && t > seek_ts ==> write_at(v, k, t).unwrap().start_ts != start_ts && t != start_ts.0,
+    ensures forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+{
+}
+
+} // verus!
 
 #[cfg(test)]
 #[cfg(test)] // [port, T9-cfg] TiKV exposes its mvcc test helpers to other crates; here they compile only as tests

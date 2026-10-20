@@ -230,6 +230,34 @@ of excluded declarations), `txn/mod.rs` 79.1 % and `storage/errors.rs` 91.6 % (t
 other file of the slice is at 93.4 %–99.6 %, the decision-core bodies (`actions/prewrite.rs` 98.5 %,
 `actions/commit.rs` 96.9 %, `commands/prewrite.rs` 98.9 %, `latch.rs` 99.6 %) untouched but for paths.
 
+### 4.7 The slice's exec side enters `verus!` (2026-10-20)
+
+The files the first certificate reads are in `verus!` with contracts: `txn_types/{mod,timestamp,types,write,
+lock}.rs`, `storage/kv/{mod,stats,cursor}.rs`, `storage/mvcc/{mod,txn,metrics}.rs`, `storage/mvcc/reader/
+{mod,reader}.rs`, `storage/txn/{mod,errors}.rs`, `storage/{types,metrics}.rs`, `storage/txn/actions/commit.rs`,
+`storage/txn/commands/{mod,macros,commit}.rs`, and the shims they name (`shims/{tikv_util,engine_traits,
+raftstore,kvproto}.rs`). The new port-side files are `surface/{codec,views,host_types,couple}.rs` (§4.4 of the
+raft-rs audit: the trusted contracts and the Couple are the port's own, outside the verbatim count). The edits,
+by category (every site carries a `[port, T-slice, …]` comment):
+
+| Category | Sites | What |
+|---|---|---|
+| T9-vis | fields of `MvccTxn`, `MvccReader`, `Key`, `TimeStamp`, `ReleasedLocks`, `ReaderWithStats` made `pub` (upstream private / `pub(crate)`); `storage::types` made `pub mod`; `mvcc::reader` and `mvcc::txn` re-export their spec functions | the specifications read the fields; the verifier has no `pub(crate)` for specs |
+| T9-derive | `Structural` on the enums compared with `==` (`WriteType`, `LockType`, `LastChange`, `ScanMode`, `NewerTsCheckState`, `CommandKind`, `ResponsePolicy`, the kvproto request enums); hand-written `Ord`/`PartialOrd` for `TimeStamp` (with `OrdSpecImpl`), `Default` for `LastChange` and `ReleasedLocks`, `Clone` for `Mutation` and `TxnExtra` (outside `verus!`), the `Counter` newtype's `Add`/`AddAssign` through vstd's operator specs | the derives have no specification the verifier can use |
+| T9-syntax | `Box<dyn Error + Send + Sync>` behind the `DynError` newtype (four error types); the specialized `impl From<ErrorInner> for Error { default fn }` dropped, the blanket `impl<T: Into<ErrorInner>> From<T>` alone covers it (vstd's reflexive `Into`); byte-string constants (`PROTECTED`) and `&'static` lifetimes on constants; `pub static` → `pub exec static` in the metrics shim | the verifier rejects `dyn`, the specialization pair and the constant forms |
+| T9-call | `Cow::as_ref` / `Cow::into_owned` on `Cow<LockOrSharedLocks>` through two forwards (`cow_lock_ref`, `cow_lock_owned`; kad's precedent); `&mut reader` → `&mut reader.reader` where `ReaderWithStats` derefs to the reader | `assume_specification` must match the generic signature exactly; no `DerefMut` coercion |
+| T3 | `.map(\|(w, _)\| w)` → a `match`; `while let Some(..) = self.seek_write(..)?` → `loop` + `match`; `let Some(v) = .. else { return }` → a `match`; `for modify in self.modifies.iter().rev()` → an index loop from the end; `for ts in &lock.rollback_ts` → an index loop; `for k in self.keys { push(commit(..)?) }` → an index loop with the key cloned out and the call hoisted into a `let`; `mut ts: TimeStamp` → a parameter copied into a mutable local; a `_` in a pattern bound (`c`) | the verifier's loops carry invariants, closures and `let-else` are unsupported, a shadowed name in a postcondition resolves to the local |
+| T9-subset | `SnapshotExt::get_term` returns `Option<u64>` (upstream `Option<NonZeroU64>`: the type alias has no specification) | the host trait, read once |
+| ghost | `let ghost` bindings, `proof { .. }` blocks, loop `invariant`/`decreases`, `requires`/`ensures` on the functions | no executable change |
+
+`scripts/port_diff_tikv.sh` after these edits: 32,466 upstream lines, **96.0 % verbatim** (from 96.8 %); the
+decision-core files: `actions/commit.rs` 96.2 %, `commands/commit.rs` 92.2 % (90 lines: the certificate's
+`gate`/`cert` and the loop's invariants), `reader.rs` 97.1 %, `txn.rs` 97.9 %, `lock.rs` 97.8 %, `types.rs` 94.2 %,
+`cursor.rs` 97.4 %; the hub `commands/mod.rs` 69.2 % (the excluded commands, §4.5). What the verifier takes on
+faith is `surface/trusted.txt`: 154 items (the codec and cursor contracts as `uninterp` + `admit`; the host
+types as `external_type`; the excluded features at the signature level as `external_body`), checked by the
+lint.
+
 ## 5. Compile status (T1a acceptance)
 
 2026-10-20: the whole crate builds with the port (`verus --crate-type=dylib src/lib.rs --no-verify`), 0 errors;

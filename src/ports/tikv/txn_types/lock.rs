@@ -20,13 +20,18 @@ use crate::ports::tikv::shims::tikv_util::{
     memory::HeapSize,
 };
 
+use vstd::prelude::*;
+use crate::ports::tikv::surface::codec::{lock_of, dec_key, lock_bytes_len};
+use crate::ports::tikv::txn_types::timestamp::ts_set_has;
 use crate::ports::tikv::txn_types::{
     Error, ErrorInner, LastChange, Result,
     timestamp::{TimeStamp, TsSet},
     types::{Key, Mutation, SHORT_VALUE_PREFIX, Value},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+verus! { // [port, T-slice]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Structural)] // [port, T-slice] `Structural`: `==` is the specification's
 pub enum LockType {
     Put,
     Delete,
@@ -35,11 +40,12 @@ pub enum LockType {
     Shared,
 }
 
-const FLAG_PUT: u8 = b'P';
-const FLAG_DELETE: u8 = b'D';
-const FLAG_LOCK: u8 = b'L';
-const FLAG_PESSIMISTIC: u8 = b'S';
-const FLAG_SHARED: u8 = b'H';
+// [port, T-slice, T9-vis] the flag constants are `pub`: the public specifications of `from_u8` / `to_u8` name them
+pub const FLAG_PUT: u8 = b'P';
+pub const FLAG_DELETE: u8 = b'D';
+pub const FLAG_LOCK: u8 = b'L';
+pub const FLAG_PESSIMISTIC: u8 = b'S';
+pub const FLAG_SHARED: u8 = b'H';
 
 const FOR_UPDATE_TS_PREFIX: u8 = b'f';
 const TXN_SIZE_PREFIX: u8 = b't';
@@ -55,7 +61,14 @@ const SHARED_LOCK_TXNS_INFO_PREFIX: u8 = b'h';
 const SHARED_LOCK_FLAGS_PREFIX: u8 = b'i';
 
 impl LockType {
-    pub fn from_mutation(mutation: &Mutation) -> Option<LockType> {
+    pub fn from_mutation(mutation: &Mutation) -> (r: Option<LockType>)
+        ensures r == match mutation {
+            Mutation::Put(..) | Mutation::Insert(..) => Some(LockType::Put),
+            Mutation::Delete(..) => Some(LockType::Delete),
+            Mutation::Lock(..) | Mutation::SharedLock(..) => Some(LockType::Lock),
+            Mutation::CheckNotExists(..) => None::<LockType>,
+        }
+    {
         match *mutation {
             Mutation::Put(..) | Mutation::Insert(..) => Some(LockType::Put),
             Mutation::Delete(..) => Some(LockType::Delete),
@@ -64,7 +77,11 @@ impl LockType {
         }
     }
 
-    fn from_u8(b: u8) -> Option<LockType> {
+    fn from_u8(b: u8) -> (r: Option<LockType>)
+        ensures r == if b == FLAG_PUT { Some(LockType::Put) } else if b == FLAG_DELETE { Some(LockType::Delete) }
+            else if b == FLAG_LOCK { Some(LockType::Lock) } else if b == FLAG_PESSIMISTIC { Some(LockType::Pessimistic) }
+            else if b == FLAG_SHARED { Some(LockType::Shared) } else { None::<LockType> }
+    {
         match b {
             FLAG_PUT => Some(LockType::Put),
             FLAG_DELETE => Some(LockType::Delete),
@@ -75,7 +92,9 @@ impl LockType {
         }
     }
 
-    fn to_u8(self) -> u8 {
+    fn to_u8(self) -> (r: u8)
+        ensures r == match self { LockType::Put => FLAG_PUT, LockType::Delete => FLAG_DELETE, LockType::Lock => FLAG_LOCK, LockType::Pessimistic => FLAG_PESSIMISTIC, LockType::Shared => FLAG_SHARED }
+    {
         match self {
             LockType::Put => FLAG_PUT,
             LockType::Delete => FLAG_DELETE,
@@ -89,6 +108,7 @@ impl LockType {
 pub type LockOrSharedLocks = Either<Lock, SharedLocks>;
 
 #[derive(PartialEq, Clone)]
+#[verifier::allow(autoderive_clone_without_spec)] // [port, T-slice] the clone is not on the slice's paths
 pub struct Lock {
     pub lock_type: LockType,
     pub primary: Vec<u8>,
@@ -131,6 +151,9 @@ pub struct Lock {
     pub generation: u64,
 }
 
+
+} // verus!
+
 impl std::fmt::Debug for Lock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut secondary_keys = std::vec::Vec::with_capacity(self.secondaries.len());
@@ -169,6 +192,8 @@ impl HeapSize for Lock {
     }
 }
 
+verus! { // [port, T-slice]
+
 impl Lock {
     pub fn new(
         lock_type: LockType,
@@ -180,7 +205,14 @@ impl Lock {
         txn_size: u64,
         min_commit_ts: TimeStamp,
         is_locked_with_conflict: bool,
-    ) -> Self {
+    ) -> (r: Self)
+        ensures
+            r.lock_type == lock_type, r.primary == primary, r.ts == ts, r.ttl == ttl, r.short_value == short_value,
+            r.for_update_ts == for_update_ts, r.txn_size == txn_size, r.min_commit_ts == min_commit_ts,
+            !r.use_async_commit, !r.use_one_pc, r.secondaries@.len() == 0, r.rollback_ts@.len() == 0,
+            r.last_change == LastChange::Unknown, r.txn_source == 0, r.is_locked_with_conflict == is_locked_with_conflict,
+            r.generation == 0,
+    {
         Self {
             lock_type,
             primary,
@@ -202,39 +234,53 @@ impl Lock {
     }
 
     #[must_use]
-    pub fn use_async_commit(mut self, secondaries: Vec<Vec<u8>>) -> Self {
+    pub fn use_async_commit(mut self, secondaries: Vec<Vec<u8>>) -> (r: Self)
+        ensures r == (Lock { use_async_commit: true, secondaries, ..self })
+    {
         self.use_async_commit = true;
         self.secondaries = secondaries;
         self
     }
 
     #[must_use]
-    pub fn with_rollback_ts(mut self, rollback_ts: Vec<TimeStamp>) -> Self {
+    pub fn with_rollback_ts(mut self, rollback_ts: Vec<TimeStamp>) -> (r: Self)
+        ensures r == (Lock { rollback_ts, ..self })
+    {
         self.rollback_ts = rollback_ts;
         self
     }
 
     #[must_use]
-    pub fn set_last_change(mut self, last_change: LastChange) -> Self {
+    pub fn set_last_change(mut self, last_change: LastChange) -> (r: Self)
+        ensures r == (Lock { last_change, ..self })
+    {
         self.last_change = last_change;
         self
     }
 
     #[inline]
     #[must_use]
-    pub fn set_txn_source(mut self, source: u64) -> Self {
+    pub fn set_txn_source(mut self, source: u64) -> (r: Self)
+        ensures r == (Lock { txn_source: source, ..self })
+    {
         self.txn_source = source;
         self
     }
 
     #[inline]
     #[must_use]
-    pub fn with_generation(mut self, generation: u64) -> Self {
+    pub fn with_generation(mut self, generation: u64) -> (r: Self)
+        ensures r == (Lock { generation, ..self })
+    {
         self.generation = generation;
         self
     }
 
-    pub fn to_bytes(&self) -> Vec<u8> {
+    #[verifier::external_body] // [port, T-slice] codec (trusted): the encoding reads back as this record, `surface/codec.rs`
+    pub fn to_bytes(&self) -> (r: Vec<u8>)
+        requires self.lock_type != LockType::Shared, // [port, T-slice] the original's `assert!`
+        ensures lock_of(r@) == Some(*self), r@.len() == lock_bytes_len(*self)
+    {
         assert!(
             self.lock_type != LockType::Shared,
             "use SharedLocks to encode shared locks"
@@ -298,6 +344,7 @@ impl Lock {
         b
     }
 
+    #[verifier::external] // [port, T-slice] an allocation hint
     fn pre_allocate_size(&self) -> usize {
         let mut size = 1 + MAX_VAR_I64_LEN + self.primary.len() + MAX_VAR_U64_LEN * 2;
         if let Some(v) = &self.short_value {
@@ -343,6 +390,7 @@ impl Lock {
     }
 }
 
+#[verifier::external] // [port, T-slice] codec, not on the slice's paths (`parse_lock` is specified as a whole)
 pub fn decode_lock_type(b: &[u8]) -> Result<LockType> {
     if b.is_empty() {
         return Err(Error::from(ErrorInner::BadFormatLock));
@@ -351,6 +399,7 @@ pub fn decode_lock_type(b: &[u8]) -> Result<LockType> {
     Ok(lock_type)
 }
 
+#[verifier::external] // [port, T-slice] codec, not on the slice's paths
 pub fn decode_lock_start_ts(b: &[u8]) -> Result<TimeStamp> {
     match decode_lock_type(b)? {
         LockType::Shared => Err(Error::from(ErrorInner::BadFormatLock)),
@@ -365,14 +414,60 @@ pub fn decode_lock_start_ts(b: &[u8]) -> Result<TimeStamp> {
 
 /// Checks whether the lock conflicts with the given `ts`. If `ts ==
 /// TimeStamp::max()`, the primary lock will be ignored.
+/// [port, T-slice] What lets a read at `ts` through a lock (`check_ts_conflict_si`'s disjunction): a later
+/// transaction's lock, a lock carrying no data (`Lock`, pessimistic), a minimum commit timestamp above the read,
+/// a bypassed transaction, or the primary's own latest read. The spec's `readable` is the first four
+/// (`protocol::TiKV::ghost_log::readable_local`).
+pub open spec fn lock_lets_through(lock: Lock, key: Key, ts: TimeStamp, bypass_locks: TsSet, is_replica_read: bool) -> bool {
+    ||| lock.ts.0 > ts.0
+    ||| lock.lock_type == LockType::Lock
+    ||| lock.lock_type == LockType::Pessimistic
+    ||| lock.min_commit_ts.0 > ts.0
+    ||| ts_set_has(bypass_locks, lock.ts)
+    ||| (ts.0 == u64::MAX && dec_key(key.0@) == Some(lock.primary@) && !lock.use_async_commit && !lock.use_one_pc && !is_replica_read)
+}
+
+/// [port, T-slice] The value a `Cow<LockOrSharedLocks>` stands for.
+pub open spec fn cow_lock(c: Cow<'_, LockOrSharedLocks>) -> LockOrSharedLocks {
+    match c { Cow::Borrowed(x) => *x, Cow::Owned(x) => x }
+}
+
+/// [port, T-slice, T9-call] `c.as_ref()` on a `Cow<LockOrSharedLocks>`: the value it stands for. An
+/// `assume_specification` of `Cow::as_ref` would have to be generic in the borrowed type, where the owned
+/// value's `Borrow` is not expressible, so the two call sites use this forward (kad's `cow_record_ref`).
+#[verifier::external_body]
+pub fn cow_lock_ref<'a, 'b>(c: &'b Cow<'a, LockOrSharedLocks>) -> (r: &'b LockOrSharedLocks)
+    ensures *r == cow_lock(*c),
+{
+    c.as_ref()
+}
+
+/// [port, T-slice, T9-call] `c.into_owned()` on a `Cow<LockOrSharedLocks>`: the value it stands for (the borrowed
+/// one cloned); the two error sites use this forward (kad's `cow_record_owned`).
+#[verifier::external_body]
+pub fn cow_lock_owned<'a>(c: Cow<'a, LockOrSharedLocks>) -> (r: LockOrSharedLocks)
+    ensures r == cow_lock(c),
+{
+    c.into_owned()
+}
+
 fn check_ts_conflict_si(
     lock_or_shared_locks: Cow<'_, LockOrSharedLocks>,
     key: &Key,
     ts: TimeStamp,
     bypass_locks: &TsSet,
     is_replica_read: bool,
-) -> Result<()> {
-    let lock = match lock_or_shared_locks.as_ref() {
+) -> (r: Result<()>)
+    ensures
+        cow_lock(lock_or_shared_locks) is Right ==> r is Ok,
+        cow_lock(lock_or_shared_locks) is Left ==> {
+            let lock = cow_lock(lock_or_shared_locks)->Left_0;
+            &&& (r is Ok ==> lock_lets_through(lock, *key, ts, *bypass_locks, is_replica_read))
+            &&& ((lock.ts.0 > ts.0 || lock.lock_type == LockType::Lock || lock.lock_type == LockType::Pessimistic
+                    || lock.min_commit_ts.0 > ts.0 || ts_set_has(*bypass_locks, lock.ts)) ==> r is Ok)
+        },
+{
+    let lock = match cow_lock_ref(&lock_or_shared_locks) { // [port, T-slice, T9-call] `lock_or_shared_locks.as_ref()`
         Either::Left(lock) => lock,
         Either::Right(_) => return Ok(()), // Ignore SharedLocks
     };
@@ -397,8 +492,7 @@ fn check_ts_conflict_si(
     // linearizability. See https://github.com/pingcap/tidb/issues/43583 for details.
     if ts == TimeStamp::max() && is_replica_read {
         return Err(Error::from(ErrorInner::KeyIsLocked(
-            lock_or_shared_locks
-                .into_owned()
+            cow_lock_owned(lock_or_shared_locks) // [port, T-slice, T9-call] `lock_or_shared_locks.into_owned()`
                 .left()
                 .unwrap()
                 .into_lock_info(raw_key),
@@ -413,13 +507,18 @@ fn check_ts_conflict_si(
         // When `ts == TimeStamp::max()` (which means to get latest committed version
         // for primary key), and current key is the primary key, we ignore
         // this lock.
+        proof {
+            assert(ts.0 == u64::MAX);
+            assert(raw_key@ == lock.primary@);
+            assert(dec_key(key.0@) == Some(lock.primary@));
+            assert(lock_lets_through(*lock, *key, ts, *bypass_locks, is_replica_read));
+        }
         return Ok(());
     }
 
     // There is a pending lock. Client should wait or clean it.
     Err(Error::from(ErrorInner::KeyIsLocked(
-        lock_or_shared_locks
-            .into_owned()
+        cow_lock_owned(lock_or_shared_locks) // [port, T-slice, T9-call] `lock_or_shared_locks.into_owned()`
             .left()
             .unwrap()
             .into_lock_info(raw_key),
@@ -427,13 +526,14 @@ fn check_ts_conflict_si(
 }
 
 // Check if lock could be bypassed for isolation level `RcCheckTs`.
+#[verifier::external_body] // [port, T-slice] `RcCheckTs` is outside the gate (`roadmap.md` §2: the slice reads at `Si`); unreached under `check_ts_conflict`'s precondition
 fn check_ts_conflict_rc_check_ts(
     lock_or_shared_locks: Cow<'_, LockOrSharedLocks>,
     key: &Key,
     ts: TimeStamp,
     bypass_locks: &TsSet,
 ) -> Result<()> {
-    let lock = match lock_or_shared_locks.as_ref() {
+    let lock = match cow_lock_ref(&lock_or_shared_locks) { // [port, T-slice, T9-call] `lock_or_shared_locks.as_ref()`
         Either::Left(lock) => lock,
         Either::Right(_) => return Ok(()), // Ignore SharedLocks
     };
@@ -465,7 +565,18 @@ pub fn check_ts_conflict(
     ts: TimeStamp,
     bypass_locks: &TsSet,
     iso_level: IsolationLevel,
-) -> Result<()> {
+) -> (r: Result<()>)
+    requires iso_level != IsolationLevel::RcCheckTs, // [port, T-slice] the gate: the slice reads at `Si` (or `Rc`)
+    ensures
+        iso_level == IsolationLevel::Si && cow_lock(lock_or_shared_locks) is Right ==> r is Ok,
+        iso_level == IsolationLevel::Si && cow_lock(lock_or_shared_locks) is Left ==> {
+            let lock = cow_lock(lock_or_shared_locks)->Left_0;
+            &&& (r is Ok ==> lock_lets_through(lock, *key, ts, *bypass_locks, false))
+            &&& ((lock.ts.0 > ts.0 || lock.lock_type == LockType::Lock || lock.lock_type == LockType::Pessimistic
+                    || lock.min_commit_ts.0 > ts.0 || ts_set_has(*bypass_locks, lock.ts)) ==> r is Ok)
+        },
+        iso_level != IsolationLevel::Si ==> r is Ok,
+{
     match iso_level {
         IsolationLevel::Si => {
             check_ts_conflict_si(lock_or_shared_locks, key, ts, bypass_locks, false)
@@ -480,6 +591,7 @@ pub fn check_ts_conflict(
     }
 }
 
+#[verifier::external] // [port, T-slice] replica reads are outside the gate
 pub fn check_ts_conflict_for_replica_read(
     lock_or_shared_locks: Cow<'_, LockOrSharedLocks>,
     key: &Key,
@@ -499,7 +611,10 @@ pub fn check_ts_conflict_for_replica_read(
     }
 }
 
-pub fn parse_lock(b: &[u8]) -> Result<LockOrSharedLocks> {
+#[verifier::external_body] // [port, T-slice] codec (trusted): a lock record reads back (shared-locks records are outside the gate)
+pub fn parse_lock(b: &[u8]) -> (r: Result<LockOrSharedLocks>)
+    ensures lock_of(b@) is Some ==> r is Ok && r.unwrap() == Either::<Lock, SharedLocks>::Left(lock_of(b@).unwrap())
+{
     match decode_lock_type(b)? {
         LockType::Shared => Ok(Either::Right(SharedLocks::parse(b)?)),
         _ => Ok(Either::Left(Lock::parse(b)?)),
@@ -507,7 +622,10 @@ pub fn parse_lock(b: &[u8]) -> Result<LockOrSharedLocks> {
 }
 
 impl Lock {
-    pub fn parse(mut b: &[u8]) -> Result<Lock> {
+    #[verifier::external_body] // [port, T-slice] codec (trusted), `surface/codec.rs`
+    pub fn parse(mut b: &[u8]) -> (r: Result<Lock>)
+        ensures r is Ok <==> lock_of(b@) is Some, r is Ok ==> r.unwrap() == lock_of(b@).unwrap()
+    {
         if b.is_empty() {
             return Err(Error::from(ErrorInner::BadFormatLock));
         }
@@ -624,6 +742,7 @@ impl Lock {
         Ok(lock)
     }
 
+    #[verifier::external_body] // [port, T-slice] the error reply's protobuf (display only)
     pub fn into_lock_info(self, raw_key: Vec<u8>) -> LockInfo {
         let mut info = LockInfo::default();
         info.set_primary_lock(self.primary);
@@ -649,18 +768,27 @@ impl Lock {
         info
     }
 
-    pub fn is_pessimistic_txn(&self) -> bool {
+    pub fn is_pessimistic_txn(&self) -> (r: bool)
+        ensures r == (self.for_update_ts.0 != 0)
+    {
         !self.for_update_ts.is_zero()
     }
 
-    pub fn is_pessimistic_lock(&self) -> bool {
+    pub fn is_pessimistic_lock(&self) -> (r: bool)
+        ensures r == (self.lock_type == LockType::Pessimistic)
+    {
         self.lock_type == LockType::Pessimistic
     }
 
-    pub fn is_pessimistic_lock_with_conflict(&self) -> bool {
+    pub fn is_pessimistic_lock_with_conflict(&self) -> (r: bool)
+        ensures r == (self.lock_type == LockType::Pessimistic && self.is_locked_with_conflict)
+    {
         self.is_pessimistic_lock() && self.is_locked_with_conflict
     }
 }
+
+
+} // verus!
 
 bitflags! {
     #[derive(Default)]
@@ -1077,6 +1205,23 @@ impl LockInfoExt for LockInfo {
         self.lock_type == Op::SharedLock
     }
 }
+
+verus! { // [port, T-slice]
+/// [port, T-slice] `SharedLocks` (shared pessimistic locks) is outside the gate (`roadmap.md` §2): opaque to the
+/// verifier, its methods specified at signature level where the verified code names them on paths the gate
+/// excludes (a lock record the store holds under the gate is a `Lock`: `lock_of` is `Some`).
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSharedLocks(SharedLocks);
+
+pub assume_specification[ SharedLocks::contains_start_ts ](s: &SharedLocks, start_ts: TimeStamp) -> bool;
+pub assume_specification<'a>[ SharedLocks::get_lock ](s: &'a mut SharedLocks, ts: &TimeStamp) -> Result<Option<&'a Lock>>;
+pub assume_specification[ SharedLocks::remove_lock ](s: &mut SharedLocks, ts: &TimeStamp) -> Result<Option<Lock>>;
+pub assume_specification[ SharedLocks::is_empty ](s: &SharedLocks) -> bool;
+pub assume_specification[ SharedLocks::into_lock_info ](s: SharedLocks, raw_key: Vec<u8>) -> LockInfo;
+pub assume_specification[ SharedLocks::update_lock ](s: &mut SharedLocks, lock: Lock) -> Result<()>;
+pub assume_specification[ SharedLocks::to_bytes ](s: &SharedLocks) -> Vec<u8>;
+} // verus!
 
 #[cfg(test)]
 mod tests {

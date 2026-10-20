@@ -45,11 +45,14 @@ macro_rules! command {
             }
             $(in_heap => { $($arg_in_heap: ident,)* })?
     ) => {
+        // [port, T-slice] the command's struct is declared to the verifier (the rest of the expansion stays outside)
+        ::vstd::prelude::verus! {
         $(#[$outer_doc])*
         pub struct $cmd {
             pub ctx: crate::ports::tikv::storage::Context,
             pub deadline: crate::ports::tikv::shims::tikv_util::deadline::Deadline,
             $($(#[$inner_doc])* pub $arg: $arg_ty,)*
+        }
         }
         impl $cmd {
             /// Return a `TypedCommand` that encapsulates the result of executing this command.

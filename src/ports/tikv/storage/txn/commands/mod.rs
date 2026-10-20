@@ -32,6 +32,7 @@ pub(crate) mod prewrite;
 // [port, T9-mod] pub(crate) mod rollback;  (not ported; its items come from the shims)
 // [port, T9-mod] pub(crate) mod txn_heart_beat;  (not ported; its items come from the shims)
 
+use vstd::prelude::*;
 use std::{
     fmt::{self, Debug, Display, Formatter},
     iter,
@@ -194,7 +195,9 @@ impl From<CommitRequest> for TypedCommand<TxnStatus> {
 /// Note that this doesn't affect latch releasing. The latch and the memory lock
 /// (if any) are always released after applying, regardless of when the response
 /// is sent.
-#[derive(Clone, Copy, Debug, PartialEq)]
+verus! { // [port, T-slice] the write result and the response policy
+
+#[derive(Clone, Copy, Debug, PartialEq, Structural)] // [port, T-slice, T9-derive] `Structural`: `==` is the specification's
 pub enum ResponsePolicy {
     /// Return the response to the client when the command has finished
     /// applying.
@@ -235,7 +238,10 @@ impl WriteResult {
         lock_guards: Vec<KeyHandleGuard>,
         response_policy: ResponsePolicy,
         known_txn_status: Vec<(TimeStamp, TimeStamp)>,
-    ) -> Self {
+    ) -> (r: Self)
+        ensures r == (WriteResult { ctx, to_be_write, rows, pr, lock_info, released_locks, new_acquired_locks, lock_guards,
+            response_policy, known_txn_status })
+    {
         Self {
             ctx,
             to_be_write,
@@ -250,6 +256,8 @@ impl WriteResult {
         }
     }
 }
+
+} // verus!
 
 #[derive(Debug)]
 pub struct WriteResultLockInfo {
@@ -297,30 +305,53 @@ impl WriteResultLockInfo {
     }
 }
 
-#[derive(Default, Debug)]
-pub struct ReleasedLocks(Vec<ReleasedLock>);
+verus! { // [port, T-slice] the released locks a write command collects
+
+// [port, T-slice, T9-vis] the field is `pub` so that the specifications can read it; [port, T9-derive] `Default`
+// hand-written below (the derive has no specification)
+#[derive(Debug)]
+pub struct ReleasedLocks(pub Vec<ReleasedLock>);
 
 impl ReleasedLocks {
-    pub fn new() -> Self {
+    #[verifier::external_body] // [port, T-slice] `Self::default()`: the derived default, an empty vector
+    pub fn new() -> (r: Self)
+        ensures r.0@.len() == 0
+    {
         Self::default()
     }
 
-    pub fn push(&mut self, lock: Option<ReleasedLock>) {
+    pub fn push(&mut self, lock: Option<ReleasedLock>)
+        ensures self.0@ == if lock is Some { old(self).0@.push(lock.unwrap()) } else { old(self).0@ }
+    {
         if let Some(lock) = lock {
             self.0.push(lock);
         }
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> (r: bool)
+        ensures r == (self.0@.len() == 0)
+    {
         self.0.is_empty()
     }
 
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self)
+        ensures self.0@.len() == 0
+    {
         self.0.clear()
     }
 
+    #[verifier::external] // [port, T-slice] an `impl Iterator` (the scheduler consumes it)
     pub fn into_iter(self) -> impl Iterator<Item = ReleasedLock> {
         self.0.into_iter()
+    }
+}
+
+} // verus!
+
+// [port, T-slice, T9-derive] the derive's expansion
+impl Default for ReleasedLocks {
+    fn default() -> Self {
+        ReleasedLocks(Vec::new())
     }
 }
 
@@ -401,6 +432,8 @@ pub trait CommandExt: Display {
     fn gen_lock(&self) -> latch::Lock;
 }
 
+verus! { // [port, T-slice] the write context and the reader wrapper
+
 pub struct RawExt {
     pub ts: TimeStamp,
     pub key_guard: KeyHandleGuard,
@@ -417,17 +450,24 @@ pub struct WriteContext<'a, L: LockManager> {
     pub txn_status_cache: Arc<TxnStatusCache>,
 }
 
+// [port, T-slice, T9-vis] the fields are `pub` so that the specifications can read them, and so that the verified
+// commands reach the reader as a field (the verifier has no `DerefMut` coercion)
 pub struct ReaderWithStats<'a, S: Snapshot> {
-    reader: SnapshotReader<S>,
-    statistics: &'a mut Statistics,
+    pub reader: SnapshotReader<S>,
+    pub statistics: &'a mut Statistics,
 }
 
 impl<'a, S: Snapshot> ReaderWithStats<'a, S> {
-    fn new(reader: SnapshotReader<S>, statistics: &'a mut Statistics) -> Self {
+    fn new(reader: SnapshotReader<S>, statistics: &'a mut Statistics) -> (r: Self)
+        ensures r.reader == reader
+    {
         Self { reader, statistics }
     }
 }
 
+} // verus!
+
+#[verifier::external] // [port, T-slice] the deref coercion (the verified commands name the field)
 impl<S: Snapshot> Deref for ReaderWithStats<'_, S> {
     type Target = SnapshotReader<S>;
 
@@ -436,12 +476,14 @@ impl<S: Snapshot> Deref for ReaderWithStats<'_, S> {
     }
 }
 
+#[verifier::external] // [port, T-slice] the deref coercion (the verified commands name the field)
 impl<S: Snapshot> DerefMut for ReaderWithStats<'_, S> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.reader
     }
 }
 
+#[verifier::external] // [port, T-slice] folds the reader's statistics into the command's on drop (host accounting)
 impl<S: Snapshot> Drop for ReaderWithStats<'_, S> {
     fn drop(&mut self) {
         self.statistics.add(&self.reader.take_statistics())
@@ -587,9 +629,23 @@ pub trait ReadCommand<S: Snapshot>: CommandExt {
 
 /// Commands that need to modify the database during execution will implement
 /// this trait.
+verus! { // [port, T-slice] a write command's contract: its gate and its certificate (roadmap §3.4)
+
 pub trait WriteCommand<S: Snapshot, L: LockManager>: CommandExt {
-    fn process_write(self, snapshot: S, context: WriteContext<'_, L>) -> Result<WriteResult>;
+    /// [T-slice] The gate on the request and the snapshot it decides over (`gate.md`): what the command's
+    /// certificate assumes. Commands outside the slice are not verified (`false`: nothing is claimed of them).
+    open spec fn gate(&self, snapshot: S) -> bool { false }
+
+    /// [T-slice] The certificate of the result (roadmap §3.4): what the batch writes and the reply says, in the
+    /// terms of the Couple (`surface/couple.rs`).
+    open spec fn cert(&self, snapshot: S, r: Result<WriteResult>) -> bool { true }
+
+    fn process_write(self, snapshot: S, context: WriteContext<'_, L>) -> (r: Result<WriteResult>)
+        requires self.gate(snapshot),
+        ensures self.cert(snapshot, r);
 }
+
+} // verus!
 
 #[cfg(test)]
 pub mod test_util {

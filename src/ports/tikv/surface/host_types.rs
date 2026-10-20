@@ -1,0 +1,146 @@
+//! [T-slice] The host and shim types the verified signatures name without reading into them: opaque to the
+//! verifier (`external_type_specification`). Errors, protobuf messages, the engine's option records, the
+//! concurrency manager's handles, the scheduler's deadline. Listed in `trusted.txt` with the shims they belong to.
+use vstd::prelude::*;
+
+/// [T-slice] `Box<dyn Error + Send + Sync>` behind a newtype: the verifier does not model trait objects with
+/// several bounds, so the error enums' `Other` variants hold this (T9-syntax; `From` keeps the `box_err!` sites).
+pub struct DynError(pub Box<dyn std::error::Error + Send + Sync>);
+impl From<Box<dyn std::error::Error + Send + Sync>> for DynError {
+    fn from(b: Box<dyn std::error::Error + Send + Sync>) -> Self { DynError(b) }
+}
+impl std::fmt::Debug for DynError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Debug::fmt(&self.0, f) }
+}
+impl std::fmt::Display for DynError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Display::fmt(&self.0, f) }
+}
+
+verus! {
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExDynError(DynError);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExEngineTraitsError(crate::ports::tikv::shims::engine_traits::Error);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExProtobufError(crate::ports::tikv::shims::protobuf::error::ProtobufError);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExInvalidMaxTsUpdate(crate::ports::tikv::shims::concurrency_manager::InvalidMaxTsUpdate);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExWaitForEntry(crate::ports::tikv::shims::kvproto::deadlock::WaitForEntry);
+
+// ---- the command layer (T-slice): the lock manager as a bound, the types the write result and context carry ----
+
+/// The lock manager trait, declared for the verifier as a bound only (the slice's commands never call it).
+#[verifier::external_trait_specification]
+pub trait ExLockManager: Clone + Send + Sync + 'static {
+    type ExternalTraitSpecificationFor: crate::ports::tikv::storage::lock_manager::LockManager;
+}
+
+/// The command trait the write commands extend, declared for the verifier as a supertrait only (its methods are
+/// the scheduler's: tags, metrics, latches).
+#[verifier::external_trait_specification]
+pub trait ExCommandExt: std::fmt::Display {
+    type ExternalTraitSpecificationFor: crate::ports::tikv::storage::txn::commands::CommandExt;
+}
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPrewriteRequestForUpdateTsConstraint(crate::ports::tikv::shims::kvproto::kvrpcpb::PrewriteRequestForUpdateTsConstraint);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExTxnStatusCache(crate::ports::tikv::storage::txn::txn_status_cache::TxnStatusCache);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExWriteResultLockInfo(crate::ports::tikv::storage::txn::commands::WriteResultLockInfo);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExMvccInfo(crate::ports::tikv::storage::types::MvccInfo);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPessimisticLockResults(crate::ports::tikv::storage::PessimisticLockResults);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSecondaryLocksStatus(crate::ports::tikv::storage::SecondaryLocksStatus);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPrewriteResult(crate::ports::tikv::storage::PrewriteResult);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCommand(crate::ports::tikv::storage::txn::commands::Command);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExContext(crate::ports::tikv::shims::kvproto::kvrpcpb::Context);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExRegionEpoch(crate::ports::tikv::shims::kvproto::metapb::RegionEpoch);
+
+// the request context's getters the readers call (host facts: a cache flag, the region's term and version)
+pub assume_specification[ crate::ports::tikv::shims::kvproto::kvrpcpb::Context::get_not_fill_cache ](c: &crate::ports::tikv::shims::kvproto::kvrpcpb::Context) -> bool;
+pub assume_specification[ crate::ports::tikv::shims::kvproto::kvrpcpb::Context::get_term ](c: &crate::ports::tikv::shims::kvproto::kvrpcpb::Context) -> u64;
+pub assume_specification<'a>[ crate::ports::tikv::shims::kvproto::kvrpcpb::Context::get_region_epoch ](c: &'a crate::ports::tikv::shims::kvproto::kvrpcpb::Context) -> &'a crate::ports::tikv::shims::kvproto::metapb::RegionEpoch;
+pub assume_specification[ crate::ports::tikv::shims::kvproto::metapb::RegionEpoch::get_version ](e: &crate::ports::tikv::shims::kvproto::metapb::RegionEpoch) -> u64;
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCodecError(crate::ports::tikv::shims::tikv_util::codec::Error);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExKvError(crate::ports::tikv::storage::kv::Error);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExLockInfo(crate::ports::tikv::shims::kvproto::kvrpcpb::LockInfo);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSstMeta(crate::ports::tikv::shims::kvproto::import_sstpb::SstMeta);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExDeadline(crate::ports::tikv::shims::tikv_util::deadline::Deadline);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExTxnExt(crate::ports::tikv::shims::raftstore::store::TxnExt);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExConcurrencyManager(crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExKeyHandleGuard(crate::ports::tikv::shims::concurrency_manager::KeyHandleGuard);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPessimisticLock(crate::ports::tikv::txn_types::PessimisticLock);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExIterOptions(crate::ports::tikv::shims::engine_traits::IterOptions);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExReadOptions(crate::ports::tikv::shims::engine_traits::ReadOptions);
+
+} // verus!

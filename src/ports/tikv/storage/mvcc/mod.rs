@@ -13,8 +13,11 @@ pub(super) mod metrics;
 // [port, T9-mod] pub mod mvcc_read_tracker;  (not ported; its items come from the shims)
 pub(crate) mod reader;
 pub(super) mod txn;
+// [port, T-slice, T9-vis] the write buffer's specifications, for the commands' contracts
+pub use self::txn::{pending_lock, buffer_frame, appended_put, appended_del};
 
 use std::{error, io};
+use vstd::prelude::*;
 
 use crate::ports::tikv::shims::error_code::{self, ErrorCode, ErrorCodeExt};
 use crate::ports::tikv::shims::kvproto::kvrpcpb::{self, Assertion, IsolationLevel};
@@ -33,6 +36,7 @@ pub use self::{
     txn::{GcInfo, MAX_TXN_WRITE_SIZE, MvccTxn, ReleasedLock},
 };
 
+verus! { // [port, T-slice] the error type the verified decision core constructs and converts through
 #[derive(Debug)]
 pub enum ErrorInner {
     Kv(crate::ports::tikv::storage::kv::Error),
@@ -130,8 +134,9 @@ pub enum ErrorInner {
 
     NotInShrinkMode(SharedLocks),
 
-    Other(Box<dyn error::Error + Sync + Send>),
+    Other(crate::ports::tikv::surface::host_types::DynError), // [port, T-slice, T9-syntax] `Box<dyn Error + Sync + Send>` behind a newtype
 }
+} // verus!
 
 impl ErrorInner {
     pub fn maybe_clone(&self) -> Option<ErrorInner> {
@@ -277,8 +282,22 @@ impl ErrorInner {
     }
 }
 
+verus! { // [port, T-slice]
 #[derive(Debug)]
 pub struct Error(pub Box<ErrorInner>);
+
+/// [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from
+/// outside: `error_from` is what a conversion yields; converting an `ErrorInner` boxes it.
+pub uninterp spec fn error_from<T>(t: T) -> Error;
+
+pub broadcast proof fn axiom_error_from_inner(e: ErrorInner)
+    ensures *(#[trigger] error_from::<ErrorInner>(e)).0 == e,
+{ admit(); }
+
+pub assume_specification<T: Into<ErrorInner>>[ <Error as From<T>>::from ](err: T) -> (r: Error)
+    ensures r == error_from::<T>(err);
+
+} // verus!
 
 impl Error {
     pub fn maybe_clone(&self) -> Option<Error> {
@@ -286,18 +305,14 @@ impl Error {
     }
 }
 
-impl From<ErrorInner> for Error {
-    #[inline]
-    fn from(e: ErrorInner) -> Self {
-        Error(Box::new(e))
-    }
-}
 
+// [port, T-slice, T9-syntax] TiKV has a specific `From<ErrorInner>` and this blanket as a specialised pair
+// (`default fn`); the verifier's trait checker rejects the overlap, so the blanket alone boxes the converted
+// value (the reflexive `Into` covers `ErrorInner`; the same conversions, no specialisation).
 impl<T: Into<ErrorInner>> From<T> for Error {
     #[inline]
-    default fn from(err: T) -> Self {
-        let err = err.into();
-        err.into()
+    fn from(err: T) -> Self {
+        Error(Box::new(err.into()))
     }
 }
 
@@ -343,7 +358,7 @@ impl From<crate::ports::tikv::txn_types::Error> for ErrorInner {
             crate::ports::tikv::txn_types::Error(e @ box crate::ports::tikv::txn_types::ErrorInner::InvalidOperation(_)) => {
                 // This error indicates misuse of SharedLocks API. It
                 // should be handled internally.
-                ErrorInner::Other(e)
+                ErrorInner::Other(crate::ports::tikv::surface::host_types::DynError(e)) // [port, T-slice, T9-syntax] the newtype
             }
         }
     }
@@ -410,7 +425,8 @@ pub fn default_not_found_error(key: Vec<u8>, hint: &str) -> Error {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+verus! { // [port, T-slice]
+#[derive(Clone, Copy, PartialEq, Eq, Structural, Debug)]
 pub enum PessimisticLockNotFoundReason {
     LockTsMismatch,
     LockMissingAmendFail,
@@ -418,6 +434,7 @@ pub enum PessimisticLockNotFoundReason {
     NonLockKeyConflict,
     FailpointInjected,
 }
+} // verus!
 
 #[cfg(test)] // [port, T9-cfg] TiKV exposes its mvcc test helpers to other crates; here they compile only as tests
 pub mod tests {
@@ -896,7 +913,7 @@ impl std::error::Error for ErrorInner {
             ErrorInner::Codec(source) => Some(source),
             ErrorInner::BadFormat(source) => Some(source),
             ErrorInner::InvalidMaxTsUpdate(source) => Some(source),
-            ErrorInner::Other(source) => Some(&**source),
+            ErrorInner::Other(source) => Some(&*source.0),
             _ => None,
         }
     }
@@ -914,7 +931,7 @@ impl From<crate::ports::tikv::shims::concurrency_manager::InvalidMaxTsUpdate> fo
     fn from(source: crate::ports::tikv::shims::concurrency_manager::InvalidMaxTsUpdate) -> Self { ErrorInner::InvalidMaxTsUpdate(source) }
 }
 impl From<Box<dyn error::Error + Sync + Send>> for ErrorInner {
-    fn from(source: Box<dyn error::Error + Sync + Send>) -> Self { ErrorInner::Other(source) }
+    fn from(source: Box<dyn error::Error + Sync + Send>) -> Self { ErrorInner::Other(crate::ports::tikv::surface::host_types::DynError(source)) }
 }
 
 impl std::fmt::Display for Error {

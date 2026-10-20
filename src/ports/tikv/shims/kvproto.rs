@@ -98,29 +98,32 @@ pub mod errorpb {
 
 pub mod kvrpcpb {
     use super::metapb::RegionEpoch;
+    use vstd::prelude::*;
 
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    verus! { // [T-slice] the request enums the verified code reads: `Structural`, so `==` is the specification's
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum Assertion { #[default] None, Exist, NotExist }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum AssertionLevel { #[default] Off, Fast, Strict }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum IsolationLevel { #[default] Si, Rc, RcCheckTs }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum Op { #[default] Put, Del, Lock, Rollback, Insert, PessimisticLock, CheckNotExists, SharedLock }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum WriteConflictReason { #[default] Unknown, Optimistic, PessimisticRetry, SelfRolledBack, RcCheckTs, LazyUniquenessCheck }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum ExtraOp { #[default] Noop, ReadOldValue }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum DiskFullOpt { #[default] NotAllowedOnFull, AllowedOnAlmostFull, AllowedOnAlreadyFull }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum PrewriteRequestPessimisticAction { #[default] SkipPessimisticCheck, DoPessimisticCheck, DoConstraintCheck }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum ApiVersion { #[default] V1, V1ttl, V2 }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum CommandPri { #[default] Normal, Low, High }
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Structural)]
     pub enum PessimisticLockKeyResultType { #[default] LockResultNormal, LockResultLockedWithValue, LockResultLockedWithConflict, LockResultFailed }
+    } // verus!
 
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct ResourceControlContext { pub resource_group_name: String, pub override_priority: u64 }

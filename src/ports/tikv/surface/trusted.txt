@@ -21,3 +21,193 @@
 # shims/tikv_util/{deadline,lru}.rs (verbatim); subsets storage/{mod,metrics}.rs, storage/txn/{scheduler,sched_pool}.rs
 # (sched_pool::tls_can_enable = a host parameter), storage/mvcc/reader/scanner.rs, storage/lock_manager/lock_wait_context.rs,
 # server/mod.rs; the concurrency manager's lock-table calls refuse (unreachable!) = the gate's exclusion of async commit.
+#
+# T-slice (2026-10-20): the slice's files are in `verus!`; the trusted items, by file. The codec contract of
+# roadmap §0 is `surface/codec.rs` (uninterp + admit); the cursor contract `storage/kv/cursor.rs`; the rest are
+# host types, excluded features at the signature level, and the error conversions the verifier rejects.
+
+# -- storage/errors.rs --
+storage/errors.rs:error_from                               uninterp       what a conversion into the storage `Error` yields (the subject of the axiom below)
+storage/errors.rs:axiom_error_from_inner                   admit          converting an `ErrorInner` boxes it (the blanket `From` impl's one visible case)
+storage/errors.rs:from                                     assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside (a specialization pair the verifier rejects)
+
+# -- storage/kv/cursor.rs --
+storage/kv/cursor.rs:Cursor                                external_type  the engine iterator (host): opaque; its state is the three spec functions below
+storage/kv/cursor.rs:cur_cf                                uninterp       the column family the cursor walks (the snapshot's, restricted to the builder's range)
+storage/kv/cursor.rs:cur_pos                               uninterp       the key the cursor is on (`None`: invalid)
+storage/kv/cursor.rs:cur_prefix                            uninterp       whether seeks stay within the target's user key (RocksDB prefix seek)
+storage/kv/cursor.rs:seek                                  external_body  host seek: lands on the least key at or above the target (`seek_result`), the cursor contract of roadmap §3.6 (c)
+storage/kv/cursor.rs:near_seek                             external_body  a seek that first steps from the current position; the same result (`seek_result`)
+storage/kv/cursor.rs:get                                   external_body  a point read through the cursor: the column family's value at the key
+storage/kv/cursor.rs:key                                   external_body  the key at the cursor's position (requires valid)
+storage/kv/cursor.rs:value                                 external_body  the value at the cursor's position (requires valid)
+storage/kv/cursor.rs:next                                  external_body  a step to the next key of the column family (`next_result`)
+storage/kv/cursor.rs:valid                                 external_body  whether the cursor is on a key
+storage/kv/cursor.rs:CursorBuilder                         external_type  the builder (host): opaque; its settings are the `cb_*` spec functions
+storage/kv/cursor.rs:cb_view                               uninterp       the snapshot's view the builder reads
+storage/kv/cursor.rs:cb_cf                                 uninterp       the column family chosen
+storage/kv/cursor.rs:cb_lower                              uninterp       the lower bound chosen
+storage/kv/cursor.rs:cb_upper                              uninterp       the upper bound chosen
+storage/kv/cursor.rs:cb_prefix                             uninterp       whether prefix seek is on
+storage/kv/cursor.rs:new                                   external_body  a builder over a snapshot's column family
+storage/kv/cursor.rs:fill_cache                            external_body  a cache hint (no effect on the view)
+storage/kv/cursor.rs:prefix_seek                           external_body  sets prefix seek (`cb_prefix`)
+storage/kv/cursor.rs:scan_mode                             external_body  the scan mode hint (no effect on the view)
+storage/kv/cursor.rs:range                                 external_body  sets the bounds (`cb_lower`, `cb_upper`)
+storage/kv/cursor.rs:hint_min_ts                           external_body  a timestamp hint for the engine's filters (no effect on the view: the slice passes `None`)
+storage/kv/cursor.rs:hint_max_ts                           external_body  a timestamp hint (no effect on the view)
+storage/kv/cursor.rs:key_only                              external_body  a read option (no effect on the view)
+storage/kv/cursor.rs:max_skippable_internal_keys           external_body  an engine option (no effect on the view)
+storage/kv/cursor.rs:missing_range                         external_body  an engine option (no effect on the view)
+storage/kv/cursor.rs:build                                 external_body  the cursor over `restrict(cb_view's cf, bounds)`, invalid, with the prefix flag
+
+# -- storage/kv/mod.rs --
+storage/kv/mod.rs:size                                     external_body  `Modify::size`: the bytes a batch entry is charged (`modify_size`); `str::len` of the column family name
+storage/kv/mod.rs:from_modifies                            external_body  `TxnExtra::default()` (a derived `Default` over a `HashMap`, unspecified by vstd); the fields as stated
+
+# -- storage/kv/stats.rs --
+storage/kv/stats.rs:mut_cf_statistics                      external_body  the column-family dispatch on names (`match` over `&str`)
+
+# -- storage/mvcc/mod.rs --
+storage/mvcc/mod.rs:error_from                             uninterp       what a conversion into the MVCC `Error` yields (the subject of the axiom below)
+storage/mvcc/mod.rs:axiom_error_from_inner                 admit          converting an `ErrorInner` boxes it
+storage/mvcc/mod.rs:from                                   assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside
+
+# -- storage/mvcc/reader/reader.rs --
+storage/mvcc/reader/reader.rs:key_exist                    external_body  not on the slice's paths
+storage/mvcc/reader/reader.rs:get*2                        external_body  the value readers (the point getter reads values; not on the slice's write paths)
+storage/mvcc/reader/reader.rs:load_data*2                  external_body  not on the slice's paths
+storage/mvcc/reader/reader.rs:get_old_value                external_body  old values are not requested under the gate (`extra_op = Noop`)
+storage/mvcc/reader/reader.rs:take_statistics              external_body  `mem::take` of the counters; the reader is otherwise unchanged
+storage/mvcc/reader/reader.rs:get_value                    external_body  not on the slice's paths
+storage/mvcc/reader/reader.rs:load_in_memory_pessimistic_lock external_body  RL1 (`gate.md`): the peer's in-memory pessimistic-lock table holds nothing under the gate, so a successful lookup finds no lock
+storage/mvcc/reader/reader.rs:create_data_cursor           external_body  the data cursor is not built by a point reader (`scan_mode` None)
+storage/mvcc/reader/reader.rs:create_lock_cursor_if_not_exist external_body  the lock cursor is not built by a point reader
+
+# -- storage/mvcc/txn.rs --
+storage/mvcc/txn.rs:take_guards                            external_body  `mem::take` of the key-handle guards (host objects)
+storage/mvcc/txn.rs:take_new_locks                         external_body  `mem::take` of the new-lock list
+storage/mvcc/txn.rs:put_locks_for_1pc                      external_body  1PC: outside the gate (signature level)
+storage/mvcc/txn.rs:put_pessimistic_lock                   external_body  pessimistic: outside the gate (signature level)
+storage/mvcc/txn.rs:put_shared_locks                       external_body  shared locks: outside the gate (signature level)
+storage/mvcc/txn.rs:mark_rollback_on_mismatching_lock      external_body  rollback: outside the slice (signature level)
+
+# -- storage/txn/commands/mod.rs --
+storage/txn/commands/mod.rs:new                            external_body  `ReleasedLocks::new`: the derived default, an empty vector
+
+# -- storage/txn/mod.rs --
+storage/txn/mod.rs:error_from                              uninterp       what a conversion into the txn `Error` yields (the subject of the axiom below)
+storage/txn/mod.rs:axiom_error_from_inner                  admit          converting an `ErrorInner` boxes it
+storage/txn/mod.rs:from                                    assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside
+
+# -- surface/codec.rs --
+surface/codec.rs:enc_key                                   uninterp       `Key::from_raw`: the memcomparable encoding (codec contract, roadmap §0)
+surface/codec.rs:dec_key                                   uninterp       `Key::to_raw`: the raw key an encoded key came from
+surface/codec.rs:with_ts                                   uninterp       `Key::append_ts`: the encoded key with a timestamp appended
+surface/codec.rs:ts_of                                     uninterp       `Key::decode_ts_from`: the timestamp a timestamped key carries
+surface/codec.rs:user_of                                   uninterp       `Key::truncate_ts`: the user key of a timestamped key
+surface/codec.rs:lex_lt                                    uninterp       the engine's byte order on keys
+surface/codec.rs:key_hash                                  uninterp       `Key::gen_hash`: farmhash's fingerprint (the latch slot of T2)
+surface/codec.rs:axiom_enc_dec                             admit          decode inverts encode (codec contract)
+surface/codec.rs:axiom_with_ts                             admit          a timestamped key decodes to its parts and is eight bytes longer (codec contract)
+surface/codec.rs:axiom_with_ts_order_same                  admit          same user key: versions descend by timestamp in the engine's order (codec contract)
+surface/codec.rs:axiom_with_ts_order_diff                  admit          different user keys: timestamped keys order as the user keys do (prefix-free encoding; codec contract)
+surface/codec.rs:axiom_lex_lt_order                        admit          the engine's order is a strict total order
+surface/codec.rs:axiom_lex_lt_trans                        admit          ... and transitive
+surface/codec.rs:lock_of                                   uninterp       `Lock::parse`: the lock record a byte string encodes
+surface/codec.rs:lock_bytes_len                            uninterp       the length of a lock record's encoding (the buffer's byte counter)
+surface/codec.rs:write_of                                  uninterp       `WriteRef::parse`: the write record a byte string encodes
+surface/codec.rs:kid                                       uninterp       the spec's key for an encoded user key (`coupling.md` §2)
+surface/codec.rs:kof                                       uninterp       its inverse on the encoded keys
+surface/codec.rs:axiom_kid                                 admit          `kof ∘ kid` is the identity on encoded keys (injectivity)
+surface/codec.rs:axiom_kof                                 admit          `kid ∘ kof` is the identity and `kof` yields encoded keys (a bijection of two countably infinite sets)
+surface/codec.rs:write_bytes_len                           uninterp       the length of a write record's encoding
+surface/codec.rs:axiom_write_bytes_len                     admit          a write record's encoding is at most 64 bytes plus its short value (`WriteRef::to_bytes`)
+
+# -- surface/host_types.rs --
+surface/host_types.rs:ExDynError                           external_type  `Box<dyn Error + Send + Sync>` behind a newtype (the error payloads)
+surface/host_types.rs:ExEngineTraitsError                  external_type  the engine's error (host)
+surface/host_types.rs:ExProtobufError                      external_type  protobuf's error (host)
+surface/host_types.rs:ExInvalidMaxTsUpdate                 external_type  the concurrency manager's error (host; async commit is outside the gate)
+surface/host_types.rs:ExWaitForEntry                       external_type  a deadlock-detector message (host)
+surface/host_types.rs:ExPrewriteRequestForUpdateTsConstraint external_type  a pessimistic prewrite's constraint (outside the gate; a command field)
+surface/host_types.rs:ExTxnStatusCache                     external_type  the status cache (a cache of stable facts, T1c); opaque in the write context
+surface/host_types.rs:ExWriteResultLockInfo                external_type  a pessimistic command's lock-wait info (outside the gate; a write-result field)
+surface/host_types.rs:ExMvccInfo                           external_type  the debug read's payload (outside the slice; a process-result variant)
+surface/host_types.rs:ExPessimisticLockResults             external_type  pessimistic results (outside the gate; a process-result variant)
+surface/host_types.rs:ExSecondaryLocksStatus               external_type  async commit's status (outside the gate; a process-result variant)
+surface/host_types.rs:ExPrewriteResult                     external_type  the prewrite reply's payload (opaque until the prewrite certificate binds it)
+surface/host_types.rs:ExCommand                            external_type  the command enum (the scheduler's; a process-result variant)
+surface/host_types.rs:ExContext                            external_type  the request context (protobuf, host)
+surface/host_types.rs:ExRegionEpoch                        external_type  the region epoch (protobuf, host)
+surface/host_types.rs:get_not_fill_cache                   assume_spec    a request flag (host fact: a cache hint)
+surface/host_types.rs:get_term                             assume_spec    the region's term as the request carries it (host fact)
+surface/host_types.rs:get_region_epoch                     assume_spec    the region epoch as the request carries it (host fact)
+surface/host_types.rs:get_version                          assume_spec    the epoch's version (host fact)
+surface/host_types.rs:ExCodecError                         external_type  the codec's error (host)
+surface/host_types.rs:ExKvError                            external_type  the engine layer's error (host)
+surface/host_types.rs:ExLockInfo                           external_type  the protobuf lock info (host)
+surface/host_types.rs:ExSstMeta                            external_type  an SST's metadata (ingest: outside the slice)
+surface/host_types.rs:ExDeadline                           external_type  a command's deadline (host clock)
+surface/host_types.rs:ExTxnExt                             external_type  the peer's transaction extension (the in-memory pessimistic-lock table, RL1)
+surface/host_types.rs:ExConcurrencyManager                 external_type  the concurrency manager (its lock table is empty under the gate; `max_ts` only bumped)
+surface/host_types.rs:ExKeyHandleGuard                     external_type  a lock-table guard (host; unused under the gate)
+surface/host_types.rs:ExPessimisticLock                    external_type  a pessimistic lock record (outside the gate)
+surface/host_types.rs:ExIterOptions                        external_type  engine iterator options (host)
+surface/host_types.rs:ExReadOptions                        external_type  engine read options (host)
+
+# -- surface/views.rs --
+surface/views.rs:least_ge                                  uninterp       the least key of a map at or above a target in the engine's order (the cursor's seek)
+surface/views.rs:least_gt                                  uninterp       the least key strictly above (the cursor's next)
+surface/views.rs:axiom_least_ge                            admit          `least_ge` is the minimum of the keys at or above the target, or `None` when there is none
+surface/views.rs:axiom_least_gt                            admit          `least_gt` likewise for strictly above
+
+# -- txn_types/lock.rs --
+txn_types/lock.rs:to_bytes                                 external_body  codec (trusted): the encoding reads back as this lock, with length `lock_bytes_len`
+txn_types/lock.rs:cow_lock_ref                             external_body  `Cow::as_ref` on a `Cow<LockOrSharedLocks>` (vstd's spec would have to be generic in the borrowed type)
+txn_types/lock.rs:cow_lock_owned                           external_body  `Cow::into_owned` likewise
+txn_types/lock.rs:check_ts_conflict_rc_check_ts            external_body  RC isolation: outside the slice (signature level)
+txn_types/lock.rs:parse_lock                               external_body  codec (trusted): the lock a byte string encodes (`lock_of`), or a shared-locks record
+txn_types/lock.rs:parse                                    external_body  codec (trusted): `Lock::parse` (`lock_of`)
+txn_types/lock.rs:into_lock_info                           external_body  builds the protobuf `LockInfo` (host type) from a lock
+txn_types/lock.rs:ExSharedLocks                            external_type  shared locks: outside the gate; opaque
+txn_types/lock.rs:contains_start_ts                        assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:get_lock                                 assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:remove_lock                              assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:is_empty                                 assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:into_lock_info                           assume_spec    builds the protobuf `LockInfo` (host type) from a lock
+txn_types/lock.rs:update_lock                              assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:to_bytes                                 assume_spec    codec (trusted): the encoding reads back as this lock, with length `lock_bytes_len`
+
+# -- txn_types/mod.rs --
+txn_types/mod.rs:error_from                                uninterp       what a conversion into the txn_types `Error` yields (the subject of the axiom below)
+txn_types/mod.rs:axiom_error_from_inner                    admit          converting an `ErrorInner` boxes it
+txn_types/mod.rs:from                                      assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside
+
+# -- txn_types/timestamp.rs --
+txn_types/timestamp.rs:ExTsSet                             external_type  the bypass set of a read (`TsSet`: a hash set behind an `Arc`); opaque, read through `ts_set_has`
+txn_types/timestamp.rs:ts_set_has                          uninterp       membership in a `TsSet`
+txn_types/timestamp.rs:contains                            assume_spec    `TsSet::contains` is `ts_set_has`
+txn_types/timestamp.rs:default                             assume_spec    `TsSet::default()`: the empty set
+
+# -- txn_types/types.rs --
+txn_types/types.rs:eq                                      external_body  `Key == Key`: byte equality of the encodings (vstd specifies `Vec` equality, not the hand impl)
+txn_types/types.rs:from_raw                                external_body  codec (trusted): `enc_key`
+txn_types/types.rs:into_raw                                external_body  codec (trusted): `dec_key`
+txn_types/types.rs:to_raw                                  external_body  codec (trusted): `dec_key`
+txn_types/types.rs:from_encoded_slice                      external_body  a copy of encoded bytes
+txn_types/types.rs:append_ts                               external_body  codec (trusted): `with_ts`
+txn_types/types.rs:append_ts_inplace                       external_body  codec (trusted): `with_ts`, in place
+txn_types/types.rs:decode_ts                               external_body  codec (trusted): `ts_of`
+txn_types/types.rs:truncate_ts                             external_body  codec (trusted): `user_of`
+txn_types/types.rs:decode_ts_from                          external_body  codec (trusted): `ts_of` of a byte slice
+txn_types/types.rs:is_user_key_eq                          external_body  codec (trusted): `user_of(k) == user` by a length check and a prefix compare
+txn_types/types.rs:gen_hash                                external_body  farmhash's fingerprint (`key_hash`)
+txn_types/types.rs:clone                                   external_body  `Key::clone`: a copy with extra capacity (`Vec::with_capacity` + `extend_from_slice`)
+txn_types/types.rs:insert_old_value_if_resolved            external_body  old values: outside the gate (`extra_op = Noop`)
+
+# -- txn_types/write.rs --
+txn_types/write.rs:as_ref                                  external_body  the borrowed view of a write record (`write_ref_is`)
+txn_types/write.rs:parse                                   external_body  codec (trusted): `WriteRef::parse` (`write_of`)
+txn_types/write.rs:to_bytes                                external_body  codec (trusted): the encoding reads back as this record, with length `write_bytes_len`
+txn_types/write.rs:to_owned                                external_body  the owned copy of a borrowed write record (`write_ref_is`)

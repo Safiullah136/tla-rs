@@ -1,0 +1,132 @@
+//! [T-slice] The applied MVCC state as a `Snapshot` reads it (roadmap §3.2, `coupling.md` §2): three column
+//! families, each a map from encoded key to value bytes. `Snapshot` and `Cursor` (the store's read interface,
+//! trusted hosts) are specified over this view; the readers' contracts and the local certificates are stated
+//! over the lock and write records it decodes to (`surface/codec.rs`), and `proj_of` (to come) reads it as the
+//! spec's store projection.
+use vstd::prelude::*;
+use crate::ports::tikv::shims::engine_traits::{CfName, CF_LOCK, CF_WRITE};
+use crate::ports::tikv::surface::codec::{lex_lt, lock_of, write_of, with_ts, ts_of, user_of, is_encoded, short_len};
+use crate::ports::tikv::txn_types::{Lock, LockType, Write, WriteType, LastChange};
+
+verus! {
+
+pub struct MvccView {
+    /// CF_LOCK: encoded user key -> lock record bytes
+    pub lock: Map<Seq<u8>, Seq<u8>>,
+    /// CF_WRITE: encoded user key with the commit timestamp appended -> write record bytes
+    pub write: Map<Seq<u8>, Seq<u8>>,
+    /// CF_DEFAULT: encoded user key with the start timestamp appended -> the value
+    pub default: Map<Seq<u8>, Seq<u8>>,
+}
+
+pub open spec fn cf_of(v: MvccView, cf: CfName) -> Map<Seq<u8>, Seq<u8>> {
+    if cf@ == CF_LOCK@ { v.lock } else if cf@ == CF_WRITE@ { v.write } else { v.default }
+}
+
+/// An optional owned value reads as an optional byte string.
+pub open spec fn opt_bytes_eq(r: Option<Vec<u8>>, s: Option<Seq<u8>>) -> bool {
+    &&& (r is Some <==> s is Some)
+    &&& (r is Some ==> r.unwrap()@ == s.unwrap())
+}
+
+pub open spec fn opt_slice_eq(r: Option<&[u8]>, s: Option<Seq<u8>>) -> bool {
+    &&& (r is Some <==> s is Some)
+    &&& (r is Some ==> r.unwrap()@ == s.unwrap())
+}
+
+/// A key is inside the half-open range `[lower, upper)` (an absent bound is unbounded).
+pub open spec fn in_range(k: Seq<u8>, lower: Option<Seq<u8>>, upper: Option<Seq<u8>>) -> bool {
+    &&& (lower is Some ==> !lex_lt(k, lower.unwrap()))
+    &&& (upper is Some ==> lex_lt(k, upper.unwrap()))
+}
+
+pub open spec fn restrict(m: Map<Seq<u8>, Seq<u8>>, lower: Option<Seq<u8>>, upper: Option<Seq<u8>>) -> Map<Seq<u8>, Seq<u8>> {
+    m.restrict(m.dom().filter(|k: Seq<u8>| in_range(k, lower, upper)))
+}
+
+/// The least key of `m` at or above `target` in the engine's order (`None` when there is none).
+pub uninterp spec fn least_ge(m: Map<Seq<u8>, Seq<u8>>, target: Seq<u8>) -> Option<Seq<u8>>;
+/// The least key of `m` strictly above `target`.
+pub uninterp spec fn least_gt(m: Map<Seq<u8>, Seq<u8>>, target: Seq<u8>) -> Option<Seq<u8>>;
+
+pub broadcast proof fn axiom_least_ge(m: Map<Seq<u8>, Seq<u8>>, target: Seq<u8>)
+    ensures
+        #[trigger] least_ge(m, target) is Some ==> {
+            let k = least_ge(m, target).unwrap();
+            &&& m.dom().contains(k) && !lex_lt(k, target)
+            &&& forall|k2: Seq<u8>| m.dom().contains(k2) && !lex_lt(k2, target) ==> !lex_lt(k2, k)
+        },
+        least_ge(m, target) is None ==> forall|k2: Seq<u8>| #[trigger] m.dom().contains(k2) ==> lex_lt(k2, target),
+{ admit(); }
+
+pub broadcast proof fn axiom_least_gt(m: Map<Seq<u8>, Seq<u8>>, target: Seq<u8>)
+    ensures
+        #[trigger] least_gt(m, target) is Some ==> {
+            let k = least_gt(m, target).unwrap();
+            &&& m.dom().contains(k) && lex_lt(target, k)
+            &&& forall|k2: Seq<u8>| m.dom().contains(k2) && lex_lt(target, k2) ==> !lex_lt(k2, k)
+        },
+        least_gt(m, target) is None ==> forall|k2: Seq<u8>| #[trigger] m.dom().contains(k2) ==> !lex_lt(target, k2),
+{ admit(); }
+
+// ---- the records a view holds, decoded ----
+
+/// The lock record on user key `k`, if any (decoded; `None` also when the bytes are not a lock record).
+pub open spec fn lock_at(v: MvccView, k: Seq<u8>) -> Option<Lock> {
+    if v.lock.dom().contains(k) { lock_of(v.lock[k]) } else { None }
+}
+
+/// The write record of user key `k` at commit timestamp `ts`, if any.
+pub open spec fn write_at(v: MvccView, k: Seq<u8>, ts: int) -> Option<Write> {
+    if v.write.dom().contains(with_ts(k, ts)) { write_of(v.write[with_ts(k, ts)]) } else { None }
+}
+
+/// `k` has a version at `ts`.
+pub open spec fn has_version(v: MvccView, k: Seq<u8>, ts: int) -> bool {
+    v.write.dom().contains(with_ts(k, ts))
+}
+
+/// [T-slice] The gate's reading of a store's state (`roadmap.md` §2, `coupling.md` §2): what the slice's
+/// certificates assume of the applied MVCC state. Every lock and write key is well formed and decodes; the
+/// records carry none of the excluded features (shared / pessimistic / async-commit / 1PC locks, GC fences,
+/// last-change hints, overlapped rollbacks). A rely on the host and on the excluded commands (`gate.md`).
+pub open spec fn view_ok(v: MvccView) -> bool {
+    &&& forall|k: Seq<u8>| #[trigger] v.lock.dom().contains(k) ==> is_encoded(k) && {
+        let l = lock_of(v.lock[k]);
+        &&& l is Some
+        &&& l.unwrap().lock_type != LockType::Shared && l.unwrap().lock_type != LockType::Pessimistic
+        &&& !l.unwrap().use_async_commit && !l.unwrap().use_one_pc
+        &&& l.unwrap().for_update_ts.0 == 0
+        &&& l.unwrap().rollback_ts@.len() == 0
+        &&& l.unwrap().last_change == LastChange::Unknown
+        &&& l.unwrap().generation == 0
+        // a lock's short value is short (`SHORT_VALUE_MAX_LEN`, `txn_types/types.rs`: the prewrite inlines values of
+        // at most 255 bytes)
+        &&& short_len(l.unwrap().short_value) <= 255
+    }
+    &&& forall|p: Seq<u8>| #[trigger] v.write.dom().contains(p) ==> ts_of(p) is Some && is_encoded(user_of(p))
+        && p == with_ts(user_of(p), ts_of(p).unwrap()) && 0 < ts_of(p).unwrap() <= u64::MAX && {
+        let w = write_of(v.write[p]);
+        &&& w is Some
+        &&& w.unwrap().gc_fence is None
+        &&& w.unwrap().last_change == LastChange::Unknown
+        &&& !w.unwrap().has_overlapped_rollback
+        // a record's start timestamp is at most its position's (a commit record below its commit timestamp, a
+        // rollback record at its own)
+        &&& w.unwrap().start_ts.0 <= ts_of(p).unwrap()
+    }
+}
+
+/// An owned write record read back from the store: the record's fields, the short value by bytes.
+pub open spec fn write_matches(w: Write, v: Write) -> bool {
+    &&& w.write_type == v.write_type
+    &&& w.start_ts == v.start_ts
+    &&& (w.short_value is Some <==> v.short_value is Some)
+    &&& (w.short_value is Some ==> w.short_value.unwrap()@ == v.short_value.unwrap()@)
+    &&& w.has_overlapped_rollback == v.has_overlapped_rollback
+    &&& w.gc_fence == v.gc_fence
+    &&& w.last_change == v.last_change
+    &&& w.txn_source == v.txn_source
+}
+
+} // verus!

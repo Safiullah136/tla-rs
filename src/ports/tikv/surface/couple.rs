@@ -1,0 +1,570 @@
+//! [T-slice] The Couple (`coupling.md` §2): a store's applied MVCC state, as a `Snapshot` reads it
+//! (`MvccView`), represents the store's node projection of the spec state (`protocol::TiKV::ghost_log::Proj`).
+//! Stated as a relation on the fields the storage represents (the locks and their minima, the installed records,
+//! the rollbacks; the primary-store fields are read off the primary key's records). Also: the write buffer's
+//! effect on a view (`view_after`, the candidate change `Δ` of roadmap §3.2), and the certificate of a commit on
+//! one key (`lemma_commit_cert`): the action's local guard holds of the projection, the batch's two entries carry
+//! the projection to the action's effect, and the view stays well formed.
+
+use vstd::prelude::*;
+use crate::protocol::TiKV::model::Action;
+use crate::protocol::TiKV::ghost_log::{Proj, TCfg, Ev, TLabel, no_ev, home_of, primary_home, local_guard, local_apply, local_cert};
+use crate::protocol::TiKV::compose::{hosted, tx_known};
+use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, axiom_kid, axiom_kof, axiom_with_ts,
+    WRITE_BYTES_OVERHEAD};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches};
+use crate::ports::tikv::txn_types::{Lock, LockType, Write, WriteType, TimeStamp, LastChange};
+use crate::ports::tikv::storage::kv::{Modify, cf_size};
+use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock, pending_lock};
+use crate::ports::tikv::txn_types::Key;
+use crate::ports::tikv::shims::engine_traits::{CF_LOCK, CF_WRITE, CF_DEFAULT};
+
+verus! {
+
+broadcast use axiom_kid, axiom_kof, axiom_with_ts;
+
+// ---------------------------------------------------------------------------------------------------
+// The Couple
+// ---------------------------------------------------------------------------------------------------
+
+/// Key `k` of the spec is hosted by store `i`.
+pub open spec fn mine(cfg: TCfg, i: int, k: int) -> bool { hosted(cfg, k) && home_of(cfg, k) == i }
+
+/// The transaction a lock record belongs to.
+pub open spec fn lock_txn(l: Lock) -> int { l.ts.0 as int }
+
+/// The minimum a lock record puts on its transaction's commit timestamp (`coupling.md` §2: `max(min_commit_ts,
+/// ts + 1)`).
+pub open spec fn lock_floor(l: Lock) -> int {
+    if l.min_commit_ts.0 as int > l.ts.0 as int + 1 { l.min_commit_ts.0 as int } else { l.ts.0 as int + 1 }
+}
+
+/// A data lock: the transaction writes the key (`Put` / `Delete`); a `Lock` lock only reads it.
+pub open spec fn is_data_lock(l: Lock) -> bool { l.lock_type == LockType::Put || l.lock_type == LockType::Delete }
+
+/// A data record (`Put` / `Delete`).
+pub open spec fn is_data_write(w: Write) -> bool { w.write_type == WriteType::Put || w.write_type == WriteType::Delete }
+
+/// The record at `(kb, c)` installs transaction `t`'s write of `kb`: a non-rollback record whose start timestamp
+/// is `t`.
+pub open spec fn installs(v: MvccView, kb: Seq<u8>, t: int, c: int) -> bool {
+    &&& has_version(v, kb, c)
+    &&& write_at(v, kb, c).unwrap().start_ts.0 as int == t
+    &&& write_at(v, kb, c).unwrap().write_type != WriteType::Rollback
+}
+
+/// `(kb, t)` holds `t`'s rollback record.
+pub open spec fn rolls_back(v: MvccView, kb: Seq<u8>, t: int) -> bool {
+    has_version(v, kb, t) && write_at(v, kb, t).unwrap().write_type == WriteType::Rollback
+}
+
+/// The Couple: the view `v` of store `i` represents projection `s` (`coupling.md` §2, row by row).
+pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
+    // the lock on a hosted key: present iff a lock record is; of the record's transaction, with the record's minimum
+    &&& forall|k: int| mine(cfg, i, k) ==> (#[trigger] s.locks.dom().contains(k) <==> lock_at(v, kof(k)) is Some)
+    &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.locks.dom().contains(k) ==>
+        s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap())
+        && s.lock_min.dom().contains(k) && s.lock_min[k] == lock_floor(lock_at(v, kof(k)).unwrap())
+    // the installed records of a hosted key, with their commit timestamps
+    &&& forall|t: int, k: int| mine(cfg, i, k) ==>
+        (#[trigger] s.installed.dom().contains((t, k)) <==> exists|c: int| #[trigger] installs(v, kof(k), t, c))
+    &&& forall|t: int, k: int, c: int| mine(cfg, i, k) && #[trigger] installs(v, kof(k), t, c) ==>
+        s.installed.dom().contains((t, k)) && s.installed[(t, k)] == c
+    // the rollbacks of a hosted key
+    &&& forall|t: int, k: int| mine(cfg, i, k) ==> (#[trigger] s.rollback.contains((t, k)) <==> rolls_back(v, kof(k), t))
+    // the primary-store fields: a transaction's commit is its primary's installed record, its abort its primary's
+    // rollback
+    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i ==>
+        (#[trigger] s.commits.dom().contains(t) <==> s.installed.dom().contains((t, cfg.c[t].primary)))
+    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.commits.dom().contains(t) ==>
+        s.commits[t] == s.installed[(t, cfg.c[t].primary)]
+    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i ==>
+        (#[trigger] s.aborted.contains(t) <==> s.rollback.contains((t, cfg.c[t].primary)))
+    // the client contract: a lock's / a record's kind says whether the key is one the transaction writes
+    &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.locks.dom().contains(k) && tx_known(cfg, s.locks[k]) ==>
+        (is_data_lock(lock_at(v, kof(k)).unwrap()) <==> cfg.c[s.locks[k]].data_keys.contains(k))
+    &&& forall|t: int, k: int, c: int| mine(cfg, i, k) && tx_known(cfg, t) && #[trigger] installs(v, kof(k), t, c) ==>
+        (is_data_write(write_at(v, kof(k), c).unwrap()) <==> cfg.c[t].data_keys.contains(k))
+}
+
+/// The facts of the spec's invariant a store's projection carries (`model.rs`, `wf`), as the exec certificates use
+/// them: a locked key is not installed for its locker, and a primary locked by `t` carries no rollback of `t`. To
+/// be proved of every reachable composed state by the composition (`compose.rs`; an obligation of acceptance
+/// point 1, `coupling.md` §5).
+pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
+    forall|k: int| #[trigger] s.locks.dom().contains(k) ==>
+        !s.installed.dom().contains((s.locks[k], k))
+        && (tx_known(cfg, s.locks[k]) && k == cfg.c[s.locks[k]].primary ==> !s.rollback.contains((s.locks[k], k)))
+}
+
+/// A commit timestamp is fresh at key `k`: no installed record of `k` carries it, no rollback of `k` sits at it
+/// (the spec's `wf`: tickets are distinct and never a begun transaction's timestamp; `coupling.md` §5).
+pub open spec fn fresh_at(s: Proj, k: int, cts: int) -> bool {
+    &&& forall|u: int| #[trigger] s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] != cts
+    &&& !s.rollback.contains((cts, k))
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The write buffer as a change of the view
+// ---------------------------------------------------------------------------------------------------
+
+/// One batch entry applied to a view (the engine's effect, entry by entry).
+pub open spec fn apply_modify(v: MvccView, m: Modify) -> MvccView {
+    match m {
+        Modify::Put(cf, k, val) =>
+            if cf@ == CF_LOCK@ { MvccView { lock: v.lock.insert(k.0@, val@), ..v } }
+            else if cf@ == CF_WRITE@ { MvccView { write: v.write.insert(k.0@, val@), ..v } }
+            else if cf@ == CF_DEFAULT@ { MvccView { default: v.default.insert(k.0@, val@), ..v } }
+            else { v },
+        Modify::Delete(cf, k) =>
+            if cf@ == CF_LOCK@ { MvccView { lock: v.lock.remove(k.0@), ..v } }
+            else if cf@ == CF_WRITE@ { MvccView { write: v.write.remove(k.0@), ..v } }
+            else if cf@ == CF_DEFAULT@ { MvccView { default: v.default.remove(k.0@), ..v } }
+            else { v },
+        _ => v,
+    }
+}
+
+/// The view after a batch.
+pub open spec fn view_after(v: MvccView, ms: Seq<Modify>) -> MvccView
+    decreases ms.len(),
+{
+    if ms.len() == 0 { v } else { apply_modify(view_after(v, ms.drop_last()), ms.last()) }
+}
+
+/// Entry `m` concerns user key `kb`: a lock entry on it, or a versioned entry of one of its versions (the other
+/// entry kinds are outside the gate and count as concerning every key).
+pub open spec fn concerns(m: Modify, kb: Seq<u8>) -> bool {
+    match m {
+        Modify::Put(cf, k, _) => if cf@ == CF_LOCK@ { k.0@ == kb } else { user_of(k.0@) == kb },
+        Modify::Delete(cf, k) => if cf@ == CF_LOCK@ { k.0@ == kb } else { user_of(k.0@) == kb },
+        _ => true,
+    }
+}
+
+/// No entry of the batch concerns `kb`.
+pub open spec fn untouched(ms: Seq<Modify>, kb: Seq<u8>) -> bool {
+    forall|j: int| 0 <= j < ms.len() ==> !concerns(#[trigger] ms[j], kb)
+}
+
+/// A batch that does not concern `kb` leaves `kb`'s lock and versions as they were.
+pub proof fn lemma_untouched(v: MvccView, ms: Seq<Modify>, kb: Seq<u8>)
+    requires untouched(ms, kb),
+    ensures
+        view_after(v, ms).lock.dom().contains(kb) == v.lock.dom().contains(kb),
+        lock_at(view_after(v, ms), kb) == lock_at(v, kb),
+        forall|c: int| #[trigger] has_version(view_after(v, ms), kb, c) == has_version(v, kb, c),
+        forall|c: int| #[trigger] write_at(view_after(v, ms), kb, c) == write_at(v, kb, c),
+    decreases ms.len(),
+{
+    if ms.len() > 0 {
+        let ms0 = ms.drop_last();
+        assert(untouched(ms0, kb));
+        lemma_untouched(v, ms0, kb);
+        let v1 = view_after(v, ms0);
+        let m = ms.last();
+        assert(!concerns(m, kb));
+        let v2 = view_after(v, ms);
+        assert(v2 == apply_modify(v1, m));
+        assert forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v1, kb, c) by {
+            let q = with_ts(kb, c);
+            axiom_with_ts(kb, c);
+            match m {
+                Modify::Put(cf, k, _) => { if k.0@ == q { assert(user_of(k.0@) == kb); } },
+                Modify::Delete(cf, k) => { if k.0@ == q { assert(user_of(k.0@) == kb); } },
+                _ => {},
+            }
+        }
+        assert forall|c: int| #[trigger] write_at(v2, kb, c) == write_at(v1, kb, c) by {
+            let q = with_ts(kb, c);
+            axiom_with_ts(kb, c);
+            match m {
+                Modify::Put(cf, k, _) => { if k.0@ == q { assert(user_of(k.0@) == kb); } },
+                Modify::Delete(cf, k) => { if k.0@ == q { assert(user_of(k.0@) == kb); } },
+                _ => {},
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The commit of one key (`actions/commit.rs`): its outcome, its batch, its certificate
+// ---------------------------------------------------------------------------------------------------
+
+/// The write type a lock's commit record carries (`WriteType::from_lock_type`, on the lock kinds the gate admits).
+pub open spec fn write_type_of_lock(lt: LockType) -> WriteType {
+    match lt { LockType::Put => WriteType::Put, LockType::Delete => WriteType::Delete, _ => WriteType::Lock }
+}
+
+/// The record a commit writes for a lock: the lock's kind, value, last-change hint and source, at the
+/// transaction's start timestamp (`actions/commit.rs`: `Write::new(..).set_last_change(..).set_txn_source(..)`).
+pub open spec fn commit_record(lock: Lock, start_ts: TimeStamp) -> Write {
+    Write {
+        write_type: write_type_of_lock(lock.lock_type), start_ts, short_value: lock.short_value,
+        has_overlapped_rollback: false, gc_fence: None, last_change: lock.last_change, txn_source: lock.txn_source,
+    }
+}
+
+/// The batch gained a commit's two entries for `kb`: the write record at `(kb, cts)`, then the unlock.
+pub open spec fn commit_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, cts: int) -> bool {
+    let n = old.len() as int;
+    &&& new.len() == n + 2 && new == old.push(new[n]).push(new[n + 1])
+    &&& new[n] is Put && new[n]->Put_0@ == CF_WRITE@ && new[n]->Put_1.0@ == with_ts(kb, cts)
+    &&& new[n + 1] is Delete && new[n + 1]->Delete_0@ == CF_LOCK@ && new[n + 1]->Delete_1.0@ == kb
+}
+
+/// The record bytes a commit batch wrote.
+pub open spec fn commit_bytes(old: Seq<Modify>, new: Seq<Modify>) -> Seq<u8> { new[old.len() as int]->Put_2@ }
+
+/// What `actions::commit::commit` reports of key `kb` (`coupling.md` §3): the lock was the transaction's and
+/// admitted the commit timestamp, and the batch gained the record and the unlock; or a duplicate, the record
+/// already installed and nothing written.
+pub open spec fn commit_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, commit_ts: TimeStamp,
+    old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>) -> bool
+{
+    match r {
+        Some(rel) => {
+            let lock = lock_at(v, kb).unwrap();
+            &&& lock_at(v, kb) is Some && lock.ts == start_ts && lock.min_commit_ts.0 <= commit_ts.0
+            &&& rel.start_ts == start_ts && rel.commit_ts == commit_ts && rel.key.0@ == kb
+            &&& commit_batch(old.modifies@, new.modifies@, kb, commit_ts.0 as int)
+            &&& write_of(commit_bytes(old.modifies@, new.modifies@)) is Some
+            &&& write_matches(write_of(commit_bytes(old.modifies@, new.modifies@)).unwrap(), commit_record(lock, start_ts))
+        },
+        None => new == old && exists|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c),
+    }
+}
+
+/// The bytes a commit of key `kb` charges the batch at most: the write record (`WRITE_BYTES_OVERHEAD` plus a short
+/// value of at most 255 bytes, `codec.rs`) and the unlock.
+pub open spec fn per_key_cost(kb: Seq<u8>) -> int {
+    cf_size(CF_WRITE) + cf_size(CF_LOCK) + 2 * kb.len() + 8 + WRITE_BYTES_OVERHEAD + 255
+}
+
+/// [T-slice] The batch's byte counter can take a commit's two entries (a resource bound, `gate.md`).
+pub open spec fn commit_fits(txn: MvccTxn, kb: Seq<u8>) -> bool {
+    txn.write_size + per_key_cost(kb) <= usize::MAX
+}
+
+/// The bytes a commit command's keys charge at most, in order.
+pub open spec fn commit_keys_cost(keys: Seq<Key>) -> int
+    decreases keys.len(),
+{
+    if keys.len() == 0 { 0 } else { commit_keys_cost(keys.drop_last()) + per_key_cost(keys.last().0@) }
+}
+
+pub proof fn lemma_cost_step(keys: Seq<Key>, i: int)
+    requires 0 <= i < keys.len(),
+    ensures commit_keys_cost(keys.take(i + 1)) == commit_keys_cost(keys.take(i)) + per_key_cost(keys[i].0@),
+{
+    assert(keys.take(i + 1).drop_last() =~= keys.take(i));
+    assert(keys.take(i + 1).last() == keys[i]);
+}
+
+pub proof fn lemma_cost_prefix(keys: Seq<Key>, i: int)
+    requires 0 <= i <= keys.len(),
+    ensures commit_keys_cost(keys.take(i)) <= commit_keys_cost(keys),
+    decreases keys.len() - i,
+{
+    if i < keys.len() {
+        lemma_cost_step(keys, i);
+        lemma_cost_prefix(keys, i + 1);
+    } else {
+        assert(keys.take(i) =~= keys);
+    }
+}
+
+/// A batch that does not concern `key` has nothing pending on it.
+pub proof fn lemma_untouched_pending(ms: Seq<Modify>, key: Key)
+    requires untouched(ms, key.0@),
+    ensures pending_lock(ms, key) is None,
+    decreases ms.len(),
+{
+    if ms.len() > 0 {
+        assert(untouched(ms.drop_last(), key.0@));
+        lemma_untouched_pending(ms.drop_last(), key);
+        assert(!concerns(ms.last(), key.0@));
+    }
+}
+
+/// A commit batch for `kb` concerns no other key.
+pub proof fn lemma_commit_keeps_untouched(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, cts: int, other: Seq<u8>)
+    requires commit_batch(old, new, kb, cts), untouched(old, other), other != kb,
+    ensures untouched(new, other),
+{
+    let n = old.len() as int;
+    axiom_with_ts(kb, cts);
+    assert(CF_WRITE@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < new.len() implies !concerns(#[trigger] new[j], other) by {
+        if j < n { assert(new[j] == old[j]); }
+        else if j == n { assert(!concerns(new[n], other)); }
+        else { assert(!concerns(new[n + 1], other)); }
+    }
+}
+
+/// The chain of a commit command over its keys (`commands/commit.rs`): the buffer states between the keys and
+/// each key's outcome, from an empty buffer of the transaction.
+pub open spec fn commit_chain(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>) -> bool
+{
+    &&& states.len() == keys.len() + 1 && outs.len() == keys.len()
+    &&& states[0].modifies@.len() == 0 && states[0].start_ts == start_ts
+    &&& forall|j: int| 0 <= j < keys.len() ==>
+        #[trigger] commit_outcome(v, keys[j].0@, start_ts, cts, states[j], states[j + 1], outs[j])
+}
+
+/// The evidence a commit request carries: `Begin{t}` (its start timestamp), `IssueCommit{t, cts}` (its commit
+/// timestamp) and, for a secondary, the primary's commit (the client resolved it).
+pub open spec fn commit_ev(cts: int) -> Ev { Ev { begun: true, ticket: Some(cts), commit: Some(cts), ..no_ev() } }
+
+/// The action a commit of key `k` by `t` is (`coupling.md` §3): `CommitPrimary` on the primary, `ResolveCommit`
+/// elsewhere.
+pub open spec fn commit_action(cfg: TCfg, k: int, t: int) -> Action {
+    if k == cfg.c[t].primary { Action::CommitPrimary { txn: t } } else { Action::ResolveCommit { txn: t, key: k } }
+}
+
+pub open spec fn commit_label(cfg: TCfg, k: int, t: int, cts: int) -> TLabel {
+    TLabel { action: commit_action(cfg, k, t), ev: commit_ev(cts) }
+}
+
+/// The view after a commit's two entries: the record at `(kb, cts)`, the lock gone.
+pub open spec fn commit_view(v: MvccView, kb: Seq<u8>, cts: int, b: Seq<u8>) -> MvccView {
+    MvccView { lock: v.lock.remove(kb), write: v.write.insert(with_ts(kb, cts), b), ..v }
+}
+
+/// A commit batch's effect on the view is `commit_view`.
+pub proof fn lemma_commit_batch_view(v0: MvccView, old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, cts: int)
+    requires commit_batch(old, new, kb, cts),
+    ensures view_after(v0, new) == commit_view(view_after(v0, old), kb, cts, commit_bytes(old, new)),
+{
+    let n = old.len() as int;
+    let m1 = new[n];
+    let m2 = new[n + 1];
+    assert(new.drop_last() =~= old.push(m1));
+    assert(old.push(m1).drop_last() =~= old);
+    assert(new.last() == m2);
+    assert(old.push(m1).last() == m1);
+    assert(view_after(v0, new) == apply_modify(view_after(v0, old.push(m1)), m2));
+    assert(view_after(v0, old.push(m1)) == apply_modify(view_after(v0, old), m1));
+    assert(CF_WRITE@ != CF_LOCK@);
+}
+
+/// A fresh commit timestamp has no version at the key (through the Couple).
+pub proof fn lemma_fresh_no_version(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, cts: int)
+    requires view_ok(v), couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), fresh_at(s, kid(kb), cts),
+    ensures !has_version(v, kb, cts),
+{
+    let k = kid(kb);
+    assert(kof(k) == kb);
+    if has_version(v, kb, cts) {
+        let p = with_ts(kb, cts);
+        assert(v.write.dom().contains(p));
+        let w0 = write_at(v, kb, cts).unwrap();
+        if w0.write_type == WriteType::Rollback {
+            assert(rolls_back(v, kb, cts));
+            assert(s.rollback.contains((cts, k)));
+        } else {
+            let t0 = w0.start_ts.0 as int;
+            assert(installs(v, kb, t0, cts));
+            assert(s.installed.dom().contains((t0, k)) && s.installed[(t0, k)] == cts);
+        }
+    }
+}
+
+/// The guard of a commit on `kb`, from the lock the store read: the lock is `t`'s and admits `cts`; on the primary,
+/// `t` is undecided (through the Couple and the store's facts).
+pub proof fn lemma_commit_guard(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, lock: Lock, start_ts: TimeStamp, cts: int)
+    requires
+        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
+        lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts,
+    ensures
+        local_guard(cfg, i, s, commit_ev(cts), commit_action(cfg, kid(kb), start_ts.0 as int)),
+        s.locks.dom().contains(kid(kb)) && s.locks[kid(kb)] == start_ts.0 as int,
+        s.lock_min.dom().contains(kid(kb)) && s.lock_min[kid(kb)] == lock_floor(lock),
+        !s.installed.dom().contains((start_ts.0 as int, kid(kb))),
+{
+    let k = kid(kb);
+    let t = start_ts.0 as int;
+    assert(kof(k) == kb);
+    assert(lock_at(v, kof(k)) is Some);
+    assert(s.locks.dom().contains(k));
+    assert(s.locks[k] == t);
+    assert(s.lock_min[k] == lock_floor(lock));
+    assert(!s.installed.dom().contains((t, k)));
+    assert(hosted(cfg, k) && home_of(cfg, k) == i);
+    if k == cfg.c[t].primary {
+        assert(primary_home(cfg, t) == i);
+        assert(!s.commits.dom().contains(t));
+        assert(!s.rollback.contains((t, k)));
+        assert(!s.aborted.contains(t));
+    }
+}
+
+/// The certificate of a commit on `kb` (roadmap §3.4): the local guard holds of the projection, the two entries
+/// carry the Couple to the action's effect, and the view stays well formed.
+pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, lock: Lock, start_ts: TimeStamp, cts: int, b: Seq<u8>)
+    requires
+        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
+        fresh_at(s, kid(kb), cts),
+        lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts <= u64::MAX,
+        write_of(b) is Some, write_matches(write_of(b).unwrap(), commit_record(lock, start_ts)),
+    ensures
+        local_cert(cfg, i, s, local_apply(cfg, s, commit_ev(cts), commit_action(cfg, kid(kb), start_ts.0 as int)),
+            commit_label(cfg, kid(kb), start_ts.0 as int, cts)),
+        couple(cfg, i, commit_view(v, kb, cts, b), local_apply(cfg, s, commit_ev(cts), commit_action(cfg, kid(kb), start_ts.0 as int))),
+        view_ok(commit_view(v, kb, cts, b)),
+{
+    let k = kid(kb);
+    let t = start_ts.0 as int;
+    let ev = commit_ev(cts);
+    let a = commit_action(cfg, k, t);
+    let s_ = local_apply(cfg, s, ev, a);
+    let v_ = commit_view(v, kb, cts, b);
+    let p = with_ts(kb, cts);
+    let w = write_of(b).unwrap();
+    assert(kof(k) == kb);
+    lemma_commit_guard(cfg, i, v, s, kb, lock, start_ts, cts);
+    lemma_fresh_no_version(cfg, i, v, s, kb, cts);
+    assert(v.lock.dom().contains(kb));
+    // `kof` is injective
+    assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
+    // the position of the new record names `kb` and `cts`
+    assert forall|k2: int, c2: int| with_ts(kof(k2), c2) == p implies k2 == k && c2 == cts by {
+        assert(user_of(with_ts(kof(k2), c2)) == kof(k2));
+        assert(ts_of(with_ts(kof(k2), c2)) == Some(c2));
+    }
+    // the projection after
+    assert(s_.locks == s.locks.remove(k));
+    assert(s_.lock_min == s.lock_min.remove(k));
+    assert(s_.installed == s.installed.insert((t, k), cts));
+    assert(s_.rollback == s.rollback);
+    assert(s_.aborted == s.aborted);
+    if k == cfg.c[t].primary { assert(s_.commits == s.commits.insert(t, cts)); } else { assert(s_.commits == s.commits); }
+    // the new record
+    assert(v_.write.dom().contains(p));
+    assert(has_version(v_, kb, cts));
+    assert(write_at(v_, kb, cts) == Some(w));
+    assert(w.write_type != WriteType::Rollback);
+    assert(w.start_ts == start_ts);
+    assert(installs(v_, kb, t, cts));
+    assert(is_data_write(w) <==> is_data_lock(lock));
+    // the other positions are as they were
+    assert forall|k2: int, c2: int| with_ts(kof(k2), c2) != p implies
+        has_version(v_, kof(k2), c2) == has_version(v, kof(k2), c2) && write_at(v_, kof(k2), c2) == write_at(v, kof(k2), c2) by {}
+    assert forall|k2: int| k2 != k implies lock_at(v_, kof(k2)) == lock_at(v, kof(k2)) by { assert(kof(k2) != kb); }
+
+    // ---- the Couple, clause by clause ----
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {
+        if k2 == k { assert(lock_at(v_, kb) is None); }
+    }
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) implies
+        s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
+        && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {
+        assert(k2 != k);
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
+        (#[trigger] s_.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2)) by {
+        if t2 == t && k2 == k {
+            assert(installs(v_, kof(k2), t2, cts));
+        } else {
+            assert forall|c2: int| #[trigger] installs(v_, kof(k2), t2, c2) == installs(v, kof(k2), t2, c2) by {
+                if with_ts(kof(k2), c2) == p {
+                    assert(k2 == k && c2 == cts);
+                    assert(!installs(v_, kb, t2, cts));
+                    assert(!installs(v, kb, t2, cts));
+                }
+            }
+            assert(s_.installed.dom().contains((t2, k2)) == s.installed.dom().contains((t2, k2)));
+            if s.installed.dom().contains((t2, k2)) {
+                let c = choose|c: int| #[trigger] installs(v, kof(k2), t2, c);
+                assert(installs(v_, kof(k2), t2, c));
+            } else if exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2) {
+                let c = choose|c: int| #[trigger] installs(v_, kof(k2), t2, c);
+                assert(installs(v, kof(k2), t2, c));
+                assert(s.installed.dom().contains((t2, k2)));
+            }
+        }
+    }
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        s_.installed.dom().contains((t2, k2)) && s_.installed[(t2, k2)] == c2 by {
+        if with_ts(kof(k2), c2) == p {
+            assert(k2 == k && c2 == cts);
+            assert(t2 == t);
+        } else {
+            assert(installs(v, kof(k2), t2, c2));
+            assert(s.installed.dom().contains((t2, k2)) && s.installed[(t2, k2)] == c2);
+            assert(!(t2 == t && k2 == k));
+        }
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) <==> rolls_back(v_, kof(k2), t2)) by {
+        if with_ts(kof(k2), t2) == p {
+            assert(k2 == k && t2 == cts);
+            assert(!rolls_back(v_, kb, cts));
+            assert(!s.rollback.contains((cts, k)));
+        } else {
+            assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
+        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary))) by {
+        if t2 == t {
+            if k == cfg.c[t].primary {
+                assert(s_.commits.dom().contains(t));
+                assert(s_.installed.dom().contains((t, k)));
+            } else {
+                assert(s_.installed.dom().contains((t, cfg.c[t].primary)) == s.installed.dom().contains((t, cfg.c[t].primary)));
+            }
+        } else {
+            assert(s_.installed.dom().contains((t2, cfg.c[t2].primary)) == s.installed.dom().contains((t2, cfg.c[t2].primary)));
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) implies
+        s_.commits[t2] == s_.installed[(t2, cfg.c[t2].primary)] by {
+        if t2 == t {
+            if k == cfg.c[t].primary {
+            } else {
+                assert(s_.commits[t2] == s.commits[t2]);
+            }
+        } else {
+            assert(s_.commits[t2] == s.commits[t2]);
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
+        (#[trigger] s_.aborted.contains(t2) <==> s_.rollback.contains((t2, cfg.c[t2].primary))) by {}
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
+        (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {
+        assert(k2 != k);
+    }
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
+        if with_ts(kof(k2), c2) == p {
+            assert(k2 == k && c2 == cts && t2 == t);
+            assert(is_data_lock(lock) <==> cfg.c[t].data_keys.contains(k));
+        } else {
+            assert(installs(v, kof(k2), t2, c2));
+        }
+    }
+
+    // ---- the view stays well formed ----
+    assert forall|q: Seq<u8>| #[trigger] v_.write.dom().contains(q) implies ts_of(q) is Some && is_encoded(user_of(q))
+        && q == with_ts(user_of(q), ts_of(q).unwrap()) && 0 < ts_of(q).unwrap() <= u64::MAX && {
+        let w2 = write_of(v_.write[q]);
+        &&& w2 is Some
+        &&& w2.unwrap().gc_fence is None
+        &&& w2.unwrap().last_change == LastChange::Unknown
+        &&& !w2.unwrap().has_overlapped_rollback
+        &&& w2.unwrap().start_ts.0 <= ts_of(q).unwrap()
+    } by {
+        if q == p {
+            assert(v_.write[p] == b);
+            assert(lock.last_change == LastChange::Unknown);
+        } else {
+            assert(v.write.dom().contains(q));
+        }
+    }
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
+}
+
+} // verus!

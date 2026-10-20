@@ -10,6 +10,8 @@ use std::mem::size_of;
 use crate::ports::tikv::shims::codec::prelude::NumberDecoder;
 use crate::ports::tikv::shims::tikv_util::codec::number::{self, MAX_VAR_U64_LEN, NumberEncoder};
 
+use vstd::prelude::*;
+use crate::ports::tikv::surface::codec::{write_of, write_bytes_len};
 use crate::ports::tikv::txn_types::{
     Error, ErrorInner, LastChange, Result,
     lock::LockType,
@@ -17,7 +19,9 @@ use crate::ports::tikv::txn_types::{
     types::{SHORT_VALUE_PREFIX, Value},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+verus! { // [port, T-slice]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Structural)] // [port, T-slice] `Structural`: `==` is the specification's
 pub enum WriteType {
     Put,
     Delete,
@@ -25,12 +29,13 @@ pub enum WriteType {
     Rollback,
 }
 
-const FLAG_PUT: u8 = b'P';
-const FLAG_DELETE: u8 = b'D';
-const FLAG_LOCK: u8 = b'L';
-const FLAG_ROLLBACK: u8 = b'R';
+// [port, T-slice, T9-vis] the flag constants are `pub`: the public specifications of `from_u8` / `to_u8` name them
+pub const FLAG_PUT: u8 = b'P';
+pub const FLAG_DELETE: u8 = b'D';
+pub const FLAG_LOCK: u8 = b'L';
+pub const FLAG_ROLLBACK: u8 = b'R';
 
-const FLAG_OVERLAPPED_ROLLBACK: u8 = b'R';
+pub const FLAG_OVERLAPPED_ROLLBACK: u8 = b'R';
 
 const GC_FENCE_PREFIX: u8 = b'F';
 const LAST_CHANGE_PREFIX: u8 = b'l';
@@ -39,10 +44,14 @@ const TXN_SOURCE_PREFIX: u8 = b'S';
 
 /// The short value for rollback records which are protected from being
 /// collapsed.
-const PROTECTED_ROLLBACK_SHORT_VALUE: &[u8] = b"p";
 
 impl WriteType {
-    pub fn from_lock_type(tp: LockType) -> Option<WriteType> {
+    pub fn from_lock_type(tp: LockType) -> (r: Option<WriteType>)
+        ensures r == match tp {
+            LockType::Put => Some(WriteType::Put), LockType::Delete => Some(WriteType::Delete),
+            LockType::Lock => Some(WriteType::Lock), LockType::Pessimistic => None::<WriteType>, LockType::Shared => None::<WriteType>,
+        }
+    {
         match tp {
             LockType::Put => Some(WriteType::Put),
             LockType::Delete => Some(WriteType::Delete),
@@ -52,7 +61,10 @@ impl WriteType {
         }
     }
 
-    pub fn from_u8(b: u8) -> Option<WriteType> {
+    pub fn from_u8(b: u8) -> (r: Option<WriteType>)
+        ensures r == if b == FLAG_PUT { Some(WriteType::Put) } else if b == FLAG_DELETE { Some(WriteType::Delete) }
+            else if b == FLAG_LOCK { Some(WriteType::Lock) } else if b == FLAG_ROLLBACK { Some(WriteType::Rollback) } else { None::<WriteType> }
+    {
         match b {
             FLAG_PUT => Some(WriteType::Put),
             FLAG_DELETE => Some(WriteType::Delete),
@@ -62,7 +74,9 @@ impl WriteType {
         }
     }
 
-    fn to_u8(self) -> u8 {
+    fn to_u8(self) -> (r: u8)
+        ensures r == match self { WriteType::Put => FLAG_PUT, WriteType::Delete => FLAG_DELETE, WriteType::Lock => FLAG_LOCK, WriteType::Rollback => FLAG_ROLLBACK }
+    {
         match self {
             WriteType::Put => FLAG_PUT,
             WriteType::Delete => FLAG_DELETE,
@@ -73,6 +87,7 @@ impl WriteType {
 }
 
 #[derive(PartialEq, Clone)]
+#[verifier::allow(autoderive_clone_without_spec)] // [port, T-slice] the clone is not on the slice's paths
 pub struct Write {
     pub write_type: WriteType,
     pub start_ts: TimeStamp,
@@ -167,6 +182,12 @@ pub struct Write {
     pub txn_source: u64,
 }
 
+
+} // verus!
+
+// [port, T-slice] outside `verus!`: a byte-string constant the verifier does not model (read only by external functions)
+const PROTECTED_ROLLBACK_SHORT_VALUE: &[u8] = b"p";
+
 impl std::fmt::Debug for Write {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Write")
@@ -190,10 +211,14 @@ impl std::fmt::Debug for Write {
     }
 }
 
+verus! { // [port, T-slice]
+
 impl Write {
     /// Creates a new `Write` record.
     #[inline]
-    pub fn new(write_type: WriteType, start_ts: TimeStamp, short_value: Option<Value>) -> Write {
+    pub fn new(write_type: WriteType, start_ts: TimeStamp, short_value: Option<Value>) -> (r: Write)
+        ensures r == (Write { write_type, start_ts, short_value, has_overlapped_rollback: false, gc_fence: None, last_change: LastChange::Unknown, txn_source: 0 })
+    {
         Write {
             write_type,
             start_ts,
@@ -206,6 +231,7 @@ impl Write {
     }
 
     #[inline]
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn new_rollback(start_ts: TimeStamp, protected: bool) -> Write {
         let short_value = if protected {
             Some(PROTECTED_ROLLBACK_SHORT_VALUE.to_vec())
@@ -230,26 +256,33 @@ impl Write {
         mut self,
         has_overlapped_rollback: bool,
         gc_fence: Option<TimeStamp>,
-    ) -> Self {
+    ) -> (r: Self)
+        ensures r == (Write { has_overlapped_rollback, gc_fence, ..self })
+    {
         self.has_overlapped_rollback = has_overlapped_rollback;
         self.gc_fence = gc_fence;
         self
     }
 
     #[must_use]
-    pub fn set_last_change(mut self, last_change: LastChange) -> Self {
+    pub fn set_last_change(mut self, last_change: LastChange) -> (r: Self)
+        ensures r == (Write { last_change, ..self })
+    {
         self.last_change = last_change;
         self
     }
 
     #[inline]
     #[must_use]
-    pub fn set_txn_source(mut self, source: u64) -> Self {
+    pub fn set_txn_source(mut self, source: u64) -> (r: Self)
+        ensures r == (Write { txn_source: source, ..self })
+    {
         self.txn_source = source;
         self
     }
 
     #[inline]
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn parse_type(mut b: &[u8]) -> Result<WriteType> {
         let write_type_bytes = b
             .read_u8()
@@ -258,7 +291,10 @@ impl Write {
     }
 
     #[inline]
-    pub fn as_ref(&self) -> WriteRef<'_> {
+    #[verifier::external_body] // [port, T-slice] `Option::as_deref` (unspecified by vstd); the borrowed record reads as this one
+    pub fn as_ref(&self) -> (r: WriteRef<'_>)
+        ensures write_ref_is(r, *self)
+    {
         WriteRef {
             write_type: self.write_type,
             start_ts: self.start_ts,
@@ -297,8 +333,25 @@ pub struct WriteRef<'a> {
     pub txn_source: u64,
 }
 
+/// [port, T-slice] a borrowed write record reads as an owned one: the same fields, the short value by bytes.
+pub open spec fn write_ref_is(r: WriteRef<'_>, w: Write) -> bool {
+    &&& r.write_type == w.write_type
+    &&& r.start_ts == w.start_ts
+    &&& (r.short_value is Some <==> w.short_value is Some)
+    &&& (r.short_value is Some ==> r.short_value.unwrap()@ == w.short_value.unwrap()@)
+    &&& r.has_overlapped_rollback == w.has_overlapped_rollback
+    &&& r.gc_fence == w.gc_fence
+    &&& r.last_change == w.last_change
+    &&& r.txn_source == w.txn_source
+}
+
 impl WriteRef<'_> {
-    pub fn parse(mut b: &[u8]) -> Result<WriteRef<'_>> {
+    #[verifier::external_body] // [port, T-slice] codec (trusted): the record a byte string encodes, `surface/codec.rs`
+    pub fn parse(mut b: &[u8]) -> (r: Result<WriteRef<'_>>)
+        ensures
+            r is Ok <==> write_of(b@) is Some,
+            r is Ok ==> write_ref_is(r.unwrap(), write_of(b@).unwrap()),
+    {
         let write_type_bytes = b
             .read_u8()
             .map_err(|_| Error::from(ErrorInner::BadFormatWrite))?;
@@ -365,7 +418,11 @@ impl WriteRef<'_> {
         })
     }
 
-    pub fn to_bytes(&self) -> Vec<u8> {
+    #[verifier::external_body] // [port, T-slice] codec (trusted): the encoding reads back as this record
+    pub fn to_bytes(&self) -> (r: Vec<u8>)
+        ensures write_of(r@) is Some, write_ref_is(*self, write_of(r@).unwrap()),
+            r@.len() == write_bytes_len(write_of(r@).unwrap())
+    {
         let mut b = Vec::with_capacity(self.pre_allocate_size());
         b.push(self.write_type.to_u8());
         b.encode_var_u64(self.start_ts.into_inner()).unwrap();
@@ -397,6 +454,7 @@ impl WriteRef<'_> {
         b
     }
 
+    #[verifier::external] // [port, T-slice] an allocation hint
     fn pre_allocate_size(&self) -> usize {
         let mut size = 1 + MAX_VAR_U64_LEN + self.has_overlapped_rollback as usize;
 
@@ -427,7 +485,9 @@ impl WriteRef<'_> {
     /// Return:
     ///   Whether the `Write` record is valid, ie. there's no GC fence or GC
     /// fence doesn't points to any other version.
-    pub fn check_gc_fence_as_latest_version(&self, read_ts: TimeStamp) -> bool {
+    pub fn check_gc_fence_as_latest_version(&self, read_ts: TimeStamp) -> (r: bool)
+        ensures r == !(self.gc_fence is Some && self.gc_fence.unwrap().0 != 0 && self.gc_fence.unwrap().0 <= read_ts.0)
+    {
         // It's a valid write record if there's no GC fence or GC fence doesn't points
         // to any other version.
         // If there is a GC fence that's points to another version, there are two cases:
@@ -447,6 +507,7 @@ impl WriteRef<'_> {
     }
 
     #[inline]
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn is_protected(&self) -> bool {
         self.write_type == WriteType::Rollback
             && self
@@ -457,7 +518,10 @@ impl WriteRef<'_> {
     }
 
     #[inline]
-    pub fn to_owned(&self) -> Write {
+    #[verifier::external_body] // [port, T-slice] `Option::map(to_owned)` (unspecified by vstd); the owned record is this one
+    pub fn to_owned(&self) -> (r: Write)
+        ensures write_ref_is(*self, r)
+    {
         Write::new(
             self.write_type,
             self.start_ts,
@@ -468,6 +532,9 @@ impl WriteRef<'_> {
         .set_txn_source(self.txn_source)
     }
 }
+
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

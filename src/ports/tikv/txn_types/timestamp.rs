@@ -13,77 +13,109 @@ use std::{
 
 use crate::ports::tikv::shims::collections::HashSet;
 use crate::ports::tikv::shims::tikv_util::memory::HeapSize;
+use vstd::prelude::*;
+use vstd::std_specs::cmp::{PartialOrdSpecImpl, OrdSpecImpl};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
+verus! { // [port, T-slice]
+
+// [port, T-slice, T9-vis] the field is `pub` so that the specifications can read it; [port, T9-derive] `Ord`
+// and `PartialOrd` are hand-written below with the specification the verifier needs (the derived ones have
+// none); `Structural` makes `==` the specification's equality
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Structural)]
 #[repr(transparent)]
-pub struct TimeStamp(u64);
+pub struct TimeStamp(pub u64);
 
 pub const TSO_PHYSICAL_SHIFT_BITS: u64 = 18;
 
 impl TimeStamp {
     /// Create a time stamp from physical and logical components.
+    #[verifier::external] // [port, T-slice] not on the slice's paths (bit arithmetic)
     pub fn compose(physical: u64, logical: u64) -> TimeStamp {
         TimeStamp((physical << TSO_PHYSICAL_SHIFT_BITS) + logical)
     }
 
-    pub const fn zero() -> TimeStamp {
+    pub const fn zero() -> (r: TimeStamp)
+        ensures r.0 == 0
+    {
         TimeStamp(0)
     }
 
-    pub const fn max() -> TimeStamp {
+    pub const fn max() -> (r: TimeStamp)
+        ensures r.0 == u64::MAX
+    {
         TimeStamp(u64::MAX)
     }
 
-    pub const fn new(ts: u64) -> TimeStamp {
+    pub const fn new(ts: u64) -> (r: TimeStamp)
+        ensures r.0 == ts
+    {
         TimeStamp(ts)
     }
 
     /// Extracts physical part of a timestamp, in milliseconds.
+    #[verifier::external] // [port, T-slice] not on the slice's paths (bit arithmetic)
     pub fn physical(self) -> u64 {
         self.0 >> TSO_PHYSICAL_SHIFT_BITS
     }
 
     /// Extracts logical part of a timestamp.
+    #[verifier::external] // [port, T-slice] not on the slice's paths (bit arithmetic)
     pub fn logical(self) -> u64 {
         self.0 & ((1 << TSO_PHYSICAL_SHIFT_BITS) - 1)
     }
 
     #[must_use]
-    pub fn next(self) -> TimeStamp {
+    pub fn next(self) -> (r: TimeStamp)
+        requires self.0 < u64::MAX, // [port, T-slice] the original's `assert!`, as a precondition
+        ensures r.0 == self.0 + 1
+    {
         assert!(self.0 < u64::MAX);
         TimeStamp(self.0 + 1)
     }
 
     #[must_use]
-    pub fn prev(self) -> TimeStamp {
+    pub fn prev(self) -> (r: TimeStamp)
+        requires self.0 > 0, // [port, T-slice] the original's `assert!`, as a precondition
+        ensures r.0 == self.0 - 1
+    {
         assert!(self.0 > 0);
         TimeStamp(self.0 - 1)
     }
 
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn incr(&mut self) -> &mut TimeStamp {
         assert!(self.0 < u64::MAX);
         self.0 += 1;
         self
     }
 
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn decr(&mut self) -> &mut TimeStamp {
         assert!(self.0 > 0);
         self.0 -= 1;
         self
     }
 
-    pub fn is_zero(self) -> bool {
+    pub fn is_zero(self) -> (r: bool)
+        ensures r == (self.0 == 0)
+    {
         self.0 == 0
     }
 
-    pub fn is_max(self) -> bool {
+    pub fn is_max(self) -> (r: bool)
+        ensures r == (self.0 == u64::MAX)
+    {
         self.0 == u64::MAX
     }
 
-    pub fn into_inner(self) -> u64 {
+    pub fn into_inner(self) -> (r: u64)
+        ensures r == self.0
+    {
         self.0
     }
 
+    #[must_use]
+    #[verifier::external] // [port, T-slice] the wall clock: a host function
     pub fn physical_now() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -92,17 +124,72 @@ impl TimeStamp {
     }
 }
 
+// [port, T-slice] vstd extends `From` with `FromSpecImpl`; the conversions are specified by their own `ensures`
+impl vstd::std_specs::convert::FromSpecImpl<u64> for TimeStamp {
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(ts: u64) -> TimeStamp { TimeStamp(ts) }
+}
+
 impl From<u64> for TimeStamp {
-    fn from(ts: u64) -> TimeStamp {
+    fn from(ts: u64) -> (r: TimeStamp)
+        ensures r.0 == ts
+    {
         TimeStamp(ts)
     }
 }
 
+impl vstd::std_specs::convert::FromSpecImpl<&u64> for TimeStamp {
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(ts: &u64) -> TimeStamp { TimeStamp(*ts) }
+}
+
 impl From<&u64> for TimeStamp {
-    fn from(ts: &u64) -> TimeStamp {
+    fn from(ts: &u64) -> (r: TimeStamp)
+        ensures r.0 == *ts
+    {
         TimeStamp(*ts)
     }
 }
+
+// [port, T-slice, T9-derive] the derived `PartialOrd` / `Ord` of the original, hand-written with the
+// specification the verifier needs: the order of the inner `u64`
+impl PartialOrdSpecImpl for TimeStamp {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &TimeStamp) -> Option<std::cmp::Ordering> {
+        if self.0 < other.0 { Some(std::cmp::Ordering::Less) }
+        else if self.0 == other.0 { Some(std::cmp::Ordering::Equal) }
+        else { Some(std::cmp::Ordering::Greater) }
+    }
+}
+
+impl OrdSpecImpl for TimeStamp {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &TimeStamp) -> std::cmp::Ordering {
+        if self.0 < other.0 { std::cmp::Ordering::Less }
+        else if self.0 == other.0 { std::cmp::Ordering::Equal }
+        else { std::cmp::Ordering::Greater }
+    }
+}
+
+impl PartialOrd for TimeStamp {
+    fn partial_cmp(&self, other: &TimeStamp) -> (r: Option<std::cmp::Ordering>)
+        ensures r == Some(if self.0 < other.0 { std::cmp::Ordering::Less } else if self.0 == other.0 { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater })
+    {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TimeStamp {
+    fn cmp(&self, other: &TimeStamp) -> (r: std::cmp::Ordering)
+        ensures r == (if self.0 < other.0 { std::cmp::Ordering::Less } else if self.0 == other.0 { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater })
+    {
+        if self.0 < other.0 { std::cmp::Ordering::Less }
+        else if self.0 == other.0 { std::cmp::Ordering::Equal }
+        else { std::cmp::Ordering::Greater }
+    }
+}
+
+} // verus!
 
 impl HeapSize for TimeStamp {
     fn approximate_heap_size(&self) -> usize {
@@ -141,6 +228,23 @@ pub enum TsSet {
     /// queried multiple times.
     Set(Arc<HashSet<TimeStamp>>),
 }
+
+verus! { // [port, T-slice]
+/// [port, T-slice] `TsSet` is a host-side immutable set (an `Arc` of a slice or a `HashSet`): opaque to the
+/// verifier, with `contains` specified by the set it denotes.
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExTsSet(TsSet);
+
+pub uninterp spec fn ts_set_has(s: TsSet, ts: TimeStamp) -> bool;
+
+pub assume_specification[ TsSet::contains ](s: &TsSet, ts: TimeStamp) -> (r: bool)
+    ensures r == ts_set_has(*s, ts);
+
+/// The empty set denotes nothing (the slice's reads carry no bypass locks: `roadmap.md` §2).
+pub assume_specification[ <TsSet as Default>::default ]() -> (r: TsSet)
+    ensures forall|ts: TimeStamp| !ts_set_has(r, ts);
+} // verus!
 
 impl Default for TsSet {
     #[inline]

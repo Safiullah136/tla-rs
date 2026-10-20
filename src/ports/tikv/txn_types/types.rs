@@ -22,12 +22,18 @@ use crate::ports::tikv::shims::tikv_util::{
 };
 
 use super::timestamp::TimeStamp;
+use vstd::prelude::*;
+use crate::ports::tikv::surface::codec::{enc_key, dec_key, with_ts, ts_of, user_of, key_hash};
+
+verus! { // [port, T-slice]
 
 // Short value max len must <= 255.
 pub const SHORT_VALUE_MAX_LEN: usize = 255;
 pub const SHORT_VALUE_PREFIX: u8 = b'v';
 
-pub fn is_short_value(value: &[u8]) -> bool {
+pub fn is_short_value(value: &[u8]) -> (r: bool)
+    ensures r == (value@.len() <= SHORT_VALUE_MAX_LEN)
+{
     value.len() <= SHORT_VALUE_MAX_LEN
 }
 
@@ -36,6 +42,7 @@ pub type Value = Vec<u8>;
 
 /// Value with more information such as commit timestamp.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[verifier::allow(autoderive_clone_without_spec)] // [port, T-slice] the clone is not on the slice's paths
 pub struct ValueEntry {
     pub value: Value,
     /// The commit timestamp of the value.
@@ -45,7 +52,9 @@ pub struct ValueEntry {
 
 impl ValueEntry {
     #[inline]
-    pub fn new(value: Value, commit_ts: Option<TimeStamp>) -> Self {
+    pub fn new(value: Value, commit_ts: Option<TimeStamp>) -> (r: Self)
+        ensures r.value == value, r.commit_ts == commit_ts
+    {
         ValueEntry { value, commit_ts }
     }
 
@@ -55,7 +64,9 @@ impl ValueEntry {
     /// Please use `ValueEntry::new` instead if commit_ts or other attributes
     /// are required to make the value complete.
     #[inline]
-    pub fn from_value(value: Value) -> Self {
+    pub fn from_value(value: Value) -> (r: Self)
+        ensures r.value == value, r.commit_ts is None
+    {
         ValueEntry {
             value,
             commit_ts: None,
@@ -82,14 +93,34 @@ pub type KvPairEntry = (Vec<u8>, ValueEntry);
 /// Orthogonal to binary representation, keys may or may not embed a timestamp,
 /// but this information is transparent to this type, the caller must use it
 /// consistently.
-#[derive(Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct Key(Vec<u8>);
+// [port, T-slice, T9-vis] the field is `pub` so that the specifications can read it (the view of a `Key` is
+// its encoded bytes, `k.0@`); [port, T9-derive] `PartialEq` is hand-written below with the specification the
+// verifier needs (byte equality); `Ord` / `PartialOrd` stay derived (unspecified: not read on the slice's paths)
+#[derive(Eq, Ord, PartialOrd, Hash)]
+pub struct Key(pub Vec<u8>);
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for Key {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Key) -> bool { self.0@ == other.0@ }
+}
+
+impl PartialEq for Key {
+    #[verifier::external_body] // [port, T-slice] `Vec<u8> == Vec<u8>`: byte equality (std)
+    fn eq(&self, other: &Key) -> (r: bool)
+        ensures r == (self.0@ == other.0@)
+    {
+        self.0 == other.0
+    }
+}
 
 /// Core functions for `Key`.
 impl Key {
     /// Creates a key from raw bytes.
     #[inline]
-    pub fn from_raw(key: &[u8]) -> Key {
+    #[verifier::external_body] // [port, T-slice] codec (trusted): the memcomparable encoding, `surface/codec.rs`
+    pub fn from_raw(key: &[u8]) -> (r: Key)
+        ensures r.0@ == enc_key(key@)
+    {
         // adding extra length for appending timestamp
         let len = codec::bytes::max_encoded_bytes_size(key.len()) + codec::number::U64_SIZE;
         let mut encoded = Vec::with_capacity(len);
@@ -100,6 +131,7 @@ impl Key {
     /// Creates a key from raw bytes but returns None if the key is an empty
     /// slice.
     #[inline]
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn from_raw_maybe_unbounded(key: &[u8]) -> Option<Key> {
         if key.is_empty() {
             None
@@ -110,7 +142,10 @@ impl Key {
 
     /// Gets and moves the raw representation of this key.
     #[inline]
-    pub fn into_raw(self) -> Result<Vec<u8>, codec::Error> {
+    #[verifier::external_body] // [port, T-slice] codec (trusted)
+    pub fn into_raw(self) -> (r: Result<Vec<u8>, codec::Error>)
+        ensures r is Ok <==> dec_key(self.0@) is Some, r is Ok ==> r.unwrap()@ == dec_key(self.0@).unwrap()
+    {
         let mut k = self.0;
         bytes::decode_bytes_in_place(&mut k, false)?;
         Ok(k)
@@ -118,20 +153,28 @@ impl Key {
 
     /// Gets the raw representation of this key.
     #[inline]
-    pub fn to_raw(&self) -> Result<Vec<u8>, codec::Error> {
+    #[verifier::external_body] // [port, T-slice] codec (trusted)
+    pub fn to_raw(&self) -> (r: Result<Vec<u8>, codec::Error>)
+        ensures r is Ok <==> dec_key(self.0@) is Some, r is Ok ==> r.unwrap()@ == dec_key(self.0@).unwrap()
+    {
         bytes::decode_bytes(&mut self.0.as_slice(), false)
     }
 
     /// Creates a key from encoded bytes vector.
     #[inline]
-    pub fn from_encoded(encoded_key: Vec<u8>) -> Key {
+    pub fn from_encoded(encoded_key: Vec<u8>) -> (r: Key)
+        ensures r.0 == encoded_key
+    {
         Key(encoded_key)
     }
 
     /// Creates a key with reserved capacity for timestamp from encoded bytes
     /// slice.
     #[inline]
-    pub fn from_encoded_slice(encoded_key: &[u8]) -> Key {
+    #[verifier::external_body] // [port, T-slice] a copy with extra capacity (`Vec::with_capacity` + `extend_from_slice`)
+    pub fn from_encoded_slice(encoded_key: &[u8]) -> (r: Key)
+        ensures r.0@ == encoded_key@
+    {
         let mut k = Vec::with_capacity(encoded_key.len() + number::U64_SIZE);
         k.extend_from_slice(encoded_key);
         Key(k)
@@ -139,27 +182,37 @@ impl Key {
 
     /// Gets the encoded representation of this key.
     #[inline]
-    pub fn as_encoded(&self) -> &Vec<u8> {
+    pub fn as_encoded(&self) -> (r: &Vec<u8>)
+        ensures r == &self.0
+    {
         &self.0
     }
 
     /// Gets and moves the encoded representation of this key.
     #[inline]
-    pub fn into_encoded(self) -> Vec<u8> {
+    pub fn into_encoded(self) -> (r: Vec<u8>)
+        ensures r == self.0
+    {
         self.0
     }
 
     /// Creates a new key by appending a `u64` timestamp to this key.
     #[inline]
     #[must_use]
-    pub fn append_ts(mut self, ts: TimeStamp) -> Key {
+    #[verifier::external_body] // [port, T-slice] codec (trusted): eight descending bytes appended
+    pub fn append_ts(mut self, ts: TimeStamp) -> (r: Key)
+        ensures r.0@ == with_ts(self.0@, ts.0 as int)
+    {
         self.0.encode_u64_desc(ts.into_inner()).unwrap();
         self
     }
 
     /// Appending a `u64` timestamp to input key.
     #[inline]
-    pub fn append_ts_inplace(&mut self, ts: TimeStamp) {
+    #[verifier::external_body] // [port, T-slice] codec (trusted)
+    pub fn append_ts_inplace(&mut self, ts: TimeStamp)
+        ensures self.0@ == with_ts(old(self).0@, ts.0 as int)
+    {
         self.0.encode_u64_desc(ts.into_inner()).unwrap();
     }
 
@@ -168,7 +221,10 @@ impl Key {
     /// Preconditions: the caller must ensure this is actually a timestamped
     /// key.
     #[inline]
-    pub fn decode_ts(&self) -> Result<TimeStamp, codec::Error> {
+    #[verifier::external_body] // [port, T-slice] codec (trusted)
+    pub fn decode_ts(&self) -> (r: Result<TimeStamp, codec::Error>)
+        ensures r is Ok <==> ts_of(self.0@) is Some, r is Ok ==> r.unwrap().0 as int == ts_of(self.0@).unwrap()
+    {
         Self::decode_ts_from(&self.0)
     }
 
@@ -177,7 +233,10 @@ impl Key {
     /// Preconditions: the caller must ensure this is actually a timestamped
     /// key.
     #[inline]
-    pub fn truncate_ts(mut self) -> Result<Key, codec::Error> {
+    #[verifier::external_body] // [port, T-slice] codec (trusted)
+    pub fn truncate_ts(mut self) -> (r: Result<Key, codec::Error>)
+        ensures r is Ok <==> ts_of(self.0@) is Some, r is Ok ==> r.unwrap().0@ == user_of(self.0@)
+    {
         let len = self.0.len();
         if len < number::U64_SIZE {
             // TODO: IMHO, this should be an assertion failure instead of
@@ -198,6 +257,7 @@ impl Key {
 
     /// Split a ts encoded key, return the user key and timestamp.
     #[inline]
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn split_on_ts_for(key: &[u8]) -> Result<(&[u8], TimeStamp), codec::Error> {
         if key.len() < number::U64_SIZE {
             Err(codec::Error::KeyLength)
@@ -211,6 +271,7 @@ impl Key {
 
     /// Extract the user key from a ts encoded key.
     #[inline]
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn truncate_ts_for(key: &[u8]) -> Result<&[u8], codec::Error> {
         let len = key.len();
         if len < number::U64_SIZE {
@@ -221,7 +282,10 @@ impl Key {
 
     /// Decode the timestamp from a ts encoded key.
     #[inline]
-    pub fn decode_ts_from(key: &[u8]) -> Result<TimeStamp, codec::Error> {
+    #[verifier::external_body] // [port, T-slice] codec (trusted)
+    pub fn decode_ts_from(key: &[u8]) -> (r: Result<TimeStamp, codec::Error>)
+        ensures r is Ok <==> ts_of(key@) is Some, r is Ok ==> r.unwrap().0 as int == ts_of(key@).unwrap()
+    {
         let len = key.len();
         if len < number::U64_SIZE {
             return Err(codec::Error::KeyLength);
@@ -232,6 +296,7 @@ impl Key {
 
     /// Decode the timestamp from a ts encoded key and return in bytes.
     #[inline]
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn decode_ts_bytes_from(key: &[u8]) -> Result<&[u8], codec::Error> {
         let len = key.len();
         if len < number::U64_SIZE {
@@ -249,7 +314,10 @@ impl Key {
     /// this part is different when calling this function. TODO: If the last
     /// 8 byte is memory aligned, it would be better.
     #[inline]
-    pub fn is_user_key_eq(ts_encoded_key: &[u8], user_key: &[u8]) -> bool {
+    #[verifier::external_body] // [port, T-slice] codec (trusted): a timestamped key's user part is this key
+    pub fn is_user_key_eq(ts_encoded_key: &[u8], user_key: &[u8]) -> (r: bool)
+        ensures r == (ts_of(ts_encoded_key@) is Some && user_of(ts_encoded_key@) == user_key@)
+    {
         let user_key_len = user_key.len();
         if ts_encoded_key.len() != user_key_len + number::U64_SIZE {
             return false;
@@ -270,28 +338,39 @@ impl Key {
     }
 
     /// Returns whether the encoded key is encoded from `raw_key`.
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn is_encoded_from(&self, raw_key: &[u8]) -> bool {
         bytes::is_encoded_from(&self.0, raw_key, false)
     }
 
     /// TiDB uses the same hash algorithm.
-    pub fn gen_hash(&self) -> u64 {
+    #[verifier::external_body] // [port, T-slice] farmhash of the raw key: the latch slot (T2); specified by an uninterpreted hash
+    pub fn gen_hash(&self) -> (r: u64)
+        ensures r == key_hash(self.0@)
+    {
         crate::ports::tikv::shims::farmhash::fingerprint64(&self.to_raw().unwrap())
     }
 
     #[allow(clippy::len_without_is_empty)]
     #[inline]
-    pub fn len(&self) -> usize {
+    pub fn len(&self) -> (r: usize)
+        ensures r == self.0@.len()
+    {
         self.0.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    pub fn is_empty(&self) -> (r: bool)
+        ensures r == (self.0@.len() == 0)
+    {
+        self.0.len() == 0 // [port, T-slice, T9-call] `self.0.is_empty()`: vstd specifies `len`, not `is_empty`
     }
 }
 
 impl Clone for Key {
-    fn clone(&self) -> Self {
+    #[verifier::external_body] // [port, T-slice] a copy with extra capacity (`Vec::with_capacity` + `extend_from_slice`)
+    fn clone(&self) -> (r: Self)
+        ensures r.0@ == self.0@
+    {
         // default clone implementation use self.len() to reserve capacity
         // for the sake of appending ts, we need to reserve more
         let mut key = Vec::with_capacity(self.0.capacity());
@@ -299,6 +378,9 @@ impl Clone for Key {
         Key(key)
     }
 }
+
+
+} // verus!
 
 impl Debug for Key {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -318,7 +400,9 @@ impl HeapSize for Key {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq)]
+verus! { // [port, T-slice]
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Structural)] // [port, T-slice] `Structural`: `==` is the specification's
 pub enum MutationType {
     Put,
     Delete,
@@ -335,7 +419,8 @@ pub enum MutationType {
 /// should pass if the mutation (in a prewrite request) is going to be finished
 /// successfully, otherwise it indicates there should be some bug causing the
 /// attempt to write wrong data.
-#[derive(Clone)]
+// [port, T-slice, T9-derive] `Clone` derived upstream; hand-written outside `verus!` below (the verifier does not
+// expand a derive over a tuple field)
 pub enum Mutation {
     /// Put `Value` into `Key`, overwriting any existing value.
     Put((Key, Value), Assertion),
@@ -356,6 +441,23 @@ pub enum Mutation {
     ///
     /// Returns `kvrpcpb::KeyError::AlreadyExists` if the key already exists.
     CheckNotExists(Key, Assertion),
+}
+
+
+} // verus!
+
+// [port, T-slice, T9-derive] the derive's expansion
+impl Clone for Mutation {
+    fn clone(&self) -> Self {
+        match self {
+            Mutation::Put((k, v), a) => Mutation::Put((k.clone(), v.clone()), *a),
+            Mutation::Delete(k, a) => Mutation::Delete(k.clone(), *a),
+            Mutation::Lock(k, a) => Mutation::Lock(k.clone(), *a),
+            Mutation::SharedLock(k, a) => Mutation::SharedLock(k.clone(), *a),
+            Mutation::Insert((k, v), a) => Mutation::Insert((k.clone(), v.clone()), *a),
+            Mutation::CheckNotExists(k, a) => Mutation::CheckNotExists(k.clone(), *a),
+        }
+    }
 }
 
 impl HeapSize for Mutation {
@@ -409,8 +511,51 @@ impl Display for Mutation {
     }
 }
 
+verus! { // [port, T-slice]
+
 impl Mutation {
-    pub fn key(&self) -> &Key {
+    // [port, T-slice] the specification's reading of a mutation: its key, its type, its value, its assertion
+    pub open spec fn spec_key(&self) -> Key {
+        match self {
+            Mutation::Put((key, _), _) => *key,
+            Mutation::Delete(key, _) => *key,
+            Mutation::Lock(key, _) => *key,
+            Mutation::SharedLock(key, _) => *key,
+            Mutation::Insert((key, _), _) => *key,
+            Mutation::CheckNotExists(key, _) => *key,
+        }
+    }
+    pub open spec fn spec_type(&self) -> MutationType {
+        match self {
+            Mutation::Put(..) => MutationType::Put,
+            Mutation::Delete(..) => MutationType::Delete,
+            Mutation::Lock(..) => MutationType::Lock,
+            Mutation::SharedLock(..) => MutationType::SharedLock,
+            Mutation::Insert(..) => MutationType::Insert,
+            _ => MutationType::Other,
+        }
+    }
+    pub open spec fn spec_value(&self) -> Option<Value> {
+        match self {
+            Mutation::Put((_, value), _) => Some(*value),
+            Mutation::Insert((_, value), _) => Some(*value),
+            _ => None,
+        }
+    }
+    pub open spec fn spec_assertion(&self) -> Assertion {
+        match self {
+            Mutation::Put(_, assertion) => *assertion,
+            Mutation::Delete(_, assertion) => *assertion,
+            Mutation::Lock(_, assertion) => *assertion,
+            Mutation::SharedLock(_, assertion) => *assertion,
+            Mutation::Insert(_, assertion) => *assertion,
+            Mutation::CheckNotExists(_, assertion) => *assertion,
+        }
+    }
+
+    pub fn key(&self) -> (r: &Key)
+        ensures *r == self.spec_key()
+    {
         match self {
             Mutation::Put((ref key, _), _) => key,
             Mutation::Delete(ref key, _) => key,
@@ -421,7 +566,9 @@ impl Mutation {
         }
     }
 
-    pub fn mutation_type(&self) -> MutationType {
+    pub fn mutation_type(&self) -> (r: MutationType)
+        ensures r == self.spec_type()
+    {
         match self {
             Mutation::Put(..) => MutationType::Put,
             Mutation::Delete(..) => MutationType::Delete,
@@ -432,7 +579,9 @@ impl Mutation {
         }
     }
 
-    pub fn into_key_value(self) -> (Key, Option<Value>) {
+    pub fn into_key_value(self) -> (r: (Key, Option<Value>))
+        ensures r.0 == self.spec_key(), r.1 == self.spec_value()
+    {
         match self {
             Mutation::Put((key, value), _) => (key, Some(value)),
             Mutation::Delete(key, _) => (key, None),
@@ -443,18 +592,24 @@ impl Mutation {
         }
     }
 
-    pub fn should_not_exists(&self) -> bool {
+    pub fn should_not_exists(&self) -> (r: bool)
+        ensures r == (self is Insert || self is CheckNotExists)
+    {
         matches!(
             self,
             Mutation::Insert(_, _) | Mutation::CheckNotExists(_, _)
         )
     }
 
-    pub fn should_not_write(&self) -> bool {
+    pub fn should_not_write(&self) -> (r: bool)
+        ensures r == (self is CheckNotExists)
+    {
         matches!(self, Mutation::CheckNotExists(_, _))
     }
 
-    pub fn get_assertion(&self) -> Assertion {
+    pub fn get_assertion(&self) -> (r: Assertion)
+        ensures r == self.spec_assertion()
+    {
         *match self {
             Mutation::Put(_, assertion) => assertion,
             Mutation::Delete(_, assertion) => assertion,
@@ -465,6 +620,7 @@ impl Mutation {
         }
     }
 
+    #[verifier::external] // [port, T-slice] not on the slice's paths (a `*match` place expression)
     pub fn set_assertion(&mut self, assertion: Assertion) {
         *match self {
             Mutation::Put(_, ref mut assertion) => assertion,
@@ -477,35 +633,50 @@ impl Mutation {
     }
 
     /// Creates a Put mutation with none assertion.
-    pub fn make_put(key: Key, value: Value) -> Self {
+    pub fn make_put(key: Key, value: Value) -> (r: Self)
+        ensures r == Mutation::Put((key, value), Assertion::None)
+    {
         Mutation::Put((key, value), Assertion::None)
     }
 
     /// Creates a Delete mutation with none assertion.
-    pub fn make_delete(key: Key) -> Self {
+    pub fn make_delete(key: Key) -> (r: Self)
+        ensures r == Mutation::Delete(key, Assertion::None)
+    {
         Mutation::Delete(key, Assertion::None)
     }
 
     /// Creates a Lock mutation with none assertion.
-    pub fn make_lock(key: Key) -> Self {
+    pub fn make_lock(key: Key) -> (r: Self)
+        ensures r == Mutation::Lock(key, Assertion::None)
+    {
         Mutation::Lock(key, Assertion::None)
     }
 
     /// Creates a SharedLock mutation with none assertion.
-    pub fn make_shared_lock(key: Key) -> Self {
+    pub fn make_shared_lock(key: Key) -> (r: Self)
+        ensures r == Mutation::SharedLock(key, Assertion::None)
+    {
         Mutation::SharedLock(key, Assertion::None)
     }
 
     /// Creates a Insert mutation with none assertion.
-    pub fn make_insert(key: Key, value: Value) -> Self {
+    pub fn make_insert(key: Key, value: Value) -> (r: Self)
+        ensures r == Mutation::Insert((key, value), Assertion::None)
+    {
         Mutation::Insert((key, value), Assertion::None)
     }
 
     /// Creates a CheckNotExists mutation with none assertion.
-    pub fn make_check_not_exists(key: Key) -> Self {
+    pub fn make_check_not_exists(key: Key) -> (r: Self)
+        ensures r == Mutation::CheckNotExists(key, Assertion::None)
+    {
         Mutation::CheckNotExists(key, Assertion::None)
     }
 }
+
+
+} // verus!
 
 impl From<kvrpcpb::Mutation> for Mutation {
     fn from(mut m: kvrpcpb::Mutation) -> Mutation {
@@ -531,9 +702,12 @@ impl From<kvrpcpb::Mutation> for Mutation {
     }
 }
 
+verus! { // [port, T-slice]
+
 /// `OldValue` is used by cdc to read the previous value associated with some
 /// key during the prewrite process.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[verifier::allow(autoderive_clone_without_spec)] // [port, T-slice] the clone is not on the slice's paths
 pub enum OldValue {
     /// A real `OldValue`.
     Value { value: Value },
@@ -550,17 +724,21 @@ pub enum OldValue {
 }
 
 impl OldValue {
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn value(value: Value) -> Self {
         OldValue::Value { value }
     }
 
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn seek_write(raw_user_key: &[u8], ts: u64) -> Self {
         let key = Key::from_raw(raw_user_key).append_ts(ts.into());
         OldValue::SeekWrite(key)
     }
 
     /// `resolved` means it's either something or `None`.
-    pub fn resolved(&self) -> bool {
+    pub fn resolved(&self) -> (r: bool)
+        ensures r == !(self is Unspecified || self is SeekWrite)
+    {
         match self {
             Self::Value { .. } | Self::ValueTimeStamp { .. } | Self::None => true,
             Self::Unspecified | Self::SeekWrite(_) => false,
@@ -573,6 +751,7 @@ impl OldValue {
     /// # Panics
     ///
     /// Panic if it's `OldValue::ValueTimeStamp` or `OldValue::SeekWrite`.
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn finalized(self) -> Option<Value> {
         match self {
             Self::Value { value } => Some(value),
@@ -581,10 +760,12 @@ impl OldValue {
         }
     }
 
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn size(&self) -> usize {
         self.value_size() + std::mem::size_of::<OldValue>()
     }
 
+    #[verifier::external] // [port, T-slice] not on the slice's paths
     pub fn value_size(&self) -> usize {
         match self {
             OldValue::Value { value } => value.len(),
@@ -599,13 +780,16 @@ impl OldValue {
 // MutationType is the type of mutation of the current write.
 pub type OldValues = HashMap<Key, (OldValue, Option<MutationType>)>;
 
+#[verifier::external_body] // [port, T-slice] a `HashMap<Key, ..>` insert; under the gate (`extra_op = Noop`) the value is unresolved and nothing is inserted
 pub fn insert_old_value_if_resolved(
     old_values: &mut OldValues,
     key: Key,
     start_ts: TimeStamp,
     old_value: OldValue,
     mutation_type: Option<MutationType>,
-) {
+)
+    ensures (old_value is Unspecified || old_value is SeekWrite) ==> *old_values == *old(old_values)
+{
     if old_value.resolved() {
         let key = key.append_ts(start_ts);
         old_values.insert(key, (old_value, mutation_type));
@@ -613,7 +797,8 @@ pub fn insert_old_value_if_resolved(
 }
 
 // Extra data fields filled by kvrpcpb::ExtraOp.
-#[derive(Default, Debug, Clone)]
+// [port, T-slice, T9-derive] `Clone` derived upstream; hand-written outside `verus!` below
+#[derive(Default, Debug)]
 pub struct TxnExtra {
     pub old_values: OldValues,
     // Marks that this transaction is a 1PC transaction. RaftKv should set this flag
@@ -621,6 +806,16 @@ pub struct TxnExtra {
     pub one_pc: bool,
     // Marks that this transaction is allowed in the flashback state.
     pub allowed_in_flashback: bool,
+}
+
+
+} // verus!
+
+// [port, T-slice, T9-derive] the derive's expansion
+impl Clone for TxnExtra {
+    fn clone(&self) -> Self {
+        TxnExtra { old_values: self.old_values.clone(), one_pc: self.one_pc, allowed_in_flashback: self.allowed_in_flashback }
+    }
 }
 
 impl TxnExtra {
@@ -673,12 +868,13 @@ impl WriteBatchFlags {
     }
 }
 
+verus! { // [port, T-slice]
+
 /// The position info of the last actual write (PUT or DELETE) of a LOCK record.
 /// Note that if the last change is a DELETE, its LastChange can be either
 /// Exist(which points to it) or NotExist.
-#[derive(Clone, Eq, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, Eq, PartialEq, Debug, Structural)] // [port, T-slice] `Copy` (all fields are) and `Structural`: `==` is the specification's; `Default` hand-written below (T9-derive: the derive has no specification)
 pub enum LastChange {
-    #[default]
     Unknown,
     /// The pointer may point to a PUT or a DELETE record.
     Exist {
@@ -693,8 +889,19 @@ pub enum LastChange {
     NotExist,
 }
 
+impl Default for LastChange {
+    fn default() -> (r: Self)
+        ensures r == LastChange::Unknown
+    {
+        LastChange::Unknown
+    }
+}
+
 impl LastChange {
-    pub fn make_exist(last_change_ts: TimeStamp, estimated_versions_to_last_change: u64) -> Self {
+    pub fn make_exist(last_change_ts: TimeStamp, estimated_versions_to_last_change: u64) -> (r: Self)
+        requires last_change_ts.0 != 0, estimated_versions_to_last_change > 0, // [port, T-slice] the original's `assert!`s
+        ensures r == (LastChange::Exist { last_change_ts, estimated_versions_to_last_change })
+    {
         assert!(!last_change_ts.is_zero());
         assert!(estimated_versions_to_last_change > 0);
         LastChange::Exist {
@@ -710,7 +917,13 @@ impl LastChange {
     // we accept any positive when deserializing.
     // (3) ts > 0 && version > 0 means Exist.
 
-    pub fn to_parts(&self) -> (TimeStamp, u64) {
+    pub fn to_parts(&self) -> (r: (TimeStamp, u64))
+        ensures r == match self {
+            LastChange::Unknown => (TimeStamp(0), 0u64),
+            LastChange::Exist { last_change_ts, estimated_versions_to_last_change } => (*last_change_ts, *estimated_versions_to_last_change),
+            LastChange::NotExist => (TimeStamp(0), 1u64),
+        }
+    {
         match self {
             LastChange::Unknown => (TimeStamp::zero(), 0),
             LastChange::Exist {
@@ -721,7 +934,12 @@ impl LastChange {
         }
     }
 
-    pub fn from_parts(last_change_ts: TimeStamp, estimated_versions_to_last_change: u64) -> Self {
+    pub fn from_parts(last_change_ts: TimeStamp, estimated_versions_to_last_change: u64) -> (r: Self)
+        requires last_change_ts.0 == 0 || estimated_versions_to_last_change > 0, // [port, T-slice] `make_exist`'s `assert!` (a well-formed record)
+        ensures r == if last_change_ts.0 == 0 {
+            if estimated_versions_to_last_change > 0 { LastChange::NotExist } else { LastChange::Unknown }
+        } else { (LastChange::Exist { last_change_ts, estimated_versions_to_last_change }) }
+    {
         if last_change_ts.is_zero() {
             if estimated_versions_to_last_change > 0 {
                 LastChange::NotExist
@@ -733,6 +951,9 @@ impl LastChange {
         }
     }
 }
+
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

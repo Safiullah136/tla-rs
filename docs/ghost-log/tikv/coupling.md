@@ -11,10 +11,10 @@
 | Part | State |
 |---|---|
 | §1 the spec side: projections, evidence, the eight supported actions, the composition lemma | landed 2026-10-20 (`ghost_log.rs`, `compose.rs` verified) |
-| §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | written here; the Verus views follow with the exec certificates |
-| §3 the code-to-action map of the slice's three paths | written here |
+| §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | landed 2026-10-20: `src/ports/tikv/surface/couple.rs` (`couple`, `view_after`, verified) |
+| §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**: `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
 | §4 windows, effect and receipt, the latch tokens | planned (roadmap §3.3, §3.5) |
-| §5 the frame table | planned (roadmap §3.4) |
+| §5 the frame table | started 2026-10-20 with Commit's rows and the two spec-side obligations (`store_facts`, `fresh_at`) |
 
 ## 1. The spec side (`ghost_log.rs`, `compose.rs`)
 
@@ -114,6 +114,23 @@ A **write buffer** (`MvccTxn::modifies`) is a candidate `Δ` outside `H` (roadma
 `local_sets` of the segment(s) it certifies. The certificate of `process_write` says exactly that
 (`write_data == writes(Δ)`), and the store contract appends `Δ` at the effect event.
 
+**As implemented** (`src/ports/tikv/surface/couple.rs`, 2026-10-20). The view a `Snapshot` reads is
+`MvccView { lock, write, default }` (`surface/views.rs`: three maps from key bytes to value bytes; `lock_at`,
+`write_at(v, k, ts)` = the record at `with_ts(k, ts)`, `has_version`). `kid : Seq<u8> → int` and its inverse
+`kof` are the codec contract's (`surface/codec.rs`: a bijection between the encoded keys and the integers; only
+injectivity is used). The Couple is the relation `couple(cfg, i, v, s)`, clause by clause the table above, on
+the keys store `i` hosts (`mine`): `s.locks[k]` present iff a lock record is, equal to the record's `ts`;
+`s.lock_min[k] = lock_floor(record) = max(min_commit_ts, ts + 1)`; `s.installed[(t, k)] = c` iff the record at
+`(k, c)` is a non-rollback record with start timestamp `t` (`installs`); `s.rollback ∋ (t, k)` iff the record at
+`(k, t)` is a rollback (`rolls_back`); and, for the transactions whose primary the store hosts, `s.commits[t]`
+is the primary key's installed record and `s.aborted ∋ t` its rollback — the primary-store projection is read
+off the primary key's records, no separate state. The client contract's row (`lock_type ∈ {Put, Delete}` ⟺
+`k ∈ data_keys`) is the last two clauses. The default CF is not in the relation (values are represented by
+their writer). The batch's effect on a view is `view_after(v, modifies)` (`apply_modify` entry by entry);
+`untouched(ms, kb)` says no entry concerns key `kb`, and `lemma_untouched` that such a batch leaves the key's
+lock and versions as they were (the per-key certificates read the snapshot while the batch holds the earlier
+keys' entries).
+
 ## 3. The code of the slice, action by action
 
 The verbatim files: `storage/txn/commands/{prewrite,commit}.rs` (`process_write`), `txn/actions/
@@ -153,6 +170,41 @@ segment; on the primary's store the `CommitPrimary` segment then, at the reply, 
 segment (the reply is what makes `commit_auth[t]` true: the client's knowledge the secondaries' requests
 will carry as `commit` evidence).
 
+**Landed (2026-10-20), the first certificate.** Three layers, all verified at the default rlimit:
+
+1. *The action* (`actions/commit.rs`, `commit`): `requires` the reader's shape (`rwf`), `view_ok` of the
+   snapshot, an encoded key, nothing of the key pending in the batch, the reader and the buffer built from the
+   same `start_ts`, `commit_ts > start_ts`, and room in the byte counter (`commit_fits`); `ensures`
+   `commit_outcome(v, key, start_ts, commit_ts, old_txn, new_txn, result)`: either the lock on the key was
+   `start_ts`'s and admitted `commit_ts` (`min_commit_ts <= commit_ts`), the batch gained exactly the write record
+   at `(key, commit_ts)` — `commit_record(lock, start_ts)`: the lock's kind as the write type, its short value,
+   its source — then the unlock (`commit_batch`), and the released lock names the key and the timestamps; or the
+   duplicate: nothing written and the transaction's record already installed (`installs`), through
+   `handle_lock_not_found` → `get_txn_commit_record`. The `TxnLockNotFound` / `CommitTsExpired` errors are
+   replies (`r is Ok ==>`). The pessimistic and shared-lock arms are dead under `view_ok` (the verifier sees the
+   contradiction; nothing is deleted).
+2. *The lift* (`surface/couple.rs`, `lemma_commit_cert`): from `couple(cfg, i, v, s)`, the store's facts
+   (`store_facts`), the key hosted and the transaction known, a fresh ticket (`fresh_at`), and the lock the action
+   read: `local_cert(cfg, i, s, local_apply(..), commit_label(..))` for `CommitPrimary{t}` on the primary or
+   `ResolveCommit{t, k}` elsewhere (the evidence `commit_ev(cts)`: begun, the ticket, the primary's commit), the
+   Couple holds again between `commit_view(v, k, cts, bytes)` (the two entries' effect, `lemma_commit_batch_view`)
+   and the action's post-projection, and `view_ok` is preserved. The guard's `!commits[t]`, `!aborted[t]` come
+   from the lock through `store_facts`; `lock_min[primary] <= ticket` is `commit_ts >= lock.min_commit_ts` and
+   `commit_ts > start_ts`.
+3. *The command* (`commands/commit.rs`, `Commit::process_write`): `WriteCommand` now carries `spec fn gate` and
+   `spec fn cert` (trait-level, so the contract is on the verbatim trait method; commands outside the slice keep
+   the defaults `false` / `true`). `gate` = `commit_gate`: `view_ok`, encoded and distinct keys, the byte-counter
+   bound. `cert`: `commit_ts > lock_ts`; the batch is the chain of the keys' outcomes (`commit_chain`: buffer states
+   `states[0..n]` from an empty buffer of `lock_ts`, each key's `commit_outcome` between consecutive states, the
+   written `WriteData` the last state's entries); the reply is `TxnStatus::Committed { commit_ts }`; the status
+   cache learns `(lock_ts, commit_ts)`. The loop's invariant threads the ghost `states`/`outs`, keeps every
+   later key `untouched` in the batch (`lemma_commit_keeps_untouched`: a commit's two entries concern their key
+   only), and bounds the counter by `commit_keys_cost` of the processed prefix.
+
+What is not yet there: the `ObserveStatus` segment at the reply (the reply path is the scheduler's, §4), the
+store contract that turns `commit_chain` into appended segments of `H` at the effect event (§4), and the
+composition's discharge of `store_facts` and `fresh_at` (§5).
+
 **Point read** (`PointGetter::get` → `load_and_check_lock`, `load_data`):
 
 | Code | Spec |
@@ -165,7 +217,19 @@ will carry as `commit` evidence).
 
 Roadmap §3.3 and §3.5, to be instantiated with the latch tokens (T2-fw) once `latch.rs` is in `verus!`.
 
-## 5. The frame table (planned)
+## 5. The frame table
 
 Roadmap §3.4: for each action of the slice, its `K`-fields, the facts its guard reads, each fact's stability
-argument. Filled with the exec certificates.
+argument. Filled with the exec certificates; Commit's rows landed 2026-10-20.
+
+| Action (code) | `K`-fields written | Facts the guard reads | Stable across `H_snap..H_eff`? |
+|---|---|---|---|
+| `CommitPrimary{t}` / `ResolveCommit{t, k}` (`actions::commit::commit`, the lock found) | `Lock(k)`, `LockMin(k)`, `Installed(t, k)`; on the primary also `Commit(t)` | `Lock(k) = t` with its minimum (in `K`); `!Installed(t, k)` (`store_facts`; in `K`); on the primary `!Rollback(t, k)`, i.e. `!aborted(t)` (`store_facts`; `k` is the primary and in `K`: `AbortPrimary` needs the primary's lock, so within the window the fact is stable although "t not aborted" is not stable in general, roadmap §3.4); the ticket is fresh at `k` (`fresh_at`: no installed record of `k` carries `cts`, no rollback of `k` sits at `cts`) | in `K` / in `K` / in `K` under the primary's latch / stable: tickets are distinct and never a begun transaction's timestamp (`model.rs` `wf`), and `installed`/`rollback` are append-only, so a fresh position stays fresh |
+| the duplicate commit (`handle_lock_not_found` → `Ok(None)`) | none | `Installed(t, k)` (the record found) | stable (append-only), roadmap §3.4 |
+
+The two spec-side obligations the composition owes the exec certificates (acceptance point 1): `store_facts(cfg,
+i, s)` — a locked key is not installed for its locker, a primary locked by `t` has no rollback of `t` — is the
+projection of `model.rs`'s `wf` (the `locks` clause) onto store `i`; `fresh_at(s, k, cts)` for a ticket `cts =
+tickets[t]` is the projection of `wf`'s ticket distinctness (`tickets[t] != tickets[u]`, `tickets[t] != u` for
+begun `u`) through `installed[(u, k)] = commits[u] = tickets[u]` and rollback positions being begun transactions'
+timestamps. Both are to be proved of `node_at(ds, i)` for every reachable composed state in `compose.rs`.

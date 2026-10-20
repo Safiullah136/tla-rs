@@ -9,12 +9,16 @@
 use std::fmt;
 
 use crate::ports::tikv::shims::concurrency_manager::{ConcurrencyManager, KeyHandleGuard};
-use crate::ports::tikv::shims::engine_traits::{CF_DEFAULT, CF_LOCK, CF_WRITE};
+use crate::ports::tikv::shims::engine_traits::{CF_DEFAULT, CF_LOCK, CF_WRITE, CfName};
 use crate::ports::tikv::shims::kvproto::kvrpcpb::LockInfo;
 use crate::ports::tikv::txn_types::{Key, Lock, PessimisticLock, SharedLocks, TimeStamp, Value};
 
 use super::metrics::{GC_DELETE_VERSIONS_HISTOGRAM, MVCC_VERSIONS_HISTOGRAM};
 use crate::ports::tikv::storage::kv::Modify;
+use vstd::prelude::*;
+use crate::ports::tikv::surface::codec::{lock_of, lock_bytes_len, with_ts, dec_key};
+use crate::ports::tikv::storage::kv::{modify_size, cf_size};
+use crate::ports::tikv::txn_types::LockType;
 
 pub const MAX_TXN_WRITE_SIZE: usize = 32 * 1024;
 
@@ -41,6 +45,10 @@ impl GcInfo {
 /// `ReleasedLock` contains the information of the lock released by `commit`,
 /// `rollback` and so on. It's used by `LockManager` to wake up transactions
 /// waiting for locks.
+verus! { // [port, T-slice]
+
+broadcast use crate::ports::tikv::surface::codec::axiom_with_ts;
+
 #[derive(Debug, PartialEq)]
 pub struct ReleasedLock {
     pub start_ts: TimeStamp,
@@ -51,7 +59,9 @@ pub struct ReleasedLock {
 }
 
 impl ReleasedLock {
-    pub fn new(start_ts: TimeStamp, commit_ts: TimeStamp, key: Key, pessimistic: bool) -> Self {
+    pub fn new(start_ts: TimeStamp, commit_ts: TimeStamp, key: Key, pessimistic: bool) -> (r: Self)
+        ensures r == (ReleasedLock { start_ts, commit_ts, key, pessimistic })
+    {
         Self {
             start_ts,
             commit_ts,
@@ -62,33 +72,90 @@ impl ReleasedLock {
 }
 
 /// An abstraction of a locally-transactional MVCC key-value store
+/// [port, T-slice] The lock the buffer currently holds for `key`, read from the end: `Some(Some(bytes))` a lock
+/// written, `Some(None)` the lock deleted, `None` nothing pending (`get_pending_lock_bytes`).
+pub open spec fn pending_lock(ms: Seq<Modify>, key: Key) -> Option<Option<Seq<u8>>>
+    decreases ms.len(),
+{
+    if ms.len() == 0 {
+        None
+    } else {
+        match ms.last() {
+            Modify::Put(cf, k, v) => if cf@ == CF_LOCK@ && k.0@ == key.0@ { Some(Some(v@)) } else { pending_lock(ms.drop_last(), key) },
+            Modify::Delete(cf, k) => if cf@ == CF_LOCK@ && k.0@ == key.0@ { Some(None) } else { pending_lock(ms.drop_last(), key) },
+            _ => pending_lock(ms.drop_last(), key),
+        }
+    }
+}
+
+/// [port, T-slice] The frame of a buffer step: everything but the batch, its byte counter and the new-lock list
+/// is as it was.
+pub open spec fn buffer_frame(old: MvccTxn, new: MvccTxn) -> bool {
+    &&& new.start_ts == old.start_ts
+    &&& new.locks_for_1pc == old.locks_for_1pc
+    &&& new.concurrency_manager == old.concurrency_manager
+    &&& new.guards == old.guards
+}
+
+/// [port, T-slice] A buffer step that appends one batch entry and leaves everything else of the buffer as it
+/// was (the frame of the `put_*` / `unlock_key` operations).
+pub open spec fn appended(old: MvccTxn, new: MvccTxn, m: Modify) -> bool {
+    &&& new.modifies@ == old.modifies@.push(m)
+    &&& buffer_frame(old, new)
+    &&& new.write_size == old.write_size + modify_size(m)
+}
+
+/// [port, T-slice] The buffer gained one `Put` entry, named by its column family, its key's bytes and its value's
+/// bytes (the entry itself is the batch's last).
+pub open spec fn appended_put(old: MvccTxn, new: MvccTxn, cf: CfName, kb: Seq<u8>, val: Seq<u8>) -> bool {
+    let m = new.modifies@.last();
+    &&& new.modifies@ == old.modifies@.push(m)
+    &&& m is Put && m->Put_0@ == cf@ && m->Put_1.0@ == kb && m->Put_2@ == val
+    &&& buffer_frame(old, new)
+    &&& new.write_size == old.write_size + modify_size(m)
+}
+
+/// [port, T-slice] The buffer gained one `Delete` entry, named by its column family and its key's bytes.
+pub open spec fn appended_del(old: MvccTxn, new: MvccTxn, cf: CfName, kb: Seq<u8>) -> bool {
+    let m = new.modifies@.last();
+    &&& new.modifies@ == old.modifies@.push(m)
+    &&& m is Delete && m->Delete_0@ == cf@ && m->Delete_1.0@ == kb
+    &&& buffer_frame(old, new)
+    &&& new.write_size == old.write_size + modify_size(m)
+}
+
+// [port, T-slice, T9-vis] the fields are `pub` (upstream `pub(crate)`) so that the public specifications of the
+// buffer's operations can read them
 pub struct MvccTxn {
-    pub(crate) start_ts: TimeStamp,
-    pub(crate) write_size: usize,
-    pub(crate) modifies: Vec<Modify>,
+    pub start_ts: TimeStamp,
+    pub write_size: usize,
+    pub modifies: Vec<Modify>,
     // When 1PC is enabled, locks will be collected here instead of marshalled and put into
     // `writes`, so it can be further processed. The elements are tuples representing
     // (key, lock, remove_pessimistic_lock)
-    pub(crate) locks_for_1pc: Vec<(Key, Lock, bool)>,
+    pub locks_for_1pc: Vec<(Key, Lock, bool)>,
     // Collects the information of locks that are acquired in this MvccTxn. Locks that already
     // exists but updated in this MvccTxn won't be collected. The collected information will be
     // used to update the lock waiting information and redo deadlock detection, if there are some
     // pessimistic lock requests waiting on the keys.
-    pub(crate) new_locks: Vec<LockInfo>,
+    pub new_locks: Vec<LockInfo>,
     // `concurrency_manager` is used to set memory locks for prewritten keys.
     // Prewritten locks of async commit transactions should be visible to
     // readers before they are written to the engine.
-    pub(crate) concurrency_manager: ConcurrencyManager,
+    pub concurrency_manager: ConcurrencyManager,
     // After locks are stored in memory in prewrite, the KeyHandleGuard
     // needs to be stored here.
     // When the locks are written to the underlying engine, subsequent
     // reading requests should be able to read the locks from the engine.
     // So these guards can be released after finishing writing.
-    pub(crate) guards: Vec<KeyHandleGuard>,
+    pub guards: Vec<KeyHandleGuard>,
 }
 
 impl MvccTxn {
-    pub fn new(start_ts: TimeStamp, concurrency_manager: ConcurrencyManager) -> MvccTxn {
+    pub fn new(start_ts: TimeStamp, concurrency_manager: ConcurrencyManager) -> (r: MvccTxn)
+        ensures r.start_ts == start_ts, r.write_size == 0, r.modifies@.len() == 0, r.locks_for_1pc@.len() == 0,
+            r.new_locks@.len() == 0, r.concurrency_manager == concurrency_manager, r.guards@.len() == 0,
+    {
         // FIXME: use session variable to indicate fill cache or not.
 
         MvccTxn {
@@ -102,44 +169,74 @@ impl MvccTxn {
         }
     }
 
-    pub fn into_modifies(self) -> Vec<Modify> {
-        assert!(self.locks_for_1pc.is_empty());
+    pub fn into_modifies(self) -> (r: Vec<Modify>)
+        requires self.locks_for_1pc@.len() == 0, // [port, T-slice] the original's `assert!`
+        ensures r == self.modifies,
+    {
+        assert!(self.locks_for_1pc.len() == 0); // [port, T-slice, T9-call] `is_empty()`: vstd specifies `len`
         self.modifies
     }
 
-    pub fn take_guards(&mut self) -> Vec<KeyHandleGuard> {
+    #[verifier::external_body] // [port, T-slice] `mem::take`; the guards leave, the rest of the buffer stays
+    pub fn take_guards(&mut self) -> (r: Vec<KeyHandleGuard>)
+        ensures r == old(self).guards, self.guards@.len() == 0, self.modifies == old(self).modifies, self.start_ts == old(self).start_ts,
+            self.write_size == old(self).write_size, self.locks_for_1pc == old(self).locks_for_1pc, self.new_locks == old(self).new_locks,
+            self.concurrency_manager == old(self).concurrency_manager,
+    {
         std::mem::take(&mut self.guards)
     }
 
-    pub fn take_new_locks(&mut self) -> Vec<LockInfo> {
+    #[verifier::external_body] // [port, T-slice] `mem::take`; the lock infos leave, the rest of the buffer stays
+    pub fn take_new_locks(&mut self) -> (r: Vec<LockInfo>)
+        ensures r == old(self).new_locks, self.new_locks@.len() == 0, self.modifies == old(self).modifies, self.start_ts == old(self).start_ts,
+            self.write_size == old(self).write_size, self.locks_for_1pc == old(self).locks_for_1pc, self.guards == old(self).guards,
+            self.concurrency_manager == old(self).concurrency_manager,
+    {
         std::mem::take(&mut self.new_locks)
     }
 
-    pub fn write_size(&self) -> usize {
+    pub fn write_size(&self) -> (r: usize)
+        ensures r == self.write_size
+    {
         self.write_size
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> (r: bool)
+        ensures r == (self.modifies@.len() == 0 && self.locks_for_1pc@.len() == 0)
+    {
         self.modifies.len() == 0 && self.locks_for_1pc.len() == 0
     }
 
     // Write a lock. If the key doesn't have lock before, `is_new` should be set.
-    pub(crate) fn put_lock(&mut self, key: Key, lock: &Lock, is_new: bool) {
+    pub(crate) fn put_lock(&mut self, key: Key, lock: &Lock, is_new: bool)
+        requires
+            lock.lock_type != LockType::Shared,                // `Lock::to_bytes`'s `assert!`
+            is_new ==> dec_key(key.0@) is Some,                // `key.to_raw().unwrap()`: an encoded key
+            // [T-slice] the batch's byte counter does not overflow (a resource bound, gate.md)
+            old(self).write_size + cf_size(CF_LOCK) + key.0@.len() + lock_bytes_len(*lock) <= usize::MAX,
+        ensures
+            appended_put(*old(self), *self, CF_LOCK, key.0@, self.modifies@.last()->Put_2@),
+            lock_of(self.modifies@.last()->Put_2@) == Some(*lock),
+    {
         if is_new {
             self.new_locks
                 .push(lock.clone().into_lock_info(key.to_raw().unwrap()));
         }
         let write = Modify::Put(CF_LOCK, key, lock.to_bytes());
+        let ghost w = write; // [port, T-slice] the entry, for the postcondition
         self.write_size += write.size();
         self.modifies.push(write);
+        proof { assert(appended(*old(self), *self, w)); }
     }
 
+    #[verifier::external_body] // [port, T-slice] 1PC: outside the gate (signature level)
     pub(crate) fn put_locks_for_1pc(&mut self, key: Key, lock: Lock, remove_pessimstic_lock: bool) {
         self.locks_for_1pc.push((key, lock, remove_pessimstic_lock));
     }
 
     // Write a pessimistic lock. If the key doesn't have lock before, `is_new`
     // should be set.
+    #[verifier::external_body] // [port, T-slice] pessimistic: outside the gate (signature level)
     pub(crate) fn put_pessimistic_lock(&mut self, key: Key, lock: PessimisticLock, is_new: bool) {
         if is_new {
             self.new_locks
@@ -148,6 +245,7 @@ impl MvccTxn {
         self.modifies.push(Modify::PessimisticLock(key, lock))
     }
 
+    #[verifier::external_body] // [port, T-slice] shared locks: outside the gate (signature level)
     pub(crate) fn put_shared_locks(&mut self, key: Key, shared_locks: &SharedLocks, is_new: bool) {
         let value = shared_locks.to_bytes();
         if is_new {
@@ -168,36 +266,81 @@ impl MvccTxn {
         key: Key,
         pessimistic: bool,
         commit_ts: TimeStamp,
-    ) -> Option<ReleasedLock> {
+    ) -> (r: Option<ReleasedLock>)
+        requires old(self).write_size + cf_size(CF_LOCK) + key.0@.len() <= usize::MAX,
+        ensures
+            appended_del(*old(self), *self, CF_LOCK, key.0@),
+            self.new_locks == old(self).new_locks,
+            r is Some, r.unwrap().start_ts == old(self).start_ts, r.unwrap().commit_ts == commit_ts,
+            r.unwrap().key.0@ == key.0@, r.unwrap().pessimistic == pessimistic,
+    {
         let released = ReleasedLock::new(self.start_ts, commit_ts, key.clone(), pessimistic);
         let write = Modify::Delete(CF_LOCK, key);
+        let ghost w = write; // [port, T-slice] the entry, for the postcondition
         self.write_size += write.size();
         self.modifies.push(write);
+        proof { assert(appended(*old(self), *self, w)); }
         Some(released)
     }
 
-    pub(crate) fn put_value(&mut self, key: Key, ts: TimeStamp, value: Value) {
+    pub(crate) fn put_value(&mut self, key: Key, ts: TimeStamp, value: Value)
+        requires old(self).write_size + cf_size(CF_DEFAULT) + key.0@.len() + 8 + value@.len() <= usize::MAX,
+        ensures
+            appended_put(*old(self), *self, CF_DEFAULT, with_ts(key.0@, ts.0 as int), value@),
+            self.new_locks == old(self).new_locks,
+    {
+        let ghost k0 = key.0@; // [port, T-slice] the key's bytes, for the size bound
         let write = Modify::Put(CF_DEFAULT, key.append_ts(ts), value);
+        let ghost w = write; // [port, T-slice] the entry, for the postcondition
+        proof { crate::ports::tikv::surface::codec::axiom_with_ts(k0, ts.0 as int); }
         self.write_size += write.size();
         self.modifies.push(write);
+        proof { assert(appended(*old(self), *self, w)); }
     }
 
-    pub(crate) fn delete_value(&mut self, key: Key, ts: TimeStamp) {
+    pub(crate) fn delete_value(&mut self, key: Key, ts: TimeStamp)
+        requires old(self).write_size + cf_size(CF_DEFAULT) + key.0@.len() + 8 <= usize::MAX,
+        ensures
+            appended_del(*old(self), *self, CF_DEFAULT, with_ts(key.0@, ts.0 as int)),
+            self.new_locks == old(self).new_locks,
+    {
+        let ghost k0 = key.0@; // [port, T-slice] the key's bytes, for the size bound
         let write = Modify::Delete(CF_DEFAULT, key.append_ts(ts));
+        let ghost w = write; // [port, T-slice] the entry, for the postcondition
+        proof { crate::ports::tikv::surface::codec::axiom_with_ts(k0, ts.0 as int); }
         self.write_size += write.size();
         self.modifies.push(write);
+        proof { assert(appended(*old(self), *self, w)); }
     }
 
-    pub(crate) fn put_write(&mut self, key: Key, ts: TimeStamp, value: Value) {
+    pub(crate) fn put_write(&mut self, key: Key, ts: TimeStamp, value: Value)
+        requires old(self).write_size + cf_size(CF_WRITE) + key.0@.len() + 8 + value@.len() <= usize::MAX,
+        ensures
+            appended_put(*old(self), *self, CF_WRITE, with_ts(key.0@, ts.0 as int), value@),
+            self.new_locks == old(self).new_locks,
+    {
+        let ghost k0 = key.0@; // [port, T-slice] the key's bytes, for the size bound
         let write = Modify::Put(CF_WRITE, key.append_ts(ts), value);
+        let ghost w = write; // [port, T-slice] the entry, for the postcondition
+        proof { crate::ports::tikv::surface::codec::axiom_with_ts(k0, ts.0 as int); }
         self.write_size += write.size();
         self.modifies.push(write);
+        proof { assert(appended(*old(self), *self, w)); }
     }
 
-    pub(crate) fn delete_write(&mut self, key: Key, ts: TimeStamp) {
+    pub(crate) fn delete_write(&mut self, key: Key, ts: TimeStamp)
+        requires old(self).write_size + cf_size(CF_WRITE) + key.0@.len() + 8 <= usize::MAX,
+        ensures
+            appended_del(*old(self), *self, CF_WRITE, with_ts(key.0@, ts.0 as int)),
+            self.new_locks == old(self).new_locks,
+    {
+        let ghost k0 = key.0@; // [port, T-slice] the key's bytes, for the size bound
         let write = Modify::Delete(CF_WRITE, key.append_ts(ts));
+        let ghost w = write; // [port, T-slice] the entry, for the postcondition
+        proof { crate::ports::tikv::surface::codec::axiom_with_ts(k0, ts.0 as int); }
         self.write_size += write.size();
         self.modifies.push(write);
+        proof { assert(appended(*old(self), *self, w)); }
     }
 
     /// Add the timestamp of the current rollback operation to another
@@ -209,6 +352,7 @@ impl MvccTxn {
     /// the problem, add the timestamp of the current rollback to the lock. So
     /// when the lock is committed, it can check if it will overwrite a rollback
     /// record by checking the information in the lock.
+    #[verifier::external_body] // [port, T-slice] async-commit rollbacks: outside the gate (signature level)
     pub(crate) fn mark_rollback_on_mismatching_lock(
         &mut self,
         key: &Key,
@@ -239,7 +383,10 @@ impl MvccTxn {
         self.put_lock(key.clone(), &lock, false);
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self)
+        ensures self.write_size == 0, self.modifies@.len() == 0, self.new_locks@.len() == 0, self.locks_for_1pc@.len() == 0,
+            self.guards@.len() == 0, self.start_ts == old(self).start_ts, self.concurrency_manager == old(self).concurrency_manager,
+    {
         self.write_size = 0;
         self.modifies.clear();
         self.new_locks.clear();
@@ -256,8 +403,29 @@ impl MvccTxn {
     /// - `None`: no pending modification for this key
     /// - `Some(None)`: the lock was deleted (unlock_key was called)
     /// - `Some(Some(bytes))`: there's a pending Put to CF_LOCK
-    pub fn get_pending_lock_bytes(&self, key: &Key) -> Option<Option<&[u8]>> {
-        for modify in self.modifies.iter().rev() {
+    pub fn get_pending_lock_bytes(&self, key: &Key) -> (r: Option<Option<&[u8]>>)
+        ensures match r {
+            None => pending_lock(self.modifies@, *key) is None,
+            Some(None) => pending_lock(self.modifies@, *key) == Some(None::<Seq<u8>>),
+            Some(Some(v)) => pending_lock(self.modifies@, *key) == Some(Some(v@)),
+        },
+    {
+        // [port, T-slice, T3] `for modify in self.modifies.iter().rev() { .. }`: an index loop from the end (the
+        // verifier has no reverse iterator); the same entries in the same order
+        let mut i = self.modifies.len();
+        proof { assert(self.modifies@.take(self.modifies@.len() as int) =~= self.modifies@); }
+        while i > 0
+            invariant
+                i <= self.modifies@.len(),
+                pending_lock(self.modifies@, *key) == pending_lock(self.modifies@.take(i as int), *key),
+            decreases i,
+        {
+            i = i - 1;
+            let modify = &self.modifies[i];
+            proof {
+                assert(self.modifies@.take(i as int + 1).last() == self.modifies@[i as int]);
+                assert(self.modifies@.take(i as int + 1).drop_last() =~= self.modifies@.take(i as int));
+            }
             match modify {
                 Modify::Put(cf, k, v) if *cf == CF_LOCK && k == key => {
                     return Some(Some(v.as_slice()));
@@ -268,9 +436,13 @@ impl MvccTxn {
                 _ => {}
             }
         }
+        proof { assert(self.modifies@.take(0) =~= Seq::<Modify>::empty()); }
         None
     }
 }
+
+
+} // verus!
 
 impl fmt::Debug for MvccTxn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

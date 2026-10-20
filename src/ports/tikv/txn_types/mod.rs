@@ -12,6 +12,7 @@
 // [port, T9-import] extern crate tikv_alloc;  (the port links no crates)
 
 use std::io;
+use vstd::prelude::*;
 
 use crate::ports::tikv::shims::error_code::{self, ErrorCode, ErrorCodeExt};
 use crate::ports::tikv::shims::kvproto::kvrpcpb;
@@ -34,6 +35,8 @@ mod timestamp;
 mod types;
 mod write;
 
+verus! { // [port, T-slice] the error type the verified decision core constructs and converts through
+// (`io::Error` is opaque crate-wide: `ports::kad::shims::std_specs`)
 #[derive(Debug)]
 pub enum ErrorInner {
     Io(io::Error),
@@ -51,6 +54,7 @@ pub enum ErrorInner {
     },
     InvalidOperation(String),
 }
+} // verus!
 
 impl ErrorInner {
     pub fn maybe_clone(&self) -> Option<ErrorInner> {
@@ -82,8 +86,26 @@ impl ErrorInner {
     }
 }
 
+verus! { // [port, T-slice]
 #[derive(Debug)]
 pub struct Error(pub Box<ErrorInner>);
+
+/// [port, T-slice] The conversions into `Error` (the specific `From<ErrorInner>` and the blanket
+/// `T: Into<ErrorInner> => From<T>`, a specialised pair the verifier's trait checker will not accept inside
+/// `verus!`) are specified from outside: `error_from` is what a conversion yields, and the one fact the
+/// verified code reads is that converting an `ErrorInner` boxes it.
+pub uninterp spec fn error_from<T>(t: T) -> Error;
+
+pub broadcast proof fn axiom_error_from_inner(e: ErrorInner)
+    ensures *(#[trigger] error_from::<ErrorInner>(e)).0 == e,
+{ admit(); }
+
+pub assume_specification<T: Into<ErrorInner>>[ <Error as From<T>>::from ](err: T) -> (r: Error)
+    ensures r == error_from::<T>(err);
+
+pub type Result<T> = std::result::Result<T, Error>;
+} // verus!
+
 
 impl Error {
     pub fn maybe_clone(&self) -> Option<Error> {
@@ -91,22 +113,15 @@ impl Error {
     }
 }
 
-impl From<ErrorInner> for Error {
-    #[inline]
-    fn from(e: ErrorInner) -> Self {
-        Error(Box::new(e))
-    }
-}
-
+// [port, T-slice, T9-syntax] TiKV has a specific `From<ErrorInner>` and this blanket as a specialised pair
+// (`default fn`); the verifier's trait checker rejects the overlap, so the blanket alone boxes the converted
+// value (the reflexive `Into` covers `ErrorInner`; the same conversions, no specialisation).
 impl<T: Into<ErrorInner>> From<T> for Error {
     #[inline]
-    default fn from(err: T) -> Self {
-        let err = err.into();
-        err.into()
+    fn from(err: T) -> Self {
+        Error(Box::new(err.into()))
     }
 }
-
-pub type Result<T> = std::result::Result<T, Error>;
 
 impl ErrorCodeExt for Error {
     fn error_code(&self) -> ErrorCode {
