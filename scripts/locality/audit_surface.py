@@ -125,9 +125,10 @@ CASES = {
         modules={'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'codec': 'views'},
         entries=[('lib::ports::tikv::storage::txn::commands::commit', 'src/ports/tikv/storage/txn/commands/commit.rs', []),
                  ('lib::ports::tikv::storage::txn::commands::prewrite', 'src/ports/tikv/storage/txn/commands/prewrite.rs', []),
-                 ('lib::ports::tikv::storage::mvcc::reader::point_getter', 'src/ports/tikv/storage/mvcc/reader/point_getter.rs', [])],
+                 ('lib::ports::tikv::storage::mvcc::reader::point_getter', 'src/ports/tikv/storage/mvcc/reader/point_getter.rs', []),
+                 ('lib::ports::tikv::surface::drivers', 'src/ports/tikv/surface/drivers.rs', [])],
         entry_trait_impls=['lib::ports::tikv::storage::txn::commands::WriteCommand'],
-        host_traits=['lib::ports::tikv::storage::kv::Snapshot'],
+        host_traits=['lib::ports::tikv::storage::kv::Snapshot', 'lib::ports::tikv::surface::store::Engine'],
         instance_types=['protocol::TiKV::ghost_log::TikvP'],
     ),
 }

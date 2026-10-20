@@ -118,7 +118,7 @@ proof fn lemma_action_seg_boundaries(cfg: TCfg, log: Seq<Entry>, label: TLabel)
 }
 
 /// A segment keeps the log below it.
-proof fn lemma_action_seg_prefix(cfg: TCfg, log: Seq<Entry>, label: TLabel)
+pub proof fn lemma_action_seg_prefix(cfg: TCfg, log: Seq<Entry>, label: TLabel)
     ensures forall|k: int| 0 <= k < log.len() ==> #[trigger] action_seg(cfg, log, label)[k] == log[k],
         action_seg(cfg, log, label).last() == Entry::Close(label),
 {

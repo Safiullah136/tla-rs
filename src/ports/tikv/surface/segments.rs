@@ -10,8 +10,9 @@
 
 use vstd::prelude::*;
 use crate::protocol::TiKV::model::Action;
-use crate::protocol::TiKV::ghost_log::{Proj, TCfg, Entry, local_guard, local_apply, local_cert, replay, log_inv, fully_closed,
-    action_seg, lemma_action_seg};
+use crate::protocol::TiKV::ghost_log::{Proj, TCfg, TLabel, Entry, local_guard, local_apply, local_cert, replay, log_inv, fully_closed,
+    action_seg, lemma_action_seg, push_sets, local_sets, Field, Value as FValue};
+use crate::protocol::TiKV::t0_instance::lemma_action_seg_prefix;
 use crate::protocol::TiKV::compose::tx_known;
 use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, lock_of, axiom_kid, axiom_kof, axiom_with_ts};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok};
@@ -20,7 +21,7 @@ use crate::ports::tikv::surface::couple::{commit_outcome, mine, lock_floor, is_d
     commit_label, commit_view, lemma_commit_batch_view, lemma_commit_keeps_untouched, lemma_commit_cert, prewrite_ev,
     prewrite_label, prewrite_view, lock_record_ok, lemma_prewrite_cert};
 use crate::ports::tikv::storage::txn::{prewrite_step, lock_batch, lock_shape, lock_type_of, long_value};
-use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain, lemma_lock_batch_keeps_untouched};
+use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain, lemma_lock_batch_keeps_untouched, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::kv::Modify;
@@ -86,11 +87,18 @@ pub proof fn lemma_commit_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int
         store_facts(cfg, i, local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t))),
         forall|k2: int, c2: int| k2 != k && #[trigger] fresh_at(s, k2, c2) ==>
             fresh_at(local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t)), k2, c2),
+        forall|k2: int, t2: int| k2 != k && #[trigger] fresh_start(s, k2, t2) ==>
+            fresh_start(local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t)), k2, t2),
 {
     let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t));
     assert(s_.rollback == s.rollback);
     assert forall|k2: int, c2: int| k2 != k && #[trigger] fresh_at(s, k2, c2) implies fresh_at(s_, k2, c2) by {
         assert forall|u: int| #[trigger] s_.installed.dom().contains((u, k2)) implies s_.installed[(u, k2)] != c2 by {
+            assert(s.installed.dom().contains((u, k2)));
+        }
+    }
+    assert forall|k2: int, t2: int| k2 != k && #[trigger] fresh_start(s, k2, t2) implies fresh_start(s_, k2, t2) by {
+        assert forall|u: int| #[trigger] s_.installed.dom().contains((u, k2)) implies s_.installed[(u, k2)] != t2 by {
             assert(s.installed.dom().contains((u, k2)));
         }
     }
@@ -140,11 +148,53 @@ pub open spec fn floor_of(start_ts: TimeStamp, min_commit_ts: TimeStamp) -> int 
 }
 
 /// Distinct encoded keys have distinct ids.
-proof fn lemma_kid_distinct(kb: Seq<u8>, kb2: Seq<u8>)
+pub proof fn lemma_kid_distinct(kb: Seq<u8>, kb2: Seq<u8>)
     requires is_encoded(kb), is_encoded(kb2), kb != kb2,
     ensures kid(kb) != kid(kb2),
 {
     if kid(kb) == kid(kb2) { assert(kof(kid(kb)) == kof(kid(kb2))); }
+}
+
+/// Key `k2` is none of `keys`.
+pub open spec fn outside(keys: Seq<Key>, k2: int) -> bool {
+    forall|j: int| 0 <= j < keys.len() ==> kid(#[trigger] keys[j].0@) != k2
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The log grows by appending
+// ---------------------------------------------------------------------------------------------------
+
+/// `log2` extends `log` (the store's history only grows, roadmap §3.3).
+pub open spec fn extends(log: Seq<Entry>, log2: Seq<Entry>) -> bool {
+    &&& log.len() <= log2.len()
+    &&& forall|k: int| 0 <= k < log.len() ==> #[trigger] log2[k] == log[k]
+}
+
+pub proof fn lemma_extends_refl(log: Seq<Entry>)
+    ensures extends(log, log),
+{
+}
+
+pub proof fn lemma_extends_trans(a: Seq<Entry>, b: Seq<Entry>, c: Seq<Entry>)
+    requires extends(a, b), extends(b, c),
+    ensures extends(a, c),
+{
+    assert forall|k: int| 0 <= k < a.len() implies #[trigger] c[k] == a[k] by { assert(b[k] == a[k]); }
+}
+
+proof fn lemma_push_sets_len(log: Seq<Entry>, fs: Seq<(Field, FValue)>)
+    ensures push_sets(log, fs).len() == log.len() + fs.len(),
+    decreases fs.len(),
+{
+    if fs.len() > 0 { lemma_push_sets_len(log, fs.drop_last()); }
+}
+
+/// A segment extends the log it is appended to.
+pub proof fn lemma_action_seg_extends(cfg: TCfg, log: Seq<Entry>, label: TLabel)
+    ensures extends(log, action_seg(cfg, log, label)),
+{
+    lemma_action_seg_prefix(cfg, log, label);
+    lemma_push_sets_len(log.push(Entry::Tick), local_sets(cfg, replay(log), label));
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -185,6 +235,11 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         forall|j2: int| j <= j2 < keys.len() ==>
             fresh_at(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), kid(#[trigger] keys[j2].0@), cts.0 as int),
         forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
+        // the keys outside the command keep their freshness facts
+        forall|k2: int, c2: int| outside(keys, k2) && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, c2),
+        forall|k2: int, t2: int| outside(keys, k2) && #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, t2),
     decreases j,
 {
     let t = start_ts.0 as int;
@@ -232,6 +287,14 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 assert forall|j2: int| j <= j2 < keys.len() implies untouched(new, #[trigger] keys[j2].0@) by {
                     assert(keys[j2].0@ != kb);
                     lemma_commit_keeps_untouched(old, new, kb, c, keys[j2].0@);
+                }
+                assert forall|k2: int, c2: int| outside(keys, k2) && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(s_, k2, c2) by {
+                    assert(k2 != k);
+                    assert(fresh_at(s, k2, c2));
+                }
+                assert forall|k2: int, t2: int| outside(keys, k2) && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(s_, k2, t2) by {
+                    assert(k2 != k);
+                    assert(fresh_start(s, k2, t2));
                 }
             },
             None => {
@@ -346,6 +409,9 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         forall|j2: int| j <= j2 < ms.len() ==>
             fresh_start(replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
         forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@),
+        // a prewrite installs and rolls back nothing: every freshness fact survives
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).installed == replay(log).installed,
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).rollback == replay(log).rollback,
     decreases j,
 {
     let t = start_ts.0 as int;
@@ -530,6 +596,74 @@ pub proof fn lemma_prewrite_chain_untouched(v: MvccView, ms: Seq<Mutation>, star
         } else {
             assert(states[j] == states[j - 1]);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The folded logs extend the log; the request's facts across the scan's reordering
+// ---------------------------------------------------------------------------------------------------
+
+pub proof fn lemma_commit_log_extends(cfg: TCfg, log: Seq<Entry>, keys: Seq<Key>, t: int, cts: int, outs: Seq<Option<ReleasedLock>>, j: int)
+    requires 0 <= j,
+    ensures extends(log, commit_log(cfg, log, keys, t, cts, outs, j)),
+    decreases j,
+{
+    if j == 0 {
+        lemma_extends_refl(log);
+    } else {
+        lemma_commit_log_extends(cfg, log, keys, t, cts, outs, j - 1);
+        let l = commit_log(cfg, log, keys, t, cts, outs, j - 1);
+        if outs[j - 1] is Some {
+            let label = commit_label(cfg, kid(keys[j - 1].0@), t, cts);
+            lemma_action_seg_extends(cfg, l, label);
+            lemma_extends_trans(log, l, action_seg(cfg, l, label));
+        }
+    }
+}
+
+pub proof fn lemma_prewrite_log_extends(cfg: TCfg, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires 0 <= j,
+    ensures extends(log, prewrite_log(cfg, log, v, ms, start_ts, outs, j)),
+    decreases j,
+{
+    if j == 0 {
+        lemma_extends_refl(log);
+    } else {
+        lemma_prewrite_log_extends(cfg, log, v, ms, start_ts, outs, j - 1);
+        let l = prewrite_log(cfg, log, v, ms, start_ts, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        if prewrite_writes(v, kb, ms[j - 1], start_ts, outs[j - 1]) {
+            let label = prewrite_label(kid(kb), start_ts.0 as int);
+            lemma_action_seg_extends(cfg, l, label);
+            lemma_extends_trans(log, l, action_seg(cfg, l, label));
+        }
+    }
+}
+
+/// An optimistic prewrite's mutations are plain mutations.
+pub proof fn lemma_muts_optimistic(ms: Seq<Mutation>)
+    ensures muts::<Optimistic>(ms) == ms,
+{
+    assert(muts::<Optimistic>(ms) =~= ms);
+}
+
+/// The request's facts hold of the mutations in the order processed (an index permutation of the request's).
+pub proof fn lemma_muts_hosted_perm(cfg: TCfg, i: int, ns: Seq<Mutation>, ms: Seq<Mutation>, perm: Seq<int>, t: int)
+    requires permuted(ns, ms, perm), muts_hosted(cfg, i, ns, t),
+    ensures muts_hosted(cfg, i, ms, t),
+{
+    assert forall|j: int| 0 <= j < ms.len() implies {
+        let kb = (#[trigger] ms[j]).spec_key().0@;
+        &&& is_encoded(kb) && mine(cfg, i, kid(kb)) && cfg.c[t].keys.contains(kid(kb))
+        &&& (is_data_mutation(ms[j]) <==> cfg.c[t].data_keys.contains(kid(kb)))
+    } by {
+        assert(ms[j] == ns[perm[j]]);
+    }
+    assert forall|j: int, j2: int| 0 <= j < j2 < ms.len() implies (#[trigger] ms[j]).spec_key().0@ != (#[trigger] ms[j2]).spec_key().0@ by {
+        assert(ms[j] == ns[perm[j]]);
+        assert(ms[j2] == ns[perm[j2]]);
+        assert(perm[j] != perm[j2]);
     }
 }
 

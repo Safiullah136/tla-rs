@@ -21,7 +21,7 @@ use vstd::prelude::*;
 pub use self::reader::tests as reader_tests;
 pub use self::{
     scanner::{has_data_in_range}, // [port, T9-subset] the items carried of a module replaced by a subset
-    point_getter::{PointGetter, PointGetterBuilder},
+    point_getter::{PointGetter, PointGetterBuilder, pg_gate, pg_frame, read_lock_ok, read_value_ok}, // [port, T-slice, T9-vis] the getter's specs, read by the drivers
     reader::{MvccReader, SnapshotReader},
 };
 

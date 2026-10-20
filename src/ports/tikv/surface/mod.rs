@@ -17,3 +17,7 @@ pub mod host_types;
 pub mod couple;
 /// [T-slice] a command's chain as the node log's segments (the candidate change Δ of roadmap §3.2)
 pub mod segments;
+/// [T-slice] the store contract: the `Engine` host trait (history + view; snapshot, effect, completion, receipt)
+pub mod store;
+/// [T-slice] the drivers: the interleavings of roadmap §5 as verified runs on the store contract
+pub mod drivers;

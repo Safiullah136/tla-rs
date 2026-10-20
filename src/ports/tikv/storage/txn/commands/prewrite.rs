@@ -326,9 +326,11 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Prewrite {
                 let (ms, states, outs) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                     #[trigger] prewrite_chain(v, muts::<Optimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size, pw.min_commit_ts, pw.ctx.txn_source, states, outs)
                     && ms.to_multiset() == pw.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
                     && r.unwrap().to_be_write.modifies@ == states.last();
                 assert(prewrite_chain(v, muts::<Optimistic>(ms), p1.start_ts, p1.primary@, p1.lock_ttl, p1.txn_size, p1.min_commit_ts, p1.ctx.txn_source, states, outs)
                     && ms.to_multiset() == p1.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(p1.mutations@, ms, perm))
                     && r.unwrap().to_be_write.modifies@ == states.last());
             }
             assert(prewriter_cert(p1, v, r));
@@ -680,6 +682,7 @@ pub open spec fn prewriter_cert<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, r
         ||| exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
             #[trigger] prewrite_chain(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, states, outs)
             && ms.to_multiset() == p.mutations@.to_multiset()
+            && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
             && wr.to_be_write.modifies@ == states.last()
     }
 }
@@ -894,12 +897,14 @@ impl<K: PrewriteKind> Prewriter<K> {
         );
         proof {
             assert(ms1.to_multiset() == p0.mutations@.to_multiset());
+            assert(exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm));
             if locks1.len() == 0 && txn1.modifies@.len() > 0 {
                 let (states, outs) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                     #[trigger] prewrite_chain(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs)
                     && txn1.modifies@ == states.last();
                 assert(prewrite_chain(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs)
                     && ms1.to_multiset() == p0.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm))
                     && wr.to_be_write.modifies@ == states.last());
             }
             assert(prewriter_cert(p0, v, Ok(wr)));

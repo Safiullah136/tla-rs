@@ -13,7 +13,7 @@
 | §1 the spec side: projections, evidence, the eight supported actions, the composition lemma | landed 2026-10-20 (`ghost_log.rs`, `compose.rs` verified) |
 | §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | landed 2026-10-20: `src/ports/tikv/surface/couple.rs` (`couple`, `view_after`, verified) |
 | §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite landed 2026-10-20** (the action: `prewrite_outcome`, `lemma_prewrite_cert`; the command: `prewriter_gate`/`prewriter_cert`, the chain over the mutations); **Point read landed 2026-10-20** (`read_value_ok`, `read_lock_ok`, `lemma_read_cert`): all three paths of the slice carry certificates: `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
-| §4 the chain as segments (the candidate change `Δ`), certificate stability; windows, effect and receipt, the latch tokens | **the bridge landed 2026-10-20** (`surface/segments.rs`: `lemma_commit_segments`, `lemma_prewrite_segments`; stability `lemma_commit_chain_stable`, `lemma_prewrite_chain_stable`; the frame `lemma_*_chain_untouched`); windows / effect / receipt and the tokens planned (roadmap §3.3, §3.5) |
+| §4 the chain as segments (the candidate change `Δ`), certificate stability; the store contract (effect, completion, receipt, the read's snapshot); the drivers | **landed 2026-10-20**: the bridge (`surface/segments.rs`), the `Engine` host trait (`surface/store.rs`: history + view, `store_inv`, `write` / `complete` / `read_snapshot` / `applied`), and the drivers (`surface/drivers.rs`: interleavings (i), (ii), (iv) and the prewrite-then-commit run, 76 items verified with the modules they use); (iii) and the latch tokens wait for `latch.rs` (T2-fw) |
 | §5 the frame table | Commit, Prewrite and ReadKey rows (2026-10-20); the three spec-side obligations (`store_facts`, `fresh_at`, `fresh_start`) **discharged** from `wf` through `global_chars` |
 
 ## 1. The spec side (`ghost_log.rs`, `compose.rs`)
@@ -312,9 +312,46 @@ view and its freshness facts re-derived from `wf` at `H_1` (`lemma_fresh_at`, §
 premises at the effect, `couple(cfg, i, v_eff, replay(H_eff))`, `view_ok(v_eff)` and `store_facts`, are the
 store's invariant, which the bridge preserves.
 
-**4.3 Windows, effect and receipt (planned).** Roadmap §3.3 and §3.5, to be instantiated with the latch tokens
-(T2-fw) once `latch.rs` is in `verus!`: the store contract whose effect event appends `commit_log` / `prewrite_log`
-to `H` and whose snapshot is a certified prefix.
+**4.3 The store contract (landed 2026-10-20, `src/ports/tikv/surface/store.rs`).** Roadmap §3.3, §3.5 and §3.6 (b)
+as a host trait, `Engine`, declared and not implemented (a host trait in the index's sense, as `Snapshot`): its
+specification state is the store's history `H` (the node log) and its applied view, and
+
+```
+store_inv(cfg, i, H, v) ≜ log_inv(H) ∧ fully_closed(H) ∧ view_ok(v) ∧ couple(cfg, i, v, replay(H)) ∧ store_facts(replay(H))
+
+snapshot()                 ensures  s.mvcc_view() == view                     -- a certified prefix, with store_inv
+read_snapshot(key, ts)     ensures  s.mvcc_view() == view, H' == read_log(H, view, key, ts)
+                                    (the read's segment when the view admits the read, `read_admitted`; else H)
+write(batch, H2)           requires extends(H, H2), store_inv(cfg, i, H2, view_after(view, batch))
+                           ensures  H' == H2, view' == view_after(view, batch), the receipt names H2    -- the effect
+complete(H2)               requires extends(H, H2), store_inv(cfg, i, H2, view)
+                           ensures  H' == H2, view' == view                                           -- no write
+applied(receipt)           ensures  extends(receipt.H, H)                                              -- the receipt
+```
+
+The effect event's trusted append is the `write` contract: the host promises that the batch is applied atomically
+and that the certified history explaining it becomes the store's; the proof's part is the `requires`, which the
+bridge of §4.1 discharges. The read's window is the snapshot event itself: the segment a read closes is a function
+of the view (`read_of`, `readable`), so the snapshot that produced the view appends it, and the getter's result is
+bound to it afterwards (`read_value_ok` at that view). `lemma_read_log_inv` shows the appended segment keeps
+`store_inv` (through `lemma_read_cert`; the empty bypass set the getter carries is the witness).
+
+**4.4 The drivers (landed 2026-10-20, `src/ports/tikv/surface/drivers.rs`).** The interleavings of roadmap §5 as
+verified runs of the verbatim commands on the `Engine` contract, each `requires store_inv` and the requests'
+readiness (`commit_ready`: keys hosted, timestamps a TSO pair, commit timestamp fresh at each key;
+`prewrite_ready`: `muts_hosted` with the client contract, start timestamp fresh; `disjoint_keys` where the latches
+of T2 will stand) and `ensures store_inv` and that the history only grew:
+
+| Driver | Interleaving | What the proof does |
+|---|---|---|
+| `drive_commit_commit` | (i) `a` snapshots, `b` (other keys) runs to its effect, `a` takes effect | `b`'s chain folded at `H_0`; `a`'s chain, certified at `v_0`, re-read at `v_1` by `lemma_commit_chain_stable` with `lemma_commit_chain_untouched` as the frame; `a`'s freshness carried across `b`'s segments (`outside`) |
+| `drive_read_after_effect` | (ii) `b` takes effect, a point read snapshots and reads, then `b`'s receipt | `read_snapshot` appends the read's segment; `lemma_read_log_inv`; the getter's `read_lock_ok` / `read_value_ok` give `read_admitted` at the store's view, so the value returned is the certified segment's |
+| `drive_duplicate_in_flight` | (iv) `b` snapshots, `d` (all keys unlocked, i.e. installed already) completes without a write, `b` takes effect | `lemma_commit_chain_unlocked`: every outcome of `d` is the duplicate's, the batch is empty, `complete` appends `commit_log` (no segment); `b` at the unchanged view |
+| `drive_prewrite_commit` | the run of the slice: `t` prewrites, then commits the same keys | the prewrite's chain over the sorted mutations (`permuted` now exposed by `prewriter_cert`; `lemma_muts_hosted_perm`), or the completion without a write; the commit at the new history, its freshness facts surviving the prewrite (installed / rollback unchanged) |
+
+(iii), the partially acquired latch, waits for `latch.rs` in `verus!` (T2-fw). What the drivers do not yet do: tie
+their final histories to the composition (`theorem_compose_tikv` over the stores' and the environment node's logs
+with a causal schedule: acceptance point 1 proper), and run as differential tests against an in-memory engine.
 
 ## 5. The frame table
 
