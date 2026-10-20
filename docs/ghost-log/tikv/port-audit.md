@@ -263,6 +263,23 @@ the `max_commit_ts` `unreachable!()` as a `requires`. Trusted items 154 → 173 
 `actions/prewrite.rs` 96.5 % verbatim, `check_data_constraint.rs` 96.2 %, `common.rs` 91.2 %; the whole port
 **95.8 %**.
 
+**The prewrite command (same day).** `commands/prewrite.rs` and `mvcc/reader/scanner.rs` enter `verus!`; the request
+context (`kvproto::Context`, `ResourceControlContext`) and `PrewriteResult` move into `verus!` (their getters
+specified; the external type specs and the four getter `assume_specification`s withdrawn). Edits: T9-call forwards
+for `OldValues::default()`, `WriteData::default()`, `snapshot.clone()`, `mutations.sort_by(..)`,
+`txn_status_cache.get_committed_no_promote(..)` and `&mut reader` (the `DerefMut` coercion); T3: the
+`filter(..).map(..)` chain and `as_ref().map(|_| vec![])` as matches, `Some(m.key()) == async_commit_pk` as a match
+calling `Key::eq`, `mutations.first().unwrap()` / `.last().unwrap()` as index expressions, `assert_ne!` as
+`assert!`, the mutation loop naming its iterator (`for m in it: ..`); T9-syntax: `can_skip_constraint_check` takes
+`&mut Vec<_>` (upstream `&mut [_]`: no slice coercion), `into_prewriter` moved into its own `impl` block inside
+`verus!` (the constructors beside it are test helpers), `FORWARD_MIN_MUTATIONS_NUM` declared inside `verus!`,
+`can_skip_constraint_check`'s `impl Snapshot` / `impl LockManager` arguments as named type parameters (the verifier
+does not carry a trait contract over an anonymous `impl` parameter into the implementation); `WriteCommand::gate`
+takes the context's facts (`ContextFacts`: `extra_op`, `async_apply_prewrite`); `PrewriteKind` and `MutationLock`
+gain `spec fn`s and contracts (`can_skip_constraint_check`'s contract states the reordering as a permutation and
+keeps its hypotheses inside the implication); `external_body` at the signature for the 1PC helpers and the
+pessimistic command. Trusted items 173 → 178.
+
 `scripts/port_diff_tikv.sh` after these edits: 32,466 upstream lines, **96.0 % verbatim** (from 96.8 %); the
 decision-core files: `actions/commit.rs` 96.2 %, `commands/commit.rs` 92.2 % (90 lines: the certificate's
 `gate`/`cert` and the loop's invariants), `reader.rs` 97.1 %, `txn.rs` 97.9 %, `lock.rs` 97.8 %, `types.rs` 94.2 %,

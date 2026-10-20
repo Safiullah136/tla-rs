@@ -98,24 +98,13 @@ pub struct ExSecondaryLocksStatus(crate::ports::tikv::storage::SecondaryLocksSta
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
-pub struct ExPrewriteResult(crate::ports::tikv::storage::PrewriteResult);
-
-#[verifier::external_type_specification]
-#[verifier::external_body]
 pub struct ExCommand(crate::ports::tikv::storage::txn::commands::Command);
-
-#[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExContext(crate::ports::tikv::shims::kvproto::kvrpcpb::Context);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExRegionEpoch(crate::ports::tikv::shims::kvproto::metapb::RegionEpoch);
 
-// the request context's getters the readers call (host facts: a cache flag, the region's term and version)
-pub assume_specification[ crate::ports::tikv::shims::kvproto::kvrpcpb::Context::get_not_fill_cache ](c: &crate::ports::tikv::shims::kvproto::kvrpcpb::Context) -> bool;
-pub assume_specification[ crate::ports::tikv::shims::kvproto::kvrpcpb::Context::get_term ](c: &crate::ports::tikv::shims::kvproto::kvrpcpb::Context) -> u64;
-pub assume_specification<'a>[ crate::ports::tikv::shims::kvproto::kvrpcpb::Context::get_region_epoch ](c: &'a crate::ports::tikv::shims::kvproto::kvrpcpb::Context) -> &'a crate::ports::tikv::shims::kvproto::metapb::RegionEpoch;
+// the region epoch's getter the readers call (a host fact: the epoch's version)
 pub assume_specification[ crate::ports::tikv::shims::kvproto::metapb::RegionEpoch::get_version ](e: &crate::ports::tikv::shims::kvproto::metapb::RegionEpoch) -> u64;
 
 #[verifier::external_type_specification]

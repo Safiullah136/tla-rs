@@ -439,6 +439,12 @@ pub struct RawExt {
     pub key_guard: KeyHandleGuard,
 }
 
+/// [T-slice] The facts of a write context a command's gate reads (the `&mut` statistics are not among them).
+pub struct ContextFacts {
+    pub extra_op: ExtraOp,
+    pub async_apply_prewrite: bool,
+}
+
 pub struct WriteContext<'a, L: LockManager> {
     pub lock_mgr: &'a L,
     pub concurrency_manager: ConcurrencyManager,
@@ -448,6 +454,12 @@ pub struct WriteContext<'a, L: LockManager> {
     pub raw_ext: Option<RawExt>,
     // use for apiv2
     pub txn_status_cache: Arc<TxnStatusCache>,
+}
+
+impl<'a, L: LockManager> WriteContext<'a, L> {
+    pub open spec fn facts(&self) -> ContextFacts {
+        ContextFacts { extra_op: self.extra_op, async_apply_prewrite: self.async_apply_prewrite }
+    }
 }
 
 // [port, T-slice, T9-vis] the fields are `pub` so that the specifications can read them, and so that the verified
@@ -634,14 +646,14 @@ verus! { // [port, T-slice] a write command's contract: its gate and its certifi
 pub trait WriteCommand<S: Snapshot, L: LockManager>: CommandExt {
     /// [T-slice] The gate on the request and the snapshot it decides over (`gate.md`): what the command's
     /// certificate assumes. Commands outside the slice are not verified (`false`: nothing is claimed of them).
-    open spec fn gate(&self, snapshot: S) -> bool { false }
+    open spec fn gate(&self, snapshot: S, ctx: ContextFacts) -> bool { false }
 
     /// [T-slice] The certificate of the result (roadmap §3.4): what the batch writes and the reply says, in the
     /// terms of the Couple (`surface/couple.rs`).
     open spec fn cert(&self, snapshot: S, r: Result<WriteResult>) -> bool { true }
 
     fn process_write(self, snapshot: S, context: WriteContext<'_, L>) -> (r: Result<WriteResult>)
-        requires self.gate(snapshot),
+        requires self.gate(snapshot, context.facts()),
         ensures self.cert(snapshot, r);
 }
 

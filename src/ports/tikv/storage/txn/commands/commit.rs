@@ -22,7 +22,7 @@ use crate::ports::tikv::storage::{
     txn::{
         Error, ErrorInner, Result,
         commands::{
-            Command, CommandExt, ReaderWithStats, ReleasedLocks, ResponsePolicy, TypedCommand,
+            Command, CommandExt, ContextFacts, ReaderWithStats, ReleasedLocks, ResponsePolicy, TypedCommand,
             WriteCommand, WriteContext, WriteResult,
         },
         commit,
@@ -70,7 +70,7 @@ pub open spec fn commit_gate(keys: Seq<Key>, v: crate::ports::tikv::surface::vie
 }
 
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Commit {
-    open spec fn gate(&self, snapshot: S) -> bool { commit_gate(self.keys@, snapshot.mvcc_view()) }
+    open spec fn gate(&self, snapshot: S, ctx: ContextFacts) -> bool { commit_gate(self.keys@, snapshot.mvcc_view()) }
 
     /// The certificate (`coupling.md` §3, Commit): `commit_ts > lock_ts`; the batch is the chain of the keys'
     /// outcomes (each key's record and unlock, or the duplicate's nothing); the reply is the committed status, and

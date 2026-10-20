@@ -41,6 +41,12 @@ pub broadcast proof fn axiom_with_ts(k: Seq<u8>, ts: int)
         with_ts(k, ts).len() == k.len() + 8,
 { admit(); }
 
+/// A user key sits before its own versions (the memcomparable encoding is a prefix of its timestamped keys; the
+/// engine's order is shorter-prefix-first).
+pub broadcast proof fn axiom_with_ts_prefix(k: Seq<u8>, ts: int)
+    ensures #[trigger] lex_lt(k, with_ts(k, ts)),
+{ admit(); }
+
 /// Same user key: the versions descend by timestamp in the engine's order.
 pub broadcast proof fn axiom_with_ts_order_same(k: Seq<u8>, t1: int, t2: int)
     ensures #[trigger] lex_lt(with_ts(k, t1), with_ts(k, t2)) <==> t1 > t2,

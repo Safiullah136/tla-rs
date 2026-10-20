@@ -125,12 +125,15 @@ pub mod kvrpcpb {
     pub enum PessimisticLockKeyResultType { #[default] LockResultNormal, LockResultLockedWithValue, LockResultLockedWithConflict, LockResultFailed }
     } // verus!
 
+    verus! { // [T-slice] the request context the commands read (its getters specified)
     #[derive(Clone, Debug, Default, PartialEq)]
+    #[verifier::allow(autoderive_clone_without_spec)]
     pub struct ResourceControlContext { pub resource_group_name: String, pub override_priority: u64 }
     impl ResourceControlContext {
-        pub fn get_resource_group_name(&self) -> &str { &self.resource_group_name }
-        pub fn get_override_priority(&self) -> u64 { self.override_priority }
+        pub fn get_resource_group_name(&self) -> (r: &str) ensures r@ == self.resource_group_name@ { &self.resource_group_name }
+        pub fn get_override_priority(&self) -> (r: u64) ensures r == self.override_priority { self.override_priority }
     }
+    } // verus!
 
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct PrewriteRequestForUpdateTsConstraint { pub index: u32, pub expected_for_update_ts: u64 }
@@ -366,7 +369,9 @@ pub mod kvrpcpb {
         pub fn set_assertion(&mut self, v: Assertion) { self.assertion = v; }
     }
 
+    verus! { // [T-slice] the request context the commands read (its getters specified; `Default` is the derive's)
     #[derive(Clone, Debug, Default, PartialEq)]
+    #[verifier::allow(autoderive_clone_without_spec)]
     pub struct Context {
         pub region_id: u64,
         pub region_epoch: RegionEpoch,
@@ -386,28 +391,29 @@ pub mod kvrpcpb {
         pub is_retry_request: bool,
     }
     impl Context {
-        pub fn get_region_id(&self) -> u64 { self.region_id }
-        pub fn set_region_id(&mut self, v: u64) { self.region_id = v; }
-        pub fn get_region_epoch(&self) -> &RegionEpoch { &self.region_epoch }
-        pub fn set_region_epoch(&mut self, v: RegionEpoch) { self.region_epoch = v; }
-        pub fn get_term(&self) -> u64 { self.term }
-        pub fn set_term(&mut self, v: u64) { self.term = v; }
-        pub fn get_not_fill_cache(&self) -> bool { self.not_fill_cache }
-        pub fn set_not_fill_cache(&mut self, v: bool) { self.not_fill_cache = v; }
-        pub fn get_isolation_level(&self) -> IsolationLevel { self.isolation_level }
-        pub fn set_isolation_level(&mut self, v: IsolationLevel) { self.isolation_level = v; }
-        pub fn get_replica_read(&self) -> bool { self.replica_read }
-        pub fn get_stale_read(&self) -> bool { self.stale_read }
-        pub fn get_txn_source(&self) -> u64 { self.txn_source }
-        pub fn set_txn_source(&mut self, v: u64) { self.txn_source = v; }
-        pub fn get_resource_group_tag(&self) -> &[u8] { &self.resource_group_tag }
-        pub fn get_priority(&self) -> CommandPri { self.priority }
-        pub fn get_max_execution_duration_ms(&self) -> u64 { self.max_execution_duration_ms }
-        pub fn get_request_origin(&self) -> &str { &self.request_origin }
-        pub fn get_disk_full_opt(&self) -> DiskFullOpt { self.disk_full_opt }
-        pub fn get_resource_control_context(&self) -> &ResourceControlContext { &self.resource_control_context }
-        pub fn get_api_version(&self) -> ApiVersion { self.api_version }
+        pub fn get_region_id(&self) -> (r: u64) ensures r == self.region_id { self.region_id }
+        pub fn set_region_id(&mut self, v: u64) ensures *self == (Context { region_id: v, ..*old(self) }) { self.region_id = v; }
+        pub fn get_region_epoch(&self) -> (r: &RegionEpoch) ensures *r == self.region_epoch { &self.region_epoch }
+        pub fn set_region_epoch(&mut self, v: RegionEpoch) ensures *self == (Context { region_epoch: v, ..*old(self) }) { self.region_epoch = v; }
+        pub fn get_term(&self) -> (r: u64) ensures r == self.term { self.term }
+        pub fn set_term(&mut self, v: u64) ensures *self == (Context { term: v, ..*old(self) }) { self.term = v; }
+        pub fn get_not_fill_cache(&self) -> (r: bool) ensures r == self.not_fill_cache { self.not_fill_cache }
+        pub fn set_not_fill_cache(&mut self, v: bool) ensures *self == (Context { not_fill_cache: v, ..*old(self) }) { self.not_fill_cache = v; }
+        pub fn get_isolation_level(&self) -> (r: IsolationLevel) ensures r == self.isolation_level { self.isolation_level }
+        pub fn set_isolation_level(&mut self, v: IsolationLevel) ensures *self == (Context { isolation_level: v, ..*old(self) }) { self.isolation_level = v; }
+        pub fn get_replica_read(&self) -> (r: bool) ensures r == self.replica_read { self.replica_read }
+        pub fn get_stale_read(&self) -> (r: bool) ensures r == self.stale_read { self.stale_read }
+        pub fn get_txn_source(&self) -> (r: u64) ensures r == self.txn_source { self.txn_source }
+        pub fn set_txn_source(&mut self, v: u64) ensures *self == (Context { txn_source: v, ..*old(self) }) { self.txn_source = v; }
+        pub fn get_resource_group_tag(&self) -> (r: &[u8]) ensures r@ == self.resource_group_tag@ { &self.resource_group_tag }
+        pub fn get_priority(&self) -> (r: CommandPri) ensures r == self.priority { self.priority }
+        pub fn get_max_execution_duration_ms(&self) -> (r: u64) ensures r == self.max_execution_duration_ms { self.max_execution_duration_ms }
+        pub fn get_request_origin(&self) -> (r: &str) ensures r@ == self.request_origin@ { &self.request_origin }
+        pub fn get_disk_full_opt(&self) -> (r: DiskFullOpt) ensures r == self.disk_full_opt { self.disk_full_opt }
+        pub fn get_resource_control_context(&self) -> (r: &ResourceControlContext) ensures *r == self.resource_control_context { &self.resource_control_context }
+        pub fn get_api_version(&self) -> (r: ApiVersion) ensures r == self.api_version { self.api_version }
     }
+    } // verus!
 
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct KeyError {

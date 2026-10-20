@@ -12,7 +12,7 @@
 |---|---|
 | §1 the spec side: projections, evidence, the eight supported actions, the composition lemma | landed 2026-10-20 (`ghost_log.rs`, `compose.rs` verified) |
 | §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | landed 2026-10-20: `src/ports/tikv/surface/couple.rs` (`couple`, `view_after`, verified) |
-| §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite action landed 2026-10-20** (`prewrite_outcome`, `lemma_prewrite_cert`; the command follows): `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
+| §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite landed 2026-10-20** (the action: `prewrite_outcome`, `lemma_prewrite_cert`; the command: `prewriter_gate`/`prewriter_cert`, the chain over the mutations): `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
 | §4 windows, effect and receipt, the latch tokens | planned (roadmap §3.3, §3.5) |
 | §5 the frame table | started 2026-10-20 with Commit's rows and the two spec-side obligations (`store_facts`, `fresh_at`) |
 
@@ -169,9 +169,27 @@ contradiction; `amend_pessimistic_lock`, `async_commit_timestamps`, `check_asser
 `trusted.txt`). The lift is `lemma_prewrite_cert` (`surface/couple.rs`): from the Couple, a fresh start timestamp
 (`fresh_start`: no installed record of the key carries it) and the client contract (`lock_floor(l) ==
 c[t].initial_floor`; the lock's kind says whether `k ∈ data_keys`), `local_cert` for `Prewrite{t, k}` with the
-Couple preserved by `prewrite_view` (the lock inserted) and `view_ok` preserved. Still to land: the command
-(`Prewriter::process_write`: the chain over the mutations, `can_skip_constraint_check`, the "committed already"
-completion without a write, `write_result`'s two branches).
+Couple preserved by `prewrite_view` (the lock inserted) and `view_ok` preserved.
+
+**Landed (2026-10-20), the command.** `commands/prewrite.rs` is in `verus!` with the trait-level `gate`/`cert` of
+`WriteCommand` for `Prewrite` (`prewriter_gate`: gate.md G1, G3, G4, G5; `prewriter_cert`: the batch is empty, or it
+is the chain over a permutation of the request's mutations). The chain (`prewrite_chain`) threads the batches between
+the mutations and each mutation's `prewrite_step` (the primitive-field form of `prewrite_outcome`, over the batches);
+a step is a prewrite that went through, or an error the command swallowed with nothing written (a stutter: the
+`CommitTsTooLarge` fallback and `AssertionFailed` arms, both outside the gate but visible to the verifier). The
+structure follows the code: `PrewriteKind` carries `spec fn optimistic / skips` and `can_skip_constraint_check`'s
+contract (the mutations permuted; the skip flag set only over keys with no version), `Optimistic` implementing it
+through the sorted forward scan (`sort_mutations_by_key`, `has_data_in_range`, `lemma_range_empty`), `Pessimistic`
+through the default; `MutationLock` carries `spec_mutation` and the two request fields; `Prewriter::prewrite`'s
+`for` loop names its iterator and keeps the chain, the later keys untouched in the batch
+(`lemma_lock_batch_keeps_untouched`) and the byte counter bounded (`prewrite_keys_cost`); a `KeyIsLocked` error
+leaves the chain (`locks` non-empty: the batch is discarded by `write_result`), the "committed already" error turns
+into the completion without a write (`check_committed_record_on_err`: the buffer cleared, the reply the commit
+timestamp), the other errors are replies. `write_result`'s two branches: the batch, or `WriteData::default()`.
+Three permutations of the request are in play and the certificate names the one processed (the sorted order) as an
+existential. The pessimistic command (`PrewritePessimistic`) keeps the trait's defaults (`gate` false) and is
+trusted at the signature. What the spec side still owes (§5): the Couple over the chain (`lemma_prewrite_cert` per
+step, threaded as the commit chain will be) and the discharge of `fresh_start`.
 
 **Commit** (`Commit::process_write` → per key `actions::commit::commit`):
 

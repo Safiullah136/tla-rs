@@ -117,20 +117,28 @@ pub open spec fn prewrite_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>,
 /// own) or a constraint check (`CheckNotExists`) writes nothing; otherwise the key was unlocked, no version of it is
 /// committed after the start timestamp, the transaction has no rollback record on it, and the batch gained the
 /// lock (and a long value).
+pub open spec fn prewrite_step(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, old: Seq<Modify>, new: Seq<Modify>, r: Result<(TimeStamp, OldValue)>) -> bool
+{
+    r is Ok ==> {
+        let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
+        if own || m is CheckNotExists {
+            new == old
+        } else {
+            &&& lock_at(v, kb) is None
+            &&& forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0
+            &&& !rolls_back(v, kb, start_ts.0 as int)
+            &&& lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source)
+        }
+    }
+}
+
+/// `prewrite_step` with the properties' fields, over the buffers' batches.
 pub open spec fn prewrite_outcome(v: MvccView, kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation,
     old: MvccTxn, new: MvccTxn, r: Result<(TimeStamp, OldValue)>) -> bool
 {
-    r is Ok ==> {
-        let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == props.start_ts;
-        if own || m is CheckNotExists {
-            new.modifies == old.modifies
-        } else {
-            &&& lock_at(v, kb) is None
-            &&& forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= props.start_ts.0
-            &&& !rolls_back(v, kb, props.start_ts.0 as int)
-            &&& prewrite_batch(old.modifies@, new.modifies@, kb, props, m)
-        }
-    }
+    prewrite_step(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source,
+        old.modifies@, new.modifies@, r)
 }
 
 /// The bytes a prewrite charges the batch at most: the lock record (`LOCK_BYTES_OVERHEAD` plus the primary and a
@@ -218,6 +226,7 @@ pub fn prewrite<S: Snapshot>(
         buffer_frame(*old(txn), *txn),
         txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation),
         prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *old(txn), *txn, r),
+        r is Err ==> txn.modifies@ == old(txn).modifies@, // an error writes nothing (every error of the gated path precedes the lock)
 {
     prewrite_with_generation(
         txn,
@@ -255,6 +264,7 @@ pub fn prewrite_with_generation<S: Snapshot>(
         buffer_frame(*old(txn), *txn),
         txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation),
         prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *old(txn), *txn, r),
+        r is Err ==> txn.modifies@ == old(txn).modifies@, // an error writes nothing (every error of the gated path precedes the lock)
 {
     let ghost v = reader.reader.snapshot.mvcc_view();
     let ghost m0 = mutation;
@@ -940,7 +950,8 @@ impl<'a> PrewriteMutation<'a> {
         ensures
             buffer_frame(*old(txn), *txn),
             txn.write_size <= old(txn).write_size + lock_cost(self.key.0@, self.txn_props.primary@, self.value),
-            r is Ok ==> r.unwrap().0 == 0 && lock_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
+            r is Ok, // under the gate every error path of `write_lock` is a dead arm
+            r.unwrap().0 == 0 && lock_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
                 self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
                 self.min_commit_ts, self.txn_props.txn_source),
     {

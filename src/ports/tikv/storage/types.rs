@@ -153,12 +153,14 @@ impl TxnStatus {
 }
 } // verus!
 
+verus! { // [port, T-slice] the prewrite reply
 #[derive(Debug)]
 pub struct PrewriteResult {
     pub locks: Vec<Result<()>>,
     pub min_commit_ts: TimeStamp,
     pub one_pc_commit_ts: TimeStamp,
 }
+} // verus!
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(test, derive(Default))]

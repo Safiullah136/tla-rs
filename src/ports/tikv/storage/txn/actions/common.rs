@@ -6,7 +6,10 @@
 // Copyright 2023 TiKV Project Authors. Licensed under Apache-2.0.
 
 use vstd::prelude::*;
-use crate::ports::tikv::storage::mvcc::reader::rwf;
+use crate::ports::tikv::surface::codec::is_encoded;
+use crate::ports::tikv::surface::views::view_ok;
+use crate::ports::tikv::surface::couple::installs;
+use crate::ports::tikv::storage::mvcc::reader::{rwf, commit_record_result};
 use crate::ports::tikv::storage::kv::Snapshot;
 use crate::ports::tikv::txn_types::{Key, LastChange, OldValue, TimeStamp, Write, WriteType};
 
@@ -85,18 +88,27 @@ pub fn next_last_change_info<S: Snapshot>(
 // Note that this check cannot fully guarantee idempotence because an MVCC
 // GC can remove the old committed records, then we cannot determine
 // whether the transaction has been committed, so the error is still returned.
-} // verus!
-
-// [port, T-slice] verified with the prewrite command (the "committed already" completion, roadmap §3.5)
+/// [port, T-slice] A prewrite that failed on a key whose transaction turns out committed already completes
+/// without a write (roadmap §3.5): the buffer is cleared and the reply carries the commit timestamp.
 pub fn check_committed_record_on_err(
     prewrite_result: crate::ports::tikv::storage::mvcc::Result<(TimeStamp, OldValue)>,
     txn: &mut MvccTxn,
     reader: &mut SnapshotReader<impl Snapshot>,
     key: &Key,
-) -> crate::ports::tikv::storage::txn::Result<(
+) -> (r: crate::ports::tikv::storage::txn::Result<(
     Vec<std::result::Result<(), crate::ports::tikv::storage::errors::Error>>,
     TimeStamp,
-)> {
+)>)
+    requires
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        prewrite_result is Err, // the callers' errors
+    ensures
+        rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
+        txn.start_ts == old(txn).start_ts, txn.locks_for_1pc@.len() == old(txn).locks_for_1pc@.len() || txn.locks_for_1pc@.len() == 0,
+        r is Ok ==> txn.modifies@.len() == 0 && txn.locks_for_1pc@.len() == 0 && r.unwrap().0@.len() == 0
+            && exists|c: int| #[trigger] installs(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int, c),
+        r is Err ==> *txn == *old(txn),
+{
     match reader.get_txn_commit_record(key)? {
         TxnCommitRecord::SingleRecord { commit_ts, write }
             if write.write_type != WriteType::Rollback =>
@@ -105,8 +117,11 @@ pub fn check_committed_record_on_err(
                         "start_ts" => reader.start_ts, "commit_ts" => commit_ts,
                         "key" => ?key, "write_type" => ?write.write_type);
             txn.clear();
+            proof { assert(installs(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int, commit_ts.0 as int)); }
             Ok((vec![], commit_ts))
         }
         _ => Err(prewrite_result.unwrap_err().into()),
     }
 }
+
+} // verus!
