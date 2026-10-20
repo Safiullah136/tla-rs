@@ -38,6 +38,25 @@ FILES = [
     ("src/storage/mvcc/reader/mod.rs", "storage/mvcc/reader/mod.rs", "tikv"),
     ("src/storage/mvcc/reader/reader.rs", "storage/mvcc/reader/reader.rs", "tikv"),
     ("src/storage/mvcc/reader/point_getter.rs", "storage/mvcc/reader/point_getter.rs", "tikv"),
+    # T-slice: the transaction layer's hub and the slice's commands and actions (prewrite, commit), the latch,
+    # the txn status cache, the storage root's types and errors, the lock manager's interface
+    ("src/storage/txn/mod.rs", "storage/txn/mod.rs", "tikv"),
+    ("src/storage/txn/latch.rs", "storage/txn/latch.rs", "tikv"),
+    ("src/storage/txn/txn_status_cache.rs", "storage/txn/txn_status_cache.rs", "tikv"),
+    ("src/storage/txn/commands/mod.rs", "storage/txn/commands/mod.rs", "tikv"),
+    ("src/storage/txn/commands/macros.rs", "storage/txn/commands/macros.rs", "tikv"),
+    ("src/storage/txn/commands/prewrite.rs", "storage/txn/commands/prewrite.rs", "tikv"),
+    ("src/storage/txn/commands/commit.rs", "storage/txn/commands/commit.rs", "tikv"),
+    ("src/storage/txn/actions/mod.rs", "storage/txn/actions/mod.rs", "tikv"),
+    ("src/storage/txn/actions/prewrite.rs", "storage/txn/actions/prewrite.rs", "tikv"),
+    ("src/storage/txn/actions/commit.rs", "storage/txn/actions/commit.rs", "tikv"),
+    ("src/storage/txn/actions/common.rs", "storage/txn/actions/common.rs", "tikv"),
+    ("src/storage/txn/actions/check_data_constraint.rs", "storage/txn/actions/check_data_constraint.rs", "tikv"),
+    ("src/storage/types.rs", "storage/types.rs", "tikv"),
+    ("src/storage/errors.rs", "storage/errors.rs", "tikv"),
+    ("src/storage/lock_manager/mod.rs", "storage/lock_manager/mod.rs", "tikv"),
+    ("components/tikv_util/src/deadline.rs", "shims/tikv_util/deadline.rs", "tikv_util"),
+    ("components/tikv_util/src/lru.rs", "shims/tikv_util/lru.rs", "tikv_util"),
     # the codec (trusted, roadmap §0) and the storage interface's cursor, carried verbatim as code so that
     # the port runs; they are not verified (the codec's contract is stated in surface/trusted.txt)
     ("components/tikv_util/src/codec/mod.rs", "shims/tikv_util/codec/mod.rs", "tikv_util"),
@@ -65,11 +84,18 @@ FILES = [
     ("src/farmhashmk_shared.rs", "shims/farmhash/farmhashmk_shared.rs", "farmhash"),
 ]
 
+FILES += [
+    # the `fxhash` crate (crates.io 0.2.1, edition 2015), verbatim: the slot hash of the txn status cache
+    ("lib.rs", "shims/fxhash/mod.rs", "fxhash"),
+]
 FARMHASH = sorted(glob.glob(os.path.expanduser("~/.cargo/registry/src/*/farmhash-1.1.5")))
-ROOTS = {"farmhash": FARMHASH[0] if FARMHASH else None}   # every other crate is under the pinned TiKV tree
+FXHASH = sorted(glob.glob(os.path.expanduser("~/.cargo/registry/src/*/fxhash-0.2.1")))
+ROOTS = {"farmhash": FARMHASH[0] if FARMHASH else None,    # every other crate is under the pinned TiKV tree
+         "fxhash": FXHASH[0] if FXHASH else None}
 
 CRATES = ["kvproto", "tikv_util", "collections", "bitflags", "byteorder", "error_code", "thiserror", "log_wrappers",
-          "resource_metering", "farmhash", "static_assertions",
+          "resource_metering", "farmhash", "static_assertions", "crossbeam", "parking_lot", "tracker", "protobuf",
+          "fxhash", "futures_executor",
           "engine_traits", "raftstore", "concurrency_manager", "tidb_query_datatype", "pd_client", "engine_rocks",
           "prometheus", "lazy_static", "tracing", "log", "slog", "slog_global", "fail", "api_version"]
 
@@ -81,7 +107,7 @@ def rules_for(crate):
         rules.append((re.compile(r"\bcrate::(?!ports::tikv)"), SHIMS + "::tikv_util::", "crate-root re-anchor (tikv_util)"))
     elif crate == "codec":
         rules.append((re.compile(r"\bcrate::(?!ports::tikv)"), SHIMS + "::codec::", "crate-root re-anchor (codec)"))
-    elif crate == "farmhash":
+    elif crate in ("farmhash", "fxhash"):
         pass   # edition-2015 paths, rewritten line by line below
     elif crate == "tikv_kv":
         rules.append((re.compile(r"\bcrate::(?!ports::tikv)"), ANCHOR + "::storage::kv::", "crate-root re-anchor (tikv_kv)"))
@@ -100,16 +126,55 @@ DERIVE = re.compile(r"#\[derive\(([^)]*)\)\]")
 DROP_DERIVES = {"Error", "thiserror::Error"}
 MULTILINE_DERIVE = re.compile(r"#\[derive\(\s*\n([^)]*?)\)\]", re.S)
 DROP_ATTR = re.compile(r"^\s*#\[(error)\(.*\)\]\s*$")
-DROP_MODS = re.compile(r"^\s*(pub(\([a-z]+\))? )?mod (consistency_check|mvcc_read_tracker|scanner|stream_event|byte);\s*$")
-# a `use` group member rooted at an unported module (multi-line), e.g. `scanner::{ ... },`
-DROP_USE_MEMBER = re.compile(r"\n[ \t]*(consistency_check|scanner|byte)::\{[^}]*\},")
+# The slice (roadmap §5 T-slice): the commands and actions ported now. Every other command module of
+# `txn/commands/mod.rs` (and action of `txn/actions/mod.rs`) is EXCLUDED by the seed: its declaration, its
+# re-export, its `Command` variant, its request conversion and its dispatch arms are dropped, each counted.
+# T1b widens the slice by shortening this list and re-seeding; nothing else changes.
+EXCLUDED_COMMANDS = {
+    "acquire_pessimistic_lock": ["AcquirePessimisticLock"], "acquire_pessimistic_lock_resumed": ["AcquirePessimisticLockResumed"],
+    "atomic_store": ["RawAtomicStore"], "check_secondary_locks": ["CheckSecondaryLocks"], "check_txn_status": ["CheckTxnStatus"],
+    "cleanup": ["Cleanup"], "compare_and_swap": ["RawCompareAndSwap"], "flashback_to_version": ["FlashbackToVersion"],
+    "flashback_to_version_read_phase": ["FlashbackToVersionReadPhase"], "flush": ["Flush"], "mvcc_by_key": ["MvccByKey"],
+    "mvcc_by_start_ts": ["MvccByStartTs"], "pause": ["Pause"], "pessimistic_rollback": ["PessimisticRollback"],
+    "pessimistic_rollback_read_phase": ["PessimisticRollbackReadPhase"], "resolve_lock": ["ResolveLock"],
+    "resolve_lock_lite": ["ResolveLockLite"], "resolve_lock_readphase": ["ResolveLockReadPhase"], "rollback": ["Rollback"],
+    "txn_heart_beat": ["TxnHeartBeat"],
+}
+EXCLUDED_REQUESTS = ["PessimisticLockRequest", "CleanupRequest", "BatchRollbackRequest", "PessimisticRollbackRequest",
+                     "TxnHeartBeatRequest", "CheckTxnStatusRequest", "CheckSecondaryLocksRequest", "ResolveLockRequest",
+                     "MvccGetByKeyRequest", "MvccGetByStartTsRequest", "PrepareFlashbackToVersionRequest",
+                     "FlashbackToVersionRequest", "FlushRequest"]
+EXCLUDED_ACTIONS = ["acquire_pessimistic_lock", "check_txn_status", "cleanup", "flashback_to_version", "gc"]
+EXCLUDED_VARIANTS = [v for vs in EXCLUDED_COMMANDS.values() for v in vs]
+UNPORTED = ["consistency_check", "mvcc_read_tracker", "scanner", "stream_event", "byte",
+            "flow_controller", "store", "task", "lock_waiting_queue"] + list(EXCLUDED_COMMANDS) + EXCLUDED_ACTIONS
+# (`scheduler` and `sched_pool` keep their declarations: hand-written one-item subsets, T9-subset)
+DROP_MODS = re.compile(r"^\s*(pub(\([a-z]+\))? )?mod (" + "|".join(UNPORTED) + r");\s*$")
+# a `use` group member rooted at an unported module: `scanner::{ ... },` (multi-line) or `cleanup::cleanup,`
+DROP_USE_MEMBER = re.compile(r"\n[ \t]*(" + "|".join(UNPORTED) + r")::(\{[^}]*\}|\w+),")
+# `pub use cleanup::Cleanup;` / `pub use flashback_to_version_read_phase::{ ... };` of an excluded command
+DROP_PUB_USE = re.compile(r"^pub use (" + "|".join(EXCLUDED_COMMANDS) + r")::(\{[^}]*\}|\w+);\n", re.M)
+# a `Command::V(t) => ...,` arm or a `V(V),` variant of an excluded command (single-line)
+DROP_ARM = re.compile(r"^[ \t]*Command::(" + "|".join(EXCLUDED_VARIANTS) + r")\(t\) => .*\n", re.M)
+DROP_VARIANT = re.compile(r"^[ \t]*(" + "|".join(EXCLUDED_VARIANTS) + r")\(\1\),\n", re.M)
+# `impl From<XRequest> for TypedCommand<..> { ... }` of an excluded request
+DROP_FROM_REQ = re.compile(r"^impl From<(" + "|".join(EXCLUDED_REQUESTS) + r")> for TypedCommand<", re.M)
+RESOLVE_LOCK_CONST = re.compile(r"commands::\{Command, RESOLVE_LOCK_BATCH_SIZE\}")
+EXCLUDED_ITEM = re.compile(r"\n[ \t]*scheduler::TxnScheduler,")   # the scheduler module is a one-constant subset
+STD_GROUP_OPEN = re.compile(r"^use std::\{\s*$")
+# a module replaced by a hand-written subset (T9-subset): its declaration stays, its re-export shrinks to the items carried
+SUBSET_MODS = {"src/storage/mvcc/reader/mod.rs": ("scanner", ["has_data_in_range"])}
+FAIL_USE = re.compile(r"^use fail::fail_point;\s*$")
+PUB_MOD_TESTS_FILE = re.compile(r"^pub mod tests;\s*$")
 THISERROR_USE = re.compile(r"^\s*use thiserror::Error;\s*$")
 TESTS_REEXPORT = re.compile(r"^pub use self::reader::tests as reader_tests;\s*$")
 INTRINSIC_UNLIKELY = re.compile(r"^(use std::intrinsics::|\s+intrinsics::)(\{likely, unlikely\}|unlikely|likely)(;|,)\s*$")
 FARMHASH_USE = re.compile(r"^use (platform|farmhash\w*)(::|;)")
 RANGE_2015 = re.compile(r"(\d+) ?\.\.\.(\d+)")   # `0 ...16` -> `0 ..=16`
+ANON_PARAM = re.compile(r"^(\s*fn \w+\(&mut self, )Self\);")   # `fn f(&mut self, Self);` -> `_: Self`
 CODEC_CRATE = re.compile(r"^(\s*(?:pub )?use )codec::")   # the `codec` crate (tidb's), imported only; `codec` elsewhere is tikv_util's module
 EXTERN_CRATE = re.compile(r"^\s*extern crate \w+;\s*$")
+INNER_LINT = re.compile(r"^#!\[(deny|warn|allow)\(.*\)\]\s*$")   # a crate root's inner lint attribute, not ours
 TESTS_MOD = re.compile(r"^pub mod tests \{\s*$")
 
 
@@ -186,7 +251,7 @@ def fmt_call(err, fields, named):
     fmt, args = parts[0], parts[1:]
     if not named:
         fmt = re.sub(r"\{(\d+)", r"{_\1", fmt)
-    args = [re.sub(r"(?<![\w)\]])\.(\w+)", r"\1", a) if named else re.sub(r"(?<![\w)\]])\.(\d+)", r"_\1", a) for a in args]
+    args = [re.sub(r"(?<![\w)\]\"])\.(\w+)", r"\1", a) if named else re.sub(r"(?<![\w)\]\"])\.(\d+)", r"_\1", a) for a in args]
     return "write!(f, " + ", ".join([fmt] + args) + ")"
 
 
@@ -201,10 +266,13 @@ def expand_thiserror(text, counts):
         items = [x.strip() for x in m.group(1).split(",")]
         if "Error" not in items and "thiserror::Error" not in items:
             continue
-        # outer #[error(transparent)] on a struct
+        # outer #[error(transparent)] on a struct; doc comments between the derive and the item are skipped
         i = m.end()
         outer_err = None
-        while text.startswith("#[", i):
+        while text.startswith("#[", i) or text.startswith("//", i):
+            if text.startswith("//", i):
+                i = text.index("\n", i) + 1
+                continue
             j = balanced(text, i + 1, "[", "]")
             attr = text[i:j]
             if attr.startswith("#[error("):
@@ -328,10 +396,42 @@ def expand_thiserror(text, counts):
     return text, gen
 
 
+def exclude_commands(text, counts):
+    """the excluded commands' traces in the hub files, each dropped and counted (see EXCLUDED_COMMANDS)"""
+    n = len(DROP_PUB_USE.findall(text))
+    if n:
+        text = DROP_PUB_USE.sub("", text); counts["excluded command: re-export dropped"] = n
+    n = len(DROP_VARIANT.findall(text))
+    if n:
+        text = DROP_VARIANT.sub("", text); counts["excluded command: Command variant dropped"] = n
+    n = len(DROP_ARM.findall(text))
+    if n:
+        text = DROP_ARM.sub("", text); counts["excluded command: dispatch arm dropped"] = n
+    k = 0
+    while True:
+        m = DROP_FROM_REQ.search(text)
+        if not m:
+            break
+        e = balanced(text, text.index("{", m.start()), "{", "}")
+        while e < len(text) and text[e] == "\n":
+            e += 1
+        text = text[:m.start()] + text[e:]
+        k += 1
+    if k:
+        counts["excluded command: request conversion dropped"] = k
+    n = len(RESOLVE_LOCK_CONST.findall(text))
+    if n:
+        text = RESOLVE_LOCK_CONST.sub("commands::Command", text); counts["excluded command: constant re-export dropped"] = n
+    return text
+
+
 def header(orig, crate="tikv"):
     if crate == "farmhash":
         return (f"//! The `farmhash` crate 1.1.5 (crates.io), `src/{orig}`, carried verbatim as a shim (T9-import): the hash of\n"
                 f"//! `Key::gen_hash`. Seeded by scripts/port_seed_tikv.py (edition-2015 `use` paths rewritten only).\n\n")
+    if crate == "fxhash":
+        return (f"//! The `fxhash` crate 0.2.1 (crates.io), `{orig}`, carried verbatim as a shim (T9-import): the slot hash of the\n"
+                f"//! txn status cache. Seeded by scripts/port_seed_tikv.py (`extern crate` dropped only).\n\n")
     return (f"//! Port of TiKV `{orig}` (pinned: third_party/tikv.lock, v8.5.8).\n"
             f"//! Seeded verbatim by scripts/port_seed_tikv.py (import re-anchoring, dropping the thiserror\n"
             f"//! derive and the declarations of unported modules only); every further edit is logged in\n"
@@ -363,7 +463,7 @@ def seed(entry, force):
     if os.path.exists(dst) and not force:
         print(f"{orig}: exists, skipped (use --force)")
         return
-    counts, out, pending_use = {}, [], []
+    counts, out, pending_use, in_std_group = {}, [], [], False
     text = open(src).read()
     n_multi = len(MULTILINE_DERIVE.findall(text))
     if n_multi:
@@ -374,10 +474,23 @@ def seed(entry, force):
     if n_mem:
         text = DROP_USE_MEMBER.sub("", text)
         counts["unported module's re-export dropped"] = n_mem
+    if crate == "tikv" and orig.startswith("src/storage/txn/"):
+        text = exclude_commands(text, counts)
+        n = len(EXCLUDED_ITEM.findall(text))
+        if n:
+            text = EXCLUDED_ITEM.sub("", text); counts["unported module's re-export dropped"] = counts.get("unported module's re-export dropped", 0) + n
+    if orig in SUBSET_MODS:
+        mod, items = SUBSET_MODS[orig]
+        text = text.replace("pub use self::{\n", "pub use self::{\n    " + mod + "::{" + ", ".join(items) + "}, // [port, T9-subset] the items carried of a module replaced by a subset\n", 1)
+        counts["subset module's re-export"] = 1
     text, n_exp = expand_thiserror(text, counts)
     for line in text.splitlines(keepends=True):
         if DROP_ATTR.match(line):
             counts["#[error] attribute dropped"] = counts.get("#[error] attribute dropped", 0) + 1
+            continue
+        if INNER_LINT.match(line) and crate in ("fxhash", "farmhash", "codec"):
+            counts["crate-root lint attribute dropped"] = counts.get("crate-root lint attribute dropped", 0) + 1
+            out.append("// [port, T9-import] " + line.strip() + "\n")
             continue
         if EXTERN_CRATE.match(line):
             counts["extern crate declaration dropped"] = counts.get("extern crate declaration dropped", 0) + 1
@@ -394,6 +507,15 @@ def seed(entry, force):
             out.append("#[cfg(test)] // [port, T9-cfg]\n")
             out.append(line)
             continue
+        if FAIL_USE.match(line):
+            counts["fail_point import dropped (the macro is textual here)"] = 1
+            out.append("// [port, T9-import] " + line.strip() + "  (the shim macro is in textual scope)\n")
+            continue
+        if PUB_MOD_TESTS_FILE.match(line) and crate == "tikv":
+            counts["tests module cfg-gated"] = counts.get("tests module cfg-gated", 0) + 1
+            out.append("#[cfg(test)] // [port, T9-cfg] TiKV's shared test helpers; not carried\n")
+            out.append(line)
+            continue
         if INTRINSIC_UNLIKELY.match(line):
             counts["std::intrinsics likely/unlikely -> shim"] = 1
             im = INTRINSIC_UNLIKELY.match(line)
@@ -405,12 +527,15 @@ def seed(entry, force):
         if pending_use and line.startswith("};"):
             out.append(line)
             out.extend(pending_use)
-            pending_use = []
+            pending_use, in_std_group = [], False
             continue
-        if crate == "farmhash" and FARMHASH_USE.match(line):
+        if crate in ("farmhash", "fxhash") and FARMHASH_USE.match(line):
             counts["edition-2015 use path"] = counts.get("edition-2015 use path", 0) + 1
             line = "use " + ("self::" if orig == "src/lib.rs" else "super::") + line[4:]
-        if crate == "farmhash" and RANGE_2015.search(line):
+        if crate == "fxhash" and ANON_PARAM.match(line):
+            counts["edition-2015 anonymous parameter"] = counts.get("edition-2015 anonymous parameter", 0) + 1
+            line = ANON_PARAM.sub(r"\1_: Self);", line)
+        if crate in ("farmhash", "fxhash") and RANGE_2015.search(line):
             counts["edition-2015 range pattern"] = counts.get("edition-2015 range pattern", 0) + 1
             line = RANGE_2015.sub(r"\1..=\2", line)
         if TESTS_MOD.match(line) and crate == "tikv":
@@ -421,6 +546,17 @@ def seed(entry, force):
         if CODEC_CRATE.match(line):
             counts["codec crate -> shim"] = counts.get("codec crate -> shim", 0) + 1
             line = CODEC_CRATE.sub(lambda m: m.group(1) + SHIMS + "::codec::", line)
+        if STD_GROUP_OPEN.match(line):
+            in_std_group = True
+        if in_std_group:
+            out.append(line)
+            if line.startswith("};"):
+                in_std_group = False
+            continue
+        if DROP_MODS.match(line) and orig in SUBSET_MODS and DROP_MODS.match(line).group(3) == SUBSET_MODS[orig][0]:
+            counts["subset module declared"] = 1
+            out.append(line.rstrip("\n") + "  // [port, T9-subset] a hand-written subset of the module\n")
+            continue
         if DROP_MODS.match(line):
             counts["unported module declaration dropped"] = counts.get("unported module declaration dropped", 0) + 1
             out.append("// [port, T9-mod] " + line.strip() + "  (not ported; its items come from the shims)\n")

@@ -80,3 +80,10 @@ impl IterMetricsCollector for NoMetrics {
 
 #[derive(Debug)]
 pub struct Error(pub String);
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "engine: {}", self.0) }
+}
+impl std::error::Error for Error {}
+impl super::error_code::ErrorCodeExt for Error {
+    fn error_code(&self) -> super::error_code::ErrorCode { super::error_code::storage::ENGINE }
+}

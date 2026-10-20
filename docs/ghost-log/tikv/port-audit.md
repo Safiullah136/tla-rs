@@ -1,6 +1,6 @@
 # TiKV transaction-layer port audit (diff-1 ledger)
 
-> Started 2026-10-20 at T1a (`roadmap.md` §5). Subject: TiKV at `a1fdd6a` (v8.5.8), pinned in
+> Started 2026-10-20 at T1a (`roadmap.md` §5); the slice's files added the same day (T-slice, §4.5). Subject: TiKV at `a1fdd6a` (v8.5.8), pinned in
 > `third_party/tikv.lock`; `scripts/fetch_tikv.sh` fetches the reference copy, `scripts/port_seed_tikv.py` seeds the
 > port from it, and `scripts/port_diff_tikv.sh` measures every entry of this ledger file by file. The port is
 > `src/ports/tikv/`. It is a port of the **unmodified** upstream code (`work/tikv-2pc`'s core is a rewrite,
@@ -29,7 +29,12 @@ specific to this port:
    two contracts `roadmap.md` §0 names), tidb's `codec` (the varint decoder the `Write` parser uses) and
    `farmhash` (the hash of `Key::gen_hash`, the latch slot of T2). What `roadmap.md` calls "the codec, trusted"
    is thus the upstream code, trusted, not a model of it.
-3. **The derive is expanded, not dropped.** TiKV's error types rest on `thiserror`: `?` converts through the
+3. **The slice is a seed parameter, not an edit.** The transaction layer's hub, `txn/commands/mod.rs`, declares and
+   dispatches all 23 commands. The slice ports two (`prewrite`, `commit`); the other 20 are **excluded by the
+   seed**: for each name in `EXCLUDED_COMMANDS` it drops the module declaration, the re-export, the `Command`
+   variant, the request conversion and the dispatch arms, each counted (§4.5). T1b widens the slice by shortening
+   that list and re-seeding; no hand edit is involved at any stage, and the ported lines stay verbatim.
+4. **The derive is expanded, not dropped.** TiKV's error types rest on `thiserror`: `?` converts through the
    `From` impls it generates, and the error messages the host returns to clients are its `Display` impls. A
    proc macro cannot be shimmed, so the seed *expands* the derive: it reads the `#[error(..)]`, `#[from]` and
    `#[source]` attributes, removes them, and appends to the file the `Display`, `std::error::Error` and `From` impls
@@ -56,7 +61,8 @@ everything else waits for T-slice / T1b, when files enter `verus!` and the subse
 | T9-derive | | the `thiserror::Error` derive expanded (rule 3): 7 derives, 44 `#[error(..)]` attributes, 13 `#[from]` / `#[source]`, 4 `use thiserror::Error` imports, replaced by 7 generated impl groups appended to the files | — | 68 attribute lines → 7 impl groups (§4.1) | none: the generated code is what the derive generated |
 | T9-mod | | declarations of modules not ported dropped: `consistency_check`, `mvcc_read_tracker`, `scanner`, `stream_event`, codec's `byte`; three re-exports of their items dropped from `pub use` groups; `metrics` kept and provided as a no-op shim | — | 5 declarations + 3 re-exports (§4.1) | none |
 | T9-cfg | | TiKV's `pub mod tests` of `mvcc/mod.rs` and `reader.rs`, and the `reader_tests` re-export (exported to other crates upstream) gated `#[cfg(test)]` | — | 3 lines (§4.1) | none |
-| T9-subset | | `storage/kv/mod.rs`: the items of `tikv_kv/src/lib.rs` the ported code names, copied item by item (`Modify`, `WriteData`, `Snapshot`, `SnapshotExt`, `Iterator`, `ScanMode`, the error type, `SEEK_BOUND`, `ErrorCodeExt`); `stats.rs`: `Statistics` / `CfStatistics` / `StatsCollector` without the prometheus and protobuf conversions; `need_check_locks` from `storage/mod.rs` | — | 214 + 98 + 15 lines (§4.4) | none |
+| T9-subset | | `storage/kv/mod.rs`: the items of `tikv_kv/src/lib.rs` the ported code names, copied item by item (`Modify`, `WriteData`, `Snapshot`, `SnapshotExt`, `Iterator`, `ScanMode`, the error type, `SEEK_BOUND`, `ErrorCodeExt`); `stats.rs`: `Statistics` / `CfStatistics` / `StatsCollector` without the prometheus and protobuf conversions; `storage/mod.rs`: the module tree, the root re-exports, `Result`, `need_check_locks`; `storage/metrics.rs`: `CommandKind` verbatim + no-op counters; `txn/scheduler.rs` (two constants), `txn/sched_pool.rs` (`tls_can_enable`, a host parameter), `mvcc/reader/scanner.rs` (`has_data_in_range` verbatim), `lock_manager/lock_wait_context.rs` (the two callback types and the shared-state struct), `server/mod.rs` (one callback type) | — | 836 lines in all (§4.4) | none |
+| T9-exclude | | the 20 commands outside the slice, dropped from the hub by the seed (rule 3): 20 module declarations, 20 re-exports, 20 `Command` variants, 13 request conversions, 80 dispatch arms; in `txn/mod.rs` the re-exports of 5 unported actions and of the scheduler / store; in `actions/mod.rs` 5 action modules | — | 163 + 7 + 5 (§4.5) | none: the excluded commands are never constructed |
 | crate feature | | `#![feature(min_specialization)]` added to `src/lib.rs`: TiKV's `impl<T: Into<ErrorInner>> From<T> for Error { default fn from }` (three copies, verbatim) | — | 1 line | none |
 
 **Pre-port probe (2026-10-20, `scripts/raftrs_compat_probe.py` on the ten decision-core files, test modules
@@ -82,7 +88,11 @@ T9-subset files and one crate feature. Every other category stays at zero lines 
 | `components/codec/src/{lib, buffer, number, error, convert}.rs` | 3,088 | carried verbatim as `shims/codec/` (`byte.rs`, 1,726 lines, not carried: unused) |
 | `farmhash` 1.1.5 (crates.io), 9 files | 1,177 | carried verbatim as `shims/farmhash/` |
 | `src/storage/mvcc/{consistency_check, mvcc_read_tracker}.rs`, `reader/scanner/` | — | not ported (admin scans, range scans: outside the gate); their declarations dropped (T9-mod) |
-| `src/storage/txn/{commands, actions, latch, scheduler}.rs` | — | T-slice / T1b / T2 |
+| `src/storage/txn/{mod, latch, txn_status_cache}.rs`, `commands/{mod, macros, prewrite, commit}.rs`, `actions/{mod, prewrite, commit, common, check_data_constraint}.rs` | 11,047 | ported (T-slice, §4.5); the hub with the 20 other commands excluded by the seed (rule 3) |
+| `src/storage/{types, errors}.rs`, `lock_manager/mod.rs` | 1,356 | ported (the result types, the storage error, the `LockManager` interface with its mock) |
+| `components/tikv_util/src/{deadline, lru}.rs`, `fxhash` 0.2.1 | 1,295 | carried verbatim as shims (the command deadline, the status cache's LRU and slot hash) |
+| `src/storage/txn/{scheduler, sched_pool, flow_controller, store, task}.rs`, `lock_manager/{lock_wait_context, lock_waiting_queue}.rs` | — | the scheduler and the pessimistic lock-waiting machinery: hosts (T2) / outside the gate; `scheduler`, `sched_pool`, `lock_wait_context` as one- to three-item subsets |
+| `src/storage/txn/commands/<the 20 others>.rs`, `actions/{acquire_pessimistic_lock, check_txn_status, cleanup, flashback_to_version, gc}.rs` | — | **excluded by the seed** (T1b re-seeds with a shorter list) |
 | the other external crates | — | **shims** (§3.2) |
 
 ### 3.2 The shims
@@ -108,6 +118,11 @@ harness (`roadmap.md` §6) the port is compiled against the real crates instead.
 | `log_wrappers` | `Value::{key, value}` | faithful (hex, redaction off) | display only |
 | `slog`, `resource_metering`, `pd_client`, `macros` (`box_err!`, `fail_point!`, slog's) | logging, metering, a wrapped error, macros | no-op / faithful | `fail_point!` is a no-op as in a release TiKV |
 | `engine_rocks`, `tidb_query_datatype` | — | empty | named only in `#[cfg(test)]` modules |
+| `fxhash` | `hash` | **verbatim** | the status cache's slot hash |
+| `crossbeam::utils::CachePadded`, `parking_lot::{Mutex, RwLock}` | the latch slots' padding and locks | faithful (padding dropped; std locks, poisoning taken over) | the latch is `Latches` verbatim over them (T2's object) |
+| `tracker` | `RequestType` (verbatim), `TrackerToken` | faithful | the per-request timing slabs are not here |
+| `protobuf::error::ProtobufError` | — | signature level | never constructed |
+| `futures_executor::block_on` | a minimal executor | faithful | reached only by the async-commit path, which the concurrency-manager shim refuses (`unreachable!`: the gate's exclusion made explicit) |
 | `storage/mvcc/metrics.rs` | the histograms and counters the readers observe | no-op | |
 
 ## 4. diff-1 ledger
@@ -152,6 +167,33 @@ as `thiserror`'s `AsDynError` does), and one `From<T>` per single-field `#[from]
 is generated. Reviewable by reading the appended block of each file against the attributes in the pinned source
 (`scripts/port_diff_tikv.sh <file>` shows both).
 
+### 4.5 Seed, second round: the slice's files (2026-10-20)
+
+`scripts/port_seed_tikv.py`, per file (the slice's additions; 813 rewrites over all 49 files after this round):
+
+| upstream file | lines out | rewrites | detail |
+|---|---|---|---|
+| `txn/mod.rs` | 264 | 55 | `#[error]` expanded 13, `#[from]` 8, error_code 10, derives expanded 2, unported module 3 (`flow_controller`, `store`, `task`), unported re-export 6 (5 actions, `scheduler::TxnScheduler`), `RESOLVE_LOCK_BATCH_SIZE` re-export 1, tests cfg-gated 1, protobuf 1, concurrency_manager 1, … |
+| `txn/latch.rs` | 555 | 2 | crossbeam 1, parking_lot 1 |
+| `txn/txn_status_cache.rs` | 1,573 | 12 | fail (test-only paths) 5, fxhash 1, crossbeam 1, parking_lot 1, … |
+| `txn/commands/mod.rs` | 873 | 163 | **excluded commands: 20 declarations, 20 re-exports, 20 variants, 13 request conversions, 80 dispatch arms**; tracker 1, kvproto 2, … |
+| `txn/commands/macros.rs` | 175 | 24 | crate-root 16, tikv_util 5, tracker 2, txn_types 1 |
+| `txn/commands/prewrite.rs` | 3,045 | 33 | concurrency_manager 8, crate-root 10, engine_traits 3, kvproto 3, … |
+| `txn/commands/commit.rs` | 90 | 4 | crate-root 1, txn_types 3 |
+| `txn/actions/mod.rs` | 20 | 10 | unported action 5, tests cfg-gated 1, crate-root 4 |
+| `txn/actions/prewrite.rs` | 3,184 | 50 | crate-root 28, kvproto 8, `use fail::fail_point` dropped 1, futures_executor 1, tests cfg-gated 1, … |
+| `txn/actions/commit.rs` | 739 | 24 | txn_types 7, crate-root 6, kvproto 4, tikv_util 4, tests cfg-gated 1, … |
+| `txn/actions/common.rs`, `check_data_constraint.rs` | 91 + 157 | 6 + 5 | paths |
+| `storage/types.rs` | 488 | 3 | paths |
+| `storage/errors.rs` | 601 | 56 | `#[error]` expanded 19, `#[from]` 6, error_code 15, derives expanded 3, … |
+| `storage/lock_manager/mod.rs` | 248 | 10 | unported module (`lock_waiting_queue`) 1, paths 9 |
+| `tikv_util/src/deadline.rs`, `lru.rs` | 166 + 805 | 2 + 1 | `use fail::fail_point` dropped 1, kvproto 1; collections 1 |
+| `fxhash/lib.rs` | 324 | 4 | byteorder 1, crate-root lint 1, edition-2015 anonymous parameter 1, extern crate 1 |
+
+Two seed rules were added for this round and apply everywhere: members of a `use std::{..}` group are std's
+(the `collections` crate rule no longer touches them), and `use fail::fail_point;` is dropped (the macro is in
+textual scope from `shims/macros.rs`; `fail_point!` expands to nothing, as in a release TiKV).
+
 ### 4.2 Hand edits
 
 None. Everything the port needed beyond the seed is in the port's own files (§4.4).
@@ -174,7 +216,19 @@ edition 2015 → `use` paths and `...` patterns.
 | `shims/kvproto.rs` | 185 | the messages (§3.2) |
 | `shims/engine_traits.rs`, `raftstore.rs`, `tikv_util/{mod,memory}.rs`, `byteorder.rs`, `error_code.rs`, `bitflags.rs` | 438 | faithful shims |
 | `shims/concurrency_manager.rs`, `macros.rs`, `log_wrappers.rs`, `slog.rs`, `pd_client.rs`, `static_assertions.rs`, `collections.rs`, `thiserror.rs`, `resource_metering.rs`, `engine_rocks.rs`, `tidb_query_datatype.rs` | 113 | signature-level / no-op shims |
-| **total hand-written** | **1,134** | |
+| `storage/mod.rs`, `storage/metrics.rs`, `txn/{scheduler, sched_pool}.rs`, `mvcc/reader/scanner.rs`, `lock_manager/lock_wait_context.rs`, `server/mod.rs` | 262 | T9-subset, second round (§2) |
+| `shims/{crossbeam, parking_lot, tracker, protobuf, futures_executor}.rs`, `concurrency_manager.rs` (rewritten: `update_max_ts`, the refused `lock_key`), `pd_client.rs` (+ `Feature`), `kvproto.rs` (+ the requests, the error details, `MvccInfo`, the raftstore flags: 185 → 420 lines) | 574 | shims, second round |
+| **total hand-written** | **1,970** | after the slice round |
+
+### 4.6 Compile status after the slice round (2026-10-20)
+
+The whole crate builds with the slice (0 errors; the port's warnings: two unused no-op macros, one unused doc
+comment inside a carried macro). `scripts/port_diff_tikv.sh`: 49 files, 32,466 upstream lines, **96.8 %
+verbatim**. The hub `txn/commands/mod.rs` is at 70.2 % (357 of 1,200 lines dropped: the excluded commands'
+declarations, variants, conversions and arms, rule 3), `txn/actions/mod.rs` at 52.6 % (a 19-line file, 9 lines
+of excluded declarations), `txn/mod.rs` 79.1 % and `storage/errors.rs` 91.6 % (the error expansion); every
+other file of the slice is at 93.4 %–99.6 %, the decision-core bodies (`actions/prewrite.rs` 98.5 %,
+`actions/commit.rs` 96.9 %, `commands/prewrite.rs` 98.9 %, `latch.rs` 99.6 %) untouched but for paths.
 
 ## 5. Compile status (T1a acceptance)
 

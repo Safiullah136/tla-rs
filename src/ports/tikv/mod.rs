@@ -14,3 +14,4 @@ pub(crate) mod shims;
 pub mod surface;
 pub mod txn_types;
 pub mod storage;
+pub mod server;   // [T9-subset] one callback type

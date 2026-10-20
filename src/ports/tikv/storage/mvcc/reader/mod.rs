@@ -7,7 +7,7 @@
 
 mod point_getter;
 mod reader;
-// [port, T9-mod] mod scanner;  (not ported; its items come from the shims)
+mod scanner;  // [port, T9-subset] a hand-written subset of the module
 
 use crate::ports::tikv::txn_types::{TimeStamp, Write, WriteType};
 
@@ -15,6 +15,7 @@ use crate::ports::tikv::txn_types::{TimeStamp, Write, WriteType};
 #[cfg(test)] // [port, T9-cfg]
 pub use self::reader::tests as reader_tests;
 pub use self::{
+    scanner::{has_data_in_range}, // [port, T9-subset] the items carried of a module replaced by a subset
     point_getter::{PointGetter, PointGetterBuilder},
     reader::{MvccReader, SnapshotReader},
 };

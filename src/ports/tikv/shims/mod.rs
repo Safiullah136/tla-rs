@@ -25,6 +25,12 @@ pub mod log_wrappers;
 pub mod resource_metering;
 pub mod farmhash;
 pub mod static_assertions;
+pub mod crossbeam;
+pub mod parking_lot;
+pub mod tracker;
+pub mod protobuf;
+pub mod fxhash;
+pub mod futures_executor;
 
 /// `std::intrinsics::{likely, unlikely}` without the `core_intrinsics` feature: hints only (T9-import).
 #[inline(always)]

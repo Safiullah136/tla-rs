@@ -343,7 +343,7 @@ pub fn read_u8(data: &mut BytesSlice<'_>) -> Result<u8> {
 mod tests {
     use std::io::ErrorKind;
 
-    use protobuf::CodedOutputStream;
+    use crate::ports::tikv::shims::protobuf::CodedOutputStream;
 
     use super::*;
     use crate::ports::tikv::shims::tikv_util::codec::Error;

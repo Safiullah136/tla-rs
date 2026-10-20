@@ -11,13 +11,14 @@ use std::{error, fmt, num::NonZeroU64, sync::Arc};
 
 use crate::ports::tikv::shims::error_code::{self, ErrorCode, ErrorCodeExt};
 use crate::ports::tikv::shims::engine_traits::{CfName, IterOptions, MetricsExt, ReadOptions, CF_DEFAULT, CF_LOCK, CF_WRITE};
-use crate::ports::tikv::shims::kvproto::{errorpb, import_sstpb::SstMeta, kvrpcpb::{self, ExtraOp as TxnExtraOp}};
+use crate::ports::tikv::shims::kvproto::{errorpb, import_sstpb::SstMeta, kvrpcpb::{self, DiskFullOpt, ExtraOp as TxnExtraOp}};
+use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
 use crate::ports::tikv::shims::raftstore::store::TxnExt;
 use crate::ports::tikv::shims::tikv_util::memory::HeapSize;
 use crate::ports::tikv::txn_types::{Key, PessimisticLock, TxnExtra, Value};
 
 pub use cursor::{Cursor, CursorBuilder};
-pub use stats::{CfStatistics, Statistics};
+pub use stats::{CfStatistics, FlowStatistics, Statistics};
 
 pub type ErrorHeader = errorpb::Error;
 
@@ -78,13 +79,49 @@ impl Modify {
 pub struct WriteData {
     pub modifies: Vec<Modify>,
     pub extra: TxnExtra,
+    pub deadline: Option<Deadline>,
+    pub disk_full_opt: DiskFullOpt,
     pub avoid_batch: bool,
 }
 
 impl WriteData {
-    pub fn new(modifies: Vec<Modify>, extra: TxnExtra) -> Self { Self { modifies, extra, avoid_batch: false } }
-    pub fn from_modifies(modifies: Vec<Modify>) -> Self { Self::new(modifies, TxnExtra::default()) }
-    pub fn size(&self) -> usize { self.modifies.iter().map(|m| m.size()).sum() }
+    pub fn new(modifies: Vec<Modify>, extra: TxnExtra) -> Self {
+        Self {
+            modifies,
+            extra,
+            deadline: None,
+            disk_full_opt: DiskFullOpt::NotAllowedOnFull,
+            avoid_batch: false,
+        }
+    }
+
+    pub fn from_modifies(modifies: Vec<Modify>) -> Self {
+        Self::new(modifies, TxnExtra::default())
+    }
+
+    pub fn size(&self) -> usize {
+        let mut total = 0;
+        for m in &self.modifies {
+            total += m.size();
+        }
+        total
+    }
+
+    pub fn set_allowed_on_disk_almost_full(&mut self) {
+        self.disk_full_opt = DiskFullOpt::AllowedOnAlmostFull
+    }
+
+    pub fn set_disk_full_opt(&mut self, level: DiskFullOpt) {
+        self.disk_full_opt = level
+    }
+
+    /// Underlying engine may batch up several requests to increase throughput.
+    ///
+    /// If external correctness depends on isolation of requests, you may need
+    /// to set this flag to true.
+    pub fn set_avoid_batch(&mut self, avoid_batch: bool) {
+        self.avoid_batch = avoid_batch
+    }
 }
 
 /// The read side of the store: what the engine gives a command to read from, taken at one effect

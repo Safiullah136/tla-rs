@@ -17,3 +17,7 @@
 # shims/log_wrappers.rs       shims/resource_metering.rs        shims/static_assertions.rs shims/macros.rs
 # shims/tikv_util/codec/ (verbatim)  shims/codec/ (verbatim)   shims/farmhash/ (verbatim)
 # storage/kv/{mod,stats}.rs   storage/kv/cursor.rs (verbatim)   storage/mvcc/metrics.rs
+# T-slice round: shims/{crossbeam,parking_lot,tracker,protobuf,futures_executor}.rs, shims/fxhash/ (verbatim),
+# shims/tikv_util/{deadline,lru}.rs (verbatim); subsets storage/{mod,metrics}.rs, storage/txn/{scheduler,sched_pool}.rs
+# (sched_pool::tls_can_enable = a host parameter), storage/mvcc/reader/scanner.rs, storage/lock_manager/lock_wait_context.rs,
+# server/mod.rs; the concurrency manager's lock-table calls refuse (unreachable!) = the gate's exclusion of async commit.

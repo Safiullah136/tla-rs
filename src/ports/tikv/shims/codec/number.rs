@@ -1088,7 +1088,7 @@ impl<T: BufferWriter> NumberEncoder for T {}
 
 #[cfg(test)]
 mod tests {
-    use protobuf::CodedOutputStream;
+    use crate::ports::tikv::shims::protobuf::CodedOutputStream;
 
     fn get_u8_samples() -> Vec<u8> {
         vec![
@@ -1834,7 +1834,7 @@ mod tests {
 
 #[cfg(test)]
 mod benches {
-    use protobuf::CodedOutputStream;
+    use crate::ports::tikv::shims::protobuf::CodedOutputStream;
 
     use crate::ports::tikv::shims::codec::ErrorInner;
 

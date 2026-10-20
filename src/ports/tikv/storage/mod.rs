@@ -1,11 +1,31 @@
-//! TiKV `src/storage`: the ported part is `mvcc/` (the write buffer `MvccTxn`, the readers); `kv.rs` is
-//! the storage interface the ported code reads through (TiKV's `src/storage/kv` re-exporting `tikv_kv`),
-//! the host trait of docs/ghost-log/tikv/roadmap.md §3.6 (b).
-
-pub mod mvcc;
+//! TiKV `src/storage/mod.rs`, the subset the ported transaction layer names (T9-subset,
+//! docs/ghost-log/tikv/port-audit.md §2): the module tree, the root re-exports the ported files reach as
+//! `crate::storage::X`, `Result`, `need_check_locks`. The `Storage` struct itself (the gRPC-facing front, async)
+//! is the host of roadmap §3.6 and is not here.
+pub mod errors;
 pub mod kv;
+pub mod lock_manager;
+pub mod metrics;
+pub mod mvcc;
+pub mod txn;
+mod types;
 
-use crate::ports::tikv::shims::kvproto::kvrpcpb::IsolationLevel;
+// [port, T9-subset] the root's imports the ported files name by path (`crate::storage::Context`, ...)
+pub(crate) use crate::ports::tikv::shims::kvproto::kvrpcpb::{Context, IsolationLevel};
+pub(crate) use self::metrics::CommandKind;
+
+pub use self::{
+    errors::{Error, ErrorHeaderKind, ErrorInner, get_error_kind_from_header, get_tag_from_header},
+    kv::{CfStatistics, Cursor, CursorBuilder, FlowStatistics, Iterator, ScanMode, Snapshot, Statistics},
+    txn::{Latches, Lock as LatchLock, ProcessResult},
+    types::{
+        PessimisticLockKeyResult, PessimisticLockResults, PrewriteResult, SecondaryLocksStatus,
+        StorageCallback, TxnStatus,
+    },
+};
+
+pub type Result<T> = std::result::Result<T, Error>;
+pub type Callback<T> = Box<dyn FnOnce(Result<T>) + Send>;
 
 // [port, T9-subset] from TiKV `src/storage/mod.rs:3506-3508`: the one function of the storage root the
 // readers call.

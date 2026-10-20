@@ -1,7 +1,25 @@
-//! Shim for `pd_client` (T9-import): the error type an mvcc error wraps (never constructed in the gate).
+//! Shim for `pd_client` (T9-import): the error type an mvcc error wraps (never constructed in the gate), and
+//! the cluster-feature record of the feature gate (`Feature::require`, verbatim from `feature_gate.rs`).
 #[derive(Debug)]
 pub struct Error(pub String);
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "pd: {}", self.0) }
 }
 impl std::error::Error for Error {}
+
+const fn ver_to_val(major: u64, minor: u64, patch: u64) -> u64 {
+    major << 32 | minor << 16 | patch
+}
+
+#[derive(Copy, Clone)]
+pub struct Feature {
+    ver: u64,
+}
+
+impl Feature {
+    pub const fn require(major: u64, minor: u64, patch: u64) -> Feature {
+        Feature {
+            ver: ver_to_val(major, minor, patch),
+        }
+    }
+}

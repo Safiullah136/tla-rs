@@ -5,6 +5,8 @@
 pub mod codec;
 pub mod keybuilder;
 pub mod memory;
+pub mod deadline;   // seeded verbatim
+pub mod lru;        // seeded verbatim
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Either<L, R> { Left(L), Right(R) }
@@ -19,14 +21,19 @@ impl<L, R> Either<L, R> {
 }
 
 pub mod time {
-    /// A monotonic clock reading (std's).
+    pub use std::time::Duration;
+    /// A monotonic clock reading (std's; TiKV's coarse clock is the same clock here).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub struct Instant(std::time::Instant);
     impl Instant {
         pub fn now() -> Instant { Instant(std::time::Instant::now()) }
-        pub fn saturating_elapsed(&self) -> std::time::Duration { self.0.elapsed() }
-        pub fn saturating_duration_since(&self, earlier: Instant) -> std::time::Duration { self.0.saturating_duration_since(earlier.0) }
+        pub fn now_coarse() -> Instant { Instant(std::time::Instant::now()) }
+        pub fn saturating_elapsed(&self) -> Duration { self.0.elapsed() }
+        pub fn duration_since(&self, earlier: Instant) -> Duration { self.0.duration_since(earlier.0) }
+        pub fn saturating_duration_since(&self, earlier: Instant) -> Duration { self.0.saturating_duration_since(earlier.0) }
     }
+    impl std::ops::Add<Duration> for Instant { type Output = Instant; fn add(self, d: Duration) -> Instant { Instant(self.0 + d) } }
+    impl std::ops::Sub<Instant> for Instant { type Output = Duration; fn sub(self, o: Instant) -> Duration { self.0 - o.0 } }
 }
 
 pub mod metrics {

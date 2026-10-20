@@ -14,10 +14,19 @@ pub struct CounterVec;
 pub struct Counter;
 impl CounterVec { pub fn with_label_values(&self, _labels: &[&str]) -> Counter { Counter } }
 impl Counter { pub fn inc(&self) {} pub fn inc_by(&self, _n: u64) {} }
-pub static MVCC_CONFLICT_COUNTER: CounterVec = CounterVec;
-pub static MVCC_DUPLICATE_CMD_COUNTER_VEC: CounterVec = CounterVec;
-pub static MVCC_CHECK_TXN_STATUS_COUNTER_VEC: CounterVec = CounterVec;
-pub static MVCC_PREWRITE_ASSERTION_PERF_COUNTER_VEC: CounterVec = CounterVec;
+/// `MVCC_CONFLICT_COUNTER.<kind>.inc()`: the static counter vectors, one no-op counter per label (the labels are
+/// TiKV's `label_enum`s, verbatim).
+pub struct MvccConflictCounterVec { pub prewrite_write_conflict: Counter, pub rolled_back: Counter, pub commit_lock_not_found: Counter, pub rollback_committed: Counter, pub acquire_pessimistic_lock_conflict: Counter, pub pipelined_acquire_pessimistic_lock_amend_fail: Counter, pub pipelined_acquire_pessimistic_lock_amend_success: Counter }
+pub static MVCC_CONFLICT_COUNTER: MvccConflictCounterVec = MvccConflictCounterVec { prewrite_write_conflict: Counter, rolled_back: Counter, commit_lock_not_found: Counter, rollback_committed: Counter, acquire_pessimistic_lock_conflict: Counter, pipelined_acquire_pessimistic_lock_amend_fail: Counter, pipelined_acquire_pessimistic_lock_amend_success: Counter };
+pub struct MvccDuplicateCommandCounterVec { pub prewrite: Counter, pub commit: Counter, pub rollback: Counter, pub acquire_pessimistic_lock: Counter, pub acquire_pessimistic_lock_shared: Counter }
+pub static MVCC_DUPLICATE_CMD_COUNTER_VEC: MvccDuplicateCommandCounterVec = MvccDuplicateCommandCounterVec { prewrite: Counter, commit: Counter, rollback: Counter, acquire_pessimistic_lock: Counter, acquire_pessimistic_lock_shared: Counter };
+pub struct MvccCheckTxnStatusCounterVec { pub rollback: Counter, pub update_ts: Counter, pub get_commit_info: Counter, pub pessimistic_rollback: Counter }
+pub static MVCC_CHECK_TXN_STATUS_COUNTER_VEC: MvccCheckTxnStatusCounterVec = MvccCheckTxnStatusCounterVec { rollback: Counter, update_ts: Counter, get_commit_info: Counter, pessimistic_rollback: Counter };
+pub struct MvccPrewriteAssertionPerfCounterVec { pub none: Counter, pub write_loaded: Counter, pub non_data_version_reload: Counter, pub write_not_loaded_reload: Counter, pub write_not_loaded_skip: Counter }
+pub static MVCC_PREWRITE_ASSERTION_PERF_COUNTER_VEC: MvccPrewriteAssertionPerfCounterVec = MvccPrewriteAssertionPerfCounterVec { none: Counter, write_loaded: Counter, non_data_version_reload: Counter, write_not_loaded_reload: Counter, write_not_loaded_skip: Counter };
 pub static CONCURRENCY_MANAGER_LOCK_DURATION_HISTOGRAM: Histogram = Histogram;
+pub struct PrewriteRequestAfterCommitCounterVec { pub retry_req: Counter, pub non_retry_req: Counter }
+pub static MVCC_PREWRITE_REQUEST_AFTER_COMMIT_COUNTER_VEC: PrewriteRequestAfterCommitCounterVec =
+    PrewriteRequestAfterCommitCounterVec { retry_req: Counter, non_retry_req: Counter };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanLockReadTimeSource { ResolveLock, ScanLock, PessimisticRollback, Other }

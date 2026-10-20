@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# diff-1 ledger tool for the TiKV transaction-layer port (T1a): compare each seeded file against its pinned
+# diff-1 ledger tool for the TiKV transaction-layer port (T1a, T-slice): compare each seeded file against its pinned
 # original (third_party/tikv at the pin of third_party/tikv.lock, v8.5.8; the farmhash files against the
 # crates.io 1.1.5 source in the cargo registry).
 #
@@ -14,6 +14,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ORIG="$ROOT/third_party/tikv"
 PORT="$ROOT/src/ports/tikv"
 FARM=$(ls -d ~/.cargo/registry/src/*/farmhash-1.1.5 2>/dev/null | head -1 || true)
+FX=$(ls -d ~/.cargo/registry/src/*/fxhash-0.2.1 2>/dev/null | head -1 || true)
 [ -d "$ORIG" ] || { echo "missing $ORIG -- run scripts/fetch_tikv.sh" >&2; exit 1; }
 
 # port-relative path : original path (relative to third_party/tikv, or farmhash:<path> in the registry copy)
@@ -29,6 +30,24 @@ storage/mvcc/reader/mod.rs:src/storage/mvcc/reader/mod.rs
 storage/mvcc/reader/reader.rs:src/storage/mvcc/reader/reader.rs
 storage/mvcc/reader/point_getter.rs:src/storage/mvcc/reader/point_getter.rs
 storage/kv/cursor.rs:components/tikv_kv/src/cursor.rs
+storage/txn/mod.rs:src/storage/txn/mod.rs
+storage/txn/latch.rs:src/storage/txn/latch.rs
+storage/txn/txn_status_cache.rs:src/storage/txn/txn_status_cache.rs
+storage/txn/commands/mod.rs:src/storage/txn/commands/mod.rs
+storage/txn/commands/macros.rs:src/storage/txn/commands/macros.rs
+storage/txn/commands/prewrite.rs:src/storage/txn/commands/prewrite.rs
+storage/txn/commands/commit.rs:src/storage/txn/commands/commit.rs
+storage/txn/actions/mod.rs:src/storage/txn/actions/mod.rs
+storage/txn/actions/prewrite.rs:src/storage/txn/actions/prewrite.rs
+storage/txn/actions/commit.rs:src/storage/txn/actions/commit.rs
+storage/txn/actions/common.rs:src/storage/txn/actions/common.rs
+storage/txn/actions/check_data_constraint.rs:src/storage/txn/actions/check_data_constraint.rs
+storage/types.rs:src/storage/types.rs
+storage/errors.rs:src/storage/errors.rs
+storage/lock_manager/mod.rs:src/storage/lock_manager/mod.rs
+shims/tikv_util/deadline.rs:components/tikv_util/src/deadline.rs
+shims/tikv_util/lru.rs:components/tikv_util/src/lru.rs
+shims/fxhash/mod.rs:fxhash:lib.rs
 shims/tikv_util/codec/mod.rs:components/tikv_util/src/codec/mod.rs
 shims/tikv_util/codec/bytes.rs:components/tikv_util/src/codec/bytes.rs
 shims/tikv_util/codec/number.rs:components/tikv_util/src/codec/number.rs
@@ -49,7 +68,7 @@ shims/farmhash/farmhashcc_shared.rs:farmhash:src/farmhashcc_shared.rs
 shims/farmhash/farmhashmk_shared.rs:farmhash:src/farmhashmk_shared.rs
 "
 
-orig_path() { case "$1" in farmhash:*) echo "$FARM/${1#farmhash:}";; *) echo "$ORIG/$1";; esac; }
+orig_path() { case "$1" in farmhash:*) echo "$FARM/${1#farmhash:}";; fxhash:*) echo "$FX/${1#fxhash:}";; *) echo "$ORIG/$1";; esac; }
 # Strip the port header (leading `//!` lines added by the seed script) so it does not count as a diff.
 strip_header() { awk 'BEGIN{h=1} { if (h && ($0 ~ /^\/\/!/ || $0 ~ /^\/\/ (Port of|Seeded)/ || $0 == "")) next; h=0; print }' "$1"; }
 

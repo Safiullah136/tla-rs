@@ -4,6 +4,7 @@
 // `Vec::capacity`, whose signature names the allocator type parameter.
 #![feature(allocator_api)]
 #![feature(min_specialization)] // [T1a] TiKV's error conversions (`default fn from`, src/ports/tikv)
+// [T-slice] TiKV matches errors with `box` patterns (src/ports/tikv/storage/txn); Verus enables `box_patterns` itself
 // Phase 54.10: the `L*` / `C*` identifiers deliberately mirror the IronFleet
 // Dafny names (LAcceptorProcess1a, CMessage, LReplicaConstants). That
 // correspondence is what makes this port auditable against the original, so
