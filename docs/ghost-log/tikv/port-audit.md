@@ -321,3 +321,19 @@ For comparison: raft-rs 98 % at A1, Timely 97.8 % at D1, kad 98.1 % at K1.
 Not yet: the differential harness of `roadmap.md` §6 is T-slice's acceptance. The port's tests (TiKV's own
 `#[cfg(test)]` modules, carried) are not compiled by the gate (the crate has no test job); they are the first
 candidate for the harness's "recorded histories".
+
+**The latch, 2026-10-20.** `txn/latch.rs` enters `verus!` (the queue `Latch`, the lock `Lock`, the latches
+`Latches` with `acquire` / `release`; `Lock::new` and `Lock::hash`, generic over the key type's `Hash`, stay outside
+and the slice's locks come from `lock_for_keys`). Edits: T3: `for (h, cid) in self.waiting.iter().flatten()` and
+`for it in self.waiting.iter_mut() { .. it.take() }` as index loops (the latter's `take` through the `take_at`
+forward); `while let Some(item) = self.waiting.front()` as a length-and-index test (no `front` in vstd);
+`item.as_ref()` matched directly; `for &key_hash in &lock.required_hashes[lock.owned_count..] { .. break; }` as an
+index loop whose condition carries the break; the peekable iterator over the kept hashes as an index `ki` (the
+`None` case's empty `dummy_vec` is the index staying at zero); `(0..size).for_each(..)` as a loop; `assert_eq!` /
+`assert!` as the verifier's assertions (they are the preconditions of `release`: the caller is at the front; the
+kept hashes are a sorted subset); the tests' `let latches` → `let mut latches`. T9-syntax: `Vec<CachePadded<Mutex<
+Latch>>>` → `Vec<Latch>` reached through `&mut self`, a slot taken out and put back around its use (`take_slot` /
+`put_slot`, where the original locks and unlocks the slot mutex: std's `Mutex` has no specification; the
+multi-threaded scheduler of T2 puts the mutex back around this sequential core); the padding is a layout matter.
+T9-call: `take_at`, `shrink_if_small` (`capacity` / `shrink_to_fit`), `hash_key` (`Lock::hash` at `Key`),
+`sort_dedup`, `next_power_of_two`. T9-vis: `storage::txn` re-exports `lock_for_keys` and `lemma_first_none`.

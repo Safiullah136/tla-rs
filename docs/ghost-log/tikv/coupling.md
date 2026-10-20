@@ -13,7 +13,7 @@
 | §1 the spec side: projections, evidence, the eight supported actions, the composition lemma | landed 2026-10-20 (`ghost_log.rs`, `compose.rs` verified) |
 | §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | landed 2026-10-20: `src/ports/tikv/surface/couple.rs` (`couple`, `view_after`, verified) |
 | §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite landed 2026-10-20** (the action: `prewrite_outcome`, `lemma_prewrite_cert`; the command: `prewriter_gate`/`prewriter_cert`, the chain over the mutations); **Point read landed 2026-10-20** (`read_value_ok`, `read_lock_ok`, `lemma_read_cert`): all three paths of the slice carry certificates: `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
-| §4 the chain as segments (the candidate change `Δ`), certificate stability; the store contract (effect, completion, receipt, the read's snapshot); the drivers | **landed 2026-10-20**: the bridge (`surface/segments.rs`), the `Engine` host trait (`surface/store.rs`: history + view, `store_inv`, `write` / `complete` / `read_snapshot` / `applied`), and the drivers (`surface/drivers.rs`: interleavings (i), (ii), (iv) and the prewrite-then-commit run, 76 items verified with the modules they use); (iii) and the latch tokens wait for `latch.rs` (T2-fw) |
+| §4 the chain as segments (the candidate change `Δ`), certificate stability; the store contract (effect, completion, receipt, the read's snapshot); the drivers | **landed 2026-10-20**: the bridge (`surface/segments.rs`), the `Engine` host trait (`surface/store.rs`: history + view, `store_inv`, `write` / `complete` / `read_snapshot` / `applied`), and the drivers (`surface/drivers.rs`: interleavings (i), (ii), (iv) and the prewrite-then-commit run, 76 items verified with the modules they use); **the latch landed 2026-10-20** (`txn/latch.rs` in `verus!`: the queue facts `owner` / `queued`, `acquire` / `release` contracts; driver (iii) `drive_latch_parked`; `lemma_latched_disjoint`: two holders have disjoint keys) |
 | §5 the frame table | Commit, Prewrite and ReadKey rows (2026-10-20); the three spec-side obligations (`store_facts`, `fresh_at`, `fresh_start`) **discharged** from `wf` through `global_chars` |
 
 ## 1. The spec side (`ghost_log.rs`, `compose.rs`)
@@ -349,9 +349,27 @@ of T2 will stand) and `ensures store_inv` and that the history only grew:
 | `drive_duplicate_in_flight` | (iv) `b` snapshots, `d` (all keys unlocked, i.e. installed already) completes without a write, `b` takes effect | `lemma_commit_chain_unlocked`: every outcome of `d` is the duplicate's, the batch is empty, `complete` appends `commit_log` (no segment); `b` at the unchanged view |
 | `drive_prewrite_commit` | the run of the slice: `t` prewrites, then commits the same keys | the prewrite's chain over the sorted mutations (`permuted` now exposed by `prewriter_cert`; `lemma_muts_hosted_perm`), or the completion without a write; the commit at the new history, its freshness facts surviving the prewrite (installed / rollback unchanged) |
 
-(iii), the partially acquired latch, waits for `latch.rs` in `verus!` (T2-fw). What the drivers do not yet do: tie
+| `drive_latch_parked` | (iii) `a` holds its latches and runs; `b` acquires partially (a shared hash), is parked; `a`'s release wakes `b`; `b` re-acquires, runs at the store `a` left, releases | `latch.rs` in `verus!` (§4.5): `a`'s `acquire` succeeds (its hashes free); `b`'s pending hash is one of `a`'s, after `a`'s `release` its owner is `b` (nobody else was queued) and `b` is in the wake-up list; `b`'s second `acquire` succeeds; `b` may commit `a`'s keys (distinct commit timestamps: every key keeps its freshness at another timestamp) |
+
+What the drivers do not yet do: tie
 their final histories to the composition (`theorem_compose_tikv` over the stores' and the environment node's logs
 with a causal schedule: acceptance point 1 proper), and run as differential tests against an in-memory engine.
+
+**4.5 The latch (landed 2026-10-20, `src/ports/tikv/storage/txn/latch.rs` in `verus!`).** The queue of a slot is
+specified by its entries with the holes dropped (`compact`); the facts the scheduler's ownership rests on
+(roadmap §3.5) are read off it: `owner(h) = first_by_hash(queue(h), h)` (the command at the front of hash `h`) and
+`queued(h, c)`. `acquire(lock, who)` requires `lock_ready` (the owned prefix fronted by `who`; the next hash not
+queued for `who` or already fronted by it: a first call or a wake-up; the rest not queued) and ensures, per hash,
+`queued` as before plus `who` on the hashes it pushed, `owner` as before or `who` where the queue was empty, and
+`lock_ok` on success / `lock_waiting` (the pending hash queued behind its owner) on failure. `release(lock, who,
+keep)` requires `who` at the front of its owned hashes (the original's `assert_eq!`) and the kept lock a sorted
+subset, and ensures `released` per owned hash (`who` out of the queue; a kept hash fronted by the next command,
+a released one by whoever is next, who is in the wake-up list), the other hashes untouched. The slot mutex is
+sequentialised (`&mut self`; `take_slot` / `put_slot` where the original locks and unlocks): the contracts are
+those of the queue logic, and T2's multi-threaded scheduler puts the mutex back around them, where the ownership
+tokens of framework §12 will be minted by its cid allocator. What the latches yield for the drivers:
+`lemma_latched_disjoint` (two commands holding all their latches have disjoint keys: an equal key has an equal
+hash and a hash has one front) discharges the `disjoint_keys` premise of (i) and (iv).
 
 ## 5. The frame table
 

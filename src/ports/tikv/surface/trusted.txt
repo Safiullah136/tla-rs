@@ -246,3 +246,10 @@ storage/mvcc/reader/point_getter.rs:bytes_to_vec           external_body  `value
 storage/mvcc/reader/point_getter.rs:slice_ge               external_body  `>=` on byte slices (the near-seek path, outside the gate)
 storage/mvcc/reader/point_getter.rs:rc_check_ts_conflict_error external_body  the `WriteConflict { .. }.into()` of an RC-check-TS read (outside the gate)
 storage/mvcc/reader/point_getter.rs:load_data_from_lock    external_body  reading through an access lock: outside the gate (no access locks; signature level)
+storage/txn/latch.rs:take_at                                external_body  `it.take()` on the `iter_mut` element at a position: the entry taken, a hole left (an index-loop forward, T3)
+storage/txn/latch.rs:shrink_if_small                        external_body  `capacity()` / `shrink_to_fit()`: the allocation, not the contents (no specification in vstd)
+storage/txn/latch.rs:hash_key                               external_body  `Lock::hash` at `Key`: the codec's uninterpreted `key_hash` (the generic hasher has no specification)
+storage/txn/latch.rs:sort_dedup                             external_body  `sort_unstable` + `dedup`: strictly sorted, the same set (no specification in vstd)
+storage/txn/latch.rs:take_slot                              external_body  the slot mutex's `lock()`: the slot taken out of the vector (`mem::take`; std's `Mutex` has no specification)
+storage/txn/latch.rs:put_slot                               external_body  the slot mutex's unlock (the guard's drop): the slot put back (`v[idx] = latch`)
+storage/txn/latch.rs:next_power_of_two                      external_body  `usize::next_power_of_two` (no specification in vstd): at least the size, positive

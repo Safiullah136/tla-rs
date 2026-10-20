@@ -5,7 +5,9 @@
 //! and its effect (`drive_commit_commit`); (ii) a read whose snapshot falls between a batch's effect and its
 //! receipt (`drive_read_after_effect`); (iv) a duplicate commit completing without a write while another key's
 //! command is in flight (`drive_duplicate_in_flight`); and the run of the slice, a prewrite followed by its commit
-//! (`drive_prewrite_commit`). (iii), the partially acquired latch, waits for `latch.rs` (T2-fw).
+//! (`drive_prewrite_commit`); (iii) a multi-key latch acquired partially, the command parked, woken by the
+//! holder's release and completed (`drive_latch_parked`, on the verbatim `latch.rs` in `verus!`), with the fact the
+//! latches yield: two commands holding their latches have disjoint keys (`lemma_latched_disjoint`).
 
 use vstd::prelude::*;
 use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay};
@@ -29,6 +31,8 @@ use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewr
 use crate::ports::tikv::storage::txn::Result;
 use crate::ports::tikv::storage::lock_manager::LockManager;
 use crate::ports::tikv::txn_types::{Key, Mutation, OldValue, TimeStamp, Value};
+use crate::ports::tikv::surface::codec::key_hash;
+use crate::ports::tikv::storage::txn::{Latches, Lock, lock_for_keys};
 
 verus! {
 
@@ -399,6 +403,261 @@ pub fn drive_prewrite_commit<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, 
     }
     let WriteResult { to_be_write: batch_c, .. } = wc;
     let _receipt_c = e.write(batch_c, Ghost(log2));
+    Ok(())
+}
+
+
+// ---------------------------------------------------------------------------------------------------
+// (iii) a multi-key latch acquired partially, the command parked, woken, completed
+// ---------------------------------------------------------------------------------------------------
+
+/// Two commands that hold all their latches hold disjoint hashes, hence disjoint keys: what the latches yield for
+/// the drivers' `disjoint_keys` premise (roadmap §3.5).
+pub proof fn lemma_latched_disjoint(latches: Latches, la: Lock, ca: u64, lb: Lock, cb: u64, ka: Seq<Key>, kb: Seq<Key>)
+    requires
+        ca != cb,
+        la.owned_count == la.hashes().len(), lb.owned_count == lb.hashes().len(),
+        latches.lock_ok(la, ca), latches.lock_ok(lb, cb),
+        forall|j: int| 0 <= j < ka.len() ==> la.hashes().contains(key_hash((#[trigger] ka[j]).0@)),
+        forall|j: int| 0 <= j < kb.len() ==> lb.hashes().contains(key_hash((#[trigger] kb[j]).0@)),
+    ensures disjoint_keys(ka, kb),
+{
+    assert forall|j: int, j2: int| 0 <= j < ka.len() && 0 <= j2 < kb.len() implies (#[trigger] ka[j]).0@ != (#[trigger] kb[j2]).0@ by {
+        if ka[j].0@ == kb[j2].0@ {
+            let h = key_hash(ka[j].0@);
+            let ia = choose|i: int| 0 <= i < la.hashes().len() && la.hashes()[i] == h;
+            let ib = choose|i: int| 0 <= i < lb.hashes().len() && lb.hashes()[i] == h;
+            assert(latches.owner(la.hashes()[ia]) == Some(ca));
+            assert(latches.owner(lb.hashes()[ib]) == Some(cb));
+        }
+    }
+}
+
+/// A lock fresh from `lock_for_keys` on latches where its command is queued nowhere is ready to acquire.
+pub proof fn lemma_fresh_lock_ready(latches: Latches, l: Lock, c: u64)
+    requires l.owned_count == 0, forall|h: u64| !(#[trigger] latches.queued(h, c)),
+    ensures latches.lock_ready(l, c),
+{
+}
+
+/// A hash nobody is at the front of has nobody queued.
+pub proof fn lemma_free_unqueued(latches: Latches, h: u64)
+    requires latches.owner(h) is None,
+    ensures forall|c: u64| !(#[trigger] latches.queued(h, c)),
+{
+    crate::ports::tikv::storage::txn::lemma_first_none(latches.queue(h), h);
+}
+
+/// `a` acquires its latches and runs; `b` acquires its latches partially (it shares a key with `a`), is parked; `a`
+/// takes effect and releases, waking `b`; `b` re-acquires, runs at the store as `a` left it, takes effect and
+/// releases. The latches order the two commands: `b`'s snapshot is taken after `a`'s effect, so `b` can commit
+/// keys `a` committed (at a different commit timestamp) with no stability argument.
+pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut Latches, a: Commit, b: Commit,
+    ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
+    requires
+        store_inv(old(e).cfg(), old(e).id(), old(e).log(), old(e).view()),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), a),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b),
+        a.commit_ts != b.commit_ts,
+        old(latches).wf(), cid_a != cid_b,
+        // the two commands' hashes are free and the commands are queued nowhere
+        forall|j: int| 0 <= j < a.keys@.len() ==> old(latches).owner(key_hash((#[trigger] a.keys@[j]).0@)) is None,
+        forall|j: int| 0 <= j < b.keys@.len() ==> old(latches).owner(key_hash((#[trigger] b.keys@[j]).0@)) is None,
+        forall|h: u64| !(#[trigger] old(latches).queued(h, cid_a)),
+        forall|h: u64| !(#[trigger] old(latches).queued(h, cid_b)),
+    ensures
+        store_inv(e.cfg(), e.id(), e.log(), e.view()),
+        e.cfg() == old(e).cfg(), e.id() == old(e).id(), extends(old(e).log(), e.log()),
+        latches.wf(),
+{
+    let ghost cfg = e.cfg();
+    let ghost i = e.id();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost ag = a;
+    let ghost bg = b;
+    let ghost ak = a.keys@;
+    let ghost bk = b.keys@;
+    proof { lemma_extends_refl(h0); }
+    let mut la = lock_for_keys(&a.keys);
+    let mut lb = lock_for_keys(&b.keys);
+    let ghost la0 = la;
+    let ghost lb0 = lb;
+    let ghost s0 = *latches;
+    proof {
+        // the hashes of the two locks are free at the start
+        assert forall|j: int| 0 <= j < la0.hashes().len() implies s0.owner(#[trigger] la0.hashes()[j]) is None by {
+            assert(la0.hashes().contains(la0.hashes()[j]));
+            let m = choose|m: int| 0 <= m < ak.len() && #[trigger] key_hash(ak[m].0@) == la0.hashes()[j];
+            assert(s0.owner(key_hash(ak[m].0@)) is None);
+        }
+        assert forall|j: int| 0 <= j < lb0.hashes().len() implies s0.owner(#[trigger] lb0.hashes()[j]) is None by {
+            assert(lb0.hashes().contains(lb0.hashes()[j]));
+            let m = choose|m: int| 0 <= m < bk.len() && #[trigger] key_hash(bk[m].0@) == lb0.hashes()[j];
+            assert(s0.owner(key_hash(bk[m].0@)) is None);
+        }
+        lemma_fresh_lock_ready(s0, la0, cid_a);
+    }
+    // a acquires all its latches (they are free)
+    let ok_a = latches.acquire(&mut la, cid_a);
+    let ghost s1 = *latches;
+    proof {
+        if !ok_a {
+            let hp = la.hashes()[la.owned_count as int];
+            assert(s1.owner(hp) != Some(cid_a));
+            assert(s0.owner(hp) is None);
+            assert(Latches::pushed_upto(la0, la.owned_count + 1, s0, cid_a, hp));
+            assert(s1.owner(hp) == Some(cid_a));
+        }
+        assert(la.owned_count == la.hashes().len());
+        assert forall|h: u64| !(#[trigger] s1.queued(h, cid_b)) by { assert(!s0.queued(h, cid_b)); }
+        lemma_fresh_lock_ready(s1, lb0, cid_b);
+    }
+    // b acquires: parked if it shares a hash with a
+    let ok_b = latches.acquire(&mut lb, cid_b);
+    let ghost s2 = *latches;
+    let ghost lb1 = lb;
+    // a runs to its effect
+    proof { lemma_commit_gate(cfg, i, h0, a, v0); }
+    let snap_a = e.snapshot();
+    let ghost sa = snap_a;
+    let ra = <Commit as WriteCommand<E::Snap, L>>::process_write(a, snap_a, ca);
+    let ghost rag = ra;
+    let wa = match ra { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sA, oA) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] commit_chain(v0, ak, ag.lock_ts, ag.commit_ts, states, outs) && wa.to_be_write.modifies@ == states.last().modifies@;
+    let ghost na = ak.len() as int;
+    let ghost log1 = commit_log(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
+    proof {
+        lemma_commit_segments(cfg, i, h0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
+        lemma_commit_log_extends(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
+        assert(sA.last() == sA[na]);
+    }
+    let WriteResult { to_be_write: batch_a, .. } = wa;
+    let receipt_a = e.write(batch_a, Ghost(log1));
+    let ghost v1 = e.view();
+    e.applied(receipt_a);
+    // a releases its latches: if b was parked, b is at the front of its pending hash now and in the wake-up list
+    proof {
+        assert forall|j: int| 0 <= j < la.owned_count implies s2.owner(#[trigger] la.hashes()[j]) == Some(cid_a) by {
+            assert(s1.owner(la.hashes()[j]) == Some(cid_a));
+        }
+    }
+    let wakeup = latches.release(&la, cid_a, None);
+    let ghost s3 = *latches;
+    let ghost keep = Latches::keep_view(Option::<(u64, &Lock)>::None);
+    proof {
+        assert(keep is None);
+        assert(Latches::processed_ok(s2, s3, la, keep, cid_a, la.owned_count as int));
+        assert(Latches::untouched_ok(s2, s3, la, la.owned_count as int));
+        assert(Latches::wakeup_ok(s3, la, keep, wakeup@, la.owned_count as int));
+        assert(la.hashes().take(la.owned_count as int) == la.owned());
+        // a hash of b's: free at the start; if it became a's, it is one of a's owned hashes
+        assert forall|j: int| 0 <= j < lb.hashes().len() && s1.owner(#[trigger] lb.hashes()[j]) is Some implies
+            la.owned().contains(lb.hashes()[j]) && s1.owner(lb.hashes()[j]) == Some(cid_a) by {
+            let h = lb.hashes()[j];
+            assert(s0.owner(h) is None);
+            assert(Latches::pushed_upto(la0, la.owned_count as int, s0, cid_a, h));
+            let ja = choose|ja: int| la0.owned_count <= ja < la.owned_count && ja < la0.hashes().len() && #[trigger] la0.hashes()[ja] == h && s0.owner(h) != Some(cid_a);
+            assert(la.owned()[ja] == h);
+        }
+        if !ok_b {
+            let hp = lb.hashes()[lb.owned_count as int];
+            assert(s2.lock_waiting(lb, cid_b));
+            assert(s2.queued(hp, cid_b) && s2.owner(hp) != Some(cid_b));
+            assert(Latches::pushed_upto(lb0, lb.owned_count + 1, s1, cid_b, hp));
+            assert(s1.owner(hp) is Some);
+            assert(la.owned().contains(hp));
+            let jj = choose|jj: int| 0 <= jj < la.owned().len() && la.owned()[jj] == hp;
+            assert(la.hashes()[jj] == hp);
+            assert(Latches::released(s2, s3, keep, cid_a, hp));
+            assert(s3.queued(hp, cid_b));
+            assert(s3.owner(hp) is Some);
+            let c = s3.owner(hp).unwrap();
+            assert(s3.queued(hp, c));
+            assert(s2.queued(hp, c) && c != cid_a);
+            lemma_free_unqueued(s0, hp);
+            assert(c == cid_b);
+            assert(s3.owner(hp) == Some(cid_b));
+        }
+        // b is ready to (re-)acquire: its owned hashes are still its own, the rest not queued for it
+        assert forall|j: int| 0 <= j < lb.owned_count implies s3.owner(#[trigger] lb.hashes()[j]) == Some(cid_b) by {
+            let h = lb.hashes()[j];
+            assert(s2.owner(h) == Some(cid_b));
+            if la.owned().contains(h) { assert(s2.owner(h) == Some(cid_a)); }
+        }
+        assert forall|j: int| lb.owned_count < j < lb.hashes().len() implies !s3.queued(#[trigger] lb.hashes()[j], cid_b) by {
+            let h = lb.hashes()[j];
+            assert(!s2.queued(h, cid_b));
+            if la.owned().contains(h) {
+                let jj = choose|jj: int| 0 <= jj < la.owned().len() && la.owned()[jj] == h;
+                assert(la.hashes()[jj] == h);
+                assert(Latches::released(s2, s3, keep, cid_a, h));
+            }
+        }
+        assert(s3.lock_ready(lb, cid_b));
+        // and every hash of b's is free or b's own now
+        assert forall|j: int| 0 <= j < lb.hashes().len() implies s3.owner(#[trigger] lb.hashes()[j]) is None || s3.owner(lb.hashes()[j]) == Some(cid_b) by {
+            let h = lb.hashes()[j];
+            if la.owned().contains(h) {
+                let jj = choose|jj: int| 0 <= jj < la.owned().len() && la.owned()[jj] == h;
+                assert(la.hashes()[jj] == h);
+                assert(Latches::released(s2, s3, keep, cid_a, h));
+                if s3.owner(h) is Some {
+                    let c = s3.owner(h).unwrap();
+                    assert(s3.queued(h, c));
+                    assert(s2.queued(h, c) && c != cid_a);
+                    lemma_free_unqueued(s0, h);
+                    assert(c == cid_b);
+                }
+            } else {
+                assert(s3.owner(h) == s2.owner(h));
+                assert(s1.owner(h) is None);
+            }
+        }
+    }
+    let ghost lb2 = lb;
+    let ok_b2 = latches.acquire(&mut lb, cid_b);
+    let ghost s4 = *latches;
+    proof {
+        if !ok_b2 {
+            let hp = lb.hashes()[lb.owned_count as int];
+            assert(s4.owner(hp) != Some(cid_b));
+            assert(Latches::pushed_upto(lb2, lb.owned_count + 1, s3, cid_b, hp));
+            assert(s3.owner(hp) is Some);
+            assert(s3.owner(hp) == Some(cid_b));
+        }
+        assert(lb.owned_count == lb.hashes().len());
+        assert(s4.lock_ok(lb, cid_b));
+    }
+    // b runs to its effect, at the store as a left it
+    let ghost log1b = e.log();
+    proof {
+        assert forall|j: int| 0 <= j < bk.len() implies fresh_at(replay(log1b), kid((#[trigger] bk[j]).0@), bg.commit_ts.0 as int) by {
+            assert(fresh_at(replay(h0), kid(bk[j].0@), bg.commit_ts.0 as int));
+        }
+        assert(commit_ready(cfg, i, log1b, bg));
+        lemma_commit_gate(cfg, i, log1b, bg, v1);
+    }
+    let snap_b = e.snapshot();
+    let ghost sb = snap_b;
+    let rb = <Commit as WriteCommand<E::Snap, L>>::process_write(b, snap_b, cb);
+    let ghost rbg = rb;
+    let wb = match rb { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sB, oB) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] commit_chain(v1, bk, bg.lock_ts, bg.commit_ts, states, outs) && wb.to_be_write.modifies@ == states.last().modifies@;
+    let ghost nb = bk.len() as int;
+    let ghost log2 = commit_log(cfg, log1b, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+    proof {
+        lemma_commit_segments(cfg, i, log1b, v1, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
+        lemma_commit_log_extends(cfg, log1b, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+        lemma_extends_trans(h0, log1b, log2);
+        assert(sB.last() == sB[nb]);
+    }
+    let WriteResult { to_be_write: batch_b, .. } = wb;
+    let receipt_b = e.write(batch_b, Ghost(log2));
+    e.applied(receipt_b);
+    let _ = latches.release(&lb, cid_b, None);
     Ok(())
 }
 

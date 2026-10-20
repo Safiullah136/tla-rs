@@ -34,7 +34,7 @@ pub use self::{
         prewrite::{CommitKind, TransactionKind, TransactionProperties, prewrite},
     },
     commands::Command,
-    latch::{Latches, Lock},
+    latch::{Latches, Lock, lock_for_keys, lemma_first_none}, // [port, T-slice, T9-vis] the slice's lock constructor and a queue lemma, for the drivers
 };
 use crate::ports::tikv::storage::{
     Error as StorageError, ErrorInner as StorageErrorInner, Result as StorageResult,
