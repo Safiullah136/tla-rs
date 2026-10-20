@@ -6,6 +6,10 @@
 // Copyright 2021 TiKV Project Authors. Licensed under Apache-2.0.
 
 // #[PerformanceCriticalPath]
+use vstd::prelude::*;
+use crate::ports::tikv::surface::codec::is_encoded;
+use crate::ports::tikv::surface::views::view_ok;
+use crate::ports::tikv::storage::mvcc::reader::rwf;
 use crate::ports::tikv::txn_types::{Key, TimeStamp, Write, WriteType};
 
 use crate::ports::tikv::storage::{
@@ -17,13 +21,21 @@ use crate::ports::tikv::storage::{
 /// If not, returns an `AlreadyExist` error.
 /// The caller must guarantee that the given `write` is the latest version of
 /// the key.
+verus! { // [port, T-slice] the uniqueness check of an insert: an error or nothing (the reader is unchanged)
+
 pub(crate) fn check_data_constraint<S: Snapshot>(
     reader: &mut SnapshotReader<S>,
     should_not_exist: bool,
     write: &Write,
     write_commit_ts: TimeStamp,
     key: &Key,
-) -> MvccResult<()> {
+) -> (r: MvccResult<()>)
+    requires
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        write_commit_ts.0 > 0, // a found version's position (`view_ok`)
+    ensures
+        rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
+{
     // Here we assume `write` is the latest version of the key. So it should not
     // contain a GC fence ts. Otherwise, it must be an already-deleted version.
     let write_is_invalid = matches!(write.gc_fence, Some(gc_fence_ts) if !gc_fence_ts.is_zero());
@@ -53,6 +65,8 @@ pub(crate) fn check_data_constraint<S: Snapshot>(
     }
     Ok(())
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

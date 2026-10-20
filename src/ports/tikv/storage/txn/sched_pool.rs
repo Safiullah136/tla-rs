@@ -3,14 +3,22 @@
 //! here it is a process-wide switch, a **host parameter** (default: off, as TiKV's `FeatureGate::default()`;
 //! `LAST_CHANGE_TS` only adds a hint to lock records). Listed in surface/trusted.txt when the file enters `verus!`.
 use std::sync::atomic::{AtomicBool, Ordering};
+use vstd::prelude::*;
 
 use crate::ports::tikv::shims::pd_client::Feature;
+use crate::ports::tikv::surface::host_types::features_enabled;
 
 static FEATURES_ENABLED: AtomicBool = AtomicBool::new(false);
 
-pub fn tls_can_enable(_feature: Feature) -> bool {
+verus! {
+/// [T-slice] A host parameter (`gate.md` H1): the switch's value, `features_enabled()`.
+#[verifier::external_body]
+pub fn tls_can_enable(_feature: Feature) -> (r: bool)
+    ensures r == features_enabled()
+{
     FEATURES_ENABLED.load(Ordering::Relaxed)
 }
+} // verus!
 
 /// The harness's switch (upstream: `set_tls_feature_gate`).
 pub fn set_features_enabled(on: bool) {

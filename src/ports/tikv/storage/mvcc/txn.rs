@@ -217,6 +217,7 @@ impl MvccTxn {
         ensures
             appended_put(*old(self), *self, CF_LOCK, key.0@, self.modifies@.last()->Put_2@),
             lock_of(self.modifies@.last()->Put_2@) == Some(*lock),
+            self.modifies@.last()->Put_2@.len() == lock_bytes_len(*lock),
     {
         if is_new {
             self.new_locks

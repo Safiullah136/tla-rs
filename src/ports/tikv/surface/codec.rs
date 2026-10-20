@@ -107,6 +107,17 @@ pub open spec fn short_len(v: Option<Vec<u8>>) -> int {
 /// 10), the transaction source (1 + 10): at most 53; 64 as a round bound (`WriteRef::to_bytes`).
 pub spec const WRITE_BYTES_OVERHEAD: int = 64;
 
+/// The bytes of a lock record besides its primary and short value, without secondaries or rollback timestamps
+/// (`Lock::to_bytes`): the kind, the primary's length prefix, the start timestamp and TTL (varints), the short
+/// value's prefix and length, `for_update_ts`, the size, the minimum (9 each), the last change (19), the source
+/// and the generation (11 each): at most 103; 128 as a round bound.
+pub spec const LOCK_BYTES_OVERHEAD: int = 128;
+
+pub broadcast proof fn axiom_lock_bytes_len(l: Lock)
+    requires l.secondaries@.len() == 0, l.rollback_ts@.len() == 0,
+    ensures #[trigger] lock_bytes_len(l) <= LOCK_BYTES_OVERHEAD + l.primary@.len() + short_len(l.short_value),
+{ admit(); }
+
 pub broadcast proof fn axiom_write_bytes_len(w: Write)
     ensures #[trigger] write_bytes_len(w) <= WRITE_BYTES_OVERHEAD + short_len(w.short_value),
 { admit(); }

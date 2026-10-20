@@ -54,7 +54,7 @@ pub broadcast proof fn axiom_least_ge(m: Map<Seq<u8>, Seq<u8>>, target: Seq<u8>)
         #[trigger] least_ge(m, target) is Some ==> {
             let k = least_ge(m, target).unwrap();
             &&& m.dom().contains(k) && !lex_lt(k, target)
-            &&& forall|k2: Seq<u8>| m.dom().contains(k2) && !lex_lt(k2, target) ==> !lex_lt(k2, k)
+            &&& forall|k2: Seq<u8>| #[trigger] m.dom().contains(k2) && !lex_lt(k2, target) ==> !lex_lt(k2, k)
         },
         least_ge(m, target) is None ==> forall|k2: Seq<u8>| #[trigger] m.dom().contains(k2) ==> lex_lt(k2, target),
 { admit(); }
@@ -64,7 +64,7 @@ pub broadcast proof fn axiom_least_gt(m: Map<Seq<u8>, Seq<u8>>, target: Seq<u8>)
         #[trigger] least_gt(m, target) is Some ==> {
             let k = least_gt(m, target).unwrap();
             &&& m.dom().contains(k) && lex_lt(target, k)
-            &&& forall|k2: Seq<u8>| m.dom().contains(k2) && lex_lt(target, k2) ==> !lex_lt(k2, k)
+            &&& forall|k2: Seq<u8>| #[trigger] m.dom().contains(k2) && lex_lt(target, k2) ==> !lex_lt(k2, k)
         },
         least_gt(m, target) is None ==> forall|k2: Seq<u8>| #[trigger] m.dom().contains(k2) ==> !lex_lt(target, k2),
 { admit(); }
@@ -111,9 +111,10 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         &&& w.unwrap().gc_fence is None
         &&& w.unwrap().last_change == LastChange::Unknown
         &&& !w.unwrap().has_overlapped_rollback
-        // a record's start timestamp is at most its position's (a commit record below its commit timestamp, a
-        // rollback record at its own)
-        &&& w.unwrap().start_ts.0 <= ts_of(p).unwrap()
+        // a commit record sits above its start timestamp (`commit_ts > start_ts`, the command's check), a
+        // rollback record at its own
+        &&& (w.unwrap().write_type == WriteType::Rollback ==> w.unwrap().start_ts.0 == ts_of(p).unwrap())
+        &&& (w.unwrap().write_type != WriteType::Rollback ==> w.unwrap().start_ts.0 < ts_of(p).unwrap())
     }
 }
 

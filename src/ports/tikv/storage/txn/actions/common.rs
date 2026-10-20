@@ -5,6 +5,8 @@
 
 // Copyright 2023 TiKV Project Authors. Licensed under Apache-2.0.
 
+use vstd::prelude::*;
+use crate::ports::tikv::storage::mvcc::reader::rwf;
 use crate::ports::tikv::storage::kv::Snapshot;
 use crate::ports::tikv::txn_types::{Key, LastChange, OldValue, TimeStamp, Write, WriteType};
 
@@ -13,13 +15,24 @@ use crate::ports::tikv::storage::mvcc::{MvccTxn, Result, SnapshotReader, TxnComm
 /// Returns the new `LastChange` according to this write record. If it is
 /// unknown from the given write, try iterate to the last change and find the
 /// answer.
+verus! { // [port, T-slice]
+
+/// [port, T-slice] The last-change hint for a new lock (a read optimization, `LAST_CHANGE_TS`): computed from the
+/// newest write, through a second reader over the same snapshot. Trusted at the signature: the hint is never
+/// written under the gate (`gate.md` H1), and the function leaves the reader's shape alone.
+#[verifier::external_body]
 pub fn next_last_change_info<S: Snapshot>(
     key: &Key,
     write: &Write,
     start_ts: TimeStamp,
     original_reader: &mut SnapshotReader<S>,
     commit_ts: TimeStamp,
-) -> Result<LastChange> {
+) -> (r: Result<LastChange>)
+    ensures
+        rwf(old(original_reader).reader) ==> rwf(original_reader.reader),
+        original_reader.reader.snapshot == old(original_reader).reader.snapshot,
+        original_reader.start_ts == old(original_reader).start_ts,
+{
     match write.write_type {
         WriteType::Put | WriteType::Delete => Ok(LastChange::make_exist(commit_ts, 1)),
         WriteType::Lock | WriteType::Rollback => {
@@ -72,6 +85,9 @@ pub fn next_last_change_info<S: Snapshot>(
 // Note that this check cannot fully guarantee idempotence because an MVCC
 // GC can remove the old committed records, then we cannot determine
 // whether the transaction has been committed, so the error is still returned.
+} // verus!
+
+// [port, T-slice] verified with the prewrite command (the "committed already" completion, roadmap §3.5)
 pub fn check_committed_record_on_err(
     prewrite_result: crate::ports::tikv::storage::mvcc::Result<(TimeStamp, OldValue)>,
     txn: &mut MvccTxn,

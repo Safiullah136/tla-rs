@@ -460,6 +460,8 @@ FROZEN = {
     "storage/mvcc/mod.rs", "storage/txn/mod.rs", "storage/errors.rs", "storage/mvcc/reader/mod.rs",
     "storage/mvcc/reader/reader.rs", "storage/txn/actions/commit.rs",
     "storage/txn/commands/commit.rs", "storage/txn/commands/mod.rs", "storage/txn/commands/macros.rs", "storage/types.rs",
+    "storage/txn/actions/prewrite.rs", "storage/txn/actions/check_data_constraint.rs", "storage/txn/actions/common.rs",
+    "storage/txn/sched_pool.rs",
 }
 
 

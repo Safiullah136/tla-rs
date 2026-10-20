@@ -211,3 +211,24 @@ txn_types/write.rs:as_ref                                  external_body  the bo
 txn_types/write.rs:parse                                   external_body  codec (trusted): `WriteRef::parse` (`write_of`)
 txn_types/write.rs:to_bytes                                external_body  codec (trusted): the encoding reads back as this record, with length `write_bytes_len`
 txn_types/write.rs:to_owned                                external_body  the owned copy of a borrowed write record (`write_ref_is`)
+
+# -- T-slice, the prewrite action (2026-10-20) --
+storage/txn/actions/common.rs:next_last_change_info        external_body  the last-change hint for a new lock (a read optimization): computed through a second reader over the snapshot; never written under the gate (H1), the reader's shape kept
+storage/txn/actions/prewrite.rs:update_max_ts_prewrite     external_body  `cm.update_max_ts(ts, || format!(..))`: `max_ts` bumped, never read for a decision under the gate; the closure is the diagnostic label (no `format!` in the verifier)
+storage/txn/actions/prewrite.rs:primary_to_vec             external_body  `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
+storage/txn/actions/prewrite.rs:last_change_ts_enabled     external_body  `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1); the feature constant lives outside `verus!`
+storage/txn/actions/prewrite.rs:box_error                  external_body  `box_err!(msg)` as an error (the macro formats the location)
+storage/txn/actions/prewrite.rs:other_error                external_body  `ErrorInner::Other(box_err!(msg)).into()` (shared-lock paths, outside the gate)
+storage/txn/actions/prewrite.rs:other_error_generation     external_body  `ErrorInner::Other(box_err!(.., generation)).into()` (shared-lock paths, outside the gate)
+storage/txn/actions/prewrite.rs:lock_info                  external_body  builds the protobuf `LockInfo` for the `KeyIsLocked` reply (host type)
+storage/txn/actions/prewrite.rs:write_conflict_error       external_body  builds the `WriteConflict` error (the reply); contract: an `Err`
+storage/txn/actions/prewrite.rs:check_assertion            external_body  data assertions: outside the gate (`assertion_level = Off` returns at once; contract: with `Off`, `Ok((None, false))` and nothing changed)
+storage/txn/actions/prewrite.rs:assertion_failed_error     external_body  builds the `AssertionFailed` error (the reply); contract: an `Err`
+storage/txn/actions/prewrite.rs:async_commit_timestamps    external_body  async commit / 1PC: outside the gate (signature level)
+storage/txn/actions/prewrite.rs:amend_pessimistic_lock     external_body  pessimistic: outside the gate (signature level; the reader's shape kept)
+storage/txn/sched_pool.rs:tls_can_enable                   external_body  the host's feature switch (an atomic): a host parameter, `features_enabled()` (H1)
+surface/codec.rs:axiom_lock_bytes_len                      admit          a lock record without secondaries or rollback timestamps encodes in at most 128 bytes plus its primary and short value (`Lock::to_bytes`)
+surface/host_types.rs:max                                  assume_spec    `cmp::max` returns one of its arguments (the slice's uses are on gated-out paths)
+surface/host_types.rs:take                                 assume_spec    `mem::take` returns the value; what it leaves is unspecified (never read by the slice)
+surface/host_types.rs:features_enabled                     uninterp       the host's feature switch, as a spec constant (`gate.md` H1)
+surface/host_types.rs:ExFeature                            external_type  a cluster feature (pd_client), opaque

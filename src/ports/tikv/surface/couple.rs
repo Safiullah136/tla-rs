@@ -10,7 +10,7 @@ use vstd::prelude::*;
 use crate::protocol::TiKV::model::Action;
 use crate::protocol::TiKV::ghost_log::{Proj, TCfg, Ev, TLabel, no_ev, home_of, primary_home, local_guard, local_apply, local_cert};
 use crate::protocol::TiKV::compose::{hosted, tx_known};
-use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, axiom_kid, axiom_kof, axiom_with_ts,
+use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, lock_of, short_len, axiom_kid, axiom_kof, axiom_with_ts,
     WRITE_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches};
 use crate::ports::tikv::txn_types::{Lock, LockType, Write, WriteType, TimeStamp, LastChange};
@@ -451,9 +451,9 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
     assert(installs(v_, kb, t, cts));
     assert(is_data_write(w) <==> is_data_lock(lock));
     // the other positions are as they were
-    assert forall|k2: int, c2: int| with_ts(kof(k2), c2) != p implies
+    assert forall|k2: int, c2: int| #[trigger] with_ts(kof(k2), c2) != p implies
         has_version(v_, kof(k2), c2) == has_version(v, kof(k2), c2) && write_at(v_, kof(k2), c2) == write_at(v, kof(k2), c2) by {}
-    assert forall|k2: int| k2 != k implies lock_at(v_, kof(k2)) == lock_at(v, kof(k2)) by { assert(kof(k2) != kb); }
+    assert forall|k2: int| k2 != k implies lock_at(v_, #[trigger] kof(k2)) == lock_at(v, kof(k2)) by { assert(kof(k2) != kb); }
 
     // ---- the Couple, clause by clause ----
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {
@@ -565,6 +565,138 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         }
     }
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
+}
+
+
+// ---------------------------------------------------------------------------------------------------
+// The prewrite of one key (`actions/prewrite.rs`): its certificate
+// ---------------------------------------------------------------------------------------------------
+
+/// A start timestamp is fresh at key `k`: no installed record of `k` carries it (the spec's `wf`: a commit
+/// timestamp is never a begun transaction's timestamp; `coupling.md` §5).
+pub open spec fn fresh_start(s: Proj, k: int, t: int) -> bool {
+    forall|u: int| #[trigger] s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] != t
+}
+
+/// The evidence a prewrite request carries: `Begin{t}` (its start timestamp).
+pub open spec fn prewrite_ev() -> Ev { Ev { begun: true, ..no_ev() } }
+
+pub open spec fn prewrite_label(k: int, t: int) -> TLabel {
+    TLabel { action: Action::Prewrite { txn: t, key: k }, ev: prewrite_ev() }
+}
+
+/// The view after a prewrite's lock entry (the long value, in the default CF, is not in the relation).
+pub open spec fn prewrite_view(v: MvccView, kb: Seq<u8>, b: Seq<u8>) -> MvccView {
+    MvccView { lock: v.lock.insert(kb, b), ..v }
+}
+
+/// A lock record the gate admits: none of the excluded features, a short value (`view_ok`'s lock clause).
+pub open spec fn lock_record_ok(l: Lock) -> bool {
+    &&& l.lock_type != LockType::Shared && l.lock_type != LockType::Pessimistic
+    &&& !l.use_async_commit && !l.use_one_pc && l.for_update_ts.0 == 0
+    &&& l.rollback_ts@.len() == 0 && l.last_change == LastChange::Unknown && l.generation == 0
+    &&& short_len(l.short_value) <= 255
+}
+
+/// The certificate of a prewrite on `kb` (roadmap §3.4): from the facts the action read (the key unlocked, no
+/// version committed after the start timestamp, no rollback of the transaction on the key), the local guard of
+/// `Prewrite{t, k}` holds of the projection, the lock entry carries the Couple to the action's effect (the lock's
+/// minimum is the transaction's initial floor: the client contract), and the view stays well formed.
+pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l: Lock, start_ts: TimeStamp, b: Seq<u8>)
+    requires
+        view_ok(v), couple(cfg, i, v, s),
+        is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
+        fresh_start(s, kid(kb), start_ts.0 as int),
+        lock_at(v, kb) is None,
+        forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0,
+        !rolls_back(v, kb, start_ts.0 as int),
+        lock_of(b) == Some(l), lock_record_ok(l), l.ts == start_ts,
+        // the client contract: the request's minimum is the transaction's initial floor, its mutation kind its data keys
+        lock_floor(l) == cfg.c[start_ts.0 as int].initial_floor,
+        is_data_lock(l) <==> cfg.c[start_ts.0 as int].data_keys.contains(kid(kb)),
+    ensures
+        local_cert(cfg, i, s, local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: start_ts.0 as int, key: kid(kb) }),
+            prewrite_label(kid(kb), start_ts.0 as int)),
+        couple(cfg, i, prewrite_view(v, kb, b), local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: start_ts.0 as int, key: kid(kb) })),
+        view_ok(prewrite_view(v, kb, b)),
+{
+    let k = kid(kb);
+    let t = start_ts.0 as int;
+    let a = Action::Prewrite { txn: t, key: k };
+    let s_ = local_apply(cfg, s, prewrite_ev(), a);
+    let v_ = prewrite_view(v, kb, b);
+    assert(kof(k) == kb);
+    assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
+    // --- the guard
+    assert(!s.locks.dom().contains(k));
+    assert(hosted(cfg, k) && home_of(cfg, k) == i);
+    assert(!s.installed.dom().contains((t, k))) by {
+        if s.installed.dom().contains((t, k)) {
+            let c = choose|c: int| #[trigger] installs(v, kof(k), t, c);
+            // a record of `t` sits above `t` (`view_ok`), yet every version is at or below `t`
+            assert(v.write.dom().contains(with_ts(kb, c)));
+            assert(write_at(v, kb, c).unwrap().start_ts.0 < c);
+        }
+    }
+    assert(!s.rollback.contains((t, k)));
+    assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] < t by {
+        let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
+        assert(s.installed[(u, k)] == c);
+        assert(c <= t);
+        assert(c != t);
+    }
+    assert(local_guard(cfg, i, s, prewrite_ev(), a));
+    // --- the projection after
+    assert(s_.locks == s.locks.insert(k, t));
+    assert(s_.lock_min == s.lock_min.insert(k, cfg.c[t].initial_floor));
+    assert(s_.installed == s.installed && s_.rollback == s.rollback && s_.commits == s.commits && s_.aborted == s.aborted);
+    // --- the view after: the lock, and the versions untouched
+    assert(lock_at(v_, kb) == Some(l));
+    assert forall|k2: int| k2 != k implies lock_at(v_, #[trigger] kof(k2)) == lock_at(v, kof(k2)) by { assert(kof(k2) != kb); }
+    assert(v_.write == v.write);
+    // --- the Couple, clause by clause
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {}
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) implies
+        s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
+        && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
+        (#[trigger] s_.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2)) by {
+        assert forall|c2: int| #[trigger] installs(v_, kof(k2), t2, c2) == installs(v, kof(k2), t2, c2) by {}
+        if s.installed.dom().contains((t2, k2)) {
+            let c = choose|c: int| #[trigger] installs(v, kof(k2), t2, c);
+            assert(installs(v_, kof(k2), t2, c));
+        } else if exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2) {
+            let c = choose|c: int| #[trigger] installs(v_, kof(k2), t2, c);
+            assert(installs(v, kof(k2), t2, c));
+        }
+    }
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        s_.installed.dom().contains((t2, k2)) && s_.installed[(t2, k2)] == c2 by {
+        assert(installs(v, kof(k2), t2, c2));
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) <==> rolls_back(v_, kof(k2), t2)) by {
+        assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+    }
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
+        (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {}
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
+        assert(installs(v, kof(k2), t2, c2));
+    }
+    // --- the view stays well formed
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies is_encoded(q) && {
+        let l2 = lock_of(v_.lock[q]);
+        &&& l2 is Some
+        &&& l2.unwrap().lock_type != LockType::Shared && l2.unwrap().lock_type != LockType::Pessimistic
+        &&& !l2.unwrap().use_async_commit && !l2.unwrap().use_one_pc
+        &&& l2.unwrap().for_update_ts.0 == 0
+        &&& l2.unwrap().rollback_ts@.len() == 0
+        &&& l2.unwrap().last_change == LastChange::Unknown
+        &&& l2.unwrap().generation == 0
+        &&& short_len(l2.unwrap().short_value) <= 255
+    } by {
+        if q == kb { assert(v_.lock[kb] == b); } else { assert(v.lock.dom().contains(q)); }
+    }
 }
 
 } // verus!

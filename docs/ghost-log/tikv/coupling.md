@@ -12,7 +12,7 @@
 |---|---|
 | §1 the spec side: projections, evidence, the eight supported actions, the composition lemma | landed 2026-10-20 (`ghost_log.rs`, `compose.rs` verified) |
 | §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | landed 2026-10-20: `src/ports/tikv/surface/couple.rs` (`couple`, `view_after`, verified) |
-| §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**: `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
+| §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite action landed 2026-10-20** (`prewrite_outcome`, `lemma_prewrite_cert`; the command follows): `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
 | §4 windows, effect and receipt, the latch tokens | planned (roadmap §3.3, §3.5) |
 | §5 the frame table | started 2026-10-20 with Commit's rows and the two spec-side obligations (`store_facts`, `fresh_at`) |
 
@@ -153,6 +153,26 @@ The write conflict check in the code is `commit_ts > start_ts` on the **newest**
 quantifies over all installed versions. The two agree because `seek_write` returns the newest version and
 versions are ordered by commit timestamp: if the newest is `< t`, all are (a `Cursor` contract fact, §4).
 
+**Landed (2026-10-20), the action.** `actions::prewrite::prewrite` / `prewrite_with_generation` carry the contract:
+`requires` the reader's shape, `view_ok`, an encoded key, `prewrite_gate` (gate.md G3), the reader and the buffer built
+from `start_ts`, the skipped-check hypothesis (G4) and the byte-counter bound (`prewrite_fits`); `ensures`
+`prewrite_outcome(v, key, props, m, old_txn, new_txn, result)`: a duplicate prewrite (the lock on the key is the
+transaction's own) or a `CheckNotExists` writes nothing; otherwise the key was unlocked, no version of it is
+committed after `start_ts`, the transaction has no rollback record on it, and the batch gained the lock record
+(`lock_shape`: the mutation's kind, the primary, `start_ts`, the TTL, a short value inline, the size, the request's
+`min_commit_ts`, the source; none of the excluded features) preceded by the long value's default-CF entry
+(`lock_batch`). The proof follows the code: `check_for_newer_version` (its `while let` as a loop with invariants)
+reads the newest version through `seek_write_result`, so an `Ok` means `commit_ts <= start_ts` with no rollback at
+`start_ts`; `write_lock` builds the record and `put_lock` appends it (the record's size through `lock_bytes_len`).
+The pessimistic, shared-lock, async-commit and 1PC arms are dead under the gate (the verifier sees the
+contradiction; `amend_pessimistic_lock`, `async_commit_timestamps`, `check_assertion` are trusted at the signature,
+`trusted.txt`). The lift is `lemma_prewrite_cert` (`surface/couple.rs`): from the Couple, a fresh start timestamp
+(`fresh_start`: no installed record of the key carries it) and the client contract (`lock_floor(l) ==
+c[t].initial_floor`; the lock's kind says whether `k ∈ data_keys`), `local_cert` for `Prewrite{t, k}` with the
+Couple preserved by `prewrite_view` (the lock inserted) and `view_ok` preserved. Still to land: the command
+(`Prewriter::process_write`: the chain over the mutations, `can_skip_constraint_check`, the "committed already"
+completion without a write, `write_result`'s two branches).
+
 **Commit** (`Commit::process_write` → per key `actions::commit::commit`):
 
 | Code | Spec |
@@ -226,10 +246,16 @@ argument. Filled with the exec certificates; Commit's rows landed 2026-10-20.
 |---|---|---|---|
 | `CommitPrimary{t}` / `ResolveCommit{t, k}` (`actions::commit::commit`, the lock found) | `Lock(k)`, `LockMin(k)`, `Installed(t, k)`; on the primary also `Commit(t)` | `Lock(k) = t` with its minimum (in `K`); `!Installed(t, k)` (`store_facts`; in `K`); on the primary `!Rollback(t, k)`, i.e. `!aborted(t)` (`store_facts`; `k` is the primary and in `K`: `AbortPrimary` needs the primary's lock, so within the window the fact is stable although "t not aborted" is not stable in general, roadmap §3.4); the ticket is fresh at `k` (`fresh_at`: no installed record of `k` carries `cts`, no rollback of `k` sits at `cts`) | in `K` / in `K` / in `K` under the primary's latch / stable: tickets are distinct and never a begun transaction's timestamp (`model.rs` `wf`), and `installed`/`rollback` are append-only, so a fresh position stays fresh |
 | the duplicate commit (`handle_lock_not_found` → `Ok(None)`) | none | `Installed(t, k)` (the record found) | stable (append-only), roadmap §3.4 |
+| `Prewrite{t, k}` (`actions::prewrite::prewrite`, the lock written) | `Lock(k)`, `LockMin(k)` | `k` unlocked (in `K`); every installed version of `k` committed before `t` (`Installed(·, k)`, in `K`, append-only: a version appearing later would be a later commit, excluded by the latch on `k`); `!Rollback(t, k)` (in `K`); the start timestamp fresh at `k` (`fresh_start`) | in `K` / in `K` / in `K` / stable: a start timestamp is never a commit timestamp (`wf`), and `installed` is append-only |
+| the duplicate prewrite (the lock is `t`'s own) and `CheckNotExists` | none | `Lock(k) = t` (in `K`) / the versions of `k` (in `K`) | in `K` |
 
-The two spec-side obligations the composition owes the exec certificates (acceptance point 1): `store_facts(cfg,
+The spec-side obligations the composition owes the exec certificates (acceptance point 1): `store_facts(cfg,
 i, s)` — a locked key is not installed for its locker, a primary locked by `t` has no rollback of `t` — is the
 projection of `model.rs`'s `wf` (the `locks` clause) onto store `i`; `fresh_at(s, k, cts)` for a ticket `cts =
 tickets[t]` is the projection of `wf`'s ticket distinctness (`tickets[t] != tickets[u]`, `tickets[t] != u` for
 begun `u`) through `installed[(u, k)] = commits[u] = tickets[u]` and rollback positions being begun transactions'
-timestamps. Both are to be proved of `node_at(ds, i)` for every reachable composed state in `compose.rs`.
+timestamps; `fresh_start(s, k, t)` for a begun `t` is the same clause of `wf` read the other way (`tickets[u] != t`).
+All three are to be proved of `node_at(ds, i)` for every reachable composed state in `compose.rs`. The client
+contract's two facts a prewrite certificate takes (`lock_floor(l) == c[t].initial_floor`: the request's
+`min_commit_ts` is the spec's initial floor, floored at `t + 1`; the mutation's kind matches `c[t].data_keys`) are
+hypotheses of the lift, to be stated once as the request-shape premise of the command (roadmap §3.6 (d)).

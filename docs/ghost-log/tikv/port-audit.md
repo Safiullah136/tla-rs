@@ -250,6 +250,19 @@ by category (every site carries a `[port, T-slice, …]` comment):
 | T9-subset | `SnapshotExt::get_term` returns `Option<u64>` (upstream `Option<NonZeroU64>`: the type alias has no specification) | the host trait, read once |
 | ghost | `let ghost` bindings, `proof { .. }` blocks, loop `invariant`/`decreases`, `requires`/`ensures` on the functions | no executable change |
 
+**The prewrite action (same day).** `actions/prewrite.rs`, `actions/check_data_constraint.rs`, `actions/common.rs`
+and `txn/sched_pool.rs` enter `verus!`. Edits: T9-call forwards for `txn.concurrency_manager.update_max_ts(ts, ||
+format!(..))` (`update_max_ts_prewrite`), `primary.to_vec()` (`primary_to_vec`), `tls_can_enable(LAST_CHANGE_TS)`
+(`last_change_ts_enabled`: the constant lives outside `verus!`) and the four `box_err!` sites (`box_error`,
+`other_error`, `other_error_generation`; the macro formats the location); T3: `check_for_newer_version`'s
+`while let` as a loop with a match, `prev_write.map(|(w, _)| w)` as a match, `assert_eq!(generation, 0)` as
+`assert!`; the `#[cfg(debug_assertions)]` block of `write_lock` (a `debug_assert!` over a closure) additionally
+gated `not(verus_keep_ghost)`; `external_body` at the signature for the gated-out paths (`check_assertion`,
+`amend_pessimistic_lock`, `async_commit_timestamps`, `lock_info`, the two error builders, `next_last_change_info`);
+the `max_commit_ts` `unreachable!()` as a `requires`. Trusted items 154 → 173 (`trusted.txt`). After it:
+`actions/prewrite.rs` 96.5 % verbatim, `check_data_constraint.rs` 96.2 %, `common.rs` 91.2 %; the whole port
+**95.8 %**.
+
 `scripts/port_diff_tikv.sh` after these edits: 32,466 upstream lines, **96.0 % verbatim** (from 96.8 %); the
 decision-core files: `actions/commit.rs` 96.2 %, `commands/commit.rs` 92.2 % (90 lines: the certificate's
 `gate`/`cert` and the loop's invariants), `reader.rs` 97.1 %, `txn.rs` 97.9 %, `lock.rs` 97.8 %, `types.rs` 94.2 %,

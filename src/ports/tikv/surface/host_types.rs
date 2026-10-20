@@ -57,6 +57,25 @@ pub trait ExCommandExt: std::fmt::Display {
 #[verifier::external_body]
 pub struct ExPrewriteRequestForUpdateTsConstraint(crate::ports::tikv::shims::kvproto::kvrpcpb::PrewriteRequestForUpdateTsConstraint);
 
+// ---- std functions vstd does not specify (used on dead paths of the slice; the specs say only what is safe) ----
+
+/// `cmp::max`: one of its arguments (the order is the hand-written `Ord`'s; the slice's uses are on gated-out paths).
+pub assume_specification<T: Ord>[ core::cmp::max ](a: T, b: T) -> (r: T)
+    ensures r == a || r == b;
+
+/// `mem::take`: returns the value; what is left behind is the type's default (unspecified here: the slice never reads it).
+pub assume_specification<T: Default>[ core::mem::take ](x: &mut T) -> (r: T)
+    ensures r == *old(x);
+
+// ---- the host's feature switch (`sched_pool::tls_can_enable`, a host parameter: `gate.md` H1) ----
+
+/// Whether the host's cluster features are enabled (the port's single switch; upstream the feature gate).
+pub uninterp spec fn features_enabled() -> bool;
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExFeature(crate::ports::tikv::shims::pd_client::Feature);
+
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExTxnStatusCache(crate::ports::tikv::storage::txn::txn_status_cache::TxnStatusCache);

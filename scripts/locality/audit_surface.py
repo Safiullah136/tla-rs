@@ -99,23 +99,27 @@ CASES = {
         instance_types=['protocol::Timely::ghost_log::TimelyP'],
     ),
     'tikv': dict(
-        # [T0] the spec side only: the node log instance, the composition (stores + the environment node),
-        # the pure-spec instance. The port (src/ports/tikv) is empty until T1a; its entry points and host traits
-        # (the commands' process_write, PointGetter::get, Latches::acquire/release; Snapshot, Engine) are added then.
+        # [T0] the spec side: the node log instance, the composition (stores + the environment node), the pure-spec
+        # instance. [T-slice] the port's first certificate: the roots are the Couple's lift of the commit action
+        # (`lemma_commit_cert`) and the commands' `process_write` (an entry point through `WriteCommand`, whose
+        # trait-level `gate`/`cert` carry the contract); the host trait is `Snapshot`. Prewrite, the point read and the
+        # latch join as they land.
         title='TiKV (the transaction layer)', port='lib::ports::tikv',
         instance=('lib::protocol::TiKV::ghost_log', 'lib::protocol::TiKV::compose', 'lib::protocol::TiKV::t0_instance'),
         spec=('lib::protocol::TiKV',), spec_generated=r'^$',
-        starts=lambda by: ['lib::protocol::TiKV::compose::theorem_compose_tikv', 'lib::protocol::TiKV::t0_instance::theorem_t0'],
+        starts=lambda by: ['lib::protocol::TiKV::compose::theorem_compose_tikv', 'lib::protocol::TiKV::t0_instance::theorem_t0',
+                           'lib::ports::tikv::surface::couple::lemma_commit_cert', 'lib::ports::tikv::surface::couple::lemma_prewrite_cert'],
         names=[
-            ('scope', r'ev_ok|^supported$|env_action|gate'),
-            ('bindings', r'reply_ok|recorded|certificate'),
-            ('coupling', r'^inv$|couple|partition_ok|store_ok|env_ok|stores_ok|local_cert|local_guard|local_apply|global'),
+            ('scope', r'ev_ok|^supported$|env_action|gate|_fits$|_cost$|features_enabled|^rwf$'),
+            ('bindings', r'reply_ok|recorded|certificate|_outcome$|_batch$|commit_bytes|commit_record|commit_chain|lock_shape|lock_type_of|long_value|_result$|newest|is_newest_data|^is_data'),
+            ('coupling', r'^inv$|couple|partition_ok|store_ok|env_ok|stores_ok|local_cert|local_guard|local_apply|global|installs|rolls_back|store_facts|fresh_at|view_after|apply_modify|concerns|untouched|commit_view|commit_action|commit_label|commit_ev|lock_floor|lock_txn|^mine$|is_data_lock|is_data_write'),
             ('structural', r'^wf$|_wf$|well_formed|hosted|home_of|primary_home|tx_known|is_env|action_home'),
-            ('views', r'view|^spec_|lower_of|gmap|gset|gpushed|^f_'),
+            ('views', r'view|^spec_|lower_of|gmap|gset|gpushed|^f_|lock_at|write_at|has_version|cf_of|opt_bytes_eq|opt_slice_eq|in_range|restrict|least_g|write_matches|pending_lock|appended|buffer_frame|modify_size|cf_size|kid|kof|with_ts|ts_of|user_of|is_encoded|enc_key|dec_key|lex_lt|lock_of|write_of|bytes_len|short_len|key_hash|cur_|cb_|seek_result|next_result|write_ref_is|lock_lets_through|ts_set_has|cow_lock|write_type_of_lock|lock_type_of'),
         ],
-        modules={'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings'},
-        entries=[],
-        host_traits=[],
+        modules={'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'codec': 'views'},
+        entries=[('lib::ports::tikv::storage::txn::commands::commit', 'src/ports/tikv/storage/txn/commands/commit.rs', [])],
+        entry_trait_impls=['lib::ports::tikv::storage::txn::commands::WriteCommand'],
+        host_traits=['lib::ports::tikv::storage::kv::Snapshot'],
         instance_types=['protocol::TiKV::ghost_log::TikvP'],
     ),
 }
