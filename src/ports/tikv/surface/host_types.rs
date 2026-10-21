@@ -152,3 +152,113 @@ pub struct ExIterOptions(crate::ports::tikv::shims::engine_traits::IterOptions);
 pub struct ExReadOptions(crate::ports::tikv::shims::engine_traits::ReadOptions);
 
 } // verus!
+
+verus! {
+
+// ---- [T2-3b] the scheduler's synchronous parts (`txn/scheduler.rs`, `txn/task.rs`, `txn/sched_pool.rs`): the host and
+// shim types their signatures and fields name, opaque; the command accessors they call, specified ----
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExStorageCallback(crate::ports::tikv::storage::types::StorageCallback);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPessimisticLockKeyCallback(crate::ports::tikv::storage::lock_manager::lock_wait_context::PessimisticLockKeyCallback);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExTaskMetadata<'a>(crate::ports::tikv::shims::resource_control::TaskMetadata<'a>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExLockWaitEntry(crate::ports::tikv::storage::lock_manager::lock_waiting_queue::LockWaitEntry);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(L)]
+pub struct ExLockWaitQueues<L>(crate::ports::tikv::storage::lock_manager::lock_waiting_queue::LockWaitQueues<L>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSpawnedFutures(crate::ports::tikv::storage::txn::sched_pool::SpawnedFutures);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExOwnedAllocated(crate::ports::tikv::shims::tikv_util::memory::OwnedAllocated);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExMemoryQuota(crate::ports::tikv::shims::tikv_util::memory::MemoryQuota);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExQuotaLimiter(crate::ports::tikv::shims::tikv_util::quota_limiter::QuotaLimiter);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExInstant(crate::ports::tikv::shims::tikv_util::time::Instant);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExTrackerToken(crate::ports::tikv::shims::tracker::TrackerToken);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExRequestType(crate::ports::tikv::shims::tracker::RequestType);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExResourceGroupManager(crate::ports::tikv::shims::resource_control::ResourceGroupManager);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExFlowController(crate::ports::tikv::storage::txn::flow_controller::FlowController);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCausalTsProviderImpl(crate::ports::tikv::shims::causal_ts::CausalTsProviderImpl);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(T)]
+pub struct ExTokioMutex<T>(crate::ports::tikv::shims::tokio::sync::Mutex<T>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExResourceTagFactory(crate::ports::tikv::shims::resource_metering::ResourceTagFactory);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExFeatureGate(crate::ports::tikv::shims::pd_client::FeatureGate);
+
+/// The command's latch lock (`gen_lock!`: `Lock::new` over the command's keys): well formed, nothing acquired yet. [T2-3b]
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::gen_lock ](c: &crate::ports::tikv::storage::txn::commands::Command)
+    -> (r: crate::ports::tikv::storage::txn::Lock)
+    ensures r.wf(), r.owned_count == 0;
+
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::tag ](c: &crate::ports::tikv::storage::txn::commands::Command)
+    -> crate::ports::tikv::storage::metrics::CommandKind;
+
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::readonly ](c: &crate::ports::tikv::storage::txn::commands::Command) -> bool;
+
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::write_bytes ](c: &crate::ports::tikv::storage::txn::commands::Command) -> usize;
+
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::priority ](c: &crate::ports::tikv::storage::txn::commands::Command)
+    -> crate::ports::tikv::shims::kvproto::kvrpcpb::CommandPri;
+
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::deadline ](c: &crate::ports::tikv::storage::txn::commands::Command)
+    -> crate::ports::tikv::shims::tikv_util::deadline::Deadline;
+
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::request_type ](c: &crate::ports::tikv::storage::txn::commands::Command)
+    -> crate::ports::tikv::shims::tracker::RequestType;
+
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::incr_cmd_metric ](c: &crate::ports::tikv::storage::txn::commands::Command);
+
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::ctx ](c: &crate::ports::tikv::storage::txn::commands::Command)
+    -> &crate::ports::tikv::shims::kvproto::kvrpcpb::Context;
+
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::resource_control_ctx ](c: &crate::ports::tikv::storage::txn::commands::Command)
+    -> &crate::ports::tikv::shims::kvproto::kvrpcpb::ResourceControlContext;
+
+} // verus!

@@ -44,32 +44,14 @@ use crate::ports::tikv::shims::resource_control::TaskMetadata;
 use crate::ports::tikv::storage::kv::Statistics;
 use super::task::Task;
 
-#[derive(Debug)]
-pub struct Full;
-pub struct SchedPool {
-    ready: VecDeque<Task>,
-    spawned: VecDeque<Pin<Box<dyn Future<Output = ()> + Send>>>,
-    /// [T2-3b] the parked commands the host may time out (`fail_fast_or_check_deadline`'s hook): cid and deadline
-    parked: Vec<(u64, Deadline)>,
-}
-impl SchedPool {
-    pub fn new_for_port() -> Self { SchedPool { ready: VecDeque::new(), spawned: VecDeque::new(), parked: Vec::new() } }
-    /// Upstream's signature: the future is queued (not run).
-    pub fn spawn(&mut self, _request_source: &str, _metadata: TaskMetadata<'_>, _priority_level: CommandPri,
-        f: impl Future<Output = ()> + Send + 'static, _write_bytes: u64) -> Result<(), Full> {
-        self.spawned.push_back(Box::pin(f));
-        Ok(())
-    }
-    /// The task `execute` hands to the pool (the port's hook): queued for the host's step.
-    pub fn enqueue(&mut self, task: Task) { self.ready.push_back(task); }
-    /// The next task the host runs.
-    pub fn next_ready(&mut self) -> Option<Task> { self.ready.pop_front() }
-    pub fn ready_len(&self) -> usize { self.ready.len() }
-    /// A parked command, noted for the host's deadline event.
-    pub fn note_parked(&mut self, cid: u64, deadline: Deadline) { self.parked.push((cid, deadline)); }
-    pub fn parked(&self) -> &[(u64, Deadline)] { &self.parked }
+/// The futures the sync parts spawn (`fail_fast_or_check_deadline`'s hook does not; `on_acquired_locks_finished`
+/// may, on a path the gate excludes): opaque to the verifier, polled when the host says so.
+pub struct SpawnedFutures(VecDeque<Pin<Box<dyn Future<Output = ()> + Send>>>);
+impl SpawnedFutures {
+    pub fn new() -> Self { SpawnedFutures(VecDeque::new()) }
+    pub fn push(&mut self, f: Pin<Box<dyn Future<Output = ()> + Send>>) { self.0.push_back(f); }
     /// Polls every queued future once (no wake-ups: a pending future is re-queued).
-    pub fn poll_spawned(&mut self) {
+    pub fn poll_once(&mut self) {
         fn noop_raw() -> RawWaker {
             fn clone(_: *const ()) -> RawWaker { noop_raw() }
             fn noop(_: *const ()) {}
@@ -78,12 +60,75 @@ impl SchedPool {
         }
         let waker = unsafe { Waker::from_raw(noop_raw()) };
         let mut cx = Context::from_waker(&waker);
-        let mut q = std::mem::take(&mut self.spawned);
+        let mut q = std::mem::take(&mut self.0);
         let mut keep = VecDeque::new();
         while let Some(mut f) = q.pop_front() {
             if let Poll::Pending = f.as_mut().poll(&mut cx) { keep.push_back(f); }
         }
-        self.spawned.append(&mut keep);
+        self.0.append(&mut keep);
+    }
+}
+#[derive(Debug)]
+pub struct Full;
+
+verus! { // [T2-3b] the pool as the scheduler's sync parts see it: the ready tasks and the parked commands are plain
+         // queues (the futures are opaque)
+pub assume_specification[ SpawnedFutures::new ]() -> SpawnedFutures;
+
+pub struct SchedPool {
+    pub ready: VecDeque<Task>,
+    pub spawned: SpawnedFutures,
+    /// [T2-3b] the parked commands the host may time out (`fail_fast_or_check_deadline`'s hook): cid and deadline
+    pub parked: Vec<(u64, Deadline)>,
+}
+impl SchedPool {
+    pub fn new_for_port() -> (r: SchedPool)
+        ensures r.ready@.len() == 0, r.parked@.len() == 0,
+    {
+        SchedPool { ready: VecDeque::new(), spawned: SpawnedFutures::new(), parked: Vec::new() }
+    }
+    /// The task `execute` hands to the pool (the port's hook): queued for the host's step.
+    pub fn enqueue(&mut self, task: Task)
+        ensures self.ready@ == old(self).ready@.push(task), self.parked == old(self).parked,
+    {
+        self.ready.push_back(task);
+    }
+    /// The next task the host runs.
+    pub fn next_ready(&mut self) -> (r: Option<Task>)
+        ensures
+            self.parked == old(self).parked,
+            old(self).ready@.len() == 0 ==> r is None && self.ready@ == old(self).ready@,
+            old(self).ready@.len() > 0 ==> r == Some(old(self).ready@[0]) && self.ready@ == old(self).ready@.drop_first(),
+    {
+        self.ready.pop_front()
+    }
+    pub fn ready_len(&self) -> (r: usize)
+        ensures r == self.ready@.len(),
+    {
+        self.ready.len()
+    }
+    /// A parked command, noted for the host's deadline event.
+    pub fn note_parked(&mut self, cid: u64, deadline: Deadline)
+        ensures self.ready == old(self).ready, self.parked@ == old(self).parked@.push((cid, deadline)),
+    {
+        self.parked.push((cid, deadline));
+    }
+    /// Polls every queued future once.
+    #[verifier::external_body]
+    pub fn poll_spawned(&mut self)
+        ensures self.ready == old(self).ready, self.parked == old(self).parked,
+    {
+        self.spawned.poll_once();
+    }
+}
+} // verus!
+
+impl SchedPool {
+    /// Upstream's signature: the future is queued (not run). (Outside `verus!`: the `Future` bound.)
+    pub fn spawn(&mut self, _request_source: &str, _metadata: TaskMetadata<'_>, _priority_level: CommandPri,
+        f: impl Future<Output = ()> + Send + 'static, _write_bytes: u64) -> Result<(), Full> {
+        self.spawned.push(Box::pin(f));
+        Ok(())
     }
 }
 /// The per-thread query and scan statistics: no-ops (metrics are not part of the port).

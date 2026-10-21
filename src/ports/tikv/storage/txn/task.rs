@@ -14,6 +14,7 @@ use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp;
 use crate::ports::tikv::storage::kv::Snapshot;
 use crate::ports::tikv::shims::tikv_util::memory::{HeapSize, MemoryQuota, OwnedAllocated};
 use crate::ports::tikv::shims::tracker::{TrackerToken, get_tls_tracker_token};
+use vstd::prelude::*;
 
 use crate::ports::tikv::storage::{
     kv::Statistics,
@@ -25,7 +26,8 @@ use crate::ports::tikv::storage::{
     },
 };
 
-#[derive(Debug)]
+verus! { // [port, T2-3b] the task as the scheduler's sync parts see it
+
 // [port, T2-3, T9-vis] `pub(super)` → `pub` on the task and its accessors: the driver (`surface/drivers.rs`, the host's
 // steps) runs the tasks the pool holds
 pub struct Task {
@@ -43,6 +45,7 @@ impl Task {
     /// temporary solution for the re-schedule command task generations, it
     /// would be deprecated after the re-schedule command and callback
     /// processing are refactored. Do NOT use this function in other places.
+    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub fn force_create(cid: u64, cmd: Command) -> Self {
         let tracker_token = get_tls_tracker_token();
         Task {
@@ -54,32 +57,39 @@ impl Task {
         }
     }
 
+    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub fn cid(&self) -> u64 {
         self.cid
     }
 
+    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub fn tracker_token(&self) -> TrackerToken {
         self.tracker_token
     }
 
+    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub fn cmd(&self) -> &Command {
         self.cmd.as_ref().unwrap()
     }
 
+    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub fn cmd_mut(&mut self) -> &mut Command {
         self.cmd.as_mut().unwrap()
     }
 
+    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub fn extra_op(&self) -> ExtraOp {
         self.extra_op
     }
 
     /// extra_op is set after getting snapshot and before the command is
     /// processed.
+    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub fn set_extra_op(&mut self, extra_op: ExtraOp) {
         self.extra_op = extra_op
     }
 
+    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub fn process_write<S: Snapshot, L: LockManager>(
         mut self,
         snapshot: S,
@@ -89,6 +99,7 @@ impl Task {
         cmd.process_write(snapshot, context)
     }
 
+    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub fn process_read<S: Snapshot>(
         mut self,
         snapshot: S,
@@ -96,5 +107,14 @@ impl Task {
     ) -> super::Result<ProcessResult> {
         let cmd = self.cmd.take().unwrap();
         cmd.process_read(snapshot, statistics)
+    }
+}
+
+} // verus!
+
+// [port, T2-3b, T9-syntax] `#[derive(Debug)]` outside `verus!`
+impl std::fmt::Debug for Task {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Task").field("cid", &self.cid).field("cmd", &self.cmd).finish()
     }
 }

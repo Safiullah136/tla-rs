@@ -16,8 +16,9 @@ use crate::ports::tikv::storage::{
     types::PessimisticLockKeyResult,
 };
 
-pub type PessimisticLockKeyCallback =
-    Box<dyn FnOnce(Result<PessimisticLockKeyResult, SharedError>, bool) + Send + 'static>;
+// [port, T2-3b, T9-syntax] the callback alias as a newtype (the verifier does not model trait objects with several
+// bounds; `DynError` is the precedent): called as `(cb.0)(..)`
+pub struct PessimisticLockKeyCallback(pub Box<dyn FnOnce(Result<PessimisticLockKeyResult, SharedError>, bool) + Send + 'static>);
 pub type CancellationCallback = Box<dyn FnOnce(StorageError) + Send + 'static>;
 
 pub struct LockWaitContextInner {

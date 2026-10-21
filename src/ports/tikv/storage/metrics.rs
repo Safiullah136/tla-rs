@@ -64,9 +64,11 @@ pub static KV_COMMAND_COUNTER_VEC: CounterVec = CounterVec;
 pub static SCHED_STAGE_COUNTER_VEC: CounterVec = CounterVec;
 
 // [T2-3] the scheduler's counters and histograms: no-ops with the shapes the scheduler reads them by
+verus! { // [T2-3b] the stage label the scheduler's `early_response` takes
 #[allow(non_camel_case_types)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Structural)]
 pub enum CommandStageKind { new, snapshot, async_snapshot_err, snapshot_ok, snapshot_err, read_finish, next_cmd, lock_wait, process, prepare_write_err, write, write_finish, async_write_err, error, pipelined_write, pipelined_write_finish, async_apply_prewrite, async_apply_prewrite_finish, precheck_write_ok, precheck_write_err }
+} // verus!
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandPriority { low, normal, high }

@@ -32,7 +32,7 @@
 //! semantics is ensured by the transaction protocol implemented in the client
 //! library, which is transparent to the scheduler.
 
-use vstd::prelude::Tracked; // [port, T2-3, T9-ghost] the tokens' arguments of the latch calls
+use vstd::prelude::*; // [port, T2-3b] the sync parts are in `verus!`
 use super::latch::Toks; // [port, T2-3b, T9-ghost] the task context's tokens
 use crate::ports::tikv::shims::tikv_util::deadline::Deadline; // [port, T2-3b] the pre-check hook's argument
 use std::{
@@ -105,20 +105,33 @@ use crate::ports::tikv::{
         types::StorageCallback,
     },
 };
+verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
 
-const TASKS_SLOTS_NUM: usize = 1 << 12; // 4096 slots.
+
+const TASKS_SLOTS_NUM: usize = 1 << 12;
+
+} // verus!
+
+ // 4096 slots.
 
 // The default limit is set to be very large. Then, requests without
 // `max_exectuion_duration` will not be aborted unexpectedly.
 pub const DEFAULT_EXECUTION_DURATION_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 pub const LAST_CHANGE_TS: Feature = Feature::require(6, 5, 0);
 
-type SVec<T> = SmallVec<[T; 4]>;
+type SVec<T> = SmallVec<T>;
+
+verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
+
+ // [port, T2-3b, T9-syntax] the shim's `SmallVec` is generic over the element (the inline array is a layout matter)
 
 struct CmdTimer {
     tag: CommandKind,
     begin: Instant,
 }
+} // verus!
+
+#[verifier::external] // [port, T2-3b] a std trait's impl, outside the verifier's view
 
 impl Drop for CmdTimer {
     fn drop(&mut self) {
@@ -127,6 +140,8 @@ impl Drop for CmdTimer {
             .observe(self.begin.saturating_elapsed_secs());
     }
 }
+verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
+
 
 // It stores context of a task.
 struct TaskContext {
@@ -153,6 +168,7 @@ struct TaskContext {
 
 impl TaskContext {
     /// [port, T2-3b, T9-ghost] `toks`: the tokens the context starts with (none: the lock is fresh)
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn new(task: Task, cb: SchedulerTaskCallback, prepared_latches: Option<Lock>, toks: Tracked<Toks>) -> TaskContext {
         let tag = task.cmd().tag();
         let lock = prepared_latches.unwrap_or_else(|| task.cmd().gen_lock());
@@ -186,6 +202,7 @@ impl TaskContext {
         }
     }
 
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn on_schedule(&mut self) {
         let elapsed = self.latch_timer.saturating_elapsed();
         if let Some(task) = &self.task.as_ref() {
@@ -217,6 +234,7 @@ pub enum SchedulerTaskCallback {
 }
 
 impl SchedulerTaskCallback {
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn execute(self, pr: ProcessResult) {
         match self {
             Self::NormalRequestCallback(cb) => cb.execute(pr),
@@ -225,13 +243,13 @@ impl SchedulerTaskCallback {
                 | ProcessResult::PessimisticLockRes { res: Err(err) } => {
                     let err = SharedError::from(err);
                     for cb in cbs {
-                        cb(Err(err.clone()), false);
+                        (cb.0)(Err(err.clone()), false); // [port, T2-3b, T9-syntax] the newtype's field
                     }
                 }
                 ProcessResult::PessimisticLockRes { res: Ok(v) } => {
                     assert_eq!(v.0.len(), cbs.len());
                     for (res, cb) in v.0.into_iter().zip(cbs) {
-                        cb(Ok(res), false)
+                        (cb.0)(Ok(res), false) // [port, T2-3b, T9-syntax] the newtype's field
                     }
                 }
                 _ => unreachable!(),
@@ -239,6 +257,7 @@ impl SchedulerTaskCallback {
         }
     }
 
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn unwrap_normal_request_callback(self) -> StorageCallback {
         match self {
             Self::NormalRequestCallback(cb) => cb,
@@ -246,13 +265,19 @@ impl SchedulerTaskCallback {
         }
     }
 }
+} // verus!
+
+#[verifier::external] // [port, T2-3b] a std trait's impl, outside the verifier's view
 
 impl From<StorageCallback> for SchedulerTaskCallback {
     fn from(cb: StorageCallback) -> Self {
         Self::NormalRequestCallback(cb)
     }
 }
+verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
 
+
+#[verifier::reject_recursive_types(L)] // [port, T2-3b] the verifier's positivity check on the lock manager's type
 struct TxnSchedulerInner<L: LockManager> {
     // slot_id -> { cid -> `TaskContext` } in the slot.
     // [port, T2-3b, T9-syntax] the slot mutexes made explicit as `&mut self` (as the latches' were in T-slice): the
@@ -315,7 +340,10 @@ struct TxnSchedulerInner<L: LockManager> {
 }
 
 #[inline]
-fn id_index(cid: u64) -> usize {
+fn id_index(cid: u64) -> (r: usize)
+    ensures r == (cid as int) % (TASKS_SLOTS_NUM as int), r < TASKS_SLOTS_NUM,
+{
+    proof { assert(TASKS_SLOTS_NUM == 4096) by (compute); }
     cid as usize % TASKS_SLOTS_NUM
 }
 
@@ -323,18 +351,14 @@ impl<L: LockManager> TxnSchedulerInner<L> {
     /// Generates the next command ID.
     #[inline]
     // [port, T2-3b, T3] `fetch_add(1)` as read-then-increment behind `&mut self`
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn gen_id(&mut self) -> u64 {
         let id = self.id_alloc;
         self.id_alloc += 1;
         id + 1
     }
 
-    #[inline]
-    // [port, T2-3b, T9-syntax] the slot's `lock()` as the slot itself (`&mut`)
-    fn get_task_slot(&mut self, cid: u64) -> &mut HashMap<u64, TaskContext> {
-        &mut self.task_slots[id_index(cid)]
-    }
-
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn new_task_context(
         &mut self,
         task: Task,
@@ -352,6 +376,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
         tctx
     }
 
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn dequeue_task_context(&mut self, cid: u64) -> TaskContext {
         let tctx = self.get_task_slot(cid).remove(&cid).unwrap();
         // [port, T2-3b, T3] `fetch_sub` as read-then-subtract behind `&mut self`
@@ -368,12 +393,14 @@ impl<L: LockManager> TxnSchedulerInner<L> {
     /// If the task is been processing, it should be owned.
     /// If it has been finished, then it is not in the slot.
     /// In both cases, cb should be None. Otherwise, cb should be some.
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn try_own_and_take_cb(&mut self, cid: u64) -> Option<SchedulerTaskCallback> {
         self.get_task_slot(cid)
             .get_mut(&cid)
             .and_then(|tctx| if tctx.try_own() { tctx.cb.take() } else { None })
     }
 
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn take_task_cb(&mut self, cid: u64) -> Option<SchedulerTaskCallback> {
         self.get_task_slot(cid)
             .get_mut(&cid)
@@ -381,6 +408,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             .unwrap_or(None)
     }
 
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn store_lock_changes(
         &mut self,
         cid: u64,
@@ -400,6 +428,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
     ///
     /// Returns a deadline error if the deadline is exceeded. Returns the `Task`
     /// if all latches are acquired, returns `None` otherwise.
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn acquire_lock_on_wakeup(
         &mut self,
         cid: u64,
@@ -432,10 +461,28 @@ impl<L: LockManager> TxnSchedulerInner<L> {
         Ok(None)
     }
 }
+} // verus!
+
+// [port, T2-3b] members outside `verus!` (an `async` block, iterator-generic parameters, a `&mut` return): the
+// pessimistic-lock paths and the slot accessor; reached from `external_body` bodies only
+#[verifier::external]
+
+impl<L: LockManager> TxnSchedulerInner<L> {
+    #[inline]
+    // [port, T2-3b, T9-syntax] the slot's `lock()` as the slot itself (`&mut`)
+    fn get_task_slot(&mut self, cid: u64) -> &mut HashMap<u64, TaskContext> {
+        &mut self.task_slots[id_index(cid)]
+    }
+}
+
+verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
+
 
 /// TxnScheduler which schedules the execution of `storage::Command`s.
 // [port, T2-3, T9-syntax] `#[derive(Clone)]` written out below without the derive's `E: Clone` bound (upstream's
 // `kv::Engine: Clone` supplied it; the store contract here is not `Clone`)
+#[verifier::reject_recursive_types(E)]
+#[verifier::reject_recursive_types(L)]
 pub struct TxnScheduler<E: Engine, L: LockManager> {
     // [port, T2-3b, T9-syntax] the shared handle (`Arc`) as the owner: the sync parts run through `&mut self`
     inner: TxnSchedulerInner<L>,
@@ -443,12 +490,18 @@ pub struct TxnScheduler<E: Engine, L: LockManager> {
     // So, we don't store the engine here.
     _engine: PhantomData<E>,
 }
+} // verus!
+
+#[verifier::external] // [port, T2-3b] a std trait's impl, outside the verifier's view
 
 unsafe impl<E: Engine, L: LockManager> Send for TxnScheduler<E, L> {}
+verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
+
 
 impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// Releases all the latches held by a command.
     /// [port, T2-3b, T9-ghost] `toks`: the released command's tokens, back to the slots
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn release_latches(
         &mut self,
         lock: Lock,
@@ -465,6 +518,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
     }
 
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn schedule_command(
         &mut self,
         task: Task,
@@ -521,10 +575,12 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// the command is still parked then). Both are the host's asynchronous events: the hook records the parked
     /// command for the host, which may deliver either event through `host_deadline_exceeded` (roadmap §3.6 (a); the
     /// original body is in the pinned source, `scheduler.rs:682-737`).
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn fail_fast_or_check_deadline(&mut self, cid: u64, deadline: Deadline) {
         self.get_sched_pool().note_parked(cid, deadline);
     }
 
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn try_to_wake_up(&mut self, cid: u64) {
         match self.inner.acquire_lock_on_wakeup(cid) {
             Ok(Some(task)) => {
@@ -542,6 +598,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
     }
 
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn schedule_awakened_pessimistic_locks(
         &mut self,
         specified_cid: Option<u64>,
@@ -554,15 +611,15 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
 
     // pub for test
     // [port, T2-3b, T9-syntax] `&mut`: the pool's queues are plain here (the mutexes made explicit)
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     pub fn get_sched_pool(&mut self) -> &mut SchedPool {
         &mut self.inner.sched_worker_pool
     }
 
     /// Calls the callback with an error.
-    fn finish_with_err<ER>(&mut self, cid: u64, err: ER, sched_details: Option<&SchedulerDetails>)
-    where
-        StorageError: From<ER>,
-    {
+    // [port, T2-3b, T3] the generic error (`ER: Into<StorageError>`) as `StorageError`: the callers convert
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
+    fn finish_with_err(&mut self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>) {
         debug!("write command finished with error"; "cid" => cid);
         let tctx = self.inner.dequeue_task_context(cid);
 
@@ -598,6 +655,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     ///
     /// If a next command is present, continues to execute; otherwise, delivers
     /// the result to the callback.
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind) {
         SCHED_STAGE_COUNTER_VEC.get(tag).read_finish.inc();
 
@@ -615,6 +673,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     }
 
     /// Event handler for the success of write.
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn on_write_finished(
         &mut self,
         cid: u64,
@@ -732,6 +791,64 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
     }
 
+    // Return true if raftstore returns error and the underlying write status could
+    // not be decided.
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
+    fn is_undetermined_error(e: &crate::ports::tikv::storage::kv::Error) -> bool {
+        if let crate::ports::tikv::storage::kv::ErrorInner::Undetermined(err_msg) = &*(e.0) {
+            error!(
+                "undetermined error is encountered, exit the tikv-server msg={:?}",
+                err_msg
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
+    fn early_response(
+        cid: u64,
+        cb: SchedulerTaskCallback,
+        pr: ProcessResult,
+        tag: CommandKind,
+        stage: CommandStageKind,
+    ) {
+        debug!("early return response"; "cid" => cid);
+        SCHED_STAGE_COUNTER_VEC.get(tag).get(stage).inc();
+        cb.execute(pr);
+        // It won't release locks here until write finished.
+    }
+
+    /// If the task has expired, return `true` and call the callback of
+    /// the task with a `DeadlineExceeded` error.
+    #[inline]
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
+    fn check_task_deadline_exceeded(
+        &mut self,
+        task: &Task,
+        sched_details: Option<&SchedulerDetails>,
+    ) -> bool {
+        if let Err(e) = task.cmd().deadline().check() {
+            self.finish_with_err(task.cid(), StorageError::from(e), sched_details); // [port, T2-3b, T3] the conversion at the caller
+            true
+        } else {
+            false
+        }
+    }
+
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
+    pub fn get_txn_status_cache(&self) -> Arc<TxnStatusCache> {
+        self.inner.txn_status_cache.clone()
+    }
+}
+} // verus!
+
+// [port, T2-3b] members outside `verus!` (an `async` block, iterator-generic parameters, a `&mut` return): the
+// pessimistic-lock paths and the slot accessor; reached from `external_body` bodies only
+#[verifier::external]
+
+impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     fn gen_latches_for_lock_wait_entries<'a>(
         entries: impl IntoIterator<Item = &'a Box<LockWaitEntry>>,
     ) -> Lock {
@@ -770,49 +887,6 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
     }
 
-    // Return true if raftstore returns error and the underlying write status could
-    // not be decided.
-    fn is_undetermined_error(e: &crate::ports::tikv::storage::kv::Error) -> bool {
-        if let crate::ports::tikv::storage::kv::ErrorInner::Undetermined(err_msg) = &*(e.0) {
-            error!(
-                "undetermined error is encountered, exit the tikv-server msg={:?}",
-                err_msg
-            );
-            true
-        } else {
-            false
-        }
-    }
-
-    fn early_response(
-        cid: u64,
-        cb: SchedulerTaskCallback,
-        pr: ProcessResult,
-        tag: CommandKind,
-        stage: CommandStageKind,
-    ) {
-        debug!("early return response"; "cid" => cid);
-        SCHED_STAGE_COUNTER_VEC.get(tag).get(stage).inc();
-        cb.execute(pr);
-        // It won't release locks here until write finished.
-    }
-
-    /// If the task has expired, return `true` and call the callback of
-    /// the task with a `DeadlineExceeded` error.
-    #[inline]
-    fn check_task_deadline_exceeded(
-        &mut self,
-        task: &Task,
-        sched_details: Option<&SchedulerDetails>,
-    ) -> bool {
-        if let Err(e) = task.cmd().deadline().check() {
-            self.finish_with_err(task.cid(), e, sched_details);
-            true
-        } else {
-            false
-        }
-    }
-
     fn put_back_lock_wait_entries(&mut self, entries: impl IntoIterator<Item = Box<LockWaitEntry>>) {
         for entry in entries.into_iter() {
             // TODO: Do not pass `default` as the lock info. Here we need another method
@@ -823,11 +897,10 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                 .push_lock_wait(entry, Default::default());
         }
     }
-
-    pub fn get_txn_status_cache(&self) -> Arc<TxnStatusCache> {
-        self.inner.txn_status_cache.clone()
-    }
 }
+
+verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
+
 
 #[derive(Debug)]
 struct SchedulerDetails {
@@ -850,6 +923,7 @@ struct SchedulerDetails {
 }
 
 impl SchedulerDetails {
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn new(tracker: TrackerToken) -> Self {
         SchedulerDetails {
             tracker,
@@ -872,12 +946,14 @@ impl SchedulerDetails {
 // configuration and the engine; it is not carried).
 impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [port, T2-3, T9-hook] the task to the pool's ready queue (upstream: spawned on the pool)
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn execute(&mut self, task: Task) {
         self.get_sched_pool().enqueue(task);
     }
 
     /// [port, T2-3, T9-ctor] the scheduler over given latches, lock manager, concurrency manager and status cache;
     /// the other fields hold the shims' values (the paths that read them are the host's)
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     pub fn new_for_port(latches: Latches, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> Self {
         let mut task_slots = Vec::with_capacity(TASKS_SLOTS_NUM);
         for _ in 0..TASKS_SLOTS_NUM {
@@ -913,6 +989,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     }
 
     /// [port, T2-3, T9-hook] the next task the pool holds for the host's steps
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     pub fn next_ready(&mut self) -> Option<Task> {
         self.get_sched_pool().next_ready()
     }
@@ -920,6 +997,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [port, T2-3b, T9-hook] the host's deadline event for a parked command (upstream: the spawned wait of
     /// `fail_fast_or_check_deadline` firing): the command's callback is taken and answered `DeadlineExceeded`; the
     /// command stays queued and finishes with the same error when woken (`acquire_lock_on_wakeup`)
+    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     pub fn host_deadline_exceeded(&mut self, cid: u64) {
         let cb = self.inner.try_own_and_take_cb(cid);
         if let Some(cb) = cb {
@@ -929,6 +1007,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
     }
 }
+} // verus!
+
 
 // [port, T2-3b, T9-syntax] the derived `Clone` of `TxnScheduler` (the shared handle's) is not carried: the sync parts run
 // through `&mut self`, and the two `self.clone()` sites (the spawned replies) are the host's hooks / run inline

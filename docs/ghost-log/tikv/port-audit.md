@@ -586,3 +586,30 @@ gate; what would enter them is `unreachable!`), `storage::get_priority_tag` (ver
 `kv::{Engine (= the store contract of `surface/store.rs`, which gains `Send + 'static` as upstream's and
 `precheck_write_with_ctx` as a host method), with_tls_engine, set_tls_engine}`. The kept code compiles; it is not yet
 in `verus!` (T2-3b). Trusted base unchanged (201 items).
+
+### 4.20 T2-3b (i)–(ii): the scheduler's sync parts under the verifier's view (2026-10-21)
+
+Two steps on the frozen subset of §4.19, both `[port, T2-3b, …]`. **(i) Interior mutability made explicit** — the
+T-slice transformation of `latch.rs` applied to the scheduler: the sync parts run as one atomic step each in the
+model (roadmap §5 T2-3), so what the original shares behind mutexes and atomics is reached through `&mut self`:
+
+| tag | edit | why |
+|---|---|---|
+| T9-syntax | `TxnScheduler { inner: TxnSchedulerInner }` (no `Arc`); every method `&self` → `&mut self`; `task_slots: Vec<HashMap<u64, TaskContext>>` (no per-slot `Mutex`), `id_alloc: u64`, `running_write_bytes: usize`, `owned: bool` (no atomics), `latches: Latches` (no mutex), `get_sched_pool(&mut self) -> &mut SchedPool`; the derived `Clone` of the shared handle not carried | the slot mutexes, the atomics and the shared handle are the host's concurrency; T2-4 puts the locks back inside |
+| T3 | `fetch_add` / `fetch_sub` as read-then-add (`gen_id`, `new_task_context`, `dequeue_task_context`); the `compare_exchange(false, true)` of `try_own` as test-and-set; `task_slot.entry(cid).or_insert_with(..)` as "the context built first, inserted if the slot has none for the cid" (the cids are fresh); the slot as a field borrow where the latches are borrowed beside it; `task.cmd().deadline()` copied out before the pre-check hook; the spawned error reply of `try_to_wake_up` run inline (a stack-depth matter); `finish_with_err`'s generic error as `StorageError` (callers convert) | equivalent forms the borrow checker and the verifier accept |
+| T9-hook | `fail_fast_or_check_deadline(cid, deadline)`: the parked command noted for the host (`SchedPool::note_parked`); `host_deadline_exceeded(cid)`: the host's deadline event (the callback taken and answered `DeadlineExceeded`) | upstream spawns the pre-check and the deadline wait on the pool: the host's asynchronous events (the original body: the pinned `scheduler.rs:682-737`) |
+| T9-ghost | `TaskContext.toks: Tracked<Toks>`; `TaskContext::new(.., toks)`; `release_latches(.., toks)`; the latch calls take the context's tokens (`Tracked::assume_new()` until (iii) wires `Tracked(&mut tctx.toks)`) | the tokens of T2-1 travel with the lock |
+
+**(ii) Into `verus!`** with every body `external_body` (the bodies are verified one by one in (iii)): the items of
+`scheduler.rs`, `task.rs` (`Task`), `sched_pool.rs` (`SchedPool`: the ready tasks and the parked commands as plain
+queues, verified; the spawned futures opaque, `SpawnedFutures`), the shim `SmallVec<T>` (generic over the element,
+in `verus!`); the std-trait impls (`Drop for CmdTimer`, `From for SchedulerTaskCallback`, `Send`) and the members
+with an `async` block, iterator-generic parameters or a `&mut` return (`on_acquired_locks_finished`,
+`gen_latches_for_lock_wait_entries`, `put_back_lock_wait_entries`, `get_task_slot`) outside, `#[verifier::external]`
+(reached from `external_body` bodies only); `CommandStageKind` in `verus!`; the callback alias
+`PessimisticLockKeyCallback` as a newtype (the verifier models no trait object with several bounds; `DynError` is the
+precedent); `id_index` verified (`r < TASKS_SLOTS_NUM`). `surface/host_types.rs`: 18 external types the signatures name
+and `assume_specification`s for the command accessors (`gen_lock`: well formed, nothing acquired; `tag`, `readonly`,
+`write_bytes`, `priority`, `deadline`, `request_type`, `incr_cmd_metric`, `ctx`, `resource_control_ctx`). Trusted base
+201 → 269 (the 66 new items are the (ii) bodies and these declarations; (iii) removes the bodies' lines as they are
+verified). Compiles; the scheduler, task, pool, smallvec, host_types and metrics modules verify.
