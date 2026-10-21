@@ -479,3 +479,17 @@ composition reads it for a secondary's evidence). The edits:
 
 Verified (default rlimit, module mode): `surface/abort.rs`, `compose_bridge.rs`, `drivers.rs`, the `Rollback` command (82 + 2 items
 over the runs, 0 errors); the manifest 198 items; the audit index 562 items, 18 roots, 38 entry points, 23 host-trait methods.
+
+### 4.14 T1c exec, step 4a: the `ResolveLockLite` command (2026-10-21)
+
+`commands/resolve_lock_lite.rs` in `verus!` (`lite_gate`: the commit's gate with `start_ts < commit_ts`, or the
+rollback's; `cert`: the commit chain or the rollback chain, the status cache's entry `lite_known`); the driver
+`drive_resolve_lite` (`lite_ready`: the commit's premises and evidence, or the rollback's) reuses the two chains'
+bridges. The edits:
+
+| where | edit | why |
+|---|---|---|
+| `ResolveLockLite::process_write` | `for key in self.resolve_keys { released_locks.push(if .. { commit(..)? } else { cleanup(..)? }) }` as an index loop with invariants (the branch's outcome per key; `committing` names `!self.commit_ts.is_zero()` once), the reader reached as `&mut reader.reader`, the result bound to `wr` before `Ok(..)` | T3 / T9-call (as `Commit` and `Rollback`) |
+
+Verified (default rlimit, module mode): the command and `drivers.rs`, 20 items, 0 errors; the manifest 198 items; the audit
+index 571 items (18 roots, 42 entry points, 23 host-trait methods).

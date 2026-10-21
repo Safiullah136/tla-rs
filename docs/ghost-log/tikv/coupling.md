@@ -392,6 +392,15 @@ store's history, or the client's cancellation — the environment's `Cancel` is 
 node log, so a run rolling back secondaries goes through `ObserveStatus` after the primary's abort); `drive_rollback`
 runs it. The reply is `Res`.
 
+**ResolveLockLite** (`ResolveLockLite::process_write` → per key `commit(.., commit_ts)` when the resolver carries a
+commit timestamp, `cleanup(.., 0, protect_rollback = false)` otherwise; landed 2026-10-21, end to end): the command is
+the commit chain of the keys (`commit_chain`, as `Commit`; the status cache learns `(start_ts, commit_ts)`) or their
+rollback chain (`rollback_chain`, as `Rollback`), by the status the resolver carries (`lite_gate`, gate.md G11; the
+`cert` is the one chain or the other). `drive_resolve_lite` runs it with the commit's premises and evidence
+(`begun`, `ticketed`, a secondary's commit `authorized` by the primary's reply) or the rollback's
+(`abort_evidence_keys`): the resolver has read the primary's status (`CheckTxnStatus`) before, and the run's history
+holds it (`ObserveStatus`).
+
 ## 4. The chain as segments; windows, effect and receipt
 
 **4.1 The bridge (landed 2026-10-20, `src/ports/tikv/surface/segments.rs`).** A command's certificate (§3) is a
@@ -477,6 +486,7 @@ of T2 will stand) and `ensures store_inv` and that the history only grew:
 | `drive_cleanup` (T1c) | a cleanup runs on the store (the primary's own abort with `begun`, or a secondary's with the abort observed or the client's cancellation) | the two store facts from the Couple; the outcome's one or two segments (`cleanup_log`) appended at the write |
 | `drive_check` (T1c) | a check of a transaction's status at its primary (`begun`) | the TTL rollback's segment(s), the push's, or none (`ck_log`) appended at the write |
 | `drive_rollback` (T1c) | a rollback of several keys (the chain of unprotected cleanups) | the store's facts per key from the Couple; the chain folded key by key at the running view (`rollback_log`) appended at the write |
+| `drive_resolve_lite` (T1c) | a lite resolve: the keys committed or rolled back by the status the resolver carries | the commit chain (as `drive_commit_commit`) or the rollback chain (as `drive_rollback`) appended at the write |
 | `drive_latch_parked` | (iii) `a` holds its latches and runs; `b` acquires partially (a shared hash), is parked; `a`'s release wakes `b`; `b` re-acquires, runs at the store `a` left, releases | `latch.rs` in `verus!` (§4.5): `a`'s `acquire` succeeds (its hashes free); `b`'s pending hash is one of `a`'s, after `a`'s `release` its owner is `b` (nobody else was queued) and `b` is in the wake-up list; `b`'s second `acquire` succeeds; `b` may commit `a`'s keys (distinct commit timestamps: every key keeps its freshness at another timestamp) |
 
 What the drivers do not yet do: tie

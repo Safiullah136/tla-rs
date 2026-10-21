@@ -131,6 +131,7 @@ CASES = {
                  ('lib::ports::tikv::storage::txn::commands::cleanup', 'src/ports/tikv/storage/txn/commands/cleanup.rs', []),
                  ('lib::ports::tikv::storage::txn::commands::check_txn_status', 'src/ports/tikv/storage/txn/commands/check_txn_status.rs', []),
                  ('lib::ports::tikv::storage::txn::commands::rollback', 'src/ports/tikv/storage/txn/commands/rollback.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::resolve_lock_lite', 'src/ports/tikv/storage/txn/commands/resolve_lock_lite.rs', []),
                  ('lib::ports::tikv::surface::drivers', 'src/ports/tikv/surface/drivers.rs', [])],
         entry_trait_impls=['lib::ports::tikv::storage::txn::commands::WriteCommand'],
         host_traits=['lib::ports::tikv::storage::kv::Snapshot', 'lib::ports::tikv::surface::store::Engine'],

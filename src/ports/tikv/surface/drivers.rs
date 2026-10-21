@@ -35,7 +35,8 @@ use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::reader::{PointGetterBuilder, pg_gate, read_lock_ok, read_value_ok};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
-use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::lite_gate;
 use crate::ports::tikv::storage::txn::commands::rollback::rollback_gate;
 use crate::ports::tikv::storage::txn::commands::check_txn_status::check_gate;
 use crate::ports::tikv::storage::{TxnStatus, ProcessResult};
@@ -121,6 +122,26 @@ pub open spec fn rollback_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Rollback)
     &&& keys_hosted(cfg, i, c.keys@, t) && tx_known(cfg, t) && c.start_ts.0 > 0
     &&& forall|j: int| 0 <= j < c.keys@.len() ==> fresh_start(replay(log), kid(#[trigger] c.keys@[j].0@), t)
     &&& rollback_keys_cost(c.keys@) <= usize::MAX
+}
+
+/// [T1c] The premises of a lite resolve the run must establish: with a commit timestamp, the commit's premises and
+/// evidence over the keys (begun, ticketed; a secondary's commit authorized by the primary's reply); without one,
+/// the rollback's premises and evidence.
+pub open spec fn lite_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, c: ResolveLockLite) -> bool {
+    let t = c.start_ts.0 as int;
+    let cts = c.commit_ts.0 as int;
+    &&& keys_hosted(cfg, i, c.resolve_keys@, t) && tx_known(cfg, t) && c.start_ts.0 > 0
+    &&& if c.commit_ts.0 != 0 {
+        &&& c.start_ts.0 < c.commit_ts.0
+        &&& commit_keys_cost(c.resolve_keys@) <= usize::MAX
+        &&& forall|j: int| 0 <= j < c.resolve_keys@.len() ==> fresh_at(replay(log), kid((#[trigger] c.resolve_keys@[j]).0@), cts)
+        &&& begun(env, t) && ticketed(env, t, cts)
+        &&& forall|j: int| 0 <= j < c.resolve_keys@.len() && kid((#[trigger] c.resolve_keys@[j]).0@) != cfg.c[t].primary ==> authorized(log, t, cts)
+    } else {
+        &&& forall|j: int| 0 <= j < c.resolve_keys@.len() ==> fresh_start(replay(log), kid((#[trigger] c.resolve_keys@[j]).0@), t)
+        &&& rollback_keys_cost(c.resolve_keys@) <= usize::MAX
+        &&& abort_evidence_keys(cfg, log, env, c.resolve_keys@, t)
+    }
 }
 
 /// Two requests on disjoint keys (what the latches of T2 will give).
@@ -1067,6 +1088,72 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
     }
     let WriteResult { to_be_write: batch, .. } = wr;
     let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    Ok(())
+}
+
+
+/// [T1c] A lite resolve runs on the store: the keys committed (the commit chain, as `Commit`) or rolled back (the
+/// rollback chain, as `Rollback`), by the status the resolver carries.
+pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLite, ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        lite_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), c),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost cg = c;
+    let ghost ks = c.resolve_keys@;
+    let ghost ts = c.start_ts;
+    let ghost cts = c.commit_ts;
+    let committing = !c.commit_ts.is_zero();
+    proof {
+        if !committing {
+            assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
+                lemma_lock_consistent_of(cfg, 0, v0, replay(h0), ks[j].0@);
+                lemma_slot_free_of(cfg, 0, v0, replay(h0), ks[j].0@, ts.0 as int);
+            }
+            assert(rollback_gate(ks, ts, v0));
+        }
+        assert(lite_gate(ks, ts, cts, v0));
+    }
+    let snap = e.snapshot();
+    let rc = <ResolveLockLite as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let ghost rcg = rc;
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    if committing {
+        let ghost (sC, oC) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+            #[trigger] commit_chain(v0, ks, ts, cts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
+        let ghost nk = ks.len() as int;
+        let ghost log1 = commit_log(cfg, h0, ks, ts.0 as int, cts.0 as int, oC, nk);
+        let ghost sch1 = commit_sched(sch0, oC, nk);
+        proof {
+            lemma_commit_segments(cfg, 0, h0, v0, ks, ts, cts, sC, oC, nk);
+            lemma_commit_log_extends(cfg, h0, ks, ts.0 as int, cts.0 as int, oC, nk);
+            lemma_commit_log_composed(cfg, h0, env0, sch0, v0, ks, ts, cts, sC, oC, nk);
+            assert(sC.last() == sC[nk]);
+        }
+        let WriteResult { to_be_write: batch, .. } = wr;
+        let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    } else {
+        let ghost (sR, oR) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+            #[trigger] rollback_chain(v0, ks, ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
+        let ghost nk = ks.len() as int;
+        let ghost log1 = rollback_log(cfg, h0, v0, ks, ts, sR, nk);
+        let ghost sch1 = rollback_sched(sch0, v0, ks, ts, sR, nk);
+        proof {
+            lemma_rollback_chain_segments(cfg, 0, h0, v0, ks, ts, sR, oR, nk);
+            lemma_rollback_chain_view(v0, ks, ts, sR, oR);
+            lemma_rollback_chain_composed(cfg, h0, env0, sch0, v0, ks, ts, sR, oR, nk);
+            assert(view_after(v0, wr.to_be_write.modifies@) == rb_run_view(v0, sR, nk));
+        }
+        let WriteResult { to_be_write: batch, .. } = wr;
+        let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    }
     Ok(())
 }
 
