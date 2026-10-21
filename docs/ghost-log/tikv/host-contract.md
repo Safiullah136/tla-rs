@@ -1,0 +1,58 @@
+# The host contract of the TiKV port (T1c)
+
+What the verified region of `src/ports/tikv` takes from its host — TiKV's I/O, codec, scheduler and the client — and
+where each item is stated. The rows of [gate.md](gate.md) are the normative list (G: the requests; RL: the store's
+state; C: the codec and the cursor; H: the host's switches); this page groups them by the host component and names
+the verified interface each one meets. Everything the verifier takes on faith is also one line of
+`src/ports/tikv/surface/trusted.txt` (the manifest, checked by `scripts/trusted_manifest_lint.py`).
+
+## 1. The storage engine (`surface/store.rs`: the `Engine` host trait)
+
+| what the host provides | the verified side reads it as | stated in |
+|---|---|---|
+| a snapshot of the applied MVCC state | `Snapshot::mvcc_view()`: the three column families as maps (`MvccView`); `snapshot()` returns the store's current view | `Engine::snapshot`, `Snapshot` (host trait) |
+| the applied state is well formed and carries none of the excluded features | `view_ok(v)` (`surface/views.rs`): every lock / write record decodes; no shared, pessimistic, async-commit or 1PC locks; no GC fences, last-change hints, overlapped rollbacks or rollback timestamps; TTLs below 2^63; no secondaries | RL2, G7 |
+| the write-effect event applies a batch atomically | `Engine::write(batch, log2, sched2)`: the view becomes `view_after(view, batch)`; the certified history that explains it becomes the store's (its obligation: `store_inv` of the new history and view, `store_composed` with the environment's) | `Engine::write`, roadmap §3.3 |
+| a completion without a write; the primary's reply | `Engine::complete`, `Engine::observe` (`ObserveStatus{t}` appended) | `Engine::complete`, `Engine::observe` |
+| the point reader's cursor | a seek lands on the least key at or above the target of the column family, restricted to the builder's range, or reports none / another user key | C2 (`MvccReader`, `Cursor` contracts) |
+| the in-memory pessimistic-lock table holds nothing for the modeled keyspace | `load_in_memory_pessimistic_lock` returns `Ok(None)` | RL1 |
+| range scans (`scan_locks_from_storage`) | not read by the verified region: the read phase of a resolve (`ResolveLockReadPhase`) is a trusted `ReadCommand`; what the write phase needs of its result is the write phase's gate | G12; roadmap (open items) |
+
+## 2. The codec (`surface/codec.rs`)
+
+| what the host provides | the verified side reads it as | stated in |
+|---|---|---|
+| the key encoding (`Key::from_raw`, `append_ts`, `decode_ts`, `truncate_ts`, `is_encoded_from`) | `enc_key` / `dec_key` / `with_ts` / `ts_of` / `user_of`: injective, order-preserving, inverses (`axiom_*` in `codec.rs`) | C1 |
+| the record encodings (`Lock::to_bytes` / `parse`, `WriteRef::to_bytes` / `parse`) | `lock_of` / `write_of` read the bytes back as the record; the size bounds `lock_bytes_len` / `write_bytes_len` (`LOCK_BYTES_OVERHEAD`, `WRITE_BYTES_OVERHEAD`) | C1; `trusted.txt` (`to_bytes`, `parse`, `is_protected`, `protected_marker_vec`) |
+| the key hash of the latches (`farmhash`) | `key_hash`: an uninterpreted function (the latch proof needs equality of equal keys only) | T2 (`storage/txn/latch.rs`) |
+
+## 3. The scheduler and the concurrency manager
+
+| what the host provides | the verified side reads it as | stated in |
+|---|---|---|
+| each command runs under latches on its keys; the latch queue (`Latches`) | the sequential model of `acquire` / `release` (`storage/txn/latch.rs`); a command's chain certified at its snapshot holds at its effect because the batches in between do not concern its keys (`lemma_*_chain_stable`, `untouched`) | roadmap §3.4, §4.5 |
+| the concurrency manager's `max_ts` | bumped (`update_max_ts_*`), never read for a decision under the gate; its lock table is empty (no async commit) | `trusted.txt` (`update_max_ts_prewrite`, `_cleanup`, `_check`), RL1's twin |
+| the status cache (`TxnStatusCache`) | written with stable facts only (`known_txn_status`: the commits a command performed or found, `theorem_no_reversal`) | `WriteResult.known_txn_status` in the commands' `cert` |
+| the process-wide feature switch (`tls_can_enable`) | off: `!features_enabled()` (no last-change hints) | H1 |
+| the next command of a multi-phase resolve (`ResolveLockReadPhase` ↔ `ResolveLock`) | built by trusted helpers (`next_read_phase`): a host `Command` | `trusted.txt` |
+
+## 4. The client (TiDB) and the TSO
+
+| what the host provides | the verified side reads it as | stated in |
+|---|---|---|
+| timestamps from the TSO | positive, strictly increasing: `Begin{t}`, `Snapshot{ts}`, `IssueCommit{t, ts}` at the environment node (`compose_bridge.rs`: `lemma_env_begin`, `lemma_env_snapshot`, `lemma_env_issue_commit`); a commit timestamp is never a begun transaction's timestamp (`wf`) | roadmap §3.6; `model.rs` |
+| a prewrite names the transaction's primary, its data keys, a floor (`min_commit_ts`) and a TTL | the request-shape premise of `Prewrite` (`muts_hosted`, `floor_of`, G3, G5, G7) | G3, G5, G7 |
+| a commit carries the primary's reply for secondaries | `commit_evidence`: `authorized(log, t, cts)` (the store's `commit_auth` after `ObserveStatus`) | C4 |
+| a cleanup / check names the transaction's primary | the request-shape premise (`check_ready`: `k == c[t].primary`); the lock's own `primary` field is checked by `verify_is_primary`, not coupled | G8, G9 |
+| a rollback / resolve of a secondary follows a decision against the transaction | the evidence `decided_against`: the primary's abort observed into the store's history (`abort_auth`) or the client's cancellation (`Cancel{t}`, `lemma_env_cancel`) | `abort_evidence_keys`, `resolve_evidence` |
+| a resolver carries each transaction's status read at its primary | `ResolveLockLite`'s / `ResolveLock`'s status (G11, G12): a commit timestamp above the start timestamp, or none | G11, G12 |
+| the clock a request carries (`current_ts`) | the TTL check compares the lock's physical time plus TTL with it; not modelled as a spec clock (a host fact: the reply when not expired) | `cleanup_outcome`, `lock_exists_outcome` (`expired`) |
+| the key type of the status map obeys the hash-table key model | `obeys_key_model::<TimeStamp>()` (an `assume`, vstd's requirement for a user key type) | `trusted.txt` |
+
+## 5. What is not taken on faith
+
+The certificates (`surface/couple.rs`, `surface/abort.rs`), the bridges (`surface/segments.rs`, `surface/abort.rs`), the
+composition (`surface/compose_bridge.rs`, `protocol/TiKV/compose*.rs`) and the drivers (`surface/drivers.rs`) are
+verified at Verus's default resource limit; the spec's safety (`protocol/TiKV/safety.rs`) is proved, not model
+checked. The audit index ([audit-surface.md](audit-surface.md)) lists every definition the final theorem's
+statement depends on; the manifest every trusted item.

@@ -568,6 +568,11 @@ argument. Filled with the exec certificates; Commit's rows landed 2026-10-20.
 | `Prewrite{t, k}` (`actions::prewrite::prewrite`, the lock written) | `Lock(k)`, `LockMin(k)` | `k` unlocked (in `K`); every installed version of `k` committed before `t` (`Installed(·, k)`, in `K`, append-only: a version appearing later would be a later commit, excluded by the latch on `k`); `!Rollback(t, k)` (in `K`); the start timestamp fresh at `k` (`fresh_start`) | in `K` / in `K` / in `K` / stable: a start timestamp is never a commit timestamp (`wf`), and `installed` is append-only |
 | the duplicate prewrite (the lock is `t`'s own) and `CheckNotExists` | none | `Lock(k) = t` (in `K`) / the versions of `k` (in `K`) | in `K` |
 | `ReadKey{Read{ts, k, writer}}` (`PointGetter::get`) | `Read(r)` | the lock on `k` (none, above `ts`, non-data, or minimum above `ts`); the data versions of `k` at or below `ts` (`Installed(·, k)`) | a read is a one-step window at its snapshot (roadmap §3.1): the facts are those of the certified prefix the snapshot is, nothing is carried across windows |
+| `AbortPrimary{t}` / `ResolveAbort{t, k}` (`cleanup` → `rollback_lock` with the lock, `check_txn_status_missing_lock` without; `check_txn_status_lock_exists` on an expired lock) (T1c) | `Lock(k)`, `LockMin(k)` if the lock was `t`'s; `Rollback(t, k)`; on the primary `Aborted(t)` | the lock on `k` (`t`'s, another's, none: in `K`); no commit record of `t` on `k` (`Installed(t, k)`, in `K`); the slot at `t` free (`Installed(·, k)` at `t`: in `K`); `t`'s rollback on `k` or not (`Rollback(t, k)`, in `K`) | in `K`; the two store facts (`lock_consistent`, `slot_free`) from the Couple at the snapshot, stable under the latches on `k` |
+| `Collapse{c, k}` (`collapse_prev_rollback`, with the rollback above) (T1c) | `Rollback(c, k)` | the earlier unprotected rollback record at `c` (`Rollback(c, k)`, in `K`); the collapsing record above it (written in the same batch) | in `K` |
+| `PushMin{t, lower}` (`check_txn_status_lock_exists`, the lock live and pushed) (T1c) | `LockMin(k)`, `Pushed(t)` | `Lock(k) = t` with its minimum (in `K`); `t` not committed (`Installed(t, k)`, in `K`), not aborted (the Couple's invariant: the lock on a primary is not an aborted transaction's) | in `K` |
+| the duplicate rollback (`RolledBack`), the committed transaction (`Committed`), the live lock unpushed, `TxnNotFound` (T1c) | none | `Rollback(t, k)` / `Installed(t, k)` / `Lock(k)` (in `K`) | in `K` |
+| `Cancel{t}` (the environment node; a client's cancellation) (T1c) | `Cancelled(t)` | `t` not ticketed (the node's own field); `t` pending (the client's claim about the stores: `ev.pending`, checked by `ev_ok`) | the environment's own fields; the claim is checked at the composed state |
 
 The spec-side obligations the composition owes the exec certificates (acceptance point 1): `store_facts(cfg,
 i, s)` — a locked key is not installed for its locker, a primary locked by `t` has no rollback of `t` — is the
@@ -585,3 +590,14 @@ installed (the case the commit certificate is in: the lock is held). The client
 contract's two facts a prewrite certificate takes (`lock_floor(l) == c[t].initial_floor`: the request's
 `min_commit_ts` is the spec's initial floor, floored at `t + 1`; the mutation's kind matches `c[t].data_keys`) are
 hypotheses of the lift, to be stated once as the request-shape premise of the command (roadmap §3.6 (d)).
+
+**T1c (2026-10-21).** `store_facts` gained two clauses the rollback side reads — a rollback record's transaction is
+known (`Collapse`'s guard; from `wf`: a rollback's transaction aborted or cancelled, hence begun) — and the Couple
+one invariant the certificates keep rather than the spec stating it: the lock on a transaction's primary is not an
+aborted transaction's (true of TiKV, which refuses a prewrite after the rollback by the record or by the newer
+version that collapsed it; `CommitPrimary`'s and `PushMin`'s guards read `!aborted` from it; `AbortPrimary` unlocks
+the primary, `Prewrite`'s certificate proves `!aborted` from the cover). The rollback certificates take the two store
+facts in view terms — `lock_consistent` (a locker has no record on its key: `store_facts`) and `slot_free` (no record
+of another transaction committed at a begun transaction's timestamp: `fresh_start`) — which the drivers prove through
+the Couple (`lemma_lock_consistent_of`, `lemma_slot_free_of`); both are stable across `H_snap..H_eff` for a key under
+the latches.

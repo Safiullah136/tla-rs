@@ -31,3 +31,18 @@
 
 The rows that will join with the prewrite and the read: the `Snapshot` contract (a certified prefix, `roadmap.md`
 §3.3 / §3.6 (c)), the concurrency manager's lock table empty (RL1's twin for async commit), the clock.
+
+## Where the rows come from: the boundary study
+
+Each row traces to a section of [boundary-study.md](boundary-study.md), which read TiKV's code for the reachable paths
+behind it (T1c, 2026-10-21):
+
+| rows | boundary-study section | what the section established |
+|---|---|---|
+| G1, RL1 | §1 (two lock tables, not one) | the in-memory pessimistic-lock table is a second lock table; classic optimistic requests never populate it, so the gate's reading of a store's state is the storage's lock column family alone |
+| H1, the concurrency manager rows of [host-contract.md](host-contract.md) §3 | §2 (what `update_max_ts` really promises) | `max_ts` is bumped by the gated commands but read for a decision only by async commit; under the gate it is a host fact never consulted |
+| G6, the read side of RL2 | §3 (snapshot isolation retains protocol decisions) | a point read under SI decides by the lock's timestamp and minimum alone; the newer-data check and RC are stale-read features outside the slice |
+| the `Engine::write` contract (roadmap §3.3), RL3 | §4 (command preparation is not durable commit) | a command's `WriteResult` is a proposal; the store's state changes at the apply, which is where the certified history is appended (`Engine::write`) |
+| C1, C2, RL2 | §5 (region storage contracts and persistence) | the codec's and the cursor's contracts, the column families' well-formedness, the persisted record shapes the port's `view_ok` reads |
+| G2–G5, G7–G12, C3, C4 | §6 (client and whole-execution gates) | what the client (TiDB) sends: distinct keys, the primary first, a commit above the start timestamp, the status read at the primary before a resolve; TTLs capped |
+| the Collapse widening, the overlapped-rollback dead arm (`coupling.md` §1.3, §3) | §7 (historical regression scope) | the historical issues behind protected rollbacks (tikv#7364) and overlapped rollbacks, which fix the shapes the T1c certificates meet |
