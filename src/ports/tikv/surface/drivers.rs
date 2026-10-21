@@ -48,7 +48,8 @@ use crate::ports::tikv::surface::abort::{lock_consistent, slot_free, cleanup_out
     lemma_check_batch_view, rollback_chain, rollback_log, rollback_sched, rollback_keys_cost, rb_run_view, lemma_rollback_chain_segments,
     lemma_rollback_chain_view,
     resolve_chain, resolve_log, resolve_sched, rl_hosted, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost,
-    lemma_resolve_chain_segments, lemma_resolve_chain_view};
+    lemma_resolve_chain_segments, lemma_resolve_chain_view,
+    lemma_rollback_chain_stable};
 use crate::ports::tikv::surface::compose_bridge::{lemma_cleanup_log_composed, lemma_check_log_composed, lemma_rollback_chain_composed, abort_evidence_keys,
     resolve_evidence, lemma_resolve_chain_composed};
 use crate::ports::tikv::txn_types::LockType;
@@ -1217,6 +1218,96 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
     }
     let WriteResult { to_be_write: batch, .. } = wr;
     let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    Ok(())
+}
+
+
+/// [T1c] Interleaving (i) with a rollback: `a` (a rollback) snapshots, `b` (a commit on other keys) runs to its effect
+/// first, `a` takes effect: `a`'s chain, certified at its snapshot, holds at `b`'s effect (its keys untouched), and
+/// its keys stay fresh for it (a commit installs nothing on them).
+pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, b: Commit, ca: WriteContext<'_, L>, cb: WriteContext<'_, L>)
+    -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        rollback_ready(old(e).cfg(), 0, old(e).log(), a),
+        abort_evidence_keys(old(e).cfg(), old(e).log(), old(e).env(), a.keys@, a.start_ts.0 as int),
+        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), b),
+        disjoint_keys(a.keys@, b.keys@),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost i = e.id();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost ag = a;
+    let ghost bg = b;
+    let ghost ak = a.keys@;
+    let ghost bk = b.keys@;
+    let ghost ts = a.start_ts;
+    proof {
+        lemma_commit_gate(cfg, i, h0, b, v0);
+        assert forall|j: int| 0 <= j < ak.len() implies lock_consistent(v0, #[trigger] ak[j].0@) && slot_free(v0, ak[j].0@, ts.0 as int) by {
+            lemma_lock_consistent_of(cfg, 0, v0, replay(h0), ak[j].0@);
+            lemma_slot_free_of(cfg, 0, v0, replay(h0), ak[j].0@, ts.0 as int);
+        }
+        assert(rollback_gate(ak, ts, v0));
+        lemma_extends_refl(h0);
+    }
+    // a's snapshot, then b's: b runs to its effect first
+    let snap_a = e.snapshot();
+    let snap_b = e.snapshot();
+    let rb = <Commit as WriteCommand<E::Snap, L>>::process_write(b, snap_b, cb);
+    let ghost rbg = rb;
+    let wb = match rb { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sB, oB) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] commit_chain(v0, bk, bg.lock_ts, bg.commit_ts, states, outs) && wb.to_be_write.modifies@ == states.last().modifies@;
+    let ghost nb = bk.len() as int;
+    let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+    let ghost sch1 = commit_sched(sch0, oB, nb);
+    proof {
+        lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
+        lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+        lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
+        assert(sB.last() == sB[nb]);
+    }
+    let WriteResult { to_be_write: batch_b, .. } = wb;
+    let _receipt_b = e.write(batch_b, Ghost(log1), Ghost(sch1));
+    let ghost v1 = e.view();
+    let ghost delta = sB[nb].modifies@;
+    // a's effect: its chain, certified at v0, holds at v1 (b's batch does not concern a's keys)
+    let ra = <Rollback as WriteCommand<E::Snap, L>>::process_write(a, snap_a, ca);
+    let ghost rag = ra;
+    let wa = match ra { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sA, oA) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] rollback_chain(v0, ak, ts, states, outs) && wa.to_be_write.modifies@ == states.last().modifies@;
+    let ghost na = ak.len() as int;
+    let ghost log2 = rollback_log(cfg, log1, v1, ak, ts, sA, na);
+    let ghost sch2 = rollback_sched(sch1, v1, ak, ts, sA, na);
+    proof {
+        assert forall|j: int| 0 <= j < ak.len() implies untouched(delta, (#[trigger] ak[j]).0@) by {
+            lemma_commit_chain_untouched(v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, ak[j].0@, nb);
+        }
+        lemma_rollback_chain_stable(v0, delta, ak, ts, sA, oA);
+        assert(v1 == view_after(v0, delta));
+        lemma_disjoint_outside(cfg, i, ak, bk, ts.0 as int, bg.lock_ts.0 as int);
+        // a's keys stay fresh for `ts`: b installs on its own keys only
+        assert forall|j: int| 0 <= j < ak.len() implies fresh_start(replay(log1), kid((#[trigger] ak[j]).0@), ts.0 as int) by {
+            assert(outside(bk, kid(ak[j].0@)));
+            assert(fresh_start(replay(h0), kid(ak[j].0@), ts.0 as int));
+        }
+        assert(replay(log1).abort_auth == replay(h0).abort_auth);
+        assert(abort_evidence_keys(cfg, log1, env0, ak, ts.0 as int));
+        lemma_rollback_chain_segments(cfg, i, log1, v1, ak, ts, sA, oA, na);
+        lemma_rollback_chain_view(v1, ak, ts, sA, oA);
+        lemma_rollback_chain_composed(cfg, log1, env0, sch1, v1, ak, ts, sA, oA, na);
+        lemma_extends_trans(h0, log1, log2);
+        assert(view_after(v1, wa.to_be_write.modifies@) == rb_run_view(v1, sA, na));
+    }
+    let WriteResult { to_be_write: batch_a, .. } = wa;
+    let _receipt_a = e.write(batch_a, Ghost(log2), Ghost(sch2));
     Ok(())
 }
 

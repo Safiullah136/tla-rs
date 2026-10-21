@@ -527,3 +527,12 @@ observed, the secondary resolved by a lite resolve (F1); the status check pushin
 an expired lock, writing the protected record for a missing one (F2); a rollback of two keys, then a rollback on the
 secondary collapsing the earlier unprotected record while the primary's protected record stays (F3); a resolve over
 the locks of two transactions, one committed, one rolled back (F4). `expected.txt` re-recorded: 91 lines.
+
+### 4.17 T1c: certificate stability for the T1c commands (2026-10-21)
+
+`surface/abort.rs`: `lemma_rollback_chain_stable`, `lemma_resolve_chain_stable`, `lemma_check_outcome_stable` (with
+`lemma_cleanup_outcome_stable_core` for the lock path) — the T1c analogues of `lemma_commit_chain_stable`: a
+certificate reads its keys alone, so it holds at any view that differs from the snapshot's on other keys;
+`surface/drivers.rs`: `drive_rollback_commit`, interleaving (i) with a rollback and a commit on disjoint keys.
+`lemma_commit_segments` (`surface/segments.rs`) also names `abort_auth` unchanged (a rollback's evidence after a
+commit's effect). No port edits.

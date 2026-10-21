@@ -461,6 +461,15 @@ view and its freshness facts re-derived from `wf` at `H_1` (`lemma_fresh_at`, §
 premises at the effect, `couple(cfg, i, v_eff, replay(H_eff))`, `view_ok(v_eff)` and `store_facts`, are the
 store's invariant, which the bridge preserves.
 
+**4.2b Certificate stability for the T1c commands (2026-10-21, `surface/abort.rs`).** `lemma_rollback_chain_stable`,
+`lemma_resolve_chain_stable` and `lemma_check_outcome_stable` say what `lemma_commit_chain_stable` says of a commit: a
+rollback's, a resolve's and a check's certificate reads its keys alone (the lock, the records of the key; the
+batches are view-independent), so it holds at any view that differs from the snapshot's on other keys — the
+batches other commands append between the snapshot and the effect, under the latches on the command's keys.
+`drive_rollback_commit` is interleaving (i) with a rollback: the rollback snapshots, a commit on other keys runs to
+its effect, the rollback takes effect; its keys stay fresh (a commit installs on its own keys only) and its
+evidence stands (`abort_auth` untouched by a commit).
+
 **4.3 The store contract (landed 2026-10-20, `src/ports/tikv/surface/store.rs`).** Roadmap §3.3, §3.5 and §3.6 (b)
 as a host trait, `Engine`, declared and not implemented (a host trait in the index's sense, as `Snapshot`): its
 specification state is the store's history `H` (the node log) and its applied view, and
@@ -503,6 +512,7 @@ of T2 will stand) and `ensures store_inv` and that the history only grew:
 | `drive_rollback` (T1c) | a rollback of several keys (the chain of unprotected cleanups) | the store's facts per key from the Couple; the chain folded key by key at the running view (`rollback_log`) appended at the write |
 | `drive_resolve_lite` (T1c) | a lite resolve: the keys committed or rolled back by the status the resolver carries | the commit chain (as `drive_commit_commit`) or the rollback chain (as `drive_rollback`) appended at the write |
 | `drive_resolve` (T1c) | a resolve over the locks a scan found, each committed or rolled back by its status | the heterogeneous chain folded lock by lock (`resolve_log`) appended at the write |
+| `drive_rollback_commit` (T1c) | (i) with a rollback `a` and a commit `b` on disjoint keys: `b` takes effect first | `a`'s chain stable at `b`'s effect (`lemma_rollback_chain_stable`), its keys fresh, its evidence untouched |
 | `drive_latch_parked` | (iii) `a` holds its latches and runs; `b` acquires partially (a shared hash), is parked; `a`'s release wakes `b`; `b` re-acquires, runs at the store `a` left, releases | `latch.rs` in `verus!` (§4.5): `a`'s `acquire` succeeds (its hashes free); `b`'s pending hash is one of `a`'s, after `a`'s `release` its owner is `b` (nobody else was queued) and `b` is in the wake-up list; `b`'s second `acquire` succeeds; `b` may commit `a`'s keys (distinct commit timestamps: every key keeps its freshness at another timestamp) |
 
 What the drivers do not yet do: tie

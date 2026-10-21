@@ -268,6 +268,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         // the evidence fields are untouched (the composition reads them); the primary's commit installs the status
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commit_auth == replay(log).commit_auth,
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).aborted == replay(log).aborted,
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).abort_auth == replay(log).abort_auth,
         forall|t2: int| t2 != start_ts.0 as int ==>
             (#[trigger] replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits.dom().contains(t2)
                 == replay(log).commits.dom().contains(t2)),
@@ -336,6 +337,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                     assert(fresh_at(s, k2, c2));
                 }
                 assert(s_.commit_auth == s.commit_auth);
+            assert(s_.abort_auth == s.abort_auth);
                 assert(s_.aborted == s.aborted);
                 if k == cfg.c[t].primary {
                     assert(s_.commits == s.commits.insert(t, c));
