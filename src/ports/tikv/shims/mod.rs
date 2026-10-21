@@ -31,6 +31,12 @@ pub mod tracker;
 pub mod protobuf;
 pub mod fxhash;
 pub mod futures_executor;
+// [T2-3] the scheduler's imports
+pub mod causal_ts;
+pub mod resource_control;
+pub mod tokio;
+pub mod futures;
+pub mod smallvec;
 
 /// `std::intrinsics::{likely, unlikely}` without the `core_intrinsics` feature: hints only (T9-import).
 #[inline(always)]

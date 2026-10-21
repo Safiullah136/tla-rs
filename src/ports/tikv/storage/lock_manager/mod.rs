@@ -31,7 +31,7 @@ use crate::ports::tikv::{
 };
 
 pub mod lock_wait_context;
-// [port, T9-mod] pub mod lock_waiting_queue;  (not ported; its items come from the shims)
+pub mod lock_waiting_queue; // [port, T2-3, T9-subset] the types the scheduler names; the queues stay empty under the gate
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct LockDigest {

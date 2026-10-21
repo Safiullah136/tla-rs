@@ -553,3 +553,36 @@ fields are unchanged (specification only). `surface/views.rs`: `HashSlice` / `sl
 `scripts/bench/tikv/harness.rs`: `Latches::new(16, Tracked::assume_new())` until T2-2 mints the map from the engine.
 Trusted base unchanged (201 items); `Default for Latch` is plain Rust outside the verifier's view.
 
+### 4.19 T2-3a: the scheduler's synchronous parts and the task, seeded as item subsets (2026-10-21)
+
+`scripts/port_seed_tikv.py` gains **item subsets** (`ITEM_SUBSETS`, `subset_items`): a file of which the port carries
+a subset of the items, verbatim; the items named are kept (for an `impl`, the members named), the others dropped
+and counted, a stubbed member keeps its signature and gets an `unreachable!` body, and `use` items lose the members
+the port has no counterpart of. Two files, both now frozen:
+
+| upstream file | kept | dropped | stubbed | import members dropped | why |
+|---|---|---|---|---|---|
+| `src/storage/txn/scheduler.rs` (2,990 lines) | 883 lines: `TaskContext`, `SchedulerTaskCallback`, `TxnSchedulerInner` (the task slots, `acquire_lock_on_wakeup`), `TxnScheduler` (`release_latches`, `schedule_command`, `fail_fast_or_check_deadline`, `try_to_wake_up`, `finish_with_err`, `on_read_finished`, `on_write_finished`, the small helpers), `SchedulerDetails`, `CmdTimer`, the constants | 34 items, 2,134 lines: `new`, `run_cmd` and admission control, `execute`, `process`, `process_read`, `process_write`, `handle_task`, `handle_non_persistent_write_result`, `handle_flow_control`, `handle_async_write`, the pessimistic-lock handlers, the memory-quota and pool-size accessors, `mod tests` | `schedule_awakened_pessimistic_locks` (22 lines; the pessimistic path) | 8 (`DynamicConfigs`, `config::Config`, `get_causal_ts`, `get_raw_key_guard`, `FlowStatsReporter`, `SnapContext`, `LockWaitContext`, `WriteEvent`; the `smallvec!` macro import, the macro is textual) | the worker pool, the snapshot, the processing and the async write are the host's steps (roadmap §3.6 (a)); the sync parts around the latches are what T2 states and verifies |
+| `src/storage/txn/task.rs` (135 lines) | 93 lines: `Task` and its accessors, `force_create`, `process_write`, `process_read` | `allocate` (the memory quota), `mod tests` (45 lines) | — | 1 (`MemoryQuotaExceeded`) | the task as the sync parts see it |
+
+Hand edits of `scheduler.rs` (kept in a re-apply script; the file is frozen), all `[port, T2-3, …]`:
+
+| tag | edit | why |
+|---|---|---|
+| T9-hook | `execute(&self, task)`: the task to the pool's ready queue (`SchedPool::enqueue`); `next_ready` | upstream spawns the command's processing on the worker pool; here the driver runs those steps against the store contract |
+| T9-ctor | `new_for_port(latches, lock_mgr, concurrency_manager, txn_status_cache)` | the original `new` takes TiKV's configuration and engine (not carried); the other fields hold the shims' values |
+| T9-syntax | `latches: Mutex<Latches>`, the three latch calls `.lock()` | T-slice made the slot mutexes explicit as `&mut self` in `latch.rs`; one mutex stands around the sequential core until T2-4 puts them back inside the slots |
+| T9-ghost | `Tracked::assume_new()` as the latch calls' token argument | the task context carries the tokens from T2-3b on (then `Tracked(&mut tctx.toks)`) |
+| T9-syntax | `#[derive(Clone)]` of `TxnScheduler` written out without the derive's `E: Clone` bound | upstream's `kv::Engine: Clone` supplied it; the store contract is not `Clone` (the derive would clone the reference, and the spawned futures would then capture `&TxnScheduler`) |
+| T9-vis | `task.rs`: `pub(super)` → `pub` on `Task` and its accessors | the driver runs the tasks the pool holds |
+
+Shims added for the subset's imports (T9-import): `causal_ts`, `resource_control`, `tokio::sync::Mutex`, `futures`
+(`Future01CompatExt::compat` the identity), `smallvec` (a `Vec`), `tikv_util::{timer::GLOBAL_TIMER_HANDLE (a delay
+future, pending until polled at its instant), quota_limiter, memory::{MemoryQuota, OwnedAllocated}}`, `tracker::GLOBAL_TRACKERS`
+(a no-op slab), `pd_client::FeatureGate`, `kvproto::pdpb::QueryKind`, the scheduler's metrics (no-ops). Hand-written
+subsets (T9-subset): `txn/flow_controller.rs`, `lock_manager/lock_waiting_queue.rs` (the queues stay empty under the
+gate; what would enter them is `unreachable!`), `storage::get_priority_tag` (verbatim), `txn/sched_pool.rs`'s
+`SchedPool` (a spawned future is queued, polled when the host says so; `execute`'s task is queued for the driver),
+`kv::{Engine (= the store contract of `surface/store.rs`, which gains `Send + 'static` as upstream's and
+`precheck_write_with_ctx` as a host method), with_tls_engine, set_tls_engine}`. The kept code compiles; it is not yet
+in `verus!` (T2-3b). Trusted base unchanged (201 items).

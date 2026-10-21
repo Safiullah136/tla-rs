@@ -216,6 +216,8 @@ mod mem_engine {
         #[verifier::external_body]
         fn applied(&self, r: Ghost<Receipt>) {}
         #[verifier::external_body]
+        fn precheck_write_with_ctx(&self, _ctx: &crate::ports::tikv::shims::kvproto::kvrpcpb::Context) -> KvResult<()> { Ok(()) }
+        #[verifier::external_body]
         fn observe(&mut self, t: Ghost<int>) { self.note("observe".to_string()); self.log = Ghost::assume_new(); self.sched = Ghost::assume_new(); }
         #[verifier::external_body]
         fn begin(&mut self, t: Ghost<int>) { self.note("begin".to_string()); self.env = Ghost::assume_new(); self.sched = Ghost::assume_new(); }

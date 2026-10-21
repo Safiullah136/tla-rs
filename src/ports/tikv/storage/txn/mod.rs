@@ -8,7 +8,7 @@
 //! Storage Transactions
 
 pub mod commands;
-// [port, T9-mod] pub mod flow_controller;  (not ported; its items come from the shims)
+pub mod flow_controller; // [port, T2-3, T9-subset] the type the scheduler's struct names
 pub mod sched_pool;
 pub mod scheduler;
 pub mod txn_status_cache;
@@ -20,7 +20,7 @@ pub use actions::prewrite::{prewrite_step, lock_batch, lock_shape, lock_type_of,
 pub use actions::check_txn_status::MissingLockAction;
 mod latch;
 // [port, T9-mod] mod store;  (not ported; its items come from the shims)
-// [port, T9-mod] mod task;  (not ported; its items come from the shims)
+mod task; // [port, T2-3] seeded (an item subset, `allocate` is the host's)
 
 use std::{error::Error as StdError, io::Error as IoError};
 use vstd::prelude::*;

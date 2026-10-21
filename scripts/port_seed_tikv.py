@@ -61,6 +61,9 @@ FILES = [
     ("src/storage/txn/actions/commit.rs", "storage/txn/actions/commit.rs", "tikv"),
     ("src/storage/txn/actions/common.rs", "storage/txn/actions/common.rs", "tikv"),
     ("src/storage/txn/actions/check_data_constraint.rs", "storage/txn/actions/check_data_constraint.rs", "tikv"),
+    # [T2-3] the scheduler's synchronous parts (an item subset, ITEM_SUBSETS) and the task
+    ("src/storage/txn/scheduler.rs", "storage/txn/scheduler.rs", "tikv"),
+    ("src/storage/txn/task.rs", "storage/txn/task.rs", "tikv"),
     ("src/storage/types.rs", "storage/types.rs", "tikv"),
     ("src/storage/errors.rs", "storage/errors.rs", "tikv"),
     ("src/storage/lock_manager/mod.rs", "storage/lock_manager/mod.rs", "tikv"),
@@ -105,6 +108,7 @@ ROOTS = {"farmhash": FARMHASH[0] if FARMHASH else None,    # every other crate i
 CRATES = ["kvproto", "tikv_util", "collections", "bitflags", "byteorder", "error_code", "thiserror", "log_wrappers",
           "resource_metering", "farmhash", "static_assertions", "crossbeam", "parking_lot", "tracker", "protobuf",
           "fxhash", "futures_executor",
+          "causal_ts", "resource_control", "tokio", "futures", "smallvec",   # [T2-3] the scheduler's imports
           "engine_traits", "raftstore", "concurrency_manager", "tidb_query_datatype", "pd_client", "engine_rocks",
           "prometheus", "lazy_static", "tracing", "log", "slog", "slog_global", "fail", "api_version"]
 
@@ -155,8 +159,10 @@ EXCLUDED_REQUESTS = ["PessimisticLockRequest", "CleanupRequest", "BatchRollbackR
 EXCLUDED_ACTIONS = ["acquire_pessimistic_lock", "flashback_to_version", "gc"]  # [T1b] check_txn_status and cleanup are ported
 EXCLUDED_VARIANTS = [v for vs in EXCLUDED_COMMANDS.values() for v in vs]
 UNPORTED = ["consistency_check", "mvcc_read_tracker", "scanner", "stream_event", "byte",
-            "flow_controller", "store", "task", "lock_waiting_queue"] + list(EXCLUDED_COMMANDS) + EXCLUDED_ACTIONS
-# (`scheduler` and `sched_pool` keep their declarations: hand-written one-item subsets, T9-subset)
+            "store"] + list(EXCLUDED_COMMANDS) + EXCLUDED_ACTIONS
+# (`sched_pool` keeps its declaration: a hand-written subset, T9-subset; [T2-3] `task` is ported and `scheduler` is
+# an item subset (ITEM_SUBSETS); `flow_controller` and `lock_waiting_queue` are hand-written subsets of the types
+# the scheduler's struct names)
 DROP_MODS = re.compile(r"^\s*(pub(\([a-z]+\))? )?mod (" + "|".join(UNPORTED) + r");\s*$")
 # a `use` group member rooted at an unported module: `scanner::{ ... },` (multi-line) or `cleanup::cleanup,`
 DROP_USE_MEMBER = re.compile(r"\n[ \t]*(" + "|".join(UNPORTED) + r")::(\{[^}]*\}|\w+),")
@@ -433,6 +439,172 @@ def exclude_commands(text, counts):
     return text
 
 
+# ---- item subsets ([T2-3]) ------------------------------------------------------------------------------
+# A file of which the port carries a subset of the items, verbatim: the items named are kept (for an `impl`,
+# the members named), the others dropped and counted; a stubbed member keeps its signature and gets an
+# `unreachable!` body (the gate excludes the path). `use` items are kept, less the members named in `drop_use`
+# (items the port has no counterpart of).
+ITEM_SUBSETS = {
+    "src/storage/txn/scheduler.rs": dict(
+        why="the synchronous parts around the latches; the worker pool, `execute`, `process`, the async write and the pessimistic-lock paths are the host's steps (roadmap §3.6 (a), §5 T2-3)",
+        keep_items={"TASKS_SLOTS_NUM", "DEFAULT_EXECUTION_DURATION_LIMIT", "LAST_CHANGE_TS", "SVec", "CmdTimer", "Drop for CmdTimer",
+                    "TaskContext", "SchedulerTaskCallback", "From for SchedulerTaskCallback", "TxnSchedulerInner", "id_index",
+                    "TxnScheduler", "Send for TxnScheduler", "SchedulerDetails"},
+        keep_members={
+            "TaskContext": {"new", "on_schedule", "try_own"},
+            "SchedulerTaskCallback": {"execute", "unwrap_normal_request_callback"},
+            "TxnSchedulerInner": {"gen_id", "get_task_slot", "new_task_context", "dequeue_task_context", "try_own_and_take_cb",
+                                  "take_task_cb", "store_lock_changes", "acquire_lock_on_wakeup"},
+            "TxnScheduler": {"release_latches", "schedule_command", "fail_fast_or_check_deadline", "try_to_wake_up", "get_sched_pool",
+                             "finish_with_err", "on_read_finished", "on_write_finished", "gen_latches_for_lock_wait_entries",
+                             "on_acquired_locks_finished", "is_undetermined_error", "early_response", "check_task_deadline_exceeded",
+                             "put_back_lock_wait_entries", "get_txn_status_cache"},
+        },
+        stub_members={"TxnScheduler": {"schedule_awakened_pessimistic_locks": "the pessimistic path (`woken_up_resumable_lock_requests` is empty under the gate)"}},
+        drop_use=["DynamicConfigs", "config::Config", "get_causal_ts", "get_raw_key_guard", "FlowStatsReporter", "SnapContext",
+                  "LockWaitContext", "smallvec", "WriteEvent"],
+    ),
+    "src/storage/txn/task.rs": dict(
+        why="the task as the scheduler's sync parts see it; `allocate` (the memory quota) is the host's",
+        keep_items={"Task"},
+        keep_members={"Task": {"force_create", "cid", "tracker_token", "cmd", "cmd_mut", "extra_op", "set_extra_op", "process_write", "process_read"}},
+        stub_members={},
+        drop_use=["MemoryQuotaExceeded"],
+    ),
+}
+ITEM_HEAD = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:async\s+)?(?:const\s+)?(?:default\s+)?(struct|enum|fn|const|static|type|trait|mod|impl|use|macro_rules!)\b")
+
+
+def skip_ws_comments_attrs(text, j):
+    n = len(text)
+    while j < n:
+        if text[j] in " \t\n":
+            j += 1
+        elif text.startswith("//", j):
+            k = text.find("\n", j); j = n if k < 0 else k + 1
+        elif text.startswith("#[", j) or text.startswith("#![", j):
+            j = balanced(text, text.index("[", j), "[", "]")
+        else:
+            break
+    return j
+
+
+def item_end(text, j, kind):
+    """index just past the item whose head starts at j: its body's closing brace, or its `;`"""
+    n, k, depth = len(text), j, 0
+    while k < n:
+        c = text[k]
+        if c == '"':
+            k += 1
+            while text[k] != '"':
+                k += 2 if text[k] == "\\" else 1
+            k += 1; continue
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == "{" and depth == 0:
+            if kind == "use":
+                depth += 1; k += 1; continue
+            e = balanced(text, k, "{", "}")
+            return e + 1 if e < n and text[e] == "\n" else e
+        elif c == "}" and depth > 0 and kind == "use":
+            depth -= 1
+        elif c == ";" and depth == 0:
+            return k + 2 if k + 1 < n and text[k + 1] == "\n" else k + 1
+        k += 1
+    return n
+
+
+def item_name(text, j, kind):
+    if kind == "impl":
+        h = text[j:text.index("{", j)]
+        prev = None
+        while prev != h:
+            prev, h = h, re.sub(r"<[^<>]*>", "", h)
+        h = " ".join(h.split())
+        h = re.sub(r"^(pub(\([^)]*\))? )?(unsafe )?impl ", "", h)
+        return h.strip()
+    if kind == "use":
+        return "use"
+    m = re.search(r"\b" + re.escape(kind) + r"\s*!?\s*(\w+)", text[j:])
+    return m.group(1) if m else "?"
+
+
+def scan_items(text):
+    """the top-level items of `text`: (start, end, kind, name), attributes and comments attached to the item after them"""
+    items, i, n = [], 0, len(text)
+    while i < n:
+        start = i
+        j = skip_ws_comments_attrs(text, i)
+        if j >= n:
+            items.append((start, n, "tail", "")); break
+        m = ITEM_HEAD.match(text, j)
+        if not m:
+            raise ValueError("unrecognised item at: " + text[j:j + 80].replace("\n", "\\n"))
+        kind = m.group(1)
+        e = item_end(text, j, kind)
+        items.append((start, e, kind, item_name(text, j, kind)))
+        i = e
+    return items
+
+
+def subset_items(text, cfg, counts):
+    """keep the items of cfg (ITEM_SUBSETS), drop the rest, stub the members named; count every dropped line"""
+    out, dropped, stubbed = [], [], []
+    for (s0, e0, kind, name) in scan_items(text):
+        chunk = text[s0:e0]
+        if kind == "tail" or kind == "use":
+            for nm in cfg["drop_use"]:
+                if kind != "use":
+                    continue
+                own = re.compile(r"(?m)^[ \t]*" + re.escape(nm) + r",[ \t]*\n")
+                inl = re.compile(r"(?<![\w:])" + re.escape(nm) + r",[ \t]*")
+                last = re.compile(r",[ \t]*" + re.escape(nm) + r"(?=\s*\})")   # the last member of a group
+                for rx in (own, inl, last):
+                    if rx.search(chunk):
+                        chunk = rx.sub("", chunk, 1); counts["import member dropped (no counterpart in the port)"] = counts.get("import member dropped (no counterpart in the port)", 0) + 1
+                        break
+            out.append(chunk); continue
+        if name == "tests" and kind == "mod":
+            dropped.append(("mod tests", chunk.count("\n"))); continue
+        if name not in cfg["keep_items"]:
+            dropped.append((kind + " " + name, chunk.count("\n"))); continue
+        if kind == "impl" and name in cfg["keep_members"]:
+            keep, stubs = cfg["keep_members"][name], cfg["stub_members"].get(name, {})
+            b = text.index("{", s0 + (len(chunk) - len(chunk.lstrip())))
+            # the impl head up to and including its opening brace; its members; its closing brace
+            bo = chunk.index("{", chunk.index("impl"))
+            body = chunk[bo + 1:chunk.rindex("}")]
+            new_body = []
+            for (ms, me, mk, mn) in scan_items(body):
+                mchunk = body[ms:me]
+                if mk == "tail":
+                    new_body.append(mchunk); continue
+                if mn in keep:
+                    new_body.append(mchunk)
+                elif mn in stubs:
+                    hb = mchunk.index("{", mchunk.index("fn " + mn))
+                    sig = mchunk[:hb].rstrip()
+                    new_body.append(sig + " {\n        // [port, T2, T9-stub] " + stubs[mn] + "\n        unreachable!(\"outside the gate: " + stubs[mn].split(" (")[0] + "\")\n    }\n")
+                    stubbed.append((name + "::" + mn, mchunk.count("\n")))
+                else:
+                    dropped.append((name + "::" + mn, mchunk.count("\n")))
+            out.append(chunk[:bo + 1] + "".join(new_body) + "}\n")
+        else:
+            out.append(chunk)
+    counts["items dropped (the host's steps)"] = sum(1 for _ in dropped)
+    counts["lines of dropped items"] = sum(n for _, n in dropped)
+    if stubbed:
+        counts["members stubbed (outside the gate)"] = len(stubbed)
+        counts["lines of stubbed bodies"] = sum(n for _, n in stubbed)
+    note = ("// [port, T2, T9-exclude] An item subset of the original (scripts/port_seed_tikv.py ITEM_SUBSETS): " + cfg["why"] + ".\n"
+            "// Not carried (" + str(len(dropped)) + " items, " + str(sum(n for _, n in dropped)) + " lines): " + ", ".join(nm for nm, _ in dropped) + ".\n")
+    if stubbed:
+        note += "// Stubbed (signature kept, `unreachable!` body): " + ", ".join(nm for nm, _ in stubbed) + ".\n"
+    return note + "\n" + "".join(out)
+
+
 def header(orig, crate="tikv"):
     if crate == "farmhash":
         return (f"//! The `farmhash` crate 1.1.5 (crates.io), `src/{orig}`, carried verbatim as a shim (T9-import): the hash of\n"
@@ -471,6 +643,8 @@ FROZEN = {
     "storage/txn/actions/prewrite.rs", "storage/txn/actions/check_data_constraint.rs", "storage/txn/actions/common.rs",
     "storage/txn/sched_pool.rs", "storage/txn/commands/prewrite.rs", "storage/mvcc/reader/scanner.rs",
     "storage/mvcc/reader/point_getter.rs",
+    # [T2-3] the scheduler's subset carries hand edits (the hooks and the constructor; re-apply them after a re-seed)
+    "storage/txn/scheduler.rs", "storage/txn/task.rs",
 }
 
 
@@ -504,6 +678,8 @@ def seed(entry, force):
         n = len(EXCLUDED_ITEM.findall(text))
         if n:
             text = EXCLUDED_ITEM.sub("", text); counts["unported module's re-export dropped"] = counts.get("unported module's re-export dropped", 0) + n
+    if orig in ITEM_SUBSETS:
+        text = subset_items(text, ITEM_SUBSETS[orig], counts)
     if orig in SUBSET_MODS:
         mod, items = SUBSET_MODS[orig]
         text = text.replace("pub use self::{\n", "pub use self::{\n    " + mod + "::{" + ", ".join(items) + "}, // [port, T9-subset] the items carried of a module replaced by a subset\n", 1)

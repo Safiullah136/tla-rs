@@ -41,6 +41,7 @@ pub mod time {
         pub fn now() -> Instant { Instant(std::time::Instant::now()) }
         pub fn now_coarse() -> Instant { Instant(std::time::Instant::now()) }
         pub fn saturating_elapsed(&self) -> Duration { self.0.elapsed() }
+        pub fn saturating_elapsed_secs(&self) -> f64 { self.0.elapsed().as_secs_f64() }
         pub fn duration_since(&self, earlier: Instant) -> Duration { self.0.duration_since(earlier.0) }
         pub fn saturating_duration_since(&self, earlier: Instant) -> Duration { self.0.saturating_duration_since(earlier.0) }
     }
@@ -64,3 +65,30 @@ pub fn panic_when_unexpected_key_or_data() -> bool { PANIC_WHEN_UNEXPECTED_KEY_O
 pub fn set_panic_when_unexpected_key_or_data(flag: bool) { PANIC_WHEN_UNEXPECTED_KEY_OR_DATA.store(flag, std::sync::atomic::Ordering::SeqCst) }
 pub fn set_panic_mark() { PANIC_MARK.store(true, std::sync::atomic::Ordering::SeqCst) }
 pub fn panic_mark_is_on() -> bool { PANIC_MARK.load(std::sync::atomic::Ordering::SeqCst) }
+
+/// [T2-3] `quota_limiter::QuotaLimiter`: the per-request CPU/IO quota the scheduler's struct names (the host's steps
+/// consume it; never read here).
+pub mod quota_limiter {
+    #[derive(Default)]
+    pub struct QuotaLimiter;
+}
+
+/// [T2-3] `timer::GLOBAL_TIMER_HANDLE`: a delay future. It completes when polled at or after its instant and is
+/// pending otherwise (no wake-up is registered: the pool shim polls its queued futures when the host says so).
+pub mod timer {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    pub struct TimerHandle;
+    pub struct Delay { at: std::time::Instant }
+    impl TimerHandle {
+        pub fn delay(&self, at: std::time::Instant) -> Delay { Delay { at } }
+    }
+    impl Future for Delay {
+        type Output = Result<(), ()>;
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+            if std::time::Instant::now() >= self.at { Poll::Ready(Ok(())) } else { Poll::Pending }
+        }
+    }
+    pub static GLOBAL_TIMER_HANDLE: TimerHandle = TimerHandle;
+}

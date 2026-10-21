@@ -23,3 +23,7 @@ impl Feature {
         }
     }
 }
+
+/// [T2-3] The cluster feature gate the scheduler's struct names (never read here: `tls_can_enable` is the port's switch).
+#[derive(Default, Clone)]
+pub struct FeatureGate;

@@ -77,3 +77,22 @@ impl<K: HeapSize, V: HeapSize> HeapSize for std::collections::HashMap<K, V> {
 
 impl<T: HeapSize> HeapSize for Box<T> { fn approximate_heap_size(&self) -> usize { mem::size_of::<T>() + (**self).approximate_heap_size() } }
 impl<T: HeapSize> HeapSize for std::sync::Arc<T> { fn approximate_heap_size(&self) -> usize { mem::size_of::<T>() + (**self).approximate_heap_size() } }
+
+// [T2-3] the memory quota the scheduler's struct and the task name: a counter (the host's steps account against it)
+use std::sync::atomic::{AtomicUsize, Ordering};
+pub struct MemoryQuota { cap: AtomicUsize, used: AtomicUsize }
+impl MemoryQuota {
+    pub fn new(cap: usize) -> Self { MemoryQuota { cap: AtomicUsize::new(cap), used: AtomicUsize::new(0) } }
+    pub fn capacity(&self) -> usize { self.cap.load(Ordering::Relaxed) }
+    pub fn set_capacity(&self, cap: usize) { self.cap.store(cap, Ordering::Relaxed) }
+    pub fn in_use(&self) -> usize { self.used.load(Ordering::Relaxed) }
+    pub fn alloc_force(&self, bytes: usize) { self.used.fetch_add(bytes, Ordering::Relaxed); }
+    pub fn free(&self, bytes: usize) { self.used.fetch_sub(bytes, Ordering::Relaxed); }
+}
+#[derive(Debug)]
+pub struct MemoryQuotaExceeded;
+/// An allocation owned against a quota (the task's; `Task::allocate` is not carried, so none is ever made here).
+pub struct OwnedAllocated { _private: () }
+impl std::fmt::Debug for OwnedAllocated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("OwnedAllocated") }
+}

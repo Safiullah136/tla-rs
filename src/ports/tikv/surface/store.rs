@@ -104,7 +104,8 @@ pub struct Receipt {
 
 /// The store (roadmap §3.6 (b)): a host trait. Its history and view are its specification state; the operations'
 /// contracts are what the host promises and the drivers rely on.
-pub trait Engine: Sized {
+// [T2-3] `Send + 'static` as upstream's `kv::Engine` (the scheduler's futures carry the engine's type)
+pub trait Engine: Sized + Send + 'static {
     type Snap: Snapshot;
 
     /// The configuration and the store's index in it.
@@ -239,6 +240,10 @@ pub trait Engine: Sized {
     /// The receipt (the `on_applied` callback): evidence that the effect is in the store's history.
     fn applied(&self, r: Ghost<Receipt>)
         ensures extends(r@.log, self.log());
+
+    /// [T2-3] The scheduler's pre-check of a write's context (upstream `Engine::precheck_write_with_ctx`: the region
+    /// epoch and leadership): a host decision, no specification.
+    fn precheck_write_with_ctx(&self, ctx: &crate::ports::tikv::shims::kvproto::kvrpcpb::Context) -> crate::ports::tikv::storage::kv::Result<()>;
 }
 
 } // verus!

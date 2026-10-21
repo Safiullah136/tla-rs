@@ -310,3 +310,17 @@ impl ErrorCodeExt for Error {
         }
     }
 }
+
+// [T2-3, T9-vis] the scheduler's `kv::Engine` is the store contract of the proof surface (`surface/store.rs`: the
+// model of raftstore's engine); `with_tls_engine` is upstream's thread-local engine access, the harness sets it
+pub use crate::ports::tikv::surface::store::Engine;
+thread_local! { static TLS_ENGINE: std::cell::Cell<*mut ()> = const { std::cell::Cell::new(std::ptr::null_mut()) }; }
+/// Sets the thread-local engine (upstream: `set_tls_engine`, done by the scheduler worker pool's thread start).
+pub fn set_tls_engine<E: Engine>(e: &mut E) { TLS_ENGINE.with(|c| c.set(e as *mut E as *mut ())); }
+/// Runs `f` on the thread-local engine.
+///
+/// # Safety
+/// The engine set by `set_tls_engine` must be of type `E` and outlive the call (as upstream).
+pub unsafe fn with_tls_engine<E: Engine, F, R>(f: F) -> R where F: FnOnce(&mut E) -> R {
+    TLS_ENGINE.with(|c| { let p = c.get() as *mut E; assert!(!p.is_null(), "no thread-local engine"); unsafe { f(&mut *p) } })
+}

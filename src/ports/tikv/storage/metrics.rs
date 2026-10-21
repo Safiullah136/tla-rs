@@ -21,6 +21,10 @@ pub enum CommandKind {
 impl CommandKind {
     pub fn get_str(&self) -> &'static str { "" }
 }
+// [T2-3] the scheduler's panic message formats the kind
+impl std::fmt::Display for CommandKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{:?}", self) }
+}
 
 pub struct Counter;
 impl Counter { pub fn inc(&self) {} pub fn inc_by(&self, _n: u64) {} }
@@ -58,3 +62,36 @@ pub struct TxnStatusCacheSizeGauge { pub allocated: Gauge, pub used: Gauge }
 pub static SCHED_TXN_STATUS_CACHE_SIZE: TxnStatusCacheSizeGauge = TxnStatusCacheSizeGauge { allocated: Gauge, used: Gauge };
 pub static KV_COMMAND_COUNTER_VEC: CounterVec = CounterVec;
 pub static SCHED_STAGE_COUNTER_VEC: CounterVec = CounterVec;
+
+// [T2-3] the scheduler's counters and histograms: no-ops with the shapes the scheduler reads them by
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandStageKind { new, snapshot, async_snapshot_err, snapshot_ok, snapshot_err, read_finish, next_cmd, lock_wait, process, prepare_write_err, write, write_finish, async_write_err, error, pipelined_write, pipelined_write_finish, async_apply_prewrite, async_apply_prewrite_finish, precheck_write_ok, precheck_write_err }
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandPriority { low, normal, high }
+pub struct Stages {
+    pub new: Counter, pub snapshot: Counter, pub snapshot_ok: Counter, pub snapshot_err: Counter, pub read_finish: Counter,
+    pub next_cmd: Counter, pub process: Counter, pub prepare_write_err: Counter, pub write: Counter, pub write_finish: Counter,
+    pub error: Counter, pub pipelined_write_finish: Counter, pub async_apply_prewrite_finish: Counter, pub precheck_write_ok: Counter,
+}
+impl Stages { pub fn get(&self, _s: CommandStageKind) -> Counter { Counter } }
+static STAGES: Stages = Stages {
+    new: Counter, snapshot: Counter, snapshot_ok: Counter, snapshot_err: Counter, read_finish: Counter, next_cmd: Counter,
+    process: Counter, prepare_write_err: Counter, write: Counter, write_finish: Counter, error: Counter, pipelined_write_finish: Counter,
+    async_apply_prewrite_finish: Counter, precheck_write_ok: Counter,
+};
+impl CounterVec { pub fn get(&self, _k: CommandKind) -> &'static Stages { &STAGES } }
+pub struct ByKind<T: 'static>(pub &'static T);
+impl<T> ByKind<T> { pub fn get<K>(&self, _k: K) -> &'static T { self.0 } }
+static HISTOGRAM: Histogram = Histogram;
+static COUNTER: Counter = Counter;
+pub static SCHED_LATCH_HISTOGRAM_VEC: ByKind<Histogram> = ByKind(&HISTOGRAM);
+pub static SCHED_HISTOGRAM_VEC_STATIC: ByKind<Histogram> = ByKind(&HISTOGRAM);
+pub static KV_COMMAND_KEYWRITE_HISTOGRAM_VEC: ByKind<Histogram> = ByKind(&HISTOGRAM);
+pub static SCHED_COMMANDS_PRI_COUNTER_VEC_STATIC: ByKind<Counter> = ByKind(&COUNTER);
+pub static SCHED_TOO_BUSY_COUNTER_VEC: ByKind<Counter> = ByKind(&COUNTER);
+pub static SCHED_WRITING_BYTES_GAUGE: Gauge = Gauge;
+pub static SCHED_CONTEX_GAUGE: Gauge = Gauge;
+pub struct TxnMemoryQuotaGauge { pub in_use: Gauge, pub capacity: Gauge }
+pub static SCHED_TXN_MEMORY_QUOTA: TxnMemoryQuotaGauge = TxnMemoryQuotaGauge { in_use: Gauge, capacity: Gauge };

@@ -27,3 +27,60 @@ pub fn set_features_enabled(on: bool) {
 
 /// [T1b, T9-subset] `tls_collect_keyread_histogram_vec`: a metric (a no-op here).
 pub fn tls_collect_keyread_histogram_vec(_cmd: &str, _count: f64) {}
+
+// [T2-3, T9-subset] The worker pool as the scheduler's sync parts see it. Upstream `SchedPool::spawn` runs a future
+// on a yatp pool; here a spawned future is queued, and the host (the driver, roadmap §3.6 (a)) polls the queue when
+// its step says so (`poll_spawned`): a future that is pending stays queued (the deadline timer, `fail_fast_or_check_deadline`).
+// `execute`'s task (the snapshot, the processing, the effect: the host's steps) is queued as a `Task` (`enqueue` /
+// `next_ready`), from where the driver runs it against the store contract.
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use crate::ports::tikv::shims::kvproto::kvrpcpb::CommandPri;
+use crate::ports::tikv::shims::kvproto::pdpb::QueryKind;
+use crate::ports::tikv::shims::resource_control::TaskMetadata;
+use crate::ports::tikv::storage::kv::Statistics;
+use super::task::Task;
+
+#[derive(Debug)]
+pub struct Full;
+pub struct SchedPool {
+    ready: Mutex<VecDeque<Task>>,
+    spawned: Mutex<VecDeque<Pin<Box<dyn Future<Output = ()> + Send>>>>,
+}
+impl SchedPool {
+    pub fn new_for_port() -> Self { SchedPool { ready: Mutex::new(VecDeque::new()), spawned: Mutex::new(VecDeque::new()) } }
+    /// Upstream's signature: the future is queued (not run).
+    pub fn spawn(&self, _request_source: &str, _metadata: TaskMetadata<'_>, _priority_level: CommandPri,
+        f: impl Future<Output = ()> + Send + 'static, _write_bytes: u64) -> Result<(), Full> {
+        self.spawned.lock().unwrap().push_back(Box::pin(f));
+        Ok(())
+    }
+    /// The task `execute` hands to the pool (the port's hook): queued for the host's step.
+    pub fn enqueue(&self, task: Task) { self.ready.lock().unwrap().push_back(task); }
+    /// The next task the host runs.
+    pub fn next_ready(&self) -> Option<Task> { self.ready.lock().unwrap().pop_front() }
+    pub fn ready_len(&self) -> usize { self.ready.lock().unwrap().len() }
+    /// Polls every queued future once (no wake-ups: a pending future is re-queued).
+    pub fn poll_spawned(&self) {
+        fn noop_raw() -> RawWaker {
+            fn clone(_: *const ()) -> RawWaker { noop_raw() }
+            fn noop(_: *const ()) {}
+            static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            RawWaker::new(std::ptr::null(), &VT)
+        }
+        let waker = unsafe { Waker::from_raw(noop_raw()) };
+        let mut cx = Context::from_waker(&waker);
+        let mut q = std::mem::take(&mut *self.spawned.lock().unwrap());
+        let mut keep = VecDeque::new();
+        while let Some(mut f) = q.pop_front() {
+            if let Poll::Pending = f.as_mut().poll(&mut cx) { keep.push_back(f); }
+        }
+        self.spawned.lock().unwrap().append(&mut keep);
+    }
+}
+/// The per-thread query and scan statistics: no-ops (metrics are not part of the port).
+pub fn tls_collect_query(_region_id: u64, _kind: QueryKind) {}
+pub fn tls_collect_scan_details(_cmd: &'static str, _stats: &Statistics) {}

@@ -23,3 +23,8 @@ macro_rules! warn { ($($t:tt)*) => {{}}; }
 macro_rules! info { ($($t:tt)*) => {{}}; }
 macro_rules! debug { ($($t:tt)*) => {{}}; }
 macro_rules! trace { ($($t:tt)*) => {{}}; }
+
+// [T2-3] `smallvec![]`: an empty `SmallVec` (the scheduler's task context starts with no woken-up requests)
+macro_rules! smallvec {
+    () => { $crate::ports::tikv::shims::smallvec::SmallVec::new() };
+}

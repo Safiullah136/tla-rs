@@ -38,3 +38,13 @@ pub fn need_check_locks(iso_level: IsolationLevel) -> (r: bool)
     matches!(iso_level, IsolationLevel::Si | IsolationLevel::RcCheckTs)
 }
 } // verus!
+
+/// [T2-3, T9-subset] `get_priority_tag` of TiKV's `src/storage/mod.rs` (the storage root is a hand-written subset), verbatim.
+pub fn get_priority_tag(priority: crate::ports::tikv::shims::kvproto::kvrpcpb::CommandPri) -> metrics::CommandPriority {
+    use crate::ports::tikv::shims::kvproto::kvrpcpb::CommandPri;
+    match priority {
+        CommandPri::Low => metrics::CommandPriority::low,
+        CommandPri::Normal => metrics::CommandPriority::normal,
+        CommandPri::High => metrics::CommandPriority::high,
+    }
+}

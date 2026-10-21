@@ -387,6 +387,8 @@ pub mod kvrpcpb {
         pub request_origin: String,
         pub disk_full_opt: DiskFullOpt,
         pub resource_control_context: ResourceControlContext,
+        /// [T2-3] the request's source label (the scheduler passes it to the pool's `spawn`; a label only)
+        pub request_source: String,
         pub api_version: ApiVersion,
         pub is_retry_request: bool,
     }
@@ -444,4 +446,11 @@ pub mod kvrpcpb {
         pub fn set_assertion_failed(&mut self, v: AssertionFailed) { self.assertion_failed = Some(v); }
         pub fn set_primary_mismatch(&mut self, v: PrimaryMismatch) { self.primary_mismatch = Some(v); }
     }
+}
+
+/// [T2-3] `pdpb::QueryKind`: the query statistics' kind (named by the scheduler's imports; the statistics are the
+/// host's steps).
+pub mod pdpb {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum QueryKind { Others, Gc, Get, Scan, Coprocessor, Delete, DeleteRange, Put, Prewrite, AcquirePessimisticLock, Commit, Rollback }
 }
