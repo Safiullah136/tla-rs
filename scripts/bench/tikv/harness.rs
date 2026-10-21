@@ -218,6 +218,7 @@ mod mem_engine {
 
 mod scenarios {
     use std::sync::Arc;
+    use vstd::prelude::Tracked; // [T2] the ghost token argument of the latches
     use std::time::Duration;
     use crate::mem_engine::{MemEngine, hex};
     use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult};
@@ -350,7 +351,7 @@ mod scenarios {
         {
             prewrite_direct(&mut e, &["m", "n"], 80);
             prewrite_direct(&mut e, &["o"], 90);
-            let mut latches = Latches::new(16);
+            let mut latches = Latches::new(16, Tracked::assume_new()); // [T2] the token map: minted by the engine from T2-2 on
             let mut s1 = Statistics::default(); let mut s2 = Statistics::default();
             let r = drive_latch_parked(&mut e, &mut latches, commit_cmd(&["m", "n"], 80, 85), commit_cmd(&["n", "o"], 90, 95),
                 ctx(&lm, &mut s1, &cache), ctx(&lm, &mut s2, &cache), 1, 2);

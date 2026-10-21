@@ -37,7 +37,7 @@ pub use self::{
         prewrite::{CommitKind, TransactionKind, TransactionProperties, prewrite},
     },
     commands::{Command, RESOLVE_LOCK_BATCH_SIZE}, // [T1b] the constant is back with `resolve_lock`
-    latch::{Latches, Lock, lock_for_keys, lemma_first_none}, // [port, T-slice, T9-vis] the slice's lock constructor and a queue lemma, for the drivers
+    latch::{Latches, Lock, Toks, hash_set, lock_for_keys, lemma_first_none, lemma_tokens_disjoint}, // [port, T-slice, T9-vis] the slice's lock constructor and a queue lemma, for the drivers
 };
 use crate::ports::tikv::storage::{
     Error as StorageError, ErrorInner as StorageErrorInner, Result as StorageResult,

@@ -57,7 +57,7 @@ use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewr
 use crate::ports::tikv::storage::txn::Result;
 use crate::ports::tikv::storage::lock_manager::LockManager;
 use crate::ports::tikv::txn_types::{Key, Lock, Mutation, OldValue, TimeStamp, Value};
-use crate::ports::tikv::storage::txn::{Latches, Lock as LatchLock, lock_for_keys, lemma_first_none};
+use crate::ports::tikv::storage::txn::{Latches, Lock as LatchLock, Toks, hash_set, lock_for_keys, lemma_first_none, lemma_tokens_disjoint};
 use crate::ports::tikv::shims::engine_traits::CF_LOCK;
 
 verus! {
@@ -733,11 +733,45 @@ pub proof fn lemma_latched_disjoint(latches: Latches, la: LatchLock, ca: u64, lb
     }
 }
 
+/// [T2] The same from the tokens alone (roadmap §3.5): two commands holding the tokens of all their hashes hold
+/// disjoint hashes (`lemma_tokens_disjoint`: two submaps of one store's map are disjoint), hence disjoint keys. No
+/// queue fact is read.
+pub proof fn lemma_tokens_disjoint_keys(latches: Latches, tracked ta: &mut Toks, la: LatchLock, tracked tb: &Toks, lb: LatchLock, ka: Seq<Key>, kb: Seq<Key>)
+    requires
+        la.owned_count == la.hashes().len(), lb.owned_count == lb.hashes().len(),
+        latches.holds(*old(ta), la), latches.holds(*tb, lb),
+        forall|j: int| 0 <= j < ka.len() ==> la.hashes().contains(key_hash((#[trigger] ka[j]).0@)),
+        forall|j: int| 0 <= j < kb.len() ==> lb.hashes().contains(key_hash((#[trigger] kb[j]).0@)),
+    ensures ta@ == old(ta)@, ta.id() == old(ta).id(), disjoint_keys(ka, kb),
+{
+    broadcast use vstd::iset::group_iset_lemmas;
+    lemma_tokens_disjoint(ta, tb);
+    assert(la.owned() =~= la.hashes());
+    assert(lb.owned() =~= lb.hashes());
+    assert forall|j: int, j2: int| 0 <= j < ka.len() && 0 <= j2 < kb.len() implies (#[trigger] ka[j]).0@ != (#[trigger] kb[j2]).0@ by {
+        if ka[j].0@ == kb[j2].0@ {
+            let h = key_hash(ka[j].0@);
+            assert(ta@.dom().contains(h));
+            assert(tb@.dom().contains(h));
+        }
+    }
+}
+
 /// A lock fresh from `lock_for_keys` on latches where its command is queued nowhere is ready to acquire.
 pub proof fn lemma_fresh_lock_ready(latches: Latches, l: LatchLock, c: u64)
     requires l.owned_count == 0, forall|h: u64| !(#[trigger] latches.queued(h, c)),
     ensures latches.lock_ready(l, c),
 {
+}
+
+/// [T2] An empty token map is the holdings of a fresh lock.
+pub proof fn lemma_empty_holds(latches: Latches, t: Toks, l: LatchLock)
+    requires l.owned_count == 0, t.id() == latches.tok_id@, t@ == vstd::imap::IMap::<u64, crate::ports::tikv::surface::views::HashSlice>::empty(),
+    ensures latches.holds(t, l),
+{
+    broadcast use vstd::iset::group_iset_lemmas, vstd::imap::group_imap_lemmas;
+    assert(l.owned() =~= Seq::<u64>::empty());
+    assert(hash_set(l.owned()) =~= vstd::iset::ISet::<u64>::empty());
 }
 
 /// A hash nobody is at the front of has nobody queued.
@@ -800,8 +834,12 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         }
         lemma_fresh_lock_ready(s0, la0, cid_a);
     }
+    // [T2] the two commands start with no tokens
+    let Tracked(mut ta) = latches.empty_toks();
+    let Tracked(mut tb) = latches.empty_toks();
+    proof { lemma_empty_holds(s0, ta, la0); }
     // a acquires all its latches (they are free)
-    let ok_a = latches.acquire(&mut la, cid_a);
+    let ok_a = latches.acquire(&mut la, cid_a, Tracked(&mut ta));
     let ghost s1 = *latches;
     proof {
         if !ok_a {
@@ -814,9 +852,10 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         assert(la.owned_count == la.hashes().len());
         assert forall|h: u64| !(#[trigger] s1.queued(h, cid_b)) by { assert(!s0.queued(h, cid_b)); }
         lemma_fresh_lock_ready(s1, lb0, cid_b);
+        lemma_empty_holds(s1, tb, lb0);
     }
     // b acquires: parked if it shares a hash with a
-    let ok_b = latches.acquire(&mut lb, cid_b);
+    let ok_b = latches.acquire(&mut lb, cid_b, Tracked(&mut tb));
     let ghost s2 = *latches;
     let ghost lb1 = lb;
     // a runs to its effect
@@ -846,8 +885,14 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         assert forall|j: int| 0 <= j < la.owned_count implies s2.owner(#[trigger] la.hashes()[j]) == Some(cid_a) by {
             assert(s1.owner(la.hashes()[j]) == Some(cid_a));
         }
+        // [T2] a holds the tokens of its hashes
+        assert forall|j: int| 0 <= j < la.owned_count implies s2.collected(#[trigger] la.hashes()[j]) by {
+            assert(la.owned()[j] == la.hashes()[j]);
+            assert(hash_set(la.owned()).contains(la.hashes()[j]));
+            assert(s1.collected(la.hashes()[j]));
+        }
     }
-    let wakeup = latches.release(&la, cid_a, None);
+    let wakeup = latches.release(&la, cid_a, None, Tracked(ta));
     let ghost s3 = *latches;
     let ghost keep = Latches::keep_view(Option::<(u64, &LatchLock)>::None);
     proof {
@@ -899,7 +944,23 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
                 assert(Latches::released(s2, s3, keep, cid_a, h));
             }
         }
+        // [T2] b still holds the tokens of its owned hashes (a released none of them: they are b's, not a's), and the
+        // pending hash's token is back in its slot (it was a's)
+        assert forall|j: int| 0 <= j < lb.owned_count implies s3.collected(#[trigger] lb.hashes()[j]) by {
+            let h = lb.hashes()[j];
+            assert(lb.owned()[j] == h);
+            assert(hash_set(lb.owned()).contains(h));
+            assert(s2.collected(h));
+            assert(s2.owner(h) == Some(cid_b));
+            if la.owned().contains(h) { assert(s2.owner(h) == Some(cid_a)); }
+        }
+        if !ok_b {
+            let hp = lb.hashes()[lb.owned_count as int];
+            assert(la.owned().contains(hp));
+            assert(!s3.collected(hp));
+        }
         assert(s3.lock_ready(lb, cid_b));
+        assert(s3.holds(tb, lb));
         // and every hash of b's is free or b's own now
         assert forall|j: int| 0 <= j < lb.hashes().len() implies s3.owner(#[trigger] lb.hashes()[j]) is None || s3.owner(lb.hashes()[j]) == Some(cid_b) by {
             let h = lb.hashes()[j];
@@ -921,7 +982,7 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         }
     }
     let ghost lb2 = lb;
-    let ok_b2 = latches.acquire(&mut lb, cid_b);
+    let ok_b2 = latches.acquire(&mut lb, cid_b, Tracked(&mut tb));
     let ghost s4 = *latches;
     proof {
         if !ok_b2 {
@@ -965,7 +1026,7 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     let WriteResult { to_be_write: batch_b, .. } = wb;
     let receipt_b = e.write(batch_b, Ghost(log2), Ghost(sch2));
     e.applied(receipt_b);
-    let _ = latches.release(&lb, cid_b, None);
+    let _ = latches.release(&lb, cid_b, None, Tracked(tb));
     Ok(())
 }
 

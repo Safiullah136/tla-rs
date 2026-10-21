@@ -17,6 +17,11 @@ use crate::ports::tikv::shims::parking_lot::{Mutex, MutexGuard};
 use vstd::prelude::*;
 use crate::ports::tikv::txn_types::Key;
 use crate::ports::tikv::surface::codec::key_hash;
+use vstd::resource::imap::GhostISubmap;
+use vstd::imap::IMap;
+use vstd::iset::ISet;
+use vstd::resource::Loc;
+use crate::ports::tikv::surface::views::HashSlice;
 
 verus! { // [port, T-slice] the latch queue, with its specification: the waiting (hash, cid) pairs, the holes dropped
 
@@ -195,10 +200,37 @@ pub proof fn lemma_none_before_all(q: Seq<Option<(u64, u64)>>, h: u64)
 /// If command A is ahead of command B in one latch, it must be ahead of command
 /// B in all the overlapping latches. This is an invariant ensured by the
 /// `gen_lock`, `acquire` and `release`.
-#[derive(Clone, Default)]
+/// [T2] The ownership tokens of a set of hashes (roadmap §3.5): a submap of the store's token map, one entry per
+/// hash, its value the hash's slice of the applied view as the store last recorded it (`views::slice_of`). The
+/// resource makes them exclusive: two submaps of one map are disjoint.
+pub type Toks = GhostISubmap<u64, HashSlice>;
+
+// [T2] the infinite-set and infinite-map lemmas (`ISet::new` membership, extensionality, `IMap::empty`) are not in
+// the verifier's default group
+broadcast use vstd::iset::group_iset_lemmas, vstd::imap::group_imap_lemmas, vstd::imap_lib::group_imap_union, vstd::imap_lib::group_imap_properties;
+
+/// The set of a sequence of hashes.
+pub open spec fn hash_set(hs: Seq<u64>) -> ISet<u64> { ISet::new(|h: u64| hs.contains(h)) }
+
+/// [T2] The domain of a union of token maps (`combine`): the union of the domains.
+pub proof fn lemma_toks_union_dom(a: IMap<u64, HashSlice>, b: IMap<u64, HashSlice>, u: IMap<u64, HashSlice>)
+    requires u == a.union_prefer_right(b),
+    ensures
+        forall|h: u64| #[trigger] u.dom().contains(h) == (a.dom().contains(h) || b.dom().contains(h)),
+        forall|h: u64| a.dom().contains(h) && !b.dom().contains(h) ==> #[trigger] u[h] == a[h],
+{
+}
+
+// [port, T2, T9-syntax] `#[derive(Clone)]` dropped (the tokens are not clonable; the original clones no slot);
+// `Default` (the placeholder of `take_slot`) is written out below, outside the verifier's view
 pub struct Latch {
     // store hash value of the key and command ID which requires this key.
     pub waiting: VecDeque<Option<(u64, u64)>>,
+    /// [T2] the tokens of this slot's hashes that no command holds: a hash's token leaves the slot when a command
+    /// comes to own the hash (`acquire`) and returns when it releases it (`release`)
+    pub toks: Tracked<Toks>,
+    /// [T2] the hashes of this slot whose front command holds the token
+    pub collected: Ghost<Set<u64>>,
 }
 
 /// [port, T-slice, T9-call] `it.take()` on the `iter_mut` element at position `i`: the entry taken, a hole left.
@@ -225,11 +257,15 @@ impl Latch {
     pub open spec fn view(&self) -> Seq<(u64, u64)> { compact(self.waiting@) }
 
     /// Creates a latch with an empty waiting queue.
-    pub fn new() -> (r: Latch)
-        ensures r@ == Seq::<(u64, u64)>::empty(),
+    /// [port, T2, T9-ghost] the slot's tokens come in as a ghost argument (minted by the store, deposited by
+    /// `Latches::new`)
+    pub fn new(Tracked(toks): Tracked<Toks>) -> (r: Latch)
+        ensures r@ == Seq::<(u64, u64)>::empty(), r.toks@ == toks, r.collected@ == Set::<u64>::empty(),
     {
         Latch {
             waiting: VecDeque::new(),
+            toks: Tracked(toks),
+            collected: Ghost(Set::empty()),
         }
     }
 
@@ -264,6 +300,7 @@ impl Latch {
     /// too long.
     pub fn pop_front(&mut self, key_hash: u64) -> (r: Option<(u64, u64)>)
         ensures
+            self.toks@ == old(self).toks@, self.collected@ == old(self).collected@, // [T2] the queue alone changes
             match r {
                 Some(e) => e.0 == key_hash && first_by_hash(old(self)@, key_hash) == Some(e.1)
                     && self@ == remove_first(old(self)@, key_hash),
@@ -295,6 +332,7 @@ impl Latch {
                 invariant
                     self.waiting@ == q1, i <= q1.len(),
                     old(self).waiting@ == q0, // [the loop body sees its invariants only]
+                    self.toks@ == old(self).toks@, self.collected@ == old(self).collected@, // [T2]
                     compact(q1) == compact(q0),
                     none_before(q1, i as int, key_hash),
                 decreases q1.len() - i,
@@ -314,7 +352,7 @@ impl Latch {
     }
 
     pub fn wait_for_wake(&mut self, key_hash: u64, cid: u64)
-        ensures self@ == old(self)@.push((key_hash, cid)),
+        ensures self@ == old(self)@.push((key_hash, cid)), self.toks@ == old(self).toks@, self.collected@ == old(self).collected@,
     {
         self.waiting.push_back(Some((key_hash, cid)));
         proof { lemma_compact_push(old(self).waiting@, Some((key_hash, cid))); }
@@ -322,7 +360,7 @@ impl Latch {
 
     /// Pushes the cid to the front of the queue. Be careful when using it.
     fn push_preemptive(&mut self, key_hash: u64, cid: u64)
-        ensures self@ == seq![(key_hash, cid)] + old(self)@,
+        ensures self@ == seq![(key_hash, cid)] + old(self)@, self.toks@ == old(self).toks@, self.collected@ == old(self).collected@,
     {
         self.waiting.push_front(Some((key_hash, cid)));
         proof { lemma_compact_push_front(old(self).waiting@, (key_hash, cid)); }
@@ -331,13 +369,13 @@ impl Latch {
     /// For some hot keys, the waiting list maybe very long, so we should shrink
     /// the waiting VecDeque after pop.
     fn maybe_shrink(&mut self)
-        ensures self@ == old(self)@,
+        ensures self@ == old(self)@, self.toks@ == old(self).toks@, self.collected@ == old(self).collected@,
     {
         // Pop item which is none to make queue not too long.
         // [port, T-slice, T3] `while let Some(item) = self.waiting.front()` as a length-and-index test (no `front`
         // specification in vstd)
         while self.waiting.len() > 0 && self.waiting[0].is_none()
-            invariant compact(self.waiting@) == compact(old(self).waiting@),
+            invariant compact(self.waiting@) == compact(old(self).waiting@), self.toks@ == old(self).toks@, self.collected@ == old(self).collected@,
             decreases self.waiting@.len(),
         {
             proof { lemma_compact_hole_front(self.waiting@); }
@@ -348,6 +386,13 @@ impl Latch {
 }
 
 } // verus!
+
+// [port, T2, T9-syntax] the slot placeholder of `take_slot` (`mem::take`): an empty queue with no tokens, never read
+impl Default for Latch {
+    fn default() -> Self {
+        Latch { waiting: VecDeque::new(), toks: Tracked::assume_new(), collected: Ghost::assume_new() }
+    }
+}
 
 verus! { // [port, T-slice] the lock of a command (its constructor, generic over the key type, stays outside: below)
 
@@ -720,6 +765,8 @@ pub struct Latches {
     // multi-threaded scheduler (T2) will put the mutex back around this sequential core.
     pub slots: Vec<Latch>,
     pub size: usize,
+    /// [T2] the location of the store's token map: every slot's tokens, and every command's, are its submaps
+    pub tok_id: Ghost<Loc>,
 }
 
 /// [port, T-slice, T9-call] the slot mutex's `lock()`: the slot taken out (the vector keeps a placeholder).
@@ -756,7 +803,22 @@ impl Latches {
         &&& self.size > 0
         &&& self.slots@.len() == self.size
         &&& forall|s: int| 0 <= s < self.slots@.len() ==> no_dups(#[trigger] self.slots@[s]@)
+        &&& forall|s: int| 0 <= s < self.slots@.len() ==> #[trigger] Self::slot_wf(self.size, self.tok_id@, s, self.slots@[s])
     }
+
+    /// The slot index of a hash, from the size alone.
+    pub open spec fn slot_of_size(size: usize, h: u64) -> int { (h & ((size - 1) as u64)) as int }
+
+    /// [T2] A slot's tokens (roadmap §3.5): submaps of the store's map; the slot holds the token of each of its hashes
+    /// that no command has collected; a collected hash is one of the slot's and has a front command (its holder).
+    pub open spec fn slot_wf(size: usize, tok_id: Loc, s: int, l: Latch) -> bool {
+        &&& l.toks@.id() == tok_id
+        &&& l.toks@@.dom() == ISet::new(|h: u64| Self::slot_of_size(size, h) == s && !l.collected@.contains(h))
+        &&& forall|h: u64| #[trigger] l.collected@.contains(h) ==> Self::slot_of_size(size, h) == s && first_by_hash(l@, h) is Some
+    }
+
+    /// [T2] The token of `h` is held by the command at its front (not by the slot).
+    pub open spec fn collected(&self, h: u64) -> bool { self.slots@[self.slot_of(h)].collected@.contains(h) }
 
     /// The slot of a hash.
     pub open spec fn slot_of(&self, h: u64) -> int { (h & ((self.size - 1) as u64)) as int }
@@ -782,7 +844,15 @@ impl Latches {
     /// (`who` is at the front of each hash); the hashes beyond the next are not queued for `who`.
     pub open spec fn lock_ok(&self, lock: Lock, who: u64) -> bool {
         &&& forall|j: int| 0 <= j < lock.owned_count ==> self.owner(#[trigger] lock.hashes()[j]) == Some(who)
+        // [T2] and `who` holds their tokens
+        &&& forall|j: int| 0 <= j < lock.owned_count ==> self.collected(#[trigger] lock.hashes()[j])
         &&& forall|j: int| lock.owned_count < j < lock.hashes().len() ==> !self.queued(#[trigger] lock.hashes()[j], who)
+    }
+
+    /// [T2] `toks` are the tokens of the hashes `lock` owns.
+    pub open spec fn holds(&self, toks: Toks, lock: Lock) -> bool {
+        &&& toks.id() == self.tok_id@
+        &&& toks@.dom() == hash_set(lock.owned())
     }
 
     /// Ready to (re-)enter `acquire`: `lock_ok`, and the next hash is either not queued for `who` (a first call) or
@@ -791,7 +861,7 @@ impl Latches {
         &&& self.lock_ok(lock, who)
         &&& (lock.owned_count < lock.hashes().len() ==> {
             let h = lock.hashes()[lock.owned_count as int];
-            !self.queued(h, who) || self.owner(h) == Some(who)
+            !self.queued(h, who) || (self.owner(h) == Some(who) && !self.collected(h))
         })
     }
 
@@ -830,28 +900,69 @@ impl Latches {
     /// Creates latches.
     ///
     /// The size will be rounded up to the power of 2.
-    pub fn new(size: usize) -> (r: Latches)
-        requires size > 0,
-        ensures r.wf(), forall|h: u64| #[trigger] r.queue(h) == Seq::<(u64, u64)>::empty(),
+    /// [port, T2, T9-ghost] the store's token map comes in as a ghost argument (every hash's token; the slots share
+    /// it out by hash)
+    pub fn new(size: usize, Tracked(all): Tracked<Toks>) -> (r: Latches)
+        requires size > 0, all@.dom() == ISet::<u64>::full(),
+        ensures
+            r.wf(), r.tok_id@ == all.id(),
+            forall|h: u64| #[trigger] r.queue(h) == Seq::<(u64, u64)>::empty(),
+            forall|h: u64| !(#[trigger] r.collected(h)),
     {
         let size = next_power_of_two(size);
+        let ghost tok_id = all.id();
+        let tracked mut all = all;
         let mut slots: Vec<Latch> = Vec::with_capacity(size);
         // [port, T-slice, T3] `(0..size).for_each(|_| slots.push(..))` as a loop
         let mut i: usize = 0;
         while i < size
-            invariant i <= size, slots@.len() == i, forall|s: int| 0 <= s < i ==> #[trigger] slots@[s]@ == Seq::<(u64, u64)>::empty(),
+            invariant
+                i <= size, slots@.len() == i, forall|s: int| 0 <= s < i ==> #[trigger] slots@[s]@ == Seq::<(u64, u64)>::empty(),
+                all.id() == tok_id,
+                ISet::new(|h: u64| Self::slot_of_size(size, h) >= i) <= all@.dom(),
+                forall|s: int| 0 <= s < i ==> #[trigger] Self::slot_wf(size, tok_id, s, slots@[s]),
+                forall|s: int| 0 <= s < i ==> #[trigger] slots@[s].collected@ == Set::<u64>::empty(),
             decreases size - i,
         {
-            slots.push(Latch::new());
+            let ghost mine_set = ISet::new(|h: u64| Self::slot_of_size(size, h) == i);
+            proof {
+                assert forall|h: u64| #[trigger] mine_set.contains(h) implies all@.dom().contains(h) by {
+                    assert(ISet::new(|h: u64| Self::slot_of_size(size, h) >= i).contains(h));
+                }
+            }
+            let tracked part = all.split(mine_set);
+            slots.push(Latch::new(Tracked(part)));
+            proof {
+                let l = slots@[i as int];
+                assert(l.toks@@.dom() =~= ISet::new(|h: u64| Self::slot_of_size(size, h) == i && !l.collected@.contains(h)));
+                assert(Self::slot_wf(size, tok_id, i as int, l));
+                let next_set = ISet::new(|h: u64| Self::slot_of_size(size, h) >= i + 1);
+                assert forall|h: u64| #[trigger] next_set.contains(h) implies all@.dom().contains(h) by {
+                    assert(ISet::new(|h: u64| Self::slot_of_size(size, h) >= i).contains(h));
+                    assert(!mine_set.contains(h));
+                }
+            }
             i += 1;
         }
-        let r = Latches { slots, size };
+        let r = Latches { slots, size, tok_id: Ghost(tok_id) };
         proof {
             assert forall|s: int| 0 <= s < r.slots@.len() implies no_dups(#[trigger] r.slots@[s]@) by {}
             assert(r.wf());
             assert forall|h: u64| #[trigger] r.queue(h) == Seq::<(u64, u64)>::empty() by { r.lemma_slot_of(h); }
+            assert forall|h: u64| !(#[trigger] r.collected(h)) by { r.lemma_slot_of(h); }
         }
         r
+    }
+
+    /// [T2] An empty token map of this store (the start of a command's holdings).
+    pub fn empty_toks(&self) -> (r: Tracked<Toks>)
+        requires self.wf(),
+        ensures r@.id() == self.tok_id@, r@@ == IMap::<u64, HashSlice>::empty(),
+    {
+        proof { assert(Self::slot_wf(self.size, self.tok_id@, 0, self.slots@[0])); }
+        let slot0 = &self.slots[0];
+        let tracked e = slot0.toks.borrow().empty();
+        Tracked(e)
     }
 
     /// The slot index of a hash (`lock_latch`'s computation).
@@ -875,6 +986,44 @@ impl Latches {
         }
     }
 
+    /// [T2] One slot replaced by a well-formed slot: the latches stay well formed; a hash's collected flag reads the
+    /// new slot.
+    proof fn lemma_slot_wf_update(before: Latches, after: Latches, idx: int, latch: Latch)
+        requires
+            before.wf(), 0 <= idx < before.size, after.slots@ == before.slots@.update(idx, latch), after.size == before.size,
+            after.tok_id == before.tok_id,
+            no_dups(latch@), Self::slot_wf(before.size, before.tok_id@, idx, latch),
+        ensures
+            after.wf(),
+            forall|h: u64| #[trigger] after.collected(h) == (if before.slot_of(h) == idx { latch.collected@.contains(h) } else { before.collected(h) }),
+    {
+        assert forall|s: int| 0 <= s < after.slots@.len() implies no_dups(#[trigger] after.slots@[s]@) by {}
+        assert forall|s: int| 0 <= s < after.slots@.len() implies #[trigger] Self::slot_wf(after.size, after.tok_id@, s, after.slots@[s]) by {
+            if s != idx { assert(Self::slot_wf(before.size, before.tok_id@, s, before.slots@[s])); }
+        }
+        assert forall|h: u64| #[trigger] after.collected(h) == (if before.slot_of(h) == idx { latch.collected@.contains(h) } else { before.collected(h) }) by {
+            before.lemma_slot_of(h);
+        }
+    }
+
+    /// [T2] A hash whose slot has no front command for it is not collected (the holder would be at the front).
+    proof fn lemma_uncollected_if_free(&self, h: u64)
+        requires self.wf(), self.owner(h) is None,
+        ensures !self.collected(h),
+    {
+        self.lemma_slot_of(h);
+        assert(Self::slot_wf(self.size, self.tok_id@, self.slot_of(h), self.slots@[self.slot_of(h)]));
+    }
+
+    /// [T2] A slot holds the token of each of its uncollected hashes.
+    proof fn lemma_slot_has_token(&self, h: u64)
+        requires self.wf(), !self.collected(h),
+        ensures self.slots@[self.slot_of(h)].toks@@.dom().contains(h),
+    {
+        self.lemma_slot_of(h);
+        assert(Self::slot_wf(self.size, self.tok_id@, self.slot_of(h), self.slots@[self.slot_of(h)]));
+    }
+
     /// Tries to acquire the latches specified by the `lock` for command with ID
     /// `who`.
     ///
@@ -882,10 +1031,16 @@ impl Latches {
     /// latches. A latch is considered acquired if the command ID is the first
     /// one of elements in the queue which have the same hash value. Returns
     /// true if all the Latches are acquired, false otherwise.
-    pub fn acquire(&mut self, lock: &mut Lock, who: u64) -> (r: bool)
-        requires old(self).wf(), old(lock).wf(), old(self).lock_ready(*old(lock), who),
+    /// [port, T2, T9-ghost] `mine`: the tokens `who` holds (those of its owned hashes); the call adds the tokens of the
+    /// hashes it comes to own
+    pub fn acquire(&mut self, lock: &mut Lock, who: u64, Tracked(mine): Tracked<&mut Toks>) -> (r: bool)
+        requires old(self).wf(), old(lock).wf(), old(self).lock_ready(*old(lock), who), old(self).holds(*old(mine), *old(lock)),
         ensures
-            self.wf(), self.size == old(self).size,
+            self.wf(), self.size == old(self).size, self.tok_id == old(self).tok_id,
+            // [T2] the tokens: those of the owned hashes, the old ones with their values; the owned hashes collected
+            self.holds(*mine, *lock),
+            forall|h: u64| old(mine)@.dom().contains(h) ==> #[trigger] mine@[h] == old(mine)@[h],
+            forall|h: u64| #[trigger] self.collected(h) == (old(self).collected(h) || hash_set(lock.owned()).contains(h)),
             lock.wf(), lock.required_hashes == old(lock).required_hashes, old(lock).owned_count <= lock.owned_count,
             r == (lock.owned_count == lock.hashes().len()),
             r ==> self.lock_ok(*lock, who),
@@ -900,8 +1055,16 @@ impl Latches {
     {
         let ghost l0 = *lock;
         let ghost s0 = *self;
+        let ghost m0 = mine@;
         let mut acquired_count: usize = 0;
         let mut broke = false;
+        proof {
+            assert(l0.owned() == l0.hashes().take(l0.owned_count as int));
+            assert forall|h: u64| #[trigger] hash_set(l0.owned()).contains(h) implies s0.collected(h) by {
+                let j = choose|j: int| 0 <= j < l0.owned().len() && l0.owned()[j] == h;
+                assert(l0.hashes()[j] == h);
+            }
+        }
         // [port, T-slice, T3] `for &key_hash in &lock.required_hashes[lock.owned_count..] { .. break; }` as an index
         // loop whose condition carries the break
         let mut i: usize = lock.owned_count;
@@ -911,8 +1074,14 @@ impl Latches {
                 l0.owned_count <= i <= l0.hashes().len(), i == l0.owned_count + acquired_count,
                 forall|j: int| 0 <= j < i ==> self.owner(#[trigger] l0.hashes()[j]) == Some(who),
                 forall|j: int| i < j < l0.hashes().len() ==> !self.queued(#[trigger] l0.hashes()[j], who),
-                !broke && i < l0.hashes().len() ==> (!self.queued(l0.hashes()[i as int], who) || self.owner(l0.hashes()[i as int]) == Some(who)),
+                !broke && i < l0.hashes().len() ==> (!self.queued(l0.hashes()[i as int], who) || (self.owner(l0.hashes()[i as int]) == Some(who) && !self.collected(l0.hashes()[i as int]))),
                 broke ==> i < l0.hashes().len() && self.queued(l0.hashes()[i as int], who) && self.owner(l0.hashes()[i as int]) != Some(who),
+                // [T2] the tokens: those of the scanned prefix; the old ones keep their values; the prefix is collected
+                self.tok_id == s0.tok_id, mine.id() == s0.tok_id@,
+                mine@.dom() == hash_set(l0.hashes().take(i as int)),
+                m0.dom() == hash_set(l0.owned()),
+                forall|h: u64| m0.dom().contains(h) ==> #[trigger] mine@[h] == m0[h],
+                forall|h: u64| #[trigger] self.collected(h) == (s0.collected(h) || hash_set(l0.hashes().take(i as int)).contains(h)),
                 forall|h: u64, c: u64| #[trigger] self.queued(h, c) ==
                     (s0.queued(h, c) || (c == who && Self::pushed_upto(l0, i + (if broke { 1int } else { 0int }), s0, who, h))),
                 forall|h: u64| #[trigger] self.owner(h) ==
@@ -924,11 +1093,29 @@ impl Latches {
             let ghost before = *self;
             let mut latch = take_slot(&mut self.slots, idx);
             let ghost q = latch@;
+            let ghost c0 = latch.collected@;
             assert(q == before.queue(key_hash));
+            proof { assert(Self::slot_wf(before.size, before.tok_id@, idx as int, latch)); }
             let mut pushed = false;
+            let ghost mut collected_now = false;
+            let ghost m_before = mine@;
+            let ghost mut tv = IMap::<u64, HashSlice>::empty();
             match latch.get_first_req_by_hash(key_hash) {
                 Some(cid) => {
                     if cid == who {
+                        proof {
+                            // [T2] a wake-up: `who` is queued for the hash, so the ready state says the slot has its token
+                            lemma_first_some_contains(q, key_hash);
+                            assert(before.queued(key_hash, who));
+                            assert(!before.collected(key_hash));
+                            before.lemma_slot_has_token(key_hash);
+                            let tracked t = latch.toks.borrow_mut().split(ISet::empty().insert(key_hash));
+                            tv = t@;
+                            mine.combine(t);
+                            collected_now = true;
+                            lemma_toks_union_dom(m_before, tv, mine@);
+                        }
+                        latch.collected = Ghost(c0.insert(key_hash));
                         acquired_count += 1;
                     } else {
                         proof { lemma_push_nodup(q, (key_hash, who)); }
@@ -938,7 +1125,18 @@ impl Latches {
                     }
                 }
                 None => {
-                    proof { lemma_push_nodup(q, (key_hash, who)); }
+                    proof {
+                        lemma_push_nodup(q, (key_hash, who));
+                        // [T2] the hash is free: nobody holds its token
+                        before.lemma_uncollected_if_free(key_hash);
+                        before.lemma_slot_has_token(key_hash);
+                        let tracked t = latch.toks.borrow_mut().split(ISet::empty().insert(key_hash));
+                        tv = t@;
+                        mine.combine(t);
+                        collected_now = true;
+                        lemma_toks_union_dom(m_before, tv, mine@);
+                    }
+                    latch.collected = Ghost(c0.insert(key_hash));
                     latch.wait_for_wake(key_hash, who);
                     pushed = true;
                     acquired_count += 1;
@@ -949,6 +1147,49 @@ impl Latches {
             proof {
                 assert(self.slots@ =~= before.slots@.update(idx as int, latch1));
                 Self::lemma_slot_update(before, *self, idx as int, latch1);
+                // [T2] the slot stays well formed: its tokens are those of its uncollected hashes, every collected
+                // hash has a front command
+                assert(latch1.toks@@.dom() =~= ISet::new(|h: u64| Self::slot_of_size(before.size, h) == idx as int && !latch1.collected@.contains(h)));
+                assert forall|h: u64| #[trigger] latch1.collected@.contains(h) implies
+                    Self::slot_of_size(before.size, h) == idx as int && first_by_hash(latch1@, h) is Some by {
+                    if pushed { lemma_first_push(q, (key_hash, who), h); }
+                    if h == key_hash && collected_now {
+                        assert(first_by_hash(latch1@, key_hash) == Some(who));
+                    } else {
+                        assert(c0.contains(h));
+                    }
+                }
+                Self::lemma_slot_wf_update(before, *self, idx as int, latch1);
+                let ni0 = i + (if collected_now { 1int } else { 0int });
+                assert forall|h: u64| #[trigger] self.collected(h) == (s0.collected(h) || hash_set(l0.hashes().take(ni0)).contains(h)) by {
+                    Self::lemma_take_push_contains(l0.hashes(), i as int, h);
+                    assert(before.collected(h) == (s0.collected(h) || hash_set(l0.hashes().take(i as int)).contains(h)));
+                    if before.slot_of(h) == idx as int {
+                        assert(before.collected(h) == c0.contains(h));
+                        assert(self.collected(h) == latch1.collected@.contains(h));
+                        if collected_now { assert(latch1.collected@ == c0.insert(key_hash)); } else { assert(latch1.collected@ == c0); }
+                    } else {
+                        assert(self.collected(h) == before.collected(h));
+                        assert(h != key_hash);
+                    }
+                }
+                assert forall|h: u64| #[trigger] mine@.dom().contains(h) == hash_set(l0.hashes().take(ni0)).contains(h) by {
+                    Self::lemma_take_push_contains(l0.hashes(), i as int, h);
+                    if collected_now {
+                        assert(mine@.dom().contains(h) == (m_before.dom().contains(h) || tv.dom().contains(h)));
+                    }
+                }
+                assert(mine@.dom() =~= hash_set(l0.hashes().take(ni0)));
+                // the tokens held before keep their values: the new one's hash is above every owned hash
+                assert forall|h: u64| m0.dom().contains(h) implies #[trigger] mine@[h] == m0[h] by {
+                    if collected_now {
+                        let j = choose|j: int| 0 <= j < l0.owned().len() && l0.owned()[j] == h;
+                        assert(l0.hashes()[j] == h);
+                        assert(l0.hashes()[j] < l0.hashes()[i as int]);
+                        assert(!tv.dom().contains(h));
+                        assert(mine@[h] == m_before[h]);
+                    }
+                }
                 let upto = i + 1;
                 Self::lemma_pushed_step(l0, i as int, s0, who);
                 if pushed {
@@ -986,7 +1227,10 @@ impl Latches {
                     }
                 } else {
                     assert(latch1@ == q);
-                    assert(self.slots@ =~= before.slots@);
+                    // [T2] nothing pushed: the queues are as before (the slot's token fields may have changed)
+                    assert forall|h: u64| #[trigger] self.queue(h) == before.queue(h) by {
+                        if before.slot_of(h) == idx as int { assert(before.queue(h) == q); }
+                    }
                     // nothing pushed: `who` was at the front already, so the hash was owned at the start
                     assert(before.owner(key_hash) == Some(who));
                     assert(!Self::pushed_upto(l0, i as int, s0, who, key_hash)) by {
@@ -1034,6 +1278,11 @@ impl Latches {
                 assert(lock.owned_count == l0.hashes().len());
             } else {
                 assert(broke);
+            }
+            assert(lock.owned() == l0.hashes().take(i as int));
+            assert forall|j: int| 0 <= j < lock.owned_count implies self.collected(#[trigger] lock.hashes()[j]) by {
+                assert(lock.owned()[j] == lock.hashes()[j]);
+                assert(lock.owned().contains(lock.hashes()[j]));
             }
         }
         r
@@ -1253,6 +1502,26 @@ impl Latches {
         }
     }
 
+    /// [T2] The owned hashes from `j + 1` on: those from `j` on, minus the `j`th (they are strictly sorted).
+    proof fn lemma_owned_skip(lock: Lock, j: int, h: u64)
+        requires lock.wf(), 0 <= j < lock.owned_count,
+        ensures lock.owned().skip(j + 1).contains(h) == (lock.owned().skip(j).contains(h) && h != lock.hashes()[j]),
+    {
+        let o = lock.owned();
+        let o0 = o.skip(j);
+        let o1 = o.skip(j + 1);
+        if o1.contains(h) {
+            let k = choose|k: int| 0 <= k < o1.len() && o1[k] == h;
+            assert(o0[k + 1] == h);
+            assert(lock.hashes()[j] < lock.hashes()[j + 1 + k]);
+        }
+        if o0.contains(h) && h != lock.hashes()[j] {
+            let k = choose|k: int| 0 <= k < o0.len() && o0[k] == h;
+            assert(k >= 1);
+            assert(o1[k - 1] == h);
+        }
+    }
+
     /// An owned hash is not among the earlier owned hashes (they are strictly sorted).
     proof fn lemma_not_in_prefix(lock: Lock, j: int)
         requires lock.wf(), 0 <= j < lock.owned_count,
@@ -1344,15 +1613,18 @@ impl Latches {
     ///
     /// Preconditions: the caller must ensure the command is at the front of the
     /// latches.
+    /// [port, T2, T9-ghost] `mine`: the tokens `who` holds (those of its owned hashes), returned to the slots
     pub fn release(
         &mut self,
         lock: &Lock,
         who: u64,
         keep_latches_for_next_cmd: Option<(u64, &Lock)>,
+        Tracked(mine): Tracked<Toks>,
     ) -> (wakeup_list: Vec<u64>)
         requires
-            old(self).wf(), lock.wf(),
+            old(self).wf(), lock.wf(), old(self).holds(mine, *lock),
             forall|j: int| 0 <= j < lock.owned_count ==> old(self).owner(#[trigger] lock.hashes()[j]) == Some(who),
+            forall|j: int| 0 <= j < lock.owned_count ==> old(self).collected(#[trigger] lock.hashes()[j]),
             keep_latches_for_next_cmd is Some ==> {
                 let (next, kl) = keep_latches_for_next_cmd.unwrap();
                 &&& kl.wf() && next != who
@@ -1360,15 +1632,19 @@ impl Latches {
                 &&& forall|k: int| 0 <= k < kl.hashes().len() ==> !old(self).queued(#[trigger] kl.hashes()[k], next)
             },
         ensures
-            self.wf(), self.size == old(self).size,
+            self.wf(), self.size == old(self).size, self.tok_id == old(self).tok_id,
             // the owned hashes released (`released`: `who` leaves the queue; a kept hash goes to the next command, the
             // others to whoever is next in their queues); the other hashes untouched; the wake-up list the new owners
             Self::processed_ok(*old(self), *self, *lock, Self::keep_view(keep_latches_for_next_cmd), who, lock.owned_count as int),
             Self::untouched_ok(*old(self), *self, *lock, lock.owned_count as int),
             Self::wakeup_ok(*self, *lock, Self::keep_view(keep_latches_for_next_cmd), wakeup_list@, lock.owned_count as int),
+            // [T2] the owned hashes' tokens are back in their slots (a kept one waits there for the next command)
+            forall|h: u64| #[trigger] self.collected(h) == (old(self).collected(h) && !lock.owned().contains(h)),
     {
         let ghost s0 = *self;
         let ghost keep = Self::keep_view(keep_latches_for_next_cmd);
+        let tracked mut mine = mine;
+        proof { assert(lock.owned().skip(0) =~= lock.owned()); }
         // [port, T-slice, T3] the peekable iterator over the kept hashes as an index (`ki`); the `None` case's empty
         // `dummy_vec` is the index staying at zero
         let mut ki: usize = 0;
@@ -1392,6 +1668,11 @@ impl Latches {
                 Self::processed_ok(s0, *self, *lock, keep, who, j as int),
                 Self::untouched_ok(s0, *self, *lock, j as int),
                 Self::wakeup_ok(*self, *lock, keep, wakeup_list@, j as int),
+                // [T2] the tokens still held are those of the owned hashes not yet released; the released ones are back
+                forall|m: int| 0 <= m < lock.owned_count ==> s0.collected(#[trigger] lock.hashes()[m]),
+                self.tok_id == s0.tok_id, mine.id() == s0.tok_id@,
+                mine@.dom() == hash_set(lock.owned().skip(j as int)),
+                forall|h: u64| #[trigger] self.collected(h) == (s0.collected(h) && !lock.hashes().take(j as int).contains(h)),
             decreases lock.owned_count - j,
         {
             let key_hash = lock.required_hashes[j];
@@ -1399,12 +1680,14 @@ impl Latches {
             let ghost before = *self;
             let mut latch = take_slot(&mut self.slots, idx);
             let ghost q = latch@;
+            let ghost c0 = latch.collected@;
             proof {
                 assert(q == before.queue(key_hash));
                 Self::lemma_not_in_prefix(*lock, j as int);
                 assert(before.owner(key_hash) == s0.owner(key_hash));
                 assert(before.owner(key_hash) == Some(who));
                 lemma_remove_first(q, key_hash);
+                assert(Self::slot_wf(before.size, before.tok_id@, idx as int, latch));
             }
             let popped = latch.pop_front(key_hash);
             let (v, front) = popped.unwrap();
@@ -1412,6 +1695,24 @@ impl Latches {
             assert(front == who);
             assert(v == key_hash);
             let ghost q1 = latch@;
+            let ghost m_before = mine@;
+            let ghost slot_before = latch.toks@@;
+            proof {
+                // [T2] `who`'s token of the hash returns to the slot
+                assert(lock.owned().skip(j as int)[0] == key_hash);
+                assert(lock.owned().skip(j as int).contains(key_hash));
+                let tracked t = mine.split(ISet::empty().insert(key_hash));
+                let ghost tv = t@;
+                latch.toks.borrow_mut().combine(t);
+                lemma_toks_union_dom(slot_before, tv, latch.toks@@);
+                assert forall|h: u64| #[trigger] mine@.dom().contains(h) == (m_before.dom().contains(h) && h != key_hash) by {}
+                assert(s0.collected(lock.hashes()[j as int]));
+                assert(!lock.hashes().take(j as int).contains(key_hash));
+                assert(before.collected(key_hash) == (s0.collected(key_hash) && !lock.hashes().take(j as int).contains(key_hash)));
+                assert(before.collected(key_hash));
+                assert(c0.contains(key_hash));
+            }
+            latch.collected = Ghost(c0.remove(key_hash));
 
             let keep_for_next_cmd = match keep_latches_for_next_cmd {
                 Some((_, kl)) => {
@@ -1456,6 +1757,32 @@ impl Latches {
             proof {
                 assert(self.slots@ =~= before.slots@.update(idx as int, latch1));
                 let next = if keep is Some { keep.unwrap().0 } else { 0u64 };
+                // [T2] the slot stays well formed
+                assert(latch1.toks@@.dom() =~= ISet::new(|h: u64| Self::slot_of_size(before.size, h) == idx as int && !latch1.collected@.contains(h)));
+                assert forall|h: u64| #[trigger] latch1.collected@.contains(h) implies
+                    Self::slot_of_size(before.size, h) == idx as int && first_by_hash(latch1@, h) is Some by {
+                    assert(c0.contains(h) && h != key_hash);
+                    assert(first_by_hash(q1, h) == first_by_hash(q, h));
+                    if keep_for_next_cmd { lemma_first_push_front(q1, (key_hash, next), h); }
+                }
+                Self::lemma_slot_wf_update(before, *self, idx as int, latch1);
+                assert forall|h: u64| #[trigger] self.collected(h) == (s0.collected(h) && !lock.hashes().take(j + 1).contains(h)) by {
+                    Self::lemma_take_push_contains(lock.hashes(), j as int, h);
+                    assert(before.collected(h) == (s0.collected(h) && !lock.hashes().take(j as int).contains(h)));
+                    if before.slot_of(h) == idx as int {
+                        assert(before.collected(h) == c0.contains(h));
+                        assert(self.collected(h) == latch1.collected@.contains(h));
+                        assert(latch1.collected@ == c0.remove(key_hash));
+                    } else {
+                        assert(self.collected(h) == before.collected(h));
+                        assert(h != key_hash);
+                    }
+                }
+                assert forall|h: u64| #[trigger] mine@.dom().contains(h) == hash_set(lock.owned().skip(j + 1)).contains(h) by {
+                    Self::lemma_owned_skip(*lock, j as int, h);
+                    assert(mine@.dom().contains(h) == (m_before.dom().contains(h) && h != key_hash));
+                }
+                assert(mine@.dom() =~= hash_set(lock.owned().skip(j + 1)));
                 Self::lemma_other_hashes(before, *self, idx as int, key_hash, q1, latch1, keep_for_next_cmd, next);
                 assert forall|c: u64| #[trigger] before.queued(key_hash, c) == s0.queued(key_hash, c) by {}
                 assert(self.queue(key_hash) == latch1@) by { Self::lemma_slot_update(before, *self, idx as int, latch1); }
@@ -1491,6 +1818,15 @@ impl Latches {
     }
 }
 
+/// [T2] Two token maps of one store are disjoint (the resource's exclusivity, roadmap §3.5): no hash is owned twice,
+/// so no key is.
+pub proof fn lemma_tokens_disjoint(tracked a: &mut Toks, tracked b: &Toks)
+    requires old(a).id() == b.id(),
+    ensures a@ == old(a)@, a.id() == old(a).id(), a@.dom().disjoint(b@.dom()),
+{
+    a.disjoint(b);
+}
+
 } // verus!
 
 #[cfg(test)]
@@ -1498,10 +1834,11 @@ mod tests {
     use std::iter::once;
 
     use super::*;
+    // [port, T2, T9-ghost] the ghost token arguments of the tests' calls are `Tracked::assume_new()`
 
     #[test]
     fn test_wakeup() {
-        let mut latches = Latches::new(256);
+        let mut latches = Latches::new(256, Tracked::assume_new());
 
         let keys_a = ["k1", "k3", "k5"];
         let mut lock_a = Lock::new(keys_a.iter());
@@ -1511,25 +1848,25 @@ mod tests {
         let cid_b: u64 = 2;
 
         // a acquire lock success
-        let acquired_a = latches.acquire(&mut lock_a, cid_a);
+        let acquired_a = latches.acquire(&mut lock_a, cid_a, Tracked::assume_new());
         assert!(acquired_a);
 
         // b acquire lock failed
-        let mut acquired_b = latches.acquire(&mut lock_b, cid_b);
+        let mut acquired_b = latches.acquire(&mut lock_b, cid_b, Tracked::assume_new());
         assert!(!acquired_b);
 
         // a release lock, and get wakeup list
-        let wakeup = latches.release(&lock_a, cid_a, None);
+        let wakeup = latches.release(&lock_a, cid_a, None, Tracked::assume_new());
         assert_eq!(wakeup[0], cid_b);
 
         // b acquire lock success
-        acquired_b = latches.acquire(&mut lock_b, cid_b);
+        acquired_b = latches.acquire(&mut lock_b, cid_b, Tracked::assume_new());
         assert!(acquired_b);
     }
 
     #[test]
     fn test_wakeup_by_multi_cmds() {
-        let mut latches = Latches::new(256);
+        let mut latches = Latches::new(256, Tracked::assume_new());
 
         let keys_a = ["k1", "k2", "k3"];
         let keys_b = ["k4", "k5", "k6"];
@@ -1542,37 +1879,37 @@ mod tests {
         let cid_c: u64 = 3;
 
         // a acquire lock success
-        let acquired_a = latches.acquire(&mut lock_a, cid_a);
+        let acquired_a = latches.acquire(&mut lock_a, cid_a, Tracked::assume_new());
         assert!(acquired_a);
 
         // b acquire lock success
-        let acquired_b = latches.acquire(&mut lock_b, cid_b);
+        let acquired_b = latches.acquire(&mut lock_b, cid_b, Tracked::assume_new());
         assert!(acquired_b);
 
         // c acquire lock failed, cause a occupied slot 3
-        let mut acquired_c = latches.acquire(&mut lock_c, cid_c);
+        let mut acquired_c = latches.acquire(&mut lock_c, cid_c, Tracked::assume_new());
         assert!(!acquired_c);
 
         // a release lock, and get wakeup list
-        let wakeup = latches.release(&lock_a, cid_a, None);
+        let wakeup = latches.release(&lock_a, cid_a, None, Tracked::assume_new());
         assert_eq!(wakeup[0], cid_c);
 
         // c acquire lock failed again, cause b occupied slot 4
-        acquired_c = latches.acquire(&mut lock_c, cid_c);
+        acquired_c = latches.acquire(&mut lock_c, cid_c, Tracked::assume_new());
         assert!(!acquired_c);
 
         // b release lock, and get wakeup list
-        let wakeup = latches.release(&lock_b, cid_b, None);
+        let wakeup = latches.release(&lock_b, cid_b, None, Tracked::assume_new());
         assert_eq!(wakeup[0], cid_c);
 
         // finally c acquire lock success
-        acquired_c = latches.acquire(&mut lock_c, cid_c);
+        acquired_c = latches.acquire(&mut lock_c, cid_c, Tracked::assume_new());
         assert!(acquired_c);
     }
 
     #[test]
     fn test_wakeup_by_small_latch_slot() {
-        let mut latches = Latches::new(5);
+        let mut latches = Latches::new(5, Tracked::assume_new());
 
         let keys_a = ["k1", "k2", "k3"];
         let keys_b = ["k6", "k7", "k8"];
@@ -1587,35 +1924,35 @@ mod tests {
         let cid_c: u64 = 3;
         let cid_d: u64 = 4;
 
-        let acquired_a = latches.acquire(&mut lock_a, cid_a);
+        let acquired_a = latches.acquire(&mut lock_a, cid_a, Tracked::assume_new());
         assert!(acquired_a);
 
         // c acquire lock failed, cause a occupied slot 3
-        let mut acquired_c = latches.acquire(&mut lock_c, cid_c);
+        let mut acquired_c = latches.acquire(&mut lock_c, cid_c, Tracked::assume_new());
         assert!(!acquired_c);
 
         // b acquire lock success
-        let acquired_b = latches.acquire(&mut lock_b, cid_b);
+        let acquired_b = latches.acquire(&mut lock_b, cid_b, Tracked::assume_new());
         assert!(acquired_b);
 
         // d acquire lock failed, cause a occupied slot 7
-        let mut acquired_d = latches.acquire(&mut lock_d, cid_d);
+        let mut acquired_d = latches.acquire(&mut lock_d, cid_d, Tracked::assume_new());
         assert!(!acquired_d);
 
         // a release lock, and get wakeup list
-        let wakeup = latches.release(&lock_a, cid_a, None);
+        let wakeup = latches.release(&lock_a, cid_a, None, Tracked::assume_new());
         assert_eq!(wakeup[0], cid_c);
 
         // c acquire lock success
-        acquired_c = latches.acquire(&mut lock_c, cid_c);
+        acquired_c = latches.acquire(&mut lock_c, cid_c, Tracked::assume_new());
         assert!(acquired_c);
 
         // b release lock, and get wakeup list
-        let wakeup = latches.release(&lock_b, cid_b, None);
+        let wakeup = latches.release(&lock_b, cid_b, None, Tracked::assume_new());
         assert_eq!(wakeup[0], cid_d);
 
         // finally d acquire lock success
-        acquired_d = latches.acquire(&mut lock_d, cid_d);
+        acquired_d = latches.acquire(&mut lock_d, cid_d, Tracked::assume_new());
         assert!(acquired_d);
     }
 
@@ -1635,43 +1972,43 @@ mod tests {
     }
 
     fn test_partially_releasing_impl(size: usize) {
-        let mut latches = Latches::new(size);
+        let mut latches = Latches::new(size, Tracked::assume_new());
 
         // Single key.
         let key = b"k1";
         let mut lock = Lock::new(once(key));
-        assert!(latches.acquire(&mut lock, 1));
+        assert!(latches.acquire(&mut lock, 1, Tracked::assume_new()));
         assert!(!is_latches_empty(&latches));
         let mut lock2 = Lock::new(once(key));
         let wakeup = latches.release(&lock, 1, Some((2, &lock2)));
         assert!(wakeup.is_empty());
         check_latch_holder(&latches, key, Some(2));
         lock2.force_assume_acquired();
-        let wakeup = latches.release(&lock2, 2, None);
+        let wakeup = latches.release(&lock2, 2, None, Tracked::assume_new());
         assert!(wakeup.is_empty());
         assert!(is_latches_empty(&latches));
 
         // Single key with queueing commands.
         let mut lock = Lock::new(once(key));
         let mut queueing_lock = Lock::new(once(key));
-        assert!(latches.acquire(&mut lock, 3));
-        assert!(!latches.acquire(&mut queueing_lock, 4));
+        assert!(latches.acquire(&mut lock, 3, Tracked::assume_new()));
+        assert!(!latches.acquire(&mut queueing_lock, 4, Tracked::assume_new()));
         let mut lock2 = Lock::new(once(key));
         let wakeup = latches.release(&lock, 3, Some((5, &lock2)));
         assert!(wakeup.is_empty());
         check_latch_holder(&latches, key, Some(5));
         lock2.force_assume_acquired();
-        let wakeup = latches.release(&lock2, 5, None);
+        let wakeup = latches.release(&lock2, 5, None, Tracked::assume_new());
         assert_eq!(wakeup, vec![4u64]);
-        assert!(latches.acquire(&mut queueing_lock, 4));
-        let wakeup = latches.release(&queueing_lock, 4, None);
+        assert!(latches.acquire(&mut queueing_lock, 4, Tracked::assume_new()));
+        let wakeup = latches.release(&queueing_lock, 4, None, Tracked::assume_new());
         assert!(wakeup.is_empty());
         assert!(is_latches_empty(&latches));
 
         // Multi keys, keep all.
         let keys = vec![b"k1", b"k2", b"k3", b"k4"];
         let mut lock = Lock::new(keys.iter());
-        assert!(latches.acquire(&mut lock, 11));
+        assert!(latches.acquire(&mut lock, 11, Tracked::assume_new()));
         let mut lock2 = Lock::new(keys.iter());
         let wakeup = latches.release(&lock, 11, Some((12, &lock2)));
         assert!(wakeup.is_empty());
@@ -1680,16 +2017,16 @@ mod tests {
         }
         assert!(!is_latches_empty(&latches));
         lock2.force_assume_acquired();
-        let wakeup = latches.release(&lock2, 12, None);
+        let wakeup = latches.release(&lock2, 12, None, Tracked::assume_new());
         assert!(wakeup.is_empty());
         assert!(is_latches_empty(&latches));
 
         // Multi keys, keep all, with queueing command.
         let mut lock = Lock::new(keys.iter());
-        assert!(latches.acquire(&mut lock, 11));
+        assert!(latches.acquire(&mut lock, 11, Tracked::assume_new()));
         let mut queueing_locks: Vec<_> = keys.iter().map(|k| Lock::new(once(k))).collect();
         for (cid, lock) in (12..16).zip(queueing_locks.iter_mut()) {
-            assert!(!latches.acquire(lock, cid));
+            assert!(!latches.acquire(lock, cid, Tracked::assume_new()));
         }
         let mut lock2 = Lock::new(keys.iter());
         let wakeup = latches.release(&lock, 11, Some((17, &lock2)));
@@ -1699,13 +2036,13 @@ mod tests {
         }
         assert!(!is_latches_empty(&latches));
         lock2.force_assume_acquired();
-        let mut wakeup = latches.release(&lock2, 17, None);
+        let mut wakeup = latches.release(&lock2, 17, None, Tracked::assume_new());
         wakeup.sort_unstable();
         // Wake up queueing commands.
         assert_eq!(wakeup, vec![12u64, 13, 14, 15]);
         for (cid, mut lock) in (12..16).zip(queueing_locks) {
-            assert!(latches.acquire(&mut lock, cid));
-            let wakeup = latches.release(&lock, cid, None);
+            assert!(latches.acquire(&mut lock, cid, Tracked::assume_new()));
+            let wakeup = latches.release(&lock, cid, None, Tracked::assume_new());
             assert!(wakeup.is_empty());
         }
         assert!(is_latches_empty(&latches));
@@ -1714,14 +2051,14 @@ mod tests {
         for (i1, &k1) in keys[0..3].iter().enumerate() {
             for &k2 in keys[i1 + 1..4].iter() {
                 let mut lock = Lock::new(keys.iter());
-                assert!(latches.acquire(&mut lock, 21));
+                assert!(latches.acquire(&mut lock, 21, Tracked::assume_new()));
                 let mut lock2 = Lock::new(vec![k1, k2]);
                 let wakeup = latches.release(&lock, 21, Some((22, &lock2)));
                 assert!(wakeup.is_empty());
                 check_latch_holder(&latches, k1, Some(22));
                 check_latch_holder(&latches, k2, Some(22));
                 lock2.force_assume_acquired();
-                let wakeup = latches.release(&lock2, 22, None);
+                let wakeup = latches.release(&lock2, 22, None, Tracked::assume_new());
                 assert!(wakeup.is_empty());
                 assert!(is_latches_empty(&latches));
             }
@@ -1731,11 +2068,11 @@ mod tests {
         for (i1, &k1) in keys[0..3].iter().enumerate() {
             for (i2, &k2) in keys[i1 + 1..4].iter().enumerate() {
                 let mut lock = Lock::new(keys.iter());
-                assert!(latches.acquire(&mut lock, 21));
+                assert!(latches.acquire(&mut lock, 21, Tracked::assume_new()));
 
                 let mut queueing_locks: Vec<_> = keys.iter().map(|k| Lock::new(once(k))).collect();
                 for (cid, lock) in (22..26).zip(queueing_locks.iter_mut()) {
-                    assert!(!latches.acquire(lock, cid));
+                    assert!(!latches.acquire(lock, cid, Tracked::assume_new()));
                 }
 
                 let mut lock2 = Lock::new(vec![k1, k2]);
@@ -1755,13 +2092,13 @@ mod tests {
                 check_latch_holder(&latches, k2, Some(27));
 
                 lock2.force_assume_acquired();
-                let mut wakeup = latches.release(&lock2, 27, None);
+                let mut wakeup = latches.release(&lock2, 27, None, Tracked::assume_new());
                 wakeup.sort_unstable();
                 assert_eq!(wakeup, preempted_cids);
 
                 for (cid, mut lock) in (22..26).zip(queueing_locks) {
-                    assert!(latches.acquire(&mut lock, cid));
-                    let wakeup = latches.release(&lock, cid, None);
+                    assert!(latches.acquire(&mut lock, cid, Tracked::assume_new()));
+                    let wakeup = latches.release(&lock, cid, None, Tracked::assume_new());
                     assert!(wakeup.is_empty());
                 }
 

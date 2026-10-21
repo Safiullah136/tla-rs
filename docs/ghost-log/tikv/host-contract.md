@@ -30,7 +30,7 @@ the verified interface each one meets. Everything the verifier takes on faith is
 
 | what the host provides | the verified side reads it as | stated in |
 |---|---|---|
-| each command runs under latches on its keys; the latch queue (`Latches`) | the sequential model of `acquire` / `release` (`storage/txn/latch.rs`); a command's chain certified at its snapshot holds at its effect because the batches in between do not concern its keys (`lemma_*_chain_stable`, `untouched`) | roadmap §3.4, §4.5 |
+| each command runs under latches on its keys; the latch queue (`Latches`) | the sequential model of `acquire` / `release` (`storage/txn/latch.rs`), which from T2-1 on yields the ownership tokens of the hashes a command owns (`coupling.md` §4.7; T2-2 ties their values to the store's slices); a command's chain certified at its snapshot holds at its effect because the batches in between do not concern its keys (`lemma_*_chain_stable`, `untouched`) | roadmap §3.4, §4.5 |
 | the concurrency manager's `max_ts` | bumped (`update_max_ts_*`), never read for a decision under the gate; its lock table is empty (no async commit) | `trusted.txt` (`update_max_ts_prewrite`, `_cleanup`, `_check`), RL1's twin |
 | the status cache (`TxnStatusCache`) | written with stable facts only (`known_txn_status`: the commits a command performed or found, `theorem_no_reversal`) | `WriteResult.known_txn_status` in the commands' `cert` |
 | the process-wide feature switch (`tls_can_enable`) | off: `!features_enabled()` (no last-change hints) | H1 |

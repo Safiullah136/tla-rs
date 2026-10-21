@@ -5,7 +5,7 @@
 //! spec's store projection.
 use vstd::prelude::*;
 use crate::ports::tikv::shims::engine_traits::{CfName, CF_LOCK, CF_WRITE};
-use crate::ports::tikv::surface::codec::{lex_lt, lock_of, write_of, with_ts, ts_of, user_of, is_encoded, short_len};
+use crate::ports::tikv::surface::codec::{lex_lt, lock_of, write_of, with_ts, ts_of, user_of, is_encoded, short_len, key_hash};
 use crate::ports::tikv::txn_types::{Lock, LockType, Write, WriteType, LastChange};
 
 verus! {
@@ -17,6 +17,24 @@ pub struct MvccView {
     pub write: Map<Seq<u8>, Seq<u8>>,
     /// CF_DEFAULT: encoded user key with the start timestamp appended -> the value
     pub default: Map<Seq<u8>, Seq<u8>>,
+}
+
+/// [T2] The slice of a view that one latch hash owns: the lock, write and default entries whose user key hashes to
+/// `h`. It is the value of the hash's ownership token (`storage/txn/latch.rs`): the store keeps every token equal to
+/// the applied view's slice, so a command holding its latches reads, from its tokens, that its keys are as its
+/// snapshot showed them (roadmap §3.5).
+pub struct HashSlice {
+    pub lock: Map<Seq<u8>, Seq<u8>>,
+    pub write: Map<Seq<u8>, Seq<u8>>,
+    pub default: Map<Seq<u8>, Seq<u8>>,
+}
+
+pub open spec fn slice_of(v: MvccView, h: u64) -> HashSlice {
+    HashSlice {
+        lock: v.lock.restrict(v.lock.dom().filter(|k: Seq<u8>| key_hash(k) == h)),
+        write: v.write.restrict(v.write.dom().filter(|p: Seq<u8>| key_hash(user_of(p)) == h)),
+        default: v.default.restrict(v.default.dom().filter(|p: Seq<u8>| key_hash(user_of(p)) == h)),
+    }
 }
 
 pub open spec fn cf_of(v: MvccView, cf: CfName) -> Map<Seq<u8>, Seq<u8>> {

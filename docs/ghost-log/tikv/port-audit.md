@@ -536,3 +536,20 @@ certificate reads its keys alone, so it holds at any view that differs from the 
 `surface/drivers.rs`: `drive_rollback_commit`, interleaving (i) with a rollback and a commit on disjoint keys.
 `lemma_commit_segments` (`surface/segments.rs`) also names `abort_auth` unchanged (a rollback's evidence after a
 commit's effect). No port edits.
+
+### 4.18 T2-1: the latches' ownership tokens (2026-10-21)
+
+`storage/txn/latch.rs`: ghost additions for the tokens of roadmap §3.5 (`coupling.md` §4.7). Port edits, all `[port, T2, …]`:
+
+| tag | where | edit | why |
+|---|---|---|---|
+| T9-ghost | `Latch::new`, `Latches::new`, `Latches::acquire`, `Latches::release` | a `Tracked` argument each (the slot's tokens; the store's token map; the caller's token map in / consumed) | the ownership tokens are ghost state the original has no name for; the executable arguments and bodies are the original's |
+| T9-syntax | `Latch` | `#[derive(Clone)]` dropped; the port's `Default` (the placeholder of `take_slot`) written out, outside `verus!` | a `Tracked` field derives neither; the original clones no slot |
+| T9-ghost | the latch unit tests (`mod tests`) | `Tracked::assume_new()` passed for the ghost arguments (26 `acquire`, 14 `release`, 4 `new` calls) | the tests are unverified upstream code exercising the queue logic; the ghost arguments are erased at run time |
+
+The queue methods (`pop_front`, `wait_for_wake`, `push_preemptive`, `maybe_shrink`) gain the ensures that the token
+fields are unchanged (specification only). `surface/views.rs`: `HashSlice` / `slice_of` (the token's value).
+`surface/drivers.rs`: `drive_latch_parked` passes the tokens; `lemma_tokens_disjoint_keys`, `lemma_empty_holds`.
+`scripts/bench/tikv/harness.rs`: `Latches::new(16, Tracked::assume_new())` until T2-2 mints the map from the engine.
+Trusted base unchanged (201 items); `Default for Latch` is plain Rust outside the verifier's view.
+

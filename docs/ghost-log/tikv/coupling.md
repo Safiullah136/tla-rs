@@ -536,6 +536,30 @@ tokens of framework §12 will be minted by its cid allocator. What the latches y
 hash and a hash has one front) discharges the `disjoint_keys` premise of (i) and (iv).
 
 
+**4.7 The tokens the latches yield (T2-1, landed 2026-10-21, `storage/txn/latch.rs`, `surface/views.rs`).** Roadmap §3.5
+asked the latch proof for the ownership tokens of framework §12, and T-slice's `latch.rs` gave the queue facts alone
+(`owner` / `queued`). The tokens are now resources (vstd's authoritative-map resource over an infinite map,
+`GhostISubmap<u64, HashSlice>`: one entry per hash, its value the hash's slice of the applied view, `slice_of`, which
+T2-2 ties to the store). Each slot carries, as ghost state beside its queue, the tokens of its hashes that no command
+holds (`toks`) and the set of hashes whose front command holds the token (`collected`); `Latches::wf` says a slot's
+tokens are exactly those of its uncollected hashes and that a collected hash has a front command (`slot_wf`). `acquire`
+takes the caller's token map (`holds(mine, lock)`: the tokens of the owned hashes) and, for every hash it comes to own —
+an empty queue it pushes onto, or a wake-up with `who` already at the front — moves the hash's token from the slot into
+`mine` and marks the hash collected; a hash it has to wait for moves nothing. `release` returns the owned hashes' tokens
+to their slots (a kept hash's token waits in the slot for the next command, uncollected, as the queue has it at the
+front). `Latches::new` receives the whole token map (the store mints it, T2-2) and shares it out by slot.
+`lock_ok` now also says the owned prefix is collected and `lock_ready`'s wake-up case says the pending hash is not: the
+state between two calls is the token's whereabouts as much as the queue's.
+
+What this buys: exclusivity without a queue argument. Two token maps of one store are disjoint by the resource
+(`lemma_tokens_disjoint`: `GhostISubmap::disjoint`), so two commands holding the tokens of all their hashes hold
+disjoint hashes, hence disjoint keys (`drivers::lemma_tokens_disjoint_keys`, beside `lemma_latched_disjoint`, which
+reads the fronts). Driver (iii) passes the tokens through its two acquires and two releases (`drive_latch_parked`), and
+the latch unit tests pass `Tracked::assume_new()` for them (the port ledger, §4.18 of `port-audit.md`). The queue
+methods (`pop_front`, `wait_for_wake`, `push_preemptive`, `maybe_shrink`) now say the token fields are untouched: a
+`&mut self` method's contract is the whole struct's. Not modelled: the pessimistic path's `force_assume_acquired`
+(outside the gate) collects no token; the kept hash's token stays in the slot.
+
 **4.6 The run composed: acceptance point 1 (landed 2026-10-21).** `src/protocol/TiKV/compose_ext.rs` keeps a run —
 the stores' and the environment node's logs with a causal schedule (`compose.rs`) — *complete* (every segment
 scheduled, every log ending at a close) and extends it one segment at a time: `lemma_extend` says that appending
