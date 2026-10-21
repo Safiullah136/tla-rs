@@ -129,7 +129,7 @@ pub open spec fn resolve_gate(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeSta
 /// [T1c] The status cache's entries a resolve reports: each a commit the chain performed.
 pub open spec fn known_ok(known: Seq<(TimeStamp, TimeStamp)>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, done: int) -> bool {
     forall|p: (TimeStamp, TimeStamp)| #[trigger] known.contains(p) ==>
-        exists|j: int| 0 <= j < done && p == (rl_txn(key_locks, j), rl_cts(statuses, key_locks, j)) && rl_cts(statuses, key_locks, j).0 != 0
+        exists|j: int| 0 <= j < done && p == (#[trigger] rl_txn(key_locks, j), rl_cts(statuses, key_locks, j)) && rl_cts(statuses, key_locks, j).0 != 0
 }
 
 /// [port, T1c, T9-call] `known_txn_status.sort(); known_txn_status.dedup();`: the entries as a set are unchanged
@@ -264,7 +264,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
                         known_txn_status.push((current_lock.ts, commit_ts));
                         proof {
                             assert forall|p: (TimeStamp, TimeStamp)| #[trigger] known_txn_status@.contains(p) implies
-                                exists|j: int| 0 <= j < idx + 1 && p == (rl_txn(kl, j), rl_cts(st, kl, j)) && rl_cts(st, kl, j).0 != 0 by {
+                                exists|j: int| 0 <= j < idx + 1 && p == (#[trigger] rl_txn(kl, j), rl_cts(st, kl, j)) && rl_cts(st, kl, j).0 != 0 by {
                                 if p == (current_lock.ts, commit_ts) {
                                     assert(p == (rl_txn(kl, idx as int), rl_cts(st, kl, idx as int)));
                                 } else {
@@ -330,7 +330,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
         sort_dedup_known(&mut known_txn_status);
         proof {
             assert forall|p: (TimeStamp, TimeStamp)| #[trigger] known_txn_status@.contains(p) implies
-                exists|j: int| 0 <= j < done && p == (rl_txn(kl, j), rl_cts(st, kl, j)) && rl_cts(st, kl, j).0 != 0 by {
+                exists|j: int| 0 <= j < done && p == (#[trigger] rl_txn(kl, j), rl_cts(st, kl, j)) && rl_cts(st, kl, j).0 != 0 by {
                 assert(known_txn_status@.to_set().contains(p));
                 assert(known0.to_set().contains(p));
                 assert(known0.contains(p));
