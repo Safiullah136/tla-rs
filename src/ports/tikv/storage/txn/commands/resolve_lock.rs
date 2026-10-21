@@ -26,6 +26,20 @@ use crate::ports::tikv::storage::{
         commit,
     },
 };
+// [port, T1c] the specifications the contract names
+use vstd::prelude::*;
+use vstd::std_specs::hash::obeys_key_model;
+use crate::ports::tikv::shims::kvproto::kvrpcpb::Context;
+use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
+use crate::ports::tikv::surface::codec::is_encoded;
+use crate::ports::tikv::surface::views::{MvccView, view_ok};
+use crate::ports::tikv::surface::couple::{untouched, lemma_untouched_pending, commit_outcome, commit_fits, lemma_commit_keeps_untouched, per_key_cost};
+use crate::ports::tikv::surface::abort::{cleanup_outcome, lock_consistent, slot_free, rollback_cost, rollback_fits, resolve_chain, resolve_outcome_at,
+    rl_key, rl_txn, rl_cts, rl_old, rl_cost, resolve_keys_cost, lemma_rl_cost_prefix, lemma_cleanup_keeps_untouched};
+use crate::ports::tikv::storage::mvcc::ReleasedLock;
+use crate::ports::tikv::storage::mvcc::reader::rwf;
+use crate::ports::tikv::storage::txn::commands::ContextFacts;
+use crate::ports::tikv::txn_types::LockType;
 
 command! {
     /// Resolve locks according to `txn_status`.
@@ -83,8 +97,86 @@ impl CommandExt for ResolveLock {
     gen_lock!(key_locks: multiple(|(key, _)| key));
 }
 
+verus! { // [port, T1c] the resolve, with its certificate: the chain of commits and rollbacks over the locks it was given
+
+broadcast use vstd::std_specs::hash::group_hash_axioms, vstd::std_specs::hash::axiom_random_state_builds_valid_hashers;
+
+/// [T1c] `TimeStamp` obeys the hash table's key model (a newtype over `u64` with the derived `Hash` / `Eq`): the
+/// assumption vstd asks for a user key type (`trusted.txt`).
+pub proof fn axiom_timestamp_key_model()
+    ensures obeys_key_model::<TimeStamp>(),
+{
+    assume(obeys_key_model::<TimeStamp>());
+}
+
+/// [T1c] The gate on a resolve (`gate.md` G12): the locks' keys encoded and pairwise distinct; each lock's
+/// transaction a TSO one with a status in the map, a commit status above it; no pessimistic lock (G1); the
+/// snapshot's state well formed; the two store facts per key; the batch's byte counter has room for every lock.
+pub open spec fn resolve_gate(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, v: MvccView) -> bool {
+    &&& view_ok(v)
+    &&& forall|j: int| 0 <= j < key_locks.len() ==> {
+        &&& is_encoded(#[trigger] rl_key(key_locks, j))
+        &&& rl_txn(key_locks, j).0 > 0 && statuses.dom().contains(rl_txn(key_locks, j))
+        &&& (rl_cts(statuses, key_locks, j).0 != 0 ==> rl_txn(key_locks, j).0 < rl_cts(statuses, key_locks, j).0)
+        &&& key_locks[j].1.lock_type != LockType::Pessimistic
+        // the cleanup's two store facts, for the locks rolled back
+        &&& rl_cts(statuses, key_locks, j).0 == 0 ==> lock_consistent(v, rl_key(key_locks, j)) && slot_free(v, rl_key(key_locks, j), rl_txn(key_locks, j).0 as int)
+    }
+    &&& forall|j: int, j2: int| 0 <= j < j2 < key_locks.len() ==> #[trigger] rl_key(key_locks, j) != #[trigger] rl_key(key_locks, j2)
+    &&& resolve_keys_cost(key_locks, statuses, key_locks.len() as int) <= usize::MAX
+}
+
+/// [T1c] The status cache's entries a resolve reports: each a commit the chain performed.
+pub open spec fn known_ok(known: Seq<(TimeStamp, TimeStamp)>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, done: int) -> bool {
+    forall|p: (TimeStamp, TimeStamp)| #[trigger] known.contains(p) ==>
+        exists|j: int| 0 <= j < done && p == (rl_txn(key_locks, j), rl_cts(statuses, key_locks, j)) && rl_cts(statuses, key_locks, j).0 != 0
+}
+
+/// [port, T1c, T9-call] `known_txn_status.sort(); known_txn_status.dedup();`: the entries as a set are unchanged
+/// (vstd has no specification for `sort` / `dedup`).
+#[verifier::external_body]
+fn sort_dedup_known(v: &mut Vec<(TimeStamp, TimeStamp)>)
+    ensures v@.to_set() == old(v)@.to_set()
+{
+    v.sort();
+    v.dedup();
+}
+
+/// [port, T1c, T9-call] the continuation (`ResolveLockReadPhase`, a `Command`: a host type) built as a process result.
+#[verifier::external_body]
+fn next_read_phase(ctx: Context, deadline: Deadline, txn_status: HashMap<TimeStamp, TimeStamp>, scan_key: Option<Key>) -> ProcessResult {
+    let next_cmd = ResolveLockReadPhase {
+        ctx,
+        deadline,
+        txn_status,
+        scan_key,
+    };
+    ProcessResult::NextCommand {
+        cmd: Command::ResolveLockReadPhase(next_cmd),
+    }
+}
+
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
-    fn process_write(mut self, snapshot: S, context: WriteContext<'_, L>) -> Result<WriteResult> {
+    open spec fn gate(&self, snapshot: S, ctx: ContextFacts) -> bool { resolve_gate(self.key_locks@, self.txn_status@, snapshot.mvcc_view()) }
+
+    /// The certificate (`coupling.md` §3, ResolveLock): the batch is the chain over a prefix of the locks (the command
+    /// stops when the batch is large; the rest goes to the next read phase), each lock committed at its status or
+    /// rolled back; the status cache learns commits the chain performed.
+    open spec fn cert(&self, snapshot: S, r: Result<WriteResult>) -> bool {
+        r is Ok ==> {
+            let wr = r.unwrap();
+            exists|done: int, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                #[trigger] resolve_chain(snapshot.mvcc_view(), self.key_locks@, self.txn_status@, states, outs, done)
+                && wr.to_be_write.modifies@ == states.last().modifies@
+                && known_ok(wr.known_txn_status@, self.key_locks@, self.txn_status@, done)
+        }
+    }
+
+    fn process_write(mut self, snapshot: S, context: WriteContext<'_, L>) -> (r: Result<WriteResult>) {
+        let ghost v = snapshot.mvcc_view();
+        let ghost kl = self.key_locks@;
+        let ghost st = self.txn_status@;
+        proof { axiom_timestamp_key_model(); }
         let (ctx, txn_status, key_locks) = (self.ctx, self.txn_status, self.key_locks);
 
         let mut txn = MvccTxn::new(TimeStamp::zero(), context.concurrency_manager);
@@ -97,20 +189,68 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
         let rows = key_locks.len();
         let mut released_locks = ReleasedLocks::new();
         let mut known_txn_status = vec![];
-        for (current_key, current_lock) in key_locks {
+        // [port, T1c, T3] `for (current_key, current_lock) in key_locks { .. break; }` as an index loop with
+        // invariants (the pair borrowed from the vector, the key cloned), the `break` as a flag in the loop condition;
+        // the status read from the map once into a `let`; the reader reached as `&mut reader.reader` (T9-call)
+        let ghost mut states: Seq<MvccTxn> = seq![txn];
+        let ghost mut outs: Seq<Option<ReleasedLock>> = Seq::empty();
+        let mut idx: usize = 0;
+        let mut broke = false;
+        while idx < key_locks.len() && !broke
+            invariant
+                idx <= kl.len(), kl == key_locks@, st == txn_status@,
+                resolve_gate(kl, st, v), obeys_key_model::<TimeStamp>(),
+                rwf(reader.reader.reader), reader.reader.reader.snapshot.mvcc_view() == v,
+                txn.locks_for_1pc@.len() == 0,
+                states.len() == idx + 1, outs.len() == idx,
+                states[0].modifies@.len() == 0,
+                states.last() == txn,
+                forall|j: int| 0 <= j < idx ==> #[trigger] resolve_outcome_at(v, kl, st, states, outs, j),
+                forall|j: int| idx <= j < kl.len() ==> untouched(txn.modifies@, #[trigger] rl_key(kl, j)),
+                txn.write_size <= resolve_keys_cost(kl, st, idx as int),
+                known_ok(known_txn_status@, kl, st, idx as int),
+                broke ==> scan_key is Some,
+            decreases kl.len() - idx + (if broke { 0int } else { 1int }),
+        {
+            // [port, T1c, T3] `let (current_key, current_lock) = &key_locks[idx];`: the pair's components borrowed
+            // separately (the verifier reads the vector's element, not a destructured reference)
+            let current_key = &key_locks[idx].0;
+            let current_lock = &key_locks[idx].1;
             // No special casing for shared locks here, `cleanup` and `commit` will handle
             // them.
             txn.start_ts = current_lock.ts;
-            reader.start_ts = current_lock.ts;
+            reader.reader.start_ts = current_lock.ts;
+            proof {
+                assert(rl_key(kl, idx as int) == current_key.0@);
+                assert(rl_txn(kl, idx as int) == current_lock.ts);
+                assert(st.contains_key(current_lock.ts));
+            }
             let commit_ts = *txn_status
                 .get(&current_lock.ts)
                 .expect("txn status not found");
+            // [port, T1c, T3] the key cloned once before the branch (both arms clone it): the proof names the copy
+            let ck = current_key.clone();
+            proof {
+                assert(commit_ts == st[current_lock.ts]);
+                assert(commit_ts == rl_cts(st, kl, idx as int));
+                assert(ck.0@ == rl_key(kl, idx as int));
+                assert(untouched(txn.modifies@, ck.0@));
+                lemma_untouched_pending(txn.modifies@, ck);
+                if commit_ts.0 == 0 {
+                    assert(rl_cts(st, kl, idx as int).0 == 0);
+                    assert(lock_consistent(v, ck.0@) && slot_free(v, ck.0@, current_lock.ts.0 as int));
+                }
+                lemma_rl_cost_prefix(kl, st, idx as int + 1, kl.len() as int);
+                if commit_ts.0 != 0 { assert(commit_fits(txn, current_key.0@)); } else { assert(rollback_fits(txn, current_key.0@)); }
+            }
+            let ghost txn_before = txn;
+            proof { assert(txn_before == rl_old(kl, states, idx as int)); }
 
             let released = if commit_ts.is_zero() {
                 cleanup(
                     &mut txn,
-                    &mut reader,
-                    current_key.clone(),
+                    &mut reader.reader,
+                    ck,
                     TimeStamp::zero(),
                     false,
                 )?
@@ -118,9 +258,21 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
                 // Continue to resolve locks if the not found committed locks are pessimistic
                 // type. They could be left if the transaction is finally committed and
                 // pessimistic conflict retry happens during execution.
-                match commit(&mut txn, &mut reader, current_key.clone(), commit_ts) {
+                match commit(&mut txn, &mut reader.reader, ck, commit_ts) {
                     Ok(res) => {
+                        let ghost known_before = known_txn_status@;
                         known_txn_status.push((current_lock.ts, commit_ts));
+                        proof {
+                            assert forall|p: (TimeStamp, TimeStamp)| #[trigger] known_txn_status@.contains(p) implies
+                                exists|j: int| 0 <= j < idx + 1 && p == (rl_txn(kl, j), rl_cts(st, kl, j)) && rl_cts(st, kl, j).0 != 0 by {
+                                if p == (current_lock.ts, commit_ts) {
+                                    assert(p == (rl_txn(kl, idx as int), rl_cts(st, kl, idx as int)));
+                                } else {
+                                    assert(known_before.contains(p));
+                                }
+                            }
+                            assert(known_ok(known_txn_status@, kl, st, idx as int + 1));
+                        }
                         res
                     }
                     Err(MvccError(box MvccErrorInner::TxnLockNotFound { .. }))
@@ -136,34 +288,67 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
                     commit_ts,
                 }));
             };
+            proof {
+                let states0 = states;
+                let outs0 = outs;
+                states = states.push(txn);
+                outs = outs.push(released);
+                assert(rl_key(kl, idx as int) == ck.0@ && rl_txn(kl, idx as int) == current_lock.ts && rl_cts(st, kl, idx as int) == commit_ts);
+                if commit_ts.0 != 0 {
+                    assert(commit_outcome(v, ck.0@, current_lock.ts, commit_ts, txn_before, txn, released));
+                } else {
+                    assert(cleanup_outcome(v, ck.0@, current_lock.ts, false, txn_before, txn, released));
+                }
+                assert(resolve_outcome_at(v, kl, st, states, outs, idx as int));
+                assert forall|j: int| 0 <= j < idx + 1 implies #[trigger] resolve_outcome_at(v, kl, st, states, outs, j) by {
+                    if j < idx {
+                        assert(resolve_outcome_at(v, kl, st, states0, outs0, j));
+                        assert(states[j] == states0[j] && states[j + 1] == states0[j + 1] && outs[j] == outs0[j]);
+                    }
+                }
+                assert forall|j: int| idx + 1 <= j < kl.len() implies untouched(txn.modifies@, #[trigger] rl_key(kl, j)) by {
+                    if commit_ts.0 != 0 {
+                        if released is Some {
+                            lemma_commit_keeps_untouched(txn_before.modifies@, txn.modifies@, ck.0@, commit_ts.0 as int, rl_key(kl, j));
+                        }
+                    } else {
+                        lemma_cleanup_keeps_untouched(v, ck.0@, current_lock.ts, false, txn_before, txn, released, rl_key(kl, j));
+                    }
+                }
+            }
             released_locks.push(released);
 
             if txn.write_size() >= MAX_TXN_WRITE_SIZE {
-                scan_key = Some(current_key);
-                break;
+                scan_key = Some(current_key.clone());
+                broke = true;
             }
+            idx += 1;
         }
+        let ghost done = idx as int;
+        let ghost known0 = known_txn_status@;
 
-        known_txn_status.sort();
-        known_txn_status.dedup();
+        sort_dedup_known(&mut known_txn_status);
+        proof {
+            assert forall|p: (TimeStamp, TimeStamp)| #[trigger] known_txn_status@.contains(p) implies
+                exists|j: int| 0 <= j < done && p == (rl_txn(kl, j), rl_cts(st, kl, j)) && rl_cts(st, kl, j).0 != 0 by {
+                assert(known_txn_status@.to_set().contains(p));
+                assert(known0.to_set().contains(p));
+                assert(known0.contains(p));
+            }
+            assert(known_ok(known_txn_status@, kl, st, done));
+        }
 
         let pr = if scan_key.is_none() {
             ProcessResult::Res
         } else {
-            let next_cmd = ResolveLockReadPhase {
-                ctx: ctx.clone(),
-                deadline: self.deadline,
-                txn_status,
-                scan_key,
-            };
-            ProcessResult::NextCommand {
-                cmd: Command::ResolveLockReadPhase(next_cmd),
-            }
+            next_read_phase(ctx.clone(), self.deadline, txn_status, scan_key)
         };
         let new_acquired_locks = txn.take_new_locks();
         let mut write_data = WriteData::from_modifies(txn.into_modifies());
         write_data.set_allowed_on_disk_almost_full();
-        Ok(WriteResult {
+        let ghost known_final = known_txn_status@;
+        // [port, T1c, T3] the result bound to `wr` before `Ok(..)`: the certificate is asserted of it
+        let wr = WriteResult {
             ctx,
             to_be_write: write_data,
             rows,
@@ -174,9 +359,25 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
             lock_guards: vec![],
             response_policy: ResponsePolicy::OnApplied,
             known_txn_status,
-        })
+        };
+        proof {
+            assert(resolve_chain(v, kl, st, states, outs, done));
+            assert(resolve_chain(snapshot.mvcc_view(), self.key_locks@, self.txn_status@, states, outs, done));
+            assert(wr.to_be_write.modifies@ == states.last().modifies@);
+            assert(wr.known_txn_status@ == known_final);
+            assert(known_ok(known_final, kl, st, done));
+            assert(known_ok(wr.known_txn_status@, self.key_locks@, self.txn_status@, done));
+            assert(exists|d2: int, s2: Seq<MvccTxn>, o2: Seq<Option<ReleasedLock>>|
+                #[trigger] resolve_chain(snapshot.mvcc_view(), self.key_locks@, self.txn_status@, s2, o2, d2)
+                && wr.to_be_write.modifies@ == s2.last().modifies@
+                && known_ok(wr.known_txn_status@, self.key_locks@, self.txn_status@, d2));
+            assert(<ResolveLock as WriteCommand<S, L>>::cert(&self, snapshot, Ok(wr)));
+        }
+        Ok(wr)
     }
 }
+
+} // verus!
 
 // To resolve a key, the write size is about 100~150 bytes, depending on key and
 // value length. The write batch will be around 32KB if we scan 256 keys each

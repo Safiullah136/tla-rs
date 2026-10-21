@@ -7,8 +7,9 @@ use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, lock_txn, lock_floor, is_data_lock, is_data_write, couple, store_facts, mine,
-    fresh_start, apply_modify, view_after, untouched, concerns, lemma_untouched};
-use crate::ports::tikv::surface::segments::keys_hosted;
+    fresh_start, fresh_at, apply_modify, view_after, untouched, concerns, lemma_untouched, commit_outcome, commit_bytes, commit_label, commit_view,
+    lemma_commit_cert, lemma_commit_batch_view, lemma_commit_keeps_untouched, per_key_cost};
+use crate::ports::tikv::surface::segments::{keys_hosted, lemma_commit_keeps_facts, lemma_kid_distinct};
 use crate::ports::tikv::txn_types::Key;
 use crate::ports::tikv::surface::segments::{extends, lemma_extends_refl, lemma_extends_trans, lemma_action_seg_extends};
 use crate::protocol::TiKV::ghost_log::{Entry, replay, log_inv, fully_closed, action_seg, lemma_action_seg};
@@ -1224,6 +1225,9 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).commit_auth == replay(log).commit_auth,
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).pushed == replay(log).pushed,
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).abort_auth == replay(log).abort_auth,
+        // the other keys' rollbacks are as they were
+        forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).rollback.contains(p)
+            == replay(log).rollback.contains(p)),
         // the first stage is the rollback's segment, the second the collapse's
         j >= 1 ==> rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
             == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, kid(kb), start_ts.0 as int))),
@@ -1363,6 +1367,8 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).commit_auth == replay(log).commit_auth,
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).pushed == replay(log).pushed,
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).abort_auth == replay(log).abort_auth,
+        forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).rollback.contains(p)
+            == replay(log).rollback.contains(p)),
         j >= 1 ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
             == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, kid(kb), start_ts.0 as int))),
         j >= 2 ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 2)
@@ -1790,6 +1796,269 @@ pub proof fn lemma_rollback_chain_view(v: MvccView, keys: Seq<Key>, start_ts: Ti
     ensures view_after(v, states.last().modifies@) == rb_run_view(v, states, keys.len() as int),
 {
     assert(states.last() == states[keys.len() as int]);
+}
+
+
+// ---------------------------------------------------------------------------------------------------
+// The chain of a resolve command over the locks it was given (`commands/resolve_lock.rs`): each lock's key is
+// committed at the status map's commit timestamp or rolled back (the unprotected cleanup), each with its own
+// transaction; folded key by key with the running view
+// ---------------------------------------------------------------------------------------------------
+
+/// A commit outcome reads its key alone: it holds at any view that differs from the snapshot's on other keys.
+pub proof fn lemma_commit_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, cts: TimeStamp,
+    old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
+    requires commit_outcome(v, kb, start_ts, cts, old, new, r), untouched(delta, kb),
+    ensures commit_outcome(view_after(v, delta), kb, start_ts, cts, old, new, r),
+{
+    let v2 = view_after(v, delta);
+    lemma_untouched(v, delta, kb);
+    assert forall|u: int, c: int| #[trigger] installs(v2, kb, u, c) == installs(v, kb, u, c) by {}
+    if r is None {
+        let c = choose|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c);
+        assert(installs(v2, kb, start_ts.0 as int, c));
+    }
+}
+
+/// Lock `j`'s transaction and the commit timestamp the status map gives it (zero: a rollback).
+pub open spec fn rl_txn(key_locks: Seq<(Key, Lock)>, j: int) -> TimeStamp { key_locks[j].1.ts }
+pub open spec fn rl_cts(statuses: Map<TimeStamp, TimeStamp>, key_locks: Seq<(Key, Lock)>, j: int) -> TimeStamp { statuses[key_locks[j].1.ts] }
+pub open spec fn rl_key(key_locks: Seq<(Key, Lock)>, j: int) -> Seq<u8> { key_locks[j].0.0@ }
+
+/// The buffer key `j`'s action starts from: the chain's state with the transaction set to the lock's (the command
+/// sets `txn.start_ts` per lock; the entries are the state's).
+pub open spec fn rl_old(key_locks: Seq<(Key, Lock)>, states: Seq<MvccTxn>, j: int) -> MvccTxn {
+    MvccTxn { start_ts: rl_txn(key_locks, j), ..states[j] }
+}
+
+/// Key `j`'s outcome in a resolve chain: the commit at its status, or the unprotected cleanup.
+pub open spec fn resolve_outcome_at(v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int) -> bool
+{
+    let kb = rl_key(key_locks, j);
+    let t = rl_txn(key_locks, j);
+    let cts = rl_cts(statuses, key_locks, j);
+    if cts.0 != 0 { commit_outcome(v, kb, t, cts, rl_old(key_locks, states, j), states[j + 1], outs[j]) }
+    else { cleanup_outcome(v, kb, t, false, rl_old(key_locks, states, j), states[j + 1], outs[j]) }
+}
+
+/// The chain of a resolve command over its first `done` locks (the command stops early when the batch is large).
+pub open spec fn resolve_chain(v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int) -> bool
+{
+    &&& 0 <= done <= key_locks.len()
+    &&& states.len() == done + 1 && outs.len() == done
+    &&& states[0].modifies@.len() == 0
+    &&& forall|j: int| 0 <= j < done ==> #[trigger] resolve_outcome_at(v, key_locks, statuses, states, outs, j)
+}
+
+/// The locks a resolve is given, as the certificates read them: encoded, distinct keys, each hosted here and one of
+/// its (known) transaction's keys; a TSO start timestamp; a commit status above the start timestamp.
+pub open spec fn rl_hosted(cfg: TCfg, i: int, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>) -> bool {
+    &&& forall|j: int| #![trigger rl_key(key_locks, j)] 0 <= j < key_locks.len() ==> {
+        let kb = rl_key(key_locks, j);
+        let t = rl_txn(key_locks, j).0 as int;
+        &&& is_encoded(kb) && mine(cfg, i, kid(kb)) && tx_known(cfg, t) && cfg.c[t].keys.contains(kid(kb)) && t > 0
+        &&& statuses.dom().contains(rl_txn(key_locks, j))
+        &&& rl_cts(statuses, key_locks, j).0 != 0 ==> t < rl_cts(statuses, key_locks, j).0
+    }
+    &&& forall|j: int, j2: int| 0 <= j < j2 < key_locks.len() ==> #[trigger] rl_key(key_locks, j) != #[trigger] rl_key(key_locks, j2)
+}
+
+/// Each remaining lock's key is fresh for its action: for a commit, no record of the key carries the commit
+/// timestamp and no rollback sits at it; for a rollback, no record of the key carries the start timestamp.
+pub open spec fn rl_fresh(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, from: int) -> bool {
+    forall|j: int| from <= j < key_locks.len() ==> {
+        let k = kid(#[trigger] rl_key(key_locks, j));
+        if rl_cts(statuses, key_locks, j).0 != 0 { fresh_at(s, k, rl_cts(statuses, key_locks, j).0 as int) }
+        else { fresh_start(s, k, rl_txn(key_locks, j).0 as int) }
+    }
+}
+
+/// The log after the chain's first `j` locks: a commit's segment (if it wrote), or the cleanup's stages, each read
+/// at the running view.
+pub open spec fn resolve_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int) -> Seq<Entry>
+    decreases j,
+{
+    if j <= 0 { log } else {
+        let l = resolve_log(cfg, log, v, key_locks, statuses, states, outs, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = rl_key(key_locks, j - 1);
+        let t = rl_txn(key_locks, j - 1);
+        let cts = rl_cts(statuses, key_locks, j - 1);
+        if cts.0 != 0 {
+            if outs[j - 1] is Some { action_seg(cfg, l, commit_label(cfg, kid(kb), t.0 as int, cts.0 as int)) } else { l }
+        } else {
+            let old = rl_old(key_locks, states, j - 1);
+            cleanup_log(cfg, l, vv, kb, t, false, old, states[j], cu_stages(vv, kb, t, false, old, states[j]))
+        }
+    }
+}
+
+/// The schedule after the chain's first `j` locks.
+pub open spec fn resolve_sched(sched: Seq<int>, v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 { sched } else {
+        let sc = resolve_sched(sched, v, key_locks, statuses, states, outs, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = rl_key(key_locks, j - 1);
+        let t = rl_txn(key_locks, j - 1);
+        if rl_cts(statuses, key_locks, j - 1).0 != 0 { if outs[j - 1] is Some { sc.push(0) } else { sc } }
+        else { cleanup_sched(sc, cu_stages(vv, kb, t, false, rl_old(key_locks, states, j - 1), states[j])) }
+    }
+}
+
+/// The chain of a resolve command, folded into the log lock by lock (roadmap §3.4): from a certified log whose
+/// replay the snapshot's view represents and the chain the command certified at that view, the log with the
+/// segments of the first `j` locks is certified, its replay is represented by the view after the batch so far, the
+/// store's facts hold of it, the remaining locks' keys are fresh for their actions and untouched by the batch.
+pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, key_locks: Seq<(Key, Lock)>,
+    statuses: Map<TimeStamp, TimeStamp>, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        resolve_chain(v, key_locks, statuses, states, outs, done),
+        rl_hosted(cfg, i, key_locks, statuses),
+        rl_fresh(replay(log), key_locks, statuses, 0),
+        0 <= j <= done,
+    ensures
+        log_inv(cfg, i, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),
+        fully_closed(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),
+        couple(cfg, i, rb_run_view(v, states, j), replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j))),
+        view_ok(rb_run_view(v, states, j)),
+        store_facts(cfg, i, replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j))),
+        extends(log, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),
+        rl_fresh(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), key_locks, statuses, j),
+        forall|j2: int| j <= j2 < key_locks.len() ==> untouched(states[j].modifies@, #[trigger] rl_key(key_locks, j2)),
+        replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).commit_auth == replay(log).commit_auth,
+        replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).abort_auth == replay(log).abort_auth,
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].modifies@.len() == 0);
+        assert(rb_run_view(v, states, 0) == v);
+        lemma_extends_refl(log);
+        assert forall|j2: int| 0 <= j2 < key_locks.len() implies untouched(states[0].modifies@, #[trigger] rl_key(key_locks, j2)) by {}
+    } else {
+        lemma_resolve_chain_segments(cfg, i, log, v, key_locks, statuses, states, outs, done, j - 1);
+        let l = resolve_log(cfg, log, v, key_locks, statuses, states, outs, j - 1);
+        let s = replay(l);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = rl_key(key_locks, j - 1);
+        let k = kid(kb);
+        let t = rl_txn(key_locks, j - 1);
+        let tt = t.0 as int;
+        let cts = rl_cts(statuses, key_locks, j - 1);
+        let old = rl_old(key_locks, states, j - 1);
+        let new = states[j];
+        let r = outs[j - 1];
+        assert(resolve_outcome_at(v, key_locks, statuses, states, outs, j - 1));
+        assert(old.modifies@ == states[j - 1].modifies@);
+        assert(vv == view_after(v, old.modifies@));
+        assert(untouched(old.modifies@, kb));
+        assert(is_encoded(kb) && mine(cfg, i, k) && tx_known(cfg, tt) && cfg.c[tt].keys.contains(k));
+        assert(kof(k) == kb);
+        if cts.0 != 0 {
+            let c = cts.0 as int;
+            assert(commit_outcome(v, kb, t, cts, old, new, r));
+            lemma_commit_outcome_stable(v, old.modifies@, kb, t, cts, old, new, r);
+            assert(fresh_at(s, k, c));
+            if r is Some {
+                let lock = lock_at(vv, kb).unwrap();
+                let b = commit_bytes(old.modifies@, new.modifies@);
+                let label = commit_label(cfg, k, tt, c);
+                lemma_commit_cert(cfg, i, vv, s, kb, lock, t, c, b);
+                lemma_action_seg(cfg, i, l, label);
+                let l2 = action_seg(cfg, l, label);
+                assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == l2);
+                lemma_commit_batch_view(v, old.modifies@, new.modifies@, kb, c);
+                assert(rb_run_view(v, states, j) == commit_view(vv, kb, c, b));
+                lemma_commit_keeps_facts(cfg, i, s, k, tt, c);
+                lemma_action_seg_extends(cfg, l, label);
+                lemma_extends_trans(log, l, l2);
+                // the remaining locks' keys are other keys: their freshness survives, their entries untouched
+                assert forall|j2: int| j <= j2 < key_locks.len() implies untouched(new.modifies@, #[trigger] rl_key(key_locks, j2)) by {
+                    assert(rl_key(key_locks, j2) != kb);
+                    lemma_commit_keeps_untouched(old.modifies@, new.modifies@, kb, c, rl_key(key_locks, j2));
+                }
+                assert forall|j2: int| j <= j2 < key_locks.len() implies ({
+                    let k2 = kid(#[trigger] rl_key(key_locks, j2));
+                    if rl_cts(statuses, key_locks, j2).0 != 0 { fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
+                    else { fresh_start(replay(l2), k2, rl_txn(key_locks, j2).0 as int) }
+                }) by {
+                    assert(rl_key(key_locks, j2) != kb);
+                    lemma_kid_distinct(rl_key(key_locks, j2), kb);
+                }
+            } else {
+                assert(new == old);
+                assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == l);
+                assert(rb_run_view(v, states, j) == vv);
+            }
+        } else {
+            assert(cleanup_outcome(v, kb, t, false, old, new, r));
+            lemma_cleanup_outcome_stable(v, old.modifies@, kb, t, false, old, new, r);
+            assert(fresh_start(s, k, tt));
+            let st = cu_stages(vv, kb, t, false, old, new);
+            lemma_cleanup_segments(cfg, i, l, vv, kb, t, false, old, new, r, st);
+            let l2 = cleanup_log(cfg, l, vv, kb, t, false, old, new, st);
+            assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == l2);
+            lemma_rollback_stages_view_at(v, kb, t, true, true, old, new, r);
+            assert(rb_run_view(v, states, j) == cleanup_view(vv, kb, t, false, old, new, st));
+            lemma_extends_trans(log, l, l2);
+            assert forall|j2: int| j <= j2 < key_locks.len() implies untouched(new.modifies@, #[trigger] rl_key(key_locks, j2)) by {
+                assert(rl_key(key_locks, j2) != kb);
+                lemma_cleanup_keeps_untouched(v, kb, t, false, old, new, r, rl_key(key_locks, j2));
+            }
+            assert forall|j2: int| j <= j2 < key_locks.len() implies ({
+                let k2 = kid(#[trigger] rl_key(key_locks, j2));
+                if rl_cts(statuses, key_locks, j2).0 != 0 { fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
+                else { fresh_start(replay(l2), k2, rl_txn(key_locks, j2).0 as int) }
+            }) by {
+                let k2 = kid(rl_key(key_locks, j2));
+                assert(rl_key(key_locks, j2) != kb);
+                lemma_kid_distinct(rl_key(key_locks, j2), kb);
+                assert(replay(l2).installed == replay(l).installed);
+                if rl_cts(statuses, key_locks, j2).0 != 0 {
+                    let c2 = rl_cts(statuses, key_locks, j2).0 as int;
+                    assert(fresh_at(s, k2, c2));
+                    assert(!replay(l2).rollback.contains((c2, k2)));
+                }
+            }
+        }
+    }
+}
+
+
+/// The bytes a resolve's locks charge at most, in order: a commit's two entries or a rollback's four, by the status.
+pub open spec fn rl_cost(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int) -> int {
+    if rl_cts(statuses, key_locks, j).0 != 0 { per_key_cost(rl_key(key_locks, j)) } else { rollback_cost(rl_key(key_locks, j)) }
+}
+pub open spec fn resolve_keys_cost(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, n: int) -> int
+    decreases n,
+{
+    if n <= 0 { 0 } else { resolve_keys_cost(key_locks, statuses, n - 1) + rl_cost(key_locks, statuses, n - 1) }
+}
+pub proof fn lemma_rl_cost_prefix(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, i: int, n: int)
+    requires 0 <= i <= n,
+    ensures resolve_keys_cost(key_locks, statuses, i) <= resolve_keys_cost(key_locks, statuses, n),
+    decreases n - i,
+{
+    if i < n {
+        lemma_rl_cost_prefix(key_locks, statuses, i + 1, n);
+        assert(rl_cost(key_locks, statuses, i) >= 0);
+    }
+}
+
+/// The chain's effect is the view after all its locks (the batch starts empty).
+pub proof fn lemma_resolve_chain_view(v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int)
+    requires resolve_chain(v, key_locks, statuses, states, outs, done),
+    ensures view_after(v, states.last().modifies@) == rb_run_view(v, states, done),
+{
+    assert(states.last() == states[done]);
 }
 
 } // verus!

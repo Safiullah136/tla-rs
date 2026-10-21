@@ -21,7 +21,9 @@ use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_comm
 use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, cu_witness, abort_label, abort_ev, collapse_label,
     lemma_cleanup_segments, rollback_shape_outcome, rb_log, rb_stages, rb_witness, lemma_rollback_segments, check_outcome, ck_log, ck_stages,
     ck_rollback, ck_pushes, lemma_check_is_rollback, lemma_check_segments, push_label, rollback_chain, rollback_log, rollback_sched, rb_run_view,
-    lemma_rollback_chain_segments, lemma_cleanup_outcome_stable, cleanup_outcome_at};
+    lemma_rollback_chain_segments, lemma_cleanup_outcome_stable, cleanup_outcome_at, resolve_chain, resolve_log, resolve_sched, rl_hosted, rl_fresh,
+    rl_key, rl_txn, rl_cts, rl_old, resolve_outcome_at, lemma_resolve_chain_segments, lemma_commit_outcome_stable};
+use crate::ports::tikv::txn_types::Lock;
 use crate::ports::tikv::surface::couple::lock_floor;
 use crate::ports::tikv::storage::TxnStatus;
 use crate::ports::tikv::surface::store::{read_log, read_admitted, store_inv, lemma_read_log_inv};
@@ -375,6 +377,73 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
     }
 }
 
+/// [T1c] The evidence a resolve's locks carry, held by the run: for a commit, the transaction begun and ticketed at
+/// the status's timestamp, a secondary's commit authorized by the primary's reply; for a rollback, the rollback's.
+pub open spec fn resolve_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, done: int) -> bool {
+    forall|j: int| 0 <= j < done ==> {
+        let k = kid(#[trigger] rl_key(key_locks, j));
+        let t = rl_txn(key_locks, j).0 as int;
+        let cts = rl_cts(statuses, key_locks, j).0 as int;
+        if cts != 0 {
+            &&& begun(env, t) && ticketed(env, t, cts)
+            &&& (k != cfg.c[t].primary ==> authorized(log, t, cts))
+        } else {
+            &&& (k == cfg.c[t].primary ==> begun(env, t))
+            &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t))
+        }
+    }
+}
+
+/// [T1c] A resolve command's chain extends the run: each lock's segments are admitted (the evidence per lock; the
+/// store's `commit_auth` and `abort_auth` are untouched by the chain).
+pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView,
+    key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        resolve_chain(v, key_locks, statuses, states, outs, done),
+        rl_hosted(cfg, 0, key_locks, statuses),
+        rl_fresh(replay(log), key_locks, statuses, 0),
+        resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
+        0 <= j <= done,
+    ensures store_composed(cfg, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j), env, resolve_sched(sched, v, key_locks, statuses, states, outs, j)),
+    decreases j,
+{
+    lemma_env_cert(cfg, log, env, sched);
+    if j > 0 {
+        lemma_resolve_chain_composed(cfg, log, env, sched, v, key_locks, statuses, states, outs, done, j - 1);
+        lemma_resolve_chain_segments(cfg, 0, log, v, key_locks, statuses, states, outs, done, j - 1);
+        let l = resolve_log(cfg, log, v, key_locks, statuses, states, outs, j - 1);
+        let sc = resolve_sched(sched, v, key_locks, statuses, states, outs, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = rl_key(key_locks, j - 1);
+        let k = kid(kb);
+        let t = rl_txn(key_locks, j - 1);
+        let tt = t.0 as int;
+        let cts = rl_cts(statuses, key_locks, j - 1);
+        let old = rl_old(key_locks, states, j - 1);
+        let new = states[j];
+        let r = outs[j - 1];
+        assert(resolve_outcome_at(v, key_locks, statuses, states, outs, j - 1));
+        assert(old.modifies@ == states[j - 1].modifies@);
+        assert(untouched(old.modifies@, kb));
+        assert(replay(l).commit_auth == replay(log).commit_auth && replay(l).abort_auth == replay(log).abort_auth);
+        if cts.0 != 0 {
+            if r is Some {
+                lemma_resolve_chain_segments(cfg, 0, log, v, key_locks, statuses, states, outs, done, j);
+                let label = commit_label(cfg, k, tt, cts.0 as int);
+                assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == action_seg(cfg, l, label));
+                lemma_ev_commit(cfg, l, env, sc, k, tt, cts.0 as int);
+                lemma_store_segment(cfg, l, env, sc, label);
+            }
+        } else {
+            lemma_cleanup_outcome_stable(v, old.modifies@, kb, t, false, old, new, r);
+            let st = cu_stages(vv, kb, t, false, old, new);
+            lemma_cleanup_log_composed(cfg, l, env, sc, vv, kb, t, false, old, new, r, st);
+        }
+    }
+}
+
 /// [T1c] A push's evidence: the transaction begun.
 pub proof fn lemma_ev_push(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int, lower: int)
     requires store_composed(cfg, log, env, sched), begun(env, t),
@@ -550,6 +619,39 @@ pub proof fn lemma_env_begin(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
     let e2 = local_apply(cfg, e, label.ev, label.action);
     assert(replay(action_seg(cfg, env, label)) == e2);
     lemma_run_state(cfg, log, env, sched);
+    lemma_env_segment(cfg, log, env, sched, label);
+}
+
+/// [T1c] `Cancel{t}`: the client gives up on `t` (begun, no ticket; pending at the store: not committed, not aborted).
+pub open spec fn cancel_label(t: int) -> TLabel {
+    TLabel { action: Action::Cancel { txn: t }, ev: Ev { pending: true, ..no_ev() } }
+}
+
+pub proof fn lemma_env_cancel(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int)
+    requires
+        store_composed(cfg, log, env, sched), cfg.c.dom().contains(t),
+        begun(env, t), !replay(env).tickets.dom().contains(t),
+        !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t),
+    ensures ({
+        let env2 = action_seg(cfg, env, cancel_label(t));
+        &&& store_composed(cfg, log, env2, sched.push(1))
+        &&& replay(env2).cancelled == replay(env).cancelled.insert(t)
+        &&& replay(env2).initial_floor == replay(env).initial_floor && replay(env2).tickets == replay(env).tickets
+        &&& replay(env2).snapshots == replay(env).snapshots && replay(env2).clock == replay(env).clock
+        &&& forall|u: int| #[trigger] begun(env, u) ==> begun(env2, u)
+    }),
+{
+    lemma_env_cert(cfg, log, env, sched);
+    let e = replay(env);
+    let label = cancel_label(t);
+    assert(is_env(cfg, 1));
+    assert(local_guard(cfg, 1, e, label.ev, label.action));
+    lemma_action_seg(cfg, 1, env, label);
+    let e2 = local_apply(cfg, e, label.ev, label.action);
+    assert(replay(action_seg(cfg, env, label)) == e2);
+    lemma_run_state(cfg, log, env, sched);
+    // the claim: `t` pending in the composed state (begun; not committed, not aborted at the store)
+    assert(pending(global(cfg, run_state(cfg, log, env, sched)), t));
     lemma_env_segment(cfg, log, env, sched, label);
 }
 

@@ -20,7 +20,7 @@ use crate::ports::tikv::surface::codec::{lock_of, lock_bytes_len, with_ts, dec_k
 use crate::ports::tikv::storage::kv::{modify_size, cf_size};
 use crate::ports::tikv::txn_types::LockType;
 
-pub const MAX_TXN_WRITE_SIZE: usize = 32 * 1024;
+// [port, T1c, T9-vis] `MAX_TXN_WRITE_SIZE` moved into the `verus!` block below (the verified `ResolveLock` reads it)
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct GcInfo {
@@ -46,6 +46,8 @@ impl GcInfo {
 /// `rollback` and so on. It's used by `LockManager` to wake up transactions
 /// waiting for locks.
 verus! { // [port, T-slice]
+
+pub const MAX_TXN_WRITE_SIZE: usize = 32 * 1024;
 
 broadcast use crate::ports::tikv::surface::codec::axiom_with_ts;
 

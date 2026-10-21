@@ -35,7 +35,8 @@ use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::reader::{PointGetterBuilder, pg_gate, read_lock_ok, read_value_ok};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
-use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, known_ok};
 use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::lite_gate;
 use crate::ports::tikv::storage::txn::commands::rollback::rollback_gate;
 use crate::ports::tikv::storage::txn::commands::check_txn_status::check_gate;
@@ -45,8 +46,12 @@ use crate::ports::tikv::storage::txn::commands::cleanup::cleanup_gate;
 use crate::ports::tikv::surface::abort::{lock_consistent, slot_free, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, rollback_cost, lemma_cleanup_segments,
     lemma_cleanup_batch_view, lemma_slot_free_of, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, push_cost, lemma_check_segments,
     lemma_check_batch_view, rollback_chain, rollback_log, rollback_sched, rollback_keys_cost, rb_run_view, lemma_rollback_chain_segments,
-    lemma_rollback_chain_view};
-use crate::ports::tikv::surface::compose_bridge::{lemma_cleanup_log_composed, lemma_check_log_composed, lemma_rollback_chain_composed, abort_evidence_keys};
+    lemma_rollback_chain_view,
+    resolve_chain, resolve_log, resolve_sched, rl_hosted, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost,
+    lemma_resolve_chain_segments, lemma_resolve_chain_view};
+use crate::ports::tikv::surface::compose_bridge::{lemma_cleanup_log_composed, lemma_check_log_composed, lemma_rollback_chain_composed, abort_evidence_keys,
+    resolve_evidence, lemma_resolve_chain_composed};
+use crate::ports::tikv::txn_types::LockType;
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewriter_cert, prewrite_chain, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::txn::Result;
 use crate::ports::tikv::storage::lock_manager::LockManager;
@@ -142,6 +147,17 @@ pub open spec fn lite_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>,
         &&& rollback_keys_cost(c.resolve_keys@) <= usize::MAX
         &&& abort_evidence_keys(cfg, log, env, c.resolve_keys@, t)
     }
+}
+
+/// [T1c] The premises of a resolve the run must establish: the locks' keys hosted and distinct, each lock's
+/// transaction known with a status in the map (a commit status above the start timestamp), no pessimistic lock,
+/// each key fresh for its action, room in the byte counter; the evidence per lock.
+pub open spec fn resolve_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, c: ResolveLock) -> bool {
+    &&& rl_hosted(cfg, i, c.key_locks@, c.txn_status@)
+    &&& forall|j: int| 0 <= j < c.key_locks@.len() ==> (#[trigger] c.key_locks@[j]).1.lock_type != LockType::Pessimistic
+    &&& rl_fresh(replay(log), c.key_locks@, c.txn_status@, 0)
+    &&& resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) <= usize::MAX
+    &&& resolve_evidence(cfg, log, env, c.key_locks@, c.txn_status@, c.key_locks@.len() as int)
 }
 
 /// Two requests on disjoint keys (what the latches of T2 will give).
@@ -735,6 +751,7 @@ pub proof fn lemma_free_unqueued(latches: Latches, h: u64)
 /// takes effect and releases, waking `b`; `b` re-acquires, runs at the store as `a` left it, takes effect and
 /// releases. The latches order the two commands: `b`'s snapshot is taken after `a`'s effect, so `b` can commit
 /// keys `a` committed (at a different commit timestamp) with no stability argument.
+#[verifier::rlimit(30)] // [T1c] the module grew (the T1c drivers' specifications in scope): the latch driver's proof needs more than the default
 pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut Latches, a: Commit, b: Commit,
     ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
     requires
@@ -1154,6 +1171,52 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         let WriteResult { to_be_write: batch, .. } = wr;
         let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
     }
+    Ok(())
+}
+
+
+/// [T1c] A resolve runs on the store: its gate from the Couple (the store's facts for each lock's key), its chain
+/// over the locks it resolved folded into the history lock by lock.
+pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        resolve_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), c),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost cg = c;
+    let ghost kl = c.key_locks@;
+    let ghost st = c.txn_status@;
+    proof {
+        assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies
+            lock_consistent(v0, #[trigger] rl_key(kl, j)) && slot_free(v0, rl_key(kl, j), rl_txn(kl, j).0 as int) by {
+            lemma_lock_consistent_of(cfg, 0, v0, replay(h0), rl_key(kl, j));
+            lemma_slot_free_of(cfg, 0, v0, replay(h0), rl_key(kl, j), rl_txn(kl, j).0 as int);
+        }
+        assert(resolve_gate(kl, st, v0));
+    }
+    let snap = e.snapshot();
+    let rc = <ResolveLock as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let ghost rcg = rc;
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (done, sR, oR) = choose|done: int, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] resolve_chain(v0, kl, st, states, outs, done) && wr.to_be_write.modifies@ == states.last().modifies@
+        && known_ok(wr.known_txn_status@, kl, st, done);
+    let ghost log1 = resolve_log(cfg, h0, v0, kl, st, sR, oR, done);
+    let ghost sch1 = resolve_sched(sch0, v0, kl, st, sR, oR, done);
+    proof {
+        lemma_resolve_chain_segments(cfg, 0, h0, v0, kl, st, sR, oR, done, done);
+        lemma_resolve_chain_view(v0, kl, st, sR, oR, done);
+        lemma_resolve_chain_composed(cfg, h0, env0, sch0, v0, kl, st, sR, oR, done, done);
+        assert(view_after(v0, wr.to_be_write.modifies@) == rb_run_view(v0, sR, done));
+    }
+    let WriteResult { to_be_write: batch, .. } = wr;
+    let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
     Ok(())
 }
 

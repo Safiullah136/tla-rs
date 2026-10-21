@@ -301,6 +301,7 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
         Action::AbortPrimary { txn: t } => ev.begun ==> g.lower.dom().contains(t),
         Action::ResolveAbort { txn: t, .. } => ev.decided_against ==> g.abort_auth.contains(t) || g.cancelled.contains(t),
         Action::PushMin { txn: t, .. } => ev.begun ==> g.lower.dom().contains(t),
+        Action::Cancel { txn: t } => ev.pending ==> pending(g, t),
         _ => true,
     }
 }
@@ -613,6 +614,7 @@ pub proof fn lemma_compose_action(cfg: TCfg, ds: DState, i: int, label: TLabel, 
         Action::ResolveAbort { txn: t, key: k } => lemma_compose_resolve_abort(cfg, ds, i, label, s_),
         Action::PushMin { txn: t, lower } => lemma_compose_push_min(cfg, ds, i, label, s_),
         Action::Collapse { txn: t, key: k } => lemma_compose_collapse(cfg, ds, i, label, s_),
+        Action::Cancel { txn: t } => lemma_compose_cancel(cfg, ds, i, label, s_),
         _ => { assert(false); },
     }
 }
@@ -1811,6 +1813,45 @@ proof fn lemma_compose_push_min(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
 }
 
 /// [T1c] `Collapse{t, k}` at `k`'s store: the rollback record is the store's own; it goes, nothing else moves.
+/// [T1c] `Cancel{t}` at the environment node: `t` pending is the client's claim about the stores (checked by
+/// `ev_ok`), the ticket's absence the node's own field; the cancellations gain `t`, the stores are untouched.
+proof fn lemma_compose_cancel(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is Cancel,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::Cancel { txn: t } => {
+    assert(i == cfg.n);
+    assert(ds_.stores == ds.stores);
+    assert(s == ds.env);
+    assert(g.tickets == ds.env.tickets);
+    assert(enabled(c, g, label.action));
+    lemma_store_fields_same(cfg, ds, ds_);
+    lemma_global_chars(cfg, ds_);
+    assert(g_.locks =~= g.locks);
+    assert(g_.lower =~= g.lower);
+    assert(g_.cancelled =~= g.cancelled.insert(t));
+    assert(g_ == apply(c, g, label.action));
+        },
+        _ => {},
+    }
+}
+
 proof fn lemma_compose_collapse(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
     requires
         tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),

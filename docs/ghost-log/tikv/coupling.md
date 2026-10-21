@@ -73,6 +73,7 @@ allows because the push's basis timestamp precedes the ticket's.
 | `ResolveAbort{t,k}` (T1c) | at `k`'s store: `k`'s lock goes if it is `t`'s, rollback `(t, k)`; on the primary itself `t` aborted (the store's own field) | `decided_against` (the primary's abort reply, or the client's cancellation: `abort_auth[t]` or `cancelled`) |
 | `PushMin{t,lower}` (T1c) | at the primary's store: `t` not committed, not aborted, holding its primary; `lower >= lock_min[primary]` (which is `lower[t]`: §1.4); the push and the primary's lock minimum move together to `lower` | `begun` |
 | `Collapse{t,k}` (T1c) | at `k`'s store: `rollback ∋ (t, k)` goes (`Rollback(t,k) := ⊥`); nothing else | — (its transaction known: a rollback record's transaction began, `store_facts`) |
+| `Cancel{t}` (T1c) | at the environment node: `t` not ticketed (its own field); `cancelled ∋ t` | `pending` (the client's claim: `t` begun, not committed, not aborted at its primary's store) |
 
 `local_apply` is the spec's `apply` restricted to the node's projection, with the values the spec reads from
 other components taken from the evidence (`CommitPrimary` installs `(t, primary) ↦ ticket` and commits at
@@ -401,6 +402,20 @@ rollback chain (`rollback_chain`, as `Rollback`), by the status the resolver car
 (`abort_evidence_keys`): the resolver has read the primary's status (`CheckTxnStatus`) before, and the run's history
 holds it (`ObserveStatus`).
 
+**ResolveLock** (`ResolveLock::process_write` → per lock `(key, lock)` of the read phase's scan: `commit(..)` at the
+status map's timestamp for `lock.ts`, or `cleanup(.., 0, protect_rollback = false)` when the status is zero; the loop
+stops once the batch reaches `MAX_TXN_WRITE_SIZE` and hands the rest to the next read phase; landed 2026-10-21, end
+to end): the command is a heterogeneous chain over a prefix of the locks (`resolve_chain(.., done)`, each lock its
+own transaction: `resolve_outcome_at` is the commit's outcome or the cleanup's), certified at the snapshot and
+folded at the running view (`lemma_resolve_chain_segments`: a commit's segment with `lemma_commit_cert` and the
+commit's frame on the other keys, `lemma_commit_keeps_facts`; a rollback's stages as the cleanup's; each remaining
+lock's key stays fresh for its own action, `rl_fresh`, and untouched). `lemma_resolve_chain_composed` extends the
+run with the evidence per lock (`resolve_evidence`: a commit's `begun` / `ticketed` / `authorized`, a rollback's as
+`Rollback`'s); `drive_resolve` runs it (`resolve_ready`). The status cache learns the commits the chain performed
+(`known_txn_status`, sorted and deduplicated by a trusted helper: the entries as a set). The pessimistic arm of the
+commit's error handling is dead under the gate (no pessimistic locks); the continuation (`ResolveLockReadPhase`) is
+built by a trusted helper (a host command).
+
 ## 4. The chain as segments; windows, effect and receipt
 
 **4.1 The bridge (landed 2026-10-20, `src/ports/tikv/surface/segments.rs`).** A command's certificate (§3) is a
@@ -487,6 +502,7 @@ of T2 will stand) and `ensures store_inv` and that the history only grew:
 | `drive_check` (T1c) | a check of a transaction's status at its primary (`begun`) | the TTL rollback's segment(s), the push's, or none (`ck_log`) appended at the write |
 | `drive_rollback` (T1c) | a rollback of several keys (the chain of unprotected cleanups) | the store's facts per key from the Couple; the chain folded key by key at the running view (`rollback_log`) appended at the write |
 | `drive_resolve_lite` (T1c) | a lite resolve: the keys committed or rolled back by the status the resolver carries | the commit chain (as `drive_commit_commit`) or the rollback chain (as `drive_rollback`) appended at the write |
+| `drive_resolve` (T1c) | a resolve over the locks a scan found, each committed or rolled back by its status | the heterogeneous chain folded lock by lock (`resolve_log`) appended at the write |
 | `drive_latch_parked` | (iii) `a` holds its latches and runs; `b` acquires partially (a shared hash), is parked; `a`'s release wakes `b`; `b` re-acquires, runs at the store `a` left, releases | `latch.rs` in `verus!` (§4.5): `a`'s `acquire` succeeds (its hashes free); `b`'s pending hash is one of `a`'s, after `a`'s `release` its owner is `b` (nobody else was queued) and `b` is in the wake-up list; `b`'s second `acquire` succeeds; `b` may commit `a`'s keys (distinct commit timestamps: every key keeps its freshness at another timestamp) |
 
 What the drivers do not yet do: tie

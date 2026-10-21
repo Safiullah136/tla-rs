@@ -253,6 +253,8 @@ pub open spec fn supported(a: Action) -> bool {
         Action::ResolveAbort { .. } => true,
         Action::PushMin { .. } => true,
         Action::Collapse { .. } => true,
+        // [T1c] the client's cancellation (the environment node)
+        Action::Cancel { .. } => true,
         _ => false,
     }
 }
@@ -365,6 +367,12 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
             &&& s.rollback.contains((t, k))
         },
+        // [T1c] the client cancels `t`: the environment node; `t` pending is its claim about the stores (`ev_ok`), the
+        // ticket's absence its own field
+        Action::Cancel { txn: t } => {
+            &&& is_env(cfg, i) && c.dom().contains(t)
+            &&& ev.pending && !s.tickets.dom().contains(t)
+        },
         _ => false,
     }
 }
@@ -442,6 +450,7 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
             pushed: s.pushed.insert(t, lower), lock_min: s.lock_min.insert(c[t].primary, lower), ..s
         },
         Action::Collapse { txn: t, key: k } => Proj { rollback: s.rollback.remove((t, k)), ..s },
+        Action::Cancel { txn: t } => Proj { cancelled: s.cancelled.insert(t), ..s },
         _ => s,
     }
 }
@@ -497,6 +506,7 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
         },
         Action::PushMin { txn: t, lower } => seq![(Field::Pushed(t), Some(lower)), (Field::LockMin(c[t].primary), Some(lower))],
         Action::Collapse { txn: t, key: k } => seq![(Field::Rollback(t, k), None)],
+        Action::Cancel { txn: t } => seq![(Field::Cancelled(t), Some(0int))],
         _ => Seq::empty(),
     }
 }
@@ -758,6 +768,9 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
             lemma_apply_sets_2(s, fs);
         },
         Action::Collapse { txn: t, key: k } => {
+            lemma_apply_sets_1(s, fs);
+        },
+        Action::Cancel { txn: t } => {
             lemma_apply_sets_1(s, fs);
         },
         _ => {},

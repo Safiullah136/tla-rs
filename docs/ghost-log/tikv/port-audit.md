@@ -493,3 +493,37 @@ bridges. The edits:
 
 Verified (default rlimit, module mode): the command and `drivers.rs`, 20 items, 0 errors; the manifest 198 items; the audit
 index 571 items (18 roots, 42 entry points, 23 host-trait methods).
+
+### 4.15 T1c exec, step 4b: the `ResolveLock` command (2026-10-21)
+
+`commands/resolve_lock.rs` in `verus!` (`resolve_gate`, `cert` = `resolve_chain` over a prefix of the locks with the
+status cache's entries from the chain); the heterogeneous chain's bridge (`surface/abort.rs`: `rl_txn` / `rl_cts` /
+`rl_key`, `resolve_outcome_at`, `resolve_chain`, `rl_hosted`, `rl_fresh`, `resolve_log` / `resolve_sched`,
+`rl_cost` / `resolve_keys_cost`, `rl_old` — the chain's state with the lock's transaction as the buffer's `start_ts`, which the
+command resets per lock, so the state after one lock is not the buffer the next lock's action starts from —,
+`lemma_commit_outcome_stable`, `lemma_resolve_chain_segments`, `lemma_resolve_chain_view`); the composition (`surface/compose_bridge.rs`: `resolve_evidence`,
+`lemma_resolve_chain_composed`); the driver (`resolve_ready`, `drive_resolve`). The edits:
+
+| where | edit | why |
+|---|---|---|
+| `ResolveLock::process_write` | `for (current_key, current_lock) in key_locks { .. break; }` as an index loop with invariants (the pair borrowed from the vector, the key cloned), the `break` as a flag in the loop condition; the status read into a `let`; `reader.start_ts = ..` as `reader.reader.start_ts = ..`; the result bound to `wr` before `Ok(..)` | T3 / T9-call (as `Commit`; the `break` as in the latch) |
+| `ResolveLock::process_write` | `known_txn_status.sort(); known_txn_status.dedup();` forwarded through `sort_dedup_known` (`external_body`: the entries as a set unchanged); the continuation built by `next_read_phase` (`external_body`: a `Command`, a host type) | T9-call: vstd has no `sort` / `dedup` spec; the command enum is opaque to the verifier |
+| `ResolveLock::process_write` | `txn_status.get(&ts).expect(..)` kept: vstd specifies `HashMap::get` and `Option::expect`; the key type's model is assumed (`axiom_timestamp_key_model`, `trusted.txt`) | the one assumption vstd asks for a user key type |
+| `MAX_TXN_WRITE_SIZE` (`mvcc/txn.rs`) | moved into the `verus!` block (T9-vis) | read by the verified loop |
+| `drive_latch_parked` (`surface/drivers.rs`) | `#[verifier::rlimit(30)]` | the module grew with the T1c drivers' specifications in scope; the latch driver's proof exceeded the default resource limit (a module-mode regression, not a change of the proof) |
+
+Verified (default rlimit, module mode): `surface/abort.rs`, `compose_bridge.rs`, `drivers.rs`, the `ResolveLock` command (94 + 19 items
+over the runs, 0 errors); the spec side with `Cancel` (`ghost_log`, `compose`, `compose_ext`, `compose_bridge`: 84 items, 0 errors); the
+manifest 201 items; the audit index 593 items (18 roots, 46 entry points, 23 host-trait methods); the harness 91 lines.
+
+### 4.16 T1c: `Cancel` supported; the harness's scenario F (2026-10-21)
+
+The node log supports the environment's `Cancel{t}` (`ghost_log.rs`: guard `pending` as the client's claim about the
+stores, no ticket as the node's own field; effect `cancelled ∋ t`; one record `Cancelled(t)`), the composition lifts
+it (`compose.rs`: `lemma_compose_cancel`, the `ev_ok` row), and a run appends it (`compose_bridge.rs`: `cancel_label`,
+`lemma_env_cancel`: `t` begun, not ticketed, not committed and not aborted at the store). The harness
+(`scripts/bench/tikv/harness.rs`) gains scenario F over the T1c drivers: a cleanup at the primary, the status
+observed, the secondary resolved by a lite resolve (F1); the status check pushing a live lock's minimum, rolling back
+an expired lock, writing the protected record for a missing one (F2); a rollback of two keys, then a rollback on the
+secondary collapsing the earlier unprotected record while the primary's protected record stays (F3); a resolve over
+the locks of two transactions, one committed, one rolled back (F4). `expected.txt` re-recorded: 91 lines.
