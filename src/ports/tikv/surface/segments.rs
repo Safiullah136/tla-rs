@@ -84,6 +84,11 @@ pub proof fn lemma_view_ok_lock_write(v1: MvccView, v2: MvccView)
     requires v1.lock == v2.lock, v1.write == v2.write, view_ok(v1),
     ensures view_ok(v2),
 {
+    assert forall|k: Seq<u8>, c: int| #[trigger] v2.lock.dom().contains(k) && #[trigger] has_version(v2, k, c) implies
+        c < lock_of(v2.lock[k]).unwrap().ts.0 by {
+        assert(v1.lock.dom().contains(k));
+        assert(has_version(v1, k, c));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------

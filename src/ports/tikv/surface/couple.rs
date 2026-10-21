@@ -82,8 +82,12 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         (#[trigger] s.commits.dom().contains(t) <==> s.installed.dom().contains((t, cfg.c[t].primary)))
     &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.commits.dom().contains(t) ==>
         s.commits[t] == s.installed[(t, cfg.c[t].primary)]
-    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i ==>
-        (#[trigger] s.aborted.contains(t) <==> s.rollback.contains((t, cfg.c[t].primary)))
+    // [T1c] the abort: a rollback record of `t` on its primary says `t` aborted; an aborted `t` has that record, or
+    // (the record collapsed, `Collapse`) a later version on its primary (the collapsing rollback's, or a commit's)
+    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && rolls_back(v, kof(cfg.c[t].primary), t) ==>
+        #[trigger] s.aborted.contains(t)
+    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.aborted.contains(t) ==>
+        rolls_back(v, kof(cfg.c[t].primary), t) || exists|c: int| #[trigger] has_version(v, kof(cfg.c[t].primary), c) && c > t
     // the client contract: a lock's / a record's kind says whether the key is one the transaction writes
     &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.locks.dom().contains(k) && tx_known(cfg, s.locks[k]) ==>
         (is_data_lock(lock_at(v, kof(k)).unwrap()) <==> cfg.c[s.locks[k]].data_keys.contains(k))
@@ -404,6 +408,16 @@ pub proof fn lemma_commit_guard(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         assert(primary_home(cfg, t) == i);
         assert(!s.commits.dom().contains(t));
         assert(!s.rollback.contains((t, k)));
+        // not aborted: no rollback record of `t` on its primary (the lock is `t`'s), and no version above `t`
+        // (a lock's transaction is above every version of its key, `view_ok`)
+        assert(!rolls_back(v, kb, t));
+        assert(!(exists|c: int| #[trigger] has_version(v, kb, c) && c > t)) by {
+            if exists|c: int| #[trigger] has_version(v, kb, c) && c > t {
+                let c = choose|c: int| #[trigger] has_version(v, kb, c) && c > t;
+                assert(v.lock.dom().contains(kb));
+                assert(c < lock_of(v.lock[kb]).unwrap().ts.0);
+            }
+        }
         assert(!s.aborted.contains(t));
     }
 }
@@ -538,8 +552,34 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
             assert(s_.commits[t2] == s.commits[t2]);
         }
     }
-    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
-        (#[trigger] s_.aborted.contains(t2) <==> s_.rollback.contains((t2, cfg.c[t2].primary))) by {}
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && rolls_back(v_, kof(cfg.c[t2].primary), t2) implies
+        #[trigger] s_.aborted.contains(t2) by {
+        let p2 = kof(cfg.c[t2].primary);
+        if with_ts(p2, t2) == p {
+            // the new record is a commit record, not a rollback
+            assert(write_at(v_, p2, t2).unwrap() == w);
+            assert(w.write_type != WriteType::Rollback);
+        } else {
+            assert(rolls_back(v, p2, t2));
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.aborted.contains(t2) implies
+        rolls_back(v_, kof(cfg.c[t2].primary), t2) || exists|c: int| #[trigger] has_version(v_, kof(cfg.c[t2].primary), c) && c > t2 by {
+        let p2 = kof(cfg.c[t2].primary);
+        assert(s.aborted.contains(t2));
+        if rolls_back(v, p2, t2) {
+            assert(with_ts(p2, t2) != p) by {
+                if with_ts(p2, t2) == p {
+                    assert(p2 == kb && t2 == cts);
+                    assert(s.rollback.contains((cts, k)));
+                }
+            }
+            assert(rolls_back(v_, p2, t2));
+        } else {
+            let c = choose|c: int| #[trigger] has_version(v, p2, c) && c > t2;
+            assert(has_version(v_, p2, c));
+        }
+    }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {
         assert(k2 != k);
@@ -572,6 +612,12 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         }
     }
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
+    assert forall|q: Seq<u8>, c: int| #[trigger] v_.lock.dom().contains(q) && #[trigger] has_version(v_, q, c) implies
+        c < lock_of(v_.lock[q]).unwrap().ts.0 by {
+        assert(q != kb);
+        assert(with_ts(q, c) != p) by { if with_ts(q, c) == p { assert(user_of(p) == q); } }
+        assert(has_version(v, q, c));
+    }
 }
 
 
@@ -653,6 +699,18 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         assert(c <= t);
         assert(c != t);
     }
+    // [T1c] on the primary, `t` is not aborted: no rollback record of `t` there, and no version above `t`
+    if k == cfg.c[t].primary {
+        assert(primary_home(cfg, t) == i);
+        if s.aborted.contains(t) {
+            assert(rolls_back(v, kb, t) || exists|c: int| #[trigger] has_version(v, kb, c) && c > t);
+            if exists|c: int| #[trigger] has_version(v, kb, c) && c > t {
+                let c = choose|c: int| #[trigger] has_version(v, kb, c) && c > t;
+                assert(c <= start_ts.0);
+            }
+            assert(false);
+        }
+    }
     assert(local_guard(cfg, i, s, prewrite_ev(), a));
     // --- the projection after
     assert(s_.locks == s.locks.insert(k, t));
@@ -691,6 +749,22 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
         assert(installs(v, kof(k2), t2, c2));
     }
+    // --- the abort clauses: the write CF and `aborted` are unchanged
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && rolls_back(v_, kof(cfg.c[t2].primary), t2) implies
+        #[trigger] s_.aborted.contains(t2) by {
+        assert(rolls_back(v, kof(cfg.c[t2].primary), t2));
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.aborted.contains(t2) implies
+        rolls_back(v_, kof(cfg.c[t2].primary), t2) || exists|c: int| #[trigger] has_version(v_, kof(cfg.c[t2].primary), c) && c > t2 by {
+        let p2 = kof(cfg.c[t2].primary);
+        assert(s.aborted.contains(t2));
+        if rolls_back(v, p2, t2) {
+            assert(rolls_back(v_, p2, t2));
+        } else {
+            let c = choose|c: int| #[trigger] has_version(v, p2, c) && c > t2;
+            assert(has_version(v_, p2, c));
+        }
+    }
     // --- the view stays well formed
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies is_encoded(q) && {
         let l2 = lock_of(v_.lock[q]);
@@ -704,6 +778,26 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         &&& short_len(l2.unwrap().short_value) <= 255
     } by {
         if q == kb { assert(v_.lock[kb] == b); } else { assert(v.lock.dom().contains(q)); }
+    }
+    assert forall|q: Seq<u8>, c: int| #[trigger] v_.lock.dom().contains(q) && #[trigger] has_version(v_, q, c) implies
+        c < lock_of(v_.lock[q]).unwrap().ts.0 by {
+        assert(has_version(v, q, c));
+        if q == kb {
+            // every version of `kb` is at or below `t`, and none is at `t`: a rollback of `t` is excluded, a commit
+            // record at `t` would be an installed record carrying `t` (`fresh_start`)
+            assert(c <= t);
+            if c == t {
+                let w2 = write_at(v, kb, t).unwrap();
+                if w2.write_type == WriteType::Rollback {
+                    assert(rolls_back(v, kb, t));
+                } else {
+                    assert(installs(v, kb, w2.start_ts.0 as int, t));
+                    assert(s.installed.dom().contains((w2.start_ts.0 as int, k)) && s.installed[(w2.start_ts.0 as int, k)] == t);
+                }
+            }
+        } else {
+            assert(v.lock.dom().contains(q));
+        }
     }
 }
 

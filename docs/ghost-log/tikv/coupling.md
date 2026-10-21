@@ -58,8 +58,8 @@ allows because the push's basis timestamp precedes the ticket's.
 ### 1.3 The supported actions and their local guards
 
 `supported`: `Begin`, `Snapshot`, `IssueCommit` (environment); `Prewrite`, `CommitPrimary`, `ResolveCommit`,
-`ObserveStatus`, `ReadKey`, and since T1c (2026-10-21) `AbortPrimary`, `ResolveAbort`, `PushMin` (stores).
-`local_guard` mirrors `model::enabled` clause by clause, each clause local or evidence:
+`ObserveStatus`, `ReadKey`, and since T1c (2026-10-21) `AbortPrimary`, `ResolveAbort`, `PushMin`, `Collapse`
+(stores). `local_guard` mirrors `model::enabled` clause by clause, each clause local or evidence:
 
 | Action | Local clauses (the store's own fields) | Evidence clauses |
 |---|---|---|
@@ -72,6 +72,7 @@ allows because the push's basis timestamp precedes the ticket's.
 | `AbortPrimary{t}` (T1c) | at the primary's store: `t` not committed; the primary's lock goes if it is `t`'s (`unlock`), `t` aborted, rollback `(t, primary)` | `begun` |
 | `ResolveAbort{t,k}` (T1c) | at `k`'s store: `k`'s lock goes if it is `t`'s, rollback `(t, k)`; on the primary itself `t` aborted (the store's own field) | `decided_against` (the primary's abort reply, or the client's cancellation: `abort_auth[t]` or `cancelled`) |
 | `PushMin{t,lower}` (T1c) | at the primary's store: `t` not committed, not aborted, holding its primary; `lower >= lock_min[primary]` (which is `lower[t]`: §1.4); the push and the primary's lock minimum move together to `lower` | `begun` |
+| `Collapse{t,k}` (T1c) | at `k`'s store: `rollback ∋ (t, k)` goes (`Rollback(t,k) := ⊥`); nothing else | — |
 
 `local_apply` is the spec's `apply` restricted to the node's projection, with the values the spec reads from
 other components taken from the evidence (`CommitPrimary` installs `(t, primary) ↦ ticket` and commits at
@@ -79,10 +80,24 @@ other components taken from the evidence (`CommitPrimary` installs `(t, primary)
 field, never a whole map (`CommitPrimary`: `Lock(p) := ⊥`, `LockMin(p) := ⊥`, `Installed(t,p) := ticket`,
 `Commit(t) := ticket`; `AbortPrimary` / `ResolveAbort`: the lock records only when the lock is `t`'s, so the
 segment is two or four / one or three records; `PushMin`: `Pushed(t) := lower`, `LockMin(primary) := lower`).
-The three T1c lifts (`compose.rs`: `lemma_compose_abort_primary`, `lemma_compose_resolve_abort`,
-`lemma_compose_push_min`) carry the partition: an abort satisfies the pushed-transaction fact through
-`aborted`; a push keeps `lock_min_ok` because the primary's minimum and `lower[t]` move together and the
-secondaries' minima stay below a floor that only rose.
+The four T1c lifts (`compose.rs`: `lemma_compose_abort_primary`, `lemma_compose_resolve_abort`,
+`lemma_compose_push_min`, `lemma_compose_collapse`) carry the partition: an abort satisfies the pushed-transaction
+fact through `aborted`; a push keeps `lock_min_ok` because the primary's minimum and `lower[t]` move together and
+the secondaries' minima stay below a floor that only rose; a collapse touches no partitioned field.
+
+**The spec widened for `Collapse` (2026-10-21, the user's decision).** TiKV's `rollback_lock` with
+`collapse_rollback` (the `Rollback` command's `cleanup(.., protect_rollback = false)`; `check_txn_status`'s
+unprotected rollback on a missing lock) deletes an earlier *unprotected* rollback record of another transaction
+on the key (`collapse_prev_rollback`), an optimisation that is safe because the client that issued the
+unprotected rollback knows its transaction failed, and because any later prewrite of that transaction is refused
+by the newer version anyway (tikv#7364 is the history: third-party rollbacks became *protected*). The spec had no
+action removing a rollback. `model.rs` gains `Collapse{t, k}` (enabled: `rollback ∋ (t, k)`; effect: the pair
+removed), `wf` no longer says an aborted transaction has its primary's rollback record (the record may be
+collapsed: TiKV collapses primaries too), and `step_monotone` no longer lists `rollback` (the decisions it
+recorded, `aborted` / `cancelled`, stay monotone); `safety.rs` re-verifies with the new action. On the port side
+the Couple's abort clause becomes one-way plus a cover (§2), `view_ok` gains "a lock's transaction is above
+every version of its key" (gate.md RL2), and `Prewrite`'s local guard on the primary says `t` is not aborted
+(the certificate derives it from the cover and the version bound).
 
 ### 1.4 What the composition keeps (`partition_ok`)
 
@@ -131,7 +146,8 @@ the keys store `i` hosts (`mine`): `s.locks[k]` present iff a lock record is, eq
 `s.lock_min[k] = lock_floor(record) = max(min_commit_ts, ts + 1)`; `s.installed[(t, k)] = c` iff the record at
 `(k, c)` is a non-rollback record with start timestamp `t` (`installs`); `s.rollback ∋ (t, k)` iff the record at
 `(k, t)` is a rollback (`rolls_back`); and, for the transactions whose primary the store hosts, `s.commits[t]`
-is the primary key's installed record and `s.aborted ∋ t` its rollback — the primary-store projection is read
+is the primary key's installed record and `s.aborted ∋ t` is *said* by its primary's rollback record and *implies* that record or a later version on
+the primary (the record collapsed, `Collapse`; T1c, 2026-10-21) — the primary-store projection is read
 off the primary key's records, no separate state. The client contract's row (`lock_type ∈ {Put, Delete}` ⟺
 `k ∈ data_keys`) is the last two clauses. The default CF is not in the relation (values are represented by
 their writer). The batch's effect on a view is `view_after(v, modifies)` (`apply_modify` entry by entry);

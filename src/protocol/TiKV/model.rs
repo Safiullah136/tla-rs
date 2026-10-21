@@ -68,6 +68,9 @@ pub enum Action {
     ReadKey { read: Read },
     /// An authenticated committed lock supplies data before secondary installation.
     ReadThrough { read: Read },
+    /// [T1c] A rollback record of `t` on `k` is collapsed (TiKV: an unprotected rollback removed by a later
+    /// rollback on the key). The decision stands: `aborted` / `cancelled` are not touched, only the record.
+    Collapse { txn: int, key: int },
     /// Retries with no new effect, loss, and errors without durable effects.
     Stutter,
 }
@@ -171,6 +174,7 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
         Action::ReadThrough { read } => s.snapshots.contains(read.ts)
             && owns(s, read.writer, read.key) && s.commit_auth.dom().contains(read.writer)
             && c[read.writer].data_keys.contains(read.key) && s.commit_auth[read.writer] <= read.ts,
+        Action::Collapse { txn: t, key: k } => s.rollback.contains((t, k)),
         Action::Stutter => true,
     }
 }
@@ -211,6 +215,7 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
             State { bypass: s.bypass.insert((t, r)), ..s },
         Action::ReadKey { read } => State { reads: s.reads.insert(read), ..s },
         Action::ReadThrough { read } => State { reads: s.reads.insert(read), ..s },
+        Action::Collapse { txn: t, key: k } => State { rollback: s.rollback.remove((t, k)), ..s },
         Action::Stutter => s,
     }
 }
@@ -235,8 +240,8 @@ pub open spec fn wf(c: Config, s: State) -> bool {
         s.tickets.dom().contains(t) && s.commits[t] == s.tickets[t]
             && s.commits[t] >= s.lower[t] && !s.aborted.contains(t)
             && s.installed.contains((t, c[t].primary))
+    // [T1c] an aborted transaction began; its primary's rollback record may have been collapsed since
     &&& forall|t: int| #[trigger] s.aborted.contains(t) ==> s.lower.dom().contains(t)
-        && s.rollback.contains((t, c[t].primary))
     &&& forall|t: int| #[trigger] s.cancelled.contains(t) ==> s.lower.dom().contains(t)
         && !s.tickets.dom().contains(t) && !s.commits.dom().contains(t)
     &&& forall|p: (int, int)| #[trigger] s.installed.contains(p) ==>

@@ -122,7 +122,10 @@ pub open spec fn apply_set(s: Proj, f: Field, v: Value) -> Proj {
             Some(c) => Proj { installed: s.installed.insert((t, k), c), ..s },
             None => s,
         },
-        Field::Rollback(t, k) => Proj { rollback: s.rollback.insert((t, k)), ..s },
+        Field::Rollback(t, k) => match v {
+            Some(_) => Proj { rollback: s.rollback.insert((t, k)), ..s },
+            None => Proj { rollback: s.rollback.remove((t, k)), ..s },
+        },
         Field::Read(r) => Proj { reads: s.reads.insert(r), ..s },
         Field::Commit(t) => match v {
             Some(c) => Proj { commits: s.commits.insert(t, c), ..s },
@@ -249,6 +252,7 @@ pub open spec fn supported(a: Action) -> bool {
         Action::AbortPrimary { .. } => true,
         Action::ResolveAbort { .. } => true,
         Action::PushMin { .. } => true,
+        Action::Collapse { .. } => true,
         _ => false,
     }
 }
@@ -266,7 +270,8 @@ pub open spec fn env_action(a: Action) -> bool {
 /// The store an action belongs to (its key's home, or its transaction's primary home).
 pub open spec fn action_home(cfg: TCfg, a: Action) -> int {
     match a {
-        Action::Prewrite { key, .. } | Action::ResolveCommit { key, .. } | Action::ResolveAbort { key, .. } => home_of(cfg, key),
+        Action::Prewrite { key, .. } | Action::ResolveCommit { key, .. } | Action::ResolveAbort { key, .. }
+        | Action::Collapse { key, .. } => home_of(cfg, key),
         Action::ReadKey { read } | Action::ReadThrough { read } => home_of(cfg, read.key),
         Action::CommitPrimary { txn } | Action::AbortPrimary { txn } | Action::PushMin { txn, .. }
         | Action::ObserveStatus { txn } => primary_home(cfg, txn),
@@ -292,6 +297,8 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& !s.installed.dom().contains((t, k))         // local
             &&& (!s.rollback.contains((t, k))               // local, or evidence of the decision against `t`
                 || (ev.decided_against && k != c[t].primary))
+            // [T1c] on the primary, `t` not aborted (its own field; the rollback record may have been collapsed)
+            &&& (k == c[t].primary ==> !s.aborted.contains(t))
             // every installed version of `k` committed before `t`: local, from the commit timestamps the
             // records carry (`dinv` ties them to the spec's `commits`)
             &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] < t
@@ -352,6 +359,11 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& !s.commits.dom().contains(t) && !s.aborted.contains(t)
             &&& s.locks.dom().contains(c[t].primary) && s.locks[c[t].primary] == t
             &&& s.lock_min.dom().contains(c[t].primary) && lower >= s.lock_min[c[t].primary]
+        },
+        // [T1c] a store collapses a rollback record it holds (local)
+        Action::Collapse { txn: t, key: k } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
+            &&& s.rollback.contains((t, k))
         },
         _ => false,
     }
@@ -429,6 +441,7 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
         Action::PushMin { txn: t, lower } => Proj {
             pushed: s.pushed.insert(t, lower), lock_min: s.lock_min.insert(c[t].primary, lower), ..s
         },
+        Action::Collapse { txn: t, key: k } => Proj { rollback: s.rollback.remove((t, k)), ..s },
         _ => s,
     }
 }
@@ -483,6 +496,7 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
             }
         },
         Action::PushMin { txn: t, lower } => seq![(Field::Pushed(t), Some(lower)), (Field::LockMin(c[t].primary), Some(lower))],
+        Action::Collapse { txn: t, key: k } => seq![(Field::Rollback(t, k), None)],
         _ => Seq::empty(),
     }
 }
@@ -742,6 +756,9 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
         },
         Action::PushMin { txn: t, lower } => {
             lemma_apply_sets_2(s, fs);
+        },
+        Action::Collapse { txn: t, key: k } => {
+            lemma_apply_sets_1(s, fs);
         },
         _ => {},
     }

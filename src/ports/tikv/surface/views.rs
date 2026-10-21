@@ -120,6 +120,10 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         // a record's transaction is a TSO timestamp (positive)
         &&& w.unwrap().start_ts.0 > 0
     }
+    // [T1c] a lock's transaction is above every version of its key: a prewrite refuses a newer version, and nothing
+    // is written under a lock (the collapse of a rollback record, `Collapse`, deletes, never adds)
+    &&& forall|k: Seq<u8>, c: int| #[trigger] v.lock.dom().contains(k) && #[trigger] has_version(v, k, c) ==>
+        c < lock_of(v.lock[k]).unwrap().ts.0
 }
 
 /// A data record: a `Put` or a `Delete` (the others, `Lock` and `Rollback`, are skipped by the readers).

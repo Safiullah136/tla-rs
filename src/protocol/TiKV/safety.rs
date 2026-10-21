@@ -180,6 +180,7 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         Action::AuthorizeBypass { txn, snapshot } => {},
         Action::ReadKey { read } => {},
         Action::ReadThrough { read } => {},
+        Action::Collapse { txn, key } => {},
         Action::Stutter => {},
     }
 }
@@ -415,7 +416,8 @@ pub proof fn theorem_safety(c: Config, states: Seq<State>, actions: Seq<Action>,
     }
 }
 
-/// Decisions and observations cannot be retracted by a later step.
+/// Decisions and observations cannot be retracted by a later step. (Rollback records can: `Collapse`, T1c; the
+/// decisions they recorded, `aborted` / `cancelled`, stay.)
 pub proof fn step_monotone(c: Config, s: State, a: Action)
     requires config_ok(c), inv(c, s), enabled(c, s, a),
     ensures
@@ -423,7 +425,6 @@ pub proof fn step_monotone(c: Config, s: State, a: Action)
         s.aborted.subset_of(apply(c, s, a).aborted),
         s.cancelled.subset_of(apply(c, s, a).cancelled),
         s.installed.subset_of(apply(c, s, a).installed),
-        s.rollback.subset_of(apply(c, s, a).rollback),
         s.reads.subset_of(apply(c, s, a).reads),
 {}
 
