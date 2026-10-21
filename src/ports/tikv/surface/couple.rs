@@ -88,6 +88,11 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         #[trigger] s.aborted.contains(t)
     &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.aborted.contains(t) ==>
         rolls_back(v, kof(cfg.c[t].primary), t) || exists|c: int| #[trigger] has_version(v, kof(cfg.c[t].primary), c) && c > t
+    // [T1c] the lock on a transaction's primary is not an aborted transaction's: an invariant of the port the
+    // certificates keep (TiKV refuses a prewrite after the transaction's rollback: by the record, or by the newer
+    // version that collapsed it), from which `CommitPrimary`'s guard reads `!aborted`; the spec does not state it
+    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.locks.dom().contains(cfg.c[t].primary)
+        && s.locks[cfg.c[t].primary] == t ==> !s.aborted.contains(t)
     // the client contract: a lock's / a record's kind says whether the key is one the transaction writes
     &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.locks.dom().contains(k) && tx_known(cfg, s.locks[k]) ==>
         (is_data_lock(lock_at(v, kof(k)).unwrap()) <==> cfg.c[s.locks[k]].data_keys.contains(k))
@@ -106,6 +111,8 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
         && (k == cfg.c[s.locks[k]].primary ==> !s.rollback.contains((s.locks[k], k)))
     // an installed record's transaction is known (`partition_ok`)
     &&& forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) ==> tx_known(cfg, p.0)
+    // [T1c] a rollback record's transaction is known (it began: `wf`)
+    &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==> tx_known(cfg, p.0)
 }
 
 /// A commit timestamp is fresh at key `k`: no installed record of `k` carries it, no rollback of `k` sits at it
@@ -408,16 +415,8 @@ pub proof fn lemma_commit_guard(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         assert(primary_home(cfg, t) == i);
         assert(!s.commits.dom().contains(t));
         assert(!s.rollback.contains((t, k)));
-        // not aborted: no rollback record of `t` on its primary (the lock is `t`'s), and no version above `t`
-        // (a lock's transaction is above every version of its key, `view_ok`)
-        assert(!rolls_back(v, kb, t));
-        assert(!(exists|c: int| #[trigger] has_version(v, kb, c) && c > t)) by {
-            if exists|c: int| #[trigger] has_version(v, kb, c) && c > t {
-                let c = choose|c: int| #[trigger] has_version(v, kb, c) && c > t;
-                assert(v.lock.dom().contains(kb));
-                assert(c < lock_of(v.lock[kb]).unwrap().ts.0);
-            }
-        }
+        // not aborted: the lock on `t`'s primary is `t`'s (the Couple's invariant)
+        assert(s.locks.dom().contains(cfg.c[t].primary));
         assert(!s.aborted.contains(t));
     }
 }
@@ -612,11 +611,10 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         }
     }
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
-    assert forall|q: Seq<u8>, c: int| #[trigger] v_.lock.dom().contains(q) && #[trigger] has_version(v_, q, c) implies
-        c < lock_of(v_.lock[q]).unwrap().ts.0 by {
-        assert(q != kb);
-        assert(with_ts(q, c) != p) by { if with_ts(q, c) == p { assert(user_of(p) == q); } }
-        assert(has_version(v, q, c));
+    // the lock on a primary is not an aborted transaction's: the locks after are a subset, `aborted` is as it was
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
+        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {
+        assert(s.locks.dom().contains(cfg.c[t2].primary));
     }
 }
 
@@ -780,24 +778,13 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
     } by {
         if q == kb { assert(v_.lock[kb] == b); } else { assert(v.lock.dom().contains(q)); }
     }
-    assert forall|q: Seq<u8>, c: int| #[trigger] v_.lock.dom().contains(q) && #[trigger] has_version(v_, q, c) implies
-        c < lock_of(v_.lock[q]).unwrap().ts.0 by {
-        assert(has_version(v, q, c));
-        if q == kb {
-            // every version of `kb` is at or below `t`, and none is at `t`: a rollback of `t` is excluded, a commit
-            // record at `t` would be an installed record carrying `t` (`fresh_start`)
-            assert(c <= t);
-            if c == t {
-                let w2 = write_at(v, kb, t).unwrap();
-                if w2.write_type == WriteType::Rollback {
-                    assert(rolls_back(v, kb, t));
-                } else {
-                    assert(installs(v, kb, w2.start_ts.0 as int, t));
-                    assert(s.installed.dom().contains((w2.start_ts.0 as int, k)) && s.installed[(w2.start_ts.0 as int, k)] == t);
-                }
-            }
+    // the lock on a primary is not an aborted transaction's: the new lock is `t`'s, not aborted on its primary
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
+        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {
+        if cfg.c[t2].primary == k {
+            assert(t2 == t);
         } else {
-            assert(v.lock.dom().contains(q));
+            assert(s.locks.dom().contains(cfg.c[t2].primary));
         }
     }
 }
@@ -933,6 +920,12 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
         assert(g.installed.contains(p));
         assert(g.commits.dom().contains(p.0));
         assert(g.tickets.dom().contains(p.0));
+        assert(g.lower.dom().contains(p.0));
+    }
+    assert forall|p: (int, int)| #[trigger] s.rollback.contains(p) implies tx_known(cfg, p.0) by {
+        assert(hosted(cfg, p.1) && home_of(cfg, p.1) == i);
+        assert(g.rollback.contains(p));
+        assert(g.aborted.contains(p.0) || g.cancelled.contains(p.0));
         assert(g.lower.dom().contains(p.0));
     }
 }

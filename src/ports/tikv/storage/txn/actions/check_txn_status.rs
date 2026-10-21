@@ -20,7 +20,7 @@ use crate::ports::tikv::storage::{
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, axiom_with_ts, axiom_write_bytes_len, short_len, write_of, WRITE_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::views::{view_ok, lock_at, write_at, has_version, write_matches};
-use crate::ports::tikv::surface::couple::{installs, rolls_back};
+use crate::ports::tikv::surface::couple::{installs, rolls_back, lock_txn};
 use crate::ports::tikv::surface::abort::{slot_free, lock_consistent, no_record, rollback_record, rollback_batch, rollback_put, unlock_batch,
     collapse_outcome, rollback_outcome, missing_lock_outcome, determined_status, collapse_cost, missing_lock_cost, rollback_cost,
     is_put_rollback, is_del_version, is_unlock, lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_slot_free_no_overlap};
@@ -432,7 +432,12 @@ pub fn rollback_lock(
         TxnCommitRecord::SingleRecord { write, commit_ts }
             if write.write_type != WriteType::Rollback =>
         {
-            proof { assert(installs(v, kb, t, commit_ts.0 as int)); }
+            proof {
+                // the locker's commit record on its own key: impossible (`lock_consistent`)
+                assert(lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t);
+                assert(installs(v, kb, t, commit_ts.0 as int));
+                assert(!installs(v, kb, lock_txn(lock_at(v, kb).unwrap()), commit_ts.0 as int));
+            }
             return unexpected_txn_record(&write, commit_ts, &*txn, lock, &*reader);
         }
         _ => {

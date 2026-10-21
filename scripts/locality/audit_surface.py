@@ -110,6 +110,7 @@ CASES = {
         starts=lambda by: ['lib::protocol::TiKV::compose::theorem_compose_tikv', 'lib::protocol::TiKV::t0_instance::theorem_t0',
                            'lib::ports::tikv::surface::couple::lemma_commit_cert', 'lib::ports::tikv::surface::couple::lemma_prewrite_cert',
                            'lib::ports::tikv::surface::couple::lemma_read_cert',
+                           'lib::ports::tikv::surface::abort::lemma_abort_cert', 'lib::ports::tikv::surface::abort::lemma_collapse_cert',
                            'lib::ports::tikv::surface::couple::lemma_store_facts', 'lib::ports::tikv::surface::couple::lemma_fresh_at',
                            'lib::ports::tikv::surface::couple::lemma_fresh_start',
                            'lib::ports::tikv::surface::segments::lemma_commit_segments', 'lib::ports::tikv::surface::segments::lemma_prewrite_segments',

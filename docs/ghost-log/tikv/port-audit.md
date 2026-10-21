@@ -401,7 +401,8 @@ are in `verus!` with contracts over the snapshot's view and the write buffer (`s
 | `MissingLockAction` | `Structural` derived (T9-derive); `rollback_protect_spec`, the specification twin of `rollback_protect` | `==` on the enum is the specification's; the proof names the action |
 | `MvccReader::get_txn_commit_record` | the contract strengthened: `None { overlapped_write }` says whether the slot at `start_ts` holds another transaction's record (`None`: no version at `start_ts`; `Some(ow)`: a version at `start_ts`, `ow.write` matching it); the loop's `ensures` and `lemma_commit_record_none(_below)` gain `!has_version(v, k, start_ts)` | `make_rollback`'s overlapped-rollback arm is shown dead under `slot_free` (no record at a begun transaction's timestamp: `fresh_start`) |
 | `view_ok`, `lock_record_ok`, `prewriter_gate` | `l.ttl < TTL_BOUND` (2^63; `gate.md` G7); `lemma_lock_shape_ok`, `lemma_prewrite_segments`, `lemma_prewrite_log_composed` carry `ttl < TTL_BOUND` | `lock.ts.physical() + lock.ttl` (`cleanup`) must not overflow: a client-contract bound; the port changes no arithmetic |
-| `lemma_prewrite_segments` | the lock-frame postcondition asserted in the postcondition's own terms in each branch | brittle under the added hypothesis (an instantiation the solver no longer found) |
+| `lemma_prewrite_segments` | the lock-frame postcondition as a spec function (`prewrite_locks_framed`) with a quantifier-level trigger, proved by three small lemmas (`_zero`, `_mono` via `_at`, `_step`) | the clause `forall k2. A ==> (B && C)` carried an inline `#[trigger]` in `B` only; the verifier splits the conjunction into two quantifiers, and the `C` half was left to an automatic trigger that the added hypothesis stopped matching (brittle since the T-slice) |
+| `view_ok`, `couple`, `store_facts` | the lock-above-versions clause withdrawn from `view_ok` (false of TiKV: a rollback record of another transaction is written under a lock on the missing-lock path); the Couple gains "the lock on a transaction's primary is not an aborted transaction's" (kept by the certificates; `lemma_commit_guard` reads `!aborted` from it); `store_facts` gains "a rollback record's transaction is known" (`Collapse`'s guard) | a modelling correction of the Collapse widening (`coupling.md` §1.3, §2) |
 | `storage/txn/mod.rs` | `pub use actions::check_txn_status::MissingLockAction` (T9-vis) | named by `surface/abort.rs` |
 
 The label of a rollback (`AbortPrimary` at the primary, `ResolveAbort` elsewhere) is a ghost choice from the
@@ -409,8 +410,9 @@ configuration; the lock's `primary` field is not coupled (it only decides the re
 The TTL comparison itself (`expire_time >= current_ts.physical()`) is unchanged; `current_ts` is the request's
 (the clock is a host fact, `gate.md`).
 
-Verified (default rlimit, module mode): the two actions, `surface/abort.rs` and the seventeen modules the TTL bound
-and the reader contract touch, 278 items, 0 errors; the manifest 196 items; the audit index 493 items (16 roots, 26
-entry points, 23 host-trait methods; `cleanup` joins the roots with its certificate). `scripts/port_diff_tikv.sh`:
+Verified (default rlimit, module mode): the two actions, `surface/abort.rs` (the outcomes and the two certificates)
+and the seventeen modules the TTL bound, the reader contract and the Couple correction touch, 284 items, 0 errors;
+the manifest 196 items; the audit index 500 items (18 roots, 26 entry points, 23 host-trait methods). `scripts/port_diff_tikv.sh`:
 `actions/cleanup.rs` 525 → 587 lines (87 added, 25 removed, 95.2 % verbatim), `actions/check_txn_status.rs` 496 →
 695 (224 added, 25 removed, 95.0 %); the whole port 95.2 % over 35,997 upstream lines.
+The certificates `lemma_abort_cert` and `lemma_collapse_cert` (`surface/abort.rs`) join the audit roots.

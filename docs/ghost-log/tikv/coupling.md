@@ -95,9 +95,14 @@ action removing a rollback. `model.rs` gains `Collapse{t, k}` (enabled: `rollbac
 removed), `wf` no longer says an aborted transaction has its primary's rollback record (the record may be
 collapsed: TiKV collapses primaries too), and `step_monotone` no longer lists `rollback` (the decisions it
 recorded, `aborted` / `cancelled`, stay monotone); `safety.rs` re-verifies with the new action. On the port side
-the Couple's abort clause becomes one-way plus a cover (§2), `view_ok` gains "a lock's transaction is above
-every version of its key" (gate.md RL2), and `Prewrite`'s local guard on the primary says `t` is not aborted
-(the certificate derives it from the cover and the version bound).
+the Couple's abort clause becomes one-way plus a cover (§2), and `Prewrite`'s local guard on the primary says
+`t` is not aborted (the certificate derives it from the cover: no rollback of `t` on the key, no version above
+`t`). `CommitPrimary`'s guard reads `!aborted` from a port invariant the Couple carries: the lock on a
+transaction's primary is not an aborted transaction's (§2; true of TiKV, which refuses a prewrite after the
+transaction's rollback by the record, or by the newer version that collapsed it; the spec does not state it, and
+need not: `pending` guards the commit). An earlier form (2026-10-21, withdrawn the same day) put "a lock's
+transaction is above every version of its key" into `view_ok`; that is false of TiKV: another transaction's
+rollback record is written under a lock on `cleanup`'s missing-lock path.
 
 ### 1.4 What the composition keeps (`partition_ok`)
 
@@ -320,6 +325,19 @@ already, else (no record of `t`) `rollback_put`: the collapse iff unprotected, t
 or below `t`, a rollback of `c <= t`, deleted), `check_determined_txn_status` `determined_status` (the pessimistic
 path's reading of the same records). The label (`AbortPrimary` iff `k == c[t].primary`) is a ghost choice from the
 configuration; the lock's `primary` field is not coupled (it decides the record's protection only).
+
+**Landed (2026-10-21), the certificates** (`surface/abort.rs`). `lemma_abort_cert`: from the facts the action read
+(the lock `t`'s or not: `unlock`; `t`'s rollback on the key or not: `record`; no commit record of `t` on the key;
+the slot at `t` free), the local guard of `AbortPrimary{t}` (on the primary; the evidence `begun`) or
+`ResolveAbort{t,k}` (elsewhere; the evidence `decided_against`) holds of the projection, the batch's effect
+(`abort_view`: the lock gone if `t`'s, the record at `t` if new, the long value gone if the lock carried one)
+carries the Couple to the action's effect, the store's facts survive, and the view stays well formed.
+`lemma_collapse_cert`: the rollback record at `(k, c)` deleted while a later version stands on the key (the
+collapsing rollback's record, which the batch wrote before or after: the views commute), `Collapse{c,k}`'s guard
+is the record itself (its transaction known: `store_facts`), the Couple's cover for `c`'s abort (and for any abort
+whose cover witness was `c`'s record) survives through the later version. A rollback that collapses is therefore
+two segments, the abort then the collapse, whatever the batch's order. The bridge from the actions' outcomes to
+these certificates and the `Cleanup` driver follow.
 
 ## 4. The chain as segments; windows, effect and receipt
 
