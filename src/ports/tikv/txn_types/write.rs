@@ -213,6 +213,26 @@ impl std::fmt::Debug for Write {
 
 verus! { // [port, T-slice]
 
+/// [T1c] The short value of a protected rollback record (`PROTECTED_ROLLBACK_SHORT_VALUE`, one byte).
+pub open spec fn protected_marker() -> Seq<u8> { seq![112u8] }
+
+#[verifier::external_body] // [port, T1c] the constant's bytes (`b"p"`), read into a vector
+pub fn protected_marker_vec() -> (r: Vec<u8>)
+    ensures r@ == protected_marker()
+{
+    PROTECTED_ROLLBACK_SHORT_VALUE.to_vec()
+}
+
+/// [T1c] A protected rollback record (`WriteRef::is_protected`): a rollback carrying the marker.
+pub open spec fn protected_ref(r: WriteRef<'_>) -> bool {
+    r.write_type == WriteType::Rollback && r.short_value is Some && r.short_value.unwrap()@ == protected_marker()
+}
+
+/// [T1c] A protected rollback record, of the owned record.
+pub open spec fn protected_write(w: Write) -> bool {
+    w.write_type == WriteType::Rollback && w.short_value is Some && w.short_value.unwrap()@ == protected_marker()
+}
+
 impl Write {
     /// Creates a new `Write` record.
     #[inline]
@@ -231,10 +251,17 @@ impl Write {
     }
 
     #[inline]
-    #[verifier::external] // [port, T-slice] not on the slice's paths
-    pub fn new_rollback(start_ts: TimeStamp, protected: bool) -> Write {
+    // [port, T1c] verified: the protected marker is read through `protected_marker_vec` (the constant lives outside
+    // `verus!`); the record's fields are the specification
+    pub fn new_rollback(start_ts: TimeStamp, protected: bool) -> (r: Write)
+        ensures
+            r.write_type == WriteType::Rollback, r.start_ts == start_ts,
+            r.short_value is Some <==> protected,
+            protected ==> r.short_value.unwrap()@ == protected_marker(),
+            !r.has_overlapped_rollback, r.gc_fence is None, r.last_change == LastChange::Unknown, r.txn_source == 0,
+    {
         let short_value = if protected {
-            Some(PROTECTED_ROLLBACK_SHORT_VALUE.to_vec())
+            Some(protected_marker_vec())
         } else {
             None
         };
@@ -507,8 +534,10 @@ impl WriteRef<'_> {
     }
 
     #[inline]
-    #[verifier::external] // [port, T-slice] not on the slice's paths
-    pub fn is_protected(&self) -> bool {
+    #[verifier::external_body] // [port, T1c] the marker compare (a closure over the constant outside `verus!`): `protected_ref`
+    pub fn is_protected(&self) -> (r: bool)
+        ensures r == protected_ref(*self)
+    {
         self.write_type == WriteType::Rollback
             && self
                 .short_value

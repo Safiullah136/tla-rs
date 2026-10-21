@@ -15,7 +15,7 @@ use std::mem;
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, lex_lt, axiom_with_ts, axiom_with_ts_prefix, axiom_with_ts_order_same,
     axiom_with_ts_order_diff, axiom_lex_lt_order, axiom_lex_lt_trans};
-use crate::ports::tikv::surface::views::{MvccView, view_ok, has_version, lock_at, cf_of};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, has_version, lock_at, cf_of, TTL_BOUND};
 use crate::ports::tikv::surface::couple::{untouched, concerns};
 use crate::ports::tikv::surface::host_types::features_enabled;
 use crate::ports::tikv::storage::mvcc::reader::rwf;
@@ -642,6 +642,7 @@ pub proof fn lemma_prewrite_cost_prefix(ms: Seq<Mutation>, primary: Seq<u8>, i: 
 pub open spec fn prewriter_gate<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, ctx: ContextFacts) -> bool {
     &&& view_ok(v)
     &&& p.start_ts.0 > 0 // a TSO timestamp
+    &&& p.lock_ttl < TTL_BOUND // [T1c] the lock's TTL bounded (`gate.md` G7)
     &&& p.kind.optimistic() && !p.kind.skips()
     &&& p.secondary_keys is None && !p.try_one_pc && p.assertion_level == AssertionLevel::Off
     &&& ctx.extra_op == ExtraOp::Noop

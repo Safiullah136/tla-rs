@@ -13,7 +13,7 @@ use crate::protocol::TiKV::compose::{DState, global, node_at, update_node, ev_ok
     f_locks, f_commits, f_aborted, f_pushed, f_commit_auth};
 use crate::protocol::TiKV::compose_ext::{composed, final_state, ends_closed, ext_logs, lemma_extend, lemma_final_replay, lemma_final_inv, lemma_composed_init};
 use crate::ports::tikv::surface::codec::{kid, is_encoded};
-use crate::ports::tikv::surface::views::{MvccView, view_ok};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, TTL_BOUND};
 use crate::ports::tikv::surface::couple::{mine, couple, store_facts, fresh_at, fresh_start, commit_chain, commit_label, commit_action,
     commit_ev, prewrite_label, read_label};
 use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_commit_segments, lemma_prewrite_segments, keys_hosted,
@@ -264,7 +264,7 @@ pub proof fn lemma_prewrite_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs),
         muts_hosted(cfg, 0, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
-        start_ts.0 > 0,
+        start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
         begun(env, start_ts.0 as int),

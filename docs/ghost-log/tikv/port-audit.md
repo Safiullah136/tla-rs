@@ -377,3 +377,40 @@ constant is back with `resolve_lock`). Shims (T9-import): `concurrency_manager` 
 `sched_pool::tls_collect_keyread_histogram_vec` a no-op metric (T9-subset). The `From<XxxRequest>` conversions of
 the six commands stay out with the gRPC front (T9-subset). The crate compiles, 0 errors; nothing of the eight files
 is in `verus!` yet (the contracts and certificates are T1c). `scripts/port_diff_tikv.sh` lists the eight files.
+
+### 4.10 T1c exec, step 1: the rollback of one key (2026-10-21)
+
+`actions/cleanup.rs` (`cleanup`) and `actions/check_txn_status.rs` (`check_determined_txn_status`,
+`check_txn_status_missing_lock`, `rollback_lock`, `collapse_prev_rollback`, `make_rollback`, `MissingLockAction`)
+are in `verus!` with contracts over the snapshot's view and the write buffer (`surface/abort.rs`: `cleanup_outcome`,
+`rollback_outcome`, `missing_lock_outcome`, `collapse_outcome`, `determined_status`; the batches `rollback_batch` /
+`rollback_put` / `unlock_batch`). Trusted at signature level (`trusted.txt`):
+`check_txn_status_from_pessimistic_primary_lock` (pessimistic), `rollback_shared_lock` (shared locks),
+`check_txn_status_lock_exists` (the next step's contract), `unexpected_txn_record` (below). The edits:
+
+| where | edit | why |
+|---|---|---|
+| `rollback_lock` | the `panic!` arm (a commit record of the locker) moved into `unexpected_txn_record` (`external_body`, `requires false`); the verifier shows the arm unreachable from `lock_consistent` (the store's facts: a locker has no record on its key); the panic's text is the original's | T3: a `panic!` with a formatted message over `snapshot_ext()` (an `external` host call) cannot sit in verified code |
+| `rollback_lock` | the record bound (`let rec = reader.get_txn_commit_record(&key)?`) before the match; `del_val` names the long-value condition; the unlock bound before `Ok` | T3: the proof names the value in the fall-through arm, the condition, and the final buffer |
+| `cleanup` | `lock_or_shared_locks.and_then(\|x\| match x {..})` as a match; the call results bound before they are returned | T3: a closure's result is opaque to the verifier (no `ensures`); the proof asserts the outcome in each arm |
+| `MvccTxn::mark_rollback_on_mismatching_lock` | verified (was `external_body`): `assert_ne!(a, b)` spelled `assert!(a != b)`; `requires !lock.use_async_commit` (the gate, RL2), `ensures *self == *old(self)`: the marking rewrites async-commit locks only, so under the gate it is a no-op | T3; the precondition is the gate's |
+| `Write::new_rollback` | verified (was `external`): the marker read through `protected_marker_vec` (`external_body`: the constant `b"p"` lives outside `verus!`; `protected_marker()` is its specification) | the verifier does not model the byte-string constant |
+| `WriteRef::is_protected` | `external_body` with `ensures r == protected_ref(*self)` (was `external`) | the marker compare is a closure over the constant |
+| `TimeStamp::physical` | verified (was `external`): `ensures r == self.0 >> 18, r < 2^46` by bit-vector reasoning (a `let ghost x` for the bit-vector solver) | `cleanup`'s TTL check adds it to the TTL |
+| `Key::is_encoded_from` | `external_body` with `ensures r == (self.0@ == enc_key(raw_key@))` (was `external`) | codec (trusted, C1): the chunk-wise compare decides encoding equality |
+| `MissingLockAction` | `Structural` derived (T9-derive); `rollback_protect_spec`, the specification twin of `rollback_protect` | `==` on the enum is the specification's; the proof names the action |
+| `MvccReader::get_txn_commit_record` | the contract strengthened: `None { overlapped_write }` says whether the slot at `start_ts` holds another transaction's record (`None`: no version at `start_ts`; `Some(ow)`: a version at `start_ts`, `ow.write` matching it); the loop's `ensures` and `lemma_commit_record_none(_below)` gain `!has_version(v, k, start_ts)` | `make_rollback`'s overlapped-rollback arm is shown dead under `slot_free` (no record at a begun transaction's timestamp: `fresh_start`) |
+| `view_ok`, `lock_record_ok`, `prewriter_gate` | `l.ttl < TTL_BOUND` (2^63; `gate.md` G7); `lemma_lock_shape_ok`, `lemma_prewrite_segments`, `lemma_prewrite_log_composed` carry `ttl < TTL_BOUND` | `lock.ts.physical() + lock.ttl` (`cleanup`) must not overflow: a client-contract bound; the port changes no arithmetic |
+| `lemma_prewrite_segments` | the lock-frame postcondition asserted in the postcondition's own terms in each branch | brittle under the added hypothesis (an instantiation the solver no longer found) |
+| `storage/txn/mod.rs` | `pub use actions::check_txn_status::MissingLockAction` (T9-vis) | named by `surface/abort.rs` |
+
+The label of a rollback (`AbortPrimary` at the primary, `ResolveAbort` elsewhere) is a ghost choice from the
+configuration; the lock's `primary` field is not coupled (it only decides the record's protection: `protected`).
+The TTL comparison itself (`expire_time >= current_ts.physical()`) is unchanged; `current_ts` is the request's
+(the clock is a host fact, `gate.md`).
+
+Verified (default rlimit, module mode): the two actions, `surface/abort.rs` and the seventeen modules the TTL bound
+and the reader contract touch, 278 items, 0 errors; the manifest 196 items; the audit index 493 items (16 roots, 26
+entry points, 23 host-trait methods; `cleanup` joins the roots with its certificate). `scripts/port_diff_tikv.sh`:
+`actions/cleanup.rs` 525 → 587 lines (87 added, 25 removed, 95.2 % verbatim), `actions/check_txn_status.rs` 496 →
+695 (224 added, 25 removed, 95.0 %); the whole port 95.2 % over 35,997 upstream lines.

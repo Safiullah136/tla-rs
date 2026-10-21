@@ -338,8 +338,10 @@ impl Key {
     }
 
     /// Returns whether the encoded key is encoded from `raw_key`.
-    #[verifier::external] // [port, T-slice] not on the slice's paths
-    pub fn is_encoded_from(&self, raw_key: &[u8]) -> bool {
+    #[verifier::external_body] // [port, T1c] codec (trusted): the chunk-wise compare decides `self.0 == enc_key(raw_key)`, `surface/codec.rs`
+    pub fn is_encoded_from(&self, raw_key: &[u8]) -> (r: bool)
+        ensures r == (self.0@ == enc_key(raw_key@))
+    {
         bytes::is_encoded_from(&self.0, raw_key, false)
     }
 

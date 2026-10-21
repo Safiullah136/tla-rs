@@ -90,7 +90,6 @@ storage/mvcc/txn.rs:take_new_locks                         external_body  `mem::
 storage/mvcc/txn.rs:put_locks_for_1pc                      external_body  1PC: outside the gate (signature level)
 storage/mvcc/txn.rs:put_pessimistic_lock                   external_body  pessimistic: outside the gate (signature level)
 storage/mvcc/txn.rs:put_shared_locks                       external_body  shared locks: outside the gate (signature level)
-storage/mvcc/txn.rs:mark_rollback_on_mismatching_lock      external_body  rollback: outside the slice (signature level)
 
 # -- storage/txn/commands/mod.rs --
 storage/txn/commands/mod.rs:new                            external_body  `ReleasedLocks::new`: the derived default, an empty vector
@@ -200,12 +199,15 @@ txn_types/types.rs:is_user_key_eq                          external_body  codec 
 txn_types/types.rs:gen_hash                                external_body  farmhash's fingerprint (`key_hash`)
 txn_types/types.rs:clone                                   external_body  `Key::clone`: a copy with extra capacity (`Vec::with_capacity` + `extend_from_slice`)
 txn_types/types.rs:insert_old_value_if_resolved            external_body  old values: outside the gate (`extra_op = Noop`)
+txn_types/types.rs:is_encoded_from                         external_body  codec (trusted): the chunk-wise compare decides `self.0 == enc_key(raw)` (T1c)
 
 # -- txn_types/write.rs --
 txn_types/write.rs:as_ref                                  external_body  the borrowed view of a write record (`write_ref_is`)
 txn_types/write.rs:parse                                   external_body  codec (trusted): `WriteRef::parse` (`write_of`)
 txn_types/write.rs:to_bytes                                external_body  codec (trusted): the encoding reads back as this record, with length `write_bytes_len`
 txn_types/write.rs:to_owned                                external_body  the owned copy of a borrowed write record (`write_ref_is`)
+txn_types/write.rs:protected_marker_vec                    external_body  the protected-rollback marker's bytes (`b"p"`, a constant outside `verus!`; `protected_marker`) (T1c)
+txn_types/write.rs:is_protected                            external_body  the marker compare (a closure over the constant): `protected_ref` (T1c)
 
 # -- T-slice, the prewrite action (2026-10-20) --
 storage/txn/actions/common.rs:next_last_change_info        external_body  the last-change hint for a new lock (a read optimization): computed through a second reader over the snapshot; never written under the gate (H1), the reader's shape kept
@@ -221,6 +223,10 @@ storage/txn/actions/prewrite.rs:check_assertion            external_body  data a
 storage/txn/actions/prewrite.rs:assertion_failed_error     external_body  builds the `AssertionFailed` error (the reply); contract: an `Err`
 storage/txn/actions/prewrite.rs:async_commit_timestamps    external_body  async commit / 1PC: outside the gate (signature level)
 storage/txn/actions/prewrite.rs:amend_pessimistic_lock     external_body  pessimistic: outside the gate (signature level; the reader's shape kept)
+storage/txn/actions/check_txn_status.rs:check_txn_status_from_pessimistic_primary_lock  external_body  pessimistic primary locks: outside the gate (signature level) (T1c)
+storage/txn/actions/check_txn_status.rs:check_txn_status_lock_exists  external_body  the lock-exists path (`PushMin`, the TTL rollback): its contract is the next T1c step
+storage/txn/actions/check_txn_status.rs:unexpected_txn_record  external_body  the original's `panic!` arm of `rollback_lock` (`requires false`: shown unreachable by `lock_consistent`) (T1c)
+storage/txn/actions/check_txn_status.rs:rollback_shared_lock  external_body  shared locks: outside the gate (signature level) (T1c)
 storage/txn/sched_pool.rs:tls_can_enable                   external_body  the host's feature switch (an atomic): a host parameter, `features_enabled()` (H1)
 surface/codec.rs:axiom_lock_bytes_len                      admit          a lock record without secondaries or rollback timestamps encodes in at most 128 bytes plus its primary and short value (`Lock::to_bytes`)
 surface/host_types.rs:max                                  assume_spec    `cmp::max` returns one of its arguments (the slice's uses are on gated-out paths)

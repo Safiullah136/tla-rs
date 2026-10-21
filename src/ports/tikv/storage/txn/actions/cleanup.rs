@@ -18,6 +18,19 @@ use crate::ports::tikv::storage::{
         MissingLockAction, check_txn_status_missing_lock, rollback_lock, rollback_shared_lock,
     },
 };
+// [port, T1c] the specifications the contract names
+use vstd::prelude::*;
+use crate::ports::tikv::surface::codec::is_encoded;
+use crate::ports::tikv::surface::views::{view_ok, lock_at, TTL_BOUND};
+use crate::ports::tikv::surface::couple::rolls_back;
+use crate::ports::tikv::surface::abort::{slot_free, lock_consistent, cleanup_outcome, rollback_outcome, missing_lock_outcome, rollback_cost,
+    rollback_fits, rollback_put, lemma_no_record_not_rolled_back};
+use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result};
+use crate::ports::tikv::storage::mvcc::txn::{pending_lock, buffer_frame};
+use crate::ports::tikv::storage::TxnStatus as _;
+
+verus! { // [port, T1c] the cleanup of one key, with its certificate (`surface/abort.rs`)
+
 
 /// Cleanup the lock if it's TTL has expired, comparing with `current_ts`. If
 /// `current_ts` is 0, cleanup the lock without checking TTL. If the lock is the
@@ -32,7 +45,29 @@ pub fn cleanup<S: Snapshot>(
     key: Key,
     current_ts: TimeStamp,
     protect_rollback: bool,
-) -> MvccResult<Option<ReleasedLock>> {
+) -> (r: MvccResult<Option<ReleasedLock>>)
+    requires
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        // the command's keys are distinct: nothing of this key is pending in the batch (`gate.md`)
+        pending_lock(old(txn).modifies@, key) is None,
+        old(txn).start_ts == old(reader).start_ts,
+        // [T1c] the store's facts through the Couple (`coupling.md` §5): the locker of a key has no record on it; the slot
+        // at `start_ts` is free
+        lock_consistent(old(reader).reader.snapshot.mvcc_view(), key.0@),
+        slot_free(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int),
+        // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`)
+        rollback_fits(*old(txn), key.0@),
+    ensures
+        rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
+        buffer_frame(*old(txn), *txn), txn.new_locks == old(txn).new_locks,
+        txn.write_size <= old(txn).write_size + rollback_cost(key.0@),
+        r is Ok ==> cleanup_outcome(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, protect_rollback,
+            *old(txn), *txn, r.unwrap()),
+{
+    let ghost v = reader.reader.snapshot.mvcc_view();
+    let ghost kb = key.0@;
+    let ghost start_ts = reader.start_ts;
+    let ghost t = start_ts.0 as int;
     fail_point!("cleanup", |err| Err(
         crate::ports::tikv::storage::mvcc::txn::make_txn_error(err, &key, reader.start_ts).into()
     ));
@@ -61,6 +96,7 @@ pub fn cleanup<S: Snapshot>(
             // If current_ts is not 0, check the Lock's TTL.
             // If the lock is not expired, do not rollback it but report key is locked.
             if !current_ts.is_zero() {
+                proof { assert(v.lock.dom().contains(kb)); assert(lock.ttl < TTL_BOUND); } // the gate's TTL bound: no overflow
                 let expire_time = lock.ts.physical() + lock.ttl;
                 if expire_time >= current_ts.physical() {
                     return Err(ErrorInner::KeyIsLocked(
@@ -69,14 +105,22 @@ pub fn cleanup<S: Snapshot>(
                     .into());
                 }
             }
-            rollback_lock(
+            proof { assert(v.lock.dom().contains(kb)); assert(lock.for_update_ts.0 == 0); } // the gate: not pessimistic
+            let r = rollback_lock( // [port, T1c, T3] bound, for the proof
                 txn,
                 reader,
                 key,
                 lock,
                 lock.is_pessimistic_txn(),
                 !protect_rollback,
-            )
+            );
+            proof {
+                if r is Ok {
+                    assert(rollback_outcome(v, kb, start_ts, false, !protect_rollback, *old(txn), *txn, r.unwrap()));
+                    assert(cleanup_outcome(v, kb, start_ts, protect_rollback, *old(txn), *txn, r.unwrap()));
+                }
+            }
+            r
         }
         Some(Either::Right(mut shared_locks))
             if shared_locks.contains_start_ts(reader.start_ts) =>
@@ -105,11 +149,15 @@ pub fn cleanup<S: Snapshot>(
             )
         }
         lock_or_shared_locks => {
-            let lock =
-                lock_or_shared_locks.and_then(|lock_or_shared_locks| match lock_or_shared_locks {
-                    Either::Left(lock) => Some(lock),
-                    Either::Right(_) => None,
-                });
+            // [port, T1c, T3] `lock_or_shared_locks.and_then(|x| match x { Left(lock) => Some(lock), Right(_) => None })`
+            // as a match (a closure's result is opaque to the verifier)
+            let lock = match lock_or_shared_locks {
+                Some(Either::Left(lock)) => Some(lock),
+                _ => None,
+            };
+            proof {
+                if lock is Some { assert(v.lock.dom().contains(kb)); assert(!lock.unwrap().use_async_commit); }
+            }
             match check_txn_status_missing_lock(
                 txn,
                 reader,
@@ -130,14 +178,27 @@ pub fn cleanup<S: Snapshot>(
                 TxnStatus::RolledBack => {
                     // Return Ok on Rollback already exist.
                     MVCC_DUPLICATE_CMD_COUNTER_VEC.rollback.inc();
+                    proof { assert(cleanup_outcome(v, kb, start_ts, protect_rollback, *old(txn), *txn, None::<ReleasedLock>)); }
                     Ok(None)
                 }
-                TxnStatus::LockNotExist => Ok(None),
+                TxnStatus::LockNotExist => {
+                    proof {
+                        lemma_no_record_not_rolled_back(v, kb, t);
+                        let collapsed = choose|c: Option<int>| #[trigger] rollback_put(old(txn).modifies@, txn.modifies@, kb, t, c)
+                            && (c is Some ==> MissingLockAction::rollback_protect_spec(protect_rollback) is Rollback && rolls_back(v, kb, c.unwrap()) && c.unwrap() < t);
+                        assert(rollback_put(old(txn).modifies@, txn.modifies@, kb, t, collapsed)
+                            && (collapsed is Some ==> !protect_rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t));
+                        assert(cleanup_outcome(v, kb, start_ts, protect_rollback, *old(txn), *txn, None::<ReleasedLock>));
+                    }
+                    Ok(None)
+                }
                 _ => unreachable!(),
             }
         }
     }
 }
+
+} // verus!
 
 #[cfg(test)] // [port, T9-cfg] TiKV exposes its mvcc test helpers to other crates; here they compile only as tests
 pub mod tests {

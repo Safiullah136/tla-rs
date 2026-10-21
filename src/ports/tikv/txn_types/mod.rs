@@ -27,6 +27,7 @@ pub use timestamp::{TSO_PHYSICAL_SHIFT_BITS, TimeStamp, TsSet};
 pub use timestamp::ts_set_has;
 pub use lock::lock_lets_through;
 pub use write::write_ref_is;
+pub use write::{protected_marker, protected_marker_vec, protected_ref, protected_write}; // [T1c]
 pub use types::{
     Key, KvPair, KvPairEntry, LastChange, Mutation, MutationType, OldValue, OldValues,
     SHORT_VALUE_MAX_LEN, TxnExtra, TxnExtraScheduler, Value, ValueEntry, WriteBatchFlags,

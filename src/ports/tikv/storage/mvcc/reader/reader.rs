@@ -841,8 +841,9 @@ impl<S: EngineSnapshot> MvccReader<S> {
                 forall|t: int| #[trigger] has_version(v, k, t) && t > seek_ts.0 ==>
                     write_at(v, k, t).unwrap().start_ts != start_ts && t != start_ts.0,
             ensures
-                // (at a `break`) no version of `k` is `start_ts`'s commit record
+                // (at a `break`) no version of `k` is `start_ts`'s commit record, and none sits at `start_ts`
                 forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+                !has_version(v, k, start_ts.0 as int),
             decreases seek_ts.0,
         {
             match self.seek_write(key, seek_ts)? {
@@ -1255,14 +1256,22 @@ pub open spec fn newest_put_result(v: MvccView, k: Seq<u8>, ts: int, r: Option<(
     }
 }
 
-/// What `get_txn_commit_record` reports about transaction `start_ts` on `k`: its record, or that `k` has none.
+/// What `get_txn_commit_record` reports about transaction `start_ts` on `k`: its record, or that `k` has none
+/// ([T1c] and then whether the slot at `start_ts` holds another transaction's record: the overlapped write).
 pub open spec fn commit_record_result(v: MvccView, k: Seq<u8>, start_ts: TimeStamp, r: TxnCommitRecord) -> bool {
     match r {
         TxnCommitRecord::SingleRecord { commit_ts, write } =>
             has_version(v, k, commit_ts.0 as int) && write_matches(write, write_at(v, k, commit_ts.0 as int).unwrap())
             && write.start_ts == start_ts,
         TxnCommitRecord::OverlappedRollback { .. } => false,
-        TxnCommitRecord::None { .. } => forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+        TxnCommitRecord::None { overlapped_write } => {
+            &&& forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts
+            &&& match overlapped_write {
+                None => !has_version(v, k, start_ts.0 as int),
+                Some(ow) => has_version(v, k, start_ts.0 as int)
+                    && write_matches(ow.write, write_at(v, k, start_ts.0 as int).unwrap()),
+            }
+        },
     }
 }
 
@@ -1389,7 +1398,9 @@ proof fn lemma_commit_record_none(v: MvccView, k: Seq<u8>, start_ts: TimeStamp, 
     requires
         view_ok(v), commit_ts < start_ts.0,
         forall|t: int| #[trigger] has_version(v, k, t) && t > commit_ts ==> write_at(v, k, t).unwrap().start_ts != start_ts && t != start_ts.0,
-    ensures forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+    ensures
+        forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+        !has_version(v, k, start_ts.0 as int),
 {
     assert forall|t: int| #[trigger] has_version(v, k, t) implies write_at(v, k, t).unwrap().start_ts != start_ts by {
         if t <= commit_ts {
@@ -1424,7 +1435,9 @@ proof fn lemma_commit_record_none_below(v: MvccView, k: Seq<u8>, start_ts: TimeS
         view_ok(v),
         forall|t: int| #[trigger] has_version(v, k, t) ==> t > seek_ts,
         forall|t: int| #[trigger] has_version(v, k, t) && t > seek_ts ==> write_at(v, k, t).unwrap().start_ts != start_ts && t != start_ts.0,
-    ensures forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+    ensures
+        forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
+        !has_version(v, k, start_ts.0 as int),
 {
 }
 

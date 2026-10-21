@@ -72,7 +72,7 @@ allows because the push's basis timestamp precedes the ticket's.
 | `AbortPrimary{t}` (T1c) | at the primary's store: `t` not committed; the primary's lock goes if it is `t`'s (`unlock`), `t` aborted, rollback `(t, primary)` | `begun` |
 | `ResolveAbort{t,k}` (T1c) | at `k`'s store: `k`'s lock goes if it is `t`'s, rollback `(t, k)`; on the primary itself `t` aborted (the store's own field) | `decided_against` (the primary's abort reply, or the client's cancellation: `abort_auth[t]` or `cancelled`) |
 | `PushMin{t,lower}` (T1c) | at the primary's store: `t` not committed, not aborted, holding its primary; `lower >= lock_min[primary]` (which is `lower[t]`: §1.4); the push and the primary's lock minimum move together to `lower` | `begun` |
-| `Collapse{t,k}` (T1c) | at `k`'s store: `rollback ∋ (t, k)` goes (`Rollback(t,k) := ⊥`); nothing else | — |
+| `Collapse{t,k}` (T1c) | at `k`'s store: `rollback ∋ (t, k)` goes (`Rollback(t,k) := ⊥`); nothing else | — (its transaction known: a rollback record's transaction began, `store_facts`) |
 
 `local_apply` is the spec's `apply` restricted to the node's projection, with the values the spec reads from
 other components taken from the evidence (`CommitPrimary` installs `(t, primary) ↦ ticket` and commits at
@@ -290,6 +290,36 @@ a `Lock`-kind lock on a non-data key, or a lock minimum above the read; bypass e
 with `newest_writer` (the newest data version's start timestamp, 0 when none; every installed data version at or
 below `ts` is at or below it); the view is unchanged and the Couple holds of the post-projection as it stands.
 `view_ok` gained the positive-timestamp clauses (a TSO timestamp; `writer != 0`).
+
+**Cleanup / rollback of one key** (`Cleanup`, `Rollback`, `ResolveLock` → per key `actions::cleanup::cleanup` →
+`rollback_lock` / `check_txn_status_missing_lock`; landed 2026-10-21: the action contracts; the certificates, the
+bridge and the driver follow):
+
+| code path | spec |
+|---|---|
+| `load_lock(key)` → the transaction's own lock; `current_ts != 0` and `lock.ts.physical() + lock.ttl >= current_ts.physical()` → `KeyIsLocked` | the lock has not expired: no action (the error is a reply); `current_ts` is the request's (the clock, a host fact) |
+| own lock, expired (or `current_ts == 0`) → `rollback_lock`: `get_txn_commit_record` finds `t`'s rollback → `unlock_key` alone | `ResolveAbort{t,k}` with the rollback there already (a secondary: `wf` forbids a locked primary with its rollback) |
+| … no record of `t` → `delete_value` (a long `Put`), `put_write(key, t, Rollback)` (protected iff `key` is the lock's primary or a pipelined-DML generation), `collapse_prev_rollback` when unprotected rollbacks are collapsed (`Rollback` / `ResolveLock`: `!protect_rollback`), `unlock_key` | `AbortPrimary{t}` at the primary (`begun`) / `ResolveAbort{t,k}` at a secondary (`decided_against`): `Lock(k) := ⊥`, `Rollback(t,k) := ⊤` (+ `Aborted(t)`); then `Collapse{c,k}` for the earlier rollback `(c,k)` deleted, if any |
+| … a non-rollback record of `t` → `panic!` | unreachable: `lock_consistent` (a locker has no record on its key: `store_facts`) |
+| … `overlapped_write = Some` (another transaction committed at `t`) → an overlapped rollback / nothing written | unreachable: `slot_free` (a begun transaction's timestamp is no ticket: `fresh_start`) |
+| no lock of `t` → `check_txn_status_missing_lock`: a commit record of `t` → `Committed` (the `Committed` error) | the transaction committed: no action (the reply) |
+| … a rollback of `t` → `RolledBack`, nothing written | a duplicate: `Stutter` |
+| … no record → the collapse (iff `MissingLockAction::Rollback`), `mark_rollback_on_mismatching_lock` (a no-op under the gate: it marks async-commit locks only), `put_write(key, t, Rollback)` | `AbortPrimary{t}` / `ResolveAbort{t,k}` with no lock to remove: `Rollback(t,k) := ⊤`; `Collapse{c,k}` first if one was deleted |
+
+The contract (`actions/cleanup.rs`, `actions/check_txn_status.rs`, the outcomes in `surface/abort.rs`): `cleanup`
+`requires` the gate (`view_ok`, an encoded key, nothing of the key pending in the batch, the request's `start_ts` in
+both the buffer and the reader), the two store facts `lock_consistent(v, k)` and `slot_free(v, k, t)` (through the
+Couple from `store_facts` and `fresh_start`: the composition's obligation) and the byte-counter bound
+(`rollback_fits`); it `ensures` `cleanup_outcome`: with the own lock, `rollback_outcome` (the lock released at
+commit timestamp zero, not pessimistic; the unlock alone when the rollback is on the key already, else
+`rollback_batch`: the long value's deletion if the lock carried one, the record, the collapse of an earlier rollback
+`c < t` if asked for, the unlock); without it, no lock released, and nothing written when the rollback is there
+already, else (no record of `t`) `rollback_put`: the collapse iff unprotected, then the record.
+`check_txn_status_missing_lock` reports `missing_lock_outcome` (the four statuses, with `installs` / `rolls_back` /
+`no_record` as the record found), `collapse_prev_rollback` `collapse_outcome` (nothing, or the newest version at
+or below `t`, a rollback of `c <= t`, deleted), `check_determined_txn_status` `determined_status` (the pessimistic
+path's reading of the same records). The label (`AbortPrimary` iff `k == c[t].primary`) is a ghost choice from the
+configuration; the lock's `primary` field is not coupled (it decides the record's protection only).
 
 ## 4. The chain as segments; windows, effect and receipt
 

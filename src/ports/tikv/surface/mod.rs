@@ -23,3 +23,5 @@ pub mod store;
 pub mod drivers;
 /// [T-slice] the store's run composed with the environment's: the evidence of the slice's labels from the run's state
 pub mod compose_bridge;
+/// [T1c] The rollback of one key: outcomes, batches, certificates (`actions/cleanup.rs`, `actions/check_txn_status.rs`).
+pub mod abort;

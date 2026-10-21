@@ -86,6 +86,10 @@ pub open spec fn has_version(v: MvccView, k: Seq<u8>, ts: int) -> bool {
     v.write.dom().contains(with_ts(k, ts))
 }
 
+/// [T1c] The bound on a lock's TTL the gate assumes (`gate.md` G7): below 2^63, so that `physical + ttl` (46 bits
+/// plus the TTL, `cleanup` / `check_txn_status`) does not overflow.
+pub spec const TTL_BOUND: u64 = 0x8000_0000_0000_0000;
+
 /// [T-slice] The gate's reading of a store's state (`roadmap.md` §2, `coupling.md` §2): what the slice's
 /// certificates assume of the applied MVCC state. Every lock and write key is well formed and decodes; the
 /// records carry none of the excluded features (shared / pessimistic / async-commit / 1PC locks, GC fences,
@@ -105,6 +109,8 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         &&& short_len(l.unwrap().short_value) <= 255
         // a lock's transaction is a TSO timestamp (positive)
         &&& l.unwrap().ts.0 > 0
+        // [T1c] a lock's TTL is bounded (the client contract: TiDB caps it; `cleanup` adds it to the physical time)
+        &&& l.unwrap().ttl < TTL_BOUND
     }
     &&& forall|p: Seq<u8>| #[trigger] v.write.dom().contains(p) ==> ts_of(p) is Some && is_encoded(user_of(p))
         && p == with_ts(user_of(p), ts_of(p).unwrap()) && 0 < ts_of(p).unwrap() <= u64::MAX && {

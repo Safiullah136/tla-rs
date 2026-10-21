@@ -15,7 +15,7 @@ use crate::protocol::TiKV::ghost_log::{Proj, TCfg, TLabel, Entry, local_guard, l
 use crate::protocol::TiKV::t0_instance::lemma_action_seg_prefix;
 use crate::protocol::TiKV::compose::tx_known;
 use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, lock_of, axiom_kid, axiom_kof, axiom_with_ts};
-use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, TTL_BOUND};
 use crate::ports::tikv::surface::couple::{commit_outcome, mine, lock_floor, is_data_lock, installs, rolls_back, couple, store_facts, fresh_at,
     fresh_start, apply_modify, view_after, untouched, lemma_untouched, commit_chain, commit_bytes, commit_ev, commit_action,
     commit_label, commit_view, lemma_commit_batch_view, lemma_commit_keeps_untouched, lemma_commit_cert, prewrite_ev,
@@ -429,12 +429,20 @@ proof fn lemma_lock_shape_ok(l: crate::ports::tikv::txn_types::Lock, m: Mutation
         !(m is CheckNotExists),
         lock_shape(l, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(),
             txn_size, min_commit_ts, txn_source),
-        start_ts.0 > 0,
+        start_ts.0 > 0, ttl < TTL_BOUND,
     ensures
         lock_record_ok(l), l.ts == start_ts,
         lock_floor(l) == floor_of(start_ts, min_commit_ts),
         is_data_lock(l) <==> is_data_mutation(m),
 {
+}
+
+/// The locks of a prewrite chain's log at the keys not among its first `j` mutations: as in `log` (the frame of
+/// the chain on the other keys).
+pub open spec fn prewrite_locks_framed(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, j: int) -> bool {
+    forall|k2: int| !(exists|j2: int| 0 <= j2 < j && kid((#[trigger] ms[j2]).spec_key().0@) == k2) ==>
+        (#[trigger] replay(l2).locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
+        && (replay(log).locks.dom().contains(k2) ==> replay(l2).locks[k2] == replay(log).locks[k2])
 }
 
 /// The chain of a prewrite command, folded into the log mutation by mutation (roadmap §3.4): as
@@ -449,7 +457,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         prewrite_chain(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs),
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
-        start_ts.0 > 0,
+        start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
         0 <= j <= ms.len(),
@@ -470,9 +478,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).aborted == replay(log).aborted,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).pushed == replay(log).pushed,
         // the locks: the written mutations' keys locked by the transaction, the others as before
-        forall|k2: int| !(exists|j2: int| 0 <= j2 < j && kid((#[trigger] ms[j2]).spec_key().0@) == k2) ==>
-            (#[trigger] replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
-            && (replay(log).locks.dom().contains(k2) ==> replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks[k2] == replay(log).locks[k2]),
+        prewrite_locks_framed(log, prewrite_log(cfg, log, v, ms, start_ts, outs, j), ms, j),
         forall|j2: int| 0 <= j2 < j && prewrite_writes(v, (#[trigger] ms[j2]).spec_key().0@, ms[j2], start_ts, outs[j2]) ==>
             replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks.dom().contains(kid(ms[j2].spec_key().0@))
             && replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks[kid(ms[j2].spec_key().0@)] == start_ts.0 as int,
@@ -484,6 +490,14 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         assert(view_after(v, states[0]) == v);
         assert(prewrite_log(cfg, log, v, ms, start_ts, outs, 0) == log);
         assert forall|j2: int| 0 <= j2 < ms.len() implies untouched(states[0], (#[trigger] ms[j2]).spec_key().0@) by {}
+        // the lock frame, spelled in the postcondition's terms (a brittle instantiation otherwise)
+        assert(prewrite_locks_framed(log, prewrite_log(cfg, log, v, ms, start_ts, outs, j), ms, j)) by {
+            assert forall|k2: int| !(exists|j2: int| 0 <= j2 < j && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
+                (#[trigger] replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
+                && (replay(log).locks.dom().contains(k2) ==> replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks[k2] == replay(log).locks[k2]) by {
+                assert(prewrite_log(cfg, log, v, ms, start_ts, outs, j) == log);
+            }
+        }
     } else {
         lemma_prewrite_segments(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs, j - 1);
         let l = prewrite_log(cfg, log, v, ms, start_ts, outs, j - 1);
@@ -536,6 +550,16 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
                 assert(kid(ms[j - 1].spec_key().0@) != k2);
                 assert(!(exists|j2: int| 0 <= j2 < j - 1 && kid((#[trigger] ms[j2]).spec_key().0@) == k2));
             }
+            assert(prewrite_locks_framed(log, prewrite_log(cfg, log, v, ms, start_ts, outs, j), ms, j)) by {
+                assert forall|k2: int| !(exists|j2: int| 0 <= j2 < j && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
+                    (#[trigger] replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
+                    && (replay(log).locks.dom().contains(k2) ==> replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks[k2] == replay(log).locks[k2]) by {
+                    assert(s_.locks.dom().contains(k2) == replay(log).locks.dom().contains(k2));
+                    assert(replay(log).locks.dom().contains(k2) ==> s_.locks[k2] == replay(log).locks[k2]);
+                    assert(replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)) == s_);
+                    assert(replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks == s_.locks);
+                }
+            }
             assert forall|j2: int| 0 <= j2 < j && prewrite_writes(v, (#[trigger] ms[j2]).spec_key().0@, ms[j2], start_ts, outs[j2]) implies
                 s_.locks.dom().contains(kid(ms[j2].spec_key().0@)) && s_.locks[kid(ms[j2].spec_key().0@)] == t by {
                 if j2 < j - 1 {
@@ -555,6 +579,16 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
                 (#[trigger] s.locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
                 && (replay(log).locks.dom().contains(k2) ==> s.locks[k2] == replay(log).locks[k2]) by {
                 assert(!(exists|j2: int| 0 <= j2 < j - 1 && kid((#[trigger] ms[j2]).spec_key().0@) == k2));
+            }
+            assert(prewrite_locks_framed(log, prewrite_log(cfg, log, v, ms, start_ts, outs, j), ms, j)) by {
+                assert forall|k2: int| !(exists|j2: int| 0 <= j2 < j && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
+                    (#[trigger] replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
+                    && (replay(log).locks.dom().contains(k2) ==> replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks[k2] == replay(log).locks[k2]) by {
+                    assert(s.locks.dom().contains(k2) == replay(log).locks.dom().contains(k2));
+                    assert(replay(log).locks.dom().contains(k2) ==> s.locks[k2] == replay(log).locks[k2]);
+                    assert(replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)) == s);
+                    assert(replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks == s.locks);
+                }
             }
         }
     }

@@ -353,14 +353,18 @@ impl MvccTxn {
     /// the problem, add the timestamp of the current rollback to the lock. So
     /// when the lock is committed, it can check if it will overwrite a rollback
     /// record by checking the information in the lock.
-    #[verifier::external_body] // [port, T-slice] async-commit rollbacks: outside the gate (signature level)
+    // [port, T1c] verified under the gate: the mismatching lock is not an async-commit lock (`view_ok`), so the
+    // marking is a no-op (its last early return); `assert_ne!` spelled `assert!(.. != ..)` (T3)
     pub(crate) fn mark_rollback_on_mismatching_lock(
         &mut self,
         key: &Key,
         mut lock: Lock,
         is_protected: bool,
-    ) {
-        assert_ne!(lock.ts, self.start_ts);
+    )
+        requires lock.ts != old(self).start_ts, !lock.use_async_commit,
+        ensures *self == *old(self),
+    {
+        assert!(lock.ts != self.start_ts);
 
         if !is_protected {
             // A non-protected rollback record is ok to be overwritten, so do nothing in

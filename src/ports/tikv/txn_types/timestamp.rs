@@ -53,8 +53,12 @@ impl TimeStamp {
     }
 
     /// Extracts physical part of a timestamp, in milliseconds.
-    #[verifier::external] // [port, T-slice] not on the slice's paths (bit arithmetic)
-    pub fn physical(self) -> u64 {
+    // [port, T1c] verified: the shift, and its bound (46 bits), by bit-vector reasoning
+    pub fn physical(self) -> (r: u64)
+        ensures r == self.0 >> TSO_PHYSICAL_SHIFT_BITS, r < 0x4000_0000_0000
+    {
+        let ghost x: u64 = self.0;
+        proof { assert(x >> 18u64 < 0x4000_0000_0000u64) by (bit_vector); }
         self.0 >> TSO_PHYSICAL_SHIFT_BITS
     }
 

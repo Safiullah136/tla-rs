@@ -13,7 +13,7 @@ use crate::protocol::TiKV::compose::{hosted, tx_known, DState, partition_ok, sto
 use crate::protocol::TiKV::model::{State, inv, wf};
 use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, lock_of, short_len, axiom_kid, axiom_kof, axiom_with_ts,
     WRITE_BYTES_OVERHEAD};
-use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer, TTL_BOUND};
 use crate::protocol::TiKV::model::Read;
 use crate::protocol::TiKV::ghost_log::{readable_local, latest_local};
 use crate::ports::tikv::txn_types::{TsSet, ts_set_has, lock_lets_through};
@@ -650,6 +650,7 @@ pub open spec fn lock_record_ok(l: Lock) -> bool {
     &&& l.rollback_ts@.len() == 0 && l.last_change == LastChange::Unknown && l.generation == 0
     &&& short_len(l.short_value) <= 255
     &&& l.ts.0 > 0
+    &&& l.ttl < TTL_BOUND
 }
 
 /// The certificate of a prewrite on `kb` (roadmap §3.4): from the facts the action read (the key unlocked, no
