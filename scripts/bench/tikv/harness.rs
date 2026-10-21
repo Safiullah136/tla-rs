@@ -31,8 +31,11 @@ mod mem_engine {
     use std::collections::BTreeMap;
     use crate::ports::tikv::storage::kv::{Snapshot, SnapshotExt, DummySnapshotExt, Iterator as KvIterator, Result as KvResult, WriteData, Modify};
     use crate::ports::tikv::shims::engine_traits::{CfName, ReadOptions, IterOptions, MetricsExt, NoMetrics, CF_LOCK, CF_WRITE, CF_DEFAULT};
-    use crate::ports::tikv::surface::views::MvccView;
+    use crate::ports::tikv::surface::views::{MvccView, HashSlice};
     use crate::ports::tikv::surface::store::{Engine, Receipt};
+    use crate::ports::tikv::storage::txn::Toks;
+    use vstd::resource::imap::GhostIMapAuth;
+    use vstd::resource::Loc;
     use crate::ports::tikv::txn_types::{Key, Value, TimeStamp};
     use crate::protocol::TiKV::ghost_log::{TCfg, Entry};
 
@@ -135,13 +138,16 @@ mod mem_engine {
         pub env: Ghost<Seq<Entry>>,
         pub sched: Ghost<Seq<int>>,
         pub trace: Vec<String>,
+        /// [T2] the authority of the token map (the test double holds it beside the applied state; a new one per epoch)
+        pub auth: Tracked<GhostIMapAuth<u64, HashSlice>>,
     }
 
     impl MemEngine {
         #[verifier::external_body]
         pub fn new() -> Self {
             MemEngine { lock: BTreeMap::new(), write: BTreeMap::new(), default: BTreeMap::new(),
-                cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), sched: Ghost::assume_new(), trace: Vec::new() }
+                cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), sched: Ghost::assume_new(), trace: Vec::new(),
+                auth: Tracked::assume_new() }
         }
         #[verifier::external_body]
         pub fn snap(&self) -> MemSnap { MemSnap { lock: self.lock.clone(), write: self.write.clone(), default: self.default.clone() } }
@@ -169,6 +175,18 @@ mod mem_engine {
         open spec fn view(&self) -> MvccView { MvccView { lock: cf_view(self.lock), write: cf_view(self.write), default: cf_view(self.default) } }
         open spec fn env(&self) -> Seq<Entry> { self.env@ }
         open spec fn sched(&self) -> Seq<int> { self.sched@ }
+        open spec fn toks_id(&self) -> Loc { self.auth@.id() }
+
+        #[verifier::external_body]
+        fn fresh_tokens(&mut self) -> Tracked<Toks> { self.note("fresh_tokens".to_string()); self.auth = Tracked::assume_new(); Tracked::assume_new() }
+        #[verifier::external_body]
+        fn agree(&self, toks: Tracked<&Toks>) {}
+        #[verifier::external_body]
+        fn write_held(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>, toks: Tracked<&mut Toks>) -> Ghost<Receipt> {
+            let r = self.write(batch, log2, sched2);
+            self.note("(held)".to_string());
+            r
+        }
 
         #[verifier::external_body]
         fn snapshot(&self) -> MemSnap { self.snap() }
@@ -190,6 +208,7 @@ mod mem_engine {
             }
             self.note(format!("write [{}]", lines.join("; ")));
             self.log = log2; self.sched = sched2;
+            self.auth = Tracked::assume_new(); // [T2] a token-free write closes the tokens' epoch
             Ghost::assume_new()
         }
         #[verifier::external_body]
@@ -232,7 +251,7 @@ mod scenarios {
     use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
     use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, ExtraOp};
     use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
-    use crate::ports::tikv::surface::drivers::{drive_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked,
+    use crate::ports::tikv::surface::drivers::{drive_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
         drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve};
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
@@ -351,11 +370,20 @@ mod scenarios {
         {
             prewrite_direct(&mut e, &["m", "n"], 80);
             prewrite_direct(&mut e, &["o"], 90);
-            let mut latches = Latches::new(16, Tracked::assume_new()); // [T2] the token map: minted by the engine from T2-2 on
+            let mut latches = Latches::new(16, e.fresh_tokens()); // [T2] the token map, minted by the engine (a new epoch)
             let mut s1 = Statistics::default(); let mut s2 = Statistics::default();
             let r = drive_latch_parked(&mut e, &mut latches, commit_cmd(&["m", "n"], 80, 85), commit_cmd(&["n", "o"], 90, 95),
                 ctx(&lm, &mut s1, &cache), ctx(&lm, &mut s2, &cache), 1, 2);
             report("E drive_latch_parked", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            // G. [T2-2] (i) again, under the latches: the two commands hold their tokens; b takes effect first and a's
+            //    certificate is carried to the new view by its tokens' agreement (no interleaving read by the proof)
+            prewrite_direct(&mut e, &["g1", "g2"], 200);
+            prewrite_direct(&mut e, &["g3", "g4"], 210);
+            let mut latches2 = Latches::new(16, e.fresh_tokens());
+            let mut s3 = Statistics::default(); let mut s4 = Statistics::default();
+            let r = drive_commit_commit_latched(&mut e, &mut latches2, commit_cmd(&["g1", "g2"], 200, 205), commit_cmd(&["g3", "g4"], 210, 215),
+                ctx(&lm, &mut s3, &cache), ctx(&lm, &mut s4, &cache), 3, 4);
+            report("G drive_commit_commit_latched", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
         }
         // F. [T1c] the rollback side: cleanup at the primary, the status observed, a secondary resolved by the resolver;
         //    the status check: an expired lock rolled back (and collapsing an earlier unprotected rollback), a live

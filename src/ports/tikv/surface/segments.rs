@@ -14,12 +14,13 @@ use crate::protocol::TiKV::ghost_log::{Proj, TCfg, TLabel, Entry, local_guard, l
     action_seg, lemma_action_seg, push_sets, local_sets, Field, Value as FValue};
 use crate::protocol::TiKV::t0_instance::lemma_action_seg_prefix;
 use crate::protocol::TiKV::compose::tx_known;
-use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, lock_of, axiom_kid, axiom_kof, axiom_with_ts};
-use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, TTL_BOUND};
+use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, lock_of, axiom_kid, axiom_kof, axiom_with_ts, key_hash};
+use vstd::iset::ISet;
+use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, TTL_BOUND, key_same};
 use crate::ports::tikv::surface::couple::{commit_outcome, mine, lock_floor, is_data_lock, installs, rolls_back, couple, store_facts, fresh_at,
     fresh_start, apply_modify, view_after, untouched, lemma_untouched, commit_chain, commit_bytes, commit_ev, commit_action,
     commit_label, commit_view, lemma_commit_batch_view, lemma_commit_keeps_untouched, lemma_commit_cert, prewrite_ev,
-    prewrite_label, prewrite_view, lock_record_ok, lemma_prewrite_cert};
+    prewrite_label, prewrite_view, lock_record_ok, lemma_prewrite_cert, batch_held, lemma_commit_batch_held};
 use crate::ports::tikv::storage::txn::{prewrite_step, lock_batch, lock_shape, lock_type_of, long_value};
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain, lemma_lock_batch_keeps_untouched, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
@@ -635,6 +636,52 @@ pub proof fn lemma_commit_chain_stable(v: MvccView, delta: Seq<Modify>, keys: Se
         if outs[j] is None {
             let c = choose|c: int| #[trigger] installs(v, kb, t, c);
             assert(installs(v2, kb, t, c));
+        }
+    }
+}
+
+/// [T2] `lemma_commit_chain_stable` from the keys' agreement alone (`key_same`, which a held token gives through
+/// `lemma_slice_frame`): the chain holds at any view that agrees with the snapshot's on its keys.
+pub proof fn lemma_commit_chain_stable_same(v: MvccView, v2: MvccView, keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
+    requires
+        commit_chain(v, keys, start_ts, cts, states, outs),
+        forall|j: int| 0 <= j < keys.len() ==> key_same(v, v2, (#[trigger] keys[j]).0@),
+    ensures commit_chain(v2, keys, start_ts, cts, states, outs),
+{
+    let t = start_ts.0 as int;
+    assert forall|j: int| 0 <= j < keys.len() implies
+        #[trigger] commit_outcome(v2, keys[j].0@, start_ts, cts, states[j], states[j + 1], outs[j]) by {
+        let kb = keys[j].0@;
+        assert(commit_outcome(v, kb, start_ts, cts, states[j], states[j + 1], outs[j]));
+        assert(key_same(v, v2, kb));
+        assert forall|u: int, c: int| #[trigger] installs(v, kb, u, c) == installs(v2, kb, u, c) by {}
+        assert forall|u: int, c: int| #[trigger] installs(v2, kb, u, c) == installs(v, kb, u, c) by {}
+        if outs[j] is None {
+            let c = choose|c: int| #[trigger] installs(v, kb, t, c);
+            assert(installs(v2, kb, t, c));
+        }
+    }
+}
+
+/// [T2] A commit chain's batch writes its keys' hashes alone: held when the command holds its keys' tokens.
+pub proof fn lemma_commit_chain_held(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, dom: ISet<u64>, j: int)
+    requires
+        commit_chain(v, keys, start_ts, cts, states, outs),
+        forall|j2: int| 0 <= j2 < keys.len() ==> dom.contains(key_hash((#[trigger] keys[j2]).0@)),
+        0 <= j <= keys.len(),
+    ensures batch_held(states[j].modifies@, dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].modifies@.len() == 0);
+    } else {
+        lemma_commit_chain_held(v, keys, start_ts, cts, states, outs, dom, j - 1);
+        let kb = keys[j - 1].0@;
+        assert(commit_outcome_at(v, keys, start_ts, cts, states, outs, j - 1));
+        if outs[j - 1] is Some {
+            lemma_commit_batch_held(states[j - 1].modifies@, states[j].modifies@, kb, cts.0 as int, dom);
         }
     }
 }

@@ -12,7 +12,8 @@ use crate::protocol::TiKV::ghost_log::{Proj, TCfg, Ev, TLabel, no_ev, home_of, p
 use crate::protocol::TiKV::compose::{hosted, tx_known, DState, partition_ok, stores_ok, store_ok, global, global_chars, lemma_global_chars};
 use crate::protocol::TiKV::model::{State, inv, wf};
 use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, lock_of, short_len, axiom_kid, axiom_kof, axiom_with_ts,
-    WRITE_BYTES_OVERHEAD};
+    WRITE_BYTES_OVERHEAD, key_hash};
+use vstd::iset::ISet;
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer, TTL_BOUND};
 use crate::protocol::TiKV::model::Read;
 use crate::protocol::TiKV::ghost_log::{readable_local, latest_local};
@@ -163,6 +164,36 @@ pub open spec fn concerns(m: Modify, kb: Seq<u8>) -> bool {
 /// No entry of the batch concerns `kb`.
 pub open spec fn untouched(ms: Seq<Modify>, kb: Seq<u8>) -> bool {
     forall|j: int| 0 <= j < ms.len() ==> !concerns(#[trigger] ms[j], kb)
+}
+
+/// [T2] Entry `m` writes a key whose hash is in `dom` (the hashes a command holds the tokens of): a lock entry on a
+/// user key, or a versioned entry of one of its versions; the other entry kinds are outside the gate.
+pub open spec fn held(m: Modify, dom: ISet<u64>) -> bool {
+    match m {
+        Modify::Put(cf, k, _) => dom.contains(if cf@ == CF_LOCK@ { key_hash(k.0@) } else { key_hash(user_of(k.0@)) }),
+        Modify::Delete(cf, k) => dom.contains(if cf@ == CF_LOCK@ { key_hash(k.0@) } else { key_hash(user_of(k.0@)) }),
+        _ => false,
+    }
+}
+
+/// [T2] Every entry of the batch writes a held hash (the precondition of the store's `write_held`).
+pub open spec fn batch_held(ms: Seq<Modify>, dom: ISet<u64>) -> bool {
+    forall|j: int| 0 <= j < ms.len() ==> held(#[trigger] ms[j], dom)
+}
+
+/// [T2] A commit batch for `kb` adds entries of `kb` alone.
+pub proof fn lemma_commit_batch_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, cts: int, dom: ISet<u64>)
+    requires commit_batch(old, new, kb, cts), batch_held(old, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new, dom),
+{
+    let n = old.len() as int;
+    axiom_with_ts(kb, cts);
+    assert(CF_WRITE@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < new.len() implies held(#[trigger] new[j], dom) by {
+        if j < n { assert(new[j] == old[j]); }
+        else if j == n { assert(held(new[n], dom)); }
+        else { assert(held(new[n + 1], dom)); }
+    }
 }
 
 /// A batch that does not concern `kb` leaves `kb`'s lock and versions as they were.

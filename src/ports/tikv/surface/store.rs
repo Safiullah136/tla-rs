@@ -14,8 +14,11 @@ use vstd::prelude::*;
 use crate::protocol::TiKV::model::Action;
 use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay, log_inv, fully_closed, action_seg, lemma_action_seg, local_apply, local_cert};
 use crate::ports::tikv::surface::codec::{kid, is_encoded, dec_key};
-use crate::ports::tikv::surface::views::{MvccView, lock_at, view_ok, is_newest_data, no_data_below};
-use crate::ports::tikv::surface::couple::{mine, couple, store_facts, view_after, read_ev, read_of, read_label, lemma_read_cert};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, view_ok, is_newest_data, no_data_below, slice_of};
+use crate::ports::tikv::storage::txn::Toks;
+use vstd::resource::Loc;
+use vstd::iset::ISet;
+use crate::ports::tikv::surface::couple::{mine, couple, store_facts, view_after, read_ev, read_of, read_label, lemma_read_cert, batch_held};
 use crate::ports::tikv::surface::segments::extends;
 use crate::ports::tikv::surface::compose_bridge::{store_composed, begun, begin_label, snapshot_label, issue_label, observe_label, read_sched};
 use crate::ports::tikv::storage::kv::{Snapshot, WriteData};
@@ -114,10 +117,46 @@ pub trait Engine: Sized {
     /// The environment node's log (the TSO's and the clients' actions) and the schedule of the run so far.
     spec fn env(&self) -> Seq<Entry>;
     spec fn sched(&self) -> Seq<int>;
+    /// [T2] The location of the store's token map (roadmap §3.5; `coupling.md` §4.7–4.8): the latches' tokens are its
+    /// submaps, and the store keeps every token's value equal to the applied view's slice of its hash.
+    spec fn toks_id(&self) -> Loc;
 
     /// A snapshot: the applied view at one effect boundary (a certified prefix, with `store_inv`).
     fn snapshot(&self) -> (s: Self::Snap)
         ensures s.mvcc_view() == self.view();
+
+    /// [T2] A fresh token map: every hash's token, valued at the current view's slice. It opens a new epoch of the
+    /// store's tokens (`toks_id` changes): tokens of an earlier epoch agree with nothing any more. The latches of a
+    /// run are built from one such map (`Latches::new`).
+    fn fresh_tokens(&mut self) -> (r: Tracked<Toks>)
+        ensures
+            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.env() == old(self).env(), self.sched() == old(self).sched(),
+            r@.id() == self.toks_id(), r@@.dom() == ISet::<u64>::full(),
+            forall|h: u64| #[trigger] r@@[h] == slice_of(self.view(), h);
+
+    /// [T2] A command holding tokens reads, from them, the current view's slices of its hashes: the tokens agree with
+    /// the store's authority (the trusted agreement; the host holds the token map's authority beside the applied state).
+    fn agree(&self, Tracked(toks): Tracked<&Toks>)
+        requires toks.id() == self.toks_id(),
+        ensures forall|h: u64| toks@.dom().contains(h) ==> #[trigger] toks@[h] == slice_of(self.view(), h);
+
+    /// [T2] The write-effect event under the latches: `write` with the tokens of every hash the batch writes
+    /// (`batch_held`), which the event updates to the new view's slices. The other tokens' slices are untouched: the
+    /// batch writes held hashes alone.
+    fn write_held(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>, Tracked(toks): Tracked<&mut Toks>) -> (r: Ghost<Receipt>)
+        requires
+            old(toks).id() == old(self).toks_id(), batch_held(batch.modifies@, old(toks)@.dom()),
+            extends(old(self).log(), log2@),
+            store_inv(old(self).cfg(), old(self).id(), log2@, view_after(old(self).view(), batch.modifies@)),
+            store_composed(old(self).cfg(), log2@, old(self).env(), sched2@),
+        ensures
+            self.log() == log2@, self.view() == view_after(old(self).view(), batch.modifies@),
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.sched() == sched2@,
+            self.toks_id() == old(self).toks_id(),
+            r@.log == log2@, r@.view == self.view(),
+            toks.id() == old(toks).id(), toks@.dom() == old(toks)@.dom(),
+            forall|h: u64| toks@.dom().contains(h) ==> #[trigger] toks@[h] == slice_of(self.view(), h);
 
     /// A read's snapshot: the same, and the read's segment appended to the history when the view admits the read
     /// (the read's one-step window, roadmap §3.5).
@@ -125,11 +164,14 @@ pub trait Engine: Sized {
         ensures
             s.mvcc_view() == old(self).view(),
             self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(),
+            self.toks_id() == old(self).toks_id(),
             self.log() == read_log(old(self).cfg(), old(self).log(), old(self).view(), *key, ts),
             self.sched() == read_sched(old(self).sched(), old(self).view(), *key, ts);
 
     /// The write-effect event: the batch is applied atomically and the certified history that explains it becomes
-    /// the store's (the trusted append of roadmap §3.3, with the Couple as its obligation).
+    /// the store's (the trusted append of roadmap §3.3, with the Couple as its obligation). [T2] Without tokens: the T1
+    /// drivers' interface (the latches are the host's there); it closes the tokens' epoch (`toks_id` changes), so no
+    /// token agreement survives it.
     fn write(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) -> (r: Ghost<Receipt>)
         requires
             extends(old(self).log(), log2@),
@@ -138,6 +180,7 @@ pub trait Engine: Sized {
         ensures
             self.log() == log2@, self.view() == view_after(old(self).view(), batch.modifies@),
             self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.sched() == sched2@,
+            self.toks_id() != old(self).toks_id(),
             r@.log == log2@, r@.view == self.view();
 
     /// A completion without a write (roadmap §3.5, the second branch): the segments alone are appended.
@@ -148,7 +191,8 @@ pub trait Engine: Sized {
             store_composed(old(self).cfg(), log2@, old(self).env(), sched2@),
         ensures
             self.log() == log2@, self.view() == old(self).view(),
-            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.sched() == sched2@;
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.sched() == sched2@,
+            self.toks_id() == old(self).toks_id();
 
     /// The primary's reply to a commit (the status the client learns): `ObserveStatus{t}` appended to the history.
     fn observe(&mut self, t: Ghost<int>)
@@ -157,21 +201,24 @@ pub trait Engine: Sized {
             begun(old(self).env(), t@),
         ensures
             self.log() == action_seg(old(self).cfg(), old(self).log(), observe_label(t@)), self.sched() == old(self).sched().push(0),
-            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env();
+            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(),
+            self.toks_id() == old(self).toks_id();
 
     /// The TSO begins transaction `t` (its start timestamp, above the clock): `Begin{t}` on the environment's log.
     fn begin(&mut self, t: Ghost<int>)
         requires old(self).cfg().c.dom().contains(t@), t@ > replay(old(self).env()).clock,
         ensures
             self.env() == action_seg(old(self).cfg(), old(self).env(), begin_label(t@)), self.sched() == old(self).sched().push(1),
-            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id();
+            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.toks_id() == old(self).toks_id();
 
     /// The TSO issues a read timestamp: `Snapshot{ts}` on the environment's log.
     fn snapshot_ts(&mut self, ts: Ghost<int>)
         requires ts@ > replay(old(self).env()).clock,
         ensures
             self.env() == action_seg(old(self).cfg(), old(self).env(), snapshot_label(ts@)), self.sched() == old(self).sched().push(1),
-            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id();
+            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.toks_id() == old(self).toks_id();
 
     /// The TSO issues `t`'s commit timestamp (the client asked once every key of `t` was prewritten):
     /// `IssueCommit{t, ts}` on the environment's log, with the claims the composition checks.
@@ -186,7 +233,8 @@ pub trait Engine: Sized {
                 replay(old(self).log()).locks.dom().contains(k) && #[trigger] replay(old(self).log()).locks[k] == t@,
         ensures
             self.env() == action_seg(old(self).cfg(), old(self).env(), issue_label(t@, ts@)), self.sched() == old(self).sched().push(1),
-            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id();
+            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.toks_id() == old(self).toks_id();
 
     /// The receipt (the `on_applied` callback): evidence that the effect is in the store's history.
     fn applied(&self, r: Ghost<Receipt>)

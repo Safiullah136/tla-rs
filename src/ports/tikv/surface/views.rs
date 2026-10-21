@@ -37,6 +37,50 @@ pub open spec fn slice_of(v: MvccView, h: u64) -> HashSlice {
     }
 }
 
+/// [T2] `v` and `v2` agree on user key `kb`: its lock entry, and its versions at every timestamp (what a command's
+/// certificate reads of its keys; `lemma_untouched` gives the same four facts from a batch that does not concern `kb`).
+pub open spec fn key_same(v: MvccView, v2: MvccView, kb: Seq<u8>) -> bool {
+    &&& v2.lock.dom().contains(kb) == v.lock.dom().contains(kb)
+    &&& lock_at(v2, kb) == lock_at(v, kb)
+    &&& forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v, kb, c)
+    &&& forall|c: int| #[trigger] write_at(v2, kb, c) == write_at(v, kb, c)
+}
+
+/// [T2] Equal slices at a key's hash make two views agree on the key: the frame a held token gives.
+pub proof fn lemma_slice_frame(v: MvccView, v2: MvccView, kb: Seq<u8>)
+    requires slice_of(v, key_hash(kb)) == slice_of(v2, key_hash(kb)),
+    ensures key_same(v, v2, kb),
+{
+    broadcast use crate::ports::tikv::surface::codec::axiom_with_ts;
+    let h = key_hash(kb);
+    let s1 = slice_of(v, h);
+    let s2 = slice_of(v2, h);
+    assert(s1.lock.dom().contains(kb) == v.lock.dom().contains(kb));
+    assert(s2.lock.dom().contains(kb) == v2.lock.dom().contains(kb));
+    if v.lock.dom().contains(kb) {
+        assert(s1.lock[kb] == v.lock[kb]);
+        assert(s2.lock[kb] == v2.lock[kb]);
+    }
+    assert forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v, kb, c) by {
+        let p = with_ts(kb, c);
+        crate::ports::tikv::surface::codec::axiom_with_ts(kb, c);
+        assert(user_of(p) == kb);
+        assert(s1.write.dom().contains(p) == v.write.dom().contains(p));
+        assert(s2.write.dom().contains(p) == v2.write.dom().contains(p));
+    }
+    assert forall|c: int| #[trigger] write_at(v2, kb, c) == write_at(v, kb, c) by {
+        let p = with_ts(kb, c);
+        crate::ports::tikv::surface::codec::axiom_with_ts(kb, c);
+        assert(user_of(p) == kb);
+        assert(s1.write.dom().contains(p) == v.write.dom().contains(p));
+        assert(s2.write.dom().contains(p) == v2.write.dom().contains(p));
+        if v.write.dom().contains(p) {
+            assert(s1.write[p] == v.write[p]);
+            assert(s2.write[p] == v2.write[p]);
+        }
+    }
+}
+
 pub open spec fn cf_of(v: MvccView, cf: CfName) -> Map<Seq<u8>, Seq<u8>> {
     if cf@ == CF_LOCK@ { v.lock } else if cf@ == CF_WRITE@ { v.write } else { v.default }
 }

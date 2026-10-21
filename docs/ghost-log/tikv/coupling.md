@@ -560,6 +560,30 @@ methods (`pop_front`, `wait_for_wake`, `push_preemptive`, `maybe_shrink`) now sa
 `&mut self` method's contract is the whole struct's. Not modelled: the pessimistic path's `force_assume_acquired`
 (outside the gate) collects no token; the kept hash's token stays in the slot.
 
+**4.8 The store agrees with the tokens (T2-2, landed 2026-10-21, `surface/store.rs`, `surface/views.rs`,
+`surface/segments.rs`, `surface/drivers.rs`).** The token's value is the hash's slice of the applied view
+(`slice_of`), and the store is where that is made true: `Engine` names the token map's location (`toks_id`) and
+gains three operations. `fresh_tokens` mints the whole map, every token valued at the current view's slice, and opens
+a new epoch of the store's tokens (the latches of a run are built from one such map); `agree(toks)` is the trusted
+agreement with the authority the host keeps beside the applied state: every token held says what the current view's
+slice of its hash is; `write_held(batch, toks)` is the write-effect event under the latches: it requires the tokens
+of every hash the batch writes (`batch_held`: a lock entry's user key, a versioned entry's user key) and updates them
+to the new view's slices. The token-free `write` stays as the T1 drivers' interface (the latches are the host's there,
+`host-contract.md` §3), and it closes the epoch (`toks_id` changes), so no agreement from before it survives: the two
+interfaces cannot be mixed into a contradiction (the lesson of kad's environment axioms).
+
+The frame a token gives is `key_same(v, v2, kb)`: the two views agree on the key's lock entry and on its versions at
+every timestamp (`lemma_slice_frame`: equal slices at the key's hash). It is exactly what `lemma_untouched` gives from
+"the batch does not concern `kb`", so the stability lemmas have a second form that takes `key_same` in place of a
+batch (`lemma_commit_chain_stable_same`; the others follow as T2-3 needs them), and `lemma_commit_chain_held` says a
+commit chain's batch writes its keys' hashes alone. Driver (i) under the latches, `drive_commit_commit_latched`:
+`a` and `b` acquire (their tokens collected), `agree` fixes both token maps at the shared snapshot's view, `b` takes
+effect through `write_held`, a second `agree` on `a`'s untouched tokens says the new view has the same slices on
+`a`'s hashes, and `a`'s chain is carried over by `lemma_slice_frame` + `lemma_commit_chain_stable_same` — the proof
+reads nothing of `b`'s batch; the keys' disjointness (for the composition's `outside`) is the tokens'
+(`lemma_tokens_disjoint_keys`). If `b` is parked behind `a`, `a` releases and the driver stops. The harness's
+`MemEngine` holds the authority (`auth`) and scenario G runs the driver (trace lines `fresh_tokens`, `(held)`).
+
 **4.6 The run composed: acceptance point 1 (landed 2026-10-21).** `src/protocol/TiKV/compose_ext.rs` keeps a run —
 the stores' and the environment node's logs with a causal schedule (`compose.rs`) — *complete* (every segment
 scheduled, every log ending at a close) and extends it one segment at a time: `lemma_extend` says that appending
