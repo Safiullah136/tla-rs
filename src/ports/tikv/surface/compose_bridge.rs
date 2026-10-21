@@ -15,12 +15,13 @@ use crate::protocol::TiKV::compose_ext::{composed, final_state, ends_closed, ext
 use crate::ports::tikv::surface::codec::{kid, is_encoded};
 use crate::ports::tikv::surface::views::{MvccView, view_ok, TTL_BOUND};
 use crate::ports::tikv::surface::couple::{mine, couple, store_facts, fresh_at, fresh_start, commit_chain, commit_label, commit_action,
-    commit_ev, prewrite_label, read_label};
+    commit_ev, prewrite_label, read_label, untouched};
 use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_commit_segments, lemma_prewrite_segments, keys_hosted,
     muts_hosted, floor_of, prewrite_writes};
 use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, cu_witness, abort_label, abort_ev, collapse_label,
     lemma_cleanup_segments, rollback_shape_outcome, rb_log, rb_stages, rb_witness, lemma_rollback_segments, check_outcome, ck_log, ck_stages,
-    ck_rollback, ck_pushes, lemma_check_is_rollback, lemma_check_segments, push_label};
+    ck_rollback, ck_pushes, lemma_check_is_rollback, lemma_check_segments, push_label, rollback_chain, rollback_log, rollback_sched, rb_run_view,
+    lemma_rollback_chain_segments, lemma_cleanup_outcome_stable, cleanup_outcome_at};
 use crate::ports::tikv::surface::couple::lock_floor;
 use crate::ports::tikv::storage::TxnStatus;
 use crate::ports::tikv::surface::store::{read_log, read_admitted, store_inv, lemma_read_log_inv};
@@ -321,6 +322,57 @@ pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Ent
     ensures store_composed(cfg, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j), env, cleanup_sched(sched, j)),
 {
     lemma_rollback_log_composed(cfg, log, env, sched, v, kb, start_ts, !protect, !protect, old, new, r, j);
+}
+
+/// [T1c] The evidence a rollback command's keys carry, held by the run: at the primary the transaction begun; at a
+/// secondary the decision against it (the primary's abort observed, or the client's cancellation).
+pub open spec fn abort_evidence_keys(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, keys: Seq<Key>, t: int) -> bool {
+    forall|j: int| 0 <= j < keys.len() ==> {
+        let k = kid((#[trigger] keys[j]).0@);
+        &&& (k == cfg.c[t].primary ==> begun(env, t))
+        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t))
+    }
+}
+
+/// [T1c] A rollback command's chain extends the run: each key's segments are admitted (the evidence per key; the
+/// store's `abort_auth` is untouched by the chain).
+pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, keys: Seq<Key>,
+    start_ts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        rollback_chain(v, keys, start_ts, states, outs),
+        keys_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
+        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(log), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
+        abort_evidence_keys(cfg, log, env, keys, start_ts.0 as int),
+        0 <= j <= keys.len(),
+    ensures store_composed(cfg, rollback_log(cfg, log, v, keys, start_ts, states, j), env, rollback_sched(sched, v, keys, start_ts, states, j)),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    lemma_env_cert(cfg, log, env, sched);
+    if j > 0 {
+        lemma_rollback_chain_composed(cfg, log, env, sched, v, keys, start_ts, states, outs, j - 1);
+        lemma_rollback_chain_segments(cfg, 0, log, v, keys, start_ts, states, outs, j - 1);
+        let l = rollback_log(cfg, log, v, keys, start_ts, states, j - 1);
+        let sc = rollback_sched(sched, v, keys, start_ts, states, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = keys[j - 1].0@;
+        let old = states[j - 1];
+        let new = states[j];
+        let r = outs[j - 1];
+        let st = cu_stages(vv, kb, start_ts, false, old, new);
+        assert(cleanup_outcome_at(v, keys, start_ts, states, outs, j - 1));
+        assert(cleanup_outcome(v, kb, start_ts, false, old, new, r));
+        assert(untouched(old.modifies@, kb));
+        lemma_cleanup_outcome_stable(v, old.modifies@, kb, start_ts, false, old, new, r);
+        assert(replay(l).abort_auth == replay(log).abort_auth);
+        assert(fresh_start(replay(l), kid(kb), t));
+        assert(is_encoded(kb) && mine(cfg, 0, kid(kb)) && cfg.c[t].keys.contains(kid(kb)));
+        lemma_cleanup_log_composed(cfg, l, env, sc, vv, kb, start_ts, false, old, new, r, st);
+        assert(rollback_log(cfg, log, v, keys, start_ts, states, j) == cleanup_log(cfg, l, vv, kb, start_ts, false, old, new, st));
+        assert(rollback_sched(sched, v, keys, start_ts, states, j) == cleanup_sched(sc, st));
+    }
 }
 
 /// [T1c] A push's evidence: the transaction begun.

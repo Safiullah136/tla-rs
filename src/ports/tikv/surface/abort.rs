@@ -7,7 +7,9 @@ use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, lock_txn, lock_floor, is_data_lock, is_data_write, couple, store_facts, mine,
-    fresh_start, apply_modify, view_after, untouched, concerns};
+    fresh_start, apply_modify, view_after, untouched, concerns, lemma_untouched};
+use crate::ports::tikv::surface::segments::keys_hosted;
+use crate::ports::tikv::txn_types::Key;
 use crate::ports::tikv::surface::segments::{extends, lemma_extends_refl, lemma_extends_trans, lemma_action_seg_extends};
 use crate::protocol::TiKV::ghost_log::{Entry, replay, log_inv, fully_closed, action_seg, lemma_action_seg};
 use crate::ports::tikv::surface::codec::{kid, kof, user_of, lock_of, axiom_kid, axiom_kof, lock_bytes_len, LOCK_BYTES_OVERHEAD, axiom_lock_bytes_len};
@@ -328,6 +330,7 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).commits == s.commits,
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).commit_auth == s.commit_auth,
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).pushed == s.pushed,
+        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).abort_auth == s.abort_auth,
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).locks == (if unlock { s.locks.remove(kid(kb)) } else { s.locks }),
 {
     let k = kid(kb);
@@ -1220,6 +1223,7 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).commits == replay(log).commits,
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).commit_auth == replay(log).commit_auth,
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).pushed == replay(log).pushed,
+        replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).abort_auth == replay(log).abort_auth,
         // the first stage is the rollback's segment, the second the collapse's
         j >= 1 ==> rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
             == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, kid(kb), start_ts.0 as int))),
@@ -1292,6 +1296,39 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
     }
 }
 
+/// The batch's effect from a running buffer: the view after all the stages of the shape, read at the view the
+/// buffer so far produced (the chain's running view).
+pub proof fn lemma_rollback_stages_view_at(v0: MvccView, kb: Seq<u8>, start_ts: TimeStamp, collapse_own: bool, collapse_missing: bool,
+    old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
+    requires rollback_shape_outcome(view_after(v0, old.modifies@), kb, start_ts, collapse_own, collapse_missing, old, new, r),
+    ensures ({
+        let v = view_after(v0, old.modifies@);
+        view_after(v0, new.modifies@) == rb_view(v, kb, start_ts, collapse_own, collapse_missing, old, new,
+            rb_stages(v, kb, start_ts, collapse_own, collapse_missing, old, new))
+    }),
+{
+    let v = view_after(v0, old.modifies@);
+    let t = start_ts.0 as int;
+    let own = cu_own(v, kb, start_ts);
+    let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
+    let b = rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new);
+    if own {
+        if rolls_back(v, kb, t) {
+            lemma_unlock_batch_view(v0, old.modifies@, new.modifies@, kb, t, b);
+        } else {
+            lemma_rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new, r);
+            lemma_rollback_batch_view(v0, old.modifies@, new.modifies@, kb, t, w.0, w.1);
+        }
+    } else {
+        if rolls_back(v, kb, t) {
+            assert(new == old);
+        } else {
+            lemma_rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new, r);
+            lemma_rollback_put_view(v0, old.modifies@, new.modifies@, kb, t, w.1);
+        }
+    }
+}
+
 /// The batch's effect is the view after all the stages (a single-key command: the batch starts empty).
 pub proof fn lemma_rollback_stages_view(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, collapse_own: bool, collapse_missing: bool,
     old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
@@ -1299,26 +1336,8 @@ pub proof fn lemma_rollback_stages_view(v: MvccView, kb: Seq<u8>, start_ts: Time
     ensures view_after(v, new.modifies@) == rb_view(v, kb, start_ts, collapse_own, collapse_missing, old, new,
         rb_stages(v, kb, start_ts, collapse_own, collapse_missing, old, new)),
 {
-    let t = start_ts.0 as int;
-    let own = cu_own(v, kb, start_ts);
-    let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
-    let b = rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new);
     assert(view_after(v, old.modifies@) == v);
-    if own {
-        if rolls_back(v, kb, t) {
-            lemma_unlock_batch_view(v, old.modifies@, new.modifies@, kb, t, b);
-        } else {
-            lemma_rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new, r);
-            lemma_rollback_batch_view(v, old.modifies@, new.modifies@, kb, t, w.0, w.1);
-        }
-    } else {
-        if rolls_back(v, kb, t) {
-            assert(new == old);
-        } else {
-            lemma_rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new, r);
-            lemma_rollback_put_view(v, old.modifies@, new.modifies@, kb, t, w.1);
-        }
-    }
+    lemma_rollback_stages_view_at(v, kb, start_ts, collapse_own, collapse_missing, old, new, r);
 }
 
 /// The cleanup's segments: the rollback shape with the collapse iff unprotected.
@@ -1339,6 +1358,11 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         view_ok(cleanup_view(v, kb, start_ts, protect, old, new, j)),
         store_facts(cfg, i, replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j))),
         extends(log, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)),
+        replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).installed == replay(log).installed,
+        replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).commits == replay(log).commits,
+        replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).commit_auth == replay(log).commit_auth,
+        replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).pushed == replay(log).pushed,
+        replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).abort_auth == replay(log).abort_auth,
         j >= 1 ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
             == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, kid(kb), start_ts.0 as int))),
         j >= 2 ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 2)
@@ -1520,6 +1544,252 @@ pub proof fn lemma_check_batch_view(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp
         // nothing written: the lock stands unpushed, or a record decided the status
         assert(new == old);
     }
+}
+
+
+// ---------------------------------------------------------------------------------------------------
+// The chain of a rollback command over its keys (`commands/rollback.rs`): each key a cleanup with the unprotected
+// rollback, from an empty buffer; folded key by key with the running view
+// ---------------------------------------------------------------------------------------------------
+
+/// The bytes a rollback command's keys charge at most, in order.
+pub open spec fn rollback_keys_cost(keys: Seq<Key>) -> int
+    decreases keys.len(),
+{
+    if keys.len() == 0 { 0 } else { rollback_keys_cost(keys.drop_last()) + rollback_cost(keys.last().0@) }
+}
+
+pub proof fn lemma_rb_cost_step(keys: Seq<Key>, i: int)
+    requires 0 <= i < keys.len(),
+    ensures rollback_keys_cost(keys.take(i + 1)) == rollback_keys_cost(keys.take(i)) + rollback_cost(keys[i].0@),
+{
+    assert(keys.take(i + 1).drop_last() =~= keys.take(i));
+    assert(keys.take(i + 1).last() == keys[i]);
+}
+
+pub proof fn lemma_rb_cost_prefix(keys: Seq<Key>, i: int)
+    requires 0 <= i <= keys.len(),
+    ensures rollback_keys_cost(keys.take(i)) <= rollback_keys_cost(keys),
+    decreases keys.len() - i,
+{
+    if i < keys.len() {
+        lemma_rb_cost_step(keys, i);
+        lemma_rb_cost_prefix(keys, i + 1);
+    } else {
+        assert(keys.take(i) =~= keys);
+    }
+}
+
+/// The chain of a rollback command over its keys: the buffer states between the keys and each key's outcome (the
+/// unprotected cleanup), from an empty buffer of the transaction.
+/// Key `j`'s outcome in a rollback chain (named by its index: the chain's trigger).
+pub open spec fn cleanup_outcome_at(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int) -> bool {
+    cleanup_outcome(v, keys[j].0@, start_ts, false, states[j], states[j + 1], outs[j])
+}
+
+pub open spec fn rollback_chain(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>) -> bool {
+    &&& states.len() == keys.len() + 1 && outs.len() == keys.len()
+    &&& states[0].modifies@.len() == 0 && states[0].start_ts == start_ts
+    &&& forall|j: int| 0 <= j < keys.len() ==> #[trigger] cleanup_outcome_at(v, keys, start_ts, states, outs, j)
+}
+
+/// A cleanup's entries all concern its key: the other keys are untouched.
+pub proof fn lemma_cleanup_keeps_untouched(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, protect: bool, old: MvccTxn, new: MvccTxn,
+    r: Option<ReleasedLock>, other: Seq<u8>)
+    requires cleanup_outcome(v, kb, start_ts, protect, old, new, r), untouched(old.modifies@, other), other != kb,
+    ensures untouched(new.modifies@, other),
+{
+    let t = start_ts.0 as int;
+    let o = old.modifies@;
+    let nw = new.modifies@;
+    let n = o.len() as int;
+    if (cu_own(v, kb, start_ts) || !rolls_back(v, kb, t)) && !(cu_own(v, kb, start_ts) && rolls_back(v, kb, t)) {
+        lemma_rb_witness(v, kb, start_ts, !protect, !protect, old, new, r);
+    }
+    assert forall|j: int| 0 <= j < nw.len() implies !concerns(#[trigger] nw[j], other) by {
+        if j < n {
+            // the prefix is the old buffer
+            if cu_own(v, kb, start_ts) {
+                if rolls_back(v, kb, t) { assert(nw[j] == o[j]); } else { assert(nw.take(n)[j] == nw[j]); assert(nw[j] == o[j]); }
+            } else {
+                if rolls_back(v, kb, t) { assert(nw[j] == o[j]); } else { assert(nw.take(n)[j] == nw[j]); assert(nw[j] == o[j]); }
+            }
+        } else {
+            // a new entry: one of the rollback's, on `kb`
+            let m = nw[j];
+            let kind_ok = m is Put || m is Delete;
+            assert(kind_ok && concerns(m, kb)) by {
+                if cu_own(v, kb, start_ts) && rolls_back(v, kb, t) {
+                    assert(is_unlock(m, kb));
+                } else if cu_own(v, kb, start_ts) {
+                    let w = rb_witness(v, kb, start_ts, !protect, !protect, old, new);
+                    let jj = n + (if w.0 { 1int } else { 0int });
+                    let jc = jj + 1;
+                    let jl = jc + (if w.1 is Some { 1int } else { 0int });
+                    if j == n && w.0 { assert(is_del_version(m, CF_DEFAULT, kb, t)); axiom_with_ts(kb, t); }
+                    else if j == jj { assert(is_put_rollback(m, kb, t)); axiom_with_ts(kb, t); }
+                    else if j == jc && w.1 is Some { assert(is_del_version(m, CF_WRITE, kb, w.1.unwrap())); axiom_with_ts(kb, w.1.unwrap()); }
+                    else { assert(j == jl); assert(is_unlock(m, kb)); }
+                } else {
+                    let w = rb_witness(v, kb, start_ts, !protect, !protect, old, new);
+                    let jj = n + (if w.1 is Some { 1int } else { 0int });
+                    if j == n && w.1 is Some { assert(is_del_version(m, CF_WRITE, kb, w.1.unwrap())); axiom_with_ts(kb, w.1.unwrap()); }
+                    else { assert(j == jj); assert(is_put_rollback(m, kb, t)); axiom_with_ts(kb, t); }
+                }
+            }
+            match m {
+                Modify::Put(cf, k, _) => { if cf@ == CF_LOCK@ { } else { assert(user_of(k.0@) == kb); } },
+                Modify::Delete(cf, k) => { if cf@ == CF_LOCK@ { } else { assert(user_of(k.0@) == kb); } },
+                _ => {},
+            }
+        }
+    }
+}
+
+/// A cleanup's outcome reads its key alone: it holds at any view that differs from the snapshot's on other keys
+/// (the chain's running view).
+pub proof fn lemma_cleanup_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, protect: bool,
+    old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
+    requires cleanup_outcome(v, kb, start_ts, protect, old, new, r), untouched(delta, kb),
+    ensures cleanup_outcome(view_after(v, delta), kb, start_ts, protect, old, new, r),
+{
+    let v2 = view_after(v, delta);
+    let t = start_ts.0 as int;
+    lemma_untouched(v, delta, kb);
+    assert(lock_at(v2, kb) == lock_at(v, kb));
+    assert(cu_own(v2, kb, start_ts) == cu_own(v, kb, start_ts));
+    assert forall|c: int| #[trigger] rolls_back(v2, kb, c) == rolls_back(v, kb, c) by {}
+    assert(no_record(v2, kb, t) == no_record(v, kb, t)) by {
+        if no_record(v, kb, t) {
+            assert forall|c: int| #[trigger] has_version(v2, kb, c) implies write_at(v2, kb, c).unwrap().start_ts.0 as int != t by {
+                assert(has_version(v, kb, c));
+            }
+        }
+        if no_record(v2, kb, t) {
+            assert forall|c: int| #[trigger] has_version(v, kb, c) implies write_at(v, kb, c).unwrap().start_ts.0 as int != t by {
+                assert(has_version(v2, kb, c));
+            }
+        }
+    }
+    if cu_own(v, kb, start_ts) {
+        if !rolls_back(v, kb, t) {
+            let lock = lock_at(v, kb).unwrap();
+            let (dv, c) = choose|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
+                && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
+                && (collapsed is Some ==> !protect && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t);
+            assert(rollback_batch(old.modifies@, new.modifies@, kb, t, dv, c)
+                && dv == (lock.short_value is None && lock.lock_type == LockType::Put)
+                && (c is Some ==> !protect && rolls_back(v2, kb, c.unwrap()) && c.unwrap() < t));
+        }
+    } else {
+        if !rolls_back(v, kb, t) {
+            let c = choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
+                && (collapsed is Some ==> !protect && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t);
+            assert(rollback_put(old.modifies@, new.modifies@, kb, t, c)
+                && (c is Some ==> !protect && rolls_back(v2, kb, c.unwrap()) && c.unwrap() < t));
+        }
+    }
+}
+
+/// The running view of the chain before key `j`.
+pub open spec fn rb_run_view(v: MvccView, states: Seq<MvccTxn>, j: int) -> MvccView { view_after(v, states[j].modifies@) }
+
+/// The log after the chain's first `j` keys: each key's cleanup stages, read at the running view.
+pub open spec fn rollback_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, j: int) -> Seq<Entry>
+    decreases j,
+{
+    if j <= 0 { log } else {
+        let l = rollback_log(cfg, log, v, keys, start_ts, states, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = keys[j - 1].0@;
+        cleanup_log(cfg, l, vv, kb, start_ts, false, states[j - 1], states[j], cu_stages(vv, kb, start_ts, false, states[j - 1], states[j]))
+    }
+}
+
+/// The schedule after the chain's first `j` keys.
+pub open spec fn rollback_sched(sched: Seq<int>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 { sched } else {
+        let sc = rollback_sched(sched, v, keys, start_ts, states, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        cleanup_sched(sc, cu_stages(vv, keys[j - 1].0@, start_ts, false, states[j - 1], states[j]))
+    }
+}
+
+/// The chain of a rollback command, folded into the log key by key (roadmap §3.4): from a certified log whose replay
+/// the snapshot's view represents and the chain the command certified at that view, the log with the segments of
+/// the first `j` keys is certified, its replay is represented by the view after the batch so far, the store's facts
+/// hold of it, every key stays fresh for the transaction, and the remaining keys are untouched by the batch.
+pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        rollback_chain(v, keys, start_ts, states, outs),
+        keys_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
+        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(log), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
+        0 <= j <= keys.len(),
+    ensures
+        log_inv(cfg, i, rollback_log(cfg, log, v, keys, start_ts, states, j)),
+        fully_closed(rollback_log(cfg, log, v, keys, start_ts, states, j)),
+        couple(cfg, i, rb_run_view(v, states, j), replay(rollback_log(cfg, log, v, keys, start_ts, states, j))),
+        view_ok(rb_run_view(v, states, j)),
+        store_facts(cfg, i, replay(rollback_log(cfg, log, v, keys, start_ts, states, j))),
+        extends(log, rollback_log(cfg, log, v, keys, start_ts, states, j)),
+        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(rollback_log(cfg, log, v, keys, start_ts, states, j)), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
+        forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
+        replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).installed == replay(log).installed,
+        replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).commits == replay(log).commits,
+        replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).commit_auth == replay(log).commit_auth,
+        replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).abort_auth == replay(log).abort_auth,
+        replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).pushed == replay(log).pushed,
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    if j == 0 {
+        assert(states[0].modifies@.len() == 0);
+        assert(rb_run_view(v, states, 0) == v);
+        lemma_extends_refl(log);
+        assert forall|j2: int| 0 <= j2 < keys.len() implies untouched(states[0].modifies@, #[trigger] keys[j2].0@) by {}
+    } else {
+        lemma_rollback_chain_segments(cfg, i, log, v, keys, start_ts, states, outs, j - 1);
+        let l = rollback_log(cfg, log, v, keys, start_ts, states, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = keys[j - 1].0@;
+        let k = kid(kb);
+        let old = states[j - 1];
+        let new = states[j];
+        let r = outs[j - 1];
+        let st = cu_stages(vv, kb, start_ts, false, old, new);
+        assert(cleanup_outcome_at(v, keys, start_ts, states, outs, j - 1));
+        assert(cleanup_outcome(v, kb, start_ts, false, old, new, r));
+        assert(untouched(old.modifies@, kb));
+        lemma_cleanup_outcome_stable(v, old.modifies@, kb, start_ts, false, old, new, r);
+        assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k));
+        lemma_cleanup_segments(cfg, i, l, vv, kb, start_ts, false, old, new, r, st);
+        let l2 = cleanup_log(cfg, l, vv, kb, start_ts, false, old, new, st);
+        assert(rollback_log(cfg, log, v, keys, start_ts, states, j) == l2);
+        lemma_rollback_stages_view_at(v, kb, start_ts, true, true, old, new, r);
+        assert(rb_run_view(v, states, j) == cleanup_view(vv, kb, start_ts, false, old, new, st));
+        lemma_extends_trans(log, l, l2);
+        assert forall|j2: int| j <= j2 < keys.len() implies untouched(new.modifies@, #[trigger] keys[j2].0@) by {
+            assert(keys[j2].0@ != kb);
+            lemma_cleanup_keeps_untouched(v, kb, start_ts, false, old, new, r, keys[j2].0@);
+        }
+        assert forall|j2: int| 0 <= j2 < keys.len() implies fresh_start(replay(l2), kid(#[trigger] keys[j2].0@), t) by {
+            assert(fresh_start(replay(l), kid(keys[j2].0@), t));
+            assert(replay(l2).installed == replay(l).installed);
+        }
+    }
+}
+
+/// The chain's effect is the view after all its keys (the batch starts empty: `rb_run_view(v, states, 0) == v`).
+pub proof fn lemma_rollback_chain_view(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
+    requires rollback_chain(v, keys, start_ts, states, outs),
+    ensures view_after(v, states.last().modifies@) == rb_run_view(v, states, keys.len() as int),
+{
+    assert(states.last() == states[keys.len() as int]);
 }
 
 } // verus!

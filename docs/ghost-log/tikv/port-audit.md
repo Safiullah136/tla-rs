@@ -461,3 +461,21 @@ under the gate, its `(false, true)` arm is dead); the async-commit and pessimist
 Verified (default rlimit, module mode): the action and the command, `surface/abort.rs`, `compose_bridge.rs`, `drivers.rs`,
 the cleanup command and action (the shape's instance), 190 + 82 + 45 items over the runs, 0 errors; the manifest 198
 items; the audit index 550 items, 18 roots, 34 entry points, 23 host-trait methods.
+
+### 4.13 T1c exec, step 3: the `Rollback` command (2026-10-21)
+
+`commands/rollback.rs` in `verus!` (`rollback_gate`, `cert` = `rollback_chain`: the chain of the keys' unprotected
+cleanups from an empty buffer); the chain's bridge (`surface/abort.rs`: `rollback_keys_cost` and its step/prefix
+lemmas, `rollback_chain`, `lemma_cleanup_keeps_untouched`, `lemma_cleanup_outcome_stable`, `rb_run_view`,
+`rollback_log` / `rollback_sched`, `lemma_rollback_chain_segments`, `lemma_rollback_chain_view`,
+`lemma_rollback_stages_view_at` — the stages' view from a running buffer); the composition
+(`surface/compose_bridge.rs`: `abort_evidence_keys`, `lemma_rollback_chain_composed`); the driver (`rollback_ready`,
+`drive_rollback`). `lemma_abort_cert` and `lemma_rollback_segments` also name `abort_auth` unchanged (the
+composition reads it for a secondary's evidence). The edits:
+
+| where | edit | why |
+|---|---|---|
+| `Rollback::process_write` | `for k in self.keys { .. }` as an index loop with invariants (each key cloned out of the vector), the call hoisted into a `let`, the reader reached as `&mut reader.reader`, the result bound to `wr` before `Ok(..)` | T3 / T9-call (as `Commit`) |
+
+Verified (default rlimit, module mode): `surface/abort.rs`, `compose_bridge.rs`, `drivers.rs`, the `Rollback` command (82 + 2 items
+over the runs, 0 errors); the manifest 198 items; the audit index 562 items, 18 roots, 38 entry points, 23 host-trait methods.

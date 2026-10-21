@@ -378,6 +378,20 @@ reads the outcome as the rollback shape `rollback_shape_outcome(.., collapse_own
 (`lemma_push_segment`), or none; `lemma_check_log_composed` extends the run (`begun` for both labels); `drive_check`
 runs the command (`check_ready`: the request names the transaction's primary, a client-contract hypothesis).
 
+**Rollback** (`Rollback::process_write` → per key `cleanup(.., current_ts = 0, protect_rollback = false)`; landed
+2026-10-21, end to end): each key is the cleanup's rollback shape with the unprotected rollback — collapsing an
+earlier unprotected rollback on both paths — in the order of the request, over the running view
+(`rollback_chain`, `commands/rollback.rs`: the chain's `cert` as `Commit`'s). The bridge
+(`lemma_rollback_chain_segments`, `surface/abort.rs`) folds the chain key by key: a key's outcome, certified at
+the snapshot, holds at the running view because the earlier keys' entries do not concern it
+(`lemma_cleanup_outcome_stable`, `lemma_cleanup_keeps_untouched`; the keys are distinct, G10), and each key's
+stages are the cleanup's (`cleanup_log` at the running view: `rollback_log`); nothing is installed, so every key
+stays fresh for the transaction. `lemma_rollback_chain_composed` extends the run with the evidence per key
+(`abort_evidence_keys`: at the primary the transaction begun; at a secondary the primary's abort observed into the
+store's history, or the client's cancellation — the environment's `Cancel` is not yet a supported action of the
+node log, so a run rolling back secondaries goes through `ObserveStatus` after the primary's abort); `drive_rollback`
+runs it. The reply is `Res`.
+
 ## 4. The chain as segments; windows, effect and receipt
 
 **4.1 The bridge (landed 2026-10-20, `src/ports/tikv/surface/segments.rs`).** A command's certificate (§3) is a
@@ -462,6 +476,7 @@ of T2 will stand) and `ensures store_inv` and that the history only grew:
 
 | `drive_cleanup` (T1c) | a cleanup runs on the store (the primary's own abort with `begun`, or a secondary's with the abort observed or the client's cancellation) | the two store facts from the Couple; the outcome's one or two segments (`cleanup_log`) appended at the write |
 | `drive_check` (T1c) | a check of a transaction's status at its primary (`begun`) | the TTL rollback's segment(s), the push's, or none (`ck_log`) appended at the write |
+| `drive_rollback` (T1c) | a rollback of several keys (the chain of unprotected cleanups) | the store's facts per key from the Couple; the chain folded key by key at the running view (`rollback_log`) appended at the write |
 | `drive_latch_parked` | (iii) `a` holds its latches and runs; `b` acquires partially (a shared hash), is parked; `a`'s release wakes `b`; `b` re-acquires, runs at the store `a` left, releases | `latch.rs` in `verus!` (§4.5): `a`'s `acquire` succeeds (its hashes free); `b`'s pending hash is one of `a`'s, after `a`'s `release` its owner is `b` (nobody else was queued) and `b` is in the wake-up list; `b`'s second `acquire` succeeds; `b` may commit `a`'s keys (distinct commit timestamps: every key keeps its freshness at another timestamp) |
 
 What the drivers do not yet do: tie

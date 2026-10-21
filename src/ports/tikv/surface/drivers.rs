@@ -35,15 +35,17 @@ use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::reader::{PointGetterBuilder, pg_gate, read_lock_ok, read_value_ok};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
-use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::rollback::rollback_gate;
 use crate::ports::tikv::storage::txn::commands::check_txn_status::check_gate;
 use crate::ports::tikv::storage::{TxnStatus, ProcessResult};
 use crate::ports::tikv::storage::txn::commands::commit::commit_gate;
 use crate::ports::tikv::storage::txn::commands::cleanup::cleanup_gate;
-use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, rollback_cost, lemma_cleanup_segments,
+use crate::ports::tikv::surface::abort::{lock_consistent, slot_free, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, rollback_cost, lemma_cleanup_segments,
     lemma_cleanup_batch_view, lemma_slot_free_of, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, push_cost, lemma_check_segments,
-    lemma_check_batch_view};
-use crate::ports::tikv::surface::compose_bridge::{lemma_cleanup_log_composed, lemma_check_log_composed};
+    lemma_check_batch_view, rollback_chain, rollback_log, rollback_sched, rollback_keys_cost, rb_run_view, lemma_rollback_chain_segments,
+    lemma_rollback_chain_view};
+use crate::ports::tikv::surface::compose_bridge::{lemma_cleanup_log_composed, lemma_check_log_composed, lemma_rollback_chain_composed, abort_evidence_keys};
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewriter_cert, prewrite_chain, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::txn::Result;
 use crate::ports::tikv::storage::lock_manager::LockManager;
@@ -110,6 +112,15 @@ pub open spec fn check_ready(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, en
     &&& rollback_cost(c.primary_key.0@) <= usize::MAX
     &&& lock_at(v, c.primary_key.0@) is Some ==> push_cost(c.primary_key.0@, lock_at(v, c.primary_key.0@).unwrap()) <= usize::MAX
     &&& begun(env, t)
+}
+
+/// [T1c] The premises of a rollback the run must establish: hosted, distinct keys of a known transaction, each
+/// fresh for its start timestamp; room in the byte counter for every key's rollback.
+pub open spec fn rollback_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Rollback) -> bool {
+    let t = c.start_ts.0 as int;
+    &&& keys_hosted(cfg, i, c.keys@, t) && tx_known(cfg, t) && c.start_ts.0 > 0
+    &&& forall|j: int| 0 <= j < c.keys@.len() ==> fresh_start(replay(log), kid(#[trigger] c.keys@[j].0@), t)
+    &&& rollback_keys_cost(c.keys@) <= usize::MAX
 }
 
 /// Two requests on disjoint keys (what the latches of T2 will give).
@@ -1006,6 +1017,53 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
         lemma_check_batch_view(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
         lemma_check_log_composed(cfg, h0, env0, sch0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
         assert(view_after(v0, wr.to_be_write.modifies@) == view_after(v0, n.modifies@));
+    }
+    let WriteResult { to_be_write: batch, .. } = wr;
+    let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    Ok(())
+}
+
+
+/// [T1c] A rollback runs on the store: its gate from the Couple (the store's facts for each key), its chain folded
+/// into the history key by key (each key's rollback and, if the batch collapsed an earlier rollback, the collapse).
+pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        rollback_ready(old(e).cfg(), 0, old(e).log(), c),
+        abort_evidence_keys(old(e).cfg(), old(e).log(), old(e).env(), c.keys@, c.start_ts.0 as int),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost cg = c;
+    let ghost ks = c.keys@;
+    let ghost ts = c.start_ts;
+    proof {
+        // the gate: the store's facts for each key, in the view's terms
+        assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
+            lemma_lock_consistent_of(cfg, 0, v0, replay(h0), ks[j].0@);
+            lemma_slot_free_of(cfg, 0, v0, replay(h0), ks[j].0@, ts.0 as int);
+        }
+        assert(rollback_gate(ks, ts, v0));
+    }
+    let snap = e.snapshot();
+    let rc = <Rollback as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let ghost rcg = rc;
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sR, oR) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] rollback_chain(v0, ks, ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
+    let ghost nk = ks.len() as int;
+    let ghost log1 = rollback_log(cfg, h0, v0, ks, ts, sR, nk);
+    let ghost sch1 = rollback_sched(sch0, v0, ks, ts, sR, nk);
+    proof {
+        lemma_rollback_chain_segments(cfg, 0, h0, v0, ks, ts, sR, oR, nk);
+        lemma_rollback_chain_view(v0, ks, ts, sR, oR);
+        lemma_rollback_chain_composed(cfg, h0, env0, sch0, v0, ks, ts, sR, oR, nk);
+        assert(view_after(v0, wr.to_be_write.modifies@) == rb_run_view(v0, sR, nk));
     }
     let WriteResult { to_be_write: batch, .. } = wr;
     let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
