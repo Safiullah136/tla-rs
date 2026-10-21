@@ -36,7 +36,7 @@ pub fn tls_collect_keyread_histogram_vec(_cmd: &str, _count: f64) {}
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use crate::ports::tikv::shims::kvproto::kvrpcpb::CommandPri;
 use crate::ports::tikv::shims::kvproto::pdpb::QueryKind;
@@ -47,24 +47,29 @@ use super::task::Task;
 #[derive(Debug)]
 pub struct Full;
 pub struct SchedPool {
-    ready: Mutex<VecDeque<Task>>,
-    spawned: Mutex<VecDeque<Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    ready: VecDeque<Task>,
+    spawned: VecDeque<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    /// [T2-3b] the parked commands the host may time out (`fail_fast_or_check_deadline`'s hook): cid and deadline
+    parked: Vec<(u64, Deadline)>,
 }
 impl SchedPool {
-    pub fn new_for_port() -> Self { SchedPool { ready: Mutex::new(VecDeque::new()), spawned: Mutex::new(VecDeque::new()) } }
+    pub fn new_for_port() -> Self { SchedPool { ready: VecDeque::new(), spawned: VecDeque::new(), parked: Vec::new() } }
     /// Upstream's signature: the future is queued (not run).
-    pub fn spawn(&self, _request_source: &str, _metadata: TaskMetadata<'_>, _priority_level: CommandPri,
+    pub fn spawn(&mut self, _request_source: &str, _metadata: TaskMetadata<'_>, _priority_level: CommandPri,
         f: impl Future<Output = ()> + Send + 'static, _write_bytes: u64) -> Result<(), Full> {
-        self.spawned.lock().unwrap().push_back(Box::pin(f));
+        self.spawned.push_back(Box::pin(f));
         Ok(())
     }
     /// The task `execute` hands to the pool (the port's hook): queued for the host's step.
-    pub fn enqueue(&self, task: Task) { self.ready.lock().unwrap().push_back(task); }
+    pub fn enqueue(&mut self, task: Task) { self.ready.push_back(task); }
     /// The next task the host runs.
-    pub fn next_ready(&self) -> Option<Task> { self.ready.lock().unwrap().pop_front() }
-    pub fn ready_len(&self) -> usize { self.ready.lock().unwrap().len() }
+    pub fn next_ready(&mut self) -> Option<Task> { self.ready.pop_front() }
+    pub fn ready_len(&self) -> usize { self.ready.len() }
+    /// A parked command, noted for the host's deadline event.
+    pub fn note_parked(&mut self, cid: u64, deadline: Deadline) { self.parked.push((cid, deadline)); }
+    pub fn parked(&self) -> &[(u64, Deadline)] { &self.parked }
     /// Polls every queued future once (no wake-ups: a pending future is re-queued).
-    pub fn poll_spawned(&self) {
+    pub fn poll_spawned(&mut self) {
         fn noop_raw() -> RawWaker {
             fn clone(_: *const ()) -> RawWaker { noop_raw() }
             fn noop(_: *const ()) {}
@@ -73,12 +78,12 @@ impl SchedPool {
         }
         let waker = unsafe { Waker::from_raw(noop_raw()) };
         let mut cx = Context::from_waker(&waker);
-        let mut q = std::mem::take(&mut *self.spawned.lock().unwrap());
+        let mut q = std::mem::take(&mut self.spawned);
         let mut keep = VecDeque::new();
         while let Some(mut f) = q.pop_front() {
             if let Poll::Pending = f.as_mut().poll(&mut cx) { keep.push_back(f); }
         }
-        self.spawned.lock().unwrap().append(&mut keep);
+        self.spawned.append(&mut keep);
     }
 }
 /// The per-thread query and scan statistics: no-ops (metrics are not part of the port).

@@ -33,6 +33,8 @@
 //! library, which is transparent to the scheduler.
 
 use vstd::prelude::Tracked; // [port, T2-3, T9-ghost] the tokens' arguments of the latch calls
+use super::latch::Toks; // [port, T2-3b, T9-ghost] the task context's tokens
+use crate::ports::tikv::shims::tikv_util::deadline::Deadline; // [port, T2-3b] the pre-check hook's argument
 use std::{
     marker::PhantomData,
     mem,
@@ -136,7 +138,10 @@ struct TaskContext {
     woken_up_resumable_lock_requests: SVec<Box<LockWaitEntry>>,
     // The one who sets `owned` from false to true is allowed to take
     // `cb` and `pr` safely.
-    owned: AtomicBool,
+    // [port, T2-3b, T9-syntax] `AtomicBool` as a flag behind `&mut` (the slot mutex made explicit, below)
+    owned: bool,
+    /// [T2] the tokens of the hashes this command's lock owns (`latch.rs`: `holds(toks, lock)`)
+    toks: Tracked<Toks>,
     write_bytes: usize,
     tag: CommandKind,
     // How long it waits on latches.
@@ -147,7 +152,8 @@ struct TaskContext {
 }
 
 impl TaskContext {
-    fn new(task: Task, cb: SchedulerTaskCallback, prepared_latches: Option<Lock>) -> TaskContext {
+    /// [port, T2-3b, T9-ghost] `toks`: the tokens the context starts with (none: the lock is fresh)
+    fn new(task: Task, cb: SchedulerTaskCallback, prepared_latches: Option<Lock>, toks: Tracked<Toks>) -> TaskContext {
         let tag = task.cmd().tag();
         let lock = prepared_latches.unwrap_or_else(|| task.cmd().gen_lock());
         // The initial locks should be either all acquired or all not acquired.
@@ -168,7 +174,8 @@ impl TaskContext {
             cb: Some(cb),
             pr: None,
             woken_up_resumable_lock_requests: smallvec![],
-            owned: AtomicBool::new(false),
+            owned: false,
+            toks,
             write_bytes,
             tag,
             latch_timer: Instant::now(),
@@ -193,10 +200,14 @@ impl TaskContext {
 
     // Try to own this TaskContext by setting `owned` from false to true.
     // Returns whether it succeeds to own the TaskContext.
-    fn try_own(&self) -> bool {
-        self.owned
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
-            .is_ok()
+    // [port, T2-3b, T3] the compare-and-exchange `false -> true` as a test-and-set behind `&mut`
+    fn try_own(&mut self) -> bool {
+        if !self.owned {
+            self.owned = true;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -244,15 +255,18 @@ impl From<StorageCallback> for SchedulerTaskCallback {
 
 struct TxnSchedulerInner<L: LockManager> {
     // slot_id -> { cid -> `TaskContext` } in the slot.
-    task_slots: Vec<CachePadded<Mutex<HashMap<u64, TaskContext>>>>,
+    // [port, T2-3b, T9-syntax] the slot mutexes made explicit as `&mut self` (as the latches' were in T-slice): the
+    // scheduler's sync parts run as one atomic step each in the model (roadmap §5 T2-3); T2-4 puts the locks back
+    task_slots: Vec<HashMap<u64, TaskContext>>,
 
     // cmd id generator
-    id_alloc: CachePadded<AtomicU64>,
+    // [port, T2-3b, T9-syntax] `AtomicU64` behind `&mut self`
+    id_alloc: u64,
 
     // write concurrency control
-    // [port, T2-3, T9-syntax] `Latches`' slot mutexes were made explicit as `&mut self` in T-slice (latch.rs); here one
-    // mutex stands around the sequential core (T2-4 puts the mutexes back inside the slots)
-    latches: Mutex<Latches>,
+    // [port, T2-3, T9-syntax] `Latches`' slot mutexes were made explicit as `&mut self` in T-slice (latch.rs); the
+    // scheduler reaches them through `&mut self` too (T2-4 puts the mutexes back inside the slots)
+    latches: Latches,
 
     sched_pending_write_threshold: usize,
 
@@ -263,7 +277,8 @@ struct TxnSchedulerInner<L: LockManager> {
     resource_manager: Option<Arc<ResourceGroupManager>>,
 
     // used to control write flow
-    running_write_bytes: CachePadded<AtomicUsize>,
+    // [port, T2-3b, T9-syntax] `AtomicUsize` behind `&mut self`
+    running_write_bytes: usize,
 
     flow_controller: Arc<FlowController>,
 
@@ -307,36 +322,41 @@ fn id_index(cid: u64) -> usize {
 impl<L: LockManager> TxnSchedulerInner<L> {
     /// Generates the next command ID.
     #[inline]
-    fn gen_id(&self) -> u64 {
-        let id = self.id_alloc.fetch_add(1, Ordering::Relaxed);
+    // [port, T2-3b, T3] `fetch_add(1)` as read-then-increment behind `&mut self`
+    fn gen_id(&mut self) -> u64 {
+        let id = self.id_alloc;
+        self.id_alloc += 1;
         id + 1
     }
 
     #[inline]
-    fn get_task_slot(&self, cid: u64) -> MutexGuard<'_, HashMap<u64, TaskContext>> {
-        self.task_slots[id_index(cid)].lock()
+    // [port, T2-3b, T9-syntax] the slot's `lock()` as the slot itself (`&mut`)
+    fn get_task_slot(&mut self, cid: u64) -> &mut HashMap<u64, TaskContext> {
+        &mut self.task_slots[id_index(cid)]
     }
 
     fn new_task_context(
-        &self,
+        &mut self,
         task: Task,
         callback: SchedulerTaskCallback,
         prepared_latches: Option<Lock>,
     ) -> TaskContext {
-        let tctx = TaskContext::new(task, callback, prepared_latches);
-        let running_write_bytes = self
-            .running_write_bytes
-            .fetch_add(tctx.write_bytes, Ordering::AcqRel) as i64;
+        // [port, T2-3b, T9-ghost] a fresh context holds no tokens
+        let toks = self.latches.empty_toks();
+        let tctx = TaskContext::new(task, callback, prepared_latches, toks);
+        // [port, T2-3b, T3] `fetch_add` as read-then-add behind `&mut self`
+        let running_write_bytes = self.running_write_bytes as i64;
+        self.running_write_bytes += tctx.write_bytes;
         SCHED_WRITING_BYTES_GAUGE.set(running_write_bytes + tctx.write_bytes as i64);
         SCHED_CONTEX_GAUGE.inc();
         tctx
     }
 
-    fn dequeue_task_context(&self, cid: u64) -> TaskContext {
+    fn dequeue_task_context(&mut self, cid: u64) -> TaskContext {
         let tctx = self.get_task_slot(cid).remove(&cid).unwrap();
-        let running_write_bytes = self
-            .running_write_bytes
-            .fetch_sub(tctx.write_bytes, Ordering::AcqRel) as i64;
+        // [port, T2-3b, T3] `fetch_sub` as read-then-subtract behind `&mut self`
+        let running_write_bytes = self.running_write_bytes as i64;
+        self.running_write_bytes -= tctx.write_bytes;
         SCHED_WRITING_BYTES_GAUGE.set(running_write_bytes - tctx.write_bytes as i64);
         SCHED_CONTEX_GAUGE.dec();
 
@@ -348,13 +368,13 @@ impl<L: LockManager> TxnSchedulerInner<L> {
     /// If the task is been processing, it should be owned.
     /// If it has been finished, then it is not in the slot.
     /// In both cases, cb should be None. Otherwise, cb should be some.
-    fn try_own_and_take_cb(&self, cid: u64) -> Option<SchedulerTaskCallback> {
+    fn try_own_and_take_cb(&mut self, cid: u64) -> Option<SchedulerTaskCallback> {
         self.get_task_slot(cid)
             .get_mut(&cid)
             .and_then(|tctx| if tctx.try_own() { tctx.cb.take() } else { None })
     }
 
-    fn take_task_cb(&self, cid: u64) -> Option<SchedulerTaskCallback> {
+    fn take_task_cb(&mut self, cid: u64) -> Option<SchedulerTaskCallback> {
         self.get_task_slot(cid)
             .get_mut(&cid)
             .map(|tctx| tctx.cb.take())
@@ -362,7 +382,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
     }
 
     fn store_lock_changes(
-        &self,
+        &mut self,
         cid: u64,
         woken_up_resumable_lock_requests: SVec<Box<LockWaitEntry>>,
     ) {
@@ -381,10 +401,11 @@ impl<L: LockManager> TxnSchedulerInner<L> {
     /// Returns a deadline error if the deadline is exceeded. Returns the `Task`
     /// if all latches are acquired, returns `None` otherwise.
     fn acquire_lock_on_wakeup(
-        &self,
+        &mut self,
         cid: u64,
     ) -> Result<Option<Task>, (String, TaskMetadata<'_>, CommandPri, StorageError)> {
-        let mut task_slot = self.get_task_slot(cid);
+        // [port, T2-3b, T3] the slot as a field borrow (the latches are borrowed beside it below)
+        let task_slot = &mut self.task_slots[id_index(cid)];
         let tctx = task_slot.get_mut(&cid).unwrap();
         // Check deadline early during acquiring latches to avoid expired requests
         // blocking other requests.
@@ -403,7 +424,8 @@ impl<L: LockManager> TxnSchedulerInner<L> {
                 e.into(),
             ));
         }
-        if self.latches.lock().acquire(&mut tctx.lock, cid, Tracked::assume_new()) { // [port, T2-3, T9-ghost] the tokens' argument: the task context carries them from T2-3b on
+        // [port, T2-3b, T9-ghost] the context's tokens go with the lock
+        if self.latches.acquire(&mut tctx.lock, cid, Tracked::assume_new()) {
             tctx.on_schedule();
             return Ok(tctx.task.take());
         }
@@ -415,7 +437,8 @@ impl<L: LockManager> TxnSchedulerInner<L> {
 // [port, T2-3, T9-syntax] `#[derive(Clone)]` written out below without the derive's `E: Clone` bound (upstream's
 // `kv::Engine: Clone` supplied it; the store contract here is not `Clone`)
 pub struct TxnScheduler<E: Engine, L: LockManager> {
-    inner: Arc<TxnSchedulerInner<L>>,
+    // [port, T2-3b, T9-syntax] the shared handle (`Arc`) as the owner: the sync parts run through `&mut self`
+    inner: TxnSchedulerInner<L>,
     // The engine can be fetched from the thread local storage of scheduler threads.
     // So, we don't store the engine here.
     _engine: PhantomData<E>,
@@ -425,24 +448,25 @@ unsafe impl<E: Engine, L: LockManager> Send for TxnScheduler<E, L> {}
 
 impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// Releases all the latches held by a command.
+    /// [port, T2-3b, T9-ghost] `toks`: the released command's tokens, back to the slots
     fn release_latches(
-        &self,
+        &mut self,
         lock: Lock,
         cid: u64,
         keep_latches_for_next_cmd: Option<(u64, &Lock)>,
+        toks: Tracked<Toks>,
     ) {
         let wakeup_list = self
             .inner
             .latches
-            .lock() // [port, T2-3, T9-syntax] one mutex around the sequential core
-            .release(&lock, cid, keep_latches_for_next_cmd, Tracked::assume_new()); // [port, T2-3, T9-ghost] the tokens' argument: the task context carries them from T2-3b on
+            .release(&lock, cid, keep_latches_for_next_cmd, toks);
         for wcid in wakeup_list {
             self.try_to_wake_up(wcid);
         }
     }
 
     fn schedule_command(
-        &self,
+        &mut self,
         task: Task,
         callback: SchedulerTaskCallback,
         prepared_latches: Option<Lock>,
@@ -462,17 +486,21 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             .get(priority_tag)
             .inc();
 
-        let mut task_slot = self.inner.get_task_slot(cid);
-        let tctx = task_slot.entry(cid).or_insert_with(|| {
-            self.inner
-                .new_task_context(task, callback, prepared_latches)
-        });
+        // [port, T2-3b, T3] `task_slot.entry(cid).or_insert_with(|| new_task_context(..))` as: the context built first,
+        // inserted if the slot has none for the cid (the cids are fresh: `gen_id`); the slot as a field borrow
+        let new_tctx = self.inner.new_task_context(task, callback, prepared_latches);
+        let task_slot = &mut self.inner.task_slots[id_index(cid)];
+        if !task_slot.contains_key(&cid) {
+            task_slot.insert(cid, new_tctx);
+        }
+        let tctx = task_slot.get_mut(&cid).unwrap();
         GLOBAL_TRACKERS.with_tracker(tracker_token, |tracker| {
             tracker.metrics.grpc_process_nanos = now.saturating_elapsed().as_nanos() as u64;
             tracker.req_info.request_type = cmd_type;
             tracker.req_info.cid = cid;
         });
-        if self.inner.latches.lock().acquire(&mut tctx.lock, cid, Tracked::assume_new()) { // [port, T2-3, T9-ghost] the tokens' argument: the task context carries them from T2-3b on
+        // [port, T2-3b, T9-ghost] the context's tokens go with the lock
+        if self.inner.latches.acquire(&mut tctx.lock, cid, Tracked::assume_new()) {
             fail_point!("txn_scheduler_acquire_success");
             tctx.on_schedule();
             let task = tctx.task.take().unwrap();
@@ -481,70 +509,23 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             return;
         }
         let task = tctx.task.as_ref().unwrap();
-        self.fail_fast_or_check_deadline(cid, task.cmd());
+        // [port, T2-3b, T3] `task.cmd()` borrows the slot; what the pre-check hook reads of the command (its deadline)
+        // is copied out first
+        let deadline = task.cmd().deadline();
+        self.fail_fast_or_check_deadline(cid, deadline);
         fail_point!("txn_scheduler_acquire_fail");
     }
 
-    fn fail_fast_or_check_deadline(&self, cid: u64, cmd: &Command) {
-        let tag = cmd.tag();
-        let ctx = cmd.ctx().clone();
-        let deadline = cmd.deadline();
-        let sched = self.clone();
-        let execution = async move {
-            match unsafe { with_tls_engine(|engine: &mut E| engine.precheck_write_with_ctx(&ctx)) }
-            {
-                // Precheck failed, try to return err early.
-                Err(e) => {
-                    let cb = sched.inner.try_own_and_take_cb(cid);
-                    // The task is not processing or finished currently. It's safe
-                    // to response early here. In the future, the task will be waked up
-                    // and it will finished with DeadlineExceeded error.
-                    // As the cb is taken here, it will not be executed anymore.
-                    if let Some(cb) = cb {
-                        let pr = ProcessResult::Failed {
-                            err: StorageError::from(e),
-                        };
-                        Self::early_response(
-                            cid,
-                            cb,
-                            pr,
-                            tag,
-                            CommandStageKind::precheck_write_err,
-                        );
-                    }
-                }
-                Ok(()) => {
-                    SCHED_STAGE_COUNTER_VEC.get(tag).precheck_write_ok.inc();
-                    // Check deadline in background.
-                    GLOBAL_TIMER_HANDLE
-                        .delay(deadline.to_std_instant())
-                        .compat()
-                        .await
-                        .unwrap();
-                    let cb = sched.inner.try_own_and_take_cb(cid);
-                    if let Some(cb) = cb {
-                        cb.execute(ProcessResult::Failed {
-                            err: StorageErrorInner::DeadlineExceeded.into(),
-                        })
-                    }
-                }
-            }
-        };
-        self.get_sched_pool()
-            .spawn(
-                &cmd.ctx().request_source,
-                TaskMetadata::from_ctx(cmd.resource_control_ctx()),
-                cmd.priority(),
-                execution,
-                cmd.write_bytes() as u64,
-            )
-            .unwrap();
+    /// [port, T2-3b, T9-hook] Upstream spawns, on the pool, a pre-check of the write with the engine (an early error
+    /// reply if the region is gone) followed by a wait until the command's deadline (a `DeadlineExceeded` reply if
+    /// the command is still parked then). Both are the host's asynchronous events: the hook records the parked
+    /// command for the host, which may deliver either event through `host_deadline_exceeded` (roadmap §3.6 (a); the
+    /// original body is in the pinned source, `scheduler.rs:682-737`).
+    fn fail_fast_or_check_deadline(&mut self, cid: u64, deadline: Deadline) {
+        self.get_sched_pool().note_parked(cid, deadline);
     }
 
-    /// Tries to acquire all the necessary latches. If all the necessary latches
-    /// are acquired, the method initiates a get snapshot operation for further
-    /// processing.
-    fn try_to_wake_up(&self, cid: u64) {
+    fn try_to_wake_up(&mut self, cid: u64) {
         match self.inner.acquire_lock_on_wakeup(cid) {
             Ok(Some(task)) => {
                 fail_point!("txn_scheduler_try_to_wake_up");
@@ -554,24 +535,15 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             Err((request_source, metadata, pri, err)) => {
                 // Spawn the finish task to the pool to avoid stack overflow
                 // when many queuing tasks fail successively.
-                let this = self.clone();
-                self.get_sched_pool()
-                    .spawn(
-                        &request_source,
-                        metadata,
-                        pri,
-                        async move {
-                            this.finish_with_err(cid, err, None);
-                        },
-                        0,
-                    )
-                    .unwrap();
+                // [port, T2-3b, T3] the spawn of the error reply (a stack-depth matter) run inline
+                let _ = (request_source, metadata, pri);
+                self.finish_with_err(cid, err, None);
             }
         }
     }
 
     fn schedule_awakened_pessimistic_locks(
-        &self,
+        &mut self,
         specified_cid: Option<u64>,
         prepared_latches: Option<Lock>,
         mut awakened_entries: SVec<Box<LockWaitEntry>>,
@@ -581,12 +553,13 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     }
 
     // pub for test
-    pub fn get_sched_pool(&self) -> &SchedPool {
-        &self.inner.sched_worker_pool
+    // [port, T2-3b, T9-syntax] `&mut`: the pool's queues are plain here (the mutexes made explicit)
+    pub fn get_sched_pool(&mut self) -> &mut SchedPool {
+        &mut self.inner.sched_worker_pool
     }
 
     /// Calls the callback with an error.
-    fn finish_with_err<ER>(&self, cid: u64, err: ER, sched_details: Option<&SchedulerDetails>)
+    fn finish_with_err<ER>(&mut self, cid: u64, err: ER, sched_details: Option<&SchedulerDetails>)
     where
         StorageError: From<ER>,
     {
@@ -618,14 +591,14 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         if !tctx.woken_up_resumable_lock_requests.is_empty() {
             self.put_back_lock_wait_entries(tctx.woken_up_resumable_lock_requests);
         }
-        self.release_latches(tctx.lock, cid, None);
+        self.release_latches(tctx.lock, cid, None, tctx.toks);
     }
 
     /// Event handler for the success of read.
     ///
     /// If a next command is present, continues to execute; otherwise, delivers
     /// the result to the callback.
-    fn on_read_finished(&self, cid: u64, pr: ProcessResult, tag: CommandKind) {
+    fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind) {
         SCHED_STAGE_COUNTER_VEC.get(tag).read_finish.inc();
 
         debug!("read command finished"; "cid" => cid);
@@ -638,12 +611,12 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             tctx.cb.unwrap().execute(pr);
         }
 
-        self.release_latches(tctx.lock, cid, None);
+        self.release_latches(tctx.lock, cid, None, tctx.toks);
     }
 
     /// Event handler for the success of write.
     fn on_write_finished(
-        &self,
+        &mut self,
         cid: u64,
         pr: Option<ProcessResult>,
         result: EngineResult<()>,
@@ -743,7 +716,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             let mut next_latches =
                 Self::gen_latches_for_lock_wait_entries(woken_up_resumable_lock_requests.iter());
 
-            self.release_latches(tctx.lock, cid, Some((next_cid, &next_latches)));
+            self.release_latches(tctx.lock, cid, Some((next_cid, &next_latches)), tctx.toks);
 
             next_latches.force_assume_acquired();
             self.schedule_awakened_pessimistic_locks(
@@ -755,7 +728,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             if !tctx.woken_up_resumable_lock_requests.is_empty() {
                 self.put_back_lock_wait_entries(tctx.woken_up_resumable_lock_requests);
             }
-            self.release_latches(tctx.lock, cid, None);
+            self.release_latches(tctx.lock, cid, None, tctx.toks);
         }
     }
 
@@ -766,7 +739,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     }
 
     fn on_acquired_locks_finished(
-        &self,
+        &mut self,
         request_source: &str,
         metadata: TaskMetadata<'_>,
         new_acquired_locks: Vec<kvrpcpb::LockInfo>,
@@ -828,7 +801,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// the task with a `DeadlineExceeded` error.
     #[inline]
     fn check_task_deadline_exceeded(
-        &self,
+        &mut self,
         task: &Task,
         sched_details: Option<&SchedulerDetails>,
     ) -> bool {
@@ -840,7 +813,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
     }
 
-    fn put_back_lock_wait_entries(&self, entries: impl IntoIterator<Item = Box<LockWaitEntry>>) {
+    fn put_back_lock_wait_entries(&mut self, entries: impl IntoIterator<Item = Box<LockWaitEntry>>) {
         for entry in entries.into_iter() {
             // TODO: Do not pass `default` as the lock info. Here we need another method
             // `put_back_lock_wait`, which doesn't require updating lock info and
@@ -899,7 +872,7 @@ impl SchedulerDetails {
 // configuration and the engine; it is not carried).
 impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [port, T2-3, T9-hook] the task to the pool's ready queue (upstream: spawned on the pool)
-    fn execute(&self, task: Task) {
+    fn execute(&mut self, task: Task) {
         self.get_sched_pool().enqueue(task);
     }
 
@@ -908,16 +881,16 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     pub fn new_for_port(latches: Latches, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> Self {
         let mut task_slots = Vec::with_capacity(TASKS_SLOTS_NUM);
         for _ in 0..TASKS_SLOTS_NUM {
-            task_slots.push(Mutex::new(Default::default()).into());
+            task_slots.push(HashMap::default());
         }
         let inner = TxnSchedulerInner {
             task_slots,
-            id_alloc: AtomicU64::new(0).into(),
-            latches: Mutex::new(latches),
+            id_alloc: 0,
+            latches,
             sched_pending_write_threshold: usize::MAX,
             sched_worker_pool: SchedPool::new_for_port(),
             resource_manager: None,
-            running_write_bytes: AtomicUsize::new(0).into(),
+            running_write_bytes: 0,
             flow_controller: Arc::new(FlowController),
             causal_ts_provider: None,
             control_mutex: Arc::new(crate::ports::tikv::shims::tokio::sync::Mutex::new(false)),
@@ -936,18 +909,26 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             in_memory_peer_size_limit: Arc::new(AtomicU64::new(0)),
             in_memory_instance_size_limit: Arc::new(AtomicU64::new(0)),
         };
-        TxnScheduler { inner: Arc::new(inner), _engine: PhantomData }
+        TxnScheduler { inner, _engine: PhantomData }
     }
 
     /// [port, T2-3, T9-hook] the next task the pool holds for the host's steps
-    pub fn next_ready(&self) -> Option<Task> {
+    pub fn next_ready(&mut self) -> Option<Task> {
         self.get_sched_pool().next_ready()
+    }
+
+    /// [port, T2-3b, T9-hook] the host's deadline event for a parked command (upstream: the spawned wait of
+    /// `fail_fast_or_check_deadline` firing): the command's callback is taken and answered `DeadlineExceeded`; the
+    /// command stays queued and finishes with the same error when woken (`acquire_lock_on_wakeup`)
+    pub fn host_deadline_exceeded(&mut self, cid: u64) {
+        let cb = self.inner.try_own_and_take_cb(cid);
+        if let Some(cb) = cb {
+            cb.execute(ProcessResult::Failed {
+                err: StorageErrorInner::DeadlineExceeded.into(),
+            })
+        }
     }
 }
 
-// [port, T2-3, T9-syntax] the derived `Clone` of `TxnScheduler`, as the derive generates it, less the `E: Clone` bound
-impl<E: Engine, L: LockManager> Clone for TxnScheduler<E, L> {
-    fn clone(&self) -> Self {
-        TxnScheduler { inner: self.inner.clone(), _engine: PhantomData }
-    }
-}
+// [port, T2-3b, T9-syntax] the derived `Clone` of `TxnScheduler` (the shared handle's) is not carried: the sync parts run
+// through `&mut self`, and the two `self.clone()` sites (the spawned replies) are the host's hooks / run inline
