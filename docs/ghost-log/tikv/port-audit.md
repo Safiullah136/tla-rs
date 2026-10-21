@@ -337,3 +337,15 @@ Latch>>>` → `Vec<Latch>` reached through `&mut self`, a slot taken out and put
 multi-threaded scheduler of T2 puts the mutex back around this sequential core); the padding is a layout matter.
 T9-call: `take_at`, `shrink_if_small` (`capacity` / `shrink_to_fit`), `hash_key` (`Lock::hash` at `Key`),
 `sort_dedup`, `next_power_of_two`. T9-vis: `storage::txn` re-exports `lock_for_keys` and `lemma_first_none`.
+
+### 4.8 The regression harness (2026-10-21)
+
+`scripts/bench/tikv/harness.rs` is a compilation root of its own (as `scripts/bench/raftrs/vbench.rs`): the port
+(`ports/mod.rs` → `src/ports/tikv`), the spec and the ghost-log library it refers to (`protocol/mod.rs`), the two
+std specifications the port takes from the crate's other ports (`to_owned`, `io::Error`), an in-memory engine
+(`MemEngine`: three `BTreeMap`s behind the `Snapshot` / `Engine` contracts, every method `external_body`: a test
+double), and the scenarios: the verified drivers run with concrete commands (`Prewrite` / `Commit` structs built
+directly, `MockLockManager`, `ConcurrencyManager`, `TxnStatusCache::new_for_test`), and the trace of every effect
+event (the batch entry by entry, hex) and every reply is compared with `expected.txt`. The harness runs the drivers
+unverified (`--no-verify`): the drivers' `requires` are ghost; what the run checks is the executable behaviour of
+the verified region on a real store, as a regression.

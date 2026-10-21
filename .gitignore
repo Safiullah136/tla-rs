@@ -58,3 +58,4 @@ scripts/bench/libp2p-kad/out/
 # TiKV reference checkout (pinned by third_party/tikv.lock; fetch with scripts/fetch_tikv.sh)
 third_party/tikv/
 !scripts/bench/libp2p-kad/integration/Cargo.lock
+scripts/bench/tikv/out/

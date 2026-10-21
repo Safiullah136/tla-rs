@@ -466,7 +466,7 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `local_cert` | `src/protocol/TiKV/ghost_log.rs:432` | 5 | The local certificate of one action: supported, guarded, and the post-projection is its effect (which fixes the frame: nothing else of the projection changes). |
 | `lower_of` | `src/protocol/TiKV/compose.rs:66` | 5 | The spec's `lower[t]`, derived: the environment's initial floor, raised by the primary's pushes. |
 | `push_sets` | `src/protocol/TiKV/ghost_log.rs:514` | 5 |  |
-| `spec_actions` | `src/protocol/TiKV/compose.rs:1440` | 5 | The spec action each schedule entry takes (chosen from `dnext`). |
+| `spec_actions` | `src/protocol/TiKV/compose.rs:1478` | 5 | The spec action each schedule entry takes (chosen from `dnext`). |
 | `no_ev` | `src/protocol/TiKV/ghost_log.rs:216` | 4 |  |
 | `store_marks` | `src/protocol/TiKV/t0_instance.rs:51` | 4 | The store's log: the evidence of 20 arrives before the evidence of 10 (passive marks), then the store prewrites `a` for 10. |
 | `stores_ok` | `src/protocol/TiKV/compose.rs:123` | 4 |  |
@@ -484,7 +484,7 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `log_inv` | `src/protocol/TiKV/ghost_log.rs:488` | 3 | What node `i` certifies: every closed segment is one supported action's local certificate, with the library's shape conditions. |
 | `prewrite` | `src/protocol/TiKV/t0_instance.rs:41` | 3 |  |
 | `replay` | `src/protocol/TiKV/ghost_log.rs:482` | 3 | The projection the log reaches from the initial projection. |
-| `spec_states` | `src/protocol/TiKV/compose.rs:1435` | 3 | The states of the composed behaviour, read as spec states. |
+| `spec_states` | `src/protocol/TiKV/compose.rs:1473` | 3 | The states of the composed behaviour, read as spec states. |
 | `update_node` | `src/protocol/TiKV/compose.rs:316` | 3 |  |
 | `apply` | `src/protocol/TiKV/ghost_log.rs:456` | 1 |  |
 | `begin` | `src/protocol/TiKV/t0_instance.rs:39` | 1 |  |

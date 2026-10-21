@@ -1,0 +1,339 @@
+// The regression harness of the TiKV slice (roadmap §5, acceptance point 3): the verified drivers run on an
+// in-memory engine (`mem_engine`: BTreeMaps behind the `Snapshot` / `Engine` contracts, a test double declared to
+// the verifier and not verified) over fixed scenarios, and print a trace of what every step read and wrote.
+// `run.sh` compares the trace with the recorded one (`expected.txt`). Compiled with `verus --compile --no-verify`.
+#![feature(allocator_api)]
+#![feature(min_specialization)]
+#![allow(unused_imports, dead_code, unused_variables, unused_mut, non_snake_case, incomplete_features)]
+#![verifier::deprecated_postcondition_mut_ref_style(true)]
+use vstd::prelude::*;
+mod ports; // -> ports/mod.rs -> src/ports/tikv
+mod protocol; // -> protocol/mod.rs -> src/protocol/TiKV + the ghost-log library
+
+/// The std specifications the port takes from the crate's other ports (src/ports/kad/shims/std_specs.rs), here
+/// for the harness alone.
+mod std_specs {
+    use vstd::prelude::*;
+    verus! {
+    /// `x.to_owned()` on a `Clone` type: std's blanket `impl<T: Clone> ToOwned for T` is `x.clone()`.
+    pub assume_specification<T: Clone>[ <T as ToOwned>::to_owned ](t: &T) -> (r: T)
+        ensures call_ensures(T::clone, (t,), r);
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExIoError(std::io::Error);
+    } // verus!
+}
+
+/// The in-memory engine: three column families as sorted maps; the history and the run as ghost state the test
+/// double assumes (it is the host of the drivers, trusted by construction; the drivers' proofs are elsewhere).
+mod mem_engine {
+    use vstd::prelude::*;
+    use std::collections::BTreeMap;
+    use crate::ports::tikv::storage::kv::{Snapshot, SnapshotExt, DummySnapshotExt, Iterator as KvIterator, Result as KvResult, WriteData, Modify};
+    use crate::ports::tikv::shims::engine_traits::{CfName, ReadOptions, IterOptions, MetricsExt, NoMetrics, CF_LOCK, CF_WRITE, CF_DEFAULT};
+    use crate::ports::tikv::surface::views::MvccView;
+    use crate::ports::tikv::surface::store::{Engine, Receipt};
+    use crate::ports::tikv::txn_types::{Key, Value, TimeStamp};
+    use crate::protocol::TiKV::ghost_log::{TCfg, Entry};
+
+    verus! {
+
+    pub type Cf = BTreeMap<Vec<u8>, Vec<u8>>;
+
+    /// The view of a column family.
+    pub open spec fn cf_view(m: Cf) -> Map<Seq<u8>, Seq<u8>> {
+        Map::new(
+            m@.dom().map(|kv: Vec<u8>| kv@),
+            |k: Seq<u8>| m@[choose|kv: Vec<u8>| kv@ == k && #[trigger] m@.dom().contains(kv)]@,
+        )
+    }
+
+    #[derive(Clone)]
+    pub struct MemSnap {
+        pub lock: Cf,
+        pub write: Cf,
+        pub default: Cf,
+    }
+
+    /// A materialised column family walked by position (`pos == entries.len()` is invalid).
+    pub struct MemIter {
+        pub entries: Vec<(Vec<u8>, Vec<u8>)>,
+        pub pos: usize,
+    }
+
+    impl MetricsExt for MemIter {
+        type Collector = NoMetrics;
+        #[verifier::external_body]
+        fn metrics_collector(&self) -> NoMetrics { NoMetrics }
+    }
+
+    impl KvIterator for MemIter {
+        #[verifier::external_body]
+        fn next(&mut self) -> KvResult<bool> { if self.pos < self.entries.len() { self.pos += 1; } Ok(self.pos < self.entries.len()) }
+        #[verifier::external_body]
+        fn prev(&mut self) -> KvResult<bool> { if self.pos == 0 { self.pos = self.entries.len(); Ok(false) } else { self.pos -= 1; Ok(true) } }
+        #[verifier::external_body]
+        fn seek(&mut self, key: &Key) -> KvResult<bool> {
+            self.pos = self.entries.partition_point(|(k, _)| k.as_slice() < key.0.as_slice());
+            Ok(self.pos < self.entries.len())
+        }
+        #[verifier::external_body]
+        fn seek_for_prev(&mut self, key: &Key) -> KvResult<bool> {
+            let p = self.entries.partition_point(|(k, _)| k.as_slice() <= key.0.as_slice());
+            if p == 0 { self.pos = self.entries.len(); Ok(false) } else { self.pos = p - 1; Ok(true) }
+        }
+        #[verifier::external_body]
+        fn seek_to_first(&mut self) -> KvResult<bool> { self.pos = 0; Ok(self.pos < self.entries.len()) }
+        #[verifier::external_body]
+        fn seek_to_last(&mut self) -> KvResult<bool> { if self.entries.is_empty() { self.pos = 0; Ok(false) } else { self.pos = self.entries.len() - 1; Ok(true) } }
+        #[verifier::external_body]
+        fn valid(&self) -> KvResult<bool> { Ok(self.pos < self.entries.len()) }
+        #[verifier::external_body]
+        fn key(&self) -> &[u8] { &self.entries[self.pos].0 }
+        #[verifier::external_body]
+        fn value(&self) -> &[u8] { &self.entries[self.pos].1 }
+    }
+
+    impl MemSnap {
+        #[verifier::external_body]
+        fn cf(&self, cf: CfName) -> &Cf {
+            if cf == CF_LOCK { &self.lock } else if cf == CF_WRITE { &self.write } else { &self.default }
+        }
+    }
+
+    impl Snapshot for MemSnap {
+        type Iter = MemIter;
+        type Ext<'a> = DummySnapshotExt;
+
+        open spec fn mvcc_view(&self) -> MvccView {
+            MvccView { lock: cf_view(self.lock), write: cf_view(self.write), default: cf_view(self.default) }
+        }
+
+        #[verifier::external_body]
+        fn get(&self, key: &Key) -> KvResult<Option<Value>> { Ok(self.default.get(&key.0).cloned()) }
+        #[verifier::external_body]
+        fn get_cf(&self, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.cf(cf).get(&key.0).cloned()) }
+        #[verifier::external_body]
+        fn get_cf_opt(&self, opts: ReadOptions, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.cf(cf).get(&key.0).cloned()) }
+        #[verifier::external_body]
+        fn iter(&self, cf: CfName, iter_opt: IterOptions) -> KvResult<MemIter> {
+            let entries: Vec<(Vec<u8>, Vec<u8>)> = self.cf(cf).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let pos = entries.len();
+            Ok(MemIter { entries, pos })
+        }
+        #[verifier::external_body]
+        fn ext(&self) -> DummySnapshotExt { DummySnapshotExt }
+    }
+
+    /// The store: the applied state, and the run (history, environment log, schedule) as ghost state.
+    pub struct MemEngine {
+        pub lock: Cf,
+        pub write: Cf,
+        pub default: Cf,
+        pub cfg: Ghost<TCfg>,
+        pub log: Ghost<Seq<Entry>>,
+        pub env: Ghost<Seq<Entry>>,
+        pub sched: Ghost<Seq<int>>,
+        pub trace: Vec<String>,
+    }
+
+    impl MemEngine {
+        #[verifier::external_body]
+        pub fn new() -> Self {
+            MemEngine { lock: BTreeMap::new(), write: BTreeMap::new(), default: BTreeMap::new(),
+                cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), sched: Ghost::assume_new(), trace: Vec::new() }
+        }
+        #[verifier::external_body]
+        pub fn snap(&self) -> MemSnap { MemSnap { lock: self.lock.clone(), write: self.write.clone(), default: self.default.clone() } }
+        #[verifier::external_body]
+        pub fn note(&mut self, s: String) { self.trace.push(s); }
+        #[verifier::external_body]
+        pub fn dump(&self) -> String {
+            let mut out = String::new();
+            for (name, cf) in [("lock", &self.lock), ("write", &self.write), ("default", &self.default)] {
+                out.push_str(&format!("  {}: {} entries\n", name, cf.len()));
+                for (k, v) in cf.iter() { out.push_str(&format!("    {} => {}\n", hex(k), hex(v))); }
+            }
+            out
+        }
+    }
+
+    #[verifier::external_body]
+    pub fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{:02x}", x)).collect::<Vec<_>>().join("") }
+
+    impl Engine for MemEngine {
+        type Snap = MemSnap;
+        open spec fn cfg(&self) -> TCfg { self.cfg@ }
+        open spec fn id(&self) -> int { 0 }
+        open spec fn log(&self) -> Seq<Entry> { self.log@ }
+        open spec fn view(&self) -> MvccView { MvccView { lock: cf_view(self.lock), write: cf_view(self.write), default: cf_view(self.default) } }
+        open spec fn env(&self) -> Seq<Entry> { self.env@ }
+        open spec fn sched(&self) -> Seq<int> { self.sched@ }
+
+        #[verifier::external_body]
+        fn snapshot(&self) -> MemSnap { self.snap() }
+        #[verifier::external_body]
+        fn read_snapshot(&mut self, key: &Key, ts: TimeStamp) -> MemSnap {
+            self.note(format!("read_snapshot key={} ts={}", hex(&key.0), ts.0));
+            self.log = Ghost::assume_new(); self.sched = Ghost::assume_new();
+            self.snap()
+        }
+        #[verifier::external_body]
+        fn write(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) -> Ghost<Receipt> {
+            let mut lines = Vec::new();
+            for m in batch.modifies.into_iter() {
+                match m {
+                    Modify::Put(cf, k, v) => { lines.push(format!("put {} {} => {}", cf, hex(&k.0), hex(&v))); self.cf_mut(cf).insert(k.0, v); },
+                    Modify::Delete(cf, k) => { lines.push(format!("del {} {}", cf, hex(&k.0))); self.cf_mut(cf).remove(&k.0); },
+                    _ => { lines.push("other".to_string()); },
+                }
+            }
+            self.note(format!("write [{}]", lines.join("; ")));
+            self.log = log2; self.sched = sched2;
+            Ghost::assume_new()
+        }
+        #[verifier::external_body]
+        fn complete(&mut self, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) { self.note("complete".to_string()); self.log = log2; self.sched = sched2; }
+        #[verifier::external_body]
+        fn applied(&self, r: Ghost<Receipt>) {}
+        #[verifier::external_body]
+        fn observe(&mut self, t: Ghost<int>) { self.note("observe".to_string()); self.log = Ghost::assume_new(); self.sched = Ghost::assume_new(); }
+        #[verifier::external_body]
+        fn begin(&mut self, t: Ghost<int>) { self.note("begin".to_string()); self.env = Ghost::assume_new(); self.sched = Ghost::assume_new(); }
+        #[verifier::external_body]
+        fn snapshot_ts(&mut self, ts: Ghost<int>) { self.note("snapshot_ts".to_string()); self.env = Ghost::assume_new(); self.sched = Ghost::assume_new(); }
+        #[verifier::external_body]
+        fn issue_commit(&mut self, t: Ghost<int>, ts: Ghost<int>) { self.note("issue_commit".to_string()); self.env = Ghost::assume_new(); self.sched = Ghost::assume_new(); }
+    }
+
+    impl MemEngine {
+        #[verifier::external_body]
+        fn cf_mut(&mut self, cf: CfName) -> &mut Cf {
+            if cf == CF_LOCK { &mut self.lock } else if cf == CF_WRITE { &mut self.write } else { &mut self.default }
+        }
+    }
+
+    } // verus!
+}
+
+mod scenarios {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use crate::mem_engine::{MemEngine, hex};
+    use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, WriteCommand, WriteContext, WriteResult};
+    use crate::ports::tikv::storage::txn::{Latches, lock_for_keys};
+    use crate::ports::tikv::storage::txn::txn_status_cache::TxnStatusCache;
+    use crate::ports::tikv::storage::lock_manager::MockLockManager;
+    use crate::ports::tikv::storage::kv::Statistics;
+    use crate::ports::tikv::storage::Context;
+    use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
+    use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, ExtraOp};
+    use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
+    use crate::ports::tikv::surface::drivers::{drive_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked};
+    use crate::ports::tikv::surface::store::Engine;
+    use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
+    use vstd::prelude::Ghost;
+
+    fn key(s: &str) -> Key { Key::from_raw(s.as_bytes()) }
+    fn deadline() -> Deadline { Deadline::from_now(Duration::from_secs(60)) }
+
+    fn ctx<'a>(lm: &'a MockLockManager, stats: &'a mut Statistics, cache: &Arc<TxnStatusCache>) -> WriteContext<'a, MockLockManager> {
+        WriteContext {
+            lock_mgr: lm, concurrency_manager: ConcurrencyManager::new(TimeStamp::new(1)), extra_op: ExtraOp::Noop,
+            statistics: stats, async_apply_prewrite: false, raw_ext: None, txn_status_cache: cache.clone(),
+        }
+    }
+
+    fn prewrite_cmd(keys: &[&str], start_ts: u64) -> Prewrite {
+        let mutations: Vec<Mutation> = keys.iter().map(|k| Mutation::make_put(key(k), format!("v{}@{}", k, start_ts).into_bytes())).collect();
+        Prewrite {
+            ctx: Context::default(), deadline: deadline(),
+            mutations, primary: keys[0].as_bytes().to_vec(), start_ts: TimeStamp::new(start_ts), lock_ttl: 3000,
+            skip_constraint_check: false, txn_size: keys.len() as u64, min_commit_ts: TimeStamp::new(start_ts + 1),
+            max_commit_ts: TimeStamp::zero(), secondary_keys: None, try_one_pc: false, assertion_level: AssertionLevel::Off,
+        }
+    }
+
+    fn commit_cmd(keys: &[&str], lock_ts: u64, commit_ts: u64) -> Commit {
+        Commit { ctx: Context::default(), deadline: deadline(), keys: keys.iter().map(|k| key(k)).collect(),
+            lock_ts: TimeStamp::new(lock_ts), commit_ts: TimeStamp::new(commit_ts) }
+    }
+
+    /// A prewrite outside the drivers (to set a scene): the command through the store's effect event.
+    fn prewrite_direct(e: &mut MemEngine, keys: &[&str], start_ts: u64) {
+        let lm = MockLockManager::new();
+        let mut stats = Statistics::default();
+        let cache = Arc::new(TxnStatusCache::new_for_test());
+        let snap = e.snapshot();
+        let r = <Prewrite as WriteCommand<_, MockLockManager>>::process_write(prewrite_cmd(keys, start_ts), snap, ctx(&lm, &mut stats, &cache));
+        match r {
+            Ok(w) => { e.note(format!("prewrite_direct {:?} @{} ok rows={}", keys, start_ts, w.rows)); e.write(w.to_be_write, Ghost::assume_new(), Ghost::assume_new()); },
+            Err(err) => e.note(format!("prewrite_direct {:?} @{} err {}", keys, start_ts, err)),
+        }
+    }
+
+    fn report(name: &str, e: &mut MemEngine, r: Result<String, String>) {
+        e.note(format!("{} -> {}", name, match r { Ok(s) => s, Err(s) => format!("Err({})", s) }));
+    }
+
+    pub fn run_all() -> Vec<String> {
+        let mut e = MemEngine::new();
+        let lm = MockLockManager::new();
+        let cache = Arc::new(TxnStatusCache::new_for_test());
+
+        // A. the run of the slice: t=10 prewrites k1 (primary), k2, k3; commit at 20
+        {
+            let mut s1 = Statistics::default(); let mut s2 = Statistics::default(); let mut s3 = Statistics::default();
+            let r = drive_run(&mut e, prewrite_cmd(&["k1", "k2", "k3"], 10), ctx(&lm, &mut s1, &cache),
+                vec![key("k1"), key("k2"), key("k3")], commit_cmd(&["k1"], 10, 20), ctx(&lm, &mut s2, &cache),
+                commit_cmd(&["k2", "k3"], 10, 20), ctx(&lm, &mut s3, &cache));
+            report("A drive_run", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+        }
+        // B. (i) two commits on disjoint keys, the earlier snapshot's effect last
+        {
+            prewrite_direct(&mut e, &["a", "b"], 30);
+            prewrite_direct(&mut e, &["c", "d"], 40);
+            let mut s1 = Statistics::default(); let mut s2 = Statistics::default();
+            let r = drive_commit_commit(&mut e, commit_cmd(&["a", "b"], 30, 35), commit_cmd(&["c", "d"], 40, 45), ctx(&lm, &mut s1, &cache), ctx(&lm, &mut s2, &cache));
+            report("B drive_commit_commit", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+        }
+        // C. (ii) a read between a commit's effect and its receipt
+        {
+            prewrite_direct(&mut e, &["x"], 50);
+            let mut s1 = Statistics::default();
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["x"], 50, 55), ctx(&lm, &mut s1, &cache), key("x"), TimeStamp::new(60));
+            report("C drive_read_after_effect", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            let mut s2 = Statistics::default();
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["x"], 50, 55), ctx(&lm, &mut s2, &cache), key("x"), TimeStamp::new(52));
+            report("C' read below the commit (duplicate commit, older snapshot)", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+        }
+        // D. (iv) a duplicate commit completing without a write while another key's commit is in flight
+        {
+            prewrite_direct(&mut e, &["p"], 60);
+            prewrite_direct(&mut e, &["q"], 70);
+            let mut s0 = Statistics::default();
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["p"], 60, 65), ctx(&lm, &mut s0, &cache), key("p"), TimeStamp::new(66));
+            report("D0 commit p", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            let mut s1 = Statistics::default(); let mut s2 = Statistics::default();
+            let r = drive_duplicate_in_flight(&mut e, commit_cmd(&["p"], 60, 65), commit_cmd(&["q"], 70, 75), ctx(&lm, &mut s1, &cache), ctx(&lm, &mut s2, &cache));
+            report("D drive_duplicate_in_flight", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+        }
+        // E. (iii) the latch: a holds {m, n}, b wants {n, o} and is parked; a's release wakes b
+        {
+            prewrite_direct(&mut e, &["m", "n"], 80);
+            prewrite_direct(&mut e, &["o"], 90);
+            let mut latches = Latches::new(16);
+            let mut s1 = Statistics::default(); let mut s2 = Statistics::default();
+            let r = drive_latch_parked(&mut e, &mut latches, commit_cmd(&["m", "n"], 80, 85), commit_cmd(&["n", "o"], 90, 95),
+                ctx(&lm, &mut s1, &cache), ctx(&lm, &mut s2, &cache), 1, 2);
+            report("E drive_latch_parked", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+        }
+        let dump = e.dump();
+        e.note(format!("final state:\n{}", dump));
+        e.trace
+    }
+}
+
+fn main() {
+    for line in scenarios::run_all() { println!("{}", line); }
+}

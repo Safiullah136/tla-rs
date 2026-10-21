@@ -542,7 +542,45 @@ proof fn lemma_update_chars(cfg: TCfg, ds: DState, i: int, s_: Proj)
         #[trigger] g_.lower[t] == g.lower[t] by {
         if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)] == ds.stores[primary_home(cfg, t)]); }
         assert(gpushed(cfg, ds_).dom().contains(t) == gpushed(cfg, ds).dom().contains(t));
+        // [2026-10-21] the derived floor, spelled out (the proof had become brittle)
+        assert(g_.lower.dom().contains(t));
+        assert(g.lower[t] == lower_of(cfg, ds, t));
+        assert(g_.lower[t] == lower_of(cfg, ds_, t));
+        assert(ds_.env.initial_floor[t] == ds.env.initial_floor[t]);
+        if gpushed(cfg, ds).dom().contains(t) {
+            assert(gpushed(cfg, ds_)[t] == gpushed(cfg, ds)[t]);
+        }
     }
+    // the remaining conjuncts, one by one (diagnostic 2026-10-21)
+    assert(stores_ok(cfg, ds_));
+    assert(ds_.env == ds.env);
+    assert(ds_.stores[i] == s_);
+    assert(forall|j: int| 0 <= j < cfg.n && j != i ==> #[trigger] ds_.stores[j] == ds.stores[j]);
+    assert(global_chars(cfg, ds_));
+    assert(g_.clock == g.clock && g_.snapshots == g.snapshots && g_.tickets == g.tickets);
+    assert(g_.cancelled == g.cancelled && g_.bypass == g.bypass);
+    assert(g_.lower.dom() == g.lower.dom());
+    assert forall|k: int| hosted(cfg, k) && home_of(cfg, k) != i implies
+        (#[trigger] g_.locks.dom().contains(k) == g.locks.dom().contains(k)
+            && (g.locks.dom().contains(k) ==> g_.locks[k] == g.locks[k])) by {
+        assert(ds_.stores[home_of(cfg, k)] == ds.stores[home_of(cfg, k)]);
+    }
+    assert forall|k: int| !hosted(cfg, k) implies !(#[trigger] g_.locks.dom().contains(k)) && !g.locks.dom().contains(k) by {}
+    assert forall|p: (int, int)| hosted(cfg, p.1) && home_of(cfg, p.1) != i implies
+        #[trigger] g_.installed.contains(p) == g.installed.contains(p) by {
+        assert(ds_.stores[home_of(cfg, p.1)] == ds.stores[home_of(cfg, p.1)]);
+    }
+    assert forall|p: (int, int)| !hosted(cfg, p.1) implies !(#[trigger] g_.installed.contains(p)) && !g.installed.contains(p) by {}
+    assert forall|p: (int, int)| hosted(cfg, p.1) && home_of(cfg, p.1) != i implies
+        #[trigger] g_.rollback.contains(p) == g.rollback.contains(p) by {
+        assert(ds_.stores[home_of(cfg, p.1)] == ds.stores[home_of(cfg, p.1)]);
+    }
+    assert forall|p: (int, int)| !hosted(cfg, p.1) implies !(#[trigger] g_.rollback.contains(p)) && !g.rollback.contains(p) by {}
+    assert forall|r: Read| hosted(cfg, r.key) && home_of(cfg, r.key) != i implies
+        #[trigger] g_.reads.contains(r) == g.reads.contains(r) by {
+        assert(ds_.stores[home_of(cfg, r.key)] == ds.stores[home_of(cfg, r.key)]);
+    }
+    assert forall|r: Read| !hosted(cfg, r.key) implies !(#[trigger] g_.reads.contains(r)) && !g.reads.contains(r) by {}
 }
 
 /// The lift (roadmap §3.4): `local_cert` on node `i` with `ev_ok` on the composed state is the spec's
