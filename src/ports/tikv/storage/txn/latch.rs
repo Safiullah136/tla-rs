@@ -1398,6 +1398,88 @@ impl Latches {
         }
     }
 
+    /// [T2-3b] The wake-up list a release produces, as a sequence: for each released (not kept) hash in order, its new
+    /// front command if it has one.
+    pub open spec fn wake_seq(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int) -> Seq<u64>
+        decreases j,
+    {
+        if j <= 0 { Seq::<u64>::empty() } else {
+            let prev = Self::wake_seq(s, lock, keep, j - 1);
+            let h = lock.hashes()[j - 1];
+            if !Self::kept(keep, h) && s.owner(h) is Some { prev.push(s.owner(h).unwrap()) } else { prev }
+        }
+    }
+
+    /// The list over the first `j` hashes reads only their fronts: equal where those are.
+    pub proof fn lemma_wake_seq_stable(before: Latches, after: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int)
+        requires 0 <= j <= lock.hashes().len(), forall|m: int| 0 <= m < j ==> after.owner(#[trigger] lock.hashes()[m]) == before.owner(lock.hashes()[m]),
+        ensures Self::wake_seq(after, lock, keep, j) == Self::wake_seq(before, lock, keep, j),
+        decreases j,
+    {
+        if j > 0 { Self::lemma_wake_seq_stable(before, after, lock, keep, j - 1); }
+    }
+
+    /// `c` is the front of one of the first `j` released (not kept) hashes.
+    pub open spec fn wake_entry_ok(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int, c: u64) -> bool {
+        exists|m: int| 0 <= m < j && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) == Some(c)
+    }
+
+    /// Each entry of the list is the front of one of the first `j` released hashes.
+    pub proof fn lemma_wake_seq_entries(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int)
+        requires 0 <= j <= lock.hashes().len(),
+        ensures forall|k: int| 0 <= k < Self::wake_seq(s, lock, keep, j).len() ==>
+            Self::wake_entry_ok(s, lock, keep, j, #[trigger] Self::wake_seq(s, lock, keep, j)[k]),
+        decreases j,
+    {
+        if j > 0 {
+            Self::lemma_wake_seq_entries(s, lock, keep, j - 1);
+            let prev = Self::wake_seq(s, lock, keep, j - 1);
+            let cur = Self::wake_seq(s, lock, keep, j);
+            assert forall|k: int| 0 <= k < cur.len() implies Self::wake_entry_ok(s, lock, keep, j, #[trigger] cur[k]) by {
+                if k < prev.len() {
+                    assert(cur[k] == prev[k]);
+                    assert(Self::wake_entry_ok(s, lock, keep, j - 1, prev[k]));
+                    let m = choose|m: int| 0 <= m < j - 1 && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) == Some(prev[k]);
+                    assert(s.owner(lock.hashes()[m]) == Some(cur[k]));
+                } else {
+                    assert(s.owner(lock.hashes()[j - 1]) == Some(cur[k]));
+                }
+            }
+        }
+    }
+
+    /// Distinct released hashes with distinct fronts make the list injective.
+    pub proof fn lemma_wake_seq_distinct(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int)
+        requires
+            lock.wf(), 0 <= j <= lock.hashes().len(),
+            forall|m1: int, m2: int| 0 <= m1 < j && 0 <= m2 < j && m1 != m2
+                && s.owner(#[trigger] lock.hashes()[m1]) is Some && s.owner(#[trigger] lock.hashes()[m2]) is Some
+                ==> s.owner(lock.hashes()[m1]) != s.owner(lock.hashes()[m2]),
+        ensures forall|k1: int, k2: int| 0 <= k1 < Self::wake_seq(s, lock, keep, j).len() && 0 <= k2 < Self::wake_seq(s, lock, keep, j).len() && k1 != k2
+            ==> Self::wake_seq(s, lock, keep, j)[k1] != Self::wake_seq(s, lock, keep, j)[k2],
+        decreases j,
+    {
+        if j > 0 {
+            Self::lemma_wake_seq_distinct(s, lock, keep, j - 1);
+            Self::lemma_wake_seq_entries(s, lock, keep, j - 1);
+            let prev = Self::wake_seq(s, lock, keep, j - 1);
+            let cur = Self::wake_seq(s, lock, keep, j);
+            assert forall|k1: int, k2: int| 0 <= k1 < cur.len() && 0 <= k2 < cur.len() && k1 != k2 implies cur[k1] != cur[k2] by {
+                if k1 < prev.len() && k2 < prev.len() {
+                    assert(cur[k1] == prev[k1] && cur[k2] == prev[k2]);
+                } else {
+                    // one of them is the new entry: the front of `hashes()[j - 1]`; the other the front of an earlier hash
+                    let (ko, kn) = if k1 < prev.len() { (k1, k2) } else { (k2, k1) };
+                    assert(cur[kn] == s.owner(lock.hashes()[j - 1]).unwrap());
+                    assert(cur[ko] == prev[ko]);
+                    assert(Self::wake_entry_ok(s, lock, keep, j - 1, prev[ko]));
+                    let m = choose|m: int| 0 <= m < j - 1 && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) == Some(prev[ko]);
+                    assert(s.owner(lock.hashes()[m]) != s.owner(lock.hashes()[j - 1]));
+                }
+            }
+        }
+    }
+
     /// The wake-up list is the new owners of the first `j` released hashes.
     pub open spec fn wakeup_ok(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, wl: Seq<u64>, j: int) -> bool {
         &&& forall|k: int| 0 <= k < wl.len() ==> s.woken(lock, keep, j, #[trigger] wl[k])
@@ -1704,6 +1786,8 @@ impl Latches {
             Self::processed_ok(*old(self), *self, *lock, Self::keep_view(keep_latches_for_next_cmd), who, lock.owned_count as int),
             Self::untouched_ok(*old(self), *self, *lock, lock.owned_count as int),
             Self::wakeup_ok(*self, *lock, Self::keep_view(keep_latches_for_next_cmd), wakeup_list@, lock.owned_count as int),
+            // [T2-3b] the wake-up list is exactly the released hashes' new fronts, in order
+            wakeup_list@ == Self::wake_seq(*self, *lock, Self::keep_view(keep_latches_for_next_cmd), lock.owned_count as int),
             // [T2] the owned hashes' tokens are back in their slots (a kept one waits there for the next command)
             forall|h: u64| #[trigger] self.collected(h) == (old(self).collected(h) && !lock.owned().contains(h)),
     {
@@ -1734,6 +1818,7 @@ impl Latches {
                 Self::processed_ok(s0, *self, *lock, keep, who, j as int),
                 Self::untouched_ok(s0, *self, *lock, j as int),
                 Self::wakeup_ok(*self, *lock, keep, wakeup_list@, j as int),
+                wakeup_list@ == Self::wake_seq(*self, *lock, keep, j as int),
                 // [T2] the tokens still held are those of the owned hashes not yet released; the released ones are back
                 forall|m: int| 0 <= m < lock.owned_count ==> s0.collected(#[trigger] lock.hashes()[m]),
                 self.tok_id == s0.tok_id, mine.id() == s0.tok_id@,
@@ -1855,6 +1940,13 @@ impl Latches {
                 Self::lemma_released_hash(s0, before, *self, keep, who, key_hash, q1, latch1, keep_for_next_cmd);
                 Self::lemma_release_step(s0, before, *self, *lock, keep, who, j as int);
                 Self::lemma_wakeup_step(before, *self, *lock, keep, wl0, wakeup_list@, j as int, new_owner);
+                // [T2-3b] the list so far reads the earlier hashes' fronts, which this step left alone; this step's entry is
+                // the new front of its hash (if any, and if the hash is not kept)
+                assert forall|m: int| 0 <= m < j implies self.owner(#[trigger] lock.hashes()[m]) == before.owner(lock.hashes()[m]) by {
+                    assert(lock.hashes()[m] < key_hash);
+                }
+                Self::lemma_wake_seq_stable(before, *self, *lock, keep, j as int);
+                assert(wakeup_list@ == Self::wake_seq(*self, *lock, keep, j + 1));
             }
             j += 1;
         }

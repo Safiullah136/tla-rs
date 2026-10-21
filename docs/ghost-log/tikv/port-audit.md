@@ -613,3 +613,35 @@ and `assume_specification`s for the command accessors (`gen_lock`: well formed, 
 `write_bytes`, `priority`, `deadline`, `request_type`, `incr_cmd_metric`, `ctx`, `resource_control_ctx`). Trusted base
 201 → 269 (the 66 new items are the (ii) bodies and these declarations; (iii) removes the bodies' lines as they are
 verified). Compiles; the scheduler, task, pool, smallvec, host_types and metrics modules verify.
+
+### 4.21 T2-3b (iii): the scheduler's sync parts verified (2026-10-21)
+
+Every body of §4.20 (ii) verified under the scheduler invariant (`coupling.md` §4.9): `TaskContext::new` / `try_own`
+/ `on_schedule`, `gen_id`, `new_task_context`, `dequeue_task_context`, `try_own_and_take_cb`,
+`acquire_lock_on_wakeup`, the recursive group `release_latches` → `try_to_wake_up` → `finish_with_err` (its measure
+`(ctx_count, phase)`: a finish drops a context; the phases 2 / 1 / 0 order the three), `schedule_command`,
+`on_read_finished`, `on_write_finished`, `check_task_deadline_exceeded`, `early_response`, the hooks `execute` /
+`next_ready` / `fail_fast_or_check_deadline` / `host_deadline_exceeded`; `Latches::collect_pending` and the
+`wake_seq` of `Latches::release` (the wake-up list named as a sequence: distinct entries, each at the front of its
+pending hash, which was `cid`'s). 333 items verify in the scheduler, task, pool, latch, storage and host_types
+modules, no trigger note. The edits, all `[port, T2-3b, …]`:
+
+| tag | edit | why |
+|---|---|---|
+| T3 | `schedule_command`: the slot as `take_map` / `put_map` and `task_slot.get_mut(&cid).unwrap()` as the context taken out of the slot and put back on every path (the pattern of `acquire_lock_on_wakeup`); `tctx.task.as_ref().unwrap().cmd()` as a match on the field; `now.saturating_elapsed().as_nanos() as u64` as `saturating_elapsed_nanos()` | no `HashMap::get_mut` / `entry` and no `Duration` in the verifier's view |
+| T3 | `on_read_finished`, `on_write_finished`, `finish_with_err`: the context destructured (no piecemeal field moves); `pr.or(tctx.pr).unwrap()` as a match; `for (start_ts, commit_ts) in known_txn_status` as an index loop; the tracker's `Duration` chain as nanosecond calls | equivalent forms the verifier accepts |
+| T3 | `on_write_finished`: `panic!("undetermined error ..")` and `assert!(pipelined \|\| async_apply_prewrite)` as `requires false` helpers (`panic_undetermined`, `unreachable_cb_taken`); the pessimistic wake-up branch (`gen_id`, `gen_latches_for_lock_wait_entries`, the release with a kept lock, `force_assume_acquired`, `schedule_awakened_pessimistic_locks`) as one `external_body` call, `wake_pessimistic_port(lock, cid, toks, list)`, `requires false`, the branch's text verbatim inside | both are dead under the host contract / the gate (`on_write_finished` requires determined outcomes and the callback owned; the list is empty by `ctx_ok`); the branch's calls are to members outside `verus!` |
+| T3 | `host_deadline_exceeded`: `StorageErrorInner::DeadlineExceeded.into()` as `StorageError::from(..)`; `try_to_wake_up`: the spawn's unused arguments as `_` patterns (was `let _ = (..)`); `execute`, `next_ready`, `fail_fast_or_check_deadline`: the pool as the field path `self.inner.sched_worker_pool` (was `self.get_sched_pool()`, a `&mut` return the verifier does not take) | equivalent forms |
+| T9-ghost | `schedule_command(.., Ghost(gcid), Ghost(glock))`: the admitted queue entries as ghost parameters (`inv_mod`: a finishing command's entries while its successor is scheduled before the release); the latch calls take `Tracked(tctx.toks.borrow_mut())` (the `Tracked::assume_new()` of (i) gone) | the chained command is scheduled between the dequeue and the release of its predecessor's latches, which the queues still name |
+| T9-vis | `TxnScheduler._engine`, `new_for_port`, `next_ready`, `host_deadline_exceeded` `pub(crate)`; `get_priority_tag` (`storage/mod.rs`) moved into `verus!`, verbatim | a `pub` function's `ensures` must be well formed outside the crate; the drivers are in-crate; `schedule_command` calls `get_priority_tag` |
+| T9-stub | `on_acquired_locks_finished` (outside `verus!`: an `async` block) under an `assume_specification`: with no lock acquired it returns at once, the scheduler untouched (its first line); `put_back_lock_wait_entries` in `verus!`, `external_body`, `requires false` | the gate admits no pessimistic lock |
+| T9-call | `is_undetermined_error` `external_body` with `ensures r == undetermined(*e)` (a match on the engine's opaque error kind); `mem::drop` under an `assume_specification` | the engine's error kind is the host contract's `undetermined` |
+| T9-ctor | `new_for_port` stays `external_body` with an interface: the given latches, the allocator at zero, the slots empty, the pool empty; `lemma_new_inv` derives the invariant from it on well-formed latches with empty queues (`Latches::new`) | the shims' constructors (atomics, mutexes, `Arc`) are outside the verifier's view |
+
+Trusted base 269 → 273 items (270 lines): eleven bodies' lines removed (`release_latches`, `schedule_command`,
+`fail_fast_or_check_deadline`, `try_to_wake_up`, `finish_with_err`, `on_read_finished`, `on_write_finished`,
+`early_response`, `check_task_deadline_exceeded`, `next_ready`, `host_deadline_exceeded`; `TxnScheduler::execute` off
+the `execute*2` line), six added (`panic_undetermined`, `unreachable_cb_taken`, `wake_pessimistic_port`,
+`put_back_lock_wait_entries`, the two `assume_specification`s). What stays trusted in the scheduler is listed in
+`trusted.txt` with its reason: the host callbacks (`SchedulerTaskCallback::execute`, `early_response`'s callee), the
+constructor, the pessimistic stubs, the `&mut`-returning accessors, the error-kind read.

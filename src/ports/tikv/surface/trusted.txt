@@ -236,6 +236,7 @@ storage/txn/sched_pool.rs:tls_can_enable                   external_body  the ho
 surface/codec.rs:axiom_lock_bytes_len                      admit          a lock record without secondaries or rollback timestamps encodes in at most 128 bytes plus its primary and short value (`Lock::to_bytes`)
 surface/host_types.rs:max                                  assume_spec    `cmp::max` returns one of its arguments (the slice's uses are on gated-out paths)
 surface/host_types.rs:take                                 assume_spec    `mem::take` returns the value; what it leaves is unspecified (never read by the slice)
+surface/host_types.rs:drop                                 assume_spec    `mem::drop` drops the value (`on_write_finished` drops the key-handle guards it was handed)
 surface/host_types.rs:features_enabled                     uninterp       the host's feature switch, as a spec constant (`gate.md` H1)
 surface/host_types.rs:ExFeature                            external_type  a cluster feature (pd_client), opaque
 
@@ -267,26 +268,18 @@ storage/txn/latch.rs:next_power_of_two                      external_body  `usiz
 # [T2-3b] The scheduler's synchronous parts in `verus!` (storage/txn/scheduler.rs, task.rs, sched_pool.rs): the bodies are
 # `external_body` until verified one by one in T2-3b (iii); the host and shim types their signatures name are opaque.
 storage/txn/scheduler.rs:new                                external_body  `SchedulerDetails::new` (the clock, a default statistics record)
-storage/txn/scheduler.rs:execute*2                          external_body  `SchedulerTaskCallback::execute`: the reply to the client (host); `TxnScheduler::execute`: the task to the pool's ready queue (T9-hook)
+storage/txn/scheduler.rs:execute                            external_body  `SchedulerTaskCallback::execute`: the reply to the client (host)
 storage/txn/scheduler.rs:unwrap_normal_request_callback     external_body  the callback's normal variant (`panic!` on the pessimistic one)
 storage/txn/scheduler.rs:take_task_cb                       external_body  the pipelined path's callback (outside the gate)
 storage/txn/scheduler.rs:store_lock_changes                 external_body  the pessimistic path's woken requests (outside the gate)
-storage/txn/scheduler.rs:release_latches                    external_body  the release and the wake-ups; verified in T2-3b (iii)
-storage/txn/scheduler.rs:schedule_command                   external_body  the context created, the latches acquired or the command parked; verified in T2-3b (iii)
-storage/txn/scheduler.rs:fail_fast_or_check_deadline        external_body  the host's pre-check and deadline wait (T9-hook: the parked command noted for the host)
-storage/txn/scheduler.rs:try_to_wake_up                     external_body  the woken command runs or is parked again; verified in T2-3b (iii)
 storage/txn/scheduler.rs:schedule_awakened_pessimistic_locks external_body  stub: the pessimistic path (`unreachable!`; T9-stub, dead under the gate)
+storage/txn/scheduler.rs:wake_pessimistic_port              external_body  stub: the pessimistic wake-up branch of `on_write_finished`, verbatim (T9-stub, `requires false`: the list is empty under the gate)
+storage/txn/scheduler.rs:put_back_lock_wait_entries         external_body  stub: the pessimistic lock-wait queues (T9-stub, `requires false`: the list is empty under the gate)
+storage/txn/scheduler.rs:on_acquired_locks_finished         assume_spec    the pessimistic-lock bookkeeping after a write (an `async` block): with no lock acquired it returns at once, the scheduler untouched (T9-stub)
 storage/txn/scheduler.rs:get_sched_pool                     external_body  the pool (a field); verified in T2-3b (iii)
-storage/txn/scheduler.rs:finish_with_err                    external_body  the error reply and the release; verified in T2-3b (iii)
-storage/txn/scheduler.rs:on_read_finished                   external_body  the read's reply and the release; verified in T2-3b (iii)
-storage/txn/scheduler.rs:on_write_finished                  external_body  the write's receipt: the status cache, the reply, the release; verified in T2-3b (iii)
 storage/txn/scheduler.rs:is_undetermined_error              external_body  the engine error's kind (host)
-storage/txn/scheduler.rs:early_response                     external_body  an early reply (host callback)
-storage/txn/scheduler.rs:check_task_deadline_exceeded       external_body  the deadline check (host clock); verified in T2-3b (iii)
 storage/txn/scheduler.rs:get_txn_status_cache               external_body  the cache handle (a field)
 storage/txn/scheduler.rs:new_for_port                       external_body  the constructor (T9-ctor: the shims' values)
-storage/txn/scheduler.rs:next_ready                         external_body  the pool's next task (T9-hook); verified in T2-3b (iii)
-storage/txn/scheduler.rs:host_deadline_exceeded             external_body  the host's deadline event (T9-hook); verified in T2-3b (iii)
 storage/txn/task.rs:force_create                            external_body  a task from a command (the TLS tracker token)
 storage/txn/task.rs:tracker_token                           external_body  accessor (an opaque token)
 storage/txn/task.rs:cmd_mut                                 external_body  accessor
@@ -331,6 +324,8 @@ shims/tracker.rs:get_tls_tracker_token                      external_body  the T
 storage/metrics.rs:observe                                  external_body  a histogram sample (an `f64`; no-op)
 storage/txn/scheduler.rs:write_lock_expected                external_body  the `panic!` of a write command without a lock: unreachable (`gen_lock`'s contract: write requests carry keys)
 storage/txn/scheduler.rs:unreachable_no_task                external_body  the `unwrap` of a taken task: unreachable (the callers require it present)
+storage/txn/scheduler.rs:panic_undetermined                 external_body  upstream's `panic!` on an undetermined engine error: unreachable under the host contract (`on_write_finished` requires determined outcomes)
+storage/txn/scheduler.rs:unreachable_cb_taken               external_body  upstream's `assert!(pipelined || async_apply_prewrite)` on a taken callback: unreachable under the host contract (the finishing path owns the callback)
 storage/txn/scheduler.rs:take_map                           external_body  the slot map taken out of the vector (`mem::take`): the verifier's form of `&mut v[idx]`
 storage/txn/scheduler.rs:put_map                            external_body  the slot map put back (`v[idx] = m`)
 storage/txn/task.rs:unreachable_no_cmd                      external_body  the `unwrap` of a taken command: unreachable (`cmd()` requires it present)

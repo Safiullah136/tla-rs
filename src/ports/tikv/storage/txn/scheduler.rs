@@ -33,8 +33,9 @@
 //! library, which is transparent to the scheduler.
 
 use vstd::prelude::*; // [port, T2-3b] the sync parts are in `verus!`
-use super::latch::{Toks, hash_set}; // [port, T2-3b, T9-ghost] the task context's tokens
+use super::latch::{Toks, hash_set, lemma_first_some_contains}; // [port, T2-3b, T9-ghost] the task context's tokens; a queue lemma
 use crate::ports::tikv::surface::views::HashSlice; // [port, T2-3b] the tokens' value type
+use crate::ports::tikv::surface::host_types::undetermined; // [port, T2-3b] the engine error kind the host contract names
 use crate::ports::tikv::shims::tracker::Tracker; // [port, T2-3b] the tracker closures' parameter type
 use vstd::imap::IMap; // [port, T2-3b]
 use crate::ports::tikv::shims::tikv_util::deadline::Deadline; // [port, T2-3b] the pre-check hook's argument
@@ -161,6 +162,24 @@ fn unreachable_no_task() -> (r: &'static Command)
     requires false,
 {
     unreachable!("the context's task was taken")
+}
+
+/// [port, T2-3b, T9-call] upstream's `panic!` on an undetermined engine error (the server exits): unreachable under the
+/// host contract (the host's engine reports determined outcomes: `on_write_finished` requires it)
+#[verifier::external_body]
+fn panic_undetermined()
+    requires false,
+{
+    panic!("undetermined error: the host's engine reported an undetermined write outcome")
+}
+
+/// [port, T2-3b, T9-call] upstream's `assert!(pipelined || async_apply_prewrite)` on a callback already taken:
+/// unreachable under the host contract (the finishing path owns the callback: `on_write_finished` requires it)
+#[verifier::external_body]
+fn unreachable_cb_taken()
+    requires false,
+{
+    unreachable!("the callback was taken by another path")
 }
 
 // It stores context of a task.
@@ -434,22 +453,194 @@ impl<L: LockManager> TxnSchedulerInner<L> {
         &&& (self.latches.lock_ready(c.lock, cid) || self.latches.lock_waiting(c.lock, cid))
         &&& c.woken_up_resumable_lock_requests.0@.len() == 0
         &&& (!c.owned ==> c.cb is Some)
+        // a context whose task was taken (it is in the pool or executing) holds all its latches
+        &&& (c.task is None ==> c.lock.owned_count == c.lock.hashes().len())
+        // a present task is the context's own command
+        &&& (c.task is Some ==> c.task.unwrap().spec_cid() == cid && c.task.unwrap().has_cmd())
+    }
+
+    /// [T2-3b] The slots and the pool as the invariant reads them, less the queue clause (which `sched_inv_except`
+    /// weakens for a command being finished).
+    pub(crate) open spec fn slots_ok(&self) -> bool {
+        &&& self.latches.wf()
+        &&& self.task_slots@.len() == TASKS_SLOTS_NUM
+        &&& forall|s: int| 0 <= s < TASKS_SLOTS_NUM ==> (#[trigger] self.task_slots@[s]@).dom().finite()
+        &&& forall|s: int, cid: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] self.task_slots@[s]@.contains_key(cid) ==>
+            s == id_index_spec(cid) && self.ctx_ok(cid, self.task_slots@[s]@[cid]) && cid <= self.id_alloc
+        &&& forall|i: int| 0 <= i < self.sched_worker_pool.ready@.len() ==> {
+            let cid = (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid();
+            &&& self.slotted(cid)
+            &&& self.ctx_of(cid).task is None
+            &&& self.ctx_of(cid).lock.owned_count == self.ctx_of(cid).lock.hashes().len()
+        }
+        &&& forall|i: int, i2: int| 0 <= i < self.sched_worker_pool.ready@.len() && 0 <= i2 < self.sched_worker_pool.ready@.len() && i != i2 ==>
+            (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid() != (#[trigger] self.sched_worker_pool.ready@[i2]).spec_cid()
+    }
+
+    /// [T2-3b] The invariant with one command's queue entries admitted besides the slotted commands': `gcid`'s, on
+    /// `glock`'s hashes (a command between its dequeue and the release of its latches, while the scheduler goes on:
+    /// the next command it chains is scheduled under this form).
+    pub(crate) open spec fn inv_mod(&self, gcid: u64, glock: Lock) -> bool {
+        &&& self.slots_ok()
+        &&& forall|h: u64, c: u64| #[trigger] self.latches.queued(h, c) ==>
+            (self.slotted(c) && self.ctx_of(c).lock.hashes().contains(h)) || (c == gcid && glock.hashes().contains(h))
+    }
+
+    /// [T2-3b] The invariant between a command's dequeue and the release of its latches: `cid` is queued (on its owned
+    /// hashes) but no longer slotted.
+    pub(crate) open spec fn sched_inv_except(&self, cid: u64, lock: Lock) -> bool {
+        &&& self.inv_mod(cid, lock)
+        &&& !self.slotted(cid)
+    }
+
+    pub(crate) proof fn lemma_inv_mod_of_inv(self, gcid: u64, glock: Lock)
+        requires self.sched_inv(),
+        ensures self.inv_mod(gcid, glock),
+    {
+    }
+
+    /// [T2-3b] The admitted entries are a slotted command's, on its own lock's hashes: the invariant proper.
+    pub(crate) proof fn lemma_inv_of_mod_slotted(self, gcid: u64)
+        requires self.inv_mod(gcid, self.ctx_of(gcid).lock), self.slotted(gcid),
+        ensures self.sched_inv(),
+    {
+    }
+
+    /// [T2-3b] A context ready to re-acquire: slotted, with hashes left, and at the front of its pending hash (woken).
+    pub(crate) open spec fn ready_ctx(&self, c: u64) -> bool {
+        &&& self.slotted(c)
+        &&& self.ctx_of(c).lock.owned_count < self.ctx_of(c).lock.hashes().len()
+        &&& self.latches.owner(self.ctx_of(c).lock.hashes()[self.ctx_of(c).lock.owned_count as int]) == Some(c)
+    }
+
+    /// [T2-3b] A step of command `cid` leaves every other ready context as it was, still ready (what the wake-up loop of
+    /// a release relies on).
+    pub(crate) open spec fn others_ready_kept(s0: Self, s1: Self, cid: u64) -> bool {
+        forall|c: u64| c != cid && #[trigger] s0.ready_ctx(c) ==> s1.ready_ctx(c) && s1.ctx_of(c) == s0.ctx_of(c)
+    }
+
+    /// [T2-3b] No context was added (what the wake-up loop of a release relies on to keep `cid` gone).
+    pub(crate) open spec fn no_new_ctx(s0: Self, s1: Self) -> bool {
+        forall|c: u64| #[trigger] s1.slotted(c) ==> s0.slotted(c)
+    }
+
+    /// [T2-3b] The pool only grew (the tasks it held are a prefix).
+    pub(crate) open spec fn pool_grew(s0: Self, s1: Self) -> bool {
+        &&& s1.sched_worker_pool.ready@.len() >= s0.sched_worker_pool.ready@.len()
+        &&& s1.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) == s0.sched_worker_pool.ready@
+    }
+
+    pub(crate) proof fn lemma_pool_grew_trans(a: Self, b: Self, c: Self)
+        requires Self::pool_grew(a, b), Self::pool_grew(b, c),
+        ensures Self::pool_grew(a, c),
+    {
+        let la = a.sched_worker_pool.ready@.len() as int;
+        let lb = b.sched_worker_pool.ready@.len() as int;
+        assert forall|i: int| 0 <= i < la implies c.sched_worker_pool.ready@[i] == a.sched_worker_pool.ready@[i] by {
+            assert(c.sched_worker_pool.ready@.take(lb)[i] == b.sched_worker_pool.ready@[i]);
+            assert(b.sched_worker_pool.ready@.take(la)[i] == a.sched_worker_pool.ready@[i]);
+        }
+        assert(c.sched_worker_pool.ready@.take(la) =~= a.sched_worker_pool.ready@);
+    }
+
+    /// [T2-3b] A task enqueued on the pool: its command is slotted, its task taken, its latches all held, and it was
+    /// not in the pool.
+    pub(crate) proof fn lemma_enqueue_inv_mod(self, s1: Self, task: Task, gcid: u64, glock: Lock)
+        requires
+            self.inv_mod(gcid, glock),
+            s1 == (TxnSchedulerInner { sched_worker_pool: s1.sched_worker_pool, ..self }),
+            s1.sched_worker_pool.ready@ == self.sched_worker_pool.ready@.push(task),
+            self.slotted(task.spec_cid()), self.ctx_of(task.spec_cid()).task is None,
+            self.ctx_of(task.spec_cid()).lock.owned_count == self.ctx_of(task.spec_cid()).lock.hashes().len(),
+            forall|i: int| 0 <= i < self.sched_worker_pool.ready@.len() ==> (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid() != task.spec_cid(),
+        ensures s1.inv_mod(gcid, glock), Self::pool_grew(self, s1),
+    {
+        let p = s1.sched_worker_pool.ready@;
+        let n = self.sched_worker_pool.ready@.len() as int;
+        assert forall|i: int| 0 <= i < p.len() implies {
+            let c = (#[trigger] p[i]).spec_cid();
+            &&& s1.slotted(c)
+            &&& s1.ctx_of(c).task is None
+            &&& s1.ctx_of(c).lock.owned_count == s1.ctx_of(c).lock.hashes().len()
+        } by {
+            if i < n { assert(p[i] == self.sched_worker_pool.ready@[i]); } else { assert(p[i] == task); }
+        }
+        assert forall|i: int, i2: int| 0 <= i < p.len() && 0 <= i2 < p.len() && i != i2 implies
+            (#[trigger] p[i]).spec_cid() != (#[trigger] p[i2]).spec_cid() by {
+            if i < n && i2 < n {
+                assert(p[i] == self.sched_worker_pool.ready@[i] && p[i2] == self.sched_worker_pool.ready@[i2]);
+            } else if i < n { assert(p[i] == self.sched_worker_pool.ready@[i] && p[i2] == task); }
+            else { assert(p[i2] == self.sched_worker_pool.ready@[i2] && p[i] == task); }
+        }
+        assert(p.take(n) =~= self.sched_worker_pool.ready@);
+    }
+
+    /// [T2-3b] The number of slotted contexts: the measure of the release / wake-up / finish recursion.
+    pub(crate) open spec fn ctx_count_upto(slots: Seq<HashMap<u64, TaskContext>>, n: int) -> nat
+        decreases n,
+    {
+        if n <= 0 { 0 } else { Self::ctx_count_upto(slots, n - 1) + slots[n - 1]@.dom().len() }
+    }
+    pub(crate) open spec fn ctx_count(&self) -> nat { Self::ctx_count_upto(self.task_slots@, TASKS_SLOTS_NUM as int) }
+
+    pub(crate) proof fn lemma_count_empty(a: Seq<HashMap<u64, TaskContext>>, n: int)
+        requires forall|s: int| 0 <= s < n ==> (#[trigger] a[s]@) == Map::<u64, TaskContext>::empty(),
+        ensures Self::ctx_count_upto(a, n) == 0,
+        decreases n,
+    {
+        if n > 0 { Self::lemma_count_empty(a, n - 1); }
+    }
+
+    pub(crate) proof fn lemma_count_same(a: Seq<HashMap<u64, TaskContext>>, b: Seq<HashMap<u64, TaskContext>>, n: int)
+        requires forall|s: int| 0 <= s < n ==> (#[trigger] a[s]@).dom() == b[s]@.dom(),
+        ensures Self::ctx_count_upto(a, n) == Self::ctx_count_upto(b, n),
+        decreases n,
+    {
+        if n > 0 { Self::lemma_count_same(a, b, n - 1); }
+    }
+
+    pub(crate) proof fn lemma_count_remove(a: Seq<HashMap<u64, TaskContext>>, b: Seq<HashMap<u64, TaskContext>>, n: int, idx: int, cid: u64)
+        requires
+            0 <= idx < n, a[idx]@.dom().finite(), a[idx]@.contains_key(cid), b[idx]@ == a[idx]@.remove(cid),
+            forall|s: int| 0 <= s < n && s != idx ==> (#[trigger] a[s]@).dom() == b[s]@.dom(),
+        ensures Self::ctx_count_upto(b, n) + 1 == Self::ctx_count_upto(a, n),
+        decreases n,
+    {
+        if n - 1 == idx {
+            Self::lemma_count_same(a, b, n - 1);
+            assert(b[idx]@.dom() =~= a[idx]@.dom().remove(cid));
+            vstd::set::lemma_set_remove_len(a[idx]@.dom(), cid);
+        } else {
+            Self::lemma_count_remove(a, b, n - 1, idx, cid);
+        }
     }
 
     /// [T2-3b] The scheduler's invariant: the latches are well formed; every slotted context sits in its cid's slot,
     /// is `ctx_ok`, and its cid was generated; every queued cid is slotted (a wake-up finds its context); every task
     /// the pool holds is slotted, taken out of its context, and holds all its latches.
     pub(crate) open spec fn sched_inv(&self) -> bool {
-        &&& self.latches.wf()
-        &&& self.task_slots@.len() == TASKS_SLOTS_NUM
-        &&& forall|s: int, cid: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] self.task_slots@[s]@.contains_key(cid) ==>
-            s == id_index_spec(cid) && self.ctx_ok(cid, self.task_slots@[s]@[cid]) && cid <= self.id_alloc
-        &&& forall|h: u64, c: u64| #[trigger] self.latches.queued(h, c) ==> self.slotted(c)
-        &&& forall|i: int| 0 <= i < self.sched_worker_pool.ready@.len() ==> {
-            let cid = (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid();
-            &&& self.slotted(cid)
-            &&& self.ctx_of(cid).task is None
-            &&& self.ctx_of(cid).lock.owned_count == self.ctx_of(cid).lock.hashes().len()
+        &&& self.slots_ok()
+        &&& forall|h: u64, c: u64| #[trigger] self.latches.queued(h, c) ==> self.slotted(c) && self.ctx_of(c).lock.hashes().contains(h)
+    }
+
+    /// [T2-3b] A command queued on a hash it is not at the front of: the hash is its pending one (its owned prefix is
+    /// fronted by it; beyond the pending hash it is queued nowhere).
+    pub(crate) proof fn lemma_queued_is_pending(self, c: u64, h: u64)
+        requires
+            self.slots_ok(), self.slotted(c), self.ctx_of(c).lock.hashes().contains(h),
+            self.latches.queued(h, c), self.latches.owner(h) != Some(c),
+        ensures
+            self.ctx_of(c).lock.owned_count < self.ctx_of(c).lock.hashes().len(),
+            h == self.ctx_of(c).lock.hashes()[self.ctx_of(c).lock.owned_count as int],
+    {
+        lemma_slots_num();
+        let ctx = self.ctx_of(c);
+        assert(self.ctx_ok(c, ctx));
+        let j = choose|j: int| 0 <= j < ctx.lock.hashes().len() && ctx.lock.hashes()[j] == h;
+        if j < ctx.lock.owned_count {
+            assert(self.latches.owner(ctx.lock.hashes()[j]) == Some(c));
+        } else if j > ctx.lock.owned_count {
+            assert(!self.latches.queued(ctx.lock.hashes()[j], c));
         }
     }
 
@@ -467,12 +658,49 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             s1.latches.wf(), s1.latches.tok_id == self.latches.tok_id,
             forall|h: u64| #[trigger] s1.latches.owner(h) == self.latches.owner(h)
                 || (self.latches.owner(h) is None && s1.latches.owner(h) == Some(cid)),
-            forall|h: u64, c: u64| #[trigger] s1.latches.queued(h, c) == self.latches.queued(h, c) || c == cid,
+            forall|h: u64, c: u64| #[trigger] s1.latches.queued(h, c) == self.latches.queued(h, c)
+                || (c == cid && s1.ctx_of(cid).lock.hashes().contains(h)),
             forall|h: u64| #[trigger] s1.latches.collected(h) == (self.latches.collected(h) || hash_set(s1.ctx_of(cid).lock.owned()).contains(h)),
             s1.ctx_ok(cid, s1.ctx_of(cid)),
             self.ctx_of(cid).task is Some,
-            s1.ctx_of(cid).task is None ==> s1.ctx_of(cid).lock.owned_count == s1.ctx_of(cid).lock.hashes().len(),
+            s1.ctx_of(cid).lock.required_hashes == self.ctx_of(cid).lock.required_hashes,
         ensures s1.sched_inv(),
+    {
+        lemma_slots_num();
+        let idx = id_index_spec(cid);
+        let glock = s1.ctx_of(cid).lock;
+        self.lemma_inv_mod_of_inv(cid, glock);
+        // `cid` is not in the pool: its task is present, a pooled task's context has none
+        assert forall|i: int| 0 <= i < self.sched_worker_pool.ready@.len() implies (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid() != cid by {
+            assert(self.ctx_of(self.sched_worker_pool.ready@[i].spec_cid()).task is None);
+        }
+        assert(s1.task_slots@[idx]@.dom() =~= self.task_slots@[idx]@.dom().insert(cid));
+        self.lemma_inv_mod_after_ctx(s1, cid, cid, glock);
+        s1.lemma_inv_of_mod_slotted(cid);
+    }
+
+    /// [T2-3b] The invariant across a change of one command's context (`cid`, slotted before or inserted now), under
+    /// the admitted entries of `gcid`. `self` is the state before; `s1` after. Only `cid`'s context changed; a hash's
+    /// front is as before unless `cid` came to own a free hash; `cid` alone was queued anew, on its lock's hashes; the
+    /// collected hashes grew by `cid`'s owned ones; `cid` is not in the pool.
+    pub(crate) proof fn lemma_inv_mod_after_ctx(self, s1: Self, cid: u64, gcid: u64, glock: Lock)
+        requires
+            self.inv_mod(gcid, glock), cid <= self.id_alloc,
+            s1.task_slots@.len() == TASKS_SLOTS_NUM, s1.id_alloc == self.id_alloc, s1.sched_worker_pool == self.sched_worker_pool,
+            forall|s: int| 0 <= s < TASKS_SLOTS_NUM && s != id_index_spec(cid) ==> s1.task_slots@[s] == self.task_slots@[s],
+            s1.task_slots@[id_index_spec(cid)]@.dom() == self.task_slots@[id_index_spec(cid)]@.dom().insert(cid),
+            forall|c2: u64| c2 != cid && #[trigger] s1.task_slots@[id_index_spec(cid)]@.contains_key(c2) ==>
+                s1.task_slots@[id_index_spec(cid)]@[c2] == self.task_slots@[id_index_spec(cid)]@[c2],
+            s1.latches.wf(), s1.latches.tok_id == self.latches.tok_id,
+            forall|h: u64| #[trigger] s1.latches.owner(h) == self.latches.owner(h)
+                || (self.latches.owner(h) is None && s1.latches.owner(h) == Some(cid)),
+            forall|h: u64, c: u64| #[trigger] s1.latches.queued(h, c) == self.latches.queued(h, c)
+                || (c == cid && s1.ctx_of(cid).lock.hashes().contains(h)),
+            forall|h: u64| #[trigger] s1.latches.collected(h) == (self.latches.collected(h) || hash_set(s1.ctx_of(cid).lock.owned()).contains(h)),
+            s1.ctx_ok(cid, s1.ctx_of(cid)),
+            forall|i: int| 0 <= i < self.sched_worker_pool.ready@.len() ==> (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid() != cid,
+            self.slotted(cid) ==> s1.ctx_of(cid).lock.required_hashes == self.ctx_of(cid).lock.required_hashes,
+        ensures s1.inv_mod(gcid, glock), s1.slotted(cid),
     {
         lemma_slots_num();
         let idx = id_index_spec(cid);
@@ -485,13 +713,13 @@ impl<L: LockManager> TxnSchedulerInner<L> {
         assert forall|s: int, cid2: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] s1.task_slots@[s]@.contains_key(cid2) implies
             s == id_index_spec(cid2) && s1.ctx_ok(cid2, s1.task_slots@[s]@[cid2]) && cid2 <= s1.id_alloc by {
             if s == idx {
-                assert(self.task_slots@[s]@.contains_key(cid2));
+                if cid2 != cid { assert(self.task_slots@[s]@.contains_key(cid2)); }
             } else {
                 assert(s1.task_slots@[s] == self.task_slots@[s]);
                 assert(self.task_slots@[s]@.contains_key(cid2));
             }
-            assert(s == id_index_spec(cid2) && cid2 <= self.id_alloc);
             if cid2 != cid {
+                assert(s == id_index_spec(cid2) && cid2 <= self.id_alloc);
                 let c = self.task_slots@[s]@[cid2];
                 assert(s1.task_slots@[s]@[cid2] == c);
                 assert(self.ctx_ok(cid2, c));
@@ -529,13 +757,20 @@ impl<L: LockManager> TxnSchedulerInner<L> {
                 assert(s1.ctx_ok(cid2, c));
             }
         }
-        assert forall|h: u64, c: u64| #[trigger] s1.latches.queued(h, c) implies s1.slotted(c) by {
+        assert forall|h: u64, c: u64| #[trigger] s1.latches.queued(h, c) implies
+            (s1.slotted(c) && s1.ctx_of(c).lock.hashes().contains(h)) || (c == gcid && glock.hashes().contains(h)) by {
             if c == cid {
                 assert(s1.slotted(cid));
+                if self.latches.queued(h, c) && self.slotted(cid) && self.ctx_of(cid).lock.hashes().contains(h) {
+                    assert(s1.ctx_of(cid).lock.hashes().contains(h));
+                }
             } else {
                 assert(self.latches.queued(h, c));
-                assert(self.slotted(c));
-                if id_index_spec(c) != idx { assert(s1.task_slots@[id_index_spec(c)] == self.task_slots@[id_index_spec(c)]); }
+                if self.slotted(c) && self.ctx_of(c).lock.hashes().contains(h) {
+                    if id_index_spec(c) != idx { assert(s1.task_slots@[id_index_spec(c)] == self.task_slots@[id_index_spec(c)]); }
+                    else { assert(s1.task_slots@[idx]@.contains_key(c)); }
+                    assert(s1.ctx_of(c) == self.ctx_of(c));
+                }
             }
         }
         assert forall|i: int| 0 <= i < s1.sched_worker_pool.ready@.len() implies {
@@ -546,11 +781,217 @@ impl<L: LockManager> TxnSchedulerInner<L> {
         } by {
             let cid2 = s1.sched_worker_pool.ready@[i].spec_cid();
             assert(self.slotted(cid2) && self.ctx_of(cid2).task is None);
-            assert(cid2 != cid);
             if id_index_spec(cid2) != idx { assert(s1.task_slots@[id_index_spec(cid2)] == self.task_slots@[id_index_spec(cid2)]); }
+            else { assert(s1.task_slots@[idx]@.contains_key(cid2)); }
             assert(s1.ctx_of(cid2) == self.ctx_of(cid2));
         }
+        assert forall|s: int| 0 <= s < TASKS_SLOTS_NUM implies (#[trigger] s1.task_slots@[s]@).dom().finite() by {
+            if s != idx { assert(s1.task_slots@[s] == self.task_slots@[s]); }
+        }
     }
+
+    /// [T2-3b] A command dequeued: the slots and pool stay as the invariant reads them, with `cid` gone; its queue entries
+    /// remain until its latches are released (`sched_inv_except`); the context count fell by one.
+    pub(crate) proof fn lemma_dequeue_inv(self, s1: Self, cid: u64)
+        requires
+            self.sched_inv(), self.slotted(cid),
+            forall|i: int| 0 <= i < self.sched_worker_pool.ready@.len() ==> (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid() != cid,
+            s1.task_slots@.len() == TASKS_SLOTS_NUM,
+            s1.task_slots@[id_index_spec(cid)]@ == self.task_slots@[id_index_spec(cid)]@.remove(cid),
+            forall|s: int| 0 <= s < TASKS_SLOTS_NUM && s != id_index_spec(cid) ==> s1.task_slots@[s] == self.task_slots@[s],
+            s1.latches == self.latches, s1.id_alloc == self.id_alloc, s1.sched_worker_pool == self.sched_worker_pool,
+        ensures s1.sched_inv_except(cid, self.ctx_of(cid).lock), s1.ctx_count() + 1 == self.ctx_count(),
+    {
+        lemma_slots_num();
+        let idx = id_index_spec(cid);
+        assert forall|s: int, c: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] s1.task_slots@[s]@.contains_key(c) implies
+            s == id_index_spec(c) && s1.ctx_ok(c, s1.task_slots@[s]@[c]) && c <= s1.id_alloc by {
+            if s != idx { assert(s1.task_slots@[s] == self.task_slots@[s]); }
+            assert(self.task_slots@[s]@.contains_key(c));
+            assert(s1.task_slots@[s]@[c] == self.task_slots@[s]@[c]);
+            assert(self.ctx_ok(c, self.task_slots@[s]@[c]));
+        }
+        assert forall|s: int| 0 <= s < TASKS_SLOTS_NUM implies (#[trigger] s1.task_slots@[s]@).dom().finite() by {
+            if s != idx { assert(s1.task_slots@[s] == self.task_slots@[s]); }
+            else { assert(s1.task_slots@[s]@.dom() =~= self.task_slots@[s]@.dom().remove(cid)); }
+        }
+        assert forall|i: int| 0 <= i < s1.sched_worker_pool.ready@.len() implies {
+            let c = (#[trigger] s1.sched_worker_pool.ready@[i]).spec_cid();
+            &&& s1.slotted(c)
+            &&& s1.ctx_of(c).task is None
+            &&& s1.ctx_of(c).lock.owned_count == s1.ctx_of(c).lock.hashes().len()
+        } by {
+            let c = s1.sched_worker_pool.ready@[i].spec_cid();
+            assert(self.slotted(c) && c != cid);
+            if id_index_spec(c) != idx { assert(s1.task_slots@[id_index_spec(c)] == self.task_slots@[id_index_spec(c)]); }
+            assert(s1.ctx_of(c) == self.ctx_of(c));
+        }
+        assert forall|h: u64, c: u64| #[trigger] s1.latches.queued(h, c) implies
+            (s1.slotted(c) && s1.ctx_of(c).lock.hashes().contains(h)) || (c == cid && self.ctx_of(cid).lock.hashes().contains(h)) by {
+            assert(self.slotted(c) && self.ctx_of(c).lock.hashes().contains(h));
+            if c != cid {
+                if id_index_spec(c) != idx { assert(s1.task_slots@[id_index_spec(c)] == self.task_slots@[id_index_spec(c)]); }
+                assert(s1.ctx_of(c) == self.ctx_of(c));
+            }
+        }
+        assert forall|s: int| 0 <= s < TASKS_SLOTS_NUM && s != idx implies (#[trigger] self.task_slots@[s]@).dom() == s1.task_slots@[s]@.dom() by {
+            assert(s1.task_slots@[s] == self.task_slots@[s]);
+        }
+        Self::lemma_count_remove(self.task_slots@, s1.task_slots@, TASKS_SLOTS_NUM as int, idx, cid);
+    }
+
+    /// [T2-3b] After a dequeued command's latches are released (`Latches::release`, no latch kept): the invariant holds
+    /// again, the woken commands are ready and pairwise distinct, and the command is queued nowhere.
+    pub(crate) proof fn lemma_released(self, lat1: Latches, lock: Lock, cid: u64, wl: Seq<u64>)
+        requires
+            self.sched_inv_except(cid, lock), lock.wf(),
+            forall|j: int| 0 <= j < lock.owned_count ==> self.latches.owner(#[trigger] lock.hashes()[j]) == Some(cid),
+            forall|j: int| lock.owned_count <= j < lock.hashes().len() ==> !self.latches.queued(#[trigger] lock.hashes()[j], cid),
+            lat1.wf(), lat1.size == self.latches.size, lat1.tok_id == self.latches.tok_id,
+            Latches::processed_ok(self.latches, lat1, lock, None, cid, lock.owned_count as int),
+            Latches::untouched_ok(self.latches, lat1, lock, lock.owned_count as int),
+            wl == Latches::wake_seq(lat1, lock, None, lock.owned_count as int),
+            forall|h: u64| #[trigger] lat1.collected(h) == (self.latches.collected(h) && !lock.owned().contains(h)),
+        ensures
+            (TxnSchedulerInner { latches: lat1, ..self }).sched_inv(),
+            forall|h: u64| !(#[trigger] lat1.queued(h, cid)),
+            forall|k: int| 0 <= k < wl.len() ==> (TxnSchedulerInner { latches: lat1, ..self }).ready_ctx(#[trigger] wl[k]) && wl[k] != cid
+                && self.latches.owner(self.ctx_of(wl[k]).lock.hashes()[self.ctx_of(wl[k]).lock.owned_count as int]) == Some(cid),
+            forall|k1: int, k2: int| 0 <= k1 < wl.len() && 0 <= k2 < wl.len() && k1 != k2 ==> wl[k1] != wl[k2],
+    {
+        lemma_slots_num();
+        let s1 = TxnSchedulerInner { latches: lat1, ..self };
+        let lat0 = self.latches;
+        let keep: Option<(u64, Lock)> = None;
+        assert(lock.hashes().take(lock.owned_count as int) == lock.owned());
+        // an owned hash of `lock` is released; any other hash is untouched
+        assert forall|h: u64| #[trigger] lock.owned().contains(h) implies Latches::released(lat0, lat1, keep, cid, h) by {
+            let j = choose|j: int| 0 <= j < lock.owned().len() && lock.owned()[j] == h;
+            assert(lock.hashes()[j] == h);
+        }
+        // `cid` is queued nowhere: its owned hashes released it, and it was never queued elsewhere (every entry of a
+        // command is on one of its lock's hashes; from `owned_count` on it is queued nowhere)
+        assert forall|h: u64| !(#[trigger] lat1.queued(h, cid)) by {
+            if lock.owned().contains(h) {
+                assert(Latches::released(lat0, lat1, keep, cid, h));
+            } else {
+                assert(lat1.queued(h, cid) == lat0.queued(h, cid));
+                if lat0.queued(h, cid) {
+                    assert(lock.hashes().contains(h));
+                    let j = choose|j: int| 0 <= j < lock.hashes().len() && lock.hashes()[j] == h;
+                    if j < lock.owned_count { assert(lock.owned()[j] == h); }
+                }
+            }
+        }
+        // the hashes a slotted command owns, waits on or is fronted by are not `lock`'s owned ones (those were `cid`'s)
+        assert forall|h: u64| #[trigger] lat0.owner(h) is Some && lat0.owner(h) != Some(cid) implies !lock.owned().contains(h) by {
+            if lock.owned().contains(h) {
+                let j = choose|j: int| 0 <= j < lock.owned().len() && lock.owned()[j] == h;
+                assert(lat0.owner(lock.hashes()[j]) == Some(cid));
+            }
+        }
+        // every slotted context stays `ctx_ok`
+        assert forall|sl: int, c: u64| 0 <= sl < TASKS_SLOTS_NUM && #[trigger] s1.task_slots@[sl]@.contains_key(c) implies
+            sl == id_index_spec(c) && s1.ctx_ok(c, s1.task_slots@[sl]@[c]) && c <= s1.id_alloc by {
+            let ctx = self.task_slots@[sl]@[c];
+            assert(self.ctx_ok(c, ctx));
+            assert(c != cid);
+            assert forall|j: int| 0 <= j < ctx.lock.owned_count implies
+                lat1.owner(#[trigger] ctx.lock.hashes()[j]) == Some(c) && lat1.collected(ctx.lock.hashes()[j]) by {
+                let h = ctx.lock.hashes()[j];
+                assert(lat0.owner(h) == Some(c));
+                assert(!lock.owned().contains(h));
+                assert(lat1.owner(h) == lat0.owner(h));
+            }
+            assert forall|j: int| ctx.lock.owned_count < j < ctx.lock.hashes().len() implies !lat1.queued(#[trigger] ctx.lock.hashes()[j], c) by {
+                let h = ctx.lock.hashes()[j];
+                if lock.owned().contains(h) { assert(Latches::released(lat0, lat1, keep, cid, h)); }
+                else { assert(lat1.queued(h, c) == lat0.queued(h, c)); }
+            }
+            if ctx.lock.owned_count < ctx.lock.hashes().len() {
+                let hp = ctx.lock.hashes()[ctx.lock.owned_count as int];
+                if lat0.lock_ready(ctx.lock, c) {
+                    if !lat0.queued(hp, c) {
+                        if lock.owned().contains(hp) { assert(Latches::released(lat0, lat1, keep, cid, hp)); }
+                        else { assert(lat1.queued(hp, c) == lat0.queued(hp, c)); }
+                        assert(!lat1.queued(hp, c));
+                    } else {
+                        assert(lat0.owner(hp) == Some(c));
+                        assert(!lock.owned().contains(hp));
+                        assert(lat1.owner(hp) == Some(c));
+                    }
+                    assert(lat1.lock_ready(ctx.lock, c));
+                } else {
+                    assert(lat0.lock_waiting(ctx.lock, c));
+                    if lock.owned().contains(hp) {
+                        assert(Latches::released(lat0, lat1, keep, cid, hp));
+                        assert(lat1.queued(hp, c));
+                        if lat1.owner(hp) == Some(c) {
+                            assert(lat1.lock_ready(ctx.lock, c));
+                        } else {
+                            assert(lat1.lock_waiting(ctx.lock, c));
+                        }
+                    } else {
+                        assert(lat1.queued(hp, c) == lat0.queued(hp, c));
+                        assert(lat1.owner(hp) == lat0.owner(hp));
+                        assert(lat1.lock_waiting(ctx.lock, c));
+                    }
+                }
+            } else {
+                assert(lat1.lock_ready(ctx.lock, c));
+            }
+            assert(s1.ctx_ok(c, ctx));
+        }
+        // every queued command is slotted, on one of its lock's hashes
+        assert forall|h: u64, c: u64| #[trigger] lat1.queued(h, c) implies s1.slotted(c) && s1.ctx_of(c).lock.hashes().contains(h) by {
+            if lock.owned().contains(h) {
+                assert(Latches::released(lat0, lat1, keep, cid, h));
+                assert(lat0.queued(h, c) && c != cid);
+            } else {
+                assert(lat1.queued(h, c) == lat0.queued(h, c));
+                assert(c != cid);
+            }
+        }
+        // the woken commands: each is at the front of a released hash, which is its pending one
+        assert forall|k: int| 0 <= k < wl.len() implies s1.ready_ctx(#[trigger] wl[k]) && wl[k] != cid
+            && self.latches.owner(self.ctx_of(wl[k]).lock.hashes()[self.ctx_of(wl[k]).lock.owned_count as int]) == Some(cid) by {
+            Latches::lemma_wake_seq_entries(lat1, lock, keep, lock.owned_count as int);
+            let c = wl[k];
+            assert(Latches::wake_entry_ok(lat1, lock, keep, lock.owned_count as int, c));
+            let m = choose|m: int| 0 <= m < lock.owned_count && !Latches::kept(keep, lock.hashes()[m]) && lat1.owner(#[trigger] lock.hashes()[m]) == Some(c);
+            let h = lock.hashes()[m];
+            lemma_first_some_contains(lat1.queue(h), h);
+            assert(lat1.queued(h, c));
+            assert(c != cid);
+            assert(lock.owned()[m] == h);
+            assert(Latches::released(lat0, lat1, keep, cid, h));
+            assert(lat0.queued(h, c));
+            assert(lat0.owner(h) == Some(cid));
+            self.lemma_queued_is_pending(c, h);
+            assert(s1.ready_ctx(c));
+        }
+        // distinct released hashes have distinct new fronts: a front is the command's pending hash
+        assert forall|m1: int, m2: int| 0 <= m1 < lock.owned_count && 0 <= m2 < lock.owned_count && m1 != m2
+            && lat1.owner(#[trigger] lock.hashes()[m1]) is Some && lat1.owner(#[trigger] lock.hashes()[m2]) is Some
+            implies lat1.owner(lock.hashes()[m1]) != lat1.owner(lock.hashes()[m2]) by {
+            if lat1.owner(lock.hashes()[m1]) == lat1.owner(lock.hashes()[m2]) {
+                let c = lat1.owner(lock.hashes()[m1]).unwrap();
+                let h1 = lock.hashes()[m1];
+                let h2 = lock.hashes()[m2];
+                lemma_first_some_contains(lat1.queue(h1), h1);
+                lemma_first_some_contains(lat1.queue(h2), h2);
+                assert(lock.owned()[m1] == h1 && lock.owned()[m2] == h2);
+                assert(Latches::released(lat0, lat1, keep, cid, h1));
+                assert(Latches::released(lat0, lat1, keep, cid, h2));
+                assert(lat0.queued(h1, c) && lat0.queued(h2, c) && c != cid);
+                self.lemma_queued_is_pending(c, h1);
+                self.lemma_queued_is_pending(c, h2);
+                assert(h1 == h2);
+            }
+        }
+        Latches::lemma_wake_seq_distinct(lat1, lock, keep, lock.owned_count as int);
+    }
+
 }
 
 impl<L: LockManager> TxnSchedulerInner<L> {
@@ -717,6 +1158,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
                     &&& self.ctx_of(cid).task == old(self).ctx_of(cid).task
                     &&& self.ctx_of(cid).lock.owned_count == old(self).ctx_of(cid).lock.owned_count + 1
                     &&& self.latches.lock_ok(self.ctx_of(cid).lock, cid)
+                    &&& forall|h: u64, c: u64| #[trigger] self.latches.queued(h, c) == old(self).latches.queued(h, c)
                 },
             },
     {
@@ -789,6 +1231,13 @@ impl<L: LockManager> TxnSchedulerInner<L> {
                 assert(self.ctx_of(cid) == c1);
                 assert(self.latches.lock_ready(c1.lock, cid));
                 assert(self.ctx_ok(cid, c1));
+                // the entries pushed are `cid`'s, on its lock's hashes
+                assert forall|h: u64, c: u64| #[trigger] self.latches.queued(h, c) == s0.latches.queued(h, c) || (c == cid && c1.lock.hashes().contains(h)) by {
+                    if self.latches.queued(h, c) && !s0.latches.queued(h, c) {
+                        let j = choose|j: int| c0.lock.owned_count <= j < c1.lock.owned_count + 0int && j < c0.lock.hashes().len() && #[trigger] c0.lock.hashes()[j] == h && s0.latches.owner(h) != Some(cid);
+                        assert(c1.lock.hashes()[j] == h);
+                    }
+                }
                 s0.lemma_inv_after_ctx(*self, cid);
             }
             return r;
@@ -801,6 +1250,12 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             assert(s0.ctx_ok(cid, c0));
             assert(self.ctx_of(cid) == c1);
             assert(self.ctx_ok(cid, c1));
+            assert forall|h: u64, c: u64| #[trigger] self.latches.queued(h, c) == s0.latches.queued(h, c) || (c == cid && c1.lock.hashes().contains(h)) by {
+                if self.latches.queued(h, c) && !s0.latches.queued(h, c) {
+                    let j = choose|j: int| c0.lock.owned_count <= j < c1.lock.owned_count + 1int && j < c0.lock.hashes().len() && #[trigger] c0.lock.hashes()[j] == h && s0.latches.owner(h) != Some(cid);
+                    assert(c1.lock.hashes()[j] == h);
+                }
+            }
             s0.lemma_inv_after_ctx(*self, cid);
         }
         Ok(None)
@@ -833,7 +1288,7 @@ pub struct TxnScheduler<E: Engine, L: LockManager> {
     pub(crate) inner: TxnSchedulerInner<L>,
     // The engine can be fetched from the thread local storage of scheduler threads.
     // So, we don't store the engine here.
-    _engine: PhantomData<E>,
+    pub(crate) _engine: PhantomData<E>,
 }
 } // verus!
 
@@ -846,30 +1301,126 @@ verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's v
 impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// Releases all the latches held by a command.
     /// [port, T2-3b, T9-ghost] `toks`: the released command's tokens, back to the slots
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
+    /// [T2-3b] The contract (roadmap §3.5): `cid` is dequeued and its lock has a finished command's shape (the owned prefix
+    /// fronted by it and collected; queued nowhere from `owned_count` on). Afterwards the invariant holds again, `cid` is
+    /// queued nowhere, the contexts that were ready are untouched, the pool only grew, and no context was added.
     fn release_latches(
         &mut self,
         lock: Lock,
         cid: u64,
         keep_latches_for_next_cmd: Option<(u64, &Lock)>,
         toks: Tracked<Toks>,
-    ) {
+    )
+        requires
+            old(self).inner.sched_inv_except(cid, lock), keep_latches_for_next_cmd is None,
+            lock.wf(), old(self).inner.latches.holds(toks@, lock),
+            forall|j: int| 0 <= j < lock.owned_count ==>
+                old(self).inner.latches.owner(#[trigger] lock.hashes()[j]) == Some(cid) && old(self).inner.latches.collected(lock.hashes()[j]),
+            forall|j: int| lock.owned_count <= j < lock.hashes().len() ==> !old(self).inner.latches.queued(#[trigger] lock.hashes()[j], cid),
+        ensures
+            self.inner.sched_inv(), !self.inner.slotted(cid),
+            self.inner.ctx_count() <= old(self).inner.ctx_count(),
+            self.inner.id_alloc == old(self).inner.id_alloc,
+            self.inner.latches.size == old(self).inner.latches.size, self.inner.latches.tok_id == old(self).inner.latches.tok_id,
+            TxnSchedulerInner::others_ready_kept(old(self).inner, self.inner, cid),
+            TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+            TxnSchedulerInner::no_new_ctx(old(self).inner, self.inner),
+        // the release / wake-up / finish recursion: a finish drops a context, the phases order the three
+        decreases old(self).inner.ctx_count(), 2int,
+    {
+        let ghost s0 = self.inner;
         let wakeup_list = self
             .inner
             .latches
             .release(&lock, cid, keep_latches_for_next_cmd, toks);
-        for wcid in wakeup_list {
+        let ghost s1 = self.inner;
+        proof {
+            lemma_slots_num();
+            assert(Latches::keep_view(keep_latches_for_next_cmd) is None);
+            s0.lemma_released(s1.latches, lock, cid, wakeup_list@);
+            assert(s1 == (TxnSchedulerInner { latches: s1.latches, ..s0 }));
+            TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, s1.task_slots@, TASKS_SLOTS_NUM as int);
+            assert(s1.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+        }
+        // [port, T2-3b, T3] `for wcid in wakeup_list` as an index loop
+        let mut i: usize = 0;
+        while i < wakeup_list.len()
+            invariant
+                s0 == old(self).inner, // the measure of the recursion is read off the entry state
+                i <= wakeup_list@.len(),
+                self.inner.sched_inv(), !self.inner.slotted(cid),
+                self.inner.ctx_count() <= s0.ctx_count(),
+                self.inner.id_alloc == s0.id_alloc,
+                self.inner.latches.size == s0.latches.size, self.inner.latches.tok_id == s0.latches.tok_id,
+                // the entries not yet woken are ready, as the release left them; the entries are pairwise distinct
+                forall|k: int| i <= k < wakeup_list@.len() ==>
+                    self.inner.ready_ctx(#[trigger] wakeup_list@[k]) && self.inner.ctx_of(wakeup_list@[k]) == s1.ctx_of(wakeup_list@[k]),
+                forall|k1: int, k2: int| 0 <= k1 < wakeup_list@.len() && 0 <= k2 < wakeup_list@.len() && k1 != k2 ==> wakeup_list@[k1] != wakeup_list@[k2],
+                // the woken commands' pending hashes were `cid`'s: none of them was ready before the release
+                forall|k: int| 0 <= k < wakeup_list@.len() ==> #[trigger] wakeup_list@[k] != cid
+                    && s0.latches.owner(s0.ctx_of(wakeup_list@[k]).lock.hashes()[s0.ctx_of(wakeup_list@[k]).lock.owned_count as int]) == Some(cid)
+                    && s1.ctx_of(wakeup_list@[k]) == s0.ctx_of(wakeup_list@[k]),
+                TxnSchedulerInner::others_ready_kept(s0, self.inner, cid),
+                TxnSchedulerInner::pool_grew(s0, self.inner),
+                TxnSchedulerInner::no_new_ctx(s0, self.inner),
+            decreases wakeup_list@.len() - i,
+        {
+            let wcid = wakeup_list[i];
+            let ghost before = self.inner;
             self.try_to_wake_up(wcid);
+            proof {
+                lemma_slots_num();
+                // the later entries are distinct from `wcid`: ready before the wake-up, untouched by it
+                assert forall|k: int| i + 1 <= k < wakeup_list@.len() implies
+                    self.inner.ready_ctx(#[trigger] wakeup_list@[k]) && self.inner.ctx_of(wakeup_list@[k]) == s1.ctx_of(wakeup_list@[k]) by {
+                    assert(wakeup_list@[k] != wcid);
+                    assert(before.ready_ctx(wakeup_list@[k]));
+                }
+                // a context ready before the release is not a woken one (a woken one's pending hash was `cid`'s)
+                assert forall|c: u64| c != cid && #[trigger] s0.ready_ctx(c) implies self.inner.ready_ctx(c) && self.inner.ctx_of(c) == s0.ctx_of(c) by {
+                    assert(before.ready_ctx(c) && before.ctx_of(c) == s0.ctx_of(c));
+                    if c == wcid {
+                        assert(s0.latches.owner(s0.ctx_of(wcid).lock.hashes()[s0.ctx_of(wcid).lock.owned_count as int]) == Some(cid));
+                        assert(false);
+                    }
+                }
+                TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, before, self.inner);
+            }
+            i += 1;
         }
     }
 
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
+    /// [T2-3b] The contract of scheduling a fresh command (its cid generated, unslotted, queued nowhere) under the
+    /// admitted entries of `gcid` (the caller may be finishing `gcid`: `on_read_finished` / `on_write_finished` chain
+    /// the next command before releasing): the invariant holds afterwards with the command slotted; the other ready
+    /// contexts are untouched; a hash's front changed only from free to `cid`; only `cid` was queued anew; the
+    /// collected hashes only grew; the pool only grew.
+    // [port, T2-3b, T9-ghost] the admitted entries (`gcid`, `glock`) as ghost parameters
     fn schedule_command(
         &mut self,
         task: Task,
         callback: SchedulerTaskCallback,
         prepared_latches: Option<Lock>,
-    ) {
+        Ghost(gcid): Ghost<u64>,
+        Ghost(glock): Ghost<Lock>,
+    )
+        requires
+            old(self).inner.inv_mod(gcid, glock), task.has_cmd(), prepared_latches is None,
+            !old(self).inner.slotted(task.spec_cid()), task.spec_cid() <= old(self).inner.id_alloc,
+            forall|h: u64| !old(self).inner.latches.queued(h, task.spec_cid()),
+        ensures
+            self.inner.inv_mod(gcid, glock), self.inner.slotted(task.spec_cid()),
+            self.inner.ctx_count() == old(self).inner.ctx_count() + 1,
+            self.inner.id_alloc == old(self).inner.id_alloc,
+            self.inner.latches.size == old(self).inner.latches.size, self.inner.latches.tok_id == old(self).inner.latches.tok_id,
+            forall|c: u64| #[trigger] self.inner.slotted(c) == (old(self).inner.slotted(c) || c == task.spec_cid()),
+            forall|h: u64| #[trigger] self.inner.latches.owner(h) == old(self).inner.latches.owner(h)
+                || (old(self).inner.latches.owner(h) is None && self.inner.latches.owner(h) == Some(task.spec_cid())),
+            forall|h: u64, c: u64| #[trigger] self.inner.latches.queued(h, c) == old(self).inner.latches.queued(h, c) || c == task.spec_cid(),
+            forall|h: u64| old(self).inner.latches.collected(h) ==> #[trigger] self.inner.latches.collected(h),
+            TxnSchedulerInner::others_ready_kept(old(self).inner, self.inner, task.spec_cid()),
+            TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+    {
         let now = Instant::now();
         let cid = task.cid();
         let tracker_token = task.tracker_token();
@@ -885,34 +1436,145 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             .get(priority_tag)
             .inc();
 
+        let ghost s0 = self.inner;
+        proof { lemma_slots_num(); }
         // [port, T2-3b, T3] `task_slot.entry(cid).or_insert_with(|| new_task_context(..))` as: the context built first,
-        // inserted if the slot has none for the cid (the cids are fresh: `gen_id`); the slot as a field borrow
+        // inserted if the slot has none for the cid (the cids are fresh: `gen_id`); the slot as `take_map` / `put_map`
         let new_tctx = self.inner.new_task_context(task, callback, prepared_latches);
-        let task_slot = &mut self.inner.task_slots[id_index(cid)];
-        if !task_slot.contains_key(&cid) {
-            task_slot.insert(cid, new_tctx);
+        let idx = id_index(cid);
+        let mut slot = take_map(&mut self.inner.task_slots, idx);
+        if !slot.contains_key(&cid) {
+            slot.insert(cid, new_tctx);
         }
-        let tctx = task_slot.get_mut(&cid).unwrap();
-        GLOBAL_TRACKERS.with_tracker(tracker_token, |tracker| {
-            tracker.metrics.grpc_process_nanos = now.saturating_elapsed().as_nanos() as u64;
+        // [port, T2-3b, T3] `task_slot.get_mut(&cid).unwrap()` as the context taken out of the slot and put back on
+        // every path
+        let mut tctx = slot.remove(&cid).unwrap();
+        let ghost c0 = tctx;
+        GLOBAL_TRACKERS.with_tracker(tracker_token, |tracker: &mut Tracker| {
+            // [port, T2-3b, T3] the elapsed `Duration` read as nanoseconds (no `Duration` for the verifier)
+            tracker.metrics.grpc_process_nanos = now.saturating_elapsed_nanos();
             tracker.req_info.request_type = cmd_type;
             tracker.req_info.cid = cid;
         });
+        proof {
+            // the fresh context holds the tokens of its (no) owned hashes and is ready to acquire
+            crate::ports::tikv::surface::drivers::lemma_empty_holds(s0.latches, c0.toks@, c0.lock);
+            assert(s0.latches.lock_ready(c0.lock, cid));
+        }
         // [port, T2-3b, T9-ghost] the context's tokens go with the lock
-        if self.inner.latches.acquire(&mut tctx.lock, cid, Tracked::assume_new()) {
+        if self.inner.latches.acquire(&mut tctx.lock, cid, Tracked(tctx.toks.borrow_mut())) {
             fail_point!("txn_scheduler_acquire_success");
             tctx.on_schedule();
             let task = tctx.task.take().unwrap();
-            drop(task_slot);
+            let ghost c1 = tctx;
+            slot.insert(cid, tctx);
+            put_map(&mut self.inner.task_slots, idx, slot);
+            let ghost s2 = self.inner;
+            proof {
+                assert(s2.task_slots@[idx as int]@ =~= s0.task_slots@[idx as int]@.insert(cid, c1));
+                Self::lemma_scheduled(s0, s2, cid, c0, c1, gcid, glock);
+            }
             self.execute(task);
+            proof {
+                s2.lemma_enqueue_inv_mod(self.inner, task, gcid, glock);
+                TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner);
+            }
             return;
         }
-        let task = tctx.task.as_ref().unwrap();
-        // [port, T2-3b, T3] `task.cmd()` borrows the slot; what the pre-check hook reads of the command (its deadline)
-        // is copied out first
-        let deadline = task.cmd().deadline();
+        // [port, T2-3b, T3] `tctx.task.as_ref().unwrap().cmd()` as a match on the field; what the pre-check hook reads
+        // of the command (its deadline) is copied out first
+        let cmd = match &tctx.task { Some(t) => t.cmd(), None => unreachable_no_task() };
+        let deadline = cmd.deadline();
+        let ghost c1 = tctx;
+        slot.insert(cid, tctx);
+        put_map(&mut self.inner.task_slots, idx, slot);
+        let ghost s2 = self.inner;
+        proof {
+            assert(s2.task_slots@[idx as int]@ =~= s0.task_slots@[idx as int]@.insert(cid, c1));
+            Self::lemma_scheduled(s0, s2, cid, c0, c1, gcid, glock);
+        }
         self.fail_fast_or_check_deadline(cid, deadline);
+        proof {
+            assert(self.inner.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+        }
         fail_point!("txn_scheduler_acquire_fail");
+    }
+
+    /// [T2-3b] The state after a fresh command's context was inserted and its `acquire` ran: `c0` the context as built
+    /// (no latch owned), `c1` as `acquire` left it (and, on success, its task taken), the latches as `acquire` left them.
+    proof fn lemma_scheduled(s0: TxnSchedulerInner<L>, s2: TxnSchedulerInner<L>, cid: u64, c0: TaskContext, c1: TaskContext, gcid: u64, glock: Lock)
+        requires
+            s0.inv_mod(gcid, glock), !s0.slotted(cid), cid <= s0.id_alloc,
+            forall|h: u64| !s0.latches.queued(h, cid),
+            s2.task_slots@.len() == TASKS_SLOTS_NUM, s2.id_alloc == s0.id_alloc, s2.sched_worker_pool == s0.sched_worker_pool,
+            forall|s: int| 0 <= s < TASKS_SLOTS_NUM && s != id_index_spec(cid) ==> s2.task_slots@[s] == s0.task_slots@[s],
+            s2.task_slots@[id_index_spec(cid)]@ == s0.task_slots@[id_index_spec(cid)]@.insert(cid, c1),
+            // the context as built
+            c0.lock.wf(), c0.lock.owned_count == 0, c0.task is Some, c0.task.unwrap().spec_cid() == cid, c0.task.unwrap().has_cmd(),
+            c0.cb is Some, !c0.owned, c0.woken_up_resumable_lock_requests.0@.len() == 0,
+            c0.toks@.id() == s0.latches.tok_id@, c0.toks@@ == IMap::<u64, HashSlice>::empty(),
+            // as `acquire` left it
+            c1.lock.wf(), c1.lock.required_hashes == c0.lock.required_hashes,
+            c1.cb == c0.cb, c1.owned == c0.owned, c1.woken_up_resumable_lock_requests == c0.woken_up_resumable_lock_requests,
+            c1.task == c0.task || (c1.task is None && c1.lock.owned_count == c1.lock.hashes().len()),
+            s2.latches.wf(), s2.latches.size == s0.latches.size, s2.latches.tok_id == s0.latches.tok_id,
+            s2.latches.holds(c1.toks@, c1.lock),
+            forall|h: u64| #[trigger] s2.latches.collected(h) == (s0.latches.collected(h) || hash_set(c1.lock.owned()).contains(h)),
+            (c1.lock.owned_count == c1.lock.hashes().len()) ==> s2.latches.lock_ok(c1.lock, cid),
+            (c1.lock.owned_count != c1.lock.hashes().len()) ==> s2.latches.lock_waiting(c1.lock, cid),
+            forall|h: u64, c: u64| #[trigger] s2.latches.queued(h, c) ==
+                (s0.latches.queued(h, c) || (c == cid && Latches::pushed_upto(c0.lock, c1.lock.owned_count + (if c1.lock.owned_count == c1.lock.hashes().len() { 0int } else { 1int }), s0.latches, cid, h))),
+            forall|h: u64| #[trigger] s2.latches.owner(h) ==
+                (if s0.latches.owner(h) is Some { s0.latches.owner(h) }
+                 else if Latches::pushed_upto(c0.lock, c1.lock.owned_count + (if c1.lock.owned_count == c1.lock.hashes().len() { 0int } else { 1int }), s0.latches, cid, h) { Some(cid) } else { None }),
+        ensures
+            s2.inv_mod(gcid, glock), s2.slotted(cid), s2.ctx_of(cid) == c1,
+            s2.ctx_count() == s0.ctx_count() + 1,
+            forall|c: u64| #[trigger] s2.slotted(c) == (s0.slotted(c) || c == cid),
+            forall|h: u64| #[trigger] s2.latches.owner(h) == s0.latches.owner(h)
+                || (s0.latches.owner(h) is None && s2.latches.owner(h) == Some(cid)),
+            forall|h: u64, c: u64| #[trigger] s2.latches.queued(h, c) == s0.latches.queued(h, c) || c == cid,
+            forall|h: u64| s0.latches.collected(h) ==> #[trigger] s2.latches.collected(h),
+            TxnSchedulerInner::others_ready_kept(s0, s2, cid),
+            TxnSchedulerInner::pool_grew(s0, s2),
+            forall|i: int| 0 <= i < s2.sched_worker_pool.ready@.len() ==> (#[trigger] s2.sched_worker_pool.ready@[i]).spec_cid() != cid,
+    {
+        lemma_slots_num();
+        let idx = id_index_spec(cid);
+        assert(s2.ctx_of(cid) == c1);
+        assert(s2.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+        // the context is `ctx_ok`: ready (all latches held) or waiting
+        if c1.lock.owned_count == c1.lock.hashes().len() {
+            assert(s2.latches.lock_ready(c1.lock, cid));
+        }
+        assert(s2.ctx_ok(cid, c1));
+        // `cid` is not in the pool: a pooled task's command is slotted in `s0`
+        assert forall|i: int| 0 <= i < s0.sched_worker_pool.ready@.len() implies (#[trigger] s0.sched_worker_pool.ready@[i]).spec_cid() != cid by {
+            assert(s0.slotted(s0.sched_worker_pool.ready@[i].spec_cid()));
+        }
+        // the entries pushed are `cid`'s, on its lock's hashes
+        assert forall|h: u64, c: u64| #[trigger] s2.latches.queued(h, c) == s0.latches.queued(h, c) || (c == cid && c1.lock.hashes().contains(h)) by {
+            if s2.latches.queued(h, c) && !s0.latches.queued(h, c) {
+                let upto = c1.lock.owned_count + (if c1.lock.owned_count == c1.lock.hashes().len() { 0int } else { 1int });
+                let j = choose|j: int| c0.lock.owned_count <= j < upto && j < c0.lock.hashes().len() && #[trigger] c0.lock.hashes()[j] == h && s0.latches.owner(h) != Some(cid);
+                assert(c1.lock.hashes()[j] == h);
+            }
+        }
+        assert(s2.task_slots@[idx]@.dom() =~= s0.task_slots@[idx]@.dom().insert(cid));
+        s0.lemma_inv_mod_after_ctx(s2, cid, gcid, glock);
+        // the count
+        assert(s0.task_slots@[idx]@ =~= s2.task_slots@[idx]@.remove(cid));
+        TxnSchedulerInner::<L>::lemma_count_remove(s2.task_slots@, s0.task_slots@, TASKS_SLOTS_NUM as int, idx, cid);
+        // slotted as before, plus `cid`
+        assert forall|c: u64| #[trigger] s2.slotted(c) == (s0.slotted(c) || c == cid) by {
+            if id_index_spec(c) != idx { assert(s2.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+        }
+        // the other ready contexts: untouched, their pending hash's front (theirs) as before
+        assert forall|c: u64| c != cid && #[trigger] s0.ready_ctx(c) implies s2.ready_ctx(c) && s2.ctx_of(c) == s0.ctx_of(c) by {
+            if id_index_spec(c) != idx { assert(s2.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+            let hp = s0.ctx_of(c).lock.hashes()[s0.ctx_of(c).lock.owned_count as int];
+            assert(s2.latches.owner(hp) == s0.latches.owner(hp));
+        }
     }
 
     /// [port, T2-3b, T9-hook] Upstream spawns, on the pool, a pre-check of the write with the engine (an early error
@@ -920,26 +1582,113 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// the command is still parked then). Both are the host's asynchronous events: the hook records the parked
     /// command for the host, which may deliver either event through `host_deadline_exceeded` (roadmap §3.6 (a); the
     /// original body is in the pinned source, `scheduler.rs:682-737`).
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    fn fail_fast_or_check_deadline(&mut self, cid: u64, deadline: Deadline) {
-        self.get_sched_pool().note_parked(cid, deadline);
+    // [port, T2-3b, T3] the pool as the field path (`get_sched_pool` returns `&mut`, which the verifier does not take)
+    fn fail_fast_or_check_deadline(&mut self, cid: u64, deadline: Deadline)
+        ensures
+            self.inner == (TxnSchedulerInner { sched_worker_pool: self.inner.sched_worker_pool, ..old(self).inner }),
+            self.inner.sched_worker_pool.ready == old(self).inner.sched_worker_pool.ready,
+            self.inner.sched_worker_pool.parked@ == old(self).inner.sched_worker_pool.parked@.push((cid, deadline)),
+    {
+        self.inner.sched_worker_pool.note_parked(cid, deadline);
     }
 
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    fn try_to_wake_up(&mut self, cid: u64) {
+    /// [T2-3b] The contract of a wake-up: the woken context (`ready_ctx`) re-acquires and runs, is parked again, or is
+    /// finished with a deadline error; the invariant holds afterwards, the other ready contexts are untouched, the pool
+    /// only grew, no context was added.
+    fn try_to_wake_up(&mut self, cid: u64)
+        requires old(self).inner.sched_inv(), old(self).inner.ready_ctx(cid),
+        ensures
+            self.inner.sched_inv(),
+            self.inner.ctx_count() <= old(self).inner.ctx_count(),
+            self.inner.id_alloc == old(self).inner.id_alloc,
+            self.inner.latches.size == old(self).inner.latches.size, self.inner.latches.tok_id == old(self).inner.latches.tok_id,
+            TxnSchedulerInner::others_ready_kept(old(self).inner, self.inner, cid),
+            TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+            TxnSchedulerInner::no_new_ctx(old(self).inner, self.inner),
+        decreases old(self).inner.ctx_count(), 1int,
+    {
+        let ghost s0 = self.inner;
+        proof {
+            lemma_slots_num();
+            assert(s0.ctx_ok(cid, s0.ctx_of(cid)));
+            // `cid` is not in the pool: a pooled task's context has no task, `cid`'s has one
+            assert forall|i: int| 0 <= i < s0.sched_worker_pool.ready@.len() implies (#[trigger] s0.sched_worker_pool.ready@[i]).spec_cid() != cid by {
+                assert(s0.ctx_of(s0.sched_worker_pool.ready@[i].spec_cid()).task is None);
+            }
+        }
         match self.inner.acquire_lock_on_wakeup(cid) {
             Ok(Some(task)) => {
                 fail_point!("txn_scheduler_try_to_wake_up");
+                let ghost s1 = self.inner;
                 self.execute(task);
+                proof {
+                    s1.lemma_inv_mod_of_inv(cid, s1.ctx_of(cid).lock);
+                    s1.lemma_enqueue_inv_mod(self.inner, task, cid, s1.ctx_of(cid).lock);
+                    self.inner.lemma_inv_of_mod_slotted(cid);
+                    assert(self.inner.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+                    Self::lemma_step_keeps_others(s0, self.inner, cid);
+                    TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, self.inner.task_slots@, TASKS_SLOTS_NUM as int);
+                }
             }
-            Ok(None) => {}
-            Err((request_source, metadata, pri, err)) => {
+            Ok(None) => {
+                proof {
+                    assert(self.inner.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+                    Self::lemma_step_keeps_others(s0, self.inner, cid);
+                    TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, self.inner.task_slots@, TASKS_SLOTS_NUM as int);
+                }
+            }
+            // [port, T2-3b, T3] the spawn of the error reply (a stack-depth matter) run inline; the request source,
+            // metadata and priority it carried (the spawn's resource tag) unused
+            Err((_request_source, _metadata, _pri, err)) => {
                 // Spawn the finish task to the pool to avoid stack overflow
                 // when many queuing tasks fail successively.
-                // [port, T2-3b, T3] the spawn of the error reply (a stack-depth matter) run inline
-                let _ = (request_source, metadata, pri);
+                let ghost s1 = self.inner;
+                proof {
+                    let c1 = s1.ctx_of(cid);
+                    // beyond its (now owned) pending hash `cid` is queued nowhere: `lock_ok` from the next index on, and
+                    // the next index itself was beyond the old pending one (the queues did not change)
+                    assert forall|j: int| c1.lock.owned_count <= j < c1.lock.hashes().len() implies
+                        !s1.latches.queued(#[trigger] c1.lock.hashes()[j], cid) by {
+                        if j == c1.lock.owned_count {
+                            assert(!s0.latches.queued(s0.ctx_of(cid).lock.hashes()[j], cid));
+                        }
+                    }
+                    assert(s1.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+                    Self::lemma_step_keeps_others(s0, s1, cid);
+                    TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, s1.task_slots@, TASKS_SLOTS_NUM as int);
+                }
                 self.finish_with_err(cid, err, None);
+                proof {
+                    assert forall|c: u64| c != cid && #[trigger] s0.ready_ctx(c) implies self.inner.ready_ctx(c) && self.inner.ctx_of(c) == s0.ctx_of(c) by {
+                        assert(s1.ready_ctx(c) && s1.ctx_of(c) == s0.ctx_of(c));
+                    }
+                    TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner);
+                }
             }
+        }
+    }
+
+    /// [T2-3b] A step of `acquire_lock_on_wakeup` (and the enqueue after it) leaves the other ready contexts as they
+    /// were: only `cid`'s context changed, and a hash's owner changed only from free to `cid`.
+    proof fn lemma_step_keeps_others(s0: TxnSchedulerInner<L>, s1: TxnSchedulerInner<L>, cid: u64)
+        requires
+            s0.slots_ok(), s1.task_slots@.len() == TASKS_SLOTS_NUM,
+            forall|s: int| 0 <= s < TASKS_SLOTS_NUM && s != id_index_spec(cid) ==> s1.task_slots@[s] == s0.task_slots@[s],
+            s1.task_slots@[id_index_spec(cid)]@.dom() == s0.task_slots@[id_index_spec(cid)]@.dom(),
+            forall|c2: u64| c2 != cid && #[trigger] s1.task_slots@[id_index_spec(cid)]@.contains_key(c2) ==>
+                s1.task_slots@[id_index_spec(cid)]@[c2] == s0.task_slots@[id_index_spec(cid)]@[c2],
+            forall|h: u64| #[trigger] s1.latches.owner(h) == s0.latches.owner(h)
+                || (s0.latches.owner(h) is None && s1.latches.owner(h) == Some(cid)),
+        ensures TxnSchedulerInner::others_ready_kept(s0, s1, cid), TxnSchedulerInner::no_new_ctx(s0, s1),
+    {
+        lemma_slots_num();
+        assert forall|c: u64| c != cid && #[trigger] s0.ready_ctx(c) implies s1.ready_ctx(c) && s1.ctx_of(c) == s0.ctx_of(c) by {
+            if id_index_spec(c) != id_index_spec(cid) { assert(s1.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+            let hp = s0.ctx_of(c).lock.hashes()[s0.ctx_of(c).lock.owned_count as int];
+            assert(s1.latches.owner(hp) == s0.latches.owner(hp));
+        }
+        assert forall|c: u64| #[trigger] s1.slotted(c) implies s0.slotted(c) by {
+            if id_index_spec(c) != id_index_spec(cid) { assert(s1.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
         }
     }
 
@@ -963,62 +1712,186 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
 
     /// Calls the callback with an error.
     // [port, T2-3b, T3] the generic error (`ER: Into<StorageError>`) as `StorageError`: the callers convert
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    fn finish_with_err(&mut self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>) {
+    /// [T2-3b] The contract: `cid` is slotted, not in the pool, and queued nowhere from its `owned_count` on (an executing
+    /// command holding all its latches, or a woken one whose deadline passed with the pending hash taken); afterwards it
+    /// is gone, the invariant holds, the other ready contexts are untouched, the pool only grew.
+    fn finish_with_err(&mut self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>)
+        requires
+            old(self).inner.sched_inv(), old(self).inner.slotted(cid),
+            forall|i: int| 0 <= i < old(self).inner.sched_worker_pool.ready@.len() ==> (#[trigger] old(self).inner.sched_worker_pool.ready@[i]).spec_cid() != cid,
+            forall|j: int| old(self).inner.ctx_of(cid).lock.owned_count <= j < old(self).inner.ctx_of(cid).lock.hashes().len() ==>
+                !old(self).inner.latches.queued(#[trigger] old(self).inner.ctx_of(cid).lock.hashes()[j], cid),
+        ensures
+            self.inner.sched_inv(), !self.inner.slotted(cid),
+            self.inner.ctx_count() < old(self).inner.ctx_count(),
+            self.inner.id_alloc == old(self).inner.id_alloc,
+            self.inner.latches.size == old(self).inner.latches.size, self.inner.latches.tok_id == old(self).inner.latches.tok_id,
+            TxnSchedulerInner::others_ready_kept(old(self).inner, self.inner, cid),
+            TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+            TxnSchedulerInner::no_new_ctx(old(self).inner, self.inner),
+        decreases old(self).inner.ctx_count(), 0int,
+    {
         debug!("write command finished with error"; "cid" => cid);
+        let ghost s0 = self.inner;
+        let ghost c0 = s0.ctx_of(cid);
+        proof { lemma_slots_num(); assert(s0.ctx_ok(cid, c0)); }
         let tctx = self.inner.dequeue_task_context(cid);
+        let ghost s1 = self.inner;
+        proof {
+            s0.lemma_dequeue_inv(s1, cid);
+            assert(s1.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+            assert forall|c: u64| #[trigger] s1.slotted(c) implies s0.slotted(c) by {
+                if id_index_spec(c) != id_index_spec(cid) { assert(s1.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+            }
+        }
+        // [port, T2-3b, T3] the context's fields taken apart (the verifier moves no field out of a struct piecemeal)
+        let TaskContext { lock, cb, woken_up_resumable_lock_requests, toks, tag, .. } = tctx;
 
-        SCHED_STAGE_COUNTER_VEC.get(tctx.tag).error.inc();
+        SCHED_STAGE_COUNTER_VEC.get(tag).error.inc();
 
         let pr = ProcessResult::Failed {
-            err: StorageError::from(err),
+            err, // [port, T2-3b, T3] `StorageError::from(err)` is the identity here
         };
         if let Some(details) = sched_details {
-            let req_info = GLOBAL_TRACKERS.with_tracker(details.tracker, |tracker| {
+            let req_info = GLOBAL_TRACKERS.with_tracker(details.tracker, |tracker: &mut Tracker| {
                 let now = Instant::now();
-                tracker.metrics.scheduler_process_nanos = (now
-                    .saturating_duration_since(details.start_instant)
-                    .as_nanos() as u64)
+                // [port, T2-3b, T3] the `Duration` chain as one nanosecond call; the sum saturating (metrics)
+                tracker.metrics.scheduler_process_nanos = now
+                    .saturating_nanos_since(details.start_instant)
                     .saturating_sub(details.async_snapshot_nanos);
                 tracker.metrics.scheduler_throttle_nanos =
-                    details.flow_control_nanos + details.quota_limit_delay_nanos;
+                    details.flow_control_nanos.saturating_add(details.quota_limit_delay_nanos);
                 tracker.req_info.cid // [port, T2-3b, T3] the request info's cid in place of its clone (the value feeds a debug line only)
             });
             debug!("write command finished with error"; "cid" => cid, "pr" => ?&pr, "req_info" => ?req_info);
         }
-        if let Some(cb) = tctx.cb {
+        if let Some(cb) = cb {
             cb.execute(pr);
         }
 
-        if !tctx.woken_up_resumable_lock_requests.is_empty() {
-            self.put_back_lock_wait_entries(tctx.woken_up_resumable_lock_requests);
+        if !woken_up_resumable_lock_requests.is_empty() {
+            self.put_back_lock_wait_entries(woken_up_resumable_lock_requests);
         }
-        self.release_latches(tctx.lock, cid, None, tctx.toks);
+        self.release_latches(lock, cid, None, toks);
+        proof {
+            // a context ready before is untouched by the dequeue (its context and the latches are as they were) and by the release
+            assert forall|c: u64| c != cid && #[trigger] s0.ready_ctx(c) implies self.inner.ready_ctx(c) && self.inner.ctx_of(c) == s0.ctx_of(c) by {
+                if id_index_spec(c) != id_index_spec(cid) { assert(s1.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+                assert(s1.ready_ctx(c) && s1.ctx_of(c) == s0.ctx_of(c));
+            }
+            TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner);
+        }
+    }
+
+    /// [port, T2-3b, T3] the iterator-generic parameter made concrete (its one call site's type); [T9-stub] the pessimistic
+    /// lock-wait queues: unreachable under the gate (the lists are empty), which every call site proves
+    #[verifier::external_body]
+    fn put_back_lock_wait_entries(&mut self, entries: SVec<Box<LockWaitEntry>>)
+        requires false,
+    {
+        for entry in entries.into_iter() {
+            // TODO: Do not pass `default` as the lock info. Here we need another method
+            // `put_back_lock_wait`, which doesn't require updating lock info and
+            // additionally checks if the lock wait entry is already canceled.
+            self.inner
+                .lock_wait_queues
+                .push_lock_wait(entry, Default::default());
+        }
     }
 
     /// Event handler for the success of read.
     ///
     /// If a next command is present, continues to execute; otherwise, delivers
     /// the result to the callback.
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind) {
+    /// [T2-3b] The contract of a read's finish: `cid` executing (slotted, its task taken, so all its latches held;
+    /// not in the pool; its callback owned by this path), a cid left to generate; afterwards `cid` is gone and the
+    /// invariant holds (a chained command may have been scheduled).
+    fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind)
+        requires
+            old(self).inner.sched_inv(), old(self).inner.slotted(cid),
+            old(self).inner.ctx_of(cid).task is None, old(self).inner.ctx_of(cid).cb is Some,
+            forall|i: int| 0 <= i < old(self).inner.sched_worker_pool.ready@.len() ==> (#[trigger] old(self).inner.sched_worker_pool.ready@[i]).spec_cid() != cid,
+            old(self).inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64,
+        ensures
+            self.inner.sched_inv(), !self.inner.slotted(cid),
+            self.inner.ctx_count() <= old(self).inner.ctx_count(),
+            self.inner.id_alloc >= old(self).inner.id_alloc,
+            self.inner.latches.size == old(self).inner.latches.size, self.inner.latches.tok_id == old(self).inner.latches.tok_id,
+            TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+    {
         SCHED_STAGE_COUNTER_VEC.get(tag).read_finish.inc();
 
         debug!("read command finished"; "cid" => cid);
+        let ghost s0 = self.inner;
+        let ghost c0 = s0.ctx_of(cid);
+        proof { lemma_slots_num(); assert(s0.ctx_ok(cid, c0)); }
         let tctx = self.inner.dequeue_task_context(cid);
+        let ghost s1 = self.inner;
+        proof {
+            s0.lemma_dequeue_inv(s1, cid);
+            assert(s1.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+        }
+        // [port, T2-3b, T3] the context's fields taken apart (the verifier moves no field out of a struct piecemeal)
+        let TaskContext { lock, cb, toks, .. } = tctx;
         if let ProcessResult::NextCommand { cmd } = pr {
             SCHED_STAGE_COUNTER_VEC.get(tag).next_cmd.inc();
             let task = Task::force_create(self.inner.gen_id(), cmd);
-            self.schedule_command(task, tctx.cb.unwrap(), None);
+            proof { Self::lemma_fresh_cid(s1, cid, lock, task.spec_cid()); }
+            self.schedule_command(task, cb.unwrap(), None, Ghost(cid), Ghost(lock));
+            proof { TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner); }
         } else {
-            tctx.cb.unwrap().execute(pr);
+            cb.unwrap().execute(pr);
         }
+        let ghost s2 = self.inner;
+        proof { Self::lemma_release_ready(s0, s1, s2, cid, lock); }
+        self.release_latches(lock, cid, None, toks);
+        proof { TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner); }
+    }
 
-        self.release_latches(tctx.lock, cid, None, tctx.toks);
+    /// [T2-3b] A cid above the allocator (one about to be generated) is fresh in the state `s` before the generation:
+    /// unslotted, queued nowhere, not the one being finished (`cid`, generated earlier).
+    proof fn lemma_fresh_cid(s: TxnSchedulerInner<L>, cid: u64, lock: Lock, fresh: u64)
+        requires s.sched_inv_except(cid, lock), cid <= s.id_alloc, fresh > s.id_alloc,
+        ensures !s.slotted(fresh), forall|h: u64| !s.latches.queued(h, fresh), fresh != cid,
+    {
+        lemma_slots_num();
+        if s.slotted(fresh) { assert(fresh <= s.id_alloc); }
+        assert forall|h: u64| !s.latches.queued(h, fresh) by {
+            if s.latches.queued(h, fresh) { assert(s.slotted(fresh) || fresh == cid); }
+        }
+    }
+
+    /// [T2-3b] The release's precondition after a finishing command's dequeue (`s0` → `s1`) and the scheduler's
+    /// steps since (`s1` → `s2`: a chained command scheduled, or nothing): `cid`, which held all its latches, is still
+    /// at their front with its tokens collected, and is queued nowhere else.
+    proof fn lemma_release_ready(s0: TxnSchedulerInner<L>, s1: TxnSchedulerInner<L>, s2: TxnSchedulerInner<L>, cid: u64, lock: Lock)
+        requires
+            s0.sched_inv(), s0.slotted(cid), lock == s0.ctx_of(cid).lock, lock.owned_count == lock.hashes().len(),
+            s1.sched_inv_except(cid, lock), s1.latches == s0.latches,
+            s2.inv_mod(cid, lock), !s2.slotted(cid),
+            s2.latches.tok_id == s1.latches.tok_id,
+            forall|h: u64| #[trigger] s2.latches.owner(h) == s1.latches.owner(h) || s1.latches.owner(h) is None,
+            forall|h: u64| s1.latches.collected(h) ==> #[trigger] s2.latches.collected(h),
+            forall|h: u64, c: u64| #[trigger] s2.latches.queued(h, c) == s1.latches.queued(h, c) || c != cid,
+        ensures
+            s2.sched_inv_except(cid, lock), lock.wf(),
+            forall|j: int| 0 <= j < lock.owned_count ==>
+                s2.latches.owner(#[trigger] lock.hashes()[j]) == Some(cid) && s2.latches.collected(lock.hashes()[j]),
+            forall|j: int| lock.owned_count <= j < lock.hashes().len() ==> !s2.latches.queued(#[trigger] lock.hashes()[j], cid),
+    {
+        lemma_slots_num();
+        assert(s0.ctx_ok(cid, s0.ctx_of(cid)));
+        assert(s0.latches.lock_ok(lock, cid));
+        assert forall|j: int| 0 <= j < lock.owned_count implies
+            s2.latches.owner(#[trigger] lock.hashes()[j]) == Some(cid) && s2.latches.collected(lock.hashes()[j]) by {
+            assert(s1.latches.owner(lock.hashes()[j]) == Some(cid));
+        }
     }
 
     /// Event handler for the success of write.
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
+    /// [T2-3b] The contract: as `on_read_finished` (`cid` executing, its callback owned by this path), the outcome
+    /// determined (the host contract: `is_undetermined_error`), a result to reply with, no pessimistic locks acquired
+    /// (the gate); afterwards `cid` is gone and the invariant holds (a chained command may have been scheduled).
     fn on_write_finished(
         &mut self,
         cid: u64,
@@ -1033,7 +1906,22 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         request_source: &str,
         metadata: TaskMetadata<'_>,
         sched_details: &SchedulerDetails,
-    ) {
+    )
+        requires
+            old(self).inner.sched_inv(), old(self).inner.slotted(cid),
+            old(self).inner.ctx_of(cid).task is None, old(self).inner.ctx_of(cid).cb is Some,
+            forall|i: int| 0 <= i < old(self).inner.sched_worker_pool.ready@.len() ==> (#[trigger] old(self).inner.sched_worker_pool.ready@[i]).spec_cid() != cid,
+            old(self).inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64,
+            result is Err ==> !undetermined(result->Err_0),
+            result is Ok ==> (pr is Some || old(self).inner.ctx_of(cid).pr is Some),
+            new_acquired_locks@.len() == 0,
+        ensures
+            self.inner.sched_inv(), !self.inner.slotted(cid),
+            self.inner.ctx_count() <= old(self).inner.ctx_count(),
+            self.inner.id_alloc >= old(self).inner.id_alloc,
+            self.inner.latches.size == old(self).inner.latches.size, self.inner.latches.tok_id == old(self).inner.latches.tok_id,
+            TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+    {
         // TODO: Does async apply prewrite worth a special metric here?
         if pipelined {
             SCHED_STAGE_COUNTER_VEC
@@ -1062,30 +1950,46 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             // Reversing the order can lead to test failures as the cache may still
             // remain not updated after receiving signal from the callback.
             let now = std::time::SystemTime::now();
-            for (start_ts, commit_ts) in known_txn_status {
+            // [port, T2-3b, T3] `for (start_ts, commit_ts) in known_txn_status` as an index loop
+            let mut k: usize = 0;
+            while k < known_txn_status.len()
+                invariant *self == *old(self),
+                decreases known_txn_status@.len() - k,
+            {
+                let (start_ts, commit_ts) = known_txn_status[k];
                 self.inner
                     .txn_status_cache
                     .insert_committed(start_ts, commit_ts, now);
+                k += 1;
             }
         }
 
+        let ghost s0 = self.inner;
+        let ghost c0 = s0.ctx_of(cid);
+        proof { lemma_slots_num(); assert(s0.ctx_ok(cid, c0)); }
         let tctx = self.inner.dequeue_task_context(cid);
+        let ghost s1 = self.inner;
+        proof {
+            s0.lemma_dequeue_inv(s1, cid);
+            assert(s1.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+        }
+        // [port, T2-3b, T3] the context's fields taken apart (the verifier moves no field out of a struct piecemeal)
+        let TaskContext { lock, cb, pr: tctx_pr, woken_up_resumable_lock_requests, toks, .. } = tctx;
 
-        let mut do_wake_up = !tctx.woken_up_resumable_lock_requests.is_empty();
+        let mut do_wake_up = !woken_up_resumable_lock_requests.is_empty();
         // If pipelined pessimistic lock or async apply prewrite takes effect, it's not
         // guaranteed that the proposed or committed callback is surely invoked, which
         // takes and invokes `tctx.cb(tctx.pr)`.
-        if let Some(cb) = tctx.cb {
+        if let Some(cb) = cb {
             let pr = match result {
-                Ok(()) => pr.or(tctx.pr).unwrap(),
+                // [port, T2-3b, T3] `pr.or(tctx.pr).unwrap()` as a match
+                Ok(()) => match pr { Some(p) => p, None => tctx_pr.unwrap() },
                 Err(e) => {
                     if !Self::is_undetermined_error(&e) {
                         do_wake_up = false;
                     } else {
-                        panic!(
-                            "undetermined error: {:?} cid={}, tag={}, process result={:?}",
-                            e, cid, tag, &pr
-                        );
+                        // [port, T2-3b, T3] `panic!("undetermined error: ..")` as the unreachable helper
+                        panic_undetermined();
                     }
                     ProcessResult::Failed {
                         err: StorageError::from(e),
@@ -1095,51 +1999,70 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             if let ProcessResult::NextCommand { cmd } = pr {
                 SCHED_STAGE_COUNTER_VEC.get(tag).next_cmd.inc();
                 let task = Task::force_create(self.inner.gen_id(), cmd);
-                self.schedule_command(task, cb, None);
+                proof { Self::lemma_fresh_cid(s1, cid, lock, task.spec_cid()); }
+                self.schedule_command(task, cb, None, Ghost(cid), Ghost(lock));
+                proof { TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner); }
             } else {
-                GLOBAL_TRACKERS.with_tracker(sched_details.tracker, |tracker| {
+                GLOBAL_TRACKERS.with_tracker(sched_details.tracker, |tracker: &mut Tracker| {
                     let now = Instant::now();
-                    tracker.metrics.scheduler_process_nanos =
-                        (now.saturating_duration_since(sched_details.start_instant)
-                            .as_nanos() as u64)
-                            .saturating_sub(sched_details.async_snapshot_nanos);
+                    // [port, T2-3b, T3] the `Duration` chain as one nanosecond call; the sum saturating (metrics)
+                    tracker.metrics.scheduler_process_nanos = now
+                        .saturating_nanos_since(sched_details.start_instant)
+                        .saturating_sub(sched_details.async_snapshot_nanos);
                     tracker.metrics.scheduler_throttle_nanos =
-                        sched_details.flow_control_nanos + sched_details.quota_limit_delay_nanos;
+                        sched_details.flow_control_nanos.saturating_add(sched_details.quota_limit_delay_nanos);
                 });
                 cb.execute(pr);
             }
         } else {
-            assert!(pipelined || async_apply_prewrite);
+            // [port, T2-3b, T3] `assert!(pipelined || async_apply_prewrite)` as the unreachable helper
+            unreachable_cb_taken();
         }
 
         self.on_acquired_locks_finished(request_source, metadata, new_acquired_locks);
 
         if do_wake_up {
-            let woken_up_resumable_lock_requests = tctx.woken_up_resumable_lock_requests;
-            let next_cid = self.inner.gen_id();
-            let mut next_latches =
-                Self::gen_latches_for_lock_wait_entries(woken_up_resumable_lock_requests.iter());
-
-            self.release_latches(tctx.lock, cid, Some((next_cid, &next_latches)), tctx.toks);
-
-            next_latches.force_assume_acquired();
-            self.schedule_awakened_pessimistic_locks(
-                Some(next_cid),
-                Some(next_latches),
-                woken_up_resumable_lock_requests,
-            );
+            // [port, T2-3b, T3] the pessimistic wake-up (a chained lock-wait command scheduled under `cid`'s latches),
+            // as one call: unreachable under the gate (the list is empty)
+            self.wake_pessimistic_port(lock, cid, toks, woken_up_resumable_lock_requests);
         } else {
-            if !tctx.woken_up_resumable_lock_requests.is_empty() {
-                self.put_back_lock_wait_entries(tctx.woken_up_resumable_lock_requests);
+            if !woken_up_resumable_lock_requests.is_empty() {
+                self.put_back_lock_wait_entries(woken_up_resumable_lock_requests);
             }
-            self.release_latches(tctx.lock, cid, None, tctx.toks);
+            let ghost s2 = self.inner;
+            proof { Self::lemma_release_ready(s0, s1, s2, cid, lock); }
+            self.release_latches(lock, cid, None, toks);
+            proof { TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner); }
         }
+    }
+
+    /// [port, T2-3b, T9-stub] the pessimistic wake-up branch of `on_write_finished`, verbatim: unreachable under the gate
+    /// (`woken_up_resumable_lock_requests` is empty, the invariant's `ctx_ok`)
+    #[verifier::external_body]
+    fn wake_pessimistic_port(&mut self, lock: Lock, cid: u64, toks: Tracked<Toks>, woken_up_resumable_lock_requests: SVec<Box<LockWaitEntry>>)
+        requires false,
+    {
+        let next_cid = self.inner.gen_id();
+        let mut next_latches =
+            Self::gen_latches_for_lock_wait_entries(woken_up_resumable_lock_requests.iter());
+
+        self.release_latches(lock, cid, Some((next_cid, &next_latches)), toks);
+
+        next_latches.force_assume_acquired();
+        self.schedule_awakened_pessimistic_locks(
+            Some(next_cid),
+            Some(next_latches),
+            woken_up_resumable_lock_requests,
+        );
     }
 
     // Return true if raftstore returns error and the underlying write status could
     // not be decided.
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    fn is_undetermined_error(e: &crate::ports::tikv::storage::kv::Error) -> bool {
+    /// [T2-3b] The engine's error kind, read off the opaque error (`undetermined`: the host contract's name for it).
+    #[verifier::external_body] // [port, T2-3b, T9-call] a match on the engine's error kind (an opaque type)
+    fn is_undetermined_error(e: &crate::ports::tikv::storage::kv::Error) -> (r: bool)
+        ensures r == undetermined(*e),
+    {
         if let crate::ports::tikv::storage::kv::ErrorInner::Undetermined(err_msg) = &*(e.0) {
             error!(
                 "undetermined error is encountered, exit the tikv-server msg={:?}",
@@ -1151,7 +2074,6 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
     }
 
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn early_response(
         cid: u64,
         cb: SchedulerTaskCallback,
@@ -1167,17 +2089,38 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
 
     /// If the task has expired, return `true` and call the callback of
     /// the task with a `DeadlineExceeded` error.
+    /// [T2-3b] The contract: the task's command is executing (slotted, its task taken, not in the pool); if its deadline
+    /// passed it is finished with the error and gone, otherwise nothing changed.
     #[inline]
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn check_task_deadline_exceeded(
         &mut self,
         task: &Task,
         sched_details: Option<&SchedulerDetails>,
-    ) -> bool {
+    ) -> (r: bool)
+        requires
+            old(self).inner.sched_inv(), task.has_cmd(), old(self).inner.slotted(task.spec_cid()),
+            old(self).inner.ctx_of(task.spec_cid()).task is None,
+            forall|i: int| 0 <= i < old(self).inner.sched_worker_pool.ready@.len() ==> (#[trigger] old(self).inner.sched_worker_pool.ready@[i]).spec_cid() != task.spec_cid(),
+        ensures
+            self.inner.sched_inv(),
+            self.inner.id_alloc == old(self).inner.id_alloc,
+            self.inner.latches.size == old(self).inner.latches.size, self.inner.latches.tok_id == old(self).inner.latches.tok_id,
+            TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+            r ==> !self.inner.slotted(task.spec_cid()) && self.inner.ctx_count() < old(self).inner.ctx_count(),
+            !r ==> *self == *old(self),
+    {
         if let Err(e) = task.cmd().deadline().check() {
+            proof {
+                lemma_slots_num();
+                let c0 = self.inner.ctx_of(task.spec_cid());
+                assert(self.inner.ctx_ok(task.spec_cid(), c0));
+            }
             self.finish_with_err(task.cid(), StorageError::from(e), sched_details); // [port, T2-3b, T3] the conversion at the caller
             true
         } else {
+            proof {
+                assert(self.inner.sched_worker_pool.ready@.take(self.inner.sched_worker_pool.ready@.len() as int) =~= self.inner.sched_worker_pool.ready@);
+            }
             false
         }
     }
@@ -1187,6 +2130,12 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         self.inner.txn_status_cache.clone()
     }
 }
+/// [port, T2-3b, T9-stub] the pessimistic-lock bookkeeping after a write (an `async` block inside: outside `verus!`):
+/// with no lock acquired it returns at once, the scheduler untouched (its first line; the gate admits no other call)
+pub assume_specification<E: Engine, L: LockManager>[ TxnScheduler::<E, L>::on_acquired_locks_finished ](
+    s: &mut TxnScheduler<E, L>, request_source: &str, metadata: TaskMetadata<'_>, new_acquired_locks: Vec<kvrpcpb::LockInfo>)
+    requires new_acquired_locks@.len() == 0,
+    ensures *s == *old(s);
 } // verus!
 
 // [port, T2-3b] members outside `verus!` (an `async` block, iterator-generic parameters, a `&mut` return): the
@@ -1232,16 +2181,6 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
     }
 
-    fn put_back_lock_wait_entries(&mut self, entries: impl IntoIterator<Item = Box<LockWaitEntry>>) {
-        for entry in entries.into_iter() {
-            // TODO: Do not pass `default` as the lock info. Here we need another method
-            // `put_back_lock_wait`, which doesn't require updating lock info and
-            // additionally checks if the lock wait entry is already canceled.
-            self.inner
-                .lock_wait_queues
-                .push_lock_wait(entry, Default::default());
-        }
-    }
 }
 
 verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
@@ -1291,15 +2230,28 @@ impl SchedulerDetails {
 // configuration and the engine; it is not carried).
 impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [port, T2-3, T9-hook] the task to the pool's ready queue (upstream: spawned on the pool)
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    fn execute(&mut self, task: Task) {
-        self.get_sched_pool().enqueue(task);
+    // [port, T2-3b, T3] the pool as the field path (`get_sched_pool` returns `&mut`, which the verifier does not take)
+    fn execute(&mut self, task: Task)
+        ensures
+            self.inner == (TxnSchedulerInner { sched_worker_pool: self.inner.sched_worker_pool, ..old(self).inner }),
+            self.inner.sched_worker_pool.ready@ == old(self).inner.sched_worker_pool.ready@.push(task),
+            self.inner.sched_worker_pool.parked == old(self).inner.sched_worker_pool.parked,
+    {
+        self.inner.sched_worker_pool.enqueue(task);
     }
 
     /// [port, T2-3, T9-ctor] the scheduler over given latches, lock manager, concurrency manager and status cache;
-    /// the other fields hold the shims' values (the paths that read them are the host's)
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    pub fn new_for_port(latches: Latches, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> Self {
+    /// the other fields hold the shims' values (the paths that read them are the host's). [T2-3b] The interface says
+    /// what the proofs read: the given latches, the allocator at zero, the slots empty, the pool empty
+    /// (`lemma_new_inv`: the invariant holds when the latches are well formed with empty queues).
+    #[verifier::external_body] // [port, T2-3b, T9-ctor] the shims' constructors (atomics, mutexes) are outside the verifier's view
+    pub(crate) fn new_for_port(latches: Latches, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Self) // [port, T2-3b, T9-vis] crate-visible: the drivers are in-crate
+        ensures
+            r.inner.latches == latches, r.inner.id_alloc == 0,
+            r.inner.task_slots@.len() == TASKS_SLOTS_NUM,
+            forall|s: int| 0 <= s < TASKS_SLOTS_NUM ==> (#[trigger] r.inner.task_slots@[s]@) == Map::<u64, TaskContext>::empty(),
+            r.inner.sched_worker_pool.ready@.len() == 0, r.inner.sched_worker_pool.parked@.len() == 0,
+    {
         let mut task_slots = Vec::with_capacity(TASKS_SLOTS_NUM);
         for _ in 0..TASKS_SLOTS_NUM {
             task_slots.push(HashMap::default());
@@ -1334,22 +2286,94 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     }
 
     /// [port, T2-3, T9-hook] the next task the pool holds for the host's steps
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    pub fn next_ready(&mut self) -> Option<Task> {
-        self.get_sched_pool().next_ready()
+    // [port, T2-3b, T3] the pool as the field path (`get_sched_pool` returns `&mut`, which the verifier does not take)
+    pub(crate) fn next_ready(&mut self) -> (r: Option<Task>) // [port, T2-3b, T9-hook] crate-visible: the drivers are in-crate
+        ensures
+            self.inner == (TxnSchedulerInner { sched_worker_pool: self.inner.sched_worker_pool, ..old(self).inner }),
+            self.inner.sched_worker_pool.parked == old(self).inner.sched_worker_pool.parked,
+            old(self).inner.sched_worker_pool.ready@.len() == 0 ==> r is None && self.inner.sched_worker_pool.ready@ == old(self).inner.sched_worker_pool.ready@,
+            old(self).inner.sched_worker_pool.ready@.len() > 0 ==> r == Some(old(self).inner.sched_worker_pool.ready@[0])
+                && self.inner.sched_worker_pool.ready@ == old(self).inner.sched_worker_pool.ready@.drop_first(),
+    {
+        self.inner.sched_worker_pool.next_ready()
     }
 
     /// [port, T2-3b, T9-hook] the host's deadline event for a parked command (upstream: the spawned wait of
     /// `fail_fast_or_check_deadline` firing): the command's callback is taken and answered `DeadlineExceeded`; the
     /// command stays queued and finishes with the same error when woken (`acquire_lock_on_wakeup`)
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    pub fn host_deadline_exceeded(&mut self, cid: u64) {
+    /// [T2-3b] The contract: the invariant holds afterwards; the slots' keys, the latches, the allocator and the pool
+    /// are as they were (only `cid`'s context, if any, is marked owned with its callback taken).
+    pub(crate) fn host_deadline_exceeded(&mut self, cid: u64)
+        requires old(self).inner.sched_inv(),
+        ensures
+            self.inner.sched_inv(),
+            self.inner.ctx_count() == old(self).inner.ctx_count(),
+            forall|c: u64| #[trigger] self.inner.slotted(c) == old(self).inner.slotted(c),
+            self.inner == (TxnSchedulerInner { task_slots: self.inner.task_slots, ..old(self).inner }),
+    {
+        let ghost s0 = self.inner;
+        proof { lemma_slots_num(); }
         let cb = self.inner.try_own_and_take_cb(cid);
+        proof {
+            let idx = id_index_spec(cid);
+            assert forall|c: u64| #[trigger] self.inner.slotted(c) == s0.slotted(c) by {
+                if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+            }
+            assert forall|s: int, c: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] self.inner.task_slots@[s]@.contains_key(c) implies
+                s == id_index_spec(c) && self.inner.ctx_ok(c, self.inner.task_slots@[s]@[c]) && c <= self.inner.id_alloc by {
+                if s != idx { assert(self.inner.task_slots@[s] == s0.task_slots@[s]); }
+                assert(s0.task_slots@[s]@.contains_key(c));
+                assert(s0.ctx_ok(c, s0.task_slots@[s]@[c]));
+                if s == idx && c == cid {
+                    // owned now, the callback possibly taken: `ctx_ok` reads the lock, the tokens, the task and the list
+                    assert(self.inner.ctx_of(cid).lock == s0.ctx_of(cid).lock);
+                } else {
+                    assert(self.inner.task_slots@[s]@[c] == s0.task_slots@[s]@[c]);
+                }
+            }
+            assert forall|s: int| 0 <= s < TASKS_SLOTS_NUM implies (#[trigger] self.inner.task_slots@[s]@).dom().finite() by {
+                if s != idx { assert(self.inner.task_slots@[s] == s0.task_slots@[s]); }
+            }
+            assert forall|i: int| 0 <= i < self.inner.sched_worker_pool.ready@.len() implies {
+                let c = (#[trigger] self.inner.sched_worker_pool.ready@[i]).spec_cid();
+                &&& self.inner.slotted(c)
+                &&& self.inner.ctx_of(c).task is None
+                &&& self.inner.ctx_of(c).lock.owned_count == self.inner.ctx_of(c).lock.hashes().len()
+            } by {
+                let c = self.inner.sched_worker_pool.ready@[i].spec_cid();
+                if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+                if c == cid { assert(self.inner.ctx_of(cid).lock == s0.ctx_of(cid).lock && self.inner.ctx_of(cid).task == s0.ctx_of(cid).task); }
+                else { assert(self.inner.ctx_of(c) == s0.ctx_of(c)); }
+            }
+            assert forall|h: u64, c: u64| #[trigger] self.inner.latches.queued(h, c) implies self.inner.slotted(c) && self.inner.ctx_of(c).lock.hashes().contains(h) by {
+                if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+                if c == cid { assert(self.inner.ctx_of(cid).lock == s0.ctx_of(cid).lock); }
+                else { assert(self.inner.ctx_of(c) == s0.ctx_of(c)); }
+            }
+            TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, self.inner.task_slots@, TASKS_SLOTS_NUM as int);
+        }
         if let Some(cb) = cb {
             cb.execute(ProcessResult::Failed {
-                err: StorageErrorInner::DeadlineExceeded.into(),
+                err: StorageError::from(StorageErrorInner::DeadlineExceeded), // [port, T2-3b, T3] `.into()` as `from`
             })
         }
+    }
+
+    /// [T2-3b] A fresh scheduler satisfies the invariant: no context, no queue entry, nothing collected.
+    pub(crate) proof fn lemma_new_inv(self)
+        requires
+            self.inner.latches.wf(),
+            forall|h: u64| #[trigger] self.inner.latches.queue(h) == Seq::<(u64, u64)>::empty(),
+            self.inner.task_slots@.len() == TASKS_SLOTS_NUM,
+            forall|s: int| 0 <= s < TASKS_SLOTS_NUM ==> (#[trigger] self.inner.task_slots@[s]@) == Map::<u64, TaskContext>::empty(),
+            self.inner.sched_worker_pool.ready@.len() == 0,
+        ensures self.inner.sched_inv(), self.inner.ctx_count() == 0,
+    {
+        lemma_slots_num();
+        assert forall|h: u64, c: u64| !(#[trigger] self.inner.latches.queued(h, c)) by {
+            assert(self.inner.latches.queue(h) == Seq::<(u64, u64)>::empty());
+        }
+        TxnSchedulerInner::<L>::lemma_count_empty(self.inner.task_slots@, TASKS_SLOTS_NUM as int);
     }
 }
 } // verus!

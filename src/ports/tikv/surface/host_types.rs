@@ -67,6 +67,9 @@ pub assume_specification<T: Ord>[ core::cmp::max ](a: T, b: T) -> (r: T)
 pub assume_specification<T: Default>[ core::mem::take ](x: &mut T) -> (r: T)
     ensures r == *old(x);
 
+/// `mem::drop`: the value is dropped (`on_write_finished` drops the key-handle guards it was handed).
+pub assume_specification<T>[ core::mem::drop ](x: T);
+
 // ---- the host's feature switch (`sched_pool::tls_can_enable`, a host parameter: `gate.md` H1) ----
 
 /// Whether the host's cluster features are enabled (the port's single switch; upstream the feature gate).

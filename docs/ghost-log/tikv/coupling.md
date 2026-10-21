@@ -614,6 +614,48 @@ reply as evidence). Two client-contract rows follow (gate.md C4): a commit reque
 secondaries only (TiKV's client commits the primary first), and the secondaries' request is sent after the
 primary's reply. The other drivers take the evidence as premises (`commit_evidence`: begun and ticketed; a
 secondary's authorization in the store's history; `snapshotted` for a read) and compose their appends the same way.
+### 4.9 The scheduler invariant (T2-3b)
+
+The scheduler's synchronous parts (`storage/txn/scheduler.rs`, verbatim: `port-audit.md` §4.19–4.21) run as atomic
+steps of the model between the host's asynchronous ones; what they keep is `sched_inv` over the task slots, the
+latches and the pool's ready queue. **`slots_ok`:** the latches are well formed; every slotted context sits in its
+cid's slot, was generated (`cid <= id_alloc`) and is **`ctx_ok`**: its lock is well formed and `lock_ready` (the owned
+prefix fronted by the command and collected, nothing queued beyond the pending hash, the pending hash not queued or
+already fronted) or `lock_waiting` (queued behind another command at its pending hash); it holds the tokens of its
+owned hashes (`holds(toks, lock)`, §4.7); its pessimistic list is empty; a context not yet owned still carries its
+callback; a context whose task was taken (in the pool or executing) holds all its latches; a present task is the
+context's own command. Every pooled task's command is slotted with its task taken and its latches all held, and the
+pool's cids are distinct. **The queue clause:** every queue entry names a slotted command, on one of its lock's hashes
+— so a wake-up finds its context, and a command's entries beyond its owned prefix are exactly the pending one.
+
+Three relations carry the steps. **`others_ready_kept(s0, s1, cid)`:** a step of `cid` leaves every other ready
+context (slotted, hashes left, at the front of its pending hash) as it was — the wake-up loop of a release relies on
+it: the release names its wake-ups as `wake_seq` (`latch.rs`), a sequence of distinct cids each at the front of a hash
+that was `cid`'s, so waking one leaves the others ready and never wakes `cid`'s successor twice. **`pool_grew`:** the
+ready queue only grows. **`no_new_ctx`:** no context is added — so a finished command stays gone across the wake-ups
+its release triggers. The recursion `release_latches` → `try_to_wake_up` → `finish_with_err` (a woken command whose
+deadline passed is finished, which releases, which wakes) terminates on `(ctx_count, phase)`: a finish drops a context
+(`lemma_dequeue_inv`), the phases 2 / 1 / 0 order the three otherwise.
+
+**The chained command.** `on_read_finished` / `on_write_finished` dequeue the finishing command, schedule its
+`NextCommand` if any, then release — so the successor acquires while the queues still name its predecessor. The
+invariant between the dequeue and the release is `sched_inv_except(cid, lock)` = `inv_mod(cid, lock)` (the queue
+clause admits `cid`'s entries on `lock`'s hashes besides the slotted commands') with `cid` unslotted; `schedule_command`
+is proved under `inv_mod(gcid, glock)` (ghost parameters), and `lemma_inv_mod_after_ctx` — one command's context
+changed or inserted, a hash's front changed only from free to it, it alone queued anew on its own hashes — serves
+both the plain steps (`sched_inv` is `inv_mod` with a slotted command's own lock, `lemma_inv_of_mod_slotted`) and the
+chained one. The release's precondition (`cid` at the front of its owned hashes with their tokens collected, queued
+nowhere else) survives the successor's acquire because a front changes only from free, collection only grows, and
+only the successor is queued anew (`lemma_release_ready`).
+
+**What the handlers take from the host** (`host-contract.md` §3): the finishing command is executing (slotted, its
+task taken by `next_ready`, not in the pool) and the finishing path owns its callback (upstream's `try_own` on the
+executing path); the engine's write outcome is determined (`is_undetermined_error`); a result to reply with exists
+(`pr` or the context's); no pessimistic lock was acquired. The fresh scheduler (`new_for_port`) satisfies the
+invariant on well-formed latches with empty queues (`lemma_new_inv`). T2-3c composes the handlers into `drive_any`
+and ties `sched_inv` to `run_ok`: the tokens a context holds agree with the store (§4.8), so an in-flight command's
+snapshot agrees with the view on its hashes at its effect.
+
 ## 5. The frame table
 
 Roadmap §3.4: for each action of the slice, its `K`-fields, the facts its guard reads, each fact's stability
