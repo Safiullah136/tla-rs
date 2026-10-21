@@ -35,8 +35,12 @@ use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::reader::{PointGetterBuilder, pg_gate, read_lock_ok, read_value_ok};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
-use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, WriteCommand, WriteContext, WriteResult};
 use crate::ports::tikv::storage::txn::commands::commit::commit_gate;
+use crate::ports::tikv::storage::txn::commands::cleanup::cleanup_gate;
+use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, rollback_cost, lemma_cleanup_segments,
+    lemma_cleanup_batch_view, lemma_slot_free_of, lemma_lock_consistent_of};
+use crate::ports::tikv::surface::compose_bridge::lemma_cleanup_log_composed;
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewriter_cert, prewrite_chain, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::txn::Result;
 use crate::ports::tikv::storage::lock_manager::LockManager;
@@ -69,6 +73,26 @@ pub open spec fn prewrite_ready(cfg: TCfg, i: int, log: Seq<Entry>, p: Prewrite)
     &&& floor_of(p.start_ts, p.min_commit_ts) == cfg.c[p.start_ts.0 as int].initial_floor
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==>
         fresh_start(replay(log), kid((#[trigger] p.mutations@[j]).spec_key().0@), p.start_ts.0 as int)
+}
+
+/// [T1c] The premises of a cleanup the run must establish: the request names a hosted key of a known transaction,
+/// fresh for its start timestamp (the composition's `fresh_start`), with room in the byte counter.
+pub open spec fn cleanup_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Cleanup) -> bool {
+    let t = c.start_ts.0 as int;
+    let k = kid(c.key.0@);
+    &&& is_encoded(c.key.0@) && mine(cfg, i, k) && tx_known(cfg, t) && cfg.c[t].keys.contains(k) && c.start_ts.0 > 0
+    &&& fresh_start(replay(log), k, t)
+    &&& rollback_cost(c.key.0@) <= usize::MAX
+}
+
+/// [T1c] The evidence a cleanup carries, held by the run: at the primary the transaction begun by the environment;
+/// elsewhere the decision against it (the primary's abort observed into the store's history, or the client's
+/// cancellation in the environment's).
+pub open spec fn abort_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, c: Cleanup) -> bool {
+    let t = c.start_ts.0 as int;
+    let k = kid(c.key.0@);
+    &&& k == cfg.c[t].primary ==> begun(env, t)
+    &&& k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t)
 }
 
 /// Two requests on disjoint keys (what the latches of T2 will give).
@@ -875,6 +899,51 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     let receipt_b = e.write(batch_b, Ghost(log2), Ghost(sch2));
     e.applied(receipt_b);
     let _ = latches.release(&lb, cid_b, None);
+    Ok(())
+}
+
+
+/// [T1c] A cleanup runs on the store: its gate from the Couple (the store's facts in view terms), its outcome folded
+/// into the history as the rollback's segment and, if the batch collapsed an earlier rollback, the collapse's.
+pub fn drive_cleanup<E: Engine, L: LockManager>(e: &mut E, c: Cleanup, ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        cleanup_ready(old(e).cfg(), 0, old(e).log(), c), abort_evidence(old(e).cfg(), old(e).log(), old(e).env(), c),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost cg = c;
+    let ghost kb = c.key.0@;
+    let ghost ts = c.start_ts;
+    proof {
+        // the gate: the store's facts, in the view's terms
+        lemma_lock_consistent_of(cfg, 0, v0, replay(h0), kb);
+        lemma_slot_free_of(cfg, 0, v0, replay(h0), kb, ts.0 as int);
+        assert(cleanup_gate(cg.key, cg.start_ts, v0));
+    }
+    let snap = e.snapshot();
+    let rc = <Cleanup as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let ghost rcg = rc;
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (o, n, rel) = choose|old: MvccTxn, new: MvccTxn, rel: Option<ReleasedLock>|
+        #[trigger] cleanup_outcome(v0, kb, ts, true, old, new, rel)
+        && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@;
+    let ghost st = cu_stages(v0, kb, ts, true, o, n);
+    let ghost log1 = cleanup_log(cfg, h0, v0, kb, ts, true, o, n, st);
+    let ghost sch1 = cleanup_sched(sch0, st);
+    proof {
+        lemma_cleanup_segments(cfg, 0, h0, v0, kb, ts, true, o, n, rel, st);
+        lemma_cleanup_batch_view(v0, kb, ts, true, o, n, rel);
+        lemma_cleanup_log_composed(cfg, h0, env0, sch0, v0, kb, ts, true, o, n, rel, st);
+        assert(view_after(v0, wr.to_be_write.modifies@) == view_after(v0, n.modifies@));
+    }
+    let WriteResult { to_be_write: batch, .. } = wr;
+    let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
     Ok(())
 }
 

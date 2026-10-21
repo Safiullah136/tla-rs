@@ -336,8 +336,20 @@ carries the Couple to the action's effect, the store's facts survive, and the vi
 collapsing rollback's record, which the batch wrote before or after: the views commute), `Collapse{c,k}`'s guard
 is the record itself (its transaction known: `store_facts`), the Couple's cover for `c`'s abort (and for any abort
 whose cover witness was `c`'s record) survives through the later version. A rollback that collapses is therefore
-two segments, the abort then the collapse, whatever the batch's order. The bridge from the actions' outcomes to
-these certificates and the `Cleanup` driver follow.
+two segments, the abort then the collapse, whatever the batch's order.
+
+**Landed (2026-10-21), the bridge and the driver.** `lemma_cleanup_segments` (`surface/abort.rs`) folds a
+`cleanup_outcome` into the log stage by stage (`cu_stages`: none for a duplicate without the lock, the rollback's
+segment, the collapse's): the witnesses of the outcome's batch (`cu_witness`: the long value's deletion and the
+collapse) are read off the outcome, the flags of `lemma_abort_cert` off the view (`cu_own`, the rollback present
+or not), the two store facts through the Couple (`lemma_lock_consistent_of`, `lemma_slot_free_of`); the batch's
+effect is the view after the stages (`lemma_cleanup_batch_view`: `rollback_batch` writes the record then the
+collapse, `rollback_put` the collapse then the record, the same view). `lemma_cleanup_log_composed`
+(`surface/compose_bridge.rs`) extends the run: the rollback's evidence (`lemma_ev_abort`: at the primary the
+transaction begun; elsewhere the primary's abort observed into the store's history, `abort_auth`, or the client's
+cancellation), the collapse's none. `commands/cleanup.rs` is in `verus!` with `gate` = `cleanup_gate` (gate.md G8)
+and `cert` = the outcome of the key from an empty buffer, the rollback protected; `drive_cleanup`
+(`surface/drivers.rs`) runs it on the store: the gate from the Couple, the segments appended at the write.
 
 ## 4. The chain as segments; windows, effect and receipt
 
@@ -421,6 +433,7 @@ of T2 will stand) and `ensures store_inv` and that the history only grew:
 | `drive_duplicate_in_flight` | (iv) `b` snapshots, `d` (all keys unlocked, i.e. installed already) completes without a write, `b` takes effect | `lemma_commit_chain_unlocked`: every outcome of `d` is the duplicate's, the batch is empty, `complete` appends `commit_log` (no segment); `b` at the unchanged view |
 | `drive_prewrite_commit` | the run of the slice: `t` prewrites, then commits the same keys | the prewrite's chain over the sorted mutations (`permuted` now exposed by `prewriter_cert`; `lemma_muts_hosted_perm`), or the completion without a write; the commit at the new history, its freshness facts surviving the prewrite (installed / rollback unchanged) |
 
+| `drive_cleanup` (T1c) | a cleanup runs on the store (the primary's own abort with `begun`, or a secondary's with the abort observed or the client's cancellation) | the two store facts from the Couple; the outcome's one or two segments (`cleanup_log`) appended at the write |
 | `drive_latch_parked` | (iii) `a` holds its latches and runs; `b` acquires partially (a shared hash), is parked; `a`'s release wakes `b`; `b` re-acquires, runs at the store `a` left, releases | `latch.rs` in `verus!` (§4.5): `a`'s `acquire` succeeds (its hashes free); `b`'s pending hash is one of `a`'s, after `a`'s `release` its owner is `b` (nobody else was queued) and `b` is in the wake-up list; `b`'s second `acquire` succeeds; `b` may commit `a`'s keys (distinct commit timestamps: every key keeps its freshness at another timestamp) |
 
 What the drivers do not yet do: tie

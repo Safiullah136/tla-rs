@@ -227,6 +227,7 @@ storage/txn/actions/check_txn_status.rs:check_txn_status_from_pessimistic_primar
 storage/txn/actions/check_txn_status.rs:check_txn_status_lock_exists  external_body  the lock-exists path (`PushMin`, the TTL rollback): its contract is the next T1c step
 storage/txn/actions/check_txn_status.rs:unexpected_txn_record  external_body  the original's `panic!` arm of `rollback_lock` (`requires false`: shown unreachable by `lock_consistent`) (T1c)
 storage/txn/actions/check_txn_status.rs:rollback_shared_lock  external_body  shared locks: outside the gate (signature level) (T1c)
+storage/txn/commands/cleanup.rs:update_max_ts_cleanup      external_body  `cm.update_max_ts(ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))`: `max_ts` bumped, never read for a decision under the gate; the closure builds the label (T1c)
 storage/txn/sched_pool.rs:tls_can_enable                   external_body  the host's feature switch (an atomic): a host parameter, `features_enabled()` (H1)
 surface/codec.rs:axiom_lock_bytes_len                      admit          a lock record without secondaries or rollback timestamps encodes in at most 128 bytes plus its primary and short value (`Lock::to_bytes`)
 surface/host_types.rs:max                                  assume_spec    `cmp::max` returns one of its arguments (the slice's uses are on gated-out paths)

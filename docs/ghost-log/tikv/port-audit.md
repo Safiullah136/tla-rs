@@ -416,3 +416,20 @@ the manifest 196 items; the audit index 500 items (18 roots, 26 entry points, 23
 `actions/cleanup.rs` 525 → 587 lines (87 added, 25 removed, 95.2 % verbatim), `actions/check_txn_status.rs` 496 →
 695 (224 added, 25 removed, 95.0 %); the whole port 95.2 % over 35,997 upstream lines.
 The certificates `lemma_abort_cert` and `lemma_collapse_cert` (`surface/abort.rs`) join the audit roots.
+
+### 4.11 T1c exec, step 1c: the `Cleanup` command end to end (2026-10-21)
+
+`commands/cleanup.rs` in `verus!` (`WriteCommand::gate` = `cleanup_gate`, `cert` = the key's `cleanup_outcome` from
+an empty buffer); the bridge (`surface/abort.rs`: `lemma_cleanup_segments`, `lemma_cleanup_batch_view`, the view
+lemmas of the three batch shapes, `lemma_slot_free_of`, `lemma_lock_consistent_of`), the composition
+(`surface/compose_bridge.rs`: `lemma_ev_abort`, `lemma_cleanup_log_composed`; `lemma_run_state` also names
+`abort_auth`) and the driver (`surface/drivers.rs`: `cleanup_ready`, `abort_evidence`, `drive_cleanup`). The edits:
+
+| where | edit | why |
+|---|---|---|
+| `Cleanup::process_write` | `context.concurrency_manager.update_max_ts(self.start_ts, MaxTsUpdateSource::new(\|\| format!(..)).require_request_origin_check(..))?` forwarded through `update_max_ts_cleanup` (`external_body`, `trusted.txt`) | T9-call: the verifier has no `format!`; `max_ts` is never read for a decision under the gate |
+| `Cleanup::process_write` | the `cleanup(..)?` call hoisted into `let rel`, the reader reached as `&mut reader.reader`, the result bound to `wr` before `Ok(..)` | T3 / T9-call: the proof's bookkeeping (as `Commit`) |
+
+The whole command is verified at the default rlimit (the four modules: 76 items, 0 errors, with `abort.rs` at
+21); the manifest 197 items; the audit index 526 items (18 roots, 30 entry points — the `Cleanup` command and the
+driver join —, 23 host-trait methods). `scripts/bench/tikv` is unchanged (no cleanup scenario yet).
