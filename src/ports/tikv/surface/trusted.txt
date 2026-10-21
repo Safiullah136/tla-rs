@@ -266,17 +266,11 @@ storage/txn/latch.rs:put_slot                               external_body  the s
 storage/txn/latch.rs:next_power_of_two                      external_body  `usize::next_power_of_two` (no specification in vstd): at least the size, positive
 # [T2-3b] The scheduler's synchronous parts in `verus!` (storage/txn/scheduler.rs, task.rs, sched_pool.rs): the bodies are
 # `external_body` until verified one by one in T2-3b (iii); the host and shim types their signatures name are opaque.
-storage/txn/scheduler.rs:new*2                              external_body  `TaskContext::new` (the lock from `gen_lock`, the context's counters) and `SchedulerDetails::new` (the clock); verified in T2-3b (iii)
-storage/txn/scheduler.rs:on_schedule                        external_body  latch-wait metrics (the tracker slab, a histogram)
+storage/txn/scheduler.rs:new                                external_body  `SchedulerDetails::new` (the clock, a default statistics record)
 storage/txn/scheduler.rs:execute*2                          external_body  `SchedulerTaskCallback::execute`: the reply to the client (host); `TxnScheduler::execute`: the task to the pool's ready queue (T9-hook)
 storage/txn/scheduler.rs:unwrap_normal_request_callback     external_body  the callback's normal variant (`panic!` on the pessimistic one)
-storage/txn/scheduler.rs:gen_id                             external_body  the cid counter; verified in T2-3b (iii)
-storage/txn/scheduler.rs:new_task_context                   external_body  the context built, the write-bytes gauge; verified in T2-3b (iii)
-storage/txn/scheduler.rs:dequeue_task_context               external_body  the context removed from its slot; verified in T2-3b (iii)
-storage/txn/scheduler.rs:try_own_and_take_cb                external_body  the host's deadline event takes the callback; verified in T2-3b (iii)
 storage/txn/scheduler.rs:take_task_cb                       external_body  the pipelined path's callback (outside the gate)
 storage/txn/scheduler.rs:store_lock_changes                 external_body  the pessimistic path's woken requests (outside the gate)
-storage/txn/scheduler.rs:acquire_lock_on_wakeup             external_body  the re-acquire of a woken command; verified in T2-3b (iii)
 storage/txn/scheduler.rs:release_latches                    external_body  the release and the wake-ups; verified in T2-3b (iii)
 storage/txn/scheduler.rs:schedule_command                   external_body  the context created, the latches acquired or the command parked; verified in T2-3b (iii)
 storage/txn/scheduler.rs:fail_fast_or_check_deadline        external_body  the host's pre-check and deadline wait (T9-hook: the parked command noted for the host)
@@ -294,12 +288,8 @@ storage/txn/scheduler.rs:new_for_port                       external_body  the c
 storage/txn/scheduler.rs:next_ready                         external_body  the pool's next task (T9-hook); verified in T2-3b (iii)
 storage/txn/scheduler.rs:host_deadline_exceeded             external_body  the host's deadline event (T9-hook); verified in T2-3b (iii)
 storage/txn/task.rs:force_create                            external_body  a task from a command (the TLS tracker token)
-storage/txn/task.rs:cid                                     external_body  accessor; verified in T2-3b (iii)
 storage/txn/task.rs:tracker_token                           external_body  accessor (an opaque token)
-storage/txn/task.rs:cmd                                     external_body  accessor; verified in T2-3b (iii)
 storage/txn/task.rs:cmd_mut                                 external_body  accessor
-storage/txn/task.rs:extra_op                                external_body  accessor
-storage/txn/task.rs:set_extra_op                            external_body  accessor
 storage/txn/task.rs:process_write                           external_body  the command's dispatch to its `process_write` (the driver calls the verified trait method instead)
 storage/txn/task.rs:process_read                            external_body  the command's dispatch to its `process_read` (the read phase is a trusted `ReadCommand`)
 storage/txn/sched_pool.rs:new                               assume_spec    `SpawnedFutures::new`: the opaque future queue
@@ -332,3 +322,26 @@ surface/host_types.rs:request_type                          assume_spec    `Comm
 surface/host_types.rs:incr_cmd_metric                       assume_spec    `Command::incr_cmd_metric` (a metric)
 surface/host_types.rs:ctx                                   assume_spec    `Command::ctx` (the request context)
 surface/host_types.rs:resource_control_ctx                  assume_spec    `Command::resource_control_ctx` (the request's resource group)
+# [T2-3b (iii)] the inner sync parts verified (`TaskContext::new`, `on_schedule`, `gen_id`, `new_task_context`,
+# `dequeue_task_context`, `try_own_and_take_cb`, `acquire_lock_on_wakeup`; the task's accessors): their lines are gone;
+# what they call is declared here
+shims/tracker.rs:with_tracker                               external_body  the tracker slab (host metrics): runs the closure on no tracker, as upstream for an invalid token
+shims/tracker.rs:set_tls_tracker_token                      external_body  the TLS tracker token (host metrics)
+shims/tracker.rs:get_tls_tracker_token                      external_body  the TLS tracker token (host metrics)
+storage/metrics.rs:observe                                  external_body  a histogram sample (an `f64`; no-op)
+storage/txn/scheduler.rs:write_lock_expected                external_body  the `panic!` of a write command without a lock: unreachable (`gen_lock`'s contract: write requests carry keys)
+storage/txn/scheduler.rs:unreachable_no_task                external_body  the `unwrap` of a taken task: unreachable (the callers require it present)
+storage/txn/scheduler.rs:take_map                           external_body  the slot map taken out of the vector (`mem::take`): the verifier's form of `&mut v[idx]`
+storage/txn/scheduler.rs:put_map                            external_body  the slot map put back (`v[idx] = m`)
+storage/txn/task.rs:unreachable_no_cmd                      external_body  the `unwrap` of a taken command: unreachable (`cmd()` requires it present)
+surface/host_types.rs:cmd_readonly                          uninterp       `Command::readonly`, as the specifications read it
+surface/host_types.rs:undetermined                          uninterp       the engine error's undetermined kind (`is_undetermined_error`); the model's steps assume determined outcomes
+surface/host_types.rs:ExDeadlineError                       external_type  the deadline error (host clock)
+surface/host_types.rs:ExSystemTime                          external_type  the wall clock the status cache stamps entries with (host)
+surface/host_types.rs:now*2                                 assume_spec    `Instant::now`, `SystemTime::now` (host clocks)
+surface/host_types.rs:saturating_elapsed_nanos              assume_spec    the clock (a metric)
+surface/host_types.rs:saturating_nanos_since                assume_spec    the clock (a metric)
+surface/host_types.rs:saturating_elapsed_secs               assume_spec    the clock (a metric)
+surface/host_types.rs:check                                 assume_spec    `Deadline::check`: a host clock decision (either outcome possible)
+surface/host_types.rs:from_ctx                              assume_spec    `TaskMetadata::from_ctx`: the pool's task label (shim)
+surface/host_types.rs:insert_committed                      assume_spec    `TxnStatusCache::insert_committed`: a committed status cached (a stable fact; the cache is opaque)

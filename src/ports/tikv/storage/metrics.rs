@@ -61,39 +61,53 @@ pub static KV_COMMAND_COUNTER_VEC_STATIC: KvCommandCounterVec = KvCommandCounter
 pub struct TxnStatusCacheSizeGauge { pub allocated: Gauge, pub used: Gauge }
 pub static SCHED_TXN_STATUS_CACHE_SIZE: TxnStatusCacheSizeGauge = TxnStatusCacheSizeGauge { allocated: Gauge, used: Gauge };
 pub static KV_COMMAND_COUNTER_VEC: CounterVec = CounterVec;
-pub static SCHED_STAGE_COUNTER_VEC: CounterVec = CounterVec;
 
-// [T2-3] the scheduler's counters and histograms: no-ops with the shapes the scheduler reads them by
-verus! { // [T2-3b] the stage label the scheduler's `early_response` takes
+// [T2-3] the scheduler's counters and histograms: no-ops with the shapes the scheduler reads them by ([T2-3b] in
+// `verus!`, as the mvcc counters: `exec static`s the verified sync parts touch)
+verus! {
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Structural)]
 pub enum CommandStageKind { new, snapshot, async_snapshot_err, snapshot_ok, snapshot_err, read_finish, next_cmd, lock_wait, process, prepare_write_err, write, write_finish, async_write_err, error, pipelined_write, pipelined_write_finish, async_apply_prewrite, async_apply_prewrite_finish, precheck_write_ok, precheck_write_err }
-} // verus!
 #[allow(non_camel_case_types)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Structural)]
 pub enum CommandPriority { low, normal, high }
-pub struct Stages {
-    pub new: Counter, pub snapshot: Counter, pub snapshot_ok: Counter, pub snapshot_err: Counter, pub read_finish: Counter,
-    pub next_cmd: Counter, pub process: Counter, pub prepare_write_err: Counter, pub write: Counter, pub write_finish: Counter,
-    pub error: Counter, pub pipelined_write_finish: Counter, pub async_apply_prewrite_finish: Counter, pub precheck_write_ok: Counter,
+pub struct SCounter;
+impl SCounter { pub fn inc(&self) {} }
+pub struct SGauge;
+impl SGauge { pub fn set(&self, _v: i64) {} pub fn inc(&self) {} pub fn dec(&self) {} }
+pub struct SHistogram;
+impl SHistogram {
+    #[verifier::external_body]
+    pub fn observe(&self, _v: f64) {}
 }
-impl Stages { pub fn get(&self, _s: CommandStageKind) -> Counter { Counter } }
-static STAGES: Stages = Stages {
-    new: Counter, snapshot: Counter, snapshot_ok: Counter, snapshot_err: Counter, read_finish: Counter, next_cmd: Counter,
-    process: Counter, prepare_write_err: Counter, write: Counter, write_finish: Counter, error: Counter, pipelined_write_finish: Counter,
-    async_apply_prewrite_finish: Counter, precheck_write_ok: Counter,
-};
-impl CounterVec { pub fn get(&self, _k: CommandKind) -> &'static Stages { &STAGES } }
+pub struct Stages {
+    pub new: SCounter, pub snapshot: SCounter, pub snapshot_ok: SCounter, pub snapshot_err: SCounter, pub read_finish: SCounter,
+    pub next_cmd: SCounter, pub process: SCounter, pub prepare_write_err: SCounter, pub write: SCounter, pub write_finish: SCounter,
+    pub error: SCounter, pub pipelined_write_finish: SCounter, pub async_apply_prewrite_finish: SCounter, pub precheck_write_ok: SCounter,
+}
+impl Stages { pub fn get(&self, _s: CommandStageKind) -> SCounter { SCounter } }
+pub struct StageVec;
+impl StageVec {
+    pub fn get(&self, _k: CommandKind) -> Stages {
+        Stages {
+            new: SCounter, snapshot: SCounter, snapshot_ok: SCounter, snapshot_err: SCounter, read_finish: SCounter, next_cmd: SCounter,
+            process: SCounter, prepare_write_err: SCounter, write: SCounter, write_finish: SCounter, error: SCounter, pipelined_write_finish: SCounter,
+            async_apply_prewrite_finish: SCounter, precheck_write_ok: SCounter,
+        }
+    }
+}
+pub struct HistVec;
+impl HistVec { pub fn get(&self, _k: CommandKind) -> SHistogram { SHistogram } }
+pub struct PriVec;
+impl PriVec { pub fn get(&self, _p: CommandPriority) -> SCounter { SCounter } }
+pub exec static SCHED_STAGE_COUNTER_VEC: StageVec = StageVec;
+pub exec static SCHED_LATCH_HISTOGRAM_VEC: HistVec = HistVec;
+pub exec static SCHED_COMMANDS_PRI_COUNTER_VEC_STATIC: PriVec = PriVec;
+pub exec static SCHED_WRITING_BYTES_GAUGE: SGauge = SGauge;
+pub exec static SCHED_CONTEX_GAUGE: SGauge = SGauge;
+} // verus!
+// the histogram the command timer's `Drop` (outside `verus!`) observes
 pub struct ByKind<T: 'static>(pub &'static T);
 impl<T> ByKind<T> { pub fn get<K>(&self, _k: K) -> &'static T { self.0 } }
 static HISTOGRAM: Histogram = Histogram;
-static COUNTER: Counter = Counter;
-pub static SCHED_LATCH_HISTOGRAM_VEC: ByKind<Histogram> = ByKind(&HISTOGRAM);
 pub static SCHED_HISTOGRAM_VEC_STATIC: ByKind<Histogram> = ByKind(&HISTOGRAM);
-pub static KV_COMMAND_KEYWRITE_HISTOGRAM_VEC: ByKind<Histogram> = ByKind(&HISTOGRAM);
-pub static SCHED_COMMANDS_PRI_COUNTER_VEC_STATIC: ByKind<Counter> = ByKind(&COUNTER);
-pub static SCHED_TOO_BUSY_COUNTER_VEC: ByKind<Counter> = ByKind(&COUNTER);
-pub static SCHED_WRITING_BYTES_GAUGE: Gauge = Gauge;
-pub static SCHED_CONTEX_GAUGE: Gauge = Gauge;
-pub struct TxnMemoryQuotaGauge { pub in_use: Gauge, pub capacity: Gauge }
-pub static SCHED_TXN_MEMORY_QUOTA: TxnMemoryQuotaGauge = TxnMemoryQuotaGauge { in_use: Gauge, capacity: Gauge };

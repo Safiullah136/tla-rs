@@ -35,25 +35,29 @@ impl Default for TrackerToken {
 }
 
 // [T2-3] the trackers the scheduler's sync parts touch: a no-op slab (`with_tracker` runs nothing and returns
-// `None`, as upstream does for an invalid token), the TLS token, the token array of the debug lines
-#[derive(Default)]
+// `None`, as upstream does for an invalid token), the TLS token, the token array of the debug lines. [T2-3b] in
+// `verus!`: the verified sync parts write the tracker's fields in closures `with_tracker` takes.
+use vstd::prelude::*;
+verus! {
 pub struct TrackerMetrics {
     pub latch_wait_nanos: u64, pub grpc_process_nanos: u64, pub scheduler_process_nanos: u64,
     pub scheduler_throttle_nanos: u64, pub block_read_nanos: u64, pub grpc_req_size: u64,
 }
-#[derive(Default, Clone, Debug)]
 pub struct RequestInfo { pub request_type: RequestType, pub cid: u64 }
-#[derive(Default)]
 pub struct Tracker { pub metrics: TrackerMetrics, pub req_info: RequestInfo }
 pub struct Trackers;
 impl Trackers {
+    #[verifier::external_body]
     pub fn with_tracker<F, T>(&self, _token: TrackerToken, _f: F) -> Option<T> where F: FnOnce(&mut Tracker) -> T { None }
 }
-pub static GLOBAL_TRACKERS: Trackers = Trackers;
+pub exec static GLOBAL_TRACKERS: Trackers = Trackers;
+#[verifier::external_body]
+pub fn set_tls_tracker_token(_token: TrackerToken) {}
+#[verifier::external_body]
+pub fn get_tls_tracker_token() -> TrackerToken { INVALID_TRACKER_TOKEN }
+} // verus!
 pub struct TrackerTokenArray<'a>(pub &'a [TrackerToken]);
 impl<'a> TrackerTokenArray<'a> { pub fn new(tokens: &'a [TrackerToken]) -> Self { TrackerTokenArray(tokens) } }
 impl<'a> std::fmt::Debug for TrackerTokenArray<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{:?}", self.0) }
 }
-pub fn set_tls_tracker_token(_token: TrackerToken) {}
-pub fn get_tls_tracker_token() -> TrackerToken { INVALID_TRACKER_TOKEN }

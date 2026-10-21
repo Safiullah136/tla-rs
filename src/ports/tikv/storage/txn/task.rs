@@ -29,24 +29,31 @@ use crate::ports::tikv::storage::{
 verus! { // [port, T2-3b] the task as the scheduler's sync parts see it
 
 // [port, T2-3, T9-vis] `pub(super)` → `pub` on the task and its accessors: the driver (`surface/drivers.rs`, the host's
-// steps) runs the tasks the pool holds
+// steps) runs the tasks the pool holds; [T2-3b] `pub(crate)` fields and accessors: the specifications read the fields
 pub struct Task {
-    cid: u64,
-    tracker_token: TrackerToken,
-    cmd: Option<Command>,
-    extra_op: ExtraOp,
+    pub(crate) cid: u64,
+    pub(crate) tracker_token: TrackerToken,
+    pub(crate) cmd: Option<Command>,
+    pub(crate) extra_op: ExtraOp,
     /// The owned_quota is allocated when Task is created, and freed when Task
     /// is dropped.
-    owned_quota: Option<OwnedAllocated>,
+    pub(crate) owned_quota: Option<OwnedAllocated>,
 }
 
 impl Task {
+    /// [T2-3b] the task's cid and whether its command is still in it (taken by `process_write` / `process_read`)
+    pub(crate) open spec fn spec_cid(&self) -> u64 { self.cid }
+    pub(crate) open spec fn has_cmd(&self) -> bool { self.cmd is Some }
+    pub(crate) open spec fn spec_cmd(&self) -> Command { self.cmd.unwrap() }
+
     /// Creates a task without considering memory count. This is just a
     /// temporary solution for the re-schedule command task generations, it
     /// would be deprecated after the re-schedule command and callback
     /// processing are refactored. Do NOT use this function in other places.
-    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
-    pub fn force_create(cid: u64, cmd: Command) -> Self {
+    #[verifier::external_body] // [port, T2-3b] the TLS tracker token (host metrics)
+    pub(crate) fn force_create(cid: u64, cmd: Command) -> (r: Self)
+        ensures r.cid == cid, r.cmd == Some(cmd), r.extra_op == ExtraOp::Noop,
+    {
         let tracker_token = get_tls_tracker_token();
         Task {
             cid,
@@ -57,40 +64,46 @@ impl Task {
         }
     }
 
-    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
-    pub fn cid(&self) -> u64 {
+    pub(crate) fn cid(&self) -> (r: u64)
+        ensures r == self.cid,
+    {
         self.cid
     }
 
     #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
-    pub fn tracker_token(&self) -> TrackerToken {
+    pub(crate) fn tracker_token(&self) -> TrackerToken {
         self.tracker_token
     }
 
-    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
-    pub fn cmd(&self) -> &Command {
-        self.cmd.as_ref().unwrap()
+    pub(crate) fn cmd(&self) -> (r: &Command)
+        requires self.has_cmd(),
+        ensures *r == self.cmd.unwrap(),
+    {
+        // [port, T2-3b, T3] `self.cmd.as_ref().unwrap()` as a match (the verifier's `Option::as_ref` leaves the pattern opaque)
+        match &self.cmd { Some(c) => c, None => unreachable_no_cmd() }
     }
 
     #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
-    pub fn cmd_mut(&mut self) -> &mut Command {
+    pub(crate) fn cmd_mut(&mut self) -> &mut Command {
         self.cmd.as_mut().unwrap()
     }
 
-    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
-    pub fn extra_op(&self) -> ExtraOp {
+    pub(crate) fn extra_op(&self) -> (r: ExtraOp)
+        ensures r == self.extra_op,
+    {
         self.extra_op
     }
 
     /// extra_op is set after getting snapshot and before the command is
     /// processed.
-    #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
-    pub fn set_extra_op(&mut self, extra_op: ExtraOp) {
+    pub(crate) fn set_extra_op(&mut self, extra_op: ExtraOp)
+        ensures *self == (Task { extra_op, ..*old(self) }),
+    {
         self.extra_op = extra_op
     }
 
     #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
-    pub fn process_write<S: Snapshot, L: LockManager>(
+    pub(crate) fn process_write<S: Snapshot, L: LockManager>(
         mut self,
         snapshot: S,
         context: WriteContext<'_, L>,
@@ -100,7 +113,7 @@ impl Task {
     }
 
     #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
-    pub fn process_read<S: Snapshot>(
+    pub(crate) fn process_read<S: Snapshot>(
         mut self,
         snapshot: S,
         statistics: &mut Statistics,
@@ -108,6 +121,14 @@ impl Task {
         let cmd = self.cmd.take().unwrap();
         cmd.process_read(snapshot, statistics)
     }
+}
+
+/// [port, T2-3b, T9-call] the `unwrap` of a taken command: unreachable (`cmd()` requires the command present)
+#[verifier::external_body]
+fn unreachable_no_cmd() -> (r: &'static Command)
+    requires false,
+{
+    unreachable!("the task's command was taken")
 }
 
 } // verus!

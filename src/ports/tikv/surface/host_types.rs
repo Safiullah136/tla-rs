@@ -232,15 +232,22 @@ pub struct ExResourceTagFactory(crate::ports::tikv::shims::resource_metering::Re
 #[verifier::external_body]
 pub struct ExFeatureGate(crate::ports::tikv::shims::pd_client::FeatureGate);
 
+/// Whether a command is read-only (`Command::readonly`, as the specifications read it). [T2-3b]
+pub uninterp spec fn cmd_readonly(c: crate::ports::tikv::storage::txn::commands::Command) -> bool;
+
 /// The command's latch lock (`gen_lock!`: `Lock::new` over the command's keys): well formed, nothing acquired yet. [T2-3b]
 pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::gen_lock ](c: &crate::ports::tikv::storage::txn::commands::Command)
     -> (r: crate::ports::tikv::storage::txn::Lock)
-    ensures r.wf(), r.owned_count == 0;
+    ensures
+        r.wf(), r.owned_count == 0,
+        // a write command's lock has hashes (`gate.md`: a write request carries at least one key; the scheduler panics otherwise)
+        !cmd_readonly(*c) ==> r.hashes().len() > 0;
 
 pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::tag ](c: &crate::ports::tikv::storage::txn::commands::Command)
     -> crate::ports::tikv::storage::metrics::CommandKind;
 
-pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::readonly ](c: &crate::ports::tikv::storage::txn::commands::Command) -> bool;
+pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::readonly ](c: &crate::ports::tikv::storage::txn::commands::Command) -> (r: bool)
+    ensures r == cmd_readonly(*c);
 
 pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::write_bytes ](c: &crate::ports::tikv::storage::txn::commands::Command) -> usize;
 
@@ -260,5 +267,37 @@ pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::c
 
 pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::resource_control_ctx ](c: &crate::ports::tikv::storage::txn::commands::Command)
     -> &crate::ports::tikv::shims::kvproto::kvrpcpb::ResourceControlContext;
+
+} // verus!
+
+verus! {
+
+// ---- [T2-3b] the clock, the deadline, the status cache, the task label: what the verified sync parts call ----
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExDeadlineError(crate::ports::tikv::shims::tikv_util::deadline::DeadlineError);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSystemTime(std::time::SystemTime);
+
+pub assume_specification[ crate::ports::tikv::shims::tikv_util::time::Instant::now ]() -> crate::ports::tikv::shims::tikv_util::time::Instant;
+pub assume_specification[ crate::ports::tikv::shims::tikv_util::time::Instant::saturating_elapsed_nanos ](i: &crate::ports::tikv::shims::tikv_util::time::Instant) -> u64;
+pub assume_specification[ crate::ports::tikv::shims::tikv_util::time::Instant::saturating_nanos_since ](i: &crate::ports::tikv::shims::tikv_util::time::Instant, earlier: crate::ports::tikv::shims::tikv_util::time::Instant) -> u64;
+pub assume_specification[ crate::ports::tikv::shims::tikv_util::time::Instant::saturating_elapsed_secs ](i: &crate::ports::tikv::shims::tikv_util::time::Instant) -> f64;
+pub assume_specification[ std::time::SystemTime::now ]() -> std::time::SystemTime;
+/// The deadline check: a host clock decision (`Ok` or `Err`, either possible).
+pub assume_specification[ crate::ports::tikv::shims::tikv_util::deadline::Deadline::check ](d: &crate::ports::tikv::shims::tikv_util::deadline::Deadline)
+    -> Result<(), crate::ports::tikv::shims::tikv_util::deadline::DeadlineError>;
+pub assume_specification<'a>[ crate::ports::tikv::shims::resource_control::TaskMetadata::<'a>::from_ctx ](ctx: &crate::ports::tikv::shims::kvproto::kvrpcpb::ResourceControlContext)
+    -> crate::ports::tikv::shims::resource_control::TaskMetadata<'a>;
+/// The status cache's insert of a committed transaction (a stable fact, `WriteResult.known_txn_status`): the cache is opaque.
+pub assume_specification[ crate::ports::tikv::storage::txn::txn_status_cache::TxnStatusCache::insert_committed ](c: &crate::ports::tikv::storage::txn::txn_status_cache::TxnStatusCache,
+    start_ts: crate::ports::tikv::txn_types::TimeStamp, commit_ts: crate::ports::tikv::txn_types::TimeStamp, now: std::time::SystemTime);
+
+/// Whether an engine error is undetermined (the write may or may not have taken effect): the engine's own kind,
+/// read by `TxnScheduler::is_undetermined_error`; the model's steps assume determined outcomes (roadmap §3.6 (a)).
+pub uninterp spec fn undetermined(e: crate::ports::tikv::storage::kv::Error) -> bool;
 
 } // verus!

@@ -42,6 +42,10 @@ pub mod time {
         pub fn now_coarse() -> Instant { Instant(std::time::Instant::now()) }
         pub fn saturating_elapsed(&self) -> Duration { self.0.elapsed() }
         pub fn saturating_elapsed_secs(&self) -> f64 { self.0.elapsed().as_secs_f64() }
+        /// [T2-3b] `saturating_elapsed().as_nanos() as u64`, as one call (the verifier has no `Duration`)
+        pub fn saturating_elapsed_nanos(&self) -> u64 { self.0.elapsed().as_nanos() as u64 }
+        /// [T2-3b] `saturating_duration_since(earlier).as_nanos() as u64`, as one call
+        pub fn saturating_nanos_since(&self, earlier: Instant) -> u64 { self.0.saturating_duration_since(earlier.0).as_nanos() as u64 }
         pub fn duration_since(&self, earlier: Instant) -> Duration { self.0.duration_since(earlier.0) }
         pub fn saturating_duration_since(&self, earlier: Instant) -> Duration { self.0.saturating_duration_since(earlier.0) }
     }

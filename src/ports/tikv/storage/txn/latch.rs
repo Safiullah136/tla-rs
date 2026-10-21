@@ -1288,6 +1288,72 @@ impl Latches {
         r
     }
 
+    /// [T2-3b] A woken command whose deadline has passed takes the pending hash as owned without re-acquiring
+    /// (`acquire_lock_on_wakeup`: `tctx.lock.owned_count += 1`, so that `release` pops it): the token of that hash,
+    /// which the slot holds for it (`lock_ready`: `who` at the front, uncollected), moves to the command. A ghost
+    /// step: the queues do not change.
+    pub fn collect_pending(&mut self, lock: &Lock, who: u64, Tracked(mine): Tracked<&mut Toks>)
+        requires
+            old(self).wf(), lock.wf(), lock.owned_count < lock.hashes().len(),
+            old(self).lock_ready(*lock, who), old(self).holds(*old(mine), *lock),
+            old(self).owner(lock.hashes()[lock.owned_count as int]) == Some(who),
+        ensures
+            self.wf(), self.size == old(self).size, self.tok_id == old(self).tok_id,
+            forall|h: u64| #[trigger] self.queue(h) == old(self).queue(h),
+            forall|h: u64| #[trigger] self.owner(h) == old(self).owner(h),
+            forall|h: u64, c: u64| #[trigger] self.queued(h, c) == old(self).queued(h, c),
+            forall|h: u64| #[trigger] self.collected(h) == (old(self).collected(h) || h == lock.hashes()[lock.owned_count as int]),
+            mine.id() == old(mine).id(),
+            mine@.dom() == hash_set(lock.hashes().take(lock.owned_count + 1)),
+            forall|h: u64| old(mine)@.dom().contains(h) ==> #[trigger] mine@[h] == old(mine)@[h],
+    {
+        let ghost s0 = *self;
+        let ghost m0 = mine@;
+        let key_hash = lock.required_hashes[lock.owned_count];
+        let idx = self.slot_index(key_hash);
+        let mut latch = take_slot(&mut self.slots, idx);
+        let ghost q = latch@;
+        let ghost c0 = latch.collected@;
+        proof {
+            assert(Self::slot_wf(s0.size, s0.tok_id@, idx as int, latch));
+            // `who` is at the front, so it is queued for the hash: the ready state's wake-up case says the token is in the slot
+            lemma_first_some_contains(s0.queue(key_hash), key_hash);
+            assert(s0.queued(key_hash, who));
+            assert(!s0.collected(key_hash));
+            s0.lemma_slot_has_token(key_hash);
+            let tracked t = latch.toks.borrow_mut().split(ISet::empty().insert(key_hash));
+            let ghost tv = t@;
+            mine.combine(t);
+            lemma_toks_union_dom(m0, tv, mine@);
+            assert forall|h: u64| #[trigger] mine@.dom().contains(h) == hash_set(lock.hashes().take(lock.owned_count + 1)).contains(h) by {
+                Self::lemma_take_push_contains(lock.hashes(), lock.owned_count as int, h);
+            }
+            assert(mine@.dom() =~= hash_set(lock.hashes().take(lock.owned_count + 1)));
+            assert forall|h: u64| m0.dom().contains(h) implies #[trigger] mine@[h] == m0[h] by {
+                let j = choose|j: int| 0 <= j < lock.owned().len() && lock.owned()[j] == h;
+                assert(lock.hashes()[j] == h);
+                assert(lock.hashes()[j] < lock.hashes()[lock.owned_count as int]);
+                assert(!tv.dom().contains(h));
+            }
+        }
+        latch.collected = Ghost(c0.insert(key_hash));
+        let ghost latch1 = latch;
+        put_slot(&mut self.slots, idx, latch);
+        proof {
+            assert(self.slots@ =~= s0.slots@.update(idx as int, latch1));
+            Self::lemma_slot_update(s0, *self, idx as int, latch1);
+            assert(latch1.toks@@.dom() =~= ISet::new(|h: u64| Self::slot_of_size(s0.size, h) == idx as int && !latch1.collected@.contains(h)));
+            assert forall|h: u64| #[trigger] latch1.collected@.contains(h) implies
+                Self::slot_of_size(s0.size, h) == idx as int && first_by_hash(latch1@, h) is Some by {
+                if h == key_hash { assert(first_by_hash(q, key_hash) == Some(who)); } else { assert(c0.contains(h)); }
+            }
+            Self::lemma_slot_wf_update(s0, *self, idx as int, latch1);
+            assert forall|h: u64| #[trigger] self.queue(h) == s0.queue(h) by {
+                if s0.slot_of(h) == idx as int { assert(s0.queue(h) == q); }
+            }
+        }
+    }
+
     /// `h` is one of the kept latches (the next command takes it over without re-acquiring).
     pub open spec fn kept(keep: Option<(u64, Lock)>, h: u64) -> bool {
         keep is Some && keep.unwrap().1.hashes().contains(h)
