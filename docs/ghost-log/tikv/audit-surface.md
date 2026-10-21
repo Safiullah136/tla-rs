@@ -79,7 +79,7 @@ Method declarations whose contracts every implementation the host supplies is as
 | trusted | 128 | 314 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 2 | 10 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
 | other | 57 | 220 | definitions the name table did not place: read them |
-| instance | 71 | 434 | the protocol-side log instance (labels, `action_holds`, the composition step) |
+| instance | 71 | 498 | the protocol-side log instance (labels, `action_holds`, the composition step) |
 | library | 39 | 190 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 22 | 206 | the protocol specification (hand-written) |
 | **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1067** | |
@@ -438,60 +438,60 @@ definitions the name table did not place: read them.
 | `snapshot_label` | `src/ports/tikv/surface/compose_bridge.rs:353` | 1 |  |
 | `snapshotted` | `src/ports/tikv/surface/compose_bridge.rs:54` | 1 |  |
 
-## instance (71 items, 434 lines)
+## instance (71 items, 498 lines)
 
 the protocol-side log instance (labels, `action_holds`, the composition step).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `local_guard` | `src/protocol/TiKV/ghost_log.rs:279` | 54 | The guard of action `a` on node `i`'s projection `s`, with the non-local facts replaced by the evidence `ev` (roadmap §3.4). Mirrors `model::enabled` clause ... |
+| `local_guard` | `src/protocol/TiKV/ghost_log.rs:283` | 76 | The guard of action `a` on node `i`'s projection `s`, with the non-local facts replaced by the evidence `ev` (roadmap §3.4). Mirrors `model::enabled` clause ... |
+| `local_sets` | `src/protocol/TiKV/ghost_log.rs:438` | 51 | The fields a supported action writes, as the log records them (one `Set` per field), from the projection `s` it acts on and the evidence of its label. |
+| `local_apply` | `src/protocol/TiKV/ghost_log.rs:385` | 50 | The effect of action `a` with evidence `ev` on the acting node's projection (the spec's `apply`, restricted; the values the spec reads from other components ... |
 | `apply_set` | `src/protocol/TiKV/ghost_log.rs:111` | 47 |  |
-| `local_sets` | `src/protocol/TiKV/ghost_log.rs:394` | 35 | The fields a supported action writes, as the log records them (one `Set` per field), from the projection `s` it acts on and the evidence of its label. |
-| `local_apply` | `src/protocol/TiKV/ghost_log.rs:359` | 32 | The effect of action `a` with evidence `ev` on the acting node's projection (the spec's `apply`, restricted; the values the spec reads from other components ... |
-| `ev_ok` | `src/protocol/TiKV/compose.rs:278` | 25 |  |
+| `ev_ok` | `src/protocol/TiKV/compose.rs:278` | 29 |  |
 | `partition_ok` | `src/protocol/TiKV/compose.rs:134` | 19 | The partition, and the cross-node facts the local certificates rely on: an installed record's commit timestamp is its transaction's commit (the primary's); a... |
 | `global` | `src/protocol/TiKV/compose.rs:73` | 18 | The projections glued back into the spec's state. |
+| `supported` | `src/protocol/TiKV/ghost_log.rs:238` | 17 | The actions the line carries so far (roadmap §5): T0 `Begin`, `Snapshot`, `Prewrite`; T-slice `IssueCommit`, `CommitPrimary`, `ResolveCommit`, `ObserveStatus... |
 | `store_ok` | `src/protocol/TiKV/compose.rs:100` | 15 | Store `i` holds only the per-key fields of the keys it hosts and the per-transaction fields of the transactions whose primary it hosts; its environment field... |
-| `supported` | `src/protocol/TiKV/ghost_log.rs:238` | 13 | The actions the line carries so far (roadmap §5): T0 `Begin`, `Snapshot`, `Prewrite`; T-slice `IssueCommit`, `CommitPrimary`, `ResolveCommit`, `ObserveStatus... |
 | `proj_init` | `src/protocol/TiKV/ghost_log.rs:77` | 10 |  |
-| `latest_local` | `src/protocol/TiKV/ghost_log.rs:348` | 8 | The spec's `local_latest`, as a store sees it: the installed records of the key carry their commit timestamps (`installed[(t, k)] == commits[t]` by the compo... |
+| `latest_local` | `src/protocol/TiKV/ghost_log.rs:374` | 8 | The spec's `local_latest`, as a store sees it: the installed records of the key carry their commit timestamps (`installed[(t, k)] == commits[t]` by the compo... |
 | `cfg0` | `src/protocol/TiKV/t0_instance.rs:31` | 7 | Two transactions, 10 and 20, both on key `a`; one store (index 0) hosts `a`; node 1 is the environment. |
 | `composed` | `src/protocol/TiKV/compose_ext.rs:34` | 7 | A composed run: certified logs ending at closes, a causal schedule, complete. Opaque: the drivers carry it without unfolding it; the lemmas here reveal it. |
 | `lock_min_ok` | `src/protocol/TiKV/compose.rs:155` | 7 | The lock on `k` at store `i`: its record's minimum is at most `lower[t]`, and is `lower[t]` on the primary. |
-| `readable_local` | `src/protocol/TiKV/ghost_log.rs:338` | 7 | The spec's `readable`, as a store sees it: no lock, a lock of a later transaction, a lock carrying no data, or a lock whose record's minimum commit timestamp... |
+| `readable_local` | `src/protocol/TiKV/ghost_log.rs:364` | 7 | The spec's `readable`, as a store sees it: no lock, a lock of a later transaction, a lock carrying no data, or a lock whose record's minimum commit timestamp... |
 | `tcfg_ok` | `src/protocol/TiKV/ghost_log.rs:171` | 6 |  |
 | `env_ok` | `src/protocol/TiKV/compose.rs:117` | 5 | The environment node holds only the environment projection. |
 | `gmap` | `src/protocol/TiKV/compose.rs:40` | 5 | The union over the first `n` stores of a per-store map (the stores' domains are disjoint under the partition, so which union is immaterial). |
 | `gset` | `src/protocol/TiKV/compose.rs:46` | 5 |  |
-| `local_cert` | `src/protocol/TiKV/ghost_log.rs:432` | 5 | The local certificate of one action: supported, guarded, and the post-projection is its effect (which fixes the frame: nothing else of the projection changes). |
+| `local_cert` | `src/protocol/TiKV/ghost_log.rs:492` | 5 | The local certificate of one action: supported, guarded, and the post-projection is its effect (which fixes the frame: nothing else of the projection changes). |
 | `lower_of` | `src/protocol/TiKV/compose.rs:66` | 5 | The spec's `lower[t]`, derived: the environment's initial floor, raised by the primary's pushes. |
-| `push_sets` | `src/protocol/TiKV/ghost_log.rs:514` | 5 |  |
-| `spec_actions` | `src/protocol/TiKV/compose.rs:1478` | 5 | The spec action each schedule entry takes (chosen from `dnext`). |
+| `push_sets` | `src/protocol/TiKV/ghost_log.rs:574` | 5 |  |
+| `spec_actions` | `src/protocol/TiKV/compose.rs:1893` | 5 | The spec action each schedule entry takes (chosen from `dnext`). |
 | `no_ev` | `src/protocol/TiKV/ghost_log.rs:216` | 4 |  |
 | `store_marks` | `src/protocol/TiKV/t0_instance.rs:51` | 4 | The store's log: the evidence of 20 arrives before the evidence of 10 (passive marks), then the store prewrites `a` for 10. |
 | `stores_ok` | `src/protocol/TiKV/compose.rs:123` | 4 |  |
-| `action_seg` | `src/protocol/TiKV/ghost_log.rs:521` | 3 | The log after one segment for `label`: `Tick`, the action's writes, `Close(label)`. |
-| `admits` | `src/protocol/TiKV/compose.rs:342` | 3 | The evidence the segment's label carries holds in the composed state before it runs. |
+| `action_seg` | `src/protocol/TiKV/ghost_log.rs:581` | 3 | The log after one segment for `label`: `Tick`, the action's writes, `Close(label)`. |
+| `admits` | `src/protocol/TiKV/compose.rs:346` | 3 | The evidence the segment's label carries holds in the composed state before it runs. |
 | `complete` | `src/protocol/TiKV/compose_ext.rs:21` | 3 | Every segment of every log has been scheduled. |
-| `ds_init` | `src/protocol/TiKV/compose.rs:308` | 3 |  |
-| `dstep` | `src/protocol/TiKV/compose.rs:331` | 3 | Node `i` runs segment `k`: its projection moves to the segment's post-state. |
+| `ds_init` | `src/protocol/TiKV/compose.rs:312` | 3 |  |
+| `dstep` | `src/protocol/TiKV/compose.rs:335` | 3 | Node `i` runs segment `k`: its projection moves to the segment's post-state. |
 | `ends_closed` | `src/protocol/TiKV/compose_ext.rs:27` | 3 | A log that ends at a segment's close (or is empty): no marks after its last segment, so its last boundary is its length (the logs the drivers build, from `ac... |
 | `ext_logs` | `src/protocol/TiKV/compose_ext.rs:158` | 3 | The run with node `i`'s log extended by one segment and `i` appended to the schedule. |
 | `final_state` | `src/protocol/TiKV/compose_ext.rs:43` | 3 | The composed state at the end of the run. |
-| `fully_closed` | `src/protocol/TiKV/ghost_log.rs:492` | 3 |  |
+| `fully_closed` | `src/protocol/TiKV/ghost_log.rs:552` | 3 |  |
 | `hosted` | `src/protocol/TiKV/compose.rs:32` | 3 |  |
 | `intent` | `src/protocol/TiKV/t0_instance.rs:26` | 3 |  |
-| `log_inv` | `src/protocol/TiKV/ghost_log.rs:488` | 3 | What node `i` certifies: every closed segment is one supported action's local certificate, with the library's shape conditions. |
+| `log_inv` | `src/protocol/TiKV/ghost_log.rs:548` | 3 | What node `i` certifies: every closed segment is one supported action's local certificate, with the library's shape conditions. |
 | `prewrite` | `src/protocol/TiKV/t0_instance.rs:41` | 3 |  |
-| `replay` | `src/protocol/TiKV/ghost_log.rs:482` | 3 | The projection the log reaches from the initial projection. |
-| `spec_states` | `src/protocol/TiKV/compose.rs:1473` | 3 | The states of the composed behaviour, read as spec states. |
-| `update_node` | `src/protocol/TiKV/compose.rs:316` | 3 |  |
-| `apply` | `src/protocol/TiKV/ghost_log.rs:456` | 1 |  |
+| `replay` | `src/protocol/TiKV/ghost_log.rs:542` | 3 | The projection the log reaches from the initial projection. |
+| `spec_states` | `src/protocol/TiKV/compose.rs:1888` | 3 | The states of the composed behaviour, read as spec states. |
+| `update_node` | `src/protocol/TiKV/compose.rs:320` | 3 |  |
+| `apply` | `src/protocol/TiKV/ghost_log.rs:516` | 1 |  |
 | `begin` | `src/protocol/TiKV/t0_instance.rs:39` | 1 |  |
-| `cfg_ok` | `src/protocol/TiKV/compose.rs:325` | 1 |  |
-| `consts` | `src/protocol/TiKV/compose.rs:326` | 1 |  |
-| `dinit` | `src/protocol/TiKV/compose.rs:329` | 1 |  |
-| `dst_ok` | `src/protocol/TiKV/ghost_log.rs:475` | 1 |  |
+| `cfg_ok` | `src/protocol/TiKV/compose.rs:329` | 1 |  |
+| `consts` | `src/protocol/TiKV/compose.rs:330` | 1 |  |
+| `dinit` | `src/protocol/TiKV/compose.rs:333` | 1 |  |
+| `dst_ok` | `src/protocol/TiKV/ghost_log.rs:535` | 1 |  |
 | `env_log` | `src/protocol/TiKV/t0_instance.rs:47` | 1 |  |
 | `env_log1` | `src/protocol/TiKV/t0_instance.rs:46` | 1 | The environment node's log: `Begin 10`, then `Begin 20`, in the TSO's issue order. |
 | `f_abort_auth` | `src/protocol/TiKV/compose.rs:60` | 1 |  |
@@ -505,12 +505,12 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `f_rollback` | `src/protocol/TiKV/compose.rs:54` | 1 |  |
 | `gpushed` | `src/protocol/TiKV/compose.rs:63` | 1 | The pushes of every primary, as one map (named so that it can be a trigger). |
 | `home_of` | `src/protocol/TiKV/ghost_log.rs:179` | 1 | Which store hosts key `k` (meaningful for hosted keys). |
-| `init_of` | `src/protocol/TiKV/compose.rs:327` | 1 |  |
+| `init_of` | `src/protocol/TiKV/compose.rs:331` | 1 |  |
 | `is_env` | `src/protocol/TiKV/ghost_log.rs:184` | 1 |  |
 | `key_a` | `src/protocol/TiKV/t0_instance.rs:24` | 1 |  |
-| `label_compatible` | `src/protocol/TiKV/ghost_log.rs:474` | 1 |  |
+| `label_compatible` | `src/protocol/TiKV/ghost_log.rs:534` | 1 |  |
 | `logs0` | `src/protocol/TiKV/t0_instance.rs:57` | 1 |  |
-| `n` | `src/protocol/TiKV/compose.rs:324` | 1 |  |
+| `n` | `src/protocol/TiKV/compose.rs:328` | 1 |  |
 | `primary_home` | `src/protocol/TiKV/ghost_log.rs:182` | 1 | Which store hosts transaction `t`'s primary. |
 | `sched0` | `src/protocol/TiKV/t0_instance.rs:60` | 1 | The schedule: the environment's two segments, then the store's. |
 | `store_log` | `src/protocol/TiKV/t0_instance.rs:55` | 1 |  |

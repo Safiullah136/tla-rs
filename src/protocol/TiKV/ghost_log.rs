@@ -245,6 +245,10 @@ pub open spec fn supported(a: Action) -> bool {
         Action::ResolveCommit { .. } => true,
         Action::ObserveStatus { .. } => true,
         Action::ReadKey { .. } => true,
+        // [T1c] the abort side and the floor push
+        Action::AbortPrimary { .. } => true,
+        Action::ResolveAbort { .. } => true,
+        Action::PushMin { .. } => true,
         _ => false,
     }
 }
@@ -327,6 +331,28 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& readable_local(cfg, s, r)
             &&& latest_local(cfg, s, r)
         },
+        // [T1c] the primary's store aborts `t`: not committed (its own field); the lock, if `t`'s, goes
+        Action::AbortPrimary { txn: t } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && primary_home(cfg, t) == i
+            &&& ev.begun
+            &&& !s.commits.dom().contains(t)
+        },
+        // [T1c] a store rolls `t` back on `k`: the decision against `t` is the request's evidence (the primary's
+        // abort reply or the client's cancellation); on the primary itself the abort is the store's own field
+        Action::ResolveAbort { txn: t, key: k } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].keys.contains(k) && home_of(cfg, k) == i
+            &&& ev.decided_against
+            &&& (k != c[t].primary || s.aborted.contains(t))
+        },
+        // [T1c] the primary's store raises `t`'s floor: `t` pending and holding its primary (its own fields); the
+        // new floor at least the lock record's minimum, which is `lower[t]` on the primary (`lock_min_ok`)
+        Action::PushMin { txn: t, lower } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && primary_home(cfg, t) == i
+            &&& ev.begun
+            &&& !s.commits.dom().contains(t) && !s.aborted.contains(t)
+            &&& s.locks.dom().contains(c[t].primary) && s.locks[c[t].primary] == t
+            &&& s.lock_min.dom().contains(c[t].primary) && lower >= s.lock_min[c[t].primary]
+        },
         _ => false,
     }
 }
@@ -385,6 +411,24 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
             } else { s }
         },
         Action::ReadKey { read: r } => Proj { reads: s.reads.insert(r), ..s },
+        Action::AbortPrimary { txn: t } => {
+            let p = c[t].primary;
+            if s.locks.dom().contains(p) && s.locks[p] == t {
+                Proj { locks: s.locks.remove(p), lock_min: s.lock_min.remove(p), aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
+            } else {
+                Proj { aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
+            }
+        },
+        Action::ResolveAbort { txn: t, key: k } => {
+            if s.locks.dom().contains(k) && s.locks[k] == t {
+                Proj { locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), rollback: s.rollback.insert((t, k)), ..s }
+            } else {
+                Proj { rollback: s.rollback.insert((t, k)), ..s }
+            }
+        },
+        Action::PushMin { txn: t, lower } => Proj {
+            pushed: s.pushed.insert(t, lower), lock_min: s.lock_min.insert(c[t].primary, lower), ..s
+        },
         _ => s,
     }
 }
@@ -423,6 +467,22 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
             else { Seq::empty() }
         },
         Action::ReadKey { read: r } => seq![(Field::Read(r), Some(0int))],
+        Action::AbortPrimary { txn: t } => {
+            let p = c[t].primary;
+            if s.locks.dom().contains(p) && s.locks[p] == t {
+                seq![(Field::Lock(p), None), (Field::LockMin(p), None), (Field::Aborted(t), Some(0int)), (Field::Rollback(t, p), Some(0int))]
+            } else {
+                seq![(Field::Aborted(t), Some(0int)), (Field::Rollback(t, p), Some(0int))]
+            }
+        },
+        Action::ResolveAbort { txn: t, key: k } => {
+            if s.locks.dom().contains(k) && s.locks[k] == t {
+                seq![(Field::Lock(k), None), (Field::LockMin(k), None), (Field::Rollback(t, k), Some(0int))]
+            } else {
+                seq![(Field::Rollback(t, k), Some(0int))]
+            }
+        },
+        Action::PushMin { txn: t, lower } => seq![(Field::Pushed(t), Some(lower)), (Field::LockMin(c[t].primary), Some(lower))],
         _ => Seq::empty(),
     }
 }
@@ -664,6 +724,24 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
         },
         Action::ReadKey { read: r } => {
             lemma_apply_sets_1(s, fs);
+        },
+        Action::AbortPrimary { txn: t } => {
+            let p = cfg.c[t].primary;
+            if s.locks.dom().contains(p) && s.locks[p] == t {
+                lemma_apply_sets_4(s, fs);
+            } else {
+                lemma_apply_sets_2(s, fs);
+            }
+        },
+        Action::ResolveAbort { txn: t, key: k } => {
+            if s.locks.dom().contains(k) && s.locks[k] == t {
+                lemma_apply_sets_3(s, fs);
+            } else {
+                lemma_apply_sets_1(s, fs);
+            }
+        },
+        Action::PushMin { txn: t, lower } => {
+            lemma_apply_sets_2(s, fs);
         },
         _ => {},
     }

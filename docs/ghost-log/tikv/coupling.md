@@ -58,8 +58,8 @@ allows because the push's basis timestamp precedes the ticket's.
 ### 1.3 The supported actions and their local guards
 
 `supported`: `Begin`, `Snapshot`, `IssueCommit` (environment); `Prewrite`, `CommitPrimary`, `ResolveCommit`,
-`ObserveStatus`, `ReadKey` (stores). `local_guard` mirrors `model::enabled` clause by clause, each clause
-local or evidence:
+`ObserveStatus`, `ReadKey`, and since T1c (2026-10-21) `AbortPrimary`, `ResolveAbort`, `PushMin` (stores).
+`local_guard` mirrors `model::enabled` clause by clause, each clause local or evidence:
 
 | Action | Local clauses (the store's own fields) | Evidence clauses |
 |---|---|---|
@@ -69,12 +69,20 @@ local or evidence:
 | `ObserveStatus{t}` | (reads `commits` / `aborted`) | `begun` |
 | `ReadKey{r}` | `readable_local` (§1.1: no lock, a later lock, a non-data lock, or `lock_min > r.ts`); `latest_local` (the installed records' timestamps) | `snapshot` |
 | `IssueCommit{t,ts}` | `ts > clock`; `t` not cancelled | `pending`, `all_locked`, `lower_ok`, `ticket_ok` |
+| `AbortPrimary{t}` (T1c) | at the primary's store: `t` not committed; the primary's lock goes if it is `t`'s (`unlock`), `t` aborted, rollback `(t, primary)` | `begun` |
+| `ResolveAbort{t,k}` (T1c) | at `k`'s store: `k`'s lock goes if it is `t`'s, rollback `(t, k)`; on the primary itself `t` aborted (the store's own field) | `decided_against` (the primary's abort reply, or the client's cancellation: `abort_auth[t]` or `cancelled`) |
+| `PushMin{t,lower}` (T1c) | at the primary's store: `t` not committed, not aborted, holding its primary; `lower >= lock_min[primary]` (which is `lower[t]`: §1.4); the push and the primary's lock minimum move together to `lower` | `begun` |
 
 `local_apply` is the spec's `apply` restricted to the node's projection, with the values the spec reads from
 other components taken from the evidence (`CommitPrimary` installs `(t, primary) ↦ ticket` and commits at
 `ticket`; `ResolveCommit` installs `(t, k) ↦ commit`). `local_sets` lists the `Set` records of a segment, per
 field, never a whole map (`CommitPrimary`: `Lock(p) := ⊥`, `LockMin(p) := ⊥`, `Installed(t,p) := ticket`,
-`Commit(t) := ticket`).
+`Commit(t) := ticket`; `AbortPrimary` / `ResolveAbort`: the lock records only when the lock is `t`'s, so the
+segment is two or four / one or three records; `PushMin`: `Pushed(t) := lower`, `LockMin(primary) := lower`).
+The three T1c lifts (`compose.rs`: `lemma_compose_abort_primary`, `lemma_compose_resolve_abort`,
+`lemma_compose_push_min`) carry the partition: an abort satisfies the pushed-transaction fact through
+`aborted`; a push keeps `lock_min_ok` because the primary's minimum and `lower[t]` move together and the
+secondaries' minima stay below a floor that only rose.
 
 ### 1.4 What the composition keeps (`partition_ok`)
 
