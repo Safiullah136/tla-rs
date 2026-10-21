@@ -111,6 +111,8 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         &&& l.unwrap().ts.0 > 0
         // [T1c] a lock's TTL is bounded (the client contract: TiDB caps it; `cleanup` adds it to the physical time)
         &&& l.unwrap().ttl < TTL_BOUND
+        // [T1c] no async-commit secondaries (with `use_async_commit` off; the record's size bound reads it)
+        &&& l.unwrap().secondaries@.len() == 0
     }
     &&& forall|p: Seq<u8>| #[trigger] v.write.dom().contains(p) ==> ts_of(p) is Some && is_encoded(user_of(p))
         && p == with_ts(user_of(p), ts_of(p).unwrap()) && 0 < ts_of(p).unwrap() <= u64::MAX && {

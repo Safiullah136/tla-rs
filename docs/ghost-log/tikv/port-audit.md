@@ -433,3 +433,31 @@ lemmas of the three batch shapes, `lemma_slot_free_of`, `lemma_lock_consistent_o
 The whole command is verified at the default rlimit (the four modules: 76 items, 0 errors, with `abort.rs` at
 21); the manifest 197 items; the audit index 526 items (18 roots, 30 entry points — the `Cleanup` command and the
 driver join —, 23 host-trait methods). `scripts/bench/tikv` is unchanged (no cleanup scenario yet).
+
+### 4.12 T1c exec, step 2: the check of a transaction's status (2026-10-21)
+
+`check_txn_status_lock_exists` verified (was `external_body`): `requires` the gate, the lock as read and the two
+store facts, `ensures` `lock_exists_outcome` (`surface/abort.rs`); `commands/check_txn_status.rs` in `verus!`
+(`check_gate`, `cert` = `check_outcome`); the push's certificate `lemma_push_cert`; the bridge generalised to the
+rollback shape (`rollback_shape_outcome`, `rb_witness` / `rb_stages` / `rb_log` / `rb_view`,
+`lemma_rollback_segments`, `lemma_rollback_stages_view`; `cleanup_outcome` and the `cu_*` names are its
+`(!protect, !protect)` instance) and the check's reading of it (`ck_*`, `lemma_check_is_rollback`,
+`lemma_check_segments`, `lemma_check_batch_view`, `lemma_push_segment`); the composition (`lemma_rollback_log_composed`,
+`lemma_ev_push`, `lemma_check_log_composed`); the driver (`check_ready`, `drive_check`). The edits:
+
+| where | edit | why |
+|---|---|---|
+| `check_txn_status_lock_exists` | proof blocks only (the lock's gate facts; `expired`; the pushed record's size through `axiom_lock_bytes_len`; the outcome asserted at each return) | — |
+| `CheckTxnStatus::process_write` | `update_max_ts(..)` with the closure forwarded through `update_max_ts_check` (`external_body`); `l.and_then(\|x\| ..)` as a match; the reader reached as `&mut reader.reader`; the status and the release copied to ghost before they move; the result bound to `wr` before `Ok(..)` | T9-call / T3 (as `Cleanup`) |
+| `Error::from_mvcc` (`txn/mod.rs`) | moved into `verus!` as `external_body` (T9-vis) | named on the command's shared-lock arm (dead under the gate: `load_lock_result`), which must compile under the verifier |
+| `MissingLockAction::rollback` | `rollback_spec`, its specification twin | the outcome names the action |
+| `view_ok`, `lock_record_ok` | `secondaries@.len() == 0` (RL2) | `axiom_lock_bytes_len` (the pushed record's size) requires it; the prewrite's `lock_shape` already states it |
+
+The TTL comparison and the minimum's arithmetic (`caller_start_ts.next()`, the `max` with `current_ts`) are
+unchanged; `next()` carries the original's `assert!` as its precondition (`caller_start_ts` is not the point-get
+marker on that path). The `verify_is_primary` mismatch path returns the error unchanged (the lock not pessimistic
+under the gate, its `(false, true)` arm is dead); the async-commit and pessimistic arms are dead under `view_ok`.
+
+Verified (default rlimit, module mode): the action and the command, `surface/abort.rs`, `compose_bridge.rs`, `drivers.rs`,
+the cleanup command and action (the shape's instance), 190 + 82 + 45 items over the runs, 0 errors; the manifest 198
+items; the audit index 550 items, 18 roots, 34 entry points, 23 host-trait methods.

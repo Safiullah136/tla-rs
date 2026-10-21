@@ -649,6 +649,7 @@ pub open spec fn lock_record_ok(l: Lock) -> bool {
     &&& short_len(l.short_value) <= 255
     &&& l.ts.0 > 0
     &&& l.ttl < TTL_BOUND
+    &&& l.secondaries@.len() == 0
 }
 
 /// The certificate of a prewrite on `kb` (roadmap §3.4): from the facts the action read (the key unlocked, no

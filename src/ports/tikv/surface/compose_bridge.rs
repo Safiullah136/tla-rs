@@ -19,7 +19,10 @@ use crate::ports::tikv::surface::couple::{mine, couple, store_facts, fresh_at, f
 use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_commit_segments, lemma_prewrite_segments, keys_hosted,
     muts_hosted, floor_of, prewrite_writes};
 use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, cu_witness, abort_label, abort_ev, collapse_label,
-    lemma_cleanup_segments};
+    lemma_cleanup_segments, rollback_shape_outcome, rb_log, rb_stages, rb_witness, lemma_rollback_segments, check_outcome, ck_log, ck_stages,
+    ck_rollback, ck_pushes, lemma_check_is_rollback, lemma_check_segments, push_label};
+use crate::ports::tikv::surface::couple::lock_floor;
+use crate::ports::tikv::storage::TxnStatus;
 use crate::ports::tikv::surface::store::{read_log, read_admitted, store_inv, lemma_read_log_inv};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
@@ -260,8 +263,48 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
     }
 }
 
-/// [T1c] A cleanup's segments extend the run: the rollback's label is admitted (its evidence), the collapse carries
-/// none.
+/// [T1c] A rollback shape's segments extend the run: the rollback's label is admitted (its evidence), the collapse
+/// carries none.
+pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, kb: Seq<u8>,
+    start_ts: TimeStamp, collapse_own: bool, collapse_missing: bool, old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        rollback_shape_outcome(v, kb, start_ts, collapse_own, collapse_missing, old, new, r),
+        is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
+        start_ts.0 > 0,
+        fresh_start(replay(log), kid(kb), start_ts.0 as int),
+        kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int),
+        kid(kb) != cfg.c[start_ts.0 as int].primary ==>
+            replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int),
+        0 <= j <= rb_stages(v, kb, start_ts, collapse_own, collapse_missing, old, new),
+    ensures store_composed(cfg, rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j), env, cleanup_sched(sched, j)),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    let k = kid(kb);
+    lemma_env_cert(cfg, log, env, sched);
+    if j == 1 {
+        lemma_rollback_segments(cfg, 0, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 1);
+        let label = abort_label(cfg, k, t, abort_ev(cfg, k, t));
+        assert(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == action_seg(cfg, log, label));
+        lemma_ev_abort(cfg, log, env, sched, k, t);
+        lemma_store_segment(cfg, log, env, sched, label);
+    } else if j == 2 {
+        lemma_rollback_log_composed(cfg, log, env, sched, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 1);
+        let l1 = rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1);
+        let sc1 = cleanup_sched(sched, 1);
+        lemma_rollback_segments(cfg, 0, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 2);
+        let c = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new).1.unwrap();
+        let label = collapse_label(k, c);
+        assert(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 2) == action_seg(cfg, l1, label));
+        // a collapse carries no evidence
+        assert(ev_ok(cfg, global(cfg, run_state(cfg, l1, env, sc1)), label));
+        lemma_store_segment(cfg, l1, env, sc1, label);
+    }
+}
+
+/// [T1c] A cleanup's segments extend the run (the rollback shape, collapsing iff unprotected).
 pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, kb: Seq<u8>,
     start_ts: TimeStamp, protect: bool, old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>, j: int)
     requires
@@ -276,28 +319,48 @@ pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Ent
             replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int),
         0 <= j <= cu_stages(v, kb, start_ts, protect, old, new),
     ensures store_composed(cfg, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j), env, cleanup_sched(sched, j)),
-    decreases j,
 {
-    let t = start_ts.0 as int;
+    lemma_rollback_log_composed(cfg, log, env, sched, v, kb, start_ts, !protect, !protect, old, new, r, j);
+}
+
+/// [T1c] A push's evidence: the transaction begun.
+pub proof fn lemma_ev_push(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int, lower: int)
+    requires store_composed(cfg, log, env, sched), begun(env, t),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), push_label(t, lower)),
+{
+    lemma_run_state(cfg, log, env, sched);
+}
+
+/// [T1c] A check's segments extend the run: the TTL rollback's (at the primary: the transaction begun), the push's
+/// (the same evidence), or none.
+pub proof fn lemma_check_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, kb: Seq<u8>,
+    lock_ts: TimeStamp, current_ts: TimeStamp, caller_start_ts: TimeStamp, rollback_if_not_exist: bool,
+    old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>), j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
+        is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
+        lock_ts.0 > 0,
+        fresh_start(replay(log), kid(kb), lock_ts.0 as int),
+        begun(env, lock_ts.0 as int),
+        0 <= j <= ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r),
+    ensures store_composed(cfg, ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j), env, cleanup_sched(sched, j)),
+{
+    let t = lock_ts.0 as int;
     let k = kid(kb);
     lemma_env_cert(cfg, log, env, sched);
-    if j == 1 {
-        lemma_cleanup_segments(cfg, 0, log, v, kb, start_ts, protect, old, new, r, 1);
-        let label = abort_label(cfg, k, t, abort_ev(cfg, k, t));
-        assert(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1) == action_seg(cfg, log, label));
-        lemma_ev_abort(cfg, log, env, sched, k, t);
+    assert(cfg.c.dom().contains(t));
+    assert(cfg.c[t].keys.contains(cfg.c[t].primary)); // `config_ok`
+    if ck_rollback(v, kb, lock_ts, r) {
+        lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
+        lemma_rollback_log_composed(cfg, log, env, sched, v, kb, lock_ts, true, false, old, new, r.1, j);
+    } else if ck_pushes(v, kb, lock_ts, caller_start_ts, r) && j >= 1 {
+        lemma_check_segments(cfg, 0, log, v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r, 1);
+        let label = push_label(t, lock_floor(r.0->Uncommitted_lock));
+        assert(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, 1) == action_seg(cfg, log, label));
+        lemma_ev_push(cfg, log, env, sched, t, lock_floor(r.0->Uncommitted_lock));
         lemma_store_segment(cfg, log, env, sched, label);
-    } else if j == 2 {
-        lemma_cleanup_log_composed(cfg, log, env, sched, v, kb, start_ts, protect, old, new, r, 1);
-        let l1 = cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1);
-        let sc1 = cleanup_sched(sched, 1);
-        lemma_cleanup_segments(cfg, 0, log, v, kb, start_ts, protect, old, new, r, 2);
-        let c = cu_witness(v, kb, start_ts, protect, old, new).1.unwrap();
-        let label = collapse_label(k, c);
-        assert(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 2) == action_seg(cfg, l1, label));
-        // a collapse carries no evidence
-        assert(ev_ok(cfg, global(cfg, run_state(cfg, l1, env, sc1)), label));
-        lemma_store_segment(cfg, l1, env, sc1, label);
     }
 }
 

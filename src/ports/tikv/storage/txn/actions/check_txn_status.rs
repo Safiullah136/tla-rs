@@ -18,12 +18,13 @@ use crate::ports::tikv::storage::{
 };
 // [port, T1c] the specifications the contracts name
 use vstd::prelude::*;
-use crate::ports::tikv::surface::codec::{is_encoded, with_ts, axiom_with_ts, axiom_write_bytes_len, short_len, write_of, WRITE_BYTES_OVERHEAD};
+use crate::ports::tikv::surface::codec::{is_encoded, with_ts, axiom_with_ts, axiom_write_bytes_len, axiom_lock_bytes_len, lock_bytes_len, lock_of, short_len, write_of, WRITE_BYTES_OVERHEAD, LOCK_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::views::{view_ok, lock_at, write_at, has_version, write_matches};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, lock_txn};
 use crate::ports::tikv::surface::abort::{slot_free, lock_consistent, no_record, rollback_record, rollback_batch, rollback_put, unlock_batch,
     collapse_outcome, rollback_outcome, missing_lock_outcome, determined_status, collapse_cost, missing_lock_cost, rollback_cost,
-    is_put_rollback, is_del_version, is_unlock, lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_slot_free_no_overlap};
+    is_put_rollback, is_del_version, is_unlock, lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_slot_free_no_overlap,
+    lock_exists_outcome, expired, pushes, pushed_lock, push_batch, push_cost, min_pushed_flag};
 use crate::ports::tikv::storage::mvcc::reader::{rwf, commit_record_result, seek_write_result};
 use crate::ports::tikv::storage::mvcc::txn::{buffer_frame, appended_put, appended_del};
 use crate::ports::tikv::storage::kv::cf_size;
@@ -32,7 +33,7 @@ use crate::ports::tikv::txn_types::{LastChange, protected_write};
 
 verus! { // [port, T1c] the rollback of one key, with its certificate (`surface/abort.rs`)
 
-broadcast use axiom_with_ts, axiom_write_bytes_len;
+broadcast use axiom_with_ts, axiom_write_bytes_len, axiom_lock_bytes_len;
 
 
 // The returned `TxnStatus` is Some(..) if the transaction status is already
@@ -113,7 +114,6 @@ fn check_txn_status_from_pessimistic_primary_lock(
 ///    incrementing `min_commit_ts`. The actual procedure for executing the
 ///    rollback differs based on the presence or absence of an overlapping write
 ///    record.
-#[verifier::external_body] // [port, T1c] the lock-exists path (`PushMin`, the TTL rollback): its contract is the next step
 pub fn check_txn_status_lock_exists(
     txn: &mut MvccTxn,
     reader: &mut SnapshotReader<impl Snapshot>,
@@ -125,7 +125,34 @@ pub fn check_txn_status_lock_exists(
     resolving_pessimistic_lock: bool,
     verify_is_primary: bool,
     rollback_if_not_exist: bool,
-) -> Result<(TxnStatus, Option<ReleasedLock>)> {
+) -> (r: Result<(TxnStatus, Option<ReleasedLock>)>)
+    requires
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@),
+        // the lock the command read is the key's, the transaction's own
+        lock_at(old(reader).reader.snapshot.mvcc_view(), primary_key.0@) == Some(lock), lock.ts == old(reader).start_ts,
+        old(txn).start_ts == old(reader).start_ts,
+        // [T1c] the store's facts through the Couple (`rollback_lock`'s)
+        lock_consistent(old(reader).reader.snapshot.mvcc_view(), primary_key.0@),
+        slot_free(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts.0 as int),
+        // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`)
+        old(txn).write_size + rollback_cost(primary_key.0@) <= usize::MAX,
+        old(txn).write_size + push_cost(primary_key.0@, lock) <= usize::MAX,
+    ensures
+        rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
+        buffer_frame(*old(txn), *txn),
+        txn.write_size <= old(txn).write_size + rollback_cost(primary_key.0@) + push_cost(primary_key.0@, lock),
+        r is Ok ==> lock_exists_outcome(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts, current_ts,
+            caller_start_ts, *old(txn), *txn, r.unwrap()),
+{
+    let ghost v = reader.reader.snapshot.mvcc_view();
+    let ghost kb = primary_key.0@;
+    let ghost start_ts = reader.start_ts;
+    let ghost lock0 = lock;
+    proof {
+        // the gate's reading of the lock record: not pessimistic, not shared, not async-commit, bounded TTL
+        assert(v.lock.dom().contains(kb));
+        assert(lock_of(v.lock[kb]) == Some(lock0));
+    }
     if verify_is_primary && !primary_key.is_encoded_from(&lock.primary) {
         // If the resolving lock is a prewrite lock and the current lock is a
         // pessimistic lock, the primary key in the prewrite lock must be valid.
@@ -206,10 +233,13 @@ pub fn check_txn_status_lock_exists(
                 "caller_start_ts" => caller_start_ts,
             );
         }
+        proof { assert(expired(lock0, current_ts)); }
         let released = rollback_lock(txn, reader, primary_key, &lock, is_pessimistic_txn, true)?;
         MVCC_CHECK_TXN_STATUS_COUNTER_VEC.rollback.inc();
+        proof { assert(lock_exists_outcome(v, kb, start_ts, current_ts, caller_start_ts, *old(txn), *txn, (TxnStatus::TtlExpire, released))); }
         return Ok((TxnStatus::TtlExpire, released));
     }
+    proof { assert(!expired(lock0, current_ts)); }
 
     // If lock.min_commit_ts is 0, it's not a large transaction and we can't push
     // forward its min_commit_ts otherwise the transaction can't be committed by
@@ -225,8 +255,16 @@ pub fn check_txn_status_lock_exists(
             lock.min_commit_ts = current_ts;
         }
 
+        proof {
+            assert(lock == pushed_lock(lock0, caller_start_ts, current_ts));
+            // the record's size: its overhead, the primary, the short value (no secondaries, no rollback timestamps)
+            assert(lock_bytes_len(lock) <= LOCK_BYTES_OVERHEAD + lock.primary@.len() + short_len(lock.short_value));
+        }
         txn.put_lock(primary_key, &lock, false);
         MVCC_CHECK_TXN_STATUS_COUNTER_VEC.update_ts.inc();
+        proof { assert(push_batch(old(txn).modifies@, txn.modifies@, kb, lock)); }
+    } else {
+        proof { assert(!pushes(lock0, caller_start_ts)); }
     }
 
     // As long as the primary lock's min_commit_ts > caller_start_ts, locks belong
@@ -238,6 +276,10 @@ pub fn check_txn_status_lock_exists(
         // next time because it's not committed yet.
         || caller_start_ts.is_max();
 
+    proof {
+        assert(min_commit_ts_pushed == min_pushed_flag(lock, caller_start_ts));
+        assert(lock_exists_outcome(v, kb, start_ts, current_ts, caller_start_ts, *old(txn), *txn, (TxnStatus::Uncommitted { lock, min_commit_ts_pushed }, None::<ReleasedLock>)));
+    }
     Ok((TxnStatus::uncommitted(lock, min_commit_ts_pushed), None))
 }
 
@@ -663,8 +705,13 @@ impl MissingLockAction {
         }
     }
 
+    /// [T1c] `rollback` as a specification.
+    pub open spec fn rollback_spec(rollback_if_not_exist: bool) -> MissingLockAction {
+        if rollback_if_not_exist { MissingLockAction::ProtectedRollback } else { MissingLockAction::ReturnError }
+    }
+
     pub fn rollback(rollback_if_not_exist: bool) -> (r: MissingLockAction)
-        ensures r == (if rollback_if_not_exist { MissingLockAction::ProtectedRollback } else { MissingLockAction::ReturnError })
+        ensures r == Self::rollback_spec(rollback_if_not_exist)
     {
         if rollback_if_not_exist {
             MissingLockAction::ProtectedRollback

@@ -24,6 +24,19 @@ use crate::ports::tikv::storage::{
         },
     },
 };
+// [port, T1c] the specifications the contract names
+use vstd::prelude::*;
+use crate::ports::tikv::shims::kvproto::kvrpcpb::Context;
+use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
+use crate::ports::tikv::surface::codec::is_encoded;
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at};
+use crate::ports::tikv::surface::abort::{check_outcome, lock_exists_outcome, missing_lock_outcome, lock_consistent, slot_free, rollback_cost,
+    push_cost, missing_lock_cost, cu_own};
+use crate::ports::tikv::storage::mvcc::{ReleasedLock, pending_lock};
+use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result};
+use crate::ports::tikv::storage::kv::cf_size;
+use crate::ports::tikv::shims::engine_traits::CF_DEFAULT;
+use crate::ports::tikv::storage::txn::commands::ContextFacts;
 
 command! {
     /// Check the status of a transaction. This is usually invoked by a transaction that meets
@@ -80,7 +93,66 @@ impl CommandExt for CheckTxnStatus {
     gen_lock!(primary_key);
 }
 
+verus! { // [port, T1c] the check of a transaction's status, with its certificate (`surface/abort.rs`)
+
+/// [T1c] The gate on a check request (`gate.md` G9): an encoded primary key, a TSO start timestamp, the snapshot's
+/// state well formed, no pessimistic resolving; the two store facts the actions rely on (the composition's
+/// obligations, which the driver discharges through the Couple); the batch's byte counter has room for the
+/// rollback and for the pushed lock record.
+pub open spec fn check_gate(key: Key, lock_ts: TimeStamp, resolving_pessimistic_lock: bool, v: MvccView) -> bool {
+    &&& view_ok(v) && is_encoded(key.0@) && lock_ts.0 > 0 && !resolving_pessimistic_lock
+    &&& lock_consistent(v, key.0@) && slot_free(v, key.0@, lock_ts.0 as int)
+    &&& rollback_cost(key.0@) <= usize::MAX
+    &&& lock_at(v, key.0@) is Some ==> push_cost(key.0@, lock_at(v, key.0@).unwrap()) <= usize::MAX
+}
+
+/// [port, T1c, T9-call] `cm.update_max_ts(new_max_ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))?`:
+/// `max_ts` bumped (never read for a decision under the gate, `roadmap.md` §2); the closure builds the label.
+/// Forwarded: the verifier has no `format!`.
+#[verifier::external_body]
+fn update_max_ts_check(cm: &ConcurrencyManager, new_max_ts: TimeStamp, lock_ts: TimeStamp, current_ts: TimeStamp,
+    caller_start_ts: TimeStamp, ctx: &Context) -> Result<()>
+{
+    cm.update_max_ts(
+        new_max_ts,
+        MaxTsUpdateSource::new(|| {
+            format!(
+                "check_txn_status-{}-{}-{}",
+                lock_ts, current_ts, caller_start_ts
+            )
+        })
+        .require_request_origin_check(ctx.get_request_origin()),
+    )?;
+    Ok(())
+}
+
+/// [T1c] The status cache's entry a check reports: the commit it found, if any.
+pub open spec fn check_known(lock_ts: TimeStamp, status: TxnStatus) -> Seq<(TimeStamp, TimeStamp)> {
+    match status {
+        TxnStatus::Committed { commit_ts } => seq![(lock_ts, commit_ts)],
+        _ => Seq::empty(),
+    }
+}
+
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
+    open spec fn gate(&self, snapshot: S, ctx: ContextFacts) -> bool {
+        check_gate(self.primary_key, self.lock_ts, self.resolving_pessimistic_lock, snapshot.mvcc_view())
+    }
+
+    /// The certificate (`coupling.md` §3, CheckTxnStatus): the batch is the key's `check_outcome` from an empty
+    /// buffer of the transaction; the reply is the status found, and the status cache learns a commit it found.
+    open spec fn cert(&self, snapshot: S, r: Result<WriteResult>) -> bool {
+        r is Ok ==> {
+            let wr = r.unwrap();
+            exists|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel: Option<ReleasedLock>|
+                #[trigger] check_outcome(snapshot.mvcc_view(), self.primary_key.0@, self.lock_ts, self.current_ts, self.caller_start_ts,
+                    self.rollback_if_not_exist, old, new, (status, rel))
+                && old.modifies@.len() == 0 && old.start_ts == self.lock_ts && wr.to_be_write.modifies@ == new.modifies@
+                && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
+                && wr.known_txn_status@ == check_known(self.lock_ts, status)
+        }
+    }
+
     /// checks whether a transaction has expired its primary lock's TTL,
     /// rollback the transaction if expired, or update the transaction's
     /// min_commit_ts according to the metadata in the primary lock.
@@ -89,7 +161,9 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
     /// `caller_start_ts` is T1's `start_ts`, and the `current_ts` is
     /// literally the timestamp when this function is invoked; it may not be
     /// accurate.
-    fn process_write(self, snapshot: S, context: WriteContext<'_, L>) -> Result<WriteResult> {
+    fn process_write(self, snapshot: S, context: WriteContext<'_, L>) -> (r: Result<WriteResult>) {
+        let ghost v = snapshot.mvcc_view();
+        let ghost kb = self.primary_key.0@;
         let mut new_max_ts = self.lock_ts;
         if !self.current_ts.is_max() && self.current_ts > new_max_ts {
             new_max_ts = self.current_ts;
@@ -97,22 +171,14 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
         if !self.caller_start_ts.is_max() && self.caller_start_ts > new_max_ts {
             new_max_ts = self.caller_start_ts;
         }
-        context.concurrency_manager.update_max_ts(
-            new_max_ts,
-            MaxTsUpdateSource::new(|| {
-                format!(
-                    "check_txn_status-{}-{}-{}",
-                    self.lock_ts, self.current_ts, self.caller_start_ts
-                )
-            })
-            .require_request_origin_check(self.ctx.get_request_origin()),
-        )?;
+        update_max_ts_check(&context.concurrency_manager, new_max_ts, self.lock_ts, self.current_ts, self.caller_start_ts, &self.ctx)?;
 
         let mut txn = MvccTxn::new(self.lock_ts, context.concurrency_manager);
         let mut reader = ReaderWithStats::new(
             SnapshotReader::new_with_ctx(self.lock_ts, snapshot, &self.ctx),
             context.statistics,
         );
+        let ghost txn0 = txn;
 
         fail_point!("check_txn_status", |err| Err(
             crate::ports::tikv::storage::mvcc::Error::from(crate::ports::tikv::storage::mvcc::txn::make_txn_error(
@@ -123,19 +189,24 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
             .into()
         ));
 
-        let (txn_status, released) = match reader.load_lock(&self.primary_key)? {
-            Some(Either::Left(lock)) if lock.ts == self.lock_ts => check_txn_status_lock_exists(
-                &mut txn,
-                &mut reader,
-                self.primary_key,
-                lock,
-                self.current_ts,
-                self.caller_start_ts,
-                self.force_sync_commit,
-                self.resolving_pessimistic_lock,
-                self.verify_is_primary,
-                self.rollback_if_not_exist,
-            )?,
+        // [port, T1c, T3] the reader reached as a field (`&mut reader.reader`: the `DerefMut` coercion made explicit,
+        // T9-call); `l.and_then(|x| match x {..})` as a match (a closure's result is opaque to the verifier)
+        let (txn_status, released) = match reader.reader.load_lock(&self.primary_key)? {
+            Some(Either::Left(lock)) if lock.ts == self.lock_ts => {
+                proof { assert(v.lock.dom().contains(kb)); }
+                check_txn_status_lock_exists(
+                    &mut txn,
+                    &mut reader.reader,
+                    self.primary_key,
+                    lock,
+                    self.current_ts,
+                    self.caller_start_ts,
+                    self.force_sync_commit,
+                    self.resolving_pessimistic_lock,
+                    self.verify_is_primary,
+                    self.rollback_if_not_exist,
+                )?
+            },
             Some(Either::Right(shared_locks)) => {
                 // a shared-locked key cannot be the primary key of a transaction thus reject
                 // the request directly. This can happen when the original lock is already
@@ -150,14 +221,18 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
             }
             l => {
                 // Either no lock or lock with different ts - extract lock if present
-                let lock = l.and_then(|lock_or_shared| match lock_or_shared {
-                    Either::Left(lock) => Some(lock),
-                    Either::Right(_) => None, // SharedLocks already handled above
-                });
+                let lock = match l {
+                    Some(Either::Left(lock)) => Some(lock),
+                    _ => None, // SharedLocks already handled above
+                };
+                proof {
+                    if lock is Some { assert(v.lock.dom().contains(kb)); assert(!lock.unwrap().use_async_commit); }
+                    assert(cf_size(CF_DEFAULT) >= 0);
+                }
                 (
                     check_txn_status_missing_lock(
                         &mut txn,
-                        &mut reader,
+                        &mut reader.reader,
                         self.primary_key,
                         lock,
                         MissingLockAction::rollback(self.rollback_if_not_exist),
@@ -167,6 +242,9 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
                 )
             }
         };
+        let ghost txn1 = txn;
+        let ghost st = txn_status;
+        let ghost rel = released;
 
         let mut released_locks = ReleasedLocks::new();
         released_locks.push(released);
@@ -181,7 +259,8 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
         let new_acquired_locks = txn.take_new_locks();
         let mut write_data = WriteData::from_modifies(txn.into_modifies());
         write_data.set_allowed_on_disk_almost_full();
-        Ok(WriteResult {
+        // [port, T1c, T3] the result bound to `wr` before `Ok(..)`: the certificate is asserted of it
+        let wr = WriteResult {
             ctx: self.ctx,
             to_be_write: write_data,
             rows: 1,
@@ -192,9 +271,24 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
             lock_guards: vec![],
             response_policy: ResponsePolicy::OnApplied,
             known_txn_status: write_result_known_txn_status,
-        })
+        };
+        proof {
+            assert(check_outcome(v, kb, self.lock_ts, self.current_ts, self.caller_start_ts, self.rollback_if_not_exist, txn0, txn1, (st, rel)));
+            assert(wr.to_be_write.modifies@ == txn1.modifies@);
+            assert(wr.known_txn_status@ == check_known(self.lock_ts, st));
+            assert(exists|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel2: Option<ReleasedLock>|
+                #[trigger] check_outcome(snapshot.mvcc_view(), self.primary_key.0@, self.lock_ts, self.current_ts, self.caller_start_ts,
+                    self.rollback_if_not_exist, old, new, (status, rel2))
+                && old.modifies@.len() == 0 && old.start_ts == self.lock_ts && wr.to_be_write.modifies@ == new.modifies@
+                && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
+                && wr.known_txn_status@ == check_known(self.lock_ts, status));
+            assert(<CheckTxnStatus as WriteCommand<S, L>>::cert(&self, snapshot, Ok(wr)));
+        }
+        Ok(wr)
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 #[cfg(test)] // [port, T9-cfg] TiKV exposes its mvcc test helpers to other crates; here they compile only as tests

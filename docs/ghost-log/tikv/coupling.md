@@ -351,6 +351,33 @@ cancellation), the collapse's none. `commands/cleanup.rs` is in `verus!` with `g
 and `cert` = the outcome of the key from an empty buffer, the rollback protected; `drive_cleanup`
 (`surface/drivers.rs`) runs it on the store: the gate from the Couple, the segments appended at the write.
 
+**Check of a transaction's status** (`CheckTxnStatus::process_write` → `check_txn_status_lock_exists` with the
+transaction's lock, `check_txn_status_missing_lock` without; landed 2026-10-21, end to end):
+
+| code path | spec |
+|---|---|
+| `load_lock(primary)` → the transaction's lock; `verify_is_primary` and the lock's `primary` is not the key → `PrimaryMismatch` (the lock not pessimistic under the gate) | no action (the error is a reply) |
+| the lock's TTL expired (`lock.ts.physical() + lock.ttl < current_ts.physical()`) → `rollback_lock(.., collapse = true)` → `TtlExpire` | `AbortPrimary{t}` (`begun`), then `Collapse{c, k}` if an earlier unprotected rollback was collapsed (the rollback shape, collapsing on the lock path) |
+| not expired; `lock.min_commit_ts != 0`, `caller_start_ts` real and `>= min_commit_ts` → `min_commit_ts := max(caller_start_ts + 1, current_ts)`, `put_lock` → `Uncommitted{lock', pushed}` | `PushMin{t, lower}` with `lower = lock_floor(lock')` (`begun`): `Pushed(t) := lower`, `LockMin(k) := lower`; the guard reads `t` pending from the primary's records (not committed) and the Couple's invariant (not aborted) |
+| not expired, no push → `Uncommitted{lock, pushed}` | `Stutter` |
+| no lock of `t`: a commit record → `Committed` (the status cache learns it); a rollback → `RolledBack` | `Stutter` |
+| no lock, no record, `rollback_if_not_exist` → the protected rollback record → `LockNotExist` | `AbortPrimary{t}` with no lock to remove (the rollback shape, protected on the missing-lock path: no collapse) |
+| no lock, no record, `!rollback_if_not_exist` → `TxnNotFound` | no action (the reply) |
+| the lock pessimistic / async-commit / shared | outside the gate (dead under `view_ok`) |
+
+The contract (`actions/check_txn_status.rs`): `check_txn_status_lock_exists` `requires` the gate, the lock as read
+and the two store facts, and `ensures` `lock_exists_outcome` (`surface/abort.rs`: `TtlExpire` with
+`rollback_outcome(.., collapse = true)` and `expired`; `Uncommitted` with the pushed record `pushed_lock` and
+`push_batch`, or the lock as it was, and the reply's `min_pushed_flag`); the command's `cert` is `check_outcome`
+(the lock path or `missing_lock_outcome` with `rollback_spec(rollback_if_not_exist)`), the reply the status, the
+status cache a commit found. The certificate `lemma_push_cert`: `t` holds its primary, so it is not committed (its
+primary's records) and not aborted (the Couple's invariant); the new record's minimum is at least the old one's;
+the rewritten record carries the Couple (`lock_min[k] = lock_floor(lock')`). The bridge `lemma_check_segments`
+reads the outcome as the rollback shape `rollback_shape_outcome(.., collapse_own = true, collapse_missing = false)`
+(`lemma_check_is_rollback`; the cleanup is the same shape with `(!protect, !protect)`), the push's one segment
+(`lemma_push_segment`), or none; `lemma_check_log_composed` extends the run (`begun` for both labels); `drive_check`
+runs the command (`check_ready`: the request names the transaction's primary, a client-contract hypothesis).
+
 ## 4. The chain as segments; windows, effect and receipt
 
 **4.1 The bridge (landed 2026-10-20, `src/ports/tikv/surface/segments.rs`).** A command's certificate (§3) is a
@@ -434,6 +461,7 @@ of T2 will stand) and `ensures store_inv` and that the history only grew:
 | `drive_prewrite_commit` | the run of the slice: `t` prewrites, then commits the same keys | the prewrite's chain over the sorted mutations (`permuted` now exposed by `prewriter_cert`; `lemma_muts_hosted_perm`), or the completion without a write; the commit at the new history, its freshness facts surviving the prewrite (installed / rollback unchanged) |
 
 | `drive_cleanup` (T1c) | a cleanup runs on the store (the primary's own abort with `begun`, or a secondary's with the abort observed or the client's cancellation) | the two store facts from the Couple; the outcome's one or two segments (`cleanup_log`) appended at the write |
+| `drive_check` (T1c) | a check of a transaction's status at its primary (`begun`) | the TTL rollback's segment(s), the push's, or none (`ck_log`) appended at the write |
 | `drive_latch_parked` | (iii) `a` holds its latches and runs; `b` acquires partially (a shared hash), is parked; `a`'s release wakes `b`; `b` re-acquires, runs at the store `a` left, releases | `latch.rs` in `verus!` (§4.5): `a`'s `acquire` succeeds (its hashes free); `b`'s pending hash is one of `a`'s, after `a`'s `release` its owner is `b` (nobody else was queued) and `b` is in the wake-up list; `b`'s second `acquire` succeeds; `b` may commit `a`'s keys (distinct commit timestamps: every key keeps its freshness at another timestamp) |
 
 What the drivers do not yet do: tie

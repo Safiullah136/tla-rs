@@ -146,6 +146,16 @@ pub enum ErrorInner {
 
     InvalidMaxTsUpdate(crate::ports::tikv::shims::concurrency_manager::InvalidMaxTsUpdate),
 }
+// [port, T1c, T9-vis] moved into `verus!` from the `impl Error` below (the verified `CheckTxnStatus` names it on its
+// shared-lock arm, which the gate shows dead); the conversion itself is forwarded
+impl Error {
+    #[verifier::external_body]
+    pub fn from_mvcc<T: Into<MvccError>>(err: T) -> Self {
+        let err = err.into();
+        Error::from(ErrorInner::Mvcc(err))
+    }
+}
+
 } // verus!
 
 impl ErrorInner {
@@ -213,10 +223,6 @@ pub assume_specification<T: Into<ErrorInner>>[ <Error as From<T>>::from ](err: T
 impl Error {
     pub fn maybe_clone(&self) -> Option<Error> {
         self.0.maybe_clone().map(Error::from)
-    }
-    pub fn from_mvcc<T: Into<MvccError>>(err: T) -> Self {
-        let err = err.into();
-        Error::from(ErrorInner::Mvcc(err))
     }
 }
 

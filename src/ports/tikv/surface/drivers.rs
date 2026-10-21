@@ -28,19 +28,22 @@ use crate::ports::tikv::surface::segments::{keys_hosted, muts_hosted, outside, f
     lemma_muts_optimistic, lemma_muts_hosted_perm, commit_outcome_at, prewrite_writes};
 use crate::ports::tikv::surface::store::{Engine, Receipt, store_inv, read_admitted, read_log, lets_through_unbypassed,
     lemma_read_log_inv, lemma_lets_through_unbypassed};
-use crate::ports::tikv::surface::compose_bridge::{store_composed, run_logs, run_state, begun, ticketed, snapshotted, authorized,
+use crate::ports::tikv::surface::compose_bridge::{store_composed, run_logs, run_state, begun, ticketed, snapshotted, authorized, lemma_env_cert,
     commit_sched, prewrite_sched, lemma_commit_log_composed, lemma_prewrite_log_composed, lemma_read_log_composed,
     lemma_observe_composed, lemma_env_issue_commit, lemma_run_state, observe_label, issue_label, single, read_sched};
 use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::reader::{PointGetterBuilder, pg_gate, read_lock_ok, read_value_ok};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
-use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::check_txn_status::check_gate;
+use crate::ports::tikv::storage::{TxnStatus, ProcessResult};
 use crate::ports::tikv::storage::txn::commands::commit::commit_gate;
 use crate::ports::tikv::storage::txn::commands::cleanup::cleanup_gate;
 use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, rollback_cost, lemma_cleanup_segments,
-    lemma_cleanup_batch_view, lemma_slot_free_of, lemma_lock_consistent_of};
-use crate::ports::tikv::surface::compose_bridge::lemma_cleanup_log_composed;
+    lemma_cleanup_batch_view, lemma_slot_free_of, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, push_cost, lemma_check_segments,
+    lemma_check_batch_view};
+use crate::ports::tikv::surface::compose_bridge::{lemma_cleanup_log_composed, lemma_check_log_composed};
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewriter_cert, prewrite_chain, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::txn::Result;
 use crate::ports::tikv::storage::lock_manager::LockManager;
@@ -93,6 +96,20 @@ pub open spec fn abort_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, c: 
     let k = kid(c.key.0@);
     &&& k == cfg.c[t].primary ==> begun(env, t)
     &&& k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t)
+}
+
+/// [T1c] The premises of a check the run must establish: the request names the primary of a known transaction,
+/// hosted here and fresh for its start timestamp, no pessimistic resolving, and room in the byte counter for the
+/// rollback and the pushed record; its evidence: the transaction begun.
+pub open spec fn check_ready(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>, c: CheckTxnStatus) -> bool {
+    let t = c.lock_ts.0 as int;
+    let k = kid(c.primary_key.0@);
+    &&& is_encoded(c.primary_key.0@) && mine(cfg, i, k) && tx_known(cfg, t) && k == cfg.c[t].primary && c.lock_ts.0 > 0
+    &&& !c.resolving_pessimistic_lock
+    &&& fresh_start(replay(log), k, t)
+    &&& rollback_cost(c.primary_key.0@) <= usize::MAX
+    &&& lock_at(v, c.primary_key.0@) is Some ==> push_cost(c.primary_key.0@, lock_at(v, c.primary_key.0@).unwrap()) <= usize::MAX
+    &&& begun(env, t)
 }
 
 /// Two requests on disjoint keys (what the latches of T2 will give).
@@ -940,6 +957,54 @@ pub fn drive_cleanup<E: Engine, L: LockManager>(e: &mut E, c: Cleanup, ctx: Writ
         lemma_cleanup_segments(cfg, 0, h0, v0, kb, ts, true, o, n, rel, st);
         lemma_cleanup_batch_view(v0, kb, ts, true, o, n, rel);
         lemma_cleanup_log_composed(cfg, h0, env0, sch0, v0, kb, ts, true, o, n, rel, st);
+        assert(view_after(v0, wr.to_be_write.modifies@) == view_after(v0, n.modifies@));
+    }
+    let WriteResult { to_be_write: batch, .. } = wr;
+    let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    Ok(())
+}
+
+
+/// [T1c] A check of a transaction's status runs on the store: its gate from the Couple, its outcome folded into the
+/// history as the TTL rollback's segment(s), the push's segment, or none.
+pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        check_ready(old(e).cfg(), 0, old(e).log(), old(e).view(), old(e).env(), c),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost cg = c;
+    let ghost kb = c.primary_key.0@;
+    let ghost ts = c.lock_ts;
+    proof {
+        lemma_lock_consistent_of(cfg, 0, v0, replay(h0), kb);
+        lemma_slot_free_of(cfg, 0, v0, replay(h0), kb, ts.0 as int);
+        assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, v0));
+    }
+    let snap = e.snapshot();
+    let rc = <CheckTxnStatus as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let ghost rcg = rc;
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (o, n, st, rel) = choose|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel: Option<ReleasedLock>|
+        #[trigger] check_outcome(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, old, new, (status, rel))
+        && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@
+        && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
+        && wr.known_txn_status@ == crate::ports::tikv::storage::txn::commands::check_txn_status::check_known(ts, status);
+    let ghost r0 = (st, rel);
+    let ghost stg = ck_stages(v0, kb, ts, cg.caller_start_ts, o, n, r0);
+    let ghost log1 = ck_log(cfg, h0, v0, kb, ts, cg.caller_start_ts, o, n, r0, stg);
+    let ghost sch1 = cleanup_sched(sch0, stg);
+    proof {
+        lemma_env_cert(cfg, h0, env0, sch0);
+        lemma_check_segments(cfg, 0, h0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
+        lemma_check_batch_view(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
+        lemma_check_log_composed(cfg, h0, env0, sch0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
         assert(view_after(v0, wr.to_be_write.modifies@) == view_after(v0, n.modifies@));
     }
     let WriteResult { to_be_write: batch, .. } = wr;
