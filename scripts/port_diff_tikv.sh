@@ -37,6 +37,14 @@ storage/txn/commands/mod.rs:src/storage/txn/commands/mod.rs
 storage/txn/commands/macros.rs:src/storage/txn/commands/macros.rs
 storage/txn/commands/prewrite.rs:src/storage/txn/commands/prewrite.rs
 storage/txn/commands/commit.rs:src/storage/txn/commands/commit.rs
+storage/txn/commands/rollback.rs:src/storage/txn/commands/rollback.rs
+storage/txn/commands/cleanup.rs:src/storage/txn/commands/cleanup.rs
+storage/txn/commands/check_txn_status.rs:src/storage/txn/commands/check_txn_status.rs
+storage/txn/commands/resolve_lock.rs:src/storage/txn/commands/resolve_lock.rs
+storage/txn/commands/resolve_lock_lite.rs:src/storage/txn/commands/resolve_lock_lite.rs
+storage/txn/commands/resolve_lock_readphase.rs:src/storage/txn/commands/resolve_lock_readphase.rs
+storage/txn/actions/cleanup.rs:src/storage/txn/actions/cleanup.rs
+storage/txn/actions/check_txn_status.rs:src/storage/txn/actions/check_txn_status.rs
 storage/txn/actions/mod.rs:src/storage/txn/actions/mod.rs
 storage/txn/actions/prewrite.rs:src/storage/txn/actions/prewrite.rs
 storage/txn/actions/commit.rs:src/storage/txn/actions/commit.rs

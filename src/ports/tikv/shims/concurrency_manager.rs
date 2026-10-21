@@ -14,7 +14,7 @@ impl ConcurrencyManager {
     pub fn max_ts(&self) -> TimeStamp { TimeStamp::new(self.max_ts.load(std::sync::atomic::Ordering::SeqCst)) }
     /// `max_ts := max(max_ts, new_ts)` (the limit check of the real manager is not here: `max_ts` is only read by
     /// the readers' snapshot checks, outside the gate's guards).
-    pub fn update_max_ts(&self, new_ts: TimeStamp, _source: impl FnOnce() -> String) -> Result<(), InvalidMaxTsUpdate> {
+    pub fn update_max_ts(&self, new_ts: TimeStamp, _source: impl IntoErrorSource) -> Result<(), InvalidMaxTsUpdate> {
         if new_ts.is_max() {
             return Ok(());
         }
@@ -46,3 +46,14 @@ impl std::fmt::Display for InvalidMaxTsUpdate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "invalid max_ts update: {:?} > {:?}", self.attempted_ts, self.limit_ts) }
 }
 impl std::error::Error for InvalidMaxTsUpdate {}
+
+/// [T1b] Upstream's error-source argument of `update_max_ts`: a closure, or a `MaxTsUpdateSource` carrying one with a
+/// request-origin check (signature level: the shim's update never fails).
+pub trait IntoErrorSource {}
+impl<F: FnOnce() -> String> IntoErrorSource for F {}
+pub struct MaxTsUpdateSource<S> { pub source: S, pub origin_checked: bool }
+impl<S> MaxTsUpdateSource<S> {
+    pub fn new(source: S) -> Self { MaxTsUpdateSource { source, origin_checked: false } }
+    pub fn require_request_origin_check(mut self, _origin: &str) -> Self { self.origin_checked = true; self }
+}
+impl<S> IntoErrorSource for MaxTsUpdateSource<S> {}

@@ -349,3 +349,31 @@ directly, `MockLockManager`, `ConcurrencyManager`, `TxnStatusCache::new_for_test
 event (the batch entry by entry, hex) and every reply is compared with `expected.txt`. The harness runs the drivers
 unverified (`--no-verify`): the drivers' `requires` are ghost; what the run checks is the executable behaviour of
 the verified region on a real store, as a regression.
+
+### 4.9 T1b: the remaining gated commands seeded (2026-10-21)
+
+`scripts/port_seed_tikv.py` extended by eight files and `rollback`, `cleanup`, `check_txn_status`, `resolve_lock`,
+`resolve_lock_lite`, `resolve_lock_readphase` (commands) and `cleanup`, `check_txn_status` (actions) taken off its
+exclusion lists; the files seeded verbatim (the seed's rewrites only: import re-anchoring, the shims, the
+`cfg(test)` gating), **3,531 upstream lines, 95.4 % verbatim over the whole port (35,997 lines)**:
+
+| file | orig | port | added | removed | verbatim % |
+|---|---|---|---|---|---|
+| `commands/rollback.rs` | 136 | 136 | 4 | 4 | 97.1 |
+| `commands/cleanup.rs` | 93 | 93 | 3 | 3 | 96.8 |
+| `commands/check_txn_status.rs` | 1546 | 1547 | 18 | 17 | 98.9 |
+| `commands/resolve_lock.rs` | 346 | 346 | 9 | 9 | 97.4 |
+| `commands/resolve_lock_lite.rs` | 93 | 93 | 2 | 2 | 97.8 |
+| `commands/resolve_lock_readphase.rs` | 296 | 296 | 8 | 8 | 97.3 |
+| `actions/cleanup.rs` | 525 | 526 | 17 | 16 | 97.0 |
+| `actions/check_txn_status.rs` | 496 | 496 | 3 | 3 | 99.4 |
+
+The frozen files wired by hand (the seed does not touch them): `actions/mod.rs` (the two `pub mod`s back),
+`commands/mod.rs` (the six module declarations and re-exports, the six `Command` variants, the `command_ext` /
+`command_ext_mut` / `process_read` (`ResolveLockReadPhase`) / `process_write` / `approximate_heap_size` arms,
+exactly the original's lines), `txn/mod.rs` (`cleanup::cleanup`, `commands::{Command, RESOLVE_LOCK_BATCH_SIZE}`: the
+constant is back with `resolve_lock`). Shims (T9-import): `concurrency_manager` gains upstream's `IntoErrorSource` /
+`MaxTsUpdateSource` (`new`, `require_request_origin_check`) as the argument type of `update_max_ts`;
+`sched_pool::tls_collect_keyread_histogram_vec` a no-op metric (T9-subset). The `From<XxxRequest>` conversions of
+the six commands stay out with the gRPC front (T9-subset). The crate compiles, 0 errors; nothing of the eight files
+is in `verus!` yet (the contracts and certificates are T1c). `scripts/port_diff_tikv.sh` lists the eight files.

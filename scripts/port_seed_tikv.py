@@ -47,6 +47,15 @@ FILES = [
     ("src/storage/txn/commands/macros.rs", "storage/txn/commands/macros.rs", "tikv"),
     ("src/storage/txn/commands/prewrite.rs", "storage/txn/commands/prewrite.rs", "tikv"),
     ("src/storage/txn/commands/commit.rs", "storage/txn/commands/commit.rs", "tikv"),
+    # [T1b] the remaining gated commands and their actions
+    ("src/storage/txn/commands/rollback.rs", "storage/txn/commands/rollback.rs", "tikv"),
+    ("src/storage/txn/commands/cleanup.rs", "storage/txn/commands/cleanup.rs", "tikv"),
+    ("src/storage/txn/commands/check_txn_status.rs", "storage/txn/commands/check_txn_status.rs", "tikv"),
+    ("src/storage/txn/commands/resolve_lock.rs", "storage/txn/commands/resolve_lock.rs", "tikv"),
+    ("src/storage/txn/commands/resolve_lock_lite.rs", "storage/txn/commands/resolve_lock_lite.rs", "tikv"),
+    ("src/storage/txn/commands/resolve_lock_readphase.rs", "storage/txn/commands/resolve_lock_readphase.rs", "tikv"),
+    ("src/storage/txn/actions/cleanup.rs", "storage/txn/actions/cleanup.rs", "tikv"),
+    ("src/storage/txn/actions/check_txn_status.rs", "storage/txn/actions/check_txn_status.rs", "tikv"),
     ("src/storage/txn/actions/mod.rs", "storage/txn/actions/mod.rs", "tikv"),
     ("src/storage/txn/actions/prewrite.rs", "storage/txn/actions/prewrite.rs", "tikv"),
     ("src/storage/txn/actions/commit.rs", "storage/txn/actions/commit.rs", "tikv"),
@@ -132,19 +141,18 @@ DROP_ATTR = re.compile(r"^\s*#\[(error)\(.*\)\]\s*$")
 # T1b widens the slice by shortening this list and re-seeding; nothing else changes.
 EXCLUDED_COMMANDS = {
     "acquire_pessimistic_lock": ["AcquirePessimisticLock"], "acquire_pessimistic_lock_resumed": ["AcquirePessimisticLockResumed"],
-    "atomic_store": ["RawAtomicStore"], "check_secondary_locks": ["CheckSecondaryLocks"], "check_txn_status": ["CheckTxnStatus"],
-    "cleanup": ["Cleanup"], "compare_and_swap": ["RawCompareAndSwap"], "flashback_to_version": ["FlashbackToVersion"],
+    "atomic_store": ["RawAtomicStore"], "check_secondary_locks": ["CheckSecondaryLocks"],
+    "compare_and_swap": ["RawCompareAndSwap"], "flashback_to_version": ["FlashbackToVersion"],
     "flashback_to_version_read_phase": ["FlashbackToVersionReadPhase"], "flush": ["Flush"], "mvcc_by_key": ["MvccByKey"],
     "mvcc_by_start_ts": ["MvccByStartTs"], "pause": ["Pause"], "pessimistic_rollback": ["PessimisticRollback"],
-    "pessimistic_rollback_read_phase": ["PessimisticRollbackReadPhase"], "resolve_lock": ["ResolveLock"],
-    "resolve_lock_lite": ["ResolveLockLite"], "resolve_lock_readphase": ["ResolveLockReadPhase"], "rollback": ["Rollback"],
+    "pessimistic_rollback_read_phase": ["PessimisticRollbackReadPhase"],
     "txn_heart_beat": ["TxnHeartBeat"],
-}
+}  # [T1b] rollback, cleanup, check_txn_status, resolve_lock, resolve_lock_lite, resolve_lock_readphase are ported
 EXCLUDED_REQUESTS = ["PessimisticLockRequest", "CleanupRequest", "BatchRollbackRequest", "PessimisticRollbackRequest",
                      "TxnHeartBeatRequest", "CheckTxnStatusRequest", "CheckSecondaryLocksRequest", "ResolveLockRequest",
                      "MvccGetByKeyRequest", "MvccGetByStartTsRequest", "PrepareFlashbackToVersionRequest",
                      "FlashbackToVersionRequest", "FlushRequest"]
-EXCLUDED_ACTIONS = ["acquire_pessimistic_lock", "check_txn_status", "cleanup", "flashback_to_version", "gc"]
+EXCLUDED_ACTIONS = ["acquire_pessimistic_lock", "flashback_to_version", "gc"]  # [T1b] check_txn_status and cleanup are ported
 EXCLUDED_VARIANTS = [v for vs in EXCLUDED_COMMANDS.values() for v in vs]
 UNPORTED = ["consistency_check", "mvcc_read_tracker", "scanner", "stream_event", "byte",
             "flow_controller", "store", "task", "lock_waiting_queue"] + list(EXCLUDED_COMMANDS) + EXCLUDED_ACTIONS
@@ -419,7 +427,7 @@ def exclude_commands(text, counts):
         k += 1
     if k:
         counts["excluded command: request conversion dropped"] = k
-    n = len(RESOLVE_LOCK_CONST.findall(text))
+    n = len(RESOLVE_LOCK_CONST.findall(text)) if "resolve_lock" in EXCLUDED_COMMANDS else 0  # [T1b] the constant is ported
     if n:
         text = RESOLVE_LOCK_CONST.sub("commands::Command", text); counts["excluded command: constant re-export dropped"] = n
     return text

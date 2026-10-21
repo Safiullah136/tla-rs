@@ -30,10 +30,11 @@ use crate::ports::tikv::txn_types::{Key, TimeStamp, Value};
 
 pub use self::{
     actions::{
+        cleanup::cleanup, // [T1b]
         commit::commit,
         prewrite::{CommitKind, TransactionKind, TransactionProperties, prewrite},
     },
-    commands::Command,
+    commands::{Command, RESOLVE_LOCK_BATCH_SIZE}, // [T1b] the constant is back with `resolve_lock`
     latch::{Latches, Lock, lock_for_keys, lemma_first_none}, // [port, T-slice, T9-vis] the slice's lock constructor and a queue lemma, for the drivers
 };
 use crate::ports::tikv::storage::{

@@ -9,6 +9,13 @@
 //! Commands used in the transaction system
 #[macro_use]
 mod macros;
+// [T1b] the remaining gated commands
+pub(crate) mod check_txn_status;
+pub(crate) mod cleanup;
+pub(crate) mod resolve_lock;
+pub(crate) mod resolve_lock_lite;
+pub(crate) mod resolve_lock_readphase;
+pub(crate) mod rollback;
 // [port, T9-mod] pub(crate) mod acquire_pessimistic_lock;  (not ported; its items come from the shims)
 // [port, T9-mod] pub(crate) mod acquire_pessimistic_lock_resumed;  (not ported; its items come from the shims)
 // [port, T9-mod] pub(crate) mod atomic_store;  (not ported; its items come from the shims)
@@ -42,6 +49,12 @@ use std::{
 };
 
 pub use commit::Commit;
+pub use check_txn_status::CheckTxnStatus; // [T1b]
+pub use cleanup::Cleanup; // [T1b]
+pub use resolve_lock::{RESOLVE_LOCK_BATCH_SIZE, ResolveLock}; // [T1b]
+pub use resolve_lock_lite::ResolveLockLite; // [T1b]
+pub use resolve_lock_readphase::ResolveLockReadPhase; // [T1b]
+pub use rollback::Rollback; // [T1b]
 use crate::ports::tikv::shims::concurrency_manager::{ConcurrencyManager, KeyHandleGuard};
 use crate::ports::tikv::shims::kvproto::kvrpcpb::*;
 pub use prewrite::{Prewrite, PrewritePessimistic, one_pc_commit};
@@ -77,6 +90,12 @@ pub enum Command {
     Prewrite(Prewrite),
     PrewritePessimistic(PrewritePessimistic),
     Commit(Commit),
+    Cleanup(Cleanup),
+    Rollback(Rollback),
+    CheckTxnStatus(CheckTxnStatus),
+    ResolveLockReadPhase(ResolveLockReadPhase),
+    ResolveLock(ResolveLock),
+    ResolveLockLite(ResolveLockLite),
 }
 
 /// A `Command` with its return type, reified as the generic parameter `T`.
@@ -510,6 +529,12 @@ impl Command {
             Command::Prewrite(t) => t,
             Command::PrewritePessimistic(t) => t,
             Command::Commit(t) => t,
+            Command::Cleanup(t) => t,
+            Command::Rollback(t) => t,
+            Command::CheckTxnStatus(t) => t,
+            Command::ResolveLockReadPhase(t) => t,
+            Command::ResolveLock(t) => t,
+            Command::ResolveLockLite(t) => t,
         }
     }
 
@@ -518,6 +543,12 @@ impl Command {
             Command::Prewrite(t) => t,
             Command::PrewritePessimistic(t) => t,
             Command::Commit(t) => t,
+            Command::Cleanup(t) => t,
+            Command::Rollback(t) => t,
+            Command::CheckTxnStatus(t) => t,
+            Command::ResolveLockReadPhase(t) => t,
+            Command::ResolveLock(t) => t,
+            Command::ResolveLockLite(t) => t,
         }
     }
 
@@ -527,6 +558,7 @@ impl Command {
         statistics: &mut Statistics,
     ) -> Result<ProcessResult> {
         match self {
+            Command::ResolveLockReadPhase(t) => t.process_read(snapshot, statistics),
             _ => panic!("unsupported read command"),
         }
     }
@@ -540,6 +572,11 @@ impl Command {
             Command::Prewrite(t) => t.process_write(snapshot, context),
             Command::PrewritePessimistic(t) => t.process_write(snapshot, context),
             Command::Commit(t) => t.process_write(snapshot, context),
+            Command::Cleanup(t) => t.process_write(snapshot, context),
+            Command::Rollback(t) => t.process_write(snapshot, context),
+            Command::CheckTxnStatus(t) => t.process_write(snapshot, context),
+            Command::ResolveLock(t) => t.process_write(snapshot, context),
+            Command::ResolveLockLite(t) => t.process_write(snapshot, context),
             _ => panic!("unsupported write command"),
         }
     }
@@ -629,6 +666,12 @@ impl HeapSize for Command {
                 Command::Prewrite(t) => t.approximate_heap_size(),
                 Command::PrewritePessimistic(t) => t.approximate_heap_size(),
                 Command::Commit(t) => t.approximate_heap_size(),
+                Command::Cleanup(t) => t.approximate_heap_size(),
+                Command::Rollback(t) => t.approximate_heap_size(),
+                Command::CheckTxnStatus(t) => t.approximate_heap_size(),
+                Command::ResolveLockReadPhase(t) => t.approximate_heap_size(),
+                Command::ResolveLock(t) => t.approximate_heap_size(),
+                Command::ResolveLockLite(t) => t.approximate_heap_size(),
             }
     }
 }

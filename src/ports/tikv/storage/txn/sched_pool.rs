@@ -24,3 +24,6 @@ pub fn tls_can_enable(_feature: Feature) -> (r: bool)
 pub fn set_features_enabled(on: bool) {
     FEATURES_ENABLED.store(on, Ordering::Relaxed)
 }
+
+/// [T1b, T9-subset] `tls_collect_keyread_histogram_vec`: a metric (a no-op here).
+pub fn tls_collect_keyread_histogram_vec(_cmd: &str, _count: f64) {}

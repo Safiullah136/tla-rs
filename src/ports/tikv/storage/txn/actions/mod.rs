@@ -14,8 +14,8 @@
 
 // [port, T9-mod] pub mod acquire_pessimistic_lock;  (not ported; its items come from the shims)
 pub mod check_data_constraint;
-// [port, T9-mod] pub mod check_txn_status;  (not ported; its items come from the shims)
-// [port, T9-mod] pub mod cleanup;  (not ported; its items come from the shims)
+pub mod check_txn_status; // [T1b]
+pub mod cleanup; // [T1b]
 pub mod commit;
 pub mod common;
 // [port, T9-mod] pub mod flashback_to_version;  (not ported; its items come from the shims)
