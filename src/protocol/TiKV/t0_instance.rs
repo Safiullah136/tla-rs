@@ -97,7 +97,7 @@ proof fn lemma_push_sets_boundaries(log: Seq<Entry>, fs: Seq<(Field, Value)>)
 }
 
 /// A segment adds exactly one boundary, at its end.
-proof fn lemma_action_seg_boundaries(cfg: TCfg, log: Seq<Entry>, label: TLabel)
+pub proof fn lemma_action_seg_boundaries(cfg: TCfg, log: Seq<Entry>, label: TLabel)
     ensures ({
         let seg = action_seg(cfg, log, label);
         &&& boundaries::<TikvP>(seg) == boundaries::<TikvP>(log).push(seg.len() as int)

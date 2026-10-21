@@ -4,7 +4,11 @@
 //! in the same event, appends the batch's certified segments to `H` (the trusted append, with the Couple as its
 //! obligation); a completion without a write appends the segments alone; a read's snapshot appends the read's
 //! segment, which the view determines (`read_log`); the receipt of an effect is evidence that the effect is in the
-//! store's history. Declared, not implemented: a host trait in the index's sense, as `Snapshot`.
+//! store's history. Beside its own history the store keeps the environment node's log and the schedule of the run
+//! so far (`compose_bridge::store_composed`): the TSO's and the client's actions (`begin`, `snapshot_ts`,
+//! `issue_commit`) and the primary's reply (`observe`) append their segments, and every append is checked by the
+//! drivers against the run's state, so that the run is a behaviour of the spec at every point (acceptance point 1).
+//! Declared, not implemented: a host trait in the index's sense, as `Snapshot`.
 
 use vstd::prelude::*;
 use crate::protocol::TiKV::model::Action;
@@ -13,6 +17,7 @@ use crate::ports::tikv::surface::codec::{kid, is_encoded, dec_key};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, view_ok, is_newest_data, no_data_below};
 use crate::ports::tikv::surface::couple::{mine, couple, store_facts, view_after, read_ev, read_of, read_label, lemma_read_cert};
 use crate::ports::tikv::surface::segments::extends;
+use crate::ports::tikv::surface::compose_bridge::{store_composed, begun, begin_label, snapshot_label, issue_label, observe_label, read_sched};
 use crate::ports::tikv::storage::kv::{Snapshot, WriteData};
 use crate::ports::tikv::txn_types::{Key, Lock, LockType, TimeStamp, TsSet, ts_set_has, lock_lets_through};
 
@@ -106,6 +111,9 @@ pub trait Engine: Sized {
     spec fn log(&self) -> Seq<Entry>;
     /// The applied view.
     spec fn view(&self) -> MvccView;
+    /// The environment node's log (the TSO's and the clients' actions) and the schedule of the run so far.
+    spec fn env(&self) -> Seq<Entry>;
+    spec fn sched(&self) -> Seq<int>;
 
     /// A snapshot: the applied view at one effect boundary (a certified prefix, with `store_inv`).
     fn snapshot(&self) -> (s: Self::Snap)
@@ -116,28 +124,69 @@ pub trait Engine: Sized {
     fn read_snapshot(&mut self, key: &Key, ts: TimeStamp) -> (s: Self::Snap)
         ensures
             s.mvcc_view() == old(self).view(),
-            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
-            self.log() == read_log(old(self).cfg(), old(self).log(), old(self).view(), *key, ts);
+            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(),
+            self.log() == read_log(old(self).cfg(), old(self).log(), old(self).view(), *key, ts),
+            self.sched() == read_sched(old(self).sched(), old(self).view(), *key, ts);
 
     /// The write-effect event: the batch is applied atomically and the certified history that explains it becomes
     /// the store's (the trusted append of roadmap §3.3, with the Couple as its obligation).
-    fn write(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>) -> (r: Ghost<Receipt>)
+    fn write(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) -> (r: Ghost<Receipt>)
         requires
             extends(old(self).log(), log2@),
             store_inv(old(self).cfg(), old(self).id(), log2@, view_after(old(self).view(), batch.modifies@)),
+            store_composed(old(self).cfg(), log2@, old(self).env(), sched2@),
         ensures
             self.log() == log2@, self.view() == view_after(old(self).view(), batch.modifies@),
-            self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.sched() == sched2@,
             r@.log == log2@, r@.view == self.view();
 
     /// A completion without a write (roadmap §3.5, the second branch): the segments alone are appended.
-    fn complete(&mut self, log2: Ghost<Seq<Entry>>)
+    fn complete(&mut self, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>)
         requires
             extends(old(self).log(), log2@),
             store_inv(old(self).cfg(), old(self).id(), log2@, old(self).view()),
+            store_composed(old(self).cfg(), log2@, old(self).env(), sched2@),
         ensures
             self.log() == log2@, self.view() == old(self).view(),
-            self.cfg() == old(self).cfg(), self.id() == old(self).id();
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.sched() == sched2@;
+
+    /// The primary's reply to a commit (the status the client learns): `ObserveStatus{t}` appended to the history.
+    fn observe(&mut self, t: Ghost<int>)
+        requires
+            crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@), crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == 0,
+            begun(old(self).env(), t@),
+        ensures
+            self.log() == action_seg(old(self).cfg(), old(self).log(), observe_label(t@)), self.sched() == old(self).sched().push(0),
+            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env();
+
+    /// The TSO begins transaction `t` (its start timestamp, above the clock): `Begin{t}` on the environment's log.
+    fn begin(&mut self, t: Ghost<int>)
+        requires old(self).cfg().c.dom().contains(t@), t@ > replay(old(self).env()).clock,
+        ensures
+            self.env() == action_seg(old(self).cfg(), old(self).env(), begin_label(t@)), self.sched() == old(self).sched().push(1),
+            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id();
+
+    /// The TSO issues a read timestamp: `Snapshot{ts}` on the environment's log.
+    fn snapshot_ts(&mut self, ts: Ghost<int>)
+        requires ts@ > replay(old(self).env()).clock,
+        ensures
+            self.env() == action_seg(old(self).cfg(), old(self).env(), snapshot_label(ts@)), self.sched() == old(self).sched().push(1),
+            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id();
+
+    /// The TSO issues `t`'s commit timestamp (the client asked once every key of `t` was prewritten):
+    /// `IssueCommit{t, ts}` on the environment's log, with the claims the composition checks.
+    fn issue_commit(&mut self, t: Ghost<int>, ts: Ghost<int>)
+        requires
+            old(self).cfg().c.dom().contains(t@), ts@ > replay(old(self).env()).clock,
+            begun(old(self).env(), t@), ts@ >= replay(old(self).env()).initial_floor[t@],
+            !replay(old(self).env()).tickets.dom().contains(t@), !replay(old(self).env()).cancelled.contains(t@),
+            !replay(old(self).log()).commits.dom().contains(t@), !replay(old(self).log()).aborted.contains(t@),
+            !replay(old(self).log()).pushed.dom().contains(t@),
+            forall|k: int| old(self).cfg().c[t@].keys.contains(k) ==>
+                replay(old(self).log()).locks.dom().contains(k) && #[trigger] replay(old(self).log()).locks[k] == t@,
+        ensures
+            self.env() == action_seg(old(self).cfg(), old(self).env(), issue_label(t@, ts@)), self.sched() == old(self).sched().push(1),
+            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id();
 
     /// The receipt (the `on_applied` callback): evidence that the effect is in the store's history.
     fn applied(&self, r: Ghost<Receipt>)

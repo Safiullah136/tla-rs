@@ -1,0 +1,450 @@
+//! [T-slice] A store's run composed with the environment's (acceptance point 1 of roadmap §5). The store contract
+//! (`store.rs`) keeps, beside the store's history, the environment node's log and the schedule of the run so far,
+//! composed (`protocol::TiKV::compose_ext`); every append — a batch's segments, a read's, the primary's reply, the
+//! TSO's and the client's actions — extends the run by segments whose evidence holds in the run's state. This
+//! module gives the evidence of the slice's labels from the run's state (`lemma_run_state`: the single-store
+//! configuration's composed state, field by field) and the folded logs of the bridges composed.
+
+use vstd::prelude::*;
+use crate::protocol::TiKV::model::{Action, State, inv, pending, all_locked, owns};
+use crate::protocol::TiKV::ghost_log::{Proj, TCfg, TLabel, Ev, Entry, no_ev, replay, log_inv, fully_closed, action_seg, lemma_action_seg,
+    local_guard, local_apply, local_cert, primary_home, is_env, tcfg_ok, proj_init};
+use crate::protocol::TiKV::compose::{DState, global, node_at, update_node, ev_ok, partition_ok, tx_known, gmap, gset, lower_of, gpushed,
+    f_locks, f_commits, f_aborted, f_pushed, f_commit_auth};
+use crate::protocol::TiKV::compose_ext::{composed, final_state, ends_closed, ext_logs, lemma_extend, lemma_final_replay, lemma_final_inv, lemma_composed_init};
+use crate::ports::tikv::surface::codec::{kid, is_encoded};
+use crate::ports::tikv::surface::views::{MvccView, view_ok};
+use crate::ports::tikv::surface::couple::{mine, couple, store_facts, fresh_at, fresh_start, commit_chain, commit_label, commit_action,
+    commit_ev, prewrite_label, read_label};
+use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_commit_segments, lemma_prewrite_segments, keys_hosted,
+    muts_hosted, floor_of, prewrite_writes};
+use crate::ports::tikv::surface::store::{read_log, read_admitted, store_inv, lemma_read_log_inv};
+use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
+use crate::ports::tikv::storage::mvcc::Result as MvccResult;
+use crate::ports::tikv::storage::kv::Modify;
+use crate::ports::tikv::txn_types::{Key, Mutation, OldValue, TimeStamp, TsSet, ts_set_has};
+
+verus! {
+
+// ---------------------------------------------------------------------------------------------------
+// The single-store run
+// ---------------------------------------------------------------------------------------------------
+
+/// The slice's configuration: one store (index 0) and the environment node (index 1).
+pub open spec fn single(cfg: TCfg) -> bool { tcfg_ok(cfg) && cfg.n == 1 }
+
+pub open spec fn run_logs(log: Seq<Entry>, env: Seq<Entry>) -> Seq<Seq<Entry>> { seq![log, env] }
+
+/// The store's history and the environment's log compose under the schedule. Opaque, as `composed`.
+#[verifier::opaque]
+pub open spec fn store_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>) -> bool {
+    single(cfg) && composed(cfg, run_logs(log, env), sched)
+}
+
+/// The run's composed state.
+pub open spec fn run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>) -> DState {
+    final_state(cfg, run_logs(log, env), sched)
+}
+
+/// The evidence the environment's log holds.
+pub open spec fn begun(env: Seq<Entry>, t: int) -> bool { replay(env).initial_floor.dom().contains(t) }
+pub open spec fn ticketed(env: Seq<Entry>, t: int, cts: int) -> bool {
+    replay(env).tickets.dom().contains(t) && replay(env).tickets[t] == cts
+}
+pub open spec fn snapshotted(env: Seq<Entry>, ts: int) -> bool { replay(env).snapshots.contains(ts) }
+/// The evidence the store's own log holds: the primary replied that `t` committed at `cts`.
+pub open spec fn authorized(log: Seq<Entry>, t: int, cts: int) -> bool {
+    replay(log).commit_auth.dom().contains(t) && replay(log).commit_auth[t] == cts
+}
+
+/// The composed state of a single-store run, field by field: the store's projection and the environment's.
+pub proof fn lemma_run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
+    requires store_composed(cfg, log, env, sched),
+    ensures ({
+        let ds = run_state(cfg, log, env, sched);
+        let g = global(cfg, ds);
+        let s = replay(log);
+        let e = replay(env);
+        &&& ds.stores.len() == 1 && ds.stores[0] == s && ds.env == e
+        &&& g.tickets == e.tickets && g.snapshots == e.snapshots && g.cancelled == e.cancelled
+        &&& g.lower.dom() == e.initial_floor.dom()
+        &&& forall|t: int| #[trigger] e.initial_floor.dom().contains(t) && !s.pushed.dom().contains(t) ==> g.lower[t] == e.initial_floor[t]
+        &&& g.commit_auth == s.commit_auth && g.commits == s.commits && g.locks == s.locks && g.aborted == s.aborted
+    }),
+{
+    reveal(store_composed);
+    let logs = run_logs(log, env);
+    lemma_final_replay(cfg, logs, sched);
+    let ds = run_state(cfg, log, env, sched);
+    assert(node_at(ds, 0) == replay(logs[0]));
+    assert(node_at(ds, 1) == replay(logs[1]));
+    assert(ds.stores.len() == cfg.n);
+    assert(ds.stores[0] == replay(log));
+    assert(ds.env == replay(env));
+    let s = replay(log);
+    let e = replay(env);
+    let g = global(cfg, ds);
+    reveal_with_fuel(gmap, 3);
+    reveal_with_fuel(gset, 3);
+    assert(g.commit_auth =~= s.commit_auth);
+    assert(g.commits =~= s.commits);
+    assert(g.locks =~= s.locks);
+    assert(g.aborted =~= s.aborted);
+    assert(gpushed(cfg, ds) =~= s.pushed);
+    assert(g.lower.dom() =~= e.initial_floor.dom());
+    assert forall|t: int| #[trigger] e.initial_floor.dom().contains(t) && !s.pushed.dom().contains(t) implies g.lower[t] == e.initial_floor[t] by {
+        assert(g.lower[t] == lower_of(cfg, ds, t));
+    }
+}
+
+/// The run's composed state carries the spec's invariant.
+pub proof fn lemma_run_inv(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
+    requires store_composed(cfg, log, env, sched),
+    ensures partition_ok(cfg, run_state(cfg, log, env, sched)), inv(cfg.c, global(cfg, run_state(cfg, log, env, sched))),
+{
+    reveal(store_composed);
+    lemma_final_inv(cfg, run_logs(log, env), sched);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// One segment appended, on either node
+// ---------------------------------------------------------------------------------------------------
+
+/// A certified store segment whose evidence holds in the run's state extends the run.
+pub proof fn lemma_store_segment(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, label: TLabel)
+    requires
+        store_composed(cfg, log, env, sched),
+        log_inv(cfg, 0, action_seg(cfg, log, label)), fully_closed(action_seg(cfg, log, label)),
+        ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), label),
+    ensures store_composed(cfg, action_seg(cfg, log, label), env, sched.push(0)),
+{
+    reveal(store_composed);
+    let logs = run_logs(log, env);
+    lemma_extend(cfg, logs, sched, 0, label);
+    assert(ext_logs(cfg, logs, 0, label) =~= run_logs(action_seg(cfg, log, label), env));
+}
+
+/// A certified environment segment whose evidence holds in the run's state extends the run.
+pub proof fn lemma_env_segment(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, label: TLabel)
+    requires
+        store_composed(cfg, log, env, sched),
+        log_inv(cfg, 1, action_seg(cfg, env, label)), fully_closed(action_seg(cfg, env, label)),
+        ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), label),
+    ensures store_composed(cfg, log, action_seg(cfg, env, label), sched.push(1)),
+{
+    reveal(store_composed);
+    let logs = run_logs(log, env);
+    lemma_extend(cfg, logs, sched, 1, label);
+    assert(ext_logs(cfg, logs, 1, label) =~= run_logs(log, action_seg(cfg, env, label)));
+}
+
+/// The environment's log is certified (the composed run's certificate at node 1).
+pub proof fn lemma_env_cert(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
+    requires store_composed(cfg, log, env, sched),
+    ensures log_inv(cfg, 1, env), fully_closed(env), log_inv(cfg, 0, log), fully_closed(log), single(cfg),
+{
+    reveal(store_composed);
+    reveal(composed);
+    let logs = run_logs(log, env);
+    assert(logs[1] == env && logs[0] == log);
+    assert(crate::protocol::ghost_log_compose::node_cert_from::<crate::protocol::TiKV::ghost_log::TikvP>(proj_init(), logs[1], (cfg, 1)));
+    assert(crate::protocol::ghost_log_compose::node_cert_from::<crate::protocol::TiKV::ghost_log::TikvP>(proj_init(), logs[0], (cfg, 0)));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The evidence of the slice's store labels, from the run's state
+// ---------------------------------------------------------------------------------------------------
+
+pub proof fn lemma_ev_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, k: int, t: int, cts: int)
+    requires
+        store_composed(cfg, log, env, sched), tx_known(cfg, t),
+        begun(env, t), ticketed(env, t, cts),
+        k != cfg.c[t].primary ==> authorized(log, t, cts),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), commit_label(cfg, k, t, cts)),
+{
+    lemma_run_state(cfg, log, env, sched);
+}
+
+pub proof fn lemma_ev_prewrite(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, k: int, t: int)
+    requires store_composed(cfg, log, env, sched), begun(env, t),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), prewrite_label(k, t)),
+{
+    lemma_run_state(cfg, log, env, sched);
+}
+
+pub proof fn lemma_ev_read(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, kb: Seq<u8>, ts: int)
+    requires store_composed(cfg, log, env, sched), snapshotted(env, ts),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), read_label(v, kb, ts)),
+{
+    lemma_run_state(cfg, log, env, sched);
+}
+
+/// The primary's reply: `ObserveStatus{t}`, with the request's `Begin` evidence.
+pub open spec fn observe_label(t: int) -> TLabel {
+    TLabel { action: Action::ObserveStatus { txn: t }, ev: Ev { begun: true, ..no_ev() } }
+}
+
+pub proof fn lemma_ev_observe(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int)
+    requires store_composed(cfg, log, env, sched), begun(env, t),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), observe_label(t)),
+{
+    lemma_run_state(cfg, log, env, sched);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The folded logs of the bridges, composed
+// ---------------------------------------------------------------------------------------------------
+
+/// The schedule after a commit command's segments: the store once per key written.
+pub open spec fn commit_sched(sched: Seq<int>, outs: Seq<Option<ReleasedLock>>, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 { sched } else {
+        let s = commit_sched(sched, outs, j - 1);
+        if outs[j - 1] is Some { s.push(0) } else { s }
+    }
+}
+
+/// A commit command's segments extend the run: each key's label is admitted (the transaction begun and ticketed
+/// in the environment; a secondary's commit authorized by the primary's reply in the store's own history).
+pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, keys: Seq<Key>,
+    start_ts: TimeStamp, cts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        commit_chain(v, keys, start_ts, cts, states, outs),
+        keys_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_at(replay(log), kid((#[trigger] keys[j2]).0@), cts.0 as int),
+        start_ts.0 < cts.0,
+        begun(env, start_ts.0 as int), ticketed(env, start_ts.0 as int, cts.0 as int),
+        forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) != cfg.c[start_ts.0 as int].primary ==>
+            authorized(log, start_ts.0 as int, cts.0 as int),
+        0 <= j <= keys.len(),
+    ensures
+        store_composed(cfg, commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j), env, commit_sched(sched, outs, j)),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    let c = cts.0 as int;
+    lemma_env_cert(cfg, log, env, sched);
+    if j > 0 {
+        lemma_commit_log_composed(cfg, log, env, sched, v, keys, start_ts, cts, states, outs, j - 1);
+        let l = commit_log(cfg, log, keys, t, c, outs, j - 1);
+        let sc = commit_sched(sched, outs, j - 1);
+        if outs[j - 1] is Some {
+            let kb = keys[j - 1].0@;
+            let label = commit_label(cfg, kid(kb), t, c);
+            lemma_commit_segments(cfg, 0, log, v, keys, start_ts, cts, states, outs, j - 1);
+            lemma_commit_segments(cfg, 0, log, v, keys, start_ts, cts, states, outs, j);
+            assert(commit_log(cfg, log, keys, t, c, outs, j) == action_seg(cfg, l, label));
+            assert(replay(l).commit_auth == replay(log).commit_auth);
+            lemma_ev_commit(cfg, l, env, sc, kid(kb), t, c);
+            lemma_store_segment(cfg, l, env, sc, label);
+        }
+    }
+}
+
+/// The schedule after a prewrite command's segments: the store once per mutation written.
+pub open spec fn prewrite_sched(sched: Seq<int>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 { sched } else {
+        let s = prewrite_sched(sched, v, ms, start_ts, outs, j - 1);
+        if prewrite_writes(v, ms[j - 1].spec_key().0@, ms[j - 1], start_ts, outs[j - 1]) { s.push(0) } else { s }
+    }
+}
+
+/// A prewrite command's segments extend the run: each mutation's label is admitted (the transaction begun).
+pub proof fn lemma_prewrite_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, ms: Seq<Mutation>,
+    start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs),
+        muts_hosted(cfg, 0, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        start_ts.0 > 0,
+        floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
+        begun(env, start_ts.0 as int),
+        0 <= j <= ms.len(),
+    ensures
+        store_composed(cfg, prewrite_log(cfg, log, v, ms, start_ts, outs, j), env, prewrite_sched(sched, v, ms, start_ts, outs, j)),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    lemma_env_cert(cfg, log, env, sched);
+    if j > 0 {
+        lemma_prewrite_log_composed(cfg, log, env, sched, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs, j - 1);
+        let l = prewrite_log(cfg, log, v, ms, start_ts, outs, j - 1);
+        let sc = prewrite_sched(sched, v, ms, start_ts, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        if prewrite_writes(v, kb, ms[j - 1], start_ts, outs[j - 1]) {
+            let label = prewrite_label(kid(kb), t);
+            lemma_prewrite_segments(cfg, 0, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs, j);
+            assert(prewrite_log(cfg, log, v, ms, start_ts, outs, j) == action_seg(cfg, l, label));
+            lemma_ev_prewrite(cfg, l, env, sc, kid(kb), t);
+            lemma_store_segment(cfg, l, env, sc, label);
+        }
+    }
+}
+
+/// The schedule after a read's snapshot.
+pub open spec fn read_sched(sched: Seq<int>, v: MvccView, key: Key, ts: TimeStamp) -> Seq<int> {
+    if read_admitted(v, key, ts) { sched.push(0) } else { sched }
+}
+
+/// A read's segment extends the run (its snapshot timestamp issued by the environment).
+pub proof fn lemma_read_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, key: Key, ts: TimeStamp, bypass: TsSet)
+    requires
+        store_composed(cfg, log, env, sched), store_inv(cfg, 0, log, v),
+        is_encoded(key.0@), mine(cfg, 0, kid(key.0@)), ts.0 < u64::MAX,
+        forall|t: TimeStamp| !(#[trigger] ts_set_has(bypass, t)),
+        snapshotted(env, ts.0 as int),
+    ensures store_composed(cfg, read_log(cfg, log, v, key, ts), env, read_sched(sched, v, key, ts)),
+{
+    lemma_read_log_inv(cfg, 0, log, v, key, ts, bypass);
+    if read_admitted(v, key, ts) {
+        let label = read_label(v, key.0@, ts.0 as int);
+        lemma_ev_read(cfg, log, env, sched, v, key.0@, ts.0 as int);
+        lemma_store_segment(cfg, log, env, sched, label);
+    }
+}
+
+/// The primary's reply to a commit: `ObserveStatus{t}` appended to the store's history; the store's invariant is
+/// kept (the Couple reads no status-authority field) and the reply authorizes `t`'s commit for the secondaries.
+pub proof fn lemma_observe_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, t: int)
+    requires
+        store_composed(cfg, log, env, sched), store_inv(cfg, 0, log, v),
+        tx_known(cfg, t), primary_home(cfg, t) == 0, begun(env, t),
+    ensures
+        store_composed(cfg, action_seg(cfg, log, observe_label(t)), env, sched.push(0)),
+        store_inv(cfg, 0, action_seg(cfg, log, observe_label(t)), v),
+        replay(log).commits.dom().contains(t) ==> authorized(action_seg(cfg, log, observe_label(t)), t, replay(log).commits[t]),
+        replay(action_seg(cfg, log, observe_label(t))).commits == replay(log).commits,
+        replay(action_seg(cfg, log, observe_label(t))).locks == replay(log).locks,
+        replay(action_seg(cfg, log, observe_label(t))).installed == replay(log).installed,
+        replay(action_seg(cfg, log, observe_label(t))).rollback == replay(log).rollback,
+        replay(action_seg(cfg, log, observe_label(t))).aborted == replay(log).aborted,
+        replay(action_seg(cfg, log, observe_label(t))).pushed == replay(log).pushed,
+{
+    lemma_env_cert(cfg, log, env, sched);
+    let s = replay(log);
+    let label = observe_label(t);
+    let a = Action::ObserveStatus { txn: t };
+    assert(!is_env(cfg, 0));
+    assert(local_guard(cfg, 0, s, label.ev, a));
+    lemma_action_seg(cfg, 0, log, label);
+    let s_ = local_apply(cfg, s, label.ev, a);
+    assert(replay(action_seg(cfg, log, label)) == s_);
+    assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed && s_.rollback == s.rollback
+        && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed);
+    crate::ports::tikv::surface::segments::lemma_couple_same_proj(cfg, 0, v, s, s_);
+    lemma_ev_observe(cfg, log, env, sched, t);
+    lemma_store_segment(cfg, log, env, sched, label);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The environment's actions
+// ---------------------------------------------------------------------------------------------------
+
+pub open spec fn begin_label(t: int) -> TLabel { TLabel { action: Action::Begin { txn: t }, ev: no_ev() } }
+pub open spec fn snapshot_label(ts: int) -> TLabel { TLabel { action: Action::Snapshot { ts }, ev: no_ev() } }
+/// The TSO issues `t`'s commit timestamp: the environment node's claims about the stores, all made.
+pub open spec fn issue_label(t: int, ts: int) -> TLabel {
+    TLabel { action: Action::IssueCommit { txn: t, ts }, ev: Ev { pending: true, all_locked: true, lower_ok: true, ticket_ok: true, ..no_ev() } }
+}
+
+/// `Begin{t}`: a fresh transaction (above the clock).
+pub proof fn lemma_env_begin(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int)
+    requires store_composed(cfg, log, env, sched), cfg.c.dom().contains(t), t > replay(env).clock,
+    ensures ({
+        let env2 = action_seg(cfg, env, begin_label(t));
+        &&& store_composed(cfg, log, env2, sched.push(1))
+        &&& begun(env2, t) && replay(env2).initial_floor[t] == cfg.c[t].initial_floor
+        &&& forall|u: int| #[trigger] begun(env, u) ==> begun(env2, u)
+        &&& forall|u: int| u != t && #[trigger] begun(env2, u) ==> begun(env, u) && replay(env2).initial_floor[u] == replay(env).initial_floor[u]
+        &&& replay(env2).tickets == replay(env).tickets && replay(env2).snapshots == replay(env).snapshots.insert(t)
+        &&& replay(env2).cancelled == replay(env).cancelled && replay(env2).clock == t
+    }),
+{
+    lemma_env_cert(cfg, log, env, sched);
+    let e = replay(env);
+    let label = begin_label(t);
+    assert(is_env(cfg, 1));
+    assert(local_guard(cfg, 1, e, label.ev, label.action));
+    lemma_action_seg(cfg, 1, env, label);
+    let e2 = local_apply(cfg, e, label.ev, label.action);
+    assert(replay(action_seg(cfg, env, label)) == e2);
+    lemma_run_state(cfg, log, env, sched);
+    lemma_env_segment(cfg, log, env, sched, label);
+}
+
+/// `Snapshot{ts}`: a read timestamp (above the clock).
+pub proof fn lemma_env_snapshot(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, ts: int)
+    requires store_composed(cfg, log, env, sched), ts > replay(env).clock,
+    ensures ({
+        let env2 = action_seg(cfg, env, snapshot_label(ts));
+        &&& store_composed(cfg, log, env2, sched.push(1))
+        &&& snapshotted(env2, ts)
+        &&& replay(env2).initial_floor == replay(env).initial_floor && replay(env2).tickets == replay(env).tickets
+        &&& replay(env2).cancelled == replay(env).cancelled && replay(env2).clock == ts
+        &&& forall|u: int| #[trigger] snapshotted(env, u) ==> snapshotted(env2, u)
+    }),
+{
+    lemma_env_cert(cfg, log, env, sched);
+    let e = replay(env);
+    let label = snapshot_label(ts);
+    assert(local_guard(cfg, 1, e, label.ev, label.action));
+    lemma_action_seg(cfg, 1, env, label);
+    lemma_run_state(cfg, log, env, sched);
+    lemma_env_segment(cfg, log, env, sched, label);
+}
+
+/// `IssueCommit{t, ts}`: the TSO issues `t`'s commit timestamp once every key of `t` is locked by `t` (the
+/// prewrites took effect), `t` is still pending, and `ts` is above the clock and `t`'s floor.
+pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int, ts: int)
+    requires
+        store_composed(cfg, log, env, sched), cfg.c.dom().contains(t),
+        ts > replay(env).clock, begun(env, t), ts >= replay(env).initial_floor[t],
+        !replay(env).tickets.dom().contains(t), !replay(env).cancelled.contains(t),
+        !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t), !replay(log).pushed.dom().contains(t),
+        forall|k: int| cfg.c[t].keys.contains(k) ==> replay(log).locks.dom().contains(k) && #[trigger] replay(log).locks[k] == t,
+    ensures ({
+        let env2 = action_seg(cfg, env, issue_label(t, ts));
+        &&& store_composed(cfg, log, env2, sched.push(1))
+        &&& ticketed(env2, t, ts)
+        &&& replay(env2).initial_floor == replay(env).initial_floor && replay(env2).snapshots == replay(env).snapshots
+        &&& replay(env2).cancelled == replay(env).cancelled && replay(env2).clock == ts
+        &&& forall|u: int, c: int| #[trigger] ticketed(env, u, c) ==> ticketed(env2, u, c)
+    }),
+{
+    lemma_env_cert(cfg, log, env, sched);
+    let e = replay(env);
+    let label = issue_label(t, ts);
+    assert(local_guard(cfg, 1, e, label.ev, label.action));
+    lemma_action_seg(cfg, 1, env, label);
+    lemma_run_state(cfg, log, env, sched);
+    let g = global(cfg, run_state(cfg, log, env, sched));
+    assert(pending(g, t));
+    assert forall|k: int| #![auto] cfg.c[t].keys.contains(k) implies owns(g, t, k) by {
+        assert(replay(log).locks[k] == t);
+    }
+    assert(all_locked(cfg.c, g, t));
+    assert(g.lower[t] == e.initial_floor[t]);
+    assert(ev_ok(cfg, g, label));
+    lemma_env_segment(cfg, log, env, sched, label);
+}
+
+/// The empty run of the single-store configuration is composed.
+pub proof fn lemma_store_composed_init(cfg: TCfg)
+    requires single(cfg),
+    ensures store_composed(cfg, Seq::<Entry>::empty(), Seq::<Entry>::empty(), Seq::<int>::empty()),
+{
+    reveal(store_composed);
+    lemma_composed_init(cfg);
+    assert(Seq::new((cfg.n + 1) as nat, |i: int| Seq::<Entry>::empty()) =~= run_logs(Seq::<Entry>::empty(), Seq::<Entry>::empty()));
+}
+
+} // verus!

@@ -68,6 +68,17 @@ pub proof fn lemma_couple_lock_write(cfg: TCfg, i: int, v1: MvccView, v2: MvccVi
     }
 }
 
+/// The Couple reads the locks, their minima, the installed records, the rollbacks and the primary fields
+/// only: a projection change elsewhere (the status authorities, the reads) keeps it.
+pub proof fn lemma_couple_same_proj(cfg: TCfg, i: int, v: MvccView, s1: Proj, s2: Proj)
+    requires
+        s1.locks == s2.locks, s1.lock_min == s2.lock_min, s1.installed == s2.installed, s1.rollback == s2.rollback,
+        s1.commits == s2.commits, s1.aborted == s2.aborted,
+        couple(cfg, i, v, s1), store_facts(cfg, i, s1),
+    ensures couple(cfg, i, v, s2), store_facts(cfg, i, s2),
+{
+}
+
 /// `view_ok` reads the lock and write column families only.
 pub proof fn lemma_view_ok_lock_write(v1: MvccView, v2: MvccView)
     requires v1.lock == v2.lock, v1.write == v2.write, view_ok(v1),
@@ -254,6 +265,17 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         // and every key keeps its freshness at any other commit timestamp
         forall|k2: int, c2: int| c2 != cts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
             fresh_at(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, c2),
+        // the evidence fields are untouched (the composition reads them); the primary's commit installs the status
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commit_auth == replay(log).commit_auth,
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).aborted == replay(log).aborted,
+        forall|t2: int| t2 != start_ts.0 as int ==>
+            (#[trigger] replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits.dom().contains(t2)
+                == replay(log).commits.dom().contains(t2)),
+        (exists|j2: int| 0 <= j2 < j && outs[j2] is Some && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary) ==>
+            replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits.dom().contains(start_ts.0 as int)
+            && replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits[start_ts.0 as int] == cts.0 as int,
+        !(exists|j2: int| 0 <= j2 < j && outs[j2] is Some && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary) ==>
+            replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits == replay(log).commits,
     decreases j,
 {
     let t = start_ts.0 as int;
@@ -312,6 +334,15 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 }
                 assert forall|k2: int, c2: int| c2 != c && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(s_, k2, c2) by {
                     assert(fresh_at(s, k2, c2));
+                }
+                assert(s_.commit_auth == s.commit_auth);
+                assert(s_.aborted == s.aborted);
+                if k == cfg.c[t].primary {
+                    assert(s_.commits == s.commits.insert(t, c));
+                    assert(kid(keys[j - 1].0@) == cfg.c[t].primary && outs[j - 1] is Some);
+                } else {
+                    assert(s_.commits == s.commits);
+                    assert forall|j2: int| 0 <= j2 < j && outs[j2] is Some && kid((#[trigger] keys[j2]).0@) == cfg.c[t].primary implies j2 < j - 1 by {}
                 }
             },
             None => {
@@ -429,6 +460,17 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         // a prewrite installs and rolls back nothing: every freshness fact survives
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).installed == replay(log).installed,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).rollback == replay(log).rollback,
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).commit_auth == replay(log).commit_auth,
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).commits == replay(log).commits,
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).aborted == replay(log).aborted,
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).pushed == replay(log).pushed,
+        // the locks: the written mutations' keys locked by the transaction, the others as before
+        forall|k2: int| !(exists|j2: int| 0 <= j2 < j && kid((#[trigger] ms[j2]).spec_key().0@) == k2) ==>
+            (#[trigger] replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
+            && (replay(log).locks.dom().contains(k2) ==> replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks[k2] == replay(log).locks[k2]),
+        forall|j2: int| 0 <= j2 < j && prewrite_writes(v, (#[trigger] ms[j2]).spec_key().0@, ms[j2], start_ts, outs[j2]) ==>
+            replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks.dom().contains(kid(ms[j2].spec_key().0@))
+            && replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks[kid(ms[j2].spec_key().0@)] == start_ts.0 as int,
     decreases j,
 {
     let t = start_ts.0 as int;
@@ -481,6 +523,21 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             assert forall|j2: int| j <= j2 < ms.len() implies fresh_start(s_, kid((#[trigger] ms[j2]).spec_key().0@), t) by {
                 assert(fresh_start(s, kid(ms[j2].spec_key().0@), t));
             }
+            assert(s_.commit_auth == s.commit_auth && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed);
+            assert(s_.locks == s.locks.insert(k, t));
+            assert forall|k2: int| !(exists|j2: int| 0 <= j2 < j && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
+                (#[trigger] s_.locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
+                && (replay(log).locks.dom().contains(k2) ==> s_.locks[k2] == replay(log).locks[k2]) by {
+                assert(kid(ms[j - 1].spec_key().0@) != k2);
+                assert(!(exists|j2: int| 0 <= j2 < j - 1 && kid((#[trigger] ms[j2]).spec_key().0@) == k2));
+            }
+            assert forall|j2: int| 0 <= j2 < j && prewrite_writes(v, (#[trigger] ms[j2]).spec_key().0@, ms[j2], start_ts, outs[j2]) implies
+                s_.locks.dom().contains(kid(ms[j2].spec_key().0@)) && s_.locks[kid(ms[j2].spec_key().0@)] == t by {
+                if j2 < j - 1 {
+                    assert(ms[j2].spec_key().0@ != kb);
+                    lemma_kid_distinct(ms[j2].spec_key().0@, kb);
+                }
+            }
             assert forall|j2: int| j <= j2 < ms.len() implies untouched(new, (#[trigger] ms[j2]).spec_key().0@) by {
                 assert(ms[j2].spec_key().0@ != kb);
                 lemma_lock_batch_keeps_untouched(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size,
@@ -489,6 +546,11 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         } else {
             assert(new == old);
             assert(prewrite_log(cfg, log, v, ms, start_ts, outs, j) == l);
+            assert forall|k2: int| !(exists|j2: int| 0 <= j2 < j && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
+                (#[trigger] s.locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
+                && (replay(log).locks.dom().contains(k2) ==> s.locks[k2] == replay(log).locks[k2]) by {
+                assert(!(exists|j2: int| 0 <= j2 < j - 1 && kid((#[trigger] ms[j2]).spec_key().0@) == k2));
+            }
         }
     }
 }

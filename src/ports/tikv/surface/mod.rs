@@ -21,3 +21,5 @@ pub mod segments;
 pub mod store;
 /// [T-slice] the drivers: the interleavings of roadmap §5 as verified runs on the store contract
 pub mod drivers;
+/// [T-slice] the store's run composed with the environment's: the evidence of the slice's labels from the run's state
+pub mod compose_bridge;

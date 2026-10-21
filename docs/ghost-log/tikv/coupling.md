@@ -13,7 +13,7 @@
 | §1 the spec side: projections, evidence, the eight supported actions, the composition lemma | landed 2026-10-20 (`ghost_log.rs`, `compose.rs` verified) |
 | §2 the Couple: the MVCC state as a `Snapshot` reads it ↔ the store projection | landed 2026-10-20: `src/ports/tikv/surface/couple.rs` (`couple`, `view_after`, verified) |
 | §3 the code-to-action map of the slice's three paths | written here; **Commit landed 2026-10-20**; **Prewrite landed 2026-10-20** (the action: `prewrite_outcome`, `lemma_prewrite_cert`; the command: `prewriter_gate`/`prewriter_cert`, the chain over the mutations); **Point read landed 2026-10-20** (`read_value_ok`, `read_lock_ok`, `lemma_read_cert`): all three paths of the slice carry certificates: `actions::commit::commit` ensures `commit_outcome`, `lemma_commit_cert` lifts it to `local_cert` + the Couple after, `Commit::process_write` ensures the chain over its keys (`commit_chain`); prewrite and the read follow |
-| §4 the chain as segments (the candidate change `Δ`), certificate stability; the store contract (effect, completion, receipt, the read's snapshot); the drivers | **landed 2026-10-20**: the bridge (`surface/segments.rs`), the `Engine` host trait (`surface/store.rs`: history + view, `store_inv`, `write` / `complete` / `read_snapshot` / `applied`), and the drivers (`surface/drivers.rs`: interleavings (i), (ii), (iv) and the prewrite-then-commit run, 76 items verified with the modules they use); **the latch landed 2026-10-20** (`txn/latch.rs` in `verus!`: the queue facts `owner` / `queued`, `acquire` / `release` contracts; driver (iii) `drive_latch_parked`; `lemma_latched_disjoint`: two holders have disjoint keys) |
+| §4 the chain as segments (the candidate change `Δ`), certificate stability; the store contract (effect, completion, receipt, the read's snapshot); the drivers; the latch; **the run composed** | **landed 2026-10-20**: the bridge (`surface/segments.rs`), the `Engine` host trait (`surface/store.rs`: history + view, `store_inv`, `write` / `complete` / `read_snapshot` / `applied`), and the drivers (`surface/drivers.rs`: interleavings (i), (ii), (iv) and the prewrite-then-commit run, 76 items verified with the modules they use); **the latch landed 2026-10-20** (`txn/latch.rs` in `verus!`: the queue facts `owner` / `queued`, `acquire` / `release` contracts; driver (iii) `drive_latch_parked`; `lemma_latched_disjoint`: two holders have disjoint keys); **acceptance point 1 landed 2026-10-21** (§4.6: `compose_ext.rs` extends a composed run by one segment; `compose_bridge.rs` composes every append of the store contract; `theorem_run`: a driver's run is a behaviour of the spec with `inv` at every state) |
 | §5 the frame table | Commit, Prewrite and ReadKey rows (2026-10-20); the three spec-side obligations (`store_facts`, `fresh_at`, `fresh_start`) **discharged** from `wf` through `global_chars` |
 
 ## 1. The spec side (`ghost_log.rs`, `compose.rs`)
@@ -371,6 +371,37 @@ tokens of framework §12 will be minted by its cid allocator. What the latches y
 `lemma_latched_disjoint` (two commands holding all their latches have disjoint keys: an equal key has an equal
 hash and a hash has one front) discharges the `disjoint_keys` premise of (i) and (iv).
 
+
+**4.6 The run composed: acceptance point 1 (landed 2026-10-21).** `src/protocol/TiKV/compose_ext.rs` keeps a run —
+the stores' and the environment node's logs with a causal schedule (`compose.rs`) — *complete* (every segment
+scheduled, every log ending at a close) and extends it one segment at a time: `lemma_extend` says that appending
+`action_seg` to one node's log and that node to the schedule keeps the run composed, provided the new segment is
+certified (`log_inv`) and its evidence holds in the run's final state (`ev_ok`); the final state moves to the
+segment's post-state at that node, and in a composed run every node's component is its log's full replay
+(`lemma_final_replay`), carrying the spec's invariant (`lemma_final_inv`). The store contract (§4.3) keeps the
+environment's log and the schedule beside the store's history (`Engine::env`, `Engine::sched`); `write` and
+`complete` require the appended history composed under the new schedule (`compose_bridge::store_composed`), and
+the TSO's and the client's actions are hooks that append environment segments (`begin`, `snapshot_ts`,
+`issue_commit`, with the claims the composition checks as their preconditions) while the primary's reply appends
+`ObserveStatus` (`observe`). `compose_bridge.rs` gives the evidence of the slice's labels from the run's state
+(`lemma_run_state`: in the single-store configuration the composed state's `tickets` / `snapshots` / `lower` are
+the environment's, its `locks` / `commits` / `commit_auth` the store's) and composes the bridges' folded logs
+(`lemma_commit_log_composed`, `lemma_prewrite_log_composed`, `lemma_read_log_composed`, `lemma_observe_composed`,
+`lemma_env_begin` / `lemma_env_snapshot` / `lemma_env_issue_commit`). The drivers carry `run_ok` (the store's
+invariant and its run composed) through every step, and `theorem_run` is the composition theorem applied: the run
+is a behaviour of `model.rs` with `inv` at every state — the chain from the verbatim `process_write`s to the
+spec's `step` is closed end to end, not only per command.
+
+The run of the slice (`drive_run`): `t` prewrites its mutations (composed: `Prewrite{t, k}` segments, their evidence
+`Begin{t}` in the environment); the client checks every key of `t` carries its lock (`locks_held`, through the
+`Snapshot` contract: this is what makes the TSO's `all_locked` claim true) and asks for the commit timestamp
+(`issue_commit`: `pending`, `all_locked`, the floor, no ticket yet); `cp` commits the primary alone (the primary's
+outcome is a write, since `t` is not committed: `CommitPrimary{t}` with the ticket as evidence), the store replies
+(`observe`: `CommitAuth(t)` set from `Commit(t)`); `cs` commits the secondaries (`ResolveCommit{t, k}` with the
+reply as evidence). Two client-contract rows follow (gate.md C4): a commit request carries the primary alone or
+secondaries only (TiKV's client commits the primary first), and the secondaries' request is sent after the
+primary's reply. The other drivers take the evidence as premises (`commit_evidence`: begun and ticketed; a
+secondary's authorization in the store's history; `snapshotted` for a read) and compose their appends the same way.
 ## 5. The frame table
 
 Roadmap §3.4: for each action of the slice, its `K`-fields, the facts its guard reads, each fact's stability

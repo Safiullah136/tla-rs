@@ -1,26 +1,36 @@
 //! [T-slice] The drivers: the interleavings of roadmap §5 as verified runs of the slice's commands on the store
 //! contract (`store.rs`). Each driver takes the verbatim commands' `process_write` through a snapshot, folds the
-//! certificate into the history (`segments.rs`) and hands the batch to the store's effect event; the store's
-//! invariant holds throughout and the history only grows. (i) another key commits between a command's snapshot
-//! and its effect (`drive_commit_commit`); (ii) a read whose snapshot falls between a batch's effect and its
-//! receipt (`drive_read_after_effect`); (iv) a duplicate commit completing without a write while another key's
-//! command is in flight (`drive_duplicate_in_flight`); and the run of the slice, a prewrite followed by its commit
-//! (`drive_prewrite_commit`); (iii) a multi-key latch acquired partially, the command parked, woken by the
-//! holder's release and completed (`drive_latch_parked`, on the verbatim `latch.rs` in `verus!`), with the fact the
-//! latches yield: two commands holding their latches have disjoint keys (`lemma_latched_disjoint`).
+//! certificate into the history (`segments.rs`), composes the new segments with the environment's log
+//! (`compose_bridge.rs`: the run stays a behaviour of the spec) and hands the batch to the store's effect event;
+//! the store's invariant holds throughout and the history only grows. (i) another key commits between a
+//! command's snapshot and its effect (`drive_commit_commit`); (ii) a read whose snapshot falls between a batch's
+//! effect and its receipt (`drive_read_after_effect`); (iii) a multi-key latch acquired partially, the command
+//! parked, woken by the holder's release and completed (`drive_latch_parked`, on the verbatim `latch.rs` in
+//! `verus!`), with the fact the latches yield: two commands holding their latches have disjoint keys
+//! (`lemma_latched_disjoint`); (iv) a duplicate commit completing without a write while another key's command is
+//! in flight (`drive_duplicate_in_flight`); and the run of the slice (`drive_run`): a transaction prewrites its
+//! keys, the client checks the locks and asks the TSO for a commit timestamp, commits the primary, learns the
+//! status, commits the secondaries — every step composed, so the whole run is a behaviour of the spec
+//! (`theorem_run`).
 
 use vstd::prelude::*;
-use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay};
-use crate::protocol::TiKV::compose::tx_known;
-use crate::ports::tikv::surface::codec::{kid, is_encoded};
-use crate::ports::tikv::surface::views::{MvccView, lock_at, view_ok};
-use crate::ports::tikv::surface::couple::{mine, fresh_at, fresh_start, view_after, untouched, commit_chain, commit_keys_cost, commit_outcome};
+use crate::protocol::TiKV::model::{inv, behavior};
+use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay, action_seg, primary_home};
+use crate::protocol::TiKV::compose::{tx_known, global, spec_states, spec_actions, theorem_compose_tikv};
+use crate::protocol::TiKV::compose_ext::final_state;
+use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, key_hash, axiom_kid, axiom_kof};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, view_ok, cf_of, opt_bytes_eq};
+use crate::ports::tikv::surface::couple::{mine, lock_txn, fresh_at, fresh_start, view_after, untouched, commit_chain, commit_keys_cost,
+    commit_outcome, installs};
 use crate::ports::tikv::surface::segments::{keys_hosted, muts_hosted, outside, floor_of, extends, commit_log, prewrite_log,
     lemma_commit_segments, lemma_prewrite_segments, lemma_commit_chain_stable, lemma_commit_chain_untouched,
     lemma_commit_log_extends, lemma_prewrite_log_extends, lemma_extends_trans, lemma_extends_refl, lemma_kid_distinct,
-    lemma_muts_optimistic, lemma_muts_hosted_perm, commit_outcome_at};
+    lemma_muts_optimistic, lemma_muts_hosted_perm, commit_outcome_at, prewrite_writes};
 use crate::ports::tikv::surface::store::{Engine, Receipt, store_inv, read_admitted, read_log, lets_through_unbypassed,
     lemma_read_log_inv, lemma_lets_through_unbypassed};
+use crate::ports::tikv::surface::compose_bridge::{store_composed, run_logs, run_state, begun, ticketed, snapshotted, authorized,
+    commit_sched, prewrite_sched, lemma_commit_log_composed, lemma_prewrite_log_composed, lemma_read_log_composed,
+    lemma_observe_composed, lemma_env_issue_commit, lemma_run_state, observe_label, issue_label, single, read_sched};
 use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::reader::{PointGetterBuilder, pg_gate, read_lock_ok, read_value_ok};
@@ -30,11 +40,13 @@ use crate::ports::tikv::storage::txn::commands::commit::commit_gate;
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewriter_cert, prewrite_chain, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::txn::Result;
 use crate::ports::tikv::storage::lock_manager::LockManager;
-use crate::ports::tikv::txn_types::{Key, Mutation, OldValue, TimeStamp, Value};
-use crate::ports::tikv::surface::codec::key_hash;
-use crate::ports::tikv::storage::txn::{Latches, Lock, lock_for_keys};
+use crate::ports::tikv::txn_types::{Key, Lock, Mutation, OldValue, TimeStamp, Value};
+use crate::ports::tikv::storage::txn::{Latches, Lock as LatchLock, lock_for_keys, lemma_first_none};
+use crate::ports::tikv::shims::engine_traits::CF_LOCK;
 
 verus! {
+
+broadcast use axiom_kid, axiom_kof;
 
 // ---------------------------------------------------------------------------------------------------
 // What a request needs of the store it runs on
@@ -62,6 +74,34 @@ pub open spec fn prewrite_ready(cfg: TCfg, i: int, log: Seq<Entry>, p: Prewrite)
 /// Two requests on disjoint keys (what the latches of T2 will give).
 pub open spec fn disjoint_keys(a: Seq<Key>, b: Seq<Key>) -> bool {
     forall|j: int, j2: int| 0 <= j < a.len() && 0 <= j2 < b.len() ==> (#[trigger] a[j]).0@ != (#[trigger] b[j2]).0@
+}
+
+/// The store's state the drivers keep: the single store of the configuration, its invariant, and its run composed
+/// with the environment's log under the schedule (the run is a behaviour of the spec: `theorem_run`).
+pub open spec fn run_ok<E: Engine>(e: &E) -> bool {
+    &&& e.id() == 0
+    &&& store_inv(e.cfg(), 0, e.log(), e.view())
+    &&& store_composed(e.cfg(), e.log(), e.env(), e.sched())
+}
+
+/// The evidence a commit request carries, held by the run: the transaction begun and ticketed at the request's
+/// commit timestamp by the environment; for a secondary, the primary's reply in the store's history.
+pub open spec fn commit_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, c: Commit) -> bool {
+    &&& begun(env, c.lock_ts.0 as int) && ticketed(env, c.lock_ts.0 as int, c.commit_ts.0 as int)
+    &&& forall|j: int| 0 <= j < c.keys@.len() && kid((#[trigger] c.keys@[j]).0@) != cfg.c[c.lock_ts.0 as int].primary ==>
+        authorized(log, c.lock_ts.0 as int, c.commit_ts.0 as int)
+}
+
+/// A composed run is a behaviour of the spec with the invariant at every state (the composition theorem applied).
+pub proof fn theorem_run<E: Engine>(e: &E)
+    requires run_ok(e),
+    ensures
+        behavior(e.cfg().c, spec_states(e.cfg(), run_logs(e.log(), e.env()), e.sched()), spec_actions(e.cfg(), run_logs(e.log(), e.env()), e.sched())),
+        forall|k: int| 0 <= k <= e.sched().len() ==> inv(e.cfg().c, #[trigger] spec_states(e.cfg(), run_logs(e.log(), e.env()), e.sched())[k]),
+{
+    reveal(store_composed);
+    reveal(crate::protocol::TiKV::compose_ext::composed);
+    theorem_compose_tikv(e.cfg(), run_logs(e.log(), e.env()), e.sched());
 }
 
 /// A ready commit passes the command's gate at any well-formed view.
@@ -109,18 +149,19 @@ pub proof fn lemma_commit_chain_unlocked(v: MvccView, keys: Seq<Key>, start_ts: 
 pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: Commit, ca: WriteContext<'_, L>, cb: WriteContext<'_, L>)
     -> (r: Result<()>)
     requires
-        store_inv(old(e).cfg(), old(e).id(), old(e).log(), old(e).view()),
-        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), a),
-        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b),
+        run_ok(old(e)),
+        commit_ready(old(e).cfg(), 0, old(e).log(), a), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), a),
+        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), b),
         disjoint_keys(a.keys@, b.keys@),
     ensures
-        store_inv(e.cfg(), e.id(), e.log(), e.view()),
-        e.cfg() == old(e).cfg(), e.id() == old(e).id(), extends(old(e).log(), e.log()),
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
     let ghost ag = a;
     let ghost bg = b;
     let ghost ak = a.keys@;
@@ -142,13 +183,15 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
         #[trigger] commit_chain(v0, bk, bg.lock_ts, bg.commit_ts, states, outs) && wb.to_be_write.modifies@ == states.last().modifies@;
     let ghost nb = bk.len() as int;
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+    let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+        lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         assert(sB.last() == sB[nb]);
     }
     let WriteResult { to_be_write: batch_b, .. } = wb;
-    let _receipt_b = e.write(batch_b, Ghost(log1));
+    let _receipt_b = e.write(batch_b, Ghost(log1), Ghost(sch1));
     let ghost v1 = e.view();
     let ghost delta = sB[nb].modifies@;
     // a's effect: its chain, certified at v0, holds at v1 (b's batch does not concern a's keys)
@@ -159,6 +202,7 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
         #[trigger] commit_chain(v0, ak, ag.lock_ts, ag.commit_ts, states, outs) && wa.to_be_write.modifies@ == states.last().modifies@;
     let ghost na = ak.len() as int;
     let ghost log2 = commit_log(cfg, log1, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
+    let ghost sch2 = commit_sched(sch1, oA, na);
     proof {
         assert forall|j: int| 0 <= j < ak.len() implies untouched(delta, (#[trigger] ak[j]).0@) by {
             lemma_commit_chain_untouched(v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, ak[j].0@, nb);
@@ -170,13 +214,15 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
             assert(outside(bk, kid(ak[j].0@)));
             assert(fresh_at(replay(h0), kid(ak[j].0@), ag.commit_ts.0 as int));
         }
+        assert(replay(log1).commit_auth == replay(h0).commit_auth);
         lemma_commit_segments(cfg, i, log1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_commit_log_extends(cfg, log1, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
+        lemma_commit_log_composed(cfg, log1, env0, sch1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_extends_trans(h0, log1, log2);
         assert(sA.last() == sA[na]);
     }
     let WriteResult { to_be_write: batch_a, .. } = wa;
-    let _receipt_a = e.write(batch_a, Ghost(log2));
+    let _receipt_a = e.write(batch_a, Ghost(log2), Ghost(sch2));
     Ok(())
 }
 
@@ -189,18 +235,20 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
 pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, cb: WriteContext<'_, L>, key: Key, ts: TimeStamp)
     -> (r: Result<Option<Value>>)
     requires
-        store_inv(old(e).cfg(), old(e).id(), old(e).log(), old(e).view()),
-        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b),
-        is_encoded(key.0@), mine(old(e).cfg(), old(e).id(), kid(key.0@)), ts.0 < u64::MAX,
+        run_ok(old(e)),
+        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), b),
+        is_encoded(key.0@), mine(old(e).cfg(), 0, kid(key.0@)), ts.0 < u64::MAX,
+        snapshotted(old(e).env(), ts.0 as int),
     ensures
-        store_inv(e.cfg(), e.id(), e.log(), e.view()),
-        e.cfg() == old(e).cfg(), e.id() == old(e).id(), extends(old(e).log(), e.log()),
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
         r is Ok ==> read_admitted(e.view(), key, ts) && read_value_ok(e.view(), key.0@, ts.0 as int, false, r.unwrap()),
 {
     let ghost cfg = e.cfg();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
     let ghost bg = b;
     let ghost bk = b.keys@;
     proof {
@@ -216,13 +264,15 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
         #[trigger] commit_chain(v0, bk, bg.lock_ts, bg.commit_ts, states, outs) && wb.to_be_write.modifies@ == states.last().modifies@;
     let ghost nb = bk.len() as int;
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+    let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+        lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         assert(sB.last() == sB[nb]);
     }
     let WriteResult { to_be_write: batch_b, .. } = wb;
-    let receipt_b = e.write(batch_b, Ghost(log1));
+    let receipt_b = e.write(batch_b, Ghost(log1), Ghost(sch1));
     let ghost v1 = e.view();
     // the read's snapshot, between the effect and the receipt
     let rs = e.read_snapshot(&key, ts);
@@ -231,6 +281,7 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
     let ghost bypass = builder.bypass_locks;
     proof {
         lemma_read_log_inv(cfg, i, log1, v1, key, ts, bypass);
+        lemma_read_log_composed(cfg, log1, env0, sch1, v1, key, ts, bypass);
         lemma_extends_trans(h0, log1, log_r);
     }
     let mut getter = builder.build()?;
@@ -254,19 +305,20 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
 pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit, b: Commit, cd: WriteContext<'_, L>, cb: WriteContext<'_, L>)
     -> (r: Result<()>)
     requires
-        store_inv(old(e).cfg(), old(e).id(), old(e).log(), old(e).view()),
-        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), d),
-        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b),
+        run_ok(old(e)),
+        commit_ready(old(e).cfg(), 0, old(e).log(), d), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), d),
+        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), b),
         disjoint_keys(d.keys@, b.keys@),
         forall|j: int| 0 <= j < d.keys@.len() ==> lock_at(old(e).view(), (#[trigger] d.keys@[j]).0@) is None,
     ensures
-        store_inv(e.cfg(), e.id(), e.log(), e.view()),
-        e.cfg() == old(e).cfg(), e.id() == old(e).id(), extends(old(e).log(), e.log()),
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
     let ghost dg = d;
     let ghost bg = b;
     let ghost dk = d.keys@;
@@ -286,15 +338,17 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
         #[trigger] commit_chain(v0, dk, dg.lock_ts, dg.commit_ts, states, outs) && wd.to_be_write.modifies@ == states.last().modifies@;
     let ghost nd = dk.len() as int;
     let ghost log1 = commit_log(cfg, h0, dk, dg.lock_ts.0 as int, dg.commit_ts.0 as int, oD, nd);
+    let ghost sch1 = commit_sched(sch0, oD, nd);
     proof {
         lemma_commit_segments(cfg, i, h0, v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
         lemma_commit_log_extends(cfg, h0, dk, dg.lock_ts.0 as int, dg.commit_ts.0 as int, oD, nd);
+        lemma_commit_log_composed(cfg, h0, env0, sch0, v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
         lemma_commit_chain_unlocked(v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
         assert(sD[nd].modifies@.len() == 0);
         assert(view_after(v0, sD[nd].modifies@) == v0);
     }
     // nothing to write: the completion appends the (empty) segments alone
-    e.complete(Ghost(log1));
+    e.complete(Ghost(log1), Ghost(sch1));
     // b takes effect: its chain was certified at v0, which is still the view
     let ghost sb = snap_b;
     let rb = <Commit as WriteCommand<E::Snap, L>>::process_write(b, snap_b, cb);
@@ -304,57 +358,118 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
         #[trigger] commit_chain(v0, bk, bg.lock_ts, bg.commit_ts, states, outs) && wb.to_be_write.modifies@ == states.last().modifies@;
     let ghost nb = bk.len() as int;
     let ghost log2 = commit_log(cfg, log1, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+    let ghost sch2 = commit_sched(sch1, oB, nb);
     proof {
         lemma_disjoint_outside(cfg, i, bk, dk, bg.lock_ts.0 as int, dg.lock_ts.0 as int);
         assert forall|j: int| 0 <= j < bk.len() implies fresh_at(replay(log1), kid((#[trigger] bk[j]).0@), bg.commit_ts.0 as int) by {
             assert(outside(dk, kid(bk[j].0@)));
             assert(fresh_at(replay(h0), kid(bk[j].0@), bg.commit_ts.0 as int));
         }
+        assert(replay(log1).commit_auth == replay(h0).commit_auth);
         lemma_commit_segments(cfg, i, log1, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, log1, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+        lemma_commit_log_composed(cfg, log1, env0, sch1, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_extends_trans(h0, log1, log2);
         assert(sB.last() == sB[nb]);
     }
     let WriteResult { to_be_write: batch_b, .. } = wb;
-    let _receipt_b = e.write(batch_b, Ghost(log2));
+    let _receipt_b = e.write(batch_b, Ghost(log2), Ghost(sch2));
     Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The run of the slice: a prewrite, then its commit
+// The run of the slice: a transaction prewrites, the TSO issues its commit timestamp, it commits
 // ---------------------------------------------------------------------------------------------------
 
-/// Transaction `t` prewrites its mutations and takes effect, then commits the same keys and takes effect.
-pub fn drive_prewrite_commit<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, c: Commit, cp: WriteContext<'_, L>, cc: WriteContext<'_, L>)
-    -> (r: Result<()>)
+/// The client's check after a prewrite: every key of the transaction carries its lock (the snapshot's view).
+fn locks_held<S: Snapshot>(snap: &S, keys: &Vec<Key>, t: TimeStamp) -> (r: bool)
+    ensures r ==> forall|j: int| 0 <= j < keys@.len() ==>
+        lock_at(snap.mvcc_view(), (#[trigger] keys@[j]).0@) is Some && lock_at(snap.mvcc_view(), keys@[j].0@).unwrap().ts == t,
+{
+    let ghost v = snap.mvcc_view();
+    let mut j: usize = 0;
+    while j < keys.len()
+        invariant
+            j <= keys@.len(), v == snap.mvcc_view(),
+            forall|m: int| 0 <= m < j ==> lock_at(v, (#[trigger] keys@[m]).0@) is Some && lock_at(v, keys@[m].0@).unwrap().ts == t,
+        decreases keys@.len() - j,
+    {
+        let got = snap.get_cf(CF_LOCK, &keys[j]);
+        match got {
+            Ok(Some(bytes)) => {
+                proof { assert(v.lock.dom().contains(keys@[j as int].0@) && bytes@ == v.lock[keys@[j as int].0@]); }
+                match Lock::parse(bytes.as_slice()) {
+                    Ok(l) => { if l.ts != t { return false; } },
+                    Err(_) => { return false; },
+                }
+            },
+            _ => { return false; },
+        }
+        j += 1;
+    }
+    true
+}
+
+/// The keys of transaction `t`, as the client holds them: encoded, hosted here, exactly the configuration's.
+pub open spec fn keys_of_txn(cfg: TCfg, tkeys: Seq<Key>, t: int) -> bool {
+    &&& forall|j: int| 0 <= j < tkeys.len() ==> is_encoded((#[trigger] tkeys[j]).0@) && mine(cfg, 0, kid(tkeys[j].0@))
+    &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) <==> exists|j: int| 0 <= j < tkeys.len() && kid((#[trigger] tkeys[j]).0@) == k
+}
+
+/// Transaction `t`: `p` prewrites its mutations and takes effect; the client checks every key of `t` carries its
+/// lock and asks the TSO for `t`'s commit timestamp (`issue_commit`); `cp` commits the primary and takes effect,
+/// the store replies (`observe`); `cs` commits the secondaries and takes effect. Every step composed: the run
+/// is a behaviour of the spec (`theorem_run`).
+pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteContext<'_, L>, tkeys: Vec<Key>,
+    cp: Commit, ccp: WriteContext<'_, L>, cs: Commit, ccs: WriteContext<'_, L>) -> (r: Result<()>)
     requires
-        store_inv(old(e).cfg(), old(e).id(), old(e).log(), old(e).view()),
-        prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp.facts()),
-        prewrite_ready(old(e).cfg(), old(e).id(), old(e).log(), p),
-        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), c),
+        run_ok(old(e)),
+        // the prewrite
+        prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
+        prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
+        begun(old(e).env(), p.start_ts.0 as int),
+        keys_of_txn(old(e).cfg(), tkeys@, p.start_ts.0 as int),
+        // the transaction's status: not yet decided, no ticket, no push
+        !replay(old(e).log()).commits.dom().contains(p.start_ts.0 as int), !replay(old(e).log()).aborted.contains(p.start_ts.0 as int),
+        !replay(old(e).log()).pushed.dom().contains(p.start_ts.0 as int),
+        !replay(old(e).env()).tickets.dom().contains(p.start_ts.0 as int), !replay(old(e).env()).cancelled.contains(p.start_ts.0 as int),
+        primary_home(old(e).cfg(), p.start_ts.0 as int) == 0,
+        // the commit timestamp the TSO will issue: above its clock and the transaction's floor
+        cp.commit_ts.0 as int > replay(old(e).env()).clock, cp.commit_ts.0 as int >= replay(old(e).env()).initial_floor[p.start_ts.0 as int],
+        // the two commit requests: the primary alone, then the secondaries, both of `t` at that timestamp
+        cp.lock_ts == p.start_ts, cs.lock_ts == p.start_ts, cs.commit_ts == cp.commit_ts,
+        cp.keys@.len() == 1, kid(cp.keys@[0].0@) == old(e).cfg().c[p.start_ts.0 as int].primary,
+        forall|j: int| 0 <= j < cs.keys@.len() ==> kid((#[trigger] cs.keys@[j]).0@) != old(e).cfg().c[p.start_ts.0 as int].primary,
+        commit_ready(old(e).cfg(), 0, old(e).log(), cp), commit_ready(old(e).cfg(), 0, old(e).log(), cs),
     ensures
-        store_inv(e.cfg(), e.id(), e.log(), e.view()),
-        e.cfg() == old(e).cfg(), e.id() == old(e).id(), extends(old(e).log(), e.log()),
+        run_ok(e), e.cfg() == old(e).cfg(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
     let ghost pg = p;
     let ghost pp = p.spec_prewriter(arbitrary());
-    let ghost cg = c;
-    let ghost ck = c.keys@;
     let ghost t = p.start_ts;
+    let ghost tt = t.0 as int;
+    let ghost cts = cp.commit_ts;
+    let ghost cpg = cp;
+    let ghost csg = cs;
+    let ghost cpk = cp.keys@;
+    let ghost csk = cs.keys@;
+    let start_ts = p.start_ts;
     proof { lemma_extends_refl(h0); }
-    // the prewrite
+    // ---- the prewrite
     let snap_p = e.snapshot();
     let ghost sp = snap_p;
-    let rp = <Prewrite as WriteCommand<E::Snap, L>>::process_write(p, snap_p, cp);
+    let rp = <Prewrite as WriteCommand<E::Snap, L>>::process_write(p, snap_p, cp_);
     let ghost rpg = rp;
     let wp = match rp { Ok(w) => w, Err(err) => { return Err(err); } };
     if wp.to_be_write.modifies.len() == 0 {
         // nothing written (roadmap §3.5, the second branch)
-        e.complete(Ghost(h0));
+        e.complete(Ghost(h0), Ghost(sch0));
     } else {
         let ghost (ms, sP, oP) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
             #[trigger] prewrite_chain(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, states, outs)
@@ -364,48 +479,143 @@ pub fn drive_prewrite_commit<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, 
         let ghost perm = choose|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm);
         let ghost np = ms.len() as int;
         let ghost log1 = prewrite_log(cfg, h0, v0, ms, t, oP, np);
+        let ghost sch1 = prewrite_sched(sch0, v0, ms, t, oP, np);
         proof {
             lemma_muts_optimistic(ms);
-            lemma_muts_hosted_perm(cfg, i, pp.mutations@, ms, perm, t.0 as int);
-            assert forall|j: int| 0 <= j < ms.len() implies fresh_start(replay(h0), kid((#[trigger] ms[j]).spec_key().0@), t.0 as int) by {
+            lemma_muts_hosted_perm(cfg, i, pp.mutations@, ms, perm, tt);
+            assert forall|j: int| 0 <= j < ms.len() implies fresh_start(replay(h0), kid((#[trigger] ms[j]).spec_key().0@), tt) by {
                 assert(ms[j] == pp.mutations@[perm[j]]);
             }
             lemma_prewrite_segments(cfg, i, h0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, np);
             lemma_prewrite_log_extends(cfg, h0, v0, ms, t, oP, np);
+            lemma_prewrite_log_composed(cfg, h0, env0, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, np);
             assert(sP.last() == sP[np]);
         }
         let WriteResult { to_be_write: batch_p, .. } = wp;
-        let _receipt_p = e.write(batch_p, Ghost(log1));
+        let _receipt_p = e.write(batch_p, Ghost(log1), Ghost(sch1));
     }
     let ghost log1 = e.log();
     let ghost v1 = e.view();
+    let ghost sch1 = e.sched();
     proof {
-        assert(store_inv(cfg, i, log1, v1));
+        assert(run_ok(e));
         assert(extends(h0, log1));
-        assert(commit_ready(cfg, i, log1, cg));
-        lemma_commit_gate(cfg, i, log1, cg, v1);
+        // the prewrite installs and rolls back nothing, decides nothing
+        assert(replay(log1).installed == replay(h0).installed && replay(log1).rollback == replay(h0).rollback);
+        assert(replay(log1).commits == replay(h0).commits && replay(log1).aborted == replay(h0).aborted && replay(log1).pushed == replay(h0).pushed);
+        assert(replay(log1).commit_auth == replay(h0).commit_auth);
     }
-    // the commit
+    // ---- the client checks the locks, then asks the TSO for the commit timestamp
     let snap_c = e.snapshot();
-    let ghost sc = snap_c;
-    let rc = <Commit as WriteCommand<E::Snap, L>>::process_write(c, snap_c, cc);
-    let ghost rcg = rc;
-    let wc = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
-    let ghost (sC, oC) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
-        #[trigger] commit_chain(v1, ck, cg.lock_ts, cg.commit_ts, states, outs) && wc.to_be_write.modifies@ == states.last().modifies@;
-    let ghost nc = ck.len() as int;
-    let ghost log2 = commit_log(cfg, log1, ck, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oC, nc);
-    proof {
-        lemma_commit_segments(cfg, i, log1, v1, ck, cg.lock_ts, cg.commit_ts, sC, oC, nc);
-        lemma_commit_log_extends(cfg, log1, ck, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oC, nc);
-        lemma_extends_trans(h0, log1, log2);
-        assert(sC.last() == sC[nc]);
+    if !locks_held(&snap_c, &tkeys, start_ts) {
+        return Ok(());
     }
-    let WriteResult { to_be_write: batch_c, .. } = wc;
-    let _receipt_c = e.write(batch_c, Ghost(log2));
+    proof {
+        assert forall|k: int| cfg.c[tt].keys.contains(k) implies replay(log1).locks.dom().contains(k) && #[trigger] replay(log1).locks[k] == tt by {
+            let j = choose|j: int| 0 <= j < tkeys@.len() && kid((#[trigger] tkeys@[j]).0@) == k;
+            let kb = tkeys@[j].0@;
+            assert(lock_at(v1, kb) is Some && lock_at(v1, kb).unwrap().ts == t);
+            assert(kof(k) == kb);
+            assert(mine(cfg, 0, k));
+            assert(replay(log1).locks.dom().contains(k));
+            assert(replay(log1).locks[k] == lock_txn(lock_at(v1, kof(k)).unwrap()));
+        }
+        assert(replay(env0).clock == replay(e.env()).clock);
+    }
+    e.issue_commit(Ghost(tt), Ghost(cts.0 as int));
+    let ghost env1 = e.env();
+    let ghost sch1b = e.sched();
+    proof {
+        lemma_env_issue_commit(cfg, log1, env0, sch1, tt, cts.0 as int);
+        assert(env1 == action_seg(cfg, env0, issue_label(tt, cts.0 as int)));
+        assert(run_ok(e));
+        assert(ticketed(env1, tt, cts.0 as int));
+        assert(begun(env1, tt));
+    }
+    // ---- the primary's commit
+    proof {
+        assert forall|j: int| 0 <= j < cpk.len() implies fresh_at(replay(log1), kid((#[trigger] cpk[j]).0@), cts.0 as int) by {
+            assert(fresh_at(replay(h0), kid(cpk[j].0@), cts.0 as int));
+        }
+        assert(commit_ready(cfg, 0, log1, cpg));
+        lemma_commit_gate(cfg, 0, log1, cpg, v1);
+    }
+    let snap_cp = e.snapshot();
+    let ghost scp = snap_cp;
+    let rcp = <Commit as WriteCommand<E::Snap, L>>::process_write(cp, snap_cp, ccp);
+    let ghost rcpg = rcp;
+    let wcp = match rcp { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sC, oC) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] commit_chain(v1, cpk, cpg.lock_ts, cpg.commit_ts, states, outs) && wcp.to_be_write.modifies@ == states.last().modifies@;
+    let ghost log2 = commit_log(cfg, log1, cpk, tt, cts.0 as int, oC, 1);
+    let ghost sch2 = commit_sched(sch1b, oC, 1);
+    proof {
+        lemma_commit_segments(cfg, i, log1, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
+        lemma_commit_log_extends(cfg, log1, cpk, tt, cts.0 as int, oC, 1);
+        lemma_commit_log_composed(cfg, log1, env1, sch1b, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
+        lemma_extends_trans(h0, log1, log2);
+        assert(sC.last() == sC[1]);
+        // the primary's outcome is a write (the transaction is not committed, so no record of it is installed)
+        assert(commit_outcome_at(v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 0));
+        if oC[0] is None {
+            let c = choose|c: int| #[trigger] installs(v1, cpk[0].0@, tt, c);
+            assert(replay(log1).installed.dom().contains((tt, kid(cpk[0].0@))));
+            assert(replay(log1).commits.dom().contains(tt));
+            assert(false);
+        }
+        assert(replay(log2).commits.dom().contains(tt) && replay(log2).commits[tt] == cts.0 as int);
+    }
+    let WriteResult { to_be_write: batch_cp, .. } = wcp;
+    let receipt_cp = e.write(batch_cp, Ghost(log2), Ghost(sch2));
+    let ghost v2 = e.view();
+    e.applied(receipt_cp);
+    // ---- the reply: the client learns the primary committed
+    e.observe(Ghost(tt));
+    let ghost log3 = e.log();
+    let ghost sch3 = e.sched();
+    proof {
+        lemma_observe_composed(cfg, log2, env1, sch2, v2, tt);
+        assert(log3 == action_seg(cfg, log2, observe_label(tt)));
+        assert(run_ok(e));
+        assert(authorized(log3, tt, cts.0 as int));
+        crate::ports::tikv::surface::segments::lemma_action_seg_extends(cfg, log2, observe_label(tt));
+        lemma_extends_trans(h0, log2, log3);
+    }
+    // ---- the secondaries' commit
+    proof {
+        assert forall|j: int| 0 <= j < csk.len() implies fresh_at(replay(log3), kid((#[trigger] csk[j]).0@), cts.0 as int) by {
+            let k = kid(csk[j].0@);
+            assert(fresh_at(replay(h0), k, cts.0 as int));
+            assert(fresh_at(replay(log1), k, cts.0 as int));
+            assert(outside(cpk, k));
+            assert(fresh_at(replay(log2), k, cts.0 as int));
+            assert(replay(log3).installed == replay(log2).installed && replay(log3).rollback == replay(log2).rollback);
+        }
+        assert(commit_ready(cfg, 0, log3, csg));
+        lemma_commit_gate(cfg, 0, log3, csg, v2);
+    }
+    let snap_cs = e.snapshot();
+    let ghost scs = snap_cs;
+    let rcs = <Commit as WriteCommand<E::Snap, L>>::process_write(cs, snap_cs, ccs);
+    let ghost rcsg = rcs;
+    let wcs = match rcs { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sS, oS) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] commit_chain(v2, csk, csg.lock_ts, csg.commit_ts, states, outs) && wcs.to_be_write.modifies@ == states.last().modifies@;
+    let ghost ns = csk.len() as int;
+    let ghost log4 = commit_log(cfg, log3, csk, tt, cts.0 as int, oS, ns);
+    let ghost sch4 = commit_sched(sch3, oS, ns);
+    proof {
+        lemma_commit_segments(cfg, i, log3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
+        lemma_commit_log_extends(cfg, log3, csk, tt, cts.0 as int, oS, ns);
+        lemma_commit_log_composed(cfg, log3, env1, sch3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
+        lemma_extends_trans(h0, log3, log4);
+        assert(sS.last() == sS[ns]);
+    }
+    let WriteResult { to_be_write: batch_cs, .. } = wcs;
+    let receipt_cs = e.write(batch_cs, Ghost(log4), Ghost(sch4));
+    e.applied(receipt_cs);
     Ok(())
 }
-
 
 // ---------------------------------------------------------------------------------------------------
 // (iii) a multi-key latch acquired partially, the command parked, woken, completed
@@ -413,7 +623,7 @@ pub fn drive_prewrite_commit<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, 
 
 /// Two commands that hold all their latches hold disjoint hashes, hence disjoint keys: what the latches yield for
 /// the drivers' `disjoint_keys` premise (roadmap §3.5).
-pub proof fn lemma_latched_disjoint(latches: Latches, la: Lock, ca: u64, lb: Lock, cb: u64, ka: Seq<Key>, kb: Seq<Key>)
+pub proof fn lemma_latched_disjoint(latches: Latches, la: LatchLock, ca: u64, lb: LatchLock, cb: u64, ka: Seq<Key>, kb: Seq<Key>)
     requires
         ca != cb,
         la.owned_count == la.hashes().len(), lb.owned_count == lb.hashes().len(),
@@ -434,7 +644,7 @@ pub proof fn lemma_latched_disjoint(latches: Latches, la: Lock, ca: u64, lb: Loc
 }
 
 /// A lock fresh from `lock_for_keys` on latches where its command is queued nowhere is ready to acquire.
-pub proof fn lemma_fresh_lock_ready(latches: Latches, l: Lock, c: u64)
+pub proof fn lemma_fresh_lock_ready(latches: Latches, l: LatchLock, c: u64)
     requires l.owned_count == 0, forall|h: u64| !(#[trigger] latches.queued(h, c)),
     ensures latches.lock_ready(l, c),
 {
@@ -455,9 +665,9 @@ pub proof fn lemma_free_unqueued(latches: Latches, h: u64)
 pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut Latches, a: Commit, b: Commit,
     ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
     requires
-        store_inv(old(e).cfg(), old(e).id(), old(e).log(), old(e).view()),
-        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), a),
-        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b),
+        run_ok(old(e)),
+        commit_ready(old(e).cfg(), 0, old(e).log(), a), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), a),
+        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), b),
         a.commit_ts != b.commit_ts,
         old(latches).wf(), cid_a != cid_b,
         // the two commands' hashes are free and the commands are queued nowhere
@@ -466,14 +676,15 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         forall|h: u64| !(#[trigger] old(latches).queued(h, cid_a)),
         forall|h: u64| !(#[trigger] old(latches).queued(h, cid_b)),
     ensures
-        store_inv(e.cfg(), e.id(), e.log(), e.view()),
-        e.cfg() == old(e).cfg(), e.id() == old(e).id(), extends(old(e).log(), e.log()),
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
         latches.wf(),
 {
     let ghost cfg = e.cfg();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
     let ghost ag = a;
     let ghost bg = b;
     let ghost ak = a.keys@;
@@ -528,13 +739,15 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         #[trigger] commit_chain(v0, ak, ag.lock_ts, ag.commit_ts, states, outs) && wa.to_be_write.modifies@ == states.last().modifies@;
     let ghost na = ak.len() as int;
     let ghost log1 = commit_log(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
+    let ghost sch1 = commit_sched(sch0, oA, na);
     proof {
         lemma_commit_segments(cfg, i, h0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_commit_log_extends(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
+        lemma_commit_log_composed(cfg, h0, env0, sch0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         assert(sA.last() == sA[na]);
     }
     let WriteResult { to_be_write: batch_a, .. } = wa;
-    let receipt_a = e.write(batch_a, Ghost(log1));
+    let receipt_a = e.write(batch_a, Ghost(log1), Ghost(sch1));
     let ghost v1 = e.view();
     e.applied(receipt_a);
     // a releases its latches: if b was parked, b is at the front of its pending hash now and in the wake-up list
@@ -545,7 +758,7 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     }
     let wakeup = latches.release(&la, cid_a, None);
     let ghost s3 = *latches;
-    let ghost keep = Latches::keep_view(Option::<(u64, &Lock)>::None);
+    let ghost keep = Latches::keep_view(Option::<(u64, &LatchLock)>::None);
     proof {
         assert(keep is None);
         assert(Latches::processed_ok(s2, s3, la, keep, cid_a, la.owned_count as int));
@@ -648,14 +861,18 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         #[trigger] commit_chain(v1, bk, bg.lock_ts, bg.commit_ts, states, outs) && wb.to_be_write.modifies@ == states.last().modifies@;
     let ghost nb = bk.len() as int;
     let ghost log2 = commit_log(cfg, log1b, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+    let ghost sch1b = e.sched();
+    let ghost sch2 = commit_sched(sch1b, oB, nb);
     proof {
+        assert(replay(log1b).commit_auth == replay(h0).commit_auth);
         lemma_commit_segments(cfg, i, log1b, v1, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, log1b, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
+        lemma_commit_log_composed(cfg, log1b, env0, sch1b, v1, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_extends_trans(h0, log1b, log2);
         assert(sB.last() == sB[nb]);
     }
     let WriteResult { to_be_write: batch_b, .. } = wb;
-    let receipt_b = e.write(batch_b, Ghost(log2));
+    let receipt_b = e.write(batch_b, Ghost(log2), Ghost(sch2));
     e.applied(receipt_b);
     let _ = latches.release(&lb, cid_b, None);
     Ok(())
