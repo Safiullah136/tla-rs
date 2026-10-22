@@ -454,7 +454,7 @@ pub proof fn ghost_gen_id(tracked inv: &SchedInv, tracked alloc_half: &mut Ghost
     ensures
         alloc_half.id() == old(alloc_half).id(), alloc_half@ == old(alloc_half)@ + 1,
         tok.id() == inv.constant().issued_id, tok@ == (alloc_half@, ()),
-    opens_invariants any
+    opens_invariants [ inv.namespace() ]
 {
     let k = inv.constant();
     let ghost cur = alloc_half@;

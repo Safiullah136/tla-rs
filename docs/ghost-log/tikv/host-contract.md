@@ -64,3 +64,7 @@ composition (`surface/compose_bridge.rs`, `protocol/TiKV/compose*.rs`) and the d
 verified at Verus's default resource limit; the spec's safety (`protocol/TiKV/safety.rs`) is proved, not model
 checked. The audit index ([audit-surface.md](audit-surface.md)) lists every definition the final theorem's
 statement depends on; the manifest every trusted item.
+
+### 3.x [T2-4b] The allocator does not wrap
+
+The concurrent scheduler's cid allocator (`CParts::gen_id`, upstream's `AtomicU64::fetch_add(1)`) is assumed never to reach `u64::MAX` within a run (an `assume` in the atomic's ghost block, `[T9-assume]`). Upstream wraps silently, after which cids repeat and the task slots' keys collide; the fine invariant bounds every issued, slotted and releasing cid by the allocator, which a wrap would break. 2^64 commands is out of reach in practice; the assumption is listed, not hidden.

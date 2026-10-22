@@ -58,6 +58,19 @@ use crate::protocol::TiKV::ghost_log::Entry;
 use crate::ports::tikv::surface::host_types::undetermined; // [port, T2-3b] the engine error kind the host contract names
 use crate::ports::tikv::shims::tracker::Tracker; // [port, T2-3b] the tracker closures' parameter type
 use vstd::imap::IMap; // [port, T2-3b]
+// [T2-4b (b3)] the concurrent scheduler's parts (`csched` section at the end of this file)
+use vstd::rwlock::{RwLock, RwLockPredicate};
+use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
+use vstd::resource::imap::{GhostIMapAuth, GhostIPointsTo};
+use vstd::resource::Loc;
+use vstd::atomic::{PAtomicU64, PermissionU64};
+use vstd::invariant::{AtomicInvariant, InvariantPredicate, create_open_invariant_credit};
+use vstd::open_atomic_invariant;
+use vstd::iset::ISet;
+use super::clatch::CLatches;
+use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id};
+use super::sched_view::SchedView;
+use super::latch::LView;
 use crate::ports::tikv::shims::tikv_util::deadline::Deadline; // [port, T2-3b] the pre-check hook's argument
 use std::{
     marker::PhantomData,
@@ -3417,6 +3430,266 @@ pub(crate) proof fn theorem_host<E: Engine, L: LockManager>(h: &Host<E, L>)
     requires h.host_inv(),
     ensures run_ok(&h.e),
 {
+}
+
+} // verus!
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-4b (b3)] The concurrent scheduler: the task slots and the pool behind locks whose cells carry the halves of
+// the authorities, the allocator an atomic with its half, the latches `CLatches`, the authorities in `SchedInv`.
+// It lives here because the verifier panics on `TaskContext` named outside this module (roadmap §5 (b3)).
+// ---------------------------------------------------------------------------------------------------
+verus! {
+
+/// The scheduler invariant's namespace, and the allocator's (vstd's atomics use 0; the allocator's ghost block
+/// opens the scheduler invariant, so the two must differ).
+pub spec const SCHED_NS: int = 1;
+pub spec const ALLOC_NS: int = 2;
+
+/// A task slot's cell: the contexts and the slot's half of its ghost variable.
+pub(crate) struct TaskSlotCell {
+    pub(crate) map: HashMap<u64, TaskContext>,
+    pub(crate) half: Tracked<GhostVar<Map<u64, CtxView>>>,
+}
+
+/// The contexts' views, by cid.
+pub(crate) open spec fn slot_view(m: Map<u64, TaskContext>) -> Map<u64, CtxView> {
+    m.map_values(|c: TaskContext| ctx_view(c))
+}
+
+/// The task slot's predicate: the half reads the contexts' views. (Closed: `ctx_view` projects crate-visible
+/// fields; `lemma_task_slot_inv` unfolds it.)
+pub(crate) struct TaskSlotPred { pub slot_id: Loc }
+
+impl RwLockPredicate<TaskSlotCell> for TaskSlotPred {
+    closed spec fn inv(self, c: TaskSlotCell) -> bool {
+        &&& c.half@.id() == self.slot_id
+        &&& c.half@@ == slot_view(c.map@)
+    }
+}
+
+pub(crate) proof fn lemma_task_slot_inv(p: TaskSlotPred, c: TaskSlotCell)
+    ensures p.inv(c) == (c.half@.id() == p.slot_id && c.half@@ == slot_view(c.map@)),
+{
+}
+
+/// The pool's cell: the pool, its half, and the pooled tasks' tokens (flagged pooled).
+pub(crate) struct PoolCell {
+    pub(crate) pool: SchedPool,
+    pub(crate) half: Tracked<GhostVar<Seq<Task>>>,
+    pub(crate) toks: Tracked<Map<u64, GhostIPointsTo<u64, (Task, bool)>>>,
+}
+
+pub(crate) struct PoolPred { pub pool_id: Loc, pub taken_id: Loc }
+
+/// The pool's predicate, spelled out: the half reads the ready tasks; every ready task's token is in the cell,
+/// pooled; the cell holds no other token.
+pub(crate) open spec fn pool_cell_ok(p: PoolPred, c: PoolCell) -> bool {
+    &&& c.half@.id() == p.pool_id
+    &&& c.half@@ == c.pool.ready@
+    &&& forall|i: int| 0 <= i < c.pool.ready@.len() ==> {
+        let t = #[trigger] c.pool.ready@[i];
+        &&& c.toks@.dom().contains(t.spec_cid())
+        &&& c.toks@[t.spec_cid()].id() == p.taken_id
+        &&& c.toks@[t.spec_cid()]@ == (t.spec_cid(), (t, true))
+    }
+    &&& forall|cid: u64| #[trigger] c.toks@.dom().contains(cid) ==>
+        exists|i: int| 0 <= i < c.pool.ready@.len() && (#[trigger] c.pool.ready@[i]).spec_cid() == cid
+}
+
+impl RwLockPredicate<PoolCell> for PoolPred {
+    closed spec fn inv(self, c: PoolCell) -> bool { pool_cell_ok(self, c) }
+}
+
+pub(crate) proof fn lemma_pool_inv(p: PoolPred, c: PoolCell)
+    ensures p.inv(c) == pool_cell_ok(p, c),
+{
+}
+
+/// The allocator's atomic (as vstd's `AtomicU64` with ghost state, spelled out so that its invariant has a
+/// namespace of its own): the permission and the allocator's ghost half, the half reading the value.
+pub(crate) struct AllocInvPred;
+
+impl InvariantPredicate<(Loc, int), (PermissionU64, GhostVar<u64>)> for AllocInvPred {
+    open spec fn inv(k: (Loc, int), v: (PermissionU64, GhostVar<u64>)) -> bool {
+        &&& v.0.view().patomic == k.1
+        &&& v.1.id() == k.0
+        &&& v.1@ == v.0.view().value
+    }
+}
+
+pub(crate) struct AllocAtomic {
+    pub(crate) patomic: PAtomicU64,
+    pub(crate) inv: Tracked<AtomicInvariant<(Loc, int), (PermissionU64, GhostVar<u64>), AllocInvPred>>,
+}
+
+impl AllocAtomic {
+    pub(crate) open spec fn well_formed(&self) -> bool {
+        &&& self.inv@.constant().1 == self.patomic.id()
+        &&& self.inv@.namespace() == ALLOC_NS
+    }
+    /// The allocator's half's location.
+    pub(crate) open spec fn constant(&self) -> Loc { self.inv@.constant().0 }
+
+    pub(crate) fn new(Ghost(k): Ghost<Loc>, u: u64, Tracked(g): Tracked<GhostVar<u64>>) -> (t: Self)
+        requires g.id() == k, g@ == u,
+        ensures t.well_formed() && t.constant() == k,
+    {
+        let (patomic, Tracked(perm)) = PAtomicU64::new(u);
+        let tracked pair = (perm, g);
+        let tracked inv = AtomicInvariant::<(Loc, int), (PermissionU64, GhostVar<u64>), AllocInvPred>::new((k, patomic.id()), pair, ALLOC_NS);
+        AllocAtomic { patomic, inv: Tracked(inv) }
+    }
+}
+
+/// The concurrent parts (built verified by `cnew_parts`; the constructor wires them with the other fields).
+pub(crate) struct CParts {
+    pub(crate) task_slots: Vec<RwLock<TaskSlotCell, TaskSlotPred>>,
+    pub(crate) id_alloc: AllocAtomic,
+    pub(crate) latches: CLatches,
+    pub(crate) sched_worker_pool: RwLock<PoolCell, PoolPred>,
+    pub(crate) inv: Tracked<SchedInv>,
+}
+
+impl CParts {
+    pub(crate) open spec fn k(&self) -> SchedK { self.inv@.constant() }
+
+    /// The parts are the invariant's: every slot's predicate names its authority's location, the allocator's and
+    /// the pool's too, the latches are the constant's.
+    pub(crate) open spec fn wf(&self) -> bool {
+        &&& self.inv@.namespace() == SCHED_NS
+        &&& self.k().slot_ids.len() == TASKS_SLOTS_NUM
+        &&& self.task_slots@.len() == TASKS_SLOTS_NUM
+        &&& forall|s: int| 0 <= s < TASKS_SLOTS_NUM ==> (#[trigger] self.task_slots@[s]).pred() == (TaskSlotPred { slot_id: self.k().slot_ids[s] })
+        &&& self.id_alloc.well_formed() && self.id_alloc.constant() == self.k().alloc_id
+        &&& self.latches.wf() && k_matches(self.k(), &self.latches)
+        &&& self.sched_worker_pool.pred() == (PoolPred { pool_id: self.k().pool_id, taken_id: self.k().taken_id })
+    }
+}
+
+/// The concurrent parts, with the store's token map: every slot empty, the allocator at zero, the pool empty, the
+/// authorities reading them and satisfying the fine invariant.
+pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>) -> (r: CParts)
+    requires latch_size > 0, all@.dom() == ISet::<u64>::full(),
+    ensures r.wf(), r.k().tok_id == all.id(),
+{
+    let (latches, Tracked(lat_auths)) = CLatches::new(latch_size, Tracked(all));
+    let ghost lat_v = latches.abs(lat_auths);
+    // the task slots
+    let tracked mut slot_auths: Map<int, GhostVarAuth<Map<u64, CtxView>>> = Map::tracked_empty();
+    let ghost mut slot_ids: Seq<Loc> = Seq::empty();
+    let mut task_slots: Vec<RwLock<TaskSlotCell, TaskSlotPred>> = Vec::with_capacity(TASKS_SLOTS_NUM);
+    let mut i: usize = 0;
+    while i < TASKS_SLOTS_NUM
+        invariant
+            i <= TASKS_SLOTS_NUM, task_slots@.len() == i, slot_ids.len() == i,
+            forall|s: int| 0 <= s < i ==> (#[trigger] task_slots@[s]).pred() == (TaskSlotPred { slot_id: slot_ids[s] }),
+            forall|s: int| 0 <= s < i ==> #[trigger] slot_auths.dom().contains(s),
+            forall|s: int| 0 <= s < i ==> (#[trigger] slot_auths[s]).id() == slot_ids[s],
+            forall|s: int| 0 <= s < i ==> (#[trigger] slot_auths[s])@ == Map::<u64, CtxView>::empty(),
+        decreases TASKS_SLOTS_NUM - i,
+    {
+        let tracked (auth, var) = GhostVarAuth::<Map<u64, CtxView>>::new(Map::empty());
+        let ghost pred = TaskSlotPred { slot_id: var.id() };
+        let map: HashMap<u64, TaskContext> = HashMap::new();
+        let ghost auths0 = slot_auths;
+        let ghost ids0 = slot_ids;
+        let ghost auth_v = auth;
+        proof {
+            slot_auths.tracked_insert(i as int, auth);
+            slot_ids = slot_ids.push(var.id());
+            assert(slot_view(map@) =~= Map::<u64, CtxView>::empty());
+            assert forall|s: int| 0 <= s < i + 1 implies #[trigger] slot_auths.dom().contains(s) by {
+                if s != i { assert(auths0.dom().contains(s)); }
+            }
+            assert forall|s: int| 0 <= s < i + 1 implies (#[trigger] slot_auths[s]).id() == slot_ids[s] by {
+                if s == i { assert(slot_auths[s] == auth_v); assert(slot_ids[s] == var.id()); } else { assert(slot_auths[s] == auths0[s]); assert(slot_ids[s] == ids0[s]); }
+            }
+            assert forall|s: int| 0 <= s < i + 1 implies (#[trigger] slot_auths[s])@ == Map::<u64, CtxView>::empty() by {
+                if s == i { assert(slot_auths[s] == auth_v); } else { assert(slot_auths[s] == auths0[s]); }
+            }
+            lemma_task_slot_inv(pred, TaskSlotCell { map, half: Tracked(var) });
+        }
+        task_slots.push(RwLock::new(TaskSlotCell { map, half: Tracked(var) }, Ghost(pred)));
+        i += 1;
+    }
+    // the allocator
+    let tracked (alloc_auth, alloc_var) = GhostVarAuth::<u64>::new(0u64);
+    let ghost alloc_id = alloc_var.id();
+    let id_alloc = AllocAtomic::new(Ghost(alloc_id), 0, Tracked(alloc_var));
+    // the pool
+    let tracked (pool_auth, pool_var) = GhostVarAuth::<Seq<Task>>::new(Seq::empty());
+    let ghost pool_id = pool_var.id();
+    // the authoritative maps
+    let tracked (releasing, _rs) = GhostIMapAuth::<u64, (Lock, int)>::new(IMap::empty());
+    let tracked (woken, _ws) = GhostIMapAuth::<u64, ()>::new(IMap::empty());
+    let tracked (issued, _is) = GhostIMapAuth::<u64, ()>::new(IMap::empty());
+    let tracked (taken, _ts) = GhostIMapAuth::<u64, (Task, bool)>::new(IMap::empty());
+    let ghost k = SchedK {
+        size: latches.size, tok_id: latches.tok_id@, lat_ids: latches.var_ids@, slot_ids,
+        alloc_id, pool_id, rel_id: releasing.id(), woken_id: woken.id(), issued_id: issued.id(), taken_id: taken.id(),
+    };
+    let ghost ppred = PoolPred { pool_id, taken_id: k.taken_id };
+    let pool = SchedPool::new_for_port();
+    let tracked ptoks: Map<u64, GhostIPointsTo<u64, (Task, bool)>> = Map::tracked_empty();
+    proof {
+        assert(pool.ready@ =~= Seq::<Task>::empty());
+        lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(pool_var), toks: Tracked(ptoks) });
+    }
+    let sched_worker_pool = RwLock::new(PoolCell { pool, half: Tracked(pool_var), toks: Tracked(ptoks) }, Ghost(ppred));
+    // the invariant
+    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, releasing, woken, issued, taken };
+    proof {
+        lemma_slots_num();
+        assert(g.wf(k));
+        let v = g.view(k);
+        assert(v.lat =~= lat_v);
+        assert(v.lat.wf());
+        assert forall|s: int| 0 <= s < TASKS_SLOTS_NUM implies (#[trigger] v.slots[s]).dom().finite() by {
+            assert(v.slots[s] == Map::<u64, CtxView>::empty());
+        }
+        assert forall|s: int, cid: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] v.slots[s].contains_key(cid) implies false by {
+            assert(v.slots[s] == Map::<u64, CtxView>::empty());
+        }
+        assert forall|h: u64, c: u64| !(#[trigger] v.lat.queued(h, c)) by {
+            v.lat.lemma_slot_of(h);
+            assert(v.lat.queue(h) == lat_auths[v.lat.slot_of(h)]@@);
+        }
+        assert(v.slots_ok());
+        assert(v.inv());
+    }
+    let tracked inv = AtomicInvariant::<SchedK, SchedGhost, FinePred>::new(k, g, SCHED_NS);
+    CParts { task_slots, id_alloc, latches, sched_worker_pool, inv: Tracked(inv) }
+}
+
+impl CParts {
+    /// Generates the next command ID (`fetch_add(1) + 1`, the atomic's), with the cid's issued token.
+    /// [port, T2-4b, T9-ghost] the issued token out beside the cid
+    /// [port, T2-4b, T9-assume] the allocator does not reach `u64::MAX` within a run (upstream wraps silently, which
+    /// would reuse cids): assumed in the atomic's ghost block
+    pub(crate) fn gen_id(&self) -> (r: (u64, Tracked<GhostIPointsTo<u64, ()>>))
+        requires self.wf(),
+        ensures r.1@.id() == self.k().issued_id, r.1@@ == (r.0, ()),
+    {
+        let Tracked(cred) = create_open_invariant_credit();
+        let tracked mut out: Map<u64, GhostIPointsTo<u64, ()>> = Map::tracked_empty();
+        let ghost mut newv: u64 = 0;
+        let prev;
+        open_atomic_invariant!(self.id_alloc.inv.borrow() => pair => {
+            let tracked (mut perm, mut g) = pair;
+            proof { assume(perm.view().value < 0xFFFF_FFFF_FFFF_FFFEu64); } // [T9-assume] the allocator does not reach `u64::MAX`
+            prev = self.id_alloc.patomic.fetch_add(Tracked(&mut perm), 1);
+            proof {
+                let tracked t = ghost_gen_id(self.inv.borrow(), &mut g, cred);
+                newv = g@;
+                out.tracked_insert(newv, t);
+                pair = (perm, g);
+            }
+        });
+        let tracked t = out.tracked_remove(newv);
+        proof { assert(newv == prev + 1); }
+        (prev + 1, Tracked(t))
+    }
 }
 
 } // verus!

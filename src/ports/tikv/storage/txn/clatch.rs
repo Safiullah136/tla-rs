@@ -599,6 +599,9 @@ impl CLatches {
             r.0.wf(), r.0.tok_id@ == all.id(), r.0.auths_ok(r.1@),
             forall|s: int| 0 <= s < r.0.size ==>
                 (#[trigger] r.1@[s])@@ == Seq::<(u64, u64)>::empty() && r.1@[s]@.collected@ == Set::<u64>::empty(),
+            // the authorities' value is well formed (each slot: its tokens, nothing collected)
+            forall|s: int| 0 <= s < r.0.size ==> LView::slot_wf(r.0.size, r.0.tok_id@, s, (#[trigger] r.1@[s])@),
+            r.0.abs(r.1@).wf(),
     {
         let size = next_power_of_two(size);
         let ghost tok_id = all.id();
@@ -615,6 +618,7 @@ impl CLatches {
                 forall|s: int| 0 <= s < i ==> #[trigger] auths.dom().contains(s),
                 forall|s: int| 0 <= s < i ==> (#[trigger] auths[s]).id() == var_ids[s],
                 forall|s: int| 0 <= s < i ==> (#[trigger] auths[s])@@ == Seq::<(u64, u64)>::empty() && auths[s]@.collected@ == Set::<u64>::empty(),
+                forall|s: int| 0 <= s < i ==> LView::slot_wf(size, tok_id, s, (#[trigger] auths[s])@),
             decreases size - i,
         {
             let ghost mine_set = ISet::new(|h: u64| LView::slot_of_size(size, h) == i);
@@ -647,6 +651,9 @@ impl CLatches {
                 assert forall|s: int| 0 <= s < i + 1 implies (#[trigger] auths[s])@@ == Seq::<(u64, u64)>::empty() && auths[s]@.collected@ == Set::<u64>::empty() by {
                     if s == i { assert(auths[s] == auth_v); } else { assert(auths[s] == auths0[s]); }
                 }
+                assert forall|s: int| 0 <= s < i + 1 implies LView::slot_wf(size, tok_id, s, (#[trigger] auths[s])@) by {
+                    if s == i { assert(auths[s] == auth_v); } else { assert(auths[s] == auths0[s]); }
+                }
                 let next_set = ISet::new(|h: u64| LView::slot_of_size(size, h) >= i + 1);
                 assert forall|h: u64| #[trigger] next_set.contains(h) implies all@.dom().contains(h) by {
                     assert(ISet::new(|h: u64| LView::slot_of_size(size, h) >= i).contains(h));
@@ -657,7 +664,11 @@ impl CLatches {
             i += 1;
         }
         let r = CLatches { slots, size, tok_id: Ghost(tok_id), var_ids: Ghost(var_ids) };
-
+        proof {
+            let v = r.abs(auths);
+            assert forall|s: int| 0 <= s < v.slots.len() implies no_dups(#[trigger] v.slots[s]@) by {}
+            assert forall|s: int| 0 <= s < v.slots.len() implies #[trigger] LView::slot_wf(v.size, v.tok_id, s, v.slots[s]) by {}
+        }
         (r, Tracked(auths))
     }
 

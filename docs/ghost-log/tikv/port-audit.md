@@ -786,3 +786,28 @@ from an authoritative infinite map's value is an `IMap` / `ISet`; (2) facts esta
 available in its body unless carried as invariants (the mode of the client, pinned in a ghost variable, had to be
 an invariant); (3) the verifier panics (`vir/context.rs:233`) when `TaskContext` is named in a signature outside
 `scheduler.rs`, so `ctx_view` lives there.
+
+### 4.27 T2-4b (b3), step 1: the concurrent scheduler's parts and its allocator (2026-10-22)
+
+In `scheduler.rs` (the verifier panics on `TaskContext` named outside it; §4.26 note 3), a new section: the task
+slot's cell (`TaskSlotCell`: the contexts and the slot's half; predicate `TaskSlotPred`, closed, unfolded by
+`lemma_task_slot_inv`), the pool's cell (`PoolCell`: the pool, its half, the pooled tasks' tokens flagged pooled;
+`PoolPred` / `pool_cell_ok`), the allocator's atomic (`AllocAtomic`: vstd's `PAtomicU64` with its permission and the
+allocator's half in an `AtomicInvariant` of namespace 2 — vstd's `AtomicU64` wrapper fixes namespace 0 without
+exporting it, and the allocator's ghost block opens the scheduler invariant, namespace 1, so the two must be told
+apart), `CParts` (the slots, the allocator, `CLatches`, the pool, `SchedInv`) with `wf`, the verified constructor
+`cnew_parts` (every slot empty, the allocator at zero, the pool empty; the authorities built and the invariant
+created with the fine invariant proved of the initial value), and `CParts::gen_id` (`fetch_add(1) + 1` with the
+new cid's issued token, `ghost_gen_id` inside the atomic's block). `CLatches::new` exports the initial value's
+well-formedness. 71 items in the module, no new trusted item except the assumption below. The edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-syntax | `Vec<CachePadded<Mutex<HashMap<u64, TaskContext>>>>` → `Vec<RwLock<TaskSlotCell, TaskSlotPred>>`; `AtomicU64` → `AllocAtomic`; the pool behind `RwLock<PoolCell, PoolPred>` | the shared parts carry the halves of the authorities |
+| T9-ghost | `gen_id` returns the issued token beside the cid | the fresh cid's facts travel as a token to `schedule_command` |
+| T9-assume | `gen_id`: `assume(value < u64::MAX - 1)` in the atomic's ghost block (the allocator does not reach `u64::MAX` within a run) | upstream's `fetch_add` wraps silently (cids would repeat); the fine invariant bounds every used cid by the allocator, which a wrap would break; stated as an assumption of the host contract |
+| T9-ctor | `cnew_parts` builds the concurrent parts verified; the constructor wiring the other fields follows with the methods | the initial invariant is proved, not trusted |
+
+Verus notes: a constant of type `int` is a `spec const`; `u64::MAX` is not resolvable in proof code inside the
+invariant block (a literal instead); vstd's `atomic_ghost` wrappers hide their invariant's namespace, so an atomic
+whose ghost block opens another invariant needs the `PAtomic` + `AtomicInvariant` pair spelled out.

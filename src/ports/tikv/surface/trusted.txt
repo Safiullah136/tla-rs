@@ -328,6 +328,7 @@ storage/txn/scheduler.rs:panic_undetermined                 external_body  upstr
 storage/txn/scheduler.rs:unreachable_cb_taken               external_body  upstream's `assert!(pipelined || async_apply_prewrite)` on a taken callback: unreachable under the host contract (the finishing path owns the callback)
 storage/txn/scheduler.rs:take_map                           external_body  the slot map taken out of the vector (`mem::take`): the verifier's form of `&mut v[idx]`
 storage/txn/scheduler.rs:put_map                            external_body  the slot map put back (`v[idx] = m`)
+storage/txn/scheduler.rs:gen_id                            assume         [T2-4b] the cid allocator does not reach u64::MAX within a run (upstream's fetch_add wraps silently, which would repeat cids; host-contract.md §3.x)
 storage/txn/task.rs:unreachable_no_cmd                      external_body  the `unwrap` of a taken command: unreachable (`cmd()` requires it present)
 storage/txn/task.rs:unreachable_no_cmd_val                  external_body  the `unwrap` of a taken command, by value: unreachable (`into_cmd` requires it present) [T2-3c]
 surface/host_types.rs:cmd_readonly                          uninterp       `Command::readonly`, as the specifications read it
