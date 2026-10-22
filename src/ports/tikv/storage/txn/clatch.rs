@@ -201,13 +201,17 @@ pub trait LatchClient: Sized {
     /// The call may take another step (an `acquire` until it parks; a `collect_pending` once).
     spec fn live(&self) -> bool;
 
+    /// The index past the last hash the call steps on (`acquire`: the hashes' count; `release`: the owned count;
+    /// `collect_pending`: the owned count plus one).
+    spec fn bound(&self) -> int;
+
     /// Before a step on slot `p.s`: the facts of the slot's content (`half@`).
     proof fn observe(tracked &self, tracked half: &GhostVar<Latch>, cl: &CLatches, p: StepPre, tracked cred: OpenInvariantCredit)
         requires
             self.ok(cl), cl.wf(), 0 <= p.s < cl.size, p.s == LView::slot_of_size(cl.size, p.h),
             half.id() == cl.var_ids@[p.s],
             self.live(), p.who == self.who(), p.kind == self.mode(),
-            0 <= self.pos() < self.lock().hashes().len(), p.h == self.lock().hashes()[self.pos()],
+            0 <= self.pos() < self.bound(), self.bound() <= self.lock().hashes().len(), p.h == self.lock().hashes()[self.pos()],
         ensures pre_facts(p, half@),
         opens_invariants any;
 
@@ -218,12 +222,13 @@ pub trait LatchClient: Sized {
             old(half).id() == cl.var_ids@[st.s], st.before == old(half)@,
             valid_step(st), no_dups(st.after@), LView::slot_wf(cl.size, cl.tok_id@, st.s, st.after),
             old(self).live(), st.who == old(self).who(), kind_in_mode(old(self).mode(), st.kind),
-            0 <= old(self).pos() < old(self).lock().hashes().len(), st.h == old(self).lock().hashes()[old(self).pos()],
+            0 <= old(self).pos() < old(self).bound(), old(self).bound() <= old(self).lock().hashes().len(),
+            st.h == old(self).lock().hashes()[old(self).pos()],
         ensures
             self.ok(cl), half.id() == old(half).id(), half@ == st.after,
             self.steps() == old(self).steps().push(st),
             self.who() == old(self).who(), self.lock() == old(self).lock(), self.mode() == old(self).mode(),
-            self.pos() == old(self).pos() + 1,
+            self.bound() == old(self).bound(), self.pos() == old(self).pos() + 1,
             self.live() == kind_continues(old(self).mode(), st.kind),
         opens_invariants any;
 }
@@ -651,9 +656,9 @@ impl CLatches {
         requires
             self.wf(), old(lock).wf(), old(mine).id() == self.tok_id@, old(mine)@.dom() == hash_set(old(lock).owned()),
             old(c).ok(self), old(c).who() == who, old(c).lock() == *old(lock), old(c).mode() == PreKind::Acq,
-            old(c).pos() == old(lock).owned_count, old(c).live(),
+            old(c).pos() == old(lock).owned_count, old(c).live(), old(c).bound() == old(lock).hashes().len(),
         ensures
-            c.ok(self), c.who() == who, c.lock() == *old(lock), c.mode() == PreKind::Acq, c.live() == r,
+            c.ok(self), c.who() == who, c.lock() == *old(lock), c.mode() == PreKind::Acq, c.live() == r, c.bound() == old(c).bound(),
             c.pos() == old(lock).owned_count + (c.steps().len() - old(c).steps().len()),
             lock.wf(), lock.required_hashes == old(lock).required_hashes, old(lock).owned_count <= lock.owned_count,
             r == (lock.owned_count == lock.hashes().len()),
@@ -674,6 +679,7 @@ impl CLatches {
             invariant
                 self.wf(), *lock == l0, l0.wf(), c.ok(self),
                 c.who() == who, c.lock() == l0, c.mode() == PreKind::Acq, c.pos() == i + (if broke { 1int } else { 0int }), c.live() == !broke,
+                c.bound() == l0.hashes().len(),
                 l0.owned_count <= i <= l0.hashes().len(), i == l0.owned_count + acquired_count,
                 mine.id() == self.tok_id@, mine@.dom() == hash_set(l0.hashes().take(i as int)),
                 m0.dom() == hash_set(l0.owned()),
@@ -806,9 +812,10 @@ impl CLatches {
             self.wf(), lock.wf(), lock.owned_count < lock.hashes().len(),
             old(mine).id() == self.tok_id@, old(mine)@.dom() == hash_set(lock.owned()),
             old(c).ok(self), old(c).who() == who, old(c).lock() == *lock, old(c).mode() == PreKind::Collect,
-            old(c).pos() == lock.owned_count, old(c).live(),
+            old(c).pos() == lock.owned_count, old(c).live(), old(c).bound() == lock.owned_count + 1,
         ensures
             c.ok(self), c.who() == who, c.lock() == *lock, c.mode() == PreKind::Collect, c.pos() == lock.owned_count + 1, !c.live(),
+            c.bound() == old(c).bound(),
             mine.id() == old(mine).id(), mine@.dom() == hash_set(lock.hashes().take(lock.owned_count + 1)),
             forall|h: u64| old(mine)@.dom().contains(h) ==> #[trigger] mine@[h] == old(mine)@[h],
             c.steps().len() == old(c).steps().len() + 1,
@@ -881,6 +888,7 @@ impl CLatches {
         requires
             self.wf(), lock.wf(), mine.id() == self.tok_id@, mine@.dom() == hash_set(lock.owned()),
             old(c).ok(self), old(c).who() == who, old(c).lock() == *lock, old(c).pos() == 0, old(c).live(),
+            old(c).bound() == lock.owned_count,
             old(c).mode() == (PreKind::Rel { next: (if keep_latches_for_next_cmd is Some { Some(keep_latches_for_next_cmd.unwrap().0) } else { None::<u64> }) }),
             keep_latches_for_next_cmd is Some ==> {
                 let (next, kl) = keep_latches_for_next_cmd.unwrap();
@@ -889,6 +897,7 @@ impl CLatches {
             },
         ensures
             c.ok(self), c.who() == who, c.lock() == *lock, c.mode() == old(c).mode(), c.pos() == lock.owned_count, c.live(),
+            c.bound() == old(c).bound(),
             rel_steps(old(c).steps(), c.steps(), *lock, LView::keep_view(keep_latches_for_next_cmd), who, lock.owned_count as int),
             wakeup_list@ == wakes_of(c.steps(), old(c).steps().len() as int, lock.owned_count as int),
     {
@@ -907,7 +916,7 @@ impl CLatches {
         while j < lock.owned_count
             invariant
                 self.wf(), lock.wf(), j <= lock.owned_count, c.ok(self),
-                c.who() == who, c.lock() == *lock, c.mode() == mode0, c.pos() == j, c.live(),
+                c.who() == who, c.lock() == *lock, c.mode() == mode0, c.pos() == j, c.live(), c.bound() == lock.owned_count,
                 mode0 == (PreKind::Rel { next: next_opt }),
                 next_opt == (if keep_latches_for_next_cmd is Some { Some(keep_latches_for_next_cmd.unwrap().0) } else { None::<u64> }),
                 keep == LView::keep_view(keep_latches_for_next_cmd),

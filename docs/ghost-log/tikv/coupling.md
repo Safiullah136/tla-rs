@@ -774,13 +774,20 @@ set — not already in it, since a woken command fronts its pending hash, which 
 `lemma_inv_pool_push` / `lemma_inv_pool_pop` / `lemma_inv_alloc`. 13 items, no exec code; the sequential
 `TxnSchedulerInner`'s lemmas (§4.9) are their whole-method counterparts.
 
-### 4.13 The scheduler as the latches' client (T2-4b (b2), first cut)
+### 4.13 The scheduler as the latches' client (T2-4b (b2))
 
 **The authorities** (`txn/sched_ghost.rs`, `SchedGhost`): one ghost-variable authority per latch slot (the other
 half in the slot's cell, §4.11) and per task slot (the other half will be in the task slot's cell, (b3)), the
-allocator's and the pool's, and two authoritative maps keyed by command — the releasing commands (value: the lock
-and the index of the next hash to release) and the woken commands (a unit value) — whose per-key fragments are the
-tokens a thread holds while it releases or while it carries a wake-up. The invariant (`SchedInv`, an
+allocator's and the pool's, and four authoritative maps keyed by command whose per-key fragments are the tokens a
+thread holds — the **releasing** commands (value: the lock and the index of the next hash to release; held while
+the command's latches are released), the **woken** commands (a unit; handed by a release step to the wake-up
+loop, consumed by the woken command's first acquire step), the **issued** cids (a unit; from `gen_id` to the
+context's insertion: the invariant keeps the cid unslotted, not releasing, within the allocator — the fine model's
+`lemma_fresh_cid`), and the **taken** tasks (the task and whether it is in the pool; from `on_schedule`, which takes
+the task out of its context, to the dequeue: the invariant keeps the context slotted with no task and all latches
+held, the task its own command covered by the lock, and a pooled task flagged so — the holder of an unflagged
+token knows its command is not in the pool). The view adds the four as `releasing`, `woken`, `issued`, `taken`
+(§4.12); every step lemma threads them. The invariant (`SchedInv`, an
 `AtomicInvariant` with constant `SchedK`: the locations) says the authorities are the constant's and their value
 (`SchedGhost::view`, a `SchedView` of §4.12) satisfies `inv`. The invariant is the theorem's carrier: whatever any
 thread does between two openings, the value satisfies `inv` at every instant, by construction of the discipline.
@@ -796,9 +803,25 @@ its, so the view's slot content and context are the thread's; a fresh or continu
 task-slot authority with its half (the context advanced as `ctx_after_acq` says), consumes the woken token (a woken
 command's first step is its `Wake`: the hash is fronted by it, so neither free nor another's), and closes with
 `lemma_inv_acq_step`. The view's context runs one owned hash ahead of the exec lock within the call (the exec
-`owned_count` is added at the end, as upstream); they agree when the call returns. Not yet: the release client (the
-releasing token, the woken tokens produced), the clients' constructors, and the concurrent scheduler methods that
-use them ((b3)).
+`owned_count` is added at the end, as upstream); they agree when the call returns. `AcqClient::new` builds it from
+the slot half and the token, `into_parts` gives them back.
+
+**The client of a release** (`RelClient`): the thread holds the releasing token (`cid` ↦ its lock and the index
+of the next hash to release; obtained at the dequeue, `ghost_ctx_remove`); `observe` reads `lemma_rel_pre` off the
+invariant through the token's agreement; `step` moves the latch authority with the half, advances the token
+(`GhostIPointsTo::update`), and — when the step names a new front — mints that command's woken token (new to the
+woken set by `lemma_inv_rel_step`; not produced by an earlier step of this release, whose token would already say
+so), collecting the tokens for the wake-up loop (`wakes`: exactly the steps' wakes); `finish` deletes the releasing
+token (`lemma_inv_rel_done`) and hands the woken tokens out.
+
+**The other critical sections** are ghost steps on the same invariant, each a proof function opening it once:
+`ghost_gen_id` (the allocator's half advanced, the new cid's issued token out), `ghost_ctx_insert` (the fresh
+context under its slot, the issued token in), `ghost_ctx_update` (a context's flags or its task taken: the taken
+token out, not pooled), `ghost_ctx_remove` (the dequeue: the taken token in, the releasing token out; an unparked
+context is queued nowhere beyond its owned prefix and is not woken), `ghost_pool_push` / `ghost_pool_pop` (the
+pool's half; the task's token flagged pooled and back). What remains for (b3) is the exec side: the task slots and
+the pool behind locks whose cells carry the halves, the allocator as an atomic with its half, and the scheduler's
+methods calling `CLatches` with these clients and these ghost steps around their critical sections.
 
 ## 5. The frame table
 

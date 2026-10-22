@@ -764,12 +764,15 @@ signature outside its module) and the import. No exec change, no trusted item. R
 §4.12. Verus notes: an `as usize` of `owned_count + 1` in a spec needs the length bound as a premise (a `Vec`'s length
 is a `usize` only where the exec code reads it); `Seq::push`'s `contains` wants the index witness spelled out.
 
-### 4.26 T2-4b (b2), first cut: the authorities in an atomic invariant, the acquire client (2026-10-22)
+### 4.26 T2-4b (b2): the authorities in an atomic invariant, the latch clients, the ghost steps (2026-10-22)
 
-`txn/sched_ghost.rs` (new, proof only): `SchedK`, `SchedGhost`, `FinePred` / `SchedInv`, `AcqClient` implementing
-`LatchClient`. `sched_view.rs`: the parked flag (`CtxView::parked`; `ctx_ok` split into `unparked_ok` /
+`txn/sched_ghost.rs` (new, proof only, 15 items): `SchedK`, `SchedGhost`, `FinePred` / `SchedInv`, `AcqClient` and
+`RelClient` implementing `LatchClient` (with constructors and `finish` / `into_parts`), the ghost steps
+`ghost_gen_id` / `ghost_ctx_insert` / `ghost_ctx_update` / `ghost_ctx_remove` / `ghost_pool_push` / `ghost_pool_pop`.
+`sched_view.rs` (14 items) gains the issued cids and the taken tasks (with the pooled flag) beside the releasing and
+the woken commands. `sched_view.rs`: the parked flag (`CtxView::parked`; `ctx_ok` split into `unparked_ok` /
 `parked_ok`), `releasing_ok` bounds the cid by the allocator, `lemma_ready_of_woken` / `_unparked`. `clatch.rs`: the
-client trait carries the call's position (`who`, `lock`, `mode`, `pos`, `live`; `kind_in_mode`, `kind_continues`)
+client trait carries the call's position (`who`, `lock`, `mode`, `pos`, `bound`, `live`; `kind_in_mode`, `kind_continues`)
 and its hooks may open invariants (`opens_invariants any` — a proof function's default is none);
 `lemma_step_keeps_others` refined. Record: [coupling.md](coupling.md) §4.12–4.13. The edits:
 
