@@ -486,6 +486,13 @@ mod scenarios {
             host.effect(0, ctx(&lm, &mut s6, &cache)); // the cleanup
             let mut s7 = Statistics::default();
             host.effect(0, ctx(&lm, &mut s7, &cache)); // the check
+            // a resolve over two transactions' locks (450 committed at 455, 460 rolled back)
+            prewrite_direct(&mut host.e, &["u1"], 450);
+            prewrite_direct(&mut host.e, &["u2"], 460);
+            host.arrive(Command::ResolveLock(resolve_cmd(&[("u1", 450), ("u2", 460)], &[(450, 455), (460, 0)])), cb_bool());
+            host.run_next();
+            let mut s8 = Statistics::default();
+            host.effect(0, ctx(&lm, &mut s8, &cache));
             host.e.note(format!("H2 in flight: {}", host.inflight.entries.len()));
             let Host { e: e2, .. } = host;
             e = e2;

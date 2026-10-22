@@ -15,11 +15,15 @@ use crate::ports::tikv::surface::segments::{extends, commit_log, lemma_commit_se
     lemma_commit_log_extends, lemma_extends_refl};
 use crate::ports::tikv::surface::store::{store_inv};
 use crate::ports::tikv::surface::compose_bridge::{store_composed, commit_sched, lemma_commit_log_composed, lemma_cleanup_log_composed,
-    lemma_check_log_composed, lemma_rollback_chain_composed, lemma_env_cert};
+    lemma_check_log_composed, lemma_rollback_chain_composed, lemma_resolve_chain_composed, lemma_env_cert};
+use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, known_ok};
+use crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE;
 use crate::ports::tikv::surface::drivers::{lemma_commit_gate, commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready,
     check_ready_log, check_view_ok, lite_ready};
 use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_keys, log_frame, eff_ex_at, eff_ex_start};
-use crate::ports::tikv::surface::abort::{lock_consistent, slot_free, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, lemma_cleanup_segments,
+use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
+    lemma_resolve_chain_stable_same, lemma_resolve_chain_held, rl_key, rl_txn, rl_cts, resolve_keys_cost,
+    lock_consistent, slot_free, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, lemma_cleanup_segments,
     lemma_cleanup_batch_view, lemma_slot_free_of, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, lemma_check_segments,
     lemma_check_batch_view, rollback_chain, rollback_log, rollback_sched, rb_run_view, lemma_rollback_chain_segments, lemma_rollback_chain_view,
     lemma_cleanup_outcome_stable_same, lemma_check_outcome_stable_same, lemma_rollback_chain_stable_same,
@@ -300,8 +304,51 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                 }
             }
         },
+        Command::ResolveLock(c) => {
+            let ghost cg = c;
+            let ghost kl = c.key_locks@;
+            let ghost st = c.txn_status@;
+            proof {
+                assert forall|j: int| 0 <= j < kl.len() implies key_same(v0, vn, #[trigger] rl_key(kl, j)) && dom.contains(key_hash(rl_key(kl, j))) by {
+                    assert(cmd_keys(cmdg)[j] == kl[j].0);
+                    assert(rl_key(kl, j) == cmd_keys(cmdg)[j].0@);
+                }
+                assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies
+                    lock_consistent(v0, #[trigger] rl_key(kl, j)) && slot_free(v0, rl_key(kl, j), rl_txn(kl, j).0 as int) by {
+                    lemma_lock_consistent_of(cfg, 0, vn, replay(h), rl_key(kl, j));
+                    lemma_slot_free_of(cfg, 0, vn, replay(h), rl_key(kl, j), rl_txn(kl, j).0 as int);
+                    assert(key_same(vn, v0, rl_key(kl, j)));
+                    lemma_lock_consistent_same(vn, v0, rl_key(kl, j));
+                    lemma_slot_free_same(vn, v0, rl_key(kl, j), rl_txn(kl, j).0 as int);
+                }
+                assert(resolve_gate(kl, st, v0));
+            }
+            let rc = <ResolveLock as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            match rc {
+                Err(err) => Err(err),
+                Ok(wr) => {
+                    let ghost (done, sR, oR) = choose|done: int, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                        #[trigger] resolve_chain(v0, kl, st, states, outs, done) && wr.to_be_write.modifies@ == states.last().modifies@
+                        && known_ok(wr.known_txn_status@, kl, st, done)
+                        && (resolve_keys_cost(kl, st, kl.len() as int) < MAX_TXN_WRITE_SIZE as int ==> done == kl.len() && (cg.scan_key is None ==> wr.pr == ProcessResult::Res));
+                    let ghost log1 = resolve_log(cfg, h, vn, kl, st, sR, oR, done);
+                    let ghost sch1 = resolve_sched(sch, vn, kl, st, sR, oR, done);
+                    proof {
+                        assert(done == kl.len());
+                        lemma_resolve_chain_stable_same(v0, vn, kl, st, sR, oR, done);
+                        lemma_resolve_chain_segments(cfg, 0, h, vn, kl, st, sR, oR, done, done);
+                        lemma_resolve_chain_view(vn, kl, st, sR, oR, done);
+                        lemma_resolve_chain_composed(cfg, h, env, sch, vn, kl, st, sR, oR, done, done);
+                        assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, done));
+                        lemma_resolve_chain_held(vn, kl, st, sR, oR, done, dom, done);
+                        if done == 0 { assert(log1 == h); }
+                        assert(log_frame(replay(h), replay(log1), cmdg));
+                    }
+                    Ok((wr, Ghost(log1), Ghost(sch1)))
+                }
+            }
+        },
         // the kinds the host does not admit (`cmd_ready` is false of them): unreachable
-        Command::ResolveLock(c) => { proof { assert(cmdg is ResolveLock); assert(!cmd_ready(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
         Command::Prewrite(c) => { proof { assert(cmdg is Prewrite); assert(!cmd_ready(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
         Command::PrewritePessimistic(c) => { proof { assert(cmdg is PrewritePessimistic); assert(!cmd_ready(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
         Command::ResolveLockReadPhase(c) => { proof { assert(cmdg is ResolveLockReadPhase); assert(!cmd_ready(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },

@@ -663,7 +663,8 @@ time over the verified scheduler and the store contract; `host_inv` is what ever
 `run_ok` (§4.8). **The scheduler:** `sched_inv` (§4.9), its latches' token map the store's (`tok_id == toks_id`).
 **The live commands** — in a context's task (queued or parked), in the pool, or in the host's hands (in flight):
 every one is of an admitted kind and ready at the current store with its evidence (`ready.rs::cmd_ready`: a commit's
-`commit_ready` ∧ `commit_evidence`, a cleanup's, a rollback's, a check's log part, a lite resolve's), and the live
+`commit_ready` ∧ `commit_evidence`, a cleanup's, a rollback's, a check's log part, a lite resolve's, a resolve's
+within the write-size bound), and the live
 commands act for distinct transactions (`txns_disjoint`; [T2-3d] it was "commits with distinct commit timestamps"). **The in-flight entries:** each names a slotted context whose task the host
 took, not pooled, owned by the executing path with its callback (upstream's `try_own` after the snapshot); its
 snapshot's view is well formed; its lock covers its keys (`cmd_covers`, from `gen_lock`); its tokens read its
@@ -686,9 +687,9 @@ strong form: a live command afterwards was live before, unchanged); the executin
 (`exec_kept`). **`deadline`:** only `owned` / `cb` of one context change; an executing context is owned already, so
 it is untouched.
 
-What the host does not cover yet: `ResolveLock` (its batching may chain a read phase) and `Prewrite` (its readiness
-is the transaction's status: not committed, not aborted, not pushed, not ticketed — framed per transaction, a
-follow-up), two live commands for one transaction (a duplicate commit in flight: `drive_duplicate_in_flight`'s case),
+What the host does not cover yet: `Prewrite` (its readiness is the transaction's status: not committed, not
+aborted, not pushed, not ticketed — framed per transaction, a follow-up), a resolve past the write-size bound (it
+chains a read phase), two live commands for one transaction (a duplicate commit in flight: `drive_duplicate_in_flight`'s case),
 reads (the point getter is not scheduled). The harness's scenario H: a parked command answered by the deadline
 event, woken by the holder's release, re-acquired and pooled, then found owned when the host takes it.
 

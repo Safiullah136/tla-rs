@@ -42,7 +42,7 @@ The port's public entry points, with the names their `requires` clauses use: wha
 | `one_pc_commit` | `src/ports/tikv/storage/txn/commands/prewrite.rs:1463` | (none) | (none) |
 | `cert` | `src/ports/tikv/storage/txn/commands/resolve_lock.rs:165` | (none) | (none) |
 | `gate` | `src/ports/tikv/storage/txn/commands/resolve_lock.rs:160` | (none) | (none) |
-| `process_write` | `src/ports/tikv/storage/txn/commands/resolve_lock.rs:175` | (none) | (none) |
+| `process_write` | `src/ports/tikv/storage/txn/commands/resolve_lock.rs:179` | (none) | (none) |
 | `cert` | `src/ports/tikv/storage/txn/commands/resolve_lock_lite.rs:90` | (none) | (none) |
 | `gate` | `src/ports/tikv/storage/txn/commands/resolve_lock_lite.rs:84` | (none) | (none) |
 | `process_write` | `src/ports/tikv/storage/txn/commands/resolve_lock_lite.rs:108` | (none) | (none) |
@@ -105,11 +105,11 @@ Method declarations whose contracts every implementation the host supplies is as
 | bindings | 37 | 269 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 171 | 413 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 4 | 26 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
-| other | 113 | 487 | definitions the name table did not place: read them |
+| other | 114 | 492 | definitions the name table did not place: read them |
 | instance | 71 | 522 | the protocol-side log instance (labels, `action_holds`, the composition step) |
 | library | 39 | 190 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 22 | 208 | the protocol specification (hand-written) |
-| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1650** | |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1655** | |
 
 ## views (64 items, 211 lines)
 
@@ -480,7 +480,7 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `keys_hosted` | `src/ports/tikv/surface/segments.rs:156` | 5 | The keys of a request on store `i` for transaction `t`: encoded, distinct, hosted by `i`, keys of `t`. |
 | `slot_wf` | `src/ports/tikv/storage/txn/latch.rs:814` | 5 | [T2] A slot's tokens (roadmap §3.5): submaps of the store's map; the slot holds the token of each of its hashes that no command has collected; a collected ha... |
 
-## other (113 items, 487 lines)
+## other (114 items, 492 lines)
 
 definitions the name table did not place: read them.
 
@@ -488,6 +488,7 @@ definitions the name table did not place: read them.
 |---|---|---|---|
 | `cert` | `src/ports/tikv/storage/txn/commands/resolve_lock_lite.rs:90` | 17 | The certificate (`coupling.md` §3, ResolveLockLite): the batch is the commit chain of the keys (with a commit timestamp) or their rollback chain (without one... |
 | `lite_ready` | `src/ports/tikv/surface/drivers.rs:144` | 16 | [T1c] The premises of a lite resolve the run must establish: with a commit timestamp, the commit's premises and evidence over the keys (begun, ticketed; a se... |
+| `cert` | `src/ports/tikv/storage/txn/commands/resolve_lock.rs:165` | 13 | The certificate (`coupling.md` §3, ResolveLock): the batch is the chain over a prefix of the locks (the command stops when the batch is large; the rest goes ... |
 | `cert` | `src/ports/tikv/storage/txn/commands/check_txn_status.rs:144` | 12 | The certificate (`coupling.md` §3, CheckTxnStatus): the batch is the key's `check_outcome` from an empty buffer of the transaction; the reply is the status f... |
 | `cert` | `src/ports/tikv/storage/txn/commands/commit.rs:78` | 12 | The certificate (`coupling.md` §3, Commit): `commit_ts > lock_ts`; the batch is the chain of the keys' outcomes (each key's record and unlock, or the duplica... |
 | `prewrite_log` | `src/ports/tikv/surface/segments.rs:393` | 12 | The log after the first `j` mutations of a prewrite command: a segment per mutation that wrote its lock. |
@@ -501,7 +502,6 @@ definitions the name table did not place: read them.
 | `arrow_Put_2` | `src/ports/tikv/storage/kv/mod.rs:48` | 10 |  |
 | `cert` | `src/ports/tikv/storage/txn/commands/cleanup.rs:93` | 10 | The certificate (`coupling.md` §3, Cleanup): the batch is the action's outcome on the key, from an empty buffer of the transaction, the rollback protected; t... |
 | `cert` | `src/ports/tikv/storage/txn/commands/rollback.rs:82` | 10 | The certificate (`coupling.md` §3, Rollback): the batch is the chain of the keys' cleanups (the unprotected rollback, collapsing); the reply is `Res`. |
-| `cert` | `src/ports/tikv/storage/txn/commands/resolve_lock.rs:165` | 9 | The certificate (`coupling.md` §3, ResolveLock): the batch is the chain over a prefix of the locks (the command stops when the batch is large; the rest goes ... |
 | `check_ready_log` | `src/ports/tikv/surface/drivers.rs:118` | 9 | [T2-3d] The check's premises that read the history and the evidence (the log-dependent part). |
 | `resolve_outcome_at` | `src/ports/tikv/surface/abort.rs:1907` | 9 | Key `j`'s outcome in a resolve chain: the commit at its status, or the unprotected cleanup. |
 | `commit_log` | `src/ports/tikv/surface/segments.rs:237` | 8 | The log after the first `j` keys of a commit command: a segment per key the command wrote (`outs[j]` a released lock), nothing for a duplicate. |
@@ -568,6 +568,7 @@ definitions the name table did not place: read them.
 | `CF_DEFAULT` | `src/ports/tikv/shims/engine_traits.rs:9` | 1 |  |
 | `CF_LOCK` | `src/ports/tikv/shims/engine_traits.rs:10` | 1 |  |
 | `CF_WRITE` | `src/ports/tikv/shims/engine_traits.rs:11` | 1 |  |
+| `MAX_TXN_WRITE_SIZE` | `src/ports/tikv/storage/mvcc/txn.rs:50` | 1 |  |
 | `TASKS_SLOTS_NUM` | `src/ports/tikv/storage/txn/scheduler.rs:134` | 1 |  |
 | `TSO_PHYSICAL_SHIFT_BITS` | `src/ports/tikv/txn_types/timestamp.rs:28` | 1 |  |
 | `begin_label` | `src/ports/tikv/surface/compose_bridge.rs:643` | 1 |  |

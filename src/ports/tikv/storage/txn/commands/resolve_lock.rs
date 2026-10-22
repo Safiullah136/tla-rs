@@ -165,10 +165,14 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
     open spec fn cert(&self, snapshot: S, r: Result<WriteResult>) -> bool {
         r is Ok ==> {
             let wr = r.unwrap();
-            exists|done: int, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+            &&& exists|done: int, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
                 #[trigger] resolve_chain(snapshot.mvcc_view(), self.key_locks@, self.txn_status@, states, outs, done)
                 && wr.to_be_write.modifies@ == states.last().modifies@
                 && known_ok(wr.known_txn_status@, self.key_locks@, self.txn_status@, done)
+                // [T2-3d] a request within the write-size bound resolves every lock and chains no read phase
+                && (resolve_keys_cost(self.key_locks@, self.txn_status@, self.key_locks@.len() as int) < MAX_TXN_WRITE_SIZE as int
+                    ==> done == self.key_locks@.len() && (self.scan_key is None ==> wr.pr == ProcessResult::Res))
+            &&& wr.new_acquired_locks@.len() == 0 // [T2-3d] no pessimistic lock acquired (the scheduler's finish reads it)
         }
     }
 
@@ -185,7 +189,9 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
             context.statistics,
         );
 
-        let mut scan_key = self.scan_key.take();
+        // [port, T2-3d, T3] `self.scan_key.take()` as a move of the field (`self` is owned): the request's scan key stays
+        // readable in the specification (set on a continuation of a read phase; the host admits fresh requests)
+        let mut scan_key = self.scan_key;
         let rows = key_locks.len();
         let mut released_locks = ReleasedLocks::new();
         let mut known_txn_status = vec![];
@@ -201,7 +207,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
                 idx <= kl.len(), kl == key_locks@, st == txn_status@,
                 resolve_gate(kl, st, v), obeys_key_model::<TimeStamp>(),
                 rwf(reader.reader.reader), reader.reader.reader.snapshot.mvcc_view() == v,
-                txn.locks_for_1pc@.len() == 0,
+                txn.locks_for_1pc@.len() == 0, txn.new_locks@.len() == 0,
                 states.len() == idx + 1, outs.len() == idx,
                 states[0].modifies@.len() == 0,
                 states.last() == txn,
@@ -210,6 +216,9 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
                 txn.write_size <= resolve_keys_cost(kl, st, idx as int),
                 known_ok(known_txn_status@, kl, st, idx as int),
                 broke ==> scan_key is Some,
+                // [T2-3d] the break happens only past the write-size bound; without it the scan key stays unset
+                !broke ==> scan_key == self.scan_key,
+                broke ==> MAX_TXN_WRITE_SIZE as int <= resolve_keys_cost(kl, st, idx as int),
             decreases kl.len() - idx + (if broke { 0int } else { 1int }),
         {
             // [port, T1c, T3] `let (current_key, current_lock) = &key_locks[idx];`: the pair's components borrowed
@@ -325,6 +334,11 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
             idx += 1;
         }
         let ghost done = idx as int;
+        proof {
+            // [T2-3d] within the bound: no break, every lock resolved
+            lemma_rl_cost_prefix(kl, st, done, kl.len() as int);
+            if resolve_keys_cost(kl, st, kl.len() as int) < MAX_TXN_WRITE_SIZE as int { assert(!broke); assert(done == kl.len()); }
+        }
         let ghost known0 = known_txn_status@;
 
         sort_dedup_known(&mut known_txn_status);
@@ -367,10 +381,14 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
             assert(wr.known_txn_status@ == known_final);
             assert(known_ok(known_final, kl, st, done));
             assert(known_ok(wr.known_txn_status@, self.key_locks@, self.txn_status@, done));
+            assert(wr.new_acquired_locks@.len() == 0);
+            assert(resolve_keys_cost(kl, st, kl.len() as int) < MAX_TXN_WRITE_SIZE as int ==> done == kl.len() && (self.scan_key is None ==> wr.pr == ProcessResult::Res));
             assert(exists|d2: int, s2: Seq<MvccTxn>, o2: Seq<Option<ReleasedLock>>|
                 #[trigger] resolve_chain(snapshot.mvcc_view(), self.key_locks@, self.txn_status@, s2, o2, d2)
                 && wr.to_be_write.modifies@ == s2.last().modifies@
-                && known_ok(wr.known_txn_status@, self.key_locks@, self.txn_status@, d2));
+                && known_ok(wr.known_txn_status@, self.key_locks@, self.txn_status@, d2)
+                && (resolve_keys_cost(self.key_locks@, self.txn_status@, self.key_locks@.len() as int) < MAX_TXN_WRITE_SIZE as int
+                    ==> d2 == self.key_locks@.len() && (self.scan_key is None ==> wr.pr == ProcessResult::Res)));
             assert(<ResolveLock as WriteCommand<S, L>>::cert(&self, snapshot, Ok(wr)));
         }
         Ok(wr)

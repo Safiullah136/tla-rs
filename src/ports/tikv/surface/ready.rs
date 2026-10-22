@@ -12,7 +12,7 @@ use crate::protocol::TiKV::ghost_log::{TCfg, Entry, Proj, replay};
 use crate::ports::tikv::surface::codec::kid;
 use crate::ports::tikv::surface::views::MvccView;
 use crate::ports::tikv::surface::couple::{fresh_at, fresh_start};
-use crate::ports::tikv::surface::abort::{rl_excluded_at, rl_excluded_start, rl_fresh, rl_key, rl_txn, rl_cts};
+use crate::ports::tikv::surface::abort::{rl_excluded_at, rl_excluded_start, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost};
 use crate::ports::tikv::surface::compose_bridge::{run_wf, begun, ticketed, authorized, resolve_evidence, resolve_evidence_at, abort_evidence_keys, lemma_resolve_evidence_frame};
 use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
 use crate::ports::tikv::storage::txn::commands::Command;
@@ -33,8 +33,9 @@ pub open spec fn cmd_ready(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Com
         Command::Rollback(c) => rollback_ready(cfg, 0, log, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_ready_log(cfg, 0, log, env, c),
         Command::ResolveLockLite(c) => lite_ready(cfg, 0, log, env, c),
-        // the resolve's arm follows (its batching, `RESOLVE_LOCK_BATCH_SIZE` / `MAX_TXN_WRITE_SIZE`, may chain a read phase)
-        Command::ResolveLock(c) => false,
+        // a resolve within the write-size bound (`MAX_TXN_WRITE_SIZE`): it resolves every lock and chains no read phase
+        Command::ResolveLock(c) => resolve_ready(cfg, 0, log, env, c) && c.scan_key is None
+            && resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE as int,
         _ => false,
     }
 }

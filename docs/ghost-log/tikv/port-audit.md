@@ -677,8 +677,9 @@ timestamp; the scheduled callback is the request's).
 
 ### 4.23 T2-3d: every gated write kind through the host (2026-10-22)
 
-The host's steps (§4.22) admit five kinds — `Commit`, `Cleanup`, `Rollback`, `CheckTxnStatus`, `ResolveLockLite` —
-with one invariant: every live command (queued, parked, pooled or in flight) is ready at the current store with its
+The host's steps (§4.22) admit six kinds — `Commit`, `Cleanup`, `Rollback`, `CheckTxnStatus`, `ResolveLockLite`,
+`ResolveLock` (within the write-size bound `MAX_TXN_WRITE_SIZE`: it then resolves every lock and chains no read
+phase; its certificate says so) — with one invariant: every live command (queued, parked, pooled or in flight) is ready at the current store with its
 evidence (`ready.rs::cmd_ready`, the kind's `*_ready` of `drivers.rs`), and the live commands act for distinct
 transactions (`txns_disjoint`). What keeps a live command ready across another's effect (`lemma_ready_kept`): a
 readiness reads the history through its keys' freshness facts at its own timestamps (`fresh_at` at its commit
@@ -688,9 +689,9 @@ timestamps (`eff_ex_at`, `eff_ex_start`); the spec's well-formedness at the run'
 decided-against transaction began) keeps the two apart when the commands act for distinct transactions. The effect
 of a kind at a view later than its snapshot is `effects.rs::run_effect` (the drivers' bodies generalized over the
 view: the certificate carried by `key_same`, the segments folded and composed at the current history, the batch held
-by the command's tokens, the frame `log_frame` on the others' readiness). `ResolveLock` and `Prewrite` are not
-admitted yet (`cmd_ready` is false of them): a resolve's batching (`MAX_TXN_WRITE_SIZE`) may chain a read phase, a
-prewrite's readiness is the transaction's status (framed per transaction); both are follow-ups. The edits, all
+by the command's tokens, the frame `log_frame` on the others' readiness). `Prewrite` is not admitted yet
+(`cmd_ready` is false of it): its readiness is the transaction's status at the store (not committed, aborted,
+pushed, ticketed or cancelled), framed per transaction — the follow-up. The edits, all
 `[T2-3d]`, with the port edits tagged:
 
 | tag | edit | why |
@@ -701,11 +702,13 @@ prewrite's readiness is the transaction's status (framed per transaction); both 
 | (proof) | `ready.rs` (new): `cmd_ready`, `cmd_view_ok`, `cmd_keys`, `cmd_has_txn`, `txns_disjoint`, `eff_ex_at` / `eff_ex_start`, `log_frame`, `lemma_not_excluded_at` / `_start`, `lemma_ready_kept`; `drivers.rs`: `check_ready` split into `check_ready_log` and `check_view_ok` | the host's live clause, kind by kind |
 | (proof) | `effects.rs` (new): `run_effect`, `effect_ok`, `keys_carried` | the host's effect arm, kind by kind |
 | T9-ghost | `gen_lock`'s contract: the lock covers the command's keys for every kind (`cmd_keys`); `cmd_covers` over it | the in-flight facts |
-| (proof) | the five commands' certificates += `new_acquired_locks` empty (the loop invariant `txn.new_locks` empty; `MvccTxn::put_lock` += a rewritten lock is not a new one; `check_txn_status_lock_exists` += `new_locks` kept) | what the scheduler's finish reads |
+| (proof) | the six commands' certificates += `new_acquired_locks` empty (the loop invariant `txn.new_locks` empty; `MvccTxn::put_lock` += a rewritten lock is not a new one; `check_txn_status_lock_exists` += `new_locks` kept); `ResolveLock`'s += within the write-size bound every lock is resolved and the reply is `Res` (the loop invariants: a break only past the bound, the scan key unset without one) | what the scheduler's finish reads; a resolve that chains a read phase is outside the host |
 | T9-call | `effects.rs::unreachable_kind_error` (a kind the host does not admit: `requires false`; a commit's own error value, never returned) | the match's remaining arms |
+| T3 | `ResolveLock::process_write`: `self.scan_key.take()` as a move of the field (`self` is owned) | the request's scan key stays readable in the specification (a continuation of a read phase carries one; the host admits fresh requests, `scan_key is None`) |
 | T9-hook | `Host::run_next` requires the request about to run fits the byte counter at the view it snapshots (`cmd_view_ok`: a check's pushed record) | a size premise the gate reads of the view |
 
 Verus notes: a `match` arm with a wildcard payload (`Command::ResolveLock(_)`) loses the variant fact in the arm
 (`assert(false)` under a `requires` that excludes the kind fails); a named binding (`Command::ResolveLock(c)`)
 keeps it. Harness scenario H gained its second half (a cleanup, a rollback, a check pushing a live lock, a lite
-resolve committing; all four in flight, taking effect out of arrival order).
+resolve committing; all four in flight, taking effect out of arrival order; then a resolve over two transactions'
+locks, one committed and one rolled back).
