@@ -674,3 +674,38 @@ scheduler, task, host_types, commit, storage, codec and drivers modules, no trig
 Trusted base 273 → 274 items (`unreachable_no_ctx`, `unreachable_no_cmd_val`; `ExCommand` gone). The host contract's
 rows for the host's steps in `host-contract.md` §3 (an arriving commit is ready with its evidence and a fresh commit
 timestamp; the scheduled callback is the request's).
+
+### 4.23 T2-3d: every gated write kind through the host (2026-10-22)
+
+The host's steps (§4.22) admit five kinds — `Commit`, `Cleanup`, `Rollback`, `CheckTxnStatus`, `ResolveLockLite` —
+with one invariant: every live command (queued, parked, pooled or in flight) is ready at the current store with its
+evidence (`ready.rs::cmd_ready`, the kind's `*_ready` of `drivers.rs`), and the live commands act for distinct
+transactions (`txns_disjoint`). What keeps a live command ready across another's effect (`lemma_ready_kept`): a
+readiness reads the history through its keys' freshness facts at its own timestamps (`fresh_at` at its commit
+timestamp, `fresh_start` at its start timestamp) and the evidence fields; an effect writes freshness only at its own
+timestamps (`eff_ex_at`, `eff_ex_start`); the spec's well-formedness at the run's state (`run_wf`, read back from
+`lemma_final_inv` through `lemma_run_state`: the tickets injective and never a begun transaction's timestamp; a
+decided-against transaction began) keeps the two apart when the commands act for distinct transactions. The effect
+of a kind at a view later than its snapshot is `effects.rs::run_effect` (the drivers' bodies generalized over the
+view: the certificate carried by `key_same`, the segments folded and composed at the current history, the batch held
+by the command's tokens, the frame `log_frame` on the others' readiness). `ResolveLock` and `Prewrite` are not
+admitted yet (`cmd_ready` is false of them): a resolve's batching (`MAX_TXN_WRITE_SIZE`) may chain a read phase, a
+prewrite's readiness is the transaction's status (framed per transaction); both are follow-ups. The edits, all
+`[T2-3d]`, with the port edits tagged:
+
+| tag | edit | why |
+|---|---|---|
+| (proof) | `segments.rs` / `abort.rs`: the frame clauses on the segment lemmas (`lemma_commit_segments`: `fresh_start` at any key for a start timestamp other than the commit timestamp; `lemma_rollback_segments` / `_cleanup_` / `_rollback_chain_` / `_check_` / `_resolve_chain_`: `fresh_at` at any timestamp but the transaction(s) rolled back, `fresh_start` everywhere, the evidence fields; `rl_excluded_at` / `rl_excluded_start` name a resolve's) | one command's effect leaves another's readiness |
+| (proof) | `abort.rs`: the stability lemmas recast on `key_same` (`lemma_*_stable_same`; the delta versions are wrappers), the held-batch lemmas (`lemma_*_held`: a batch writes its keys' hashes alone), `lemma_lock_consistent_same` / `lemma_slot_free_same` | the certificate and the gate carried from the snapshot's view to the effect's by the tokens' agreement |
+| (proof) | `compose_bridge.rs`: `run_wf` + `lemma_run_wf`; `resolve_evidence_at` named per lock (the forall over it) + `lemma_resolve_evidence_frame` | the uniqueness facts the frames need; a quantifier the solver can carry per lock |
+| (proof) | `ready.rs` (new): `cmd_ready`, `cmd_view_ok`, `cmd_keys`, `cmd_has_txn`, `txns_disjoint`, `eff_ex_at` / `eff_ex_start`, `log_frame`, `lemma_not_excluded_at` / `_start`, `lemma_ready_kept`; `drivers.rs`: `check_ready` split into `check_ready_log` and `check_view_ok` | the host's live clause, kind by kind |
+| (proof) | `effects.rs` (new): `run_effect`, `effect_ok`, `keys_carried` | the host's effect arm, kind by kind |
+| T9-ghost | `gen_lock`'s contract: the lock covers the command's keys for every kind (`cmd_keys`); `cmd_covers` over it | the in-flight facts |
+| (proof) | the five commands' certificates += `new_acquired_locks` empty (the loop invariant `txn.new_locks` empty; `MvccTxn::put_lock` += a rewritten lock is not a new one; `check_txn_status_lock_exists` += `new_locks` kept) | what the scheduler's finish reads |
+| T9-call | `effects.rs::unreachable_kind_error` (a kind the host does not admit: `requires false`; a commit's own error value, never returned) | the match's remaining arms |
+| T9-hook | `Host::run_next` requires the request about to run fits the byte counter at the view it snapshots (`cmd_view_ok`: a check's pushed record) | a size premise the gate reads of the view |
+
+Verus notes: a `match` arm with a wildcard payload (`Command::ResolveLock(_)`) loses the variant fact in the arm
+(`assert(false)` under a `requires` that excludes the kind fails); a named binding (`Command::ResolveLock(c)`)
+keeps it. Harness scenario H gained its second half (a cleanup, a rollback, a check pushing a live lock, a lite
+resolve committing; all four in flight, taking effect out of arrival order).

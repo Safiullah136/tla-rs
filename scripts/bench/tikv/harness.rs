@@ -250,6 +250,7 @@ mod scenarios {
     use crate::ports::tikv::storage::lock_manager::MockLockManager;
     use crate::ports::tikv::storage::kv::Statistics;
     use crate::ports::tikv::storage::types::StorageCallback; // [T2-3c] the host's reply callbacks
+    use crate::ports::tikv::storage::txn::commands::Command; // [T2-3d] the host's requests, any kind
     use crate::ports::tikv::storage::txn::scheduler::Host; // [T2-3c] the host's steps over the verified scheduler
     use crate::ports::tikv::storage::Context;
     use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
@@ -446,9 +447,9 @@ mod scenarios {
             prewrite_direct(&mut e, &["h5"], 330);
             let cb = || StorageCallback::TxnStatus(Box::new(|_r| {}));
             let mut host = Host::new(e, 16, MockLockManager::new(), ConcurrencyManager::new(TimeStamp::new(1)), cache.clone());
-            host.arrive(commit_cmd(&["h1", "h2"], 300, 305), cb());
-            host.arrive(commit_cmd(&["h2", "h3"], 310, 315), cb());
-            host.arrive(commit_cmd(&["h4"], 320, 325), cb());
+            host.arrive(Command::Commit(commit_cmd(&["h1", "h2"], 300, 305)), cb());
+            host.arrive(Command::Commit(commit_cmd(&["h2", "h3"], 310, 315)), cb());
+            host.arrive(Command::Commit(commit_cmd(&["h4"], 320, 325)), cb());
             host.run_next(); // c1
             host.run_next(); // c3 (c2 is parked)
             host.e.note(format!("H in flight: {}", host.inflight.entries.len()));
@@ -458,11 +459,34 @@ mod scenarios {
             let mut s2 = Statistics::default();
             host.effect(0, ctx(&lm, &mut s2, &cache)); // c1: releases h1, h2; c2 woken, finished with the deadline error
             host.run_next(); // c2, woken and pooled: owned by the deadline event, finished with its error
-            host.arrive(commit_cmd(&["h5"], 330, 335), cb());
+            host.arrive(Command::Commit(commit_cmd(&["h5"], 330, 335)), cb());
             host.run_next();
             let mut s3 = Statistics::default();
             host.effect(0, ctx(&lm, &mut s3, &cache));
             host.e.note(format!("H in flight: {}", host.inflight.entries.len()));
+            // H2. [T2-3d] the other kinds through the same host, one schedule: a cleanup (primary, txn 400), a
+            //     rollback (txn 410), a status check pushing a live lock (txn 420), a lite resolve committing (txn 440);
+            //     all four in flight, taking effect out of arrival order
+            prewrite_direct(&mut host.e, &["q1", "q2"], 400);
+            prewrite_direct(&mut host.e, &["r3"], 410);
+            prewrite_direct(&mut host.e, &["s5"], 420);
+            prewrite_direct(&mut host.e, &["t7", "t8"], 440);
+            let cb_bool = || StorageCallback::Boolean(Box::new(|_r| {}));
+            host.arrive(Command::Cleanup(cleanup_cmd("q1", 400, 0)), cb_bool());
+            host.arrive(Command::Rollback(rollback_cmd(&["r3"], 410)), cb_bool());
+            host.arrive(Command::CheckTxnStatus(check_cmd("s5", 420, 430, 435)), cb());
+            host.arrive(Command::ResolveLockLite(lite_cmd(&["t7", "t8"], 440, 445)), cb_bool());
+            host.run_next(); host.run_next(); host.run_next(); host.run_next();
+            host.e.note(format!("H2 in flight: {}", host.inflight.entries.len()));
+            let mut s4 = Statistics::default();
+            host.effect(3, ctx(&lm, &mut s4, &cache)); // the lite resolve
+            let mut s5 = Statistics::default();
+            host.effect(1, ctx(&lm, &mut s5, &cache)); // the rollback
+            let mut s6 = Statistics::default();
+            host.effect(0, ctx(&lm, &mut s6, &cache)); // the cleanup
+            let mut s7 = Statistics::default();
+            host.effect(0, ctx(&lm, &mut s7, &cache)); // the check
+            host.e.note(format!("H2 in flight: {}", host.inflight.entries.len()));
             let Host { e: e2, .. } = host;
             e = e2;
             report("H host schedule", &mut e, Ok("ok".to_string()));

@@ -139,7 +139,7 @@ pub fn check_txn_status_lock_exists(
         old(txn).write_size + push_cost(primary_key.0@, lock) <= usize::MAX,
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
-        buffer_frame(*old(txn), *txn),
+        buffer_frame(*old(txn), *txn), txn.new_locks == old(txn).new_locks, // [T2-3d] no new lock (the push rewrites the record)
         txn.write_size <= old(txn).write_size + rollback_cost(primary_key.0@) + push_cost(primary_key.0@, lock),
         r is Ok ==> lock_exists_outcome(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts, current_ts,
             caller_start_ts, *old(txn), *txn, r.unwrap()),

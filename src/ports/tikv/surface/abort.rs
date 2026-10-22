@@ -5,6 +5,7 @@
 
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
+use crate::ports::tikv::surface::views::{key_same};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, lock_txn, lock_floor, is_data_lock, is_data_write, couple, store_facts, mine,
     fresh_start, fresh_at, apply_modify, view_after, untouched, concerns, lemma_untouched, commit_outcome, commit_bytes, commit_label, commit_view,
@@ -24,6 +25,9 @@ use crate::ports::tikv::txn_types::{TimeStamp, Write, WriteType, LockType, LastC
 use crate::ports::tikv::storage::TxnStatus;
 use crate::ports::tikv::storage::txn::MissingLockAction;
 
+use crate::ports::tikv::surface::couple::{batch_held, held}; // [T2-3d]
+use crate::ports::tikv::surface::codec::key_hash; // [T2-3d]
+use vstd::iset::ISet; // [T2-3d]
 verus! {
 
 broadcast use axiom_kid, axiom_kof, axiom_with_ts;
@@ -1228,6 +1232,11 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         // the other keys' rollbacks are as they were
         forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).rollback.contains(p)
             == replay(log).rollback.contains(p)),
+        // [T2-3d] the frame on the freshness facts: a rollback entry of `start_ts` alone is added (a collapse removes one)
+        forall|k2: int, c2: int| c2 != start_ts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)), k2, c2),
+        forall|k2: int, t2: int| #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)), k2, t2),
         // the first stage is the rollback's segment, the second the collapse's
         j >= 1 ==> rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
             == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, kid(kb), start_ts.0 as int))),
@@ -1276,6 +1285,13 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         assert(replay(l1) == local_apply(cfg, s, ev, a));
         assert(rb_view(v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == abort_view(v, kb, t, b, record, own, w.0));
         lemma_action_seg_extends(cfg, log, label);
+        // [T2-3d] the frame: the abort adds the rollback entry `(t, k)` and installs nothing
+        let s1 = replay(l1);
+        assert(s1.installed == s.installed);
+        assert forall|p: (int, int)| #[trigger] s1.rollback.contains(p) implies s.rollback.contains(p) || p == (t, k) by {}
+        assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(s, k2, c2) implies fresh_at(s1, k2, c2) by {
+            assert(!s1.rollback.contains((c2, k2)));
+        }
     } else {
         lemma_rollback_segments(cfg, i, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 1);
         let l1 = rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1);
@@ -1297,6 +1313,13 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         assert(rb_view(v, kb, start_ts, collapse_own, collapse_missing, old, new, 2) == collapse_view(v1, kb, c));
         lemma_action_seg_extends(cfg, l1, label);
         lemma_extends_trans(log, l1, action_seg(cfg, l1, label));
+        // [T2-3d] the frame: the collapse removes a rollback entry and installs nothing
+        let s2 = replay(action_seg(cfg, l1, label));
+        assert(s2.installed == s1.installed);
+        assert forall|p: (int, int)| #[trigger] s2.rollback.contains(p) implies s1.rollback.contains(p) by {}
+        assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(s, k2, c2) implies fresh_at(s2, k2, c2) by {
+            assert(fresh_at(s1, k2, c2));
+        }
     }
 }
 
@@ -1369,6 +1392,11 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).abort_auth == replay(log).abort_auth,
         forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).rollback.contains(p)
             == replay(log).rollback.contains(p)),
+        // [T2-3d] the frame on the freshness facts (`lemma_rollback_segments`)
+        forall|k2: int, c2: int| c2 != start_ts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)), k2, c2),
+        forall|k2: int, t2: int| #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)), k2, t2),
         j >= 1 ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
             == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, kid(kb), start_ts.0 as int))),
         j >= 2 ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 2)
@@ -1506,6 +1534,14 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         view_ok(ck_view(v, kb, lock_ts, caller_start_ts, old, new, r, j)),
         store_facts(cfg, i, replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j))),
         extends(log, ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)),
+        // [T2-3d] the frame on the freshness facts and the evidence fields: a rollback entry of `lock_ts` alone is
+        // added (the TTL path), or the push rewrites the minimum alone
+        forall|k2: int, c2: int| c2 != lock_ts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)), k2, c2),
+        forall|k2: int, t2: int| #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)), k2, t2),
+        replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).commit_auth == replay(log).commit_auth,
+        replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).abort_auth == replay(log).abort_auth,
 {
     let t = lock_ts.0 as int;
     let k = kid(kb);
@@ -1526,6 +1562,9 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         assert(l2.min_commit_ts.0 >= lock.min_commit_ts.0);
         assert(lock_floor(l2) >= lock_floor(lock));
         lemma_push_segment(cfg, i, log, v, kb, lock, l2, b);
+        // [T2-3d] the push changes the minimum alone
+        let s1 = replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j));
+        assert(s1.installed == replay(log).installed && s1.rollback == replay(log).rollback);
     } else {
         lemma_extends_refl(log);
     }
@@ -1652,16 +1691,16 @@ pub proof fn lemma_cleanup_keeps_untouched(v: MvccView, kb: Seq<u8>, start_ts: T
     }
 }
 
+/// [T2-3d] The same from the keys' agreement alone (`key_same`, what a held token gives): the certificate holds at any
+/// view that agrees with the snapshot's on its keys.
 /// A cleanup's outcome reads its key alone: it holds at any view that differs from the snapshot's on other keys
 /// (the chain's running view).
-pub proof fn lemma_cleanup_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, protect: bool,
+pub proof fn lemma_cleanup_outcome_stable_same(v: MvccView, v2: MvccView, kb: Seq<u8>, start_ts: TimeStamp, protect: bool,
     old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
-    requires cleanup_outcome(v, kb, start_ts, protect, old, new, r), untouched(delta, kb),
-    ensures cleanup_outcome(view_after(v, delta), kb, start_ts, protect, old, new, r),
+    requires cleanup_outcome(v, kb, start_ts, protect, old, new, r), key_same(v, v2, kb),
+    ensures cleanup_outcome(v2, kb, start_ts, protect, old, new, r),
 {
-    let v2 = view_after(v, delta);
     let t = start_ts.0 as int;
-    lemma_untouched(v, delta, kb);
     assert(lock_at(v2, kb) == lock_at(v, kb));
     assert(cu_own(v2, kb, start_ts) == cu_own(v, kb, start_ts));
     assert forall|c: int| #[trigger] rolls_back(v2, kb, c) == rolls_back(v, kb, c) by {}
@@ -1695,6 +1734,17 @@ pub proof fn lemma_cleanup_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: S
                 && (c is Some ==> !protect && rolls_back(v2, kb, c.unwrap()) && c.unwrap() < t));
         }
     }
+}
+
+/// A cleanup's outcome reads its key alone: it holds at any view that differs from the snapshot's on other keys
+/// (the chain's running view).
+pub proof fn lemma_cleanup_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, protect: bool,
+    old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
+    requires cleanup_outcome(v, kb, start_ts, protect, old, new, r), untouched(delta, kb),
+    ensures cleanup_outcome(view_after(v, delta), kb, start_ts, protect, old, new, r),
+{
+    lemma_untouched(v, delta, kb);
+    lemma_cleanup_outcome_stable_same(v, view_after(v, delta), kb, start_ts, protect, old, new, r);
 }
 
 /// The running view of the chain before key `j`.
@@ -1750,6 +1800,11 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).commit_auth == replay(log).commit_auth,
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).abort_auth == replay(log).abort_auth,
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).pushed == replay(log).pushed,
+        // [T2-3d] the frame on the freshness facts: rollback entries of `start_ts` alone are added
+        forall|k2: int, c2: int| c2 != start_ts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(rollback_log(cfg, log, v, keys, start_ts, states, j)), k2, c2),
+        forall|k2: int, t2: int| #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(rollback_log(cfg, log, v, keys, start_ts, states, j)), k2, t2),
     decreases j,
 {
     let t = start_ts.0 as int;
@@ -1787,6 +1842,13 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
             assert(fresh_start(replay(l), kid(keys[j2].0@), t));
             assert(replay(l2).installed == replay(l).installed);
         }
+        // [T2-3d] the frame, through the stage
+        assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(replay(l2), k2, c2) by {
+            assert(fresh_at(replay(l), k2, c2));
+        }
+        assert forall|k2: int, t2: int| #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(replay(l2), k2, t2) by {
+            assert(fresh_start(replay(l), k2, t2));
+        }
     }
 }
 
@@ -1805,19 +1867,29 @@ pub proof fn lemma_rollback_chain_view(v: MvccView, keys: Seq<Key>, start_ts: Ti
 // transaction; folded key by key with the running view
 // ---------------------------------------------------------------------------------------------------
 
+/// [T2-3d] The same from the keys' agreement alone (`key_same`, what a held token gives): the certificate holds at any
+/// view that agrees with the snapshot's on its keys.
+/// A commit outcome reads its key alone: it holds at any view that differs from the snapshot's on other keys.
+pub proof fn lemma_commit_outcome_stable_same(v: MvccView, v2: MvccView, kb: Seq<u8>, start_ts: TimeStamp, cts: TimeStamp,
+    old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
+    requires commit_outcome(v, kb, start_ts, cts, old, new, r), key_same(v, v2, kb),
+    ensures commit_outcome(v2, kb, start_ts, cts, old, new, r),
+{
+    assert forall|u: int, c: int| #[trigger] installs(v2, kb, u, c) == installs(v, kb, u, c) by {}
+    if r is None {
+        let c = choose|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c);
+        assert(installs(v2, kb, start_ts.0 as int, c));
+    }
+}
+
 /// A commit outcome reads its key alone: it holds at any view that differs from the snapshot's on other keys.
 pub proof fn lemma_commit_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, cts: TimeStamp,
     old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
     requires commit_outcome(v, kb, start_ts, cts, old, new, r), untouched(delta, kb),
     ensures commit_outcome(view_after(v, delta), kb, start_ts, cts, old, new, r),
 {
-    let v2 = view_after(v, delta);
     lemma_untouched(v, delta, kb);
-    assert forall|u: int, c: int| #[trigger] installs(v2, kb, u, c) == installs(v, kb, u, c) by {}
-    if r is None {
-        let c = choose|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c);
-        assert(installs(v2, kb, start_ts.0 as int, c));
-    }
+    lemma_commit_outcome_stable_same(v, view_after(v, delta), kb, start_ts, cts, old, new, r);
 }
 
 /// Lock `j`'s transaction and the commit timestamp the status map gives it (zero: a rollback).
@@ -1877,6 +1949,33 @@ pub open spec fn rl_fresh(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<Ti
 
 /// The log after the chain's first `j` locks: a commit's segment (if it wrote), or the cleanup's stages, each read
 /// at the running view.
+/// [T2-3d] The timestamps a resolve of the first `j` locks writes: the commit timestamps it installs (a lock with a
+/// commit status) and the transactions it rolls back (a lock without) — what the other commands' freshness facts
+/// must avoid.
+pub open spec fn rl_excluded_at(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int, c2: int) -> bool {
+    exists|j2: int| 0 <= j2 < j && ((#[trigger] rl_cts(statuses, key_locks, j2)).0 != 0 && rl_cts(statuses, key_locks, j2).0 as int == c2
+        || rl_cts(statuses, key_locks, j2).0 == 0 && rl_txn(key_locks, j2).0 as int == c2)
+}
+pub open spec fn rl_excluded_start(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int, t2: int) -> bool {
+    exists|j2: int| 0 <= j2 < j && (#[trigger] rl_cts(statuses, key_locks, j2)).0 != 0 && rl_cts(statuses, key_locks, j2).0 as int == t2
+}
+/// The exclusions grow with the locks resolved.
+pub proof fn lemma_rl_excluded_mono(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int, x: int)
+    ensures
+        rl_excluded_at(key_locks, statuses, j - 1, x) ==> rl_excluded_at(key_locks, statuses, j, x),
+        rl_excluded_start(key_locks, statuses, j - 1, x) ==> rl_excluded_start(key_locks, statuses, j, x),
+{
+    if rl_excluded_at(key_locks, statuses, j - 1, x) {
+        let j2 = choose|j2: int| 0 <= j2 < j - 1 && ((#[trigger] rl_cts(statuses, key_locks, j2)).0 != 0 && rl_cts(statuses, key_locks, j2).0 as int == x
+            || rl_cts(statuses, key_locks, j2).0 == 0 && rl_txn(key_locks, j2).0 as int == x);
+        assert(0 <= j2 < j);
+    }
+    if rl_excluded_start(key_locks, statuses, j - 1, x) {
+        let j2 = choose|j2: int| 0 <= j2 < j - 1 && (#[trigger] rl_cts(statuses, key_locks, j2)).0 != 0 && rl_cts(statuses, key_locks, j2).0 as int == x;
+        assert(0 <= j2 < j);
+    }
+}
+
 pub open spec fn resolve_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>,
     states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int) -> Seq<Entry>
     decreases j,
@@ -1935,6 +2034,12 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         forall|j2: int| j <= j2 < key_locks.len() ==> untouched(states[j].modifies@, #[trigger] rl_key(key_locks, j2)),
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).commit_auth == replay(log).commit_auth,
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).abort_auth == replay(log).abort_auth,
+        // [T2-3d] the frame on the freshness facts: the commit timestamps installed and the transactions rolled back are
+        // the resolved locks' (`rl_excluded_at` / `rl_excluded_start`)
+        forall|k2: int, c2: int| !rl_excluded_at(key_locks, statuses, j, c2) && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), k2, c2),
+        forall|k2: int, t2: int| !rl_excluded_start(key_locks, statuses, j, t2) && #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), k2, t2),
     decreases j,
 {
     if j == 0 {
@@ -1979,6 +2084,19 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 lemma_commit_keeps_facts(cfg, i, s, k, tt, c);
                 lemma_action_seg_extends(cfg, l, label);
                 lemma_extends_trans(log, l, l2);
+                // [T2-3d] the frame, through this lock's commit segment
+                assert forall|k2: int, c2: int| !rl_excluded_at(key_locks, statuses, j, c2) && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(replay(l2), k2, c2) by {
+                    lemma_rl_excluded_mono(key_locks, statuses, j, c2);
+                assert(!rl_excluded_at(key_locks, statuses, j - 1, c2));
+                    assert(fresh_at(s, k2, c2));
+                    assert(c2 != c);
+                }
+                assert forall|k2: int, t2: int| !rl_excluded_start(key_locks, statuses, j, t2) && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(replay(l2), k2, t2) by {
+                    lemma_rl_excluded_mono(key_locks, statuses, j, t2);
+                assert(!rl_excluded_start(key_locks, statuses, j - 1, t2));
+                    assert(fresh_start(s, k2, t2));
+                    assert(t2 != c);
+                }
                 // the remaining locks' keys are other keys: their freshness survives, their entries untouched
                 assert forall|j2: int| j <= j2 < key_locks.len() implies untouched(new.modifies@, #[trigger] rl_key(key_locks, j2)) by {
                     assert(rl_key(key_locks, j2) != kb);
@@ -1996,6 +2114,14 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 assert(new == old);
                 assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == l);
                 assert(rb_run_view(v, states, j) == vv);
+                assert forall|k2: int, c2: int| !rl_excluded_at(key_locks, statuses, j, c2) && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(replay(l), k2, c2) by {
+                    lemma_rl_excluded_mono(key_locks, statuses, j, c2);
+                assert(!rl_excluded_at(key_locks, statuses, j - 1, c2));
+                }
+                assert forall|k2: int, t2: int| !rl_excluded_start(key_locks, statuses, j, t2) && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(replay(l), k2, t2) by {
+                    lemma_rl_excluded_mono(key_locks, statuses, j, t2);
+                assert(!rl_excluded_start(key_locks, statuses, j - 1, t2));
+                }
             }
         } else {
             assert(cleanup_outcome(v, kb, t, false, old, new, r));
@@ -2026,6 +2152,18 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                     assert(fresh_at(s, k2, c2));
                     assert(!replay(l2).rollback.contains((c2, k2)));
                 }
+            }
+            // [T2-3d] the frame, through this lock's rollback segment(s)
+            assert forall|k2: int, c2: int| !rl_excluded_at(key_locks, statuses, j, c2) && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(replay(l2), k2, c2) by {
+                lemma_rl_excluded_mono(key_locks, statuses, j, c2);
+                assert(!rl_excluded_at(key_locks, statuses, j - 1, c2));
+                assert(fresh_at(s, k2, c2));
+                assert(c2 != tt);
+            }
+            assert forall|k2: int, t2: int| !rl_excluded_start(key_locks, statuses, j, t2) && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(replay(l2), k2, t2) by {
+                lemma_rl_excluded_mono(key_locks, statuses, j, t2);
+                assert(!rl_excluded_start(key_locks, statuses, j - 1, t2));
+                assert(fresh_start(s, k2, t2));
             }
         }
     }
@@ -2068,6 +2206,22 @@ pub proof fn lemma_resolve_chain_view(v: MvccView, key_locks: Seq<(Key, Lock)>, 
 // effect, under the latches on the command's keys)
 // ---------------------------------------------------------------------------------------------------
 
+/// [T2-3d] The same from the keys' agreement alone (`key_same`, what a held token gives): the certificate holds at any
+/// view that agrees with the snapshot's on its keys.
+/// A rollback chain reads its keys only.
+pub proof fn lemma_rollback_chain_stable_same(v: MvccView, v2: MvccView, keys: Seq<Key>, start_ts: TimeStamp,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
+    requires
+        rollback_chain(v, keys, start_ts, states, outs),
+        forall|j: int| 0 <= j < keys.len() ==> key_same(v, v2, (#[trigger] keys[j]).0@),
+    ensures rollback_chain(v2, keys, start_ts, states, outs),
+{
+    assert forall|j: int| 0 <= j < keys.len() implies #[trigger] cleanup_outcome_at(v2, keys, start_ts, states, outs, j) by {
+        assert(cleanup_outcome_at(v, keys, start_ts, states, outs, j));
+        lemma_cleanup_outcome_stable_same(v, v2, keys[j].0@, start_ts, false, states[j], states[j + 1], outs[j]);
+    }
+}
+
 /// A rollback chain reads its keys only.
 pub proof fn lemma_rollback_chain_stable(v: MvccView, delta: Seq<Modify>, keys: Seq<Key>, start_ts: TimeStamp,
     states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
@@ -2076,10 +2230,32 @@ pub proof fn lemma_rollback_chain_stable(v: MvccView, delta: Seq<Modify>, keys: 
         forall|j: int| 0 <= j < keys.len() ==> untouched(delta, #[trigger] keys[j].0@),
     ensures rollback_chain(view_after(v, delta), keys, start_ts, states, outs),
 {
-    let v2 = view_after(v, delta);
-    assert forall|j: int| 0 <= j < keys.len() implies #[trigger] cleanup_outcome_at(v2, keys, start_ts, states, outs, j) by {
-        assert(cleanup_outcome_at(v, keys, start_ts, states, outs, j));
-        lemma_cleanup_outcome_stable(v, delta, keys[j].0@, start_ts, false, states[j], states[j + 1], outs[j]);
+    assert forall|j: int| 0 <= j < keys.len() implies key_same(v, view_after(v, delta), #[trigger] keys[j].0@) by {
+        lemma_untouched(v, delta, keys[j].0@);
+    }
+    lemma_rollback_chain_stable_same(v, view_after(v, delta), keys, start_ts, states, outs);
+}
+
+/// [T2-3d] The same from the keys' agreement alone (`key_same`, what a held token gives): the certificate holds at any
+/// view that agrees with the snapshot's on its keys.
+/// A resolve chain reads its locks' keys only.
+pub proof fn lemma_resolve_chain_stable_same(v: MvccView, v2: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int)
+    requires
+        resolve_chain(v, key_locks, statuses, states, outs, done),
+        forall|j: int| 0 <= j < key_locks.len() ==> key_same(v, v2, #[trigger] rl_key(key_locks, j)),
+    ensures resolve_chain(v2, key_locks, statuses, states, outs, done),
+{
+    assert forall|j: int| 0 <= j < done implies #[trigger] resolve_outcome_at(v2, key_locks, statuses, states, outs, j) by {
+        assert(resolve_outcome_at(v, key_locks, statuses, states, outs, j));
+        let kb = rl_key(key_locks, j);
+        let t = rl_txn(key_locks, j);
+        let cts = rl_cts(statuses, key_locks, j);
+        if cts.0 != 0 {
+            lemma_commit_outcome_stable_same(v, v2, kb, t, cts, rl_old(key_locks, states, j), states[j + 1], outs[j]);
+        } else {
+            lemma_cleanup_outcome_stable_same(v, v2, kb, t, false, rl_old(key_locks, states, j), states[j + 1], outs[j]);
+        }
     }
 }
 
@@ -2091,29 +2267,21 @@ pub proof fn lemma_resolve_chain_stable(v: MvccView, delta: Seq<Modify>, key_loc
         forall|j: int| 0 <= j < key_locks.len() ==> untouched(delta, #[trigger] rl_key(key_locks, j)),
     ensures resolve_chain(view_after(v, delta), key_locks, statuses, states, outs, done),
 {
-    let v2 = view_after(v, delta);
-    assert forall|j: int| 0 <= j < done implies #[trigger] resolve_outcome_at(v2, key_locks, statuses, states, outs, j) by {
-        assert(resolve_outcome_at(v, key_locks, statuses, states, outs, j));
-        let kb = rl_key(key_locks, j);
-        let t = rl_txn(key_locks, j);
-        let cts = rl_cts(statuses, key_locks, j);
-        if cts.0 != 0 {
-            lemma_commit_outcome_stable(v, delta, kb, t, cts, rl_old(key_locks, states, j), states[j + 1], outs[j]);
-        } else {
-            lemma_cleanup_outcome_stable(v, delta, kb, t, false, rl_old(key_locks, states, j), states[j + 1], outs[j]);
-        }
+    assert forall|j: int| 0 <= j < key_locks.len() implies key_same(v, view_after(v, delta), #[trigger] rl_key(key_locks, j)) by {
+        lemma_untouched(v, delta, rl_key(key_locks, j));
     }
+    lemma_resolve_chain_stable_same(v, view_after(v, delta), key_locks, statuses, states, outs, done);
 }
 
+/// [T2-3d] The same from the keys' agreement alone (`key_same`, what a held token gives): the certificate holds at any
+/// view that agrees with the snapshot's on its keys.
 /// A check's outcome reads its key alone (the lock, the records of the key).
-pub proof fn lemma_check_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp,
+pub proof fn lemma_check_outcome_stable_same(v: MvccView, v2: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp,
     caller_start_ts: TimeStamp, rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
-    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r), untouched(delta, kb),
-    ensures check_outcome(view_after(v, delta), kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
+    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r), key_same(v, v2, kb),
+    ensures check_outcome(v2, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
 {
-    let v2 = view_after(v, delta);
     let t = lock_ts.0 as int;
-    lemma_untouched(v, delta, kb);
     assert(lock_at(v2, kb) == lock_at(v, kb));
     assert forall|c: int| #[trigger] rolls_back(v2, kb, c) == rolls_back(v, kb, c) by {}
     assert forall|u: int, c: int| #[trigger] installs(v2, kb, u, c) == installs(v, kb, u, c) by {}
@@ -2129,7 +2297,7 @@ pub proof fn lemma_check_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq
         // the lock path: `TtlExpire` is the rollback shape at the lock, `Uncommitted` reads the lock alone
         match r.0 {
             TxnStatus::TtlExpire => {
-                lemma_cleanup_outcome_stable_core(v, delta, kb, lock_ts, old, new, r.1);
+                lemma_cleanup_outcome_stable_core_same(v, v2, kb, lock_ts, old, new, r.1);
             },
             _ => {},
         }
@@ -2147,15 +2315,25 @@ pub proof fn lemma_check_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq
     }
 }
 
+/// A check's outcome reads its key alone (the lock, the records of the key).
+pub proof fn lemma_check_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp,
+    caller_start_ts: TimeStamp, rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
+    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r), untouched(delta, kb),
+    ensures check_outcome(view_after(v, delta), kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
+{
+    lemma_untouched(v, delta, kb);
+    lemma_check_outcome_stable_same(v, view_after(v, delta), kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
+}
+
+/// [T2-3d] The same from the keys' agreement alone (`key_same`, what a held token gives): the certificate holds at any
+/// view that agrees with the snapshot's on its keys.
 /// The own-lock rollback outcome with the collapse (`rollback_outcome(.., false, true, ..)`) is stable: the lock path's
 /// facts are the key's.
-proof fn lemma_cleanup_outcome_stable_core(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
-    requires cu_own(v, kb, start_ts), rollback_outcome(v, kb, start_ts, false, true, old, new, r), untouched(delta, kb),
-    ensures rollback_outcome(view_after(v, delta), kb, start_ts, false, true, old, new, r),
+proof fn lemma_cleanup_outcome_stable_core_same(v: MvccView, v2: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
+    requires cu_own(v, kb, start_ts), rollback_outcome(v, kb, start_ts, false, true, old, new, r), key_same(v, v2, kb),
+    ensures rollback_outcome(v2, kb, start_ts, false, true, old, new, r),
 {
-    let v2 = view_after(v, delta);
     let t = start_ts.0 as int;
-    lemma_untouched(v, delta, kb);
     assert(lock_at(v2, kb) == lock_at(v, kb));
     assert forall|c: int| #[trigger] rolls_back(v2, kb, c) == rolls_back(v, kb, c) by {}
     if !rolls_back(v, kb, t) {
@@ -2166,6 +2344,224 @@ proof fn lemma_cleanup_outcome_stable_core(v: MvccView, delta: Seq<Modify>, kb: 
         assert(rollback_batch(old.modifies@, new.modifies@, kb, t, dv, c)
             && dv == (lock.short_value is None && lock.lock_type == LockType::Put)
             && (c is Some ==> true && rolls_back(v2, kb, c.unwrap()) && c.unwrap() < t));
+    }
+}
+
+/// The own-lock rollback outcome with the collapse (`rollback_outcome(.., false, true, ..)`) is stable: the lock path's
+/// facts are the key's.
+proof fn lemma_cleanup_outcome_stable_core(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>)
+    requires cu_own(v, kb, start_ts), rollback_outcome(v, kb, start_ts, false, true, old, new, r), untouched(delta, kb),
+    ensures rollback_outcome(view_after(v, delta), kb, start_ts, false, true, old, new, r),
+{
+    lemma_untouched(v, delta, kb);
+    lemma_cleanup_outcome_stable_core_same(v, view_after(v, delta), kb, start_ts, old, new, r);
+}
+
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-3d] The batches write their keys' hashes alone (`batch_held`: what `Engine::write_held` asks of a command
+// holding its keys' tokens), and the gates' facts carry across views that agree on the key
+// ---------------------------------------------------------------------------------------------------
+
+pub proof fn lemma_unlock_batch_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, dom: ISet<u64>)
+    requires unlock_batch(old, new, kb), batch_held(old, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new, dom),
+{
+    let n = old.len() as int;
+    assert forall|j: int| 0 <= j < new.len() implies held(#[trigger] new[j], dom) by {
+        if j < n { assert(new[j] == old[j]); } else { assert(held(new[n], dom)); }
+    }
+}
+
+pub proof fn lemma_rollback_batch_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, del_val: bool, collapsed: Option<int>, dom: ISet<u64>)
+    requires rollback_batch(old, new, kb, t, del_val, collapsed), batch_held(old, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new, dom),
+{
+    broadcast use crate::ports::tikv::surface::codec::axiom_with_ts;
+    let n = old.len() as int;
+    let j = n + (if del_val { 1int } else { 0int });
+    let jc = j + 1;
+    let jl = jc + (if collapsed is Some { 1int } else { 0int });
+    assert(CF_WRITE@ != CF_LOCK@ && CF_DEFAULT@ != CF_LOCK@);
+    assert forall|i: int| 0 <= i < new.len() implies held(#[trigger] new[i], dom) by {
+        if i < n { assert(new[i] == old[i]); }
+        else if del_val && i == n { axiom_with_ts(kb, t); assert(user_of(with_ts(kb, t)) == kb); }
+        else if i == j { axiom_with_ts(kb, t); assert(user_of(with_ts(kb, t)) == kb); }
+        else if collapsed is Some && i == jc { axiom_with_ts(kb, collapsed.unwrap()); assert(user_of(with_ts(kb, collapsed.unwrap())) == kb); }
+        else { assert(i == jl); assert(is_unlock(new[jl], kb)); }
+    }
+}
+
+pub proof fn lemma_rollback_put_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>, dom: ISet<u64>)
+    requires rollback_put(old, new, kb, t, collapsed), batch_held(old, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new, dom),
+{
+    broadcast use crate::ports::tikv::surface::codec::axiom_with_ts;
+    let n = old.len() as int;
+    let j = n + (if collapsed is Some { 1int } else { 0int });
+    assert(CF_WRITE@ != CF_LOCK@);
+    assert forall|i: int| 0 <= i < new.len() implies held(#[trigger] new[i], dom) by {
+        if i < n { assert(new[i] == old[i]); }
+        else if collapsed is Some && i == n { axiom_with_ts(kb, collapsed.unwrap()); assert(user_of(with_ts(kb, collapsed.unwrap())) == kb); }
+        else { assert(i == j); axiom_with_ts(kb, t); assert(user_of(with_ts(kb, t)) == kb); }
+    }
+}
+
+pub proof fn lemma_push_batch_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, l2: Lock, dom: ISet<u64>)
+    requires push_batch(old, new, kb, l2), batch_held(old, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new, dom),
+{
+    let n = old.len() as int;
+    assert forall|j: int| 0 <= j < new.len() implies held(#[trigger] new[j], dom) by {
+        if j < n { assert(new[j] == old[j]); }
+    }
+}
+
+/// A rollback-shaped outcome on `kb` writes `kb`'s hash alone.
+pub proof fn lemma_rollback_shape_held(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, collapse_own: bool, collapse_missing: bool,
+    old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>, dom: ISet<u64>)
+    requires rollback_shape_outcome(v, kb, start_ts, collapse_own, collapse_missing, old, new, r), batch_held(old.modifies@, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new.modifies@, dom),
+{
+    let t = start_ts.0 as int;
+    if cu_own(v, kb, start_ts) {
+        if rolls_back(v, kb, t) {
+            lemma_unlock_batch_held(old.modifies@, new.modifies@, kb, dom);
+        } else {
+            let lock = lock_at(v, kb).unwrap();
+            let (dv, c) = choose|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
+                && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
+                && (collapsed is Some ==> collapse_own && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t);
+            lemma_rollback_batch_held(old.modifies@, new.modifies@, kb, t, dv, c, dom);
+        }
+    } else {
+        if rolls_back(v, kb, t) {
+        } else {
+            let c = choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
+                && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t);
+            lemma_rollback_put_held(old.modifies@, new.modifies@, kb, t, c, dom);
+        }
+    }
+}
+
+pub proof fn lemma_cleanup_outcome_held(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, protect: bool, old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>, dom: ISet<u64>)
+    requires cleanup_outcome(v, kb, start_ts, protect, old, new, r), batch_held(old.modifies@, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new.modifies@, dom),
+{
+    lemma_rollback_shape_held(v, kb, start_ts, !protect, !protect, old, new, r, dom);
+}
+
+pub proof fn lemma_rollback_chain_held(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, dom: ISet<u64>, j: int)
+    requires
+        rollback_chain(v, keys, start_ts, states, outs),
+        forall|j2: int| 0 <= j2 < keys.len() ==> dom.contains(key_hash((#[trigger] keys[j2]).0@)),
+        0 <= j <= keys.len(),
+    ensures batch_held(states[j].modifies@, dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].modifies@.len() == 0);
+    } else {
+        lemma_rollback_chain_held(v, keys, start_ts, states, outs, dom, j - 1);
+        assert(cleanup_outcome_at(v, keys, start_ts, states, outs, j - 1));
+        lemma_cleanup_outcome_held(v, keys[j - 1].0@, start_ts, false, states[j - 1], states[j], outs[j - 1], dom);
+    }
+}
+
+pub proof fn lemma_check_outcome_held(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp, caller_start_ts: TimeStamp,
+    rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>), dom: ISet<u64>)
+    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r), batch_held(old.modifies@, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new.modifies@, dom),
+{
+    let t = lock_ts.0 as int;
+    if cu_own(v, kb, lock_ts) {
+        let lock = lock_at(v, kb).unwrap();
+        match r.0 {
+            TxnStatus::TtlExpire => {
+                // `rollback_outcome` with the lock: the unlock or the rollback batch
+                if rolls_back(v, kb, t) {
+                    lemma_unlock_batch_held(old.modifies@, new.modifies@, kb, dom);
+                } else {
+                    let (dv, c) = choose|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
+                        && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
+                        && (collapsed is Some ==> true && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t);
+                    lemma_rollback_batch_held(old.modifies@, new.modifies@, kb, t, dv, c, dom);
+                }
+            },
+            TxnStatus::Uncommitted { lock: l2, min_commit_ts_pushed } => {
+                if pushes(lock, caller_start_ts) { lemma_push_batch_held(old.modifies@, new.modifies@, kb, l2, dom); }
+            },
+            _ => {},
+        }
+    } else {
+        match r.0 {
+            TxnStatus::LockNotExist => {
+                let c = choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
+                    && (collapsed is Some ==> MissingLockAction::rollback_spec(rollback_if_not_exist) is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t);
+                lemma_rollback_put_held(old.modifies@, new.modifies@, kb, t, c, dom);
+            },
+            _ => {},
+        }
+    }
+}
+
+pub proof fn lemma_resolve_chain_held(v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int, dom: ISet<u64>, j: int)
+    requires
+        resolve_chain(v, key_locks, statuses, states, outs, done),
+        forall|j2: int| 0 <= j2 < key_locks.len() ==> dom.contains(key_hash(#[trigger] rl_key(key_locks, j2))),
+        0 <= j <= done,
+    ensures batch_held(states[j].modifies@, dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].modifies@.len() == 0);
+    } else {
+        lemma_resolve_chain_held(v, key_locks, statuses, states, outs, done, dom, j - 1);
+        assert(resolve_outcome_at(v, key_locks, statuses, states, outs, j - 1));
+        let kb = rl_key(key_locks, j - 1);
+        let t = rl_txn(key_locks, j - 1);
+        let cts = rl_cts(statuses, key_locks, j - 1);
+        let old = rl_old(key_locks, states, j - 1);
+        assert(old.modifies@ == states[j - 1].modifies@);
+        if cts.0 != 0 {
+            if outs[j - 1] is Some {
+                crate::ports::tikv::surface::couple::lemma_commit_batch_held(old.modifies@, states[j].modifies@, kb, cts.0 as int, dom);
+            }
+        } else {
+            lemma_cleanup_outcome_held(v, kb, t, false, old, states[j], outs[j - 1], dom);
+        }
+    }
+}
+
+/// The gates' facts carry across views that agree on the key.
+pub proof fn lemma_lock_consistent_same(v: MvccView, v2: MvccView, kb: Seq<u8>)
+    requires lock_consistent(v, kb), key_same(v, v2, kb),
+    ensures lock_consistent(v2, kb),
+{
+    if lock_at(v2, kb) is Some {
+        assert forall|c: int| !(#[trigger] installs(v2, kb, lock_txn(lock_at(v2, kb).unwrap()), c)) by {
+            assert(!installs(v, kb, lock_txn(lock_at(v, kb).unwrap()), c));
+        }
+    }
+}
+pub proof fn lemma_slot_free_same(v: MvccView, v2: MvccView, kb: Seq<u8>, t: int)
+    requires slot_free(v, kb, t), key_same(v, v2, kb),
+    ensures slot_free(v2, kb, t),
+{
+}
+
+/// The exclusions of the first `j` locks are among those of all the locks.
+pub proof fn lemma_rl_excluded_le(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int, n: int, x: int)
+    requires 0 <= j <= n,
+    ensures
+        rl_excluded_at(key_locks, statuses, j, x) ==> rl_excluded_at(key_locks, statuses, n, x),
+        rl_excluded_start(key_locks, statuses, j, x) ==> rl_excluded_start(key_locks, statuses, n, x),
+    decreases n - j,
+{
+    if j < n {
+        lemma_rl_excluded_mono(key_locks, statuses, j + 1, x);
+        lemma_rl_excluded_le(key_locks, statuses, j + 1, n, x);
     }
 }
 

@@ -150,6 +150,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
                 && old.modifies@.len() == 0 && old.start_ts == self.lock_ts && wr.to_be_write.modifies@ == new.modifies@
                 && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
                 && wr.known_txn_status@ == check_known(self.lock_ts, status)
+                && wr.new_acquired_locks@.len() == 0 // [T2-3d] no pessimistic lock acquired (the scheduler's finish reads it)
         }
     }
 
@@ -276,6 +277,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
             assert(check_outcome(v, kb, self.lock_ts, self.current_ts, self.caller_start_ts, self.rollback_if_not_exist, txn0, txn1, (st, rel)));
             assert(wr.to_be_write.modifies@ == txn1.modifies@);
             assert(wr.known_txn_status@ == check_known(self.lock_ts, st));
+            assert(wr.new_acquired_locks@.len() == 0);
             assert(exists|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel2: Option<ReleasedLock>|
                 #[trigger] check_outcome(snapshot.mvcc_view(), self.primary_key.0@, self.lock_ts, self.current_ts, self.caller_start_ts,
                     self.rollback_if_not_exist, old, new, (status, rel2))

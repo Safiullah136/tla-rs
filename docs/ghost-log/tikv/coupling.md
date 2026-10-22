@@ -662,8 +662,9 @@ The host's steps (`scheduler.rs`, `Host`) are the asynchronous events upstream s
 time over the verified scheduler and the store contract; `host_inv` is what every step keeps. **The store:**
 `run_ok` (§4.8). **The scheduler:** `sched_inv` (§4.9), its latches' token map the store's (`tok_id == toks_id`).
 **The live commands** — in a context's task (queued or parked), in the pool, or in the host's hands (in flight):
-every one is a commit, ready at the current store with its evidence (`commit_ready`, `commit_evidence`), and
-their commit timestamps are distinct. **The in-flight entries:** each names a slotted context whose task the host
+every one is of an admitted kind and ready at the current store with its evidence (`ready.rs::cmd_ready`: a commit's
+`commit_ready` ∧ `commit_evidence`, a cleanup's, a rollback's, a check's log part, a lite resolve's), and the live
+commands act for distinct transactions (`txns_disjoint`; [T2-3d] it was "commits with distinct commit timestamps"). **The in-flight entries:** each names a slotted context whose task the host
 took, not pooled, owned by the executing path with its callback (upstream's `try_own` after the snapshot); its
 snapshot's view is well formed; its lock covers its keys (`cmd_covers`, from `gen_lock`); its tokens read its
 snapshot's slices (`Engine::agree` at `run_next`).
@@ -674,17 +675,20 @@ the new command is live with the given request, the others kept (`cmds_kept_but`
 (`exec_kept`). **`run_next`:** the pooled task's command moves from the pool into the host's hands (`cmd_of` →
 in flight, the same commit: `live` unchanged); the pool clause gives the context (task taken, all latches held,
 lock covering the keys); the deadline check or a failed `try_own` finishes it (`lemma_gone_live`: the live set
-shrinks). **`effect`:** the certificate at the snapshot is carried to the current view by the tokens' agreement
-(`lemma_slice_frame`, `lemma_commit_chain_stable_same`); `lemma_commit_segments`'s frame clauses keep the other live
-commands ready — every key keeps its freshness at any other commit timestamp (the distinctness clause is for this),
-the evidence fields (`commit_auth`, `aborted`, `abort_auth`) are untouched; the finish (`on_write_finished`) wakes
+shrinks). **`effect`** (`effects.rs::run_effect`, the kind's arm): the certificate at the snapshot is carried to the current
+view by the tokens' agreement (`lemma_slice_frame`, `lemma_*_stable_same`); the segment lemmas' frame clauses keep
+the other live commands ready (`ready.rs::lemma_ready_kept`) — an effect writes freshness only at its own timestamps
+(the commit timestamps it installs, the transactions it rolls back), a readiness reads it only at its own, and the
+spec's well-formedness (`run_wf`: tickets injective, never a begun transaction's timestamp) keeps the two apart for
+distinct transactions; the evidence fields (`commit_auth`, `abort_auth`) are untouched; the finish (`on_write_finished`) wakes
 and may finish others (a woken command whose deadline passed), which only shrinks the live set (`cmds_kept`, the
 strong form: a live command afterwards was live before, unchanged); the executing contexts are untouched
 (`exec_kept`). **`deadline`:** only `owned` / `cb` of one context change; an executing context is owned already, so
 it is untouched.
 
-What the host does not cover yet: the other command kinds (their effects' frames on the others' readiness are not
-stated in `segments.rs` / `abort.rs` beyond the commit's), duplicate commits in flight (`drive_duplicate_in_flight`),
+What the host does not cover yet: `ResolveLock` (its batching may chain a read phase) and `Prewrite` (its readiness
+is the transaction's status: not committed, not aborted, not pushed, not ticketed — framed per transaction, a
+follow-up), two live commands for one transaction (a duplicate commit in flight: `drive_duplicate_in_flight`'s case),
 reads (the point getter is not scheduled). The harness's scenario H: a parked command answered by the deadline
 event, woken by the holder's release, re-acquired and pooled, then found owned when the host takes it.
 

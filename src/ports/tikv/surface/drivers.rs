@@ -36,7 +36,7 @@ use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::reader::{PointGetterBuilder, pg_gate, read_lock_ok, read_value_ok};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
-use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::{Command, Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult};
 use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, known_ok};
 use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::lite_gate;
 use crate::ports::tikv::storage::txn::commands::rollback::rollback_gate;
@@ -112,14 +112,21 @@ pub open spec fn abort_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, c: 
 /// hosted here and fresh for its start timestamp, no pessimistic resolving, and room in the byte counter for the
 /// rollback and the pushed record; its evidence: the transaction begun.
 pub open spec fn check_ready(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>, c: CheckTxnStatus) -> bool {
+    check_ready_log(cfg, i, log, env, c) && check_view_ok(c, v)
+}
+/// [T2-3d] The check's premises that read the history and the evidence (the log-dependent part).
+pub open spec fn check_ready_log(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, c: CheckTxnStatus) -> bool {
     let t = c.lock_ts.0 as int;
     let k = kid(c.primary_key.0@);
     &&& is_encoded(c.primary_key.0@) && mine(cfg, i, k) && tx_known(cfg, t) && k == cfg.c[t].primary && c.lock_ts.0 > 0
     &&& !c.resolving_pessimistic_lock
     &&& fresh_start(replay(log), k, t)
     &&& rollback_cost(c.primary_key.0@) <= usize::MAX
-    &&& lock_at(v, c.primary_key.0@) is Some ==> push_cost(c.primary_key.0@, lock_at(v, c.primary_key.0@).unwrap()) <= usize::MAX
     &&& begun(env, t)
+}
+/// [T2-3d] The check's premise on the view: the pushed record fits the byte counter.
+pub open spec fn check_view_ok(c: CheckTxnStatus, v: MvccView) -> bool {
+    lock_at(v, c.primary_key.0@) is Some ==> push_cost(c.primary_key.0@, lock_at(v, c.primary_key.0@).unwrap()) <= usize::MAX
 }
 
 /// [T1c] The premises of a rollback the run must establish: hosted, distinct keys of a known transaction, each
@@ -975,7 +982,7 @@ pub proof fn lemma_free_unqueued(latches: Latches, h: u64)
 /// takes effect and releases, waking `b`; `b` re-acquires, runs at the store as `a` left it, takes effect and
 /// releases. The latches order the two commands: `b`'s snapshot is taken after `a`'s effect, so `b` can commit
 /// keys `a` committed (at a different commit timestamp) with no stability argument.
-#[verifier::rlimit(30)] // [T1c] the module grew (the T1c drivers' specifications in scope): the latch driver's proof needs more than the default
+#[verifier::rlimit(60)] // [T1c] the module grew (the T1c drivers' specifications in scope; [T2-3d] the readiness frames): the latch driver's proof needs more than the default
 pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut Latches, a: Commit, b: Commit,
     ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
     requires
@@ -1560,5 +1567,6 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     let _receipt_a = e.write(batch_a, Ghost(log2), Ghost(sch2));
     Ok(())
 }
+
 
 } // verus!

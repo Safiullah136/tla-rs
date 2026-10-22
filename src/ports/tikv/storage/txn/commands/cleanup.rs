@@ -97,6 +97,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Cleanup {
                 #[trigger] cleanup_outcome(snapshot.mvcc_view(), self.key.0@, self.start_ts, true, old, new, rel)
                 && old.modifies@.len() == 0 && old.start_ts == self.start_ts && wr.to_be_write.modifies@ == new.modifies@
             &&& wr.pr == ProcessResult::Res
+            &&& wr.new_acquired_locks@.len() == 0 // [T2-3d] no pessimistic lock acquired (the scheduler's finish reads it)
         }
     }
 
@@ -147,6 +148,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Cleanup {
             known_txn_status: vec![],
         };
         proof {
+            assert(wr.new_acquired_locks@.len() == 0);
             assert(cleanup_outcome(v, kb, self.start_ts, true, txn0, txn1, rel));
             assert(wr.to_be_write.modifies@ == txn1.modifies@);
             assert(exists|old: MvccTxn, new: MvccTxn, rel2: Option<ReleasedLock>|

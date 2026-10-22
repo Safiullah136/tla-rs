@@ -103,9 +103,17 @@ pub proof fn lemma_commit_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int
             fresh_start(local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t)), k2, t2),
         forall|k2: int, c2: int| c2 != c && #[trigger] fresh_at(s, k2, c2) ==>
             fresh_at(local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t)), k2, c2),
+        // [T2-3d] and every key keeps its freshness for any start timestamp other than the commit timestamp installed
+        forall|k2: int, t2: int| t2 != c && #[trigger] fresh_start(s, k2, t2) ==>
+            fresh_start(local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t)), k2, t2),
 {
     let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t));
     assert(s_.rollback == s.rollback);
+    assert forall|k2: int, t2: int| t2 != c && #[trigger] fresh_start(s, k2, t2) implies fresh_start(s_, k2, t2) by {
+        assert forall|u: int| #[trigger] s_.installed.dom().contains((u, k2)) implies s_.installed[(u, k2)] != t2 by {
+            if (u, k2) == (t, k) { assert(s_.installed[(u, k2)] == c); } else { assert(s.installed.dom().contains((u, k2))); }
+        }
+    }
     assert forall|k2: int, c2: int| c2 != c && #[trigger] fresh_at(s, k2, c2) implies fresh_at(s_, k2, c2) by {
         assert forall|u: int| #[trigger] s_.installed.dom().contains((u, k2)) implies s_.installed[(u, k2)] != c2 by {
             if (u, k2) == (t, k) {
@@ -266,6 +274,9 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         // and every key keeps its freshness at any other commit timestamp
         forall|k2: int, c2: int| c2 != cts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
             fresh_at(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, c2),
+        // [T2-3d] and for any start timestamp other than the commit timestamp
+        forall|k2: int, t2: int| t2 != cts.0 as int && #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, t2),
         // the evidence fields are untouched (the composition reads them); the primary's commit installs the status
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commit_auth == replay(log).commit_auth,
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).aborted == replay(log).aborted,
@@ -336,6 +347,9 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 }
                 assert forall|k2: int, c2: int| c2 != c && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(s_, k2, c2) by {
                     assert(fresh_at(s, k2, c2));
+                }
+                assert forall|k2: int, t2: int| t2 != c && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(s_, k2, t2) by {
+                    assert(fresh_start(s, k2, t2));
                 }
                 assert(s_.commit_auth == s.commit_auth);
             assert(s_.abort_auth == s.abort_auth);

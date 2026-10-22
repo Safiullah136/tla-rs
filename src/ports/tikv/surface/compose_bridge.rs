@@ -54,6 +54,38 @@ pub open spec fn run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: S
     final_state(cfg, run_logs(log, env), sched)
 }
 
+/// [T2-3d] The spec's well-formedness at the run's state, read back in the logs' terms (`lemma_final_inv`,
+/// `lemma_run_state`): the tickets are injective and never a begun transaction's timestamp; a commit's timestamp is
+/// the transaction's ticket. What keeps one command's freshness facts out of another's effect.
+pub open spec fn run_wf(log: Seq<Entry>, env: Seq<Entry>) -> bool {
+    let s = replay(log);
+    let e = replay(env);
+    &&& forall|t: int, u: int| #![auto] e.tickets.dom().contains(t) && e.tickets.dom().contains(u) && t != u ==> e.tickets[t] != e.tickets[u]
+    &&& forall|t: int, u: int| #![auto] e.tickets.dom().contains(t) && e.initial_floor.dom().contains(u) ==> e.tickets[t] != u
+    &&& forall|t: int| #[trigger] s.commits.dom().contains(t) ==> e.tickets.dom().contains(t) && s.commits[t] == e.tickets[t]
+    // a decided-against transaction began (`authority_sound`: the abort authority is of aborted transactions; `wf`)
+    &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> e.initial_floor.dom().contains(t)
+    &&& forall|t: int| #[trigger] e.cancelled.contains(t) ==> e.initial_floor.dom().contains(t)
+}
+
+pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
+    requires store_composed(cfg, log, env, sched),
+    ensures run_wf(log, env),
+{
+    reveal(store_composed);
+    let logs = run_logs(log, env);
+    crate::protocol::TiKV::compose_ext::lemma_final_inv(cfg, logs, sched);
+    lemma_run_state(cfg, log, env, sched);
+    let g = global(cfg, run_state(cfg, log, env, sched));
+    assert(crate::protocol::TiKV::model::wf(cfg.c, g));
+    assert(crate::protocol::TiKV::model::authority_sound(g));
+    assert forall|t: int| #[trigger] replay(log).abort_auth.contains(t) implies replay(env).initial_floor.dom().contains(t) by {
+        assert(g.abort_auth.contains(t));
+        assert(g.aborted.contains(t));
+        assert(g.lower.dom().contains(t));
+    }
+}
+
 /// The evidence the environment's log holds.
 pub open spec fn begun(env: Seq<Entry>, t: int) -> bool { replay(env).initial_floor.dom().contains(t) }
 pub open spec fn ticketed(env: Seq<Entry>, t: int, cts: int) -> bool {
@@ -380,17 +412,34 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
 /// [T1c] The evidence a resolve's locks carry, held by the run: for a commit, the transaction begun and ticketed at
 /// the status's timestamp, a secondary's commit authorized by the primary's reply; for a rollback, the rollback's.
 pub open spec fn resolve_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, done: int) -> bool {
-    forall|j: int| 0 <= j < done ==> {
-        let k = kid(#[trigger] rl_key(key_locks, j));
+    forall|j: int| 0 <= j < done ==> #[trigger] resolve_evidence_at(cfg, log, env, key_locks, statuses, j)
+}
+/// The evidence of lock `j`'s resolution ([T2-3d] named, so that it can be carried per lock).
+pub open spec fn resolve_evidence_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int) -> bool {
+    let k = kid(rl_key(key_locks, j));
+    let t = rl_txn(key_locks, j).0 as int;
+    let cts = rl_cts(statuses, key_locks, j).0 as int;
+    if cts != 0 {
+        &&& begun(env, t) && ticketed(env, t, cts)
+        &&& (k != cfg.c[t].primary ==> authorized(log, t, cts))
+    } else {
+        &&& (k == cfg.c[t].primary ==> begun(env, t))
+        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t))
+    }
+}
+
+/// [T2-3d] The evidence of a resolve reads the evidence fields alone: the same at a history with the same fields.
+pub proof fn lemma_resolve_evidence_frame(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, done: int)
+    requires
+        resolve_evidence(cfg, log0, env, key_locks, statuses, done),
+        replay(log1).commit_auth == replay(log0).commit_auth, replay(log1).abort_auth == replay(log0).abort_auth,
+    ensures resolve_evidence(cfg, log1, env, key_locks, statuses, done),
+{
+    assert forall|j: int| 0 <= j < done implies #[trigger] resolve_evidence_at(cfg, log1, env, key_locks, statuses, j) by {
+        assert(resolve_evidence_at(cfg, log0, env, key_locks, statuses, j));
         let t = rl_txn(key_locks, j).0 as int;
         let cts = rl_cts(statuses, key_locks, j).0 as int;
-        if cts != 0 {
-            &&& begun(env, t) && ticketed(env, t, cts)
-            &&& (k != cfg.c[t].primary ==> authorized(log, t, cts))
-        } else {
-            &&& (k == cfg.c[t].primary ==> begun(env, t))
-            &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t))
-        }
+        assert(authorized(log1, t, cts) == authorized(log0, t, cts));
     }
 }
 
@@ -428,6 +477,7 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         assert(old.modifies@ == states[j - 1].modifies@);
         assert(untouched(old.modifies@, kb));
         assert(replay(l).commit_auth == replay(log).commit_auth && replay(l).abort_auth == replay(log).abort_auth);
+        assert(resolve_evidence_at(cfg, log, env, key_locks, statuses, j - 1)); // [T2-3d] the per-lock clause, named
         if cts.0 != 0 {
             if r is Some {
                 lemma_resolve_chain_segments(cfg, 0, log, v, key_locks, statuses, states, outs, done, j);

@@ -101,6 +101,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLockLite {
             }
             &&& wr.pr == ProcessResult::Res
             &&& wr.known_txn_status@ == lite_known(self.start_ts, self.commit_ts)
+            &&& wr.new_acquired_locks@.len() == 0 // [T2-3d] no pessimistic lock acquired (the scheduler's finish reads it)
         }
     }
 
@@ -128,7 +129,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLockLite {
                 committing == (self.commit_ts.0 != 0),
                 lite_gate(self.resolve_keys@, self.start_ts, self.commit_ts, v),
                 rwf(reader.reader.reader), reader.reader.reader.snapshot.mvcc_view() == v, reader.reader.start_ts == self.start_ts,
-                txn.start_ts == self.start_ts, txn.locks_for_1pc@.len() == 0,
+                txn.start_ts == self.start_ts, txn.locks_for_1pc@.len() == 0, txn.new_locks@.len() == 0,
                 states.len() == idx + 1, outs.len() == idx,
                 states[0].modifies@.len() == 0, states[0].start_ts == self.start_ts,
                 states.last() == txn,
@@ -214,6 +215,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLockLite {
         proof {
             assert(wr.to_be_write.modifies@ == states.last().modifies@);
             assert(wr.known_txn_status@ == lite_known(self.start_ts, self.commit_ts));
+            assert(wr.new_acquired_locks@.len() == 0);
             if committing {
                 assert(commit_chain(v, self.resolve_keys@, self.start_ts, self.commit_ts, states, outs));
                 assert(exists|s2: Seq<MvccTxn>, o2: Seq<Option<ReleasedLock>>|

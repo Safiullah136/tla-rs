@@ -45,6 +45,8 @@ use crate::ports::tikv::surface::couple::{fresh_at, commit_chain};
 use crate::ports::tikv::surface::segments::{commit_log, lemma_commit_segments, lemma_commit_chain_stable_same, lemma_commit_chain_held, lemma_commit_log_extends, lemma_extends_refl};
 use crate::ports::tikv::surface::compose_bridge::{commit_sched, lemma_commit_log_composed};
 use crate::ports::tikv::surface::drivers::{run_ok, commit_ready, commit_evidence, lemma_commit_gate};
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_keys, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept}; // [T2-3d]
+use crate::ports::tikv::surface::compose_bridge::{run_wf, lemma_run_wf}; // [T2-3d]
 use crate::ports::tikv::storage::mvcc::MvccTxn;
 use crate::ports::tikv::storage::txn::commands::{Commit, WriteCommand};
 use crate::ports::tikv::surface::couple::{batch_held, view_after}; // [T2-3c] the effect hook's contract
@@ -445,7 +447,7 @@ pub(crate) proof fn lemma_slots_num()
 /// [port, T2-3b, T9-call] the slot map taken out of the vector and put back (as `latch.rs`'s `take_slot` / `put_slot`): the
 /// [T2-3c] A command's lock covers its keys (a commit's: `gen_lock`'s contract; the other kinds claim nothing yet).
 pub(crate) open spec fn cmd_covers(cmd: Command, lock: Lock) -> bool {
-    match commit_of(cmd) { Some(k) => keys_covered(k.keys@, lock.hashes()), None => true }
+    keys_covered(cmd_keys(cmd), lock.hashes())
 }
 
 /// [T2-3c] The commit a command is, if it is one.
@@ -2831,7 +2833,7 @@ pub struct InFlight {
     pub tracker: TrackerToken,
     pub tag: CommandKind,
     pub metadata: TaskMetadata<'static>,
-    pub commit: Commit,
+    pub cmd: Command,
     /// The snapshot's view (what the certificate is computed at).
     pub v: Ghost<MvccView>,
 }
@@ -2863,10 +2865,9 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         choose|i: int| 0 <= i < self.inflight.entries@.len() && (#[trigger] self.inflight.entries@[i]).cid == c
     }
     /// The live command of a cid: in flight (the host holds it) or the scheduler's (queued, parked or pooled).
-    pub(crate) open spec fn live(&self, c: u64) -> Option<Commit> {
-        if self.executing(c) { Some(self.inflight.entries@[self.inflight_idx(c)].commit) }
-        else if self.sched.inner.cmd_of(c) is Some { commit_of(self.sched.inner.cmd_of(c).unwrap()) }
-        else { None }
+    pub(crate) open spec fn live(&self, c: u64) -> Option<Command> {
+        if self.executing(c) { Some(self.inflight.entries@[self.inflight_idx(c)].cmd) }
+        else { self.sched.inner.cmd_of(c) }
     }
     /// What an in-flight command rests on: its context is slotted with its task taken, not pooled, owned by the
     /// executing path with its callback; its snapshot's view is well formed; its lock covers its keys; its tokens
@@ -2876,8 +2877,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let f = self.inflight.entries@[i];
         &&& s.slotted(f.cid) && s.ctx_of(f.cid).task is None && !s.pooled(f.cid)
         &&& s.ctx_of(f.cid).owned && s.ctx_of(f.cid).cb is Some
-        &&& self.snaps@[i].mvcc_view() == f.v@ && view_ok(f.v@)
-        &&& keys_covered(f.commit.keys@, s.ctx_of(f.cid).lock.hashes())
+        &&& self.snaps@[i].mvcc_view() == f.v@ && view_ok(f.v@) && cmd_view_ok(f.cmd, f.v@)
+        &&& keys_covered(cmd_keys(f.cmd), s.ctx_of(f.cid).lock.hashes())
         &&& forall|h: u64| s.ctx_of(f.cid).toks@@.dom().contains(h) ==> #[trigger] s.ctx_of(f.cid).toks@@[h] == slice_of(f.v@, h)
     }
     /// The host's invariant.
@@ -2887,17 +2888,15 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         &&& s.sched_inv()
         &&& s.latches.tok_id@ == self.e.toks_id()
         &&& s.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64
-        &&& forall|c: u64| (#[trigger] s.cmd_of(c)) is Some ==> commit_of(s.cmd_of(c).unwrap()) is Some
         &&& self.snaps@.len() == self.inflight.entries@.len()
         &&& forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i)
         &&& forall|i: int, i2: int| 0 <= i < self.inflight.entries@.len() && 0 <= i2 < self.inflight.entries@.len() && i != i2 ==>
             (#[trigger] self.inflight.entries@[i]).cid != (#[trigger] self.inflight.entries@[i2]).cid
-        // every live command is ready at the current store with its evidence
-        &&& forall|c: u64| (#[trigger] self.live(c)) is Some ==>
-            commit_ready(self.e.cfg(), 0, self.e.log(), self.live(c).unwrap()) && commit_evidence(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap())
-        // the live commands' commit timestamps are distinct
+        // every live command is ready at the current store with its evidence (`ready.rs`: the admitted kinds)
+        &&& forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap())
+        // the live commands act for distinct transactions
         &&& forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
-            self.live(c1).unwrap().commit_ts != self.live(c2).unwrap().commit_ts
+            txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap())
     }
 
     /// The host over a store with the invariant: the latches hold the store's fresh token map; nothing is live.
@@ -2921,13 +2920,15 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         h
     }
 
-    /// A commit request arrives: ready at the store with its evidence, its commit timestamp fresh among the live
-    /// commands. It is scheduled: its latches acquired and the task pooled, or the command parked.
-    pub(crate) fn arrive(&mut self, c: Commit, cb: StorageCallback)
+    /// A request arrives: ready at the store with its evidence (`cmd_ready`: an admitted kind), acting for
+    /// transactions no live command acts for. It is scheduled: its latches acquired and the task pooled, or the
+    /// command parked.
+    #[verifier::rlimit(60)] // [T2-3d] the live-command clauses over every kind
+    pub(crate) fn arrive(&mut self, c: Command, cb: StorageCallback)
         requires
             old(self).host_inv(),
-            commit_ready(old(self).e.cfg(), 0, old(self).e.log(), c), commit_evidence(old(self).e.cfg(), old(self).e.log(), old(self).e.env(), c),
-            forall|c2: u64| (#[trigger] old(self).live(c2)) is Some ==> old(self).live(c2).unwrap().commit_ts != c.commit_ts,
+            cmd_ready(old(self).e.cfg(), old(self).e.log(), old(self).e.env(), c),
+            forall|c2: u64| (#[trigger] old(self).live(c2)) is Some ==> txns_disjoint(c, old(self).live(c2).unwrap()),
             old(self).sched.inner.id_alloc + 2 < 0xFFFF_FFFF_FFFF_FFFFu64,
         ensures self.host_inv(), self.e == old(self).e, self.inflight.entries@ == old(self).inflight.entries@, self.snaps@ == old(self).snaps@,
     {
@@ -2937,7 +2938,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         proof { lemma_slots_num(); }
         let cid = self.sched.inner.gen_id();
         let ghost s1 = self.sched.inner;
-        let task = Task::force_create(cid, Command::Commit(c));
+        let task = Task::force_create(cid, c);
         let ghost g: u64 = (cid + 1) as u64;
         let ghost glock: crate::ports::tikv::storage::txn::Lock = arbitrary();
         proof {
@@ -2957,8 +2958,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 if s2.latches.queued(h, g) { assert(s1.latches.queued(h, g)); assert(s1.slotted(g)); assert(g <= s1.id_alloc); }
             }
             s2.lemma_inv_of_mod_unqueued(g, glock);
-            // the live commands: the others as they were (or gone), `cid`'s the commit
-            assert(s2.cmd_of(cid) == Some(Command::Commit(cg)));
+            // the live commands: the others as they were (or gone), `cid`'s the request
+            assert(s2.cmd_of(cid) == Some(cg));
             assert forall|c2: u64| c2 != cid implies s1.cmd_of(c2) == s0.cmd_of(c2) by {}
             assert forall|c2: u64| c2 != cid && (#[trigger] self.live(c2)) is Some implies self.live(c2) == h0.live(c2) by {
                 assert(self.executing(c2) == h0.executing(c2));
@@ -2973,11 +2974,25 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 }
             }
             assert(self.live(cid) == Some(cg));
+            assert forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some implies
+                txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap()) by {
+                if c1 == cid { assert(txns_disjoint(cg, self.live(c2).unwrap())); }
+                else if c2 == cid {
+                    assert(txns_disjoint(cg, self.live(c1).unwrap()));
+                    assert forall|t: int| !((#[trigger] cmd_has_txn(self.live(c1).unwrap(), t)) && cmd_has_txn(cg, t)) by {
+                        assert(!(cmd_has_txn(cg, t) && cmd_has_txn(self.live(c1).unwrap(), t)));
+                    }
+                }
+            }
             // the in-flight entries: untouched (a fresh cid's step keeps every executing context)
             assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight_ok(i) by {
                 let f = self.inflight.entries@[i];
                 assert(h0.inflight_ok(i));
+                assert(s0.slotted(f.cid) && s0.ctx_of(f.cid).task is None);
+                assert(f.cid <= s0.id_alloc);
                 assert(f.cid != cid);
+                assert(s1.slotted(f.cid) && s1.ctx_of(f.cid) == s0.ctx_of(f.cid));
+                assert(TxnSchedulerInner::<L>::exec_kept(s1, s2, cid));
                 assert(s2.ctx_of(f.cid) == s0.ctx_of(f.cid));
                 if s2.pooled(f.cid) { assert(s2.cmd_of(f.cid) is Some); assert(s1.cmd_of(f.cid) is Some); }
             }
@@ -2988,7 +3003,12 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// command is in flight from then on (or finished with `DeadlineExceeded`).
     #[verifier::rlimit(80)] // [T2-3c] the host's invariant is wide (the four facts per in-flight entry)
     pub(crate) fn run_next(&mut self)
-        requires old(self).host_inv(),
+        requires
+            old(self).host_inv(),
+            // [T2-3d] the host contract: the request about to run fits the byte counter at the view it snapshots (a check's
+            // pushed record)
+            old(self).sched.inner.sched_worker_pool.ready@.len() > 0 ==>
+                cmd_view_ok(old(self).sched.inner.sched_worker_pool.ready@[0].spec_cmd(), old(self).e.view()),
         ensures self.host_inv(), self.e == old(self).e,
     {
         let ghost h0 = *self;
@@ -3018,13 +3038,11 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     assert(self.sched.inner.sched_inv());
                     assert(self.sched.inner.latches.tok_id@ == self.e.toks_id());
                     assert(self.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64);
-                    assert(forall|c: u64| (#[trigger] self.sched.inner.cmd_of(c)) is Some ==> commit_of(self.sched.inner.cmd_of(c).unwrap()) is Some);
                     assert(self.snaps@.len() == self.inflight.entries@.len());
                     assert(forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i));
-                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==>
-                        commit_ready(self.e.cfg(), 0, self.e.log(), self.live(c).unwrap()) && commit_evidence(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap()));
+                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap()));
                     assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
-                        self.live(c1).unwrap().commit_ts != self.live(c2).unwrap().commit_ts);
+                        txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap()));
                     assert(self.host_inv());
                 }
             }
@@ -3036,12 +3054,11 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     assert(s0.slotted(cid) && s0.ctx_of(cid).task is None && s0.ctx_of(cid).lock.owned_count == s0.ctx_of(cid).lock.hashes().len());
                     assert(task.has_cmd() && cmd_covers(task.spec_cmd(), s0.ctx_of(cid).lock));
                     assert(s0.cmd_of(cid) == Some(task.spec_cmd()));
-                    assert(commit_of(task.spec_cmd()) is Some);
-                    assert(keys_covered(commit_of(task.spec_cmd()).unwrap().keys@, s0.ctx_of(cid).lock.hashes()));
+                    assert(keys_covered(cmd_keys(task.spec_cmd()), s0.ctx_of(cid).lock.hashes()));
                     assert(!self.executing(cid)) by {
                         if self.executing(cid) { let i = self.inflight_idx(cid); assert(h0.inflight_ok(i)); }
                     }
-                    assert(h0.live(cid) == commit_of(task.spec_cmd()));
+                    assert(h0.live(cid) == Some(task.spec_cmd()));
                     Self::lemma_kept_live(h0, *self, cid);
                     // the pool pop leaves the slots: the executing contexts untouched
                     assert(TxnSchedulerInner::<L>::exec_kept(s0, s1, cid));
@@ -3058,11 +3075,6 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 let tracker = task.tracker_token();
                 let metadata = TaskMetadata::from_ctx(task.cmd().resource_control_ctx());
                 let cmd = task.into_cmd();
-                proof { assert(commit_of(tg.spec_cmd()) is Some); }
-                // [port, T2-3c] a live command is a commit (`host_inv`): the other arms are unreachable (an
-                // `external_body` helper returning a `Commit` makes Verus panic, vir/context.rs:233)
-                let commit = match cmd { Command::Commit(c) => c, _ => { proof { assert(false); } return; } };
-                proof { assert(commit_of(tg.spec_cmd()) == Some(commit)); }
                 let snap = self.e.snapshot();
                 let ghost v = self.e.view();
                 let owned = self.sched.try_own_hook(cid);
@@ -3083,7 +3095,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     return;
                 }
                 self.sched.agree_hook(&self.e, cid);
-                self.inflight.entries.push(InFlight { cid, tracker, tag, metadata, commit, v: Ghost(v) });
+                self.inflight.entries.push(InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v) });
                 self.snaps.push(snap);
                 proof {
                     let n = h0.inflight.entries@.len() as int;
@@ -3116,7 +3128,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                             assert(self.executing(cid));
                             let i = self.inflight_idx(cid);
                             assert(i == n);
-                            assert(self.live(cid) == Some(commit));
+                            assert(self.live(cid) == Some(tg.spec_cmd()));
                         } else {
                             assert(self.executing(c) == h0.executing(c));
                             if self.executing(c) {
@@ -3135,13 +3147,11 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     assert(self.sched.inner.sched_inv());
                     assert(self.sched.inner.latches.tok_id@ == self.e.toks_id());
                     assert(self.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64);
-                    assert(forall|c: u64| (#[trigger] self.sched.inner.cmd_of(c)) is Some ==> commit_of(self.sched.inner.cmd_of(c).unwrap()) is Some);
                     assert(self.snaps@.len() == self.inflight.entries@.len());
                     assert(forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i));
-                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==>
-                        commit_ready(self.e.cfg(), 0, self.e.log(), self.live(c).unwrap()) && commit_evidence(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap()));
+                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap()));
                     assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
-                        self.live(c1).unwrap().commit_ts != self.live(c2).unwrap().commit_ts);
+                        txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap()));
                     assert(self.host_inv());
                 }
             }
@@ -3196,7 +3206,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// (`on_write_finished`); or, the certificate failing, the error reply and the release (`finish_with_err`).
     #[verifier::rlimit(80)] // [T2-3c] the host's invariant is wide (the four facts per in-flight entry)
     pub(crate) fn effect(&mut self, idx: usize, ctx: WriteContext<'_, L>)
-        requires old(self).host_inv(), idx < old(self).inflight.entries@.len(),
+        requires
+            old(self).host_inv(), idx < old(self).inflight.entries@.len(),
         ensures
             self.host_inv(),
             self.e.cfg() == old(self).e.cfg(), self.e.env() == old(self).e.env(), extends(old(self).e.log(), self.e.log()),
@@ -3207,10 +3218,9 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         proof { lemma_slots_num(); }
         let f = self.inflight.entries.remove(idx);
         let snap = self.snaps.remove(idx);
-        let InFlight { cid, tracker, tag, metadata, commit, v: Ghost(v0) } = f;
+        let InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v0) } = f;
         let ghost fg = h0.inflight.entries@[idx as int];
-        let ghost c = commit;
-        let ghost keys = commit.keys@;
+        let ghost cmdg = cmd;
         let ghost cfg = self.e.cfg();
         let ghost h = self.e.log();
         let ghost vn = self.e.view();
@@ -3220,53 +3230,51 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             assert(h0.inflight_ok(idx as int));
             assert(h0.executing(cid));
             assert(h0.inflight_idx(cid) == idx);
-            assert(h0.live(cid) == Some(c));
+            assert(h0.live(cid) == Some(cmdg));
+            assert(cmd_ready(cfg, h, env0, cmdg));
             // the entry is out: the others' indices shifted, their cids distinct from `cid`
             assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight.entries@[i] == (if i < idx { h0.inflight.entries@[i] } else { h0.inflight.entries@[i + 1] }) by {}
             assert(!self.executing(cid)) by {
                 if self.executing(cid) { let i = self.inflight_idx(cid); if i < idx { assert(h0.inflight.entries@[i].cid != h0.inflight.entries@[idx as int].cid); } else { assert(h0.inflight.entries@[i + 1].cid != h0.inflight.entries@[idx as int].cid); } }
             }
-            lemma_commit_gate(cfg, 0, h, c, v0);
-            lemma_extends_refl(h);
+            assert(s0.ctx_ok(cid, s0.ctx_of(cid)));
         }
-        let rc = <Commit as WriteCommand<E::Snap, L>>::process_write(commit, snap, ctx);
+        // the tokens read the current view's slices of the command's hashes: its keys look the same as at the snapshot
+        self.sched.agree_hook(&self.e, cid);
+        let ghost toks_dom = s0.ctx_of(cid).toks@@.dom();
+        proof {
+            // the lock is full: its tokens are those of all its hashes, which cover the keys
+            assert(s0.ctx_of(cid).lock.owned() =~= s0.ctx_of(cid).lock.hashes());
+            assert forall|j: int| 0 <= j < cmd_keys(cmdg).len() implies
+                key_same(v0, vn, (#[trigger] cmd_keys(cmdg)[j]).0@) && toks_dom.contains(key_hash(cmd_keys(cmdg)[j].0@)) by {
+                let kb = cmd_keys(cmdg)[j].0@;
+                let hh = key_hash(kb);
+                assert(s0.ctx_of(cid).lock.hashes().contains(hh));
+                assert(toks_dom.contains(hh));
+                assert(slice_of(v0, hh) == s0.ctx_of(cid).toks@@[hh]);
+                assert(slice_of(vn, hh) == s0.ctx_of(cid).toks@@[hh]);
+                lemma_slice_frame(v0, vn, kb);
+            }
+            assert(crate::ports::tikv::surface::effects::keys_carried(cmdg, v0, vn, toks_dom));
+        }
+        let rc = crate::ports::tikv::surface::effects::run_effect::<E::Snap, L>(cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(sch0), Ghost(toks_dom));
         match rc {
             Err(err) => {
-                proof {
-                    assert(s0.ctx_ok(cid, s0.ctx_of(cid)));
-                }
                 self.sched.finish_with_err(cid, StorageError::from(err), None); // [port, T2-3c, T3] the conversion at the caller
                 proof { Self::lemma_effect_done(h0, *self, cid, idx as int); }
             }
-            Ok(wr) => {
-                let ghost (sB, oB) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
-                    #[trigger] commit_chain(v0, keys, c.lock_ts, c.commit_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
-                let ghost n = keys.len() as int;
-                // the tokens read the current view's slices of the command's hashes
-                self.sched.agree_hook(&self.e, cid);
-                let ghost toks_dom = s0.ctx_of(cid).toks@@.dom();
-                let ghost log1 = commit_log(cfg, h, keys, c.lock_ts.0 as int, c.commit_ts.0 as int, oB, n);
-                let ghost sch1 = commit_sched(sch0, oB, n);
+            Ok(res) => {
+                let (wr, log1g, sch1g) = res;
+                let ghost log1 = log1g@;
+                let ghost sch1 = sch1g@;
                 proof {
-                    assert(s0.ctx_ok(cid, s0.ctx_of(cid)));
-                    // the lock is full: its tokens are those of all its hashes, which cover the keys
-                    assert(s0.ctx_of(cid).lock.owned() =~= s0.ctx_of(cid).lock.hashes());
-                    assert forall|j: int| 0 <= j < keys.len() implies toks_dom.contains(key_hash((#[trigger] keys[j]).0@)) by {
-                        assert(s0.ctx_of(cid).lock.hashes().contains(key_hash(keys[j].0@)));
+                    assert(crate::ports::tikv::surface::effects::effect_ok(cfg, h, vn, env0, sch0, toks_dom, cmdg, wr, log1, sch1));
+                    // the other live commands stay ready: they act for other transactions, so their keys' freshness at
+                    // their own timestamps survives this effect's segments (`log_frame`), and the evidence fields are untouched
+                    lemma_run_wf(cfg, h, env0, sch0);
+                    assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies cmd_ready(cfg, log1, env0, h0.live(c2).unwrap()) by {
+                        lemma_ready_kept(cfg, h, log1, env0, h0.live(c2).unwrap(), cmdg);
                     }
-                    // the keys look the same at the current view as at the snapshot's
-                    assert forall|j: int| 0 <= j < keys.len() implies key_same(v0, vn, (#[trigger] keys[j]).0@) by {
-                        let hh = key_hash(keys[j].0@);
-                        assert(slice_of(v0, hh) == s0.ctx_of(cid).toks@@[hh]);
-                        assert(slice_of(vn, hh) == s0.ctx_of(cid).toks@@[hh]);
-                        lemma_slice_frame(v0, vn, keys[j].0@);
-                    }
-                    lemma_commit_chain_stable_same(v0, vn, keys, c.lock_ts, c.commit_ts, sB, oB);
-                    lemma_commit_segments(cfg, 0, h, vn, keys, c.lock_ts, c.commit_ts, sB, oB, n);
-                    lemma_commit_log_extends(cfg, h, keys, c.lock_ts.0 as int, c.commit_ts.0 as int, oB, n);
-                    lemma_commit_log_composed(cfg, h, env0, sch0, vn, keys, c.lock_ts, c.commit_ts, sB, oB, n);
-                    assert(sB.last() == sB[n]);
-                    lemma_commit_chain_held(vn, keys, c.lock_ts, c.commit_ts, sB, oB, toks_dom, n);
                 }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
                 let _receipt = self.sched.effect_hook(&mut self.e, cid, batch, Ghost(log1), Ghost(sch1));
@@ -3280,17 +3288,6 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 proof {
                     TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.sched.inner);
                     TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.sched.inner, cid);
-                    // the other live commands stay ready: their commit timestamps differ from `c`'s, so their keys'
-                    // freshness survives `c`'s segments; the evidence fields are untouched
-                    assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies
-                        commit_ready(cfg, 0, log1, h0.live(c2).unwrap()) && commit_evidence(cfg, log1, env0, h0.live(c2).unwrap()) by {
-                        let k2 = h0.live(c2).unwrap();
-                        assert(k2.commit_ts != c.commit_ts);
-                        assert forall|j: int| 0 <= j < k2.keys@.len() implies fresh_at(replay(log1), kid((#[trigger] k2.keys@[j]).0@), k2.commit_ts.0 as int) by {
-                            assert(fresh_at(replay(h), kid(k2.keys@[j].0@), k2.commit_ts.0 as int));
-                        }
-                        assert(replay(log1).commit_auth == replay(h).commit_auth);
-                    }
                     Self::lemma_effect_done(h0, *self, cid, idx as int);
                 }
             }
@@ -3309,8 +3306,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             !h1.sched.inner.slotted(cid),
             TxnSchedulerInner::cmds_kept(h0.sched.inner, h1.sched.inner),
             TxnSchedulerInner::exec_kept(h0.sched.inner, h1.sched.inner, cid),
-            forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==>
-                commit_ready(h1.e.cfg(), 0, h1.e.log(), h0.live(c2).unwrap()) && commit_evidence(h1.e.cfg(), h1.e.log(), h1.e.env(), h0.live(c2).unwrap()),
+            forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.log(), h1.e.env(), h0.live(c2).unwrap()),
         ensures h1.host_inv(),
     {
         lemma_slots_num();

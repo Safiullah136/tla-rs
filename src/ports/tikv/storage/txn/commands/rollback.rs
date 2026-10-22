@@ -86,6 +86,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Rollback {
                 #[trigger] rollback_chain(snapshot.mvcc_view(), self.keys@, self.start_ts, states, outs)
                 && wr.to_be_write.modifies@ == states.last().modifies@
             &&& wr.pr == ProcessResult::Res
+            &&& wr.new_acquired_locks@.len() == 0 // [T2-3d] no pessimistic lock acquired (the scheduler's finish reads it)
         }
     }
 
@@ -110,7 +111,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Rollback {
                 idx <= self.keys@.len(),
                 rollback_gate(self.keys@, self.start_ts, v),
                 rwf(reader.reader.reader), reader.reader.reader.snapshot.mvcc_view() == v, reader.reader.start_ts == self.start_ts,
-                txn.start_ts == self.start_ts, txn.locks_for_1pc@.len() == 0,
+                txn.start_ts == self.start_ts, txn.locks_for_1pc@.len() == 0, txn.new_locks@.len() == 0,
                 states.len() == idx + 1, outs.len() == idx,
                 states[0].modifies@.len() == 0, states[0].start_ts == self.start_ts,
                 states.last() == txn,
@@ -170,6 +171,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Rollback {
         };
         proof {
             assert(wr.to_be_write.modifies@ == states.last().modifies@);
+            assert(wr.new_acquired_locks@.len() == 0);
             assert(exists|s2: Seq<MvccTxn>, o2: Seq<Option<ReleasedLock>>|
                 #[trigger] rollback_chain(snapshot.mvcc_view(), self.keys@, self.start_ts, s2, o2)
                 && wr.to_be_write.modifies@ == s2.last().modifies@);

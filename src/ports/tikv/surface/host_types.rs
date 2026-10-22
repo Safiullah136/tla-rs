@@ -240,7 +240,8 @@ pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::g
     ensures
         r.wf(), r.owned_count == 0,
         // [T2-3c] a commit's lock covers its keys (`Lock::new(&self.keys)`: the keys' hashes, sorted and deduplicated)
-        match *c { crate::ports::tikv::storage::txn::commands::Command::Commit(k) => crate::ports::tikv::surface::codec::keys_covered(k.keys@, r.hashes()), _ => true },
+        // [T2-3c/d] the lock covers the command's keys (each kind's `gen_lock`: `Lock::new` over them)
+        crate::ports::tikv::surface::codec::keys_covered(crate::ports::tikv::surface::ready::cmd_keys(*c), r.hashes()),
         // a write command's lock has hashes (`gate.md`: a write request carries at least one key; the scheduler panics otherwise)
         !cmd_readonly(*c) ==> r.hashes().len() > 0;
 

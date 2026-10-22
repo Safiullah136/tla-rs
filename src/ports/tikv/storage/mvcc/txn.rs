@@ -220,6 +220,7 @@ impl MvccTxn {
             appended_put(*old(self), *self, CF_LOCK, key.0@, self.modifies@.last()->Put_2@),
             lock_of(self.modifies@.last()->Put_2@) == Some(*lock),
             self.modifies@.last()->Put_2@.len() == lock_bytes_len(*lock),
+            !is_new ==> self.new_locks == old(self).new_locks, // [T2-3d] a rewritten lock is not a new one
     {
         if is_new {
             self.new_locks

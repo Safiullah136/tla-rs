@@ -25,4 +25,8 @@ pub mod drivers;
 pub mod compose_bridge;
 /// [T1c] The rollback of one key: outcomes, batches, certificates (`actions/cleanup.rs`, `actions/check_txn_status.rs`).
 pub mod abort;
+/// [T2-3d] the readiness of a gated command of any kind, kept across the other commands' effects
+pub mod ready;
+/// [T2-3d] the effect of a gated command of any kind at a later view (the host's effect step)
+pub mod effects;
 
