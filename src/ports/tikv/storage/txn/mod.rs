@@ -20,7 +20,7 @@ pub use actions::prewrite::{prewrite_step, lock_batch, lock_shape, lock_type_of,
 pub use actions::check_txn_status::MissingLockAction;
 mod latch;
 // [port, T9-mod] mod store;  (not ported; its items come from the shims)
-mod task; // [port, T2-3] seeded (an item subset, `allocate` is the host's)
+pub(crate) mod task; // [port, T2-3] seeded (an item subset, `allocate` is the host's)
 
 use std::{error::Error as StdError, io::Error as IoError};
 use vstd::prelude::*;

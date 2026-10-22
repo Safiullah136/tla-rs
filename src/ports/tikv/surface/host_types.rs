@@ -101,10 +101,6 @@ pub struct ExSecondaryLocksStatus(crate::ports::tikv::storage::SecondaryLocksSta
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
-pub struct ExCommand(crate::ports::tikv::storage::txn::commands::Command);
-
-#[verifier::external_type_specification]
-#[verifier::external_body]
 pub struct ExRegionEpoch(crate::ports::tikv::shims::kvproto::metapb::RegionEpoch);
 
 // the region epoch's getter the readers call (a host fact: the epoch's version)
@@ -243,6 +239,8 @@ pub assume_specification[ crate::ports::tikv::storage::txn::commands::Command::g
     -> (r: crate::ports::tikv::storage::txn::Lock)
     ensures
         r.wf(), r.owned_count == 0,
+        // [T2-3c] a commit's lock covers its keys (`Lock::new(&self.keys)`: the keys' hashes, sorted and deduplicated)
+        match *c { crate::ports::tikv::storage::txn::commands::Command::Commit(k) => crate::ports::tikv::surface::codec::keys_covered(k.keys@, r.hashes()), _ => true },
         // a write command's lock has hashes (`gate.md`: a write request carries at least one key; the scheduler panics otherwise)
         !cmd_readonly(*c) ==> r.hashes().len() > 0;
 

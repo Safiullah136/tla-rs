@@ -34,7 +34,24 @@
 
 use vstd::prelude::*; // [port, T2-3b] the sync parts are in `verus!`
 use super::latch::{Toks, hash_set, lemma_first_some_contains}; // [port, T2-3b, T9-ghost] the task context's tokens; a queue lemma
-use crate::ports::tikv::surface::views::HashSlice; // [port, T2-3b] the tokens' value type
+use crate::ports::tikv::surface::views::{HashSlice, slice_of}; // [port, T2-3b] the tokens' value type; [T2-3c] the store's slices
+use crate::ports::tikv::surface::codec::keys_covered; // [T2-3c] a commit's lock covers its keys
+// [T2-3c] the host's steps (`Host`, below) live in this module: a scheduler datatype in another module's signature
+// makes Verus panic (vir/context.rs:233; `surface/host.rs` was the first home)
+use crate::protocol::TiKV::ghost_log::{TCfg, replay};
+use crate::ports::tikv::surface::codec::{kid, key_hash};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, key_same, lemma_slice_frame};
+use crate::ports::tikv::surface::couple::{fresh_at, commit_chain};
+use crate::ports::tikv::surface::segments::{commit_log, lemma_commit_segments, lemma_commit_chain_stable_same, lemma_commit_chain_held, lemma_commit_log_extends, lemma_extends_refl};
+use crate::ports::tikv::surface::compose_bridge::{commit_sched, lemma_commit_log_composed};
+use crate::ports::tikv::surface::drivers::{run_ok, commit_ready, commit_evidence, lemma_commit_gate};
+use crate::ports::tikv::storage::mvcc::MvccTxn;
+use crate::ports::tikv::storage::txn::commands::{Commit, WriteCommand};
+use crate::ports::tikv::surface::couple::{batch_held, view_after}; // [T2-3c] the effect hook's contract
+use crate::ports::tikv::surface::segments::extends;
+use crate::ports::tikv::surface::store::{Receipt, store_inv};
+use crate::ports::tikv::surface::compose_bridge::store_composed;
+use crate::protocol::TiKV::ghost_log::Entry;
 use crate::ports::tikv::surface::host_types::undetermined; // [port, T2-3b] the engine error kind the host contract names
 use crate::ports::tikv::shims::tracker::Tracker; // [port, T2-3b] the tracker closures' parameter type
 use vstd::imap::IMap; // [port, T2-3b]
@@ -156,6 +173,14 @@ fn write_lock_expected(cmd: &Command)
     panic!("write lock is expected for command {}", cmd);
 }
 
+/// [port, T2-3c, T9-call] the `unwrap` of a missing context: unreachable (`agree_hook` requires the cid slotted)
+#[verifier::external_body]
+fn unreachable_no_ctx()
+    requires false,
+{
+    unreachable!("the cid is not slotted")
+}
+
 /// [port, T2-3b, T9-call] the `unwrap` of a taken task: unreachable (the callers require the task present)
 #[verifier::external_body]
 fn unreachable_no_task() -> (r: &'static Command)
@@ -215,6 +240,8 @@ impl TaskContext {
         ensures
             r.lock.wf(), r.lock.owned_count == 0, r.toks == toks, r.task == Some(task), r.cb is Some, r.pr is None,
             !r.owned, r.woken_up_resumable_lock_requests.0@.len() == 0,
+            // [T2-3c] a commit's lock covers its keys (`gen_lock`'s contract)
+            cmd_covers(task.spec_cmd(), r.lock),
     {
         let tag = task.cmd().tag();
         // [port, T2-3b, T3] `prepared_latches.unwrap_or_else(|| task.cmd().gen_lock())` as a match
@@ -416,6 +443,23 @@ pub(crate) proof fn lemma_slots_num()
 }
 
 /// [port, T2-3b, T9-call] the slot map taken out of the vector and put back (as `latch.rs`'s `take_slot` / `put_slot`): the
+/// [T2-3c] A command's lock covers its keys (a commit's: `gen_lock`'s contract; the other kinds claim nothing yet).
+pub(crate) open spec fn cmd_covers(cmd: Command, lock: Lock) -> bool {
+    match commit_of(cmd) { Some(k) => keys_covered(k.keys@, lock.hashes()), None => true }
+}
+
+/// [T2-3c] The commit a command is, if it is one.
+pub(crate) open spec fn commit_of(cmd: Command) -> Option<Commit> {
+    match cmd { Command::Commit(k) => Some(k), _ => None }
+}
+
+/// [T2-3c] The cover is a fact of the lock's hashes alone.
+pub(crate) proof fn lemma_cmd_covers_same(cmd: Command, l1: Lock, l2: Lock)
+    requires cmd_covers(cmd, l1), l1.hashes() == l2.hashes(),
+    ensures cmd_covers(cmd, l2),
+{
+}
+
 /// verifier's form of `&mut self.task_slots[idx]`
 #[verifier::external_body]
 fn take_map(v: &mut Vec<HashMap<u64, TaskContext>>, idx: usize) -> (r: HashMap<u64, TaskContext>)
@@ -455,8 +499,10 @@ impl<L: LockManager> TxnSchedulerInner<L> {
         &&& (!c.owned ==> c.cb is Some)
         // a context whose task was taken (it is in the pool or executing) holds all its latches
         &&& (c.task is None ==> c.lock.owned_count == c.lock.hashes().len())
-        // a present task is the context's own command
-        &&& (c.task is Some ==> c.task.unwrap().spec_cid() == cid && c.task.unwrap().has_cmd())
+        // a present task is the context's own command, and the lock covers its keys
+        &&& (c.task is Some ==> c.task.unwrap().spec_cid() == cid && c.task.unwrap().has_cmd() && cmd_covers(c.task.unwrap().spec_cmd(), c.lock))
+        // [T2-3c] no reply is parked in the context (the pipelined paths that set one are outside the gate)
+        &&& c.pr is None
     }
 
     /// [T2-3b] The slots and the pool as the invariant reads them, less the queue clause (which `sched_inv_except`
@@ -472,6 +518,8 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             &&& self.slotted(cid)
             &&& self.ctx_of(cid).task is None
             &&& self.ctx_of(cid).lock.owned_count == self.ctx_of(cid).lock.hashes().len()
+            &&& self.sched_worker_pool.ready@[i].has_cmd()
+            &&& cmd_covers(self.sched_worker_pool.ready@[i].spec_cmd(), self.ctx_of(cid).lock)
         }
         &&& forall|i: int, i2: int| 0 <= i < self.sched_worker_pool.ready@.len() && 0 <= i2 < self.sched_worker_pool.ready@.len() && i != i2 ==>
             (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid() != (#[trigger] self.sched_worker_pool.ready@[i2]).spec_cid()
@@ -553,6 +601,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             self.slotted(task.spec_cid()), self.ctx_of(task.spec_cid()).task is None,
             self.ctx_of(task.spec_cid()).lock.owned_count == self.ctx_of(task.spec_cid()).lock.hashes().len(),
             forall|i: int| 0 <= i < self.sched_worker_pool.ready@.len() ==> (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid() != task.spec_cid(),
+            task.has_cmd(), cmd_covers(task.spec_cmd(), self.ctx_of(task.spec_cid()).lock),
         ensures s1.inv_mod(gcid, glock), Self::pool_grew(self, s1),
     {
         let p = s1.sched_worker_pool.ready@;
@@ -562,6 +611,8 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             &&& s1.slotted(c)
             &&& s1.ctx_of(c).task is None
             &&& s1.ctx_of(c).lock.owned_count == s1.ctx_of(c).lock.hashes().len()
+            &&& p[i].has_cmd()
+            &&& cmd_covers(p[i].spec_cmd(), s1.ctx_of(c).lock)
         } by {
             if i < n { assert(p[i] == self.sched_worker_pool.ready@[i]); } else { assert(p[i] == task); }
         }
@@ -573,6 +624,105 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             else { assert(p[i2] == self.sched_worker_pool.ready@[i2] && p[i] == task); }
         }
         assert(p.take(n) =~= self.sched_worker_pool.ready@);
+    }
+
+    /// [T2-3c] A task of `c` is in the pool (the pool's cids are distinct: one at most).
+    pub(crate) open spec fn pooled(&self, c: u64) -> bool {
+        exists|i: int| 0 <= i < self.sched_worker_pool.ready@.len() && (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid() == c
+    }
+    pub(crate) open spec fn pool_task(&self, c: u64) -> Task {
+        let i = choose|i: int| 0 <= i < self.sched_worker_pool.ready@.len() && (#[trigger] self.sched_worker_pool.ready@[i]).spec_cid() == c;
+        self.sched_worker_pool.ready@[i]
+    }
+    /// [T2-3c] The command of a live cid as the scheduler holds it: in its context's task (queued or parked), or in
+    /// the pool's task (ready to run); none for a cid whose task the host took (executing) or that is gone.
+    pub(crate) open spec fn cmd_of(&self, c: u64) -> Option<Command> {
+        if self.slotted(c) && self.ctx_of(c).task is Some { Some(self.ctx_of(c).task.unwrap().spec_cmd()) }
+        else if self.pooled(c) { Some(self.pool_task(c).spec_cmd()) }
+        else { None }
+    }
+    /// [T2-3c] A step changes no live command and introduces none: a cid's command afterwards is the one before.
+    pub(crate) open spec fn cmds_kept(s0: Self, s1: Self) -> bool {
+        forall|c: u64| (#[trigger] s1.cmd_of(c)) is Some ==> s0.cmd_of(c) == s1.cmd_of(c)
+    }
+    /// [T2-3c] The same but for `cid` (a command scheduled anew).
+    pub(crate) open spec fn cmds_kept_but(s0: Self, s1: Self, cid: u64) -> bool {
+        forall|c: u64| c != cid && (#[trigger] s1.cmd_of(c)) is Some ==> s0.cmd_of(c) == s1.cmd_of(c)
+    }
+    /// [T2-3c] A step of `cid` leaves every other executing context (its task taken) slotted and as it was (the
+    /// host's in-flight facts rest on its lock, its tokens, its ownership).
+    pub(crate) open spec fn exec_kept(s0: Self, s1: Self, cid: u64) -> bool {
+        forall|c: u64| c != cid && #[trigger] s0.slotted(c) && s0.ctx_of(c).task is None ==>
+            s1.slotted(c) && s1.ctx_of(c) == s0.ctx_of(c)
+    }
+
+    pub(crate) proof fn lemma_pool_task(self, c: u64, i: int)
+        requires self.slots_ok(), 0 <= i < self.sched_worker_pool.ready@.len(), self.sched_worker_pool.ready@[i].spec_cid() == c,
+        ensures self.pooled(c), self.pool_task(c) == self.sched_worker_pool.ready@[i],
+    {
+        let j = choose|j: int| 0 <= j < self.sched_worker_pool.ready@.len() && (#[trigger] self.sched_worker_pool.ready@[j]).spec_cid() == c;
+        if j != i { assert(self.sched_worker_pool.ready@[j].spec_cid() != self.sched_worker_pool.ready@[i].spec_cid()); }
+    }
+
+    /// [T2-3c] The frame of a step of `cid`: the other contexts as they were (none added or removed), the pool as it
+    /// was plus tasks of `cid`: the other live commands are kept and the other executing contexts untouched.
+    pub(crate) proof fn lemma_kept_frame(s0: Self, s1: Self, cid: u64)
+        requires
+            s0.slots_ok(), s1.task_slots@.len() == TASKS_SLOTS_NUM,
+            forall|s: int| 0 <= s < TASKS_SLOTS_NUM && s != id_index_spec(cid) ==> s1.task_slots@[s] == s0.task_slots@[s],
+            forall|c2: u64| c2 != cid ==> (#[trigger] s1.task_slots@[id_index_spec(cid)]@.contains_key(c2)) == s0.task_slots@[id_index_spec(cid)]@.contains_key(c2),
+            forall|c2: u64| c2 != cid && #[trigger] s1.task_slots@[id_index_spec(cid)]@.contains_key(c2) ==>
+                s1.task_slots@[id_index_spec(cid)]@[c2] == s0.task_slots@[id_index_spec(cid)]@[c2],
+            Self::pool_grew(s0, s1),
+            forall|i: int| s0.sched_worker_pool.ready@.len() <= i < s1.sched_worker_pool.ready@.len() ==> (#[trigger] s1.sched_worker_pool.ready@[i]).spec_cid() == cid,
+            forall|i: int, i2: int| 0 <= i < s1.sched_worker_pool.ready@.len() && 0 <= i2 < s1.sched_worker_pool.ready@.len() && i != i2 ==>
+                (#[trigger] s1.sched_worker_pool.ready@[i]).spec_cid() != (#[trigger] s1.sched_worker_pool.ready@[i2]).spec_cid(),
+        ensures Self::cmds_kept_but(s0, s1, cid), Self::exec_kept(s0, s1, cid),
+    {
+        lemma_slots_num();
+        let idx = id_index_spec(cid);
+        let n0 = s0.sched_worker_pool.ready@.len() as int;
+        assert forall|c: u64| c != cid implies s1.slotted(c) == s0.slotted(c) && (s1.slotted(c) ==> s1.ctx_of(c) == s0.ctx_of(c)) by {
+            if id_index_spec(c) != idx { assert(s1.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+        }
+        assert forall|c: u64| c != cid && (#[trigger] s1.cmd_of(c)) is Some implies s0.cmd_of(c) == s1.cmd_of(c) by {
+            if !(s1.slotted(c) && s1.ctx_of(c).task is Some) {
+                let i = choose|i: int| 0 <= i < s1.sched_worker_pool.ready@.len() && (#[trigger] s1.sched_worker_pool.ready@[i]).spec_cid() == c;
+                assert(i < n0);
+                assert(s1.sched_worker_pool.ready@.take(n0)[i] == s0.sched_worker_pool.ready@[i]);
+                s0.lemma_pool_task(c, i);
+                // the chosen index of `s1` is `i` too (distinct cids)
+                let j = choose|j: int| 0 <= j < s1.sched_worker_pool.ready@.len() && (#[trigger] s1.sched_worker_pool.ready@[j]).spec_cid() == c;
+                if j != i { assert(s1.sched_worker_pool.ready@[j].spec_cid() != s1.sched_worker_pool.ready@[i].spec_cid()); }
+                assert(s1.pool_task(c) == s1.sched_worker_pool.ready@[i]);
+            }
+        }
+    }
+
+    pub(crate) proof fn lemma_cmds_kept_trans(a: Self, b: Self, c: Self)
+        requires Self::cmds_kept(a, b), Self::cmds_kept(b, c),
+        ensures Self::cmds_kept(a, c),
+    {
+    }
+
+    pub(crate) proof fn lemma_exec_kept_trans(a: Self, b: Self, c: Self, cid: u64)
+        requires Self::exec_kept(a, b, cid), Self::exec_kept(b, c, cid),
+        ensures Self::exec_kept(a, c, cid),
+    {
+    }
+
+    /// [T2-3c] A step of a command that is not executing (`w`, its task present) leaves every executing context alone.
+    pub(crate) proof fn lemma_exec_kept_nonexec(s0: Self, s1: Self, w: u64, cid: u64)
+        requires Self::exec_kept(s0, s1, w), s0.slotted(w) ==> s0.ctx_of(w).task is Some,
+        ensures Self::exec_kept(s0, s1, cid),
+    {
+    }
+
+    /// [T2-3b] The admitted entries are a command's that is queued nowhere: the invariant proper.
+    pub(crate) proof fn lemma_inv_of_mod_unqueued(self, gcid: u64, glock: Lock)
+        requires self.inv_mod(gcid, glock), forall|h: u64| !self.latches.queued(h, gcid),
+        ensures self.sched_inv(),
+    {
     }
 
     /// [T2-3b] The number of slotted contexts: the measure of the release / wake-up / finish recursion.
@@ -778,6 +928,8 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             &&& s1.slotted(cid2)
             &&& s1.ctx_of(cid2).task is None
             &&& s1.ctx_of(cid2).lock.owned_count == s1.ctx_of(cid2).lock.hashes().len()
+            &&& s1.sched_worker_pool.ready@[i].has_cmd()
+            &&& cmd_covers(s1.sched_worker_pool.ready@[i].spec_cmd(), s1.ctx_of(cid2).lock)
         } by {
             let cid2 = s1.sched_worker_pool.ready@[i].spec_cid();
             assert(self.slotted(cid2) && self.ctx_of(cid2).task is None);
@@ -998,7 +1150,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
     /// Generates the next command ID.
     #[inline]
     // [port, T2-3b, T3] `fetch_add(1)` as read-then-increment behind `&mut self`
-    fn gen_id(&mut self) -> (r: u64)
+    pub(crate) fn gen_id(&mut self) -> (r: u64)
         requires old(self).id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64,
         ensures r == old(self).id_alloc + 1, *self == (TxnSchedulerInner { id_alloc: (old(self).id_alloc + 1) as u64, ..*old(self) }),
     {
@@ -1018,6 +1170,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             r.lock.wf(), r.lock.owned_count == 0, r.task == Some(task), r.cb is Some, r.pr is None, !r.owned,
             r.woken_up_resumable_lock_requests.0@.len() == 0,
             r.toks@.id() == self.latches.tok_id@, r.toks@@ == IMap::<u64, HashSlice>::empty(),
+            cmd_covers(task.spec_cmd(), r.lock),
             *self == (TxnSchedulerInner { running_write_bytes: self.running_write_bytes, ..*old(self) }),
     {
         // [port, T2-3b, T9-ghost] a fresh context holds no tokens
@@ -1144,6 +1297,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
             forall|h: u64| #[trigger] self.latches.owner(h) == old(self).latches.owner(h)
                 || (old(self).latches.owner(h) is None && self.latches.owner(h) == Some(cid)),
             forall|h: u64, c: u64| #[trigger] self.latches.queued(h, c) == old(self).latches.queued(h, c) || c == cid,
+            Self::cmds_kept_but(*old(self), *self, cid), Self::exec_kept(*old(self), *self, cid),
             match r {
                 Ok(Some(task)) => {
                     &&& task == old(self).ctx_of(cid).task.unwrap()
@@ -1215,6 +1369,8 @@ impl<L: LockManager> TxnSchedulerInner<L> {
                 assert(self.latches.lock_ready(c1.lock, cid));
                 assert(self.ctx_ok(cid, c1));
                 s0.lemma_inv_after_ctx(*self, cid);
+                assert(self.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+                Self::lemma_kept_frame(s0, *self, cid);
             }
             return r;
         }
@@ -1239,6 +1395,8 @@ impl<L: LockManager> TxnSchedulerInner<L> {
                     }
                 }
                 s0.lemma_inv_after_ctx(*self, cid);
+                assert(self.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+                Self::lemma_kept_frame(s0, *self, cid);
             }
             return r;
         }
@@ -1257,6 +1415,8 @@ impl<L: LockManager> TxnSchedulerInner<L> {
                 }
             }
             s0.lemma_inv_after_ctx(*self, cid);
+            assert(self.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+            Self::lemma_kept_frame(s0, *self, cid);
         }
         Ok(None)
     }
@@ -1325,6 +1485,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             TxnSchedulerInner::others_ready_kept(old(self).inner, self.inner, cid),
             TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
             TxnSchedulerInner::no_new_ctx(old(self).inner, self.inner),
+            TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
+            TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
         // the release / wake-up / finish recursion: a finish drops a context, the phases order the three
         decreases old(self).inner.ctx_count(), 2int,
     {
@@ -1341,6 +1503,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             assert(s1 == (TxnSchedulerInner { latches: s1.latches, ..s0 }));
             TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, s1.task_slots@, TASKS_SLOTS_NUM as int);
             assert(s1.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+            // the slots and the pool as they were: the live commands and the executing contexts untouched
+            assert forall|c: u64| (#[trigger] s1.cmd_of(c)) is Some implies s0.cmd_of(c) == s1.cmd_of(c) by {}
         }
         // [port, T2-3b, T3] `for wcid in wakeup_list` as an index loop
         let mut i: usize = 0;
@@ -1363,6 +1527,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                 TxnSchedulerInner::others_ready_kept(s0, self.inner, cid),
                 TxnSchedulerInner::pool_grew(s0, self.inner),
                 TxnSchedulerInner::no_new_ctx(s0, self.inner),
+                TxnSchedulerInner::cmds_kept(s0, self.inner),
+                TxnSchedulerInner::exec_kept(s0, self.inner, cid),
             decreases wakeup_list@.len() - i,
         {
             let wcid = wakeup_list[i];
@@ -1385,6 +1551,11 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                     }
                 }
                 TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, before, self.inner);
+                TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, before, self.inner);
+                // the woken command is not executing (its task is present): the executing contexts are untouched
+                assert(before.ctx_ok(wcid, before.ctx_of(wcid)));
+                TxnSchedulerInner::<L>::lemma_exec_kept_nonexec(before, self.inner, wcid, cid);
+                TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, before, self.inner, cid);
             }
             i += 1;
         }
@@ -1396,7 +1567,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// contexts are untouched; a hash's front changed only from free to `cid`; only `cid` was queued anew; the
     /// collected hashes only grew; the pool only grew.
     // [port, T2-3b, T9-ghost] the admitted entries (`gcid`, `glock`) as ghost parameters
-    fn schedule_command(
+    pub(crate) fn schedule_command(
         &mut self,
         task: Task,
         callback: SchedulerTaskCallback,
@@ -1420,6 +1591,12 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             forall|h: u64| old(self).inner.latches.collected(h) ==> #[trigger] self.inner.latches.collected(h),
             TxnSchedulerInner::others_ready_kept(old(self).inner, self.inner, task.spec_cid()),
             TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+            // [T2-3c] the live commands: the others untouched, this one in its context or the pool; the executing
+            // contexts untouched; a commit's lock covers its keys
+            TxnSchedulerInner::cmds_kept_but(old(self).inner, self.inner, task.spec_cid()),
+            self.inner.cmd_of(task.spec_cid()) == Some(task.spec_cmd()),
+            TxnSchedulerInner::exec_kept(old(self).inner, self.inner, task.spec_cid()),
+            cmd_covers(task.spec_cmd(), self.inner.ctx_of(task.spec_cid()).lock),
     {
         let now = Instant::now();
         let cid = task.cid();
@@ -1476,8 +1653,11 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             }
             self.execute(task);
             proof {
+                assert(cmd_covers(task.spec_cmd(), s2.ctx_of(cid).lock));
                 s2.lemma_enqueue_inv_mod(self.inner, task, gcid, glock);
                 TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner);
+                TxnSchedulerInner::<L>::lemma_kept_frame(s0, self.inner, cid);
+                self.inner.lemma_pool_task(cid, s2.sched_worker_pool.ready@.len() as int);
             }
             return;
         }
@@ -1496,6 +1676,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         self.fail_fast_or_check_deadline(cid, deadline);
         proof {
             assert(self.inner.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+            TxnSchedulerInner::<L>::lemma_kept_frame(s0, self.inner, cid);
         }
         fail_point!("txn_scheduler_acquire_fail");
     }
@@ -1511,11 +1692,12 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             s2.task_slots@[id_index_spec(cid)]@ == s0.task_slots@[id_index_spec(cid)]@.insert(cid, c1),
             // the context as built
             c0.lock.wf(), c0.lock.owned_count == 0, c0.task is Some, c0.task.unwrap().spec_cid() == cid, c0.task.unwrap().has_cmd(),
-            c0.cb is Some, !c0.owned, c0.woken_up_resumable_lock_requests.0@.len() == 0,
+            c0.cb is Some, !c0.owned, c0.woken_up_resumable_lock_requests.0@.len() == 0, c0.pr is None,
+            cmd_covers(c0.task.unwrap().spec_cmd(), c0.lock),
             c0.toks@.id() == s0.latches.tok_id@, c0.toks@@ == IMap::<u64, HashSlice>::empty(),
             // as `acquire` left it
             c1.lock.wf(), c1.lock.required_hashes == c0.lock.required_hashes,
-            c1.cb == c0.cb, c1.owned == c0.owned, c1.woken_up_resumable_lock_requests == c0.woken_up_resumable_lock_requests,
+            c1.cb == c0.cb, c1.owned == c0.owned, c1.woken_up_resumable_lock_requests == c0.woken_up_resumable_lock_requests, c1.pr == c0.pr,
             c1.task == c0.task || (c1.task is None && c1.lock.owned_count == c1.lock.hashes().len()),
             s2.latches.wf(), s2.latches.size == s0.latches.size, s2.latches.tok_id == s0.latches.tok_id,
             s2.latches.holds(c1.toks@, c1.lock),
@@ -1605,12 +1787,15 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             TxnSchedulerInner::others_ready_kept(old(self).inner, self.inner, cid),
             TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
             TxnSchedulerInner::no_new_ctx(old(self).inner, self.inner),
+            TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
+            TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
         decreases old(self).inner.ctx_count(), 1int,
     {
         let ghost s0 = self.inner;
         proof {
             lemma_slots_num();
             assert(s0.ctx_ok(cid, s0.ctx_of(cid)));
+            assert(s0.cmd_of(cid) == Some(s0.ctx_of(cid).task.unwrap().spec_cmd()));
             // `cid` is not in the pool: a pooled task's context has no task, `cid`'s has one
             assert forall|i: int| 0 <= i < s0.sched_worker_pool.ready@.len() implies (#[trigger] s0.sched_worker_pool.ready@[i]).spec_cid() != cid by {
                 assert(s0.ctx_of(s0.sched_worker_pool.ready@[i].spec_cid()).task is None);
@@ -1623,11 +1808,16 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                 self.execute(task);
                 proof {
                     s1.lemma_inv_mod_of_inv(cid, s1.ctx_of(cid).lock);
+                    assert(cmd_covers(task.spec_cmd(), s1.ctx_of(cid).lock));
                     s1.lemma_enqueue_inv_mod(self.inner, task, cid, s1.ctx_of(cid).lock);
                     self.inner.lemma_inv_of_mod_slotted(cid);
                     assert(self.inner.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
                     Self::lemma_step_keeps_others(s0, self.inner, cid);
                     TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, self.inner.task_slots@, TASKS_SLOTS_NUM as int);
+                    // the live commands: `cid`'s moved from its context into the pool, the others untouched
+                    TxnSchedulerInner::<L>::lemma_kept_frame(s0, self.inner, cid);
+                    self.inner.lemma_pool_task(cid, s1.sched_worker_pool.ready@.len() as int);
+                    assert(self.inner.cmd_of(cid) == s0.cmd_of(cid));
                 }
             }
             Ok(None) => {
@@ -1635,6 +1825,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                     assert(self.inner.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
                     Self::lemma_step_keeps_others(s0, self.inner, cid);
                     TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, self.inner.task_slots@, TASKS_SLOTS_NUM as int);
+                    assert(self.inner.cmd_of(cid) == s0.cmd_of(cid));
                 }
             }
             // [port, T2-3b, T3] the spawn of the error reply (a stack-depth matter) run inline; the request source,
@@ -1656,6 +1847,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                     assert(s1.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
                     Self::lemma_step_keeps_others(s0, s1, cid);
                     TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, s1.task_slots@, TASKS_SLOTS_NUM as int);
+                    assert(s1.cmd_of(cid) == s0.cmd_of(cid));
+                    assert(TxnSchedulerInner::<L>::cmds_kept(s0, s1));
                 }
                 self.finish_with_err(cid, err, None);
                 proof {
@@ -1663,6 +1856,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                         assert(s1.ready_ctx(c) && s1.ctx_of(c) == s0.ctx_of(c));
                     }
                     TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner);
+                    TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.inner);
+                    TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.inner, cid);
                 }
             }
         }
@@ -1715,7 +1910,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [T2-3b] The contract: `cid` is slotted, not in the pool, and queued nowhere from its `owned_count` on (an executing
     /// command holding all its latches, or a woken one whose deadline passed with the pending hash taken); afterwards it
     /// is gone, the invariant holds, the other ready contexts are untouched, the pool only grew.
-    fn finish_with_err(&mut self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>)
+    pub(crate) fn finish_with_err(&mut self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>)
         requires
             old(self).inner.sched_inv(), old(self).inner.slotted(cid),
             forall|i: int| 0 <= i < old(self).inner.sched_worker_pool.ready@.len() ==> (#[trigger] old(self).inner.sched_worker_pool.ready@[i]).spec_cid() != cid,
@@ -1729,6 +1924,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             TxnSchedulerInner::others_ready_kept(old(self).inner, self.inner, cid),
             TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
             TxnSchedulerInner::no_new_ctx(old(self).inner, self.inner),
+            TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
+            TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
         decreases old(self).inner.ctx_count(), 0int,
     {
         debug!("write command finished with error"; "cid" => cid);
@@ -1743,6 +1940,11 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             assert forall|c: u64| #[trigger] s1.slotted(c) implies s0.slotted(c) by {
                 if id_index_spec(c) != id_index_spec(cid) { assert(s1.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
             }
+            // the live commands: `cid`'s gone (dequeued, not pooled), the others untouched
+            TxnSchedulerInner::<L>::lemma_kept_frame(s0, s1, cid);
+            assert(!s1.pooled(cid));
+            assert(s1.cmd_of(cid) is None);
+            assert(TxnSchedulerInner::<L>::cmds_kept(s0, s1));
         }
         // [port, T2-3b, T3] the context's fields taken apart (the verifier moves no field out of a struct piecemeal)
         let TaskContext { lock, cb, woken_up_resumable_lock_requests, toks, tag, .. } = tctx;
@@ -1780,6 +1982,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                 assert(s1.ready_ctx(c) && s1.ctx_of(c) == s0.ctx_of(c));
             }
             TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner);
+            TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.inner);
+            TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.inner, cid);
         }
     }
 
@@ -1806,7 +2010,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [T2-3b] The contract of a read's finish: `cid` executing (slotted, its task taken, so all its latches held;
     /// not in the pool; its callback owned by this path), a cid left to generate; afterwards `cid` is gone and the
     /// invariant holds (a chained command may have been scheduled).
-    fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind)
+    pub(crate) fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind)
         requires
             old(self).inner.sched_inv(), old(self).inner.slotted(cid),
             old(self).inner.ctx_of(cid).task is None, old(self).inner.ctx_of(cid).cb is Some,
@@ -1818,6 +2022,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             self.inner.id_alloc >= old(self).inner.id_alloc,
             self.inner.latches.size == old(self).inner.latches.size, self.inner.latches.tok_id == old(self).inner.latches.tok_id,
             TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+            !(pr is NextCommand) ==> TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
+            TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
     {
         SCHED_STAGE_COUNTER_VEC.get(tag).read_finish.inc();
 
@@ -1833,19 +2039,49 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
         // [port, T2-3b, T3] the context's fields taken apart (the verifier moves no field out of a struct piecemeal)
         let TaskContext { lock, cb, toks, .. } = tctx;
+        proof { Self::lemma_dequeued_kept(s0, s1, cid); }
         if let ProcessResult::NextCommand { cmd } = pr {
             SCHED_STAGE_COUNTER_VEC.get(tag).next_cmd.inc();
             let task = Task::force_create(self.inner.gen_id(), cmd);
             proof { Self::lemma_fresh_cid(s1, cid, lock, task.spec_cid()); }
             self.schedule_command(task, cb.unwrap(), None, Ghost(cid), Ghost(lock));
-            proof { TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner); }
+            proof {
+                TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner);
+                TxnSchedulerInner::<L>::lemma_exec_kept_nonexec(s1, self.inner, task.spec_cid(), cid);
+                TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.inner, cid);
+            }
         } else {
             cb.unwrap().execute(pr);
         }
         let ghost s2 = self.inner;
         proof { Self::lemma_release_ready(s0, s1, s2, cid, lock); }
         self.release_latches(lock, cid, None, toks);
-        proof { TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner); }
+        proof {
+            TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner);
+            TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s2, self.inner, cid);
+            if !(pr is NextCommand) {
+                TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s2, self.inner);
+            }
+        }
+    }
+
+    /// [T2-3c] A finishing command dequeued (`s0` → `s1`): its command is gone (it is not pooled), the other live
+    /// commands and the executing contexts untouched.
+    proof fn lemma_dequeued_kept(s0: TxnSchedulerInner<L>, s1: TxnSchedulerInner<L>, cid: u64)
+        requires
+            s0.sched_inv(), s0.slotted(cid),
+            forall|i: int| 0 <= i < s0.sched_worker_pool.ready@.len() ==> (#[trigger] s0.sched_worker_pool.ready@[i]).spec_cid() != cid,
+            s1.task_slots@.len() == TASKS_SLOTS_NUM,
+            s1.task_slots@[id_index_spec(cid)]@ == s0.task_slots@[id_index_spec(cid)]@.remove(cid),
+            forall|s: int| 0 <= s < TASKS_SLOTS_NUM && s != id_index_spec(cid) ==> s1.task_slots@[s] == s0.task_slots@[s],
+            s1.sched_worker_pool == s0.sched_worker_pool,
+        ensures TxnSchedulerInner::cmds_kept(s0, s1), TxnSchedulerInner::exec_kept(s0, s1, cid),
+    {
+        lemma_slots_num();
+        assert(s1.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+        TxnSchedulerInner::<L>::lemma_kept_frame(s0, s1, cid);
+        assert(!s1.pooled(cid));
+        assert(s1.cmd_of(cid) is None);
     }
 
     /// [T2-3b] A cid above the allocator (one about to be generated) is fresh in the state `s` before the generation:
@@ -1892,7 +2128,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [T2-3b] The contract: as `on_read_finished` (`cid` executing, its callback owned by this path), the outcome
     /// determined (the host contract: `is_undetermined_error`), a result to reply with, no pessimistic locks acquired
     /// (the gate); afterwards `cid` is gone and the invariant holds (a chained command may have been scheduled).
-    fn on_write_finished(
+    pub(crate) fn on_write_finished(
         &mut self,
         cid: u64,
         pr: Option<ProcessResult>,
@@ -1921,6 +2157,10 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             self.inner.id_alloc >= old(self).inner.id_alloc,
             self.inner.latches.size == old(self).inner.latches.size, self.inner.latches.tok_id == old(self).inner.latches.tok_id,
             TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
+            // [T2-3c] no chained command (the reply is not `NextCommand`): the live commands are kept
+            ((pr is Some ==> !(pr.unwrap() is NextCommand)) && (old(self).inner.ctx_of(cid).pr is Some ==> !(old(self).inner.ctx_of(cid).pr.unwrap() is NextCommand)))
+                ==> TxnSchedulerInner::cmds_kept(old(self).inner, self.inner) && self.inner.id_alloc == old(self).inner.id_alloc,
+            TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
     {
         // TODO: Does async apply prewrite worth a special metric here?
         if pipelined {
@@ -1975,6 +2215,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         }
         // [port, T2-3b, T3] the context's fields taken apart (the verifier moves no field out of a struct piecemeal)
         let TaskContext { lock, cb, pr: tctx_pr, woken_up_resumable_lock_requests, toks, .. } = tctx;
+        proof { Self::lemma_dequeued_kept(s0, s1, cid); }
+        let ghost pr_in = pr;
 
         let mut do_wake_up = !woken_up_resumable_lock_requests.is_empty();
         // If pipelined pessimistic lock or async apply prewrite takes effect, it's not
@@ -1996,12 +2238,19 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                     }
                 }
             };
+            let ghost chained = pr is NextCommand;
             if let ProcessResult::NextCommand { cmd } = pr {
                 SCHED_STAGE_COUNTER_VEC.get(tag).next_cmd.inc();
                 let task = Task::force_create(self.inner.gen_id(), cmd);
                 proof { Self::lemma_fresh_cid(s1, cid, lock, task.spec_cid()); }
                 self.schedule_command(task, cb, None, Ghost(cid), Ghost(lock));
-                proof { TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner); }
+                proof {
+                    TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s1, self.inner);
+                    TxnSchedulerInner::<L>::lemma_exec_kept_nonexec(s1, self.inner, task.spec_cid(), cid);
+                    TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.inner, cid);
+                    // a chained command came from the reply given or the context's
+                    assert((pr_in is Some && pr_in.unwrap() is NextCommand) || (c0.pr is Some && c0.pr.unwrap() is NextCommand));
+                }
             } else {
                 GLOBAL_TRACKERS.with_tracker(sched_details.tracker, |tracker: &mut Tracker| {
                     let now = Instant::now();
@@ -2032,7 +2281,15 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             let ghost s2 = self.inner;
             proof { Self::lemma_release_ready(s0, s1, s2, cid, lock); }
             self.release_latches(lock, cid, None, toks);
-            proof { TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner); }
+            proof {
+                TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner);
+                TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s2, self.inner, cid);
+                if (pr_in is Some ==> !(pr_in.unwrap() is NextCommand)) && (c0.pr is Some ==> !(c0.pr.unwrap() is NextCommand)) {
+                    assert(TxnSchedulerInner::<L>::cmds_kept(s1, s2));
+                    TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, s2);
+                    TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s2, self.inner);
+                }
+            }
         }
     }
 
@@ -2092,7 +2349,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [T2-3b] The contract: the task's command is executing (slotted, its task taken, not in the pool); if its deadline
     /// passed it is finished with the error and gone, otherwise nothing changed.
     #[inline]
-    fn check_task_deadline_exceeded(
+    pub(crate) fn check_task_deadline_exceeded(
         &mut self,
         task: &Task,
         sched_details: Option<&SchedulerDetails>,
@@ -2108,6 +2365,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
             r ==> !self.inner.slotted(task.spec_cid()) && self.inner.ctx_count() < old(self).inner.ctx_count(),
             !r ==> *self == *old(self),
+            TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
+            TxnSchedulerInner::exec_kept(old(self).inner, self.inner, task.spec_cid()),
     {
         if let Err(e) = task.cmd().deadline().check() {
             proof {
@@ -2187,7 +2446,7 @@ verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's v
 
 
 #[derive(Debug)]
-struct SchedulerDetails {
+pub(crate) struct SchedulerDetails {
     tracker: TrackerToken,
     stat: Statistics,
     start_instant: Instant,
@@ -2207,8 +2466,8 @@ struct SchedulerDetails {
 }
 
 impl SchedulerDetails {
-    #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
-    fn new(tracker: TrackerToken) -> Self {
+    #[verifier::external_body] // [port, T2-3b, T9-ctor] `Default::default()` of the statistics, the clock
+    pub(crate) fn new(tracker: TrackerToken) -> Self {
         SchedulerDetails {
             tracker,
             stat: Default::default(),
@@ -2288,14 +2547,163 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [port, T2-3, T9-hook] the next task the pool holds for the host's steps
     // [port, T2-3b, T3] the pool as the field path (`get_sched_pool` returns `&mut`, which the verifier does not take)
     pub(crate) fn next_ready(&mut self) -> (r: Option<Task>) // [port, T2-3b, T9-hook] crate-visible: the drivers are in-crate
+        requires old(self).inner.sched_inv(),
         ensures
             self.inner == (TxnSchedulerInner { sched_worker_pool: self.inner.sched_worker_pool, ..old(self).inner }),
             self.inner.sched_worker_pool.parked == old(self).inner.sched_worker_pool.parked,
             old(self).inner.sched_worker_pool.ready@.len() == 0 ==> r is None && self.inner.sched_worker_pool.ready@ == old(self).inner.sched_worker_pool.ready@,
             old(self).inner.sched_worker_pool.ready@.len() > 0 ==> r == Some(old(self).inner.sched_worker_pool.ready@[0])
                 && self.inner.sched_worker_pool.ready@ == old(self).inner.sched_worker_pool.ready@.drop_first(),
+            // [T2-3c] the invariant holds; the task taken is a live command's (slotted, its task taken, all latches
+            // held, the command present) and no longer pooled; the other live commands are kept
+            self.inner.sched_inv(),
+            r is Some ==> old(self).inner.cmd_of(r.unwrap().spec_cid()) == Some(r.unwrap().spec_cmd()) && !self.inner.pooled(r.unwrap().spec_cid()),
+            TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
     {
-        self.inner.sched_worker_pool.next_ready()
+        let ghost s0 = self.inner;
+        let r = self.inner.sched_worker_pool.next_ready();
+        proof {
+            lemma_slots_num();
+            let p0 = s0.sched_worker_pool.ready@;
+            let p1 = self.inner.sched_worker_pool.ready@;
+            if p0.len() > 0 {
+                assert forall|i: int| 0 <= i < p1.len() implies p1[i] == p0[i + 1] by {}
+                let c = p0[0].spec_cid();
+                s0.lemma_pool_task(c, 0);
+                if self.inner.pooled(c) {
+                    let i = choose|i: int| 0 <= i < p1.len() && (#[trigger] p1[i]).spec_cid() == c;
+                    assert(p0[i + 1].spec_cid() == p0[0].spec_cid());
+                }
+            }
+            assert forall|c: u64| (#[trigger] self.inner.cmd_of(c)) is Some implies s0.cmd_of(c) == self.inner.cmd_of(c) by {
+                if !(self.inner.slotted(c) && self.inner.ctx_of(c).task is Some) {
+                    let i = choose|i: int| 0 <= i < p1.len() && (#[trigger] p1[i]).spec_cid() == c;
+                    assert(p1[i] == p0[i + 1]);
+                    s0.lemma_pool_task(c, i + 1);
+                    self.inner.lemma_pool_task(c, i);
+                }
+            }
+        }
+        r
+    }
+
+    /// [T2-3c] The host reads, from an executing command's tokens, the store's current slices of its hashes
+    /// (`Engine::agree`): what carries an in-flight command's snapshot to the view at its effect.
+    pub(crate) fn agree_hook(&self, e: &E, cid: u64)
+        requires self.inner.sched_inv(), self.inner.slotted(cid), self.inner.latches.tok_id@ == e.toks_id(),
+        ensures forall|h: u64| self.inner.ctx_of(cid).toks@@.dom().contains(h) ==> #[trigger] self.inner.ctx_of(cid).toks@@[h] == slice_of(e.view(), h),
+    {
+        proof { lemma_slots_num(); assert(self.inner.ctx_ok(cid, self.inner.ctx_of(cid))); }
+        let idx = id_index(cid);
+        let slot = &self.inner.task_slots[idx];
+        // [port, T2-3c, T3] `get(&cid).unwrap()` as a match
+        match slot.get(&cid) {
+            Some(tctx) => { e.agree(Tracked(tctx.toks.borrow())); }
+            None => { unreachable_no_ctx(); }
+        }
+    }
+
+    /// [T2-3c] The executing path owns the context after its snapshot (upstream `process_write`, the `try_own` after
+    /// the snapshot arrives: false when the deadline event owned it first, and the command is finished with
+    /// `DeadlineExceeded`). Only `owned` changes; an owned context keeps its callback.
+    pub(crate) fn try_own_hook(&mut self, cid: u64) -> (r: bool)
+        requires
+            old(self).inner.sched_inv(), old(self).inner.slotted(cid),
+            forall|i: int| 0 <= i < old(self).inner.sched_worker_pool.ready@.len() ==> (#[trigger] old(self).inner.sched_worker_pool.ready@[i]).spec_cid() != cid,
+        ensures
+            self.inner.sched_inv(),
+            r == !old(self).inner.ctx_of(cid).owned,
+            self.inner == (TxnSchedulerInner { task_slots: self.inner.task_slots, ..old(self).inner }),
+            forall|c: u64| #[trigger] self.inner.slotted(c) == old(self).inner.slotted(c),
+            forall|c: u64| c != cid && #[trigger] self.inner.slotted(c) ==> self.inner.ctx_of(c) == old(self).inner.ctx_of(c),
+            self.inner.ctx_of(cid) == (TaskContext { owned: true, ..old(self).inner.ctx_of(cid) }),
+            r ==> self.inner.ctx_of(cid).cb is Some,
+            TxnSchedulerInner::cmds_kept(old(self).inner, self.inner), TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
+    {
+        let ghost s0 = self.inner;
+        let ghost c0 = s0.ctx_of(cid);
+        proof { lemma_slots_num(); assert(s0.ctx_ok(cid, c0)); }
+        let idx = id_index(cid);
+        let mut slot = take_map(&mut self.inner.task_slots, idx);
+        let mut tctx = slot.remove(&cid).unwrap();
+        let r = tctx.try_own();
+        let ghost c1 = tctx;
+        slot.insert(cid, tctx);
+        put_map(&mut self.inner.task_slots, idx, slot);
+        proof {
+            assert(self.inner.ctx_of(cid) == c1);
+            assert(self.inner.task_slots@[idx as int]@.dom() =~= s0.task_slots@[idx as int]@.dom().insert(cid));
+            assert(self.inner.ctx_ok(cid, c1));
+            s0.lemma_inv_mod_of_inv(cid, c1.lock);
+            s0.lemma_inv_mod_after_ctx(self.inner, cid, cid, c1.lock);
+            self.inner.lemma_inv_of_mod_slotted(cid);
+            assert forall|c: u64| #[trigger] self.inner.slotted(c) == s0.slotted(c) by {
+                if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+            }
+            assert forall|c: u64| c != cid && #[trigger] self.inner.slotted(c) implies self.inner.ctx_of(c) == s0.ctx_of(c) by {
+                if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+            }
+            assert(self.inner.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+            TxnSchedulerInner::<L>::lemma_kept_frame(s0, self.inner, cid);
+            assert(self.inner.cmd_of(cid) == s0.cmd_of(cid));
+        }
+        r
+    }
+
+    /// [T2-3c] The write-effect event of an executing command, under its latches: `Engine::write_held` with the
+    /// context's tokens, which come back valued at the new view. Only the tokens' values change in the scheduler.
+    pub(crate) fn effect_hook(&mut self, e: &mut E, cid: u64, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) -> (r: Ghost<Receipt>)
+        requires
+            old(self).inner.sched_inv(), old(self).inner.slotted(cid), old(self).inner.ctx_of(cid).task is None,
+            forall|i: int| 0 <= i < old(self).inner.sched_worker_pool.ready@.len() ==> (#[trigger] old(self).inner.sched_worker_pool.ready@[i]).spec_cid() != cid,
+            old(self).inner.latches.tok_id@ == old(e).toks_id(),
+            batch_held(batch.modifies@, old(self).inner.ctx_of(cid).toks@@.dom()),
+            extends(old(e).log(), log2@),
+            store_inv(old(e).cfg(), old(e).id(), log2@, view_after(old(e).view(), batch.modifies@)),
+            store_composed(old(e).cfg(), log2@, old(e).env(), sched2@),
+        ensures
+            self.inner.sched_inv(),
+            e.log() == log2@, e.view() == view_after(old(e).view(), batch.modifies@),
+            e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.sched() == sched2@, e.toks_id() == old(e).toks_id(),
+            r@.log == log2@, r@.view == e.view(),
+            self.inner == (TxnSchedulerInner { task_slots: self.inner.task_slots, ..old(self).inner }),
+            forall|c: u64| #[trigger] self.inner.slotted(c) == old(self).inner.slotted(c),
+            forall|c: u64| c != cid && #[trigger] self.inner.slotted(c) ==> self.inner.ctx_of(c) == old(self).inner.ctx_of(c),
+            self.inner.ctx_of(cid) == (TaskContext { toks: self.inner.ctx_of(cid).toks, ..old(self).inner.ctx_of(cid) }),
+            self.inner.ctx_of(cid).toks@@.dom() == old(self).inner.ctx_of(cid).toks@@.dom(),
+            forall|h: u64| self.inner.ctx_of(cid).toks@@.dom().contains(h) ==> #[trigger] self.inner.ctx_of(cid).toks@@[h] == slice_of(e.view(), h),
+            TxnSchedulerInner::cmds_kept(old(self).inner, self.inner), TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
+    {
+        let ghost s0 = self.inner;
+        let ghost c0 = s0.ctx_of(cid);
+        proof { lemma_slots_num(); assert(s0.ctx_ok(cid, c0)); }
+        let idx = id_index(cid);
+        let mut slot = take_map(&mut self.inner.task_slots, idx);
+        let mut tctx = slot.remove(&cid).unwrap();
+        let r = e.write_held(batch, log2, sched2, Tracked(tctx.toks.borrow_mut()));
+        let ghost c1 = tctx;
+        slot.insert(cid, tctx);
+        put_map(&mut self.inner.task_slots, idx, slot);
+        proof {
+            assert(self.inner.ctx_of(cid) == c1);
+            assert(self.inner.task_slots@[idx as int]@.dom() =~= s0.task_slots@[idx as int]@.dom().insert(cid));
+            assert(self.inner.latches.holds(c1.toks@, c1.lock));
+            assert(self.inner.ctx_ok(cid, c1));
+            s0.lemma_inv_mod_of_inv(cid, c1.lock);
+            s0.lemma_inv_mod_after_ctx(self.inner, cid, cid, c1.lock);
+            self.inner.lemma_inv_of_mod_slotted(cid);
+            assert forall|c: u64| #[trigger] self.inner.slotted(c) == s0.slotted(c) by {
+                if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+            }
+            assert forall|c: u64| c != cid && #[trigger] self.inner.slotted(c) implies self.inner.ctx_of(c) == s0.ctx_of(c) by {
+                if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+            }
+            assert(self.inner.sched_worker_pool.ready@.take(s0.sched_worker_pool.ready@.len() as int) =~= s0.sched_worker_pool.ready@);
+            TxnSchedulerInner::<L>::lemma_kept_frame(s0, self.inner, cid);
+            assert(!self.inner.pooled(cid));
+            assert(self.inner.cmd_of(cid) is None);
+        }
+        r
     }
 
     /// [port, T2-3b, T9-hook] the host's deadline event for a parked command (upstream: the spawned wait of
@@ -2310,12 +2718,25 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             self.inner.ctx_count() == old(self).inner.ctx_count(),
             forall|c: u64| #[trigger] self.inner.slotted(c) == old(self).inner.slotted(c),
             self.inner == (TxnSchedulerInner { task_slots: self.inner.task_slots, ..old(self).inner }),
+            // [T2-3c] every context's task, lock and tokens as they were (only `cid`'s `owned` / `cb`)
+            forall|c: u64| #[trigger] self.inner.slotted(c) ==> self.inner.ctx_of(c).task == old(self).inner.ctx_of(c).task
+                && self.inner.ctx_of(c).lock == old(self).inner.ctx_of(c).lock && self.inner.ctx_of(c).toks == old(self).inner.ctx_of(c).toks,
+            // an owned context (the executing path's) keeps its callback; the others are untouched
+            forall|c: u64| #[trigger] self.inner.slotted(c) && old(self).inner.ctx_of(c).owned ==> self.inner.ctx_of(c) == old(self).inner.ctx_of(c),
+            forall|c: u64| c != cid && #[trigger] self.inner.slotted(c) ==> self.inner.ctx_of(c) == old(self).inner.ctx_of(c),
+            TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
     {
         let ghost s0 = self.inner;
         proof { lemma_slots_num(); }
         let cb = self.inner.try_own_and_take_cb(cid);
         proof {
             let idx = id_index_spec(cid);
+            assert forall|c: u64| #[trigger] self.inner.slotted(c) implies self.inner.ctx_of(c).task == s0.ctx_of(c).task
+                && self.inner.ctx_of(c).lock == s0.ctx_of(c).lock && self.inner.ctx_of(c).toks == s0.ctx_of(c).toks by {
+                if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
+                else if c != cid { assert(self.inner.task_slots@[idx]@[c] == s0.task_slots@[idx]@[c]); }
+            }
+            assert forall|c: u64| (#[trigger] self.inner.cmd_of(c)) is Some implies s0.cmd_of(c) == self.inner.cmd_of(c) by {}
             assert forall|c: u64| #[trigger] self.inner.slotted(c) == s0.slotted(c) by {
                 if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
             }
@@ -2339,6 +2760,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                 &&& self.inner.slotted(c)
                 &&& self.inner.ctx_of(c).task is None
                 &&& self.inner.ctx_of(c).lock.owned_count == self.inner.ctx_of(c).lock.hashes().len()
+                &&& self.inner.sched_worker_pool.ready@[i].has_cmd()
+                &&& cmd_covers(self.inner.sched_worker_pool.ready@[i].spec_cmd(), self.inner.ctx_of(c).lock)
             } by {
                 let c = self.inner.sched_worker_pool.ready@[i].spec_cid();
                 if id_index_spec(c) != idx { assert(self.inner.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
@@ -2381,3 +2804,603 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
 
 // [port, T2-3b, T9-syntax] the derived `Clone` of `TxnScheduler` (the shared handle's) is not carried: the sync parts run
 // through `&mut self`, and the two `self.clone()` sites (the spawned replies) are the host's hooks / run inline
+
+// [T2-3c] The host's atomic steps over the verified scheduler (`storage/txn/scheduler.rs`) and the store contract
+// (`store.rs`), under any schedule. A `Host` holds the engine, the scheduler and the commands the host has taken
+// out of the pool with their snapshots (`InFlight`). Its steps are the host's events (roadmap §5 T2-3,
+// `host-contract.md` §3): a command arrives (`arrive`: scheduled, its latches acquired or the command parked), the
+// host runs the next ready task (`run_next`: the deadline check, the snapshot, the ownership — in flight from then
+// on), a command in flight takes effect (`effect`: its certificate computed at its snapshot, carried to the current
+// view by its tokens, the write under its latches, the finish with its wake-ups), the deadline event of a parked
+// command fires (`deadline`). `host_inv` is kept by every step: the store's `run_ok` (its run a behaviour of the
+// spec, `theorem_host`), the scheduler's `sched_inv`, and the facts the in-flight commands rest on. Any sequence of
+// steps — any schedule — keeps it: the theorem over interleaved executions is the conjunction of the four steps'
+// contracts, each requiring and ensuring `host_inv` (the harness's scenario H drives one such schedule).
+//
+// This cut takes commit commands (the other kinds' readiness frames are not in `segments.rs` yet) with distinct
+// commit timestamps among the live commands (a duplicate commit in flight is `drive_duplicate_in_flight`'s case,
+// not this driver's).
+
+verus! {
+
+/// A command the host took out of the pool and snapshotted: executing until its effect. Its snapshot is held beside
+/// it in `Host::snaps` (the same index): a `Vec` of a generic struct inside `Host` makes Verus panic
+/// (vir/context.rs:233), a `Vec<S>` does not.
+pub struct InFlight {
+    pub cid: u64,
+    pub tracker: TrackerToken,
+    pub tag: CommandKind,
+    pub metadata: TaskMetadata<'static>,
+    pub commit: Commit,
+    /// The snapshot's view (what the certificate is computed at).
+    pub v: Ghost<MvccView>,
+}
+
+/// The commands in flight (a non-generic wrapper: a `Vec` of a local struct directly inside the generic `Host` makes
+/// Verus panic, vir/context.rs:233; `Latches { slots: Vec<Latch> }` is the working shape).
+pub struct InFlights {
+    pub entries: Vec<InFlight>,
+}
+
+/// The host: the engine, the scheduler, the commands in flight with their snapshots. (An `impl` whose generics
+/// carry an associated-type equality bound, `E: Engine<Snap = S>`, makes Verus panic, vir/context.rs:233: the
+/// snapshot type is `E::Snap` throughout.)
+#[verifier::reject_recursive_types(E)]
+#[verifier::reject_recursive_types(L)]
+pub struct Host<E: Engine, L: LockManager> {
+    pub e: E,
+    pub sched: TxnScheduler<E, L>,
+    pub inflight: InFlights,
+    pub snaps: Vec<E::Snap>,
+}
+
+impl<E: Engine, L: LockManager> Host<E, L> {
+    /// `c` is in flight.
+    pub(crate) open spec fn executing(&self, c: u64) -> bool {
+        exists|i: int| 0 <= i < self.inflight.entries@.len() && (#[trigger] self.inflight.entries@[i]).cid == c
+    }
+    pub(crate) open spec fn inflight_idx(&self, c: u64) -> int {
+        choose|i: int| 0 <= i < self.inflight.entries@.len() && (#[trigger] self.inflight.entries@[i]).cid == c
+    }
+    /// The live command of a cid: in flight (the host holds it) or the scheduler's (queued, parked or pooled).
+    pub(crate) open spec fn live(&self, c: u64) -> Option<Commit> {
+        if self.executing(c) { Some(self.inflight.entries@[self.inflight_idx(c)].commit) }
+        else if self.sched.inner.cmd_of(c) is Some { commit_of(self.sched.inner.cmd_of(c).unwrap()) }
+        else { None }
+    }
+    /// What an in-flight command rests on: its context is slotted with its task taken, not pooled, owned by the
+    /// executing path with its callback; its snapshot's view is well formed; its lock covers its keys; its tokens
+    /// read its snapshot's slices.
+    pub(crate) open spec fn inflight_ok(&self, i: int) -> bool {
+        let s = self.sched.inner;
+        let f = self.inflight.entries@[i];
+        &&& s.slotted(f.cid) && s.ctx_of(f.cid).task is None && !s.pooled(f.cid)
+        &&& s.ctx_of(f.cid).owned && s.ctx_of(f.cid).cb is Some
+        &&& self.snaps@[i].mvcc_view() == f.v@ && view_ok(f.v@)
+        &&& keys_covered(f.commit.keys@, s.ctx_of(f.cid).lock.hashes())
+        &&& forall|h: u64| s.ctx_of(f.cid).toks@@.dom().contains(h) ==> #[trigger] s.ctx_of(f.cid).toks@@[h] == slice_of(f.v@, h)
+    }
+    /// The host's invariant.
+    pub(crate) open spec fn host_inv(&self) -> bool {
+        let s = self.sched.inner;
+        &&& run_ok(&self.e)
+        &&& s.sched_inv()
+        &&& s.latches.tok_id@ == self.e.toks_id()
+        &&& s.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64
+        &&& forall|c: u64| (#[trigger] s.cmd_of(c)) is Some ==> commit_of(s.cmd_of(c).unwrap()) is Some
+        &&& self.snaps@.len() == self.inflight.entries@.len()
+        &&& forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i)
+        &&& forall|i: int, i2: int| 0 <= i < self.inflight.entries@.len() && 0 <= i2 < self.inflight.entries@.len() && i != i2 ==>
+            (#[trigger] self.inflight.entries@[i]).cid != (#[trigger] self.inflight.entries@[i2]).cid
+        // every live command is ready at the current store with its evidence
+        &&& forall|c: u64| (#[trigger] self.live(c)) is Some ==>
+            commit_ready(self.e.cfg(), 0, self.e.log(), self.live(c).unwrap()) && commit_evidence(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap())
+        // the live commands' commit timestamps are distinct
+        &&& forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
+            self.live(c1).unwrap().commit_ts != self.live(c2).unwrap().commit_ts
+    }
+
+    /// The host over a store with the invariant: the latches hold the store's fresh token map; nothing is live.
+    pub(crate) fn new(e: E, latch_size: usize, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Host<E, L>)
+        requires run_ok(&e), latch_size > 0,
+        ensures r.host_inv(), r.e.cfg() == e.cfg(), r.e.log() == e.log(), r.e.env() == e.env(), r.e.view() == e.view(),
+    {
+        let mut e1 = e;
+        let toks = e1.fresh_tokens();
+        let latches = Latches::new(latch_size, toks);
+        let sched = TxnScheduler::<E, L>::new_for_port(latches, lock_mgr, concurrency_manager, txn_status_cache);
+        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new() };
+        proof {
+            h.sched.lemma_new_inv();
+            assert forall|c: u64| !(#[trigger] h.sched.inner.pooled(c)) by {}
+            assert forall|c: u64| !(#[trigger] h.sched.inner.slotted(c)) by {
+                lemma_slots_num();
+            }
+            assert forall|c: u64| !((#[trigger] h.live(c)) is Some) by {}
+        }
+        h
+    }
+
+    /// A commit request arrives: ready at the store with its evidence, its commit timestamp fresh among the live
+    /// commands. It is scheduled: its latches acquired and the task pooled, or the command parked.
+    pub(crate) fn arrive(&mut self, c: Commit, cb: StorageCallback)
+        requires
+            old(self).host_inv(),
+            commit_ready(old(self).e.cfg(), 0, old(self).e.log(), c), commit_evidence(old(self).e.cfg(), old(self).e.log(), old(self).e.env(), c),
+            forall|c2: u64| (#[trigger] old(self).live(c2)) is Some ==> old(self).live(c2).unwrap().commit_ts != c.commit_ts,
+            old(self).sched.inner.id_alloc + 2 < 0xFFFF_FFFF_FFFF_FFFFu64,
+        ensures self.host_inv(), self.e == old(self).e, self.inflight.entries@ == old(self).inflight.entries@, self.snaps@ == old(self).snaps@,
+    {
+        let ghost h0 = *self;
+        let ghost s0 = self.sched.inner;
+        let ghost cg = c;
+        proof { lemma_slots_num(); }
+        let cid = self.sched.inner.gen_id();
+        let ghost s1 = self.sched.inner;
+        let task = Task::force_create(cid, Command::Commit(c));
+        let ghost g: u64 = (cid + 1) as u64;
+        let ghost glock: crate::ports::tikv::storage::txn::Lock = arbitrary();
+        proof {
+            // the allocator moved: the slots and the pool as they were
+            assert(s1.slots_ok());
+            assert(s1.sched_inv());
+            // `cid` is fresh: unslotted (every slotted cid is at most the old allocator), queued nowhere
+            if s1.slotted(cid) { assert(s0.slotted(cid)); assert(cid <= s0.id_alloc); }
+            assert forall|h: u64| !s1.latches.queued(h, cid) by { if s1.latches.queued(h, cid) { assert(s1.slotted(cid)); } }
+            s1.lemma_inv_mod_of_inv(g, glock);
+        }
+        self.sched.schedule_command(task, SchedulerTaskCallback::NormalRequestCallback(cb), None, Ghost(g), Ghost(glock));
+        let ghost s2 = self.sched.inner;
+        proof {
+            // `g` (one above `cid`) is queued nowhere: the invariant proper
+            assert forall|h: u64| !s2.latches.queued(h, g) by {
+                if s2.latches.queued(h, g) { assert(s1.latches.queued(h, g)); assert(s1.slotted(g)); assert(g <= s1.id_alloc); }
+            }
+            s2.lemma_inv_of_mod_unqueued(g, glock);
+            // the live commands: the others as they were (or gone), `cid`'s the commit
+            assert(s2.cmd_of(cid) == Some(Command::Commit(cg)));
+            assert forall|c2: u64| c2 != cid implies s1.cmd_of(c2) == s0.cmd_of(c2) by {}
+            assert forall|c2: u64| c2 != cid && (#[trigger] self.live(c2)) is Some implies self.live(c2) == h0.live(c2) by {
+                assert(self.executing(c2) == h0.executing(c2));
+                if self.executing(c2) { assert(self.inflight_idx(c2) == h0.inflight_idx(c2)); }
+                else { assert(s1.cmd_of(c2) == s2.cmd_of(c2)); }
+            }
+            assert(!self.executing(cid)) by {
+                if self.executing(cid) {
+                    let i = self.inflight_idx(cid);
+                    assert(h0.inflight_ok(i));
+                    assert(s0.slotted(cid));
+                }
+            }
+            assert(self.live(cid) == Some(cg));
+            // the in-flight entries: untouched (a fresh cid's step keeps every executing context)
+            assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight_ok(i) by {
+                let f = self.inflight.entries@[i];
+                assert(h0.inflight_ok(i));
+                assert(f.cid != cid);
+                assert(s2.ctx_of(f.cid) == s0.ctx_of(f.cid));
+                if s2.pooled(f.cid) { assert(s2.cmd_of(f.cid) is Some); assert(s1.cmd_of(f.cid) is Some); }
+            }
+        }
+    }
+
+    /// The host runs the next ready task: the deadline check, the snapshot, the ownership of the context; the
+    /// command is in flight from then on (or finished with `DeadlineExceeded`).
+    #[verifier::rlimit(80)] // [T2-3c] the host's invariant is wide (the four facts per in-flight entry)
+    pub(crate) fn run_next(&mut self)
+        requires old(self).host_inv(),
+        ensures self.host_inv(), self.e == old(self).e,
+    {
+        let ghost h0 = *self;
+        let ghost s0 = self.sched.inner;
+        proof { lemma_slots_num(); }
+        let r = self.sched.next_ready();
+        let ghost s1 = self.sched.inner;
+        match r {
+            None => {
+                proof {
+                    // the pool is as it was (its queues' views): the slots, the live commands and the in-flight entries too
+                    assert forall|c: u64| #[trigger] s1.cmd_of(c) == s0.cmd_of(c) by {
+                        assert(s1.pooled(c) == s0.pooled(c));
+                        if s1.pooled(c) { assert(s1.pool_task(c) == s0.pool_task(c)); }
+                    }
+                    assert forall|c: u64| #[trigger] self.live(c) == h0.live(c) by {
+                        assert(self.executing(c) == h0.executing(c));
+                        if self.executing(c) { assert(self.inflight_idx(c) == h0.inflight_idx(c)); }
+                    }
+                    assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight_ok(i) by {
+                        let f = self.inflight.entries@[i];
+                        assert(h0.inflight_ok(i));
+                        assert(s1.pooled(f.cid) == s0.pooled(f.cid));
+                    }
+                    // the invariant, conjunct by conjunct
+                    assert(run_ok(&self.e));
+                    assert(self.sched.inner.sched_inv());
+                    assert(self.sched.inner.latches.tok_id@ == self.e.toks_id());
+                    assert(self.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64);
+                    assert(forall|c: u64| (#[trigger] self.sched.inner.cmd_of(c)) is Some ==> commit_of(self.sched.inner.cmd_of(c).unwrap()) is Some);
+                    assert(self.snaps@.len() == self.inflight.entries@.len());
+                    assert(forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i));
+                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==>
+                        commit_ready(self.e.cfg(), 0, self.e.log(), self.live(c).unwrap()) && commit_evidence(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap()));
+                    assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
+                        self.live(c1).unwrap().commit_ts != self.live(c2).unwrap().commit_ts);
+                    assert(self.host_inv());
+                }
+            }
+            Some(task) => {
+                let cid = task.cid();
+                let ghost tg = task;
+                proof {
+                    assert(s0.sched_worker_pool.ready@[0] == task);
+                    assert(s0.slotted(cid) && s0.ctx_of(cid).task is None && s0.ctx_of(cid).lock.owned_count == s0.ctx_of(cid).lock.hashes().len());
+                    assert(task.has_cmd() && cmd_covers(task.spec_cmd(), s0.ctx_of(cid).lock));
+                    assert(s0.cmd_of(cid) == Some(task.spec_cmd()));
+                    assert(commit_of(task.spec_cmd()) is Some);
+                    assert(keys_covered(commit_of(task.spec_cmd()).unwrap().keys@, s0.ctx_of(cid).lock.hashes()));
+                    assert(!self.executing(cid)) by {
+                        if self.executing(cid) { let i = self.inflight_idx(cid); assert(h0.inflight_ok(i)); }
+                    }
+                    assert(h0.live(cid) == commit_of(task.spec_cmd()));
+                    Self::lemma_kept_live(h0, *self, cid);
+                    // the pool pop leaves the slots: the executing contexts untouched
+                    assert(TxnSchedulerInner::<L>::exec_kept(s0, s1, cid));
+                }
+                if self.sched.check_task_deadline_exceeded(&task, None) {
+                    proof {
+                        TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.sched.inner);
+                        TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.sched.inner, cid);
+                        Self::lemma_gone_live(h0, *self, cid);
+                    }
+                    return;
+                }
+                let tag = task.cmd().tag();
+                let tracker = task.tracker_token();
+                let metadata = TaskMetadata::from_ctx(task.cmd().resource_control_ctx());
+                let cmd = task.into_cmd();
+                proof { assert(commit_of(tg.spec_cmd()) is Some); }
+                // [port, T2-3c] a live command is a commit (`host_inv`): the other arms are unreachable (an
+                // `external_body` helper returning a `Commit` makes Verus panic, vir/context.rs:233)
+                let commit = match cmd { Command::Commit(c) => c, _ => { proof { assert(false); } return; } };
+                proof { assert(commit_of(tg.spec_cmd()) == Some(commit)); }
+                let snap = self.e.snapshot();
+                let ghost v = self.e.view();
+                let owned = self.sched.try_own_hook(cid);
+                let ghost s2 = self.sched.inner;
+                proof {
+                    TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, s2);
+                    TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, s2, cid);
+                }
+                if !owned {
+                    // [port, T2-3c] upstream `process_write`: the deadline event owned the context first
+                    proof { assert(s2.ctx_ok(cid, s2.ctx_of(cid))); }
+                    self.sched.finish_with_err(cid, StorageError::from(StorageErrorInner::DeadlineExceeded), None);
+                    proof {
+                        TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s2, self.sched.inner);
+                        TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s2, self.sched.inner, cid);
+                        Self::lemma_gone_live(h0, *self, cid);
+                    }
+                    return;
+                }
+                self.sched.agree_hook(&self.e, cid);
+                self.inflight.entries.push(InFlight { cid, tracker, tag, metadata, commit, v: Ghost(v) });
+                self.snaps.push(snap);
+                proof {
+                    let n = h0.inflight.entries@.len() as int;
+                    assert(self.inflight.entries@[n].cid == cid);
+                    assert(self.inflight.entries@.take(n) =~= h0.inflight.entries@);
+                    assert(self.snaps@.take(n) =~= h0.snaps@);
+                    // the in-flight entries: the old ones untouched, the new one as the pool clause left its context
+                    assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight_ok(i) by {
+                        let f = self.inflight.entries@[i];
+                        if i < n {
+                            assert(f == h0.inflight.entries@[i]);
+                            assert(self.snaps@[i] == h0.snaps@[i]);
+                            assert(h0.inflight_ok(i));
+                            assert(f.cid != cid);
+                            assert(s2.ctx_of(f.cid) == s0.ctx_of(f.cid));
+                            if s2.pooled(f.cid) { assert(s2.cmd_of(f.cid) is Some); assert(s1.cmd_of(f.cid) is Some); assert(s0.cmd_of(f.cid) is Some); }
+                        } else {
+                            assert(f.cid == cid);
+                            assert(!s2.pooled(cid));
+                        }
+                    }
+                    assert forall|i: int, i2: int| 0 <= i < self.inflight.entries@.len() && 0 <= i2 < self.inflight.entries@.len() && i != i2 implies
+                        (#[trigger] self.inflight.entries@[i]).cid != (#[trigger] self.inflight.entries@[i2]).cid by {
+                        if i == n { assert(h0.inflight_ok(i2)); assert(h0.inflight.entries@[i2].cid != cid); }
+                        else if i2 == n { assert(h0.inflight_ok(i)); assert(h0.inflight.entries@[i].cid != cid); }
+                    }
+                    // the live commands as before: `cid`'s moved from the pool into the host's hands
+                    assert forall|c: u64| (#[trigger] self.live(c)) is Some implies self.live(c) == h0.live(c) by {
+                        if c == cid {
+                            assert(self.executing(cid));
+                            let i = self.inflight_idx(cid);
+                            assert(i == n);
+                            assert(self.live(cid) == Some(commit));
+                        } else {
+                            assert(self.executing(c) == h0.executing(c));
+                            if self.executing(c) {
+                                let i = self.inflight_idx(c);
+                                assert(i < n);
+                                assert(h0.inflight.entries@[i].cid == c);
+                                assert(h0.inflight_idx(c) == i);
+                            } else {
+                                assert(s1.cmd_of(c) == s2.cmd_of(c));
+                                assert(s0.cmd_of(c) == s1.cmd_of(c));
+                            }
+                        }
+                    }
+                    // the invariant, conjunct by conjunct
+                    assert(run_ok(&self.e));
+                    assert(self.sched.inner.sched_inv());
+                    assert(self.sched.inner.latches.tok_id@ == self.e.toks_id());
+                    assert(self.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64);
+                    assert(forall|c: u64| (#[trigger] self.sched.inner.cmd_of(c)) is Some ==> commit_of(self.sched.inner.cmd_of(c).unwrap()) is Some);
+                    assert(self.snaps@.len() == self.inflight.entries@.len());
+                    assert(forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i));
+                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==>
+                        commit_ready(self.e.cfg(), 0, self.e.log(), self.live(c).unwrap()) && commit_evidence(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap()));
+                    assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
+                        self.live(c1).unwrap().commit_ts != self.live(c2).unwrap().commit_ts);
+                    assert(self.host_inv());
+                }
+            }
+        }
+    }
+
+    /// A scheduler step of `cid` that keeps the commands (`cmds_kept`) and the executing contexts, with the engine and
+    /// the in-flight entries as they were: every other live command is as it was.
+    proof fn lemma_kept_live(h0: Self, h1: Self, cid: u64)
+        requires
+            h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps,
+            TxnSchedulerInner::cmds_kept(h0.sched.inner, h1.sched.inner),
+        ensures forall|c: u64| c != cid && (#[trigger] h1.live(c)) is Some ==> h0.live(c) == h1.live(c),
+    {
+        assert forall|c: u64| c != cid && (#[trigger] h1.live(c)) is Some implies h0.live(c) == h1.live(c) by {
+            assert(h1.executing(c) == h0.executing(c));
+            if h1.executing(c) { assert(h1.inflight_idx(c) == h0.inflight_idx(c)); }
+        }
+    }
+
+    /// A command finished by a scheduler step (`cid` gone: unslotted, not pooled, not in flight), the commands kept,
+    /// the executing contexts kept, the engine untouched: the invariant holds again.
+    proof fn lemma_gone_live(h0: Self, h1: Self, cid: u64)
+        requires
+            h0.host_inv(), h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps,
+            h1.sched.inner.sched_inv(), h1.sched.inner.latches.tok_id == h0.sched.inner.latches.tok_id,
+            h1.sched.inner.id_alloc == h0.sched.inner.id_alloc,
+            !h1.sched.inner.slotted(cid), !h0.executing(cid),
+            TxnSchedulerInner::cmds_kept(h0.sched.inner, h1.sched.inner),
+            TxnSchedulerInner::exec_kept(h0.sched.inner, h1.sched.inner, cid),
+        ensures h1.host_inv(),
+    {
+        lemma_slots_num();
+        let s0 = h0.sched.inner;
+        let s1 = h1.sched.inner;
+        Self::lemma_kept_live(h0, h1, cid);
+        assert(h1.live(cid) is None) by {
+            if s1.pooled(cid) { assert(s1.slotted(cid)); }
+        }
+        assert forall|i: int| 0 <= i < h1.inflight.entries@.len() implies #[trigger] h1.inflight_ok(i) by {
+            let f = h1.inflight.entries@[i];
+            assert(h0.inflight_ok(i));
+            assert(f.cid != cid);
+            assert(s1.ctx_of(f.cid) == s0.ctx_of(f.cid));
+            if s1.pooled(f.cid) { assert(s1.cmd_of(f.cid) is Some); assert(s0.cmd_of(f.cid) is Some); }
+        }
+    }
+
+    /// The command in flight at `idx` takes effect: its certificate at its snapshot, carried to the current view by
+    /// its tokens (`agree_hook`, `lemma_slice_frame`, `lemma_commit_chain_stable_same`), its segments folded into the
+    /// history and composed, the write under its latches (`effect_hook`), the finish with its wake-ups
+    /// (`on_write_finished`); or, the certificate failing, the error reply and the release (`finish_with_err`).
+    #[verifier::rlimit(80)] // [T2-3c] the host's invariant is wide (the four facts per in-flight entry)
+    pub(crate) fn effect(&mut self, idx: usize, ctx: WriteContext<'_, L>)
+        requires old(self).host_inv(), idx < old(self).inflight.entries@.len(),
+        ensures
+            self.host_inv(),
+            self.e.cfg() == old(self).e.cfg(), self.e.env() == old(self).e.env(), extends(old(self).e.log(), self.e.log()),
+            self.e.toks_id() == old(self).e.toks_id(),
+    {
+        let ghost h0 = *self;
+        let ghost s0 = self.sched.inner;
+        proof { lemma_slots_num(); }
+        let f = self.inflight.entries.remove(idx);
+        let snap = self.snaps.remove(idx);
+        let InFlight { cid, tracker, tag, metadata, commit, v: Ghost(v0) } = f;
+        let ghost fg = h0.inflight.entries@[idx as int];
+        let ghost c = commit;
+        let ghost keys = commit.keys@;
+        let ghost cfg = self.e.cfg();
+        let ghost h = self.e.log();
+        let ghost vn = self.e.view();
+        let ghost env0 = self.e.env();
+        let ghost sch0 = self.e.sched();
+        proof {
+            assert(h0.inflight_ok(idx as int));
+            assert(h0.executing(cid));
+            assert(h0.inflight_idx(cid) == idx);
+            assert(h0.live(cid) == Some(c));
+            // the entry is out: the others' indices shifted, their cids distinct from `cid`
+            assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight.entries@[i] == (if i < idx { h0.inflight.entries@[i] } else { h0.inflight.entries@[i + 1] }) by {}
+            assert(!self.executing(cid)) by {
+                if self.executing(cid) { let i = self.inflight_idx(cid); if i < idx { assert(h0.inflight.entries@[i].cid != h0.inflight.entries@[idx as int].cid); } else { assert(h0.inflight.entries@[i + 1].cid != h0.inflight.entries@[idx as int].cid); } }
+            }
+            lemma_commit_gate(cfg, 0, h, c, v0);
+            lemma_extends_refl(h);
+        }
+        let rc = <Commit as WriteCommand<E::Snap, L>>::process_write(commit, snap, ctx);
+        match rc {
+            Err(err) => {
+                proof {
+                    assert(s0.ctx_ok(cid, s0.ctx_of(cid)));
+                }
+                self.sched.finish_with_err(cid, StorageError::from(err), None); // [port, T2-3c, T3] the conversion at the caller
+                proof { Self::lemma_effect_done(h0, *self, cid, idx as int); }
+            }
+            Ok(wr) => {
+                let ghost (sB, oB) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                    #[trigger] commit_chain(v0, keys, c.lock_ts, c.commit_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
+                let ghost n = keys.len() as int;
+                // the tokens read the current view's slices of the command's hashes
+                self.sched.agree_hook(&self.e, cid);
+                let ghost toks_dom = s0.ctx_of(cid).toks@@.dom();
+                let ghost log1 = commit_log(cfg, h, keys, c.lock_ts.0 as int, c.commit_ts.0 as int, oB, n);
+                let ghost sch1 = commit_sched(sch0, oB, n);
+                proof {
+                    assert(s0.ctx_ok(cid, s0.ctx_of(cid)));
+                    // the lock is full: its tokens are those of all its hashes, which cover the keys
+                    assert(s0.ctx_of(cid).lock.owned() =~= s0.ctx_of(cid).lock.hashes());
+                    assert forall|j: int| 0 <= j < keys.len() implies toks_dom.contains(key_hash((#[trigger] keys[j]).0@)) by {
+                        assert(s0.ctx_of(cid).lock.hashes().contains(key_hash(keys[j].0@)));
+                    }
+                    // the keys look the same at the current view as at the snapshot's
+                    assert forall|j: int| 0 <= j < keys.len() implies key_same(v0, vn, (#[trigger] keys[j]).0@) by {
+                        let hh = key_hash(keys[j].0@);
+                        assert(slice_of(v0, hh) == s0.ctx_of(cid).toks@@[hh]);
+                        assert(slice_of(vn, hh) == s0.ctx_of(cid).toks@@[hh]);
+                        lemma_slice_frame(v0, vn, keys[j].0@);
+                    }
+                    lemma_commit_chain_stable_same(v0, vn, keys, c.lock_ts, c.commit_ts, sB, oB);
+                    lemma_commit_segments(cfg, 0, h, vn, keys, c.lock_ts, c.commit_ts, sB, oB, n);
+                    lemma_commit_log_extends(cfg, h, keys, c.lock_ts.0 as int, c.commit_ts.0 as int, oB, n);
+                    lemma_commit_log_composed(cfg, h, env0, sch0, vn, keys, c.lock_ts, c.commit_ts, sB, oB, n);
+                    assert(sB.last() == sB[n]);
+                    lemma_commit_chain_held(vn, keys, c.lock_ts, c.commit_ts, sB, oB, toks_dom, n);
+                }
+                let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
+                let _receipt = self.sched.effect_hook(&mut self.e, cid, batch, Ghost(log1), Ghost(sch1));
+                let ghost s1 = self.sched.inner;
+                let details = SchedulerDetails::new(tracker);
+                proof {
+                    assert(s1.ctx_of(cid).cb is Some);
+                }
+                self.sched.on_write_finished(cid, Some(pr), Ok(()), lock_guards, false, false, new_acquired_locks, known_txn_status,
+                    tag, wctx.request_source.as_str(), metadata, &details);
+                proof {
+                    TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.sched.inner);
+                    TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.sched.inner, cid);
+                    // the other live commands stay ready: their commit timestamps differ from `c`'s, so their keys'
+                    // freshness survives `c`'s segments; the evidence fields are untouched
+                    assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies
+                        commit_ready(cfg, 0, log1, h0.live(c2).unwrap()) && commit_evidence(cfg, log1, env0, h0.live(c2).unwrap()) by {
+                        let k2 = h0.live(c2).unwrap();
+                        assert(k2.commit_ts != c.commit_ts);
+                        assert forall|j: int| 0 <= j < k2.keys@.len() implies fresh_at(replay(log1), kid((#[trigger] k2.keys@[j]).0@), k2.commit_ts.0 as int) by {
+                            assert(fresh_at(replay(h), kid(k2.keys@[j].0@), k2.commit_ts.0 as int));
+                        }
+                        assert(replay(log1).commit_auth == replay(h).commit_auth);
+                    }
+                    Self::lemma_effect_done(h0, *self, cid, idx as int);
+                }
+            }
+        }
+    }
+
+    /// After a command's effect or error (`cid` gone from the scheduler and the host's hands), with the other live
+    /// commands ready at the new history: the invariant holds again.
+    proof fn lemma_effect_done(h0: Self, h1: Self, cid: u64, idx: int)
+        requires
+            h0.host_inv(), 0 <= idx < h0.inflight.entries@.len(), h0.inflight.entries@[idx].cid == cid,
+            h1.inflight.entries@ == h0.inflight.entries@.remove(idx), h1.snaps@ == h0.snaps@.remove(idx),
+            h1.e.cfg() == h0.e.cfg(), h1.e.env() == h0.e.env(), h1.e.toks_id() == h0.e.toks_id(), run_ok(&h1.e),
+            h1.sched.inner.sched_inv(), h1.sched.inner.latches.tok_id == h0.sched.inner.latches.tok_id,
+            h1.sched.inner.id_alloc >= h0.sched.inner.id_alloc, h1.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64,
+            !h1.sched.inner.slotted(cid),
+            TxnSchedulerInner::cmds_kept(h0.sched.inner, h1.sched.inner),
+            TxnSchedulerInner::exec_kept(h0.sched.inner, h1.sched.inner, cid),
+            forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==>
+                commit_ready(h1.e.cfg(), 0, h1.e.log(), h0.live(c2).unwrap()) && commit_evidence(h1.e.cfg(), h1.e.log(), h1.e.env(), h0.live(c2).unwrap()),
+        ensures h1.host_inv(),
+    {
+        lemma_slots_num();
+        let s0 = h0.sched.inner;
+        let s1 = h1.sched.inner;
+        assert forall|i: int| 0 <= i < h1.inflight.entries@.len() implies #[trigger] h1.inflight.entries@[i] == (if i < idx { h0.inflight.entries@[i] } else { h0.inflight.entries@[i + 1] }) by {}
+        assert forall|i: int| 0 <= i < h1.snaps@.len() implies #[trigger] h1.snaps@[i] == (if i < idx { h0.snaps@[i] } else { h0.snaps@[i + 1] }) by {}
+        // the in-flight entries: the others, untouched
+        assert forall|i: int| 0 <= i < h1.inflight.entries@.len() implies #[trigger] h1.inflight_ok(i) by {
+            let f = h1.inflight.entries@[i];
+            let i0 = if i < idx { i } else { i + 1 };
+            assert(f == h0.inflight.entries@[i0]);
+            assert(h1.snaps@[i] == h0.snaps@[i0]);
+            assert(h0.inflight_ok(i0));
+            assert(f.cid != cid);
+            assert(s1.ctx_of(f.cid) == s0.ctx_of(f.cid));
+            if s1.pooled(f.cid) { assert(s1.cmd_of(f.cid) is Some); assert(s0.cmd_of(f.cid) is Some); }
+        }
+        assert forall|i: int, i2: int| 0 <= i < h1.inflight.entries@.len() && 0 <= i2 < h1.inflight.entries@.len() && i != i2 implies
+            (#[trigger] h1.inflight.entries@[i]).cid != (#[trigger] h1.inflight.entries@[i2]).cid by {
+            let i0 = if i < idx { i } else { i + 1 };
+            let i20 = if i2 < idx { i2 } else { i2 + 1 };
+            assert(h0.inflight.entries@[i0].cid != h0.inflight.entries@[i20].cid);
+        }
+        // the live commands: the others as before or gone (a woken command whose deadline passed is finished by
+        // the release), `cid`'s gone
+        assert forall|c2: u64| c2 != cid && (#[trigger] h1.live(c2)) is Some implies h1.live(c2) == h0.live(c2) by {
+            if h1.executing(c2) {
+                let i = h1.inflight_idx(c2);
+                let i0 = if i < idx { i } else { i + 1 };
+                assert(h0.inflight.entries@[i0].cid == c2);
+                assert(h0.executing(c2));
+                assert(h0.inflight_idx(c2) == i0);
+            } else {
+                assert(!h0.executing(c2)) by {
+                    if h0.executing(c2) {
+                        let i0 = h0.inflight_idx(c2);
+                        assert(i0 != idx);
+                        let i = if i0 < idx { i0 } else { i0 - 1 };
+                        assert(h1.inflight.entries@[i].cid == c2);
+                    }
+                }
+                assert(s0.cmd_of(c2) == s1.cmd_of(c2));
+            }
+        }
+        assert(h1.live(cid) is None) by {
+            if h1.executing(cid) { let i = h1.inflight_idx(cid); let i0 = if i < idx { i } else { i + 1 }; assert(h0.inflight.entries@[i0].cid != h0.inflight.entries@[idx].cid); }
+            if s1.pooled(cid) { assert(s1.slotted(cid)); }
+        }
+    }
+
+    /// The deadline event of a command fires: its callback is taken and answered (if not owned already).
+    pub(crate) fn deadline(&mut self, cid: u64)
+        requires old(self).host_inv(),
+        ensures self.host_inv(), self.e == old(self).e,
+    {
+        let ghost h0 = *self;
+        let ghost s0 = self.sched.inner;
+        self.sched.host_deadline_exceeded(cid);
+        proof {
+            let s1 = self.sched.inner;
+            assert(s1.sched_worker_pool == s0.sched_worker_pool);
+            assert forall|c: u64| #[trigger] s1.cmd_of(c) == s0.cmd_of(c) by {
+                assert(s1.slotted(c) == s0.slotted(c));
+                if s1.slotted(c) { assert(s1.ctx_of(c).task == s0.ctx_of(c).task); }
+                assert(s1.pooled(c) == s0.pooled(c));
+                if s1.pooled(c) { assert(s1.pool_task(c) == s0.pool_task(c)); }
+            }
+            assert forall|c: u64| #[trigger] self.live(c) == h0.live(c) by {
+                assert(self.executing(c) == h0.executing(c));
+                if self.executing(c) { assert(self.inflight_idx(c) == h0.inflight_idx(c)); }
+            }
+            assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight_ok(i) by {
+                let f = self.inflight.entries@[i];
+                assert(h0.inflight_ok(i));
+                assert(s1.slotted(f.cid));
+                // the executing context is owned: the deadline event leaves it (`cid` or not)
+                assert(s0.ctx_of(f.cid).owned);
+                assert(s1.ctx_of(f.cid) == s0.ctx_of(f.cid));
+            }
+        }
+    }
+}
+
+/// Any schedule of the host's steps keeps `host_inv` (each step's contract); at every point the store's run is a
+/// behaviour of the spec with its invariant at every state (`drivers::theorem_run`).
+pub(crate) proof fn theorem_host<E: Engine, L: LockManager>(h: &Host<E, L>)
+    requires h.host_inv(),
+    ensures run_ok(&h.e),
+{
+}
+
+} // verus!

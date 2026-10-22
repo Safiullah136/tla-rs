@@ -135,7 +135,6 @@ surface/host_types.rs:ExWriteResultLockInfo                external_type  a pess
 surface/host_types.rs:ExMvccInfo                           external_type  the debug read's payload (outside the slice; a process-result variant)
 surface/host_types.rs:ExPessimisticLockResults             external_type  pessimistic results (outside the gate; a process-result variant)
 surface/host_types.rs:ExSecondaryLocksStatus               external_type  async commit's status (outside the gate; a process-result variant)
-surface/host_types.rs:ExCommand                            external_type  the command enum (the scheduler's; a process-result variant)
 surface/host_types.rs:ExRegionEpoch                        external_type  the region epoch (protobuf, host)
 surface/host_types.rs:get_version                          assume_spec    the epoch's version (host fact)
 surface/host_types.rs:ExCodecError                         external_type  the codec's error (host)
@@ -324,11 +323,13 @@ shims/tracker.rs:get_tls_tracker_token                      external_body  the T
 storage/metrics.rs:observe                                  external_body  a histogram sample (an `f64`; no-op)
 storage/txn/scheduler.rs:write_lock_expected                external_body  the `panic!` of a write command without a lock: unreachable (`gen_lock`'s contract: write requests carry keys)
 storage/txn/scheduler.rs:unreachable_no_task                external_body  the `unwrap` of a taken task: unreachable (the callers require it present)
+storage/txn/scheduler.rs:unreachable_no_ctx                 external_body  the `unwrap` of a missing context: unreachable (`agree_hook` requires the cid slotted) [T2-3c]
 storage/txn/scheduler.rs:panic_undetermined                 external_body  upstream's `panic!` on an undetermined engine error: unreachable under the host contract (`on_write_finished` requires determined outcomes)
 storage/txn/scheduler.rs:unreachable_cb_taken               external_body  upstream's `assert!(pipelined || async_apply_prewrite)` on a taken callback: unreachable under the host contract (the finishing path owns the callback)
 storage/txn/scheduler.rs:take_map                           external_body  the slot map taken out of the vector (`mem::take`): the verifier's form of `&mut v[idx]`
 storage/txn/scheduler.rs:put_map                            external_body  the slot map put back (`v[idx] = m`)
 storage/txn/task.rs:unreachable_no_cmd                      external_body  the `unwrap` of a taken command: unreachable (`cmd()` requires it present)
+storage/txn/task.rs:unreachable_no_cmd_val                  external_body  the `unwrap` of a taken command, by value: unreachable (`into_cmd` requires it present) [T2-3c]
 surface/host_types.rs:cmd_readonly                          uninterp       `Command::readonly`, as the specifications read it
 surface/host_types.rs:undetermined                          uninterp       the engine error's undetermined kind (`is_undetermined_error`); the model's steps assume determined outcomes
 surface/host_types.rs:ExDeadlineError                       external_type  the deadline error (host clock)

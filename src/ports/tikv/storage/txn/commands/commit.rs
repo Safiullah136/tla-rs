@@ -84,6 +84,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Commit {
                 && wr.to_be_write.modifies@ == states.last().modifies@
             &&& wr.pr == (ProcessResult::TxnStatus { txn_status: TxnStatus::Committed { commit_ts: self.commit_ts } })
             &&& wr.known_txn_status@ == seq![(self.lock_ts, self.commit_ts)]
+            &&& wr.new_acquired_locks@.len() == 0 // [T2-3c] a commit acquires no pessimistic lock (the scheduler's finish reads it)
         }
     }
 
@@ -116,7 +117,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Commit {
                 idx <= self.keys@.len(),
                 commit_gate(self.keys@, v),
                 rwf(reader.reader.reader), reader.reader.reader.snapshot.mvcc_view() == v, reader.reader.start_ts == self.lock_ts,
-                txn.start_ts == self.lock_ts, txn.locks_for_1pc@.len() == 0,
+                txn.start_ts == self.lock_ts, txn.locks_for_1pc@.len() == 0, txn.new_locks@.len() == 0,
                 states.len() == idx + 1, outs.len() == idx,
                 states[0].modifies@.len() == 0, states[0].start_ts == self.lock_ts,
                 states.last() == txn,
@@ -175,6 +176,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Commit {
             // the chain is the witness; the trait's postcondition is the impl's `cert`, named explicitly (the
             // conjuncts first: the solver needs them spelled out)
             assert(wr.known_txn_status@ == seq![(self.lock_ts, self.commit_ts)]);
+            assert(wr.new_acquired_locks@.len() == 0);
             assert(wr.pr == (ProcessResult::TxnStatus { txn_status: TxnStatus::Committed { commit_ts: self.commit_ts } }));
             assert(wr.to_be_write.modifies@ == states.last().modifies@);
             assert(self.lock_ts.0 < self.commit_ts.0);

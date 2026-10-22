@@ -28,6 +28,11 @@ pub uninterp spec fn lex_lt(a: Seq<u8>, b: Seq<u8>) -> bool;
 /// the latch proof; this names the one the code computes.
 pub uninterp spec fn key_hash(enc: Seq<u8>) -> u64;
 
+/// [T2-3c] A latch lock's hashes cover a request's keys (`Lock::new(&keys)`: every key's hash is among them).
+pub open spec fn keys_covered(keys: Seq<crate::ports::tikv::txn_types::Key>, hs: Seq<u64>) -> bool {
+    forall|j: int| 0 <= j < keys.len() ==> hs.contains(key_hash((#[trigger] keys[j]).0@))
+}
+
 pub open spec fn is_encoded(k: Seq<u8>) -> bool { dec_key(k) is Some }
 
 pub broadcast proof fn axiom_enc_dec(raw: Seq<u8>)

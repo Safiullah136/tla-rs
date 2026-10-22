@@ -249,6 +249,8 @@ mod scenarios {
     use crate::ports::tikv::storage::txn::txn_status_cache::TxnStatusCache;
     use crate::ports::tikv::storage::lock_manager::MockLockManager;
     use crate::ports::tikv::storage::kv::Statistics;
+    use crate::ports::tikv::storage::types::StorageCallback; // [T2-3c] the host's reply callbacks
+    use crate::ports::tikv::storage::txn::scheduler::Host; // [T2-3c] the host's steps over the verified scheduler
     use crate::ports::tikv::storage::Context;
     use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
     use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, ExtraOp};
@@ -430,6 +432,40 @@ mod scenarios {
             // 140 committed at 160 (as the resolver learned), 150 rolled back
             let r = drive_resolve(&mut e, resolve_cmd(&[("w1", 140), ("w2", 140), ("w3", 150)], &[(140, 160), (150, 0)]), ctx(&lm, &mut s8, &cache));
             report("F4 drive_resolve", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+        }
+        // H. [T2-3c] the host's steps over the verified scheduler, one schedule: c1 [h1,h2] and c2 [h2,h3] share a
+        //    latch (c2 parks behind c1), c3 [h4] is independent; the host runs c1 and c3, c3 takes effect first, the
+        //    deadline event answers c2 while it is parked, c1 takes effect and wakes c2 (which re-acquires and is
+        //    pooled), the host takes c2 and finds it owned by the deadline event: finished with the deadline error,
+        //    no effect (c2 is a request the store would refuse — h2 is 300's — and the schedule never runs it);
+        //    c4 [h5] arrives, runs and takes effect last
+        {
+            prewrite_direct(&mut e, &["h1", "h2"], 300);
+            prewrite_direct(&mut e, &["h3"], 310);
+            prewrite_direct(&mut e, &["h4"], 320);
+            prewrite_direct(&mut e, &["h5"], 330);
+            let cb = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let mut host = Host::new(e, 16, MockLockManager::new(), ConcurrencyManager::new(TimeStamp::new(1)), cache.clone());
+            host.arrive(commit_cmd(&["h1", "h2"], 300, 305), cb());
+            host.arrive(commit_cmd(&["h2", "h3"], 310, 315), cb());
+            host.arrive(commit_cmd(&["h4"], 320, 325), cb());
+            host.run_next(); // c1
+            host.run_next(); // c3 (c2 is parked)
+            host.e.note(format!("H in flight: {}", host.inflight.entries.len()));
+            let mut s1 = Statistics::default();
+            host.effect(1, ctx(&lm, &mut s1, &cache)); // c3
+            host.deadline(2); // c2's deadline event: parked, its callback answered
+            let mut s2 = Statistics::default();
+            host.effect(0, ctx(&lm, &mut s2, &cache)); // c1: releases h1, h2; c2 woken, finished with the deadline error
+            host.run_next(); // c2, woken and pooled: owned by the deadline event, finished with its error
+            host.arrive(commit_cmd(&["h5"], 330, 335), cb());
+            host.run_next();
+            let mut s3 = Statistics::default();
+            host.effect(0, ctx(&lm, &mut s3, &cache));
+            host.e.note(format!("H in flight: {}", host.inflight.entries.len()));
+            let Host { e: e2, .. } = host;
+            e = e2;
+            report("H host schedule", &mut e, Ok("ok".to_string()));
         }
         let dump = e.dump();
         e.note(format!("final state:\n{}", dump));

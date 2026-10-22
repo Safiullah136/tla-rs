@@ -656,6 +656,38 @@ invariant on well-formed latches with empty queues (`lemma_new_inv`). T2-3c comp
 and ties `sched_inv` to `run_ok`: the tokens a context holds agree with the store (§4.8), so an in-flight command's
 snapshot agrees with the view on its hashes at its effect.
 
+### 4.10 The host invariant (T2-3c)
+
+The host's steps (`scheduler.rs`, `Host`) are the asynchronous events upstream spawns on the pool, run one at a
+time over the verified scheduler and the store contract; `host_inv` is what every step keeps. **The store:**
+`run_ok` (§4.8). **The scheduler:** `sched_inv` (§4.9), its latches' token map the store's (`tok_id == toks_id`).
+**The live commands** — in a context's task (queued or parked), in the pool, or in the host's hands (in flight):
+every one is a commit, ready at the current store with its evidence (`commit_ready`, `commit_evidence`), and
+their commit timestamps are distinct. **The in-flight entries:** each names a slotted context whose task the host
+took, not pooled, owned by the executing path with its callback (upstream's `try_own` after the snapshot); its
+snapshot's view is well formed; its lock covers its keys (`cmd_covers`, from `gen_lock`); its tokens read its
+snapshot's slices (`Engine::agree` at `run_next`).
+
+Why it is inductive. **`arrive`:** a fresh cid (above the allocator) is unslotted and queued nowhere; the invariant
+holds under `inv_mod(g, _)` for a second fresh `g`, which is queued nowhere afterwards (`lemma_inv_of_mod_unqueued`);
+the new command is live with the given request, the others kept (`cmds_kept_but`), the executing contexts untouched
+(`exec_kept`). **`run_next`:** the pooled task's command moves from the pool into the host's hands (`cmd_of` →
+in flight, the same commit: `live` unchanged); the pool clause gives the context (task taken, all latches held,
+lock covering the keys); the deadline check or a failed `try_own` finishes it (`lemma_gone_live`: the live set
+shrinks). **`effect`:** the certificate at the snapshot is carried to the current view by the tokens' agreement
+(`lemma_slice_frame`, `lemma_commit_chain_stable_same`); `lemma_commit_segments`'s frame clauses keep the other live
+commands ready — every key keeps its freshness at any other commit timestamp (the distinctness clause is for this),
+the evidence fields (`commit_auth`, `aborted`, `abort_auth`) are untouched; the finish (`on_write_finished`) wakes
+and may finish others (a woken command whose deadline passed), which only shrinks the live set (`cmds_kept`, the
+strong form: a live command afterwards was live before, unchanged); the executing contexts are untouched
+(`exec_kept`). **`deadline`:** only `owned` / `cb` of one context change; an executing context is owned already, so
+it is untouched.
+
+What the host does not cover yet: the other command kinds (their effects' frames on the others' readiness are not
+stated in `segments.rs` / `abort.rs` beyond the commit's), duplicate commits in flight (`drive_duplicate_in_flight`),
+reads (the point getter is not scheduled). The harness's scenario H: a parked command answered by the deadline
+event, woken by the holder's release, re-acquired and pooled, then found owned when the host takes it.
+
 ## 5. The frame table
 
 Roadmap §3.4: for each action of the slice, its `K`-fields, the facts its guard reads, each fact's stability

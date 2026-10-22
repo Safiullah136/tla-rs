@@ -83,6 +83,15 @@ impl Task {
         match &self.cmd { Some(c) => c, None => unreachable_no_cmd() }
     }
 
+    /// [T2-3c] The command, out of the task (the host's effect step runs it; `process_write` takes it the same way).
+    pub(crate) fn into_cmd(self) -> (r: Command)
+        requires self.has_cmd(),
+        ensures r == self.spec_cmd(),
+    {
+        let Task { cmd, .. } = self;
+        match cmd { Some(c) => c, None => unreachable_no_cmd_val() }
+    }
+
     #[verifier::external_body] // [port, T2-3b] the task's accessors (verified bodies follow in T2-3b)
     pub(crate) fn cmd_mut(&mut self) -> &mut Command {
         self.cmd.as_mut().unwrap()
@@ -121,6 +130,14 @@ impl Task {
         let cmd = self.cmd.take().unwrap();
         cmd.process_read(snapshot, statistics)
     }
+}
+
+/// [port, T2-3c, T9-call] the `unwrap` of a taken command, by value: unreachable (`into_cmd` requires it present)
+#[verifier::external_body]
+fn unreachable_no_cmd_val() -> (r: Command)
+    requires false,
+{
+    unreachable!("the task's command was taken")
 }
 
 /// [port, T2-3b, T9-call] the `unwrap` of a taken command: unreachable (`cmd()` requires the command present)

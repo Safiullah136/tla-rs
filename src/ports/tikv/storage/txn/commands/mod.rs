@@ -86,6 +86,7 @@ use crate::ports::tikv::storage::{
 /// These are typically scheduled and used through the
 /// [`Storage`](crate::ports::tikv::storage::Storage) with functions like
 /// [`prewrite`](prewrite::Prewrite) trait and are executed asynchronously.
+verus! { // [port, T2-3c] the command enum in the verifier's view (the host's steps match on it)
 pub enum Command {
     Prewrite(Prewrite),
     PrewritePessimistic(PrewritePessimistic),
@@ -97,6 +98,7 @@ pub enum Command {
     ResolveLock(ResolveLock),
     ResolveLockLite(ResolveLockLite),
 }
+} // verus!
 
 /// A `Command` with its return type, reified as the generic parameter `T`.
 ///

@@ -645,3 +645,32 @@ the `execute*2` line), six added (`panic_undetermined`, `unreachable_cb_taken`, 
 `put_back_lock_wait_entries`, the two `assume_specification`s). What stays trusted in the scheduler is listed in
 `trusted.txt` with its reason: the host callbacks (`SchedulerTaskCallback::execute`, `early_response`'s callee), the
 constructor, the pessimistic stubs, the `&mut`-returning accessors, the error-kind read.
+
+### 4.22 T2-3c: the host's steps over the verified scheduler, under any schedule (2026-10-22)
+
+The host (`storage/txn/scheduler.rs`, `Host<E, L>`: the engine, the scheduler, the commands in flight with their
+snapshots) has four verified steps — `arrive` (a commit request scheduled: latches acquired and pooled, or parked),
+`run_next` (the next pooled task: the deadline check, the snapshot, the ownership of the context; in flight from
+then on), `effect` (the certificate computed at the snapshot, carried to the current view by the context's tokens,
+the segments folded and composed, the write under the latches, the finish with its wake-ups), `deadline` (the
+deadline event of a parked command) — each requiring and ensuring `host_inv` (`coupling.md` §4.10). Any sequence
+of steps keeps it (`theorem_host`: `run_ok`, so `drivers::theorem_run` applies at every point): the theorem over
+interleaved executions is the conjunction of the four contracts; the harness's scenario H drives one schedule
+(park, deadline event, effect out of order, wake-up, a woken command found owned). This cut takes commit commands
+with distinct commit timestamps among the live commands (the other kinds' readiness frames are not in
+`segments.rs` yet; a duplicate commit in flight stays `drive_duplicate_in_flight`'s case). 390 items verify in the
+scheduler, task, host_types, commit, storage, codec and drivers modules, no trigger note. The edits, all
+`[port, T2-3c, …]`:
+
+| tag | edit | why |
+|---|---|---|
+| T9-vis | `enum Command` (`txn/commands/mod.rs`) inside `verus!` (its `ExCommand` external type gone); `pub(crate) mod task`; `TxnSchedulerInner::gen_id`, `TxnScheduler::{schedule_command, finish_with_err, on_read_finished, on_write_finished, check_task_deadline_exceeded}`, `SchedulerDetails(::new)` `pub(crate)`; `get_priority_tag` unchanged | the host's steps match on the command and call the scheduler's parts; the specifications read the variants (`commit_of`) |
+| T9-ghost | the scheduler invariant widened: `ctx_ok` += a present task's lock covers its keys (`cmd_covers`: a commit's, `gen_lock`'s contract via `codec::keys_covered`) and no parked reply (`pr is None`); the pool clause += the pooled task has its command and its context's lock covers its keys; the relations `cmds_kept` / `cmds_kept_but` (no live command changes or appears: `cmd_of`, `pooled`, `pool_task`) and `exec_kept` (an executing context untouched) ensured by every step; `next_ready` requires and keeps `sched_inv` and says what it hands out | what the host's in-flight facts rest on across the scheduler's steps |
+| T9-hook | `agree_hook(&self, e, cid)` (`Engine::agree` with the context's tokens), `effect_hook(&mut self, e, cid, batch, log2, sched2)` (`Engine::write_held` with the context's tokens; only their values change), `try_own_hook(&mut self, cid)` (upstream `process_write`'s `try_own` after the snapshot: false when the deadline event owned the context first) | the host's steps reach the context's tokens and ownership through the scheduler (the tokens live in the slot) |
+| T3 | `Task::into_cmd` (the command out of the task: `process_write`'s `self.cmd.take().unwrap()`); the host's `match cmd { Command::Commit(c) => c, _ => { assert(false); return; } }` (an `external_body` helper returning a `Commit` makes Verus panic); the error of `process_write` converted at the caller (`StorageError::from`) | equivalent forms |
+| (proof) | `Commit::cert` += `new_acquired_locks` empty (the loop invariant `txn.new_locks` empty; `commit` keeps it); `on_write_finished` ensures += no chained command ⟹ the allocator untouched | what the finish of a commit's effect reads |
+| (layout) | the host lives in `scheduler.rs` (not `surface/host.rs`): a scheduler datatype in another module's signature makes Verus panic (vir/context.rs:233, bisected: `&TaskContext` alone suffices; `&Latches` does not); the in-flight entries beside their snapshots (`InFlights { entries }`, `snaps: Vec<E::Snap>`) | Verus |
+
+Trusted base 273 → 274 items (`unreachable_no_ctx`, `unreachable_no_cmd_val`; `ExCommand` gone). The host contract's
+rows for the host's steps in `host-contract.md` §3 (an arriving commit is ready with its evidence and a fresh commit
+timestamp; the scheduled callback is the request's).
