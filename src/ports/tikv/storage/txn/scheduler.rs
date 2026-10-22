@@ -3674,35 +3674,6 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>) -> (r: 
     CParts { task_slots, id_alloc, latches, sched_worker_pool, inv: Tracked(inv) }
 }
 
-impl CParts {
-    /// Generates the next command ID (`fetch_add(1) + 1`, the atomic's), with the cid's issued token.
-    /// [port, T2-4b, T9-ghost] the issued token out beside the cid
-    /// [port, T2-4b, T9-assume] the allocator does not reach `u64::MAX` within a run (upstream wraps silently, which
-    /// would reuse cids): assumed in the atomic's ghost block
-    pub(crate) fn gen_id(&self) -> (r: (u64, Tracked<GhostIPointsTo<u64, ()>>))
-        requires self.wf(),
-        ensures r.1@.id() == self.k().issued_id, r.1@@ == (r.0, ()),
-    {
-        let Tracked(cred) = create_open_invariant_credit();
-        let tracked mut out: Map<u64, GhostIPointsTo<u64, ()>> = Map::tracked_empty();
-        let ghost mut newv: u64 = 0;
-        let prev;
-        open_atomic_invariant!(self.id_alloc.inv.borrow() => pair => {
-            let tracked (mut perm, mut g) = pair;
-            proof { assume(perm.view().value < 0xFFFF_FFFF_FFFF_FFFEu64); } // [T9-assume] the allocator does not reach `u64::MAX`
-            prev = self.id_alloc.patomic.fetch_add(Tracked(&mut perm), 1);
-            proof {
-                let tracked t = ghost_gen_id(self.inv.borrow(), &mut g, cred);
-                newv = g@;
-                out.tracked_insert(newv, t);
-                pair = (perm, g);
-            }
-        });
-        let tracked t = out.tracked_remove(newv);
-        proof { assert(newv == prev + 1); }
-        (prev + 1, Tracked(t))
-    }
-}
 
 } // verus!
 
