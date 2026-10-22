@@ -1,9 +1,9 @@
-//! [T2-4b (b1)] The scheduler's fine-grained invariant: the state the concurrent scheduler's authorities will read
-//! (`SchedView`: every slot's contexts as views, the allocator, the latches' value `LView`, the pool's tasks, the
-//! commands between their dequeue and the release of their latches), the invariant over it (`inv`: the text of the
-//! sequential `sched_inv`, coupling.md §4.9, with the one admitted command of `inv_mod` generalized to the set of
-//! releasing commands), and its preservation one step at a time — a latch step of one context (`clatch.rs`), a
-//! context inserted, changed or removed under its slot, a pool push or pop, a release step, a release finished.
+//! [T2-4b (b1)] The scheduler's fine-grained invariant: the state the concurrent scheduler's authorities read
+//! (`SchedView`: every slot's contexts as views, the allocator, the latches' value `LView`, the pool's tasks, and
+//! every live command's **state** — the one token per command its current holder carries), the invariant over it
+//! (`inv`: the text of the sequential `sched_inv`, coupling.md §4.9, with each state's facts of its context), and its
+//! preservation one step at a time — a latch step of one context (`clatch.rs`), a context inserted, changed or
+//! removed under its slot, a pool push or pop, a release step, a release finished, the allocator advanced.
 //! Nothing here is exec; the concurrent scheduler (T2-4b (b2)–(b3)) keeps `inv` of its authorities' value with
 //! these lemmas. Record: docs/ghost-log/tikv/coupling.md §4.12.
 
@@ -19,9 +19,10 @@ use super::task::Task;
 
 verus! {
 
-/// What the invariant reads of a context: its lock, its tokens (location and map), its task, the flags
-/// (`scheduler.rs::ctx_view` reads it off a `TaskContext`; the verifier panics when that type is named in a
-/// signature outside its module).
+// the infinite-set and infinite-map lemmas are not in the verifier's default group (as `latch.rs`)
+broadcast use vstd::iset::group_iset_lemmas, vstd::imap::group_imap_lemmas, vstd::imap_lib::group_imap_union, vstd::imap_lib::group_imap_properties;
+
+/// What the invariant reads of a context: its lock, its tokens (location and map), its task, the flags.
 pub ghost struct CtxView {
     pub lock: Lock,
     pub toks_id: Loc,
@@ -37,6 +38,38 @@ pub ghost struct CtxView {
     pub parked: bool,
 }
 
+/// The state of a live command: what the one token per command (held by whoever acts on it, or deposited in the
+/// invariant while nobody does) says of its context.
+pub enum CmdState {
+    /// Issued by the allocator, not yet slotted (the scheduling thread holds it).
+    Issued,
+    /// Slotted, unparked, its task in its context: acquiring its latches (the thread in `schedule_command` or
+    /// `acquire_lock_on_wakeup` holds it), or between the acquire and the task's taking.
+    Acquiring,
+    /// Parked at its pending hash, behind the front (the token is deposited in the invariant: the release that
+    /// makes it the front takes it and hands it on as `Woken`).
+    Parked,
+    /// At the front of its pending hash, its wake-up on the way (the wake-up loop holds it).
+    Woken,
+    /// Its task taken out of its context, in the pool (`true`) or with the executing thread (`false`).
+    Taken(Task, bool),
+    /// Woken, its deadline passed, the pending hash collected into the owned prefix: about to be finished (the
+    /// wake-up loop holds it).
+    Finishing,
+    /// Dequeued, its latches being released: the lock and the index of the next hash to release (the releasing
+    /// thread holds it).
+    Releasing(Lock, int),
+}
+
+/// The states of a slotted command.
+pub open spec fn live_state(st: CmdState) -> bool {
+    match st {
+        CmdState::Issued => false,
+        CmdState::Releasing(_, _) => false,
+        _ => true,
+    }
+}
+
 /// The scheduler's state as the invariant reads it.
 pub ghost struct SchedView {
     /// The task slots: the contexts by cid, slot by slot (`TASKS_SLOTS_NUM` slots).
@@ -47,19 +80,8 @@ pub ghost struct SchedView {
     pub lat: LView,
     /// The pool's ready tasks.
     pub pool: Seq<Task>,
-    /// The commands between their dequeue and the release of their latches: the lock being released and how many of
-    /// its owned hashes are released already.
-    pub releasing: IMap<u64, (Lock, int)>,
-    /// The commands woken by a release (the new front of a released hash) whose wake-up has not reached them yet: a
-    /// releaser hands the woken command's handler a token; the invariant keeps the command ready meanwhile.
-    pub woken: ISet<u64>,
-    /// The cids issued by the allocator and not yet slotted (`gen_id` hands the scheduling thread a token; the
-    /// invariant keeps the cid unused meanwhile).
-    pub issued: ISet<u64>,
-    /// The tasks taken out of their contexts (`on_schedule`) and not yet finished, with whether the task is in the
-    /// pool: the task's holder (the pool, or the executing thread) has a token; the invariant keeps the context
-    /// slotted with no task and all latches held, the task its own, and a task not flagged pooled out of the pool.
-    pub taken: IMap<u64, (Task, bool)>,
+    /// Every live command's state (from its issue to the end of its release).
+    pub cmd: IMap<u64, CmdState>,
 }
 
 impl SchedView {
@@ -120,37 +142,13 @@ impl SchedView {
             (#[trigger] self.pool[i]).spec_cid() != (#[trigger] self.pool[i2]).spec_cid()
     }
 
-    /// A releasing command: not slotted, not in the pool; its lock well formed; the owned hashes from the index on
-    /// still fronted by it and collected; it is queued nowhere else.
+    /// A releasing command: not slotted, within the allocator; its lock well formed; the owned hashes from the
+    /// index on still fronted by it and collected; it is queued nowhere else.
     pub open spec fn releasing_ok(&self, cid: u64, lock: Lock, j: int) -> bool {
         &&& lock.wf() && 0 <= j <= lock.owned_count
         &&& !self.slotted(cid) && cid <= self.id_alloc
-        &&& forall|i: int| 0 <= i < self.pool.len() ==> (#[trigger] self.pool[i]).spec_cid() != cid
         &&& forall|m: int| j <= m < lock.owned_count ==> self.lat.owner(#[trigger] lock.hashes()[m]) == Some(cid) && self.lat.collected(lock.hashes()[m])
         &&& forall|m: int| (0 <= m < j || lock.owned_count <= m < lock.hashes().len()) ==> !self.lat.queued(#[trigger] lock.hashes()[m], cid)
-    }
-
-    /// The invariant (coupling.md §4.9 `sched_inv`, the admitted command generalized to the releasing set).
-    pub open spec fn inv(&self) -> bool {
-        &&& self.slots_ok()
-        &&& forall|c: u64| #[trigger] self.releasing.dom().contains(c) ==> self.releasing_ok(c, self.releasing[c].0, self.releasing[c].1)
-        &&& forall|c: u64| #[trigger] self.woken.contains(c) ==> self.ready_ctx(c)
-        &&& forall|c: u64| #[trigger] self.issued.contains(c) ==> !self.slotted(c) && !self.releasing.dom().contains(c) && c <= self.id_alloc
-        &&& forall|c: u64| #[trigger] self.taken.dom().contains(c) ==> self.taken_ok(c, self.taken[c].0)
-        &&& forall|i: int| 0 <= i < self.pool.len() ==> {
-            let c = (#[trigger] self.pool[i]).spec_cid();
-            self.taken.dom().contains(c) && self.taken[c] == (self.pool[i], true)
-        }
-        &&& forall|h: u64, c: u64| #[trigger] self.lat.queued(h, c) ==>
-            (self.slotted(c) && self.ctx_of(c).lock.hashes().contains(h))
-            || (self.releasing.dom().contains(c) && self.releasing[c].0.hashes().contains(h))
-    }
-
-    /// A taken task: its context slotted with no task (so all latches held), the task its own command covered by
-    /// the lock.
-    pub open spec fn taken_ok(&self, c: u64, t: Task) -> bool {
-        &&& self.slotted(c) && self.ctx_of(c).task is None
-        &&& t.spec_cid() == c && t.has_cmd() && cmd_covers(t.spec_cmd(), self.ctx_of(c).lock)
     }
 
     /// A context at the front of its pending hash (a woken command).
@@ -160,9 +158,36 @@ impl SchedView {
         &&& self.lat.owner(self.ctx_of(c).lock.hashes()[self.ctx_of(c).lock.owned_count as int]) == Some(c)
     }
 
-    /// The state with one slot's map replaced.
-    pub open spec fn with_slot(&self, s: int, m: Map<u64, CtxView>) -> SchedView {
-        SchedView { slots: self.slots.update(s, m), ..*self }
+    /// What a command's state says of it.
+    pub open spec fn cmd_ok(&self, c: u64, st: CmdState) -> bool {
+        match st {
+            CmdState::Issued => !self.slotted(c) && c <= self.id_alloc,
+            CmdState::Acquiring => self.slotted(c) && !self.ctx_of(c).parked && self.ctx_of(c).task is Some,
+            CmdState::Parked => self.slotted(c) && self.ctx_of(c).parked && self.ctx_of(c).task is Some && !self.ready_ctx(c),
+            CmdState::Woken => self.ready_ctx(c) && self.ctx_of(c).task is Some,
+            CmdState::Taken(t, pooled) => {
+                &&& self.slotted(c) && self.ctx_of(c).task is None
+                &&& t.spec_cid() == c && t.has_cmd() && cmd_covers(t.spec_cmd(), self.ctx_of(c).lock)
+            },
+            CmdState::Finishing => self.slotted(c) && !self.ctx_of(c).parked && self.ctx_of(c).task is Some,
+            CmdState::Releasing(lock, j) => self.releasing_ok(c, lock, j),
+        }
+    }
+
+    /// The invariant (coupling.md §4.9 `sched_inv`, every live command's state beside): the slots and the pool;
+    /// every state's facts; every slotted command has a live state; a queue entry is a slotted command's on one of
+    /// its lock's hashes, or a releasing command's; a pooled task's command is `Taken` and pooled.
+    pub open spec fn inv(&self) -> bool {
+        &&& self.slots_ok()
+        &&& forall|c: u64| #[trigger] self.cmd.dom().contains(c) ==> self.cmd_ok(c, self.cmd[c])
+        &&& forall|c: u64| #[trigger] self.slotted(c) ==> self.cmd.dom().contains(c) && live_state(self.cmd[c])
+        &&& forall|h: u64, c: u64| #[trigger] self.lat.queued(h, c) ==>
+            (self.slotted(c) && self.ctx_of(c).lock.hashes().contains(h))
+            || (self.cmd.dom().contains(c) && self.cmd[c] is Releasing && self.cmd[c]->Releasing_0.hashes().contains(h))
+        &&& forall|i: int| 0 <= i < self.pool.len() ==> {
+            let c = (#[trigger] self.pool[i]).spec_cid();
+            self.cmd.dom().contains(c) && self.cmd[c] == CmdState::Taken(self.pool[i], true)
+        }
     }
 
     // -----------------------------------------------------------------------------------------------
@@ -189,7 +214,7 @@ impl SchedView {
         }
     }
 
-    /// A context fronting its pending hash (woken) is ready to acquire.
+    /// A context fronting its pending hash (woken) is parked and ready to acquire.
     pub proof fn lemma_ready_of_woken(&self, cid: u64)
         requires self.inv(), self.ready_ctx(cid),
         ensures self.lat.lock_ready(self.ctx_of(cid).lock, cid), self.ctx_of(cid).parked,
@@ -211,6 +236,27 @@ impl SchedView {
     {
         lemma_slots_num();
         assert(self.ctx_ok(cid, self.ctx_of(cid)));
+    }
+
+    /// A command queued at its pending hash behind the front is `Parked` (the other states exclude it).
+    pub proof fn lemma_behind_is_parked(&self, c: u64, h: u64)
+        requires
+            self.inv(), self.lat.queued(h, c), self.lat.owner(h) != Some(c),
+            self.slotted(c), self.ctx_of(c).lock.hashes().contains(h),
+        ensures self.cmd.dom().contains(c), self.cmd[c] == CmdState::Parked,
+    {
+        lemma_slots_num();
+        self.lemma_queued_is_pending(c, h);
+        let ctx = self.ctx_of(c);
+        assert(self.ctx_ok(c, ctx));
+        assert(ctx.parked);
+        assert(self.cmd.dom().contains(c) && live_state(self.cmd[c]));
+        assert(self.cmd_ok(c, self.cmd[c]));
+        match self.cmd[c] {
+            CmdState::Woken => { assert(self.ready_ctx(c)); assert(false); },
+            CmdState::Taken(t, p) => { assert(ctx.task is None); assert(false); },
+            _ => {},
+        }
     }
 
     /// The facts an acquire step of a slotted context at its pending hash needs of the slot's content
@@ -259,10 +305,11 @@ impl SchedView {
 
     /// The facts a release step of a releasing command needs of the slot's content.
     pub proof fn lemma_rel_pre(&self, cid: u64, lock: Lock, j: int)
-        requires self.inv(), self.releasing.dom().contains(cid), self.releasing[cid] == (lock, j), j < lock.owned_count,
+        requires self.inv(), self.cmd.dom().contains(cid), self.cmd[cid] == CmdState::Releasing(lock, j), j < lock.owned_count,
         ensures pre_facts(StepPre { s: self.lat.slot_of(lock.hashes()[j]), h: lock.hashes()[j], who: cid, kind: PreKind::Rel { next: None } },
             self.lat.slots[self.lat.slot_of(lock.hashes()[j])]),
     {
+        assert(self.cmd_ok(cid, self.cmd[cid]));
         assert(self.releasing_ok(cid, lock, j));
         let h = lock.hashes()[j];
         assert(self.lat.owner(h) == Some(cid) && self.lat.collected(h));
@@ -273,7 +320,7 @@ impl SchedView {
     // -----------------------------------------------------------------------------------------------
 
     /// The context after an acquire step: the lock advanced by one hash if the step owns it, the token of that hash
-    /// added (its value the slot's), the rest unchanged.
+    /// added (its value the slot's), the parked flag as the kind says, the rest unchanged.
     pub open spec fn ctx_after_acq(c0: CtxView, st: SlotStep) -> CtxView {
         let owns = st.kind is Own || st.kind is Wake || st.kind is Collect;
         CtxView {
@@ -284,13 +331,32 @@ impl SchedView {
         }
     }
 
+    /// The command's state after an acquire step: a park parks it, an own or a wake leaves it acquiring, a collect
+    /// makes it finishing.
+    pub open spec fn state_after_acq(st: SlotStep) -> CmdState {
+        match st.kind {
+            StepKind::Park => CmdState::Parked,
+            StepKind::Collect => CmdState::Finishing,
+            _ => CmdState::Acquiring,
+        }
+    }
+
+    /// The command's state before an acquire step: acquiring (an own or a park), or woken (a wake or a collect).
+    pub open spec fn state_before_acq(st: SlotStep) -> CmdState {
+        match st.kind {
+            StepKind::Wake | StepKind::Collect => CmdState::Woken,
+            _ => CmdState::Acquiring,
+        }
+    }
+
     /// A latch step of a slotted context at its pending hash (`acquire`'s `Own` / `Wake` / `Park`, or
     /// `collect_pending`'s `Collect`): the invariant holds of the state after, with the stepping context advanced
-    /// as `ctx_after_acq` says; the other contexts are untouched and the ready ones stay ready.
+    /// as `ctx_after_acq` says and its state as `state_after_acq` says; the other contexts are untouched and the
+    /// ready ones stay ready.
     pub proof fn lemma_inv_acq_step(v0: SchedView, v1: SchedView, st: SlotStep)
         requires
-            v0.inv(), v0.slotted(st.who), v0.ctx_of(st.who).task is Some,
-            v0.lat.lock_ready(v0.ctx_of(st.who).lock, st.who), // a fresh context, or a woken one (`lemma_ready_of_woken`)
+            v0.inv(), v0.slotted(st.who),
+            v0.cmd.dom().contains(st.who), v0.cmd[st.who] == Self::state_before_acq(st),
             v0.ctx_of(st.who).lock.owned_count < v0.ctx_of(st.who).lock.hashes().len(),
             v0.ctx_of(st.who).lock.hashes().len() <= usize::MAX, // a `Vec`'s length (the caller reads it)
             st.h == v0.ctx_of(st.who).lock.hashes()[v0.ctx_of(st.who).lock.owned_count as int],
@@ -298,9 +364,8 @@ impl SchedView {
             valid_step(st), st.s == v0.lat.slot_of(st.h), v0.lat.slots[st.s] == st.before,
             v1.lat.slots == v0.lat.slots.update(st.s, st.after), v1.lat.size == v0.lat.size, v1.lat.tok_id == v0.lat.tok_id,
             v1.slots == v0.slots.update(id_index_spec(st.who), v0.slots[id_index_spec(st.who)].insert(st.who, Self::ctx_after_acq(v0.ctx_of(st.who), st))),
-            v1.id_alloc == v0.id_alloc, v1.pool == v0.pool, v1.releasing == v0.releasing,
-            // the wake-up token, if any, is consumed by the step
-            v1.woken == v0.woken.remove(st.who), v1.issued == v0.issued, v1.taken == v0.taken,
+            v1.id_alloc == v0.id_alloc, v1.pool == v0.pool,
+            v1.cmd == v0.cmd.insert(st.who, Self::state_after_acq(st)),
         ensures
             v1.inv(), v1.slotted(st.who), v1.ctx_of(st.who) == Self::ctx_after_acq(v0.ctx_of(st.who), st),
             forall|c: u64| c != st.who ==> #[trigger] v1.slotted(c) == v0.slotted(c),
@@ -316,6 +381,14 @@ impl SchedView {
         let c0 = v0.ctx_of(cid);
         let c1 = Self::ctx_after_acq(c0, st);
         assert(v0.ctx_ok(cid, c0));
+        assert(v0.cmd_ok(cid, v0.cmd[cid]));
+        // ready: acquiring (unparked) or woken (fronting its pending hash)
+        if st.kind is Wake || st.kind is Collect {
+            v0.lemma_ready_of_woken(cid);
+        } else {
+            v0.lemma_ready_of_unparked(cid);
+        }
+        assert(v0.lat.lock_ready(c0.lock, cid));
         v0.lat.lemma_slot_of(h);
         lemma_step_view(v0.lat, v1.lat, st);
         let owns = st.kind is Own || st.kind is Wake || st.kind is Collect;
@@ -344,6 +417,18 @@ impl SchedView {
                 match st.kind {
                     StepKind::Own => { assert(v0.lat.owner(h) is None); },
                     _ => {},
+                }
+            }
+        }
+        // the other commands not ready before stay not ready (a parked command stays behind its front)
+        assert forall|c: u64| c != cid && #[trigger] v0.slotted(c) && !v0.ready_ctx(c) implies !v1.ready_ctx(c) by {
+            let ctx = v0.ctx_of(c);
+            let hp = ctx.lock.hashes()[ctx.lock.owned_count as int];
+            if ctx.lock.owned_count < ctx.lock.hashes().len() && hp == h {
+                // the front of `h` moves only to `cid` (an own) and stays otherwise
+                match st.kind {
+                    StepKind::Own => { assert(v1.lat.owner(h) == Some(cid)); },
+                    _ => { assert(v1.lat.owner(h) == v0.lat.owner(h)); },
                 }
             }
         }
@@ -435,34 +520,44 @@ impl SchedView {
             assert(v0.ctx_of(c).task is None);
             assert(c != cid);
         }
-        // the releasing commands: their hashes are fronted by them, so the step's hash is not among them
-        assert forall|c: u64| #[trigger] v1.releasing.dom().contains(c) implies v1.releasing_ok(c, v1.releasing[c].0, v1.releasing[c].1) by {
-            let (lock, j) = v1.releasing[c];
-            assert(v0.releasing_ok(c, lock, j));
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            assert(v0.ctx_of(c).task is None);
             assert(c != cid);
-            assert forall|m: int| j <= m < lock.owned_count implies v1.lat.owner(#[trigger] lock.hashes()[m]) == Some(c) && v1.lat.collected(lock.hashes()[m]) by {
-                if lock.hashes()[m] == h { assert(v0.lat.owner(h) == Some(c)); }
+        }
+        // the states: this command's as the step says; the others' facts kept
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            if c == cid {
+                match st.kind {
+                    StepKind::Park => { assert(v1.lat.owner(h) != Some(cid)); },
+                    _ => {},
+                }
+            } else {
+                assert(v0.cmd_ok(c, v0.cmd[c]));
+                match v0.cmd[c] {
+                    CmdState::Releasing(lock, j) => {
+                        assert(v0.releasing_ok(c, lock, j));
+                        assert forall|m: int| j <= m < lock.owned_count implies v1.lat.owner(#[trigger] lock.hashes()[m]) == Some(c) && v1.lat.collected(lock.hashes()[m]) by {
+                            if lock.hashes()[m] == h { assert(v0.lat.owner(h) == Some(c)); }
+                        }
+                        assert forall|m: int| (0 <= m < j || lock.owned_count <= m < lock.hashes().len()) implies !v1.lat.queued(#[trigger] lock.hashes()[m], c) by {
+                            if lock.hashes()[m] == h { assert(!v0.lat.queued(h, c)); }
+                        }
+                    },
+                    _ => {},
+                }
             }
-            assert forall|m: int| (0 <= m < j || lock.owned_count <= m < lock.hashes().len()) implies !v1.lat.queued(#[trigger] lock.hashes()[m], c) by {
-                if lock.hashes()[m] == h { assert(!v0.lat.queued(h, c)); }
-            }
         }
-        // the woken commands stay ready (the stepping one's token is consumed)
-        assert forall|c: u64| #[trigger] v1.woken.contains(c) implies v1.ready_ctx(c) by {
-            assert(v0.woken.contains(c) && c != cid);
-            assert(v0.ready_ctx(c));
-        }
-        assert forall|c: u64| #[trigger] v1.issued.contains(c) implies !v1.slotted(c) && !v1.releasing.dom().contains(c) && c <= v1.id_alloc by {
-            assert(c != cid);
-        }
-        assert forall|c: u64| #[trigger] v1.taken.dom().contains(c) implies v1.taken_ok(c, v1.taken[c].0) by {
-            assert(v0.taken_ok(c, v0.taken[c].0));
-            assert(c != cid);
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            if c == cid { assert(v1.cmd[c] == Self::state_after_acq(st)); } else { assert(v0.slotted(c)); assert(v1.cmd[c] == v0.cmd[c]); }
         }
         // the queue clause: the new entries are `cid`'s, on `h`, one of its lock's hashes
         assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
             (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
-            || (v1.releasing.dom().contains(c) && v1.releasing[c].0.hashes().contains(h2)) by {
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
             if h2 == h && c == cid {
                 assert(c1.lock.hashes()[n0] == h);
             } else if h2 == h {
@@ -475,27 +570,28 @@ impl SchedView {
         }
     }
 
-    /// A fresh context inserted (`schedule_command`): a cid within the allocator, unslotted, queued nowhere; its lock
-    /// fresh (nothing owned), its tokens empty, its task its own command covered by the lock.
+    /// A fresh context inserted (`schedule_command`): an issued cid; its lock fresh (nothing owned), its tokens
+    /// empty, its task its own command covered by the lock. The command becomes acquiring.
     pub proof fn lemma_inv_ctx_insert(v0: SchedView, v1: SchedView, cid: u64, c1: CtxView)
         requires
-            v0.inv(), v0.issued.contains(cid),
+            v0.inv(), v0.cmd.dom().contains(cid), v0.cmd[cid] == CmdState::Issued,
             c1.lock.wf(), c1.lock.owned_count == 0, c1.toks_id == v0.lat.tok_id, c1.toks.dom() == ISet::<u64>::empty(),
             c1.task is Some, c1.task.unwrap().spec_cid() == cid, c1.task.unwrap().has_cmd(), cmd_covers(c1.task.unwrap().spec_cmd(), c1.lock),
             c1.woken_empty, !c1.owned ==> c1.cb_some, c1.pr_none, !c1.parked,
             v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].insert(cid, c1)),
-            v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool, v1.releasing == v0.releasing, v1.woken == v0.woken,
-            v1.issued == v0.issued.remove(cid), v1.taken == v0.taken,
+            v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
+            v1.cmd == v0.cmd.insert(cid, CmdState::Acquiring),
         ensures
             v1.inv(), v1.slotted(cid), v1.ctx_of(cid) == c1,
             forall|c: u64| c != cid ==> #[trigger] v1.slotted(c) == v0.slotted(c),
             forall|c: u64| c != cid && #[trigger] v0.slotted(c) ==> v1.ctx_of(c) == v0.ctx_of(c),
             forall|c: u64| c != cid && #[trigger] v0.ready_ctx(c) ==> v1.ready_ctx(c),
-        {
+    {
         lemma_slots_num();
         let idx = id_index_spec(cid);
-        // an issued cid: unslotted, not releasing, so queued nowhere and not in the pool
-        assert(!v0.slotted(cid) && !v0.releasing.dom().contains(cid) && cid <= v0.id_alloc);
+        // an issued cid: unslotted, so queued nowhere and not in the pool
+        assert(v0.cmd_ok(cid, CmdState::Issued));
+        assert(!v0.slotted(cid) && cid <= v0.id_alloc);
         assert forall|h: u64| !(#[trigger] v0.lat.queued(h, cid)) by {}
         assert forall|i: int| 0 <= i < v0.pool.len() implies (#[trigger] v0.pool[i]).spec_cid() != cid by {}
         assert forall|c: u64| c != cid implies #[trigger] v1.slotted(c) == v0.slotted(c) by {
@@ -533,30 +629,34 @@ impl SchedView {
             let c = v1.pool[i].spec_cid();
             assert(c != cid);
         }
-        assert forall|c: u64| #[trigger] v1.releasing.dom().contains(c) implies v1.releasing_ok(c, v1.releasing[c].0, v1.releasing[c].1) by {
-            assert(v0.releasing_ok(c, v0.releasing[c].0, v0.releasing[c].1));
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+        } by {
+            let c = v1.pool[i].spec_cid();
             assert(c != cid);
+        }
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            if c != cid {
+                assert(v0.cmd_ok(c, v0.cmd[c]));
+                match v0.cmd[c] {
+                    CmdState::Releasing(lock, j) => { assert(v0.releasing_ok(c, lock, j)); },
+                    _ => {},
+                }
+            }
+        }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            if c == cid { assert(v1.cmd[c] == CmdState::Acquiring); } else { assert(v0.slotted(c)); assert(v1.cmd[c] == v0.cmd[c]); }
         }
         assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
             (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
-            || (v1.releasing.dom().contains(c) && v1.releasing[c].0.hashes().contains(h2)) by {
-            assert(c != cid);
-        }
-        assert forall|c: u64| #[trigger] v1.woken.contains(c) implies v1.ready_ctx(c) by {
-            assert(v0.ready_ctx(c));
-            assert(c != cid);
-        }
-        assert forall|c: u64| #[trigger] v1.issued.contains(c) implies !v1.slotted(c) && !v1.releasing.dom().contains(c) && c <= v1.id_alloc by {
-            assert(v0.issued.contains(c) && c != cid);
-        }
-        assert forall|c: u64| #[trigger] v1.taken.dom().contains(c) implies v1.taken_ok(c, v1.taken[c].0) by {
-            assert(v0.taken_ok(c, v0.taken[c].0));
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
             assert(c != cid);
         }
     }
 
-    /// A slotted context changed without touching its lock or tokens (`on_schedule`: the task taken and the context
-    /// owned; `try_own`; the host's deadline event: the callback taken): the invariant holds of the state after.
+    /// A slotted context changed without touching its lock or tokens (`on_schedule`: the task taken, the command
+    /// `Taken`; `try_own`; the host's deadline event: the callback taken): the invariant holds of the state after.
     pub proof fn lemma_inv_ctx_update(v0: SchedView, v1: SchedView, cid: u64, c1: CtxView)
         requires
             v0.inv(), v0.slotted(cid),
@@ -564,12 +664,12 @@ impl SchedView {
             c1.parked == v0.ctx_of(cid).parked,
             c1.woken_empty, !c1.owned ==> c1.cb_some, c1.pr_none,
             c1.task is None ==> c1.lock.owned_count == c1.lock.hashes().len(),
-            // the task stays, or is taken (then its token is issued: `taken`)
+            // the task stays, or is taken by the acquiring thread (then the command is `Taken`, not pooled)
             c1.task is Some ==> c1.task == v0.ctx_of(cid).task,
-            v1.taken == (if c1.task is None && v0.ctx_of(cid).task is Some { v0.taken.insert(cid, (v0.ctx_of(cid).task.unwrap(), false)) } else { v0.taken }),
+            (c1.task is None && v0.ctx_of(cid).task is Some) ==> v0.cmd[cid] == CmdState::Acquiring,
+            v1.cmd == (if c1.task is None && v0.ctx_of(cid).task is Some { v0.cmd.insert(cid, CmdState::Taken(v0.ctx_of(cid).task.unwrap(), false)) } else { v0.cmd }),
             v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].insert(cid, c1)),
-            v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool, v1.releasing == v0.releasing, v1.woken == v0.woken,
-            v1.issued == v0.issued,
+            v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
         ensures
             v1.inv(), v1.slotted(cid), v1.ctx_of(cid) == c1,
             forall|c: u64| #[trigger] v1.slotted(c) == v0.slotted(c),
@@ -580,6 +680,7 @@ impl SchedView {
         let idx = id_index_spec(cid);
         let c0 = v0.ctx_of(cid);
         assert(v0.ctx_ok(cid, c0));
+        let took = c1.task is None && c0.task is Some;
         assert forall|c: u64| #[trigger] v1.slotted(c) == v0.slotted(c) by {
             if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
         }
@@ -610,72 +711,77 @@ impl SchedView {
             let c = v1.pool[i].spec_cid();
             if c != cid { assert(v1.ctx_of(c) == v0.ctx_of(c)); } else { assert(c0.task is None); }
         }
-        assert forall|c: u64| #[trigger] v1.releasing.dom().contains(c) implies v1.releasing_ok(c, v1.releasing[c].0, v1.releasing[c].1) by {
-            assert(v0.releasing_ok(c, v0.releasing[c].0, v0.releasing[c].1));
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            assert(v0.cmd.dom().contains(c) && v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            // a pooled task's context has no task already: `cid`'s task is not taken now
+            if c == cid { assert(c0.task is None); }
+        }
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            if c == cid && took {
+                assert(v1.cmd[c] == CmdState::Taken(c0.task.unwrap(), false));
+            } else {
+                assert(v0.cmd_ok(c, v0.cmd[c]));
+                if c != cid { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+                match v0.cmd[c] {
+                    CmdState::Releasing(lock, j) => { assert(v0.releasing_ok(c, lock, j)); },
+                    _ => {},
+                }
+            }
+        }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(v0.slotted(c));
+            if c == cid && took { assert(v1.cmd[c] == CmdState::Taken(c0.task.unwrap(), false)); }
+            else { assert(v1.cmd[c] == v0.cmd[c]); }
         }
         assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
             (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
-            || (v1.releasing.dom().contains(c) && v1.releasing[c].0.hashes().contains(h2)) by {
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
             if c != cid && v0.slotted(c) { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
         }
         assert forall|c: u64| #[trigger] v0.ready_ctx(c) implies v1.ready_ctx(c) by {
             if c != cid { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
         }
-        assert forall|c: u64| #[trigger] v1.woken.contains(c) implies v1.ready_ctx(c) by {
-            assert(v0.ready_ctx(c));
-        }
-        assert forall|c: u64| #[trigger] v1.issued.contains(c) implies !v1.slotted(c) && !v1.releasing.dom().contains(c) && c <= v1.id_alloc by {}
-        assert forall|c: u64| #[trigger] v1.taken.dom().contains(c) implies v1.taken_ok(c, v1.taken[c].0) by {
-            if c == cid && c1.task is None && c0.task is Some {
-                assert(v1.taken[c] == (c0.task.unwrap(), false));
-            } else {
-                assert(v0.taken_ok(c, v0.taken[c].0));
-                if c != cid { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
-                else { assert(c0.task is None); }
-            }
-        }
-        assert forall|i: int| 0 <= i < v1.pool.len() implies {
-            let c = (#[trigger] v1.pool[i]).spec_cid();
-            v1.taken.dom().contains(c) && v1.taken[c] == (v1.pool[i], true)
-        } by {
-            let c = v1.pool[i].spec_cid();
-            assert(v0.taken.dom().contains(c) && v0.taken[c] == (v0.pool[i], true));
-            // a pooled task's context has no task already: `cid`'s task is not taken now
-            if c == cid { assert(c0.task is None); }
-        }
     }
 
-    /// A context dequeued (`release_latches`' / `on_read_finished`'s `dequeue_task_context`): it becomes a releasing
-    /// command with none of its owned hashes released yet.
+    /// A context dequeued (`release_latches`' / `on_read_finished`'s `dequeue_task_context`) by the thread holding
+    /// its token — the task's (`Taken`, not pooled) or the finishing one: the command becomes releasing with none
+    /// of its owned hashes released yet.
     pub proof fn lemma_inv_ctx_remove(v0: SchedView, v1: SchedView, cid: u64)
         requires
             v0.inv(), v0.slotted(cid),
-            // the finishing thread holds the task (taken, not pooled): the command is not in the pool
-            v0.taken.dom().contains(cid), v0.taken[cid].1 == false,
-            // a dequeued command is queued nowhere beyond its owned prefix (its task was taken with all latches held, or
-            // the pending hash was collected into the prefix before the finish)
-            forall|m: int| v0.ctx_of(cid).lock.owned_count <= m < v0.ctx_of(cid).lock.hashes().len() ==>
-                !v0.lat.queued(#[trigger] v0.ctx_of(cid).lock.hashes()[m], cid),
-            !v0.woken.contains(cid),
+            v0.cmd.dom().contains(cid),
+            (v0.cmd[cid] is Taken && !v0.cmd[cid]->Taken_1) || v0.cmd[cid] is Finishing,
             v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].remove(cid)),
-            v1.releasing == v0.releasing.insert(cid, (v0.ctx_of(cid).lock, 0int)),
-            v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool, v1.woken == v0.woken,
-            v1.issued == v0.issued, v1.taken == v0.taken.remove(cid),
+            v1.cmd == v0.cmd.insert(cid, CmdState::Releasing(v0.ctx_of(cid).lock, 0int)),
+            v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
         ensures
-            v1.inv(), !v1.slotted(cid), v1.releasing.dom().contains(cid), v1.releasing[cid] == (v0.ctx_of(cid).lock, 0int),
+            v1.inv(), !v1.slotted(cid),
             forall|c: u64| c != cid ==> #[trigger] v1.slotted(c) == v0.slotted(c),
             forall|c: u64| c != cid && #[trigger] v0.slotted(c) ==> v1.ctx_of(c) == v0.ctx_of(c),
             forall|c: u64| c != cid && #[trigger] v0.ready_ctx(c) ==> v1.ready_ctx(c),
+            !v0.ctx_of(cid).parked, v0.ctx_of(cid).lock.wf(),
     {
         lemma_slots_num();
         let idx = id_index_spec(cid);
         let c0 = v0.ctx_of(cid);
         assert(v0.ctx_ok(cid, c0));
-        // not in the pool: a pooled task is flagged so
+        assert(v0.cmd_ok(cid, v0.cmd[cid]));
+        // not in the pool: a pooled task's command is `Taken` and pooled
         assert forall|i: int| 0 <= i < v0.pool.len() implies (#[trigger] v0.pool[i]).spec_cid() != cid by {
             let c = v0.pool[i].spec_cid();
-            assert(v0.taken[c] == (v0.pool[i], true));
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
         }
+        // unparked: a taken task's context has all its latches (so cannot be parked), a finishing one is unparked
+        assert(!c0.parked) by {
+            if c0.parked { assert(v0.parked_ok(cid, c0)); }
+        }
+        // queued nowhere beyond its owned prefix
+        assert(v0.unparked_ok(cid, c0));
+        assert forall|m: int| c0.lock.owned_count <= m < c0.lock.hashes().len() implies !v0.lat.queued(#[trigger] c0.lock.hashes()[m], cid) by {}
         assert forall|c: u64| c != cid implies #[trigger] v1.slotted(c) == v0.slotted(c) by {
             if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
         }
@@ -703,62 +809,69 @@ impl SchedView {
             let c = v1.pool[i].spec_cid();
             assert(c != cid);
         }
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            assert(c != cid);
+        }
         // the new releasing command: its owned prefix is fronted by it and collected (`lock_ok`); beyond it, queued
-        // nowhere (the premise)
+        // nowhere
         assert forall|m: int| 0 <= m < c0.lock.owned_count implies v1.lat.owner(#[trigger] c0.lock.hashes()[m]) == Some(cid) && v1.lat.collected(c0.lock.hashes()[m]) by {}
         assert forall|m: int| (0 <= m < 0 || c0.lock.owned_count <= m < c0.lock.hashes().len()) implies !v1.lat.queued(#[trigger] c0.lock.hashes()[m], cid) by {}
         assert(v1.releasing_ok(cid, c0.lock, 0));
-        assert forall|c: u64| #[trigger] v1.releasing.dom().contains(c) implies v1.releasing_ok(c, v1.releasing[c].0, v1.releasing[c].1) by {
-            if c != cid { assert(v0.releasing_ok(c, v0.releasing[c].0, v0.releasing[c].1)); }
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            if c != cid {
+                assert(v0.cmd_ok(c, v0.cmd[c]));
+                match v0.cmd[c] {
+                    CmdState::Releasing(lock, j) => { assert(v0.releasing_ok(c, lock, j)); },
+                    _ => { assert(v1.ctx_of(c) == v0.ctx_of(c)); },
+                }
+            }
+        }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(c != cid);
+            assert(v0.slotted(c));
+            assert(v1.cmd[c] == v0.cmd[c]);
         }
         assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
             (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
-            || (v1.releasing.dom().contains(c) && v1.releasing[c].0.hashes().contains(h2)) by {
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
             if c != cid && v0.slotted(c) { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
-        }
-        assert forall|c: u64| #[trigger] v1.woken.contains(c) implies v1.ready_ctx(c) by {
-            assert(v0.ready_ctx(c));
-            assert(c != cid);
-        }
-        assert forall|c: u64| #[trigger] v1.issued.contains(c) implies !v1.slotted(c) && !v1.releasing.dom().contains(c) && c <= v1.id_alloc by {
-            assert(c != cid);
-        }
-        assert forall|c: u64| #[trigger] v1.taken.dom().contains(c) implies v1.taken_ok(c, v1.taken[c].0) by {
-            assert(v0.taken_ok(c, v0.taken[c].0));
-            assert(c != cid);
-            assert(v1.ctx_of(c) == v0.ctx_of(c));
-        }
-        assert forall|i: int| 0 <= i < v1.pool.len() implies {
-            let c = (#[trigger] v1.pool[i]).spec_cid();
-            v1.taken.dom().contains(c) && v1.taken[c] == (v1.pool[i], true)
-        } by {
-            let c = v1.pool[i].spec_cid();
-            assert(v0.taken.dom().contains(c) && v0.taken[c] == (v0.pool[i], true));
         }
     }
 
     /// A release step of a releasing command on its next owned hash (`Release { keep: None, wake }`): the invariant
-    /// holds of the state after with the command's index advanced; the woken command, if any, was waiting on that
-    /// hash behind the releaser and is ready now; the other contexts are untouched, the ready ones stay ready.
+    /// holds of the state after with the command's index advanced; the woken command, if any, was parked on that
+    /// hash behind the releaser (its state `Parked`) and is `Woken` now; the other contexts are untouched, the
+    /// ready ones stay ready.
     pub proof fn lemma_inv_rel_step(v0: SchedView, v1: SchedView, st: SlotStep, lock: Lock, j: int)
         requires
-            v0.inv(), v0.releasing.dom().contains(st.who), v0.releasing[st.who] == (lock, j), 0 <= j < lock.owned_count,
+            v0.inv(), v0.cmd.dom().contains(st.who), v0.cmd[st.who] == CmdState::Releasing(lock, j), 0 <= j < lock.owned_count,
             st.h == lock.hashes()[j], st.kind is Release, step_keep(st.kind) is None,
             valid_step(st), st.s == v0.lat.slot_of(st.h), v0.lat.slots[st.s] == st.before,
             v1.lat.slots == v0.lat.slots.update(st.s, st.after), v1.lat.size == v0.lat.size, v1.lat.tok_id == v0.lat.tok_id,
             v1.slots == v0.slots, v1.id_alloc == v0.id_alloc, v1.pool == v0.pool,
-            v1.releasing == v0.releasing.insert(st.who, (lock, j + 1)), v1.issued == v0.issued, v1.taken == v0.taken,
-            // the woken command, if any, gets a wake-up token
-            v1.woken == (match st.kind { StepKind::Release { keep, wake } => if wake is Some { v0.woken.insert(wake.unwrap()) } else { v0.woken }, _ => v0.woken }),
+            // the command's index advances; the woken command, if any, becomes `Woken`
+            v1.cmd == (match st.kind {
+                StepKind::Release { keep, wake } => {
+                    let c1 = v0.cmd.insert(st.who, CmdState::Releasing(lock, j + 1));
+                    if wake is Some { c1.insert(wake.unwrap(), CmdState::Woken) } else { c1 }
+                },
+                _ => v0.cmd,
+            }),
         ensures
-            v1.inv(), v1.releasing.dom().contains(st.who), v1.releasing[st.who] == (lock, j + 1),
+            v1.inv(), v1.cmd.dom().contains(st.who), v1.cmd[st.who] == CmdState::Releasing(lock, j + 1),
             forall|c: u64| #[trigger] v1.slotted(c) == v0.slotted(c),
             forall|c: u64| #[trigger] v0.slotted(c) ==> v1.ctx_of(c) == v0.ctx_of(c),
             forall|c: u64| c != st.who && #[trigger] v0.ready_ctx(c) ==> v1.ready_ctx(c),
             match st.kind {
                 StepKind::Release { keep, wake } => wake is Some ==> {
                     let w = wake.unwrap();
-                    &&& w != st.who && v1.ready_ctx(w) && !v0.ready_ctx(w) && !v0.woken.contains(w)
+                    &&& w != st.who && v1.ready_ctx(w) && !v0.ready_ctx(w)
+                    &&& v0.cmd.dom().contains(w) && v0.cmd[w] == CmdState::Parked
                     &&& v0.ctx_of(w).lock.owned_count < v0.ctx_of(w).lock.hashes().len()
                     &&& v0.ctx_of(w).lock.hashes()[v0.ctx_of(w).lock.owned_count as int] == st.h
                 },
@@ -768,6 +881,7 @@ impl SchedView {
         lemma_slots_num();
         let cid = st.who;
         let h = st.h;
+        assert(v0.cmd_ok(cid, v0.cmd[cid]));
         assert(v0.releasing_ok(cid, lock, j));
         v0.lat.lemma_slot_of(h);
         lemma_step_view(v0.lat, v1.lat, st);
@@ -799,8 +913,39 @@ impl SchedView {
             &&& v1.pool[i].has_cmd()
             &&& cmd_covers(v1.pool[i].spec_cmd(), v1.ctx_of(c).lock)
         } by {}
-        // the releasing commands: this one advanced; the others' hashes are not `h` (fronted by them, not `cid`)
-        assert forall|c: u64| #[trigger] v1.releasing.dom().contains(c) implies v1.releasing_ok(c, v1.releasing[c].0, v1.releasing[c].1) by {
+        // the woken command: the new front of `h`, queued there before behind `cid`: slotted (a releasing command is
+        // queued nowhere it does not own; `cid` owned `h`), parked on `h` as its pending hash, ready now
+        if wake is Some {
+            let w = wake.unwrap();
+            assert(v1.lat.owner(h) == Some(w));
+            assert(v1.lat.queued(h, w));
+            assert(v0.lat.queued(h, w) && w != cid);
+            if !v0.slotted(w) {
+                assert(v0.cmd.dom().contains(w) && v0.cmd[w] is Releasing);
+                let (lw, jw) = (v0.cmd[w]->Releasing_0, v0.cmd[w]->Releasing_1);
+                assert(v0.cmd_ok(w, v0.cmd[w]));
+                assert(v0.releasing_ok(w, lw, jw));
+                let m = choose|m: int| 0 <= m < lw.hashes().len() && lw.hashes()[m] == h;
+                if jw <= m < lw.owned_count { assert(v0.lat.owner(h) == Some(w)); }
+                else { assert(!v0.lat.queued(lw.hashes()[m], w)); }
+                assert(false);
+            }
+            assert(v0.slotted(w) && v0.ctx_of(w).lock.hashes().contains(h));
+            v0.lemma_behind_is_parked(w, h);
+            v0.lemma_queued_is_pending(w, h);
+            assert(v1.ready_ctx(w));
+        }
+        // the pool's commands: `Taken`, not the releaser's nor the woken one
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+        }
+        // the states: the releaser advanced; the woken one `Woken`; the others' facts kept (their hashes are not
+        // `h`: a releasing command's are fronted by it; a parked command stays behind unless it is the woken one)
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
             if c == cid {
                 assert forall|m: int| j + 1 <= m < lock.owned_count implies v1.lat.owner(#[trigger] lock.hashes()[m]) == Some(cid) && v1.lat.collected(lock.hashes()[m]) by {
                     assert(h < lock.hashes()[m]);
@@ -812,62 +957,64 @@ impl SchedView {
                         assert(lock.hashes()[m] != h);
                     }
                 }
+            } else if wake is Some && c == wake.unwrap() {
             } else {
-                let (l2, j2) = v0.releasing[c];
-                assert(v0.releasing_ok(c, l2, j2));
-                assert forall|m: int| j2 <= m < l2.owned_count implies v1.lat.owner(#[trigger] l2.hashes()[m]) == Some(c) && v1.lat.collected(l2.hashes()[m]) by {
-                    if l2.hashes()[m] == h { assert(v0.lat.owner(h) == Some(c)); }
-                }
-                assert forall|m: int| (0 <= m < j2 || l2.owned_count <= m < l2.hashes().len()) implies !v1.lat.queued(#[trigger] l2.hashes()[m], c) by {
-                    if l2.hashes()[m] == h { assert(v1.lat.queued(h, c) == (v0.lat.queued(h, c) && c != cid)); }
+                assert(v0.cmd.dom().contains(c) && v1.cmd[c] == v0.cmd[c]);
+                assert(v0.cmd_ok(c, v0.cmd[c]));
+                match v0.cmd[c] {
+                    CmdState::Releasing(l2, j2) => {
+                        assert(v0.releasing_ok(c, l2, j2));
+                        assert forall|m: int| j2 <= m < l2.owned_count implies v1.lat.owner(#[trigger] l2.hashes()[m]) == Some(c) && v1.lat.collected(l2.hashes()[m]) by {
+                            if l2.hashes()[m] == h { assert(v0.lat.owner(h) == Some(c)); }
+                        }
+                        assert forall|m: int| (0 <= m < j2 || l2.owned_count <= m < l2.hashes().len()) implies !v1.lat.queued(#[trigger] l2.hashes()[m], c) by {
+                            if l2.hashes()[m] == h { assert(v1.lat.queued(h, c) == (v0.lat.queued(h, c) && c != cid)); }
+                        }
+                    },
+                    CmdState::Parked => {
+                        // not the woken one: its pending hash is `h` only if it stays behind the new front
+                        let ctx = v0.ctx_of(c);
+                        let hp = ctx.lock.hashes()[ctx.lock.owned_count as int];
+                        if hp == h {
+                            assert(v1.lat.owner(h) == wake);
+                            assert(v1.lat.owner(h) != Some(c));
+                        }
+                    },
+                    CmdState::Woken => {
+                        let ctx = v0.ctx_of(c);
+                        let hp = ctx.lock.hashes()[ctx.lock.owned_count as int];
+                        if hp == h { assert(v0.lat.owner(h) == Some(c)); }
+                    },
+                    _ => {},
                 }
             }
+        }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(v0.slotted(c));
+            assert(c != cid);
+            if wake is Some && c == wake.unwrap() { assert(v1.cmd[c] == CmdState::Woken); }
+            else { assert(v1.cmd[c] == v0.cmd[c]); }
         }
         // the queue clause: no new entries
         assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
             (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
-            || (v1.releasing.dom().contains(c) && v1.releasing[c].0.hashes().contains(h2)) by {
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
             if h2 == h { assert(v0.lat.queued(h, c) && c != cid); } else { assert(v0.lat.queued(h2, c)); }
-        }
-        // the woken command: the new front of `h`, queued there before behind `cid`: slotted (a releasing command is
-        // queued nowhere it does not own; `cid` owned `h`), waiting on `h` as its pending hash, ready now
-        if wake is Some {
-            let w = wake.unwrap();
-            assert(v1.lat.owner(h) == Some(w));
-            assert(v1.lat.queued(h, w));
-            assert(v0.lat.queued(h, w) && w != cid);
-            if v0.releasing.dom().contains(w) {
-                let (lw, jw) = v0.releasing[w];
-                assert(v0.releasing_ok(w, lw, jw));
-                let m = choose|m: int| 0 <= m < lw.hashes().len() && lw.hashes()[m] == h;
-                if jw <= m < lw.owned_count { assert(v0.lat.owner(h) == Some(w)); }
-                else { assert(!v0.lat.queued(lw.hashes()[m], w)); }
-                assert(false);
+            if !v0.slotted(c) {
+                assert(v0.cmd.dom().contains(c) && v0.cmd[c] is Releasing);
+                assert(c != cid ==> v1.cmd[c] == v0.cmd[c]);
             }
-            assert(v0.slotted(w) && v0.ctx_of(w).lock.hashes().contains(h));
-            v0.lemma_queued_is_pending(w, h);
-            assert(v1.ready_ctx(w));
-            // not woken already: a woken command fronts its pending hash, which `cid` fronted
-            if v0.woken.contains(w) { assert(v0.ready_ctx(w)); }
-        }
-        assert forall|c: u64| #[trigger] v1.woken.contains(c) implies v1.ready_ctx(c) by {
-            if wake is Some && c == wake.unwrap() {} else { assert(v0.woken.contains(c)); assert(v0.ready_ctx(c)); }
-        }
-        assert forall|c: u64| #[trigger] v1.issued.contains(c) implies !v1.slotted(c) && !v1.releasing.dom().contains(c) && c <= v1.id_alloc by {
-            assert(c != cid);
-        }
-        assert forall|c: u64| #[trigger] v1.taken.dom().contains(c) implies v1.taken_ok(c, v1.taken[c].0) by {
-            assert(v0.taken_ok(c, v0.taken[c].0));
         }
     }
 
-    /// A release finished (every owned hash released): the command leaves the releasing set; it is queued nowhere.
+    /// A release finished (every owned hash released): the command's state goes; it is queued nowhere.
     pub proof fn lemma_inv_rel_done(v0: SchedView, v1: SchedView, cid: u64, lock: Lock)
         requires
-            v0.inv(), v0.releasing.dom().contains(cid), v0.releasing[cid] == (lock, lock.owned_count as int),
-            v1 == (SchedView { releasing: v0.releasing.remove(cid), ..v0 }),
+            v0.inv(), v0.cmd.dom().contains(cid), v0.cmd[cid] == CmdState::Releasing(lock, lock.owned_count as int),
+            v1 == (SchedView { cmd: v0.cmd.remove(cid), ..v0 }),
         ensures v1.inv(), forall|h: u64| !(#[trigger] v1.lat.queued(h, cid)),
     {
+        assert(v0.cmd_ok(cid, v0.cmd[cid]));
         assert(v0.releasing_ok(cid, lock, lock.owned_count as int));
         assert forall|h: u64| !(#[trigger] v1.lat.queued(h, cid)) by {
             if v0.lat.queued(h, cid) {
@@ -876,37 +1023,49 @@ impl SchedView {
                 assert(!v0.lat.queued(lock.hashes()[m], cid));
             }
         }
-        assert forall|c: u64| #[trigger] v1.releasing.dom().contains(c) implies v1.releasing_ok(c, v1.releasing[c].0, v1.releasing[c].1) by {
-            assert(v0.releasing_ok(c, v0.releasing[c].0, v0.releasing[c].1));
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            assert(v0.cmd_ok(c, v0.cmd[c]));
+            match v0.cmd[c] {
+                CmdState::Releasing(l2, j2) => { assert(v0.releasing_ok(c, l2, j2)); },
+                _ => {},
+            }
+        }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(v0.slotted(c));
+            assert(c != cid);
+            assert(v1.cmd[c] == v0.cmd[c]);
         }
         assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
             (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
-            || (v1.releasing.dom().contains(c) && v1.releasing[c].0.hashes().contains(h2)) by {
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
             assert(c != cid);
         }
-        assert forall|c: u64| #[trigger] v1.woken.contains(c) implies v1.ready_ctx(c) by { assert(v0.ready_ctx(c)); }
-        assert forall|c: u64| #[trigger] v1.issued.contains(c) implies !v1.slotted(c) && !v1.releasing.dom().contains(c) && c <= v1.id_alloc by {}
-        assert forall|c: u64| #[trigger] v1.taken.dom().contains(c) implies v1.taken_ok(c, v1.taken[c].0) by { assert(v0.taken_ok(c, v0.taken[c].0)); }
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+        }
     }
 
-    /// A task pushed on the pool (`execute` → `SchedPool::enqueue`): its context slotted with the task taken and all
-    /// latches held, not in the pool yet.
+    /// A task pushed on the pool (`execute` → `SchedPool::enqueue`): its command `Taken`, not pooled; pooled after.
     pub proof fn lemma_inv_pool_push(v0: SchedView, v1: SchedView, task: Task)
         requires
             v0.inv(),
-            v0.taken.dom().contains(task.spec_cid()), v0.taken[task.spec_cid()] == (task, false),
-            v1 == (SchedView { pool: v0.pool.push(task), taken: v0.taken.insert(task.spec_cid(), (task, true)), ..v0 }),
-        ensures v1.inv(),
+            v0.cmd.dom().contains(task.spec_cid()), v0.cmd[task.spec_cid()] == CmdState::Taken(task, false),
+            v1 == (SchedView { pool: v0.pool.push(task), cmd: v0.cmd.insert(task.spec_cid(), CmdState::Taken(task, true)), ..v0 }),
+        ensures v1.inv(), forall|i: int| 0 <= i < v0.pool.len() ==> (#[trigger] v0.pool[i]).spec_cid() != task.spec_cid(),
     {
         lemma_slots_num();
         let p = v1.pool;
         let n = v0.pool.len() as int;
         let tc = task.spec_cid();
-        assert(v0.taken_ok(tc, task));
-        // not in the pool yet: a pooled task is flagged so
+        assert(v0.cmd_ok(tc, v0.cmd[tc]));
+        // not in the pool yet: a pooled task's command is pooled
         assert forall|i: int| 0 <= i < v0.pool.len() implies (#[trigger] v0.pool[i]).spec_cid() != tc by {
             let c = v0.pool[i].spec_cid();
-            assert(v0.taken[c] == (v0.pool[i], true));
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
         }
         assert(v0.slots[id_index_spec(tc)].contains_key(tc));
         assert(v0.ctx_ok(tc, v0.ctx_of(tc)));
@@ -926,40 +1085,45 @@ impl SchedView {
             else if i < n { assert(p[i] == v0.pool[i] && p[i2] == task); }
             else { assert(p[i2] == v0.pool[i2] && p[i] == task); }
         }
-        assert forall|c: u64| #[trigger] v1.releasing.dom().contains(c) implies v1.releasing_ok(c, v1.releasing[c].0, v1.releasing[c].1) by {
-            assert(v0.releasing_ok(c, v0.releasing[c].0, v0.releasing[c].1));
-            // a releasing command is not slotted, a pooled task's is: the new task is not it
-            assert(task.spec_cid() != c);
-            assert forall|i: int| 0 <= i < p.len() implies (#[trigger] p[i]).spec_cid() != c by {
-                if i < n { assert(p[i] == v0.pool[i]); } else { assert(p[i] == task); }
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            if c != tc {
+                assert(v0.cmd_ok(c, v0.cmd[c]));
+                match v0.cmd[c] {
+                    CmdState::Releasing(l2, j2) => { assert(v0.releasing_ok(c, l2, j2)); },
+                    _ => {},
+                }
             }
         }
-        assert forall|c: u64| #[trigger] v1.woken.contains(c) implies v1.ready_ctx(c) by { assert(v0.ready_ctx(c)); }
-        assert forall|c: u64| #[trigger] v1.issued.contains(c) implies !v1.slotted(c) && !v1.releasing.dom().contains(c) && c <= v1.id_alloc by {}
-        assert forall|c: u64| #[trigger] v1.taken.dom().contains(c) implies v1.taken_ok(c, v1.taken[c].0) by {
-            if c == tc { assert(v1.taken[c].0 == task); } else { assert(v0.taken_ok(c, v0.taken[c].0)); }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(v0.slotted(c));
+            if c == tc { assert(v1.cmd[c] == CmdState::Taken(task, true)); } else { assert(v1.cmd[c] == v0.cmd[c]); }
         }
         assert forall|i: int| 0 <= i < p.len() implies {
             let c = (#[trigger] p[i]).spec_cid();
-            v1.taken.dom().contains(c) && v1.taken[c] == (p[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(p[i], true)
         } by {
-            if i < n { assert(p[i] == v0.pool[i]); assert(v0.taken[p[i].spec_cid()] == (v0.pool[i], true)); assert(p[i].spec_cid() != tc); }
+            if i < n { assert(p[i] == v0.pool[i]); assert(v0.cmd[p[i].spec_cid()] == CmdState::Taken(v0.pool[i], true)); assert(p[i].spec_cid() != tc); }
             else { assert(p[i] == task); }
+        }
+        assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
+            (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
+            if !v0.slotted(c) { assert(c != tc); }
         }
     }
 
-    /// The pool's first task taken (`next_ready`): the invariant holds of the rest.
+    /// The pool's first task taken (`next_ready`): its command `Taken`, not pooled.
     pub proof fn lemma_inv_pool_pop(v0: SchedView, v1: SchedView)
         requires
             v0.inv(), v0.pool.len() > 0,
-            v1 == (SchedView { pool: v0.pool.drop_first(), taken: v0.taken.insert(v0.pool[0].spec_cid(), (v0.pool[0], false)), ..v0 }),
+            v1 == (SchedView { pool: v0.pool.drop_first(), cmd: v0.cmd.insert(v0.pool[0].spec_cid(), CmdState::Taken(v0.pool[0], false)), ..v0 }),
         ensures
             v1.inv(),
-            v0.taken.dom().contains(v0.pool[0].spec_cid()) && v0.taken[v0.pool[0].spec_cid()] == (v0.pool[0], true),
+            v0.cmd.dom().contains(v0.pool[0].spec_cid()) && v0.cmd[v0.pool[0].spec_cid()] == CmdState::Taken(v0.pool[0], true),
     {
         let p = v1.pool;
         let tc = v0.pool[0].spec_cid();
-        assert(v0.taken[tc] == (v0.pool[0], true));
+        assert(v0.cmd[tc] == CmdState::Taken(v0.pool[0], true));
         assert forall|i: int| 0 <= i < p.len() implies {
             let c = (#[trigger] p[i]).spec_cid();
             &&& v1.slotted(c)
@@ -974,53 +1138,86 @@ impl SchedView {
             (#[trigger] p[i]).spec_cid() != (#[trigger] p[i2]).spec_cid() by {
             assert(p[i] == v0.pool[i + 1] && p[i2] == v0.pool[i2 + 1]);
         }
-        assert forall|c: u64| #[trigger] v1.releasing.dom().contains(c) implies v1.releasing_ok(c, v1.releasing[c].0, v1.releasing[c].1) by {
-            assert(v0.releasing_ok(c, v0.releasing[c].0, v0.releasing[c].1));
-            assert forall|i: int| 0 <= i < p.len() implies (#[trigger] p[i]).spec_cid() != c by {
-                assert(p[i] == v0.pool[i + 1]);
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            assert(v0.cmd_ok(c, v0.cmd[c]));
+            match v0.cmd[c] {
+                CmdState::Releasing(l2, j2) => { assert(v0.releasing_ok(c, l2, j2)); },
+                _ => {},
             }
         }
-        assert forall|c: u64| #[trigger] v1.woken.contains(c) implies v1.ready_ctx(c) by { assert(v0.ready_ctx(c)); }
-        assert forall|c: u64| #[trigger] v1.issued.contains(c) implies !v1.slotted(c) && !v1.releasing.dom().contains(c) && c <= v1.id_alloc by {}
-        assert forall|c: u64| #[trigger] v1.taken.dom().contains(c) implies v1.taken_ok(c, v1.taken[c].0) by { assert(v0.taken_ok(c, v0.taken[c].0)); }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(v0.slotted(c));
+            if c == tc { assert(v1.cmd[c] == CmdState::Taken(v0.pool[0], false)); } else { assert(v1.cmd[c] == v0.cmd[c]); }
+        }
         assert forall|i: int| 0 <= i < p.len() implies {
             let c = (#[trigger] p[i]).spec_cid();
-            v1.taken.dom().contains(c) && v1.taken[c] == (p[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(p[i], true)
         } by {
             assert(p[i] == v0.pool[i + 1]);
-            assert(v0.taken[p[i].spec_cid()] == (v0.pool[i + 1], true));
+            assert(v0.cmd[p[i].spec_cid()] == CmdState::Taken(v0.pool[i + 1], true));
             // the popped cid is not among the rest (distinct cids)
             assert(p[i].spec_cid() != tc);
         }
+        assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
+            (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
+            if !v0.slotted(c) { assert(c != tc); }
+        }
     }
 
-    /// The allocator advanced (`gen_id`): the new cid is issued (unslotted, not releasing: every used cid is within
+    /// The allocator advanced (`gen_id`): the new cid is issued (unslotted, no state yet: every used cid is within
     /// the old allocator); the invariant holds.
     pub proof fn lemma_inv_alloc(v0: SchedView, v1: SchedView)
         requires
             v0.inv(), v0.id_alloc < v1.id_alloc,
-            v1 == (SchedView { id_alloc: v1.id_alloc, issued: v0.issued.insert(v1.id_alloc), ..v0 }),
-        ensures v1.inv(), !v0.issued.contains(v1.id_alloc),
+            v1 == (SchedView { id_alloc: v1.id_alloc, cmd: v0.cmd.insert(v1.id_alloc, CmdState::Issued), ..v0 }),
+        ensures v1.inv(), !v0.cmd.dom().contains(v1.id_alloc),
     {
         lemma_slots_num();
         let new = v1.id_alloc;
-        assert forall|c: u64| #[trigger] v1.issued.contains(c) implies !v1.slotted(c) && !v1.releasing.dom().contains(c) && c <= v1.id_alloc by {
-            if c == new {
-                if v0.slotted(c) { assert(v0.slots[id_index_spec(c)].contains_key(c)); assert(c <= v0.id_alloc); }
-                if v0.releasing.dom().contains(c) { assert(v0.releasing_ok(c, v0.releasing[c].0, v0.releasing[c].1)); }
-            } else {
-                assert(v0.issued.contains(c));
+        // the new cid has no state: a slotted or releasing command is within the old allocator, an issued one too
+        if v0.cmd.dom().contains(new) {
+            assert(v0.cmd_ok(new, v0.cmd[new]));
+            match v0.cmd[new] {
+                CmdState::Issued => {},
+                CmdState::Releasing(l2, j2) => { assert(v0.releasing_ok(new, l2, j2)); },
+                _ => { assert(v0.slotted(new)); assert(v0.slots[id_index_spec(new)].contains_key(new)); },
             }
+            assert(false);
         }
-        assert forall|c: u64| #[trigger] v1.taken.dom().contains(c) implies v1.taken_ok(c, v1.taken[c].0) by { assert(v0.taken_ok(c, v0.taken[c].0)); }
         assert forall|s: int, c: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] v1.slots[s].contains_key(c) implies
             s == id_index_spec(c) && v1.ctx_ok(c, v1.slots[s][c]) && c <= v1.id_alloc by {
             assert(v0.ctx_ok(c, v0.slots[s][c]));
         }
-        assert forall|c: u64| #[trigger] v1.releasing.dom().contains(c) implies v1.releasing_ok(c, v1.releasing[c].0, v1.releasing[c].1) by {
-            assert(v0.releasing_ok(c, v0.releasing[c].0, v0.releasing[c].1));
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            if c == new {
+                if v0.slotted(c) { assert(v0.slots[id_index_spec(c)].contains_key(c)); assert(c <= v0.id_alloc); }
+            } else {
+                assert(v0.cmd_ok(c, v0.cmd[c]));
+                match v0.cmd[c] {
+                    CmdState::Releasing(l2, j2) => { assert(v0.releasing_ok(c, l2, j2)); },
+                    _ => {},
+                }
+            }
         }
-        assert forall|c: u64| #[trigger] v1.woken.contains(c) implies v1.ready_ctx(c) by { assert(v0.ready_ctx(c)); }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(v0.slotted(c));
+            assert(c != new);
+            assert(v1.cmd[c] == v0.cmd[c]);
+        }
+        assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
+            (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
+            if !v0.slotted(c) { assert(c != new); }
+        }
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            assert(c != new);
+        }
     }
 }
 

@@ -837,3 +837,19 @@ reads back after the call, since the client's fields are opaque to `CLatches`. T
 Verus notes: a `tracked` struct's reference field (`&'a SchedInv`) needs the constructor's parameter `tracked`
 too; the type of a `let tracked` client must be annotated for the generic `acquire::<C>` to resolve; a
 `#[verifier::reject_recursive_types(L)]` on the struct holding `L` in a lock's type.
+
+### 4.29 T2-4b (b3), step 2b: one state token per command (2026-10-22)
+
+Before the wake-up / release group: the four token maps of §4.26 (issued, taken, releasing, woken) become **one
+state token per command** (`sched_view.rs::CmdState`: `Issued`, `Acquiring`, `Parked`, `Woken`, `Taken(task,
+pooled)`, `Finishing`, `Releasing(lock, j)`; `SchedView::cmd`), held by whoever acts on the command and deposited
+in the invariant while it is parked (`SchedGhost::parked`). The reason: after `acquire_lock_on_wakeup` finds the
+deadline passed and releases the task slot, `finish_with_err` re-locks it — and needs a token saying the context is
+still unparked with its task present (`Finishing`); the separate sets could not say so without a fifth, and a
+state per command says it for every phase at once. `sched_view.rs` rewritten accordingly (`cmd_ok` per state,
+`lemma_behind_is_parked`, the step lemmas with `state_before_acq` / `state_after_acq`), `sched_ghost.rs` too
+(`CmdTok`, `tok_is`; `AcqClient` holds the token in a map so a park can deposit it; `RelClient` takes the deposited
+token of the command it wakes; `ghost_ctx_take_task` / `ghost_ctx_flags` in place of `ghost_ctx_update`;
+`ghost_woken_facts`); `scheduler.rs`'s step-2 code follows (`gen_id` mints the token, `schedule_command` carries it,
+the pool's cell keeps the pooled tasks'). No exec change beyond the token types; no new trusted item. Record:
+[coupling.md](coupling.md) §4.12–4.13.
