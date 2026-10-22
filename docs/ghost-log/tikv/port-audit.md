@@ -763,3 +763,23 @@ there because the verifier panics — `vir/context.rs:233`, the known T2-3c cras
 signature outside its module) and the import. No exec change, no trusted item. Record: [coupling.md](coupling.md)
 §4.12. Verus notes: an `as usize` of `owned_count + 1` in a spec needs the length bound as a premise (a `Vec`'s length
 is a `usize` only where the exec code reads it); `Seq::push`'s `contains` wants the index witness spelled out.
+
+### 4.26 T2-4b (b2), first cut: the authorities in an atomic invariant, the acquire client (2026-10-22)
+
+`txn/sched_ghost.rs` (new, proof only): `SchedK`, `SchedGhost`, `FinePred` / `SchedInv`, `AcqClient` implementing
+`LatchClient`. `sched_view.rs`: the parked flag (`CtxView::parked`; `ctx_ok` split into `unparked_ok` /
+`parked_ok`), `releasing_ok` bounds the cid by the allocator, `lemma_ready_of_woken` / `_unparked`. `clatch.rs`: the
+client trait carries the call's position (`who`, `lock`, `mode`, `pos`, `live`; `kind_in_mode`, `kind_continues`)
+and its hooks may open invariants (`opens_invariants any` — a proof function's default is none);
+`lemma_step_keeps_others` refined. Record: [coupling.md](coupling.md) §4.12–4.13. The edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-ghost | `TaskContext::parked: Ghost<bool>` (set `false` by `new`; the sequential proofs do not read it) | the fine invariant's parked flag, read by `ctx_view` |
+| T9-vis | `scheduler.rs`: `TASKS_SLOTS_NUM`, `id_index_spec`, `lemma_slots_num`, `cmd_covers` `pub`; `task.rs`: `Task`'s fields and `spec_cid` / `has_cmd` / `spec_cmd` `pub` | a trait implementation's spec bodies are public, so what they name must be; a datatype with one less visible field is opaque to public specifications |
+
+Verus notes: (1) in this vstd `Set` and `Map` are always finite (`Set::new` returns an `Option`), so a view built
+from an authoritative infinite map's value is an `IMap` / `ISet`; (2) facts established before a loop are not
+available in its body unless carried as invariants (the mode of the client, pinned in a ghost variable, had to be
+an invariant); (3) the verifier panics (`vir/context.rs:233`) when `TaskContext` is named in a signature outside
+`scheduler.rs`, so `ctx_view` lives there.

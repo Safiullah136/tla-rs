@@ -31,20 +31,20 @@ verus! { // [port, T2-3b] the task as the scheduler's sync parts see it
 // [port, T2-3, T9-vis] `pub(super)` → `pub` on the task and its accessors: the driver (`surface/drivers.rs`, the host's
 // steps) runs the tasks the pool holds; [T2-3b] `pub(crate)` fields and accessors: the specifications read the fields
 pub struct Task {
-    pub(crate) cid: u64,
-    pub(crate) tracker_token: TrackerToken,
-    pub(crate) cmd: Option<Command>,
-    pub(crate) extra_op: ExtraOp,
+    pub cid: u64, // [port, T2-4b, T9-vis] `pub`: read by the fine invariant's public specifications
+    pub tracker_token: TrackerToken, // [port, T2-4b, T9-vis] every field `pub`: a datatype with a less visible field is opaque to public specifications
+    pub cmd: Option<Command>, // [port, T2-4b, T9-vis]
+    pub extra_op: ExtraOp, // [port, T2-4b, T9-vis]
     /// The owned_quota is allocated when Task is created, and freed when Task
     /// is dropped.
-    pub(crate) owned_quota: Option<OwnedAllocated>,
+    pub owned_quota: Option<OwnedAllocated>, // [port, T2-4b, T9-vis]
 }
 
 impl Task {
     /// [T2-3b] the task's cid and whether its command is still in it (taken by `process_write` / `process_read`)
-    pub(crate) open spec fn spec_cid(&self) -> u64 { self.cid }
-    pub(crate) open spec fn has_cmd(&self) -> bool { self.cmd is Some }
-    pub(crate) open spec fn spec_cmd(&self) -> Command { self.cmd.unwrap() }
+    pub open spec fn spec_cid(&self) -> u64 { self.cid }
+    pub open spec fn has_cmd(&self) -> bool { self.cmd is Some }
+    pub open spec fn spec_cmd(&self) -> Command { self.cmd.unwrap() }
 
     /// Creates a task without considering memory count. This is just a
     /// temporary solution for the re-schedule command task generations, it

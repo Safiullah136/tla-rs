@@ -190,12 +190,26 @@ pub trait LatchClient: Sized {
     /// The steps recorded so far.
     spec fn steps(&self) -> Seq<SlotStep>;
 
+    /// The call the client serves: its command, its lock (as passed to the call), the kind of its steps, and the
+    /// index of the lock's hash the next step is on (`acquire`: from the owned count up; `release`: from zero up;
+    /// `collect_pending`: the owned count).
+    spec fn who(&self) -> u64;
+    spec fn lock(&self) -> Lock;
+    spec fn mode(&self) -> PreKind;
+    spec fn pos(&self) -> int;
+
+    /// The call may take another step (an `acquire` until it parks; a `collect_pending` once).
+    spec fn live(&self) -> bool;
+
     /// Before a step on slot `p.s`: the facts of the slot's content (`half@`).
     proof fn observe(tracked &self, tracked half: &GhostVar<Latch>, cl: &CLatches, p: StepPre, tracked cred: OpenInvariantCredit)
         requires
             self.ok(cl), cl.wf(), 0 <= p.s < cl.size, p.s == LView::slot_of_size(cl.size, p.h),
             half.id() == cl.var_ids@[p.s],
-        ensures pre_facts(p, half@);
+            self.live(), p.who == self.who(), p.kind == self.mode(),
+            0 <= self.pos() < self.lock().hashes().len(), p.h == self.lock().hashes()[self.pos()],
+        ensures pre_facts(p, half@),
+        opens_invariants any;
 
     /// A step on slot `st.s`: the half moves to the content after; the client's authority with it.
     proof fn step(tracked &mut self, tracked half: &mut GhostVar<Latch>, cl: &CLatches, st: SlotStep, tracked cred: OpenInvariantCredit)
@@ -203,9 +217,34 @@ pub trait LatchClient: Sized {
             old(self).ok(cl), cl.wf(), 0 <= st.s < cl.size, st.s == LView::slot_of_size(cl.size, st.h),
             old(half).id() == cl.var_ids@[st.s], st.before == old(half)@,
             valid_step(st), no_dups(st.after@), LView::slot_wf(cl.size, cl.tok_id@, st.s, st.after),
+            old(self).live(), st.who == old(self).who(), kind_in_mode(old(self).mode(), st.kind),
+            0 <= old(self).pos() < old(self).lock().hashes().len(), st.h == old(self).lock().hashes()[old(self).pos()],
         ensures
             self.ok(cl), half.id() == old(half).id(), half@ == st.after,
-            self.steps() == old(self).steps().push(st);
+            self.steps() == old(self).steps().push(st),
+            self.who() == old(self).who(), self.lock() == old(self).lock(), self.mode() == old(self).mode(),
+            self.pos() == old(self).pos() + 1,
+            self.live() == kind_continues(old(self).mode(), st.kind),
+        opens_invariants any;
+}
+
+/// Whether a call of the given kind goes on after a step of the given kind: an acquire until it parks, a release
+/// throughout, a collect once.
+pub open spec fn kind_continues(m: PreKind, k: StepKind) -> bool {
+    match m {
+        PreKind::Acq => !(k is Park),
+        PreKind::Rel { next } => true,
+        PreKind::Collect => false,
+    }
+}
+
+/// The step kinds a call of the given kind takes.
+pub open spec fn kind_in_mode(m: PreKind, k: StepKind) -> bool {
+    match m {
+        PreKind::Acq => k is Own || k is Wake || k is Park,
+        PreKind::Rel { next } => k is Release && (step_keep(k) is None || step_keep(k) == next),
+        PreKind::Collect => k is Collect,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -392,8 +431,9 @@ pub proof fn lemma_step_view(v0: LView, v1: LView, st: SlotStep)
 }
 
 /// `lock_ok`'s facts of a command survive a step by another command that does not hand it a kept hash: its owned
-/// hashes stay at its front and collected, its later hashes stay unqueued for it; and `lock_ready ∨ lock_waiting`
-/// survives too (a release by the owner ahead of it makes the waiting command ready).
+/// hashes stay at its front and collected, its later hashes stay unqueued for it; `lock_ready` survives; at its
+/// pending hash, being queued or not survives, its own front with its collected flag survives, and if it becomes the
+/// front (the owner ahead of it released) the token is in the slot.
 pub proof fn lemma_step_keeps_others(v0: LView, v1: LView, st: SlotStep, lock: Lock, who: u64)
     requires
         v0.wf(), valid_step(st), 0 <= st.s < v0.size, st.s == v0.slot_of(st.h), v0.slots[st.s] == st.before,
@@ -402,7 +442,13 @@ pub proof fn lemma_step_keeps_others(v0: LView, v1: LView, st: SlotStep, lock: L
         v0.lock_ok(lock, who),
     ensures
         v1.lock_ok(lock, who),
-        (v0.lock_ready(lock, who) || v0.lock_waiting(lock, who)) ==> (v1.lock_ready(lock, who) || v1.lock_waiting(lock, who)),
+        v0.lock_ready(lock, who) ==> v1.lock_ready(lock, who),
+        lock.owned_count < lock.hashes().len() ==> {
+            let hn = lock.hashes()[lock.owned_count as int];
+            &&& v1.queued(hn, who) == v0.queued(hn, who)
+            &&& (v0.owner(hn) == Some(who) ==> v1.owner(hn) == Some(who) && v1.collected(hn) == v0.collected(hn))
+            &&& (v0.owner(hn) != Some(who) && v1.owner(hn) == Some(who) ==> !v1.collected(hn))
+        },
 {
     lemma_step_view(v0, v1, st);
     let h = st.h;
@@ -438,7 +484,7 @@ pub proof fn lemma_step_keeps_others(v0: LView, v1: LView, st: SlotStep, lock: L
             }
         }
     }
-    if lock.owned_count < lock.hashes().len() && (v0.lock_ready(lock, who) || v0.lock_waiting(lock, who)) {
+    if lock.owned_count < lock.hashes().len() {
         let hn = lock.hashes()[lock.owned_count as int];
         if hn == h {
             match st.kind {
@@ -451,8 +497,11 @@ pub proof fn lemma_step_keeps_others(v0: LView, v1: LView, st: SlotStep, lock: L
                     assert(v1.queued(h, who) == (v0.queued(h, who) || who == st.who));
                     assert(v1.owner(h) == v0.owner(h));
                 },
-                StepKind::Wake | StepKind::Collect => {},
+                StepKind::Wake | StepKind::Collect => {
+                    assert(v0.owner(h) == Some(st.who));
+                },
                 StepKind::Release { keep, wake } => {
+                    assert(v0.owner(h) == Some(st.who));
                     if keep is Some {
                         assert(v1.queued(h, who) == ((v0.queued(h, who) && who != st.who) || who == keep.unwrap()));
                         assert(v1.owner(h) == keep);
@@ -601,9 +650,11 @@ impl CLatches {
     pub fn acquire<C: LatchClient>(&self, lock: &mut Lock, who: u64, Tracked(mine): Tracked<&mut Toks>, Tracked(c): Tracked<&mut C>) -> (r: bool)
         requires
             self.wf(), old(lock).wf(), old(mine).id() == self.tok_id@, old(mine)@.dom() == hash_set(old(lock).owned()),
-            old(c).ok(self),
+            old(c).ok(self), old(c).who() == who, old(c).lock() == *old(lock), old(c).mode() == PreKind::Acq,
+            old(c).pos() == old(lock).owned_count, old(c).live(),
         ensures
-            c.ok(self),
+            c.ok(self), c.who() == who, c.lock() == *old(lock), c.mode() == PreKind::Acq, c.live() == r,
+            c.pos() == old(lock).owned_count + (c.steps().len() - old(c).steps().len()),
             lock.wf(), lock.required_hashes == old(lock).required_hashes, old(lock).owned_count <= lock.owned_count,
             r == (lock.owned_count == lock.hashes().len()),
             mine.id() == old(mine).id(), mine@.dom() == hash_set(lock.owned()),
@@ -622,6 +673,7 @@ impl CLatches {
         while i < lock.required_hashes.len() && !broke
             invariant
                 self.wf(), *lock == l0, l0.wf(), c.ok(self),
+                c.who() == who, c.lock() == l0, c.mode() == PreKind::Acq, c.pos() == i + (if broke { 1int } else { 0int }), c.live() == !broke,
                 l0.owned_count <= i <= l0.hashes().len(), i == l0.owned_count + acquired_count,
                 mine.id() == self.tok_id@, mine@.dom() == hash_set(l0.hashes().take(i as int)),
                 m0.dom() == hash_set(l0.owned()),
@@ -753,9 +805,10 @@ impl CLatches {
         requires
             self.wf(), lock.wf(), lock.owned_count < lock.hashes().len(),
             old(mine).id() == self.tok_id@, old(mine)@.dom() == hash_set(lock.owned()),
-            old(c).ok(self),
+            old(c).ok(self), old(c).who() == who, old(c).lock() == *lock, old(c).mode() == PreKind::Collect,
+            old(c).pos() == lock.owned_count, old(c).live(),
         ensures
-            c.ok(self),
+            c.ok(self), c.who() == who, c.lock() == *lock, c.mode() == PreKind::Collect, c.pos() == lock.owned_count + 1, !c.live(),
             mine.id() == old(mine).id(), mine@.dom() == hash_set(lock.hashes().take(lock.owned_count + 1)),
             forall|h: u64| old(mine)@.dom().contains(h) ==> #[trigger] mine@[h] == old(mine)@[h],
             c.steps().len() == old(c).steps().len() + 1,
@@ -827,19 +880,23 @@ impl CLatches {
     ) -> (wakeup_list: Vec<u64>)
         requires
             self.wf(), lock.wf(), mine.id() == self.tok_id@, mine@.dom() == hash_set(lock.owned()),
-            old(c).ok(self),
+            old(c).ok(self), old(c).who() == who, old(c).lock() == *lock, old(c).pos() == 0, old(c).live(),
+            old(c).mode() == (PreKind::Rel { next: (if keep_latches_for_next_cmd is Some { Some(keep_latches_for_next_cmd.unwrap().0) } else { None::<u64> }) }),
             keep_latches_for_next_cmd is Some ==> {
                 let (next, kl) = keep_latches_for_next_cmd.unwrap();
                 &&& kl.wf() && next != who
                 &&& forall|k: int| 0 <= k < kl.hashes().len() ==> lock.owned().contains(#[trigger] kl.hashes()[k])
             },
         ensures
-            c.ok(self),
+            c.ok(self), c.who() == who, c.lock() == *lock, c.mode() == old(c).mode(), c.pos() == lock.owned_count, c.live(),
             rel_steps(old(c).steps(), c.steps(), *lock, LView::keep_view(keep_latches_for_next_cmd), who, lock.owned_count as int),
             wakeup_list@ == wakes_of(c.steps(), old(c).steps().len() as int, lock.owned_count as int),
     {
         let ghost keep = LView::keep_view(keep_latches_for_next_cmd);
         let ghost steps0 = c.steps();
+        let ghost mode0 = c.mode();
+        let ghost next_opt = if keep_latches_for_next_cmd is Some { Some(keep_latches_for_next_cmd.unwrap().0) } else { None::<u64> };
+        proof { assert(mode0 == (PreKind::Rel { next: next_opt })); }
         let tracked mut mine = mine;
         proof { assert(lock.owned().skip(0) =~= lock.owned()); }
         // [port, T-slice, T3] the peekable iterator over the kept hashes as an index (`ki`)
@@ -850,6 +907,9 @@ impl CLatches {
         while j < lock.owned_count
             invariant
                 self.wf(), lock.wf(), j <= lock.owned_count, c.ok(self),
+                c.who() == who, c.lock() == *lock, c.mode() == mode0, c.pos() == j, c.live(),
+                mode0 == (PreKind::Rel { next: next_opt }),
+                next_opt == (if keep_latches_for_next_cmd is Some { Some(keep_latches_for_next_cmd.unwrap().0) } else { None::<u64> }),
                 keep == LView::keep_view(keep_latches_for_next_cmd),
                 keep is Some ==> {
                     let (next, kl) = keep.unwrap();
@@ -871,10 +931,9 @@ impl CLatches {
             let ghost before = latch;
             let Tracked(cred1) = create_open_invariant_credit();
             let Tracked(cred2) = create_open_invariant_credit();
-            let ghost next_opt = if keep is Some { Some(keep.unwrap().0) } else { None::<u64> };
             proof {
                 assert(self.slots@[s].pred() == (SlotPred { size: self.size, tok_id: self.tok_id@, s, var_id: self.var_ids@[s] }));
-                c.observe(&half, self, StepPre { s, h: key_hash, who, kind: PreKind::Rel { next: next_opt } }, cred1);
+                c.observe(&half, self, StepPre { s, h: key_hash, who, kind: mode0 }, cred1);
             }
             let ghost q = before@;
             let ghost c0 = before.collected@;
@@ -936,7 +995,7 @@ impl CLatches {
                 }
                 latch.push_preemptive(key_hash, next_cid);
             }
-            let ghost kept_cid = if keep_for_next_cmd { Some(keep.unwrap().0) } else { None::<u64> };
+            let ghost kept_cid = if keep_for_next_cmd { next_opt } else { None::<u64> };
             let ghost st = SlotStep { s, h: key_hash, who, kind: StepKind::Release { keep: kept_cid, wake: new_owner }, before, after: latch };
             proof {
                 // the step's shape: the token moved in (the combine's domains and values)
@@ -944,6 +1003,7 @@ impl CLatches {
                 assert forall|h2: u64| h2 != key_hash && before.toks@@.dom().contains(h2) implies #[trigger] latch.toks@@[h2] == before.toks@@[h2] by {}
                 assert(valid_step(st));
                 lemma_step_slot_wf(self.size, self.tok_id@, st);
+                assert(kind_in_mode(mode0, st.kind));
                 c.step(&mut half, self, st, cred2);
                 // the tokens still held: those of the owned hashes not yet released
                 assert forall|h: u64| #[trigger] mine@.dom().contains(h) == hash_set(lock.owned().skip(j + 1)).contains(h) by {

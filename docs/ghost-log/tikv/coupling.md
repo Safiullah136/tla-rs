@@ -725,8 +725,11 @@ well-formed `LView`, a step on slot `s` leaves every other hash's owner, queue a
 changes the step's hash as its kind says (an `Own` makes `who` the owner of a hash nobody was queued for; a
 `Release` with `keep` makes the kept command the owner with `who` gone; without, the new front is `wake`, queued, or
 nobody is queued). `lemma_step_keeps_others`: a step by another command that does not hand `who` a kept hash keeps
-`who`'s `lock_ok`, and keeps `lock_ready ∨ lock_waiting` (the owner ahead of a waiting `who` releasing makes it
-ready: the new front, uncollected). These are the preservation lemmas of the fine invariant.
+`who`'s `lock_ok` and `lock_ready`, and at `who`'s pending hash keeps whether `who` is queued, keeps `who`'s own
+front with its collected flag, and leaves the token in the slot if `who` becomes the front (the owner ahead
+released). These are the preservation lemmas of the fine invariant. The client interface carries the call's
+position (`who`, `lock`, `mode`, `pos`, `live`), so that a client knows which hash a step is on and whether
+another may come.
 
 **What this changes in the plan.** The coarse host invariant (§4.10) already holds of every instant of the fine
 model: `ctx_ok`'s `lock_ready ∨ lock_waiting` is exactly the sequential `acquire`'s loop invariant, so a context
@@ -747,7 +750,10 @@ the release of their latches, each with its lock and how many of its owned hashe
 set**: the commands a release step made the front of a hash whose wake-up has not reached them yet (the releaser
 hands the handler a token; `inv` keeps such a command ready — `ready_ctx` — meanwhile, which is what
 `acquire_lock_on_wakeup` requires). `SchedView::inv` is
-`sched_inv`'s text (§4.9: `slots_ok` with `ctx_ok` per context; every queue entry is a slotted command's on one of its
+`sched_inv`'s text (§4.9: `slots_ok` with `ctx_ok` per context — its `lock_ready ∨ lock_waiting` split by a ghost
+**parked** flag of the context, set by a `Park` step and cleared by the next owning one, so that a thread reads
+which case holds off its own context: unparked, the command is not queued at its pending hash; parked, it is, and
+if it has come to front it the token is in the slot; every queue entry is a slotted command's on one of its
 lock's hashes) with `inv_mod`'s one admitted command generalized: a queue entry may also be a releasing command's,
 and a releasing command (`releasing_ok`) is not slotted nor pooled, still fronts and has collected the owned hashes
 not yet released, and is queued nowhere else. (Several commands may be releasing at once — the sequential model's
@@ -767,6 +773,32 @@ its index advances; the woken command, if any, was waiting on that hash behind i
 set — not already in it, since a woken command fronts its pending hash, which the releaser fronted), `lemma_inv_rel_done` (the last: the command leaves the set, queued nowhere);
 `lemma_inv_pool_push` / `lemma_inv_pool_pop` / `lemma_inv_alloc`. 13 items, no exec code; the sequential
 `TxnSchedulerInner`'s lemmas (§4.9) are their whole-method counterparts.
+
+### 4.13 The scheduler as the latches' client (T2-4b (b2), first cut)
+
+**The authorities** (`txn/sched_ghost.rs`, `SchedGhost`): one ghost-variable authority per latch slot (the other
+half in the slot's cell, §4.11) and per task slot (the other half will be in the task slot's cell, (b3)), the
+allocator's and the pool's, and two authoritative maps keyed by command — the releasing commands (value: the lock
+and the index of the next hash to release) and the woken commands (a unit value) — whose per-key fragments are the
+tokens a thread holds while it releases or while it carries a wake-up. The invariant (`SchedInv`, an
+`AtomicInvariant` with constant `SchedK`: the locations) says the authorities are the constant's and their value
+(`SchedGhost::view`, a `SchedView` of §4.12) satisfies `inv`. The invariant is the theorem's carrier: whatever any
+thread does between two openings, the value satisfies `inv` at every instant, by construction of the discipline.
+
+**The client of an acquire** (`AcqClient`, implementing `clatch.rs`'s `LatchClient`): the thread holds the command's
+task-slot half (so the view's context is the one it reads and writes) and, for a wake-up, the woken token; the
+client records its position in the lock (the trait's `who` / `lock` / `mode` / `pos` / `live`: the call's command,
+lock, kind, the index of the next hash, whether another step may come — an acquire until it parks, a collect once).
+`observe` opens the invariant for an instant: the slot's half agrees with its authority, the task slot's half with
+its, so the view's slot content and context are the thread's; a fresh or continuing context is unparked
+(`lemma_ready_of_unparked`), a woken one fronts its pending hash (`lemma_ready_of_woken`); `lemma_acq_pre` /
+`lemma_collect_pre` give the step's facts. `step` opens it again: moves the latch authority with the half and the
+task-slot authority with its half (the context advanced as `ctx_after_acq` says), consumes the woken token (a woken
+command's first step is its `Wake`: the hash is fronted by it, so neither free nor another's), and closes with
+`lemma_inv_acq_step`. The view's context runs one owned hash ahead of the exec lock within the call (the exec
+`owned_count` is added at the end, as upstream); they agree when the call returns. Not yet: the release client (the
+releasing token, the woken tokens produced), the clients' constructors, and the concurrent scheduler methods that
+use them ((b3)).
 
 ## 5. The frame table
 

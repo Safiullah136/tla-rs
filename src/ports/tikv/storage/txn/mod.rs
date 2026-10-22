@@ -21,6 +21,7 @@ pub use actions::check_txn_status::MissingLockAction;
 mod latch;
 pub(crate) mod clatch; // [T2-4a] the latches with the slot mutexes real (vstd `RwLock`), the abstract value shared as ghost state
 pub(crate) mod sched_view; // [T2-4b] the scheduler's fine-grained invariant over the authorities' value, and its steps
+pub(crate) mod sched_ghost; // [T2-4b] the authorities in an atomic invariant; the scheduler as the latches' client
 // [port, T9-mod] mod store;  (not ported; its items come from the shims)
 pub(crate) mod task; // [port, T2-3] seeded (an item subset, `allocate` is the host's)
 

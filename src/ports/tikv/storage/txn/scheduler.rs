@@ -132,7 +132,7 @@ use crate::ports::tikv::{
 verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
 
 
-pub(crate) const TASKS_SLOTS_NUM: usize = 1 << 12; // [port, T2-3b, T9-vis] read by the specifications
+pub const TASKS_SLOTS_NUM: usize = 1 << 12; // [port, T2-3b, T9-vis] read by the specifications ([T2-4b] `pub`: the fine invariant's public bodies)
 
 } // verus!
 
@@ -225,6 +225,9 @@ pub(crate) struct TaskContext {
     pub(crate) owned: bool,
     /// [T2] the tokens of the hashes this command's lock owns (`latch.rs`: `holds(toks, lock)`)
     pub(crate) toks: Tracked<Toks>,
+    /// [T2-4b, T9-ghost] parked at its pending hash by its last acquire step (`sched_view.rs::CtxView::parked`; the
+    /// sequential proofs do not read it)
+    pub(crate) parked: Ghost<bool>,
     pub(crate) write_bytes: usize,
     pub(crate) tag: CommandKind,
     // How long it waits on latches.
@@ -270,6 +273,7 @@ impl TaskContext {
             woken_up_resumable_lock_requests: smallvec![],
             owned: false,
             toks,
+            parked: Ghost(false),
             write_bytes,
             tag,
             latch_timer: Instant::now(),
@@ -428,7 +432,7 @@ pub(crate) struct TxnSchedulerInner<L: LockManager> {
 }
 
 /// [T2-3b] the slot of a cid, as the specifications read it
-pub(crate) open spec fn id_index_spec(cid: u64) -> int { (cid as int) % 4096 }   // `TASKS_SLOTS_NUM`, as a literal the solver knows
+pub open spec fn id_index_spec(cid: u64) -> int { (cid as int) % 4096 }   // `TASKS_SLOTS_NUM`, as a literal the solver knows
 
 #[inline]
 fn id_index(cid: u64) -> (r: usize)
@@ -439,7 +443,7 @@ fn id_index(cid: u64) -> (r: usize)
 }
 
 /// The slot count's value, for the proofs (the constant is opaque to the solver).
-pub(crate) proof fn lemma_slots_num()
+pub proof fn lemma_slots_num()
     ensures TASKS_SLOTS_NUM == 4096,
 {
     assert(TASKS_SLOTS_NUM == 4096) by (compute);
@@ -458,10 +462,11 @@ pub(crate) open spec fn ctx_view(c: TaskContext) -> CtxView {
         cb_some: c.cb is Some,
         pr_none: c.pr is None,
         woken_empty: c.woken_up_resumable_lock_requests.0@.len() == 0,
+        parked: c.parked@,
     }
 }
 
-pub(crate) open spec fn cmd_covers(cmd: Command, lock: Lock) -> bool {
+pub open spec fn cmd_covers(cmd: Command, lock: Lock) -> bool {
     keys_covered(cmd_keys(cmd), lock.hashes())
 }
 
