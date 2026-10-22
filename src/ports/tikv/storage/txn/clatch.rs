@@ -69,6 +69,19 @@ pub open spec fn tok_in(b: Latch, a: Latch, h: u64) -> bool {
     &&& forall|h2: u64| h2 != h && b.toks@@.dom().contains(h2) ==> #[trigger] a.toks@@[h2] == b.toks@@[h2]
 }
 
+/// The right side of a union keeps its values (`combine`: the token moved in reads as it was).
+pub proof fn lemma_toks_union_right(a: IMap<u64, HashSlice>, b: IMap<u64, HashSlice>, u: IMap<u64, HashSlice>)
+    requires u == a.union_prefer_right(b),
+    ensures forall|h: u64| b.dom().contains(h) ==> #[trigger] u[h] == b[h],
+{
+}
+
+/// The tokens an acquire collected read the slots' values: for every owning step, the hash's token is the slot's.
+pub open spec fn toks_of_steps(steps: Seq<SlotStep>, from: int, mine: IMap<u64, HashSlice>) -> bool {
+    forall|m: int| from <= m < steps.len() && !((#[trigger] steps[m]).kind is Park) ==>
+        mine.dom().contains(steps[m].h) && mine[steps[m].h] == steps[m].before.toks@@[steps[m].h]
+}
+
 /// The step's shape: the content after is the content before changed as the kind says.
 pub open spec fn valid_step(st: SlotStep) -> bool {
     let b = st.before;
@@ -665,6 +678,7 @@ impl CLatches {
             mine.id() == old(mine).id(), mine@.dom() == hash_set(lock.owned()),
             forall|h: u64| old(mine)@.dom().contains(h) ==> #[trigger] mine@[h] == old(mine)@[h],
             acq_steps(old(c).steps(), c.steps(), *old(lock), lock.owned_count as int, who, r),
+            toks_of_steps(c.steps(), old(c).steps().len() as int, mine@),
     {
         let ghost l0 = *lock;
         let ghost m0 = mine@;
@@ -685,6 +699,7 @@ impl CLatches {
                 m0.dom() == hash_set(l0.owned()),
                 forall|h: u64| m0.dom().contains(h) ==> #[trigger] mine@[h] == m0[h],
                 acq_steps(steps0, c.steps(), l0, i as int, who, !broke),
+                toks_of_steps(c.steps(), steps0.len() as int, mine@),
             decreases l0.hashes().len() - i + (if broke { 0int } else { 1int }),
         {
             let key_hash = lock.required_hashes[i];
@@ -789,6 +804,28 @@ impl CLatches {
                     if m < steps_before.len() { assert(c.steps()[m] == steps_before[m]); } else { assert(c.steps()[m] == st); }
                 }
                 assert(acq_steps(steps0, c.steps(), l0, ni2, who, !broke));
+                // the tokens read the slots': this step's (the split keeps the value, the combine prefers it), the
+                // earlier ones' untouched (their hashes are below this one)
+                if collected_now {
+                    lemma_toks_union_right(m_before, tv, mine@);
+                    assert(tv[key_hash] == before.toks@@[key_hash]);
+                }
+                assert forall|m: int| steps0.len() <= m < c.steps().len() && !((#[trigger] c.steps()[m]).kind is Park) implies
+                    mine@.dom().contains(c.steps()[m].h) && mine@[c.steps()[m].h] == c.steps()[m].before.toks@@[c.steps()[m].h] by {
+                    if m < steps_before.len() {
+                        assert(c.steps()[m] == steps_before[m]);
+                        let hm = steps_before[m].h;
+                        assert(m_before.dom().contains(hm) && m_before[hm] == steps_before[m].before.toks@@[hm]);
+                        if collected_now {
+                            // an earlier hash: not this one (the hashes scanned are increasing)
+                            assert(hm == l0.hashes()[l0.owned_count + (m - steps0.len())]);
+                            assert(hm < key_hash);
+                            lemma_toks_union_dom(m_before, tv, mine@);
+                        }
+                    } else {
+                        assert(c.steps()[m] == st);
+                    }
+                }
             }
             handle.release_write(SlotCell { latch, half: Tracked(half) });
             if !broke {
@@ -824,6 +861,7 @@ impl CLatches {
                 let st = c.steps().last();
                 &&& st.who == who && st.h == lock.hashes()[lock.owned_count as int] && st.kind is Collect
                 &&& valid_step(st)
+                &&& mine@[st.h] == st.before.toks@@[st.h]
             }),
     {
         let ghost m0 = mine@;
@@ -869,6 +907,8 @@ impl CLatches {
                 assert(lock.hashes()[j] < lock.hashes()[lock.owned_count as int]);
                 assert(!tv.dom().contains(h));
             }
+            lemma_toks_union_right(m0, tv, mine@);
+            assert(tv[key_hash] == before.toks@@[key_hash]);
         }
         handle.release_write(SlotCell { latch, half: Tracked(half) });
     }
