@@ -68,7 +68,9 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate, create_open_invariant
 use vstd::open_atomic_invariant;
 use vstd::iset::ISet;
 use super::clatch::CLatches;
-use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id};
+use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_update, ghost_pool_push, AcqClient, lemma_acq_ctx_exec, ctx_after_steps};
+use super::clatch::LatchClient;
+use super::clatch::PreKind;
 use super::sched_view::SchedView;
 use super::latch::LView;
 use crate::ports::tikv::shims::tikv_util::deadline::Deadline; // [port, T2-3b] the pre-check hook's argument
@@ -258,6 +260,7 @@ impl TaskContext {
             prepared_latches is None, // the pessimistic resume path prepares latches: outside the gate
         ensures
             r.lock.wf(), r.lock.owned_count == 0, r.toks == toks, r.task == Some(task), r.cb is Some, r.pr is None,
+            !r.parked@, // [T2-4b]
             !r.owned, r.woken_up_resumable_lock_requests.0@.len() == 0,
             // [T2-3c] a commit's lock covers its keys (`gen_lock`'s contract)
             cmd_covers(task.spec_cmd(), r.lock),
@@ -3457,6 +3460,15 @@ pub(crate) open spec fn slot_view(m: Map<u64, TaskContext>) -> Map<u64, CtxView>
     m.map_values(|c: TaskContext| ctx_view(c))
 }
 
+/// The views' map reads the contexts' map: same keys, each context's view.
+pub(crate) proof fn lemma_slot_view(m: Map<u64, TaskContext>)
+    ensures
+        slot_view(m).dom() == m.dom(),
+        forall|k: u64| m.dom().contains(k) ==> #[trigger] slot_view(m)[k] == ctx_view(m[k]),
+{
+    assert(slot_view(m).dom() =~= m.dom());
+}
+
 /// The task slot's predicate: the half reads the contexts' views. (Closed: `ctx_view` projects crate-visible
 /// fields; `lemma_task_slot_inv` unfolds it.)
 pub(crate) struct TaskSlotPred { pub slot_id: Loc }
@@ -3689,6 +3701,315 @@ impl CParts {
         let tracked t = out.tracked_remove(newv);
         proof { assert(newv == prev + 1); }
         (prev + 1, Tracked(t))
+    }
+}
+
+} // verus!
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-4b (b3)] The concurrent scheduler's inner struct and its synchronous parts, `&self` as upstream
+// ---------------------------------------------------------------------------------------------------
+verus! {
+
+/// `TxnSchedulerInner` with the shared parts concurrent (`CParts`' fields) and the rest as it is.
+#[verifier::reject_recursive_types(L)]
+pub(crate) struct CTxnSchedulerInner<L: LockManager> {
+    pub(crate) task_slots: Vec<RwLock<TaskSlotCell, TaskSlotPred>>,
+    pub(crate) id_alloc: AllocAtomic,
+    pub(crate) latches: CLatches,
+    pub(crate) sched_pending_write_threshold: usize,
+    pub(crate) sched_worker_pool: RwLock<PoolCell, PoolPred>,
+    pub(crate) inv: Tracked<SchedInv>,
+    pub(crate) resource_manager: Option<Arc<ResourceGroupManager>>,
+    pub(crate) running_write_bytes: Arc<AtomicUsize>,
+    pub(crate) flow_controller: Arc<FlowController>,
+    pub(crate) causal_ts_provider: Option<Arc<CausalTsProviderImpl>>,
+    pub(crate) control_mutex: Arc<crate::ports::tikv::shims::tokio::sync::Mutex<bool>>,
+    pub(crate) lock_mgr: L,
+    pub(crate) concurrency_manager: ConcurrencyManager,
+    pub(crate) pipelined_pessimistic_lock: Arc<AtomicBool>,
+    pub(crate) in_memory_pessimistic_lock: Arc<AtomicBool>,
+    pub(crate) enable_async_apply_prewrite: bool,
+    pub(crate) pessimistic_lock_wake_up_delay_duration_ms: Arc<AtomicU64>,
+    pub(crate) resource_tag_factory: ResourceTagFactory,
+    pub(crate) lock_wait_queues: LockWaitQueues<L>,
+    pub(crate) quota_limiter: Arc<QuotaLimiter>,
+    pub(crate) feature_gate: FeatureGate,
+    pub(crate) txn_status_cache: Arc<TxnStatusCache>,
+    pub(crate) memory_quota: Arc<MemoryQuota>,
+    pub(crate) in_memory_peer_size_limit: Arc<AtomicU64>,
+    pub(crate) in_memory_instance_size_limit: Arc<AtomicU64>,
+}
+
+impl<L: LockManager> CTxnSchedulerInner<L> {
+    pub(crate) open spec fn k(&self) -> SchedK { self.inv@.constant() }
+
+    /// As `CParts::wf`.
+    pub(crate) open spec fn wf(&self) -> bool {
+        &&& self.inv@.namespace() == SCHED_NS
+        &&& self.k().slot_ids.len() == TASKS_SLOTS_NUM
+        &&& self.task_slots@.len() == TASKS_SLOTS_NUM
+        &&& forall|s: int| 0 <= s < TASKS_SLOTS_NUM ==> (#[trigger] self.task_slots@[s]).pred() == (TaskSlotPred { slot_id: self.k().slot_ids[s] })
+        &&& self.id_alloc.well_formed() && self.id_alloc.constant() == self.k().alloc_id
+        &&& self.latches.wf() && k_matches(self.k(), &self.latches)
+        &&& self.sched_worker_pool.pred() == (PoolPred { pool_id: self.k().pool_id, taken_id: self.k().taken_id })
+    }
+
+    /// [port, T2-4b, T9-call] `running_write_bytes.fetch_add` and the gauges (`new_task_context`'s metrics)
+    #[verifier::external_body]
+    fn add_running_write_bytes(&self, n: usize) {
+        let running_write_bytes = self.running_write_bytes.fetch_add(n, Ordering::SeqCst) as i64;
+        SCHED_WRITING_BYTES_GAUGE.set(running_write_bytes.wrapping_add(n as i64));
+        SCHED_CONTEX_GAUGE.inc();
+    }
+
+    /// [port, T2-4b, T9-call] `running_write_bytes.fetch_sub` and the gauges (`dequeue_task_context`'s metrics)
+    #[verifier::external_body]
+    fn sub_running_write_bytes(&self, n: usize) {
+        let running_write_bytes = self.running_write_bytes.fetch_sub(n, Ordering::SeqCst) as i64;
+        SCHED_WRITING_BYTES_GAUGE.set(running_write_bytes.wrapping_sub(n as i64));
+        SCHED_CONTEX_GAUGE.dec();
+    }
+
+    /// Generates the next command ID (`fetch_add(1) + 1`, the atomic's), with the cid's issued token.
+    /// [port, T2-4b, T9-ghost] the issued token out beside the cid
+    /// [port, T2-4b, T9-assume] the allocator does not reach `u64::MAX` within a run (upstream wraps silently, which
+    /// would reuse cids): assumed in the atomic's ghost block
+    pub(crate) fn gen_id(&self) -> (r: (u64, Tracked<GhostIPointsTo<u64, ()>>))
+        requires self.wf(),
+        ensures r.1@.id() == self.k().issued_id, r.1@@ == (r.0, ()),
+    {
+        let Tracked(cred) = create_open_invariant_credit();
+        let tracked mut out: Map<u64, GhostIPointsTo<u64, ()>> = Map::tracked_empty();
+        let ghost mut newv: u64 = 0;
+        let prev;
+        open_atomic_invariant!(self.id_alloc.inv.borrow() => pair => {
+            let tracked (mut perm, mut g) = pair;
+            proof { assume(perm.view().value < 0xFFFF_FFFF_FFFF_FFFEu64); } // [T9-assume] the allocator does not reach `u64::MAX`
+            prev = self.id_alloc.patomic.fetch_add(Tracked(&mut perm), 1);
+            proof {
+                let tracked t = ghost_gen_id(self.inv.borrow(), &mut g, cred);
+                newv = g@;
+                out.tracked_insert(newv, t);
+                pair = (perm, g);
+            }
+        });
+        let tracked t = out.tracked_remove(newv);
+        proof { assert(newv == prev + 1); }
+        (prev + 1, Tracked(t))
+    }
+
+    fn new_task_context(
+        &self,
+        task: Task,
+        callback: SchedulerTaskCallback,
+        prepared_latches: Option<Lock>,
+    ) -> (r: TaskContext)
+        requires self.wf(), task.has_cmd(), prepared_latches is None,
+        ensures
+            r.lock.wf(), r.lock.owned_count == 0, r.task == Some(task), r.cb is Some, r.pr is None, !r.owned, !r.parked@,
+            r.woken_up_resumable_lock_requests.0@.len() == 0,
+            r.toks@.id() == self.k().tok_id, r.toks@@ == IMap::<u64, HashSlice>::empty(),
+            cmd_covers(task.spec_cmd(), r.lock),
+    {
+        // [port, T2-3b, T9-ghost] a fresh context holds no tokens
+        let toks = self.latches.empty_toks();
+        let tctx = TaskContext::new(task, callback, prepared_latches, toks);
+        self.add_running_write_bytes(tctx.write_bytes);
+        tctx
+    }
+
+    /// `execute` (the port's hook: the task queued on the pool for the host's step), with the task's token.
+    fn execute(&self, task: Task, Tracked(tok): Tracked<GhostIPointsTo<u64, (Task, bool)>>)
+        requires self.wf(), tok.id() == self.k().taken_id, tok@ == (task.spec_cid(), (task, false)),
+    {
+        let (cell, handle) = self.sched_worker_pool.acquire_write();
+        proof { lemma_pool_inv(self.sched_worker_pool.pred(), cell); }
+        let PoolCell { pool: mut pool, half: Tracked(mut half), toks: Tracked(mut toks) } = cell;
+        let Tracked(cred) = create_open_invariant_credit();
+        let tracked mut tok = tok;
+        let ghost p0 = pool.ready@;
+        proof {
+            ghost_pool_push(self.inv.borrow(), &mut half, &mut tok, task, cred);
+            // the cell holds no token for it: its tokens are the pooled tasks'
+            if toks.dom().contains(task.spec_cid()) {
+                let i = choose|i: int| 0 <= i < p0.len() && (#[trigger] p0[i]).spec_cid() == task.spec_cid();
+                assert(false);
+            }
+            toks.tracked_insert(task.spec_cid(), tok);
+        }
+        pool.enqueue(task);
+        proof {
+            let ghost p1 = pool.ready@;
+            let ppred = self.sched_worker_pool.pred();
+            assert forall|i: int| 0 <= i < p1.len() implies {
+                let t = #[trigger] p1[i];
+                &&& toks.dom().contains(t.spec_cid())
+                &&& toks[t.spec_cid()].id() == ppred.taken_id
+                &&& toks[t.spec_cid()]@ == (t.spec_cid(), (t, true))
+            } by {
+                if i < p0.len() { assert(p1[i] == p0[i]); assert(p0[i].spec_cid() != task.spec_cid()); } else { assert(p1[i] == task); }
+            }
+            assert forall|cid: u64| #[trigger] toks.dom().contains(cid) implies
+                exists|i: int| 0 <= i < p1.len() && (#[trigger] p1[i]).spec_cid() == cid by {
+                if cid == task.spec_cid() { assert(p1[p0.len() as int].spec_cid() == cid); }
+                else {
+                    let i = choose|i: int| 0 <= i < p0.len() && (#[trigger] p0[i]).spec_cid() == cid;
+                    assert(p1[i].spec_cid() == cid);
+                }
+            }
+            lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+        }
+        handle.release_write(PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+    }
+
+    /// The pre-check hook: a parked command noted for the host's deadline event (under the pool's lock; the parked
+    /// list is not in the view).
+    fn fail_fast_or_check_deadline(&self, cid: u64, deadline: Deadline)
+        requires self.wf(),
+    {
+        let (cell, handle) = self.sched_worker_pool.acquire_write();
+        proof { lemma_pool_inv(self.sched_worker_pool.pred(), cell); }
+        let PoolCell { pool: mut pool, half: Tracked(half), toks: Tracked(toks) } = cell;
+        pool.note_parked(cid, deadline);
+        proof { lemma_pool_inv(self.sched_worker_pool.pred(), PoolCell { pool, half: Tracked(half), toks: Tracked(toks) }); }
+        handle.release_write(PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+    }
+
+    /// `schedule_command` (upstream's `&self`): the context built and inserted under its task slot, the latches
+    /// acquired through the acquire client, the task executed (its token to the pool) or parked.
+    /// [port, T2-4b, T9-ghost] the cid's issued token in (from `gen_id`)
+    pub(crate) fn schedule_command(
+        &self,
+        task: Task,
+        callback: SchedulerTaskCallback,
+        prepared_latches: Option<Lock>,
+        Tracked(issued): Tracked<GhostIPointsTo<u64, ()>>,
+    )
+        requires
+            self.wf(), task.has_cmd(), prepared_latches is None,
+            issued.id() == self.k().issued_id, issued@ == (task.spec_cid(), ()),
+    {
+        let now = Instant::now();
+        let cid = task.cid();
+        let tracker_token = task.tracker_token();
+        let cmd = task.cmd();
+        debug!("received new command"; "cid" => cid, "cmd" => ?cmd, "tracker" => ?tracker_token);
+
+        let tag = cmd.tag();
+        let priority_tag = get_priority_tag(cmd.priority());
+        let cmd_type = cmd.request_type();
+        cmd.incr_cmd_metric();
+        SCHED_STAGE_COUNTER_VEC.get(tag).new.inc();
+        SCHED_COMMANDS_PRI_COUNTER_VEC_STATIC
+            .get(priority_tag)
+            .inc();
+
+        proof { lemma_slots_num(); }
+        let new_tctx = self.new_task_context(task, callback, prepared_latches);
+        let idx = id_index(cid);
+        // [port, T2-4b, T9-syntax] the slot's `lock()` as the cell taken out and put back (`acquire_write` / `release_write`)
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: mut slot, half: Tracked(mut half) } = cell;
+        let Tracked(cred1) = create_open_invariant_credit();
+        proof { ghost_issued_unslotted(self.inv.borrow(), &half, &issued, cid, cred1); }
+        // [port, T2-3b, T3] `task_slot.entry(cid).or_insert_with(|| new_task_context(..))`: the cid is fresh (issued)
+        if !slot.contains_key(&cid) {
+            let ghost c1 = ctx_view(new_tctx);
+            slot.insert(cid, new_tctx);
+            let Tracked(cred2) = create_open_invariant_credit();
+            proof {
+                ghost_ctx_insert(self.inv.borrow(), &mut half, issued, cid, c1, cred2);
+                assert(half@ =~= slot_view(slot@));
+            }
+        }
+        // [port, T2-3b, T3] `task_slot.get_mut(&cid).unwrap()` as the context taken out of the slot and put back
+        let ghost m0 = slot@;
+        proof { lemma_slot_view(m0); }
+        let mut tctx = slot.remove(&cid).unwrap();
+        GLOBAL_TRACKERS.with_tracker(tracker_token, |tracker: &mut Tracker| {
+            tracker.metrics.grpc_process_nanos = now.saturating_elapsed_nanos();
+            tracker.req_info.request_type = cmd_type;
+            tracker.req_info.cid = cid;
+        });
+        let ghost c0 = ctx_view(tctx);
+        let n = tctx.lock.required_hashes.len();
+        let ghost l0 = tctx.lock;
+        proof {
+            // a fresh context: no tokens, no owned hashes
+            assert(l0.owned() =~= Seq::<u64>::empty());
+            assert(tctx.toks@@.dom() =~= hash_set(l0.owned()));
+        }
+        // [port, T2-4b, T9-ghost] the acquire with the client: the slot's half and the context travel with it
+        proof { assert(half@[cid] == c0); }
+        let tracked mut c: AcqClient<'_> = AcqClient::new(self.inv.borrow(), half, Map::tracked_empty(), cid, l0, PreKind::Acq);
+        let ghost cinit = c;
+        let acquired = self.latches.acquire::<AcqClient<'_>>(&mut tctx.lock, cid, Tracked(tctx.toks.borrow_mut()), Tracked(&mut c));
+        tctx.parked = Ghost(!acquired);
+        let ghost cfin = c;
+        let tracked (half, _wake) = c.into_parts();
+        proof {
+            // the client's identity survived the call: its invariant's constant and the initial context
+            assert(cfin.frozen() == cinit.frozen());
+            assert(cfin.k() == self.k() && cfin.c_init == c0);
+            assert(cfin.wf());
+            // the view's context is the exec one
+            lemma_acq_ctx_exec(c0, cfin.steps_, l0, tctx.lock, tctx.toks@@, cid, acquired);
+            assert(cfin.ctx() == ctx_after_steps(c0, cfin.steps_));
+            assert(half@[cid] == ctx_view(tctx));
+            // the slot's other contexts as they were (the call touched this command's entry alone)
+            assert(half@.remove(cid) == slot_view(m0).remove(cid));
+            assert forall|k: u64| k != cid implies #[trigger] half@.dom().contains(k) == m0.dom().contains(k)
+                && (m0.dom().contains(k) ==> half@[k] == ctx_view(m0[k])) by {
+                assert(half@.remove(cid).dom().contains(k) == slot_view(m0).remove(cid).dom().contains(k));
+                if m0.dom().contains(k) { assert(half@.remove(cid)[k] == slot_view(m0).remove(cid)[k]); }
+            }
+        }
+        let tracked mut half = half;
+        if acquired {
+            fail_point!("txn_scheduler_acquire_success");
+            tctx.on_schedule();
+            let task = tctx.task.take().unwrap();
+            let Tracked(cred3) = create_open_invariant_credit();
+            let tracked mut taken_map = ghost_ctx_update(self.inv.borrow(), &mut half, cid, ctx_view(tctx), cred3);
+            let tracked taken_tok = taken_map.tracked_remove(cid);
+            slot.insert(cid, tctx);
+            proof {
+                lemma_slot_view(slot@);
+                assert forall|k: u64| #[trigger] half@.dom().contains(k) == slot_view(slot@).dom().contains(k) by {
+                    if k != cid { assert(half@.dom().contains(k) == m0.dom().contains(k)); }
+                }
+                assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                    if k != cid { assert(slot@[k] == m0[k]); assert(half@[k] == ctx_view(m0[k])); }
+                }
+                assert(half@ =~= slot_view(slot@));
+                lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+            }
+            handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+            self.execute(task, Tracked(taken_tok));
+            return;
+        }
+        // [port, T2-3b, T3] `tctx.task.as_ref().unwrap().cmd()` as a match on the field; what the pre-check hook reads
+        // of the command (its deadline) is copied out first
+        let cmd = match &tctx.task { Some(t) => t.cmd(), None => unreachable_no_task() };
+        let deadline = cmd.deadline();
+        slot.insert(cid, tctx);
+        proof {
+            lemma_slot_view(slot@);
+            assert forall|k: u64| #[trigger] half@.dom().contains(k) == slot_view(slot@).dom().contains(k) by {
+                if k != cid { assert(half@.dom().contains(k) == m0.dom().contains(k)); }
+            }
+            assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                if k != cid { assert(slot@[k] == m0[k]); assert(half@[k] == ctx_view(m0[k])); }
+            }
+            assert(half@ =~= slot_view(slot@));
+            lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+        }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        self.fail_fast_or_check_deadline(cid, deadline);
+        fail_point!("txn_scheduler_acquire_fail");
     }
 }
 

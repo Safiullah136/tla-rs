@@ -191,12 +191,19 @@ pub struct CLatches {
     pub tok_id: Ghost<Loc>,
     /// The ghost variables' locations, by slot.
     pub var_ids: Ghost<Seq<Loc>>,
+    /// An empty token of the store's map (what `empty_toks` duplicates: a fresh command's holdings).
+    pub empty: Tracked<Toks>,
 }
 
 /// The client of the latches: it keeps the authorities (the other halves) and is told every step, so that it can
 /// keep its own invariant over the abstract value — and it supplies, before a step, the facts the step needs of the
 /// slot's content (`pre_facts`), which it reads off that invariant.
 pub trait LatchClient: Sized {
+    /// What a call leaves unchanged of the client (its identity: the invariant it serves, the command's context at
+    /// the start, ...), so that the caller reads it back after the call.
+    type Frozen;
+    spec fn frozen(&self) -> Self::Frozen;
+
     /// The client is in step with these latches (its authorities are theirs).
     spec fn ok(&self, cl: &CLatches) -> bool;
 
@@ -243,6 +250,7 @@ pub trait LatchClient: Sized {
             self.who() == old(self).who(), self.lock() == old(self).lock(), self.mode() == old(self).mode(),
             self.bound() == old(self).bound(), self.pos() == old(self).pos() + 1,
             self.live() == kind_continues(old(self).mode(), st.kind),
+            self.frozen() == old(self).frozen(),
         opens_invariants any;
 }
 
@@ -545,6 +553,16 @@ impl CLatches {
         &&& self.var_ids@.len() == self.size
         &&& forall|s: int| 0 <= s < self.size ==>
             (#[trigger] self.slots@[s]).pred() == (SlotPred { size: self.size, tok_id: self.tok_id@, s, var_id: self.var_ids@[s] })
+        &&& self.empty@.id() == self.tok_id@ && self.empty@@ == IMap::<u64, HashSlice>::empty()
+    }
+
+    /// An empty token map of this store (the start of a command's holdings; as `Latches::empty_toks`).
+    pub fn empty_toks(&self) -> (r: Tracked<Toks>)
+        requires self.wf(),
+        ensures r@.id() == self.tok_id@, r@@ == IMap::<u64, HashSlice>::empty(),
+    {
+        let tracked e = self.empty.borrow().empty();
+        Tracked(e)
     }
 
     /// The slot of a hash.
@@ -606,6 +624,7 @@ impl CLatches {
         let size = next_power_of_two(size);
         let ghost tok_id = all.id();
         let tracked mut all = all;
+        let tracked empty = all.empty();
         let tracked mut auths: Map<int, GhostVarAuth<Latch>> = Map::tracked_empty();
         let ghost mut var_ids: Seq<Loc> = Seq::empty();
         let mut slots: Vec<RwLock<SlotCell, SlotPred>> = Vec::with_capacity(size);
@@ -663,7 +682,7 @@ impl CLatches {
             slots.push(RwLock::new(SlotCell { latch, half: Tracked(var) }, Ghost(pred)));
             i += 1;
         }
-        let r = CLatches { slots, size, tok_id: Ghost(tok_id), var_ids: Ghost(var_ids) };
+        let r = CLatches { slots, size, tok_id: Ghost(tok_id), var_ids: Ghost(var_ids), empty: Tracked(empty) };
         proof {
             let v = r.abs(auths);
             assert forall|s: int| 0 <= s < v.slots.len() implies no_dups(#[trigger] v.slots[s]@) by {}
@@ -683,6 +702,7 @@ impl CLatches {
             old(c).pos() == old(lock).owned_count, old(c).live(), old(c).bound() == old(lock).hashes().len(),
         ensures
             c.ok(self), c.who() == who, c.lock() == *old(lock), c.mode() == PreKind::Acq, c.live() == r, c.bound() == old(c).bound(),
+            c.frozen() == old(c).frozen(),
             c.pos() == old(lock).owned_count + (c.steps().len() - old(c).steps().len()),
             lock.wf(), lock.required_hashes == old(lock).required_hashes, old(lock).owned_count <= lock.owned_count,
             r == (lock.owned_count == lock.hashes().len()),
@@ -704,7 +724,7 @@ impl CLatches {
             invariant
                 self.wf(), *lock == l0, l0.wf(), c.ok(self),
                 c.who() == who, c.lock() == l0, c.mode() == PreKind::Acq, c.pos() == i + (if broke { 1int } else { 0int }), c.live() == !broke,
-                c.bound() == l0.hashes().len(),
+                c.bound() == l0.hashes().len(), c.frozen() == old(c).frozen(),
                 l0.owned_count <= i <= l0.hashes().len(), i == l0.owned_count + acquired_count,
                 mine.id() == self.tok_id@, mine@.dom() == hash_set(l0.hashes().take(i as int)),
                 m0.dom() == hash_set(l0.owned()),
@@ -863,7 +883,7 @@ impl CLatches {
             old(c).pos() == lock.owned_count, old(c).live(), old(c).bound() == lock.owned_count + 1,
         ensures
             c.ok(self), c.who() == who, c.lock() == *lock, c.mode() == PreKind::Collect, c.pos() == lock.owned_count + 1, !c.live(),
-            c.bound() == old(c).bound(),
+            c.bound() == old(c).bound(), c.frozen() == old(c).frozen(),
             mine.id() == old(mine).id(), mine@.dom() == hash_set(lock.hashes().take(lock.owned_count + 1)),
             forall|h: u64| old(mine)@.dom().contains(h) ==> #[trigger] mine@[h] == old(mine)@[h],
             c.steps().len() == old(c).steps().len() + 1,
@@ -948,7 +968,7 @@ impl CLatches {
             },
         ensures
             c.ok(self), c.who() == who, c.lock() == *lock, c.mode() == old(c).mode(), c.pos() == lock.owned_count, c.live(),
-            c.bound() == old(c).bound(),
+            c.bound() == old(c).bound(), c.frozen() == old(c).frozen(),
             rel_steps(old(c).steps(), c.steps(), *lock, LView::keep_view(keep_latches_for_next_cmd), who, lock.owned_count as int),
             wakeup_list@ == wakes_of(c.steps(), old(c).steps().len() as int, lock.owned_count as int),
     {
@@ -968,6 +988,7 @@ impl CLatches {
             invariant
                 self.wf(), lock.wf(), j <= lock.owned_count, c.ok(self),
                 c.who() == who, c.lock() == *lock, c.mode() == mode0, c.pos() == j, c.live(), c.bound() == lock.owned_count,
+                c.frozen() == old(c).frozen(),
                 mode0 == (PreKind::Rel { next: next_opt }),
                 next_opt == (if keep_latches_for_next_cmd is Some { Some(keep_latches_for_next_cmd.unwrap().0) } else { None::<u64> }),
                 keep == LView::keep_view(keep_latches_for_next_cmd),

@@ -811,3 +811,29 @@ well-formedness. 71 items in the module, no new trusted item except the assumpti
 Verus notes: a constant of type `int` is a `spec const`; `u64::MAX` is not resolvable in proof code inside the
 invariant block (a literal instead); vstd's `atomic_ghost` wrappers hide their invariant's namespace, so an atomic
 whose ghost block opens another invariant needs the `PAtomic` + `AtomicInvariant` pair spelled out.
+
+### 4.28 T2-4b (b3), step 2: `schedule_command` on the concurrent scheduler (2026-10-22)
+
+`CTxnSchedulerInner<L>` (`scheduler.rs`): `TxnSchedulerInner`'s fields with the shared parts concurrent (`CParts`'
+fields: the slots, the allocator, `CLatches`, the pool, the invariant; `running_write_bytes` an `Arc<AtomicUsize>`
+as upstream). Verified `&self` methods: `gen_id`, `new_task_context`, `execute` (the pool's lock; `ghost_pool_push`;
+the task's token into the pool's cell), `fail_fast_or_check_deadline` (the pool's lock; the parked list is not in
+the view), and **`schedule_command`**: the slot's `acquire_write`, the fresh context inserted (the `or_insert_with`
+branch is the only one — `ghost_issued_unslotted`), `ghost_ctx_insert` with the issued token, the context taken
+out, `CLatches::acquire` with an `AcqClient` built from the slot's half, the exec context's parked flag set to
+`!acquired`, the view's context shown equal to the exec one (`lemma_acq_ctx_exec`: the owned count, the tokens —
+the old ones kept, the collected ones reading the slots' values — the parked flag), then either `on_schedule` /
+the task taken (`ghost_ctx_update`: the taken token out) / the slot released / `execute`, or the deadline hook with
+the slot released. The client trait gained a **frozen identity** (`type Frozen`, `frozen()`, unchanged by every
+step): the invariant's constant, the command, the initial context and the slot's other contexts — what the caller
+reads back after the call, since the client's fields are opaque to `CLatches`. The edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-call | `add_running_write_bytes` / `sub_running_write_bytes` (`external_body`): the byte counter's `fetch_add` / `fetch_sub` and the gauges | metrics behind `&self`; nothing the proof reads |
+| T9-syntax | `task_slot.lock()` / the guard's drop → `acquire_write()` / `release_write(cell)` on the slot; `tctx` taken out of the map and put back (as T2-3b) | the cell's half travels with the client |
+| T9-ghost | `schedule_command` takes the issued token; `execute` the task's token; `TaskContext::parked` set after the acquire; `TaskContext::new` ensures `!parked` | the fine invariant's token-carried facts |
+
+Verus notes: a `tracked` struct's reference field (`&'a SchedInv`) needs the constructor's parameter `tracked`
+too; the type of a `let tracked` client must be annotated for the generic `acquire::<C>` to resolve; a
+`#[verifier::reject_recursive_types(L)]` on the struct holding `L` in a lock's type.

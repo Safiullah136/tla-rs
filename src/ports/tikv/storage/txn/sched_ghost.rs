@@ -13,7 +13,10 @@ use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 use vstd::resource::imap::{GhostIMapAuth, GhostIPointsTo};
 use vstd::resource::Loc;
 use super::latch::{Latch, LView, Lock};
-use super::clatch::{CLatches, LatchClient, SlotStep, StepKind, StepPre, PreKind, valid_step, pre_facts, kind_in_mode, step_wake};
+use super::clatch::{CLatches, LatchClient, SlotStep, StepKind, StepPre, PreKind, valid_step, pre_facts, kind_in_mode, step_wake, acq_steps, acq_step_ok, toks_of_steps};
+use super::latch::hash_set;
+use crate::ports::tikv::surface::views::HashSlice;
+use vstd::imap::IMap;
 use super::sched_view::{CtxView, SchedView};
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num, cmd_covers};
 use vstd::iset::ISet;
@@ -109,6 +112,8 @@ pub tracked struct AcqClient<'a> {
     pub slot_half: GhostVar<Map<u64, CtxView>>,
     pub wake: Map<u64, GhostIPointsTo<u64, ()>>,
     pub ghost cid: u64,
+    /// The context at the call's start.
+    pub ghost c_init: CtxView,
     pub ghost lock0: Lock,
     pub ghost mode_: PreKind,
     pub ghost pos_: int,
@@ -141,6 +146,8 @@ impl<'a> AcqClient<'a> {
         &&& (self.mode_ is Acq || self.mode_ is Collect)
         &&& (self.mode_ is Acq ==> self.bound_ == self.lock0.hashes().len())
         &&& (self.mode_ is Collect ==> self.bound_ == self.lock0.owned_count + 1)
+        // the context is the initial one advanced by the steps
+        &&& self.ctx() == ctx_after_steps(self.c_init, self.steps_)
     }
 
     /// The client of an `acquire` (`mode` `Acq`) or `collect_pending` (`mode` `Collect`) call for `cid`, from the
@@ -160,10 +167,11 @@ impl<'a> AcqClient<'a> {
         ensures
             c.inv == inv, c.slot_half == slot_half, c.wake == wake, c.cid == cid, c.lock0 == lock0, c.mode_ == mode,
             c.pos_ == lock0.owned_count, c.steps_ == Seq::<SlotStep>::empty(), c.wf(), c.live(),
+            c.c_init == slot_half@[cid],
             c.bound_ == (if mode is Acq { lock0.hashes().len() as int } else { lock0.owned_count + 1 }),
     {
         let tracked c = AcqClient {
-            inv, slot_half, wake, cid, lock0, mode_: mode, pos_: lock0.owned_count as int,
+            inv, slot_half, wake, cid, c_init: slot_half@[cid], lock0, mode_: mode, pos_: lock0.owned_count as int,
             bound_: if mode is Acq { lock0.hashes().len() as int } else { lock0.owned_count + 1 },
             steps_: Seq::empty(),
         };
@@ -181,6 +189,11 @@ impl<'a> AcqClient<'a> {
 }
 
 impl<'a> LatchClient for AcqClient<'a> {
+    type Frozen = (SchedK, u64, Lock, CtxView, PreKind, int, Map<u64, CtxView>);
+    /// ... and the slot's other contexts (the half's map less this command's entry).
+    open spec fn frozen(&self) -> (SchedK, u64, Lock, CtxView, PreKind, int, Map<u64, CtxView>) {
+        (self.k(), self.cid, self.lock0, self.c_init, self.mode_, self.bound_, self.slot_half@.remove(self.cid))
+    }
     open spec fn ok(&self, cl: &CLatches) -> bool {
         &&& k_matches(self.k(), cl)
         &&& self.wf()
@@ -275,7 +288,16 @@ impl<'a> LatchClient for AcqClient<'a> {
         });
         self.pos_ = self.pos_ + 1;
         self.steps_ = self.steps_.push(st);
+        assert(self.steps_.drop_last() =~= old(self).steps_);
+        assert(self.slot_half@.remove(cid) =~= old(self).slot_half@.remove(cid));
     }
+}
+
+/// The context after a sequence of acquire steps (`ctx_after_acq` folded).
+pub open spec fn ctx_after_steps(c0: CtxView, steps: Seq<SlotStep>) -> CtxView
+    decreases steps.len(),
+{
+    if steps.len() == 0 { c0 } else { SchedView::ctx_after_acq(ctx_after_steps(c0, steps.drop_last()), steps.last()) }
 }
 
 
@@ -355,6 +377,8 @@ impl<'a> RelClient<'a> {
 }
 
 impl<'a> LatchClient for RelClient<'a> {
+    type Frozen = (SchedK, u64, Lock);
+    open spec fn frozen(&self) -> (SchedK, u64, Lock) { (self.k(), self.cid, self.lock0) }
     open spec fn ok(&self, cl: &CLatches) -> bool {
         &&& k_matches(self.k(), cl)
         &&& self.wf()
@@ -628,6 +652,7 @@ pub proof fn ghost_pool_push(tracked inv: &SchedInv, tracked pool_half: &mut Gho
     ensures
         pool_half.id() == old(pool_half).id(), pool_half@ == old(pool_half)@.push(task),
         tok.id() == old(tok).id(), tok@ == (task.spec_cid(), (task, true)),
+        forall|i: int| 0 <= i < old(pool_half)@.len() ==> (#[trigger] old(pool_half)@[i]).spec_cid() != task.spec_cid(),
     opens_invariants any
 {
     let k = inv.constant();
@@ -636,6 +661,10 @@ pub proof fn ghost_pool_push(tracked inv: &SchedInv, tracked pool_half: &mut Gho
         let ghost v0 = g.view(k);
         g.pool.agree(pool_half);
         tok.agree(&g.taken);
+        // not in the pool: a pooled task is flagged so
+        assert forall|i: int| 0 <= i < v0.pool.len() implies (#[trigger] v0.pool[i]).spec_cid() != tc by {
+            assert(v0.taken[v0.pool[i].spec_cid()] == (v0.pool[i], true));
+        }
         let ghost v1 = SchedView { pool: v0.pool.push(task), taken: v0.taken.insert(tc, (task, true)), ..v0 };
         SchedView::lemma_inv_pool_push(v0, v1, task);
         g.pool.update(pool_half, v0.pool.push(task));
@@ -672,4 +701,132 @@ pub proof fn ghost_pool_pop(tracked inv: &SchedInv, tracked pool_half: &mut Ghos
     });
 }
 
+
+/// An issued cid is unslotted: the thread holding its task slot's half (and the token) reads the slot without it.
+pub proof fn ghost_issued_unslotted(tracked inv: &SchedInv, tracked slot_half: &GhostVar<Map<u64, CtxView>>,
+    tracked tok: &GhostIPointsTo<u64, ()>, cid: u64, tracked cred: OpenInvariantCredit)
+    requires
+        inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
+        slot_half.id() == inv.constant().slot_ids[id_index_spec(cid)],
+        tok.id() == inv.constant().issued_id, tok@ == (cid, ()),
+    ensures !slot_half@.contains_key(cid),
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    let idx = id_index_spec(cid);
+    lemma_slots_num();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v0 = g.view(k);
+        g.slots.tracked_borrow(idx).agree(slot_half);
+        tok.agree(&g.issued);
+        assert(v0.issued.contains(cid));
+        assert(!v0.slotted(cid));
+    });
+}
+
+/// The context of a command as the exec `acquire` leaves it equals the view's (the initial context advanced by the
+/// call's steps): the lock's owned count, the tokens (the old ones kept, the collected ones reading the slots'), the
+/// parked flag.
+pub proof fn lemma_acq_ctx_exec(c0: CtxView, steps: Seq<SlotStep>, l0: Lock, lock1: Lock, mine1: IMap<u64, HashSlice>, who: u64, r: bool)
+    requires
+        c0.lock == l0, l0.wf(), c0.toks.dom() == hash_set(l0.owned()),
+        acq_steps(Seq::<SlotStep>::empty(), steps, l0, lock1.owned_count as int, who, r),
+        lock1.required_hashes == l0.required_hashes, l0.owned_count <= lock1.owned_count, lock1.owned_count <= lock1.hashes().len(),
+        lock1.hashes().len() <= usize::MAX,
+        mine1.dom() == hash_set(lock1.owned()),
+        forall|h: u64| c0.toks.dom().contains(h) ==> #[trigger] mine1[h] == c0.toks[h],
+        toks_of_steps(steps, 0, mine1),
+        steps.len() > 0 || !c0.parked,
+    ensures ctx_after_steps(c0, steps) == (CtxView { lock: lock1, toks: mine1, parked: !r, ..c0 }),
+{
+    lemma_acq_ctx_exec_upto(c0, steps, l0, lock1, mine1, who, r, steps.len() as int);
+    let n = steps.len() as int;
+    let c = ctx_after_steps(c0, steps);
+    assert(steps.take(n) =~= steps);
+    // the final step count: all owning (if `r`) or all but the last
+    let owning = if r { n } else { n - 1 };
+    assert(c.lock.owned_count == l0.owned_count + owning);
+    assert(c.lock.owned_count == lock1.owned_count);
+    assert(c.toks.dom() =~= mine1.dom()) by {
+        assert(hash_set(l0.hashes().take(lock1.owned_count as int)) =~= hash_set(lock1.owned()));
+    }
+    assert(c.toks =~= mine1);
+    if n == 0 { assert(r); } else { assert(c.parked == (steps[n - 1].kind is Park)); }
+}
+
+/// The view's context after the first `k` steps: the lock's owned count advanced by the owning steps among them,
+/// the tokens the initial ones plus the owning steps' hashes (reading the slots'), parked iff the `k`th step parks.
+pub proof fn lemma_acq_ctx_exec_upto(c0: CtxView, steps: Seq<SlotStep>, l0: Lock, lock1: Lock, mine1: IMap<u64, HashSlice>, who: u64, r: bool, k: int)
+    requires
+        c0.lock == l0, l0.wf(), c0.toks.dom() == hash_set(l0.owned()),
+        acq_steps(Seq::<SlotStep>::empty(), steps, l0, lock1.owned_count as int, who, r),
+        lock1.required_hashes == l0.required_hashes, l0.owned_count <= lock1.owned_count, lock1.owned_count <= lock1.hashes().len(),
+        lock1.hashes().len() <= usize::MAX,
+        mine1.dom() == hash_set(lock1.owned()),
+        forall|h: u64| c0.toks.dom().contains(h) ==> #[trigger] mine1[h] == c0.toks[h],
+        toks_of_steps(steps, 0, mine1),
+        0 <= k <= steps.len(),
+    ensures
+        ({
+            let c = ctx_after_steps(c0, steps.take(k));
+            let owning = if k == steps.len() && !r { k - 1 } else { k };
+            &&& c.lock.required_hashes == l0.required_hashes
+            &&& c.lock.owned_count == l0.owned_count + owning
+            &&& c.toks.dom() == hash_set(l0.hashes().take(l0.owned_count + owning))
+            &&& forall|h: u64| #[trigger] c.toks.dom().contains(h) ==> mine1.dom().contains(h) && c.toks[h] == mine1[h]
+            &&& c.parked == (if k > 0 { steps[k - 1].kind is Park } else { c0.parked })
+            &&& c.task == c0.task && c.owned == c0.owned && c.cb_some == c0.cb_some && c.pr_none == c0.pr_none
+            &&& c.woken_empty == c0.woken_empty && c.toks_id == c0.toks_id
+        }),
+    decreases k,
+{
+    let owned0 = l0.owned_count as int;
+    let owned1 = lock1.owned_count as int;
+    if k == 0 {
+        assert(steps.take(0) =~= Seq::<SlotStep>::empty());
+        assert(l0.hashes().take(owned0) == l0.owned());
+    } else {
+        lemma_acq_ctx_exec_upto(c0, steps, l0, lock1, mine1, who, r, k - 1);
+        let pre = steps.take(k - 1);
+        let cur = steps.take(k);
+        assert(cur.drop_last() =~= pre);
+        assert(cur.last() == steps[k - 1]);
+        let st = steps[k - 1];
+        let cp = ctx_after_steps(c0, pre);
+        let c = ctx_after_steps(c0, cur);
+        assert(c == SchedView::ctx_after_acq(cp, st));
+        // the step's facts
+        assert(acq_step_ok(st, l0, k - 1, who));
+        let owning_prev = if k - 1 == steps.len() && !r { k - 2 } else { k - 1 };
+        assert(owning_prev == k - 1);
+        assert(st.h == l0.hashes()[owned0 + (k - 1)]);
+        let owns = st.kind is Own || st.kind is Wake || st.kind is Collect;
+        if k < steps.len() || r {
+            // an owning step (the last one parks only if the call failed)
+            assert(st.kind is Own || st.kind is Wake);
+            assert(c.lock.owned_count == owned0 + k);
+            assert forall|h: u64| #[trigger] c.toks.dom().contains(h) == hash_set(l0.hashes().take(owned0 + k)).contains(h) by {
+                LView::lemma_take_push_contains(l0.hashes(), owned0 + (k - 1), h);
+                if h == st.h {
+                    assert(l0.hashes().take(owned0 + k)[owned0 + (k - 1)] == st.h);
+                } else {
+                    assert(c.toks.dom().contains(h) == cp.toks.dom().contains(h));
+                }
+            }
+            assert(c.toks.dom() =~= hash_set(l0.hashes().take(owned0 + k)));
+            assert forall|h: u64| #[trigger] c.toks.dom().contains(h) implies mine1.dom().contains(h) && c.toks[h] == mine1[h] by {
+                if h == st.h {
+                    assert(mine1[st.h] == st.before.toks@@[st.h]);
+                    assert(c.toks[h] == st.before.toks@@[st.h]);
+                } else {
+                    assert(c.toks[h] == cp.toks[h]);
+                }
+            }
+        } else {
+            assert(st.kind is Park);
+            assert(c.lock.owned_count == owned0 + (k - 1));
+            assert(c.toks == cp.toks);
+        }
+    }
+}
 } // verus!
