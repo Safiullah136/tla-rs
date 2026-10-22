@@ -754,3 +754,12 @@ inlining `view`, `self@` is a constructor term, and a `forall` whose trigger pro
 its own (`--expand-errors` showed the conjunct failing with the index conjunct passing): two clauses, each with its
 own trigger. (4) `x == SlotPred { .. }` needs parentheses around the literal inside `verus!`. (5) A struct with `int`
 fields is `ghost struct`; an enum of exec-typed payloads stays a plain `enum`.
+
+### 4.25 T2-4b (b1): the fine-grained scheduler invariant (2026-10-22)
+
+Proof only: `txn/sched_view.rs` (new, 13 items) — `CtxView`, `SchedView` (with the releasing and the woken sets), `inv`, the
+per-step preservation lemmas; `scheduler.rs` gains `ctx_view` (the `TaskContext` → `CtxView` projection; placed
+there because the verifier panics — `vir/context.rs:233`, the known T2-3c crash — when `TaskContext` is named in a
+signature outside its module) and the import. No exec change, no trusted item. Record: [coupling.md](coupling.md)
+§4.12. Verus notes: an `as usize` of `owned_count + 1` in a spec needs the length bound as a premise (a `Vec`'s length
+is a `usize` only where the exec code reads it); `Seq::push`'s `contains` wants the index witness spelled out.

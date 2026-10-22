@@ -33,6 +33,7 @@
 //! library, which is transparent to the scheduler.
 
 use vstd::prelude::*; // [port, T2-3b] the sync parts are in `verus!`
+use super::sched_view::CtxView; // [T2-4b]
 use super::latch::{Toks, hash_set, lemma_first_some_contains}; // [port, T2-3b, T9-ghost] the task context's tokens; a queue lemma
 use crate::ports::tikv::surface::views::{HashSlice, slice_of}; // [port, T2-3b] the tokens' value type; [T2-3c] the store's slices
 use crate::ports::tikv::surface::codec::keys_covered; // [T2-3c] a commit's lock covers its keys
@@ -446,6 +447,20 @@ pub(crate) proof fn lemma_slots_num()
 
 /// [port, T2-3b, T9-call] the slot map taken out of the vector and put back (as `latch.rs`'s `take_slot` / `put_slot`): the
 /// [T2-3c] A command's lock covers its keys (a commit's: `gen_lock`'s contract; the other kinds claim nothing yet).
+/// [T2-4b] A context's view: what the fine-grained invariant (`sched_view.rs`) reads of it.
+pub(crate) open spec fn ctx_view(c: TaskContext) -> CtxView {
+    CtxView {
+        lock: c.lock,
+        toks_id: c.toks@.id(),
+        toks: c.toks@@,
+        task: c.task,
+        owned: c.owned,
+        cb_some: c.cb is Some,
+        pr_none: c.pr is None,
+        woken_empty: c.woken_up_resumable_lock_requests.0@.len() == 0,
+    }
+}
+
 pub(crate) open spec fn cmd_covers(cmd: Command, lock: Lock) -> bool {
     keys_covered(cmd_keys(cmd), lock.hashes())
 }

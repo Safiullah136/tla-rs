@@ -312,14 +312,14 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `assertion_failed_error` | `src/ports/tikv/storage/txn/actions/prewrite.rs:1194` | 6 |  |
 | `check_ts_conflict_rc_check_ts` | `src/ports/tikv/txn_types/lock.rs:530` | 6 |  |
 | `get` | `src/ports/tikv/storage/mvcc/reader/reader.rs:667` | 6 | Gets the value of the specified key's latest version before specified `ts`.  It tries to ensure the write record's `gc_fence`'s ts, if any, greater than spec... |
-| `new_for_port` | `src/ports/tikv/storage/txn/scheduler.rs:2509` | 6 | [port, T2-3, T9-ctor] the scheduler over given latches, lock manager, concurrency manager and status cache; the other fields hold the shims' values (the path... |
-| `schedule_awakened_pessimistic_locks` | `src/ports/tikv/storage/txn/scheduler.rs:1893` | 6 |  |
+| `new_for_port` | `src/ports/tikv/storage/txn/scheduler.rs:2524` | 6 | [port, T2-3, T9-ctor] the scheduler over given latches, lock manager, concurrency manager and status cache; the other fields hold the shims' values (the path... |
+| `schedule_awakened_pessimistic_locks` | `src/ports/tikv/storage/txn/scheduler.rs:1908` | 6 |  |
 | `next` | `src/ports/tikv/storage/kv/cursor.rs:514` | 5 |  |
 | `process_read` | `src/ports/tikv/storage/txn/task.rs:125` | 5 |  |
 | `process_write` | `src/ports/tikv/storage/txn/task.rs:115` | 5 |  |
 | `sort_mutations_by_key` | `src/ports/tikv/storage/txn/commands/prewrite.rs:768` | 5 | [port, T-slice, T9-call] `mutations.sort_by(\|a, b\| a.key().cmp(b.key()))`: the mutations sorted by key (`Key`'s `Ord` is the engine's byte order, `lex_lt`); ... |
-| `store_lock_changes` | `src/ports/tikv/storage/txn/scheduler.rs:1257` | 5 |  |
-| `take_map` | `src/ports/tikv/storage/txn/scheduler.rs:467` | 5 | verifier's form of `&mut self.task_slots[idx]` |
+| `store_lock_changes` | `src/ports/tikv/storage/txn/scheduler.rs:1272` | 5 |  |
+| `take_map` | `src/ports/tikv/storage/txn/scheduler.rs:482` | 5 | verifier's form of `&mut self.task_slots[idx]` |
 | `take_slot` | `src/ports/tikv/storage/txn/latch.rs:774` | 5 | [port, T-slice, T9-call] the slot mutex's `lock()`: the slot taken out (the vector keeps a placeholder). |
 | `fallback_1pc_locks` | `src/ports/tikv/storage/txn/commands/prewrite.rs:1512` | 4 | Change all 1pc locks in txn to 2pc locks. [port, T-slice] 1PC's fallback to 2PC: the 1PC locks become ordinary lock entries. Outside the gate; trusted at the... |
 | `get` | `src/ports/tikv/storage/kv/cursor.rs:315` | 4 | Get the value of specified key.  This method assume the current position of cursor is around `key`, otherwise you should `seek` first. |
@@ -333,7 +333,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `from_modifies` | `src/ports/tikv/storage/kv/mod.rs:139` | 3 |  |
 | `key` | `src/ports/tikv/storage/kv/cursor.rs:442` | 3 |  |
 | `next_power_of_two` | `src/ports/tikv/storage/txn/latch.rs:794` | 3 | [port, T-slice, T9-call] `usize::next_power_of_two` (no specification in vstd). |
-| `put_map` | `src/ports/tikv/storage/txn/scheduler.rs:477` | 3 |  |
+| `put_map` | `src/ports/tikv/storage/txn/scheduler.rs:492` | 3 |  |
 | `put_slot` | `src/ports/tikv/storage/txn/latch.rs:785` | 3 | [port, T-slice, T9-call] the slot mutex's unlock (the guard's drop): the slot put back. |
 | `size` | `src/ports/tikv/storage/kv/mod.rs:74` | 3 |  |
 | `take_at` | `src/ports/tikv/storage/txn/latch.rs:238` | 3 | [port, T-slice, T9-call] `it.take()` on the `iter_mut` element at position `i`: the entry taken, a hole left. |
@@ -363,7 +363,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `into_raw` | `src/ports/tikv/txn_types/types.rs:146` | 2 | Gets and moves the raw representation of this key. |
 | `is_encoded_from` | `src/ports/tikv/txn_types/types.rs:342` | 2 | Returns whether the encoded key is encoded from `raw_key`. |
 | `is_protected` | `src/ports/tikv/txn_types/write.rs:538` | 2 |  |
-| `is_undetermined_error` | `src/ports/tikv/storage/txn/scheduler.rs:2322` | 2 | [T2-3b] The engine's error kind, read off the opaque error (`undetermined`: the host contract's name for it). |
+| `is_undetermined_error` | `src/ports/tikv/storage/txn/scheduler.rs:2337` | 2 | [T2-3b] The engine's error kind, read off the opaque error (`undetermined`: the host contract's name for it). |
 | `is_user_key_eq` | `src/ports/tikv/txn_types/types.rs:318` | 2 | Whether the user key part of a ts encoded key `ts_encoded_key` equals to the encoded user key `user_key`.  There is an optimization in this function, which i... |
 | `key_only` | `src/ports/tikv/storage/kv/cursor.rs:726` | 2 |  |
 | `last_change_ts_enabled` | `src/ports/tikv/storage/txn/actions/prewrite.rs:184` | 2 | [port, T-slice, T9-call] `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (`gate.md` H1); the feature constant lives outside `verus!`. |
@@ -372,14 +372,14 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `missing_range` | `src/ports/tikv/storage/kv/cursor.rs:746` | 2 |  |
 | `new` | `src/ports/tikv/storage/kv/cursor.rs:621` | 2 | Initialize a new `CursorBuilder`. |
 | `new` | `src/ports/tikv/storage/txn/commands/mod.rs:338` | 2 |  |
-| `panic_undetermined` | `src/ports/tikv/storage/txn/scheduler.rs:197` | 2 | [port, T2-3b, T9-call] upstream's `panic!` on an undetermined engine error (the server exits): unreachable under the host contract (the host's engine reports... |
+| `panic_undetermined` | `src/ports/tikv/storage/txn/scheduler.rs:198` | 2 | [port, T2-3b, T9-call] upstream's `panic!` on an undetermined engine error (the server exits): unreachable under the host contract (the host's engine reports... |
 | `parse` | `src/ports/tikv/txn_types/lock.rs:626` | 2 |  |
 | `parse_lock` | `src/ports/tikv/txn_types/lock.rs:615` | 2 |  |
 | `poll_spawned` | `src/ports/tikv/storage/txn/sched_pool.rs:118` | 2 | Polls every queued future once. |
 | `prefix_seek` | `src/ports/tikv/storage/kv/cursor.rs:660` | 2 | Set whether or not to use prefix seek.  Defaults to `false`, it means use total order seek. |
 | `primary_to_vec` | `src/ports/tikv/storage/txn/actions/prewrite.rs:175` | 2 | [port, T-slice, T9-call] `self.txn_props.primary.to_vec()`: a copy of the primary's bytes (vstd has no spec for `[T]::to_vec`). |
 | `protected_marker_vec` | `src/ports/tikv/txn_types/write.rs:220` | 2 |  |
-| `put_back_lock_wait_entries` | `src/ports/tikv/storage/txn/scheduler.rs:1995` | 2 | [port, T2-3b, T3] the iterator-generic parameter made concrete (its one call site's type); [T9-stub] the pessimistic lock-wait queues: unreachable under the ... |
+| `put_back_lock_wait_entries` | `src/ports/tikv/storage/txn/scheduler.rs:2010` | 2 | [port, T2-3b, T3] the iterator-generic parameter made concrete (its one call site's type); [T9-stub] the pessimistic lock-wait queues: unreachable under the ... |
 | `scan_mode` | `src/ports/tikv/storage/kv/cursor.rs:673` | 2 | Set iterator scanning mode.  Defaults to `ScanMode::Forward`. |
 | `shrink_if_small` | `src/ports/tikv/storage/txn/latch.rs:247` | 2 | [port, T-slice, T9-call] `capacity()` / `shrink_to_fit()`: the allocation, not the contents (no specification in vstd). |
 | `snapshot_clone` | `src/ports/tikv/storage/txn/commands/prewrite.rs:759` | 2 | [port, T-slice, T9-call] `snapshot.clone()`: a snapshot's clone reads the same state (a host contract: `Snapshot: Clone`'s clone is the same snapshot; `gate.... |
@@ -388,17 +388,17 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `to_owned` | `src/ports/tikv/txn_types/write.rs:551` | 2 |  |
 | `to_raw` | `src/ports/tikv/txn_types/types.rs:157` | 2 | Gets the raw representation of this key. |
 | `truncate_ts` | `src/ports/tikv/txn_types/types.rs:237` | 2 | Creates a new key by truncating the timestamp from this key.  Preconditions: the caller must ensure this is actually a timestamped key. |
-| `unreachable_cb_taken` | `src/ports/tikv/storage/txn/scheduler.rs:206` | 2 | [port, T2-3b, T9-call] upstream's `assert!(pipelined \|\| async_apply_prewrite)` on a callback already taken: unreachable under the host contract (the finishin... |
+| `unreachable_cb_taken` | `src/ports/tikv/storage/txn/scheduler.rs:207` | 2 | [port, T2-3b, T9-call] upstream's `assert!(pipelined \|\| async_apply_prewrite)` on a callback already taken: unreachable under the host contract (the finishin... |
 | `unreachable_no_cmd` | `src/ports/tikv/storage/txn/task.rs:145` | 2 | [port, T2-3b, T9-call] the `unwrap` of a taken command: unreachable (`cmd()` requires the command present) |
 | `unreachable_no_cmd_val` | `src/ports/tikv/storage/txn/task.rs:137` | 2 | [port, T2-3c, T9-call] the `unwrap` of a taken command, by value: unreachable (`into_cmd` requires it present) |
-| `unreachable_no_ctx` | `src/ports/tikv/storage/txn/scheduler.rs:180` | 2 | [port, T2-3c, T9-call] the `unwrap` of a missing context: unreachable (`agree_hook` requires the cid slotted) |
-| `unreachable_no_task` | `src/ports/tikv/storage/txn/scheduler.rs:188` | 2 | [port, T2-3b, T9-call] the `unwrap` of a taken task: unreachable (the callers require the task present) |
+| `unreachable_no_ctx` | `src/ports/tikv/storage/txn/scheduler.rs:181` | 2 | [port, T2-3c, T9-call] the `unwrap` of a missing context: unreachable (`agree_hook` requires the cid slotted) |
+| `unreachable_no_task` | `src/ports/tikv/storage/txn/scheduler.rs:189` | 2 | [port, T2-3b, T9-call] the `unwrap` of a taken task: unreachable (the callers require the task present) |
 | `update_max_ts_check` | `src/ports/tikv/storage/txn/commands/check_txn_status.rs:113` | 2 | [port, T1c, T9-call] `cm.update_max_ts(new_max_ts, MaxTsUpdateSource::new(\|\| format!(..)).require_request_origin_check(..))?`: `max_ts` bumped (never read fo... |
 | `update_max_ts_prewrite` | `src/ports/tikv/storage/txn/actions/prewrite.rs:165` | 2 | [port, T-slice, T9-call] `txn.concurrency_manager.update_max_ts(ts, \|\| format!("prewrite-{}", ts))`: the concurrency manager's `max_ts` is bumped (never read... |
 | `valid` | `src/ports/tikv/storage/kv/cursor.rs:541` | 2 |  |
-| `wake_pessimistic_port` | `src/ports/tikv/storage/txn/scheduler.rs:2301` | 2 | [port, T2-3b, T9-stub] the pessimistic wake-up branch of `on_write_finished`, verbatim: unreachable under the gate (`woken_up_resumable_lock_requests` is emp... |
+| `wake_pessimistic_port` | `src/ports/tikv/storage/txn/scheduler.rs:2316` | 2 | [port, T2-3b, T9-stub] the pessimistic wake-up branch of `on_write_finished`, verbatim: unreachable under the gate (`woken_up_resumable_lock_requests` is emp... |
 | `write_data_default` | `src/ports/tikv/storage/txn/commands/prewrite.rs:786` | 2 | [port, T-slice, T9-call] `WriteData::default()` (a derived `Default`: an empty batch) |
-| `write_lock_expected` | `src/ports/tikv/storage/txn/scheduler.rs:172` | 2 | [port, T2-3b, T9-call] a `panic!`: a write command without a lock (unreachable: a write request carries keys, `gen_lock`'s contract) |
+| `write_lock_expected` | `src/ports/tikv/storage/txn/scheduler.rs:173` | 2 | [port, T2-3b, T9-call] a `panic!`: a write command without a lock (unreachable: a write request carries keys, `gen_lock`'s contract) |
 | `box_error` | `src/ports/tikv/storage/txn/actions/prewrite.rs:192` | 1 | [port, T-slice, T9-call] `box_err!(msg)` as an `Error` (the macro formats the location; the verifier has no `format!`). |
 | `cb_cf` | `src/ports/tikv/storage/kv/cursor.rs:608` | 1 |  |
 | `cb_lower` | `src/ports/tikv/storage/kv/cursor.rs:609` | 1 |  |
@@ -417,15 +417,15 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `enc_key` | `src/ports/tikv/surface/codec.rs:16` | 1 | `Key::from_raw`: the memcomparable encoding of a raw key. |
 | `error_from` | `src/ports/tikv/storage/errors.rs:123` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
 | `error_from` | `src/ports/tikv/storage/mvcc/mod.rs:291` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
-| `error_from` | `src/ports/tikv/storage/txn/mod.rs:213` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
+| `error_from` | `src/ports/tikv/storage/txn/mod.rs:214` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
 | `error_from` | `src/ports/tikv/txn_types/mod.rs:102` | 1 | [port, T-slice] The conversions into `Error` (the specific `From<ErrorInner>` and the blanket `T: Into<ErrorInner> => From<T>`, a specialised pair the verifi... |
-| `execute` | `src/ports/tikv/storage/txn/scheduler.rs:324` | 1 |  |
+| `execute` | `src/ports/tikv/storage/txn/scheduler.rs:325` | 1 |  |
 | `features_enabled` | `src/ports/tikv/surface/host_types.rs:76` | 1 | Whether the host's cluster features are enabled (the port's single switch; upstream the feature gate). |
-| `from_mvcc` | `src/ports/tikv/storage/txn/mod.rs:154` | 1 |  |
+| `from_mvcc` | `src/ports/tikv/storage/txn/mod.rs:155` | 1 |  |
 | `get` | `src/ports/tikv/storage/mvcc/reader/reader.rs:145` | 1 |  |
-| `get_sched_pool` | `src/ports/tikv/storage/txn/scheduler.rs:1906` | 1 |  |
+| `get_sched_pool` | `src/ports/tikv/storage/txn/scheduler.rs:1921` | 1 |  |
 | `get_tls_tracker_token` | `src/ports/tikv/shims/tracker.rs:57` | 1 |  |
-| `get_txn_status_cache` | `src/ports/tikv/storage/txn/scheduler.rs:2390` | 1 |  |
+| `get_txn_status_cache` | `src/ports/tikv/storage/txn/scheduler.rs:2405` | 1 |  |
 | `get_value` | `src/ports/tikv/storage/mvcc/reader/reader.rs:298` | 1 | get the value of a user key with the given `start_ts`. |
 | `handle_1pc_locks` | `src/ports/tikv/storage/txn/commands/prewrite.rs:1485` | 1 | Commit and delete all 1pc locks in txn. |
 | `into_lock_info` | `src/ports/tikv/txn_types/lock.rs:746` | 1 |  |
@@ -443,7 +443,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `lock_info` | `src/ports/tikv/storage/txn/actions/prewrite.rs:656` | 1 |  |
 | `lock_of` | `src/ports/tikv/surface/codec.rs:82` | 1 | `Lock::parse`: the lock record a byte string encodes (`None`: not a lock record, or a shared-locks record). |
 | `mut_cf_statistics` | `src/ports/tikv/storage/kv/stats.rs:119` | 1 |  |
-| `new` | `src/ports/tikv/storage/txn/scheduler.rs:2472` | 1 |  |
+| `new` | `src/ports/tikv/storage/txn/scheduler.rs:2487` | 1 |  |
 | `next_read_phase` | `src/ports/tikv/storage/txn/commands/resolve_lock.rs:147` | 1 | [port, T1c, T9-call] the continuation (`ResolveLockReadPhase`, a `Command`: a host type) built as a process result. |
 | `observe` | `src/ports/tikv/storage/metrics.rs:81` | 1 |  |
 | `old_values_default` | `src/ports/tikv/storage/txn/commands/prewrite.rs:228` | 1 | [port, T-slice, T9-call] `OldValues::default()`: an empty map (a `HashMap` behind a type alias; vstd's spec needs the key model) |
@@ -457,12 +457,12 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `set_tls_tracker_token` | `src/ports/tikv/shims/tracker.rs:55` | 1 |  |
 | `slice_ge` | `src/ports/tikv/storage/mvcc/reader/point_getter.rs:175` | 1 | [port, T-slice, T9-call] `a >= b` on byte slices (the near-seek path, outside the gate). |
 | `status_cache_committed` | `src/ports/tikv/storage/txn/commands/prewrite.rs:780` | 1 | [port, T-slice, T9-call] `context.txn_status_cache.get_committed_no_promote(start_ts)`: the status cache (a cache of stable facts, T1c); read on the pessimis... |
-| `take_task_cb` | `src/ports/tikv/storage/txn/scheduler.rs:1249` | 1 |  |
+| `take_task_cb` | `src/ports/tikv/storage/txn/scheduler.rs:1264` | 1 |  |
 | `tracker_token` | `src/ports/tikv/storage/txn/task.rs:74` | 1 |  |
 | `ts_of` | `src/ports/tikv/surface/codec.rs:22` | 1 | `Key::decode_ts_from`: the timestamp a timestamped key carries. |
 | `ts_set_has` | `src/ports/tikv/txn_types/timestamp.rs:243` | 1 |  |
 | `undetermined` | `src/ports/tikv/surface/host_types.rs:303` | 1 | Whether an engine error is undetermined (the write may or may not have taken effect): the engine's own kind, read by `TxnScheduler::is_undetermined_error`; t... |
-| `unwrap_normal_request_callback` | `src/ports/tikv/storage/txn/scheduler.rs:347` | 1 |  |
+| `unwrap_normal_request_callback` | `src/ports/tikv/storage/txn/scheduler.rs:348` | 1 |  |
 | `update_max_ts_cleanup` | `src/ports/tikv/storage/txn/commands/cleanup.rs:79` | 1 | [port, T1c, T9-call] `cm.update_max_ts(ts, MaxTsUpdateSource::new(\|\| format!("cleanup-{}", ts)).require_request_origin_check(ctx.get_request_origin()))?`: th... |
 | `user_of` | `src/ports/tikv/surface/codec.rs:24` | 1 | `Key::truncate_ts`: the user key of a timestamped key. |
 | `with_tracker` | `src/ports/tikv/shims/tracker.rs:51` | 1 |  |
@@ -571,7 +571,7 @@ definitions the name table did not place: read them.
 | `CF_LOCK` | `src/ports/tikv/shims/engine_traits.rs:10` | 1 |  |
 | `CF_WRITE` | `src/ports/tikv/shims/engine_traits.rs:11` | 1 |  |
 | `MAX_TXN_WRITE_SIZE` | `src/ports/tikv/storage/mvcc/txn.rs:50` | 1 |  |
-| `TASKS_SLOTS_NUM` | `src/ports/tikv/storage/txn/scheduler.rs:134` | 1 |  |
+| `TASKS_SLOTS_NUM` | `src/ports/tikv/storage/txn/scheduler.rs:135` | 1 |  |
 | `TSO_PHYSICAL_SHIFT_BITS` | `src/ports/tikv/txn_types/timestamp.rs:28` | 1 |  |
 | `begin_label` | `src/ports/tikv/surface/compose_bridge.rs:643` | 1 |  |
 | `begun` | `src/ports/tikv/surface/compose_bridge.rs:90` | 1 | The evidence the environment's log holds. |
@@ -580,7 +580,7 @@ definitions the name table did not place: read them.
 | `env` | `src/ports/tikv/surface/store.rs:119` | 1 | The environment node's log (the TSO's and the clients' actions) and the schedule of the run so far. |
 | `error_from` | `src/ports/tikv/storage/errors.rs:123` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
 | `error_from` | `src/ports/tikv/storage/mvcc/mod.rs:291` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
-| `error_from` | `src/ports/tikv/storage/txn/mod.rs:213` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
+| `error_from` | `src/ports/tikv/storage/txn/mod.rs:214` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
 | `error_from` | `src/ports/tikv/txn_types/mod.rs:102` | 1 | [port, T-slice] The conversions into `Error` (the specific `From<ErrorInner>` and the blanket `T: Into<ErrorInner> => From<T>`, a specialised pair the verifi... |
 | `id` | `src/ports/tikv/surface/store.rs:113` | 1 |  |
 | `log` | `src/ports/tikv/surface/store.rs:115` | 1 | The history `H` (the node log). |

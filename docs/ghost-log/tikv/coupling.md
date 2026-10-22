@@ -737,6 +737,37 @@ ghost log's append). So T2-4b is not a reordering argument (Lipton) over fine tr
 `lemma_step_keeps_others` and closing it. The scheduler's own task slots and the engine follow the same pattern
 (T2-4c). Nothing calls `CLatches` yet; it is verified against the client interface (15 items, no trusted item).
 
+### 4.12 The fine-grained scheduler invariant (T2-4b (b1))
+
+The concurrent scheduler's authorities will read a `SchedView` (`txn/sched_view.rs`): every slot's contexts as
+views (`CtxView`: the lock, the tokens' location and map, the task, the flags `owned` / callback present / no
+parked reply / no pessimistic wake-ups — `scheduler.rs::ctx_view` reads it off a `TaskContext`), the allocator, the
+latches' value `LView` (§4.11), the pool's tasks, the **releasing set**: the commands between their dequeue and
+the release of their latches, each with its lock and how many of its owned hashes are released, and the **woken
+set**: the commands a release step made the front of a hash whose wake-up has not reached them yet (the releaser
+hands the handler a token; `inv` keeps such a command ready — `ready_ctx` — meanwhile, which is what
+`acquire_lock_on_wakeup` requires). `SchedView::inv` is
+`sched_inv`'s text (§4.9: `slots_ok` with `ctx_ok` per context; every queue entry is a slotted command's on one of its
+lock's hashes) with `inv_mod`'s one admitted command generalized: a queue entry may also be a releasing command's,
+and a releasing command (`releasing_ok`) is not slotted nor pooled, still fronts and has collected the owned hashes
+not yet released, and is queued nowhere else. (Several commands may be releasing at once — the sequential model's
+single excepted command was one thread's.)
+
+The lemmas are the invariant's preservation **one step at a time**, each the exact shape of a critical section of
+the concurrent code: `lemma_acq_pre` / `lemma_collect_pre` / `lemma_rel_pre` read the facts a latch step needs of its
+slot (`clatch.rs::pre_facts`) off `inv` — what `LatchClient::observe` will return; `lemma_inv_acq_step` (an `Own` /
+`Wake` / `Park` / `Collect` step of a ready slotted context at its pending hash: the context advances as
+`ctx_after_acq` says, its wake-up token, if any, is consumed — one more owned hash and its token for an owning step — the others are untouched and the
+ready ones stay ready, by §4.11's `lemma_step_view` and `lemma_step_keeps_others`); `lemma_inv_ctx_insert` (a fresh
+context: `schedule_command`), `lemma_inv_ctx_update` (a context changed without touching its lock or tokens:
+`on_schedule`, `try_own`, the deadline event), `lemma_inv_ctx_remove` (a dequeue: the command joins the releasing
+set, with the premise that it is queued nowhere beyond its owned prefix — its task was taken with all latches held,
+or the pending hash was collected into the prefix); `lemma_inv_rel_step` (one `Release` step of a releasing command:
+its index advances; the woken command, if any, was waiting on that hash behind it, is ready now and joins the woken
+set — not already in it, since a woken command fronts its pending hash, which the releaser fronted), `lemma_inv_rel_done` (the last: the command leaves the set, queued nowhere);
+`lemma_inv_pool_push` / `lemma_inv_pool_pop` / `lemma_inv_alloc`. 13 items, no exec code; the sequential
+`TxnSchedulerInner`'s lemmas (§4.9) are their whole-method counterparts.
+
 ## 5. The frame table
 
 Roadmap §3.4: for each action of the slice, its `K`-fields, the facts its guard reads, each fact's stability
