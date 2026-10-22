@@ -19,6 +19,7 @@ pub use actions::prewrite::{prewrite_step, lock_batch, lock_shape, lock_type_of,
 // [port, T1c, T9-vis] the rollback's action enum, named by the outcome specifications (`surface/abort.rs`)
 pub use actions::check_txn_status::MissingLockAction;
 mod latch;
+pub(crate) mod clatch; // [T2-4a] the latches with the slot mutexes real (vstd `RwLock`), the abstract value shared as ghost state
 // [port, T9-mod] mod store;  (not ported; its items come from the shims)
 pub(crate) mod task; // [port, T2-3] seeded (an item subset, `allocate` is the host's)
 

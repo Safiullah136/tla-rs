@@ -693,6 +693,50 @@ chains a read phase), two live commands for one transaction (a duplicate commit 
 reads (the point getter is not scheduled). The harness's scenario H: a parked command answered by the deadline
 event, woken by the holder's release, re-acquired and pooled, then found owned when the host takes it.
 
+### 4.11 The concurrent latches (T2-4a)
+
+Upstream's latches are `Vec<CachePadded<Mutex<Latch>>>` behind `&self`; the sequential port (T-slice, T2) made the
+mutex explicit as `&mut self`, and the whole T2 proof reads the latches as a value (`Latches::owner / queued /
+collected`, `sched_inv` over it). T2-4a puts the mutexes back without giving that up. **The value is ghost state.**
+`LView` (the slots' contents as a sequence) is the sequential latches' view; `CLatches` (`clatch.rs`) keeps every
+slot behind vstd's `RwLock<SlotCell, SlotPred>`, the cell holding the latch and one half of a ghost variable
+(`GhostVar<Latch>`) that reads it (the slot predicate: the sequential `wf`'s clause for the slot — no duplicates,
+the slot's tokens are those of its uncollected hashes, a collected hash has a front — and the half's agreement).
+The other halves (`GhostVarAuth<Latch>`, one per slot) are the **client's**: `abs(auths)` is the `LView` they read,
+and it equals the slots' contents at every instant because a half moves only together with its authority.
+
+**A critical section is one step.** The thread that holds slot `s`'s lock knows the slot's content and the half; it
+calls the client twice (`LatchClient`): `observe` before the step — the client, who sees the authority agreeing
+with the half, supplies the facts the step needs of the content (`pre_facts`: for an acquire, `who` is queued only
+at the front and then the token is still in the slot; for a release, `who` is at the front, collected, and the kept
+command is not queued) — and `step` after it, with the step record (`SlotStep { s, h, who, kind, before, after }`,
+`valid_step`: `Own` pushes `who` on a free hash and takes its token, `Wake` takes the token of a hash `who` already
+fronts, `Park` pushes `who` behind the front, `Release { keep, wake }` pops `who` and either pushes the kept command
+at the front or names the new front, `Collect` takes the pending hash's token), under which the client moves its
+authority to the content after. What the sequential `acquire` / `release` took as preconditions of the whole value
+(`lock_ready(lock, who)`; the owner at the front of every owned hash) are the `observe` facts; what they ensured of
+the whole value is now said step by step: `acq_steps` (one step per scanned hash, each owning its hash, the last
+parking iff the call failed), `rel_steps` (one release step per owned hash, kept iff the keep lock names it), the
+wake-up list as the steps' `wake`s in order (`wakes_of`). The tokens (T2-1) are untouched: `mine` grows by the
+collected hashes' tokens and keeps the old values, as before.
+
+**The step on the value.** `lemma_step_slot_wf`: a valid step keeps its slot well formed. `lemma_step_view`: on a
+well-formed `LView`, a step on slot `s` leaves every other hash's owner, queue and collected flag as they were and
+changes the step's hash as its kind says (an `Own` makes `who` the owner of a hash nobody was queued for; a
+`Release` with `keep` makes the kept command the owner with `who` gone; without, the new front is `wake`, queued, or
+nobody is queued). `lemma_step_keeps_others`: a step by another command that does not hand `who` a kept hash keeps
+`who`'s `lock_ok`, and keeps `lock_ready ∨ lock_waiting` (the owner ahead of a waiting `who` releasing makes it
+ready: the new front, uncollected). These are the preservation lemmas of the fine invariant.
+
+**What this changes in the plan.** The coarse host invariant (§4.10) already holds of every instant of the fine
+model: `ctx_ok`'s `lock_ready ∨ lock_waiting` is exactly the sequential `acquire`'s loop invariant, so a context
+mid-acquire satisfies it, and an effect's only cross-thread point the specification sees is the engine's write (the
+ghost log's append). So T2-4b is not a reordering argument (Lipton) over fine traces but the scheduler as the
+`LatchClient`: its authorities and the ghost `TxnSchedulerInner` value in an atomic invariant whose predicate is
+`sched_inv` / `host_inv` over the authorities' value, each `step` opening it, applying `lemma_step_view` /
+`lemma_step_keeps_others` and closing it. The scheduler's own task slots and the engine follow the same pattern
+(T2-4c). Nothing calls `CLatches` yet; it is verified against the client interface (15 items, no trusted item).
+
 ## 5. The frame table
 
 Roadmap §3.4: for each action of the slice, its `K`-fields, the facts its guard reads, each fact's stability

@@ -359,7 +359,7 @@ impl Latch {
     }
 
     /// Pushes the cid to the front of the queue. Be careful when using it.
-    fn push_preemptive(&mut self, key_hash: u64, cid: u64)
+    pub(crate) fn push_preemptive(&mut self, key_hash: u64, cid: u64) // [T2-4a] reached by `clatch.rs`
         ensures self@ == seq![(key_hash, cid)] + old(self)@, self.toks@ == old(self).toks@, self.collected@ == old(self).collected@,
     {
         self.waiting.push_front(Some((key_hash, cid)));
@@ -791,23 +791,40 @@ fn put_slot(v: &mut Vec<Latch>, idx: usize, latch: Latch)
 
 /// [port, T-slice, T9-call] `usize::next_power_of_two` (no specification in vstd).
 #[verifier::external_body]
-fn next_power_of_two(size: usize) -> (r: usize)
+pub(crate) fn next_power_of_two(size: usize) -> (r: usize) // [T2-4a] reached by `clatch.rs`
     requires size > 0,
     ensures r >= size, r > 0,
 {
     usize::next_power_of_two(size)
 }
 
-impl Latches {
+/// [T2-4a] The latches' abstract value: the slots' contents as a sequence, the size, the store's token location.
+/// The sequential `Latches` is a view of it (`Latches@`); the concurrent latches (`clatch.rs`) share it as ghost
+/// state (per-slot halves), so every specification below is stated of the value, and `Latches` forwards.
+pub ghost struct LView {
+    pub slots: Seq<Latch>,
+    pub size: usize,
+    pub tok_id: Loc,
+}
+
+impl View for Latches {
+    type V = LView;
+    #[verifier::inline]
+    open spec fn view(&self) -> LView { LView { slots: self.slots@, size: self.size, tok_id: self.tok_id@ } }
+}
+
+impl LView {
     pub open spec fn wf(&self) -> bool {
         &&& self.size > 0
-        &&& self.slots@.len() == self.size
-        &&& forall|s: int| 0 <= s < self.slots@.len() ==> no_dups(#[trigger] self.slots@[s]@)
-        &&& forall|s: int| 0 <= s < self.slots@.len() ==> #[trigger] Self::slot_wf(self.size, self.tok_id@, s, self.slots@[s])
+        &&& self.slots.len() == self.size
+        &&& forall|s: int| 0 <= s < self.slots.len() ==> no_dups(#[trigger] self.slots[s]@)
+        &&& forall|s: int| 0 <= s < self.slots.len() ==> #[trigger] Self::slot_wf(self.size, self.tok_id, s, self.slots[s])
     }
+
 
     /// The slot index of a hash, from the size alone.
     pub open spec fn slot_of_size(size: usize, h: u64) -> int { (h & ((size - 1) as u64)) as int }
+
 
     /// [T2] A slot's tokens (roadmap §3.5): submaps of the store's map; the slot holds the token of each of its hashes
     /// that no command has collected; a collected hash is one of the slot's and has a front command (its holder).
@@ -817,27 +834,50 @@ impl Latches {
         &&& forall|h: u64| #[trigger] l.collected@.contains(h) ==> Self::slot_of_size(size, h) == s && first_by_hash(l@, h) is Some
     }
 
+
     /// [T2] The token of `h` is held by the command at its front (not by the slot).
-    pub open spec fn collected(&self, h: u64) -> bool { self.slots@[self.slot_of(h)].collected@.contains(h) }
+    pub open spec fn collected(&self, h: u64) -> bool { self.slots[self.slot_of(h)].collected@.contains(h) }
+
 
     /// The slot of a hash.
     pub open spec fn slot_of(&self, h: u64) -> int { (h & ((self.size - 1) as u64)) as int }
 
+
     /// The queue a hash is waited for in (the slot's, shared with the other hashes of the slot).
-    pub open spec fn queue(&self, h: u64) -> Seq<(u64, u64)> { self.slots@[self.slot_of(h)]@ }
+    pub open spec fn queue(&self, h: u64) -> Seq<(u64, u64)> { self.slots[self.slot_of(h)]@ }
+
 
     /// The command at the front of hash `h`: the latch's owner.
     pub open spec fn owner(&self, h: u64) -> Option<u64> { first_by_hash(self.queue(h), h) }
 
+
     /// Command `c` is queued for hash `h`.
     pub open spec fn queued(&self, h: u64, c: u64) -> bool { self.queue(h).contains((h, c)) }
+
 
     pub proof fn lemma_slot_of(&self, h: u64)
         requires self.wf(),
         ensures 0 <= self.slot_of(h) < self.size,
     {
-        let m = (self.size - 1) as u64;
+        Self::lemma_slot_of_size(self.size, h);
+    }
+
+    /// [T2-4a] The slot of a hash is within the size (stated of the size alone, for the concurrent latches).
+    pub proof fn lemma_slot_of_size(size: usize, h: u64)
+        requires size > 0,
+        ensures 0 <= Self::slot_of_size(size, h) < size,
+    {
+        let m = (size - 1) as u64;
         assert(h & m <= m) by (bit_vector);
+    }
+
+
+    /// [T2-4a] A slot of a well-formed value is well formed (stated of the value's fields, so that a caller holding
+    /// a `Latches` reaches the quantified clause through the view).
+    pub proof fn lemma_slot_wf_at(&self, s: int)
+        requires self.wf(), 0 <= s < self.slots.len(),
+        ensures no_dups(self.slots[s]@), Self::slot_wf(self.size, self.tok_id, s, self.slots[s]),
+    {
     }
 
     /// A lock's state in the latches, between the scheduler's calls (roadmap §3.5): the owned prefix is owned
@@ -849,11 +889,13 @@ impl Latches {
         &&& forall|j: int| lock.owned_count < j < lock.hashes().len() ==> !self.queued(#[trigger] lock.hashes()[j], who)
     }
 
+
     /// [T2] `toks` are the tokens of the hashes `lock` owns.
     pub open spec fn holds(&self, toks: Toks, lock: Lock) -> bool {
-        &&& toks.id() == self.tok_id@
+        &&& toks.id() == self.tok_id
         &&& toks@.dom() == hash_set(lock.owned())
     }
+
 
     /// Ready to (re-)enter `acquire`: `lock_ok`, and the next hash is either not queued for `who` (a first call) or
     /// already fronted by `who` (a wake-up: the previous owner released it).
@@ -865,6 +907,7 @@ impl Latches {
         })
     }
 
+
     /// Parked after a failed `acquire`: `lock_ok`, and the next hash is queued for `who` behind its owner.
     pub open spec fn lock_waiting(&self, lock: Lock, who: u64) -> bool {
         &&& self.lock_ok(lock, who)
@@ -873,13 +916,15 @@ impl Latches {
         &&& self.owner(lock.hashes()[lock.owned_count as int]) != Some(who)
     }
 
+
     /// The hashes an `acquire` call pushed `who` onto: those of the scanned range `who` was not at the front of.
-    pub open spec fn pushed_upto(l0: Lock, upto: int, s0: Latches, who: u64, h: u64) -> bool {
+    pub open spec fn pushed_upto(l0: Lock, upto: int, s0: LView, who: u64, h: u64) -> bool {
         exists|j: int| l0.owned_count <= j < upto && j < l0.hashes().len() && #[trigger] l0.hashes()[j] == h && s0.owner(h) != Some(who)
     }
 
+
     /// Scanning one more hash: the hashes other than it are pushed as before; it is pushed iff `who` was not at its front.
-    proof fn lemma_pushed_step(l0: Lock, i: int, s0: Latches, who: u64)
+    pub proof fn lemma_pushed_step(l0: Lock, i: int, s0: LView, who: u64)
         requires l0.wf(), l0.owned_count <= i < l0.hashes().len(),
         ensures
             forall|h: u64| h != l0.hashes()[i] ==> #[trigger] Self::pushed_upto(l0, i + 1, s0, who, h) == Self::pushed_upto(l0, i, s0, who, h),
@@ -896,6 +941,484 @@ impl Latches {
             assert(l0.hashes()[i] == l0.hashes()[i]);
         }
     }
+
+
+    /// One slot replaced: the hashes of that slot read the new queue, the others are untouched.
+    pub proof fn lemma_slot_update(before: LView, after: LView, idx: int, latch: Latch)
+        requires before.wf(), 0 <= idx < before.size, after.slots == before.slots.update(idx, latch), after.size == before.size,
+        ensures
+            forall|h: u64| #[trigger] after.queue(h) == (if before.slot_of(h) == idx { latch@ } else { before.queue(h) }),
+            forall|h: u64| #[trigger] after.slot_of(h) == before.slot_of(h),
+    {
+        assert forall|h: u64| #[trigger] after.queue(h) == (if before.slot_of(h) == idx { latch@ } else { before.queue(h) }) by {
+            before.lemma_slot_of(h);
+        }
+    }
+
+
+    /// [T2] One slot replaced by a well-formed slot: the latches stay well formed; a hash's collected flag reads the
+    /// new slot.
+    pub proof fn lemma_slot_wf_update(before: LView, after: LView, idx: int, latch: Latch)
+        requires
+            before.wf(), 0 <= idx < before.size, after.slots == before.slots.update(idx, latch), after.size == before.size,
+            after.tok_id == before.tok_id,
+            no_dups(latch@), Self::slot_wf(before.size, before.tok_id, idx, latch),
+        ensures
+            after.wf(),
+            forall|h: u64| #[trigger] after.collected(h) == (if before.slot_of(h) == idx { latch.collected@.contains(h) } else { before.collected(h) }),
+    {
+        assert forall|s: int| 0 <= s < after.slots.len() implies no_dups(#[trigger] after.slots[s]@) by {}
+        assert forall|s: int| 0 <= s < after.slots.len() implies #[trigger] Self::slot_wf(after.size, after.tok_id, s, after.slots[s]) by {
+            if s != idx { assert(Self::slot_wf(before.size, before.tok_id, s, before.slots[s])); }
+        }
+        assert forall|h: u64| #[trigger] after.collected(h) == (if before.slot_of(h) == idx { latch.collected@.contains(h) } else { before.collected(h) }) by {
+            before.lemma_slot_of(h);
+        }
+    }
+
+
+    /// [T2] A hash whose slot has no front command for it is not collected (the holder would be at the front).
+    pub proof fn lemma_uncollected_if_free(&self, h: u64)
+        requires self.wf(), self.owner(h) is None,
+        ensures !self.collected(h),
+    {
+        self.lemma_slot_of(h);
+        assert(Self::slot_wf(self.size, self.tok_id, self.slot_of(h), self.slots[self.slot_of(h)]));
+    }
+
+
+    /// [T2] A slot holds the token of each of its uncollected hashes.
+    pub proof fn lemma_slot_has_token(&self, h: u64)
+        requires self.wf(), !self.collected(h),
+        ensures self.slots[self.slot_of(h)].toks@@.dom().contains(h),
+    {
+        self.lemma_slot_of(h);
+        assert(Self::slot_wf(self.size, self.tok_id, self.slot_of(h), self.slots[self.slot_of(h)]));
+    }
+
+
+    /// `h` is one of the kept latches (the next command takes it over without re-acquiring).
+    pub open spec fn kept(keep: Option<(u64, Lock)>, h: u64) -> bool {
+        keep is Some && keep.unwrap().1.hashes().contains(h)
+    }
+
+
+    /// `c` is the new owner of one of the first `upto` released (not kept) hashes of `lock`.
+    pub open spec fn woken(&self, lock: Lock, keep: Option<(u64, Lock)>, upto: int, c: u64) -> bool {
+        exists|j: int| 0 <= j < upto && j < lock.owned_count && !Self::kept(keep, lock.hashes()[j]) && self.owner(#[trigger] lock.hashes()[j]) == Some(c)
+    }
+
+
+    /// What a release leaves of hash `h`: `who` out of its queue; the next command at its front if kept, else
+    /// whoever is next in the queue.
+    pub open spec fn released(s0: LView, s: LView, keep: Option<(u64, Lock)>, who: u64, h: u64) -> bool {
+        if Self::kept(keep, h) {
+            &&& s.owner(h) == Some(keep.unwrap().0)
+            &&& forall|c: u64| #[trigger] s.queued(h, c) == ((s0.queued(h, c) && c != who) || c == keep.unwrap().0)
+        } else {
+            &&& forall|c: u64| #[trigger] s.queued(h, c) == (s0.queued(h, c) && c != who)
+            &&& (s.owner(h) is Some ==> s.queued(h, s.owner(h).unwrap()))
+            &&& (s.owner(h) is None ==> forall|c: u64| !s.queued(h, c))
+        }
+    }
+
+
+    /// The first `j` owned hashes are released.
+    pub open spec fn processed_ok(s0: LView, s: LView, lock: Lock, keep: Option<(u64, Lock)>, who: u64, j: int) -> bool {
+        forall|m: int| 0 <= m < j ==> Self::released(s0, s, keep, who, #[trigger] lock.hashes()[m])
+    }
+
+
+    /// The hashes outside the first `j` owned ones are as at the start.
+    pub open spec fn untouched_ok(s0: LView, s: LView, lock: Lock, j: int) -> bool {
+        &&& forall|h: u64| !lock.hashes().take(j).contains(h) ==> #[trigger] s.owner(h) == s0.owner(h)
+        &&& forall|h: u64, c: u64| !lock.hashes().take(j).contains(h) ==> #[trigger] s.queued(h, c) == s0.queued(h, c)
+    }
+
+
+    /// The kept-hash index: exactly the kept hashes among the first `j` owned ones are consumed.
+    pub open spec fn keep_index_ok(lock: Lock, keep: Option<(u64, Lock)>, ki: int, j: int) -> bool {
+        keep is Some ==> {
+            let kl = keep.unwrap().1;
+            &&& 0 <= ki <= kl.hashes().len()
+            &&& forall|k: int| 0 <= k < kl.hashes().len() ==>
+                ((k < ki) <==> exists|m: int| 0 <= m < j && lock.hashes()[m] == #[trigger] kl.hashes()[k])
+        }
+    }
+
+
+    /// [T2-3b] The wake-up list a release produces, as a sequence: for each released (not kept) hash in order, its new
+    /// front command if it has one.
+    pub open spec fn wake_seq(s: LView, lock: Lock, keep: Option<(u64, Lock)>, j: int) -> Seq<u64>
+        decreases j,
+    {
+        if j <= 0 { Seq::<u64>::empty() } else {
+            let prev = Self::wake_seq(s, lock, keep, j - 1);
+            let h = lock.hashes()[j - 1];
+            if !Self::kept(keep, h) && s.owner(h) is Some { prev.push(s.owner(h).unwrap()) } else { prev }
+        }
+    }
+
+
+    /// The list over the first `j` hashes reads only their fronts: equal where those are.
+    pub proof fn lemma_wake_seq_stable(before: LView, after: LView, lock: Lock, keep: Option<(u64, Lock)>, j: int)
+        requires 0 <= j <= lock.hashes().len(), forall|m: int| 0 <= m < j ==> after.owner(#[trigger] lock.hashes()[m]) == before.owner(lock.hashes()[m]),
+        ensures Self::wake_seq(after, lock, keep, j) == Self::wake_seq(before, lock, keep, j),
+        decreases j,
+    {
+        if j > 0 { Self::lemma_wake_seq_stable(before, after, lock, keep, j - 1); }
+    }
+
+
+    /// `c` is the front of one of the first `j` released (not kept) hashes.
+    pub open spec fn wake_entry_ok(s: LView, lock: Lock, keep: Option<(u64, Lock)>, j: int, c: u64) -> bool {
+        exists|m: int| 0 <= m < j && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) == Some(c)
+    }
+
+
+    /// Each entry of the list is the front of one of the first `j` released hashes.
+    pub proof fn lemma_wake_seq_entries(s: LView, lock: Lock, keep: Option<(u64, Lock)>, j: int)
+        requires 0 <= j <= lock.hashes().len(),
+        ensures forall|k: int| 0 <= k < Self::wake_seq(s, lock, keep, j).len() ==>
+            Self::wake_entry_ok(s, lock, keep, j, #[trigger] Self::wake_seq(s, lock, keep, j)[k]),
+        decreases j,
+    {
+        if j > 0 {
+            Self::lemma_wake_seq_entries(s, lock, keep, j - 1);
+            let prev = Self::wake_seq(s, lock, keep, j - 1);
+            let cur = Self::wake_seq(s, lock, keep, j);
+            assert forall|k: int| 0 <= k < cur.len() implies Self::wake_entry_ok(s, lock, keep, j, #[trigger] cur[k]) by {
+                if k < prev.len() {
+                    assert(cur[k] == prev[k]);
+                    assert(Self::wake_entry_ok(s, lock, keep, j - 1, prev[k]));
+                    let m = choose|m: int| 0 <= m < j - 1 && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) == Some(prev[k]);
+                    assert(s.owner(lock.hashes()[m]) == Some(cur[k]));
+                } else {
+                    assert(s.owner(lock.hashes()[j - 1]) == Some(cur[k]));
+                }
+            }
+        }
+    }
+
+
+    /// Distinct released hashes with distinct fronts make the list injective.
+    pub proof fn lemma_wake_seq_distinct(s: LView, lock: Lock, keep: Option<(u64, Lock)>, j: int)
+        requires
+            lock.wf(), 0 <= j <= lock.hashes().len(),
+            forall|m1: int, m2: int| 0 <= m1 < j && 0 <= m2 < j && m1 != m2
+                && s.owner(#[trigger] lock.hashes()[m1]) is Some && s.owner(#[trigger] lock.hashes()[m2]) is Some
+                ==> s.owner(lock.hashes()[m1]) != s.owner(lock.hashes()[m2]),
+        ensures forall|k1: int, k2: int| 0 <= k1 < Self::wake_seq(s, lock, keep, j).len() && 0 <= k2 < Self::wake_seq(s, lock, keep, j).len() && k1 != k2
+            ==> Self::wake_seq(s, lock, keep, j)[k1] != Self::wake_seq(s, lock, keep, j)[k2],
+        decreases j,
+    {
+        if j > 0 {
+            Self::lemma_wake_seq_distinct(s, lock, keep, j - 1);
+            Self::lemma_wake_seq_entries(s, lock, keep, j - 1);
+            let prev = Self::wake_seq(s, lock, keep, j - 1);
+            let cur = Self::wake_seq(s, lock, keep, j);
+            assert forall|k1: int, k2: int| 0 <= k1 < cur.len() && 0 <= k2 < cur.len() && k1 != k2 implies cur[k1] != cur[k2] by {
+                if k1 < prev.len() && k2 < prev.len() {
+                    assert(cur[k1] == prev[k1] && cur[k2] == prev[k2]);
+                } else {
+                    // one of them is the new entry: the front of `hashes()[j - 1]`; the other the front of an earlier hash
+                    let (ko, kn) = if k1 < prev.len() { (k1, k2) } else { (k2, k1) };
+                    assert(cur[kn] == s.owner(lock.hashes()[j - 1]).unwrap());
+                    assert(cur[ko] == prev[ko]);
+                    assert(Self::wake_entry_ok(s, lock, keep, j - 1, prev[ko]));
+                    let m = choose|m: int| 0 <= m < j - 1 && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) == Some(prev[ko]);
+                    assert(s.owner(lock.hashes()[m]) != s.owner(lock.hashes()[j - 1]));
+                }
+            }
+        }
+    }
+
+
+    /// The wake-up list is the new owners of the first `j` released hashes.
+    pub open spec fn wakeup_ok(s: LView, lock: Lock, keep: Option<(u64, Lock)>, wl: Seq<u64>, j: int) -> bool {
+        &&& forall|k: int| 0 <= k < wl.len() ==> s.woken(lock, keep, j, #[trigger] wl[k])
+        &&& forall|m: int| 0 <= m < j && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) is Some
+            ==> wl.contains(s.owner(lock.hashes()[m]).unwrap())
+    }
+
+
+    pub proof fn lemma_take_push_contains(hs: Seq<u64>, j: int, h: u64)
+        requires 0 <= j < hs.len(),
+        ensures hs.take(j + 1).contains(h) == (hs.take(j).contains(h) || hs[j] == h),
+    {
+        let t1 = hs.take(j + 1);
+        let t0 = hs.take(j);
+        assert(t1 =~= t0.push(hs[j]));
+        if t1.contains(h) {
+            let k = choose|k: int| 0 <= k < t1.len() && t1[k] == h;
+            if k < j { assert(t0[k] == h); }
+        }
+        if t0.contains(h) {
+            let k = choose|k: int| 0 <= k < t0.len() && t0[k] == h;
+            assert(t1[k] == h);
+        }
+        if hs[j] == h { assert(t1[j] == h); }
+    }
+
+
+    /// The slot of `h` replaced by `latch1` after `h`'s entries changed: the other hashes keep their fronts and queued
+    /// pairs.
+    pub proof fn lemma_other_hashes(before: LView, after: LView, idx: int, h: u64, q1: Seq<(u64, u64)>, latch1: Latch, kept: bool, next: u64)
+        requires
+            before.wf(), 0 <= idx < before.size, idx == before.slot_of(h),
+            after.slots == before.slots.update(idx, latch1), after.size == before.size,
+            no_dups(before.queue(h)),
+            q1 == remove_first(before.queue(h), h),
+            kept ==> latch1@ == seq![(h, next)] + q1,
+            !kept ==> latch1@ == q1,
+        ensures
+            forall|h2: u64| h2 != h ==> #[trigger] after.owner(h2) == before.owner(h2),
+            forall|h2: u64, c: u64| h2 != h ==> #[trigger] after.queued(h2, c) == before.queued(h2, c),
+    {
+        Self::lemma_slot_update(before, after, idx, latch1);
+        lemma_remove_first(before.queue(h), h);
+        assert forall|h2: u64| h2 != h implies #[trigger] after.owner(h2) == before.owner(h2) by {
+            if before.slot_of(h2) == idx {
+                assert(after.queue(h2) == latch1@);
+                assert(before.queue(h2) == before.queue(h));
+                if kept { lemma_first_push_front(q1, (h, next), h2); }
+            } else {
+                assert(after.queue(h2) == before.queue(h2));
+            }
+        }
+        assert forall|h2: u64, c: u64| h2 != h implies #[trigger] after.queued(h2, c) == before.queued(h2, c) by {
+            if before.slot_of(h2) == idx {
+                assert(after.queue(h2) == latch1@);
+                assert(before.queue(h2) == before.queue(h));
+                if kept { lemma_push_front_contains(q1, (h, next)); }
+            } else {
+                assert(after.queue(h2) == before.queue(h2));
+            }
+        }
+    }
+
+
+    /// The released hash's own facts.
+    pub proof fn lemma_released_hash(s0: LView, before: LView, after: LView, keep: Option<(u64, Lock)>, who: u64, h: u64,
+        q1: Seq<(u64, u64)>, latch1: Latch, kept: bool)
+        requires
+            before.owner(h) == Some(who), no_dups(before.queue(h)),
+            q1 == remove_first(before.queue(h), h),
+            forall|c: u64| #[trigger] before.queued(h, c) == s0.queued(h, c),
+            after.queue(h) == latch1@,
+            kept == Self::kept(keep, h),
+            kept ==> latch1@ == seq![(h, keep.unwrap().0)] + q1 && !before.queued(h, keep.unwrap().0) && keep.unwrap().0 != who,
+            !kept ==> latch1@ == q1,
+        ensures Self::released(s0, after, keep, who, h),
+    {
+        let q = before.queue(h);
+        lemma_remove_first(q, h);
+        if kept {
+            let next = keep.unwrap().0;
+            lemma_first_push_front(q1, (h, next), h);
+            lemma_push_front_contains(q1, (h, next));
+            assert(after.owner(h) == Some(next));
+            assert forall|c: u64| #[trigger] after.queued(h, c) == ((s0.queued(h, c) && c != who) || c == next) by {
+                assert(after.queued(h, c) == (q1.contains((h, c)) || c == next));
+                assert(before.queued(h, c) == q.contains((h, c)));
+                if q1.contains((h, c)) { assert(q.contains((h, c)) && first_by_hash(q, h) != Some(c)); }
+                if q.contains((h, c)) && c != who { assert(q1.contains((h, c))); }
+            }
+        } else {
+            assert forall|c: u64| #[trigger] after.queued(h, c) == (s0.queued(h, c) && c != who) by {
+                assert(after.queued(h, c) == q1.contains((h, c)));
+                assert(before.queued(h, c) == q.contains((h, c)));
+                if q1.contains((h, c)) { assert(q.contains((h, c)) && first_by_hash(q, h) != Some(c)); }
+                if q.contains((h, c)) && c != who { assert(q1.contains((h, c))); }
+            }
+            if after.owner(h) is Some {
+                assert(after.queued(h, after.owner(h).unwrap()));
+            } else {
+                lemma_first_none(q1, h);
+                assert forall|c: u64| !after.queued(h, c) by { assert(!q1.contains((h, c))); }
+            }
+        }
+    }
+
+
+    /// The wake-up list after one hash: the earlier new owners keep their fronts; the new one is appended.
+    pub proof fn lemma_wakeup_step(before: LView, after: LView, lock: Lock, keep: Option<(u64, Lock)>, wl0: Seq<u64>, wl1: Seq<u64>, j: int, new_owner: Option<u64>)
+        requires
+            lock.wf(), 0 <= j < lock.owned_count,
+            Self::wakeup_ok(before, lock, keep, wl0, j),
+            forall|h: u64| h != lock.hashes()[j] ==> #[trigger] after.owner(h) == before.owner(h),
+            !Self::kept(keep, lock.hashes()[j]) ==> new_owner == after.owner(lock.hashes()[j]),
+            Self::kept(keep, lock.hashes()[j]) ==> new_owner is None,
+            wl1 == (if new_owner is Some { wl0.push(new_owner.unwrap()) } else { wl0 }),
+        ensures Self::wakeup_ok(after, lock, keep, wl1, j + 1),
+    {
+        let hj = lock.hashes()[j];
+        assert forall|k: int| 0 <= k < wl1.len() implies after.woken(lock, keep, j + 1, #[trigger] wl1[k]) by {
+            if k < wl0.len() {
+                assert(wl1[k] == wl0[k]);
+                assert(before.woken(lock, keep, j, wl0[k]));
+                let m = choose|m: int| 0 <= m < j && m < lock.owned_count && !Self::kept(keep, lock.hashes()[m]) && before.owner(#[trigger] lock.hashes()[m]) == Some(wl0[k]);
+                assert(lock.hashes()[m] < hj);
+                assert(after.owner(lock.hashes()[m]) == Some(wl0[k]));
+            } else {
+                assert(wl1[k] == new_owner.unwrap());
+                assert(after.owner(hj) == new_owner);
+            }
+        }
+        assert forall|m: int| 0 <= m < j + 1 && !Self::kept(keep, lock.hashes()[m]) && after.owner(#[trigger] lock.hashes()[m]) is Some
+            implies wl1.contains(after.owner(lock.hashes()[m]).unwrap()) by {
+            if m < j {
+                assert(lock.hashes()[m] < hj);
+                assert(before.owner(lock.hashes()[m]) == after.owner(lock.hashes()[m]));
+                assert(wl0.contains(before.owner(lock.hashes()[m]).unwrap()));
+                let k = choose|k: int| 0 <= k < wl0.len() && wl0[k] == before.owner(lock.hashes()[m]).unwrap();
+                assert(wl1[k] == wl0[k]);
+            } else {
+                assert(wl1[wl1.len() - 1] == new_owner.unwrap());
+            }
+        }
+    }
+
+
+    /// One owned hash released (its queue changed, the others' facts unchanged): the bookkeeping advances.
+    pub proof fn lemma_release_step(s0: LView, before: LView, after: LView, lock: Lock, keep: Option<(u64, Lock)>, who: u64, j: int)
+        requires
+            lock.wf(), 0 <= j < lock.owned_count,
+            Self::processed_ok(s0, before, lock, keep, who, j), Self::untouched_ok(s0, before, lock, j),
+            forall|h: u64| h != lock.hashes()[j] ==> #[trigger] after.owner(h) == before.owner(h),
+            forall|h: u64, c: u64| h != lock.hashes()[j] ==> #[trigger] after.queued(h, c) == before.queued(h, c),
+            Self::released(s0, after, keep, who, lock.hashes()[j]),
+        ensures
+            Self::processed_ok(s0, after, lock, keep, who, j + 1), Self::untouched_ok(s0, after, lock, j + 1),
+    {
+        let hj = lock.hashes()[j];
+        assert forall|m: int| 0 <= m < j + 1 implies Self::released(s0, after, keep, who, #[trigger] lock.hashes()[m]) by {
+            if m < j {
+                let h = lock.hashes()[m];
+                assert(h < hj);
+                assert(Self::released(s0, before, keep, who, h));
+                assert forall|c: u64| #[trigger] after.queued(h, c) == before.queued(h, c) by {}
+                assert(after.owner(h) == before.owner(h));
+            }
+        }
+        assert forall|h: u64| !lock.hashes().take(j + 1).contains(h) implies #[trigger] after.owner(h) == s0.owner(h) by {
+            Self::lemma_take_push_contains(lock.hashes(), j, h);
+        }
+        assert forall|h: u64, c: u64| !lock.hashes().take(j + 1).contains(h) implies #[trigger] after.queued(h, c) == s0.queued(h, c) by {
+            Self::lemma_take_push_contains(lock.hashes(), j, h);
+        }
+    }
+
+
+    /// [T2] The owned hashes from `j + 1` on: those from `j` on, minus the `j`th (they are strictly sorted).
+    pub proof fn lemma_owned_skip(lock: Lock, j: int, h: u64)
+        requires lock.wf(), 0 <= j < lock.owned_count,
+        ensures lock.owned().skip(j + 1).contains(h) == (lock.owned().skip(j).contains(h) && h != lock.hashes()[j]),
+    {
+        let o = lock.owned();
+        let o0 = o.skip(j);
+        let o1 = o.skip(j + 1);
+        if o1.contains(h) {
+            let k = choose|k: int| 0 <= k < o1.len() && o1[k] == h;
+            assert(o0[k + 1] == h);
+            assert(lock.hashes()[j] < lock.hashes()[j + 1 + k]);
+        }
+        if o0.contains(h) && h != lock.hashes()[j] {
+            let k = choose|k: int| 0 <= k < o0.len() && o0[k] == h;
+            assert(k >= 1);
+            assert(o1[k - 1] == h);
+        }
+    }
+
+
+    /// An owned hash is not among the earlier owned hashes (they are strictly sorted).
+    pub proof fn lemma_not_in_prefix(lock: Lock, j: int)
+        requires lock.wf(), 0 <= j < lock.owned_count,
+        ensures !lock.hashes().take(j).contains(lock.hashes()[j]),
+    {
+        if lock.hashes().take(j).contains(lock.hashes()[j]) {
+            let m = choose|m: int| 0 <= m < j && lock.hashes().take(j)[m] == lock.hashes()[j];
+            assert(lock.hashes()[m] < lock.hashes()[j]);
+        }
+    }
+
+
+    /// The kept hash at the index is an owned hash not yet processed: at or after the current one.
+    pub proof fn lemma_keep_at_or_after(lock: Lock, keep: Option<(u64, Lock)>, ki: int, j: int)
+        requires
+            lock.wf(), 0 <= j < lock.owned_count, keep is Some, Self::keep_index_ok(lock, keep, ki, j),
+            keep.unwrap().1.wf(),
+            forall|k: int| 0 <= k < keep.unwrap().1.hashes().len() ==> lock.owned().contains(#[trigger] keep.unwrap().1.hashes()[k]),
+            ki < keep.unwrap().1.hashes().len(),
+        ensures keep.unwrap().1.hashes()[ki] >= lock.hashes()[j],
+    {
+        let kl = keep.unwrap().1;
+        let m = choose|m: int| 0 <= m < lock.owned().len() && lock.owned()[m] == kl.hashes()[ki];
+        assert(lock.hashes()[m] == kl.hashes()[ki]);
+        if m < j { assert(ki < ki); }
+        if m > j { assert(lock.hashes()[j] < lock.hashes()[m]); }
+    }
+
+
+    /// The kept-hash index after one owned hash: consumed iff it was the kept hash at the index.
+    pub proof fn lemma_keep_index_step(lock: Lock, keep: Option<(u64, Lock)>, ki: int, j: int, consumed: bool)
+        requires
+            lock.wf(), 0 <= j < lock.owned_count, Self::keep_index_ok(lock, keep, ki, j),
+            keep is Some ==> {
+                let kl = keep.unwrap().1;
+                &&& kl.wf()
+                &&& forall|k: int| 0 <= k < kl.hashes().len() ==> lock.owned().contains(#[trigger] kl.hashes()[k])
+                &&& consumed == (ki < kl.hashes().len() && kl.hashes()[ki] == lock.hashes()[j])
+            },
+            keep is None ==> !consumed,
+        ensures
+            Self::keep_index_ok(lock, keep, ki + (if consumed { 1int } else { 0int }), j + 1),
+            consumed == Self::kept(keep, lock.hashes()[j]),
+    {
+        if keep is Some {
+            let kl = keep.unwrap().1;
+            let hj = lock.hashes()[j];
+            let ki2 = ki + (if consumed { 1int } else { 0int });
+            // the kept hash at `ki`, if any, is an owned hash not yet processed: at or after this one
+            if ki < kl.hashes().len() {
+                let m = choose|m: int| 0 <= m < lock.owned().len() && lock.owned()[m] == kl.hashes()[ki];
+                assert(lock.hashes()[m] == kl.hashes()[ki]);
+                if m < j { assert(ki < ki); }
+                if m > j { assert(lock.hashes()[j] < lock.hashes()[m]); }
+            }
+            assert forall|k: int| 0 <= k < kl.hashes().len() implies
+                ((k < ki2) <==> exists|m: int| 0 <= m < j + 1 && lock.hashes()[m] == #[trigger] kl.hashes()[k]) by {
+                if exists|m: int| 0 <= m < j + 1 && lock.hashes()[m] == kl.hashes()[k] {
+                    let m = choose|m: int| 0 <= m < j + 1 && lock.hashes()[m] == kl.hashes()[k];
+                    if m == j {
+                        if k < ki { let m2 = choose|m2: int| 0 <= m2 < j && lock.hashes()[m2] == kl.hashes()[k]; assert(lock.hashes()[m2] < hj); }
+                        if k > ki { assert(kl.hashes()[ki] < kl.hashes()[k]); }
+                        assert(k == ki);
+                    }
+                }
+                if k < ki2 && !(k < ki) {
+                    assert(k == ki && consumed);
+                    assert(lock.hashes()[j] == kl.hashes()[k]);
+                }
+            }
+            // kept iff consumed
+            if Self::kept(keep, hj) {
+                let k = choose|k: int| 0 <= k < kl.hashes().len() && kl.hashes()[k] == hj;
+                if k < ki { let m2 = choose|m2: int| 0 <= m2 < j && lock.hashes()[m2] == kl.hashes()[k]; assert(lock.hashes()[m2] < hj); }
+                if k > ki { assert(kl.hashes()[ki] < kl.hashes()[k]); }
+                assert(k == ki);
+            }
+        }
+    }
+
+
+    /// The kept-latch argument as a value (its lock copied), for the specifications.
+    pub open spec fn keep_view(keep: Option<(u64, &Lock)>) -> Option<(u64, Lock)> {
+        match keep { Some((c, l)) => Some((c, *l)), None => None }
+    }
+}
+
+impl Latches {
 
     /// Creates latches.
     ///
@@ -954,16 +1477,18 @@ impl Latches {
         r
     }
 
+
     /// [T2] An empty token map of this store (the start of a command's holdings).
     pub fn empty_toks(&self) -> (r: Tracked<Toks>)
         requires self.wf(),
         ensures r@.id() == self.tok_id@, r@@ == IMap::<u64, HashSlice>::empty(),
     {
-        proof { assert(Self::slot_wf(self.size, self.tok_id@, 0, self.slots@[0])); }
+        proof { self@.lemma_slot_wf_at(0); assert(Self::slot_wf(self.size, self.tok_id@, 0, self.slots@[0])); }
         let slot0 = &self.slots[0];
         let tracked e = slot0.toks.borrow().empty();
         Tracked(e)
     }
+
 
     /// The slot index of a hash (`lock_latch`'s computation).
     fn slot_index(&self, hash: u64) -> (r: usize)
@@ -974,55 +1499,6 @@ impl Latches {
         (hash as usize) & (self.size - 1)
     }
 
-    /// One slot replaced: the hashes of that slot read the new queue, the others are untouched.
-    proof fn lemma_slot_update(before: Latches, after: Latches, idx: int, latch: Latch)
-        requires before.wf(), 0 <= idx < before.size, after.slots@ == before.slots@.update(idx, latch), after.size == before.size,
-        ensures
-            forall|h: u64| #[trigger] after.queue(h) == (if before.slot_of(h) == idx { latch@ } else { before.queue(h) }),
-            forall|h: u64| #[trigger] after.slot_of(h) == before.slot_of(h),
-    {
-        assert forall|h: u64| #[trigger] after.queue(h) == (if before.slot_of(h) == idx { latch@ } else { before.queue(h) }) by {
-            before.lemma_slot_of(h);
-        }
-    }
-
-    /// [T2] One slot replaced by a well-formed slot: the latches stay well formed; a hash's collected flag reads the
-    /// new slot.
-    proof fn lemma_slot_wf_update(before: Latches, after: Latches, idx: int, latch: Latch)
-        requires
-            before.wf(), 0 <= idx < before.size, after.slots@ == before.slots@.update(idx, latch), after.size == before.size,
-            after.tok_id == before.tok_id,
-            no_dups(latch@), Self::slot_wf(before.size, before.tok_id@, idx, latch),
-        ensures
-            after.wf(),
-            forall|h: u64| #[trigger] after.collected(h) == (if before.slot_of(h) == idx { latch.collected@.contains(h) } else { before.collected(h) }),
-    {
-        assert forall|s: int| 0 <= s < after.slots@.len() implies no_dups(#[trigger] after.slots@[s]@) by {}
-        assert forall|s: int| 0 <= s < after.slots@.len() implies #[trigger] Self::slot_wf(after.size, after.tok_id@, s, after.slots@[s]) by {
-            if s != idx { assert(Self::slot_wf(before.size, before.tok_id@, s, before.slots@[s])); }
-        }
-        assert forall|h: u64| #[trigger] after.collected(h) == (if before.slot_of(h) == idx { latch.collected@.contains(h) } else { before.collected(h) }) by {
-            before.lemma_slot_of(h);
-        }
-    }
-
-    /// [T2] A hash whose slot has no front command for it is not collected (the holder would be at the front).
-    proof fn lemma_uncollected_if_free(&self, h: u64)
-        requires self.wf(), self.owner(h) is None,
-        ensures !self.collected(h),
-    {
-        self.lemma_slot_of(h);
-        assert(Self::slot_wf(self.size, self.tok_id@, self.slot_of(h), self.slots@[self.slot_of(h)]));
-    }
-
-    /// [T2] A slot holds the token of each of its uncollected hashes.
-    proof fn lemma_slot_has_token(&self, h: u64)
-        requires self.wf(), !self.collected(h),
-        ensures self.slots@[self.slot_of(h)].toks@@.dom().contains(h),
-    {
-        self.lemma_slot_of(h);
-        assert(Self::slot_wf(self.size, self.tok_id@, self.slot_of(h), self.slots@[self.slot_of(h)]));
-    }
 
     /// Tries to acquire the latches specified by the `lock` for command with ID
     /// `who`.
@@ -1051,6 +1527,7 @@ impl Latches {
                 (old(self).queued(h, c) || (c == who && Self::pushed_upto(*old(lock), lock.owned_count + (if r { 0int } else { 1int }), *old(self), who, h))),
             forall|h: u64| #[trigger] self.owner(h) ==
                 (if old(self).owner(h) is Some { old(self).owner(h) }
+
                  else if Self::pushed_upto(*old(lock), lock.owned_count + (if r { 0int } else { 1int }), *old(self), who, h) { Some(who) } else { None }),
     {
         let ghost l0 = *lock;
@@ -1095,7 +1572,7 @@ impl Latches {
             let ghost q = latch@;
             let ghost c0 = latch.collected@;
             assert(q == before.queue(key_hash));
-            proof { assert(Self::slot_wf(before.size, before.tok_id@, idx as int, latch)); }
+            proof { before@.lemma_slot_wf_at(idx as int); assert(Self::slot_wf(before.size, before.tok_id@, idx as int, latch)); }
             let mut pushed = false;
             let ghost mut collected_now = false;
             let ghost m_before = mine@;
@@ -1315,6 +1792,7 @@ impl Latches {
         let ghost q = latch@;
         let ghost c0 = latch.collected@;
         proof {
+            s0@.lemma_slot_wf_at(idx as int);
             assert(Self::slot_wf(s0.size, s0.tok_id@, idx as int, latch));
             // `who` is at the front, so it is queued for the hash: the ready state's wake-up case says the token is in the slot
             lemma_first_some_contains(s0.queue(key_hash), key_hash);
@@ -1354,399 +1832,6 @@ impl Latches {
         }
     }
 
-    /// `h` is one of the kept latches (the next command takes it over without re-acquiring).
-    pub open spec fn kept(keep: Option<(u64, Lock)>, h: u64) -> bool {
-        keep is Some && keep.unwrap().1.hashes().contains(h)
-    }
-
-    /// `c` is the new owner of one of the first `upto` released (not kept) hashes of `lock`.
-    pub open spec fn woken(&self, lock: Lock, keep: Option<(u64, Lock)>, upto: int, c: u64) -> bool {
-        exists|j: int| 0 <= j < upto && j < lock.owned_count && !Self::kept(keep, lock.hashes()[j]) && self.owner(#[trigger] lock.hashes()[j]) == Some(c)
-    }
-
-    /// What a release leaves of hash `h`: `who` out of its queue; the next command at its front if kept, else
-    /// whoever is next in the queue.
-    pub open spec fn released(s0: Latches, s: Latches, keep: Option<(u64, Lock)>, who: u64, h: u64) -> bool {
-        if Self::kept(keep, h) {
-            &&& s.owner(h) == Some(keep.unwrap().0)
-            &&& forall|c: u64| #[trigger] s.queued(h, c) == ((s0.queued(h, c) && c != who) || c == keep.unwrap().0)
-        } else {
-            &&& forall|c: u64| #[trigger] s.queued(h, c) == (s0.queued(h, c) && c != who)
-            &&& (s.owner(h) is Some ==> s.queued(h, s.owner(h).unwrap()))
-            &&& (s.owner(h) is None ==> forall|c: u64| !s.queued(h, c))
-        }
-    }
-
-    /// The first `j` owned hashes are released.
-    pub open spec fn processed_ok(s0: Latches, s: Latches, lock: Lock, keep: Option<(u64, Lock)>, who: u64, j: int) -> bool {
-        forall|m: int| 0 <= m < j ==> Self::released(s0, s, keep, who, #[trigger] lock.hashes()[m])
-    }
-
-    /// The hashes outside the first `j` owned ones are as at the start.
-    pub open spec fn untouched_ok(s0: Latches, s: Latches, lock: Lock, j: int) -> bool {
-        &&& forall|h: u64| !lock.hashes().take(j).contains(h) ==> #[trigger] s.owner(h) == s0.owner(h)
-        &&& forall|h: u64, c: u64| !lock.hashes().take(j).contains(h) ==> #[trigger] s.queued(h, c) == s0.queued(h, c)
-    }
-
-    /// The kept-hash index: exactly the kept hashes among the first `j` owned ones are consumed.
-    pub open spec fn keep_index_ok(lock: Lock, keep: Option<(u64, Lock)>, ki: int, j: int) -> bool {
-        keep is Some ==> {
-            let kl = keep.unwrap().1;
-            &&& 0 <= ki <= kl.hashes().len()
-            &&& forall|k: int| 0 <= k < kl.hashes().len() ==>
-                ((k < ki) <==> exists|m: int| 0 <= m < j && lock.hashes()[m] == #[trigger] kl.hashes()[k])
-        }
-    }
-
-    /// [T2-3b] The wake-up list a release produces, as a sequence: for each released (not kept) hash in order, its new
-    /// front command if it has one.
-    pub open spec fn wake_seq(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int) -> Seq<u64>
-        decreases j,
-    {
-        if j <= 0 { Seq::<u64>::empty() } else {
-            let prev = Self::wake_seq(s, lock, keep, j - 1);
-            let h = lock.hashes()[j - 1];
-            if !Self::kept(keep, h) && s.owner(h) is Some { prev.push(s.owner(h).unwrap()) } else { prev }
-        }
-    }
-
-    /// The list over the first `j` hashes reads only their fronts: equal where those are.
-    pub proof fn lemma_wake_seq_stable(before: Latches, after: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int)
-        requires 0 <= j <= lock.hashes().len(), forall|m: int| 0 <= m < j ==> after.owner(#[trigger] lock.hashes()[m]) == before.owner(lock.hashes()[m]),
-        ensures Self::wake_seq(after, lock, keep, j) == Self::wake_seq(before, lock, keep, j),
-        decreases j,
-    {
-        if j > 0 { Self::lemma_wake_seq_stable(before, after, lock, keep, j - 1); }
-    }
-
-    /// `c` is the front of one of the first `j` released (not kept) hashes.
-    pub open spec fn wake_entry_ok(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int, c: u64) -> bool {
-        exists|m: int| 0 <= m < j && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) == Some(c)
-    }
-
-    /// Each entry of the list is the front of one of the first `j` released hashes.
-    pub proof fn lemma_wake_seq_entries(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int)
-        requires 0 <= j <= lock.hashes().len(),
-        ensures forall|k: int| 0 <= k < Self::wake_seq(s, lock, keep, j).len() ==>
-            Self::wake_entry_ok(s, lock, keep, j, #[trigger] Self::wake_seq(s, lock, keep, j)[k]),
-        decreases j,
-    {
-        if j > 0 {
-            Self::lemma_wake_seq_entries(s, lock, keep, j - 1);
-            let prev = Self::wake_seq(s, lock, keep, j - 1);
-            let cur = Self::wake_seq(s, lock, keep, j);
-            assert forall|k: int| 0 <= k < cur.len() implies Self::wake_entry_ok(s, lock, keep, j, #[trigger] cur[k]) by {
-                if k < prev.len() {
-                    assert(cur[k] == prev[k]);
-                    assert(Self::wake_entry_ok(s, lock, keep, j - 1, prev[k]));
-                    let m = choose|m: int| 0 <= m < j - 1 && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) == Some(prev[k]);
-                    assert(s.owner(lock.hashes()[m]) == Some(cur[k]));
-                } else {
-                    assert(s.owner(lock.hashes()[j - 1]) == Some(cur[k]));
-                }
-            }
-        }
-    }
-
-    /// Distinct released hashes with distinct fronts make the list injective.
-    pub proof fn lemma_wake_seq_distinct(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int)
-        requires
-            lock.wf(), 0 <= j <= lock.hashes().len(),
-            forall|m1: int, m2: int| 0 <= m1 < j && 0 <= m2 < j && m1 != m2
-                && s.owner(#[trigger] lock.hashes()[m1]) is Some && s.owner(#[trigger] lock.hashes()[m2]) is Some
-                ==> s.owner(lock.hashes()[m1]) != s.owner(lock.hashes()[m2]),
-        ensures forall|k1: int, k2: int| 0 <= k1 < Self::wake_seq(s, lock, keep, j).len() && 0 <= k2 < Self::wake_seq(s, lock, keep, j).len() && k1 != k2
-            ==> Self::wake_seq(s, lock, keep, j)[k1] != Self::wake_seq(s, lock, keep, j)[k2],
-        decreases j,
-    {
-        if j > 0 {
-            Self::lemma_wake_seq_distinct(s, lock, keep, j - 1);
-            Self::lemma_wake_seq_entries(s, lock, keep, j - 1);
-            let prev = Self::wake_seq(s, lock, keep, j - 1);
-            let cur = Self::wake_seq(s, lock, keep, j);
-            assert forall|k1: int, k2: int| 0 <= k1 < cur.len() && 0 <= k2 < cur.len() && k1 != k2 implies cur[k1] != cur[k2] by {
-                if k1 < prev.len() && k2 < prev.len() {
-                    assert(cur[k1] == prev[k1] && cur[k2] == prev[k2]);
-                } else {
-                    // one of them is the new entry: the front of `hashes()[j - 1]`; the other the front of an earlier hash
-                    let (ko, kn) = if k1 < prev.len() { (k1, k2) } else { (k2, k1) };
-                    assert(cur[kn] == s.owner(lock.hashes()[j - 1]).unwrap());
-                    assert(cur[ko] == prev[ko]);
-                    assert(Self::wake_entry_ok(s, lock, keep, j - 1, prev[ko]));
-                    let m = choose|m: int| 0 <= m < j - 1 && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) == Some(prev[ko]);
-                    assert(s.owner(lock.hashes()[m]) != s.owner(lock.hashes()[j - 1]));
-                }
-            }
-        }
-    }
-
-    /// The wake-up list is the new owners of the first `j` released hashes.
-    pub open spec fn wakeup_ok(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, wl: Seq<u64>, j: int) -> bool {
-        &&& forall|k: int| 0 <= k < wl.len() ==> s.woken(lock, keep, j, #[trigger] wl[k])
-        &&& forall|m: int| 0 <= m < j && !Self::kept(keep, lock.hashes()[m]) && s.owner(#[trigger] lock.hashes()[m]) is Some
-            ==> wl.contains(s.owner(lock.hashes()[m]).unwrap())
-    }
-
-    proof fn lemma_take_push_contains(hs: Seq<u64>, j: int, h: u64)
-        requires 0 <= j < hs.len(),
-        ensures hs.take(j + 1).contains(h) == (hs.take(j).contains(h) || hs[j] == h),
-    {
-        let t1 = hs.take(j + 1);
-        let t0 = hs.take(j);
-        assert(t1 =~= t0.push(hs[j]));
-        if t1.contains(h) {
-            let k = choose|k: int| 0 <= k < t1.len() && t1[k] == h;
-            if k < j { assert(t0[k] == h); }
-        }
-        if t0.contains(h) {
-            let k = choose|k: int| 0 <= k < t0.len() && t0[k] == h;
-            assert(t1[k] == h);
-        }
-        if hs[j] == h { assert(t1[j] == h); }
-    }
-
-    /// The slot of `h` replaced by `latch1` after `h`'s entries changed: the other hashes keep their fronts and queued
-    /// pairs.
-    proof fn lemma_other_hashes(before: Latches, after: Latches, idx: int, h: u64, q1: Seq<(u64, u64)>, latch1: Latch, kept: bool, next: u64)
-        requires
-            before.wf(), 0 <= idx < before.size, idx == before.slot_of(h),
-            after.slots@ == before.slots@.update(idx, latch1), after.size == before.size,
-            no_dups(before.queue(h)),
-            q1 == remove_first(before.queue(h), h),
-            kept ==> latch1@ == seq![(h, next)] + q1,
-            !kept ==> latch1@ == q1,
-        ensures
-            forall|h2: u64| h2 != h ==> #[trigger] after.owner(h2) == before.owner(h2),
-            forall|h2: u64, c: u64| h2 != h ==> #[trigger] after.queued(h2, c) == before.queued(h2, c),
-    {
-        Self::lemma_slot_update(before, after, idx, latch1);
-        lemma_remove_first(before.queue(h), h);
-        assert forall|h2: u64| h2 != h implies #[trigger] after.owner(h2) == before.owner(h2) by {
-            if before.slot_of(h2) == idx {
-                assert(after.queue(h2) == latch1@);
-                assert(before.queue(h2) == before.queue(h));
-                if kept { lemma_first_push_front(q1, (h, next), h2); }
-            } else {
-                assert(after.queue(h2) == before.queue(h2));
-            }
-        }
-        assert forall|h2: u64, c: u64| h2 != h implies #[trigger] after.queued(h2, c) == before.queued(h2, c) by {
-            if before.slot_of(h2) == idx {
-                assert(after.queue(h2) == latch1@);
-                assert(before.queue(h2) == before.queue(h));
-                if kept { lemma_push_front_contains(q1, (h, next)); }
-            } else {
-                assert(after.queue(h2) == before.queue(h2));
-            }
-        }
-    }
-
-    /// The released hash's own facts.
-    proof fn lemma_released_hash(s0: Latches, before: Latches, after: Latches, keep: Option<(u64, Lock)>, who: u64, h: u64,
-        q1: Seq<(u64, u64)>, latch1: Latch, kept: bool)
-        requires
-            before.owner(h) == Some(who), no_dups(before.queue(h)),
-            q1 == remove_first(before.queue(h), h),
-            forall|c: u64| #[trigger] before.queued(h, c) == s0.queued(h, c),
-            after.queue(h) == latch1@,
-            kept == Self::kept(keep, h),
-            kept ==> latch1@ == seq![(h, keep.unwrap().0)] + q1 && !before.queued(h, keep.unwrap().0) && keep.unwrap().0 != who,
-            !kept ==> latch1@ == q1,
-        ensures Self::released(s0, after, keep, who, h),
-    {
-        let q = before.queue(h);
-        lemma_remove_first(q, h);
-        if kept {
-            let next = keep.unwrap().0;
-            lemma_first_push_front(q1, (h, next), h);
-            lemma_push_front_contains(q1, (h, next));
-            assert(after.owner(h) == Some(next));
-            assert forall|c: u64| #[trigger] after.queued(h, c) == ((s0.queued(h, c) && c != who) || c == next) by {
-                assert(after.queued(h, c) == (q1.contains((h, c)) || c == next));
-                assert(before.queued(h, c) == q.contains((h, c)));
-                if q1.contains((h, c)) { assert(q.contains((h, c)) && first_by_hash(q, h) != Some(c)); }
-                if q.contains((h, c)) && c != who { assert(q1.contains((h, c))); }
-            }
-        } else {
-            assert forall|c: u64| #[trigger] after.queued(h, c) == (s0.queued(h, c) && c != who) by {
-                assert(after.queued(h, c) == q1.contains((h, c)));
-                assert(before.queued(h, c) == q.contains((h, c)));
-                if q1.contains((h, c)) { assert(q.contains((h, c)) && first_by_hash(q, h) != Some(c)); }
-                if q.contains((h, c)) && c != who { assert(q1.contains((h, c))); }
-            }
-            if after.owner(h) is Some {
-                assert(after.queued(h, after.owner(h).unwrap()));
-            } else {
-                lemma_first_none(q1, h);
-                assert forall|c: u64| !after.queued(h, c) by { assert(!q1.contains((h, c))); }
-            }
-        }
-    }
-
-    /// The wake-up list after one hash: the earlier new owners keep their fronts; the new one is appended.
-    proof fn lemma_wakeup_step(before: Latches, after: Latches, lock: Lock, keep: Option<(u64, Lock)>, wl0: Seq<u64>, wl1: Seq<u64>, j: int, new_owner: Option<u64>)
-        requires
-            lock.wf(), 0 <= j < lock.owned_count,
-            Self::wakeup_ok(before, lock, keep, wl0, j),
-            forall|h: u64| h != lock.hashes()[j] ==> #[trigger] after.owner(h) == before.owner(h),
-            !Self::kept(keep, lock.hashes()[j]) ==> new_owner == after.owner(lock.hashes()[j]),
-            Self::kept(keep, lock.hashes()[j]) ==> new_owner is None,
-            wl1 == (if new_owner is Some { wl0.push(new_owner.unwrap()) } else { wl0 }),
-        ensures Self::wakeup_ok(after, lock, keep, wl1, j + 1),
-    {
-        let hj = lock.hashes()[j];
-        assert forall|k: int| 0 <= k < wl1.len() implies after.woken(lock, keep, j + 1, #[trigger] wl1[k]) by {
-            if k < wl0.len() {
-                assert(wl1[k] == wl0[k]);
-                assert(before.woken(lock, keep, j, wl0[k]));
-                let m = choose|m: int| 0 <= m < j && m < lock.owned_count && !Self::kept(keep, lock.hashes()[m]) && before.owner(#[trigger] lock.hashes()[m]) == Some(wl0[k]);
-                assert(lock.hashes()[m] < hj);
-                assert(after.owner(lock.hashes()[m]) == Some(wl0[k]));
-            } else {
-                assert(wl1[k] == new_owner.unwrap());
-                assert(after.owner(hj) == new_owner);
-            }
-        }
-        assert forall|m: int| 0 <= m < j + 1 && !Self::kept(keep, lock.hashes()[m]) && after.owner(#[trigger] lock.hashes()[m]) is Some
-            implies wl1.contains(after.owner(lock.hashes()[m]).unwrap()) by {
-            if m < j {
-                assert(lock.hashes()[m] < hj);
-                assert(before.owner(lock.hashes()[m]) == after.owner(lock.hashes()[m]));
-                assert(wl0.contains(before.owner(lock.hashes()[m]).unwrap()));
-                let k = choose|k: int| 0 <= k < wl0.len() && wl0[k] == before.owner(lock.hashes()[m]).unwrap();
-                assert(wl1[k] == wl0[k]);
-            } else {
-                assert(wl1[wl1.len() - 1] == new_owner.unwrap());
-            }
-        }
-    }
-
-    /// One owned hash released (its queue changed, the others' facts unchanged): the bookkeeping advances.
-    proof fn lemma_release_step(s0: Latches, before: Latches, after: Latches, lock: Lock, keep: Option<(u64, Lock)>, who: u64, j: int)
-        requires
-            lock.wf(), 0 <= j < lock.owned_count,
-            Self::processed_ok(s0, before, lock, keep, who, j), Self::untouched_ok(s0, before, lock, j),
-            forall|h: u64| h != lock.hashes()[j] ==> #[trigger] after.owner(h) == before.owner(h),
-            forall|h: u64, c: u64| h != lock.hashes()[j] ==> #[trigger] after.queued(h, c) == before.queued(h, c),
-            Self::released(s0, after, keep, who, lock.hashes()[j]),
-        ensures
-            Self::processed_ok(s0, after, lock, keep, who, j + 1), Self::untouched_ok(s0, after, lock, j + 1),
-    {
-        let hj = lock.hashes()[j];
-        assert forall|m: int| 0 <= m < j + 1 implies Self::released(s0, after, keep, who, #[trigger] lock.hashes()[m]) by {
-            if m < j {
-                let h = lock.hashes()[m];
-                assert(h < hj);
-                assert(Self::released(s0, before, keep, who, h));
-                assert forall|c: u64| #[trigger] after.queued(h, c) == before.queued(h, c) by {}
-                assert(after.owner(h) == before.owner(h));
-            }
-        }
-        assert forall|h: u64| !lock.hashes().take(j + 1).contains(h) implies #[trigger] after.owner(h) == s0.owner(h) by {
-            Self::lemma_take_push_contains(lock.hashes(), j, h);
-        }
-        assert forall|h: u64, c: u64| !lock.hashes().take(j + 1).contains(h) implies #[trigger] after.queued(h, c) == s0.queued(h, c) by {
-            Self::lemma_take_push_contains(lock.hashes(), j, h);
-        }
-    }
-
-    /// [T2] The owned hashes from `j + 1` on: those from `j` on, minus the `j`th (they are strictly sorted).
-    proof fn lemma_owned_skip(lock: Lock, j: int, h: u64)
-        requires lock.wf(), 0 <= j < lock.owned_count,
-        ensures lock.owned().skip(j + 1).contains(h) == (lock.owned().skip(j).contains(h) && h != lock.hashes()[j]),
-    {
-        let o = lock.owned();
-        let o0 = o.skip(j);
-        let o1 = o.skip(j + 1);
-        if o1.contains(h) {
-            let k = choose|k: int| 0 <= k < o1.len() && o1[k] == h;
-            assert(o0[k + 1] == h);
-            assert(lock.hashes()[j] < lock.hashes()[j + 1 + k]);
-        }
-        if o0.contains(h) && h != lock.hashes()[j] {
-            let k = choose|k: int| 0 <= k < o0.len() && o0[k] == h;
-            assert(k >= 1);
-            assert(o1[k - 1] == h);
-        }
-    }
-
-    /// An owned hash is not among the earlier owned hashes (they are strictly sorted).
-    proof fn lemma_not_in_prefix(lock: Lock, j: int)
-        requires lock.wf(), 0 <= j < lock.owned_count,
-        ensures !lock.hashes().take(j).contains(lock.hashes()[j]),
-    {
-        if lock.hashes().take(j).contains(lock.hashes()[j]) {
-            let m = choose|m: int| 0 <= m < j && lock.hashes().take(j)[m] == lock.hashes()[j];
-            assert(lock.hashes()[m] < lock.hashes()[j]);
-        }
-    }
-
-    /// The kept hash at the index is an owned hash not yet processed: at or after the current one.
-    proof fn lemma_keep_at_or_after(lock: Lock, keep: Option<(u64, Lock)>, ki: int, j: int)
-        requires
-            lock.wf(), 0 <= j < lock.owned_count, keep is Some, Self::keep_index_ok(lock, keep, ki, j),
-            keep.unwrap().1.wf(),
-            forall|k: int| 0 <= k < keep.unwrap().1.hashes().len() ==> lock.owned().contains(#[trigger] keep.unwrap().1.hashes()[k]),
-            ki < keep.unwrap().1.hashes().len(),
-        ensures keep.unwrap().1.hashes()[ki] >= lock.hashes()[j],
-    {
-        let kl = keep.unwrap().1;
-        let m = choose|m: int| 0 <= m < lock.owned().len() && lock.owned()[m] == kl.hashes()[ki];
-        assert(lock.hashes()[m] == kl.hashes()[ki]);
-        if m < j { assert(ki < ki); }
-        if m > j { assert(lock.hashes()[j] < lock.hashes()[m]); }
-    }
-
-    /// The kept-hash index after one owned hash: consumed iff it was the kept hash at the index.
-    proof fn lemma_keep_index_step(lock: Lock, keep: Option<(u64, Lock)>, ki: int, j: int, consumed: bool)
-        requires
-            lock.wf(), 0 <= j < lock.owned_count, Self::keep_index_ok(lock, keep, ki, j),
-            keep is Some ==> {
-                let kl = keep.unwrap().1;
-                &&& kl.wf()
-                &&& forall|k: int| 0 <= k < kl.hashes().len() ==> lock.owned().contains(#[trigger] kl.hashes()[k])
-                &&& consumed == (ki < kl.hashes().len() && kl.hashes()[ki] == lock.hashes()[j])
-            },
-            keep is None ==> !consumed,
-        ensures
-            Self::keep_index_ok(lock, keep, ki + (if consumed { 1int } else { 0int }), j + 1),
-            consumed == Self::kept(keep, lock.hashes()[j]),
-    {
-        if keep is Some {
-            let kl = keep.unwrap().1;
-            let hj = lock.hashes()[j];
-            let ki2 = ki + (if consumed { 1int } else { 0int });
-            // the kept hash at `ki`, if any, is an owned hash not yet processed: at or after this one
-            if ki < kl.hashes().len() {
-                let m = choose|m: int| 0 <= m < lock.owned().len() && lock.owned()[m] == kl.hashes()[ki];
-                assert(lock.hashes()[m] == kl.hashes()[ki]);
-                if m < j { assert(ki < ki); }
-                if m > j { assert(lock.hashes()[j] < lock.hashes()[m]); }
-            }
-            assert forall|k: int| 0 <= k < kl.hashes().len() implies
-                ((k < ki2) <==> exists|m: int| 0 <= m < j + 1 && lock.hashes()[m] == #[trigger] kl.hashes()[k]) by {
-                if exists|m: int| 0 <= m < j + 1 && lock.hashes()[m] == kl.hashes()[k] {
-                    let m = choose|m: int| 0 <= m < j + 1 && lock.hashes()[m] == kl.hashes()[k];
-                    if m == j {
-                        if k < ki { let m2 = choose|m2: int| 0 <= m2 < j && lock.hashes()[m2] == kl.hashes()[k]; assert(lock.hashes()[m2] < hj); }
-                        if k > ki { assert(kl.hashes()[ki] < kl.hashes()[k]); }
-                        assert(k == ki);
-                    }
-                }
-                if k < ki2 && !(k < ki) {
-                    assert(k == ki && consumed);
-                    assert(lock.hashes()[j] == kl.hashes()[k]);
-                }
-            }
-            // kept iff consumed
-            if Self::kept(keep, hj) {
-                let k = choose|k: int| 0 <= k < kl.hashes().len() && kl.hashes()[k] == hj;
-                if k < ki { let m2 = choose|m2: int| 0 <= m2 < j && lock.hashes()[m2] == kl.hashes()[k]; assert(lock.hashes()[m2] < hj); }
-                if k > ki { assert(kl.hashes()[ki] < kl.hashes()[k]); }
-                assert(k == ki);
-            }
-        }
-    }
 
     /// Releases all latches owned by the `lock` of command with ID `who`,
     /// returns the wakeup list.
@@ -1838,6 +1923,7 @@ impl Latches {
                 assert(before.owner(key_hash) == s0.owner(key_hash));
                 assert(before.owner(key_hash) == Some(who));
                 lemma_remove_first(q, key_hash);
+                before@.lemma_slot_wf_at(idx as int);
                 assert(Self::slot_wf(before.size, before.tok_id@, idx as int, latch));
             }
             let popped = latch.pop_front(key_hash);
@@ -1970,10 +2056,298 @@ impl Latches {
         wakeup_list
     }
 
-    /// The kept-latch argument as a value (its lock copied), for the specifications.
-    pub open spec fn keep_view(keep: Option<(u64, &Lock)>) -> Option<(u64, Lock)> {
-        match keep { Some((c, l)) => Some((c, *l)), None => None }
+    /// [T2-4a] As [`LView::wf`] of the view.
+    #[verifier::inline]
+    pub open spec fn wf(&self) -> bool { self@.wf() }
+
+    /// [T2-4a] As [`LView::slot_of_size`] of the view.
+    #[verifier::inline]
+    pub open spec fn slot_of_size(size: usize, h: u64) -> int { LView::slot_of_size(size, h) }
+
+    /// [T2-4a] As [`LView::slot_wf`] of the view.
+    #[verifier::inline]
+    pub open spec fn slot_wf(size: usize, tok_id: Loc, s: int, l: Latch) -> bool { LView::slot_wf(size, tok_id, s, l) }
+
+    /// [T2-4a] As [`LView::collected`] of the view.
+    #[verifier::inline]
+    pub open spec fn collected(&self, h: u64) -> bool { self@.collected(h) }
+
+    /// [T2-4a] As [`LView::slot_of`] of the view.
+    #[verifier::inline]
+    pub open spec fn slot_of(&self, h: u64) -> int { self@.slot_of(h) }
+
+    /// [T2-4a] As [`LView::queue`] of the view.
+    #[verifier::inline]
+    pub open spec fn queue(&self, h: u64) -> Seq<(u64, u64)> { self@.queue(h) }
+
+    /// [T2-4a] As [`LView::owner`] of the view.
+    #[verifier::inline]
+    pub open spec fn owner(&self, h: u64) -> Option<u64> { self@.owner(h) }
+
+    /// [T2-4a] As [`LView::queued`] of the view.
+    #[verifier::inline]
+    pub open spec fn queued(&self, h: u64, c: u64) -> bool { self@.queued(h, c) }
+
+    /// [T2-4a] As [`LView::lemma_slot_of`] of the view.
+    pub proof fn lemma_slot_of(&self, h: u64)
+        requires self.wf(),
+        ensures 0 <= self.slot_of(h) < self.size,
+    {
+        self@.lemma_slot_of(h);
     }
+
+    /// [T2-4a] As [`LView::lock_ok`] of the view.
+    #[verifier::inline]
+    pub open spec fn lock_ok(&self, lock: Lock, who: u64) -> bool { self@.lock_ok(lock, who) }
+
+    /// [T2-4a] As [`LView::holds`] of the view.
+    #[verifier::inline]
+    pub open spec fn holds(&self, toks: Toks, lock: Lock) -> bool { self@.holds(toks, lock) }
+
+    /// [T2-4a] As [`LView::lock_ready`] of the view.
+    #[verifier::inline]
+    pub open spec fn lock_ready(&self, lock: Lock, who: u64) -> bool { self@.lock_ready(lock, who) }
+
+    /// [T2-4a] As [`LView::lock_waiting`] of the view.
+    #[verifier::inline]
+    pub open spec fn lock_waiting(&self, lock: Lock, who: u64) -> bool { self@.lock_waiting(lock, who) }
+
+    /// [T2-4a] As [`LView::pushed_upto`] of the view.
+    #[verifier::inline]
+    pub open spec fn pushed_upto(l0: Lock, upto: int, s0: Latches, who: u64, h: u64) -> bool { LView::pushed_upto(l0, upto, s0@, who, h) }
+
+    /// [T2-4a] As [`LView::lemma_pushed_step`] of the view.
+    proof fn lemma_pushed_step(l0: Lock, i: int, s0: Latches, who: u64)
+        requires l0.wf(), l0.owned_count <= i < l0.hashes().len(),
+        ensures
+            forall|h: u64| h != l0.hashes()[i] ==> #[trigger] Self::pushed_upto(l0, i + 1, s0, who, h) == Self::pushed_upto(l0, i, s0, who, h),
+            Self::pushed_upto(l0, i + 1, s0, who, l0.hashes()[i]) == (s0.owner(l0.hashes()[i]) != Some(who)),
+    {
+        LView::lemma_pushed_step(l0, i, s0@, who);
+    }
+
+    /// [T2-4a] As [`LView::lemma_slot_update`] of the view.
+    proof fn lemma_slot_update(before: Latches, after: Latches, idx: int, latch: Latch)
+        requires before.wf(), 0 <= idx < before.size, after.slots@ == before.slots@.update(idx, latch), after.size == before.size,
+        ensures
+            forall|h: u64| #[trigger] after.queue(h) == (if before.slot_of(h) == idx { latch@ } else { before.queue(h) }),
+            forall|h: u64| #[trigger] after.slot_of(h) == before.slot_of(h),
+    {
+        LView::lemma_slot_update(before@, after@, idx, latch);
+    }
+
+    /// [T2-4a] As [`LView::lemma_slot_wf_update`] of the view.
+    proof fn lemma_slot_wf_update(before: Latches, after: Latches, idx: int, latch: Latch)
+        requires
+            before.wf(), 0 <= idx < before.size, after.slots@ == before.slots@.update(idx, latch), after.size == before.size,
+            after.tok_id == before.tok_id,
+            no_dups(latch@), Self::slot_wf(before.size, before.tok_id@, idx, latch),
+        ensures
+            after.wf(),
+            forall|h: u64| #[trigger] after.collected(h) == (if before.slot_of(h) == idx { latch.collected@.contains(h) } else { before.collected(h) }),
+    {
+        LView::lemma_slot_wf_update(before@, after@, idx, latch);
+    }
+
+    /// [T2-4a] As [`LView::lemma_uncollected_if_free`] of the view.
+    proof fn lemma_uncollected_if_free(&self, h: u64)
+        requires self.wf(), self.owner(h) is None,
+        ensures !self.collected(h),
+    {
+        self@.lemma_uncollected_if_free(h);
+    }
+
+    /// [T2-4a] As [`LView::lemma_slot_has_token`] of the view.
+    proof fn lemma_slot_has_token(&self, h: u64)
+        requires self.wf(), !self.collected(h),
+        ensures self.slots@[self.slot_of(h)].toks@@.dom().contains(h),
+    {
+        self@.lemma_slot_has_token(h);
+    }
+
+    /// [T2-4a] As [`LView::kept`] of the view.
+    #[verifier::inline]
+    pub open spec fn kept(keep: Option<(u64, Lock)>, h: u64) -> bool { LView::kept(keep, h) }
+
+    /// [T2-4a] As [`LView::woken`] of the view.
+    #[verifier::inline]
+    pub open spec fn woken(&self, lock: Lock, keep: Option<(u64, Lock)>, upto: int, c: u64) -> bool { self@.woken(lock, keep, upto, c) }
+
+    /// [T2-4a] As [`LView::released`] of the view.
+    #[verifier::inline]
+    pub open spec fn released(s0: Latches, s: Latches, keep: Option<(u64, Lock)>, who: u64, h: u64) -> bool { LView::released(s0@, s@, keep, who, h) }
+
+    /// [T2-4a] As [`LView::processed_ok`] of the view.
+    #[verifier::inline]
+    pub open spec fn processed_ok(s0: Latches, s: Latches, lock: Lock, keep: Option<(u64, Lock)>, who: u64, j: int) -> bool { LView::processed_ok(s0@, s@, lock, keep, who, j) }
+
+    /// [T2-4a] As [`LView::untouched_ok`] of the view.
+    #[verifier::inline]
+    pub open spec fn untouched_ok(s0: Latches, s: Latches, lock: Lock, j: int) -> bool { LView::untouched_ok(s0@, s@, lock, j) }
+
+    /// [T2-4a] As [`LView::keep_index_ok`] of the view.
+    #[verifier::inline]
+    pub open spec fn keep_index_ok(lock: Lock, keep: Option<(u64, Lock)>, ki: int, j: int) -> bool { LView::keep_index_ok(lock, keep, ki, j) }
+
+    /// [T2-4a] As [`LView::wake_seq`] of the view.
+    #[verifier::inline]
+    pub open spec fn wake_seq(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int) -> Seq<u64> { LView::wake_seq(s@, lock, keep, j) }
+
+    /// [T2-4a] As [`LView::lemma_wake_seq_stable`] of the view.
+    pub proof fn lemma_wake_seq_stable(before: Latches, after: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int)
+        requires 0 <= j <= lock.hashes().len(), forall|m: int| 0 <= m < j ==> after.owner(#[trigger] lock.hashes()[m]) == before.owner(lock.hashes()[m]),
+        ensures Self::wake_seq(after, lock, keep, j) == Self::wake_seq(before, lock, keep, j),
+    {
+        LView::lemma_wake_seq_stable(before@, after@, lock, keep, j);
+    }
+
+    /// [T2-4a] As [`LView::wake_entry_ok`] of the view.
+    #[verifier::inline]
+    pub open spec fn wake_entry_ok(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int, c: u64) -> bool { LView::wake_entry_ok(s@, lock, keep, j, c) }
+
+    /// [T2-4a] As [`LView::lemma_wake_seq_entries`] of the view.
+    pub proof fn lemma_wake_seq_entries(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int)
+        requires 0 <= j <= lock.hashes().len(),
+        ensures forall|k: int| 0 <= k < Self::wake_seq(s, lock, keep, j).len() ==>
+            Self::wake_entry_ok(s, lock, keep, j, #[trigger] Self::wake_seq(s, lock, keep, j)[k]),
+    {
+        LView::lemma_wake_seq_entries(s@, lock, keep, j);
+    }
+
+    /// [T2-4a] As [`LView::lemma_wake_seq_distinct`] of the view.
+    pub proof fn lemma_wake_seq_distinct(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, j: int)
+        requires
+            lock.wf(), 0 <= j <= lock.hashes().len(),
+            forall|m1: int, m2: int| 0 <= m1 < j && 0 <= m2 < j && m1 != m2
+                && s.owner(#[trigger] lock.hashes()[m1]) is Some && s.owner(#[trigger] lock.hashes()[m2]) is Some
+                ==> s.owner(lock.hashes()[m1]) != s.owner(lock.hashes()[m2]),
+        ensures forall|k1: int, k2: int| 0 <= k1 < Self::wake_seq(s, lock, keep, j).len() && 0 <= k2 < Self::wake_seq(s, lock, keep, j).len() && k1 != k2
+            ==> Self::wake_seq(s, lock, keep, j)[k1] != Self::wake_seq(s, lock, keep, j)[k2],
+    {
+        LView::lemma_wake_seq_distinct(s@, lock, keep, j);
+    }
+
+    /// [T2-4a] As [`LView::wakeup_ok`] of the view.
+    #[verifier::inline]
+    pub open spec fn wakeup_ok(s: Latches, lock: Lock, keep: Option<(u64, Lock)>, wl: Seq<u64>, j: int) -> bool { LView::wakeup_ok(s@, lock, keep, wl, j) }
+
+    /// [T2-4a] As [`LView::lemma_take_push_contains`] of the view.
+    proof fn lemma_take_push_contains(hs: Seq<u64>, j: int, h: u64)
+        requires 0 <= j < hs.len(),
+        ensures hs.take(j + 1).contains(h) == (hs.take(j).contains(h) || hs[j] == h),
+    {
+        LView::lemma_take_push_contains(hs, j, h);
+    }
+
+    /// [T2-4a] As [`LView::lemma_other_hashes`] of the view.
+    proof fn lemma_other_hashes(before: Latches, after: Latches, idx: int, h: u64, q1: Seq<(u64, u64)>, latch1: Latch, kept: bool, next: u64)
+        requires
+            before.wf(), 0 <= idx < before.size, idx == before.slot_of(h),
+            after.slots@ == before.slots@.update(idx, latch1), after.size == before.size,
+            no_dups(before.queue(h)),
+            q1 == remove_first(before.queue(h), h),
+            kept ==> latch1@ == seq![(h, next)] + q1,
+            !kept ==> latch1@ == q1,
+        ensures
+            forall|h2: u64| h2 != h ==> #[trigger] after.owner(h2) == before.owner(h2),
+            forall|h2: u64, c: u64| h2 != h ==> #[trigger] after.queued(h2, c) == before.queued(h2, c),
+    {
+        LView::lemma_other_hashes(before@, after@, idx, h, q1, latch1, kept, next);
+    }
+
+    /// [T2-4a] As [`LView::lemma_released_hash`] of the view.
+    proof fn lemma_released_hash(s0: Latches, before: Latches, after: Latches, keep: Option<(u64, Lock)>, who: u64, h: u64,
+        q1: Seq<(u64, u64)>, latch1: Latch, kept: bool)
+        requires
+            before.owner(h) == Some(who), no_dups(before.queue(h)),
+            q1 == remove_first(before.queue(h), h),
+            forall|c: u64| #[trigger] before.queued(h, c) == s0.queued(h, c),
+            after.queue(h) == latch1@,
+            kept == Self::kept(keep, h),
+            kept ==> latch1@ == seq![(h, keep.unwrap().0)] + q1 && !before.queued(h, keep.unwrap().0) && keep.unwrap().0 != who,
+            !kept ==> latch1@ == q1,
+        ensures Self::released(s0, after, keep, who, h),
+    {
+        LView::lemma_released_hash(s0@, before@, after@, keep, who, h, q1, latch1, kept);
+    }
+
+    /// [T2-4a] As [`LView::lemma_wakeup_step`] of the view.
+    proof fn lemma_wakeup_step(before: Latches, after: Latches, lock: Lock, keep: Option<(u64, Lock)>, wl0: Seq<u64>, wl1: Seq<u64>, j: int, new_owner: Option<u64>)
+        requires
+            lock.wf(), 0 <= j < lock.owned_count,
+            Self::wakeup_ok(before, lock, keep, wl0, j),
+            forall|h: u64| h != lock.hashes()[j] ==> #[trigger] after.owner(h) == before.owner(h),
+            !Self::kept(keep, lock.hashes()[j]) ==> new_owner == after.owner(lock.hashes()[j]),
+            Self::kept(keep, lock.hashes()[j]) ==> new_owner is None,
+            wl1 == (if new_owner is Some { wl0.push(new_owner.unwrap()) } else { wl0 }),
+        ensures Self::wakeup_ok(after, lock, keep, wl1, j + 1),
+    {
+        LView::lemma_wakeup_step(before@, after@, lock, keep, wl0, wl1, j, new_owner);
+    }
+
+    /// [T2-4a] As [`LView::lemma_release_step`] of the view.
+    proof fn lemma_release_step(s0: Latches, before: Latches, after: Latches, lock: Lock, keep: Option<(u64, Lock)>, who: u64, j: int)
+        requires
+            lock.wf(), 0 <= j < lock.owned_count,
+            Self::processed_ok(s0, before, lock, keep, who, j), Self::untouched_ok(s0, before, lock, j),
+            forall|h: u64| h != lock.hashes()[j] ==> #[trigger] after.owner(h) == before.owner(h),
+            forall|h: u64, c: u64| h != lock.hashes()[j] ==> #[trigger] after.queued(h, c) == before.queued(h, c),
+            Self::released(s0, after, keep, who, lock.hashes()[j]),
+        ensures
+            Self::processed_ok(s0, after, lock, keep, who, j + 1), Self::untouched_ok(s0, after, lock, j + 1),
+    {
+        LView::lemma_release_step(s0@, before@, after@, lock, keep, who, j);
+    }
+
+    /// [T2-4a] As [`LView::lemma_owned_skip`] of the view.
+    proof fn lemma_owned_skip(lock: Lock, j: int, h: u64)
+        requires lock.wf(), 0 <= j < lock.owned_count,
+        ensures lock.owned().skip(j + 1).contains(h) == (lock.owned().skip(j).contains(h) && h != lock.hashes()[j]),
+    {
+        LView::lemma_owned_skip(lock, j, h);
+    }
+
+    /// [T2-4a] As [`LView::lemma_not_in_prefix`] of the view.
+    proof fn lemma_not_in_prefix(lock: Lock, j: int)
+        requires lock.wf(), 0 <= j < lock.owned_count,
+        ensures !lock.hashes().take(j).contains(lock.hashes()[j]),
+    {
+        LView::lemma_not_in_prefix(lock, j);
+    }
+
+    /// [T2-4a] As [`LView::lemma_keep_at_or_after`] of the view.
+    proof fn lemma_keep_at_or_after(lock: Lock, keep: Option<(u64, Lock)>, ki: int, j: int)
+        requires
+            lock.wf(), 0 <= j < lock.owned_count, keep is Some, Self::keep_index_ok(lock, keep, ki, j),
+            keep.unwrap().1.wf(),
+            forall|k: int| 0 <= k < keep.unwrap().1.hashes().len() ==> lock.owned().contains(#[trigger] keep.unwrap().1.hashes()[k]),
+            ki < keep.unwrap().1.hashes().len(),
+        ensures keep.unwrap().1.hashes()[ki] >= lock.hashes()[j],
+    {
+        LView::lemma_keep_at_or_after(lock, keep, ki, j);
+    }
+
+    /// [T2-4a] As [`LView::lemma_keep_index_step`] of the view.
+    proof fn lemma_keep_index_step(lock: Lock, keep: Option<(u64, Lock)>, ki: int, j: int, consumed: bool)
+        requires
+            lock.wf(), 0 <= j < lock.owned_count, Self::keep_index_ok(lock, keep, ki, j),
+            keep is Some ==> {
+                let kl = keep.unwrap().1;
+                &&& kl.wf()
+                &&& forall|k: int| 0 <= k < kl.hashes().len() ==> lock.owned().contains(#[trigger] kl.hashes()[k])
+                &&& consumed == (ki < kl.hashes().len() && kl.hashes()[ki] == lock.hashes()[j])
+            },
+            keep is None ==> !consumed,
+        ensures
+            Self::keep_index_ok(lock, keep, ki + (if consumed { 1int } else { 0int }), j + 1),
+            consumed == Self::kept(keep, lock.hashes()[j]),
+    {
+        LView::lemma_keep_index_step(lock, keep, ki, j, consumed);
+    }
+
+    /// [T2-4a] As [`LView::keep_view`] of the view.
+    #[verifier::inline]
+    pub open spec fn keep_view(keep: Option<(u64, &Lock)>) -> Option<(u64, Lock)> { LView::keep_view(keep) }
 }
 
 /// [T2] Two token maps of one store are disjoint (the resource's exclusivity, roadmap §3.5): no hash is owned twice,

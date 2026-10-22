@@ -712,3 +712,45 @@ Verus notes: a `match` arm with a wildcard payload (`Command::ResolveLock(_)`) l
 keeps it. Harness scenario H gained its second half (a cleanup, a rollback, a check pushing a live lock, a lite
 resolve committing; all four in flight, taking effect out of arrival order; then a resolve over two transactions'
 locks, one committed and one rolled back).
+
+### 4.24 T2-4a: the latches with the slot mutexes real (2026-10-22)
+
+The first of the T2-4 steps (roadmap §5): the latches as upstream has them — every slot behind its own mutex, the
+`&self` signatures — with the mutexes vstd's `RwLock` and the proof going through them. **The abstract value**
+(`latch.rs`): `LView { slots: Seq<Latch>, size, tok_id }`, a ghost struct; `Latches@` is it, and the 41
+specification items of the sequential latches (`wf`, `queue`, `owner`, `queued`, `collected`, `holds`, `lock_ok`,
+`lock_ready`, `lock_waiting`, `pushed_upto`, the release bookkeeping `released` / `processed_ok` / `untouched_ok` /
+`wake_seq` / `wakeup_ok`, their lemmas) moved verbatim to `impl LView`; `Latches` keeps forwarders of the same
+names, so that `scheduler.rs` and `drivers.rs` read as before. **The concurrent latches** (`clatch.rs`, new, 15
+items, 0 trusted): `CLatches { slots: Vec<RwLock<SlotCell, SlotPred>>, size, tok_id, var_ids }`; a slot's cell is
+the latch and one half of a ghost variable reading it (`GhostVar<Latch>`), the slot predicate is the sequential
+`wf`'s clause for that slot plus the half's agreement; the other halves (`GhostVarAuth<Latch>`) are the client's
+(`LatchClient`: `observe` before a step supplies the facts the step needs of the slot's content, `step` after it
+moves the authority), so the authorities' value (`abs`) is the sequential `LView` at every instant; `new`,
+`acquire`, `collect_pending`, `release` are the sequential bodies with the slot taken and put back
+(`take_slot` / `put_slot`) replaced by `acquire_write` / `release_write` and the two hooks around each critical
+section. The step vocabulary (`SlotStep`, `valid_step`: `Own` / `Wake` / `Park` / `Release { keep, wake }` /
+`Collect`), the per-slot lemma (`lemma_step_slot_wf`), the value-level lemma (`lemma_step_view`: the other hashes
+read as before, the step's hash as its kind says) and the stability lemma (`lemma_step_keeps_others`: another
+command's step keeps `lock_ok` and `lock_ready ∨ lock_waiting`) are what the scheduler client (T2-4b) will use.
+Record: [coupling.md](coupling.md) §4.11. The edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-syntax | `Vec<CachePadded<Mutex<Latch>>>` → `Vec<RwLock<SlotCell, SlotPred>>` (`clatch.rs`): the padding dropped (a layout matter), the cell carrying the slot's ghost half beside the latch | std's `Mutex` has no specification; vstd's `RwLock` carries the slot invariant |
+| T9-call | the slot mutex's `lock()` / the guard's drop → `acquire_write()` / `release_write(cell)` | the same critical section, under the verifier |
+| T9-ghost | `acquire` / `collect_pending` / `release` take the client (`Tracked(c): Tracked<&mut C>`, `C: LatchClient`) beside the tokens of T2-1; `new` returns the authorities with the latches | the abstract value is shared ghost state; the client keeps the invariant over it |
+| (proof) | `latch.rs`: `LView` + `impl View for Latches`; the specification items moved, the forwarders `#[verifier::inline]` (and the view itself), `lemma_slot_wf_at`, `lemma_slot_of_size`; `push_preemptive`, `next_power_of_two` `pub(crate)` | one vocabulary for the sequential value and the shared one |
+| T9-vis | `txn/mod.rs`: `pub(crate) mod clatch` | — |
+
+Verus notes. (1) A forwarder `Latches::owner(&self, h) { self@.owner(h) }` is a *different function symbol* from
+`LView::owner`: a quantifier triggered on one is never instantiated by a term of the other, although the two are
+equal — every proof reading `self.owner(h)` against a lemma stated of `self@` broke. `#[verifier::inline]` on the
+spec forwarders (and on `view`) makes them one set of terms; proof-fn forwarders need no inlining. (2) After
+inlining `view`, `self@` is a constructor term, and a `forall` whose trigger projects the bound value
+(`slot_wf(self.size, self.tok_id, s, self.slots[s])` in `wf`) is not instantiated by the fields of the exec value
+(`self.size`, `self.slots@[s]`): a lemma stated of the value (`lemma_slot_wf_at(&self, s)`) reaches it.
+(3) `Map::dom().contains(s)` as one conjunct of a quantified body whose trigger is the map's index never proved on
+its own (`--expand-errors` showed the conjunct failing with the index conjunct passing): two clauses, each with its
+own trigger. (4) `x == SlotPred { .. }` needs parentheses around the literal inside `verus!`. (5) A struct with `int`
+fields is `ghost struct`; an enum of exec-typed payloads stays a plain `enum`.
