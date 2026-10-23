@@ -1002,3 +1002,20 @@ written (24: the twelve prewrites and the twelve commits), what the main thread 
 everything), and the final state (no lock left, 24 write records). Two consecutive runs are identical; the gate's
 rolling job compares against `expected.txt` (190 lines now). The harness is executable code outside the verifier:
 the environment's premises (`env_arrive`'s readiness and disjoint transactions) are the scenario's own.
+
+### 4.37 T2-4e, step 1: freshness as a current check — the commit and the abort kinds (2026-10-23)
+
+`ready.rs`: `cmd_stable` (a command's readiness without its freshness facts: the kind's static premises and its
+evidence), `lemma_fresh_start_of_begun` (an installed value is a ticket and a ticket is never a begun transaction's
+timestamp, so `fresh_start` is evidence alone), `lemma_ready_of_stable` (the cleanup's, rollback's and check's
+readiness from their stable part), `lemma_commit_fresh_from_view` (a key the commit's certificate commits has the
+transaction's lock on it at the view the code checked, which the coupling turns into the key's freshness for the
+commit timestamp: the locker installed nothing at it, no other transaction's record carries the ticket, no rollback
+sits at it). `run_wf` (`compose_bridge.rs`) gains the two facts these read (an installed value is its transaction's
+ticket — `partition_ok` and the spec's `wf` through `lemma_run_wf`; a rollback's transaction began).
+`lemma_commit_segments` and `lemma_commit_log_composed` ask freshness of the committed keys alone (a duplicate's
+`None` key gets no segment). `run_effect` requires `cmd_stable` and derives the rest; its two callers
+(`Host::effect`, `CHost::effect`) pass `lemma_stable_of_ready`. The resolves keep their full readiness in
+`cmd_stable` for now (their commit paths move next), and the store layer still carries `cmd_ready` with the
+disjointness clauses until every kind is converted. No exec change. 117 items verified across `ready`,
+`effects`, `scheduler` (159 across the six surface modules), no trigger note.

@@ -46,7 +46,7 @@ use crate::ports::tikv::surface::couple::{fresh_at, commit_chain};
 use crate::ports::tikv::surface::segments::{commit_log, lemma_commit_segments, lemma_commit_chain_stable_same, lemma_commit_chain_held, lemma_commit_log_extends, lemma_extends_refl};
 use crate::ports::tikv::surface::compose_bridge::{commit_sched, lemma_commit_log_composed};
 use crate::ports::tikv::surface::drivers::{run_ok, commit_ready, commit_evidence, lemma_commit_gate};
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_keys, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept}; // [T2-3d]
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_keys, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept, lemma_stable_of_ready}; // [T2-3d]
 use crate::ports::tikv::surface::compose_bridge::{run_wf, lemma_run_wf}; // [T2-3d]
 use crate::ports::tikv::storage::mvcc::MvccTxn;
 use crate::ports::tikv::storage::txn::commands::{Commit, WriteCommand};
@@ -3276,6 +3276,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             assert(h0.inflight_idx(cid) == idx);
             assert(h0.live(cid) == Some(cmdg));
             assert(cmd_ready(cfg, h, env0, cmdg));
+            lemma_stable_of_ready(cfg, h, env0, cmdg); // [T2-4e]
             // the entry is out: the others' indices shifted, their cids distinct from `cid`
             assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight.entries@[i] == (if i < idx { h0.inflight.entries@[i] } else { h0.inflight.entries@[i + 1] }) by {}
             assert(!self.executing(cid)) by {
@@ -5212,6 +5213,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 lemma_slice_frame(v0, vn, kb);
             }
             assert(keys_carried(cmdg, v0, vn, toks_dom));
+            lemma_stable_of_ready(cfg, h, env0, cmdg); // [T2-4e]
         }
         let rc = run_effect::<E::Snap, L>(cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(sch0), Ghost(toks_dom));
         match rc {

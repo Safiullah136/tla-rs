@@ -9,13 +9,20 @@
 
 use vstd::prelude::*;
 use crate::protocol::TiKV::ghost_log::{TCfg, Entry, Proj, replay};
-use crate::ports::tikv::surface::codec::kid;
+use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, axiom_kid};
 use crate::ports::tikv::surface::views::MvccView;
-use crate::ports::tikv::surface::couple::{fresh_at, fresh_start};
+use crate::ports::tikv::surface::couple::{fresh_at, fresh_start, couple, store_facts, commit_chain, commit_outcome, mine, lock_txn};
+use crate::ports::tikv::surface::views::lock_at;
+use crate::ports::tikv::surface::segments::keys_hosted;
+use crate::ports::tikv::txn_types::{Key, TimeStamp};
+use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::surface::abort::{rl_excluded_at, rl_excluded_start, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost};
 use crate::ports::tikv::surface::compose_bridge::{run_wf, begun, ticketed, authorized, resolve_evidence, resolve_evidence_at, abort_evidence_keys, lemma_resolve_evidence_frame};
 use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
-use crate::ports::tikv::storage::txn::commands::Command;
+use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus};
+use crate::ports::tikv::surface::couple::commit_keys_cost;
+use crate::ports::tikv::surface::abort::{rollback_cost, rollback_keys_cost};
+use crate::protocol::TiKV::compose::tx_known;
 
 verus! {
 
@@ -307,6 +314,154 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
         },
         _ => {},
     }
+}
+
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-4e] Freshness as a current check: what the view the code checked says of the history
+// ---------------------------------------------------------------------------------------------------
+
+/// A key the commit's certificate commits (`commit_outcome Some`: the transaction's lock is on it) is fresh for the
+/// commit timestamp in the coupled history: the transaction installed nothing at it (`store_facts`: a locked key has
+/// no installed record of its locker), no other transaction's record carries this timestamp (an installed value is
+/// its transaction's ticket, tickets are injective, and this timestamp is `t`'s ticket), and no rollback sits at
+/// the timestamp (a rollback's transaction began, and a ticket is never a begun transaction's timestamp). So the
+/// freshness `lemma_commit_segments` needs is read off the view at the effect, not carried from the arrival.
+pub proof fn lemma_commit_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>,
+    keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
+    requires
+        couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(log, env),
+        ticketed(env, start_ts.0 as int, cts.0 as int),
+        commit_chain(v, keys, start_ts, cts, states, outs),
+        keys_hosted(cfg, i, keys, start_ts.0 as int),
+    ensures forall|j: int| 0 <= j < keys.len() && outs[j] is Some ==> fresh_at(replay(log), kid(#[trigger] keys[j].0@), cts.0 as int),
+{
+    let s = replay(log);
+    let e = replay(env);
+    let t = start_ts.0 as int;
+    let c = cts.0 as int;
+    assert forall|j: int| 0 <= j < keys.len() && outs[j] is Some implies fresh_at(s, kid(#[trigger] keys[j].0@), c) by {
+        let kb = keys[j].0@;
+        let k = kid(kb);
+        assert(commit_outcome(v, kb, start_ts, cts, states[j], states[j + 1], outs[j]));
+        let lock = lock_at(v, kb).unwrap();
+        assert(lock_at(v, kb) is Some && lock.ts == start_ts);
+        assert(mine(cfg, i, k));
+        assert(is_encoded(kb));
+        axiom_kid(kb);
+        assert(kof(k) == kb);
+        assert(lock_at(v, kof(k)) is Some);
+        assert(replay(log).locks.dom().contains(k) <==> lock_at(v, kof(k)) is Some);
+        assert(replay(log).locks.dom().contains(k));
+        assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
+        assert(lock_txn(lock) == t);
+        assert(s.locks.dom().contains(k) && s.locks[k] == t);
+        assert(!s.installed.dom().contains((t, k)));
+        assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != c by {
+            assert(e.tickets.dom().contains(u) && s.installed[(u, k)] == e.tickets[u]);
+            if u != t { assert(e.tickets[u] != e.tickets[t]); }
+        }
+        if s.rollback.contains((c, k)) {
+            assert(e.initial_floor.dom().contains(c));
+            assert(e.tickets[t] != c);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-4e] The stable part of readiness: what travels from the arrival (the kind's static premises and its
+// evidence; nothing another command's effect can spend), and the freshness derived at the effect
+// ---------------------------------------------------------------------------------------------------
+
+/// The commit's premises without the keys' freshness.
+pub open spec fn commit_static(cfg: TCfg, i: int, c: Commit) -> bool {
+    &&& keys_hosted(cfg, i, c.keys@, c.lock_ts.0 as int) && tx_known(cfg, c.lock_ts.0 as int)
+    &&& c.lock_ts.0 < c.commit_ts.0
+    &&& commit_keys_cost(c.keys@) <= usize::MAX
+}
+/// The cleanup's, without the key's freshness.
+pub open spec fn cleanup_static(cfg: TCfg, i: int, c: Cleanup) -> bool {
+    let t = c.start_ts.0 as int;
+    let k = kid(c.key.0@);
+    &&& is_encoded(c.key.0@) && mine(cfg, i, k) && tx_known(cfg, t) && cfg.c[t].keys.contains(k) && c.start_ts.0 > 0
+    &&& rollback_cost(c.key.0@) <= usize::MAX
+}
+/// The rollback's, without the keys' freshness.
+pub open spec fn rollback_static(cfg: TCfg, i: int, c: Rollback) -> bool {
+    let t = c.start_ts.0 as int;
+    &&& keys_hosted(cfg, i, c.keys@, t) && tx_known(cfg, t) && c.start_ts.0 > 0
+    &&& rollback_keys_cost(c.keys@) <= usize::MAX
+}
+/// The check's, without the primary's freshness.
+pub open spec fn check_static(cfg: TCfg, i: int, env: Seq<Entry>, c: CheckTxnStatus) -> bool {
+    let t = c.lock_ts.0 as int;
+    let k = kid(c.primary_key.0@);
+    &&& is_encoded(c.primary_key.0@) && mine(cfg, i, k) && tx_known(cfg, t) && k == cfg.c[t].primary && c.lock_ts.0 > 0
+    &&& !c.resolving_pessimistic_lock
+    &&& rollback_cost(c.primary_key.0@) <= usize::MAX
+    &&& begun(env, t)
+}
+
+/// A command's readiness with its freshness facts dropped: the kind's static premises and its evidence. Stable
+/// under every effect (`log_frame` keeps the evidence fields) and every environment event (they only grow).
+pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Command) -> bool {
+    match cmd {
+        Command::Commit(c) => commit_static(cfg, 0, c) && commit_evidence(cfg, log, env, c),
+        Command::Cleanup(c) => cleanup_static(cfg, 0, c) && abort_evidence(cfg, log, env, c),
+        Command::Rollback(c) => rollback_static(cfg, 0, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
+        Command::CheckTxnStatus(c) => check_static(cfg, 0, env, c),
+        // the resolves keep their full readiness for now (their commit paths' freshness is read off the view, below)
+        Command::ResolveLockLite(c) => lite_ready(cfg, 0, log, env, c),
+        Command::ResolveLock(c) => resolve_ready(cfg, 0, log, env, c) && c.scan_key is None
+            && resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE as int,
+        _ => false,
+    }
+}
+
+/// No record at a key is committed at a begun transaction's timestamp: an installed value is a ticket, and a
+/// ticket is never a begun transaction's timestamp (`run_wf`). So `fresh_start` is evidence alone.
+pub proof fn lemma_fresh_start_of_begun(log: Seq<Entry>, env: Seq<Entry>, k: int, t: int)
+    requires run_wf(log, env), begun(env, t),
+    ensures fresh_start(replay(log), k, t),
+{
+    let s = replay(log);
+    let e = replay(env);
+    assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != t by {
+        assert(e.tickets.dom().contains(u) && s.installed[(u, k)] == e.tickets[u]);
+        assert(e.tickets[u] != t);
+    }
+}
+
+/// The abort kinds' readiness from the stable part: the freshness is the transaction's having begun.
+pub proof fn lemma_ready_of_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Command)
+    requires run_wf(log, env), cmd_stable(cfg, log, env, cmd), !(cmd is Commit),
+    ensures cmd_ready(cfg, log, env, cmd),
+{
+    match cmd {
+        Command::Cleanup(c) => {
+            let t = c.start_ts.0 as int;
+            lemma_abort_key_begun(cfg, log, env, kid(c.key.0@), t);
+            lemma_fresh_start_of_begun(log, env, kid(c.key.0@), t);
+        },
+        Command::Rollback(c) => {
+            let t = c.start_ts.0 as int;
+            assert forall|j: int| 0 <= j < c.keys@.len() implies fresh_start(replay(log), kid(#[trigger] c.keys@[j].0@), t) by {
+                lemma_abort_key_begun(cfg, log, env, kid(c.keys@[j].0@), t);
+                lemma_fresh_start_of_begun(log, env, kid(c.keys@[j].0@), t);
+            }
+        },
+        Command::CheckTxnStatus(c) => {
+            lemma_fresh_start_of_begun(log, env, kid(c.primary_key.0@), c.lock_ts.0 as int);
+        },
+        _ => {},
+    }
+}
+
+/// Readiness implies its stable part.
+pub proof fn lemma_stable_of_ready(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Command)
+    requires cmd_ready(cfg, log, env, cmd),
+    ensures cmd_stable(cfg, log, env, cmd),
+{
 }
 
 } // verus!

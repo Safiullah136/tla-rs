@@ -20,7 +20,8 @@ use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, kno
 use crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE;
 use crate::ports::tikv::surface::drivers::{lemma_commit_gate, commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready,
     check_ready_log, check_view_ok, lite_ready};
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_keys, log_frame, eff_ex_at, eff_ex_start};
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view};
+use crate::ports::tikv::surface::compose_bridge::lemma_run_wf;
 use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
     lemma_resolve_chain_stable_same, lemma_resolve_chain_held, rl_key, rl_txn, rl_cts, resolve_keys_cost,
     lock_consistent, slot_free, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, lemma_cleanup_segments,
@@ -82,18 +83,24 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
     Ghost(dom): Ghost<ISet<u64>>) -> (r: Result<(WriteResult, Ghost<Seq<Entry>>, Ghost<Seq<int>>)>)
     requires
         store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, sch),
-        cmd_ready(cfg, h, env, cmd), cmd_view_ok(cmd, snap.mvcc_view()), view_ok(snap.mvcc_view()),
+        // [T2-4e] the stable part of readiness alone: the freshness is derived here, from the view the code checks
+        cmd_stable(cfg, h, env, cmd), cmd_view_ok(cmd, snap.mvcc_view()), view_ok(snap.mvcc_view()),
         keys_carried(cmd, snap.mvcc_view(), vn, dom),
     ensures r is Ok ==> effect_ok(cfg, h, vn, env, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
 {
     let ghost v0 = snap.mvcc_view();
     let ghost cmdg = cmd;
-    proof { lemma_extends_refl(h); }
+    proof {
+        lemma_extends_refl(h);
+        lemma_run_wf(cfg, h, env, sch);
+        // [T2-4e] the abort kinds' freshness is their transactions' having begun; the commit's is read off the view below
+        if !(cmdg is Commit) { lemma_ready_of_stable(cfg, h, env, cmdg); }
+    }
     match cmd {
         Command::Commit(c) => {
             let ghost cg = c;
             let ghost keys = c.keys@;
-            proof { lemma_commit_gate(cfg, 0, h, c, v0); }
+            proof { assert(commit_gate(c.keys@, v0)); }
             let rc = <Commit as WriteCommand<S, L>>::process_write(c, snap, ctx);
             match rc {
                 Err(err) => Err(err),
@@ -108,6 +115,8 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                             assert(cmd_keys(cmdg)[j] == keys[j]);
                         }
                         lemma_commit_chain_stable_same(v0, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB);
+                        // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view
+                        lemma_commit_fresh_from_view(cfg, 0, h, vn, env, keys, cg.lock_ts, cg.commit_ts, sB, oB);
                         lemma_commit_segments(cfg, 0, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
                         lemma_commit_log_extends(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
                         lemma_commit_log_composed(cfg, h, env, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
@@ -349,9 +358,9 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
             }
         },
         // the kinds the host does not admit (`cmd_ready` is false of them): unreachable
-        Command::Prewrite(c) => { proof { assert(cmdg is Prewrite); assert(!cmd_ready(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
-        Command::PrewritePessimistic(c) => { proof { assert(cmdg is PrewritePessimistic); assert(!cmd_ready(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
-        Command::ResolveLockReadPhase(c) => { proof { assert(cmdg is ResolveLockReadPhase); assert(!cmd_ready(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
+        Command::Prewrite(c) => { proof { assert(cmdg is Prewrite); assert(!cmd_stable(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
+        Command::PrewritePessimistic(c) => { proof { assert(cmdg is PrewritePessimistic); assert(!cmd_stable(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
+        Command::ResolveLockReadPhase(c) => { proof { assert(cmdg is ResolveLockReadPhase); assert(!cmd_stable(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
     }
 }
 

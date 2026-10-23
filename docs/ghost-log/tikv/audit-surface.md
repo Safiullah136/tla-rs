@@ -364,7 +364,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `is_encoded_from` | `src/ports/tikv/txn_types/types.rs:342` | 2 | Returns whether the encoded key is encoded from `raw_key`. |
 | `is_protected` | `src/ports/tikv/txn_types/write.rs:538` | 2 |  |
 | `is_undetermined_error` | `src/ports/tikv/storage/txn/scheduler.rs:2366` | 2 | [T2-3b] The engine's error kind, read off the opaque error (`undetermined`: the host contract's name for it). |
-| `is_undetermined_error` | `src/ports/tikv/storage/txn/scheduler.rs:4529` | 2 | [T2-3b] The engine's error kind, read off the opaque error (`undetermined`: the host contract's name for it). |
+| `is_undetermined_error` | `src/ports/tikv/storage/txn/scheduler.rs:4530` | 2 | [T2-3b] The engine's error kind, read off the opaque error (`undetermined`: the host contract's name for it). |
 | `is_user_key_eq` | `src/ports/tikv/txn_types/types.rs:318` | 2 | Whether the user key part of a ts encoded key `ts_encoded_key` equals to the encoded user key `user_key`.  There is an optimization in this function, which i... |
 | `key_only` | `src/ports/tikv/storage/kv/cursor.rs:726` | 2 |  |
 | `last_change_ts_enabled` | `src/ports/tikv/storage/txn/actions/prewrite.rs:184` | 2 | [port, T-slice, T9-call] `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (`gate.md` H1); the feature constant lives outside `verus!`. |
@@ -373,7 +373,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `missing_range` | `src/ports/tikv/storage/kv/cursor.rs:746` | 2 |  |
 | `new` | `src/ports/tikv/storage/kv/cursor.rs:621` | 2 | Initialize a new `CursorBuilder`. |
 | `new` | `src/ports/tikv/storage/txn/commands/mod.rs:338` | 2 |  |
-| `on_acquired_locks_finished` | `src/ports/tikv/storage/txn/scheduler.rs:4547` | 2 | [port, T2-4b, T9-call] as `TxnScheduler::on_acquired_locks_finished` (the pessimistic path: with no lock acquired, upstream returns at once; the body's later... |
+| `on_acquired_locks_finished` | `src/ports/tikv/storage/txn/scheduler.rs:4548` | 2 | [port, T2-4b, T9-call] as `TxnScheduler::on_acquired_locks_finished` (the pessimistic path: with no lock acquired, upstream returns at once; the body's later... |
 | `panic_undetermined` | `src/ports/tikv/storage/txn/scheduler.rs:221` | 2 | [port, T2-3b, T9-call] upstream's `panic!` on an undetermined engine error (the server exits): unreachable under the host contract (the host's engine reports... |
 | `parse` | `src/ports/tikv/txn_types/lock.rs:626` | 2 |  |
 | `parse_lock` | `src/ports/tikv/txn_types/lock.rs:615` | 2 |  |
@@ -382,7 +382,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `primary_to_vec` | `src/ports/tikv/storage/txn/actions/prewrite.rs:175` | 2 | [port, T-slice, T9-call] `self.txn_props.primary.to_vec()`: a copy of the primary's bytes (vstd has no spec for `[T]::to_vec`). |
 | `protected_marker_vec` | `src/ports/tikv/txn_types/write.rs:220` | 2 |  |
 | `put_back_lock_wait_entries` | `src/ports/tikv/storage/txn/scheduler.rs:2039` | 2 | [port, T2-3b, T3] the iterator-generic parameter made concrete (its one call site's type); [T9-stub] the pessimistic lock-wait queues: unreachable under the ... |
-| `put_back_lock_wait_entries` | `src/ports/tikv/storage/txn/scheduler.rs:4030` | 2 | [port, T2-4b, T9-call] as `TxnScheduler::put_back_lock_wait_entries` (`requires false`: the pessimistic lock-wait lists are empty under the gate, which every... |
+| `put_back_lock_wait_entries` | `src/ports/tikv/storage/txn/scheduler.rs:4031` | 2 | [port, T2-4b, T9-call] as `TxnScheduler::put_back_lock_wait_entries` (`requires false`: the pessimistic lock-wait lists are empty under the gate, which every... |
 | `scan_mode` | `src/ports/tikv/storage/kv/cursor.rs:673` | 2 | Set iterator scanning mode.  Defaults to `ScanMode::Forward`. |
 | `shrink_if_small` | `src/ports/tikv/storage/txn/latch.rs:247` | 2 | [port, T-slice, T9-call] `capacity()` / `shrink_to_fit()`: the allocation, not the contents (no specification in vstd). |
 | `snapshot_clone` | `src/ports/tikv/storage/txn/commands/prewrite.rs:759` | 2 | [port, T-slice, T9-call] `snapshot.clone()`: a snapshot's clone reads the same state (a host contract: `Snapshot: Clone`'s clone is the same snapshot; `gate.... |
@@ -400,10 +400,10 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `update_max_ts_prewrite` | `src/ports/tikv/storage/txn/actions/prewrite.rs:165` | 2 | [port, T-slice, T9-call] `txn.concurrency_manager.update_max_ts(ts, \|\| format!("prewrite-{}", ts))`: the concurrency manager's `max_ts` is bumped (never read... |
 | `valid` | `src/ports/tikv/storage/kv/cursor.rs:541` | 2 |  |
 | `wake_pessimistic_port` | `src/ports/tikv/storage/txn/scheduler.rs:2345` | 2 | [port, T2-3b, T9-stub] the pessimistic wake-up branch of `on_write_finished`, verbatim: unreachable under the gate (`woken_up_resumable_lock_requests` is emp... |
-| `wake_pessimistic_port` | `src/ports/tikv/storage/txn/scheduler.rs:4560` | 2 | [port, T2-4b, T9-call] as `TxnScheduler::wake_pessimistic_port` (`requires false`: the pessimistic wake-up lists are empty under the gate), `&self` |
+| `wake_pessimistic_port` | `src/ports/tikv/storage/txn/scheduler.rs:4561` | 2 | [port, T2-4b, T9-call] as `TxnScheduler::wake_pessimistic_port` (`requires false`: the pessimistic wake-up lists are empty under the gate), `&self` |
 | `write_data_default` | `src/ports/tikv/storage/txn/commands/prewrite.rs:786` | 2 | [port, T-slice, T9-call] `WriteData::default()` (a derived `Default`: an empty batch) |
 | `write_lock_expected` | `src/ports/tikv/storage/txn/scheduler.rs:196` | 2 | [port, T2-3b, T9-call] a `panic!`: a write command without a lock (unreachable: a write request carries keys, `gen_lock`'s contract) |
-| `add_running_write_bytes` | `src/ports/tikv/storage/txn/scheduler.rs:3758` | 1 | [port, T2-4b, T9-call] `running_write_bytes.fetch_add` and the gauges (`new_task_context`'s metrics) |
+| `add_running_write_bytes` | `src/ports/tikv/storage/txn/scheduler.rs:3759` | 1 | [port, T2-4b, T9-call] `running_write_bytes.fetch_add` and the gauges (`new_task_context`'s metrics) |
 | `box_error` | `src/ports/tikv/storage/txn/actions/prewrite.rs:192` | 1 | [port, T-slice, T9-call] `box_err!(msg)` as an `Error` (the macro formats the location; the verifier has no `format!`). |
 | `cb_cf` | `src/ports/tikv/storage/kv/cursor.rs:608` | 1 |  |
 | `cb_lower` | `src/ports/tikv/storage/kv/cursor.rs:609` | 1 |  |
@@ -412,7 +412,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `cb_view` | `src/ports/tikv/storage/kv/cursor.rs:607` | 1 |  |
 | `cmd_mut` | `src/ports/tikv/storage/txn/task.rs:96` | 1 |  |
 | `cmd_readonly` | `src/ports/tikv/surface/host_types.rs:235` | 1 | Whether a command is read-only (`Command::readonly`, as the specifications read it). [T2-3b] |
-| `cmisc_fields` | `src/ports/tikv/storage/txn/scheduler.rs:4602` | 1 | [port, T2-4b, T9-ctor] the shims' constructors (atomics, mutexes) are outside the verifier's view; the values are `new_for_port`'s (the concurrent parts are ... |
+| `cmisc_fields` | `src/ports/tikv/storage/txn/scheduler.rs:4603` | 1 | [port, T2-4b, T9-ctor] the shims' constructors (atomics, mutexes) are outside the verifier's view; the values are `new_for_port`'s (the concurrent parts are ... |
 | `create_data_cursor` | `src/ports/tikv/storage/mvcc/reader/reader.rs:884` | 1 |  |
 | `create_lock_cursor_if_not_exist` | `src/ports/tikv/storage/mvcc/reader/reader.rs:920` | 1 |  |
 | `cur_cf` | `src/ports/tikv/storage/kv/cursor.rs:54` | 1 | The column family the cursor walks (the snapshot's, restricted to the builder's range). |
@@ -463,7 +463,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `set_tls_tracker_token` | `src/ports/tikv/shims/tracker.rs:55` | 1 |  |
 | `slice_ge` | `src/ports/tikv/storage/mvcc/reader/point_getter.rs:175` | 1 | [port, T-slice, T9-call] `a >= b` on byte slices (the near-seek path, outside the gate). |
 | `status_cache_committed` | `src/ports/tikv/storage/txn/commands/prewrite.rs:780` | 1 | [port, T-slice, T9-call] `context.txn_status_cache.get_committed_no_promote(start_ts)`: the status cache (a cache of stable facts, T1c); read on the pessimis... |
-| `sub_running_write_bytes` | `src/ports/tikv/storage/txn/scheduler.rs:3766` | 1 | [port, T2-4b, T9-call] `running_write_bytes.fetch_sub` and the gauges (`dequeue_task_context`'s metrics) |
+| `sub_running_write_bytes` | `src/ports/tikv/storage/txn/scheduler.rs:3767` | 1 | [port, T2-4b, T9-call] `running_write_bytes.fetch_sub` and the gauges (`dequeue_task_context`'s metrics) |
 | `take_task_cb` | `src/ports/tikv/storage/txn/scheduler.rs:1293` | 1 |  |
 | `tracker_token` | `src/ports/tikv/storage/txn/task.rs:74` | 1 |  |
 | `ts_of` | `src/ports/tikv/surface/codec.rs:22` | 1 | `Key::decode_ts_from`: the timestamp a timestamped key carries. |
@@ -500,8 +500,8 @@ definitions the name table did not place: read them.
 | `cert` | `src/ports/tikv/storage/txn/commands/resolve_lock.rs:165` | 13 | The certificate (`coupling.md` §3, ResolveLock): the batch is the chain over a prefix of the locks (the command stops when the batch is large; the rest goes ... |
 | `cert` | `src/ports/tikv/storage/txn/commands/check_txn_status.rs:144` | 12 | The certificate (`coupling.md` §3, CheckTxnStatus): the batch is the key's `check_outcome` from an empty buffer of the transaction; the reply is the status f... |
 | `cert` | `src/ports/tikv/storage/txn/commands/commit.rs:78` | 12 | The certificate (`coupling.md` §3, Commit): `commit_ts > lock_ts`; the batch is the chain of the keys' outcomes (each key's record and unlock, or the duplica... |
-| `prewrite_log` | `src/ports/tikv/surface/segments.rs:393` | 12 | The log after the first `j` mutations of a prewrite command: a segment per mutation that wrote its lock. |
-| `resolve_evidence_at` | `src/ports/tikv/surface/compose_bridge.rs:418` | 12 | The evidence of lock `j`'s resolution ([T2-3d] named, so that it can be carried per lock). |
+| `prewrite_log` | `src/ports/tikv/surface/segments.rs:395` | 12 | The log after the first `j` mutations of a prewrite command: a segment per mutation that wrote its lock. |
+| `resolve_evidence_at` | `src/ports/tikv/surface/compose_bridge.rs:443` | 12 | The evidence of lock `j`'s resolution ([T2-3d] named, so that it can be carried per lock). |
 | `compact` | `src/ports/tikv/storage/txn/latch.rs:32` | 11 | The queue's meaning: its entries in order, the holes (`None`) dropped. |
 | `prewriter_cert` | `src/ports/tikv/storage/txn/commands/prewrite.rs:679` | 11 | The certificate of a prewrite command: the batch is empty (a key was locked, or the transaction turned out committed already: the completion without a write,... |
 | `arrow_Delete_0` | `src/ports/tikv/storage/kv/mod.rs:48` | 10 |  |
@@ -515,7 +515,7 @@ definitions the name table did not place: read them.
 | `resolve_outcome_at` | `src/ports/tikv/surface/abort.rs:1907` | 9 | Key `j`'s outcome in a resolve chain: the commit at its status, or the unprotected cleanup. |
 | `commit_log` | `src/ports/tikv/surface/segments.rs:237` | 8 | The log after the first `j` keys of a commit command: a segment per key the command wrote (`outs[j]` a released lock), nothing for a duplicate. |
 | `resolve_chain` | `src/ports/tikv/surface/abort.rs:1918` | 8 | The chain of a resolve command over its first `done` locks (the command stops early when the batch is large). |
-| `abort_evidence_keys` | `src/ports/tikv/surface/compose_bridge.rs:363` | 7 | [T1c] The evidence a rollback command's keys carry, held by the run: at the primary the transaction begun; at a secondary the decision against it (the primar... |
+| `abort_evidence_keys` | `src/ports/tikv/surface/compose_bridge.rs:388` | 7 | [T1c] The evidence a rollback command's keys carry, held by the run: at the primary the transaction begun; at a secondary the decision against it (the primar... |
 | `cleanup_ready` | `src/ports/tikv/surface/drivers.rs:93` | 7 | [T1c] The premises of a cleanup the run must establish: the request names a hosted key of a known transaction, fresh for its start timestamp (the composition... |
 | `first_by_hash` | `src/ports/tikv/storage/txn/latch.rs:45` | 7 | The command at the front of hash `h`'s queue: the first entry with that hash, if any (the latch's owner). |
 | `lets_through_unbypassed` | `src/ports/tikv/surface/store.rs:40` | 7 | `Lock::check_ts_conflict` without bypass locks (`lock_lets_through` with an empty set): the lock does not block a read at `ts`. |
@@ -528,19 +528,19 @@ definitions the name table did not place: read them.
 | `prewrite_ready` | `src/ports/tikv/surface/drivers.rs:84` | 6 | A prewrite request the store can run: its mutations hosted here with the client contract (`muts_hosted`), the start timestamp fresh at each key. |
 | `rollback_ready` | `src/ports/tikv/surface/drivers.rs:134` | 6 | [T1c] The premises of a rollback the run must establish: hosted, distinct keys of a known transaction, each fresh for its start timestamp; room in the byte c... |
 | `store_inv` | `src/ports/tikv/surface/store.rs:31` | 6 | The store's invariant: its history is certified and its applied view represents the history's replay, with the facts the certificates read (`store_facts`). |
-| `prewrite_writes` | `src/ports/tikv/surface/segments.rs:386` | 5 | Mutation `m` wrote its lock (`prewrite_step`'s writing branch): it went through, the key did not carry the transaction's own lock already, and it is not a `C... |
+| `prewrite_writes` | `src/ports/tikv/surface/segments.rs:388` | 5 | Mutation `m` wrote its lock (`prewrite_step`'s writing branch): it went through, the key did not carry the transaction's own lock already, and it is not a `C... |
 | `rollback_chain` | `src/ports/tikv/surface/abort.rs:1635` | 5 |  |
 | `rollback_record` | `src/ports/tikv/surface/abort.rs:63` | 5 | The rollback record `make_rollback` writes at a free slot (`Write::new_rollback`): a rollback of `t`, protected (a one-byte marker) or not, with none of the ... |
 | `run_ok` | `src/ports/tikv/surface/drivers.rs:179` | 5 | The store's state the drivers keep: the single store of the configuration, its invariant, and its run composed with the environment's log under the schedule ... |
 | `extends` | `src/ports/tikv/surface/segments.rs:199` | 4 | `log2` extends `log` (the store's history only grows, roadmap §3.3). |
 | `keys_of_txn` | `src/ports/tikv/surface/drivers.rs:700` | 4 | The keys of transaction `t`, as the client holds them: encoded, hosted here, exactly the configuration's. |
 | `known_ok` | `src/ports/tikv/storage/txn/commands/resolve_lock.rs:130` | 4 | [T1c] The status cache's entries a resolve reports: each a commit the chain performed. |
-| `prewrite_locks_framed` | `src/ports/tikv/surface/segments.rs:459` | 4 | The locks of a prewrite chain's log at the keys not among its first `j` mutations: as in `log` (the frame of the chain on the other keys). |
+| `prewrite_locks_framed` | `src/ports/tikv/surface/segments.rs:461` | 4 | The locks of a prewrite chain's log at the keys not among its first `j` mutations: as in `log` (the frame of the chain on the other keys). |
 | `pushed_min` | `src/ports/tikv/surface/abort.rs:669` | 4 | The minimum the push sets: `caller_start_ts + 1`, raised to `current_ts` if that is later. |
 | `read_admitted` | `src/ports/tikv/surface/store.rs:57` | 4 | The view admits a point read of `key` at `ts`: the lock on the key, if any, lets it through, and the newest data version at or below `ts` exists or there is ... |
 | `abort_action` | `src/ports/tikv/surface/abort.rs:294` | 3 | The action a rollback of `t` on `k` is: `AbortPrimary{t}` on `t`'s primary, `ResolveAbort{t, k}` elsewhere. |
 | `abort_label` | `src/ports/tikv/surface/abort.rs:298` | 3 |  |
-| `authorized` | `src/ports/tikv/surface/compose_bridge.rs:96` | 3 | The evidence the store's own log holds: the primary replied that `t` committed at `cts`. |
+| `authorized` | `src/ports/tikv/surface/compose_bridge.rs:120` | 3 | The evidence the store's own log holds: the primary replied that `t` committed at `cts`. |
 | `cert` | `src/ports/tikv/storage/txn/commands/prewrite.rs:311` | 3 | The certificate (`coupling.md` §3, Prewrite): the batch is empty (a key was locked, or the transaction turned out committed already: the completion without a... |
 | `check_ready` | `src/ports/tikv/surface/drivers.rs:114` | 3 | [T1c] The premises of a check the run must establish: the request names the primary of a known transaction, hosted here and fresh for its start timestamp, no... |
 | `cleanup_outcome_at` | `src/ports/tikv/surface/abort.rs:1631` | 3 | The chain of a rollback command over its keys: the buffer states between the keys and each key's outcome (the unprotected cleanup), from an empty buffer of t... |
@@ -553,35 +553,35 @@ definitions the name table did not place: read them.
 | `is_del_version` | `src/ports/tikv/surface/abort.rs:75` | 3 | Entry `m` deletes version `c` of `kb` in column family `cf`. |
 | `is_put_rollback` | `src/ports/tikv/surface/abort.rs:80` | 3 | Entry `m` puts a rollback record of `t` at version `t` of `kb`. |
 | `is_unlock` | `src/ports/tikv/surface/abort.rs:85` | 3 | Entry `m` unlocks `kb`. |
-| `issue_label` | `src/ports/tikv/surface/compose_bridge.rs:646` | 3 | The TSO issues `t`'s commit timestamp: the environment node's claims about the stores, all made. |
+| `issue_label` | `src/ports/tikv/surface/compose_bridge.rs:671` | 3 | The TSO issues `t`'s commit timestamp: the environment node's claims about the stores, all made. |
 | `lite_known` | `src/ports/tikv/storage/txn/commands/resolve_lock_lite.rs:79` | 3 | [T1c] The status cache's entry a lite resolve reports: the commit it carried, if any. |
 | `lock_consistent` | `src/ports/tikv/surface/abort.rs:48` | 3 | A lock on `kb` is consistent with the key's records: the locker has no record installed on `kb` (`store_facts`). Under it `rollback_lock`'s `panic!` arm is d... |
-| `locks_agree_at` | `src/ports/tikv/surface/segments.rs:453` | 3 | Two lock maps agree at key `k`: present in one iff in the other, with the same transaction. |
+| `locks_agree_at` | `src/ports/tikv/surface/segments.rs:455` | 3 | Two lock maps agree at key `k`: present in one iff in the other, with the same transaction. |
 | `min_pushed_flag` | `src/ports/tikv/surface/abort.rs:681` | 3 | The reply's flag: the minimum is above the caller (the caller may bypass the transaction's locks), or the caller is a point get. |
 | `no_dups` | `src/ports/tikv/storage/txn/latch.rs:443` | 3 | No entry twice (a command queues for a hash at most once). |
 | `no_record` | `src/ports/tikv/surface/abort.rs:53` | 3 | No record of `t` on `kb` (`TxnCommitRecord::None`). |
-| `observe_label` | `src/ports/tikv/surface/compose_bridge.rs:237` | 3 | The primary's reply: `ObserveStatus{t}`, with the request's `Begin` evidence. |
+| `observe_label` | `src/ports/tikv/surface/compose_bridge.rs:261` | 3 | The primary's reply: `ObserveStatus{t}`, with the request's `Begin` evidence. |
 | `outside` | `src/ports/tikv/surface/segments.rs:190` | 3 | Key `k2` is none of `keys`. |
 | `protected_ref` | `src/ports/tikv/txn_types/write.rs:227` | 3 | [T1c] A protected rollback record (`WriteRef::is_protected`): a rollback carrying the marker. |
 | `pushed_lock` | `src/ports/tikv/surface/abort.rs:675` | 3 | The lock after the push: the minimum alone changes. |
 | `pushes` | `src/ports/tikv/surface/abort.rs:664` | 3 | The check pushes the minimum: the lock carries one, the caller's timestamp is a real one (not the point-get marker) and reaches the minimum. |
 | `read_log` | `src/ports/tikv/surface/store.rs:64` | 3 | The log after a read's snapshot: the read's segment when the view admits it, else nothing (the read fails with `KeyIsLocked`: a stutter). |
-| `read_sched` | `src/ports/tikv/surface/compose_bridge.rs:585` | 3 | The schedule after a read's snapshot. |
-| `resolve_evidence` | `src/ports/tikv/surface/compose_bridge.rs:414` | 3 | [T1c] The evidence a resolve's locks carry, held by the run: for a commit, the transaction begun and ticketed at the status's timestamp, a secondary's commit... |
+| `read_sched` | `src/ports/tikv/surface/compose_bridge.rs:610` | 3 | The schedule after a read's snapshot. |
+| `resolve_evidence` | `src/ports/tikv/surface/compose_bridge.rs:439` | 3 | [T1c] The evidence a resolve's locks carry, held by the run: for a commit, the transaction begun and ticketed at the status's timestamp, a secondary's commit... |
 | `rl_old` | `src/ports/tikv/surface/abort.rs:1902` | 3 | The buffer key `j`'s action starts from: the chain's state with the transaction set to the lock's (the command sets `txn.start_ts` per lock; the entries are ... |
 | `rollback_bytes_ok` | `src/ports/tikv/surface/abort.rs:70` | 3 | The bytes of a rollback record of `t`. |
 | `rollback_spec` | `src/ports/tikv/storage/txn/actions/check_txn_status.rs:709` | 3 | [T1c] `rollback` as a specification. |
 | `slot_free` | `src/ports/tikv/surface/abort.rs:42` | 3 | The slot at `t` of key `kb` is free for `t`'s rollback: it holds nothing, or `t`'s own rollback already (never another transaction's record committed at `t`:... |
 | `store_composed` | `src/ports/tikv/surface/compose_bridge.rs:48` | 3 | The store's history and the environment's log compose under the schedule. Opaque, as `composed`. |
-| `ticketed` | `src/ports/tikv/surface/compose_bridge.rs:91` | 3 |  |
+| `ticketed` | `src/ports/tikv/surface/compose_bridge.rs:115` | 3 |  |
 | `CF_DEFAULT` | `src/ports/tikv/shims/engine_traits.rs:9` | 1 |  |
 | `CF_LOCK` | `src/ports/tikv/shims/engine_traits.rs:10` | 1 |  |
 | `CF_WRITE` | `src/ports/tikv/shims/engine_traits.rs:11` | 1 |  |
 | `MAX_TXN_WRITE_SIZE` | `src/ports/tikv/storage/mvcc/txn.rs:50` | 1 |  |
 | `TASKS_SLOTS_NUM` | `src/ports/tikv/storage/txn/scheduler.rs:158` | 1 |  |
 | `TSO_PHYSICAL_SHIFT_BITS` | `src/ports/tikv/txn_types/timestamp.rs:28` | 1 |  |
-| `begin_label` | `src/ports/tikv/surface/compose_bridge.rs:643` | 1 |  |
-| `begun` | `src/ports/tikv/surface/compose_bridge.rs:90` | 1 | The evidence the environment's log holds. |
+| `begin_label` | `src/ports/tikv/surface/compose_bridge.rs:668` | 1 |  |
+| `begun` | `src/ports/tikv/surface/compose_bridge.rs:114` | 1 | The evidence the environment's log holds. |
 | `cfg` | `src/ports/tikv/surface/store.rs:112` | 1 | The configuration and the store's index in it. |
 | `cmd_readonly` | `src/ports/tikv/surface/host_types.rs:235` | 1 | Whether a command is read-only (`Command::readonly`, as the specifications read it). [T2-3b] |
 | `env` | `src/ports/tikv/surface/store.rs:119` | 1 | The environment node's log (the TSO's and the clients' actions) and the schedule of the run so far. |
@@ -607,8 +607,8 @@ definitions the name table did not place: read them.
 | `skips` | `src/ports/tikv/storage/txn/commands/prewrite.rs:1281` | 1 |  |
 | `slot_of` | `src/ports/tikv/storage/txn/latch.rs:843` | 1 | The slot of a hash. |
 | `slot_of_size` | `src/ports/tikv/storage/txn/latch.rs:826` | 1 | The slot index of a hash, from the size alone. |
-| `snapshot_label` | `src/ports/tikv/surface/compose_bridge.rs:644` | 1 |  |
-| `snapshotted` | `src/ports/tikv/surface/compose_bridge.rs:94` | 1 |  |
+| `snapshot_label` | `src/ports/tikv/surface/compose_bridge.rs:669` | 1 |  |
+| `snapshotted` | `src/ports/tikv/surface/compose_bridge.rs:118` | 1 |  |
 | `toks_id` | `src/ports/tikv/surface/store.rs:123` | 1 | [T2] The location of the store's token map (roadmap §3.5; `coupling.md` §4.7–4.8): the latches' tokens are its submaps, and the store keeps every token's val... |
 | `undetermined` | `src/ports/tikv/surface/host_types.rs:303` | 1 | Whether an engine error is undetermined (the write may or may not have taken effect): the engine's own kind, read by `TxnScheduler::is_undetermined_error`; t... |
 

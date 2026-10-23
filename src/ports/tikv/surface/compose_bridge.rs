@@ -66,6 +66,10 @@ pub open spec fn run_wf(log: Seq<Entry>, env: Seq<Entry>) -> bool {
     // a decided-against transaction began (`authority_sound`: the abort authority is of aborted transactions; `wf`)
     &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> e.initial_floor.dom().contains(t)
     &&& forall|t: int| #[trigger] e.cancelled.contains(t) ==> e.initial_floor.dom().contains(t)
+    // [T2-4e] an installed record's commit timestamp is its transaction's ticket (`partition_ok`: the commit's; `wf`:
+    // the ticket's); a rollback record's transaction began (`wf`: it was aborted or cancelled, which began)
+    &&& forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) ==> e.tickets.dom().contains(p.0) && s.installed[p] == e.tickets[p.0]
+    &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==> e.initial_floor.dom().contains(p.0)
 }
 
 pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
@@ -83,6 +87,26 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
         assert(g.abort_auth.contains(t));
         assert(g.aborted.contains(t));
         assert(g.lower.dom().contains(t));
+    }
+    // [T2-4e] the installed values and the rollbacks' transactions
+    let ds = run_state(cfg, log, env, sched);
+    let s = replay(log);
+    let e = replay(env);
+    assert(crate::protocol::TiKV::compose::partition_ok(cfg, ds));
+    reveal_with_fuel(crate::protocol::TiKV::compose::gset, 3);
+    assert forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) implies e.tickets.dom().contains(p.0) && s.installed[p] == e.tickets[p.0] by {
+        assert(ds.stores[0].installed.dom().contains(p));
+        assert(0 <= primary_home(cfg, p.0) < cfg.n);
+        assert(primary_home(cfg, p.0) == 0);
+        assert(s.commits.dom().contains(p.0) && s.commits[p.0] == s.installed[p]);
+        assert(g.commits.dom().contains(p.0));
+        assert(g.tickets.dom().contains(p.0) && g.commits[p.0] == g.tickets[p.0]);
+    }
+    assert forall|p: (int, int)| #[trigger] s.rollback.contains(p) implies e.initial_floor.dom().contains(p.0) by {
+        assert(crate::protocol::TiKV::compose::f_rollback(ds.stores[0]).contains(p));
+        assert(g.rollback.contains(p));
+        assert(g.aborted.contains(p.0) || g.cancelled.contains(p.0));
+        assert(g.lower.dom().contains(p.0));
     }
 }
 
@@ -268,7 +292,8 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         commit_chain(v, keys, start_ts, cts, states, outs),
         keys_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
-        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_at(replay(log), kid((#[trigger] keys[j2]).0@), cts.0 as int),
+        // [T2-4e] the committed keys' freshness (as `lemma_commit_segments`)
+        forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> fresh_at(replay(log), kid((#[trigger] keys[j2]).0@), cts.0 as int),
         start_ts.0 < cts.0,
         begun(env, start_ts.0 as int), ticketed(env, start_ts.0 as int, cts.0 as int),
         forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) != cfg.c[start_ts.0 as int].primary ==>

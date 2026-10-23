@@ -254,7 +254,9 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         commit_chain(v, keys, start_ts, cts, states, outs),
         keys_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
-        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_at(replay(log), kid(#[trigger] keys[j2].0@), cts.0 as int),
+        // [T2-4e] the keys the chain commits are fresh for the commit timestamp (a key already committed — the
+        // duplicate's `None` — gets no segment and needs no freshness)
+        forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> fresh_at(replay(log), kid(#[trigger] keys[j2].0@), cts.0 as int),
         start_ts.0 < cts.0,
         0 <= j <= keys.len(),
     ensures
@@ -263,7 +265,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         couple(cfg, i, view_after(v, states[j].modifies@), replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))),
         view_ok(view_after(v, states[j].modifies@)),
         store_facts(cfg, i, replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))),
-        forall|j2: int| j <= j2 < keys.len() ==>
+        forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some ==>
             fresh_at(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), kid(#[trigger] keys[j2].0@), cts.0 as int),
         forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
         // the keys outside the command keep their freshness facts
@@ -328,7 +330,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 lemma_commit_batch_view(v, old, new, kb, c);
                 assert(view_after(v, new) == commit_view(vj, kb, c, b));
                 lemma_commit_keeps_facts(cfg, i, s, k, t, c);
-                assert forall|j2: int| j <= j2 < keys.len() implies fresh_at(s_, kid(#[trigger] keys[j2].0@), c) by {
+                assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_at(s_, kid(#[trigger] keys[j2].0@), c) by {
                     assert(keys[j2].0@ != kb);
                     lemma_kid_distinct(keys[j2].0@, kb);
                     assert(fresh_at(s, kid(keys[j2].0@), c));
