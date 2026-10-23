@@ -924,3 +924,24 @@ is the executing thread's `try_own` with its `Taken` token (the owned flag set i
 | T3 | `get_mut(&cid)` as remove / insert on the slot (as in T2-3b) | the verifier's map API |
 
 89 items verified in `scheduler.rs`, no trigger note; the manifest 282 items.
+
+### 4.33 T2-4c, step 1: the store in the fine invariant (2026-10-23)
+
+`txn/sched_store.rs` ([coupling.md](coupling.md) §4.14): the engine's specification state as a ghost value
+(`StoreSt`), the transactions in use and the pending arrivals, and the store layer `store_ok` of the atomic
+invariant's predicate — every live command and every pending arrival ready at the store, their transactions
+pairwise disjoint, the run a behaviour of the spec; the authorities join `SchedGhost`, the halves of the store's
+value and of the set in use are for the engine's cell. Every ghost step keeps the layer (`lemma_store_ok_step`
+with the step's own cids by cases; the slotting consumes the request's arrival token, `lemma_store_ok_insert`);
+the new steps are the executing thread's effect (`ghost_ctx_effect`: the token `Done`, the store's value moved,
+the other commands' readiness framed by T2-3d's `lemma_ready_kept`), the arrival event (`ghost_store_arrive`),
+the refresh of the set in use (`ghost_store_gc`) and an environment event (`ghost_store_env`,
+`lemma_ready_env_grows`). The token's owned flag became the record of the context's token map at the ownership
+(`Taken(task, pooled, Option<IMap>)`), and `Done(task)` is the state after the effect. The edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-ghost | `schedule_command` takes the request's arrival token; `cnew_parts` / `cnew_for_port` take the store's initial value and return the cell's halves | the premises as resources (coupling.md §4.14) |
+| T9-ghost | `on_read_finished` requires no `NextCommand`; `on_write_finished` requires the reply is not `NextCommand` (`effect_ok` says so); the chained-command branches are dead under the gate (`proof_from_false` for the token they would need) | a chained request would need its own arrival token |
+
+146 items verified across the four modules, no trigger note; no new trusted item.

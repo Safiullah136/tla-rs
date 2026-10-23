@@ -68,6 +68,8 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate, create_open_invariant
 use vstd::open_atomic_invariant;
 use vstd::iset::ISet;
 use super::clatch::CLatches;
+use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd};
+use vstd::pervasive::proof_from_false;
 use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_ctx_own, ghost_ctx_deadline, ghost_pool_push, ghost_pool_pop, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
 use super::clatch::{wakes_of, acq_steps};
 use super::clatch::LatchClient;
@@ -3504,7 +3506,7 @@ pub(crate) open spec fn pool_cell_ok(p: PoolPred, c: PoolCell) -> bool {
         let t = #[trigger] c.pool.ready@[i];
         &&& c.toks@.dom().contains(t.spec_cid())
         &&& c.toks@[t.spec_cid()].id() == p.cmd_id
-        &&& c.toks@[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true, false))
+        &&& c.toks@[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true, None))
     }
     &&& forall|cid: u64| #[trigger] c.toks@.dom().contains(cid) ==>
         exists|i: int| 0 <= i < c.pool.ready@.len() && (#[trigger] c.pool.ready@[i]).spec_cid() == cid
@@ -3582,9 +3584,12 @@ impl CParts {
 
 /// The concurrent parts, with the store's token map: every slot empty, the allocator at zero, the pool empty, the
 /// authorities reading them and satisfying the fine invariant.
-pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>) -> (r: CParts)
-    requires latch_size > 0, all@.dom() == ISet::<u64>::full(),
-    ensures r.wf(), r.k().tok_id == all.id(),
+pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(st0): Ghost<StoreSt>) -> (r: (CParts, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<ISet<int>>>))
+    requires latch_size > 0, all@.dom() == ISet::<u64>::full(), st_run_ok(st0), st0.toks_id == all.id(),
+    ensures
+        r.0.wf(), r.0.k().tok_id == all.id(),
+        // [T2-4c] the store's half and the transactions-in-use half, for the engine's cell
+        r.1@.id() == r.0.k().st_id, r.1@@ == st0, r.2@.id() == r.0.k().use_id, r.2@@ == ISet::<int>::empty(),
 {
     let (latches, Tracked(lat_auths)) = CLatches::new(latch_size, Tracked(all));
     let ghost lat_v = latches.abs(lat_auths);
@@ -3635,9 +3640,14 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>) -> (r: 
     let ghost pool_id = pool_var.id();
     // the commands' states
     let tracked (cmd, _cs) = GhostIMapAuth::<u64, CmdState>::new(IMap::empty());
+    // [T2-4c] the store's value, the transactions in use, the arrivals
+    let tracked (st_auth, st_var) = GhostVarAuth::<StoreSt>::new(st0);
+    let tracked (use_auth, use_var) = GhostVarAuth::<ISet<int>>::new(ISet::empty());
+    let tracked (arr, _as) = GhostIMapAuth::<nat, Command>::new(IMap::empty());
     let ghost k = SchedK {
         size: latches.size, tok_id: latches.tok_id@, lat_ids: latches.var_ids@, slot_ids,
         alloc_id, pool_id, cmd_id: cmd.id(),
+        st_id: st_var.id(), use_id: use_var.id(), arr_id: arr.id(),
     };
     let ghost ppred = PoolPred { pool_id, cmd_id: k.cmd_id };
     let pool = SchedPool::new_for_port();
@@ -3649,7 +3659,7 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>) -> (r: 
     let sched_worker_pool = RwLock::new(PoolCell { pool, half: Tracked(pool_var), toks: Tracked(ptoks) }, Ghost(ppred));
     // the invariant
     let tracked parked: Map<u64, CmdTok> = Map::tracked_empty();
-    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked };
+    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, in_use: use_auth, arr, arr_next: 0nat };
     proof {
         lemma_slots_num();
         assert(g.wf(k));
@@ -3668,9 +3678,13 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>) -> (r: 
         }
         assert(v.slots_ok());
         assert(v.inv());
+        // [T2-4c] the store layer: no live command, no arrival
+        assert forall|c: u64| !((#[trigger] live_cmd(v, c)) is Some) by { assert(!v.cmd.dom().contains(c)); }
+        assert forall|a: nat| !(#[trigger] g.sview().arr.dom().contains(a)) by {}
+        assert(store_ok(k.tok_id, v, g.sview()));
     }
     let tracked inv = AtomicInvariant::<SchedK, SchedGhost, FinePred>::new(k, g, SCHED_NS);
-    CParts { task_slots, id_alloc, latches, sched_worker_pool, inv: Tracked(inv) }
+    (CParts { task_slots, id_alloc, latches, sched_worker_pool, inv: Tracked(inv) }, Tracked(st_var), Tracked(use_var))
 }
 
 
@@ -3791,7 +3805,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
 
     /// `execute` (the port's hook: the task queued on the pool for the host's step), with the task's token.
     fn execute(&self, task: Task, Tracked(tok): Tracked<CmdTok>)
-        requires self.wf(), tok_is(tok, self.k(), task.spec_cid(), CmdState::Taken(task, false, false)),
+        requires self.wf(), tok_is(tok, self.k(), task.spec_cid(), CmdState::Taken(task, false, None)),
     {
         let (cell, handle) = self.sched_worker_pool.acquire_write();
         proof { lemma_pool_inv(self.sched_worker_pool.pred(), cell); }
@@ -3816,7 +3830,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 let t = #[trigger] p1[i];
                 &&& toks.dom().contains(t.spec_cid())
                 &&& toks[t.spec_cid()].id() == ppred.cmd_id
-                &&& toks[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true, false))
+                &&& toks[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true, None))
             } by {
                 if i < p0.len() { assert(p1[i] == p0[i]); assert(p0[i].spec_cid() != task.spec_cid()); } else { assert(p1[i] == task); }
             }
@@ -3855,9 +3869,11 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         callback: SchedulerTaskCallback,
         prepared_latches: Option<Lock>,
         Tracked(issued): Tracked<CmdTok>,
+        Tracked(arr): Tracked<GhostIPointsTo<nat, Command>>, // [port, T2-4c, T9-ghost] the request's arrival token
     )
         requires
             self.wf(), task.has_cmd(), prepared_latches is None,
+            arr.id() == self.k().arr_id, arr.value() == task.spec_cmd(),
             tok_is(issued, self.k(), task.spec_cid(), CmdState::Issued),
     {
         let now = Instant::now();
@@ -3892,7 +3908,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             slot.insert(cid, new_tctx);
             let Tracked(cred2) = create_open_invariant_credit();
             proof {
-                ghost_ctx_insert(self.inv.borrow(), &mut half, &mut tok, cid, c1, cred2);
+                ghost_ctx_insert(self.inv.borrow(), &mut half, &mut tok, arr, cid, c1, cred2);
                 assert(half@ =~= slot_view(slot@));
             }
         }
@@ -4012,12 +4028,12 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     fn dequeue_task_context(&self, cid: u64, Tracked(tok): Tracked<CmdTok>) -> (r: (TaskContext, Tracked<CmdTok>))
         requires
             self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
-            (tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2) || tok.value() is Finishing,
+            (tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some) || tok.value() is Done || tok.value() is Finishing,
         ensures
             tok_is(r.1@, self.k(), cid, CmdState::Releasing(r.0.lock, 0int)),
             r.0.lock.wf(), !r.0.parked@, r.0.woken_up_resumable_lock_requests.0@.len() == 0,
             r.0.toks@.id() == self.k().tok_id, r.0.toks@@.dom() == hash_set(r.0.lock.owned()),
-            tok.value() is Taken ==> r.0.task is None && r.0.cb is Some,
+            tok.value() is Taken || tok.value() is Done ==> r.0.task is None && r.0.cb is Some,
             tok.value() is Finishing ==> r.0.task is Some,
     {
         proof { lemma_slots_num(); }
@@ -4063,7 +4079,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         requires self.wf(), tok_is(wtok, self.k(), cid, CmdState::Woken),
         ensures
             match r {
-                Ok(Some((task, tok))) => tok_is(tok@, self.k(), task.spec_cid(), CmdState::Taken(task, false, false)) && task.spec_cid() == cid,
+                Ok(Some((task, tok))) => tok_is(tok@, self.k(), task.spec_cid(), CmdState::Taken(task, false, None)) && task.spec_cid() == cid,
                 Ok(None) => true,
                 Err((_, _, _, _, tok)) => tok_is(tok@, self.k(), cid, CmdState::Finishing),
             },
@@ -4306,7 +4322,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     /// [port, T2-4b, T9-ghost] the token out of the pool's cell beside the task
     pub(crate) fn next_ready(&self) -> (r: Option<(Task, Tracked<CmdTok>)>)
         requires self.wf(),
-        ensures r is Some ==> tok_is(r.unwrap().1@, self.k(), r.unwrap().0.spec_cid(), CmdState::Taken(r.unwrap().0, false, false)),
+        ensures r is Some ==> tok_is(r.unwrap().1@, self.k(), r.unwrap().0.spec_cid(), CmdState::Taken(r.unwrap().0, false, None)),
     {
         let (cell, handle) = self.sched_worker_pool.acquire_write();
         let ghost ppred = self.sched_worker_pool.pred();
@@ -4326,7 +4342,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                     let t = #[trigger] p1[i];
                     &&& toks.dom().contains(t.spec_cid())
                     &&& toks[t.spec_cid()].id() == ppred.cmd_id
-                    &&& toks[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true, false))
+                    &&& toks[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true, None))
                 } by {
                     assert(p1[i] == p0[i + 1]);
                     assert(p0[i + 1].spec_cid() != p0[0].spec_cid());
@@ -4353,8 +4369,10 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     #[verifier::exec_allows_no_decreases_clause] // [T2-4b] reaches the release / wake-up / finish group
     pub(crate) fn on_read_finished(&self, cid: u64, pr: ProcessResult, tag: CommandKind, Tracked(tok): Tracked<CmdTok>)
         requires
+            // [T2-4c] no chained command under the gate
+            !(pr is NextCommand),
             self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
-            tok.value() is Taken, !tok.value()->Taken_1, tok.value()->Taken_2,
+            (tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some) || tok.value() is Done,
     {
         SCHED_STAGE_COUNTER_VEC.get(tag).read_finish.inc();
         debug!("read command finished"; "cid" => cid);
@@ -4365,7 +4383,10 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             // [port, T2-4b, T3] `Task::force_create(self.inner.gen_id(), cmd)`: the id and its token first
             let (ncid, Tracked(itok)) = self.gen_id();
             let task = Task::force_create(ncid, cmd);
-            self.schedule_command(task, cb.unwrap(), None, Tracked(itok));
+            // [T2-4c] no gated kind chains a command (`cmd_ready`: a resolve within the bound scans nothing): dead
+            proof { assert(false); }
+            let tracked arr = proof_from_false::<GhostIPointsTo<nat, Command>>();
+            self.schedule_command(task, cb.unwrap(), None, Tracked(itok), Tracked(arr));
         } else {
             cb.unwrap().execute(pr);
         }
@@ -4393,11 +4414,13 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     )
         requires
             self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
-            tok.value() is Taken, !tok.value()->Taken_1, tok.value()->Taken_2,
+            (tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some) || tok.value() is Done,
             result is Err ==> !undetermined(result->Err_0),
             // [T2-3c] no reply is parked in the context under the gate: a successful write brings its result
             result is Ok ==> pr is Some,
             new_acquired_locks@.len() == 0,
+            // [T2-4c] no chained command (`effect_ok`): a chained request would need its arrival token
+            pr is Some ==> !(pr.unwrap() is NextCommand),
     {
         if pipelined {
             SCHED_STAGE_COUNTER_VEC
@@ -4454,7 +4477,10 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 // [port, T2-4b, T3] `Task::force_create(self.inner.gen_id(), cmd)`: the id and its token first
                 let (ncid, Tracked(itok)) = self.gen_id();
                 let task = Task::force_create(ncid, cmd);
-                self.schedule_command(task, cb, None, Tracked(itok));
+                // [T2-4c] no gated kind chains a command (`effect_ok`: the reply is not `NextCommand`): dead
+                proof { assert(false); }
+                let tracked arr = proof_from_false::<GhostIPointsTo<nat, Command>>();
+                self.schedule_command(task, cb, None, Tracked(itok), Tracked(arr));
             } else {
                 GLOBAL_TRACKERS.with_tracker(sched_details.tracker, |tracker: &mut Tracker| {
                     let now = Instant::now();
@@ -4583,11 +4609,14 @@ fn cmisc_fields<L: LockManager>(lock_mgr: L, concurrency_manager: ConcurrencyMan
 impl<L: LockManager> CTxnSchedulerInner<L> {
     /// The concurrent scheduler over the store's token map: the concurrent parts verified (`cnew_parts`: the fine
     /// invariant holds of the initial value), the rest the shims' values.
-    pub(crate) fn cnew_for_port(latch_size: usize, Tracked(all): Tracked<Toks>, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Self)
-        requires latch_size > 0, all@.dom() == ISet::<u64>::full(),
-        ensures r.wf(), r.k().tok_id == all.id(),
+    pub(crate) fn cnew_for_port(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(st0): Ghost<StoreSt>, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>)
+        -> (r: (Self, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<ISet<int>>>))
+        requires latch_size > 0, all@.dom() == ISet::<u64>::full(), st_run_ok(st0), st0.toks_id == all.id(),
+        ensures
+            r.0.wf(), r.0.k().tok_id == all.id(),
+            r.1@.id() == r.0.k().st_id, r.1@@ == st0, r.2@.id() == r.0.k().use_id, r.2@@ == ISet::<int>::empty(),
     {
-        let parts = cnew_parts(latch_size, Tracked(all));
+        let (parts, st_var, use_var) = cnew_parts(latch_size, Tracked(all), Ghost(st0));
         let CParts { task_slots, id_alloc, latches, sched_worker_pool, inv } = parts;
         let m = cmisc_fields::<L>(lock_mgr, concurrency_manager, txn_status_cache);
         let CMisc {
@@ -4604,7 +4633,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             txn_status_cache, memory_quota, in_memory_peer_size_limit, in_memory_instance_size_limit,
         };
         proof { assert(r.k() == parts.k()); }
-        r
+        (r, st_var, use_var)
     }
 
     /// `try_own` by the executing thread (upstream `process_write`, after the snapshot arrives), holding the task's
@@ -4613,9 +4642,10 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     pub(crate) fn try_own_c(&self, cid: u64, Tracked(tok): Tracked<&mut CmdTok>) -> (r: bool)
         requires
             self.wf(), old(tok).id() == self.k().cmd_id, old(tok).key() == cid,
-            old(tok).value() is Taken, !old(tok).value()->Taken_1, !old(tok).value()->Taken_2,
+            old(tok).value() is Taken, !old(tok).value()->Taken_1, old(tok).value()->Taken_2 is None,
         ensures
-            r ==> tok_is(*tok, self.k(), cid, CmdState::Taken(old(tok).value()->Taken_0, false, true)),
+            r ==> tok.id() == self.k().cmd_id && tok.key() == cid && tok.value() is Taken && tok.value()->Taken_0 == old(tok).value()->Taken_0
+                && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some,
             !r ==> *tok == *old(tok),
     {
         proof { lemma_slots_num(); }

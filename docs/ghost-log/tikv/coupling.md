@@ -837,6 +837,52 @@ a `Woken` token says of the context: parked, its task present, a pending hash). 
 the pool behind locks whose cells carry the halves, the allocator as an atomic with its half, and the scheduler's
 methods calling `CLatches` with these clients and these ghost steps around their critical sections.
 
+### 4.14 The store in the fine invariant (T2-4c)
+
+The host's facts of T2-3c (§4.10: `run_ok`, every live command ready, the live commands' transactions disjoint)
+move into the atomic invariant beside the scheduler's (`txn/sched_store.rs`). The engine's specification state
+becomes a ghost value, `StoreSt { cfg, id, log, view, env, sched, toks_id }` (`st_of(e)`), whose authority
+`SchedGhost::store` the invariant holds and whose half lives in the engine's cell behind the engine's lock (the
+cell's predicate: the half reads the engine). Two more authorities join it: the transactions in use (`in_use`,
+an `ISet<int>`; its half in the engine's cell too) and the pending arrivals (`arr: GhostIMapAuth<u64, Command>`,
+by arrival number; the fragments are the arrival tokens).
+
+The store layer of the predicate, `store_ok(tok_id, v, sv)`:
+
+| clause | reads |
+|---|---|
+| `st_run_ok(sv.st)`, `sv.st.toks_id == tok_id` | the run is a behaviour of the spec at every instant (`theorem_run`); the latches' tokens are the store's |
+| every live command ready at `sv.st` (`cmd_ready`), its transactions in `sv.in_use` | `live_cmd(v, c)`: the context's task's command while acquiring / parked / woken, the token's once `Taken`; none once `Done` (its effect written), `Finishing` or `Releasing` |
+| every pending arrival ready at `sv.st`, its transactions in `sv.in_use` | the request's premise, kept from the arrival to the slotting |
+| the live commands, the pending arrivals, and live against pending: pairwise `txns_disjoint` | what keeps one's effect out of another's readiness |
+
+A fourth token state carries the effect: `Taken(task, pooled, owned)` where `owned: Option<IMap<u64, HashSlice>>`
+records the context's token map at the executing thread's ownership (`try_own_c`; `cmd_ok`: the record is the
+context's tokens), so that at the effect the thread reads its context's tokens back and knows they are the ones
+`agree` valued at its snapshot; the effect (`ghost_ctx_effect`: `write_held` done on the engine under its lock)
+re-values them at the new view and turns the token `Done(task)`, out of the live set — its own readiness is spent.
+
+How each step keeps the layer (`lemma_store_ok_*`): a scheduler step adds no live command — every command live
+afterwards was live before with the same command (`lemma_store_ok_step`: the states outside the step's cids are
+as they were, `lemma_live_cmd_frame`; the step's own cids by cases) — or slots a pending arrival
+(`lemma_store_ok_insert`, at `ghost_ctx_insert`, which consumes the arrival token); the effect extends the history
+by the command's own segments (`log_frame`), so every other live command and every pending arrival stays ready
+(`lemma_ready_kept`, T2-3d's frame) and the effecting command leaves the live set (`lemma_store_ok_effect`); an
+environment event grows the environment's log (`env_grows`: the evidence fields `initial_floor`, `tickets`,
+`cancelled` only grow), and readiness reads them positively (`lemma_ready_env_grows`); the arrival event
+(`ghost_store_arrive`) adds a pending arrival ready at the store whose transactions are not in use, so it is
+disjoint from everything live or pending (`lemma_store_ok_arrive`); `ghost_store_gc` refreshes the set in use to
+the live and pending commands' transactions (`lemma_store_ok_gc`), so the arrival premise, measured against the
+cell's half under the engine's lock, is exact.
+
+**Why the premises are resources.** A premise about the shared state (the request is ready at the *current*
+store; no *live* command acts for its transactions) cannot be the precondition of a call that does not hold the
+state. The environment's events are therefore calls made under the engine's lock, where the premises are ordinary
+preconditions on the locked engine and the cell's halves, and what they establish travels as a token to the
+scheduling thread, which consumes it where the command enters the live set. The sequential host's `arrive`
+precondition is thus the arrival event's; the executable harness can only respect it, the verified scenario proves
+it.
+
 ## 5. The frame table
 
 Roadmap §3.4: for each action of the slice, its `K`-fields, the facts its guard reads, each fact's stability
