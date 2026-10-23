@@ -103,13 +103,13 @@ Method declarations whose contracts every implementation the host supplies is as
 | scope | 33 | 149 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | coupling | 18 | 121 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
 | bindings | 37 | 269 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
-| trusted | 177 | 423 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
+| trusted | 178 | 424 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 5 | 27 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
 | other | 116 | 494 | definitions the name table did not place: read them |
 | instance | 71 | 522 | the protocol-side log instance (labels, `action_holds`, the composition step) |
 | library | 39 | 190 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 22 | 208 | the protocol specification (hand-written) |
-| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1668** | |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1669** | |
 
 ## views (65 items, 212 lines)
 
@@ -292,7 +292,7 @@ what the code emits or consumes against what the log records (the framework's ob
 | `prewrite_ev` | `src/ports/tikv/surface/couple.rs:664` | 1 | The evidence a prewrite request carries: `Begin{t}` (its start timestamp). |
 | `read_ev` | `src/ports/tikv/surface/couple.rs:830` | 1 | The evidence a read carries: `Snapshot{ts}` (its read timestamp). |
 
-## trusted (177 items, 423 lines)
+## trusted (178 items, 424 lines)
 
 contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host).
 
@@ -412,6 +412,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `cb_view` | `src/ports/tikv/storage/kv/cursor.rs:607` | 1 |  |
 | `cmd_mut` | `src/ports/tikv/storage/txn/task.rs:96` | 1 |  |
 | `cmd_readonly` | `src/ports/tikv/surface/host_types.rs:235` | 1 | Whether a command is read-only (`Command::readonly`, as the specifications read it). [T2-3b] |
+| `cmisc_fields` | `src/ports/tikv/storage/txn/scheduler.rs:4558` | 1 | [port, T2-4b, T9-ctor] the shims' constructors (atomics, mutexes) are outside the verifier's view; the values are `new_for_port`'s (the concurrent parts are ... |
 | `create_data_cursor` | `src/ports/tikv/storage/mvcc/reader/reader.rs:884` | 1 |  |
 | `create_lock_cursor_if_not_exist` | `src/ports/tikv/storage/mvcc/reader/reader.rs:920` | 1 |  |
 | `cur_cf` | `src/ports/tikv/storage/kv/cursor.rs:54` | 1 | The column family the cursor walks (the snapshot's, restricted to the builder's range). |

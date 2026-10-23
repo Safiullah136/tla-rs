@@ -68,7 +68,7 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate, create_open_invariant
 use vstd::open_atomic_invariant;
 use vstd::iset::ISet;
 use super::clatch::CLatches;
-use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_pool_push, ghost_pool_pop, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
+use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_ctx_own, ghost_ctx_deadline, ghost_pool_push, ghost_pool_pop, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
 use super::clatch::{wakes_of, acq_steps};
 use super::clatch::LatchClient;
 use super::clatch::PreKind;
@@ -4517,6 +4517,190 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         requires false,
     {
         let _ = (lock, cid, toks, woken_up_resumable_lock_requests);
+    }
+}
+
+} // verus!
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-4b (b3), step 5] The concurrent scheduler's constructor, the executor's ownership, the host's deadline event
+// ---------------------------------------------------------------------------------------------------
+verus! {
+
+/// The fields of `CTxnSchedulerInner` outside the concurrent parts: the shims' values, as `new_for_port` sets them.
+#[verifier::reject_recursive_types(L)]
+pub(crate) struct CMisc<L: LockManager> {
+    pub(crate) sched_pending_write_threshold: usize,
+    pub(crate) resource_manager: Option<Arc<ResourceGroupManager>>,
+    pub(crate) running_write_bytes: Arc<AtomicUsize>,
+    pub(crate) flow_controller: Arc<FlowController>,
+    pub(crate) causal_ts_provider: Option<Arc<CausalTsProviderImpl>>,
+    pub(crate) control_mutex: Arc<crate::ports::tikv::shims::tokio::sync::Mutex<bool>>,
+    pub(crate) lock_mgr: L,
+    pub(crate) concurrency_manager: ConcurrencyManager,
+    pub(crate) pipelined_pessimistic_lock: Arc<AtomicBool>,
+    pub(crate) in_memory_pessimistic_lock: Arc<AtomicBool>,
+    pub(crate) enable_async_apply_prewrite: bool,
+    pub(crate) pessimistic_lock_wake_up_delay_duration_ms: Arc<AtomicU64>,
+    pub(crate) resource_tag_factory: ResourceTagFactory,
+    pub(crate) lock_wait_queues: LockWaitQueues<L>,
+    pub(crate) quota_limiter: Arc<QuotaLimiter>,
+    pub(crate) feature_gate: FeatureGate,
+    pub(crate) txn_status_cache: Arc<TxnStatusCache>,
+    pub(crate) memory_quota: Arc<MemoryQuota>,
+    pub(crate) in_memory_peer_size_limit: Arc<AtomicU64>,
+    pub(crate) in_memory_instance_size_limit: Arc<AtomicU64>,
+}
+
+/// [port, T2-4b, T9-ctor] the shims' constructors (atomics, mutexes) are outside the verifier's view; the values
+/// are `new_for_port`'s (the concurrent parts are built verified by `cnew_parts`, so nothing the proofs read is here)
+#[verifier::external_body]
+fn cmisc_fields<L: LockManager>(lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> CMisc<L> {
+    CMisc {
+        sched_pending_write_threshold: usize::MAX,
+        resource_manager: None,
+        running_write_bytes: Arc::new(AtomicUsize::new(0)),
+        flow_controller: Arc::new(FlowController),
+        causal_ts_provider: None,
+        control_mutex: Arc::new(crate::ports::tikv::shims::tokio::sync::Mutex::new(false)),
+        lock_mgr,
+        concurrency_manager,
+        pipelined_pessimistic_lock: Arc::new(AtomicBool::new(false)),
+        in_memory_pessimistic_lock: Arc::new(AtomicBool::new(false)),
+        enable_async_apply_prewrite: false,
+        pessimistic_lock_wake_up_delay_duration_ms: Arc::new(AtomicU64::new(0)),
+        resource_tag_factory: ResourceTagFactory::default(),
+        lock_wait_queues: LockWaitQueues::new_for_port(),
+        quota_limiter: Arc::new(QuotaLimiter::default()),
+        feature_gate: FeatureGate::default(),
+        txn_status_cache,
+        memory_quota: Arc::new(MemoryQuota::new(usize::MAX)),
+        in_memory_peer_size_limit: Arc::new(AtomicU64::new(0)),
+        in_memory_instance_size_limit: Arc::new(AtomicU64::new(0)),
+    }
+}
+
+impl<L: LockManager> CTxnSchedulerInner<L> {
+    /// The concurrent scheduler over the store's token map: the concurrent parts verified (`cnew_parts`: the fine
+    /// invariant holds of the initial value), the rest the shims' values.
+    pub(crate) fn cnew_for_port(latch_size: usize, Tracked(all): Tracked<Toks>, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Self)
+        requires latch_size > 0, all@.dom() == ISet::<u64>::full(),
+        ensures r.wf(), r.k().tok_id == all.id(),
+    {
+        let parts = cnew_parts(latch_size, Tracked(all));
+        let CParts { task_slots, id_alloc, latches, sched_worker_pool, inv } = parts;
+        let m = cmisc_fields::<L>(lock_mgr, concurrency_manager, txn_status_cache);
+        let CMisc {
+            sched_pending_write_threshold, resource_manager, running_write_bytes, flow_controller, causal_ts_provider,
+            control_mutex, lock_mgr, concurrency_manager, pipelined_pessimistic_lock, in_memory_pessimistic_lock,
+            enable_async_apply_prewrite, pessimistic_lock_wake_up_delay_duration_ms, resource_tag_factory, lock_wait_queues,
+            quota_limiter, feature_gate, txn_status_cache, memory_quota, in_memory_peer_size_limit, in_memory_instance_size_limit,
+        } = m;
+        let r = CTxnSchedulerInner {
+            task_slots, id_alloc, latches, sched_pending_write_threshold, sched_worker_pool, inv, resource_manager,
+            running_write_bytes, flow_controller, causal_ts_provider, control_mutex, lock_mgr, concurrency_manager,
+            pipelined_pessimistic_lock, in_memory_pessimistic_lock, enable_async_apply_prewrite,
+            pessimistic_lock_wake_up_delay_duration_ms, resource_tag_factory, lock_wait_queues, quota_limiter, feature_gate,
+            txn_status_cache, memory_quota, in_memory_peer_size_limit, in_memory_instance_size_limit,
+        };
+        proof { assert(r.k() == parts.k()); }
+        r
+    }
+
+    /// `try_own` by the executing thread (upstream `process_write`, after the snapshot arrives), holding the task's
+    /// token: the context owned unless the deadline event owned it first, the token's owned flag set with it.
+    /// [port, T2-4b, T9-ghost] the token in hand
+    pub(crate) fn try_own_c(&self, cid: u64, Tracked(tok): Tracked<&mut CmdTok>) -> (r: bool)
+        requires
+            self.wf(), old(tok).id() == self.k().cmd_id, old(tok).key() == cid,
+            old(tok).value() is Taken, !old(tok).value()->Taken_1, !old(tok).value()->Taken_2,
+        ensures
+            r ==> tok_is(*tok, self.k(), cid, CmdState::Taken(old(tok).value()->Taken_0, false, true)),
+            !r ==> *tok == *old(tok),
+    {
+        proof { lemma_slots_num(); }
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: mut slot, half: Tracked(mut half) } = cell;
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost m0 = slot@;
+        let ghost h0 = half@;
+        proof {
+            lemma_slot_view(m0);
+            ghost_ctx_own(self.inv.borrow(), &mut half, tok, cid, cred);
+            assert(m0.dom().contains(cid));
+        }
+        // [port, T2-3b, T3] `get_mut(&cid)` as remove / insert on the slot
+        let mut tctx = slot.remove(&cid).unwrap();
+        proof { assert(ctx_view(tctx) == h0[cid]); }
+        let r = tctx.try_own();
+        slot.insert(cid, tctx);
+        proof {
+            lemma_slot_view(slot@);
+            assert(slot@ =~= m0.insert(cid, tctx));
+            assert(r == !h0[cid].owned);
+            assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                if k != cid { assert(half@[k] == h0[k]); assert(slot@[k] == m0[k]); }
+                else { assert(slot_view(slot@)[k] == ctx_view(tctx)); }
+            }
+            assert(half@ =~= slot_view(slot@));
+            lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+        }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        r
+    }
+
+    /// The host's deadline event for `cid` (upstream: the spawned wait of `fail_fast_or_check_deadline` firing —
+    /// `try_own_and_take_cb`, then the `DeadlineExceeded` reply): no token, the event races the executing thread's
+    /// `try_own_c` for the context under the slot's lock; the view records which won (`ghost_ctx_deadline`).
+    /// [port, T2-3b, T9-hook] the host's event as a method, `&self`
+    pub(crate) fn host_deadline_exceeded(&self, cid: u64)
+        requires self.wf(),
+    {
+        proof { lemma_slots_num(); }
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: mut slot, half: Tracked(mut half) } = cell;
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost m0 = slot@;
+        let ghost h0 = half@;
+        proof { lemma_slot_view(m0); }
+        // [port, T2-3b, T3] `get_mut(&cid).and_then(|tctx| ..)` as remove / insert on the slot
+        let cb = match slot.remove(&cid) {
+            Some(mut tctx) => {
+                proof {
+                    assert(ctx_view(tctx) == h0[cid]);
+                    ghost_ctx_deadline(self.inv.borrow(), &mut half, cid, cred);
+                }
+                let r = if tctx.try_own() { tctx.cb.take() } else { None };
+                slot.insert(cid, tctx);
+                proof {
+                    lemma_slot_view(slot@);
+                    assert(slot@ =~= m0.insert(cid, tctx));
+                    assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                        if k != cid { assert(half@[k] == h0[k]); assert(slot@[k] == m0[k]); }
+                        else { assert(slot_view(slot@)[k] == ctx_view(tctx)); }
+                    }
+                    assert(half@ =~= slot_view(slot@));
+                }
+                r
+            }
+            None => {
+                proof { assert(slot@ =~= m0); }
+                None
+            }
+        };
+        proof { lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) }); }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        if let Some(cb) = cb {
+            cb.execute(ProcessResult::Failed {
+                err: StorageError::from(StorageErrorInner::DeadlineExceeded), // [port, T2-3b, T3] `.into()` as `from`
+            })
+        }
     }
 }
 

@@ -907,3 +907,20 @@ What is left of (b3): the constructor wiring the concurrent parts with the other
 host's deadline event on the concurrent scheduler (`ghost_ctx_deadline`), and the host over it — whose store-side
 facts (`run_ok`, the in-flight commands' readiness at the current view) move into the atomic invariant with the
 engine's ghost state, the engine's `write_held` being the effect's linearization point ((c)).
+
+### 4.32 T2-4b (b3), step 5: the constructor, the executor's ownership, the host's deadline event (2026-10-23)
+
+`CTxnSchedulerInner::cnew_for_port` builds the concurrent parts verified (`cnew_parts`) and takes the shims' fields
+from one `external_body` constructor (`cmisc_fields`, listed), so nothing the proofs read is trusted; `try_own_c`
+is the executing thread's `try_own` with its `Taken` token (the owned flag set in the token with the context,
+`ghost_ctx_own`); `host_deadline_exceeded` `&self` is the host's deadline event (`try_own_and_take_cb` then the
+`DeadlineExceeded` reply), racing `try_own_c` for the context under the slot's lock, the view recording the winner
+(`ghost_ctx_deadline`). The edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-ctor | `cmisc_fields` (`external_body`): the shim fields as `new_for_port` sets them, wired by the verified constructor | the shims' constructors are outside the verifier's view |
+| T9-ghost | `try_own_c` takes the task's token `&mut` | the executing thread's right to own the context |
+| T3 | `get_mut(&cid)` as remove / insert on the slot (as in T2-3b) | the verifier's map API |
+
+89 items verified in `scheduler.rs`, no trigger note; the manifest 282 items.

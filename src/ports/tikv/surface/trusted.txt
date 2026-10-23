@@ -279,6 +279,7 @@ storage/txn/scheduler.rs:get_sched_pool                     external_body  the p
 storage/txn/scheduler.rs:is_undetermined_error*2              external_body  the engine error's kind (host)
 storage/txn/scheduler.rs:get_txn_status_cache               external_body  the cache handle (a field)
 storage/txn/scheduler.rs:new_for_port                       external_body  the constructor (T9-ctor: the shims' values)
+storage/txn/scheduler.rs:cmisc_fields                       external_body  the concurrent scheduler's shim fields (T9-ctor: the shims' values; the parts the proofs read are `cnew_parts`, verified)
 storage/txn/task.rs:force_create                            external_body  a task from a command (the TLS tracker token)
 storage/txn/task.rs:tracker_token                           external_body  accessor (an opaque token)
 storage/txn/task.rs:cmd_mut                                 external_body  accessor
