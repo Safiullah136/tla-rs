@@ -166,7 +166,7 @@ pub const TASKS_SLOTS_NUM: usize = 1 << 12; // [port, T2-3b, T9-vis] read by the
 pub const DEFAULT_EXECUTION_DURATION_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 pub const LAST_CHANGE_TS: Feature = Feature::require(6, 5, 0);
 
-type SVec<T> = SmallVec<T>;
+type SVec<T> = SmallVec<T>; // [port, T2-3a, T9-syntax] the alias the seed keeps for the `SmallVec` shim
 
 verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
 
@@ -295,7 +295,7 @@ impl TaskContext {
             cb: Some(cb),
             pr: None,
             woken_up_resumable_lock_requests: smallvec![],
-            owned: false,
+            owned: false, // [port, T2-3b, T9-syntax] `AtomicBool` behind `&mut self` (§4.20)
             toks,
             parked: Ghost(false),
             write_bytes,
@@ -1206,7 +1206,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
     }
 
     fn new_task_context(
-        &mut self,
+        &mut self, // [port, T2-3b, T9-syntax] interior mutability made explicit (§4.20)
         task: Task,
         callback: SchedulerTaskCallback,
         prepared_latches: Option<Lock>,
@@ -1299,7 +1299,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
 
     #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
     fn store_lock_changes(
-        &mut self,
+        &mut self, // [port, T2-3b, T9-syntax] interior mutability made explicit (§4.20)
         cid: u64,
         woken_up_resumable_lock_requests: SVec<Box<LockWaitEntry>>,
     ) {
@@ -1322,7 +1322,7 @@ impl<L: LockManager> TxnSchedulerInner<L> {
     /// latches and tokens), is parked again (another hash's owner is ahead), or, its deadline passed, takes the pending
     /// hash as owned with its token (an error reply follows, then the release).
     fn acquire_lock_on_wakeup(
-        &mut self,
+        &mut self, // [port, T2-3b, T9-syntax] interior mutability made explicit (§4.20)
         cid: u64,
     ) -> (r: Result<Option<Task>, (String, TaskMetadata<'_>, CommandPri, StorageError)>)
         requires

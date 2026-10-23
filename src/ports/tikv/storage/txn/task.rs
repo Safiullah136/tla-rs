@@ -64,7 +64,7 @@ impl Task {
         }
     }
 
-    pub(crate) fn cid(&self) -> (r: u64)
+    pub(crate) fn cid(&self) -> (r: u64) // [port, T2-3a, T9-vis] crate-visible, named return
         ensures r == self.cid,
     {
         self.cid
@@ -105,7 +105,7 @@ impl Task {
 
     /// extra_op is set after getting snapshot and before the command is
     /// processed.
-    pub(crate) fn set_extra_op(&mut self, extra_op: ExtraOp)
+    pub(crate) fn set_extra_op(&mut self, extra_op: ExtraOp) // [port, T2-3a, T9-vis] crate-visible
         ensures *self == (Task { extra_op, ..*old(self) }),
     {
         self.extra_op = extra_op

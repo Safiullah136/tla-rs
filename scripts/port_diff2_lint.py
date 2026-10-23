@@ -353,8 +353,14 @@ def main():
     ap.add_argument("--stats", action="store_true")
     ap.add_argument("--show", default="UNREGISTERED", help="which categories to print (substring), or 'none'")
     ap.add_argument("--breakdown", action="store_true", help="split the ghost lines into recording / contract / proof (audit §10)")
+    # [T2-4h] another port: its path, its own (hand-written) files by basename, and its own directories by path substring
+    ap.add_argument("--path", default=PATH, help="the port's directory (default: the raft-rs port)")
+    ap.add_argument("--own", default="", help="extra port-own basenames, comma-separated (outside the only-add-proof rule)")
+    ap.add_argument("--own-dirs", default="", help="port-own directories, comma-separated path substrings (e.g. surface/,shims/)")
     args = ap.parse_args()
-    diff = subprocess.run(["git", "diff", "-U2", args.base, "--", PATH], capture_output=True, text=True, check=True).stdout
+    port_own = set(PORT_OWN) | {x for x in args.own.split(",") if x}
+    own_dirs = [x for x in args.own_dirs.split(",") if x]
+    diff = subprocess.run(["git", "diff", "-U2", args.base, "--", args.path], capture_output=True, text=True, check=True).stdout
     counts = Counter()
     per_file = {}
     flagged = []
@@ -365,7 +371,7 @@ def main():
         base = fname.split("/")[-1]
         if not fname.endswith(".rs"):  # [A16] surface/trusted.txt and the schemas: no code
             continue
-        if base in PORT_OWN:
+        if base in port_own or any(d in fname for d in own_dirs):
             own[fname] += sum(1 for k, _, _ in lines if k == "+")
             continue
         if base in WHOLE_FILE_T:
@@ -385,7 +391,7 @@ def main():
         rec = con = prf = 0
         for fname, lines in hunks(diff):
             base = fname.split("/")[-1]
-            if base in PORT_OWN or base in WHOLE_FILE_T:
+            if base in port_own or any(d in fname for d in own_dirs) or base in WHOLE_FILE_T:
                 continue
             regions = region_cache.setdefault(fname, ghost_regions(fname))
             for kind, text, cat in classify_hunk(lines, regions, {}):

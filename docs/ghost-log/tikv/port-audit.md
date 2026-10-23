@@ -1084,3 +1084,30 @@ identical, `expected.txt` 233 lines. The sequential `Host` still admits no prewr
 its `arrive` precondition would need the transaction's status, framed per transaction — the concurrent host's
 arrival event carries the stable part instead. 165 + 27 + 111 items verified across the touched modules, no
 trigger note.
+
+### 4.42 T2-4h: the fidelity baseline after the concurrency work (2026-10-23)
+
+**diff-1** (`scripts/port_diff_tikv.sh`, the seeded files against the pin): 35,997 upstream lines, **94.9 %
+verbatim** (95.4 % at T1b's seed, 96.0 % after T1c, 98.0 % at T1a). The drop is the proof's: `txn/latch.rs` 555
+upstream lines, 2,643 in the port, 78.4 % (the latch's specification and `LView`); `commands/mod.rs` 72.0 % (the
+command hub's excluded members); the error shells as before. `scheduler.rs` and `task.rs` are item subsets
+(§4.19) and outside this table.
+
+**diff-2** (`scripts/port_diff2_lint.py`, now parameterised: `--path`, `--own`, `--own-dirs`; the port's own files
+— `surface/`, `shims/`, the `sched_*` / `clatch` modules, the pool and flow-controller shims — outside the rule):
+
+| base | ghost lines added | registered exec rewrites | unregistered (added / removed) |
+|---|---|---|---|
+| d47dd8e3 (T-slice seed) | 6,766 | 5,120 | 532 / 238 |
+| df8bd279 (T1b seed) | 4,182 | 2,325 | 42 / 133 |
+| 2cfa250c (T2-3a seed) | 2,788 | 2,110 | 61 / 120 |
+
+Against the T2-3a seed, `scheduler.rs` (2,056 ghost / 2,066 registered) and `task.rs` are clean once the five
+T2-3b signature rewrites carry their inline tags (`&mut self`, `pub(crate)`, the plain `owned` flag, the `SVec`
+alias; §4.20 recorded them in prose). What the lint still flags is its own classification (it was tuned on the
+raft-rs port): lines of `proof fn` bodies in `latch.rs` written in proof mode, the `LView` ghost struct, the two
+removed spec lines of a reshaped certificate in `resolve_lock.rs`, and the files seeded after a given base
+appearing whole as additions against it. The rule's substance — every exec rewrite registered with its reason —
+holds through the T ledger (§4.19–4.41); making the lint's classifier read Verus proof-mode bodies is a follow-up
+on the tool, not on the port. The multi-threaded differential harness (scenarios M, M2, M3) is the executable side
+of fidelity; its oracle is the engine's write order (roadmap §6).
