@@ -73,7 +73,7 @@ use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd, st_o
 use super::sched_ghost::{ghost_store_arrive, ghost_store_env};
 use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, begin_label, snapshot_label, issue_label};
 use crate::protocol::TiKV::ghost_log::action_seg;
-use crate::ports::tikv::surface::effects::{run_effect, effect_ok, keys_carried};
+use crate::ports::tikv::surface::effects::{run_effect, run_effect_exec, lemma_effect_certify, cmd_gate, lemma_cmd_gate, effect_ok, effect_cert, keys_carried};
 use vstd::pervasive::proof_from_false;
 use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_ctx_own, ghost_ctx_deadline, ghost_ctx_effect, ghost_store_facts, ghost_exec_facts, ghost_pool_push, ghost_pool_pop, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
 use super::clatch::{wakes_of, acq_steps};
@@ -4779,16 +4779,25 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     /// `try_own` by the executing thread after its snapshot (`try_own_c`), with the store's agreement under the
     /// engine's lock: owned, the recorded token map reads the engine's view's slices (the snapshot's).
     /// [T2-4c] `agree` under both locks: the tokens' values are the view's slices at the snapshot
-    pub(crate) fn try_own_agree<E: Engine>(&self, cid: u64, Tracked(tok): Tracked<&mut CmdTok>, e: &E, Tracked(st_half): Tracked<&GhostVar<StoreSt>>) -> (r: bool)
+    pub(crate) fn try_own_agree<E: Engine>(&self, cid: u64, Tracked(tok): Tracked<&mut CmdTok>, e: &E, Tracked(st_half): Tracked<&GhostVar<StoreSt>>) -> (r: (bool, Ghost<Lock>))
         requires
             self.wf(), old(tok).id() == self.k().cmd_id, old(tok).key() == cid,
             old(tok).value() is Taken, !old(tok).value()->Taken_1, old(tok).value()->Taken_2 is None,
             st_half.id() == self.k().st_id, st_half@ == st_of(e),
         ensures
-            r ==> tok.id() == self.k().cmd_id && tok.key() == cid && tok.value() is Taken && tok.value()->Taken_0 == old(tok).value()->Taken_0
+            r.0 ==> tok.id() == self.k().cmd_id && tok.key() == cid && tok.value() is Taken && tok.value()->Taken_0 == old(tok).value()->Taken_0
                 && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some
                 && forall|h: u64| tok.value()->Taken_2.unwrap().dom().contains(h) ==> #[trigger] tok.value()->Taken_2.unwrap()[h] == slice_of(e.view(), h),
-            !r ==> *tok == *old(tok),
+            // [T2-4f] owned: the context's lock (full, covering the command's keys; the recorded tokens are its hashes') and the
+            // command's stable readiness at the store — what the gate at the snapshot is derived from
+            r.0 ==> ({
+                let t = old(tok).value()->Taken_0;
+                let toks = tok.value()->Taken_2.unwrap();
+                &&& r.1@.wf() && r.1@.owned_count == r.1@.hashes().len() && toks.dom() == hash_set(r.1@.owned())
+                &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), r.1@)
+                &&& cmd_stable(e.cfg(), e.log(), e.env(), t.spec_cmd())
+            }),
+            !r.0 ==> *tok == *old(tok),
             st_run_ok(st_half@),
     {
         proof { lemma_slots_num(); }
@@ -4814,7 +4823,9 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         if r {
             e.agree(Tracked(tctx.toks.borrow()));
         }
+        let ghost lock = tctx.lock;
         slot.insert(cid, tctx);
+        let Tracked(cred1) = create_open_invariant_credit();
         proof {
             lemma_slot_view(slot@);
             assert(slot@ =~= m0.insert(cid, tctx));
@@ -4825,9 +4836,14 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             }
             assert(half@ =~= slot_view(slot@));
             lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+            // [T2-4f] owned: the context's facts and the command's stable readiness, read through the invariant
+            if r {
+                ghost_exec_facts(self.inv.borrow(), &half, tok, st_half, cid, cred1);
+                assert(half@[cid] == ctx_view(tctx));
+            }
         }
         handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
-        r
+        (r, Ghost(lock))
     }
 
     /// Before the effect, under the engine's lock: the executing command's context read (`agree_hook`): its lock
@@ -4977,6 +4993,8 @@ pub open spec fn exec_ok(k: SchedK, f: InFlight, vsnap: MvccView, tok: CmdTok) -
     &&& tok.value()->Taken_0.spec_cid() == f.cid && tok.value()->Taken_0.has_cmd() && tok.value()->Taken_0.spec_cmd() == f.cmd
     &&& f.v@ == vsnap && view_ok(vsnap)
     &&& forall|h: u64| tok.value()->Taken_2.unwrap().dom().contains(h) ==> #[trigger] tok.value()->Taken_2.unwrap()[h] == slice_of(vsnap, h)
+    // [T2-4f] the gate at the snapshot (derived under the engine's read lock at the snapshot): the decision core runs off the lock
+    &&& cmd_gate(f.cmd, vsnap)
 }
 
 impl<E: Engine, L: LockManager> CHost<E, L> {
@@ -5146,7 +5164,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 let cell = rh.borrow();
                 let snap = cell.e.snapshot();
                 let ghost v = cell.e.view();
-                let owned = self.sched.try_own_agree(cid, Tracked(&mut tok), &cell.e, Tracked(cell.st_half.borrow()));
+                let (owned, Ghost(lock)) = self.sched.try_own_agree(cid, Tracked(&mut tok), &cell.e, Tracked(cell.st_half.borrow()));
+                let ghost cfg = cell.e.cfg();
+                let ghost h = cell.e.log();
+                let ghost env0 = cell.e.env();
+                let ghost sch0 = cell.e.sched();
                 rh.release_read();
                 if !owned {
                     // [port, T2-3c] upstream `process_write`: the deadline event owned the context first
@@ -5157,6 +5179,18 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 // counter at the view it snapshots; the sequential host's `run_next` precondition, which no caller
                 // can state of the shared view)
                 proof { assume(cmd_view_ok(cmd, v)); }
+                // [T2-4f] the gate at the snapshot, from the store's facts at it (the decision core will run off the lock)
+                proof {
+                    let toks0 = tok.value()->Taken_2.unwrap();
+                    assert(lock.owned() =~= lock.hashes());
+                    assert forall|j: int| 0 <= j < cmd_keys(cmd).len() implies
+                        key_same(v, v, (#[trigger] cmd_keys(cmd)[j]).0@) && toks0.dom().contains(key_hash(cmd_keys(cmd)[j].0@)) by {
+                        let hh = key_hash(cmd_keys(cmd)[j].0@);
+                        assert(lock.hashes().contains(hh));
+                    }
+                    assert(keys_carried(cmd, v, v, toks0.dom()));
+                    lemma_cmd_gate(cfg, h, v, env0, sch0, cmd, v, toks0.dom());
+                }
                 Some((InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v) }, snap, Tracked(tok)))
             }
         }
@@ -5168,49 +5202,52 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// (`on_write_finished`). Or, the certificate failing, the error reply and the release (`finish_with_err`).
     #[verifier::rlimit(60)]
     pub(crate) fn effect(&self, f: InFlight, snap: E::Snap, Tracked(tok): Tracked<CmdTok>, ctx: WriteContext<'_, L>)
-        requires self.wf(), exec_ok(self.k(), f, snap.mvcc_view(), tok), cmd_view_ok(f.cmd, snap.mvcc_view()),
+        requires self.wf(), exec_ok(self.k(), f, snap.mvcc_view(), tok),
     {
         let InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v0) } = f;
         let ghost cmdg = cmd;
         let tracked mut tok = tok;
         let ghost toks0 = tok.value()->Taken_2.unwrap();
         let ghost toks_dom = toks0.dom();
-        let (cell, wh) = self.e.acquire_write();
-        let ghost pred = self.e.pred();
-        let ECell { e: mut e, st_half: Tracked(mut st_half) } = cell;
-        let ghost cfg = e.cfg();
-        let ghost h = e.log();
-        let ghost vn = e.view();
-        let ghost env0 = e.env();
-        let ghost sch0 = e.sched();
-        // the tokens read the current view's slices of the command's hashes: its keys look the same as at the snapshot
-        let Ghost(lock) = self.sched.agree_c(&e, cid, Tracked(&tok), Tracked(&st_half));
-        proof {
-            // the lock is full: its tokens are those of all its hashes, which cover the keys
-            assert(lock.owned() =~= lock.hashes());
-            assert forall|j: int| 0 <= j < cmd_keys(cmdg).len() implies
-                key_same(v0, vn, (#[trigger] cmd_keys(cmdg)[j]).0@) && toks_dom.contains(key_hash(cmd_keys(cmdg)[j].0@)) by {
-                let kb = cmd_keys(cmdg)[j].0@;
-                let hh = key_hash(kb);
-                assert(lock.hashes().contains(hh));
-                assert(toks_dom.contains(hh));
-                assert(slice_of(v0, hh) == toks0[hh]);
-                assert(slice_of(vn, hh) == toks0[hh]);
-                lemma_slice_frame(v0, vn, kb);
-            }
-            assert(keys_carried(cmdg, v0, vn, toks_dom));
-        }
-        let rc = run_effect::<E::Snap, L>(cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(sch0), Ghost(toks_dom));
+        // [T2-4f] the decision core on the snapshot, off the engine's lock (as TiKV's `process_write`): its certificate at the snapshot's view
+        let rc = run_effect_exec::<E::Snap, L>(cmd, snap, ctx);
         match rc {
             Err(err) => {
-                wh.release_write(ECell { e, st_half: Tracked(st_half) });
                 self.sched.finish_with_err(cid, StorageError::from(err), None, Tracked(tok)); // [port, T2-3c, T3] the conversion at the caller
             }
-            Ok(res) => {
-                let (wr, log1g, sch1g) = res;
-                let ghost log1 = log1g@;
-                let ghost sch1 = sch1g@;
-                proof { assert(effect_ok(cfg, h, vn, env0, sch0, toks_dom, cmdg, wr, log1, sch1)); }
+            Ok(wr) => {
+                let ghost wrg = wr;
+                // the write under the engine's lock: the certificate re-based onto the then-current history (the held keys
+                // look as at the snapshot — the latches), then `write_held` with the context's tokens
+                let (cell, wh) = self.e.acquire_write();
+                let ECell { e: mut e, st_half: Tracked(mut st_half) } = cell;
+                let ghost cfg = e.cfg();
+                let ghost h = e.log();
+                let ghost vn = e.view();
+                let ghost env0 = e.env();
+                let ghost sch0 = e.sched();
+                let Ghost(lock) = self.sched.agree_c(&e, cid, Tracked(&tok), Tracked(&st_half));
+                let ghost mut log1: Seq<Entry> = h;
+                let ghost mut sch1: Seq<int> = sch0;
+                proof {
+                    // the lock is full: its tokens are those of all its hashes, which cover the keys
+                    assert(lock.owned() =~= lock.hashes());
+                    assert forall|j: int| 0 <= j < cmd_keys(cmdg).len() implies
+                        key_same(v0, vn, (#[trigger] cmd_keys(cmdg)[j]).0@) && toks_dom.contains(key_hash(cmd_keys(cmdg)[j].0@)) by {
+                        let kb = cmd_keys(cmdg)[j].0@;
+                        let hh = key_hash(kb);
+                        assert(lock.hashes().contains(hh));
+                        assert(toks_dom.contains(hh));
+                        assert(slice_of(v0, hh) == toks0[hh]);
+                        assert(slice_of(vn, hh) == toks0[hh]);
+                        lemma_slice_frame(v0, vn, kb);
+                    }
+                    assert(keys_carried(cmdg, v0, vn, toks_dom));
+                    let p = lemma_effect_certify(cfg, h, vn, env0, sch0, toks_dom, cmdg, v0, wrg);
+                    log1 = p.0;
+                    sch1 = p.1;
+                    assert(effect_ok(cfg, h, vn, env0, sch0, toks_dom, cmdg, wrg, log1, sch1));
+                }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
                 let _receipt = self.sched.effect_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), batch, Ghost(log1), Ghost(sch1));
                 wh.release_write(ECell { e, st_half: Tracked(st_half) });

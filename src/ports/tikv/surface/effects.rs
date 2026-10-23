@@ -38,7 +38,7 @@ use crate::ports::tikv::storage::txn::commands::commit::commit_gate;
 use crate::ports::tikv::storage::txn::commands::cleanup::cleanup_gate;
 use crate::ports::tikv::storage::txn::commands::rollback::rollback_gate;
 use crate::ports::tikv::storage::txn::commands::check_txn_status::{check_gate, check_known};
-use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::lite_gate;
+use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::{lite_gate, lite_known};
 use crate::ports::tikv::storage::txn::{Result, Error, ErrorInner};
 use crate::ports::tikv::storage::lock_manager::LockManager;
 use crate::ports::tikv::txn_types::TimeStamp;
@@ -76,64 +76,104 @@ fn unreachable_kind_error() -> (r: Error)
     Error::from(ErrorInner::InvalidTxnTso { start_ts: TimeStamp::zero(), commit_ts: TimeStamp::zero() })
 }
 
-/// The effect of a gated command at a later view (the kinds' arms are the drivers' bodies, `drivers.rs`).
-#[verifier::rlimit(60)]
-pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: WriteContext<'_, L>,
-    Ghost(cfg): Ghost<TCfg>, Ghost(h): Ghost<Seq<Entry>>, Ghost(vn): Ghost<MvccView>, Ghost(env): Ghost<Seq<Entry>>, Ghost(sch): Ghost<Seq<int>>,
-    Ghost(dom): Ghost<ISet<u64>>) -> (r: Result<(WriteResult, Ghost<Seq<Entry>>, Ghost<Seq<int>>)>)
-    requires
-        store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, sch),
-        // [T2-4e] the stable part of readiness alone: the freshness is derived here, from the view the code checks
-        cmd_stable(cfg, h, env, cmd), cmd_view_ok(cmd, snap.mvcc_view()), view_ok(snap.mvcc_view()),
-        keys_carried(cmd, snap.mvcc_view(), vn, dom),
-    ensures r is Ok ==> effect_ok(cfg, h, vn, env, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
-{
-    let ghost v0 = snap.mvcc_view();
-    let ghost cmdg = cmd;
-    proof {
-        lemma_extends_refl(h);
-        lemma_run_wf(cfg, h, env, sch);
-        // [T2-4e] the abort kinds' freshness is their transactions' having begun; the commit's is read off the view below
-        if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus { lemma_ready_of_stable(cfg, h, env, cmdg); }
+/// [T2-4f] The gate of a command at a view (the kinds' `WriteCommand::gate`): what the decision core asks of the
+/// snapshot it decides over.
+pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
+    match cmd {
+        Command::Commit(c) => commit_gate(c.keys@, v),
+        Command::Cleanup(c) => cleanup_gate(c.key, c.start_ts, v),
+        Command::Rollback(c) => rollback_gate(c.keys@, c.start_ts, v),
+        Command::CheckTxnStatus(c) => check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, v),
+        Command::ResolveLockLite(c) => lite_gate(c.resolve_keys@, c.start_ts, c.commit_ts, v),
+        Command::ResolveLock(c) => resolve_gate(c.key_locks@, c.txn_status@, v),
+        _ => false,
     }
+}
+
+/// [T2-4f] The certificate of a result at the snapshot's view (the kinds' `WriteCommand::cert`, `Ok` side): what the
+/// decision core promises of the batch and the reply, in the terms of the Couple.
+pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> bool {
     match cmd {
         Command::Commit(c) => {
-            let ghost cg = c;
-            let ghost keys = c.keys@;
-            proof { assert(commit_gate(c.keys@, v0)); }
-            let rc = <Commit as WriteCommand<S, L>>::process_write(c, snap, ctx);
-            match rc {
-                Err(err) => Err(err),
-                Ok(wr) => {
-                    let ghost (sB, oB) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
-                        #[trigger] commit_chain(v0, keys, cg.lock_ts, cg.commit_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
-                    let ghost n = keys.len() as int;
-                    let ghost log1 = commit_log(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
-                    let ghost sch1 = commit_sched(sch, oB, n);
-                    proof {
-                        assert forall|j: int| 0 <= j < keys.len() implies key_same(v0, vn, (#[trigger] keys[j]).0@) && dom.contains(key_hash(keys[j].0@)) by {
-                            assert(cmd_keys(cmdg)[j] == keys[j]);
-                        }
-                        lemma_commit_chain_stable_same(v0, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB);
-                        // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view
-                        lemma_commit_fresh_from_view(cfg, 0, h, vn, env, keys, cg.lock_ts, cg.commit_ts, sB, oB);
-                        lemma_commit_segments(cfg, 0, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
-                        lemma_commit_log_extends(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
-                        lemma_commit_log_composed(cfg, h, env, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
-                        assert(sB.last() == sB[n]);
-                        lemma_commit_chain_held(vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, dom, n);
-                        assert(log_frame(replay(h), replay(log1), cmdg));
-                    }
-                    Ok((wr, Ghost(log1), Ghost(sch1)))
-                }
-            }
+            &&& c.lock_ts.0 < c.commit_ts.0
+            &&& exists|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                #[trigger] commit_chain(v0, c.keys@, c.lock_ts, c.commit_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@
+            &&& wr.pr == (ProcessResult::TxnStatus { txn_status: TxnStatus::Committed { commit_ts: c.commit_ts } })
+            &&& wr.known_txn_status@ == seq![(c.lock_ts, c.commit_ts)]
+            &&& wr.new_acquired_locks@.len() == 0
         },
         Command::Cleanup(c) => {
-            let ghost cg = c;
-            let ghost kb = c.key.0@;
-            let ghost ts = c.start_ts;
-            proof {
-                assert(cmd_keys(cmdg)[0] == cg.key);
+            &&& exists|old: MvccTxn, new: MvccTxn, rel: Option<ReleasedLock>|
+                #[trigger] cleanup_outcome(v0, c.key.0@, c.start_ts, true, old, new, rel)
+                && old.modifies@.len() == 0 && old.start_ts == c.start_ts && wr.to_be_write.modifies@ == new.modifies@
+            &&& wr.pr == ProcessResult::Res
+            &&& wr.new_acquired_locks@.len() == 0
+        },
+        Command::Rollback(c) => {
+            &&& exists|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                #[trigger] rollback_chain(v0, c.keys@, c.start_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@
+            &&& wr.pr == ProcessResult::Res
+            &&& wr.new_acquired_locks@.len() == 0
+        },
+        Command::CheckTxnStatus(c) => {
+            &&& exists|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel: Option<ReleasedLock>|
+                #[trigger] check_outcome(v0, c.primary_key.0@, c.lock_ts, c.current_ts, c.caller_start_ts, c.rollback_if_not_exist, old, new, (status, rel))
+                && old.modifies@.len() == 0 && old.start_ts == c.lock_ts && wr.to_be_write.modifies@ == new.modifies@
+                && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
+                && wr.known_txn_status@ == check_known(c.lock_ts, status)
+            &&& wr.new_acquired_locks@.len() == 0
+        },
+        Command::ResolveLockLite(c) => {
+            &&& if c.commit_ts.0 != 0 {
+                exists|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                    #[trigger] commit_chain(v0, c.resolve_keys@, c.start_ts, c.commit_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@
+            } else {
+                exists|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                    #[trigger] rollback_chain(v0, c.resolve_keys@, c.start_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@
+            }
+            &&& wr.pr == ProcessResult::Res
+            &&& wr.known_txn_status@ == lite_known(c.start_ts, c.commit_ts)
+            &&& wr.new_acquired_locks@.len() == 0
+        },
+        Command::ResolveLock(c) => {
+            &&& exists|done: int, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                #[trigger] resolve_chain(v0, c.key_locks@, c.txn_status@, states, outs, done)
+                && wr.to_be_write.modifies@ == states.last().modifies@
+                && known_ok(wr.known_txn_status@, c.key_locks@, c.txn_status@, done)
+                && (resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < MAX_TXN_WRITE_SIZE as int
+                    ==> done == c.key_locks@.len() && (c.scan_key is None ==> wr.pr == ProcessResult::Res))
+            &&& wr.new_acquired_locks@.len() == 0
+        },
+        _ => false,
+    }
+}
+
+/// [T2-4f] The gate at the snapshot, from the store's facts at a view the snapshot agrees with on the command's keys
+/// (the current view at the snapshot, or a later one) and the stable part of readiness; the check's byte bound is the
+/// premise `cmd_view_ok`.
+#[verifier::rlimit(60)]
+pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, sch: Seq<int>, cmd: Command, v0: MvccView, dom: ISet<u64>)
+    requires
+        store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, sch),
+        cmd_stable(cfg, h, env, cmd), cmd_view_ok(cmd, v0), view_ok(v0),
+        keys_carried(cmd, v0, vn, dom),
+    ensures cmd_gate(cmd, v0),
+{
+    let cmdg = cmd;
+    lemma_extends_refl(h);
+    lemma_run_wf(cfg, h, env, sch);
+    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus { lemma_ready_of_stable(cfg, h, env, cmdg); }
+    match cmd {
+        Command::Commit(c) => {
+            let cg = c;
+            let keys = c.keys@;
+             assert(commit_gate(c.keys@, v0));
+        },
+        Command::Cleanup(c) => {
+            let cg = c;
+            let kb = c.key.0@;
+            let ts = c.start_ts;
+                            assert(cmd_keys(cmdg)[0] == cg.key);
                 assert(key_same(v0, vn, kb) && dom.contains(key_hash(kb)));
                 // the gate at the snapshot: the store's facts at the current view, carried to the snapshot's (the key agrees)
                 lemma_lock_consistent_of(cfg, 0, vn, replay(h), kb);
@@ -142,37 +182,12 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                 lemma_lock_consistent_same(vn, v0, kb);
                 lemma_slot_free_same(vn, v0, kb, ts.0 as int);
                 assert(cleanup_gate(cg.key, cg.start_ts, v0));
-            }
-            let rc = <Cleanup as WriteCommand<S, L>>::process_write(c, snap, ctx);
-            match rc {
-                Err(err) => Err(err),
-                Ok(wr) => {
-                    let ghost (o, n, rel) = choose|old: MvccTxn, new: MvccTxn, rel: Option<ReleasedLock>|
-                        #[trigger] cleanup_outcome(v0, kb, ts, true, old, new, rel)
-                        && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@;
-                    let ghost st = cu_stages(vn, kb, ts, true, o, n);
-                    let ghost log1 = cleanup_log(cfg, h, vn, kb, ts, true, o, n, st);
-                    let ghost sch1 = cleanup_sched(sch, st);
-                    proof {
-                        lemma_cleanup_outcome_stable_same(v0, vn, kb, ts, true, o, n, rel);
-                        lemma_cleanup_segments(cfg, 0, h, vn, kb, ts, true, o, n, rel, st);
-                        lemma_cleanup_batch_view(vn, kb, ts, true, o, n, rel);
-                        lemma_cleanup_log_composed(cfg, h, env, sch, vn, kb, ts, true, o, n, rel, st);
-                        assert(view_after(vn, wr.to_be_write.modifies@) == view_after(vn, n.modifies@));
-                        assert(batch_held(o.modifies@, dom));
-                        lemma_cleanup_outcome_held(vn, kb, ts, true, o, n, rel, dom);
-                        assert(log_frame(replay(h), replay(log1), cmdg));
-                    }
-                    Ok((wr, Ghost(log1), Ghost(sch1)))
-                }
-            }
         },
         Command::Rollback(c) => {
-            let ghost cg = c;
-            let ghost ks = c.keys@;
-            let ghost ts = c.start_ts;
-            proof {
-                assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
+            let cg = c;
+            let ks = c.keys@;
+            let ts = c.start_ts;
+                            assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
                     assert(cmd_keys(cmdg)[j] == ks[j]);
                 }
                 assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
@@ -183,36 +198,12 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                     lemma_slot_free_same(vn, v0, ks[j].0@, ts.0 as int);
                 }
                 assert(rollback_gate(ks, ts, v0));
-            }
-            let rc = <Rollback as WriteCommand<S, L>>::process_write(c, snap, ctx);
-            match rc {
-                Err(err) => Err(err),
-                Ok(wr) => {
-                    let ghost (sR, oR) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
-                        #[trigger] rollback_chain(v0, ks, ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
-                    let ghost nk = ks.len() as int;
-                    let ghost log1 = rollback_log(cfg, h, vn, ks, ts, sR, nk);
-                    let ghost sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
-                    proof {
-                        lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
-                        lemma_rollback_chain_segments(cfg, 0, h, vn, ks, ts, sR, oR, nk);
-                        lemma_rollback_chain_view(vn, ks, ts, sR, oR);
-                        lemma_rollback_chain_composed(cfg, h, env, sch, vn, ks, ts, sR, oR, nk);
-                        assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, nk));
-                        lemma_rollback_chain_held(vn, ks, ts, sR, oR, dom, nk);
-                        if nk == 0 { assert(log1 == h); }
-                        assert(log_frame(replay(h), replay(log1), cmdg));
-                    }
-                    Ok((wr, Ghost(log1), Ghost(sch1)))
-                }
-            }
         },
         Command::CheckTxnStatus(c) => {
-            let ghost cg = c;
-            let ghost kb = c.primary_key.0@;
-            let ghost ts = c.lock_ts;
-            proof {
-                assert(cmd_keys(cmdg)[0] == cg.primary_key);
+            let cg = c;
+            let kb = c.primary_key.0@;
+            let ts = c.lock_ts;
+                            assert(cmd_keys(cmdg)[0] == cg.primary_key);
                 assert(key_same(v0, vn, kb) && dom.contains(key_hash(kb)));
                 lemma_lock_consistent_of(cfg, 0, vn, replay(h), kb);
                 lemma_slot_free_of(cfg, 0, vn, replay(h), kb, ts.0 as int);
@@ -220,43 +211,14 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                 lemma_lock_consistent_same(vn, v0, kb);
                 lemma_slot_free_same(vn, v0, kb, ts.0 as int);
                 assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, v0));
-            }
-            let rc = <CheckTxnStatus as WriteCommand<S, L>>::process_write(c, snap, ctx);
-            match rc {
-                Err(err) => Err(err),
-                Ok(wr) => {
-                    let ghost (o, n, st, rel) = choose|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel: Option<ReleasedLock>|
-                        #[trigger] check_outcome(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, old, new, (status, rel))
-                        && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@
-                        && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
-                        && wr.known_txn_status@ == check_known(ts, status);
-                    let ghost r0 = (st, rel);
-                    let ghost stg = ck_stages(vn, kb, ts, cg.caller_start_ts, o, n, r0);
-                    let ghost log1 = ck_log(cfg, h, vn, kb, ts, cg.caller_start_ts, o, n, r0, stg);
-                    let ghost sch1 = cleanup_sched(sch, stg);
-                    proof {
-                        lemma_check_outcome_stable_same(v0, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
-                        lemma_env_cert(cfg, h, env, sch);
-                        lemma_check_segments(cfg, 0, h, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
-                        lemma_check_batch_view(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
-                        lemma_check_log_composed(cfg, h, env, sch, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
-                        assert(view_after(vn, wr.to_be_write.modifies@) == view_after(vn, n.modifies@));
-                        assert(batch_held(o.modifies@, dom));
-                        lemma_check_outcome_held(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, dom);
-                        assert(log_frame(replay(h), replay(log1), cmdg));
-                    }
-                    Ok((wr, Ghost(log1), Ghost(sch1)))
-                }
-            }
         },
         Command::ResolveLockLite(c) => {
-            let ghost cg = c;
-            let ghost ks = c.resolve_keys@;
-            let ghost ts = c.start_ts;
-            let ghost cts = c.commit_ts;
-            let committing = !c.commit_ts.is_zero();
-            proof {
-                assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
+            let cg = c;
+            let ks = c.resolve_keys@;
+            let ts = c.start_ts;
+            let cts = c.commit_ts;
+            let committing = c.commit_ts.0 != 0;
+                            assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
                     assert(cmd_keys(cmdg)[j] == ks[j]);
                 }
                 if !committing {
@@ -271,56 +233,12 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                     assert(rollback_gate(ks, ts, v0));
                 }
                 assert(lite_gate(ks, ts, cts, v0));
-            }
-            let rc = <ResolveLockLite as WriteCommand<S, L>>::process_write(c, snap, ctx);
-            match rc {
-                Err(err) => Err(err),
-                Ok(wr) => {
-                    if committing {
-                        let ghost (sC, oC) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
-                            #[trigger] commit_chain(v0, ks, ts, cts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
-                        let ghost nk = ks.len() as int;
-                        let ghost log1 = commit_log(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
-                        let ghost sch1 = commit_sched(sch, oC, nk);
-                        proof {
-                            lemma_commit_chain_stable_same(v0, vn, ks, ts, cts, sC, oC);
-                            lemma_commit_fresh_from_view(cfg, 0, h, vn, env, ks, ts, cts, sC, oC); // [T2-4e]
-                            lemma_commit_segments(cfg, 0, h, vn, ks, ts, cts, sC, oC, nk);
-                            lemma_commit_log_extends(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
-                            lemma_commit_log_composed(cfg, h, env, sch, vn, ks, ts, cts, sC, oC, nk);
-                            assert(sC.last() == sC[nk]);
-                            lemma_commit_chain_held(vn, ks, ts, cts, sC, oC, dom, nk);
-                            if nk == 0 { assert(log1 == h); }
-                            assert(log_frame(replay(h), replay(log1), cmdg));
-                        }
-                        Ok((wr, Ghost(log1), Ghost(sch1)))
-                    } else {
-                        let ghost (sR, oR) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
-                            #[trigger] rollback_chain(v0, ks, ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
-                        let ghost nk = ks.len() as int;
-                        let ghost log1 = rollback_log(cfg, h, vn, ks, ts, sR, nk);
-                        let ghost sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
-                        proof {
-                            lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
-                            lemma_rollback_chain_segments(cfg, 0, h, vn, ks, ts, sR, oR, nk);
-                            lemma_rollback_chain_view(vn, ks, ts, sR, oR);
-                            lemma_rollback_chain_composed(cfg, h, env, sch, vn, ks, ts, sR, oR, nk);
-                            assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, nk));
-                            lemma_rollback_chain_held(vn, ks, ts, sR, oR, dom, nk);
-                            if nk == 0 { assert(log1 == h); }
-                            assert(log_frame(replay(h), replay(log1), cmdg));
-                        }
-                        Ok((wr, Ghost(log1), Ghost(sch1)))
-                    }
-                }
-            }
         },
         Command::ResolveLock(c) => {
-            let ghost cg = c;
-            let ghost kl = c.key_locks@;
-            let ghost st = c.txn_status@;
-            proof {
-                assert forall|j: int| 0 <= j < kl.len() implies key_same(v0, vn, #[trigger] rl_key(kl, j)) && dom.contains(key_hash(rl_key(kl, j))) by {
+            let cg = c;
+            let kl = c.key_locks@;
+            let st = c.txn_status@;
+                            assert forall|j: int| 0 <= j < kl.len() implies key_same(v0, vn, #[trigger] rl_key(kl, j)) && dom.contains(key_hash(rl_key(kl, j))) by {
                     assert(cmd_keys(cmdg)[j] == kl[j].0);
                     assert(rl_key(kl, j) == cmd_keys(cmdg)[j].0@);
                 }
@@ -335,19 +253,231 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                     lemma_slot_free_same(vn, v0, rl_key(kl, j), rl_txn(kl, j).0 as int);
                 }
                 assert(resolve_gate(kl, st, v0));
-            }
+        },
+        _ => {},
+    }
+}
+
+/// [T2-4f] The decision core on the snapshot, off any lock (TiKV's `process_write` runs on the snapshot alone): the
+/// certificate of its result at the snapshot's view.
+pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: WriteContext<'_, L>) -> (r: Result<WriteResult>)
+    requires cmd_gate(cmd, snap.mvcc_view()),
+    ensures r is Ok ==> effect_cert(cmd, snap.mvcc_view(), r.unwrap()),
+{
+    let ghost v0 = snap.mvcc_view();
+    let ghost cmdg = cmd;
+    match cmd {
+        Command::Commit(c) => {
+            let rc = <Commit as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
+        Command::Cleanup(c) => {
+            let rc = <Cleanup as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
+        Command::Rollback(c) => {
+            let rc = <Rollback as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
+        Command::CheckTxnStatus(c) => {
+            let rc = <CheckTxnStatus as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
+        Command::ResolveLockLite(c) => {
+            let rc = <ResolveLockLite as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
+        Command::ResolveLock(c) => {
             let rc = <ResolveLock as WriteCommand<S, L>>::process_write(c, snap, ctx);
-            match rc {
-                Err(err) => Err(err),
-                Ok(wr) => {
-                    let ghost (done, sR, oR) = choose|done: int, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
+        // the kinds the host does not admit (`cmd_gate` is false of them): unreachable
+        Command::Prewrite(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        Command::PrewritePessimistic(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        Command::ResolveLockReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+    }
+}
+
+/// [T2-4f] The certificate carried to the write (under the engine's lock, at the then-current history `h` and view
+/// `vn`, which agrees with the snapshot on the command's keys — the latches): the segments the batch explains, the
+/// composed history, the frame — `effect_ok`. The re-basing of framework §9.6: whatever took effect between the
+/// snapshot and the write wrote other keys, so the certificate computed at the snapshot explains the batch at `h`.
+#[verifier::rlimit(80)]
+pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, sch: Seq<int>, dom: ISet<u64>,
+    cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
+    requires
+        store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, sch),
+        cmd_stable(cfg, h, env, cmd), view_ok(v0),
+        keys_carried(cmd, v0, vn, dom),
+        effect_cert(cmd, v0, wr),
+    ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
+{
+    let cmdg = cmd;
+    lemma_extends_refl(h);
+    lemma_run_wf(cfg, h, env, sch);
+    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus { lemma_ready_of_stable(cfg, h, env, cmdg); }
+    match cmd {
+        Command::Commit(c) => {
+            let cg = c;
+            let keys = c.keys@;
+                    let (sB, oB) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                        #[trigger] commit_chain(v0, keys, cg.lock_ts, cg.commit_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
+                    let n = keys.len() as int;
+                    let log1 = commit_log(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
+                    let sch1 = commit_sched(sch, oB, n);
+                                            assert forall|j: int| 0 <= j < keys.len() implies key_same(v0, vn, (#[trigger] keys[j]).0@) && dom.contains(key_hash(keys[j].0@)) by {
+                            assert(cmd_keys(cmdg)[j] == keys[j]);
+                        }
+                        lemma_commit_chain_stable_same(v0, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB);
+                        // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view
+                        lemma_commit_fresh_from_view(cfg, 0, h, vn, env, keys, cg.lock_ts, cg.commit_ts, sB, oB);
+                        lemma_commit_segments(cfg, 0, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
+                        lemma_commit_log_extends(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
+                        lemma_commit_log_composed(cfg, h, env, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
+                        assert(sB.last() == sB[n]);
+                        lemma_commit_chain_held(vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, dom, n);
+                        assert(log_frame(replay(h), replay(log1), cmdg));
+                    
+                    (log1, sch1)
+        },
+        Command::Cleanup(c) => {
+            let cg = c;
+            let kb = c.key.0@;
+            let ts = c.start_ts;
+            assert(cmd_keys(cmdg)[0] == cg.key);
+            assert(key_same(v0, vn, kb) && dom.contains(key_hash(kb)));
+                    let (o, n, rel) = choose|old: MvccTxn, new: MvccTxn, rel: Option<ReleasedLock>|
+                        #[trigger] cleanup_outcome(v0, kb, ts, true, old, new, rel)
+                        && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@;
+                    let st = cu_stages(vn, kb, ts, true, o, n);
+                    let log1 = cleanup_log(cfg, h, vn, kb, ts, true, o, n, st);
+                    let sch1 = cleanup_sched(sch, st);
+                                            lemma_cleanup_outcome_stable_same(v0, vn, kb, ts, true, o, n, rel);
+                        lemma_cleanup_segments(cfg, 0, h, vn, kb, ts, true, o, n, rel, st);
+                        lemma_cleanup_batch_view(vn, kb, ts, true, o, n, rel);
+                        lemma_cleanup_log_composed(cfg, h, env, sch, vn, kb, ts, true, o, n, rel, st);
+                        assert(view_after(vn, wr.to_be_write.modifies@) == view_after(vn, n.modifies@));
+                        assert(batch_held(o.modifies@, dom));
+                        lemma_cleanup_outcome_held(vn, kb, ts, true, o, n, rel, dom);
+                        assert(log_frame(replay(h), replay(log1), cmdg));
+                    
+                    (log1, sch1)
+        },
+        Command::Rollback(c) => {
+            let cg = c;
+            let ks = c.keys@;
+            let ts = c.start_ts;
+            assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
+                assert(cmd_keys(cmdg)[j] == ks[j]);
+            }
+                    let (sR, oR) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                        #[trigger] rollback_chain(v0, ks, ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
+                    let nk = ks.len() as int;
+                    let log1 = rollback_log(cfg, h, vn, ks, ts, sR, nk);
+                    let sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
+                                            lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
+                        lemma_rollback_chain_segments(cfg, 0, h, vn, ks, ts, sR, oR, nk);
+                        lemma_rollback_chain_view(vn, ks, ts, sR, oR);
+                        lemma_rollback_chain_composed(cfg, h, env, sch, vn, ks, ts, sR, oR, nk);
+                        assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, nk));
+                        lemma_rollback_chain_held(vn, ks, ts, sR, oR, dom, nk);
+                        if nk == 0 { assert(log1 == h); }
+                        assert(log_frame(replay(h), replay(log1), cmdg));
+                    
+                    (log1, sch1)
+        },
+        Command::CheckTxnStatus(c) => {
+            let cg = c;
+            let kb = c.primary_key.0@;
+            let ts = c.lock_ts;
+            assert(cmd_keys(cmdg)[0] == cg.primary_key);
+            assert(key_same(v0, vn, kb) && dom.contains(key_hash(kb)));
+                    let (o, n, st, rel) = choose|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel: Option<ReleasedLock>|
+                        #[trigger] check_outcome(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, old, new, (status, rel))
+                        && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@
+                        && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
+                        && wr.known_txn_status@ == check_known(ts, status);
+                    let r0 = (st, rel);
+                    let stg = ck_stages(vn, kb, ts, cg.caller_start_ts, o, n, r0);
+                    let log1 = ck_log(cfg, h, vn, kb, ts, cg.caller_start_ts, o, n, r0, stg);
+                    let sch1 = cleanup_sched(sch, stg);
+                                            lemma_check_outcome_stable_same(v0, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
+                        lemma_env_cert(cfg, h, env, sch);
+                        lemma_check_segments(cfg, 0, h, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
+                        lemma_check_batch_view(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
+                        lemma_check_log_composed(cfg, h, env, sch, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
+                        assert(view_after(vn, wr.to_be_write.modifies@) == view_after(vn, n.modifies@));
+                        assert(batch_held(o.modifies@, dom));
+                        lemma_check_outcome_held(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, dom);
+                        assert(log_frame(replay(h), replay(log1), cmdg));
+                    
+                    (log1, sch1)
+        },
+        Command::ResolveLockLite(c) => {
+            let committing = c.commit_ts.0 != 0;
+            let ks = c.resolve_keys@;
+            let ts = c.start_ts;
+            let cts = c.commit_ts;
+            let cg = c;
+            assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
+                assert(cmd_keys(cmdg)[j] == ks[j]);
+            }
+                    if committing {
+                        let (sC, oC) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                            #[trigger] commit_chain(v0, ks, ts, cts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
+                        let nk = ks.len() as int;
+                        let log1 = commit_log(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
+                        let sch1 = commit_sched(sch, oC, nk);
+                                                    lemma_commit_chain_stable_same(v0, vn, ks, ts, cts, sC, oC);
+                            lemma_commit_fresh_from_view(cfg, 0, h, vn, env, ks, ts, cts, sC, oC); // [T2-4e]
+                            lemma_commit_segments(cfg, 0, h, vn, ks, ts, cts, sC, oC, nk);
+                            lemma_commit_log_extends(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
+                            lemma_commit_log_composed(cfg, h, env, sch, vn, ks, ts, cts, sC, oC, nk);
+                            assert(sC.last() == sC[nk]);
+                            lemma_commit_chain_held(vn, ks, ts, cts, sC, oC, dom, nk);
+                            if nk == 0 { assert(log1 == h); }
+                            assert(log_frame(replay(h), replay(log1), cmdg));
+                        
+                        (log1, sch1)
+                    } else {
+                        let (sR, oR) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+                            #[trigger] rollback_chain(v0, ks, ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
+                        let nk = ks.len() as int;
+                        let log1 = rollback_log(cfg, h, vn, ks, ts, sR, nk);
+                        let sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
+                                                    lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
+                            lemma_rollback_chain_segments(cfg, 0, h, vn, ks, ts, sR, oR, nk);
+                            lemma_rollback_chain_view(vn, ks, ts, sR, oR);
+                            lemma_rollback_chain_composed(cfg, h, env, sch, vn, ks, ts, sR, oR, nk);
+                            assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, nk));
+                            lemma_rollback_chain_held(vn, ks, ts, sR, oR, dom, nk);
+                            if nk == 0 { assert(log1 == h); }
+                            assert(log_frame(replay(h), replay(log1), cmdg));
+                        
+                        (log1, sch1)
+                    }
+        },
+        Command::ResolveLock(c) => {
+            let cg = c;
+            let kl = c.key_locks@;
+            let st = c.txn_status@;
+            assert forall|j: int| 0 <= j < kl.len() implies key_same(v0, vn, #[trigger] rl_key(kl, j)) && dom.contains(key_hash(rl_key(kl, j))) by {
+                assert(cmd_keys(cmdg)[j] == kl[j].0);
+                assert(rl_key(kl, j) == cmd_keys(cmdg)[j].0@);
+            }
+                    let (done, sR, oR) = choose|done: int, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
                         #[trigger] resolve_chain(v0, kl, st, states, outs, done) && wr.to_be_write.modifies@ == states.last().modifies@
                         && known_ok(wr.known_txn_status@, kl, st, done)
                         && (resolve_keys_cost(kl, st, kl.len() as int) < MAX_TXN_WRITE_SIZE as int ==> done == kl.len() && (cg.scan_key is None ==> wr.pr == ProcessResult::Res));
-                    let ghost log1 = resolve_log(cfg, h, vn, kl, st, sR, oR, done);
-                    let ghost sch1 = resolve_sched(sch, vn, kl, st, sR, oR, done);
-                    proof {
-                        assert(done == kl.len());
+                    let log1 = resolve_log(cfg, h, vn, kl, st, sR, oR, done);
+                    let sch1 = resolve_sched(sch, vn, kl, st, sR, oR, done);
+                                            assert(done == kl.len());
                         lemma_resolve_chain_stable_same(v0, vn, kl, st, sR, oR, done);
                         lemma_resolve_fresh_from_view(cfg, 0, h, vn, env, kl, st, sR, oR, done); // [T2-4e]
                         lemma_resolve_chain_segments(cfg, 0, h, vn, kl, st, sR, oR, done, done);
@@ -357,15 +487,41 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                         lemma_resolve_chain_held(vn, kl, st, sR, oR, done, dom, done);
                         if done == 0 { assert(log1 == h); }
                         assert(log_frame(replay(h), replay(log1), cmdg));
-                    }
-                    Ok((wr, Ghost(log1), Ghost(sch1)))
-                }
-            }
+                    
+                    (log1, sch1)
         },
-        // the kinds the host does not admit (`cmd_ready` is false of them): unreachable
-        Command::Prewrite(c) => { proof { assert(cmdg is Prewrite); assert(!cmd_stable(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
-        Command::PrewritePessimistic(c) => { proof { assert(cmdg is PrewritePessimistic); assert(!cmd_stable(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
-        Command::ResolveLockReadPhase(c) => { proof { assert(cmdg is ResolveLockReadPhase); assert(!cmd_stable(cfg, h, env, cmdg)); assert(false); } Err(unreachable_kind_error()) },
+        _ => { assert(false); (h, sch) },
+    }
+}
+
+/// The effect of a gated command at a later view: the decision core on the snapshot, then its certificate at the
+/// current history (the two halves `run_effect_exec` / `lemma_effect_certify`, which the concurrent host runs apart).
+pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: WriteContext<'_, L>,
+    Ghost(cfg): Ghost<TCfg>, Ghost(h): Ghost<Seq<Entry>>, Ghost(vn): Ghost<MvccView>, Ghost(env): Ghost<Seq<Entry>>, Ghost(sch): Ghost<Seq<int>>,
+    Ghost(dom): Ghost<ISet<u64>>) -> (r: Result<(WriteResult, Ghost<Seq<Entry>>, Ghost<Seq<int>>)>)
+    requires
+        store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, sch),
+        // [T2-4e] the stable part of readiness alone: the freshness is derived here, from the view the code checks
+        cmd_stable(cfg, h, env, cmd), cmd_view_ok(cmd, snap.mvcc_view()), view_ok(snap.mvcc_view()),
+        keys_carried(cmd, snap.mvcc_view(), vn, dom),
+    ensures r is Ok ==> effect_ok(cfg, h, vn, env, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
+{
+    let ghost v0 = snap.mvcc_view();
+    let ghost cmdg = cmd;
+    proof { lemma_cmd_gate(cfg, h, vn, env, sch, cmdg, v0, dom); }
+    let rc = run_effect_exec::<S, L>(cmd, snap, ctx);
+    match rc {
+        Err(err) => Err(err),
+        Ok(wr) => {
+            let ghost mut log1: Seq<Entry> = h;
+            let ghost mut sch1: Seq<int> = sch;
+            proof {
+                let p = lemma_effect_certify(cfg, h, vn, env, sch, dom, cmdg, v0, wr);
+                log1 = p.0;
+                sch1 = p.1;
+            }
+            Ok((wr, Ghost(log1), Ghost(sch1)))
+        }
     }
 }
 

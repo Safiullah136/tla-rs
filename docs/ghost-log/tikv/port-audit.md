@@ -1045,3 +1045,19 @@ flight on two worker threads — one writes, the others find the keys committed 
 batches: the prewrite and one commit; 2 write records, no lock); runs identical, `expected.txt` 198 lines. The
 sequential `Host` keeps its `arrive` precondition (`cmd_ready`, disjoint transactions): its contract is unchanged.
 145 items verified across `sched_store`, `sched_ghost`, `scheduler`, no trigger note.
+
+### 4.40 T2-4f: the decision core off the engine's lock; the certificate re-based at the write (2026-10-23)
+
+`effects.rs` in three parts: `cmd_gate` (the kinds' `WriteCommand::gate` at a view) with `lemma_cmd_gate` (the
+gate at the snapshot, from the store's facts at a view the snapshot agrees with on the command's keys, the stable
+readiness and the check's byte-bound premise); `run_effect_exec` (the decision core on the snapshot, off any lock,
+as TiKV's `process_write`: its certificate `effect_cert` — the kinds' `WriteCommand::cert` — at the snapshot's
+view); `lemma_effect_certify` (under the engine's lock, at the then-current history and view: the segments the
+batch explains, the composed history, the frame — `effect_ok`; the held keys look as at the snapshot, so the
+certificate computed there explains the batch now — framework §9.6's re-basing, with the latches as the reason
+nothing in between wrote those keys). `run_effect` is the two in sequence for the sequential host. `CHost::effect`
+runs the core off the lock and takes the engine's write lock only for `agree_c`, the certificate and `write_held`;
+`CHost::run_next` derives the gate under the read lock at the snapshot (`exec_ok` carries it; `try_own_agree`
+hands out the context's lock and the command's stable readiness through `ghost_exec_facts`). No exec change in the
+port's own text; the host's lock scope matches TiKV's (the engine serialises the writes alone). Harness unchanged
+(198 lines PASS). 111 items verified across `effects`, `scheduler`, no trigger note. Fidelity item (ii) done.
