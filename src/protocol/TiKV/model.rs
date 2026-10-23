@@ -120,6 +120,12 @@ pub open spec fn fenced(c: Config, s: State, t: int) -> bool {
     exists|k: int| #[trigger] s.fence.contains((t, k))
 }
 
+/// [T3a] `t` holds a lock without a minimum: it fell back to a TSO commit (a classic lock stays until the
+/// transaction is decided, so this is stable while `t` is pending), and no async decision can be made for it.
+pub open spec fn fallen_back(c: Config, s: State, t: int) -> bool {
+    exists|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains((t, k))
+}
+
 /// [T3a] Every key of `t` carries a recorded minimum.
 pub open spec fn all_mins(c: Config, s: State, t: int) -> bool {
     forall|k: int| #![auto] c[t].keys.contains(k) ==> s.mins.dom().contains((t, k))
@@ -227,10 +233,12 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             && owns(s, read.writer, read.key) && s.commit_auth.dom().contains(read.writer)
             && c[read.writer].data_keys.contains(read.key) && s.commit_auth[read.writer] <= read.ts,
         Action::Collapse { txn: t, key: k } => s.rollback.contains((t, k)),
-        // the read fence is for data locks: the code lets a read through a neutral lock whatever its minimum
+        // the read fence is for data locks: the code lets a read through a neutral lock whatever its minimum;
+        // and a fallen-back transaction's record needs no fence (the code drops its memory locks at the fallback
+        // and the batch still carries the computed minima; no async decision can follow)
         Action::PrewriteAsync { txn: t, key: k, min } => prewrite_ok(c, s, t, k)
             && min > t && (c[t].data_keys.contains(k) ==>
-                forall|r: Read| #[trigger] s.reads.contains(r) && r.key == k ==> min > r.ts),
+                (forall|r: Read| #[trigger] s.reads.contains(r) && r.key == k ==> min > r.ts) || fallen_back(c, s, t)),
         Action::DecideAsync { txn: t, ts } => pending(s, t) && !s.cancelled.contains(t)
             && all_locked(c, s, t) && all_mins(c, s, t) && max_min(c, s, t, ts)
             && ts >= s.lower[t],
@@ -388,7 +396,7 @@ pub open spec fn authority_sound(s: State) -> bool {
 /// still commit, is fenced by the floor (the read found the lock and was allowed through the floor).
 pub open spec fn async_fences(c: Config, s: State) -> bool {
     forall|r: Read, t: int| #![trigger s.reads.contains(r), s.mins.dom().contains((t, r.key))]
-        s.reads.contains(r) && pending(s, t) && !s.cancelled.contains(t) && !fenced(c, s, t)
+        s.reads.contains(r) && pending(s, t) && !s.cancelled.contains(t) && !fenced(c, s, t) && !fallen_back(c, s, t)
         && c[t].data_keys.contains(r.key) && s.mins.dom().contains((t, r.key))
         && s.mins[(t, r.key)] <= r.ts ==> s.lower[t] > r.ts
 }

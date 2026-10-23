@@ -78,6 +78,11 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
 {
     assert(wf(c, s));
     let n = apply(c, s, a);
+    assert(n.clock >= 0);
+    assert(n.lower.dom().subset_of(c.dom()));
+    assert forall|r: int| #[trigger] n.snapshots.contains(r) implies 0 < r <= n.clock by {
+        if s.snapshots.contains(r) { assert(0 < r <= s.clock); }
+    }
     assert forall|t: int| #![auto] n.lower.dom().contains(t)
         implies 0 < t <= n.clock && n.lower[t] >= c[t].initial_floor && n.lower[t] > t by {
         if s.lower.dom().contains(t) {
@@ -154,7 +159,7 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         }
     }
     // [T3a] an async decision: of a committed transaction, at the maximum of its (unchanged) minima
-    assert forall|t: int| #![auto] n.async_decided.contains(t) implies
+    assert forall|t: int| #![trigger n.async_decided.contains(t)] n.async_decided.contains(t) implies
         n.commits.dom().contains(t) && all_mins(c, n, t) && max_min(c, n, t, n.commits[t]) by {
         if s.async_decided.contains(t) {
             assert(s.commits.dom().contains(t));
@@ -475,6 +480,10 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
                                 assert(!owns(s, t, k));
                                 assert(owns(s, t, k));
                             }
+                            if fallen_back(c, s, t) {
+                                let k = choose|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains((t, k));
+                                assert(s.mins.dom().contains((t, k)));
+                            }
                             assert(s.lower[t] > r.ts);
                             assert(false);
                         }
@@ -604,11 +613,41 @@ pub proof fn step_async(c: Config, s: State, a: Action)
         let k = choose|k: int| #[trigger] s.fence.contains((t, k));
         assert(n.fence.contains((t, k)));
     }
+    // a fallen-back transaction stays fallen back while pending, uncancelled and unfenced: its classic lock stays
+    assert forall|t: int| #![trigger fallen_back(c, s, t)] fallen_back(c, s, t) && pending(n, t) && !n.cancelled.contains(t) && !fenced(c, n, t)
+        implies fallen_back(c, n, t) by {
+        let k = choose|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains((t, k));
+        match a {
+            Action::PrewriteAsync { txn, key, min } => {
+                assert(key != k);
+                assert(owns(n, t, k) && !n.mins.dom().contains((t, k)));
+            },
+            Action::ResolveAbort { txn, key } => {
+                if txn == t && key == k {
+                    assert(!s.abort_auth.contains(t));
+                    assert(false);
+                }
+                assert(owns(n, t, k));
+            },
+            Action::ResolveCommit { txn, key } => {
+                if key == k { assert(txn == t); assert(false); }
+                assert(owns(n, t, k));
+            },
+            Action::CommitPrimary { txn } => {
+                if c[txn].primary == k { assert(txn == t); assert(false); }
+                assert(owns(n, t, k));
+            },
+            _ => {
+                assert(owns(n, t, k) && !n.mins.dom().contains((t, k)));
+            },
+        }
+    }
     assert forall|r: Read, t: int| #![trigger n.reads.contains(r), n.mins.dom().contains((t, r.key))]
         n.reads.contains(r) && pending(n, t) && !n.cancelled.contains(t)
-        && !fenced(c, n, t) && c[t].data_keys.contains(r.key) && n.mins.dom().contains((t, r.key))
+        && !fenced(c, n, t) && !fallen_back(c, n, t) && c[t].data_keys.contains(r.key) && n.mins.dom().contains((t, r.key))
         && n.mins[(t, r.key)] <= r.ts implies n.lower[t] > r.ts by {
         assert(!fenced(c, s, t));
+        assert(!fallen_back(c, s, t));
         match a {
             Action::ReadKey { read } if read == r => {
                 assert(pending(s, t) && !s.cancelled.contains(t));
