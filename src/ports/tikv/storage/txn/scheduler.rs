@@ -68,7 +68,7 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate, create_open_invariant
 use vstd::open_atomic_invariant;
 use vstd::iset::ISet;
 use super::clatch::CLatches;
-use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_pool_push, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
+use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_pool_push, ghost_pool_pop, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
 use super::clatch::{wakes_of, acq_steps};
 use super::clatch::LatchClient;
 use super::clatch::PreKind;
@@ -3504,7 +3504,7 @@ pub(crate) open spec fn pool_cell_ok(p: PoolPred, c: PoolCell) -> bool {
         let t = #[trigger] c.pool.ready@[i];
         &&& c.toks@.dom().contains(t.spec_cid())
         &&& c.toks@[t.spec_cid()].id() == p.cmd_id
-        &&& c.toks@[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true))
+        &&& c.toks@[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true, false))
     }
     &&& forall|cid: u64| #[trigger] c.toks@.dom().contains(cid) ==>
         exists|i: int| 0 <= i < c.pool.ready@.len() && (#[trigger] c.pool.ready@[i]).spec_cid() == cid
@@ -3791,7 +3791,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
 
     /// `execute` (the port's hook: the task queued on the pool for the host's step), with the task's token.
     fn execute(&self, task: Task, Tracked(tok): Tracked<CmdTok>)
-        requires self.wf(), tok_is(tok, self.k(), task.spec_cid(), CmdState::Taken(task, false)),
+        requires self.wf(), tok_is(tok, self.k(), task.spec_cid(), CmdState::Taken(task, false, false)),
     {
         let (cell, handle) = self.sched_worker_pool.acquire_write();
         proof { lemma_pool_inv(self.sched_worker_pool.pred(), cell); }
@@ -3816,7 +3816,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 let t = #[trigger] p1[i];
                 &&& toks.dom().contains(t.spec_cid())
                 &&& toks[t.spec_cid()].id() == ppred.cmd_id
-                &&& toks[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true))
+                &&& toks[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true, false))
             } by {
                 if i < p0.len() { assert(p1[i] == p0[i]); assert(p0[i].spec_cid() != task.spec_cid()); } else { assert(p1[i] == task); }
             }
@@ -4012,12 +4012,12 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     fn dequeue_task_context(&self, cid: u64, Tracked(tok): Tracked<CmdTok>) -> (r: (TaskContext, Tracked<CmdTok>))
         requires
             self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
-            (tok.value() is Taken && !tok.value()->Taken_1) || tok.value() is Finishing,
+            (tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2) || tok.value() is Finishing,
         ensures
             tok_is(r.1@, self.k(), cid, CmdState::Releasing(r.0.lock, 0int)),
             r.0.lock.wf(), !r.0.parked@, r.0.woken_up_resumable_lock_requests.0@.len() == 0,
             r.0.toks@.id() == self.k().tok_id, r.0.toks@@.dom() == hash_set(r.0.lock.owned()),
-            tok.value() is Taken ==> r.0.task is None,
+            tok.value() is Taken ==> r.0.task is None && r.0.cb is Some,
             tok.value() is Finishing ==> r.0.task is Some,
     {
         proof { lemma_slots_num(); }
@@ -4063,7 +4063,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         requires self.wf(), tok_is(wtok, self.k(), cid, CmdState::Woken),
         ensures
             match r {
-                Ok(Some((task, tok))) => tok_is(tok@, self.k(), task.spec_cid(), CmdState::Taken(task, false)) && task.spec_cid() == cid,
+                Ok(Some((task, tok))) => tok_is(tok@, self.k(), task.spec_cid(), CmdState::Taken(task, false, false)) && task.spec_cid() == cid,
                 Ok(None) => true,
                 Err((_, _, _, _, tok)) => tok_is(tok@, self.k(), cid, CmdState::Finishing),
             },
@@ -4291,6 +4291,232 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             self.put_back_lock_wait_entries(woken_up_resumable_lock_requests);
         }
         self.release_latches(lock, cid, None, toks, Tracked(rel));
+    }
+}
+
+} // verus!
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-4b (b3)] The finish handlers and the pool's pop, `&self` as upstream
+// ---------------------------------------------------------------------------------------------------
+verus! {
+
+impl<L: LockManager> CTxnSchedulerInner<L> {
+    /// The next task the host runs (the port's hook `next_ready`), with its token (`Taken`, not pooled any more).
+    /// [port, T2-4b, T9-ghost] the token out of the pool's cell beside the task
+    pub(crate) fn next_ready(&self) -> (r: Option<(Task, Tracked<CmdTok>)>)
+        requires self.wf(),
+        ensures r is Some ==> tok_is(r.unwrap().1@, self.k(), r.unwrap().0.spec_cid(), CmdState::Taken(r.unwrap().0, false, false)),
+    {
+        let (cell, handle) = self.sched_worker_pool.acquire_write();
+        let ghost ppred = self.sched_worker_pool.pred();
+        proof { lemma_pool_inv(ppred, cell); }
+        let PoolCell { pool: mut pool, half: Tracked(mut half), toks: Tracked(mut toks) } = cell;
+        let ghost p0 = pool.ready@;
+        let r = pool.next_ready();
+        let mut out: Option<(Task, Tracked<CmdTok>)> = None;
+        if let Some(task) = r {
+            let Tracked(cred) = create_open_invariant_credit();
+            let tracked mut tok = toks.tracked_remove(task.spec_cid());
+            proof {
+                ghost_pool_pop(self.inv.borrow(), &mut half, &mut tok, cred);
+                // the cell's tokens are the remaining tasks'
+                let ghost p1 = pool.ready@;
+                assert forall|i: int| 0 <= i < p1.len() implies {
+                    let t = #[trigger] p1[i];
+                    &&& toks.dom().contains(t.spec_cid())
+                    &&& toks[t.spec_cid()].id() == ppred.cmd_id
+                    &&& toks[t.spec_cid()]@ == (t.spec_cid(), CmdState::Taken(t, true, false))
+                } by {
+                    assert(p1[i] == p0[i + 1]);
+                    assert(p0[i + 1].spec_cid() != p0[0].spec_cid());
+                }
+                assert forall|cid: u64| #[trigger] toks.dom().contains(cid) implies
+                    exists|i: int| 0 <= i < p1.len() && (#[trigger] p1[i]).spec_cid() == cid by {
+                    let i = choose|i: int| 0 <= i < p0.len() && (#[trigger] p0[i]).spec_cid() == cid;
+                    assert(i != 0);
+                    assert(p1[i - 1].spec_cid() == cid);
+                }
+                lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+            }
+            out = Some((task, Tracked(tok)));
+        } else {
+            proof { lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(half), toks: Tracked(toks) }); }
+        }
+        handle.release_write(PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+        out
+    }
+
+    /// Event handler for the success of read (the executing thread, holding the task's token): the context dequeued,
+    /// the next command scheduled or the callback answered, the latches released.
+    /// [port, T2-4b, T9-ghost] the task's token in
+    #[verifier::exec_allows_no_decreases_clause] // [T2-4b] reaches the release / wake-up / finish group
+    pub(crate) fn on_read_finished(&self, cid: u64, pr: ProcessResult, tag: CommandKind, Tracked(tok): Tracked<CmdTok>)
+        requires
+            self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
+            tok.value() is Taken, !tok.value()->Taken_1, tok.value()->Taken_2,
+    {
+        SCHED_STAGE_COUNTER_VEC.get(tag).read_finish.inc();
+        debug!("read command finished"; "cid" => cid);
+        let (tctx, Tracked(rel)) = self.dequeue_task_context(cid, Tracked(tok));
+        let TaskContext { lock, cb, toks, .. } = tctx;
+        if let ProcessResult::NextCommand { cmd } = pr {
+            SCHED_STAGE_COUNTER_VEC.get(tag).next_cmd.inc();
+            // [port, T2-4b, T3] `Task::force_create(self.inner.gen_id(), cmd)`: the id and its token first
+            let (ncid, Tracked(itok)) = self.gen_id();
+            let task = Task::force_create(ncid, cmd);
+            self.schedule_command(task, cb.unwrap(), None, Tracked(itok));
+        } else {
+            cb.unwrap().execute(pr);
+        }
+        self.release_latches(lock, cid, None, toks, Tracked(rel));
+    }
+
+    /// Event handler for the success of write (the executing thread, holding the task's token).
+    /// [port, T2-4b, T9-ghost] the task's token in
+    #[verifier::exec_allows_no_decreases_clause] // [T2-4b] reaches the release / wake-up / finish group
+    pub(crate) fn on_write_finished(
+        &self,
+        cid: u64,
+        pr: Option<ProcessResult>,
+        result: EngineResult<()>,
+        lock_guards: Vec<KeyHandleGuard>,
+        pipelined: bool,
+        async_apply_prewrite: bool,
+        new_acquired_locks: Vec<kvrpcpb::LockInfo>,
+        known_txn_status: Vec<(TimeStamp, TimeStamp)>,
+        tag: CommandKind,
+        request_source: &str,
+        metadata: TaskMetadata<'_>,
+        sched_details: &SchedulerDetails,
+        Tracked(tok): Tracked<CmdTok>,
+    )
+        requires
+            self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
+            tok.value() is Taken, !tok.value()->Taken_1, tok.value()->Taken_2,
+            result is Err ==> !undetermined(result->Err_0),
+            // [T2-3c] no reply is parked in the context under the gate: a successful write brings its result
+            result is Ok ==> pr is Some,
+            new_acquired_locks@.len() == 0,
+    {
+        if pipelined {
+            SCHED_STAGE_COUNTER_VEC
+                .get(tag)
+                .pipelined_write_finish
+                .inc();
+        } else if async_apply_prewrite {
+            SCHED_STAGE_COUNTER_VEC
+                .get(tag)
+                .async_apply_prewrite_finish
+                .inc();
+        } else {
+            SCHED_STAGE_COUNTER_VEC.get(tag).write_finish.inc();
+        }
+        debug!("write_command_finished";
+            "req_info" => TrackerTokenArray::new(&[sched_details.tracker]),
+            "cid" => ?cid,
+            "pipelined" => ?pipelined,
+            "async_apply_prewrite" => ?async_apply_prewrite
+        );
+        drop(lock_guards);
+        if result.is_ok() && !known_txn_status.is_empty() {
+            let now = std::time::SystemTime::now();
+            let mut k: usize = 0;
+            while k < known_txn_status.len()
+                invariant self.wf(),
+                decreases known_txn_status@.len() - k,
+            {
+                let (start_ts, commit_ts) = known_txn_status[k];
+                self.txn_status_cache
+                    .insert_committed(start_ts, commit_ts, now);
+                k += 1;
+            }
+        }
+        let (tctx, Tracked(rel)) = self.dequeue_task_context(cid, Tracked(tok));
+        let TaskContext { lock, cb, pr: tctx_pr, woken_up_resumable_lock_requests, toks, .. } = tctx;
+        let mut do_wake_up = !woken_up_resumable_lock_requests.is_empty();
+        if let Some(cb) = cb {
+            let pr = match result {
+                Ok(()) => match pr { Some(p) => p, None => tctx_pr.unwrap() },
+                Err(e) => {
+                    if !Self::is_undetermined_error(&e) {
+                        do_wake_up = false;
+                    } else {
+                        panic_undetermined();
+                    }
+                    ProcessResult::Failed {
+                        err: StorageError::from(e),
+                    }
+                }
+            };
+            if let ProcessResult::NextCommand { cmd } = pr {
+                SCHED_STAGE_COUNTER_VEC.get(tag).next_cmd.inc();
+                // [port, T2-4b, T3] `Task::force_create(self.inner.gen_id(), cmd)`: the id and its token first
+                let (ncid, Tracked(itok)) = self.gen_id();
+                let task = Task::force_create(ncid, cmd);
+                self.schedule_command(task, cb, None, Tracked(itok));
+            } else {
+                GLOBAL_TRACKERS.with_tracker(sched_details.tracker, |tracker: &mut Tracker| {
+                    let now = Instant::now();
+                    tracker.metrics.scheduler_process_nanos = now
+                        .saturating_nanos_since(sched_details.start_instant)
+                        .saturating_sub(sched_details.async_snapshot_nanos);
+                    tracker.metrics.scheduler_throttle_nanos =
+                        sched_details.flow_control_nanos.saturating_add(sched_details.quota_limit_delay_nanos);
+                });
+                cb.execute(pr);
+            }
+        } else {
+            unreachable_cb_taken();
+        }
+        self.on_acquired_locks_finished(request_source, metadata, new_acquired_locks);
+        if do_wake_up {
+            self.wake_pessimistic_port(lock, cid, toks, woken_up_resumable_lock_requests, Tracked(rel));
+        } else {
+            if !woken_up_resumable_lock_requests.is_empty() {
+                self.put_back_lock_wait_entries(woken_up_resumable_lock_requests);
+            }
+            self.release_latches(lock, cid, None, toks, Tracked(rel));
+        }
+    }
+
+    /// [T2-3b] The engine's error kind, read off the opaque error (`undetermined`: the host contract's name for it).
+    #[verifier::external_body] // [port, T2-4b, T9-call] as `TxnScheduler::is_undetermined_error`
+    fn is_undetermined_error(e: &crate::ports::tikv::storage::kv::Error) -> (r: bool)
+        ensures r == undetermined(*e),
+    {
+        if let crate::ports::tikv::storage::kv::ErrorInner::Undetermined(err_msg) = &*(e.0) {
+            error!(
+                "undetermined error is encountered, exit the tikv-server msg={:?}",
+                err_msg
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    /// [port, T2-4b, T9-call] as `TxnScheduler::on_acquired_locks_finished` (the pessimistic path: with no lock
+    /// acquired, upstream returns at once; the body's later part — the lock-wait queues' update, a spawn on the
+    /// high-priority pool — is outside the gate), `&self`
+    #[verifier::external_body]
+    fn on_acquired_locks_finished(&self, request_source: &str, metadata: TaskMetadata<'_>, new_acquired_locks: Vec<kvrpcpb::LockInfo>)
+        requires new_acquired_locks@.len() == 0,
+    {
+        if new_acquired_locks.is_empty() || self.lock_wait_queues.is_empty() {
+            return;
+        }
+        let _ = (request_source, metadata);
+        unreachable!("outside the gate: a write that acquired pessimistic locks");
+    }
+
+    /// [port, T2-4b, T9-call] as `TxnScheduler::wake_pessimistic_port` (`requires false`: the pessimistic wake-up
+    /// lists are empty under the gate), `&self`
+    #[verifier::external_body]
+    fn wake_pessimistic_port(&self, lock: Lock, cid: u64, toks: Tracked<Toks>, woken_up_resumable_lock_requests: SVec<Box<LockWaitEntry>>, Tracked(rel): Tracked<CmdTok>)
+        requires false,
+    {
+        let _ = (lock, cid, toks, woken_up_resumable_lock_requests);
     }
 }
 

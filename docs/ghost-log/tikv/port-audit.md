@@ -878,3 +878,32 @@ The token flows close here: `gen_id` → `schedule_command` (`Issued` → `Acqui
 `Taken`) → the pool → (b3-4's `next_ready`, the executor) → `on_write_finished` / `on_read_finished` (b3-4) →
 `dequeue` (`Releasing`) → `release_latches` (woken tokens → `try_to_wake_up` → `Acquiring` / `Finishing` →
 `finish_with_err` → `dequeue` → ...).
+
+### 4.31 T2-4b (b3), step 4: the finish handlers and the pool's pop (2026-10-23)
+
+`CTxnSchedulerInner` gains `next_ready` (the pool's lock; the first task out with its token, turned not-pooled by
+`ghost_pool_pop`; the cell's remaining tokens the remaining tasks'), `on_read_finished` and `on_write_finished`
+(the executing thread, holding the task's `Taken` token: the dequeue, the chained next command — `gen_id`'s cid
+and `Issued` token into `schedule_command` — or the callback, the release with the `Releasing` token), and the
+`&self` twins of the pessimistic-path helpers (`is_undetermined_error`, `on_acquired_locks_finished`,
+`wake_pessimistic_port`: trusted stubs as the sequential ones, listed). The edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-ghost | `next_ready` returns the task's token; `on_read_finished` / `on_write_finished` take it | the executing thread's right to the command |
+| T3 | `Task::force_create(self.inner.gen_id(), cmd)` as the id and its token first, then the task | the token beside the cid |
+| T9-call | the three pessimistic-path helpers on the concurrent scheduler (`external_body`; `on_acquired_locks_finished` returns at once with no lock acquired, the rest is outside the gate) | as the sequential stubs, `&self` |
+| T9-syntax | the pool's `lock()` → `acquire_write` / `release_write` on the pool's cell | the cell's half and tokens |
+
+The executor's ownership as a token fact: `Taken(task, pooled, owned)` — the third flag is set by the executing
+thread's `try_own` (`ghost_ctx_own`, `lemma_inv_ctx_own`: the context not owned yet, so its callback is present),
+read by the finish handlers (an owned, not pooled token is the right to dequeue) and never changed by the other
+steps (`lemma_inv_ctx_update` keeps `owned` and `cb_some`; the host's deadline event is its own step,
+`ghost_ctx_deadline` / `lemma_inv_ctx_deadline`, on a context not owned). `dequeue_task_context` thus requires
+`Taken(_, false, true)` or `Finishing`. 128 items verified across `sched_view` / `sched_ghost` / `scheduler`,
+no trigger note.
+
+What is left of (b3): the constructor wiring the concurrent parts with the other fields (`cnew_for_port`), the
+host's deadline event on the concurrent scheduler (`ghost_ctx_deadline`), and the host over it — whose store-side
+facts (`run_ok`, the in-flight commands' readiness at the current view) move into the atomic invariant with the
+engine's ghost state, the engine's `write_held` being the effect's linearization point ((c)).

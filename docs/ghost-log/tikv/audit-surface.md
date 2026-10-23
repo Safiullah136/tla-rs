@@ -103,13 +103,13 @@ Method declarations whose contracts every implementation the host supplies is as
 | scope | 33 | 149 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | coupling | 18 | 121 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
 | bindings | 37 | 269 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
-| trusted | 174 | 417 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
+| trusted | 177 | 423 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 5 | 27 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
 | other | 116 | 494 | definitions the name table did not place: read them |
 | instance | 71 | 522 | the protocol-side log instance (labels, `action_holds`, the composition step) |
 | library | 39 | 190 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 22 | 208 | the protocol specification (hand-written) |
-| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1662** | |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1668** | |
 
 ## views (65 items, 212 lines)
 
@@ -292,7 +292,7 @@ what the code emits or consumes against what the log records (the framework's ob
 | `prewrite_ev` | `src/ports/tikv/surface/couple.rs:664` | 1 | The evidence a prewrite request carries: `Begin{t}` (its start timestamp). |
 | `read_ev` | `src/ports/tikv/surface/couple.rs:830` | 1 | The evidence a read carries: `Snapshot{ts}` (its read timestamp). |
 
-## trusted (174 items, 417 lines)
+## trusted (177 items, 423 lines)
 
 contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host).
 
@@ -364,6 +364,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `is_encoded_from` | `src/ports/tikv/txn_types/types.rs:342` | 2 | Returns whether the encoded key is encoded from `raw_key`. |
 | `is_protected` | `src/ports/tikv/txn_types/write.rs:538` | 2 |  |
 | `is_undetermined_error` | `src/ports/tikv/storage/txn/scheduler.rs:2359` | 2 | [T2-3b] The engine's error kind, read off the opaque error (`undetermined`: the host contract's name for it). |
+| `is_undetermined_error` | `src/ports/tikv/storage/txn/scheduler.rs:4485` | 2 | [T2-3b] The engine's error kind, read off the opaque error (`undetermined`: the host contract's name for it). |
 | `is_user_key_eq` | `src/ports/tikv/txn_types/types.rs:318` | 2 | Whether the user key part of a ts encoded key `ts_encoded_key` equals to the encoded user key `user_key`.  There is an optimization in this function, which i... |
 | `key_only` | `src/ports/tikv/storage/kv/cursor.rs:726` | 2 |  |
 | `last_change_ts_enabled` | `src/ports/tikv/storage/txn/actions/prewrite.rs:184` | 2 | [port, T-slice, T9-call] `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (`gate.md` H1); the feature constant lives outside `verus!`. |
@@ -372,6 +373,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `missing_range` | `src/ports/tikv/storage/kv/cursor.rs:746` | 2 |  |
 | `new` | `src/ports/tikv/storage/kv/cursor.rs:621` | 2 | Initialize a new `CursorBuilder`. |
 | `new` | `src/ports/tikv/storage/txn/commands/mod.rs:338` | 2 |  |
+| `on_acquired_locks_finished` | `src/ports/tikv/storage/txn/scheduler.rs:4503` | 2 | [port, T2-4b, T9-call] as `TxnScheduler::on_acquired_locks_finished` (the pessimistic path: with no lock acquired, upstream returns at once; the body's later... |
 | `panic_undetermined` | `src/ports/tikv/storage/txn/scheduler.rs:214` | 2 | [port, T2-3b, T9-call] upstream's `panic!` on an undetermined engine error (the server exits): unreachable under the host contract (the host's engine reports... |
 | `parse` | `src/ports/tikv/txn_types/lock.rs:626` | 2 |  |
 | `parse_lock` | `src/ports/tikv/txn_types/lock.rs:615` | 2 |  |
@@ -398,6 +400,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `update_max_ts_prewrite` | `src/ports/tikv/storage/txn/actions/prewrite.rs:165` | 2 | [port, T-slice, T9-call] `txn.concurrency_manager.update_max_ts(ts, \|\| format!("prewrite-{}", ts))`: the concurrency manager's `max_ts` is bumped (never read... |
 | `valid` | `src/ports/tikv/storage/kv/cursor.rs:541` | 2 |  |
 | `wake_pessimistic_port` | `src/ports/tikv/storage/txn/scheduler.rs:2338` | 2 | [port, T2-3b, T9-stub] the pessimistic wake-up branch of `on_write_finished`, verbatim: unreachable under the gate (`woken_up_resumable_lock_requests` is emp... |
+| `wake_pessimistic_port` | `src/ports/tikv/storage/txn/scheduler.rs:4516` | 2 | [port, T2-4b, T9-call] as `TxnScheduler::wake_pessimistic_port` (`requires false`: the pessimistic wake-up lists are empty under the gate), `&self` |
 | `write_data_default` | `src/ports/tikv/storage/txn/commands/prewrite.rs:786` | 2 | [port, T-slice, T9-call] `WriteData::default()` (a derived `Default`: an empty batch) |
 | `write_lock_expected` | `src/ports/tikv/storage/txn/scheduler.rs:189` | 2 | [port, T2-3b, T9-call] a `panic!`: a write command without a lock (unreachable: a write request carries keys, `gen_lock`'s contract) |
 | `add_running_write_bytes` | `src/ports/tikv/storage/txn/scheduler.rs:3730` | 1 | [port, T2-4b, T9-call] `running_write_bytes.fetch_add` and the gauges (`new_task_context`'s metrics) |

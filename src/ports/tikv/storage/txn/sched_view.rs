@@ -51,8 +51,10 @@ pub enum CmdState {
     Parked,
     /// At the front of its pending hash, its wake-up on the way (the wake-up loop holds it).
     Woken,
-    /// Its task taken out of its context, in the pool (`true`) or with the executing thread (`false`).
-    Taken(Task, bool),
+    /// Its task taken out of its context: in the pool (the first flag) or with the executing thread; owned by the
+    /// executing thread (the second flag: its `try_own` succeeded, so the callback is its — the deadline event did
+    /// not take it).
+    Taken(Task, bool, bool),
     /// Woken, its deadline passed, the pending hash collected into the owned prefix: about to be finished (the
     /// wake-up loop holds it).
     Finishing,
@@ -165,9 +167,10 @@ impl SchedView {
             CmdState::Acquiring => self.slotted(c) && !self.ctx_of(c).parked && self.ctx_of(c).task is Some,
             CmdState::Parked => self.slotted(c) && self.ctx_of(c).parked && self.ctx_of(c).task is Some && !self.ready_ctx(c),
             CmdState::Woken => self.ready_ctx(c) && self.ctx_of(c).task is Some,
-            CmdState::Taken(t, pooled) => {
+            CmdState::Taken(t, pooled, owned) => {
                 &&& self.slotted(c) && self.ctx_of(c).task is None
                 &&& t.spec_cid() == c && t.has_cmd() && cmd_covers(t.spec_cmd(), self.ctx_of(c).lock)
+                &&& (owned ==> self.ctx_of(c).owned && self.ctx_of(c).cb_some)
             },
             CmdState::Finishing => self.slotted(c) && !self.ctx_of(c).parked && self.ctx_of(c).task is Some,
             CmdState::Releasing(lock, j) => self.releasing_ok(c, lock, j),
@@ -186,7 +189,7 @@ impl SchedView {
             || (self.cmd.dom().contains(c) && self.cmd[c] is Releasing && self.cmd[c]->Releasing_0.hashes().contains(h))
         &&& forall|i: int| 0 <= i < self.pool.len() ==> {
             let c = (#[trigger] self.pool[i]).spec_cid();
-            self.cmd.dom().contains(c) && self.cmd[c] == CmdState::Taken(self.pool[i], true)
+            self.cmd.dom().contains(c) && self.cmd[c] == CmdState::Taken(self.pool[i], true, false)
         }
     }
 
@@ -254,7 +257,7 @@ impl SchedView {
         assert(self.cmd_ok(c, self.cmd[c]));
         match self.cmd[c] {
             CmdState::Woken => { assert(self.ready_ctx(c)); assert(false); },
-            CmdState::Taken(t, p) => { assert(ctx.task is None); assert(false); },
+            CmdState::Taken(t, p, o) => { assert(ctx.task is None); assert(false); },
             _ => {},
         }
     }
@@ -522,7 +525,7 @@ impl SchedView {
         }
         assert forall|i: int| 0 <= i < v1.pool.len() implies {
             let c = (#[trigger] v1.pool[i]).spec_cid();
-            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true, false)
         } by {
             let c = v1.pool[i].spec_cid();
             assert(v0.ctx_of(c).task is None);
@@ -631,7 +634,7 @@ impl SchedView {
         }
         assert forall|i: int| 0 <= i < v1.pool.len() implies {
             let c = (#[trigger] v1.pool[i]).spec_cid();
-            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true, false)
         } by {
             let c = v1.pool[i].spec_cid();
             assert(c != cid);
@@ -662,12 +665,13 @@ impl SchedView {
             v0.inv(), v0.slotted(cid),
             c1.lock == v0.ctx_of(cid).lock, c1.toks == v0.ctx_of(cid).toks, c1.toks_id == v0.ctx_of(cid).toks_id,
             c1.parked == v0.ctx_of(cid).parked,
+            c1.owned == v0.ctx_of(cid).owned, c1.cb_some == v0.ctx_of(cid).cb_some,
             c1.woken_empty, !c1.owned ==> c1.cb_some, c1.pr_none,
             c1.task is None ==> c1.lock.owned_count == c1.lock.hashes().len(),
-            // the task stays, or is taken by the acquiring thread (then the command is `Taken`, not pooled)
+            // the task stays, or is taken by the acquiring thread (then the command is `Taken`, not pooled, not owned)
             c1.task is Some ==> c1.task == v0.ctx_of(cid).task,
             (c1.task is None && v0.ctx_of(cid).task is Some) ==> v0.cmd[cid] == CmdState::Acquiring,
-            v1.cmd == (if c1.task is None && v0.ctx_of(cid).task is Some { v0.cmd.insert(cid, CmdState::Taken(v0.ctx_of(cid).task.unwrap(), false)) } else { v0.cmd }),
+            v1.cmd == (if c1.task is None && v0.ctx_of(cid).task is Some { v0.cmd.insert(cid, CmdState::Taken(v0.ctx_of(cid).task.unwrap(), false, false)) } else { v0.cmd }),
             v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].insert(cid, c1)),
             v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
         ensures
@@ -713,16 +717,16 @@ impl SchedView {
         }
         assert forall|i: int| 0 <= i < v1.pool.len() implies {
             let c = (#[trigger] v1.pool[i]).spec_cid();
-            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true, false)
         } by {
             let c = v1.pool[i].spec_cid();
-            assert(v0.cmd.dom().contains(c) && v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            assert(v0.cmd.dom().contains(c) && v0.cmd[c] == CmdState::Taken(v0.pool[i], true, false));
             // a pooled task's context has no task already: `cid`'s task is not taken now
             if c == cid { assert(c0.task is None); }
         }
         assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
             if c == cid && took {
-                assert(v1.cmd[c] == CmdState::Taken(c0.task.unwrap(), false));
+                assert(v1.cmd[c] == CmdState::Taken(c0.task.unwrap(), false, false));
             } else {
                 assert(v0.cmd_ok(c, v0.cmd[c]));
                 if c != cid { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
@@ -734,7 +738,7 @@ impl SchedView {
         }
         assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
             assert(v0.slotted(c));
-            if c == cid && took { assert(v1.cmd[c] == CmdState::Taken(c0.task.unwrap(), false)); }
+            if c == cid && took { assert(v1.cmd[c] == CmdState::Taken(c0.task.unwrap(), false, false)); }
             else { assert(v1.cmd[c] == v0.cmd[c]); }
         }
         assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
@@ -747,6 +751,160 @@ impl SchedView {
         }
     }
 
+    /// The executing thread owns its command's context (`try_own`, the context not owned yet): the token's owned
+    /// flag set; the callback stays, the thread's.
+    pub proof fn lemma_inv_ctx_own(v0: SchedView, v1: SchedView, cid: u64, c1: CtxView)
+        requires
+            v0.inv(), v0.slotted(cid),
+            v0.cmd.dom().contains(cid), v0.cmd[cid] is Taken, !v0.cmd[cid]->Taken_1, !v0.cmd[cid]->Taken_2,
+            !v0.ctx_of(cid).owned,
+            c1 == (CtxView { owned: true, ..v0.ctx_of(cid) }),
+            v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].insert(cid, c1)),
+            v1.cmd == v0.cmd.insert(cid, CmdState::Taken(v0.cmd[cid]->Taken_0, false, true)),
+            v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
+        ensures v1.inv(), v1.slotted(cid), v1.ctx_of(cid) == c1, c1.cb_some,
+    {
+        lemma_slots_num();
+        let idx = id_index_spec(cid);
+        let c0 = v0.ctx_of(cid);
+        assert(v0.ctx_ok(cid, c0));
+        assert(v0.cmd_ok(cid, v0.cmd[cid]));
+        assert(c0.cb_some);
+        let t = v0.cmd[cid]->Taken_0;
+        assert forall|c: u64| #[trigger] v1.slotted(c) == v0.slotted(c) by {
+            if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
+        }
+        assert forall|c: u64| c != cid && #[trigger] v0.slotted(c) implies v1.ctx_of(c) == v0.ctx_of(c) by {
+            if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
+        }
+        assert(v1.ctx_ok(cid, c1));
+        assert forall|s: int, c: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] v1.slots[s].contains_key(c) implies
+            s == id_index_spec(c) && v1.ctx_ok(c, v1.slots[s][c]) && c <= v1.id_alloc by {
+            if c == cid { assert(s == idx); }
+            else {
+                if s == idx { assert(v0.slots[s].contains_key(c)); } else { assert(v1.slots[s] == v0.slots[s]); }
+                assert(v1.slots[s][c] == v0.slots[s][c]);
+                assert(v0.ctx_ok(c, v0.slots[s][c]));
+            }
+        }
+        assert forall|s: int| 0 <= s < TASKS_SLOTS_NUM implies (#[trigger] v1.slots[s]).dom().finite() by {
+            if s == idx { assert(v1.slots[s].dom() =~= v0.slots[s].dom().insert(cid)); } else { assert(v1.slots[s] == v0.slots[s]); }
+        }
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            &&& v1.slotted(c)
+            &&& v1.ctx_of(c).task is None
+            &&& v1.ctx_of(c).lock.owned_count == v1.ctx_of(c).lock.hashes().len()
+            &&& v1.pool[i].has_cmd()
+            &&& cmd_covers(v1.pool[i].spec_cmd(), v1.ctx_of(c).lock)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            if c != cid { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+        }
+        // the pool: `cid` is not in it (its token is not pooled)
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true, false)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true, false));
+            assert(c != cid);
+        }
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            if c == cid {
+                assert(v1.cmd[c] == CmdState::Taken(t, false, true));
+            } else {
+                assert(v1.cmd[c] == v0.cmd[c]);
+                assert(v0.cmd_ok(c, v0.cmd[c]));
+                if v0.slotted(c) { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+                match v0.cmd[c] {
+                    CmdState::Releasing(lock, j) => { assert(v0.releasing_ok(c, lock, j)); },
+                    _ => {},
+                }
+            }
+        }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(v0.slotted(c));
+            if c != cid { assert(v1.cmd[c] == v0.cmd[c]); }
+        }
+        assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
+            (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
+            if c != cid && v0.slotted(c) { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+            if !v0.slotted(c) { assert(c != cid); assert(v1.cmd[c] == v0.cmd[c]); }
+        }
+    }
+
+    /// The host's deadline event on a slotted context not owned yet (`try_own_and_take_cb`): owned, its callback
+    /// taken; no token (the thread acts on a context it does not hold the token of) — a context whose token says
+    /// owned by its executor is owned already, so the event changes nothing there.
+    pub proof fn lemma_inv_ctx_deadline(v0: SchedView, v1: SchedView, cid: u64, c1: CtxView)
+        requires
+            v0.inv(), v0.slotted(cid), !v0.ctx_of(cid).owned,
+            c1 == (CtxView { owned: true, cb_some: false, ..v0.ctx_of(cid) }),
+            v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].insert(cid, c1)),
+            v1.cmd == v0.cmd, v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
+        ensures v1.inv(), v1.slotted(cid), v1.ctx_of(cid) == c1,
+    {
+        lemma_slots_num();
+        let idx = id_index_spec(cid);
+        let c0 = v0.ctx_of(cid);
+        assert(v0.ctx_ok(cid, c0));
+        // the token of `cid` does not say owned (that would make the context owned)
+        assert(v0.cmd.dom().contains(cid) && live_state(v0.cmd[cid]));
+        assert(v0.cmd_ok(cid, v0.cmd[cid]));
+        match v0.cmd[cid] {
+            CmdState::Taken(t, p, o) => { assert(!o); },
+            _ => {},
+        }
+        assert forall|c: u64| #[trigger] v1.slotted(c) == v0.slotted(c) by {
+            if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
+        }
+        assert forall|c: u64| c != cid && #[trigger] v0.slotted(c) implies v1.ctx_of(c) == v0.ctx_of(c) by {
+            if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
+        }
+        assert(v1.ctx_ok(cid, c1));
+        assert forall|s: int, c: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] v1.slots[s].contains_key(c) implies
+            s == id_index_spec(c) && v1.ctx_ok(c, v1.slots[s][c]) && c <= v1.id_alloc by {
+            if c == cid { assert(s == idx); }
+            else {
+                if s == idx { assert(v0.slots[s].contains_key(c)); } else { assert(v1.slots[s] == v0.slots[s]); }
+                assert(v1.slots[s][c] == v0.slots[s][c]);
+                assert(v0.ctx_ok(c, v0.slots[s][c]));
+            }
+        }
+        assert forall|s: int| 0 <= s < TASKS_SLOTS_NUM implies (#[trigger] v1.slots[s]).dom().finite() by {
+            if s == idx { assert(v1.slots[s].dom() =~= v0.slots[s].dom().insert(cid)); } else { assert(v1.slots[s] == v0.slots[s]); }
+        }
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            &&& v1.slotted(c)
+            &&& v1.ctx_of(c).task is None
+            &&& v1.ctx_of(c).lock.owned_count == v1.ctx_of(c).lock.hashes().len()
+            &&& v1.pool[i].has_cmd()
+            &&& cmd_covers(v1.pool[i].spec_cmd(), v1.ctx_of(c).lock)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            if c != cid { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+        }
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            assert(v0.cmd_ok(c, v0.cmd[c]));
+            if c != cid { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+            match v0.cmd[c] {
+                CmdState::Releasing(lock, j) => { assert(v0.releasing_ok(c, lock, j)); },
+                _ => {},
+            }
+        }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(v0.slotted(c));
+        }
+        assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
+            (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
+            if c != cid && v0.slotted(c) { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+        }
+    }
+
     /// A context dequeued (`release_latches`' / `on_read_finished`'s `dequeue_task_context`) by the thread holding
     /// its token — the task's (`Taken`, not pooled) or the finishing one: the command becomes releasing with none
     /// of its owned hashes released yet.
@@ -754,7 +912,7 @@ impl SchedView {
         requires
             v0.inv(), v0.slotted(cid),
             v0.cmd.dom().contains(cid),
-            (v0.cmd[cid] is Taken && !v0.cmd[cid]->Taken_1) || v0.cmd[cid] is Finishing,
+            (v0.cmd[cid] is Taken && !v0.cmd[cid]->Taken_1 && v0.cmd[cid]->Taken_2) || v0.cmd[cid] is Finishing,
             v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].remove(cid)),
             v1.cmd == v0.cmd.insert(cid, CmdState::Releasing(v0.ctx_of(cid).lock, 0int)),
             v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
@@ -764,6 +922,7 @@ impl SchedView {
             forall|c: u64| c != cid && #[trigger] v0.slotted(c) ==> v1.ctx_of(c) == v0.ctx_of(c),
             forall|c: u64| c != cid && #[trigger] v0.ready_ctx(c) ==> v1.ready_ctx(c),
             !v0.ctx_of(cid).parked, v0.ctx_of(cid).lock.wf(),
+            v0.cmd[cid] is Taken ==> v0.ctx_of(cid).owned && v0.ctx_of(cid).cb_some,
     {
         lemma_slots_num();
         let idx = id_index_spec(cid);
@@ -773,7 +932,7 @@ impl SchedView {
         // not in the pool: a pooled task's command is `Taken` and pooled
         assert forall|i: int| 0 <= i < v0.pool.len() implies (#[trigger] v0.pool[i]).spec_cid() != cid by {
             let c = v0.pool[i].spec_cid();
-            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true, false));
         }
         // unparked: a taken task's context has all its latches (so cannot be parked), a finishing one is unparked
         assert(!c0.parked) by {
@@ -811,10 +970,10 @@ impl SchedView {
         }
         assert forall|i: int| 0 <= i < v1.pool.len() implies {
             let c = (#[trigger] v1.pool[i]).spec_cid();
-            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true, false)
         } by {
             let c = v1.pool[i].spec_cid();
-            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true, false));
             assert(c != cid);
         }
         // the new releasing command: its owned prefix is fronted by it and collected (`lock_ok`); beyond it, queued
@@ -938,10 +1097,10 @@ impl SchedView {
         // the pool's commands: `Taken`, not the releaser's nor the woken one
         assert forall|i: int| 0 <= i < v1.pool.len() implies {
             let c = (#[trigger] v1.pool[i]).spec_cid();
-            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true, false)
         } by {
             let c = v1.pool[i].spec_cid();
-            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true, false));
         }
         // the states: the releaser advanced; the woken one `Woken`; the others' facts kept (their hashes are not
         // `h`: a releasing command's are fronted by it; a parked command stays behind unless it is the woken one)
@@ -1042,10 +1201,10 @@ impl SchedView {
         }
         assert forall|i: int| 0 <= i < v1.pool.len() implies {
             let c = (#[trigger] v1.pool[i]).spec_cid();
-            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true, false)
         } by {
             let c = v1.pool[i].spec_cid();
-            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true, false));
         }
     }
 
@@ -1053,8 +1212,8 @@ impl SchedView {
     pub proof fn lemma_inv_pool_push(v0: SchedView, v1: SchedView, task: Task)
         requires
             v0.inv(),
-            v0.cmd.dom().contains(task.spec_cid()), v0.cmd[task.spec_cid()] == CmdState::Taken(task, false),
-            v1 == (SchedView { pool: v0.pool.push(task), cmd: v0.cmd.insert(task.spec_cid(), CmdState::Taken(task, true)), ..v0 }),
+            v0.cmd.dom().contains(task.spec_cid()), v0.cmd[task.spec_cid()] == CmdState::Taken(task, false, false),
+            v1 == (SchedView { pool: v0.pool.push(task), cmd: v0.cmd.insert(task.spec_cid(), CmdState::Taken(task, true, false)), ..v0 }),
         ensures v1.inv(), forall|i: int| 0 <= i < v0.pool.len() ==> (#[trigger] v0.pool[i]).spec_cid() != task.spec_cid(),
     {
         lemma_slots_num();
@@ -1065,7 +1224,7 @@ impl SchedView {
         // not in the pool yet: a pooled task's command is pooled
         assert forall|i: int| 0 <= i < v0.pool.len() implies (#[trigger] v0.pool[i]).spec_cid() != tc by {
             let c = v0.pool[i].spec_cid();
-            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true, false));
         }
         assert(v0.slots[id_index_spec(tc)].contains_key(tc));
         assert(v0.ctx_ok(tc, v0.ctx_of(tc)));
@@ -1096,13 +1255,13 @@ impl SchedView {
         }
         assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
             assert(v0.slotted(c));
-            if c == tc { assert(v1.cmd[c] == CmdState::Taken(task, true)); } else { assert(v1.cmd[c] == v0.cmd[c]); }
+            if c == tc { assert(v1.cmd[c] == CmdState::Taken(task, true, false)); } else { assert(v1.cmd[c] == v0.cmd[c]); }
         }
         assert forall|i: int| 0 <= i < p.len() implies {
             let c = (#[trigger] p[i]).spec_cid();
-            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(p[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(p[i], true, false)
         } by {
-            if i < n { assert(p[i] == v0.pool[i]); assert(v0.cmd[p[i].spec_cid()] == CmdState::Taken(v0.pool[i], true)); assert(p[i].spec_cid() != tc); }
+            if i < n { assert(p[i] == v0.pool[i]); assert(v0.cmd[p[i].spec_cid()] == CmdState::Taken(v0.pool[i], true, false)); assert(p[i].spec_cid() != tc); }
             else { assert(p[i] == task); }
         }
         assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
@@ -1116,14 +1275,14 @@ impl SchedView {
     pub proof fn lemma_inv_pool_pop(v0: SchedView, v1: SchedView)
         requires
             v0.inv(), v0.pool.len() > 0,
-            v1 == (SchedView { pool: v0.pool.drop_first(), cmd: v0.cmd.insert(v0.pool[0].spec_cid(), CmdState::Taken(v0.pool[0], false)), ..v0 }),
+            v1 == (SchedView { pool: v0.pool.drop_first(), cmd: v0.cmd.insert(v0.pool[0].spec_cid(), CmdState::Taken(v0.pool[0], false, false)), ..v0 }),
         ensures
             v1.inv(),
-            v0.cmd.dom().contains(v0.pool[0].spec_cid()) && v0.cmd[v0.pool[0].spec_cid()] == CmdState::Taken(v0.pool[0], true),
+            v0.cmd.dom().contains(v0.pool[0].spec_cid()) && v0.cmd[v0.pool[0].spec_cid()] == CmdState::Taken(v0.pool[0], true, false),
     {
         let p = v1.pool;
         let tc = v0.pool[0].spec_cid();
-        assert(v0.cmd[tc] == CmdState::Taken(v0.pool[0], true));
+        assert(v0.cmd[tc] == CmdState::Taken(v0.pool[0], true, false));
         assert forall|i: int| 0 <= i < p.len() implies {
             let c = (#[trigger] p[i]).spec_cid();
             &&& v1.slotted(c)
@@ -1147,14 +1306,14 @@ impl SchedView {
         }
         assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
             assert(v0.slotted(c));
-            if c == tc { assert(v1.cmd[c] == CmdState::Taken(v0.pool[0], false)); } else { assert(v1.cmd[c] == v0.cmd[c]); }
+            if c == tc { assert(v1.cmd[c] == CmdState::Taken(v0.pool[0], false, false)); } else { assert(v1.cmd[c] == v0.cmd[c]); }
         }
         assert forall|i: int| 0 <= i < p.len() implies {
             let c = (#[trigger] p[i]).spec_cid();
-            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(p[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(p[i], true, false)
         } by {
             assert(p[i] == v0.pool[i + 1]);
-            assert(v0.cmd[p[i].spec_cid()] == CmdState::Taken(v0.pool[i + 1], true));
+            assert(v0.cmd[p[i].spec_cid()] == CmdState::Taken(v0.pool[i + 1], true, false));
             // the popped cid is not among the rest (distinct cids)
             assert(p[i].spec_cid() != tc);
         }
@@ -1212,10 +1371,10 @@ impl SchedView {
         }
         assert forall|i: int| 0 <= i < v1.pool.len() implies {
             let c = (#[trigger] v1.pool[i]).spec_cid();
-            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true)
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true, false)
         } by {
             let c = v1.pool[i].spec_cid();
-            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true));
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true, false));
             assert(c != new);
         }
     }

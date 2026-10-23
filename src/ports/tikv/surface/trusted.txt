@@ -272,11 +272,11 @@ storage/txn/scheduler.rs:unwrap_normal_request_callback     external_body  the c
 storage/txn/scheduler.rs:take_task_cb                       external_body  the pipelined path's callback (outside the gate)
 storage/txn/scheduler.rs:store_lock_changes                 external_body  the pessimistic path's woken requests (outside the gate)
 storage/txn/scheduler.rs:schedule_awakened_pessimistic_locks external_body  stub: the pessimistic path (`unreachable!`; T9-stub, dead under the gate)
-storage/txn/scheduler.rs:wake_pessimistic_port              external_body  stub: the pessimistic wake-up branch of `on_write_finished`, verbatim (T9-stub, `requires false`: the list is empty under the gate)
+storage/txn/scheduler.rs:wake_pessimistic_port*2              external_body  stub: the pessimistic wake-up branch of `on_write_finished`, verbatim (T9-stub, `requires false`: the list is empty under the gate)
 storage/txn/scheduler.rs:put_back_lock_wait_entries*2       external_body  stub (and its `&self` twin on the concurrent scheduler, T2-4b): the pessimistic lock-wait queues (T9-stub, `requires false`: the list is empty under the gate)
 storage/txn/scheduler.rs:on_acquired_locks_finished         assume_spec    the pessimistic-lock bookkeeping after a write (an `async` block): with no lock acquired it returns at once, the scheduler untouched (T9-stub)
 storage/txn/scheduler.rs:get_sched_pool                     external_body  the pool (a field); verified in T2-3b (iii)
-storage/txn/scheduler.rs:is_undetermined_error              external_body  the engine error's kind (host)
+storage/txn/scheduler.rs:is_undetermined_error*2              external_body  the engine error's kind (host)
 storage/txn/scheduler.rs:get_txn_status_cache               external_body  the cache handle (a field)
 storage/txn/scheduler.rs:new_for_port                       external_body  the constructor (T9-ctor: the shims' values)
 storage/txn/task.rs:force_create                            external_body  a task from a command (the TLS tracker token)
@@ -331,6 +331,7 @@ storage/txn/scheduler.rs:put_map                            external_body  the s
 storage/txn/scheduler.rs:gen_id                            assume         [T2-4b] the cid allocator does not reach u64::MAX within a run (upstream's fetch_add wraps silently, which would repeat cids; host-contract.md §3.x)
 storage/txn/scheduler.rs:add_running_write_bytes            external_body  [T2-4b] `running_write_bytes.fetch_add` and the gauges (metrics; `new_task_context`'s, concurrent)
 storage/txn/scheduler.rs:sub_running_write_bytes            external_body  [T2-4b] `running_write_bytes.fetch_sub` and the gauges (metrics; `dequeue_task_context`'s, concurrent)
+storage/txn/scheduler.rs:on_acquired_locks_finished        external_body  [T2-4b] the concurrent scheduler's: with no lock acquired upstream returns at once; the rest (lock-wait queues, a high-priority spawn) is outside the gate
 storage/txn/task.rs:unreachable_no_cmd                      external_body  the `unwrap` of a taken command: unreachable (`cmd()` requires it present)
 storage/txn/task.rs:unreachable_no_cmd_val                  external_body  the `unwrap` of a taken command, by value: unreachable (`into_cmd` requires it present) [T2-3c]
 surface/host_types.rs:cmd_readonly                          uninterp       `Command::readonly`, as the specifications read it

@@ -688,12 +688,13 @@ pub proof fn ghost_ctx_take_task(tracked inv: &SchedInv, tracked slot_half: &mut
             let c0 = old(slot_half)@[cid];
             &&& c0.task is Some && c1.task is None
             &&& c1.lock == c0.lock && c1.toks == c0.toks && c1.toks_id == c0.toks_id && c1.parked == c0.parked
-            &&& c1.woken_empty && (!c1.owned ==> c1.cb_some) && c1.pr_none
+            &&& c1.owned == c0.owned && c1.cb_some == c0.cb_some
+            &&& c1.woken_empty && c1.pr_none
             &&& c1.lock.owned_count == c1.lock.hashes().len()
         }),
     ensures
         slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.insert(cid, c1),
-        tok_is(*tok, inv.constant(), cid, CmdState::Taken(old(slot_half)@[cid].task.unwrap(), false)),
+        tok_is(*tok, inv.constant(), cid, CmdState::Taken(old(slot_half)@[cid].task.unwrap(), false, false)),
     opens_invariants [ inv.namespace() ]
 {
     let k = inv.constant();
@@ -706,49 +707,15 @@ pub proof fn ghost_ctx_take_task(tracked inv: &SchedInv, tracked slot_half: &mut
         tok.agree(&g.cmd);
         assert(v0.slotted(cid) && v0.ctx_of(cid) == c0);
         let ghost m1 = slot_half@.insert(cid, c1);
-        let ghost v1 = SchedView { slots: v0.slots.update(idx, m1), cmd: v0.cmd.insert(cid, CmdState::Taken(c0.task.unwrap(), false)), ..v0 };
+        let ghost v1 = SchedView { slots: v0.slots.update(idx, m1), cmd: v0.cmd.insert(cid, CmdState::Taken(c0.task.unwrap(), false, false)), ..v0 };
         SchedView::lemma_inv_ctx_update(v0, v1, cid, c1);
         g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
-        tok.update(&mut g.cmd, CmdState::Taken(c0.task.unwrap(), false));
+        tok.update(&mut g.cmd, CmdState::Taken(c0.task.unwrap(), false, false));
         assert(g.view(k).slots =~= v1.slots);
         assert(g.view(k).cmd =~= v1.cmd);
         assert(g.view(k) == v1);
         assert forall|c: u64| #[trigger] g.parked.dom().contains(c) <==> (g.cmd@.dom().contains(c) && g.cmd@[c] == CmdState::Parked) by {}
         assert(g.wf(k));
-    });
-}
-
-/// A slotted context's flags changed by a thread without its token (`try_own`, the host's deadline event: the
-/// callback taken): the lock, the tokens, the task and the parked flag stay.
-pub proof fn ghost_ctx_flags(tracked inv: &SchedInv, tracked slot_half: &mut GhostVar<Map<u64, CtxView>>,
-    cid: u64, c1: CtxView, tracked cred: OpenInvariantCredit)
-    requires
-        inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
-        old(slot_half).id() == inv.constant().slot_ids[id_index_spec(cid)],
-        old(slot_half)@.contains_key(cid),
-        ({
-            let c0 = old(slot_half)@[cid];
-            &&& c1.lock == c0.lock && c1.toks == c0.toks && c1.toks_id == c0.toks_id && c1.parked == c0.parked && c1.task == c0.task
-            &&& c1.woken_empty && (!c1.owned ==> c1.cb_some) && c1.pr_none
-        }),
-    ensures slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.insert(cid, c1),
-    opens_invariants [ inv.namespace() ]
-{
-    let k = inv.constant();
-    let idx = id_index_spec(cid);
-    let ghost c0 = slot_half@[cid];
-    lemma_slots_num();
-    open_atomic_invariant_in_proof!(cred => inv => g => {
-        let ghost v0 = g.view(k);
-        g.slots.tracked_borrow(idx).agree(slot_half);
-        assert(v0.slotted(cid) && v0.ctx_of(cid) == c0);
-        assert(v0.ctx_ok(cid, c0));
-        let ghost m1 = slot_half@.insert(cid, c1);
-        let ghost v1 = SchedView { slots: v0.slots.update(idx, m1), ..v0 };
-        SchedView::lemma_inv_ctx_update(v0, v1, cid, c1);
-        g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
-        assert(g.view(k).slots =~= v1.slots);
-        assert(g.view(k) == v1);
     });
 }
 
@@ -760,7 +727,7 @@ pub proof fn ghost_ctx_remove(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
         old(slot_half).id() == inv.constant().slot_ids[id_index_spec(cid)],
         old(tok).id() == inv.constant().cmd_id, old(tok).key() == cid,
-        (old(tok).value() is Taken && !old(tok).value()->Taken_1) || old(tok).value() is Finishing,
+        (old(tok).value() is Taken && !old(tok).value()->Taken_1 && old(tok).value()->Taken_2) || old(tok).value() is Finishing,
     ensures
         old(slot_half)@.contains_key(cid),
         slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.remove(cid),
@@ -769,7 +736,7 @@ pub proof fn ghost_ctx_remove(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         // the context's tokens are those of its owned hashes, of the store's map
         old(slot_half)@[cid].toks_id == inv.constant().tok_id,
         old(slot_half)@[cid].toks.dom() == hash_set(old(slot_half)@[cid].lock.owned()),
-        old(tok).value() is Taken ==> old(slot_half)@[cid].task is None,
+        old(tok).value() is Taken ==> old(slot_half)@[cid].task is None && old(slot_half)@[cid].owned && old(slot_half)@[cid].cb_some,
         old(tok).value() is Finishing ==> old(slot_half)@[cid].task is Some,
     opens_invariants [ inv.namespace() ]
 {
@@ -806,10 +773,10 @@ pub proof fn ghost_pool_push(tracked inv: &SchedInv, tracked pool_half: &mut Gho
     tracked tok: &mut CmdTok, task: Task, tracked cred: OpenInvariantCredit)
     requires
         old(pool_half).id() == inv.constant().pool_id,
-        tok_is(*old(tok), inv.constant(), task.spec_cid(), CmdState::Taken(task, false)),
+        tok_is(*old(tok), inv.constant(), task.spec_cid(), CmdState::Taken(task, false, false)),
     ensures
         pool_half.id() == old(pool_half).id(), pool_half@ == old(pool_half)@.push(task),
-        tok_is(*tok, inv.constant(), task.spec_cid(), CmdState::Taken(task, true)),
+        tok_is(*tok, inv.constant(), task.spec_cid(), CmdState::Taken(task, true, false)),
         forall|i: int| 0 <= i < old(pool_half)@.len() ==> (#[trigger] old(pool_half)@[i]).spec_cid() != task.spec_cid(),
     opens_invariants [ inv.namespace() ]
 {
@@ -819,10 +786,10 @@ pub proof fn ghost_pool_push(tracked inv: &SchedInv, tracked pool_half: &mut Gho
         let ghost v0 = g.view(k);
         g.pool.agree(pool_half);
         tok.agree(&g.cmd);
-        let ghost v1 = SchedView { pool: v0.pool.push(task), cmd: v0.cmd.insert(tc, CmdState::Taken(task, true)), ..v0 };
+        let ghost v1 = SchedView { pool: v0.pool.push(task), cmd: v0.cmd.insert(tc, CmdState::Taken(task, true, false)), ..v0 };
         SchedView::lemma_inv_pool_push(v0, v1, task);
         g.pool.update(pool_half, v0.pool.push(task));
-        tok.update(&mut g.cmd, CmdState::Taken(task, true));
+        tok.update(&mut g.cmd, CmdState::Taken(task, true, false));
         assert(g.view(k).cmd =~= v1.cmd);
         assert(g.view(k) == v1);
         assert forall|c: u64| #[trigger] g.parked.dom().contains(c) <==> (g.cmd@.dom().contains(c) && g.cmd@[c] == CmdState::Parked) by {}
@@ -838,7 +805,8 @@ pub proof fn ghost_pool_pop(tracked inv: &SchedInv, tracked pool_half: &mut Ghos
         old(tok).id() == inv.constant().cmd_id, old(tok).key() == old(pool_half)@[0].spec_cid(),
     ensures
         pool_half.id() == old(pool_half).id(), pool_half@ == old(pool_half)@.drop_first(),
-        tok_is(*tok, inv.constant(), old(pool_half)@[0].spec_cid(), CmdState::Taken(old(pool_half)@[0], false)),
+        tok_is(*tok, inv.constant(), old(pool_half)@[0].spec_cid(), CmdState::Taken(old(pool_half)@[0], false, false)),
+        forall|i: int| 1 <= i < old(pool_half)@.len() ==> (#[trigger] old(pool_half)@[i]).spec_cid() != old(pool_half)@[0].spec_cid(),
     opens_invariants [ inv.namespace() ]
 {
     let k = inv.constant();
@@ -848,10 +816,11 @@ pub proof fn ghost_pool_pop(tracked inv: &SchedInv, tracked pool_half: &mut Ghos
         let ghost v0 = g.view(k);
         g.pool.agree(pool_half);
         tok.agree(&g.cmd);
-        let ghost v1 = SchedView { pool: v0.pool.drop_first(), cmd: v0.cmd.insert(tc, CmdState::Taken(t0, false)), ..v0 };
+        assert forall|i: int| 1 <= i < v0.pool.len() implies (#[trigger] v0.pool[i]).spec_cid() != tc by {}
+        let ghost v1 = SchedView { pool: v0.pool.drop_first(), cmd: v0.cmd.insert(tc, CmdState::Taken(t0, false, false)), ..v0 };
         SchedView::lemma_inv_pool_pop(v0, v1);
         g.pool.update(pool_half, v0.pool.drop_first());
-        tok.update(&mut g.cmd, CmdState::Taken(t0, false));
+        tok.update(&mut g.cmd, CmdState::Taken(t0, false, false));
         assert(g.view(k).cmd =~= v1.cmd);
         assert(g.view(k) == v1);
         assert forall|c: u64| #[trigger] g.parked.dom().contains(c) <==> (g.cmd@.dom().contains(c) && g.cmd@[c] == CmdState::Parked) by {}
@@ -1033,6 +1002,96 @@ pub proof fn lemma_collect_ctx_exec(c0: CtxView, st: SlotStep, lock1: Lock, mine
         if h == st.h {} else { assert(c.toks[h] == c0.toks[h]); }
     }
     assert(c.toks =~= mine1);
+}
+
+
+/// The executing thread's `try_own` on its command's context (its `Taken` token, not pooled, not owned yet): if
+/// the context is not owned, it is now and the token says so (the callback is the thread's); if the deadline event
+/// owned it first, nothing changes.
+pub proof fn ghost_ctx_own(tracked inv: &SchedInv, tracked slot_half: &mut GhostVar<Map<u64, CtxView>>,
+    tracked tok: &mut CmdTok, cid: u64, tracked cred: OpenInvariantCredit)
+    requires
+        inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
+        old(slot_half).id() == inv.constant().slot_ids[id_index_spec(cid)],
+        old(tok).id() == inv.constant().cmd_id, old(tok).key() == cid,
+        old(tok).value() is Taken, !old(tok).value()->Taken_1, !old(tok).value()->Taken_2,
+    ensures
+        old(slot_half)@.contains_key(cid),
+        slot_half.id() == old(slot_half).id(),
+        ({
+            let c0 = old(slot_half)@[cid];
+            &&& (!c0.owned ==> slot_half@ == old(slot_half)@.insert(cid, CtxView { owned: true, ..c0 })
+                && tok_is(*tok, inv.constant(), cid, CmdState::Taken(old(tok).value()->Taken_0, false, true)) && c0.cb_some)
+            &&& (c0.owned ==> slot_half@ == old(slot_half)@ && *tok == *old(tok))
+        }),
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    let idx = id_index_spec(cid);
+    lemma_slots_num();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v0 = g.view(k);
+        g.slots.tracked_borrow(idx).agree(slot_half);
+        tok.agree(&g.cmd);
+        assert(v0.cmd.dom().contains(cid) && v0.cmd[cid] == tok.value());
+        assert(v0.cmd_ok(cid, v0.cmd[cid]));
+        assert(v0.slotted(cid));
+        let ghost c0 = v0.ctx_of(cid);
+        assert(slot_half@.contains_key(cid) && slot_half@[cid] == c0);
+        assert(v0.ctx_ok(cid, c0));
+        if !c0.owned {
+            let ghost c1 = CtxView { owned: true, ..c0 };
+            let ghost m1 = slot_half@.insert(cid, c1);
+            let ghost t = tok.value()->Taken_0;
+            let ghost v1 = SchedView { slots: v0.slots.update(idx, m1), cmd: v0.cmd.insert(cid, CmdState::Taken(t, false, true)), ..v0 };
+            SchedView::lemma_inv_ctx_own(v0, v1, cid, c1);
+            g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
+            tok.update(&mut g.cmd, CmdState::Taken(t, false, true));
+            assert(g.view(k).slots =~= v1.slots);
+            assert(g.view(k).cmd =~= v1.cmd);
+            assert(g.view(k) == v1);
+            assert forall|c: u64| #[trigger] g.parked.dom().contains(c) <==> (g.cmd@.dom().contains(c) && g.cmd@[c] == CmdState::Parked) by {}
+            assert(g.wf(k));
+        }
+    });
+}
+
+/// The host's deadline event on a slotted context (`try_own_and_take_cb`, no token): if the context is not owned,
+/// it is now and its callback is taken; else nothing changes.
+pub proof fn ghost_ctx_deadline(tracked inv: &SchedInv, tracked slot_half: &mut GhostVar<Map<u64, CtxView>>,
+    cid: u64, tracked cred: OpenInvariantCredit)
+    requires
+        inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
+        old(slot_half).id() == inv.constant().slot_ids[id_index_spec(cid)],
+        old(slot_half)@.contains_key(cid),
+    ensures
+        slot_half.id() == old(slot_half).id(),
+        ({
+            let c0 = old(slot_half)@[cid];
+            &&& (!c0.owned ==> slot_half@ == old(slot_half)@.insert(cid, CtxView { owned: true, cb_some: false, ..c0 }) && c0.cb_some)
+            &&& (c0.owned ==> slot_half@ == old(slot_half)@)
+        }),
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    let idx = id_index_spec(cid);
+    let ghost c0 = slot_half@[cid];
+    lemma_slots_num();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v0 = g.view(k);
+        g.slots.tracked_borrow(idx).agree(slot_half);
+        assert(v0.slotted(cid) && v0.ctx_of(cid) == c0);
+        assert(v0.ctx_ok(cid, c0));
+        if !c0.owned {
+            let ghost c1 = CtxView { owned: true, cb_some: false, ..c0 };
+            let ghost m1 = slot_half@.insert(cid, c1);
+            let ghost v1 = SchedView { slots: v0.slots.update(idx, m1), ..v0 };
+            SchedView::lemma_inv_ctx_deadline(v0, v1, cid, c1);
+            g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
+            assert(g.view(k).slots =~= v1.slots);
+            assert(g.view(k) == v1);
+        }
+    });
 }
 
 } // verus!
