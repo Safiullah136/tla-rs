@@ -78,3 +78,13 @@ is not framed by other commands' effects (a push at the same primary re-encodes 
 at the point where the view is read. The other premises of the sequential host's steps (readiness, disjoint
 transactions) are the arrival event's preconditions under the engine's lock (coupling.md §4.14); this one is the
 remaining listed assumption of the concurrent host.
+
+### 3.z [T2-4g] The prewrite's premises at the arrival event
+
+A prewrite delivered to the concurrent host (`CHost::env_arrive`) carries, as the stable part of its readiness:
+the request's shape (`prewriter_gate`'s static clauses: an optimistic request with no secondaries and no 1PC, the
+assertion level off, the mutations encoded, distinct, plain, within the byte counter in any order, the TTL below
+the bound), its mutations hosted here for a known transaction with the configured floor, and the evidence
+`begun(env, start_ts)` (the TSO began the transaction). The keys' freshness for the start timestamp is derived
+from the evidence (`lemma_fresh_start_of_begun`), not asked. The pessimistic lock-wait queues are the gate's empty
+shim (`LockWaitQueues::new_for_port`), so the scheduler's finish asks nothing of a prewrite's new locks.

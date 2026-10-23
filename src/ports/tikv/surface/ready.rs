@@ -19,7 +19,13 @@ use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::surface::abort::{rl_excluded_at, rl_excluded_start, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost};
 use crate::ports::tikv::surface::compose_bridge::{run_wf, begun, ticketed, authorized, resolve_evidence, resolve_evidence_at, abort_evidence_keys, lemma_resolve_evidence_frame};
 use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
-use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus, ResolveLockLite, ResolveLock};
+use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus, ResolveLockLite, ResolveLock, Prewrite};
+use crate::ports::tikv::storage::txn::commands::prewrite::{muts, Optimistic, prewrite_keys_cost, MutationLock, PrewriteKind};
+use crate::ports::tikv::surface::segments::{muts_hosted, floor_of};
+use crate::ports::tikv::surface::views::TTL_BOUND;
+use crate::ports::tikv::surface::host_types::features_enabled;
+use crate::ports::tikv::txn_types::Mutation;
+use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, PrewriteRequestPessimisticAction};
 use crate::ports::tikv::txn_types::{Lock, LockType};
 use crate::ports::tikv::surface::abort::{rl_fresh_of, rl_hosted, rl_old, resolve_chain, resolve_outcome_at, lemma_rl_fresh_of};
 use crate::ports::tikv::surface::couple::commit_keys_cost;
@@ -58,6 +64,8 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
         Command::CheckTxnStatus(c) => seq![c.primary_key],
         Command::ResolveLockLite(c) => c.resolve_keys@,
         Command::ResolveLock(c) => Seq::new(c.key_locks@.len(), |j: int| c.key_locks@[j].0),
+        // [T2-4g] a prewrite's mutations' keys (`gen_lock!(mutations: multiple(|x| x.key()))`)
+        Command::Prewrite(c) => Seq::new(c.mutations@.len(), |j: int| c.mutations@[j].spec_key()),
         _ => Seq::empty(),
     }
 }
@@ -76,6 +84,7 @@ pub open spec fn cmd_has_txn(cmd: Command, t: int) -> bool {
         Command::CheckTxnStatus(c) => t == c.lock_ts.0 as int,
         Command::ResolveLockLite(c) => t == c.start_ts.0 as int,
         Command::ResolveLock(c) => exists|j: int| 0 <= j < c.key_locks@.len() && (#[trigger] rl_txn(c.key_locks@, j)).0 as int == t,
+        Command::Prewrite(c) => t == c.start_ts.0 as int, // [T2-4g]
         _ => false,
     }
 }
@@ -428,6 +437,28 @@ pub open spec fn resolve_static(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Ent
     &&& resolve_evidence(cfg, log, env, c.key_locks@, c.txn_status@, c.key_locks@.len() as int)
 }
 
+/// [T2-4g] The prewrite's premises without the keys' freshness: the request's shape (`prewriter_gate`'s static
+/// clauses: optimistic, no secondaries, no 1PC, the mutations encoded, distinct, plain, within the byte counter in
+/// any order), the mutations hosted for a known transaction, the floor, the TTL bound.
+pub open spec fn prewrite_static(cfg: TCfg, i: int, c: Prewrite) -> bool {
+    let p = c.spec_prewriter(arbitrary());
+    &&& muts_hosted(cfg, i, c.mutations@, c.start_ts.0 as int) && tx_known(cfg, c.start_ts.0 as int)
+    &&& floor_of(c.start_ts, c.min_commit_ts) == cfg.c[c.start_ts.0 as int].initial_floor
+    &&& c.start_ts.0 > 0 && c.lock_ttl < TTL_BOUND
+    &&& p.kind.optimistic() && !p.kind.skips()
+    &&& p.secondary_keys is None && !p.try_one_pc && p.assertion_level == AssertionLevel::Off
+    &&& !features_enabled()
+    &&& forall|j: int| 0 <= j < p.mutations@.len() ==> is_encoded((#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@)
+        && !(p.mutations@[j].spec_mutation() is SharedLock)
+    &&& forall|j: int, j2: int| 0 <= j < j2 < p.mutations@.len() ==>
+        (#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@ != (#[trigger] p.mutations@[j2]).spec_mutation().spec_key().0@
+    &&& forall|j: int| 0 <= j < p.mutations@.len() ==>
+        (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
+        && p.mutations@[j].spec_expected_for_update_ts() is None
+    &&& forall|ms: Seq<Mutation>| #[trigger] ms.to_multiset() == p.mutations@.to_multiset() ==>
+        prewrite_keys_cost(muts::<Optimistic>(ms), p.primary@) <= usize::MAX
+}
+
 /// A command's readiness with its freshness facts dropped: the kind's static premises and its evidence. Stable
 /// under every effect (`log_frame` keeps the evidence fields) and every environment event (they only grow).
 pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Command) -> bool {
@@ -437,6 +468,7 @@ pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Co
         Command::Rollback(c) => rollback_static(cfg, 0, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_static(cfg, 0, env, c),
         Command::ResolveLockLite(c) => lite_static(cfg, 0, log, env, c),
+        Command::Prewrite(c) => prewrite_static(cfg, 0, c) && begun(env, c.start_ts.0 as int), // [T2-4g]
         Command::ResolveLock(c) => resolve_static(cfg, 0, log, env, c) && c.scan_key is None
             && resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE as int,
         _ => false,

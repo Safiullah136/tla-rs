@@ -223,6 +223,9 @@ pub proof fn lemma_stable_env_grows(cfg: TCfg, log: Seq<Entry>, env0: Seq<Entry>
         Command::CheckTxnStatus(c) => {
             assert(begun(env1, c.lock_ts.0 as int));
         }
+        Command::Prewrite(c) => {
+            assert(begun(env1, c.start_ts.0 as int)); // [T2-4g]
+        }
         Command::ResolveLockLite(c) => {
             let t = c.start_ts.0 as int;
             if c.commit_ts.0 != 0 { assert(begun(env1, t)); assert(ticketed(env1, t, c.commit_ts.0 as int)); }

@@ -17,7 +17,7 @@ use crate::protocol::TiKV::compose::tx_known;
 use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, lock_of, axiom_kid, axiom_kof, axiom_with_ts, key_hash};
 use vstd::iset::ISet;
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, TTL_BOUND, key_same};
-use crate::ports::tikv::surface::couple::{commit_outcome, mine, lock_floor, is_data_lock, installs, rolls_back, couple, store_facts, fresh_at,
+use crate::ports::tikv::surface::couple::{held, commit_outcome, mine, lock_floor, is_data_lock, installs, rolls_back, couple, store_facts, fresh_at,
     fresh_start, apply_modify, view_after, untouched, lemma_untouched, commit_chain, commit_bytes, commit_ev, commit_action,
     commit_label, commit_view, lemma_commit_batch_view, lemma_commit_keeps_untouched, lemma_commit_cert, prewrite_ev,
     prewrite_label, prewrite_view, lock_record_ok, lemma_prewrite_cert, batch_held, lemma_commit_batch_held};
@@ -539,6 +539,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).installed == replay(log).installed,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).rollback == replay(log).rollback,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).commit_auth == replay(log).commit_auth,
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).abort_auth == replay(log).abort_auth, // [T2-4g]
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).commits == replay(log).commits,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).aborted == replay(log).aborted,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).pushed == replay(log).pushed,
@@ -602,7 +603,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             assert forall|j2: int| j <= j2 < ms.len() implies fresh_start(s_, kid((#[trigger] ms[j2]).spec_key().0@), t) by {
                 assert(fresh_start(s, kid(ms[j2].spec_key().0@), t));
             }
-            assert(s_.commit_auth == s.commit_auth && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed);
+            assert(s_.commit_auth == s.commit_auth && s_.abort_auth == s.abort_auth && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed);
             assert(s_.locks == s.locks.insert(k, t));
             lemma_locks_framed_step(log, l, l2, ms, j, t);
             assert(prewrite_log(cfg, log, v, ms, start_ts, outs, j) == l2);
@@ -630,6 +631,78 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
 // ---------------------------------------------------------------------------------------------------
 // Certificate stability (roadmap §3.4): a chain certified at the snapshot holds at the effect
 // ---------------------------------------------------------------------------------------------------
+
+/// [T2-4g] A prewrite chain reads its keys only (the lock, the versions, the rollback record): it holds at any view
+/// agreeing with the snapshot's on them (`key_same`: the latches on the keys).
+pub proof fn lemma_prewrite_chain_stable_same(v: MvccView, v2: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
+    requires
+        prewrite_chain(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs),
+        forall|j: int| 0 <= j < ms.len() ==> key_same(v, v2, (#[trigger] ms[j]).spec_key().0@),
+    ensures prewrite_chain(v2, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs),
+{
+    let t = start_ts.0 as int;
+    assert forall|j: int| 0 <= j < ms.len() implies
+        (((#[trigger] outs[j]) is Ok && prewrite_step(v2, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j], states[j + 1], outs[j]))
+        || (outs[j] is Err && states[j + 1] == states[j])) by {
+        let kb = ms[j].spec_key().0@;
+        assert(key_same(v, v2, kb));
+        if outs[j] is Ok {
+            assert(prewrite_step(v, kb, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j], states[j + 1], outs[j]));
+            assert(lock_at(v2, kb) == lock_at(v, kb));
+            assert forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v, kb, c) by {}
+            assert(rolls_back(v2, kb, t) == rolls_back(v, kb, t));
+        }
+    }
+}
+
+/// [T2-4g] A lock batch for `kb` adds entries of `kb` alone (the value's entry at `kb`'s timestamped key, the lock at `kb`).
+pub proof fn lemma_lock_batch_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, dom: ISet<u64>)
+    requires
+        lock_batch(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source),
+        batch_held(old, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new, dom),
+{
+    let n = old.len() as int;
+    axiom_with_ts(kb, start_ts.0 as int);
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < new.len() implies held(#[trigger] new[j], dom) by {
+        if j < n { assert(new[j] == old[j]); }
+        else if long_value(value) {
+            if j == n { assert(held(new[n], dom)); } else { assert(held(new[n + 1], dom)); }
+        } else { assert(held(new[n], dom)); }
+    }
+}
+
+/// [T2-4g] A prewrite chain's batch writes its keys' hashes alone: held when the command holds its keys' tokens.
+pub proof fn lemma_prewrite_chain_held(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, dom: ISet<u64>, j: int)
+    requires
+        prewrite_chain(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs),
+        forall|j2: int| 0 <= j2 < ms.len() ==> dom.contains(key_hash((#[trigger] ms[j2]).spec_key().0@)),
+        0 <= j <= ms.len(),
+    ensures batch_held(states[j], dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].len() == 0);
+    } else {
+        lemma_prewrite_chain_held(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs, dom, j - 1);
+        let m = ms[j - 1];
+        let kb = m.spec_key().0@;
+        let r = outs[j - 1];
+        assert((r is Ok && prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j - 1], states[j], r))
+            || (r is Err && states[j] == states[j - 1]));
+        if prewrite_writes(v, kb, m, start_ts, r) {
+            lemma_lock_batch_held(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source, dom);
+        } else {
+            assert(states[j] == states[j - 1]);
+        }
+    }
+}
 
 /// A commit chain reads its keys only, so it holds at any view that differs from the snapshot's on other keys
 /// (the batches other commands append between the snapshot and the effect, under the latches on `K`).

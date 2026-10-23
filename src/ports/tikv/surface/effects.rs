@@ -39,6 +39,16 @@ use crate::ports::tikv::storage::txn::commands::cleanup::cleanup_gate;
 use crate::ports::tikv::storage::txn::commands::rollback::rollback_gate;
 use crate::ports::tikv::storage::txn::commands::check_txn_status::{check_gate, check_known};
 use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::{lite_gate, lite_known};
+use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewrite_chain, permuted, muts, Optimistic};
+use crate::ports::tikv::storage::txn::commands::ContextFacts;
+use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp;
+use crate::ports::tikv::surface::segments::{prewrite_log, lemma_prewrite_segments, lemma_prewrite_log_extends, lemma_prewrite_chain_stable_same, lemma_prewrite_chain_held, lemma_muts_optimistic, lemma_muts_hosted_perm};
+use crate::ports::tikv::surface::compose_bridge::{prewrite_sched, lemma_prewrite_log_composed};
+use crate::ports::tikv::surface::ready::lemma_fresh_start_of_begun;
+use crate::ports::tikv::txn_types::Mutation;
+use crate::ports::tikv::storage::mvcc::Result as MvccResult;
+use crate::ports::tikv::txn_types::OldValue;
+use crate::ports::tikv::storage::kv::Modify;
 use crate::ports::tikv::storage::txn::{Result, Error, ErrorInner};
 use crate::ports::tikv::storage::lock_manager::LockManager;
 use crate::ports::tikv::txn_types::TimeStamp;
@@ -58,7 +68,8 @@ pub open spec fn effect_ok(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Entr
     &&& store_composed(cfg, log1, env, sch1)
     &&& batch_held(wr.to_be_write.modifies@, dom)
     &&& log_frame(replay(h), replay(log1), cmd)
-    &&& wr.new_acquired_locks@.len() == 0
+    // [T2-4g] (the `new_acquired_locks` clause gone: the lock-wait queues are the gate's empty shim, so the scheduler's
+    // pessimistic finish returns at once whatever the list — and a prewrite's list is its new locks)
     &&& !(wr.pr is NextCommand)
 }
 
@@ -86,6 +97,8 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
         Command::CheckTxnStatus(c) => check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, v),
         Command::ResolveLockLite(c) => lite_gate(c.resolve_keys@, c.start_ts, c.commit_ts, v),
         Command::ResolveLock(c) => resolve_gate(c.key_locks@, c.txn_status@, v),
+        // [T2-4g] the prewrite's gate, with the write context's facts the hosts use (`ExtraOp::Noop`; the gate reads nothing else of them)
+        Command::Prewrite(c) => prewriter_gate(c.spec_prewriter(arbitrary()), v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }),
         _ => false,
     }
 }
@@ -143,6 +156,18 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
                 && (resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < MAX_TXN_WRITE_SIZE as int
                     ==> done == c.key_locks@.len() && (c.scan_key is None ==> wr.pr == ProcessResult::Res))
             &&& wr.new_acquired_locks@.len() == 0
+        },
+        Command::Prewrite(c) => {
+            let p = c.spec_prewriter(arbitrary());
+            &&& {
+                ||| wr.to_be_write.modifies@.len() == 0
+                ||| exists|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                    #[trigger] prewrite_chain(v0, muts::<Optimistic>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, states, outs)
+                    && ms.to_multiset() == p.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
+                    && wr.to_be_write.modifies@ == states.last()
+            }
+            &&& wr.pr is PrewriteResult
         },
         _ => false,
     }
@@ -254,6 +279,10 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 }
                 assert(resolve_gate(kl, st, v0));
         },
+        Command::Prewrite(c) => {
+            // [T2-4g] the request's shape is the stable part's; the view is well formed
+            assert(cmd_gate(cmdg, v0));
+        },
         _ => {},
     }
 }
@@ -261,7 +290,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
 /// [T2-4f] The decision core on the snapshot, off any lock (TiKV's `process_write` runs on the snapshot alone): the
 /// certificate of its result at the snapshot's view.
 pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: WriteContext<'_, L>) -> (r: Result<WriteResult>)
-    requires cmd_gate(cmd, snap.mvcc_view()),
+    requires cmd_gate(cmd, snap.mvcc_view()), ctx.facts().extra_op == ExtraOp::Noop,
     ensures r is Ok ==> effect_cert(cmd, snap.mvcc_view(), r.unwrap()),
 {
     let ghost v0 = snap.mvcc_view();
@@ -297,8 +326,14 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
             proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
             rc
         },
+        // [T2-4g] the prewrite
+        Command::Prewrite(c) => {
+            proof { assert(prewriter_gate(c.spec_prewriter(arbitrary()), v0, ctx.facts())); }
+            let rc = <Prewrite as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
         // the kinds the host does not admit (`cmd_gate` is false of them): unreachable
-        Command::Prewrite(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
         Command::PrewritePessimistic(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
         Command::ResolveLockReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
     }
@@ -490,6 +525,51 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                     
                     (log1, sch1)
         },
+        Command::Prewrite(c) => {
+            let cg = c;
+            let pp = c.spec_prewriter(arbitrary());
+            let t = c.start_ts;
+            let tt = t.0 as int;
+            assert forall|j: int| 0 <= j < cg.mutations@.len() implies
+                key_same(v0, vn, (#[trigger] cg.mutations@[j]).spec_key().0@) && dom.contains(key_hash(cg.mutations@[j].spec_key().0@)) by {
+                assert(cmd_keys(cmdg)[j] == cg.mutations@[j].spec_key());
+            }
+            if wr.to_be_write.modifies@.len() == 0 {
+                // nothing written (roadmap §3.5, the second branch): the history and the view as they were
+                assert(view_after(vn, wr.to_be_write.modifies@) == vn);
+                assert(batch_held(wr.to_be_write.modifies@, dom));
+                (h, sch)
+            } else {
+                let (ms, sP, oP) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                    #[trigger] prewrite_chain(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, states, outs)
+                    && ms.to_multiset() == pp.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+                    && wr.to_be_write.modifies@ == states.last();
+                let perm = choose|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm);
+                let np = ms.len() as int;
+                lemma_muts_optimistic(ms);
+                lemma_muts_hosted_perm(cfg, 0, pp.mutations@, ms, perm, tt);
+                // the mutations are the request's, permuted: their keys agree between the views and are held; fresh for the
+                // start timestamp since the transaction began
+                assert forall|j: int| 0 <= j < ms.len() implies
+                    key_same(v0, vn, (#[trigger] ms[j]).spec_key().0@) && dom.contains(key_hash(ms[j].spec_key().0@))
+                    && fresh_start(replay(h), kid(ms[j].spec_key().0@), tt) by {
+                    assert(ms[j] == pp.mutations@[perm[j]]);
+                    lemma_fresh_start_of_begun(h, env, kid(ms[j].spec_key().0@), tt);
+                }
+                lemma_prewrite_chain_stable_same(v0, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP);
+                lemma_prewrite_segments(cfg, 0, h, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, np);
+                lemma_prewrite_log_extends(cfg, h, vn, ms, t, oP, np);
+                lemma_prewrite_log_composed(cfg, h, env, sch, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, np);
+                lemma_prewrite_chain_held(vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, dom, np);
+                let log1 = prewrite_log(cfg, h, vn, ms, t, oP, np);
+                let sch1 = prewrite_sched(sch, vn, ms, t, oP, np);
+                assert(sP.last() == sP[np]);
+                // the frame: a prewrite installs and rolls back nothing, the evidence fields are untouched
+                assert(log_frame(replay(h), replay(log1), cmdg));
+                (log1, sch1)
+            }
+        },
         _ => { assert(false); (h, sch) },
     }
 }
@@ -504,6 +584,7 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
         // [T2-4e] the stable part of readiness alone: the freshness is derived here, from the view the code checks
         cmd_stable(cfg, h, env, cmd), cmd_view_ok(cmd, snap.mvcc_view()), view_ok(snap.mvcc_view()),
         keys_carried(cmd, snap.mvcc_view(), vn, dom),
+        ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g]
     ensures r is Ok ==> effect_ok(cfg, h, vn, env, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
 {
     let ghost v0 = snap.mvcc_view();

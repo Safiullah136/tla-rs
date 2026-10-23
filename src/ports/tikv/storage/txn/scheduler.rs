@@ -2196,7 +2196,6 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             old(self).inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64,
             result is Err ==> !undetermined(result->Err_0),
             result is Ok ==> (pr is Some || old(self).inner.ctx_of(cid).pr is Some),
-            new_acquired_locks@.len() == 0,
         ensures
             self.inner.sched_inv(), !self.inner.slotted(cid),
             self.inner.ctx_count() <= old(self).inner.ctx_count(),
@@ -2439,7 +2438,6 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
 /// with no lock acquired it returns at once, the scheduler untouched (its first line; the gate admits no other call)
 pub assume_specification<E: Engine, L: LockManager>[ TxnScheduler::<E, L>::on_acquired_locks_finished ](
     s: &mut TxnScheduler<E, L>, request_source: &str, metadata: TaskMetadata<'_>, new_acquired_locks: Vec<kvrpcpb::LockInfo>)
-    requires new_acquired_locks@.len() == 0,
     ensures *s == *old(s);
 } // verus!
 
@@ -3251,6 +3249,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     #[verifier::rlimit(80)] // [T2-3c] the host's invariant is wide (the four facts per in-flight entry)
     pub(crate) fn effect(&mut self, idx: usize, ctx: WriteContext<'_, L>)
         requires
+            ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g] the prewrite's gate reads it
             old(self).host_inv(), idx < old(self).inflight.entries@.len(),
         ensures
             self.host_inv(),
@@ -4436,7 +4435,6 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             result is Err ==> !undetermined(result->Err_0),
             // [T2-3c] no reply is parked in the context under the gate: a successful write brings its result
             result is Ok ==> pr is Some,
-            new_acquired_locks@.len() == 0,
             // [T2-4c] no chained command (`effect_ok`): a chained request would need its arrival token
             pr is Some ==> !(pr.unwrap() is NextCommand),
     {
@@ -4545,7 +4543,6 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     /// high-priority pool — is outside the gate), `&self`
     #[verifier::external_body]
     fn on_acquired_locks_finished(&self, request_source: &str, metadata: TaskMetadata<'_>, new_acquired_locks: Vec<kvrpcpb::LockInfo>)
-        requires new_acquired_locks@.len() == 0,
     {
         if new_acquired_locks.is_empty() || self.lock_wait_queues.is_empty() {
             return;
@@ -5202,7 +5199,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// (`on_write_finished`). Or, the certificate failing, the error reply and the release (`finish_with_err`).
     #[verifier::rlimit(60)]
     pub(crate) fn effect(&self, f: InFlight, snap: E::Snap, Tracked(tok): Tracked<CmdTok>, ctx: WriteContext<'_, L>)
-        requires self.wf(), exec_ok(self.k(), f, snap.mvcc_view(), tok),
+        requires self.wf(), exec_ok(self.k(), f, snap.mvcc_view(), tok), ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g]
     {
         let InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v0) } = f;
         let ghost cmdg = cmd;

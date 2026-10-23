@@ -569,6 +569,47 @@ mod scenarios {
             e.note(format!("M2 duplicate in flight: 3 commands of txn 2000 delivered, 2 workers, drained by main: {}, effects written: {}", drained, writes));
             e.note(format!("M2 final state:\n{}", dump_m));
         }
+        // M3. [T2-4g] prewrites through the concurrent host: six transactions prewrite two keys each on three worker
+        //     threads, then their commits are delivered; the prewrites' locks and the commits' records, no lock left
+        {
+            let em = MemEngine::new();
+            let cb = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), ConcurrencyManager::new(TimeStamp::new(1)), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let n_txn = 6usize;
+            for i in 0..n_txn {
+                let (a, b) = (format!("p{}", 2 * i), format!("p{}", 2 * i + 1));
+                deliver(Command::Prewrite(prewrite_cmd(&[a.as_str(), b.as_str()], 3000 + 10 * i as u64)), cb_pw());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let dump_pw = cell.e.dump();
+            h.release_write(cell);
+            for i in 0..n_txn {
+                let (a, b) = (format!("p{}", 2 * i), format!("p{}", 2 * i + 1));
+                deliver(Command::Commit(commit_cmd(&[a.as_str(), b.as_str()], 3000 + 10 * i as u64, 3005 + 10 * i as u64)), cb());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let writes = cell.e.trace.iter().filter(|l| l.starts_with("write [") && !l.starts_with("write []")).count();
+            let dump_m = cell.e.dump();
+            h.release_write(cell);
+            e.note(format!("M3 prewrites then commits through the concurrent host: {} transactions, 3 workers, effects written: {}", n_txn, writes));
+            e.note(format!("M3 after the prewrites:\n{}", dump_pw));
+            e.note(format!("M3 final state:\n{}", dump_m));
+        }
         let dump = e.dump();
         e.note(format!("final state:\n{}", dump));
         e.trace

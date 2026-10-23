@@ -679,12 +679,16 @@ pub open spec fn prewrite_chain(v: MvccView, ms: Seq<Mutation>, start_ts: TimeSt
 pub open spec fn prewriter_cert<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, r: Result<WriteResult>) -> bool {
     r is Ok ==> {
         let wr = r.unwrap();
-        ||| wr.to_be_write.modifies@.len() == 0
-        ||| exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
-            #[trigger] prewrite_chain(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, states, outs)
-            && ms.to_multiset() == p.mutations@.to_multiset()
-            && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
-            && wr.to_be_write.modifies@ == states.last()
+        &&& {
+            ||| wr.to_be_write.modifies@.len() == 0
+            ||| exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                #[trigger] prewrite_chain(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, states, outs)
+                && ms.to_multiset() == p.mutations@.to_multiset()
+                && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
+                && wr.to_be_write.modifies@ == states.last()
+        }
+        // [T2-4g] the reply is the prewrite's result (the scheduler's finish reads that it is not a chained command)
+        &&& wr.pr is PrewriteResult
     }
 }
 
@@ -1190,7 +1194,9 @@ impl<K: PrewriteKind> Prewriter<K> {
         async_apply_prewrite: bool,
     ) -> (r: WriteResult)
         requires !self.try_one_pc, self.secondary_keys is None, txn.locks_for_1pc@.len() == 0,
-        ensures r.to_be_write.modifies@ == if locks@.len() == 0 { txn.modifies@ } else { Seq::<Modify>::empty() },
+        ensures
+            r.to_be_write.modifies@ == if locks@.len() == 0 { txn.modifies@ } else { Seq::<Modify>::empty() },
+            r.pr is PrewriteResult, // [T2-4g] the reply is the prewrite's result
     {
         let async_commit_ts = if self.secondary_keys.is_some() {
             final_min_commit_ts

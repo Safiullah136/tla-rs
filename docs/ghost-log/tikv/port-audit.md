@@ -1061,3 +1061,26 @@ runs the core off the lock and takes the engine's write lock only for `agree_c`,
 hands out the context's lock and the command's stable readiness through `ghost_exec_facts`). No exec change in the
 port's own text; the host's lock scope matches TiKV's (the engine serialises the writes alone). Harness unchanged
 (198 lines PASS). 111 items verified across `effects`, `scheduler`, no trigger note. Fidelity item (ii) done.
+
+### 4.41 T2-4g: the prewrite through the host (2026-10-23)
+
+The prewrite joins the admitted kinds: `cmd_keys` / `cmd_has_txn` arms (its mutations' keys — `gen_lock!`'s —, its
+start timestamp), `prewrite_static` (the request's shape as `prewriter_gate`'s static clauses, the mutations
+hosted for a known transaction, the floor, the TTL bound) with `begun` as its evidence in `cmd_stable`; the
+freshness of its keys for the start timestamp is the transaction's having begun (`lemma_fresh_start_of_begun`).
+`effects.rs`: `cmd_gate` / `effect_cert` / `lemma_cmd_gate` / `run_effect_exec` / `lemma_effect_certify` arms
+(the empty batch — a key locked already, or the transaction committed already — as the completion without a
+write; else the chain over a permutation of the mutations, as `drive_run`); `segments.rs`:
+`lemma_prewrite_chain_stable_same` (the chain reads its keys alone), `lemma_lock_batch_held` /
+`lemma_prewrite_chain_held` (the batch writes its keys' hashes alone), `lemma_prewrite_segments` frames
+`abort_auth` too. Two contract changes: `prewriter_cert` names its reply (`PrewriteResult`: the scheduler's finish
+reads that no command is chained), proved through `write_result`; the `new_acquired_locks` premise of the
+scheduler's finish (`on_write_finished`, `on_acquired_locks_finished`, `effect_ok`) is gone — a prewrite's list is
+its new locks, and the lock-wait queues are the gate's empty shim, so the pessimistic finish returns at once
+whatever the list (the rely `gate.md` already states). `run_effect_exec` asks the write context's `ExtraOp::Noop`
+(the hosts' contexts). Harness scenario M3: six prewrites of two keys each on three worker threads, then their
+commits (12 locks after the prewrites, 12 write records and no lock at the end; 12 non-empty batches), runs
+identical, `expected.txt` 233 lines. The sequential `Host` still admits no prewrite (`cmd_ready` is false of it):
+its `arrive` precondition would need the transaction's status, framed per transaction — the concurrent host's
+arrival event carries the stable part instead. 165 + 27 + 111 items verified across the touched modules, no
+trigger note.
