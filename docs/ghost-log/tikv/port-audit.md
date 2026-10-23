@@ -1111,3 +1111,18 @@ appearing whole as additions against it. The rule's substance — every exec rew
 holds through the T ledger (§4.19–4.41); making the lint's classifier read Verus proof-mode bodies is a follow-up
 on the tool, not on the port. The multi-threaded differential harness (scenarios M, M2, M3) is the executable side
 of fidelity; its oracle is the engine's write order (roadmap §6).
+
+### 4.43 [T3b-1] The concurrency manager shim rewritten (2026-10-23)
+
+`shims/concurrency_manager.rs` (a T9-import shim, not upstream code): the signature-level stand-in (`lock_key` /
+`with_lock` panicking, "the async path is outside the gate") becomes a working memory lock table with the same
+API, and a `verus!` block the proof reads (roadmap §5, T3b-1). What the verbatim callers see: `ConcurrencyManager::{new, max_ts, update_max_ts, lock_key, lock_keys, read_key_check, read_range_check}` and
+`KeyHandleGuard::with_lock` as before, `KeyHandleGuard` now a `verus!` struct with two ghost fields (the key, the
+published lock) around the raw guard. Changes outside the shim: `surface/host_types.rs` declares the two raw guards
+(`ExRawKeyGuard`, `ExRawSlotGuard`) in place of `ExKeyHandleGuard`; `surface/trusted.txt` lists the eight trusted
+operations and the one trusted lemma. No ported line changed. Planned for T3b-2 (recorded here so the rewrite is
+not mistaken for a logic change): `actions/prewrite.rs`'s `key_guard.with_lock(|l| { .. *l = Some(lock.clone()); .. })`
+→ `let mut l = cm_lock_slot(..); .. slot_set(&mut l, Some(lock.clone())); .. cm_unlock_slot(&mut key_guard, l)` and
+`txn.concurrency_manager.max_ts()` inside it → `slot_max_ts(&mut l)` — the same critical section as one guard object
+instead of a closure, `[port, T3b, T9-closure]`: Verus closures cannot take `&mut` parameters, and the read of
+`max_ts` under the slot is what the fence argument rests on.

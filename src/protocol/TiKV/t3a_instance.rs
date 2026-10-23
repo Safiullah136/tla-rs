@@ -180,14 +180,14 @@ pub proof fn theorem_t3a_witness()
         states()[16].commits[1] == 3 && states()[16].async_decided.contains(1)
             && states()[16].installed.contains((1, 10)) && states()[16].installed.contains((1, 11)),
         states()[16].aborted.contains(6) && states()[16].fence.contains((6, 10)),
-        forall|i: int| 0 <= i < states().len() ==> inv(c3(), states()[i]),
+        forall|i: int| #![trigger states()[i]] 0 <= i < states().len() ==> inv(c3(), states()[i]),
 {
     lemma_c3_ok();
     assert forall|i: int| 0 <= i < actions().len() implies step(c3(), states()[i], states()[i + 1], actions()[i]) by {
         if i == 0 { en0(); } else if i == 1 { en1(); } else if i == 2 { en2(); } else if i == 3 { en3(); } else if i == 4 { en4(); } else if i == 5 { en5(); } else if i == 6 { en6(); } else if i == 7 { en7(); } else if i == 8 { en8(); } else if i == 9 { en9(); } else if i == 10 { en10(); } else if i == 11 { en11(); } else if i == 12 { en12(); } else if i == 13 { en13(); } else if i == 14 { en14(); } else if i == 15 { en15(); }
     }
     assert(states()[16] == s16());
-    assert forall|i: int| 0 <= i < states().len() implies inv(c3(), states()[i]) by {
+    assert forall|i: int| #![trigger states()[i]] 0 <= i < states().len() implies inv(c3(), states()[i]) by {
         theorem_safety(c3(), states(), actions(), i);
     }
 }

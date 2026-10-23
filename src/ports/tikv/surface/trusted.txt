@@ -144,7 +144,8 @@ surface/host_types.rs:ExSstMeta                            external_type  an SST
 surface/host_types.rs:ExDeadline                           external_type  a command's deadline (host clock)
 surface/host_types.rs:ExTxnExt                             external_type  the peer's transaction extension (the in-memory pessimistic-lock table, RL1)
 surface/host_types.rs:ExConcurrencyManager                 external_type  the concurrency manager (its lock table is empty under the gate; `max_ts` only bumped)
-surface/host_types.rs:ExKeyHandleGuard                     external_type  a lock-table guard (host; unused under the gate)
+surface/host_types.rs:ExRawKeyGuard                       external_type  [T3b-1] the concurrency manager's key lock (host; the `verus!` guard wraps it)
+surface/host_types.rs:ExRawSlotGuard                      external_type  [T3b-1] the concurrency manager's slot lock (host; the `verus!` guard wraps it)
 surface/host_types.rs:ExPessimisticLock                    external_type  a pessimistic lock record (outside the gate)
 surface/host_types.rs:ExIterOptions                        external_type  engine iterator options (host)
 surface/host_types.rs:ExReadOptions                        external_type  engine read options (host)
@@ -352,3 +353,10 @@ storage/txn/scheduler.rs:PoolCell                           unsafe_impl    [T2-4
 shims/tikv_util/lru.rs:LruCache                            unsafe_impl    upstream's own `unsafe impl Send` on the LRU cache (verbatim; a shim)
 storage/txn/txn_status_cache.rs:TxnStatusCache               unsafe_impl    upstream's own `unsafe impl Sync` on the status cache (verbatim)
 storage/txn/scheduler.rs:TxnScheduler                       unsafe_impl    upstream's own `unsafe impl Send/Sync` on the scheduler handle (verbatim)
+shims/concurrency_manager.rs:cm_lock_key                  external_body  [T3b-1] the key's lock acquired (upstream `lock_key`, blocked on): the guard's key, nothing published
+shims/concurrency_manager.rs:cm_lock_slot                 external_body  [T3b-1] the key's slot acquired (upstream: entering `with_lock`); the slot holds what the key published
+shims/concurrency_manager.rs:slot_max_ts                  external_body  [T3b-1] `max_ts` read under the slot (upstream `concurrency_manager.max_ts()` inside `with_lock`); recorded as `max_ts_seen`
+shims/concurrency_manager.rs:slot_set                     external_body  [T3b-1] the memory lock published (upstream `*l = Some(lock)`); requires its minimum above `max_ts_seen` — the fence argument's premise
+shims/concurrency_manager.rs:cm_unlock_slot               external_body  [T3b-1] the slot released (upstream: leaving `with_lock`); the key now holds what the slot stored
+shims/concurrency_manager.rs:cm_peek_key                  external_body  [T3b-1] a read's check (upstream `update_max_ts(ts)` then `read_key_check`): the memory lock found and the fence token (key, ts, saw)
+shims/concurrency_manager.rs:lemma_fence                  external_body  [T3b-1] THE FENCE ARGUMENT: a fence at a key whose guard holds a published lock is below the lock's minimum or saw that lock (roadmap T3b-1)

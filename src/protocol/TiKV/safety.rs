@@ -604,7 +604,8 @@ pub proof fn step_async(c: Config, s: State, a: Action)
         let k = choose|k: int| #[trigger] s.fence.contains((t, k));
         assert(n.fence.contains((t, k)));
     }
-    assert forall|r: Read, t: int| n.reads.contains(r) && pending(n, t) && !n.cancelled.contains(t)
+    assert forall|r: Read, t: int| #![trigger n.reads.contains(r), n.mins.dom().contains((t, r.key))]
+        n.reads.contains(r) && pending(n, t) && !n.cancelled.contains(t)
         && !fenced(c, n, t) && c[t].data_keys.contains(r.key) && n.mins.dom().contains((t, r.key))
         && n.mins[(t, r.key)] <= r.ts implies n.lower[t] > r.ts by {
         assert(!fenced(c, s, t));

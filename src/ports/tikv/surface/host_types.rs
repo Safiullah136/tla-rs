@@ -134,9 +134,14 @@ pub struct ExTxnExt(crate::ports::tikv::shims::raftstore::store::TxnExt);
 #[verifier::external_body]
 pub struct ExConcurrencyManager(crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager);
 
+// [T3b-1] the manager's raw guards (the key's and the slot's); the `verus!` guards wrapping them carry the ghost fields
 #[verifier::external_type_specification]
 #[verifier::external_body]
-pub struct ExKeyHandleGuard(crate::ports::tikv::shims::concurrency_manager::KeyHandleGuard);
+pub struct ExRawKeyGuard(crate::ports::tikv::shims::concurrency_manager::RawKeyGuard);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExRawSlotGuard(crate::ports::tikv::shims::concurrency_manager::RawSlotGuard);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]

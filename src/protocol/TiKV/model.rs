@@ -227,8 +227,10 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             && owns(s, read.writer, read.key) && s.commit_auth.dom().contains(read.writer)
             && c[read.writer].data_keys.contains(read.key) && s.commit_auth[read.writer] <= read.ts,
         Action::Collapse { txn: t, key: k } => s.rollback.contains((t, k)),
+        // the read fence is for data locks: the code lets a read through a neutral lock whatever its minimum
         Action::PrewriteAsync { txn: t, key: k, min } => prewrite_ok(c, s, t, k)
-            && min > t && (forall|r: Read| #[trigger] s.reads.contains(r) && r.key == k ==> min > r.ts),
+            && min > t && (c[t].data_keys.contains(k) ==>
+                forall|r: Read| #[trigger] s.reads.contains(r) && r.key == k ==> min > r.ts),
         Action::DecideAsync { txn: t, ts } => pending(s, t) && !s.cancelled.contains(t)
             && all_locked(c, s, t) && all_mins(c, s, t) && max_min(c, s, t, ts)
             && ts >= s.lower[t],
@@ -385,7 +387,8 @@ pub open spec fn authority_sound(s: State) -> bool {
 /// [T3a] A minimum at or below a completed read's timestamp, on a data key of a transaction that may
 /// still commit, is fenced by the floor (the read found the lock and was allowed through the floor).
 pub open spec fn async_fences(c: Config, s: State) -> bool {
-    forall|r: Read, t: int| s.reads.contains(r) && pending(s, t) && !s.cancelled.contains(t) && !fenced(c, s, t)
+    forall|r: Read, t: int| #![trigger s.reads.contains(r), s.mins.dom().contains((t, r.key))]
+        s.reads.contains(r) && pending(s, t) && !s.cancelled.contains(t) && !fenced(c, s, t)
         && c[t].data_keys.contains(r.key) && s.mins.dom().contains((t, r.key))
         && s.mins[(t, r.key)] <= r.ts ==> s.lower[t] > r.ts
 }
