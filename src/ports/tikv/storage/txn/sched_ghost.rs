@@ -19,9 +19,9 @@ use crate::ports::tikv::surface::views::HashSlice;
 use super::latch::{Latch, LView, Lock, hash_set, lemma_first_some_contains};
 use super::clatch::{CLatches, LatchClient, SlotStep, StepKind, StepPre, PreKind, valid_step, pre_facts, kind_in_mode, step_wake, acq_steps, acq_step_ok, toks_of_steps, wakes_of};
 use super::sched_view::{CtxView, SchedView, CmdState, live_state};
-use super::sched_store::{StoreSt, StoreView, store_ok, live_cmd, ctx_state, used_txns, txns_of, env_grows, lemma_store_ok_step, lemma_store_ok_insert, lemma_store_ok_arrive, lemma_store_ok_gc, lemma_store_ok_effect, lemma_store_ok_env, lemma_slot_update_frame, lemma_live_cmd_frame};
+use super::sched_store::{StoreSt, StoreView, store_ok, live_cmd, ctx_state, env_grows, lemma_store_ok_step, lemma_store_ok_insert, lemma_store_ok_arrive, lemma_store_ok_effect, lemma_store_ok_env, lemma_slot_update_frame, lemma_live_cmd_frame};
 use crate::ports::tikv::storage::txn::commands::Command;
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_has_txn, log_frame};
+use crate::ports::tikv::surface::ready::{cmd_stable, log_frame};
 use crate::protocol::TiKV::ghost_log::replay;
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num, cmd_covers};
 use super::task::Task;
@@ -45,7 +45,6 @@ pub ghost struct SchedK {
     pub cmd_id: Loc,
     /// [T2-4c] the store's value, the transactions in use, the pending arrivals
     pub st_id: Loc,
-    pub use_id: Loc,
     pub arr_id: Loc,
 }
 
@@ -61,7 +60,6 @@ pub tracked struct SchedGhost {
     /// [T2-4c] the store's value (its half in the engine's cell), the transactions in use (its half there too), the
     /// pending arrivals (their fragments the arrival tokens) and the next arrival number
     pub store: GhostVarAuth<StoreSt>,
-    pub in_use: GhostVarAuth<ISet<int>>,
     pub arr: GhostIMapAuth<nat, Command>,
     pub ghost arr_next: nat,
 }
@@ -79,13 +77,13 @@ impl SchedGhost {
         &&& self.cmd.id() == k.cmd_id
         &&& forall|c: u64| #[trigger] self.parked.dom().contains(c) <==> (self.cmd@.dom().contains(c) && self.cmd@[c] == CmdState::Parked)
         &&& forall|c: u64| #[trigger] self.parked.dom().contains(c) ==> self.parked[c].id() == k.cmd_id && self.parked[c]@ == (c, CmdState::Parked)
-        &&& self.store.id() == k.st_id && self.in_use.id() == k.use_id && self.arr.id() == k.arr_id
+        &&& self.store.id() == k.st_id && self.arr.id() == k.arr_id
         &&& forall|a: nat| #[trigger] self.arr@.dom().contains(a) ==> a < self.arr_next
     }
 
     /// [T2-4c] The store's side of the invariant's value.
     pub open spec fn sview(&self) -> StoreView {
-        StoreView { st: self.store@, in_use: self.in_use@, arr: self.arr@ }
+        StoreView { st: self.store@, arr: self.arr@ }
     }
 
     /// The value the authorities read.
@@ -1292,7 +1290,7 @@ pub proof fn ghost_exec_facts(tracked inv: &SchedInv, tracked slot_half: &GhostV
             &&& c.task is None && c.owned && c.cb_some && c.lock.wf()
             &&& c.lock.owned_count == c.lock.hashes().len() && c.toks.dom() == hash_set(c.lock.owned())
             &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), c.lock)
-            &&& cmd_ready(st_half@.cfg, st_half@.log, st_half@.env, t.spec_cmd())
+            &&& cmd_stable(st_half@.cfg, st_half@.log, st_half@.env, t.spec_cmd())
         }),
         super::sched_store::st_run_ok(st_half@), st_half@.toks_id == inv.constant().tok_id,
     opens_invariants [ inv.namespace() ]
@@ -1317,17 +1315,13 @@ pub proof fn ghost_exec_facts(tracked inv: &SchedInv, tracked slot_half: &GhostV
 }
 
 /// The environment delivers a request (the arrival event, under the engine's lock: the engine's state is the
-/// store's value, the transactions in use are the cell's half): ready at the store, acting for transactions not in
-/// use; its arrival token out, its transactions in use.
-pub proof fn ghost_store_arrive(tracked inv: &SchedInv, tracked st_half: &GhostVar<StoreSt>, tracked use_half: &mut GhostVar<ISet<int>>,
-    cmd: Command, tracked cred: OpenInvariantCredit) -> (tracked arr: GhostIPointsTo<nat, Command>)
+/// store's value): the stable part of its readiness holds at the store; its arrival token out.
+pub proof fn ghost_store_arrive(tracked inv: &SchedInv, tracked st_half: &GhostVar<StoreSt>, cmd: Command, tracked cred: OpenInvariantCredit)
+    -> (tracked arr: GhostIPointsTo<nat, Command>)
     requires
-        st_half.id() == inv.constant().st_id, old(use_half).id() == inv.constant().use_id,
-        cmd_ready(st_half@.cfg, st_half@.log, st_half@.env, cmd),
-        forall|t: int| #[trigger] cmd_has_txn(cmd, t) ==> !old(use_half)@.contains(t),
-    ensures
-        use_half.id() == old(use_half).id(), use_half@ == old(use_half)@.union(txns_of(cmd)),
-        arr.id() == inv.constant().arr_id, arr.value() == cmd,
+        st_half.id() == inv.constant().st_id,
+        cmd_stable(st_half@.cfg, st_half@.log, st_half@.env, cmd),
+    ensures arr.id() == inv.constant().arr_id, arr.value() == cmd,
     opens_invariants [ inv.namespace() ]
 {
     let k = inv.constant();
@@ -1337,47 +1331,16 @@ pub proof fn ghost_store_arrive(tracked inv: &SchedInv, tracked st_half: &GhostV
         let ghost v = g.view(k);
         let ghost sv0 = g.sview();
         g.store.agree(st_half);
-        g.in_use.agree(use_half);
         a = g.arr_next;
         assert(!g.arr@.dom().contains(a));
         let tracked t = g.arr.insert(a, cmd);
         g.arr_next = a + 1;
-        g.in_use.update(use_half, sv0.in_use.union(txns_of(cmd)));
-        assert(g.sview() == (StoreView { in_use: sv0.in_use.union(txns_of(cmd)), arr: sv0.arr.insert(a, cmd), st: sv0.st }));
+        assert(g.sview() == (StoreView { arr: sv0.arr.insert(a, cmd), st: sv0.st }));
         lemma_store_ok_arrive(k.tok_id, v, sv0, g.sview(), a, cmd);
         assert(g.wf(k));
         out.tracked_insert(a, t);
     });
     out.tracked_remove(a)
-}
-
-/// The transactions in use refreshed (under the engine's lock) to those the live commands and the pending arrivals
-/// act for: what the arrival event's premise is measured against.
-pub proof fn ghost_store_gc(tracked inv: &SchedInv, tracked use_half: &mut GhostVar<ISet<int>>, tracked cred: OpenInvariantCredit)
-    requires old(use_half).id() == inv.constant().use_id,
-    ensures use_half.id() == old(use_half).id(), use_half@.subset_of(old(use_half)@),
-    opens_invariants [ inv.namespace() ]
-{
-    let k = inv.constant();
-    open_atomic_invariant_in_proof!(cred => inv => g => {
-        let ghost v = g.view(k);
-        let ghost sv0 = g.sview();
-        g.in_use.agree(use_half);
-        let ghost u1 = used_txns(v, sv0.arr);
-        assert forall|t: int| #[trigger] u1.contains(t) implies sv0.in_use.contains(t) by {
-            if exists|c: u64| (#[trigger] live_cmd(v, c)) is Some && cmd_has_txn(live_cmd(v, c).unwrap(), t) {
-                let c = choose|c: u64| (#[trigger] live_cmd(v, c)) is Some && cmd_has_txn(live_cmd(v, c).unwrap(), t);
-                assert(super::sched_store::txns_in(live_cmd(v, c).unwrap(), sv0.in_use));
-            } else {
-                let a = choose|a: nat| #[trigger] sv0.arr.dom().contains(a) && cmd_has_txn(sv0.arr[a], t);
-                assert(super::sched_store::txns_in(sv0.arr[a], sv0.in_use));
-            }
-        }
-        g.in_use.update(use_half, u1);
-        assert(g.sview() == (StoreView { in_use: u1, ..sv0 }));
-        lemma_store_ok_gc(k.tok_id, v, sv0, g.sview());
-        assert(g.wf(k));
-    });
 }
 
 /// An environment event on the engine (under its lock; `begin`, `issue_commit`, `snapshot_ts`, `cancel`, done on

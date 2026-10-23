@@ -852,9 +852,19 @@ The store layer of the predicate, `store_ok(tok_id, v, sv)`:
 | clause | reads |
 |---|---|
 | `st_run_ok(sv.st)`, `sv.st.toks_id == tok_id` | the run is a behaviour of the spec at every instant (`theorem_run`); the latches' tokens are the store's |
-| every live command ready at `sv.st` (`cmd_ready`), its transactions in `sv.in_use` | `live_cmd(v, c)`: the context's task's command while acquiring / parked / woken, the token's once `Taken`; none once `Done` (its effect written), `Finishing` or `Releasing` |
-| every pending arrival ready at `sv.st`, its transactions in `sv.in_use` | the request's premise, kept from the arrival to the slotting |
-| the live commands, the pending arrivals, and live against pending: pairwise `txns_disjoint` | what keeps one's effect out of another's readiness |
+| every live command has the stable part of its readiness at `sv.st` (`cmd_stable`, T2-4e) | `live_cmd(v, c)`: the context's task's command while acquiring / parked / woken, the token's once `Taken`; none once `Done` (its effect written), `Finishing` or `Releasing` |
+| every pending arrival has it too | the request's premise, kept from the arrival to the slotting |
+
+**T2-4e: no disjointness.** The first cut carried the whole of `cmd_ready` and so needed the live commands'
+transactions pairwise disjoint (one command's effect spends another's freshness only within its own
+transaction), with a set of transactions in use in the engine's cell and a refresh event. The freshness facts
+(`fresh_at`, `fresh_start`, `rl_fresh`) are now read off the view at the effect (`ready.rs`:
+`lemma_commit_fresh_from_view` — a key the certificate commits has the transaction's lock on it, which the
+coupling, the ticket facts of `run_wf` and `store_facts` turn into its freshness; `lemma_fresh_start_of_begun` —
+a rolled-back key's freshness is its transaction's having begun; the resolves per lock), and what travels from the
+arrival is the stable part alone, which `log_frame`'s evidence clauses keep under every effect
+(`lemma_stable_kept`). So two commands of one transaction may be in flight together, as TiKV allows: the later one
+finds the keys committed or rolled back already and takes the certificate's `None` outcomes (harness scenario M2).
 
 A fourth token state carries the effect: `Taken(task, pooled, owned)` where `owned: Option<IMap<u64, HashSlice>>`
 records the context's token map at the executing thread's ownership (`try_own_c`; `cmd_ok`: the record is the

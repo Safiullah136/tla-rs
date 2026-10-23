@@ -531,11 +531,43 @@ mod scenarios {
             let mut drained = 0usize;
             while host.work_once(&mut stats) { drained += 1; }
             let (cell, h) = host.e.acquire_write();
-            let writes = cell.e.trace.iter().filter(|l| l.starts_with("write [")).count();
+            let writes = cell.e.trace.iter().filter(|l| l.starts_with("write [") && !l.starts_with("write []")).count(); // the non-empty batches
             let dump_m = cell.e.dump();
             h.release_write(cell);
             e.note(format!("M concurrent host: {} commits delivered, 4 workers, drained by main: {}, effects written: {}", n_txn, drained, writes));
             e.note(format!("M final state:\n{}", dump_m));
+        }
+        // M2. [T2-4e] a duplicate command in flight: the same commit (txn 2000, keys d0 d1, commit 2005) delivered twice,
+        //     plus a resolve of the same transaction, to two worker threads; whichever takes effect first installs the
+        //     records, the others find the keys committed already and write nothing (the commit's `None` outcome). The
+        //     arrival event asks nothing of the other live commands' transactions (the sequential host's premise, gone).
+        {
+            let mut em = MemEngine::new();
+            prewrite_direct(&mut em, &["d0", "d1"], 2000);
+            let cb = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let cb_bool = || StorageCallback::Boolean(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), ConcurrencyManager::new(TimeStamp::new(1)), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            deliver(Command::Commit(commit_cmd(&["d0", "d1"], 2000, 2005)), cb());
+            deliver(Command::Commit(commit_cmd(&["d0", "d1"], 2000, 2005)), cb());
+            deliver(Command::ResolveLockLite(lite_cmd(&["d0", "d1"], 2000, 2005)), cb_bool());
+            let workers: Vec<_> = (0..2).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            let mut drained = 0usize;
+            while host.work_once(&mut stats) { drained += 1; }
+            let (cell, h) = host.e.acquire_write();
+            let writes = cell.e.trace.iter().filter(|l| l.starts_with("write [") && !l.starts_with("write []")).count(); // the non-empty batches
+            let dump_m = cell.e.dump();
+            h.release_write(cell);
+            e.note(format!("M2 duplicate in flight: 3 commands of txn 2000 delivered, 2 workers, drained by main: {}, effects written: {}", drained, writes));
+            e.note(format!("M2 final state:\n{}", dump_m));
         }
         let dump = e.dump();
         e.note(format!("final state:\n{}", dump));

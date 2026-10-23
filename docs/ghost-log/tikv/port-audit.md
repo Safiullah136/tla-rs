@@ -1031,3 +1031,17 @@ view, as the commit's; a rolled-back lock's transaction began), `lemma_lite_fres
 `lemma_resolve_abort_fresh_start` (the rollback paths' freshness from the evidence, used at the gates too).
 `cmd_stable` now covers every admitted kind without a freshness clause. No exec change. 273 items verified
 across the seven modules (the sequential drivers included), no trigger note.
+
+### 4.39 T2-4e, step 3: the store layer on the stable part; the duplicate in flight (2026-10-23)
+
+`sched_store.rs` ([coupling.md](coupling.md) §4.14): `store_ok` asks of every live command and every pending
+arrival the stable part of its readiness (`cmd_stable`) and nothing of their transactions; `lemma_stable_kept`
+(the evidence fields `log_frame` keeps) replaces `lemma_ready_kept` at the effect, `lemma_stable_env_grows` at the
+environment's events; the set of transactions in use, its half in the engine's cell, `ghost_store_gc` / `env_gc`
+and the pairwise-disjointness clauses are gone. The arrival event (`ghost_store_arrive`, `env_arrive`) asks the
+stable part alone; `ghost_exec_facts` / `agree_c` hand the effect `cmd_stable`, which `run_effect` takes. Harness
+scenario M2: the same commit twice and a lite resolve of the same transaction, three commands of one transaction in
+flight on two worker threads — one writes, the others find the keys committed and write nothing (2 non-empty
+batches: the prewrite and one commit; 2 write records, no lock); runs identical, `expected.txt` 198 lines. The
+sequential `Host` keeps its `arrive` precondition (`cmd_ready`, disjoint transactions): its contract is unchanged.
+145 items verified across `sched_store`, `sched_ghost`, `scheduler`, no trigger note.

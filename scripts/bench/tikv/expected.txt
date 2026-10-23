@@ -145,6 +145,14 @@ M final state:
     6d39000000000000f9fffffffffffffbea => 5090087608766d394031303430
   default: 0 entries
 
+M2 duplicate in flight: 3 commands of txn 2000 delivered, 2 workers, drained by main: 0, effects written: 2
+M2 final state:
+  lock: 0 entries
+  write: 2 entries
+    6430000000000000f9fffffffffffff82a => 50d00f76087664304032303030
+    6431000000000000f9fffffffffffff82a => 50d00f76087664314032303030
+  default: 0 entries
+
 final state:
   lock: 4 entries
     6833000000000000f9 => 50046833b602b817760776683340333130740000000000000001630000000000000137

@@ -46,7 +46,7 @@ use crate::ports::tikv::surface::couple::{fresh_at, commit_chain};
 use crate::ports::tikv::surface::segments::{commit_log, lemma_commit_segments, lemma_commit_chain_stable_same, lemma_commit_chain_held, lemma_commit_log_extends, lemma_extends_refl};
 use crate::ports::tikv::surface::compose_bridge::{commit_sched, lemma_commit_log_composed};
 use crate::ports::tikv::surface::drivers::{run_ok, commit_ready, commit_evidence, lemma_commit_gate};
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_keys, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept, lemma_stable_of_ready}; // [T2-3d]
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_keys, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept, lemma_stable_of_ready, cmd_stable}; // [T2-3d]
 use crate::ports::tikv::surface::compose_bridge::{run_wf, lemma_run_wf}; // [T2-3d]
 use crate::ports::tikv::storage::mvcc::MvccTxn;
 use crate::ports::tikv::storage::txn::commands::{Commit, WriteCommand};
@@ -69,8 +69,8 @@ use vstd::open_atomic_invariant;
 use vstd::iset::ISet;
 use super::clatch::CLatches;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp; // [T2-4c (3)] the worker's write context
-use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd, st_of, txns_of, env_grows};
-use super::sched_ghost::{ghost_store_arrive, ghost_store_gc, ghost_store_env};
+use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd, st_of, env_grows};
+use super::sched_ghost::{ghost_store_arrive, ghost_store_env};
 use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, begin_label, snapshot_label, issue_label};
 use crate::protocol::TiKV::ghost_log::action_seg;
 use crate::ports::tikv::surface::effects::{run_effect, effect_ok, keys_carried};
@@ -3590,12 +3590,12 @@ impl CParts {
 
 /// The concurrent parts, with the store's token map: every slot empty, the allocator at zero, the pool empty, the
 /// authorities reading them and satisfying the fine invariant.
-pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(st0): Ghost<StoreSt>) -> (r: (CParts, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<ISet<int>>>))
+pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(st0): Ghost<StoreSt>) -> (r: (CParts, Tracked<GhostVar<StoreSt>>))
     requires latch_size > 0, all@.dom() == ISet::<u64>::full(), st_run_ok(st0), st0.toks_id == all.id(),
     ensures
         r.0.wf(), r.0.k().tok_id == all.id(),
-        // [T2-4c] the store's half and the transactions-in-use half, for the engine's cell
-        r.1@.id() == r.0.k().st_id, r.1@@ == st0, r.2@.id() == r.0.k().use_id, r.2@@ == ISet::<int>::empty(),
+        // [T2-4c] the store's half, for the engine's cell
+        r.1@.id() == r.0.k().st_id, r.1@@ == st0,
 {
     let (latches, Tracked(lat_auths)) = CLatches::new(latch_size, Tracked(all));
     let ghost lat_v = latches.abs(lat_auths);
@@ -3648,12 +3648,11 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let tracked (cmd, _cs) = GhostIMapAuth::<u64, CmdState>::new(IMap::empty());
     // [T2-4c] the store's value, the transactions in use, the arrivals
     let tracked (st_auth, st_var) = GhostVarAuth::<StoreSt>::new(st0);
-    let tracked (use_auth, use_var) = GhostVarAuth::<ISet<int>>::new(ISet::empty());
     let tracked (arr, _as) = GhostIMapAuth::<nat, Command>::new(IMap::empty());
     let ghost k = SchedK {
         size: latches.size, tok_id: latches.tok_id@, lat_ids: latches.var_ids@, slot_ids,
         alloc_id, pool_id, cmd_id: cmd.id(),
-        st_id: st_var.id(), use_id: use_var.id(), arr_id: arr.id(),
+        st_id: st_var.id(), arr_id: arr.id(),
     };
     let ghost ppred = PoolPred { pool_id, cmd_id: k.cmd_id };
     let pool = SchedPool::new_for_port();
@@ -3665,7 +3664,7 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let sched_worker_pool = RwLock::new(PoolCell { pool, half: Tracked(pool_var), toks: Tracked(ptoks) }, Ghost(ppred));
     // the invariant
     let tracked parked: Map<u64, CmdTok> = Map::tracked_empty();
-    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, in_use: use_auth, arr, arr_next: 0nat };
+    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat };
     proof {
         lemma_slots_num();
         assert(g.wf(k));
@@ -3690,7 +3689,7 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
         assert(store_ok(k.tok_id, v, g.sview()));
     }
     let tracked inv = AtomicInvariant::<SchedK, SchedGhost, FinePred>::new(k, g, SCHED_NS);
-    (CParts { task_slots, id_alloc, latches, sched_worker_pool, inv: Tracked(inv) }, Tracked(st_var), Tracked(use_var))
+    (CParts { task_slots, id_alloc, latches, sched_worker_pool, inv: Tracked(inv) }, Tracked(st_var))
 }
 
 
@@ -4629,13 +4628,13 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     /// The concurrent scheduler over the store's token map: the concurrent parts verified (`cnew_parts`: the fine
     /// invariant holds of the initial value), the rest the shims' values.
     pub(crate) fn cnew_for_port(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(st0): Ghost<StoreSt>, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>)
-        -> (r: (Self, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<ISet<int>>>))
+        -> (r: (Self, Tracked<GhostVar<StoreSt>>))
         requires latch_size > 0, all@.dom() == ISet::<u64>::full(), st_run_ok(st0), st0.toks_id == all.id(),
         ensures
             r.0.wf(), r.0.k().tok_id == all.id(),
-            r.1@.id() == r.0.k().st_id, r.1@@ == st0, r.2@.id() == r.0.k().use_id, r.2@@ == ISet::<int>::empty(),
+            r.1@.id() == r.0.k().st_id, r.1@@ == st0,
     {
-        let (parts, st_var, use_var) = cnew_parts(latch_size, Tracked(all), Ghost(st0));
+        let (parts, st_var) = cnew_parts(latch_size, Tracked(all), Ghost(st0));
         let CParts { task_slots, id_alloc, latches, sched_worker_pool, inv } = parts;
         let m = cmisc_fields::<L>(lock_mgr, concurrency_manager, txn_status_cache);
         let CMisc {
@@ -4652,7 +4651,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             txn_status_cache, memory_quota, in_memory_peer_size_limit, in_memory_instance_size_limit,
         };
         proof { assert(r.k() == parts.k()); }
-        (r, st_var, use_var)
+        (r, st_var)
     }
 
     /// `try_own` by the executing thread (upstream `process_write`, after the snapshot arrives), holding the task's
@@ -4846,7 +4845,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 &&& lock@.wf() && lock@.owned_count == lock@.hashes().len() && toks.dom() == hash_set(lock@.owned())
                 &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), lock@)
                 &&& forall|h: u64| toks.dom().contains(h) ==> #[trigger] toks[h] == slice_of(e.view(), h)
-                &&& cmd_ready(e.cfg(), e.log(), e.env(), t.spec_cmd())
+                &&& cmd_stable(e.cfg(), e.log(), e.env(), t.spec_cmd())
             }),
             st_run_ok(st_half@), e.toks_id() == self.k().tok_id,
     {
@@ -4951,16 +4950,14 @@ verus! {
 pub struct ECell<E: Engine> {
     pub e: E,
     pub st_half: Tracked<GhostVar<StoreSt>>,
-    pub use_half: Tracked<GhostVar<ISet<int>>>,
 }
 
 /// The cell's predicate: the halves are the invariant's, the store's half reads the engine.
-pub struct EPred { pub st_id: Loc, pub use_id: Loc }
+pub struct EPred { pub st_id: Loc }
 
 impl<E: Engine> RwLockPredicate<ECell<E>> for EPred {
     open spec fn inv(self, c: ECell<E>) -> bool {
         &&& c.st_half@.id() == self.st_id && c.st_half@@ == st_of(&c.e)
-        &&& c.use_half@.id() == self.use_id
     }
 }
 
@@ -4987,7 +4984,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
 
     pub(crate) open spec fn wf(&self) -> bool {
         &&& self.sched.wf()
-        &&& self.e.pred() == (EPred { st_id: self.k().st_id, use_id: self.k().use_id })
+        &&& self.e.pred() == (EPred { st_id: self.k().st_id })
     }
 
     /// The host over a store with the invariant: the latches hold the store's fresh token map; the store's value
@@ -4999,9 +4996,9 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         let mut e1 = e;
         let toks = e1.fresh_tokens();
         let ghost st0 = st_of(&e1);
-        let (sched, st_half, use_half) = CTxnSchedulerInner::<L>::cnew_for_port(latch_size, toks, Ghost(st0), lock_mgr, concurrency_manager, txn_status_cache);
-        let ghost pred = EPred { st_id: sched.k().st_id, use_id: sched.k().use_id };
-        let cell = ECell { e: e1, st_half, use_half };
+        let (sched, st_half) = CTxnSchedulerInner::<L>::cnew_for_port(latch_size, toks, Ghost(st0), lock_mgr, concurrency_manager, txn_status_cache);
+        let ghost pred = EPred { st_id: sched.k().st_id };
+        let cell = ECell { e: e1, st_half };
         CHost { e: RwLock::new(cell, Ghost(pred)), sched }
     }
 
@@ -5009,31 +5006,20 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     // The environment's events: under the engine's lock, the cell in the caller's hands
     // -----------------------------------------------------------------------------------------------
 
-    /// A request is delivered: ready at the store, acting for transactions not in use (the cell's half, refreshed
-    /// by `env_gc`). Its arrival token out; its transactions in use.
+    /// A request is delivered: the stable part of its readiness holds at the store (its static premises and its
+    /// evidence; the freshness is the effect's to check). Its arrival token out. [T2-4e] No premise about the other
+    /// commands' transactions: two commands of one transaction may be in flight together.
     pub(crate) fn env_arrive(&self, cell: &mut ECell<E>, Ghost(cmd): Ghost<Command>) -> (r: Tracked<GhostIPointsTo<nat, Command>>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
-            cmd_ready(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), cmd),
-            forall|t: int| #[trigger] cmd_has_txn(cmd, t) ==> !old(cell).use_half@@.contains(t),
+            cmd_stable(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), cmd),
         ensures
             self.e.pred().inv(*cell), cell.e == old(cell).e, cell.st_half == old(cell).st_half,
-            cell.use_half@@ == old(cell).use_half@@.union(txns_of(cmd)),
             r@.id() == self.k().arr_id, r@.value() == cmd,
     {
         let Tracked(cred) = create_open_invariant_credit();
-        let tracked arr = ghost_store_arrive(self.sched.inv.borrow(), cell.st_half.borrow(), cell.use_half.borrow_mut(), cmd, cred);
+        let tracked arr = ghost_store_arrive(self.sched.inv.borrow(), cell.st_half.borrow(), cmd, cred);
         Tracked(arr)
-    }
-
-    /// The transactions in use refreshed to the live and pending commands'.
-    pub(crate) fn env_gc(&self, cell: &mut ECell<E>)
-        requires self.wf(), self.e.pred().inv(*old(cell)),
-        ensures self.e.pred().inv(*cell), cell.e == old(cell).e, cell.st_half == old(cell).st_half,
-            cell.use_half@@.subset_of(old(cell).use_half@@),
-    {
-        let Tracked(cred) = create_open_invariant_credit();
-        proof { ghost_store_gc(self.sched.inv.borrow(), cell.use_half.borrow_mut(), cred); }
     }
 
     /// The TSO begins transaction `t` (`Engine::begin` under the lock; the store's half follows).
@@ -5042,7 +5028,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             self.wf(), self.e.pred().inv(*old(cell)),
             old(cell).e.cfg().c.dom().contains(t), t > replay(old(cell).e.env()).clock,
         ensures
-            self.e.pred().inv(*cell), cell.use_half == old(cell).use_half,
+            self.e.pred().inv(*cell),
             cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(), begin_label(t)),
             cell.e.log() == old(cell).e.log(), cell.e.view() == old(cell).e.view(), cell.e.cfg() == old(cell).e.cfg(),
             cell.e.toks_id() == old(cell).e.toks_id(),
@@ -5066,7 +5052,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     pub(crate) fn env_snapshot_ts(&self, cell: &mut ECell<E>, Ghost(ts): Ghost<int>)
         requires self.wf(), self.e.pred().inv(*old(cell)), ts > replay(old(cell).e.env()).clock,
         ensures
-            self.e.pred().inv(*cell), cell.use_half == old(cell).use_half,
+            self.e.pred().inv(*cell),
             cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(), snapshot_label(ts)),
             cell.e.log() == old(cell).e.log(), cell.e.view() == old(cell).e.view(), cell.e.cfg() == old(cell).e.cfg(),
             cell.e.toks_id() == old(cell).e.toks_id(),
@@ -5096,7 +5082,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             forall|k: int| #[trigger] old(cell).e.cfg().c[t].keys.contains(k) ==>
                 replay(old(cell).e.log()).locks.dom().contains(k) && replay(old(cell).e.log()).locks[k] == t,
         ensures
-            self.e.pred().inv(*cell), cell.use_half == old(cell).use_half,
+            self.e.pred().inv(*cell),
             cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(), issue_label(t, ts)),
             cell.e.log() == old(cell).e.log(), cell.e.view() == old(cell).e.view(), cell.e.cfg() == old(cell).e.cfg(),
             cell.e.toks_id() == old(cell).e.toks_id(),
@@ -5191,7 +5177,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         let ghost toks_dom = toks0.dom();
         let (cell, wh) = self.e.acquire_write();
         let ghost pred = self.e.pred();
-        let ECell { e: mut e, st_half: Tracked(mut st_half), use_half } = cell;
+        let ECell { e: mut e, st_half: Tracked(mut st_half) } = cell;
         let ghost cfg = e.cfg();
         let ghost h = e.log();
         let ghost vn = e.view();
@@ -5213,12 +5199,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 lemma_slice_frame(v0, vn, kb);
             }
             assert(keys_carried(cmdg, v0, vn, toks_dom));
-            lemma_stable_of_ready(cfg, h, env0, cmdg); // [T2-4e]
         }
         let rc = run_effect::<E::Snap, L>(cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(sch0), Ghost(toks_dom));
         match rc {
             Err(err) => {
-                wh.release_write(ECell { e, st_half: Tracked(st_half), use_half });
+                wh.release_write(ECell { e, st_half: Tracked(st_half) });
                 self.sched.finish_with_err(cid, StorageError::from(err), None, Tracked(tok)); // [port, T2-3c, T3] the conversion at the caller
             }
             Ok(res) => {
@@ -5228,7 +5213,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 proof { assert(effect_ok(cfg, h, vn, env0, sch0, toks_dom, cmdg, wr, log1, sch1)); }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
                 let _receipt = self.sched.effect_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), batch, Ghost(log1), Ghost(sch1));
-                wh.release_write(ECell { e, st_half: Tracked(st_half), use_half });
+                wh.release_write(ECell { e, st_half: Tracked(st_half) });
                 let details = SchedulerDetails::new(tracker);
                 self.sched.on_write_finished(cid, Some(pr), Ok(()), lock_guards, false, false, new_acquired_locks, known_txn_status,
                     tag, wctx.request_source.as_str(), metadata, &details, Tracked(tok));

@@ -1,8 +1,11 @@
 //! [T2-4c] The store in the fine invariant (roadmap §5 T2-4 (c); coupling.md §4.14): the engine's specification
 //! state as a ghost value the atomic invariant holds beside the scheduler's, what the live commands and the pending
-//! arrivals rest on at it — their readiness (`cmd_ready`), their transactions in use and pairwise disjoint — and how
-//! each step keeps it. The premises of the sequential host's steps (`Host::arrive`'s readiness and disjointness)
-//! are the arrival event's here, minted as a token under the engine's lock and consumed when the command is slotted.
+//! arrivals rest on at it — the stable part of their readiness (`cmd_stable`: the kind's static premises and its
+//! evidence; the freshness is read off the view at the effect, `ready.rs`) — and how each step keeps it. The
+//! premise of the sequential host's `arrive` is the arrival event's here, minted as a token under the engine's lock
+//! and consumed when the command is slotted. [T2-4e] No disjointness of the live commands' transactions is asked:
+//! the stable part survives every effect (`log_frame` keeps the evidence fields), so two commands of one
+//! transaction may be in flight together, as TiKV allows.
 
 use vstd::prelude::*;
 use vstd::imap::IMap;
@@ -12,12 +15,12 @@ use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay};
 use crate::ports::tikv::surface::views::MvccView;
 use crate::ports::tikv::surface::store::{Engine, store_inv};
 use crate::ports::tikv::surface::compose_bridge::{store_composed, lemma_run_wf};
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept};
+use crate::ports::tikv::surface::ready::{cmd_stable, log_frame, lite_static, resolve_static};
 use crate::ports::tikv::storage::txn::commands::Command;
 use super::sched_view::{SchedView, CmdState};
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num};
 use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, authorized, resolve_evidence_at, abort_evidence_keys};
-use crate::ports::tikv::surface::drivers::{commit_evidence, abort_evidence, check_ready_log, lite_ready, resolve_ready};
+use crate::ports::tikv::surface::drivers::{commit_evidence, abort_evidence};
 use crate::ports::tikv::surface::abort::{rl_key, rl_txn, rl_cts};
 
 verus! {
@@ -66,47 +69,19 @@ pub open spec fn live_cmd(v: SchedView, c: u64) -> Option<Command> {
     } else { None }
 }
 
-/// The command's transactions are in the set.
-pub open spec fn txns_in(cmd: Command, s: ISet<int>) -> bool {
-    forall|t: int| #[trigger] cmd_has_txn(cmd, t) ==> s.contains(t)
-}
-
-/// The command's transactions.
-pub open spec fn txns_of(cmd: Command) -> ISet<int> {
-    ISet::new(|t: int| cmd_has_txn(cmd, t))
-}
-
-/// The store's side of the invariant: the store's value, the transactions in use (an over-approximation of the
-/// live and pending commands' transactions, refreshed under the engine's lock), and the pending arrivals (the
-/// requests the environment delivered, not yet slotted), by arrival number.
+/// The store's side of the invariant: the store's value and the pending arrivals (the requests the environment
+/// delivered, not yet slotted), by arrival number.
 pub ghost struct StoreView {
     pub st: StoreSt,
-    pub in_use: ISet<int>,
     pub arr: IMap<nat, Command>,
 }
 
-/// The transactions the live commands and the pending arrivals act for.
-pub open spec fn used_txns(v: SchedView, arr: IMap<nat, Command>) -> ISet<int> {
-    ISet::new(|t: int|
-        (exists|c: u64| (#[trigger] live_cmd(v, c)) is Some && cmd_has_txn(live_cmd(v, c).unwrap(), t))
-        || (exists|a: nat| #[trigger] arr.dom().contains(a) && cmd_has_txn(arr[a], t)))
-}
-
 /// The store layer of the fine invariant: the run is a behaviour of the spec; the latches' tokens are the store's;
-/// every live command and every pending arrival is ready at the store with its transactions in use; the live
-/// commands and the pending arrivals act for pairwise distinct transactions.
+/// every live command and every pending arrival has the stable part of its readiness at the store.
 pub open spec fn store_ok(tok_id: Loc, v: SchedView, sv: StoreView) -> bool {
     &&& st_run_ok(sv.st) && sv.st.toks_id == tok_id
-    &&& forall|c: u64| (#[trigger] live_cmd(v, c)) is Some ==>
-        cmd_ready(sv.st.cfg, sv.st.log, sv.st.env, live_cmd(v, c).unwrap()) && txns_in(live_cmd(v, c).unwrap(), sv.in_use)
-    &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==>
-        cmd_ready(sv.st.cfg, sv.st.log, sv.st.env, sv.arr[a]) && txns_in(sv.arr[a], sv.in_use)
-    &&& forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] live_cmd(v, c1)) is Some && (#[trigger] live_cmd(v, c2)) is Some ==>
-        txns_disjoint(live_cmd(v, c1).unwrap(), live_cmd(v, c2).unwrap())
-    &&& forall|a1: nat, a2: nat| a1 != a2 && #[trigger] sv.arr.dom().contains(a1) && #[trigger] sv.arr.dom().contains(a2) ==>
-        txns_disjoint(sv.arr[a1], sv.arr[a2])
-    &&& forall|c: u64, a: nat| (#[trigger] live_cmd(v, c)) is Some && #[trigger] sv.arr.dom().contains(a) ==>
-        txns_disjoint(live_cmd(v, c).unwrap(), sv.arr[a])
+    &&& forall|c: u64| (#[trigger] live_cmd(v, c)) is Some ==> cmd_stable(sv.st.cfg, sv.st.log, sv.st.env, live_cmd(v, c).unwrap())
+    &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==> cmd_stable(sv.st.cfg, sv.st.log, sv.st.env, sv.arr[a])
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -133,86 +108,24 @@ pub proof fn lemma_store_ok_insert(tok_id: Loc, v0: SchedView, v1: SchedView, sv
         sv1 == (StoreView { arr: sv0.arr.remove(a), ..sv0 }),
     ensures store_ok(tok_id, v1, sv1),
 {
-    assert forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] live_cmd(v1, c1)) is Some && (#[trigger] live_cmd(v1, c2)) is Some implies
-        txns_disjoint(live_cmd(v1, c1).unwrap(), live_cmd(v1, c2).unwrap()) by {
-        if c1 == c {
-            assert(txns_disjoint(live_cmd(v0, c2).unwrap(), sv0.arr[a]));
-            assert forall|t: int| !((#[trigger] cmd_has_txn(live_cmd(v1, c1).unwrap(), t)) && cmd_has_txn(live_cmd(v1, c2).unwrap(), t)) by {
-                assert(!(cmd_has_txn(live_cmd(v0, c2).unwrap(), t) && cmd_has_txn(sv0.arr[a], t)));
-            }
-        } else if c2 == c {
-            assert(txns_disjoint(live_cmd(v0, c1).unwrap(), sv0.arr[a]));
-        }
-    }
-    assert forall|c1: u64, a2: nat| (#[trigger] live_cmd(v1, c1)) is Some && #[trigger] sv1.arr.dom().contains(a2) implies
-        txns_disjoint(live_cmd(v1, c1).unwrap(), sv1.arr[a2]) by {
-        if c1 == c { assert(txns_disjoint(sv0.arr[a], sv0.arr[a2])); }
-    }
 }
 
-/// The environment delivers a request (the arrival event, under the engine's lock): ready at the store, acting for
-/// transactions not in use. Its transactions are in use from now on.
+/// The environment delivers a request (the arrival event, under the engine's lock): the stable part of its readiness
+/// holds at the store.
 pub proof fn lemma_store_ok_arrive(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView, a: nat, cmd: Command)
     requires
         store_ok(tok_id, v, sv0),
         !sv0.arr.dom().contains(a),
-        cmd_ready(sv0.st.cfg, sv0.st.log, sv0.st.env, cmd),
-        forall|t: int| #[trigger] cmd_has_txn(cmd, t) ==> !sv0.in_use.contains(t),
-        sv1 == (StoreView { in_use: sv0.in_use.union(txns_of(cmd)), arr: sv0.arr.insert(a, cmd), st: sv0.st }),
+        cmd_stable(sv0.st.cfg, sv0.st.log, sv0.st.env, cmd),
+        sv1 == (StoreView { arr: sv0.arr.insert(a, cmd), st: sv0.st }),
     ensures store_ok(tok_id, v, sv1),
 {
-    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies txns_in(live_cmd(v, c).unwrap(), sv1.in_use) by {
-        assert forall|t: int| #[trigger] cmd_has_txn(live_cmd(v, c).unwrap(), t) implies sv1.in_use.contains(t) by {
-            assert(sv0.in_use.contains(t));
-        }
-    }
-    assert forall|a2: nat| #[trigger] sv1.arr.dom().contains(a2) implies
-        cmd_ready(sv1.st.cfg, sv1.st.log, sv1.st.env, sv1.arr[a2]) && txns_in(sv1.arr[a2], sv1.in_use) by {
-        if a2 == a {
-            assert forall|t: int| #[trigger] cmd_has_txn(cmd, t) implies sv1.in_use.contains(t) by { assert(txns_of(cmd).contains(t)); }
-        } else {
-            assert(sv0.arr.dom().contains(a2));
-            assert forall|t: int| #[trigger] cmd_has_txn(sv0.arr[a2], t) implies sv1.in_use.contains(t) by { assert(sv0.in_use.contains(t)); }
-        }
-    }
-    assert forall|a1: nat, a2: nat| a1 != a2 && #[trigger] sv1.arr.dom().contains(a1) && #[trigger] sv1.arr.dom().contains(a2) implies
-        txns_disjoint(sv1.arr[a1], sv1.arr[a2]) by {
-        if a1 == a {
-            assert forall|t: int| !((#[trigger] cmd_has_txn(cmd, t)) && cmd_has_txn(sv0.arr[a2], t)) by {
-                if cmd_has_txn(sv0.arr[a2], t) { assert(sv0.in_use.contains(t)); }
-            }
-        } else if a2 == a {
-            assert forall|t: int| !((#[trigger] cmd_has_txn(sv0.arr[a1], t)) && cmd_has_txn(cmd, t)) by {
-                if cmd_has_txn(sv0.arr[a1], t) { assert(sv0.in_use.contains(t)); }
-            }
-        }
-    }
-    assert forall|c: u64, a2: nat| (#[trigger] live_cmd(v, c)) is Some && #[trigger] sv1.arr.dom().contains(a2) implies
-        txns_disjoint(live_cmd(v, c).unwrap(), sv1.arr[a2]) by {
-        if a2 == a {
-            assert forall|t: int| !((#[trigger] cmd_has_txn(live_cmd(v, c).unwrap(), t)) && cmd_has_txn(cmd, t)) by {
-                if cmd_has_txn(live_cmd(v, c).unwrap(), t) { assert(sv0.in_use.contains(t)); }
-            }
-        }
-    }
-}
-
-/// The transactions in use refreshed to those the live commands and the pending arrivals act for.
-pub proof fn lemma_store_ok_gc(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView)
-    requires store_ok(tok_id, v, sv0), sv1 == (StoreView { in_use: used_txns(v, sv0.arr), ..sv0 }),
-    ensures store_ok(tok_id, v, sv1),
-{
-    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies txns_in(live_cmd(v, c).unwrap(), sv1.in_use) by {
-        assert forall|t: int| #[trigger] cmd_has_txn(live_cmd(v, c).unwrap(), t) implies sv1.in_use.contains(t) by {}
-    }
-    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies txns_in(sv1.arr[a], sv1.in_use) by {
-        assert forall|t: int| #[trigger] cmd_has_txn(sv1.arr[a], t) implies sv1.in_use.contains(t) by {}
-    }
 }
 
 /// The effect of the live command `c` (its token `Taken`, owned): the history extended by its segments
-/// (`log_frame`: it writes at its own transactions' timestamps alone), the environment untouched, the command gone;
-/// every other live command and every pending arrival stays ready (`lemma_ready_kept`).
+/// (`log_frame`: the evidence fields untouched), the environment untouched, the command gone; every other live
+/// command and every pending arrival keeps the stable part of its readiness (`lemma_stable_kept`) — whatever
+/// transactions they act for.
 pub proof fn lemma_store_ok_effect(tok_id: Loc, v0: SchedView, v1: SchedView, sv0: StoreView, sv1: StoreView, c: u64)
     requires
         store_ok(tok_id, v0, sv0),
@@ -221,26 +134,40 @@ pub proof fn lemma_store_ok_effect(tok_id: Loc, v0: SchedView, v1: SchedView, sv
         log_frame(replay(sv0.st.log), replay(sv1.st.log), live_cmd(v0, c).unwrap()),
         live_cmd(v1, c) is None,
         forall|c2: u64| c2 != c && (#[trigger] live_cmd(v1, c2)) is Some ==> live_cmd(v1, c2) == live_cmd(v0, c2),
-        sv1.in_use == sv0.in_use, sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr,
     ensures store_ok(tok_id, v1, sv1),
 {
     let e = live_cmd(v0, c).unwrap();
-    let cfg = sv0.st.cfg;
-    let env = sv0.st.env;
-    lemma_run_wf(cfg, sv0.st.log, env, sv0.st.sched);
     assert forall|c2: u64| (#[trigger] live_cmd(v1, c2)) is Some implies
-        cmd_ready(sv1.st.cfg, sv1.st.log, sv1.st.env, live_cmd(v1, c2).unwrap()) && txns_in(live_cmd(v1, c2).unwrap(), sv1.in_use) by {
+        cmd_stable(sv1.st.cfg, sv1.st.log, sv1.st.env, live_cmd(v1, c2).unwrap()) by {
         assert(c2 != c);
-        assert(live_cmd(v0, c2) is Some);
-        lemma_ready_kept(cfg, sv0.st.log, sv1.st.log, env, live_cmd(v0, c2).unwrap(), e);
+        lemma_stable_kept(sv0.st.cfg, sv0.st.log, sv1.st.log, sv0.st.env, live_cmd(v0, c2).unwrap(), e);
     }
-    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies
-        cmd_ready(sv1.st.cfg, sv1.st.log, sv1.st.env, sv1.arr[a]) && txns_in(sv1.arr[a], sv1.in_use) by {
-        assert(txns_disjoint(e, sv0.arr[a]));
-        assert forall|t: int| !((#[trigger] cmd_has_txn(sv0.arr[a], t)) && cmd_has_txn(e, t)) by {
-            assert(!(cmd_has_txn(e, t) && cmd_has_txn(sv0.arr[a], t)));
+    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_stable(sv1.st.cfg, sv1.st.log, sv1.st.env, sv1.arr[a]) by {
+        lemma_stable_kept(sv0.st.cfg, sv0.st.log, sv1.st.log, sv0.st.env, sv0.arr[a], e);
+    }
+}
+
+/// [T2-4e] The stable part of a command's readiness survives any effect: its static premises read no history, its
+/// evidence fields (`commit_auth`, `abort_auth`) are untouched (`log_frame`), the environment's are the same.
+pub proof fn lemma_stable_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, x: Command, e: Command)
+    requires cmd_stable(cfg, log0, env, x), log_frame(replay(log0), replay(log1), e),
+    ensures cmd_stable(cfg, log1, env, x),
+{
+    match x {
+        Command::Commit(c) => { assert(commit_evidence(cfg, log1, env, c)); }
+        Command::Cleanup(c) => { assert(abort_evidence(cfg, log1, env, c)); }
+        Command::Rollback(c) => { assert(abort_evidence_keys(cfg, log1, env, c.keys@, c.start_ts.0 as int)); }
+        Command::CheckTxnStatus(c) => {}
+        Command::ResolveLockLite(c) => { assert(lite_static(cfg, 0, log1, env, c)); }
+        Command::ResolveLock(c) => {
+            let n = c.key_locks@.len() as int;
+            assert forall|j: int| 0 <= j < n implies #[trigger] resolve_evidence_at(cfg, log1, env, c.key_locks@, c.txn_status@, j) by {
+                assert(resolve_evidence_at(cfg, log0, env, c.key_locks@, c.txn_status@, j));
+            }
+            assert(resolve_static(cfg, 0, log1, env, c));
         }
-        lemma_ready_kept(cfg, sv0.st.log, sv1.st.log, env, sv0.arr[a], e);
+        _ => {}
     }
 }
 
@@ -252,15 +179,15 @@ pub proof fn lemma_store_ok_env(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: 
         store_ok(tok_id, v, sv0),
         st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.log == sv0.st.log, sv1.st.toks_id == sv0.st.toks_id,
         env_grows(sv0.st.env, sv1.st.env),
-        sv1.in_use == sv0.in_use, sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr,
     ensures store_ok(tok_id, v, sv1),
 {
     assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
-        cmd_ready(sv1.st.cfg, sv1.st.log, sv1.st.env, live_cmd(v, c).unwrap()) by {
-        lemma_ready_env_grows(sv0.st.cfg, sv0.st.log, sv0.st.env, sv1.st.env, live_cmd(v, c).unwrap());
+        cmd_stable(sv1.st.cfg, sv1.st.log, sv1.st.env, live_cmd(v, c).unwrap()) by {
+        lemma_stable_env_grows(sv0.st.cfg, sv0.st.log, sv0.st.env, sv1.st.env, live_cmd(v, c).unwrap());
     }
-    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_ready(sv1.st.cfg, sv1.st.log, sv1.st.env, sv1.arr[a]) by {
-        lemma_ready_env_grows(sv0.st.cfg, sv0.st.log, sv0.st.env, sv1.st.env, sv1.arr[a]);
+    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_stable(sv1.st.cfg, sv1.st.log, sv1.st.env, sv1.arr[a]) by {
+        lemma_stable_env_grows(sv0.st.cfg, sv0.st.log, sv0.st.env, sv1.st.env, sv1.arr[a]);
     }
 }
 
@@ -271,10 +198,10 @@ pub open spec fn env_grows(env0: Seq<Entry>, env1: Seq<Entry>) -> bool {
     &&& forall|t: int| #[trigger] replay(env0).cancelled.contains(t) ==> replay(env1).cancelled.contains(t)
 }
 
-/// Readiness is monotone in the environment's evidence.
-pub proof fn lemma_ready_env_grows(cfg: TCfg, log: Seq<Entry>, env0: Seq<Entry>, env1: Seq<Entry>, cmd: Command)
-    requires cmd_ready(cfg, log, env0, cmd), env_grows(env0, env1),
-    ensures cmd_ready(cfg, log, env1, cmd),
+/// The stable part of readiness is monotone in the environment's evidence.
+pub proof fn lemma_stable_env_grows(cfg: TCfg, log: Seq<Entry>, env0: Seq<Entry>, env1: Seq<Entry>, cmd: Command)
+    requires cmd_stable(cfg, log, env0, cmd), env_grows(env0, env1),
+    ensures cmd_stable(cfg, log, env1, cmd),
 {
     match cmd {
         Command::Commit(c) => {
