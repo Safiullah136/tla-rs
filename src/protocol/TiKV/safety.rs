@@ -22,6 +22,10 @@ pub proof fn read_correspondence(c: Config, s: State, r: Read)
             assert(owns(s, t, r.key));
             assert(s.lower[t] <= s.commits[t]);
             assert(t < s.commits[t]);
+            // [T3a] the lock's own minimum is below the commit, so it does not let the read through
+            if s.mins.dom().contains((t, r.key)) {
+                assert(s.tickets[t] >= s.mins[(t, r.key)]);
+            }
         }
     }
     assert forall|t: int| visible(c, s, r.ts, r.key, t)
@@ -51,17 +55,17 @@ pub proof fn read_through_correspondence(c: Config, s: State, r: Read)
             assert(s.installed.contains((t, r.key)) || owns(s, t, r.key));
             assert(!owns(s, t, r.key));
             assert(s.installed.contains((t, r.key)));
-            assert(s.commits[t] < r.writer);
+            assert(s.commits[t] <= r.writer);
         }
     }
 }
 
+/// [T3a] `<=`, and from `all_locked` alone (the classic commit and the async decision share it).
 pub proof fn commit_predecessor(c: Config, s: State, t: int, u: int, k: int)
-    requires config_ok(c), inv(c, s), enabled(c, s, Action::CommitPrimary { txn: t }),
+    requires config_ok(c), inv(c, s), all_locked(c, s, t),
         s.commits.dom().contains(u), t != u, c[t].keys.contains(k), c[u].keys.contains(k),
-    ensures s.commits[u] < t,
+    ensures s.commits[u] <= t,
 {
-    assert(all_locked(c, s, t));
     assert(owns(s, t, k));
     assert(s.installed.contains((u, k)) || owns(s, u, k));
     assert(s.installed.contains((u, k)));
@@ -80,8 +84,23 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
             assert(0 < t <= s.clock && s.lower[t] >= c[t].initial_floor && s.lower[t] > t);
         }
     }
-    assert forall|t: int, u: int| #![auto] n.tickets.dom().contains(t) && n.lower.dom().contains(u)
-        implies n.tickets[t] != u by {
+    // [T3a] a ticket is above its start: a TSO ticket by the clock, an async decision by its minima
+    assert forall|t: int| #![auto] n.tickets.dom().contains(t) implies n.lower.dom().contains(t) && t < n.tickets[t] by {
+        match a {
+            Action::DecideAsync { txn, ts } if txn == t => {
+                let k = choose|k: int| #![auto] c[t].keys.contains(k) && s.mins[(t, k)] == ts;
+                assert(s.mins.dom().contains((t, k)));
+                assert(s.mins[(t, k)] > t);
+            },
+            _ => {},
+        }
+    }
+    assert forall|t: int| #![auto] n.tickets.dom().contains(t) && !n.async_decided.contains(t)
+        implies n.tickets[t] <= n.clock by {
+        if s.tickets.dom().contains(t) { assert(s.tickets[t] <= s.clock); }
+    }
+    assert forall|t: int, u: int| #![auto] n.tickets.dom().contains(t) && !n.async_decided.contains(t)
+        && n.lower.dom().contains(u) implies n.tickets[t] != u by {
         match a {
             Action::IssueCommit { txn, ts } if txn == t => {
                 assert(s.lower.dom().contains(u));
@@ -97,7 +116,8 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
             },
         }
     }
-    assert forall|t: int, u: int| #![auto] n.tickets.dom().contains(t) && n.tickets.dom().contains(u)
+    assert forall|t: int, u: int| #![auto] n.tickets.dom().contains(t) && !n.async_decided.contains(t)
+        && n.tickets.dom().contains(u) && !n.async_decided.contains(u)
         && t != u implies n.tickets[t] != n.tickets[u] by {
         match a {
             Action::IssueCommit { txn, ts } if txn == t => {
@@ -121,6 +141,135 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
             assert(s.tickets.dom().contains(t));
             assert(s.lower.dom().contains(t));
             assert(t <= s.clock);
+            match a {
+                // [T3a] a committed transaction's primary is installed or owned: no async prewrite of it
+                Action::PrewriteAsync { txn, key, min } if txn == t => {
+                    assert(s.installed.contains((t, key)) || owns(s, t, key));
+                    assert(false);
+                },
+                _ => {},
+            }
+        } else {
+            assert(a is CommitPrimary || a is DecideAsync);
+        }
+    }
+    // [T3a] an async decision: of a committed transaction, at the maximum of its (unchanged) minima
+    assert forall|t: int| #![auto] n.async_decided.contains(t) implies
+        n.commits.dom().contains(t) && all_mins(c, n, t) && max_min(c, n, t, n.commits[t]) by {
+        if s.async_decided.contains(t) {
+            assert(s.commits.dom().contains(t));
+            match a {
+                Action::PrewriteAsync { txn, key, min } => {
+                    // the committed transaction has every key installed or owned: no new minimum of its own
+                    if txn == t {
+                        assert(s.installed.contains((t, key)) || owns(s, t, key));
+                        assert(false);
+                    }
+                    assert forall|k: int| #![auto] c[t].keys.contains(k) implies
+                        n.mins.dom().contains((t, k)) && n.mins[(t, k)] == s.mins[(t, k)] by {}
+                    let k = choose|k: int| #![auto] c[t].keys.contains(k) && s.mins[(t, k)] == s.commits[t];
+                    assert(n.mins[(t, k)] == n.commits[t]);
+                },
+                _ => {},
+            }
+        } else {
+            assert(a is DecideAsync);
+        }
+    }
+    // [T3a] a TSO ticket's transaction fell back: a key without a minimum, kept while unaborted
+    assert forall|t: int| #![auto] n.tickets.dom().contains(t) && !n.async_decided.contains(t)
+        && !n.aborted.contains(t) implies !all_mins(c, n, t) by {
+        match a {
+            Action::IssueCommit { txn, ts } if txn == t => {},
+            Action::PrewriteAsync { txn, key, min } => {
+                assert(s.tickets.dom().contains(t) && !s.async_decided.contains(t) && !s.aborted.contains(t));
+                let k = choose|k: int| #![auto] c[t].keys.contains(k) && !s.mins.dom().contains((t, k));
+                if txn == t {
+                    // ticketed and unaborted: pending (every key locked) or committed (installed or owned)
+                    if pending(s, t) {
+                        assert(all_locked(c, s, t));
+                        assert(owns(s, t, key));
+                    } else {
+                        assert(s.commits.dom().contains(t));
+                        assert(s.installed.contains((t, key)) || owns(s, t, key));
+                    }
+                    assert(false);
+                }
+                assert(!n.mins.dom().contains((t, k)));
+            },
+            _ => {
+                assert(s.tickets.dom().contains(t) && !s.async_decided.contains(t) && !s.aborted.contains(t));
+                let k = choose|k: int| #![auto] c[t].keys.contains(k) && !s.mins.dom().contains((t, k));
+                assert(!n.mins.dom().contains((t, k)));
+            },
+        }
+    }
+    // [T3a] a minimum: a begun transaction's key, above the start
+    assert forall|p: (int, int)| #![auto] n.mins.dom().contains(p) implies
+        n.lower.dom().contains(p.0) && c[p.0].keys.contains(p.1) && n.mins[p] > p.0 by {
+        if s.mins.dom().contains(p) { assert(s.lower.dom().contains(p.0) && s.mins[p] > p.0); }
+    }
+    assert forall|k: int| #![auto] n.locks.dom().contains(k) implies
+        n.lower.dom().contains(n.locks[k]) && c[n.locks[k]].keys.contains(k)
+            && !n.installed.contains((n.locks[k], k))
+            && (!n.rollback.contains((n.locks[k], k))
+                || ((n.aborted.contains(n.locks[k]) || n.cancelled.contains(n.locks[k]))
+                    && k != c[n.locks[k]].primary)) by {
+        if s.locks.dom().contains(k) && n.locks[k] == s.locks[k] {
+            assert(s.lower.dom().contains(s.locks[k]) && c[s.locks[k]].keys.contains(k));
+        }
+    }
+    assert forall|p: (int, int)| #![auto] n.installed.contains(p) implies
+        n.commits.dom().contains(p.0) && c[p.0].keys.contains(p.1) by {
+        if s.installed.contains(p) { assert(s.commits.dom().contains(p.0)); }
+    }
+    assert forall|p: (int, int)| #![auto] n.rollback.contains(p) implies c[p.0].keys.contains(p.1) by {
+        if s.rollback.contains(p) { assert(c[p.0].keys.contains(p.1)); }
+    }
+    // [T3a] a fenced key: never owned or installed by its transaction, which never commits
+    assert forall|p: (int, int)| #![auto] n.fence.contains(p) implies
+        n.lower.dom().contains(p.0) && c[p.0].keys.contains(p.1) && p.1 != c[p.0].primary
+            && !owns(n, p.0, p.1) && !n.installed.contains(p) && !n.commits.dom().contains(p.0) by {
+        if s.fence.contains(p) {
+            match a {
+                Action::CommitPrimary { txn } if txn == p.0 => {
+                    assert(all_locked(c, s, p.0));
+                    assert(owns(s, p.0, p.1));
+                },
+                Action::DecideAsync { txn, ts } if txn == p.0 => {
+                    assert(owns(s, p.0, p.1));
+                },
+                _ => {},
+            }
+        } else {
+            match a {
+                Action::FenceSecondary { txn, key } => {
+                    if s.commits.dom().contains(txn) {
+                        assert(s.installed.contains((txn, key)) || owns(s, txn, key));
+                    }
+                },
+                _ => { assert(false); },
+            }
+        }
+    }
+    // [T3a] a rollback record's transaction decided against, cancelled, or fenced (fences never go away)
+    assert forall|p: (int, int)| #![auto] n.rollback.contains(p) implies
+        n.aborted.contains(p.0) || n.cancelled.contains(p.0) || fenced(c, n, p.0) by {
+        if s.rollback.contains(p) {
+            if fenced(c, s, p.0) {
+                let k = choose|k: int| #[trigger] s.fence.contains((p.0, k));
+                assert(n.fence.contains((p.0, k)));
+            }
+        } else {
+            match a {
+                Action::ResolveAbort { txn, key } => {
+                    if fenced(c, s, txn) {
+                        let k = choose|k: int| #[trigger] s.fence.contains((txn, k));
+                        assert(n.fence.contains((txn, k)));
+                    }
+                },
+                _ => {},
+            }
         }
     }
     assert forall|t: int| #![auto] n.cancelled.contains(t) implies n.lower.dom().contains(t)
@@ -138,11 +287,11 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         }
     }
     assert forall|t: int| #![auto] n.commits.dom().contains(t)
-        implies n.installed.contains((t, c[t].primary)) by {
+        implies n.installed.contains((t, c[t].primary)) || n.async_decided.contains(t) by {
         if s.commits.dom().contains(t) {
-            assert(s.installed.contains((t, c[t].primary)));
+            assert(s.installed.contains((t, c[t].primary)) || s.async_decided.contains(t));
         } else {
-            assert(a == Action::CommitPrimary { txn: t });
+            assert(a == Action::CommitPrimary { txn: t } || a is DecideAsync);
         }
     }
     assert forall|p: (int, int)| #![auto] n.rollback.contains(p) && p.1 == c[p.0].primary
@@ -181,6 +330,9 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         Action::ReadKey { read } => {},
         Action::ReadThrough { read } => {},
         Action::Collapse { txn, key } => {},
+        Action::PrewriteAsync { txn, key, min } => {},
+        Action::DecideAsync { txn, ts } => {},
+        Action::FenceSecondary { txn, key } => {},
         Action::Stutter => {},
     }
 }
@@ -220,6 +372,9 @@ pub proof fn step_ready(c: Config, s: State, a: Action)
                 assert(all_locked(c, s, t));
                 assert(owns(s, t, k));
             },
+            Action::DecideAsync { txn, ts } if txn == t => {
+                assert(owns(s, t, k));
+            },
             _ => {
                 assert(s.commits.dom().contains(t));
                 assert(s.installed.contains((t, k)) || owns(s, t, k));
@@ -227,9 +382,10 @@ pub proof fn step_ready(c: Config, s: State, a: Action)
         }
     }
     assert forall|k: int, u: int| n.locks.dom().contains(k) && n.installed.contains((u, k))
-        implies n.commits[u] < n.locks[k] by {
+        implies n.commits[u] <= n.locks[k] by {
         match a {
             Action::Prewrite { txn, key } if key == k => {},
+            Action::PrewriteAsync { txn, key, min } if key == k => {},
             _ => {
                 assert(s.locks.dom().contains(k));
                 assert(s.installed.contains((u, k)));
@@ -245,12 +401,20 @@ pub proof fn step_conflicts(c: Config, s: State, a: Action)
     let n = apply(c, s, a);
     assert forall|t: int, u: int, k: int| #![auto] n.commits.dom().contains(t) && n.commits.dom().contains(u)
         && t != u && c[t].keys.contains(k) && c[u].keys.contains(k)
-        implies n.commits[t] < u || n.commits[u] < t by {
+        implies n.commits[t] <= u || n.commits[u] <= t by {
         match a {
             Action::CommitPrimary { txn } if txn == t => {
+                assert(all_locked(c, s, t));
                 commit_predecessor(c, s, t, u, k);
             },
             Action::CommitPrimary { txn } if txn == u => {
+                assert(all_locked(c, s, u));
+                commit_predecessor(c, s, u, t, k);
+            },
+            Action::DecideAsync { txn, ts } if txn == t => {
+                commit_predecessor(c, s, t, u, k);
+            },
+            Action::DecideAsync { txn, ts } if txn == u => {
                 commit_predecessor(c, s, u, t, k);
             },
             _ => {},
@@ -298,6 +462,25 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
                         assert forall|u: int| visible(c, n, r.ts, r.key, u)
                             implies visible(c, s, r.ts, r.key, u) by {}
                     },
+                    // [T3a] the decision is above every read at a data key: the key's minimum is above the
+                    // read, or the read found the lock and was let through by the floor, which the decision covers
+                    Action::DecideAsync { txn: t, ts } => {
+                        assert(!s.commits.dom().contains(t));
+                        if c[t].data_keys.contains(r.key) && ts <= r.ts {
+                            assert(c[t].keys.contains(r.key));
+                            assert(s.mins.dom().contains((t, r.key)));
+                            assert(s.mins[(t, r.key)] <= ts);
+                            if fenced(c, s, t) {
+                                let k = choose|k: int| #[trigger] s.fence.contains((t, k));
+                                assert(!owns(s, t, k));
+                                assert(owns(s, t, k));
+                            }
+                            assert(s.lower[t] > r.ts);
+                            assert(false);
+                        }
+                        assert forall|u: int| visible(c, n, r.ts, r.key, u)
+                            implies visible(c, s, r.ts, r.key, u) by {}
+                    },
                     _ => {},
                 }
                 assert forall|u: int| visible(c, n, r.ts, r.key, u)
@@ -319,6 +502,10 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
                 assert(all_locked(c, s, t));
                 assert(owns(s, t, r.key));
                 assert(t < s.tickets[t]);
+                // [T3a] the lock's minimum is at most the ticket: it did not let the read through either
+                if s.mins.dom().contains((t, r.key)) {
+                    assert(s.tickets[t] >= s.mins[(t, r.key)]);
+                }
             },
             Action::ReadThrough { read } if read == r => {
                 assert(pending(s, t));
@@ -362,6 +549,7 @@ pub proof fn step_lower_bound(c: Config, s: State, a: Action, t: int)
         Action::PushMin { txn, lower } => {
             if txn == t { assert(lower >= s.lower[t]); }
         },
+        Action::PrewriteAsync { txn, key, min } => {},
         _ => {},
     }
 }
@@ -389,6 +577,156 @@ pub proof fn step_authority(c: Config, s: State, a: Action)
     }
 }
 
+/// [T3a] A fenced transaction owns none of its fenced keys, so it is never all-locked.
+pub proof fn fenced_not_locked(c: Config, s: State, t: int)
+    requires config_ok(c), inv(c, s), fenced(c, s, t),
+    ensures !all_locked(c, s, t),
+{
+    let k = choose|k: int| #[trigger] s.fence.contains((t, k));
+    assert(!owns(s, t, k));
+}
+
+/// [T3a] The async invariants: a minimum at or below a completed read is fenced by the floor, a live
+/// transaction owns the keys it recorded minima at, and a ticket is at or above each minimum.
+#[verifier::rlimit(40)]
+pub proof fn step_async(c: Config, s: State, a: Action)
+    requires config_ok(c), inv(c, s), enabled(c, s, a),
+    ensures async_fences(c, apply(c, s, a)), async_locks(c, apply(c, s, a)), min_sound(apply(c, s, a)),
+{
+    let n = apply(c, s, a);
+    assert(wf(c, s));
+    assert(commit_ready(c, s));
+    assert(async_fences(c, s));
+    assert(async_locks(c, s));
+    assert(min_sound(s));
+    // fences only grow
+    assert forall|t: int| fenced(c, s, t) implies fenced(c, n, t) by {
+        let k = choose|k: int| #[trigger] s.fence.contains((t, k));
+        assert(n.fence.contains((t, k)));
+    }
+    assert forall|r: Read, t: int| n.reads.contains(r) && pending(n, t) && !n.cancelled.contains(t)
+        && !fenced(c, n, t) && c[t].data_keys.contains(r.key) && n.mins.dom().contains((t, r.key))
+        && n.mins[(t, r.key)] <= r.ts implies n.lower[t] > r.ts by {
+        assert(!fenced(c, s, t));
+        match a {
+            Action::ReadKey { read } if read == r => {
+                assert(pending(s, t) && !s.cancelled.contains(t));
+                assert(s.mins.dom().contains((t, r.key)));
+                assert(owns(s, t, r.key));
+                assert(s.locks[r.key] == t);
+                assert(s.mins[(t, r.key)] > t);
+                assert(readable(c, s, r));
+                assert(!s.abort_auth.contains(t));
+                if s.bypass.contains((t, r.ts)) {
+                    assert(s.lower[t] > r.ts || (s.commits.dom().contains(t) && s.commits[t] > r.ts));
+                }
+            },
+            Action::ReadThrough { read } if read == r => {
+                assert(pending(s, t) && !s.cancelled.contains(t));
+                assert(owns(s, t, r.key));
+                assert(owns(s, r.writer, r.key));
+                assert(t == r.writer);
+                assert(s.commits.dom().contains(r.writer));
+                assert(false);
+            },
+            Action::Begin { txn } if txn == t => {
+                // a minimum is of a begun transaction; `t` begins only now
+                assert(s.mins.dom().contains((t, r.key)));
+                assert(s.lower.dom().contains(t));
+                assert(t <= s.clock);
+                assert(false);
+            },
+            Action::PrewriteAsync { txn, key, min } => {
+                if txn == t && key == r.key {
+                    assert(s.reads.contains(r));
+                    assert(min > r.ts);
+                    assert(false);
+                } else {
+                    assert(s.mins.dom().contains((t, r.key)) && s.mins[(t, r.key)] == n.mins[(t, r.key)]);
+                    assert(s.reads.contains(r) && pending(s, t));
+                    assert(s.lower[t] > r.ts);
+                    step_lower_bound(c, s, a, t);
+                }
+            },
+            _ => {
+                assert(s.reads.contains(r) && pending(s, t));
+                assert(s.mins.dom().contains((t, r.key)) && s.mins[(t, r.key)] == n.mins[(t, r.key)]);
+                assert(s.lower[t] > r.ts);
+                step_lower_bound(c, s, a, t);
+            },
+        }
+    }
+    assert forall|p: (int, int)| #![auto] n.mins.dom().contains(p) && pending(n, p.0)
+        && !n.cancelled.contains(p.0) && !fenced(c, n, p.0) implies owns(n, p.0, p.1) by {
+        let t = p.0;
+        let k = p.1;
+        assert(!fenced(c, s, t));
+        match a {
+            Action::PrewriteAsync { txn, key, min } if txn == t && key == k => {},
+            Action::Begin { txn } if txn == t => {
+                assert(s.mins.dom().contains(p));
+                assert(s.lower.dom().contains(t));
+                assert(t <= s.clock);
+                assert(false);
+            },
+            _ => {
+                assert(s.mins.dom().contains(p) && pending(s, t));
+                assert(owns(s, t, k));
+                match a {
+                    Action::Prewrite { txn, key } => { assert(key != k); },
+                    Action::PrewriteAsync { txn, key, min } => { assert(key != k); },
+                    Action::CommitPrimary { txn } => {
+                        assert(txn != t);
+                        if c[txn].primary == k { assert(owns(s, txn, k)); assert(false); }
+                    },
+                    Action::AbortPrimary { txn } => {
+                        assert(txn != t);
+                    },
+                    Action::ResolveCommit { txn, key } => {
+                        if key == k { assert(owns(s, txn, k)); assert(txn == t); assert(s.commit_auth.dom().contains(t)); assert(false); }
+                    },
+                    Action::ResolveAbort { txn, key } => {
+                        if key == k && owns(s, txn, k) {
+                            assert(txn == t);
+                            assert(!s.abort_auth.contains(t));
+                        }
+                    },
+                    _ => {},
+                }
+            },
+        }
+    }
+    assert forall|p: (int, int)| #![auto] n.mins.dom().contains(p) && n.tickets.dom().contains(p.0)
+        && !n.aborted.contains(p.0) implies n.tickets[p.0] >= n.mins[p] by {
+        let t = p.0;
+        match a {
+            Action::IssueCommit { txn, ts } if txn == t => {
+                assert(s.mins.dom().contains(p));
+            },
+            Action::DecideAsync { txn, ts } if txn == t => {
+                assert(s.mins.dom().contains(p));
+                assert(c[t].keys.contains(p.1));
+            },
+            Action::PrewriteAsync { txn, key, min } if txn == t && key == p.1 => {
+                // ticketed and unaborted: pending (every key locked) or committed (installed or owned)
+                assert(s.tickets.dom().contains(t) && !s.aborted.contains(t));
+                if pending(s, t) {
+                    assert(all_locked(c, s, t));
+                    assert(owns(s, t, key));
+                } else {
+                    assert(s.commits.dom().contains(t));
+                    assert(s.installed.contains((t, key)) || owns(s, t, key));
+                }
+                assert(false);
+            },
+            _ => {
+                assert(s.mins.dom().contains(p) && s.mins[p] == n.mins[p]);
+                assert(s.tickets.dom().contains(t) && s.tickets[t] == n.tickets[t]);
+            },
+        }
+    }
+}
+
 pub proof fn step_safe(c: Config, s: State, a: Action)
     requires config_ok(c), inv(c, s), enabled(c, s, a),
     ensures inv(c, apply(c, s, a)),
@@ -398,6 +736,7 @@ pub proof fn step_safe(c: Config, s: State, a: Action)
     step_conflicts(c, s, a);
     step_reads(c, s, a);
     step_authority(c, s, a);
+    step_async(c, s, a);
 }
 
 /// The invariant holds at every point of every finite execution, for arbitrary
@@ -440,7 +779,14 @@ pub proof fn atomicity(c: Config, s: State, t: int, k: int)
         s.cancelled.contains(t) ==> !s.installed.contains((t, k)),
         s.commits.dom().contains(t) && c[t].keys.contains(k) ==>
             s.installed.contains((t, k)) || owns(s, t, k),
-{}
+        // [T3a] a fenced transaction never commits
+        fenced(c, s, t) ==> !s.commits.dom().contains(t),
+{
+    if fenced(c, s, t) {
+        let k2 = choose|k2: int| #[trigger] s.fence.contains((t, k2));
+        assert(!s.commits.dom().contains(t));
+    }
+}
 
 pub proof fn theorem_no_reversal(c: Config, states: Seq<State>, actions: Seq<Action>, i: int, j: int)
     requires config_ok(c), behavior(c, states, actions), 0 <= i <= j < states.len(),
@@ -482,7 +828,9 @@ pub proof fn repeatable_snapshot(c: Config, s: State, a: Read, b: Read)
     if a.writer != b.writer {
         assert(a.writer != 0 && b.writer != 0);
         assert(s.commits[a.writer] == s.commits[b.writer]);
-        assert(s.commits[a.writer] < b.writer || s.commits[b.writer] < a.writer);
+        // [T3a] `<=`: a commit is still strictly above its own start
+        assert(s.commits[a.writer] <= b.writer || s.commits[b.writer] <= a.writer);
+        assert(s.commits[a.writer] > a.writer && s.commits[b.writer] > b.writer);
     }
 }
 

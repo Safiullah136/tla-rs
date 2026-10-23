@@ -86,6 +86,8 @@ pub open spec fn global(cfg: TCfg, ds: DState) -> State {
         installed: gmap(ds, cfg.n, |s: Proj| f_installed(s)).dom(),
         rollback: gset(ds, cfg.n, |s: Proj| f_rollback(s)),
         reads: gset(ds, cfg.n, |s: Proj| f_reads(s)),
+        // [T3a] the classic line records no minima, decides nothing from them and fences nothing
+        mins: Map::empty(), async_decided: Set::empty(), fence: Set::empty(),
     }
 }
 
