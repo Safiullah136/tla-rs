@@ -20,8 +20,8 @@ use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, kno
 use crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE;
 use crate::ports::tikv::surface::drivers::{lemma_commit_gate, commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready,
     check_ready_log, check_view_ok, lite_ready};
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view};
-use crate::ports::tikv::surface::compose_bridge::lemma_run_wf;
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_lite_fresh_start, lemma_resolve_fresh_from_view, lemma_resolve_abort_fresh_start};
+use crate::ports::tikv::surface::compose_bridge::{lemma_run_wf, resolve_evidence_at};
 use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
     lemma_resolve_chain_stable_same, lemma_resolve_chain_held, rl_key, rl_txn, rl_cts, resolve_keys_cost,
     lock_consistent, slot_free, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, lemma_cleanup_segments,
@@ -94,7 +94,7 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
         lemma_extends_refl(h);
         lemma_run_wf(cfg, h, env, sch);
         // [T2-4e] the abort kinds' freshness is their transactions' having begun; the commit's is read off the view below
-        if !(cmdg is Commit) { lemma_ready_of_stable(cfg, h, env, cmdg); }
+        if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus { lemma_ready_of_stable(cfg, h, env, cmdg); }
     }
     match cmd {
         Command::Commit(c) => {
@@ -260,6 +260,7 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                     assert(cmd_keys(cmdg)[j] == ks[j]);
                 }
                 if !committing {
+                    lemma_lite_fresh_start(cfg, h, env, cg); // [T2-4e] the keys' freshness for the start timestamp, from the evidence
                     assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
                         lemma_lock_consistent_of(cfg, 0, vn, replay(h), ks[j].0@);
                         lemma_slot_free_of(cfg, 0, vn, replay(h), ks[j].0@, ts.0 as int);
@@ -283,6 +284,7 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                         let ghost sch1 = commit_sched(sch, oC, nk);
                         proof {
                             lemma_commit_chain_stable_same(v0, vn, ks, ts, cts, sC, oC);
+                            lemma_commit_fresh_from_view(cfg, 0, h, vn, env, ks, ts, cts, sC, oC); // [T2-4e]
                             lemma_commit_segments(cfg, 0, h, vn, ks, ts, cts, sC, oC, nk);
                             lemma_commit_log_extends(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
                             lemma_commit_log_composed(cfg, h, env, sch, vn, ks, ts, cts, sC, oC, nk);
@@ -324,6 +326,8 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                 }
                 assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies
                     lock_consistent(v0, #[trigger] rl_key(kl, j)) && slot_free(v0, rl_key(kl, j), rl_txn(kl, j).0 as int) by {
+                    assert(resolve_evidence_at(cfg, h, env, kl, st, j));
+                    lemma_resolve_abort_fresh_start(cfg, h, env, kl, st, j); // [T2-4e]
                     lemma_lock_consistent_of(cfg, 0, vn, replay(h), rl_key(kl, j));
                     lemma_slot_free_of(cfg, 0, vn, replay(h), rl_key(kl, j), rl_txn(kl, j).0 as int);
                     assert(key_same(vn, v0, rl_key(kl, j)));
@@ -345,6 +349,7 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
                     proof {
                         assert(done == kl.len());
                         lemma_resolve_chain_stable_same(v0, vn, kl, st, sR, oR, done);
+                        lemma_resolve_fresh_from_view(cfg, 0, h, vn, env, kl, st, sR, oR, done); // [T2-4e]
                         lemma_resolve_chain_segments(cfg, 0, h, vn, kl, st, sR, oR, done, done);
                         lemma_resolve_chain_view(vn, kl, st, sR, oR, done);
                         lemma_resolve_chain_composed(cfg, h, env, sch, vn, kl, st, sR, oR, done, done);

@@ -1952,6 +1952,23 @@ pub open spec fn rl_fresh(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<Ti
 /// [T2-3d] The timestamps a resolve of the first `j` locks writes: the commit timestamps it installs (a lock with a
 /// commit status) and the transactions it rolls back (a lock without) — what the other commands' freshness facts
 /// must avoid.
+/// [T2-4e] The freshness a resolve's chain needs: of a lock committed by the chain (`outs[j] is Some`), its key's
+/// freshness for the commit timestamp; of a lock rolled back, its key's freshness for the start timestamp (a lock
+/// already committed — the duplicate's `None` — gets no segment and needs no freshness).
+pub open spec fn rl_fresh_of(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, outs: Seq<Option<ReleasedLock>>, from: int) -> bool {
+    forall|j: int| from <= j < key_locks.len() ==> {
+        let k = kid(#[trigger] rl_key(key_locks, j));
+        if rl_cts(statuses, key_locks, j).0 != 0 { outs[j] is Some ==> fresh_at(s, k, rl_cts(statuses, key_locks, j).0 as int) }
+        else { fresh_start(s, k, rl_txn(key_locks, j).0 as int) }
+    }
+}
+/// The uniform freshness implies the chain's.
+pub proof fn lemma_rl_fresh_of(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, outs: Seq<Option<ReleasedLock>>)
+    requires rl_fresh(s, key_locks, statuses, 0),
+    ensures rl_fresh_of(s, key_locks, statuses, outs, 0),
+{
+}
+
 pub open spec fn rl_excluded_at(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int, c2: int) -> bool {
     exists|j2: int| 0 <= j2 < j && ((#[trigger] rl_cts(statuses, key_locks, j2)).0 != 0 && rl_cts(statuses, key_locks, j2).0 as int == c2
         || rl_cts(statuses, key_locks, j2).0 == 0 && rl_txn(key_locks, j2).0 as int == c2)
@@ -2021,7 +2038,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         resolve_chain(v, key_locks, statuses, states, outs, done),
         rl_hosted(cfg, i, key_locks, statuses),
-        rl_fresh(replay(log), key_locks, statuses, 0),
+        rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e] the committed locks' freshness alone
         0 <= j <= done,
     ensures
         log_inv(cfg, i, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),
@@ -2030,7 +2047,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         view_ok(rb_run_view(v, states, j)),
         store_facts(cfg, i, replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j))),
         extends(log, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),
-        rl_fresh(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), key_locks, statuses, j),
+        rl_fresh_of(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), key_locks, statuses, outs, j),
         forall|j2: int| j <= j2 < key_locks.len() ==> untouched(states[j].modifies@, #[trigger] rl_key(key_locks, j2)),
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).commit_auth == replay(log).commit_auth,
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).abort_auth == replay(log).abort_auth,
@@ -2070,8 +2087,8 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
             let c = cts.0 as int;
             assert(commit_outcome(v, kb, t, cts, old, new, r));
             lemma_commit_outcome_stable(v, old.modifies@, kb, t, cts, old, new, r);
-            assert(fresh_at(s, k, c));
             if r is Some {
+                assert(fresh_at(s, k, c));
                 let lock = lock_at(vv, kb).unwrap();
                 let b = commit_bytes(old.modifies@, new.modifies@);
                 let label = commit_label(cfg, k, tt, c);
@@ -2104,7 +2121,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 }
                 assert forall|j2: int| j <= j2 < key_locks.len() implies ({
                     let k2 = kid(#[trigger] rl_key(key_locks, j2));
-                    if rl_cts(statuses, key_locks, j2).0 != 0 { fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
+                    if rl_cts(statuses, key_locks, j2).0 != 0 { outs[j2] is Some ==> fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
                     else { fresh_start(replay(l2), k2, rl_txn(key_locks, j2).0 as int) }
                 }) by {
                     assert(rl_key(key_locks, j2) != kb);
@@ -2140,14 +2157,14 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
             }
             assert forall|j2: int| j <= j2 < key_locks.len() implies ({
                 let k2 = kid(#[trigger] rl_key(key_locks, j2));
-                if rl_cts(statuses, key_locks, j2).0 != 0 { fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
+                if rl_cts(statuses, key_locks, j2).0 != 0 { outs[j2] is Some ==> fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
                 else { fresh_start(replay(l2), k2, rl_txn(key_locks, j2).0 as int) }
             }) by {
                 let k2 = kid(rl_key(key_locks, j2));
                 assert(rl_key(key_locks, j2) != kb);
                 lemma_kid_distinct(rl_key(key_locks, j2), kb);
                 assert(replay(l2).installed == replay(l).installed);
-                if rl_cts(statuses, key_locks, j2).0 != 0 {
+                if rl_cts(statuses, key_locks, j2).0 != 0 && outs[j2] is Some {
                     let c2 = rl_cts(statuses, key_locks, j2).0 as int;
                     assert(fresh_at(s, k2, c2));
                     assert(!replay(l2).rollback.contains((c2, k2)));

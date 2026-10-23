@@ -1019,3 +1019,15 @@ ticket — `partition_ok` and the spec's `wf` through `lemma_run_wf`; a rollback
 `cmd_stable` for now (their commit paths move next), and the store layer still carries `cmd_ready` with the
 disjointness clauses until every kind is converted. No exec change. 117 items verified across `ready`,
 `effects`, `scheduler` (159 across the six surface modules), no trigger note.
+
+### 4.38 T2-4e, step 2: freshness as a current check — the resolves (2026-10-23)
+
+`lite_static` / `resolve_static` (the resolves' readiness without `fresh_at` / `fresh_start` / `rl_fresh`),
+`rl_fresh_of` (the freshness a resolve's chain needs: of a lock the chain commits, its key's freshness for the
+commit timestamp; of a lock rolled back, for the start timestamp), `lemma_resolve_chain_segments` and
+`lemma_resolve_chain_composed` on `rl_fresh_of` (the uniform `rl_fresh` implies it, `lemma_rl_fresh_of`, for the
+sequential driver), `lemma_resolve_fresh_from_view` (a committed lock has its transaction's lock on the key at the
+view, as the commit's; a rolled-back lock's transaction began), `lemma_lite_fresh_start` and
+`lemma_resolve_abort_fresh_start` (the rollback paths' freshness from the evidence, used at the gates too).
+`cmd_stable` now covers every admitted kind without a freshness clause. No exec change. 273 items verified
+across the seven modules (the sequential drivers included), no trigger note.

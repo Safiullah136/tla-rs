@@ -48,7 +48,7 @@ use crate::ports::tikv::surface::abort::{lock_consistent, slot_free, cleanup_out
     lemma_cleanup_batch_view, lemma_slot_free_of, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, push_cost, lemma_check_segments,
     lemma_check_batch_view, rollback_chain, rollback_log, rollback_sched, rollback_keys_cost, rb_run_view, lemma_rollback_chain_segments,
     lemma_rollback_chain_view,
-    resolve_chain, resolve_log, resolve_sched, rl_hosted, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost,
+    resolve_chain, resolve_log, resolve_sched, rl_hosted, rl_fresh, lemma_rl_fresh_of, rl_key, rl_txn, rl_cts, resolve_keys_cost,
     lemma_resolve_chain_segments, lemma_resolve_chain_view,
     lemma_rollback_chain_stable};
 use crate::ports::tikv::surface::compose_bridge::{lemma_cleanup_log_composed, lemma_check_log_composed, lemma_rollback_chain_composed, abort_evidence_keys,
@@ -1468,6 +1468,7 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
     let ghost log1 = resolve_log(cfg, h0, v0, kl, st, sR, oR, done);
     let ghost sch1 = resolve_sched(sch0, v0, kl, st, sR, oR, done);
     proof {
+        lemma_rl_fresh_of(replay(h0), kl, st, oR); // [T2-4e]
         lemma_resolve_chain_segments(cfg, 0, h0, v0, kl, st, sR, oR, done, done);
         lemma_resolve_chain_view(v0, kl, st, sR, oR, done);
         lemma_resolve_chain_composed(cfg, h0, env0, sch0, v0, kl, st, sR, oR, done, done);

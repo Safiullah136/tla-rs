@@ -21,7 +21,7 @@ use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_comm
 use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, cu_witness, abort_label, abort_ev, collapse_label,
     lemma_cleanup_segments, rollback_shape_outcome, rb_log, rb_stages, rb_witness, lemma_rollback_segments, check_outcome, ck_log, ck_stages,
     ck_rollback, ck_pushes, lemma_check_is_rollback, lemma_check_segments, push_label, rollback_chain, rollback_log, rollback_sched, rb_run_view,
-    lemma_rollback_chain_segments, lemma_cleanup_outcome_stable, cleanup_outcome_at, resolve_chain, resolve_log, resolve_sched, rl_hosted, rl_fresh,
+    lemma_rollback_chain_segments, lemma_cleanup_outcome_stable, cleanup_outcome_at, resolve_chain, resolve_log, resolve_sched, rl_hosted, rl_fresh, rl_fresh_of,
     rl_key, rl_txn, rl_cts, rl_old, resolve_outcome_at, lemma_resolve_chain_segments, lemma_commit_outcome_stable};
 use crate::ports::tikv::txn_types::Lock;
 use crate::ports::tikv::surface::couple::lock_floor;
@@ -477,7 +477,7 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         resolve_chain(v, key_locks, statuses, states, outs, done),
         rl_hosted(cfg, 0, key_locks, statuses),
-        rl_fresh(replay(log), key_locks, statuses, 0),
+        rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e]
         resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
         0 <= j <= done,
     ensures store_composed(cfg, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j), env, resolve_sched(sched, v, key_locks, statuses, states, outs, j)),

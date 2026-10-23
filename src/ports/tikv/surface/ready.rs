@@ -19,7 +19,9 @@ use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::surface::abort::{rl_excluded_at, rl_excluded_start, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost};
 use crate::ports::tikv::surface::compose_bridge::{run_wf, begun, ticketed, authorized, resolve_evidence, resolve_evidence_at, abort_evidence_keys, lemma_resolve_evidence_frame};
 use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
-use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus};
+use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus, ResolveLockLite, ResolveLock};
+use crate::ports::tikv::txn_types::{Lock, LockType};
+use crate::ports::tikv::surface::abort::{rl_fresh_of, rl_hosted, rl_old, resolve_chain, resolve_outcome_at, lemma_rl_fresh_of};
 use crate::ports::tikv::surface::couple::commit_keys_cost;
 use crate::ports::tikv::surface::abort::{rollback_cost, rollback_keys_cost};
 use crate::protocol::TiKV::compose::tx_known;
@@ -402,6 +404,30 @@ pub open spec fn check_static(cfg: TCfg, i: int, env: Seq<Entry>, c: CheckTxnSta
     &&& begun(env, t)
 }
 
+/// [T2-4e] The lite resolve's premises without the keys' freshness (`lite_ready` minus its `fresh_at` / `fresh_start`).
+pub open spec fn lite_static(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, c: ResolveLockLite) -> bool {
+    let t = c.start_ts.0 as int;
+    let cts = c.commit_ts.0 as int;
+    &&& keys_hosted(cfg, i, c.resolve_keys@, t) && tx_known(cfg, t) && c.start_ts.0 > 0
+    &&& if c.commit_ts.0 != 0 {
+        &&& c.start_ts.0 < c.commit_ts.0
+        &&& commit_keys_cost(c.resolve_keys@) <= usize::MAX
+        &&& begun(env, t) && ticketed(env, t, cts)
+        &&& forall|j: int| 0 <= j < c.resolve_keys@.len() && kid((#[trigger] c.resolve_keys@[j]).0@) != cfg.c[t].primary ==> authorized(log, t, cts)
+    } else {
+        &&& rollback_keys_cost(c.resolve_keys@) <= usize::MAX
+        &&& abort_evidence_keys(cfg, log, env, c.resolve_keys@, t)
+    }
+}
+
+/// [T2-4e] The resolve's premises without the locks' freshness (`resolve_ready` minus `rl_fresh`).
+pub open spec fn resolve_static(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, c: ResolveLock) -> bool {
+    &&& rl_hosted(cfg, i, c.key_locks@, c.txn_status@)
+    &&& forall|j: int| 0 <= j < c.key_locks@.len() ==> (#[trigger] c.key_locks@[j]).1.lock_type != LockType::Pessimistic
+    &&& resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) <= usize::MAX
+    &&& resolve_evidence(cfg, log, env, c.key_locks@, c.txn_status@, c.key_locks@.len() as int)
+}
+
 /// A command's readiness with its freshness facts dropped: the kind's static premises and its evidence. Stable
 /// under every effect (`log_frame` keeps the evidence fields) and every environment event (they only grow).
 pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Command) -> bool {
@@ -410,9 +436,8 @@ pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Co
         Command::Cleanup(c) => cleanup_static(cfg, 0, c) && abort_evidence(cfg, log, env, c),
         Command::Rollback(c) => rollback_static(cfg, 0, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_static(cfg, 0, env, c),
-        // the resolves keep their full readiness for now (their commit paths' freshness is read off the view, below)
-        Command::ResolveLockLite(c) => lite_ready(cfg, 0, log, env, c),
-        Command::ResolveLock(c) => resolve_ready(cfg, 0, log, env, c) && c.scan_key is None
+        Command::ResolveLockLite(c) => lite_static(cfg, 0, log, env, c),
+        Command::ResolveLock(c) => resolve_static(cfg, 0, log, env, c) && c.scan_key is None
             && resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE as int,
         _ => false,
     }
@@ -434,7 +459,7 @@ pub proof fn lemma_fresh_start_of_begun(log: Seq<Entry>, env: Seq<Entry>, k: int
 
 /// The abort kinds' readiness from the stable part: the freshness is the transaction's having begun.
 pub proof fn lemma_ready_of_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Command)
-    requires run_wf(log, env), cmd_stable(cfg, log, env, cmd), !(cmd is Commit),
+    requires run_wf(log, env), cmd_stable(cfg, log, env, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus,
     ensures cmd_ready(cfg, log, env, cmd),
 {
     match cmd {
@@ -462,6 +487,89 @@ pub proof fn lemma_stable_of_ready(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
     requires cmd_ready(cfg, log, env, cmd),
     ensures cmd_stable(cfg, log, env, cmd),
 {
+}
+
+
+/// [T2-4e] The lite resolve's rollback branch: its keys are fresh for the start timestamp (the transaction began:
+/// `abort_evidence_keys` at the primary, or decided against elsewhere).
+pub proof fn lemma_lite_fresh_start(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, c: ResolveLockLite)
+    requires run_wf(log, env), lite_static(cfg, 0, log, env, c), c.commit_ts.0 == 0,
+    ensures forall|j: int| 0 <= j < c.resolve_keys@.len() ==> fresh_start(replay(log), kid((#[trigger] c.resolve_keys@[j]).0@), c.start_ts.0 as int),
+{
+    let t = c.start_ts.0 as int;
+    assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies fresh_start(replay(log), kid((#[trigger] c.resolve_keys@[j]).0@), t) by {
+        lemma_abort_key_begun(cfg, log, env, kid(c.resolve_keys@[j].0@), t);
+        lemma_fresh_start_of_begun(log, env, kid(c.resolve_keys@[j].0@), t);
+    }
+}
+
+/// [T2-4e] The resolve's locks' freshness (`rl_fresh_of`): a lock the chain commits has its transaction's lock on
+/// the key at the view (as the commit's), a lock rolled back has a transaction that began (`resolve_evidence_at`).
+pub proof fn lemma_resolve_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>,
+    key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int)
+    requires
+        couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(log, env),
+        resolve_chain(v, key_locks, statuses, states, outs, done), done == key_locks.len(),
+        rl_hosted(cfg, i, key_locks, statuses),
+        resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
+    ensures rl_fresh_of(replay(log), key_locks, statuses, outs, 0),
+{
+    let s = replay(log);
+    let e = replay(env);
+    assert forall|j: int| 0 <= j < key_locks.len() implies ({
+        let k = kid(#[trigger] rl_key(key_locks, j));
+        if rl_cts(statuses, key_locks, j).0 != 0 { outs[j] is Some ==> fresh_at(s, k, rl_cts(statuses, key_locks, j).0 as int) }
+        else { fresh_start(s, k, rl_txn(key_locks, j).0 as int) }
+    }) by {
+        let kb = rl_key(key_locks, j);
+        let k = kid(kb);
+        let t = rl_txn(key_locks, j).0 as int;
+        let cts = rl_cts(statuses, key_locks, j);
+        let c = cts.0 as int;
+        assert(resolve_evidence_at(cfg, log, env, key_locks, statuses, j));
+        assert(resolve_outcome_at(v, key_locks, statuses, states, outs, j));
+        assert(is_encoded(kb) && mine(cfg, i, k));
+        axiom_kid(kb);
+        assert(kof(k) == kb);
+        if cts.0 != 0 {
+            if outs[j] is Some {
+                assert(commit_outcome(v, kb, rl_txn(key_locks, j), cts, rl_old(key_locks, states, j), states[j + 1], outs[j]));
+                let lock = lock_at(v, kb).unwrap();
+                assert(lock_at(v, kb) is Some && lock.ts == rl_txn(key_locks, j));
+                assert(lock_at(v, kof(k)) is Some);
+                assert(s.locks.dom().contains(k) <==> lock_at(v, kof(k)) is Some);
+                assert(s.locks.dom().contains(k));
+                assert(s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
+                assert(s.locks[k] == t);
+                assert(!s.installed.dom().contains((t, k)));
+                assert(ticketed(env, t, c));
+                assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != c by {
+                    assert(e.tickets.dom().contains(u) && s.installed[(u, k)] == e.tickets[u]);
+                    if u != t { assert(e.tickets[u] != e.tickets[t]); }
+                }
+                if s.rollback.contains((c, k)) {
+                    assert(e.initial_floor.dom().contains(c));
+                    assert(e.tickets[t] != c);
+                }
+            }
+        } else {
+            lemma_abort_key_begun(cfg, log, env, k, t);
+            lemma_fresh_start_of_begun(log, env, k, t);
+        }
+    }
+}
+
+/// [T2-4e] A lock a resolve rolls back (status 0): its key is fresh for the start timestamp (the transaction began,
+/// `resolve_evidence_at`).
+pub proof fn lemma_resolve_abort_fresh_start(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
+    key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int)
+    requires run_wf(log, env), 0 <= j < key_locks.len(), resolve_evidence_at(cfg, log, env, key_locks, statuses, j), rl_cts(statuses, key_locks, j).0 == 0,
+    ensures fresh_start(replay(log), kid(rl_key(key_locks, j)), rl_txn(key_locks, j).0 as int),
+{
+    let k = kid(rl_key(key_locks, j));
+    let t = rl_txn(key_locks, j).0 as int;
+    lemma_abort_key_begun(cfg, log, env, k, t);
+    lemma_fresh_start_of_begun(log, env, k, t);
 }
 
 } // verus!
