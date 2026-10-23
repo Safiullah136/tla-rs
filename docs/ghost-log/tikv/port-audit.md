@@ -970,3 +970,23 @@ The edits:
 | T9-syntax | `Tracked(..)` patterns bound then destructured in `run_next`; the premise's trigger on the key set (`env_issue_commit`: with it on `locks[k]` the engine's precondition is not matched — probed) | the verifier's shapes |
 
 162 items verified across the four modules, no trigger note; one new trusted item (the premise).
+
+### 4.35 T2-4c, step 3: worker threads (2026-10-23)
+
+`CHost::work_once` (one round: `run_next` to `effect`, the write context from the scheduler's lock manager,
+concurrency manager and status cache), `CHost::worker` (`n` rounds), and `spawn_worker` over an `Arc<CHost<E, L>>`
+through `vstd::thread::spawn`: the closure's precondition is the host's well-formedness, which every thread
+sharing the `Arc` has, so any number of workers may run the steps in any interleaving — the invariant is the atomic
+invariant's, held at every instant, and the theorem is the steps' contracts. The engine must be `Sync`
+(`acquire_read` shares it for the snapshot); the two write-only locks' cells carry `unsafe impl Sync` markers
+(listed, `T9-sync`): vstd's `RwLock` asks `Sync` of its contents because readers get shared references, upstream
+keeps these in `parking_lot::Mutex` (which asks `Send` only), and the proof takes these two locks with
+`acquire_write` alone. The environment's events (`env_*`) stay the harness's: their premises are the
+environment's. The edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-sync | `unsafe impl Sync for TaskSlotCell / PoolCell` | vstd `RwLock` vs upstream `Mutex` (above) |
+| T9-hook | `work_once` / `worker` / `spawn_worker` | the thread shape of the host's steps |
+
+107 items verified in `scheduler.rs`, no trigger note; two trusted markers.

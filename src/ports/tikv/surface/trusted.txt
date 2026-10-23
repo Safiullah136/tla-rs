@@ -347,3 +347,8 @@ surface/host_types.rs:check                                 assume_spec    `Dead
 surface/host_types.rs:from_ctx                              assume_spec    `TaskMetadata::from_ctx`: the pool's task label (shim)
 surface/host_types.rs:insert_committed                      assume_spec    `TxnStatusCache::insert_committed`: a committed status cached (a stable fact; the cache is opaque)
 storage/txn/scheduler.rs:run_next                           assume         [T2-4c] the check's byte bound at its snapshot (T9-premise: host-contract.md §3.y; the sequential host's `run_next` precondition, which no caller of the concurrent host can state of the shared view)
+storage/txn/scheduler.rs:TaskSlotCell                       unsafe_impl    [T2-4c (3)] the task-slot cell holds callbacks (Send, not Sync); the lock is taken with acquire_write only, so the cell is never shared by reference (T9-sync)
+storage/txn/scheduler.rs:PoolCell                           unsafe_impl    [T2-4c (3)] the pool cell holds tasks' callbacks and the pool's futures; acquire_write only (T9-sync)
+shims/tikv_util/lru.rs:LruCache                            unsafe_impl    upstream's own `unsafe impl Send` on the LRU cache (verbatim; a shim)
+storage/txn/txn_status_cache.rs:TxnStatusCache               unsafe_impl    upstream's own `unsafe impl Sync` on the status cache (verbatim)
+storage/txn/scheduler.rs:TxnScheduler                       unsafe_impl    upstream's own `unsafe impl Send/Sync` on the scheduler handle (verbatim)

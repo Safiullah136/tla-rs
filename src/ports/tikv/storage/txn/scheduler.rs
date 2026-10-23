@@ -68,6 +68,7 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate, create_open_invariant
 use vstd::open_atomic_invariant;
 use vstd::iset::ISet;
 use super::clatch::CLatches;
+use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp; // [T2-4c (3)] the worker's write context
 use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd, st_of, txns_of, env_grows};
 use super::sched_ghost::{ghost_store_arrive, ghost_store_gc, ghost_store_env};
 use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, begin_label, snapshot_label, issue_label};
@@ -3694,6 +3695,15 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
 
 } // verus!
 
+// [port, T2-4c (3), T9-sync] The cells behind the task-slot and pool locks hold callbacks and futures that are
+// `Send` but not `Sync` (upstream keeps them in `parking_lot::Mutex`, which is `Sync` for `Send` contents; vstd's
+// `RwLock` asks `Sync` of its contents because it hands out shared references to readers). The proof takes these
+// two locks with `acquire_write` only — a cell is never shared by reference across threads — so the markers claim
+// nothing the code does not already guarantee. Trusted (Rust-level) markers, listed in `surface/trusted.txt`.
+unsafe impl Sync for TaskSlotCell {}
+unsafe impl Sync for PoolCell {}
+
+
 // ---------------------------------------------------------------------------------------------------
 // [T2-4b (b3)] The concurrent scheduler's inner struct and its synchronous parts, `&self` as upstream
 // ---------------------------------------------------------------------------------------------------
@@ -5230,6 +5240,62 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     {
         self.sched.host_deadline_exceeded(cid);
     }
+
+    // -----------------------------------------------------------------------------------------------
+    // [T2-4c (3)] Worker threads
+    // -----------------------------------------------------------------------------------------------
+
+    /// One round of a worker: the next ready task run to its effect, if there is one (the write context from the
+    /// scheduler's lock manager, concurrency manager and status cache; the statistics the worker's own).
+    pub(crate) fn work_once(&self, stats: &mut Statistics) -> (r: bool)
+        requires self.wf(),
+    {
+        match self.run_next() {
+            None => false,
+            Some(triple) => {
+                let (f, snap, tok) = triple;
+                let ctx = WriteContext {
+                    lock_mgr: &self.sched.lock_mgr,
+                    concurrency_manager: self.sched.concurrency_manager.clone(),
+                    extra_op: ExtraOp::Noop,
+                    statistics: stats,
+                    async_apply_prewrite: false,
+                    raw_ext: None,
+                    txn_status_cache: self.sched.txn_status_cache.clone(),
+                };
+                self.effect(f, snap, tok, ctx);
+                true
+            }
+        }
+    }
+
+    /// A worker's loop: `n` rounds.
+    pub(crate) fn worker(&self, n: usize)
+        requires self.wf(),
+    {
+        let mut stats = Statistics::default();
+        let mut i: usize = 0;
+        while i < n
+            invariant self.wf(), i <= n,
+            decreases n - i,
+        {
+            self.work_once(&mut stats);
+            i += 1;
+        }
+    }
+}
+
+/// A worker thread over a shared host (`vstd::thread::spawn`): the closure's precondition is the host's
+/// well-formedness, which every thread sharing the `Arc` has; the steps' contracts are the theorem over any
+/// interleaving (the invariant is the atomic invariant's, held at every instant).
+pub(crate) fn spawn_worker<E: Engine + Sync, L: LockManager>(host: Arc<CHost<E, L>>, n: usize) -> (h: vstd::thread::JoinHandle<()>)
+    requires (*host).wf(),
+{
+    vstd::thread::spawn(move ||
+        requires (*host).wf(),
+    {
+        host.worker(n);
+    })
 }
 
 } // verus!
