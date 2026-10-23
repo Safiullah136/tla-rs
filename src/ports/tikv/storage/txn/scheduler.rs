@@ -68,9 +68,13 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate, create_open_invariant
 use vstd::open_atomic_invariant;
 use vstd::iset::ISet;
 use super::clatch::CLatches;
-use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd};
+use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd, st_of, txns_of, env_grows};
+use super::sched_ghost::{ghost_store_arrive, ghost_store_gc, ghost_store_env};
+use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, begin_label, snapshot_label, issue_label};
+use crate::protocol::TiKV::ghost_log::action_seg;
+use crate::ports::tikv::surface::effects::{run_effect, effect_ok, keys_carried};
 use vstd::pervasive::proof_from_false;
-use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_ctx_own, ghost_ctx_deadline, ghost_pool_push, ghost_pool_pop, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
+use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_ctx_own, ghost_ctx_deadline, ghost_ctx_effect, ghost_store_facts, ghost_exec_facts, ghost_pool_push, ghost_pool_pop, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
 use super::clatch::{wakes_of, acq_steps};
 use super::clatch::LatchClient;
 use super::clatch::PreKind;
@@ -4028,12 +4032,13 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     fn dequeue_task_context(&self, cid: u64, Tracked(tok): Tracked<CmdTok>) -> (r: (TaskContext, Tracked<CmdTok>))
         requires
             self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
-            (tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some) || tok.value() is Done || tok.value() is Finishing,
+            (tok.value() is Taken && !tok.value()->Taken_1) || tok.value() is Done || tok.value() is Finishing,
         ensures
             tok_is(r.1@, self.k(), cid, CmdState::Releasing(r.0.lock, 0int)),
             r.0.lock.wf(), !r.0.parked@, r.0.woken_up_resumable_lock_requests.0@.len() == 0,
             r.0.toks@.id() == self.k().tok_id, r.0.toks@@.dom() == hash_set(r.0.lock.owned()),
-            tok.value() is Taken || tok.value() is Done ==> r.0.task is None && r.0.cb is Some,
+            tok.value() is Taken || tok.value() is Done ==> r.0.task is None,
+            (tok.value() is Taken && tok.value()->Taken_2 is Some) || tok.value() is Done ==> r.0.cb is Some,
             tok.value() is Finishing ==> r.0.task is Some,
     {
         proof { lemma_slots_num(); }
@@ -4276,7 +4281,10 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     /// answered, its latches released.
     #[verifier::exec_allows_no_decreases_clause] // [T2-4b] the release / wake-up / finish recursion (see `release_latches`)
     pub(crate) fn finish_with_err(&self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>, Tracked(ftok): Tracked<CmdTok>)
-        requires self.wf(), tok_is(ftok, self.k(), cid, CmdState::Finishing),
+        requires
+            self.wf(), ftok.id() == self.k().cmd_id, ftok.key() == cid,
+            // [T2-4c] the woken command whose deadline passed (`Finishing`), or the popped / executing one (`Taken`, not pooled)
+            ftok.value() is Finishing || (ftok.value() is Taken && !ftok.value()->Taken_1),
     {
         debug!("write command finished with error"; "cid" => cid);
         let (tctx, Tracked(rel)) = self.dequeue_task_context(cid, Tracked(ftok));
@@ -4322,7 +4330,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     /// [port, T2-4b, T9-ghost] the token out of the pool's cell beside the task
     pub(crate) fn next_ready(&self) -> (r: Option<(Task, Tracked<CmdTok>)>)
         requires self.wf(),
-        ensures r is Some ==> tok_is(r.unwrap().1@, self.k(), r.unwrap().0.spec_cid(), CmdState::Taken(r.unwrap().0, false, None)),
+        ensures r is Some ==> tok_is(r.unwrap().1@, self.k(), r.unwrap().0.spec_cid(), CmdState::Taken(r.unwrap().0, false, None)) && r.unwrap().0.has_cmd(),
     {
         let (cell, handle) = self.sched_worker_pool.acquire_write();
         let ghost ppred = self.sched_worker_pool.pred();
@@ -4731,6 +4739,496 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 err: StorageError::from(StorageErrorInner::DeadlineExceeded), // [port, T2-3b, T3] `.into()` as `from`
             })
         }
+    }
+}
+
+} // verus!
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-4c] The executing thread's calls on the concurrent scheduler under the engine's lock
+// ---------------------------------------------------------------------------------------------------
+verus! {
+
+impl<L: LockManager> CTxnSchedulerInner<L> {
+    /// `check_task_deadline_exceeded` on the popped task, its token in hand: the token back when the deadline has
+    /// not passed; else the command finished with the error (the token consumed).
+    /// [port, T2-4b, T9-ghost] the token in and out
+    pub(crate) fn check_task_deadline_exceeded(&self, task: &Task, sched_details: Option<&SchedulerDetails>, Tracked(tok): Tracked<CmdTok>) -> (r: Option<Tracked<CmdTok>>)
+        requires
+            self.wf(), task.has_cmd(), tok_is(tok, self.k(), task.spec_cid(), CmdState::Taken(*task, false, None)),
+        ensures r is Some ==> r.unwrap()@ == tok,
+    {
+        if let Err(e) = task.cmd().deadline().check() {
+            self.finish_with_err(task.cid(), StorageError::from(e), sched_details, Tracked(tok)); // [port, T2-3b, T3] the conversion at the caller
+            None
+        } else {
+            Some(Tracked(tok))
+        }
+    }
+
+    /// `try_own` by the executing thread after its snapshot (`try_own_c`), with the store's agreement under the
+    /// engine's lock: owned, the recorded token map reads the engine's view's slices (the snapshot's).
+    /// [T2-4c] `agree` under both locks: the tokens' values are the view's slices at the snapshot
+    pub(crate) fn try_own_agree<E: Engine>(&self, cid: u64, Tracked(tok): Tracked<&mut CmdTok>, e: &E, Tracked(st_half): Tracked<&GhostVar<StoreSt>>) -> (r: bool)
+        requires
+            self.wf(), old(tok).id() == self.k().cmd_id, old(tok).key() == cid,
+            old(tok).value() is Taken, !old(tok).value()->Taken_1, old(tok).value()->Taken_2 is None,
+            st_half.id() == self.k().st_id, st_half@ == st_of(e),
+        ensures
+            r ==> tok.id() == self.k().cmd_id && tok.key() == cid && tok.value() is Taken && tok.value()->Taken_0 == old(tok).value()->Taken_0
+                && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some
+                && forall|h: u64| tok.value()->Taken_2.unwrap().dom().contains(h) ==> #[trigger] tok.value()->Taken_2.unwrap()[h] == slice_of(e.view(), h),
+            !r ==> *tok == *old(tok),
+            st_run_ok(st_half@),
+    {
+        proof { lemma_slots_num(); }
+        let Tracked(cred0) = create_open_invariant_credit();
+        proof { ghost_store_facts(self.inv.borrow(), st_half, cred0); }
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: mut slot, half: Tracked(mut half) } = cell;
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost m0 = slot@;
+        let ghost h0 = half@;
+        proof {
+            lemma_slot_view(m0);
+            ghost_ctx_own(self.inv.borrow(), &mut half, tok, cid, cred);
+            assert(m0.dom().contains(cid));
+        }
+        // [port, T2-3b, T3] `get_mut(&cid)` as remove / insert on the slot
+        let mut tctx = slot.remove(&cid).unwrap();
+        proof { assert(ctx_view(tctx) == h0[cid]); }
+        let r = tctx.try_own();
+        if r {
+            e.agree(Tracked(tctx.toks.borrow()));
+        }
+        slot.insert(cid, tctx);
+        proof {
+            lemma_slot_view(slot@);
+            assert(slot@ =~= m0.insert(cid, tctx));
+            assert(r == !h0[cid].owned);
+            assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                if k != cid { assert(half@[k] == h0[k]); assert(slot@[k] == m0[k]); }
+                else { assert(slot_view(slot@)[k] == ctx_view(tctx)); }
+            }
+            assert(half@ =~= slot_view(slot@));
+            lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+        }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        r
+    }
+
+    /// Before the effect, under the engine's lock: the executing command's context read (`agree_hook`): its lock
+    /// (full, covering its keys), its tokens the recorded ones, valued at the engine's current view; the command
+    /// ready at the store.
+    pub(crate) fn agree_c<E: Engine>(&self, e: &E, cid: u64, Tracked(tok): Tracked<&CmdTok>, Tracked(st_half): Tracked<&GhostVar<StoreSt>>) -> (lock: Ghost<Lock>)
+        requires
+            self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
+            tok.value() is Taken, !tok.value()->Taken_1, tok.value()->Taken_2 is Some,
+            st_half.id() == self.k().st_id, st_half@ == st_of(e),
+        ensures
+            ({
+                let t = tok.value()->Taken_0;
+                let toks = tok.value()->Taken_2.unwrap();
+                &&& lock@.wf() && lock@.owned_count == lock@.hashes().len() && toks.dom() == hash_set(lock@.owned())
+                &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), lock@)
+                &&& forall|h: u64| toks.dom().contains(h) ==> #[trigger] toks[h] == slice_of(e.view(), h)
+                &&& cmd_ready(e.cfg(), e.log(), e.env(), t.spec_cmd())
+            }),
+            st_run_ok(st_half@), e.toks_id() == self.k().tok_id,
+    {
+        proof { lemma_slots_num(); }
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: slot, half: Tracked(half) } = cell;
+        let Tracked(cred) = create_open_invariant_credit();
+        proof {
+            lemma_slot_view(slot@);
+            ghost_exec_facts(self.inv.borrow(), &half, tok, st_half, cid, cred);
+        }
+        let ghost lock: Lock = arbitrary();
+        let lock = match slot.get(&cid) {
+            Some(tctx) => {
+                proof { assert(ctx_view(*tctx) == half@[cid]); }
+                e.agree(Tracked(tctx.toks.borrow()));
+                Ghost(tctx.lock)
+            }
+            None => { proof { assert(false); } Ghost(lock) }
+        };
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        lock
+    }
+
+    /// The effect under the latches and the engine's lock (`effect_hook`): `write_held` with the context's tokens,
+    /// which come back valued at the new view; the token `Done`; the store's half moved to the engine's new state.
+    pub(crate) fn effect_c<E: Engine>(&self, e: &mut E, cid: u64, Tracked(tok): Tracked<&mut CmdTok>, Tracked(st_half): Tracked<&mut GhostVar<StoreSt>>,
+        batch: WriteData, Ghost(log1): Ghost<Seq<Entry>>, Ghost(sch1): Ghost<Seq<int>>) -> (r: Ghost<Receipt>)
+        requires
+            self.wf(), old(tok).id() == self.k().cmd_id, old(tok).key() == cid,
+            old(tok).value() is Taken, !old(tok).value()->Taken_1, old(tok).value()->Taken_2 is Some,
+            old(st_half).id() == self.k().st_id, old(st_half)@ == st_of(old(e)),
+            batch_held(batch.modifies@, old(tok).value()->Taken_2.unwrap().dom()),
+            extends(old(e).log(), log1),
+            store_inv(old(e).cfg(), 0, log1, view_after(old(e).view(), batch.modifies@)),
+            store_composed(old(e).cfg(), log1, old(e).env(), sch1),
+            log_frame(replay(old(e).log()), replay(log1), old(tok).value()->Taken_0.spec_cmd()),
+        ensures
+            e.log() == log1, e.view() == view_after(old(e).view(), batch.modifies@),
+            e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.sched() == sch1, e.toks_id() == old(e).toks_id(),
+            r@.log == log1, r@.view == e.view(),
+            tok_is(*tok, self.k(), cid, CmdState::Done(old(tok).value()->Taken_0)),
+            st_half.id() == old(st_half).id(), st_half@ == st_of(e),
+    {
+        proof { lemma_slots_num(); }
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: mut slot, half: Tracked(mut half) } = cell;
+        let Tracked(cred0) = create_open_invariant_credit();
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost m0 = slot@;
+        let ghost h0 = half@;
+        proof {
+            lemma_slot_view(m0);
+            ghost_exec_facts(self.inv.borrow(), &half, tok, st_half, cid, cred0);
+            assert(m0.dom().contains(cid));
+        }
+        // [port, T2-3c, T3] `get_mut(&cid)` as remove / insert on the slot
+        let mut tctx = slot.remove(&cid).unwrap();
+        proof { assert(ctx_view(tctx) == h0[cid]); }
+        let r = e.write_held(batch, Ghost(log1), Ghost(sch1), Tracked(tctx.toks.borrow_mut()));
+        let ghost c1 = ctx_view(tctx);
+        proof {
+            assert(c1 == (CtxView { toks: c1.toks, ..h0[cid] }));
+            ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, c1, st_of(e), cred);
+        }
+        slot.insert(cid, tctx);
+        proof {
+            lemma_slot_view(slot@);
+            assert(slot@ =~= m0.insert(cid, tctx));
+            assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                if k != cid { assert(half@[k] == h0[k]); assert(slot@[k] == m0[k]); }
+                else { assert(slot_view(slot@)[k] == ctx_view(tctx)); }
+            }
+            assert(half@ =~= slot_view(slot@));
+            lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+        }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        r
+    }
+}
+
+} // verus!
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-4c] The concurrent host (coupling.md §4.14): the engine behind a lock with the store's ghost halves in its
+// cell, the concurrent scheduler, and the host's steps with `&self` — any thread may run any step at any time. The
+// invariant is the atomic invariant's predicate (`sched_ghost.rs`: `SchedView::inv` and the store layer `store_ok`),
+// held at every instant; the environment's events are calls made under the engine's lock, where their premises are
+// preconditions on the locked engine and the cell's halves. (Here, not in a module of its own: a struct naming
+// `InFlight` in a foreign module's signature makes the verifier panic, vir/context.rs:233 — as `TaskContext`.)
+// ---------------------------------------------------------------------------------------------------
+verus! {
+
+/// The engine's cell: the engine, the store's half (reading the engine), the transactions-in-use half.
+#[verifier::reject_recursive_types(E)]
+pub struct ECell<E: Engine> {
+    pub e: E,
+    pub st_half: Tracked<GhostVar<StoreSt>>,
+    pub use_half: Tracked<GhostVar<ISet<int>>>,
+}
+
+/// The cell's predicate: the halves are the invariant's, the store's half reads the engine.
+pub struct EPred { pub st_id: Loc, pub use_id: Loc }
+
+impl<E: Engine> RwLockPredicate<ECell<E>> for EPred {
+    open spec fn inv(self, c: ECell<E>) -> bool {
+        &&& c.st_half@.id() == self.st_id && c.st_half@@ == st_of(&c.e)
+        &&& c.use_half@.id() == self.use_id
+    }
+}
+
+/// The concurrent host: the engine behind its lock, the concurrent scheduler.
+#[verifier::reject_recursive_types(E)]
+#[verifier::reject_recursive_types(L)]
+pub struct CHost<E: Engine, L: LockManager> {
+    pub e: RwLock<ECell<E>, EPred>,
+    pub sched: CTxnSchedulerInner<L>,
+}
+
+/// What the executing thread holds of its command between `run_next` and `effect`: its `Taken`, owned token
+/// (the task, the recorded token map), the in-flight record and the snapshot's view, which the recorded tokens read.
+pub open spec fn exec_ok(k: SchedK, f: InFlight, vsnap: MvccView, tok: CmdTok) -> bool {
+    &&& tok.id() == k.cmd_id && tok.key() == f.cid
+    &&& tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some
+    &&& tok.value()->Taken_0.spec_cid() == f.cid && tok.value()->Taken_0.has_cmd() && tok.value()->Taken_0.spec_cmd() == f.cmd
+    &&& f.v@ == vsnap && view_ok(vsnap)
+    &&& forall|h: u64| tok.value()->Taken_2.unwrap().dom().contains(h) ==> #[trigger] tok.value()->Taken_2.unwrap()[h] == slice_of(vsnap, h)
+}
+
+impl<E: Engine, L: LockManager> CHost<E, L> {
+    pub(crate) open spec fn k(&self) -> SchedK { self.sched.k() }
+
+    pub(crate) open spec fn wf(&self) -> bool {
+        &&& self.sched.wf()
+        &&& self.e.pred() == (EPred { st_id: self.k().st_id, use_id: self.k().use_id })
+    }
+
+    /// The host over a store with the invariant: the latches hold the store's fresh token map; the store's value
+    /// is the engine's; nothing is live, nothing pending, no transaction in use.
+    pub(crate) fn new(e: E, latch_size: usize, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Self)
+        requires run_ok(&e), latch_size > 0,
+        ensures r.wf(),
+    {
+        let mut e1 = e;
+        let toks = e1.fresh_tokens();
+        let ghost st0 = st_of(&e1);
+        let (sched, st_half, use_half) = CTxnSchedulerInner::<L>::cnew_for_port(latch_size, toks, Ghost(st0), lock_mgr, concurrency_manager, txn_status_cache);
+        let ghost pred = EPred { st_id: sched.k().st_id, use_id: sched.k().use_id };
+        let cell = ECell { e: e1, st_half, use_half };
+        CHost { e: RwLock::new(cell, Ghost(pred)), sched }
+    }
+
+    // -----------------------------------------------------------------------------------------------
+    // The environment's events: under the engine's lock, the cell in the caller's hands
+    // -----------------------------------------------------------------------------------------------
+
+    /// A request is delivered: ready at the store, acting for transactions not in use (the cell's half, refreshed
+    /// by `env_gc`). Its arrival token out; its transactions in use.
+    pub(crate) fn env_arrive(&self, cell: &mut ECell<E>, Ghost(cmd): Ghost<Command>) -> (r: Tracked<GhostIPointsTo<nat, Command>>)
+        requires
+            self.wf(), self.e.pred().inv(*old(cell)),
+            cmd_ready(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), cmd),
+            forall|t: int| #[trigger] cmd_has_txn(cmd, t) ==> !old(cell).use_half@@.contains(t),
+        ensures
+            self.e.pred().inv(*cell), cell.e == old(cell).e, cell.st_half == old(cell).st_half,
+            cell.use_half@@ == old(cell).use_half@@.union(txns_of(cmd)),
+            r@.id() == self.k().arr_id, r@.value() == cmd,
+    {
+        let Tracked(cred) = create_open_invariant_credit();
+        let tracked arr = ghost_store_arrive(self.sched.inv.borrow(), cell.st_half.borrow(), cell.use_half.borrow_mut(), cmd, cred);
+        Tracked(arr)
+    }
+
+    /// The transactions in use refreshed to the live and pending commands'.
+    pub(crate) fn env_gc(&self, cell: &mut ECell<E>)
+        requires self.wf(), self.e.pred().inv(*old(cell)),
+        ensures self.e.pred().inv(*cell), cell.e == old(cell).e, cell.st_half == old(cell).st_half,
+            cell.use_half@@.subset_of(old(cell).use_half@@),
+    {
+        let Tracked(cred) = create_open_invariant_credit();
+        proof { ghost_store_gc(self.sched.inv.borrow(), cell.use_half.borrow_mut(), cred); }
+    }
+
+    /// The TSO begins transaction `t` (`Engine::begin` under the lock; the store's half follows).
+    pub(crate) fn env_begin(&self, cell: &mut ECell<E>, Ghost(t): Ghost<int>)
+        requires
+            self.wf(), self.e.pred().inv(*old(cell)),
+            old(cell).e.cfg().c.dom().contains(t), t > replay(old(cell).e.env()).clock,
+        ensures
+            self.e.pred().inv(*cell), cell.use_half == old(cell).use_half,
+            cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(), begin_label(t)),
+            cell.e.log() == old(cell).e.log(), cell.e.view() == old(cell).e.view(), cell.e.cfg() == old(cell).e.cfg(),
+            cell.e.toks_id() == old(cell).e.toks_id(),
+    {
+        let Tracked(cred0) = create_open_invariant_credit();
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost st0 = st_of(&cell.e);
+        proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
+        cell.e.begin(Ghost(t));
+        proof {
+            lemma_env_begin(st0.cfg, st0.log, st0.env, st0.sched, t);
+            assert forall|u: int| #[trigger] replay(st0.env).initial_floor.dom().contains(u) implies replay(cell.e.env()).initial_floor.dom().contains(u) by {
+                assert(begun(st0.env, u));
+            }
+            assert(env_grows(st0.env, cell.e.env()));
+            ghost_store_env(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
+        }
+    }
+
+    /// The TSO issues a read timestamp.
+    pub(crate) fn env_snapshot_ts(&self, cell: &mut ECell<E>, Ghost(ts): Ghost<int>)
+        requires self.wf(), self.e.pred().inv(*old(cell)), ts > replay(old(cell).e.env()).clock,
+        ensures
+            self.e.pred().inv(*cell), cell.use_half == old(cell).use_half,
+            cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(), snapshot_label(ts)),
+            cell.e.log() == old(cell).e.log(), cell.e.view() == old(cell).e.view(), cell.e.cfg() == old(cell).e.cfg(),
+            cell.e.toks_id() == old(cell).e.toks_id(),
+    {
+        let Tracked(cred0) = create_open_invariant_credit();
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost st0 = st_of(&cell.e);
+        proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
+        cell.e.snapshot_ts(Ghost(ts));
+        proof {
+            lemma_env_snapshot(st0.cfg, st0.log, st0.env, st0.sched, ts);
+            assert(env_grows(st0.env, cell.e.env()));
+            ghost_store_env(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
+        }
+    }
+
+    /// The TSO issues `t`'s commit timestamp (`Engine::issue_commit`'s premises on the locked engine).
+    pub(crate) fn env_issue_commit(&self, cell: &mut ECell<E>, Ghost(t): Ghost<int>, Ghost(ts): Ghost<int>)
+        requires
+            self.wf(), self.e.pred().inv(*old(cell)),
+            old(cell).e.cfg().c.dom().contains(t), ts > replay(old(cell).e.env()).clock,
+            begun(old(cell).e.env(), t), ts >= replay(old(cell).e.env()).initial_floor[t],
+            !replay(old(cell).e.env()).tickets.dom().contains(t), !replay(old(cell).e.env()).cancelled.contains(t),
+            !replay(old(cell).e.log()).commits.dom().contains(t), !replay(old(cell).e.log()).aborted.contains(t),
+            !replay(old(cell).e.log()).pushed.dom().contains(t),
+            // (the trigger on the key set: with it on `locks[k]` the engine's precondition is not matched, probed)
+            forall|k: int| #[trigger] old(cell).e.cfg().c[t].keys.contains(k) ==>
+                replay(old(cell).e.log()).locks.dom().contains(k) && replay(old(cell).e.log()).locks[k] == t,
+        ensures
+            self.e.pred().inv(*cell), cell.use_half == old(cell).use_half,
+            cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(), issue_label(t, ts)),
+            cell.e.log() == old(cell).e.log(), cell.e.view() == old(cell).e.view(), cell.e.cfg() == old(cell).e.cfg(),
+            cell.e.toks_id() == old(cell).e.toks_id(),
+    {
+        let Tracked(cred0) = create_open_invariant_credit();
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost st0 = st_of(&cell.e);
+        proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
+        cell.e.issue_commit(Ghost(t), Ghost(ts));
+        proof {
+            lemma_env_issue_commit(st0.cfg, st0.log, st0.env, st0.sched, t, ts);
+            assert forall|u: int| #[trigger] replay(st0.env).tickets.dom().contains(u) implies
+                replay(cell.e.env()).tickets.dom().contains(u) && replay(cell.e.env()).tickets[u] == replay(st0.env).tickets[u] by {
+                assert(ticketed(st0.env, u, replay(st0.env).tickets[u]));
+            }
+            assert(env_grows(st0.env, cell.e.env()));
+            ghost_store_env(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------------
+    // The host's steps
+    // -----------------------------------------------------------------------------------------------
+
+    /// A request arrives at the scheduler with its arrival token: scheduled (its latches acquired and the task
+    /// pooled, or the command parked).
+    pub(crate) fn arrive(&self, c: Command, cb: StorageCallback, Tracked(arr): Tracked<GhostIPointsTo<nat, Command>>)
+        requires self.wf(), arr.id() == self.k().arr_id, arr.value() == c,
+    {
+        let (cid, Tracked(itok)) = self.sched.gen_id();
+        let task = Task::force_create(cid, c);
+        self.sched.schedule_command(task, SchedulerTaskCallback::NormalRequestCallback(cb), None, Tracked(itok), Tracked(arr));
+    }
+
+    /// The next ready task is run by this thread: the deadline check, the snapshot (under the engine's read lock,
+    /// with the store's agreement), the ownership; the command is in flight from then on, in this thread's hands
+    /// (or finished with `DeadlineExceeded`).
+    pub(crate) fn run_next(&self) -> (r: Option<(InFlight, E::Snap, Tracked<CmdTok>)>)
+        requires self.wf(),
+        ensures r is Some ==> exec_ok(self.k(), r.unwrap().0, r.unwrap().1.mvcc_view(), r.unwrap().2@) && cmd_view_ok(r.unwrap().0.cmd, r.unwrap().1.mvcc_view()),
+    {
+        let r = self.sched.next_ready();
+        match r {
+            None => None,
+            Some(pair) => {
+                // [port, T2-4c, T9-syntax] `Tracked(..)` patterns are not allowed in match arms: bound, then destructured
+                let (task, tok_pair) = pair;
+                let Tracked(tok0) = tok_pair;
+                let cid = task.cid();
+                let ghost tg = task;
+                let r2 = self.sched.check_task_deadline_exceeded(&task, None, Tracked(tok0));
+                if r2.is_none() { return None; }
+                let Tracked(tok_in) = r2.unwrap();
+                let tracked mut tok = tok_in;
+                let tag = task.cmd().tag();
+                let tracker = task.tracker_token();
+                let metadata = TaskMetadata::from_ctx(task.cmd().resource_control_ctx());
+                let cmd = task.into_cmd();
+                // the snapshot and the ownership under the engine's read lock: the tokens read the snapshot's slices
+                let rh = self.e.acquire_read();
+                let cell = rh.borrow();
+                let snap = cell.e.snapshot();
+                let ghost v = cell.e.view();
+                let owned = self.sched.try_own_agree(cid, Tracked(&mut tok), &cell.e, Tracked(cell.st_half.borrow()));
+                rh.release_read();
+                if !owned {
+                    // [port, T2-3c] upstream `process_write`: the deadline event owned the context first
+                    self.sched.finish_with_err(cid, StorageError::from(StorageErrorInner::DeadlineExceeded), None, Tracked(tok));
+                    return None;
+                }
+                // [T9-premise] the check's byte bound at its snapshot (host-contract.md §3: the request fits the byte
+                // counter at the view it snapshots; the sequential host's `run_next` precondition, which no caller
+                // can state of the shared view)
+                proof { assume(cmd_view_ok(cmd, v)); }
+                Some((InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v) }, snap, Tracked(tok)))
+            }
+        }
+    }
+
+    /// The command in this thread's hands takes effect: under the engine's write lock, its certificate at its
+    /// snapshot carried to the current view by its tokens (`agree_c`, `lemma_slice_frame`), the segments folded into
+    /// the history (`run_effect`), the write under its latches (`effect_c`); then the finish with its wake-ups
+    /// (`on_write_finished`). Or, the certificate failing, the error reply and the release (`finish_with_err`).
+    #[verifier::rlimit(60)]
+    pub(crate) fn effect(&self, f: InFlight, snap: E::Snap, Tracked(tok): Tracked<CmdTok>, ctx: WriteContext<'_, L>)
+        requires self.wf(), exec_ok(self.k(), f, snap.mvcc_view(), tok), cmd_view_ok(f.cmd, snap.mvcc_view()),
+    {
+        let InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v0) } = f;
+        let ghost cmdg = cmd;
+        let tracked mut tok = tok;
+        let ghost toks0 = tok.value()->Taken_2.unwrap();
+        let ghost toks_dom = toks0.dom();
+        let (cell, wh) = self.e.acquire_write();
+        let ghost pred = self.e.pred();
+        let ECell { e: mut e, st_half: Tracked(mut st_half), use_half } = cell;
+        let ghost cfg = e.cfg();
+        let ghost h = e.log();
+        let ghost vn = e.view();
+        let ghost env0 = e.env();
+        let ghost sch0 = e.sched();
+        // the tokens read the current view's slices of the command's hashes: its keys look the same as at the snapshot
+        let Ghost(lock) = self.sched.agree_c(&e, cid, Tracked(&tok), Tracked(&st_half));
+        proof {
+            // the lock is full: its tokens are those of all its hashes, which cover the keys
+            assert(lock.owned() =~= lock.hashes());
+            assert forall|j: int| 0 <= j < cmd_keys(cmdg).len() implies
+                key_same(v0, vn, (#[trigger] cmd_keys(cmdg)[j]).0@) && toks_dom.contains(key_hash(cmd_keys(cmdg)[j].0@)) by {
+                let kb = cmd_keys(cmdg)[j].0@;
+                let hh = key_hash(kb);
+                assert(lock.hashes().contains(hh));
+                assert(toks_dom.contains(hh));
+                assert(slice_of(v0, hh) == toks0[hh]);
+                assert(slice_of(vn, hh) == toks0[hh]);
+                lemma_slice_frame(v0, vn, kb);
+            }
+            assert(keys_carried(cmdg, v0, vn, toks_dom));
+        }
+        let rc = run_effect::<E::Snap, L>(cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(sch0), Ghost(toks_dom));
+        match rc {
+            Err(err) => {
+                wh.release_write(ECell { e, st_half: Tracked(st_half), use_half });
+                self.sched.finish_with_err(cid, StorageError::from(err), None, Tracked(tok)); // [port, T2-3c, T3] the conversion at the caller
+            }
+            Ok(res) => {
+                let (wr, log1g, sch1g) = res;
+                let ghost log1 = log1g@;
+                let ghost sch1 = sch1g@;
+                proof { assert(effect_ok(cfg, h, vn, env0, sch0, toks_dom, cmdg, wr, log1, sch1)); }
+                let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
+                let _receipt = self.sched.effect_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), batch, Ghost(log1), Ghost(sch1));
+                wh.release_write(ECell { e, st_half: Tracked(st_half), use_half });
+                let details = SchedulerDetails::new(tracker);
+                self.sched.on_write_finished(cid, Some(pr), Ok(()), lock_guards, false, false, new_acquired_locks, known_txn_status,
+                    tag, wctx.request_source.as_str(), metadata, &details, Tracked(tok));
+            }
+        }
+    }
+
+    /// The deadline event of a command fires: its callback is taken and answered (if not owned already).
+    pub(crate) fn deadline(&self, cid: u64)
+        requires self.wf(),
+    {
+        self.sched.host_deadline_exceeded(cid);
     }
 }
 

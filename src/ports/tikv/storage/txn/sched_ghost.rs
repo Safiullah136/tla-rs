@@ -797,7 +797,7 @@ pub proof fn ghost_ctx_remove(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
         old(slot_half).id() == inv.constant().slot_ids[id_index_spec(cid)],
         old(tok).id() == inv.constant().cmd_id, old(tok).key() == cid,
-        (old(tok).value() is Taken && !old(tok).value()->Taken_1 && old(tok).value()->Taken_2 is Some) || old(tok).value() is Done || old(tok).value() is Finishing,
+        (old(tok).value() is Taken && !old(tok).value()->Taken_1) || old(tok).value() is Done || old(tok).value() is Finishing,
     ensures
         old(slot_half)@.contains_key(cid),
         slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.remove(cid),
@@ -806,7 +806,8 @@ pub proof fn ghost_ctx_remove(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         // the context's tokens are those of its owned hashes, of the store's map
         old(slot_half)@[cid].toks_id == inv.constant().tok_id,
         old(slot_half)@[cid].toks.dom() == hash_set(old(slot_half)@[cid].lock.owned()),
-        old(tok).value() is Taken || old(tok).value() is Done ==> old(slot_half)@[cid].task is None && old(slot_half)@[cid].owned && old(slot_half)@[cid].cb_some,
+        old(tok).value() is Taken || old(tok).value() is Done ==> old(slot_half)@[cid].task is None,
+        (old(tok).value() is Taken && old(tok).value()->Taken_2 is Some) || old(tok).value() is Done ==> old(slot_half)@[cid].owned && old(slot_half)@[cid].cb_some,
         old(tok).value() is Finishing ==> old(slot_half)@[cid].task is Some,
     opens_invariants [ inv.namespace() ]
 {
@@ -887,6 +888,7 @@ pub proof fn ghost_pool_pop(tracked inv: &SchedInv, tracked pool_half: &mut Ghos
     ensures
         pool_half.id() == old(pool_half).id(), pool_half@ == old(pool_half)@.drop_first(),
         tok_is(*tok, inv.constant(), old(pool_half)@[0].spec_cid(), CmdState::Taken(old(pool_half)@[0], false, None)),
+        old(pool_half)@[0].has_cmd(),
         forall|i: int| 1 <= i < old(pool_half)@.len() ==> (#[trigger] old(pool_half)@[i]).spec_cid() != old(pool_half)@[0].spec_cid(),
     opens_invariants [ inv.namespace() ]
 {
@@ -898,6 +900,7 @@ pub proof fn ghost_pool_pop(tracked inv: &SchedInv, tracked pool_half: &mut Ghos
         g.pool.agree(pool_half);
         tok.agree(&g.cmd);
         assert forall|i: int| 1 <= i < v0.pool.len() implies (#[trigger] v0.pool[i]).spec_cid() != tc by {}
+        assert(v0.cmd_ok(tc, v0.cmd[tc]));
         let ghost v1 = SchedView { pool: v0.pool.drop_first(), cmd: v0.cmd.insert(tc, CmdState::Taken(t0, false, None)), ..v0 };
         SchedView::lemma_inv_pool_pop(v0, v1);
         g.pool.update(pool_half, v0.pool.drop_first());
@@ -1109,6 +1112,7 @@ pub proof fn ghost_ctx_own(tracked inv: &SchedInv, tracked slot_half: &mut Ghost
             &&& (!c0.owned ==> slot_half@ == old(slot_half)@.insert(cid, CtxView { owned: true, ..c0 })
                 && tok_is(*tok, inv.constant(), cid, CmdState::Taken(old(tok).value()->Taken_0, false, Some(old(slot_half)@[cid].toks))) && c0.cb_some)
             &&& (c0.owned ==> slot_half@ == old(slot_half)@ && *tok == *old(tok))
+            &&& c0.toks_id == inv.constant().tok_id
         }),
     opens_invariants [ inv.namespace() ]
 {
@@ -1252,6 +1256,63 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         assert(live_cmd(v1, cid) is None);
         assert(g.sview() == (StoreView { st: st1, ..sv0 }));
         lemma_store_ok_effect(k.tok_id, v0, v1, sv0, g.sview(), cid);
+    });
+}
+
+/// What the thread holding the engine's lock reads of the store's value through the cell's half: the run is a
+/// behaviour of the spec, the latches' tokens are the store's.
+pub proof fn ghost_store_facts(tracked inv: &SchedInv, tracked st_half: &GhostVar<StoreSt>, tracked cred: OpenInvariantCredit)
+    requires st_half.id() == inv.constant().st_id,
+    ensures super::sched_store::st_run_ok(st_half@), st_half@.toks_id == inv.constant().tok_id,
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        g.store.agree(st_half);
+    });
+}
+
+/// What the executing thread reads of its command (its `Taken`, owned token; the task slot's half; the engine's
+/// lock held): its context's tokens are the recorded ones, its lock is full and covers its keys, its callback is
+/// present; and the command is ready at the store.
+pub proof fn ghost_exec_facts(tracked inv: &SchedInv, tracked slot_half: &GhostVar<Map<u64, CtxView>>, tracked tok: &CmdTok,
+    tracked st_half: &GhostVar<StoreSt>, cid: u64, tracked cred: OpenInvariantCredit)
+    requires
+        inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
+        slot_half.id() == inv.constant().slot_ids[id_index_spec(cid)],
+        tok.id() == inv.constant().cmd_id, tok.key() == cid,
+        tok.value() is Taken, !tok.value()->Taken_1, tok.value()->Taken_2 is Some,
+        st_half.id() == inv.constant().st_id,
+    ensures
+        slot_half@.contains_key(cid),
+        ({
+            let c = slot_half@[cid];
+            let t = tok.value()->Taken_0;
+            &&& c.toks == tok.value()->Taken_2.unwrap() && c.toks_id == inv.constant().tok_id
+            &&& c.task is None && c.owned && c.cb_some && c.lock.wf()
+            &&& c.lock.owned_count == c.lock.hashes().len() && c.toks.dom() == hash_set(c.lock.owned())
+            &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), c.lock)
+            &&& cmd_ready(st_half@.cfg, st_half@.log, st_half@.env, t.spec_cmd())
+        }),
+        super::sched_store::st_run_ok(st_half@), st_half@.toks_id == inv.constant().tok_id,
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    let idx = id_index_spec(cid);
+    lemma_slots_num();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v = g.view(k);
+        g.slots.tracked_borrow(idx).agree(slot_half);
+        tok.agree(&g.cmd);
+        g.store.agree(st_half);
+        assert(v.cmd.dom().contains(cid) && v.cmd[cid] == tok.value());
+        assert(v.cmd_ok(cid, v.cmd[cid]));
+        assert(v.slotted(cid));
+        let ghost c = v.ctx_of(cid);
+        assert(slot_half@.contains_key(cid) && slot_half@[cid] == c);
+        assert(v.ctx_ok(cid, c));
+        assert(v.holds(c));
+        assert(live_cmd(v, cid) == Some(tok.value()->Taken_0.spec_cmd()));
     });
 }
 

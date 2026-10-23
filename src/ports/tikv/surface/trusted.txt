@@ -346,3 +346,4 @@ surface/host_types.rs:saturating_elapsed_secs               assume_spec    the c
 surface/host_types.rs:check                                 assume_spec    `Deadline::check`: a host clock decision (either outcome possible)
 surface/host_types.rs:from_ctx                              assume_spec    `TaskMetadata::from_ctx`: the pool's task label (shim)
 surface/host_types.rs:insert_committed                      assume_spec    `TxnStatusCache::insert_committed`: a committed status cached (a stable fact; the cache is opaque)
+storage/txn/scheduler.rs:run_next                           assume         [T2-4c] the check's byte bound at its snapshot (T9-premise: host-contract.md §3.y; the sequential host's `run_next` precondition, which no caller of the concurrent host can state of the shared view)

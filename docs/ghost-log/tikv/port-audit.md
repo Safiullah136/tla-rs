@@ -945,3 +945,28 @@ the refresh of the set in use (`ghost_store_gc`) and an environment event (`ghos
 | T9-ghost | `on_read_finished` requires no `NextCommand`; `on_write_finished` requires the reply is not `NextCommand` (`effect_ok` says so); the chained-command branches are dead under the gate (`proof_from_false` for the token they would need) | a chained request would need its own arrival token |
 
 146 items verified across the four modules, no trigger note; no new trusted item.
+
+### 4.34 T2-4c, step 2: the concurrent host (2026-10-23)
+
+`CHost<E, L>` (`scheduler.rs`, the last section; a module of its own makes the verifier panic on `InFlight` in a
+foreign signature): the engine behind `RwLock<ECell<E>, EPred>` with the store's half and the transactions-in-use
+half in the cell (`EPred`: the store's half reads the engine), the concurrent scheduler, and the steps with `&self`:
+`arrive` (the request's arrival token into `schedule_command`), `run_next` (the pool's pop with the token, the
+deadline check, the snapshot and `try_own_agree` under the engine's read lock — the recorded token map reads the
+snapshot's slices — the in-flight record, the snapshot and the token out to the calling thread, `exec_ok`),
+`effect` (under the engine's write lock: `agree_c` — the tokens read the current slices, so the held keys look as
+at the snapshot —, `run_effect`, `effect_c` — `write_held` with the context's tokens, the token `Done`, the store's
+half moved —, then `on_write_finished`; or `finish_with_err`), `deadline`; the environment's events `env_arrive`,
+`env_gc`, `env_begin`, `env_snapshot_ts`, `env_issue_commit` as calls with the cell in the caller's hands. The
+scheduler gains the executing thread's lock-holding calls `check_task_deadline_exceeded` (`&self`, the token back
+or consumed), `try_own_agree`, `agree_c`, `effect_c`, and the read steps `ghost_store_facts` / `ghost_exec_facts`.
+The edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-ghost | `finish_with_err` / `dequeue_task_context` admit a popped task's token (`Taken`, not pooled, not owned): the deadline passed after the pop | the pool path's finish |
+| T9-hook | the host's steps as `&self` methods of `CHost`; the environment's events as lock-holding calls | the premises as preconditions on the locked engine (coupling.md §4.14) |
+| T9-premise | `run_next` assumes `cmd_view_ok` at its snapshot (listed) | host-contract.md §3.y |
+| T9-syntax | `Tracked(..)` patterns bound then destructured in `run_next`; the premise's trigger on the key set (`env_issue_commit`: with it on `locks[k]` the engine's precondition is not matched — probed) | the verifier's shapes |
+
+162 items verified across the four modules, no trigger note; one new trusted item (the premise).

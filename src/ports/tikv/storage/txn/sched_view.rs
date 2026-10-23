@@ -1004,7 +1004,7 @@ impl SchedView {
         requires
             v0.inv(), v0.slotted(cid),
             v0.cmd.dom().contains(cid),
-            (v0.cmd[cid] is Taken && !v0.cmd[cid]->Taken_1 && v0.cmd[cid]->Taken_2 is Some) || v0.cmd[cid] is Done || v0.cmd[cid] is Finishing,
+            (v0.cmd[cid] is Taken && !v0.cmd[cid]->Taken_1) || v0.cmd[cid] is Done || v0.cmd[cid] is Finishing,
             v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].remove(cid)),
             v1.cmd == v0.cmd.insert(cid, CmdState::Releasing(v0.ctx_of(cid).lock, 0int)),
             v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
@@ -1014,7 +1014,7 @@ impl SchedView {
             forall|c: u64| c != cid && #[trigger] v0.slotted(c) ==> v1.ctx_of(c) == v0.ctx_of(c),
             forall|c: u64| c != cid && #[trigger] v0.ready_ctx(c) ==> v1.ready_ctx(c),
             !v0.ctx_of(cid).parked, v0.ctx_of(cid).lock.wf(),
-            v0.cmd[cid] is Taken || v0.cmd[cid] is Done ==> v0.ctx_of(cid).owned && v0.ctx_of(cid).cb_some,
+            (v0.cmd[cid] is Taken && v0.cmd[cid]->Taken_2 is Some) || v0.cmd[cid] is Done ==> v0.ctx_of(cid).owned && v0.ctx_of(cid).cb_some,
     {
         lemma_slots_num();
         let idx = id_index_spec(cid);

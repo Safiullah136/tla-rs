@@ -68,3 +68,13 @@ statement depends on; the manifest every trusted item.
 ### 3.x [T2-4b] The allocator does not wrap
 
 The concurrent scheduler's cid allocator (`CParts::gen_id`, upstream's `AtomicU64::fetch_add(1)`) is assumed never to reach `u64::MAX` within a run (an `assume` in the atomic's ghost block, `[T9-assume]`). Upstream wraps silently, after which cids repeat and the task slots' keys collide; the fine invariant bounds every issued, slotted and releasing cid by the allocator, which a wrap would break. 2^64 commands is out of reach in practice; the assumption is listed, not hidden.
+
+### 3.y [T2-4c] The check's byte bound at its snapshot
+
+`CHost::run_next` assumes `cmd_view_ok(cmd, v)` of the view it snapshots (`check_view_ok`: for a `CheckTxnStatus`,
+the pushed lock record fits the byte counter, `push_cost ≤ usize::MAX`). The sequential host states it as
+`run_next`'s precondition; on the concurrent host no caller can state a premise of the shared view, and the bound
+is not framed by other commands' effects (a push at the same primary re-encodes the lock), so it stays a premise
+at the point where the view is read. The other premises of the sequential host's steps (readiness, disjoint
+transactions) are the arrival event's preconditions under the engine's lock (coupling.md §4.14); this one is the
+remaining listed assumption of the concurrent host.
