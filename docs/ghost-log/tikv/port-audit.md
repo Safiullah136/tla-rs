@@ -990,3 +990,15 @@ environment's. The edits:
 | T9-hook | `work_once` / `worker` / `spawn_worker` | the thread shape of the host's steps |
 
 107 items verified in `scheduler.rs`, no trigger note; two trusted markers.
+
+### 4.36 T2-4d: the multi-threaded harness (2026-10-23)
+
+Scenario M in `scripts/bench/tikv/harness.rs`: four worker threads (`spawn_worker`, 2,000 rounds each) over a
+shared `Arc<CHost<MemEngine, MockLockManager>>` while the main thread delivers twelve commits — 24 distinct keys
+over 16 latch slots, so the latches contend without any lock conflict — each through the arrival event under the
+engine's lock (`env_arrive`) and then `arrive`; the main thread drains what the workers left. The engine's trace
+is interleaving-dependent and not recorded; the recorded lines are interleaving-free: the number of effects
+written (24: the twelve prewrites and the twelve commits), what the main thread drained (0: the workers took
+everything), and the final state (no lock left, 24 write records). Two consecutive runs are identical; the gate's
+rolling job compares against `expected.txt` (190 lines now). The harness is executable code outside the verifier:
+the environment's premises (`env_arrive`'s readiness and disjoint transactions) are the scenario's own.

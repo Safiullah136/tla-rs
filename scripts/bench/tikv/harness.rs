@@ -252,6 +252,7 @@ mod scenarios {
     use crate::ports::tikv::storage::types::StorageCallback; // [T2-3c] the host's reply callbacks
     use crate::ports::tikv::storage::txn::commands::Command; // [T2-3d] the host's requests, any kind
     use crate::ports::tikv::storage::txn::scheduler::Host; // [T2-3c] the host's steps over the verified scheduler
+    use crate::ports::tikv::storage::txn::scheduler::{CHost, spawn_worker}; // [T2-4c] the concurrent host and its worker threads
     use crate::ports::tikv::storage::Context;
     use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
     use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, ExtraOp};
@@ -497,6 +498,44 @@ mod scenarios {
             let Host { e: e2, .. } = host;
             e = e2;
             report("H host schedule", &mut e, Ok("ok".to_string()));
+        }
+        // M. [T2-4c] the concurrent host: four worker threads over a shared `Arc<CHost>` while the main thread
+        //    delivers twelve commits (24 distinct keys over 16 latch slots: latch contention without lock conflicts;
+        //    each commit's arrival event under the engine's lock, then `arrive`); the workers run `run_next` /
+        //    `effect` in whatever interleaving the scheduler produces, the main thread drains what is left. The
+        //    trace of this engine is interleaving-dependent and not recorded; what is recorded is interleaving-free:
+        //    the number of effects written, the final state.
+        {
+            let mut em = MemEngine::new();
+            let n_txn = 12usize;
+            let names: Vec<(String, String)> = (0..n_txn).map(|i| (format!("m{}", 2 * i), format!("m{}", 2 * i + 1))).collect();
+            for (i, (a, b)) in names.iter().enumerate() {
+                prewrite_direct(&mut em, &[a.as_str(), b.as_str()], 1000 + 10 * i as u64);
+            }
+            let cb = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), ConcurrencyManager::new(TimeStamp::new(1)), cache.clone()));
+            let deliver = |i: usize| {
+                let (a, b) = &names[i];
+                let cmd = Command::Commit(commit_cmd(&[a.as_str(), b.as_str()], 1000 + 10 * i as u64, 1005 + 10 * i as u64));
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb(), tok);
+            };
+            for i in 0..n_txn / 2 { deliver(i); }
+            let workers: Vec<_> = (0..4).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for i in n_txn / 2..n_txn { deliver(i); }
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            let mut drained = 0usize;
+            while host.work_once(&mut stats) { drained += 1; }
+            let (cell, h) = host.e.acquire_write();
+            let writes = cell.e.trace.iter().filter(|l| l.starts_with("write [")).count();
+            let dump_m = cell.e.dump();
+            h.release_write(cell);
+            e.note(format!("M concurrent host: {} commits delivered, 4 workers, drained by main: {}, effects written: {}", n_txn, drained, writes));
+            e.note(format!("M final state:\n{}", dump_m));
         }
         let dump = e.dump();
         e.note(format!("final state:\n{}", dump));
