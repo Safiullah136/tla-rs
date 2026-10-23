@@ -853,3 +853,28 @@ token of the command it wakes; `ghost_ctx_take_task` / `ghost_ctx_flags` in plac
 `ghost_woken_facts`); `scheduler.rs`'s step-2 code follows (`gen_id` mints the token, `schedule_command` carries it,
 the pool's cell keeps the pooled tasks'). No exec change beyond the token types; no new trusted item. Record:
 [coupling.md](coupling.md) §4.12–4.13.
+
+### 4.30 T2-4b (b3), step 3: the wake-up / release group on the concurrent scheduler (2026-10-22)
+
+`CTxnSchedulerInner` gains, `&self` as upstream: `dequeue_task_context` (with the command's token — `Taken`, not
+pooled, or `Finishing` — turned `Releasing` by `ghost_ctx_remove` under the slot's lock), `acquire_lock_on_wakeup`
+(the `Woken` token in: the deadline passed, `collect_pending` through the acquire client in `Collect` mode and the
+token back `Finishing` with the error — `lemma_collect_ctx_exec` shows the view's context is the exec one; else
+`acquire` through the client in `Acq` mode, the task and its `Taken` token out on success, nothing on a park),
+`release_latches` (the `Releasing` token in; `CLatches::release` through the release client; `RelClient::finish`
+hands the woken tokens out, exactly the wake-up list's entries — `lemma_wakes_of_members`: every entry a step's
+wake, pairwise distinct — each passed to `try_to_wake_up`), `try_to_wake_up` (runs, parks or finishes the woken
+command as the sequential one) and `finish_with_err` (with the `Finishing` token: dequeue, callback, release). The
+edits:
+
+| tag | edit | why |
+|---|---|---|
+| T9-ghost | `acquire_lock_on_wakeup`'s `Err` tuple carries the `Finishing` token, its `Ok(Some)` the task's `Taken` token; `try_to_wake_up` / `finish_with_err` / `release_latches` / `dequeue_task_context` take the command's token | the token-carried facts travel with upstream's results |
+| T9-call | `put_back_lock_wait_entries` on the concurrent scheduler (`external_body`, `requires false`: the gate's lists are empty) | as the sequential stub, `&self` |
+| T9-syntax | the task slot's `lock()` / unlock → `acquire_write` / `release_write` in the three slot sections | as step 2 |
+| (proof) | the recursive group `release_latches` → `try_to_wake_up` → `finish_with_err` → `release_latches` is marked `exec_allows_no_decreases_clause` | **a listed limitation:** a wake-up chain (a released hash's new front has an expired deadline, is finished, releases, wakes the next, ...) is bounded only by the arrivals, which a thread does not know; the sequential model (T2-3b) proved termination of the same group under atomic steps by the context count; the concurrent group is verified for partial correctness |
+
+The token flows close here: `gen_id` → `schedule_command` (`Issued` → `Acquiring` → deposited `Parked` or
+`Taken`) → the pool → (b3-4's `next_ready`, the executor) → `on_write_finished` / `on_read_finished` (b3-4) →
+`dequeue` (`Releasing`) → `release_latches` (woken tokens → `try_to_wake_up` → `Acquiring` / `Finishing` →
+`finish_with_err` → `dequeue` → ...).

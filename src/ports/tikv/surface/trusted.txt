@@ -273,7 +273,7 @@ storage/txn/scheduler.rs:take_task_cb                       external_body  the p
 storage/txn/scheduler.rs:store_lock_changes                 external_body  the pessimistic path's woken requests (outside the gate)
 storage/txn/scheduler.rs:schedule_awakened_pessimistic_locks external_body  stub: the pessimistic path (`unreachable!`; T9-stub, dead under the gate)
 storage/txn/scheduler.rs:wake_pessimistic_port              external_body  stub: the pessimistic wake-up branch of `on_write_finished`, verbatim (T9-stub, `requires false`: the list is empty under the gate)
-storage/txn/scheduler.rs:put_back_lock_wait_entries         external_body  stub: the pessimistic lock-wait queues (T9-stub, `requires false`: the list is empty under the gate)
+storage/txn/scheduler.rs:put_back_lock_wait_entries*2       external_body  stub (and its `&self` twin on the concurrent scheduler, T2-4b): the pessimistic lock-wait queues (T9-stub, `requires false`: the list is empty under the gate)
 storage/txn/scheduler.rs:on_acquired_locks_finished         assume_spec    the pessimistic-lock bookkeeping after a write (an `async` block): with no lock acquired it returns at once, the scheduler untouched (T9-stub)
 storage/txn/scheduler.rs:get_sched_pool                     external_body  the pool (a field); verified in T2-3b (iii)
 storage/txn/scheduler.rs:is_undetermined_error              external_body  the engine error's kind (host)

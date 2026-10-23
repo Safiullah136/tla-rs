@@ -17,7 +17,7 @@ use vstd::imap::IMap;
 use vstd::iset::ISet;
 use crate::ports::tikv::surface::views::HashSlice;
 use super::latch::{Latch, LView, Lock, hash_set, lemma_first_some_contains};
-use super::clatch::{CLatches, LatchClient, SlotStep, StepKind, StepPre, PreKind, valid_step, pre_facts, kind_in_mode, step_wake, acq_steps, acq_step_ok, toks_of_steps};
+use super::clatch::{CLatches, LatchClient, SlotStep, StepKind, StepPre, PreKind, valid_step, pre_facts, kind_in_mode, step_wake, acq_steps, acq_step_ok, toks_of_steps, wakes_of};
 use super::sched_view::{CtxView, SchedView, CmdState, live_state};
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num, cmd_covers};
 use super::task::Task;
@@ -163,6 +163,8 @@ impl<'a> AcqClient<'a> {
         &&& (self.mode_ is Acq || self.mode_ is Collect)
         &&& (self.mode_ is Acq ==> self.bound_ == self.lock0.hashes().len())
         &&& (self.mode_ is Collect ==> self.bound_ == self.lock0.owned_count + 1)
+        // a collect's one step leaves the token `Finishing`
+        &&& (self.mode_ is Collect && self.steps_.len() > 0 ==> self.holding() && self.state() is Finishing)
         // the context is the initial one advanced by the steps
         &&& self.ctx() == ctx_after_steps(self.c_init, self.steps_)
     }
@@ -356,6 +358,62 @@ pub open spec fn wakes_in(steps: Seq<SlotStep>, w: u64) -> bool {
     exists|k: int| 0 <= k < steps.len() && step_wake((#[trigger] steps[k]).kind) == Some(w)
 }
 
+/// No two steps wake the same command.
+pub open spec fn wakes_distinct(steps: Seq<SlotStep>) -> bool {
+    forall|k1: int, k2: int| 0 <= k1 < k2 < steps.len() && step_wake((#[trigger] steps[k1]).kind) is Some
+        ==> step_wake(steps[k1].kind) != step_wake((#[trigger] steps[k2]).kind)
+}
+
+/// The wake-up list of a release (`wakes_of` over its steps): every entry is one of the steps' wakes, and the
+/// entries are pairwise distinct when the steps' wakes are.
+pub proof fn lemma_wakes_of_members(steps: Seq<SlotStep>, n: int)
+    requires 0 <= n <= steps.len(), wakes_distinct(steps),
+    ensures
+        forall|k: int| 0 <= k < wakes_of(steps, 0, n).len() ==> wakes_in(steps, #[trigger] wakes_of(steps, 0, n)[k]),
+        forall|k1: int, k2: int| 0 <= k1 < k2 < wakes_of(steps, 0, n).len() ==> #[trigger] wakes_of(steps, 0, n)[k1] != #[trigger] wakes_of(steps, 0, n)[k2],
+    decreases n,
+{
+    if n > 0 {
+        lemma_wakes_of_members(steps, n - 1);
+        let prev = wakes_of(steps, 0, n - 1);
+        let cur = wakes_of(steps, 0, n);
+        let w = step_wake(steps[n - 1].kind);
+        assert forall|k: int| 0 <= k < cur.len() implies wakes_in(steps, #[trigger] cur[k]) by {
+            if k < prev.len() { assert(cur[k] == prev[k]); } else { assert(cur[k] == w.unwrap()); assert(step_wake(steps[n - 1].kind) == Some(cur[k])); }
+        }
+        assert forall|k1: int, k2: int| 0 <= k1 < k2 < cur.len() implies #[trigger] cur[k1] != #[trigger] cur[k2] by {
+            if k2 < prev.len() {
+                assert(cur[k1] == prev[k1] && cur[k2] == prev[k2]);
+            } else {
+                // the new entry is the last step's wake, distinct from every earlier step's
+                assert(cur[k2] == w.unwrap());
+                assert(cur[k1] == prev[k1]);
+                assert(wakes_in(steps, prev[k1]));
+                let m = choose|m: int| 0 <= m < steps.len() && step_wake((#[trigger] steps[m]).kind) == Some(prev[k1]);
+                lemma_wakes_of_index(steps, n - 1, k1);
+                assert(m < n - 1);
+                assert(step_wake(steps[m].kind) != step_wake(steps[n - 1].kind));
+            }
+        }
+    }
+}
+
+/// An entry of the wake-up list over the first `n` steps is the wake of one of those steps.
+pub proof fn lemma_wakes_of_index(steps: Seq<SlotStep>, n: int, k: int)
+    requires 0 <= n <= steps.len(), 0 <= k < wakes_of(steps, 0, n).len(), wakes_distinct(steps),
+    ensures exists|m: int| 0 <= m < n && step_wake((#[trigger] steps[m]).kind) == Some(wakes_of(steps, 0, n)[k]),
+    decreases n,
+{
+    if n > 0 {
+        let prev = wakes_of(steps, 0, n - 1);
+        if k < prev.len() {
+            lemma_wakes_of_index(steps, n - 1, k);
+        } else {
+            assert(step_wake(steps[n - 1].kind) == Some(wakes_of(steps, 0, n)[k]));
+        }
+    }
+}
+
 impl<'a> RelClient<'a> {
     pub open spec fn k(&self) -> SchedK { self.inv.constant() }
 
@@ -368,6 +426,7 @@ impl<'a> RelClient<'a> {
         &&& self.lock0.wf() && 0 <= self.pos_() <= self.lock0.owned_count
         &&& forall|w: u64| #[trigger] self.wakes.dom().contains(w) ==> self.wakes[w].id() == self.k().cmd_id && self.wakes[w]@ == (w, CmdState::Woken)
         &&& forall|w: u64| #[trigger] self.wakes.dom().contains(w) <==> wakes_in(self.steps_, w)
+        &&& wakes_distinct(self.steps_)
     }
 
     /// The client, from the releasing token.
@@ -383,6 +442,7 @@ impl<'a> RelClient<'a> {
                 let k = choose|k: int| 0 <= k < c.steps_.len() && step_wake((#[trigger] c.steps_[k]).kind) == Some(w);
             }
         }
+        assert(wakes_distinct(c.steps_));
         c
     }
 
@@ -393,6 +453,7 @@ impl<'a> RelClient<'a> {
             wakes == self.wakes,
             forall|w: u64| #[trigger] wakes.dom().contains(w) ==> wakes[w].id() == self.k().cmd_id && wakes[w]@ == (w, CmdState::Woken),
             forall|w: u64| #[trigger] wakes.dom().contains(w) <==> wakes_in(self.steps_, w),
+            wakes_distinct(self.steps_),
         opens_invariants any
     {
         let tracked RelClient { inv, tok, wakes, cid, lock0, steps_ } = self;
@@ -488,6 +549,7 @@ impl<'a> LatchClient for RelClient<'a> {
             assert forall|c: u64| #[trigger] g.parked.dom().contains(c) <==> (g.cmd@.dom().contains(c) && g.cmd@[c] == CmdState::Parked) by {}
             assert(g.wf(k));
         });
+        let ghost wakes0 = old(self).wakes;
         self.steps_ = self.steps_.push(st);
         assert forall|w: u64| #[trigger] self.wakes.dom().contains(w) <==> wakes_in(self.steps_, w) by {
             if self.wakes.dom().contains(w) {
@@ -500,6 +562,20 @@ impl<'a> LatchClient for RelClient<'a> {
             if wakes_in(self.steps_, w) {
                 let m = choose|m: int| 0 <= m < self.steps_.len() && step_wake((#[trigger] self.steps_[m]).kind) == Some(w);
                 if m < steps0.len() { assert(step_wake(steps0[m].kind) == Some(w)); }
+            }
+        }
+        // the new wake is none of the earlier ones (its token was not among the collected)
+        assert forall|k1: int, k2: int| 0 <= k1 < k2 < self.steps_.len() && step_wake((#[trigger] self.steps_[k1]).kind) is Some
+            implies step_wake(self.steps_[k1].kind) != step_wake((#[trigger] self.steps_[k2]).kind) by {
+            if k2 < steps0.len() {
+                assert(self.steps_[k1] == steps0[k1] && self.steps_[k2] == steps0[k2]);
+            } else {
+                assert(self.steps_[k1] == steps0[k1]);
+                if step_wake(steps0[k1].kind) == wake {
+                    let w1 = wake.unwrap();
+                    assert(wakes_in(steps0, w1));
+                    assert(wakes0.dom().contains(w1));
+                }
             }
         }
     }
@@ -689,7 +765,10 @@ pub proof fn ghost_ctx_remove(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         old(slot_half)@.contains_key(cid),
         slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.remove(cid),
         tok_is(*tok, inv.constant(), cid, CmdState::Releasing(old(slot_half)@[cid].lock, 0int)),
-        old(slot_half)@[cid].lock.wf(), !old(slot_half)@[cid].parked,
+        old(slot_half)@[cid].lock.wf(), !old(slot_half)@[cid].parked, old(slot_half)@[cid].woken_empty,
+        // the context's tokens are those of its owned hashes, of the store's map
+        old(slot_half)@[cid].toks_id == inv.constant().tok_id,
+        old(slot_half)@[cid].toks.dom() == hash_set(old(slot_half)@[cid].lock.owned()),
         old(tok).value() is Taken ==> old(slot_half)@[cid].task is None,
         old(tok).value() is Finishing ==> old(slot_half)@[cid].task is Some,
     opens_invariants [ inv.namespace() ]
@@ -706,6 +785,8 @@ pub proof fn ghost_ctx_remove(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         assert(v0.slotted(cid));
         let ghost c0 = v0.ctx_of(cid);
         assert(slot_half@.contains_key(cid) && slot_half@[cid] == c0);
+        assert(v0.ctx_ok(cid, c0));
+        assert(v0.holds(c0));
         let ghost m1 = slot_half@.remove(cid);
         let ghost v1 = SchedView { slots: v0.slots.update(idx, m1), cmd: v0.cmd.insert(cid, CmdState::Releasing(c0.lock, 0int)), ..v0 };
         SchedView::lemma_inv_ctx_remove(v0, v1, cid);
@@ -790,8 +871,10 @@ pub proof fn ghost_woken_facts(tracked inv: &SchedInv, tracked slot_half: &Ghost
         ({
             let c = slot_half@[cid];
             &&& slot_half@.contains_key(cid)
-            &&& c.parked && c.task is Some && c.lock.wf()
+            &&& c.parked && c.task is Some && c.task.unwrap().has_cmd() && c.task.unwrap().spec_cid() == cid && c.lock.wf()
             &&& c.lock.owned_count < c.lock.hashes().len()
+            &&& c.toks_id == inv.constant().tok_id && c.toks.dom() == hash_set(c.lock.owned())
+            &&& c.woken_empty && (!c.owned ==> c.cb_some) && c.pr_none
         }),
     opens_invariants [ inv.namespace() ]
 {
@@ -917,6 +1000,39 @@ pub proof fn lemma_acq_ctx_exec_upto(c0: CtxView, steps: Seq<SlotStep>, l0: Lock
             assert(c.toks == cp.toks);
         }
     }
+}
+
+
+/// The context after a `collect_pending` equals the view's: one more owned hash (the pending one), its token
+/// reading the slot's, unparked.
+pub proof fn lemma_collect_ctx_exec(c0: CtxView, st: SlotStep, lock1: Lock, mine1: IMap<u64, HashSlice>)
+    requires
+        c0.lock.wf(), c0.lock.owned_count < c0.lock.hashes().len(), c0.lock.hashes().len() <= usize::MAX,
+        c0.toks.dom() == hash_set(c0.lock.owned()),
+        st.kind is Collect, st.h == c0.lock.hashes()[c0.lock.owned_count as int], valid_step(st),
+        lock1.required_hashes == c0.lock.required_hashes, lock1.owned_count == c0.lock.owned_count + 1,
+        mine1.dom() == hash_set(c0.lock.hashes().take(c0.lock.owned_count + 1)),
+        forall|h: u64| c0.toks.dom().contains(h) ==> #[trigger] mine1[h] == c0.toks[h],
+        mine1[st.h] == st.before.toks@@[st.h],
+    ensures ctx_after_steps(c0, seq![st]) == (CtxView { lock: lock1, toks: mine1, parked: false, ..c0 }),
+{
+    let steps = seq![st];
+    reveal_with_fuel(ctx_after_steps, 2);
+    assert(steps.drop_last() =~= Seq::<SlotStep>::empty());
+    assert(steps.last() == st);
+    assert(ctx_after_steps(c0, Seq::<SlotStep>::empty()) == c0);
+    let c = SchedView::ctx_after_acq(c0, st);
+    assert(ctx_after_steps(c0, steps) == c);
+    let n0 = c0.lock.owned_count as int;
+    assert(c.lock == lock1);
+    assert forall|h: u64| #[trigger] c.toks.dom().contains(h) == mine1.dom().contains(h) by {
+        LView::lemma_take_push_contains(c0.lock.hashes(), n0, h);
+        assert(c0.lock.owned() == c0.lock.hashes().take(n0));
+    }
+    assert forall|h: u64| #[trigger] c.toks.dom().contains(h) implies c.toks[h] == mine1[h] by {
+        if h == st.h {} else { assert(c.toks[h] == c0.toks[h]); }
+    }
+    assert(c.toks =~= mine1);
 }
 
 } // verus!

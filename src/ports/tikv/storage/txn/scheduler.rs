@@ -68,7 +68,8 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate, create_open_invariant
 use vstd::open_atomic_invariant;
 use vstd::iset::ISet;
 use super::clatch::CLatches;
-use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_pool_push, AcqClient, lemma_acq_ctx_exec, ctx_after_steps, CmdTok, tok_is};
+use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_pool_push, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
+use super::clatch::{wakes_of, acq_steps};
 use super::clatch::LatchClient;
 use super::clatch::PreKind;
 use super::sched_view::{SchedView, CmdState};
@@ -3982,6 +3983,314 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
         self.fail_fast_or_check_deadline(cid, deadline);
         fail_point!("txn_scheduler_acquire_fail");
+    }
+}
+
+} // verus!
+
+// ---------------------------------------------------------------------------------------------------
+// [T2-4b (b3)] The wake-up / release group, `&self` as upstream
+// ---------------------------------------------------------------------------------------------------
+verus! {
+
+impl<L: LockManager> CTxnSchedulerInner<L> {
+    /// [port, T2-4b, T9-call] as `TxnScheduler::put_back_lock_wait_entries` (`requires false`: the pessimistic
+    /// lock-wait lists are empty under the gate, which every call site proves), `&self`
+    #[verifier::external_body]
+    fn put_back_lock_wait_entries(&self, entries: SVec<Box<LockWaitEntry>>)
+        requires false,
+    {
+        for entry in entries.into_iter() {
+            self.lock_wait_queues.push_lock_wait(entry, Default::default());
+        }
+    }
+
+    /// `dequeue_task_context` by the thread finishing `cid`, holding its token (`Taken`, not pooled: after the
+    /// execution; `Finishing`: the woken command whose deadline passed): the context out of its slot, the token
+    /// `Releasing`.
+    /// [port, T2-4b, T9-ghost] the token in and out
+    fn dequeue_task_context(&self, cid: u64, Tracked(tok): Tracked<CmdTok>) -> (r: (TaskContext, Tracked<CmdTok>))
+        requires
+            self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
+            (tok.value() is Taken && !tok.value()->Taken_1) || tok.value() is Finishing,
+        ensures
+            tok_is(r.1@, self.k(), cid, CmdState::Releasing(r.0.lock, 0int)),
+            r.0.lock.wf(), !r.0.parked@, r.0.woken_up_resumable_lock_requests.0@.len() == 0,
+            r.0.toks@.id() == self.k().tok_id, r.0.toks@@.dom() == hash_set(r.0.lock.owned()),
+            tok.value() is Taken ==> r.0.task is None,
+            tok.value() is Finishing ==> r.0.task is Some,
+    {
+        proof { lemma_slots_num(); }
+        // [port, T2-4b, T9-syntax] the slot's `lock()` as the cell taken out and put back
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: mut slot, half: Tracked(mut half) } = cell;
+        let tracked mut tok = tok;
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost m0 = slot@;
+        let ghost h0 = half@;
+        proof {
+            lemma_slot_view(m0);
+            ghost_ctx_remove(self.inv.borrow(), &mut half, &mut tok, cid, cred);
+            assert(m0.dom().contains(cid));
+        }
+        let tctx = slot.remove(&cid).unwrap();
+        proof {
+            assert(ctx_view(tctx) == h0[cid]);
+            lemma_slot_view(slot@);
+            assert forall|k: u64| #[trigger] half@.dom().contains(k) == slot_view(slot@).dom().contains(k) by {}
+            assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                assert(half@[k] == h0[k]);
+                assert(slot@[k] == m0[k]);
+            }
+            assert(half@ =~= slot_view(slot@));
+            lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+        }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        self.sub_running_write_bytes(tctx.write_bytes);
+        (tctx, Tracked(tok))
+    }
+
+    /// `acquire_lock_on_wakeup` (the woken command `cid`, its `Woken` token in hand): its deadline checked first
+    /// — passed, the pending hash is collected into the owned prefix and the token comes back `Finishing` with the
+    /// error; else the latches are acquired through the acquire client: the task and its `Taken` token out on
+    /// success, nothing on a park (the token is deposited).
+    /// [port, T2-4b, T9-ghost] the tokens in and out beside upstream's results
+    fn acquire_lock_on_wakeup(&self, cid: u64, Tracked(wtok): Tracked<CmdTok>)
+        -> (r: Result<Option<(Task, Tracked<CmdTok>)>, (String, TaskMetadata<'_>, CommandPri, StorageError, Tracked<CmdTok>)>)
+        requires self.wf(), tok_is(wtok, self.k(), cid, CmdState::Woken),
+        ensures
+            match r {
+                Ok(Some((task, tok))) => tok_is(tok@, self.k(), task.spec_cid(), CmdState::Taken(task, false)) && task.spec_cid() == cid,
+                Ok(None) => true,
+                Err((_, _, _, _, tok)) => tok_is(tok@, self.k(), cid, CmdState::Finishing),
+            },
+    {
+        proof { lemma_slots_num(); }
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: mut slot, half: Tracked(mut half) } = cell;
+        let Tracked(cred0) = create_open_invariant_credit();
+        proof { ghost_woken_facts(self.inv.borrow(), &half, &wtok, cid, cred0); }
+        let ghost m0 = slot@;
+        proof { lemma_slot_view(m0); }
+        // [port, T2-3b, T3] `task_slot.get_mut(&cid).unwrap()` as the context taken out of the slot and put back
+        let mut tctx = slot.remove(&cid).unwrap();
+        let ghost c0 = ctx_view(tctx);
+        let ghost l0 = tctx.lock;
+        let n = tctx.lock.required_hashes.len();
+        proof { assert(half@[cid] == c0); }
+        // Check deadline early during acquiring latches to avoid expired requests
+        // blocking other requests.
+        // [port, T2-3b, T3] `tctx.task.as_ref().unwrap().cmd()` as a match on the field
+        let cmd = match &tctx.task { Some(t) => t.cmd(), None => unreachable_no_task() };
+        if let Err(e) = cmd.deadline().check() {
+            // `acquire_lock_on_wakeup` is called when another command releases its locks
+            // and wakes up command `cid`. This command inserted its lock before
+            // and now the lock is at the front of the queue. The actual
+            // acquired count is one more than the `owned_count` recorded in the
+            // lock, so we increase one to make `release` work.
+            let request_source = cmd.ctx().request_source.clone();
+            let metadata = TaskMetadata::from_ctx(cmd.resource_control_ctx());
+            let priority = cmd.priority();
+            let err = StorageError::from(e);
+            // [port, T2-4b, T9-ghost] the pending hash's token comes with the count; the client in `Collect` mode
+            let tracked mut c: AcqClient<'_> = AcqClient::new(self.inv.borrow(), half, wtok, cid, l0, PreKind::Collect);
+            let ghost cinit = c;
+            self.latches.collect_pending::<AcqClient<'_>>(&tctx.lock, cid, Tracked(tctx.toks.borrow_mut()), Tracked(&mut c));
+            tctx.lock.owned_count += 1;
+            tctx.parked = Ghost(false);
+            let ghost cfin = c;
+            let tracked (half, mut tokmap) = c.into_parts();
+            proof {
+                assert(cfin.frozen() == cinit.frozen());
+                assert(cfin.k() == self.k() && cfin.c_init == c0);
+                assert(cfin.wf());
+                // the view's context is the exec one: the one collect step
+                assert(cfin.steps_ =~= seq![cfin.steps_.last()]);
+                lemma_collect_ctx_exec(c0, cfin.steps_.last(), tctx.lock, tctx.toks@@);
+                assert(half@[cid] == ctx_view(tctx));
+                // the token is held, `Finishing`
+                assert(cfin.holding() && cfin.state() is Finishing);
+                assert(half@.remove(cid) == slot_view(m0).remove(cid));
+            }
+            let tracked ftok = tokmap.tracked_remove(cid);
+            slot.insert(cid, tctx);
+            proof {
+                lemma_slot_view(slot@);
+                assert forall|k: u64| #[trigger] half@.dom().contains(k) == slot_view(slot@).dom().contains(k) by {
+                    if k != cid { assert(half@.remove(cid).dom().contains(k) == slot_view(m0).remove(cid).dom().contains(k)); }
+                }
+                assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                    if k != cid { assert(half@.remove(cid)[k] == slot_view(m0).remove(cid)[k]); assert(slot@[k] == m0[k]); }
+                }
+                assert(half@ =~= slot_view(slot@));
+                lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+            }
+            handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+            return Err((request_source, metadata, priority, err, Tracked(ftok)));
+        }
+        // [port, T2-3b, T9-ghost] the context's tokens go with the lock; the client in `Acq` mode with the woken token
+        let tracked mut c: AcqClient<'_> = AcqClient::new(self.inv.borrow(), half, wtok, cid, l0, PreKind::Acq);
+        let ghost cinit = c;
+        let acquired = self.latches.acquire::<AcqClient<'_>>(&mut tctx.lock, cid, Tracked(tctx.toks.borrow_mut()), Tracked(&mut c));
+        tctx.parked = Ghost(!acquired);
+        let ghost cfin = c;
+        let tracked (half, mut tokmap) = c.into_parts();
+        proof {
+            assert(cfin.frozen() == cinit.frozen());
+            assert(cfin.k() == self.k() && cfin.c_init == c0);
+            assert(cfin.wf());
+            // at least one step: the pending hash was there
+            assert(cfin.steps_.len() > 0);
+            lemma_acq_ctx_exec(c0, cfin.steps_, l0, tctx.lock, tctx.toks@@, cid, acquired);
+            assert(half@[cid] == ctx_view(tctx));
+            assert(half@.remove(cid) == slot_view(m0).remove(cid));
+        }
+        if acquired {
+            tctx.on_schedule();
+            let task = tctx.task.take().unwrap();
+            let Tracked(cred3) = create_open_invariant_credit();
+            proof { assert(cfin.holding() && cfin.state() is Acquiring); }
+            let tracked mut ttok = tokmap.tracked_remove(cid);
+            proof { ghost_ctx_take_task(self.inv.borrow(), &mut half, &mut ttok, cid, ctx_view(tctx), cred3); }
+            slot.insert(cid, tctx);
+            proof {
+                lemma_slot_view(slot@);
+                assert forall|k: u64| #[trigger] half@.dom().contains(k) == slot_view(slot@).dom().contains(k) by {
+                    if k != cid { assert(half@.remove(cid).dom().contains(k) == slot_view(m0).remove(cid).dom().contains(k)); }
+                }
+                assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                    if k != cid { assert(half@.remove(cid)[k] == slot_view(m0).remove(cid)[k]); assert(slot@[k] == m0[k]); }
+                }
+                assert(half@ =~= slot_view(slot@));
+                lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+            }
+            handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+            return Ok(Some((task, Tracked(ttok))));
+        }
+        slot.insert(cid, tctx);
+        proof {
+            lemma_slot_view(slot@);
+            assert forall|k: u64| #[trigger] half@.dom().contains(k) == slot_view(slot@).dom().contains(k) by {
+                if k != cid { assert(half@.remove(cid).dom().contains(k) == slot_view(m0).remove(cid).dom().contains(k)); }
+            }
+            assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                if k != cid { assert(half@.remove(cid)[k] == slot_view(m0).remove(cid)[k]); assert(slot@[k] == m0[k]); }
+            }
+            assert(half@ =~= slot_view(slot@));
+            lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+        }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        Ok(None)
+    }
+
+    /// `release_latches` (no latch kept) with the command's `Releasing` token: the latches released slot by slot
+    /// through the release client, then every woken command's wake-up with its `Woken` token.
+    /// [port, T2-4b, T9-ghost] the token in; the woken tokens from the client to the wake-ups
+    /// [T2-4b] the release / wake-up / finish recursion has no measure in the concurrent model (a wake-up chain is
+    /// bounded by the arrivals, not by the thread's knowledge): verified for partial correctness (roadmap §5 (b3))
+    #[verifier::exec_allows_no_decreases_clause]
+    fn release_latches(
+        &self,
+        lock: Lock,
+        cid: u64,
+        keep_latches_for_next_cmd: Option<(u64, &Lock)>,
+        toks: Tracked<Toks>,
+        Tracked(rel): Tracked<CmdTok>,
+    )
+        requires
+            self.wf(), keep_latches_for_next_cmd is None, lock.wf(),
+            toks@.id() == self.k().tok_id, toks@@.dom() == hash_set(lock.owned()),
+            tok_is(rel, self.k(), cid, CmdState::Releasing(lock, 0int)),
+    {
+        let tracked mut c: RelClient<'_> = RelClient::new(self.inv.borrow(), rel, cid, lock);
+        let wakeup_list = self.latches.release::<RelClient<'_>>(&lock, cid, keep_latches_for_next_cmd, toks, Tracked(&mut c));
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost steps = c.steps_;
+        let ghost cfin = c;
+        let tracked mut wakes = c.finish(cred);
+        proof {
+            assert(steps.len() == lock.owned_count as int);
+            assert(wakeup_list@ == wakes_of(steps, 0, steps.len() as int));
+            lemma_wakes_of_members(steps, steps.len() as int);
+        }
+        // [port, T-slice, T3] `for wcid in wakeup_list` as an index loop
+        let mut i: usize = 0;
+        while i < wakeup_list.len()
+            invariant
+                self.wf(), i <= wakeup_list@.len(),
+                forall|k: int| i <= k < wakeup_list@.len() ==>
+                    wakes.dom().contains(#[trigger] wakeup_list@[k]) && tok_is(wakes[wakeup_list@[k]], self.k(), wakeup_list@[k], CmdState::Woken),
+                forall|k1: int, k2: int| 0 <= k1 < k2 < wakeup_list@.len() ==> #[trigger] wakeup_list@[k1] != #[trigger] wakeup_list@[k2],
+        {
+            let wcid = wakeup_list[i];
+            let tracked wtok = wakes.tracked_remove(wcid);
+            self.try_to_wake_up(wcid, Tracked(wtok));
+            i += 1;
+        }
+    }
+
+    /// `try_to_wake_up` with the woken command's token: it re-acquires and runs (its task to the pool), parks again,
+    /// or — its deadline passed — is finished with the error.
+    #[verifier::exec_allows_no_decreases_clause] // [T2-4b] the release / wake-up / finish recursion (see `release_latches`)
+    fn try_to_wake_up(&self, cid: u64, Tracked(wtok): Tracked<CmdTok>)
+        requires self.wf(), tok_is(wtok, self.k(), cid, CmdState::Woken),
+    {
+        match self.acquire_lock_on_wakeup(cid, Tracked(wtok)) {
+            Ok(Some(ran)) => {
+                fail_point!("txn_scheduler_try_to_wake_up");
+                // [port, T2-4b, T3] the task and its token (the `Tracked` wrapper has no pattern in a match arm)
+                let (task, tok) = ran;
+                self.execute(task, tok);
+            }
+            Ok(None) => {}
+            Err(failed) => {
+                let (_request_source, _metadata, _pri, err, ftok) = failed;
+                self.finish_with_err(cid, err, None, ftok);
+            }
+        }
+    }
+
+    /// `finish_with_err` for the woken command whose deadline passed (its `Finishing` token): dequeued, its callback
+    /// answered, its latches released.
+    #[verifier::exec_allows_no_decreases_clause] // [T2-4b] the release / wake-up / finish recursion (see `release_latches`)
+    pub(crate) fn finish_with_err(&self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>, Tracked(ftok): Tracked<CmdTok>)
+        requires self.wf(), tok_is(ftok, self.k(), cid, CmdState::Finishing),
+    {
+        debug!("write command finished with error"; "cid" => cid);
+        let (tctx, Tracked(rel)) = self.dequeue_task_context(cid, Tracked(ftok));
+        let TaskContext { lock, cb, woken_up_resumable_lock_requests, toks, tag, .. } = tctx;
+
+        SCHED_STAGE_COUNTER_VEC.get(tag).error.inc();
+
+        let pr = ProcessResult::Failed {
+            err, // [port, T2-3b, T3] `StorageError::from(err)` is the identity here
+        };
+        if let Some(details) = sched_details {
+            let req_info = GLOBAL_TRACKERS.with_tracker(details.tracker, |tracker: &mut Tracker| {
+                let now = Instant::now();
+                tracker.metrics.scheduler_process_nanos = now
+                    .saturating_nanos_since(details.start_instant)
+                    .saturating_sub(details.async_snapshot_nanos);
+                tracker.metrics.scheduler_throttle_nanos =
+                    details.flow_control_nanos.saturating_add(details.quota_limit_delay_nanos);
+                tracker.req_info.cid // [port, T2-3b, T3] the request info's cid in place of its clone (the value feeds a debug line only)
+            });
+            debug!("write command finished with error"; "cid" => cid, "pr" => ?&pr, "req_info" => ?req_info);
+        }
+        if let Some(cb) = cb {
+            cb.execute(pr);
+        }
+
+        if !woken_up_resumable_lock_requests.is_empty() {
+            self.put_back_lock_wait_entries(woken_up_resumable_lock_requests);
+        }
+        self.release_latches(lock, cid, None, toks, Tracked(rel));
     }
 }
 
