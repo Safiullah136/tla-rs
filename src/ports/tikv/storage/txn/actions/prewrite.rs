@@ -82,7 +82,7 @@ pub open spec fn sec_bytes_arg(sk: Option<Vec<Vec<u8>>>) -> Seq<Vec<u8>> {
 }
 
 /// [T3b-2] `r` is the fallback error of the async path (`CommitTsTooLarge`).
-pub open spec fn too_large(r: Result<TimeStamp>) -> bool {
+pub open spec fn too_large<T>(r: Result<T>) -> bool {
     r is Err && (*r->Err_0.0) is CommitTsTooLarge
 }
 
@@ -307,9 +307,14 @@ pub fn prewrite<S: Snapshot>(
         buffer_frame_g(*old(txn), *txn),
         txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
         prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys, *old(txn), *txn, r),
-        // [T3b-2] the guards: pushed only by an async record that went through
+        // [T3b-2] the guards: pushed only by an async record that went through, with the record published
         *secondary_keys is None ==> txn.guards == old(txn).guards,
         r is Err ==> txn.guards == old(txn).guards,
+        txn.modifies@ == old(txn).modifies@ ==> txn.guards == old(txn).guards,
+        *secondary_keys is Some && r is Ok && txn.modifies@ != old(txn).modifies@ ==>
+            txn.guards@ == old(txn).guards@.push(txn.guards@.last())
+            && txn.guards@.last().key@ == mutation.spec_key().0@
+            && txn.guards@.last().published@ == lock_of(txn.modifies@.last()->Put_2@),
 {
     prewrite_with_generation(
         txn,
@@ -347,9 +352,14 @@ pub fn prewrite_with_generation<S: Snapshot>(
         buffer_frame_g(*old(txn), *txn),
         txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
         prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys, *old(txn), *txn, r),
-        // [T3b-2] the guards: pushed only by an async record that went through
+        // [T3b-2] the guards: pushed only by an async record that went through, with the record published
         *secondary_keys is None ==> txn.guards == old(txn).guards,
         r is Err ==> txn.guards == old(txn).guards,
+        txn.modifies@ == old(txn).modifies@ ==> txn.guards == old(txn).guards,
+        *secondary_keys is Some && r is Ok && txn.modifies@ != old(txn).modifies@ ==>
+            txn.guards@ == old(txn).guards@.push(txn.guards@.last())
+            && txn.guards@.last().key@ == mutation.spec_key().0@
+            && txn.guards@.last().published@ == lock_of(txn.modifies@.last()->Put_2@),
 {
     let ghost v = reader.reader.snapshot.mvcc_view();
     let ghost m0 = mutation;
@@ -577,6 +587,9 @@ pub fn prewrite_with_generation<S: Snapshot>(
             assert(lock_batch_async(old(txn).modifies@, txn.modifies@, kb, lock_type_of(m0).unwrap(), txn_props.primary@,
                 txn_props.start_ts, txn_props.lock_ttl, m0.spec_value(), txn_props.txn_size, final_min_commit_ts.unwrap(),
                 txn_props.txn_source, secs(*secondary_keys).unwrap()));
+            assert(txn.modifies@ != old(txn).modifies@);
+            assert(txn.guards@ == old(txn).guards@.push(txn.guards@.last()) && txn.guards@.last().key@ == kb
+                && txn.guards@.last().published@ == lock_of(txn.modifies@.last()->Put_2@));
         } else {
             // [T3b-2] the fallback: the classic record, the error
             assert(too_large(final_min_commit_ts));

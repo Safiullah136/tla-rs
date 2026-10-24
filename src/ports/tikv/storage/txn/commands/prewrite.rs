@@ -21,7 +21,10 @@ use crate::ports::tikv::surface::host_types::features_enabled;
 use crate::ports::tikv::storage::mvcc::reader::rwf;
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
 use crate::ports::tikv::storage::kv::Modify;
-use crate::ports::tikv::storage::txn::actions::prewrite::{prewrite_step, prewrite_fits, lock_cost, lock_batch, lock_type_of};
+use crate::ports::tikv::storage::txn::actions::prewrite::{prewrite_step, prewrite_fits, lock_cost, lock_batch, lock_type_of,
+    sec_bytes_opt, sec_bytes_arg, secs, lock_batch_async, too_large, prewrite_facts, prewrite_cost}; // [T3b-2]
+use crate::ports::tikv::surface::codec::{lemma_sec_bytes_nonneg, enc_key, lock_of, sec_bytes}; // [T3b-2]
+use crate::ports::tikv::shims::concurrency_manager::KeyHandleGuard; // [T3b-2]
 use crate::ports::tikv::storage::txn::commands::ContextFacts;
 use crate::ports::tikv::txn_types::{OldValue, LockType, Value};
 use crate::ports::tikv::shims::engine_traits::{CF_LOCK, CF_DEFAULT};
@@ -321,17 +324,34 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Prewrite {
         proof {
             let p1 = p0.spec_prewriter(arbitrary());
             assert(p1.start_ts == pw.start_ts && p1.primary == pw.primary && p1.lock_ttl == pw.lock_ttl && p1.txn_size == pw.txn_size
-                && p1.min_commit_ts == pw.min_commit_ts && p1.ctx == pw.ctx && p1.mutations == pw.mutations);
+                && p1.min_commit_ts == pw.min_commit_ts && p1.ctx == pw.ctx && p1.mutations == pw.mutations && p1.secondary_keys == pw.secondary_keys);
             if r is Ok && r.unwrap().to_be_write.modifies@.len() > 0 {
-                let (ms, states, outs) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
-                    #[trigger] prewrite_chain(v, muts::<Optimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size, pw.min_commit_ts, pw.ctx.txn_source, states, outs)
-                    && ms.to_multiset() == pw.mutations@.to_multiset()
-                    && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
-                    && r.unwrap().to_be_write.modifies@ == states.last();
-                assert(prewrite_chain(v, muts::<Optimistic>(ms), p1.start_ts, p1.primary@, p1.lock_ttl, p1.txn_size, p1.min_commit_ts, p1.ctx.txn_source, states, outs)
-                    && ms.to_multiset() == p1.mutations@.to_multiset()
-                    && (exists|perm: Seq<int>| #[trigger] permuted(p1.mutations@, ms, perm))
-                    && r.unwrap().to_be_write.modifies@ == states.last());
+                if pw.secondary_keys is None {
+                    let (ms, states, outs) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                        #[trigger] prewrite_chain(v, muts::<Optimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size, pw.min_commit_ts, pw.ctx.txn_source, states, outs)
+                        && ms.to_multiset() == pw.mutations@.to_multiset()
+                        && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
+                        && r.unwrap().to_be_write.modifies@ == states.last();
+                    assert(prewrite_chain(v, muts::<Optimistic>(ms), p1.start_ts, p1.primary@, p1.lock_ttl, p1.txn_size, p1.min_commit_ts, p1.ctx.txn_source, states, outs)
+                        && ms.to_multiset() == p1.mutations@.to_multiset()
+                        && (exists|perm: Seq<int>| #[trigger] permuted(p1.mutations@, ms, perm))
+                        && r.unwrap().to_be_write.modifies@ == states.last());
+                } else {
+                    let wr = r.unwrap();
+                    let (ms, states, outs, fb) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                        #[trigger] prewrite_chain_async(v, muts::<Optimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size, pw.min_commit_ts, pw.ctx.txn_source, pw.secondary_keys, fb, states, outs)
+                        && ms.to_multiset() == pw.mutations@.to_multiset()
+                        && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
+                        && wr.to_be_write.modifies@ == states.last()
+                        && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+                        && guards_of(wr.lock_guards@, muts::<Optimistic>(ms), states, outs, fb);
+                    assert(prewrite_chain_async(v, muts::<Optimistic>(ms), p1.start_ts, p1.primary@, p1.lock_ttl, p1.txn_size, p1.min_commit_ts, p1.ctx.txn_source, p1.secondary_keys, fb, states, outs)
+                        && ms.to_multiset() == p1.mutations@.to_multiset()
+                        && (exists|perm: Seq<int>| #[trigger] permuted(p1.mutations@, ms, perm))
+                        && wr.to_be_write.modifies@ == states.last()
+                        && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+                        && guards_of(wr.lock_guards@, muts::<Optimistic>(ms), states, outs, fb));
+                }
             }
             assert(prewriter_cert(p1, v, r));
             assert(<Prewrite as WriteCommand<S, L>>::cert(&p0, snapshot, r));
@@ -609,28 +629,29 @@ pub open spec fn no_versions(v: MvccView, keys: Seq<Seq<u8>>) -> bool {
 }
 
 /// The bytes a prewrite command's mutations charge at most, in order.
-pub open spec fn prewrite_keys_cost(ms: Seq<Mutation>, primary: Seq<u8>) -> int
+pub open spec fn prewrite_keys_cost(ms: Seq<Mutation>, primary: Seq<u8>, sk: Option<Vec<Vec<u8>>>) -> int
     decreases ms.len(),
 {
-    if ms.len() == 0 { 0 } else { prewrite_keys_cost(ms.drop_last(), primary) + lock_cost(ms.last().spec_key().0@, primary, ms.last().spec_value(), 0) }
+    if ms.len() == 0 { 0 } else { prewrite_keys_cost(ms.drop_last(), primary, sk) + lock_cost(ms.last().spec_key().0@, primary, ms.last().spec_value(), sec_bytes_opt(sk)) }
 }
 
-pub proof fn lemma_prewrite_cost_step(ms: Seq<Mutation>, primary: Seq<u8>, i: int)
+pub proof fn lemma_prewrite_cost_step(ms: Seq<Mutation>, primary: Seq<u8>, sk: Option<Vec<Vec<u8>>>, i: int)
     requires 0 <= i < ms.len(),
-    ensures prewrite_keys_cost(ms.take(i + 1), primary) == prewrite_keys_cost(ms.take(i), primary) + lock_cost(ms[i].spec_key().0@, primary, ms[i].spec_value(), 0),
+    ensures prewrite_keys_cost(ms.take(i + 1), primary, sk) == prewrite_keys_cost(ms.take(i), primary, sk) + lock_cost(ms[i].spec_key().0@, primary, ms[i].spec_value(), sec_bytes_opt(sk)),
 {
     assert(ms.take(i + 1).drop_last() =~= ms.take(i));
     assert(ms.take(i + 1).last() == ms[i]);
 }
 
-pub proof fn lemma_prewrite_cost_prefix(ms: Seq<Mutation>, primary: Seq<u8>, i: int)
+pub proof fn lemma_prewrite_cost_prefix(ms: Seq<Mutation>, primary: Seq<u8>, sk: Option<Vec<Vec<u8>>>, i: int)
     requires 0 <= i <= ms.len(),
-    ensures prewrite_keys_cost(ms.take(i), primary) <= prewrite_keys_cost(ms, primary),
+    ensures prewrite_keys_cost(ms.take(i), primary, sk) <= prewrite_keys_cost(ms, primary, sk),
     decreases ms.len() - i,
 {
+    lemma_sec_bytes_nonneg(sec_bytes_arg(sk));
     if i < ms.len() {
-        lemma_prewrite_cost_step(ms, primary, i);
-        lemma_prewrite_cost_prefix(ms, primary, i + 1);
+        lemma_prewrite_cost_step(ms, primary, sk, i);
+        lemma_prewrite_cost_prefix(ms, primary, sk, i + 1);
     } else {
         assert(ms.take(i) =~= ms);
     }
@@ -644,7 +665,7 @@ pub open spec fn prewriter_gate<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, c
     &&& p.start_ts.0 > 0 && p.start_ts.0 < u64::MAX // a TSO timestamp ([T3b-2] below the maximum: `.next()`)
     &&& p.lock_ttl < TTL_BOUND // [T1c] the lock's TTL bounded (`gate.md` G7)
     &&& p.kind.optimistic() && !p.kind.skips()
-    &&& p.secondary_keys is None && !p.try_one_pc && p.assertion_level == AssertionLevel::Off
+    &&& !p.try_one_pc && p.assertion_level == AssertionLevel::Off // [T3b-2] secondaries admitted (async commit); no 1PC
     &&& ctx.extra_op == ExtraOp::Noop
     &&& !features_enabled()
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==> is_encoded((#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@)
@@ -657,7 +678,7 @@ pub open spec fn prewriter_gate<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, c
         && p.mutations@[j].spec_expected_for_update_ts() is None
     // the byte counter has room, in whichever order the mutations are processed (the forward scan sorts them)
     &&& forall|ms: Seq<K::Mutation>| #[trigger] ms.to_multiset() == p.mutations@.to_multiset() ==>
-        prewrite_keys_cost(muts::<K>(ms), p.primary@) <= usize::MAX
+        prewrite_keys_cost(muts::<K>(ms), p.primary@, p.secondary_keys) <= usize::MAX
 }
 
 /// The chain of a prewrite command over its mutations (in the order processed): the buffer states between the
@@ -673,19 +694,99 @@ pub open spec fn prewrite_chain(v: MvccView, ms: Seq<Mutation>, start_ts: TimeSt
         || (outs[j] is Err && states[j + 1] == states[j])
 }
 
+/// [T3b-2] The gate reads the context's extra-op only.
+pub proof fn lemma_prewriter_gate_ctx<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, f1: ContextFacts, f2: ContextFacts)
+    requires prewriter_gate(p, v, f1), f1.extra_op == f2.extra_op,
+    ensures prewriter_gate(p, v, f2),
+{
+}
+
+/// [T3b-2] The secondaries the action is handed for mutation `m` of an async request `sk` (`Some(..)`): the full
+/// list on the primary (when non-empty), an empty list elsewhere; `None` for a classic request.
+pub open spec fn secs_for(sk: Option<Vec<Vec<u8>>>, primary: Seq<u8>, m: Mutation) -> Option<Seq<Seq<u8>>> {
+    match sk {
+        None => None,
+        Some(v) => if v@.len() > 0 && m.spec_key().0@ == enc_key(primary) { secs(sk) } else { Some(Seq::empty()) },
+    }
+}
+
+/// [T3b-2] The secondaries step `j` of the chain carried: the request's until the fallback step `fb` (inclusive:
+/// the fallback step is the one that errored with them), none after.
+pub open spec fn sec_at(sk: Option<Vec<Vec<u8>>>, primary: Seq<u8>, ms: Seq<Mutation>, fb: int, j: int) -> Option<Seq<Seq<u8>>> {
+    if j <= fb { secs_for(sk, primary, ms[j]) } else { None }
+}
+
+/// [T3b-2] The maximum of the minima the first `n` steps reported (0 for none).
+pub open spec fn fmax(outs: Seq<MvccResult<(TimeStamp, OldValue)>>, n: int) -> int
+    decreases n,
+{
+    if n <= 0 { 0 } else {
+        let prev = fmax(outs, n - 1);
+        let cur = if outs[n - 1] is Ok { outs[n - 1].unwrap().0.0 as int } else { 0 };
+        if cur > prev { cur } else { prev }
+    }
+}
+
+/// [T3b-2] `fmax` reads the first `n` steps only.
+pub proof fn lemma_fmax_prefix(outs0: Seq<MvccResult<(TimeStamp, OldValue)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, n: int)
+    requires forall|j: int| 0 <= j < n ==> outs[j] == outs0[j],
+    ensures fmax(outs, n) == fmax(outs0, n),
+    decreases n,
+{
+    if n > 0 { lemma_fmax_prefix(outs0, outs, n - 1); }
+}
+
+/// [T3b-2] Step `j` wrote an async record (went through with a minimum, with a record: not a duplicate).
+pub open spec fn async_wrote(states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> bool {
+    outs[j] is Ok && outs[j].unwrap().0.0 != 0 && states[j + 1].len() > states[j].len()
+}
+
+/// [T3b-2] The key guards a prewrite hands the write: one per async record written, with the record published
+/// (what the effect's fence argument reads); none after a fallback.
+pub open spec fn guards_of(guards: Seq<KeyHandleGuard>, ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int) -> bool {
+    &&& fb < ms.len() ==> guards.len() == 0
+    &&& fb >= ms.len() ==> forall|j: int| 0 <= j < ms.len() && #[trigger] async_wrote(states, outs, j) ==>
+        exists|g: int| 0 <= g < guards.len() && (#[trigger] guards[g]).key@ == ms[j].spec_key().0@
+            && guards[g].published@ == lock_of(states[j + 1].last()->Put_2@)
+}
+
+/// [T3b-2] The chain of an async request: each step with the secondaries `sec_at` gives it (the request's until the
+/// fallback), the fallback step `fb` (if before the end) the one that fell back — `CommitTsTooLarge`, or a duplicate
+/// reporting no minimum.
+pub open spec fn prewrite_chain_async(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>) -> bool
+{
+    &&& states.len() == ms.len() + 1 && outs.len() == ms.len()
+    &&& states[0].len() == 0
+    &&& 0 <= fb <= ms.len()
+    &&& forall|j: int| 0 <= j < ms.len() ==>
+        prewrite_step(v, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source,
+            sec_at(sk, primary, ms, fb, j), states[j], states[j + 1], #[trigger] outs[j])
+    &&& fb < ms.len() ==> (too_large(outs[fb]) || (outs[fb] is Ok && outs[fb].unwrap().0.0 == 0))
+    &&& forall|j: int| 0 <= j < fb ==> !too_large(#[trigger] outs[j]) && (outs[j] is Ok ==> outs[j].unwrap().0.0 != 0)
+}
+
 /// The certificate of a prewrite command: the batch is empty (a key was locked, or the transaction turned out
 /// committed already: the completion without a write, roadmap §3.5), or it is the chain over a permutation of the
-/// request's mutations.
+/// request's mutations — [T3b-2] the classic chain for a classic request; for an async one, the async chain with its
+/// fallback step, the reply's minimum the maximum of the steps' (0 after a fallback), the key guards of the records.
 pub open spec fn prewriter_cert<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, r: Result<WriteResult>) -> bool {
     r is Ok ==> {
         let wr = r.unwrap();
         &&& {
             ||| wr.to_be_write.modifies@.len() == 0
-            ||| exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+            ||| (p.secondary_keys is None && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                 #[trigger] prewrite_chain(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, states, outs)
                 && ms.to_multiset() == p.mutations@.to_multiset()
                 && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
+                && wr.to_be_write.modifies@ == states.last())
+            ||| (p.secondary_keys is Some && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                #[trigger] prewrite_chain_async(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, p.secondary_keys, fb, states, outs)
+                && ms.to_multiset() == p.mutations@.to_multiset()
+                && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
                 && wr.to_be_write.modifies@ == states.last()
+                && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+                && guards_of(wr.lock_guards@, muts::<K>(ms), states, outs, fb))
         }
         // [T2-4g] the reply is the prewrite's result (the scheduler's finish reads that it is not a chained command)
         &&& wr.pr is PrewriteResult
@@ -697,6 +798,22 @@ pub proof fn lemma_lock_batch_keeps_untouched(old: Seq<Modify>, new: Seq<Modify>
     start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, other: Seq<u8>)
     requires
         lock_batch(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source),
+        untouched(old, other), other != kb,
+    ensures untouched(new, other),
+{
+    let n = old.len() as int;
+    axiom_with_ts(kb, start_ts.0 as int);
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < new.len() implies !concerns(#[trigger] new[j], other) by {
+        if j < n { assert(new[j] == old[j]); }
+    }
+}
+
+/// [T3b-2] As `lemma_lock_batch_keeps_untouched`, for an async record.
+pub proof fn lemma_lock_batch_async_keeps_untouched(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min: TimeStamp, txn_source: u64, secondaries: Seq<Seq<u8>>, other: Seq<u8>)
+    requires
+        lock_batch_async(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min, txn_source, secondaries),
         untouched(old, other), other != kb,
     ensures untouched(new, other),
 {
@@ -874,7 +991,7 @@ impl<K: PrewriteKind> Prewriter<K> {
                 assert(perm[j] != perm[j2]);
             }
             assert(ms.to_multiset() == p0.mutations@.to_multiset());
-            assert(prewrite_keys_cost(muts::<K>(ms), p0.primary@) <= usize::MAX);
+            assert(prewrite_keys_cost(muts::<K>(ms), p0.primary@, p0.secondary_keys) <= usize::MAX);
             assert forall|j: int| 0 <= j < keys_of_m::<K::Mutation>(ms).len() implies is_encoded(#[trigger] keys_of_m::<K::Mutation>(ms)[j]) by {
                 assert(keys_of_m::<K::Mutation>(ms)[j] == ms[j].spec_mutation().spec_key().0@);
             }
@@ -904,13 +1021,31 @@ impl<K: PrewriteKind> Prewriter<K> {
             assert(ms1.to_multiset() == p0.mutations@.to_multiset());
             assert(exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm));
             if locks1.len() == 0 && txn1.modifies@.len() > 0 {
-                let (states, outs) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
-                    #[trigger] prewrite_chain(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs)
-                    && txn1.modifies@ == states.last();
-                assert(prewrite_chain(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs)
-                    && ms1.to_multiset() == p0.mutations@.to_multiset()
-                    && (exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm))
-                    && wr.to_be_write.modifies@ == states.last());
+                if p0.secondary_keys is None {
+                    let (states, outs) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                        #[trigger] prewrite_chain(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs)
+                        && txn1.modifies@ == states.last();
+                    assert(prewrite_chain(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs)
+                        && ms1.to_multiset() == p0.mutations@.to_multiset()
+                        && (exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm))
+                        && wr.to_be_write.modifies@ == states.last());
+                } else {
+                    // [T3b-2] the async chain's witnesses carried to the certificate
+                    let (states, outs, fb) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                        #[trigger] prewrite_chain_async(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                            p0.secondary_keys, fb, states, outs)
+                        && txn1.modifies@ == states.last()
+                        && (this.secondary_keys is Some <==> fb >= p0.mutations@.len())
+                        && final_min_commit_ts.0 as int == (if fb < p0.mutations@.len() { 0 } else { fmax(outs, p0.mutations@.len() as int) })
+                        && guards_of(txn1.guards@, muts::<K>(ms1), states, outs, fb);
+                    assert(wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms1.len() { 0 } else { fmax(outs, ms1.len() as int) }));
+                    assert(prewrite_chain_async(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, p0.secondary_keys, fb, states, outs)
+                        && ms1.to_multiset() == p0.mutations@.to_multiset()
+                        && (exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm))
+                        && wr.to_be_write.modifies@ == states.last()
+                        && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms1.len() { 0 } else { fmax(outs, ms1.len() as int) })
+                        && guards_of(wr.lock_guards@, muts::<K>(ms1), states, outs, fb));
+                }
             }
             assert(prewriter_cert(p0, v, Ok(wr)));
         }
@@ -948,7 +1083,7 @@ impl<K: PrewriteKind> Prewriter<K> {
     ) -> (r: Result<(Vec<std::result::Result<(), StorageError>>, TimeStamp)>)
         requires
             rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()),
-            old(self).kind.optimistic(), old(self).secondary_keys is None, !old(self).try_one_pc, old(self).start_ts.0 > 0, old(self).start_ts.0 < u64::MAX,
+            old(self).kind.optimistic(), !old(self).try_one_pc, old(self).start_ts.0 > 0, old(self).start_ts.0 < u64::MAX, // [T3b-2] secondaries admitted
             old(self).assertion_level == AssertionLevel::Off, extra_op == ExtraOp::Noop, !features_enabled(),
             forall|j: int| 0 <= j < old(self).mutations@.len() ==> is_encoded((#[trigger] old(self).mutations@[j]).spec_mutation().spec_key().0@)
                 && !(old(self).mutations@[j].spec_mutation() is SharedLock),
@@ -957,24 +1092,38 @@ impl<K: PrewriteKind> Prewriter<K> {
             forall|j: int| 0 <= j < old(self).mutations@.len() ==>
                 (#[trigger] old(self).mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
                 && old(self).mutations@[j].spec_expected_for_update_ts() is None,
-            prewrite_keys_cost(muts::<K>(old(self).mutations@), old(self).primary@) <= usize::MAX,
+            prewrite_keys_cost(muts::<K>(old(self).mutations@), old(self).primary@, old(self).secondary_keys) <= usize::MAX,
             // the constraint check is skipped only over keys with no version (`can_skip_constraint_check`)
             old(self).kind.skips() ==> no_versions(old(reader).reader.snapshot.mvcc_view(), keys_of_m::<K::Mutation>(old(self).mutations@)),
             old(txn).start_ts == old(self).start_ts, old(txn).modifies@.len() == 0, old(txn).write_size == 0, old(txn).locks_for_1pc@.len() == 0,
+            old(txn).guards@.len() == 0, // [T3b-2] a fresh buffer holds no key guard
             old(reader).start_ts == old(self).start_ts,
         ensures
             rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
             txn.start_ts == old(txn).start_ts, txn.locks_for_1pc@.len() == 0,
             self.start_ts == old(self).start_ts, self.primary == old(self).primary, self.lock_ttl == old(self).lock_ttl,
             self.txn_size == old(self).txn_size, self.min_commit_ts == old(self).min_commit_ts, self.ctx == old(self).ctx,
-            self.secondary_keys is None, !self.try_one_pc,
+            !self.try_one_pc,
+            // [T3b-2] the request's secondaries stay unless the loop fell back (then none)
+            self.secondary_keys is None || self.secondary_keys == old(self).secondary_keys,
+            old(self).secondary_keys is None ==> self.secondary_keys is None,
             r is Ok ==> {
                 ||| r.unwrap().0@.len() > 0
                 ||| txn.modifies@.len() == 0
-                ||| exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                ||| (old(self).secondary_keys is None && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                     #[trigger] prewrite_chain(old(reader).reader.snapshot.mvcc_view(), muts::<K>(old(self).mutations@), old(self).start_ts,
                         old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source, states, outs)
+                    && txn.modifies@ == states.last())
+                // [T3b-2] an async request: the async chain, the fallback step, the reported minimum, the guards; the
+                // secondaries kept exactly when no fallback happened
+                ||| (old(self).secondary_keys is Some && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                    #[trigger] prewrite_chain_async(old(reader).reader.snapshot.mvcc_view(), muts::<K>(old(self).mutations@), old(self).start_ts,
+                        old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source,
+                        old(self).secondary_keys, fb, states, outs)
                     && txn.modifies@ == states.last()
+                    && (self.secondary_keys is Some <==> fb >= old(self).mutations@.len())
+                    && r.unwrap().1.0 as int == (if fb < old(self).mutations@.len() { 0 } else { fmax(outs, old(self).mutations@.len() as int) })
+                    && guards_of(txn.guards@, muts::<K>(old(self).mutations@), states, outs, fb))
             },
     {
         let ghost v = reader.reader.snapshot.mvcc_view();
@@ -1014,6 +1163,11 @@ impl<K: PrewriteKind> Prewriter<K> {
         let mut assertion_failure = None;
         let ghost mut states: Seq<Seq<Modify>> = seq![txn.modifies@];
         let ghost mut outs: Seq<MvccResult<(TimeStamp, OldValue)>> = Seq::empty();
+        // [T3b-2] the fallback step, if any (the request's secondaries are handed out up to and including it)
+        let ghost mut fallen: bool = false;
+        let ghost mut fb: int = 0;
+        let ghost sk0 = p0.secondary_keys;
+        proof { if txn.guards@.len() == 0 {} }
         // [port, T-slice, T3] the loop names its iterator (`it`) for the verifier's invariants; the body is the original
         for m in it: mem::take(&mut self.mutations)
             invariant
@@ -1024,12 +1178,24 @@ impl<K: PrewriteKind> Prewriter<K> {
                 view_ok(v), v == reader.reader.snapshot.mvcc_view(), !features_enabled(),
                 txn.start_ts == p0.start_ts, txn.locks_for_1pc@.len() == 0,
                 props.start_ts == p0.start_ts, props.kind == TransactionKind::Optimistic(p0.kind.skips()),
-                props.commit_kind is TwoPc, !props.need_old_value, props.assertion_level == AssertionLevel::Off,
+                // [T3b-2] the commit kind follows the secondaries (async until a fallback, two-phase after)
+                props.commit_kind == (if self.secondary_keys is Some { CommitKind::Async(p0.max_commit_ts) } else { CommitKind::TwoPc }),
+                !props.need_old_value, props.assertion_level == AssertionLevel::Off,
                 props.primary@ == p0.primary@, props.lock_ttl == p0.lock_ttl, props.txn_size == p0.txn_size,
                 props.min_commit_ts == p0.min_commit_ts, props.txn_source == p0.ctx.txn_source,
                 self.start_ts == p0.start_ts, self.primary == p0.primary, self.lock_ttl == p0.lock_ttl, self.txn_size == p0.txn_size,
-                self.min_commit_ts == p0.min_commit_ts, self.ctx == p0.ctx, self.secondary_keys is None, !self.try_one_pc,
-                async_commit_pk is None, final_min_commit_ts.0 == 0,
+                self.min_commit_ts == p0.min_commit_ts, self.ctx == p0.ctx, !self.try_one_pc,
+                // [T3b-2] the secondaries, the primary key handle and the reported minimum across the fallback
+                sk0 == p0.secondary_keys,
+                self.secondary_keys == (if fallen { None::<Vec<Vec<u8>>> } else { sk0 }),
+                (async_commit_pk is Some <==> (self.secondary_keys is Some && self.secondary_keys.unwrap()@.len() > 0)),
+                async_commit_pk is Some ==> async_commit_pk.unwrap().0@ == enc_key(p0.primary@),
+                final_min_commit_ts.0 as int == (if fallen || sk0 is None { 0 } else { fmax(outs, it.index()) }),
+                fallen ==> 0 <= fb < it.index() && (too_large(outs[fb]) || (outs[fb] is Ok && outs[fb].unwrap().0.0 == 0)),
+                !fallen ==> fb == it.index(),
+                sk0 is Some ==> forall|j: int| 0 <= j < fb ==> !too_large(#[trigger] outs[j]) && (outs[j] is Ok ==> outs[j].unwrap().0.0 != 0),
+                locks@.len() == 0 ==> guards_of(txn.guards@, all.take(it.index()), states, outs, fb),
+                sk0 is None ==> txn.guards@.len() == 0,
                 p0.kind.optimistic(), p0.start_ts.0 > 0, p0.start_ts.0 < u64::MAX,
                 forall|j: int| 0 <= j < total.len() ==> is_encoded((#[trigger] total[j]).spec_mutation().spec_key().0@)
                     && !(total[j].spec_mutation() is SharedLock),
@@ -1038,16 +1204,16 @@ impl<K: PrewriteKind> Prewriter<K> {
                 forall|j: int| 0 <= j < total.len() ==>
                     (#[trigger] total[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
                     && total[j].spec_expected_for_update_ts() is None,
-                prewrite_keys_cost(all, p0.primary@) <= usize::MAX, all == muts::<K>(total),
+                prewrite_keys_cost(all, p0.primary@, p0.secondary_keys) <= usize::MAX, all == muts::<K>(total),
                 p0.kind.skips() ==> no_versions(v, keys_of_m::<K::Mutation>(total)),
                 0 <= it.index() <= total.len(),
-                txn.write_size <= prewrite_keys_cost(all.take(it.index()), p0.primary@),
+                txn.write_size <= prewrite_keys_cost(all.take(it.index()), p0.primary@, p0.secondary_keys),
                 states.len() == it.index() + 1, outs.len() == it.index(),
                 states[0].len() == 0,
                 locks@.len() == 0 ==> states.last() == txn.modifies@
                     && (forall|j: int| 0 <= j < it.index() ==>
-                        ((#[trigger] outs[j]) is Ok && prewrite_step(v, all[j].spec_key().0@, all[j], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, None, states[j], states[j + 1], outs[j]))
-                        || (outs[j] is Err && states[j + 1] == states[j]))
+                        prewrite_step(v, all[j].spec_key().0@, all[j], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                            sec_at(sk0, p0.primary@, all, (if fallen { fb } else { total.len() as int }), j), states[j], states[j + 1], #[trigger] outs[j]))
                     && (forall|j: int| it.index() <= j < total.len() ==> untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@)),
         {
             let ghost idx = it.index();
@@ -1066,10 +1232,33 @@ impl<K: PrewriteKind> Prewriter<K> {
             }
             let need_min_commit_ts = secondaries.is_some() || self.try_one_pc;
             proof {
-                lemma_prewrite_cost_step(all, p0.primary@, idx);
-                lemma_prewrite_cost_prefix(all, p0.primary@, idx + 1);
-                assert(*secondaries is None); // the classic command (the loop's invariant)
-                assert(prewrite_fits(*txn, key.0@, props, m, None));
+                lemma_prewrite_cost_step(all, p0.primary@, p0.secondary_keys, idx);
+                lemma_prewrite_cost_prefix(all, p0.primary@, p0.secondary_keys, idx + 1);
+                // [T3b-2] the secondaries handed to the action are `secs_for`'s, and cost at most the request's
+                assert(secs(*secondaries) == sec_at(sk0, p0.primary@, all, (if fallen { fb } else { total.len() as int }), idx)) by {
+                    if !fallen && sk0 is Some {
+                        if async_commit_pk is Some && key.0@ == enc_key(p0.primary@) {
+                            assert(*secondaries == sk0);
+                        } else {
+                            assert(secondaries_none is Some && secondaries_none.unwrap()@.len() == 0);
+                            assert(secs(*secondaries) == Some(Seq::<Seq<u8>>::empty()));
+                        }
+                    }
+                }
+                lemma_sec_bytes_nonneg(sec_bytes_arg(sk0));
+                assert(sec_bytes_opt(*secondaries) <= sec_bytes_opt(sk0)) by {
+                    if secondaries_none is Some {
+                        assert(secondaries_none.unwrap()@.len() == 0); // S1
+                        assert(sec_bytes(secondaries_none.unwrap()@) == 0); // S2
+                        assert(sec_bytes_opt(secondaries_none) == 0); // S3
+                    }
+                    if *secondaries is Some {
+                        assert(*secondaries == secondaries_none || *secondaries == sk0); // S4
+                    }
+                }
+                assert(txn.write_size + lock_cost(key.0@, p0.primary@, m.spec_value(), sec_bytes_opt(sk0)) <= usize::MAX); // S5
+                assert(prewrite_cost(key.0@, props, m, *secondaries) == lock_cost(key.0@, p0.primary@, m.spec_value(), sec_bytes_opt(*secondaries))); // S6
+                assert(prewrite_fits(*txn, key.0@, props, m, *secondaries));
                 if p0.kind.skips() {
                     assert(keys_of_m::<K::Mutation>(total)[idx] == key.0@);
                     assert forall|c: int| !(#[trigger] has_version(v, key.0@, c)) by {
@@ -1087,17 +1276,53 @@ impl<K: PrewriteKind> Prewriter<K> {
                 pessimistic_action,
                 expected_for_update_ts,
             );
+            let ghost states0 = states;
+            let ghost outs0 = outs;
             proof {
                 states = states.push(txn.modifies@);
                 outs = outs.push(prewrite_result);
+                assert forall|j: int| 0 <= j < idx implies states[j] == states0[j] && states[j + 1] == states0[j + 1] && outs[j] == outs0[j] by {}
+                assert(states[idx] == states0[idx] && states[idx + 1] == txn.modifies@ && outs[idx] == prewrite_result);
+                lemma_fmax_prefix(outs0, outs, idx);
+                let ghost sec_idx = secs(*secondaries);
+                let ghost fbw = if fallen { fb } else { total.len() as int };
+                assert(sec_at(sk0, p0.primary@, all, fbw, idx) == sec_idx);
                 if locks@.len() == 0 {
-                    if prewrite_result is Ok {
-                        assert forall|j: int| idx + 1 <= j < total.len() implies untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@) by {
-                            let other = total[j].spec_mutation().spec_key().0@;
-                            let own = lock_at(v, key.0@) is Some && lock_at(v, key.0@).unwrap().ts == props.start_ts;
-                            if !(own || m is CheckNotExists) {
+                    // [T3b-2] the other keys stay untouched: the record written (classic, async, or the fallback's classic) concerns `key` only
+                    let own = lock_at(v, key.0@) is Some && lock_at(v, key.0@).unwrap().ts == props.start_ts;
+                    assert forall|j: int| idx + 1 <= j < total.len() implies untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@) by {
+                        let other = total[j].spec_mutation().spec_key().0@;
+                        if txn.modifies@ != txn_before.modifies@ {
+                            assert(!(own || m is CheckNotExists));
+                            if prewrite_result is Ok && sec_idx is Some {
+                                lemma_lock_batch_async_keeps_untouched(txn_before.modifies@, txn.modifies@, key.0@, lock_type_of(m).unwrap(), props.primary@,
+                                    props.start_ts, props.lock_ttl, m.spec_value(), props.txn_size, prewrite_result.unwrap().0, props.txn_source, sec_idx.unwrap(), other);
+                            } else {
                                 lemma_lock_batch_keeps_untouched(txn_before.modifies@, txn.modifies@, key.0@, lock_type_of(m).unwrap(), props.primary@,
                                     props.start_ts, props.lock_ttl, m.spec_value(), props.txn_size, props.min_commit_ts, props.txn_source, other);
+                            }
+                        }
+                    }
+                    // [T3b-2] the guards: a new async record pushed its guard with the record published; otherwise unchanged
+                    if !fallen {
+                        assert forall|j: int| 0 <= j < idx + 1 && #[trigger] async_wrote(states, outs, j) implies
+                            exists|g: int| 0 <= g < txn.guards@.len() && (#[trigger] txn.guards@[g]).key@ == all[j].spec_key().0@
+                                && txn.guards@[g].published@ == lock_of(states[j + 1].last()->Put_2@) by {
+                            if j == idx {
+                                // the step wrote an async record: the action pushed its guard with the record published
+                                assert(prewrite_result is Ok && txn.modifies@ != txn_before.modifies@);
+                                assert(*secondaries is Some);
+                                assert(txn.guards@ == txn_before.guards@.push(txn.guards@.last()));
+                                let g = txn.guards@.len() - 1;
+                                assert(txn.guards@[g] == txn.guards@.last());
+                                assert(txn.guards@[g].key@ == all[j].spec_key().0@);
+                            } else {
+                                assert(async_wrote(states0, outs0, j));
+                                assert(fb == idx && all.take(idx).len() == idx && all.take(idx)[j] == all[j]);
+                                let g = choose|g: int| 0 <= g < txn_before.guards@.len() && (#[trigger] txn_before.guards@[g]).key@ == all.take(idx)[j].spec_key().0@
+                                    && txn_before.guards@[g].published@ == lock_of(states0[j + 1].last()->Put_2@);
+                                assert(txn.guards@.len() >= txn_before.guards@.len());
+                                assert(txn.guards@[g] == txn_before.guards@[g]);
                             }
                         }
                     }
@@ -1107,6 +1332,14 @@ impl<K: PrewriteKind> Prewriter<K> {
                 Ok((ts, old_value)) if !(need_min_commit_ts && ts.is_zero()) => {
                     if need_min_commit_ts && final_min_commit_ts < ts {
                         final_min_commit_ts = ts;
+                    }
+                    proof {
+                        // [T3b-2] the reported minimum is the steps' maximum so far (a classic step reports 0)
+                        if !fallen && sk0 is Some {
+                            assert(outs[idx] == prewrite_result && outs[idx].unwrap().0 == ts);
+                            assert(fmax(outs, idx + 1) == (if ts.0 as int > fmax(outs, idx) { ts.0 as int } else { fmax(outs, idx) }));
+                            assert(final_min_commit_ts.0 as int == fmax(outs, idx + 1));
+                        }
                     }
                     insert_old_value_if_resolved(
                         &mut self.old_values,
@@ -1129,6 +1362,10 @@ impl<K: PrewriteKind> Prewriter<K> {
                     // release memory locks
                     txn.guards = Vec::new();
                     final_min_commit_ts = TimeStamp::zero();
+                    proof {
+                        if !fallen { fallen = true; fb = idx; } // [T3b-2] the fallback step (a duplicate reporting no minimum)
+                        assert(outs[fb] is Ok && outs[fb].unwrap().0.0 == 0 || too_large(outs[fb]));
+                    }
                 }
                 Err(MvccError(box MvccErrorInner::WriteConflict {
                     start_ts,
@@ -1157,6 +1394,11 @@ impl<K: PrewriteKind> Prewriter<K> {
                     // release memory locks
                     txn.guards = Vec::new();
                     final_min_commit_ts = TimeStamp::zero();
+                    proof {
+                        if !fallen { fallen = true; fb = idx; } // [T3b-2] the fallback step (`CommitTsTooLarge`)
+                        assert(too_large(prewrite_result));
+                        assert(too_large(outs[fb]) || (outs[fb] is Ok && outs[fb].unwrap().0.0 == 0));
+                    }
                 }
                 Err(MvccError(box MvccErrorInner::KeyIsLocked { .. })) => {
                     match check_committed_record_on_err(prewrite_result, txn, reader, &key) {
@@ -1171,6 +1413,21 @@ impl<K: PrewriteKind> Prewriter<K> {
                 }
                 Err(e) => return Err(Error::from(e)),
             }
+            proof {
+                if !fallen { fb = idx + 1; } // [T3b-2] no fallback yet: the fallback index tracks the position
+                if locks@.len() == 0 {
+                    assert(all.take(idx + 1).len() == idx + 1); // G1
+                    assert forall|j: int| 0 <= j < idx + 1 implies all.take(idx + 1)[j] == all[j] by {} // G2
+                    if fb < idx + 1 {
+                        assert(txn.guards@.len() == 0); // G3
+                    } else {
+                        assert forall|j: int| 0 <= j < idx + 1 && #[trigger] async_wrote(states, outs, j) implies
+                            exists|g: int| 0 <= g < txn.guards@.len() && (#[trigger] txn.guards@[g]).key@ == all.take(idx + 1)[j].spec_key().0@
+                                && txn.guards@[g].published@ == lock_of(states[j + 1].last()->Put_2@) by {} // G4
+                    }
+                    assert(guards_of(txn.guards@, all.take(idx + 1), states, outs, fb)); // G5
+                }
+            }
         }
 
         if let Some(e) = assertion_failure {
@@ -1179,7 +1436,17 @@ impl<K: PrewriteKind> Prewriter<K> {
         proof {
             if locks@.len() == 0 {
                 assert(all.take(total.len() as int) =~= all);
-                assert(prewrite_chain(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs));
+                let ghost fbf = if fallen { fb } else { total.len() as int };
+                if sk0 is None {
+                    assert forall|j: int| 0 <= j < all.len() implies sec_at(sk0, p0.primary@, all, fbf, j) is None by {}
+                    assert(prewrite_chain(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs));
+                } else {
+                    // [T3b-2] the async chain with its fallback step, the reported minimum, the guards
+                    assert(prewrite_chain_async(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, sk0, fbf, states, outs));
+                    assert(self.secondary_keys is Some <==> fbf >= all.len());
+                    assert(fbf == fb);
+                    assert(guards_of(txn.guards@, all, states, outs, fbf));
+                }
             }
         }
         Ok((locks, final_min_commit_ts))
@@ -1194,10 +1461,13 @@ impl<K: PrewriteKind> Prewriter<K> {
         rows: usize,
         async_apply_prewrite: bool,
     ) -> (r: WriteResult)
-        requires !self.try_one_pc, self.secondary_keys is None, txn.locks_for_1pc@.len() == 0,
+        requires !self.try_one_pc, txn.locks_for_1pc@.len() == 0,
         ensures
             r.to_be_write.modifies@ == if locks@.len() == 0 { txn.modifies@ } else { Seq::<Modify>::empty() },
             r.pr is PrewriteResult, // [T2-4g] the reply is the prewrite's result
+            // [T3b-2] the reply's minimum (an async request's aggregate; 0 for a classic one), the guards handed to the write
+            r.pr->PrewriteResult_result.min_commit_ts == (if self.secondary_keys is Some { final_min_commit_ts } else { TimeStamp(0) }),
+            locks@.len() == 0 ==> r.lock_guards@ == txn.guards@,
     {
         let async_commit_ts = if self.secondary_keys.is_some() {
             final_min_commit_ts

@@ -39,7 +39,7 @@ use crate::ports::tikv::storage::txn::commands::cleanup::cleanup_gate;
 use crate::ports::tikv::storage::txn::commands::rollback::rollback_gate;
 use crate::ports::tikv::storage::txn::commands::check_txn_status::{check_gate, check_known};
 use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::{lite_gate, lite_known};
-use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewrite_chain, permuted, muts, Optimistic};
+use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewriter_cert, prewrite_chain, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::txn::commands::ContextFacts;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp;
 use crate::ports::tikv::surface::segments::{prewrite_log, lemma_prewrite_segments, lemma_prewrite_log_extends, lemma_prewrite_chain_stable_same, lemma_prewrite_chain_held, lemma_muts_optimistic, lemma_muts_hosted_perm};
@@ -157,18 +157,9 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
                     ==> done == c.key_locks@.len() && (c.scan_key is None ==> wr.pr == ProcessResult::Res))
             &&& wr.new_acquired_locks@.len() == 0
         },
-        Command::Prewrite(c) => {
-            let p = c.spec_prewriter(arbitrary());
-            &&& {
-                ||| wr.to_be_write.modifies@.len() == 0
-                ||| exists|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
-                    #[trigger] prewrite_chain(v0, muts::<Optimistic>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, states, outs)
-                    && ms.to_multiset() == p.mutations@.to_multiset()
-                    && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
-                    && wr.to_be_write.modifies@ == states.last()
-            }
-            &&& wr.pr is PrewriteResult
-        },
+        // [T3b-2] the command's certificate itself (the classic chain for a classic request; the async chain, the reported
+        // minimum and the guards for an async one)
+        Command::Prewrite(c) => prewriter_cert(c.spec_prewriter(arbitrary()), v0, Ok(wr)),
         _ => false,
     }
 }
@@ -331,7 +322,15 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
         },
         // [T2-4g] the prewrite
         Command::Prewrite(c) => {
-            proof { assert(prewriter_gate(c.spec_prewriter(arbitrary()), v0, ctx.facts())); }
+            proof {
+                // [T3b-2] spelled out: the gate reads the context's extra-op only
+                let p = c.spec_prewriter(arbitrary());
+                assert(cmd_gate(cmdg, v0));
+                assert(prewriter_gate(p, v0, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }));
+                assert(ctx.facts().extra_op == ExtraOp::Noop);
+                crate::ports::tikv::storage::txn::commands::prewrite::lemma_prewriter_gate_ctx(p, v0, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }, ctx.facts());
+                assert(prewriter_gate(p, v0, ctx.facts()));
+            }
             let rc = <Prewrite as WriteCommand<S, L>>::process_write(c, snap, ctx);
             proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
             rc
@@ -543,6 +542,14 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                 assert(batch_held(wr.to_be_write.modifies@, dom));
                 (h, sch)
             } else {
+                // [T3b-2] the classic host: the request has no secondaries (`prewrite_static`), the certificate's classic chain
+                assert(pp.secondary_keys is None);
+                assert(prewriter_cert(pp, v0, Ok(wr)));
+                assert(exists|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                    #[trigger] prewrite_chain(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, states, outs)
+                    && ms.to_multiset() == pp.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+                    && wr.to_be_write.modifies@ == states.last());
                 let (ms, sP, oP) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                     #[trigger] prewrite_chain(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, states, outs)
                     && ms.to_multiset() == pp.mutations@.to_multiset()

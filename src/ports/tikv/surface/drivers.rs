@@ -712,6 +712,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         run_ok(old(e)),
         // the prewrite
         prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
+        p.spec_prewriter(arbitrary()).secondary_keys is None, // [T3b-2] the classic driver: a classic request
         prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
         begun(old(e).env(), p.start_ts.0 as int),
         keys_of_txn(old(e).cfg(), tkeys@, p.start_ts.0 as int),
@@ -757,6 +758,17 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         // nothing written (roadmap §3.5, the second branch)
         e.complete(Ghost(h0), Ghost(sch0));
     } else {
+        proof {
+            // [T3b-2] the classic request's certificate (the classic disjunct: no secondaries)
+            assert(pp.secondary_keys is None);
+            assert(prewriter_cert(pp, v0, rpg));
+            assert(wp.to_be_write.modifies@.len() > 0);
+            assert(exists|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                #[trigger] prewrite_chain(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, states, outs)
+                && ms.to_multiset() == pp.mutations@.to_multiset()
+                && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+                && wp.to_be_write.modifies@ == states.last());
+        }
         let ghost (ms, sP, oP) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
             #[trigger] prewrite_chain(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, states, outs)
             && ms.to_multiset() == pp.mutations@.to_multiset()
@@ -983,7 +995,7 @@ pub proof fn lemma_free_unqueued(latches: Latches, h: u64)
 /// takes effect and releases, waking `b`; `b` re-acquires, runs at the store as `a` left it, takes effect and
 /// releases. The latches order the two commands: `b`'s snapshot is taken after `a`'s effect, so `b` can commit
 /// keys `a` committed (at a different commit timestamp) with no stability argument.
-#[verifier::rlimit(120)] // [T1c] the module grew ([T3b] again: the Couple's minima clauses) (the T1c drivers' specifications in scope; [T2-3d] the readiness frames): the latch driver's proof needs more than the default
+#[verifier::rlimit(250)] // [T1c] the module grew ([T3b] again: the Couple's minima clauses, the async certificate) (the T1c drivers' specifications in scope; [T2-3d] the readiness frames): the latch driver's proof needs more than the default
 pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut Latches, a: Commit, b: Commit,
     ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
     requires

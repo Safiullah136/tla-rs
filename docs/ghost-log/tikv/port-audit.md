@@ -1162,3 +1162,13 @@ record and 0; async record with the computed minimum above the start and at leas
 secondaries' bytes (`sec_bytes`, a bound), `codec::axiom_lock_bytes_len` bounds the record with them (the only
 trusted item touched: the bound grew by `sec_bytes`); `buffer_frame_g` lets an async prewrite push its key guard.
 `commands/prewrite.rs` and `surface/segments.rs` pass `None` (the classic chain) until step B.
+
+### 4.46 [T3b-2 B] The async prewrite command (2026-10-24)
+
+`storage/txn/commands/prewrite.rs`: no executable line changed. Ghost code only: the loop's ghost state (`fallen`,
+`fb`, `sk0`, the pre-push copies of the chain's sequences), proof blocks in the two fallback arms and the `Ok` arm,
+the per-step cost and guards reasoning, and the certificate's assembly after the loop; the specifications
+`secs_for`, `sec_at`, `fmax`, `async_wrote`, `guards_of`, `prewrite_chain_async`, the lemmas `lemma_fmax_prefix`,
+`lemma_lock_batch_async_keeps_untouched`; `prewriter_gate` / `prewriter_cert` / `write_result`'s contract widened as
+roadmap §5 (step B) records. `surface/ready.rs`: `prewrite_static` passes the request's secondaries to the cost
+bound (`None` under the classic gate).

@@ -456,7 +456,7 @@ pub open spec fn prewrite_static(cfg: TCfg, i: int, c: Prewrite) -> bool {
         (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
         && p.mutations@[j].spec_expected_for_update_ts() is None
     &&& forall|ms: Seq<Mutation>| #[trigger] ms.to_multiset() == p.mutations@.to_multiset() ==>
-        prewrite_keys_cost(muts::<Optimistic>(ms), p.primary@) <= usize::MAX
+        prewrite_keys_cost(muts::<Optimistic>(ms), p.primary@, p.secondary_keys) <= usize::MAX
 }
 
 /// A command's readiness with its freshness facts dropped: the kind's static premises and its evidence. Stable
