@@ -34,7 +34,8 @@ use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
 use crate::ports::tikv::surface::codec::is_encoded;
 use crate::ports::tikv::surface::views::{MvccView, view_ok};
 use crate::ports::tikv::surface::couple::{untouched, lemma_untouched_pending, commit_outcome, commit_fits, lemma_commit_keeps_untouched, per_key_cost};
-use crate::ports::tikv::surface::abort::{cleanup_outcome, lock_consistent, slot_free, rollback_cost, rollback_fits, resolve_chain, resolve_outcome_at,
+use crate::protocol::TiKV::ghost_log::TCfg; // [T3b-2]
+use crate::ports::tikv::surface::abort::{rl_hosted, lemma_rl_hosted_at, cleanup_outcome, lock_consistent, slot_free, rollback_cost, rollback_fits, resolve_chain, resolve_outcome_at,
     rl_key, rl_txn, rl_cts, rl_old, rl_cost, resolve_keys_cost, lemma_rl_cost_prefix, lemma_cleanup_keeps_untouched};
 use crate::ports::tikv::storage::mvcc::ReleasedLock;
 use crate::ports::tikv::storage::mvcc::reader::rwf;
@@ -112,18 +113,59 @@ pub proof fn axiom_timestamp_key_model()
 /// [T1c] The gate on a resolve (`gate.md` G12): the locks' keys encoded and pairwise distinct; each lock's
 /// transaction a TSO one with a status in the map, a commit status above it; no pessimistic lock (G1); the
 /// snapshot's state well formed; the two store facts per key; the batch's byte counter has room for every lock.
+/// [T3b-2] The gate's per-lock conjuncts (named so that the gate assembles lock by lock; the one-forall form had
+/// become flaky to assemble).
+pub open spec fn resolve_gate_at(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, v: MvccView, j: int) -> bool {
+    &&& is_encoded(rl_key(key_locks, j))
+    &&& rl_txn(key_locks, j).0 > 0 && statuses.contains_key(rl_txn(key_locks, j))
+    &&& (rl_cts(statuses, key_locks, j).0 != 0 ==> rl_txn(key_locks, j).0 < rl_cts(statuses, key_locks, j).0)
+    &&& key_locks[j].1.lock_type != LockType::Pessimistic
+    // the cleanup's two store facts, for the locks rolled back
+    &&& rl_cts(statuses, key_locks, j).0 == 0 ==> lock_consistent(v, rl_key(key_locks, j)) && slot_free(v, rl_key(key_locks, j), rl_txn(key_locks, j).0 as int)
+}
+
 pub open spec fn resolve_gate(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, v: MvccView) -> bool {
     &&& view_ok(v)
-    &&& forall|j: int| 0 <= j < key_locks.len() ==> {
-        &&& is_encoded(#[trigger] rl_key(key_locks, j))
-        &&& rl_txn(key_locks, j).0 > 0 && statuses.dom().contains(rl_txn(key_locks, j))
-        &&& (rl_cts(statuses, key_locks, j).0 != 0 ==> rl_txn(key_locks, j).0 < rl_cts(statuses, key_locks, j).0)
-        &&& key_locks[j].1.lock_type != LockType::Pessimistic
-        // the cleanup's two store facts, for the locks rolled back
-        &&& rl_cts(statuses, key_locks, j).0 == 0 ==> lock_consistent(v, rl_key(key_locks, j)) && slot_free(v, rl_key(key_locks, j), rl_txn(key_locks, j).0 as int)
-    }
+    &&& forall|j: int| 0 <= j < key_locks.len() ==> #[trigger] resolve_gate_at(key_locks, statuses, v, j)
     &&& forall|j: int, j2: int| 0 <= j < j2 < key_locks.len() ==> #[trigger] rl_key(key_locks, j) != #[trigger] rl_key(key_locks, j2)
     &&& resolve_keys_cost(key_locks, statuses, key_locks.len() as int) <= usize::MAX
+}
+
+/// [T3b-2] The gate from the stable part's facts (`rl_hosted`, no pessimistic lock) and the two store facts per lock
+/// rolled back, assembled lock by lock (the per-lock lemmas; quantified transfers had become flaky).
+pub proof fn lemma_resolve_gate_of(cfg: TCfg, i: int, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, v: MvccView)
+    requires
+        view_ok(v),
+        rl_hosted(cfg, i, key_locks, statuses),
+        forall|j: int| 0 <= j < key_locks.len() ==> (#[trigger] key_locks[j]).1.lock_type != LockType::Pessimistic,
+        forall|j: int| 0 <= j < key_locks.len() && rl_cts(statuses, key_locks, j).0 == 0 ==>
+            lock_consistent(v, #[trigger] rl_key(key_locks, j)) && slot_free(v, rl_key(key_locks, j), rl_txn(key_locks, j).0 as int),
+        resolve_keys_cost(key_locks, statuses, key_locks.len() as int) <= usize::MAX,
+    ensures resolve_gate(key_locks, statuses, v),
+{
+    assert forall|j: int| 0 <= j < key_locks.len() implies #[trigger] resolve_gate_at(key_locks, statuses, v, j) by {
+        lemma_rl_hosted_at(cfg, i, key_locks, statuses, j);
+        assert(key_locks[j].1.lock_type != LockType::Pessimistic);
+        if rl_cts(statuses, key_locks, j).0 == 0 {
+            assert(lock_consistent(v, rl_key(key_locks, j)) && slot_free(v, rl_key(key_locks, j), rl_txn(key_locks, j).0 as int));
+        }
+    }
+    assert forall|j: int, j2: int| 0 <= j < j2 < key_locks.len() implies #[trigger] rl_key(key_locks, j) != #[trigger] rl_key(key_locks, j2) by {}
+}
+
+/// [T3b-2] One lock's gate facts.
+pub proof fn lemma_resolve_gate_at(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, v: MvccView, j: int)
+    requires resolve_gate(key_locks, statuses, v), 0 <= j < key_locks.len(),
+    ensures
+        is_encoded(rl_key(key_locks, j)),
+        rl_txn(key_locks, j).0 > 0,
+        statuses.contains_key(rl_txn(key_locks, j)),
+        rl_cts(statuses, key_locks, j).0 != 0 ==> rl_txn(key_locks, j).0 < rl_cts(statuses, key_locks, j).0,
+        key_locks[j].1.lock_type != LockType::Pessimistic,
+        rl_cts(statuses, key_locks, j).0 == 0 ==> lock_consistent(v, rl_key(key_locks, j)),
+        rl_cts(statuses, key_locks, j).0 == 0 ==> slot_free(v, rl_key(key_locks, j), rl_txn(key_locks, j).0 as int),
+{
+    assert(resolve_gate_at(key_locks, statuses, v, j));
 }
 
 /// [T1c] The status cache's entries a resolve reports: each a commit the chain performed.
@@ -230,6 +272,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
             txn.start_ts = current_lock.ts;
             reader.reader.start_ts = current_lock.ts;
             proof {
+                lemma_resolve_gate_at(kl, st, v, idx as int); // [T3b-2] this lock's gate facts
                 assert(rl_key(kl, idx as int) == current_key.0@);
                 assert(rl_txn(kl, idx as int) == current_lock.ts);
                 assert(st.contains_key(current_lock.ts));

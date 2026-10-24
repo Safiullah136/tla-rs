@@ -612,12 +612,12 @@ pub open spec fn no_versions(v: MvccView, keys: Seq<Seq<u8>>) -> bool {
 pub open spec fn prewrite_keys_cost(ms: Seq<Mutation>, primary: Seq<u8>) -> int
     decreases ms.len(),
 {
-    if ms.len() == 0 { 0 } else { prewrite_keys_cost(ms.drop_last(), primary) + lock_cost(ms.last().spec_key().0@, primary, ms.last().spec_value()) }
+    if ms.len() == 0 { 0 } else { prewrite_keys_cost(ms.drop_last(), primary) + lock_cost(ms.last().spec_key().0@, primary, ms.last().spec_value(), 0) }
 }
 
 pub proof fn lemma_prewrite_cost_step(ms: Seq<Mutation>, primary: Seq<u8>, i: int)
     requires 0 <= i < ms.len(),
-    ensures prewrite_keys_cost(ms.take(i + 1), primary) == prewrite_keys_cost(ms.take(i), primary) + lock_cost(ms[i].spec_key().0@, primary, ms[i].spec_value()),
+    ensures prewrite_keys_cost(ms.take(i + 1), primary) == prewrite_keys_cost(ms.take(i), primary) + lock_cost(ms[i].spec_key().0@, primary, ms[i].spec_value(), 0),
 {
     assert(ms.take(i + 1).drop_last() =~= ms.take(i));
     assert(ms.take(i + 1).last() == ms[i]);
@@ -641,7 +641,7 @@ pub proof fn lemma_prewrite_cost_prefix(ms: Seq<Mutation>, primary: Seq<u8>, i: 
 /// counter has room; the host's feature switch off.
 pub open spec fn prewriter_gate<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, ctx: ContextFacts) -> bool {
     &&& view_ok(v)
-    &&& p.start_ts.0 > 0 // a TSO timestamp
+    &&& p.start_ts.0 > 0 && p.start_ts.0 < u64::MAX // a TSO timestamp ([T3b-2] below the maximum: `.next()`)
     &&& p.lock_ttl < TTL_BOUND // [T1c] the lock's TTL bounded (`gate.md` G7)
     &&& p.kind.optimistic() && !p.kind.skips()
     &&& p.secondary_keys is None && !p.try_one_pc && p.assertion_level == AssertionLevel::Off
@@ -669,7 +669,7 @@ pub open spec fn prewrite_chain(v: MvccView, ms: Seq<Mutation>, start_ts: TimeSt
     &&& states[0].len() == 0
     // each step a prewrite that went through, or an error the command swallowed with nothing written (a stutter)
     &&& forall|j: int| 0 <= j < ms.len() ==>
-        ((#[trigger] outs[j]) is Ok && prewrite_step(v, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j], states[j + 1], outs[j]))
+        ((#[trigger] outs[j]) is Ok && prewrite_step(v, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, states[j], states[j + 1], outs[j]))
         || (outs[j] is Err && states[j + 1] == states[j])
 }
 
@@ -948,7 +948,7 @@ impl<K: PrewriteKind> Prewriter<K> {
     ) -> (r: Result<(Vec<std::result::Result<(), StorageError>>, TimeStamp)>)
         requires
             rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()),
-            old(self).kind.optimistic(), old(self).secondary_keys is None, !old(self).try_one_pc, old(self).start_ts.0 > 0,
+            old(self).kind.optimistic(), old(self).secondary_keys is None, !old(self).try_one_pc, old(self).start_ts.0 > 0, old(self).start_ts.0 < u64::MAX,
             old(self).assertion_level == AssertionLevel::Off, extra_op == ExtraOp::Noop, !features_enabled(),
             forall|j: int| 0 <= j < old(self).mutations@.len() ==> is_encoded((#[trigger] old(self).mutations@[j]).spec_mutation().spec_key().0@)
                 && !(old(self).mutations@[j].spec_mutation() is SharedLock),
@@ -1030,7 +1030,7 @@ impl<K: PrewriteKind> Prewriter<K> {
                 self.start_ts == p0.start_ts, self.primary == p0.primary, self.lock_ttl == p0.lock_ttl, self.txn_size == p0.txn_size,
                 self.min_commit_ts == p0.min_commit_ts, self.ctx == p0.ctx, self.secondary_keys is None, !self.try_one_pc,
                 async_commit_pk is None, final_min_commit_ts.0 == 0,
-                p0.kind.optimistic(), p0.start_ts.0 > 0,
+                p0.kind.optimistic(), p0.start_ts.0 > 0, p0.start_ts.0 < u64::MAX,
                 forall|j: int| 0 <= j < total.len() ==> is_encoded((#[trigger] total[j]).spec_mutation().spec_key().0@)
                     && !(total[j].spec_mutation() is SharedLock),
                 forall|j: int, j2: int| 0 <= j < j2 < total.len() ==>
@@ -1046,7 +1046,7 @@ impl<K: PrewriteKind> Prewriter<K> {
                 states[0].len() == 0,
                 locks@.len() == 0 ==> states.last() == txn.modifies@
                     && (forall|j: int| 0 <= j < it.index() ==>
-                        ((#[trigger] outs[j]) is Ok && prewrite_step(v, all[j].spec_key().0@, all[j], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states[j], states[j + 1], outs[j]))
+                        ((#[trigger] outs[j]) is Ok && prewrite_step(v, all[j].spec_key().0@, all[j], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, None, states[j], states[j + 1], outs[j]))
                         || (outs[j] is Err && states[j + 1] == states[j]))
                     && (forall|j: int| it.index() <= j < total.len() ==> untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@)),
         {
@@ -1068,7 +1068,8 @@ impl<K: PrewriteKind> Prewriter<K> {
             proof {
                 lemma_prewrite_cost_step(all, p0.primary@, idx);
                 lemma_prewrite_cost_prefix(all, p0.primary@, idx + 1);
-                assert(prewrite_fits(*txn, key.0@, props, m));
+                assert(*secondaries is None); // the classic command (the loop's invariant)
+                assert(prewrite_fits(*txn, key.0@, props, m, None));
                 if p0.kind.skips() {
                     assert(keys_of_m::<K::Mutation>(total)[idx] == key.0@);
                     assert forall|c: int| !(#[trigger] has_version(v, key.0@, c)) by {

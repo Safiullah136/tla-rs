@@ -124,9 +124,24 @@ pub spec const WRITE_BYTES_OVERHEAD: int = 64;
 /// and the generation (11 each): at most 103; 128 as a round bound.
 pub spec const LOCK_BYTES_OVERHEAD: int = 128;
 
+/// [T3b-2] The bytes the secondaries add to a lock record: a length prefix (at most 10 bytes) and the key, each.
+pub open spec fn sec_bytes(s: Seq<Vec<u8>>) -> int
+    decreases s.len(),
+{
+    if s.len() == 0 { 0 } else { sec_bytes(s.drop_last()) + 10 + s.last()@.len() }
+}
+
+pub proof fn lemma_sec_bytes_nonneg(s: Seq<Vec<u8>>)
+    ensures sec_bytes(s) >= 0,
+    decreases s.len(),
+{
+    if s.len() > 0 { lemma_sec_bytes_nonneg(s.drop_last()); }
+}
+
+/// The lock record's length: the overhead, the primary, a short value, [T3b-2] the secondaries (a trusted codec bound).
 pub broadcast proof fn axiom_lock_bytes_len(l: Lock)
-    requires l.secondaries@.len() == 0, l.rollback_ts@.len() == 0,
-    ensures #[trigger] lock_bytes_len(l) <= LOCK_BYTES_OVERHEAD + l.primary@.len() + short_len(l.short_value),
+    requires l.rollback_ts@.len() == 0,
+    ensures #[trigger] lock_bytes_len(l) <= LOCK_BYTES_OVERHEAD + l.primary@.len() + short_len(l.short_value) + sec_bytes(l.secondaries@),
 { admit(); }
 
 pub broadcast proof fn axiom_write_bytes_len(w: Write)

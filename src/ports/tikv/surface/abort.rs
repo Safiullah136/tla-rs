@@ -1941,6 +1941,16 @@ pub open spec fn rl_hosted(cfg: TCfg, i: int, key_locks: Seq<(Key, Lock)>, statu
     &&& forall|j: int, j2: int| 0 <= j < j2 < key_locks.len() ==> #[trigger] rl_key(key_locks, j) != #[trigger] rl_key(key_locks, j2)
 }
 
+/// [T3b-2] One lock's facts from `rl_hosted` (read per lock: the quantified forms assemble unreliably).
+pub proof fn lemma_rl_hosted_at(cfg: TCfg, i: int, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int)
+    requires rl_hosted(cfg, i, key_locks, statuses), 0 <= j < key_locks.len(),
+    ensures
+        is_encoded(rl_key(key_locks, j)), rl_txn(key_locks, j).0 > 0, statuses.contains_key(rl_txn(key_locks, j)),
+        rl_cts(statuses, key_locks, j).0 != 0 ==> rl_txn(key_locks, j).0 < rl_cts(statuses, key_locks, j).0,
+{
+    assert(rl_key(key_locks, j) == key_locks[j].0.0@);
+}
+
 /// Each remaining lock's key is fresh for its action: for a commit, no record of the key carries the commit
 /// timestamp and no rollback sits at it; for a rollback, no record of the key carries the start timestamp.
 pub open spec fn rl_fresh(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, from: int) -> bool {

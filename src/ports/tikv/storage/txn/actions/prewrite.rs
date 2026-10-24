@@ -8,7 +8,8 @@
 // #[PerformanceCriticalPath]
 use std::cmp;
 use vstd::prelude::*;
-use crate::ports::tikv::surface::codec::{is_encoded, dec_key, with_ts, lock_of, axiom_with_ts, axiom_lock_bytes_len, short_len, LOCK_BYTES_OVERHEAD};
+use crate::ports::tikv::surface::codec::{is_encoded, dec_key, with_ts, lock_of, axiom_with_ts, axiom_lock_bytes_len, short_len, LOCK_BYTES_OVERHEAD, sec_bytes, lemma_sec_bytes_nonneg};
+use crate::ports::tikv::shims::concurrency_manager::{cm_lock_key, cm_lock_slot, slot_max_ts, slot_set, cm_unlock_slot}; // [T3b-2]
 use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, write_matches};
 use crate::ports::tikv::surface::couple::rolls_back;
 use crate::ports::tikv::surface::host_types::features_enabled;
@@ -54,13 +55,35 @@ broadcast use axiom_with_ts, axiom_lock_bytes_len;
 pub open spec fn prewrite_gate(props: TransactionProperties<'_>, m: Mutation, secondary_keys: Option<Vec<Vec<u8>>>,
     action: PrewriteRequestPessimisticAction, expected_for_update_ts: Option<TimeStamp>, generation: u64) -> bool
 {
-    &&& props.kind is Optimistic && props.commit_kind is TwoPc && !props.need_old_value
+    &&& props.kind is Optimistic && !props.need_old_value
     &&& props.assertion_level == AssertionLevel::Off
-    &&& secondary_keys is None && action == PrewriteRequestPessimisticAction::SkipPessimisticCheck
+    // [T3b-2] classic (no secondaries, two-phase) or async commit (secondaries, `CommitKind::Async`); no 1PC
+    &&& ((secondary_keys is None && props.commit_kind is TwoPc) || (secondary_keys is Some && props.commit_kind is Async))
+    &&& action == PrewriteRequestPessimisticAction::SkipPessimisticCheck
     &&& expected_for_update_ts is None && generation == 0
     &&& !(m is SharedLock)
-    &&& props.start_ts.0 > 0 // a TSO timestamp
+    &&& props.start_ts.0 > 0 && props.start_ts.0 < u64::MAX // a TSO timestamp ([T3b-2] below the maximum: `.next()`)
     &&& !features_enabled()
+}
+
+/// [T3b-2] The secondaries a prewrite carries, as sequences (`None`: a classic prewrite).
+pub open spec fn secs(sk: Option<Vec<Vec<u8>>>) -> Option<Seq<Seq<u8>>> {
+    match sk { None => None, Some(v) => Some(v@.map(|i: int, x: Vec<u8>| x@)) }
+}
+
+/// [T3b-2] The bytes the secondaries add to a lock record (an upper bound: 0 without them).
+pub open spec fn sec_bytes_opt(sk: Option<Vec<Vec<u8>>>) -> int {
+    match sk { None => 0, Some(v) => sec_bytes(v@) }
+}
+
+/// [T3b-2] The secondaries' sequence (empty without them), for the size bound.
+pub open spec fn sec_bytes_arg(sk: Option<Vec<Vec<u8>>>) -> Seq<Vec<u8>> {
+    match sk { None => Seq::empty(), Some(v) => v@ }
+}
+
+/// [T3b-2] `r` is the fallback error of the async path (`CommitTsTooLarge`).
+pub open spec fn too_large(r: Result<TimeStamp>) -> bool {
+    r is Err && (*r->Err_0.0) is CommitTsTooLarge
 }
 
 /// The lock kind a mutation takes (`LockType::from_mutation`).
@@ -108,6 +131,37 @@ pub open spec fn lock_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, loc
     &&& lock_shape(lock_of(new[lk]->Put_2@).unwrap(), lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source)
 }
 
+/// [T3b-2] An async-commit lock record: `lock_shape` with the flag, the secondaries and the computed minimum.
+pub open spec fn lock_shape_async(l: Lock, lock_type: LockType, primary: Seq<u8>, start_ts: TimeStamp, ttl: u64, value: Option<Value>,
+    txn_size: u64, min: TimeStamp, txn_source: u64, secondaries: Seq<Seq<u8>>) -> bool
+{
+    &&& l.lock_type == lock_type && l.primary@ == primary && l.ts == start_ts && l.ttl == ttl
+    &&& (l.short_value is Some <==> (value is Some && !long_value(value)))
+    &&& (l.short_value is Some ==> l.short_value.unwrap()@ == value.unwrap()@)
+    &&& l.for_update_ts.0 == 0 && l.txn_size == txn_size && l.min_commit_ts == min
+    &&& l.use_async_commit && !l.use_one_pc && l.secondaries@.map(|i: int, x: Vec<u8>| x@) == secondaries && l.rollback_ts@.len() == 0
+    &&& l.last_change == LastChange::Unknown && l.txn_source == txn_source && l.generation == 0
+}
+
+/// [T3b-2] `lock_batch` for an async-commit record.
+pub open spec fn lock_batch_async(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min: TimeStamp, txn_source: u64, secondaries: Seq<Seq<u8>>) -> bool
+{
+    let n = old.len() as int;
+    let lk = if long_value(value) { n + 1 } else { n };
+    &&& new.len() == lk + 1
+    &&& (if long_value(value) {
+            &&& new == old.push(new[n]).push(new[n + 1])
+            &&& new[n] is Put && new[n]->Put_0@ == CF_DEFAULT@ && new[n]->Put_1.0@ == with_ts(kb, start_ts.0 as int)
+            &&& new[n]->Put_2@ == value.unwrap()@
+        } else {
+            new == old.push(new[n])
+        })
+    &&& new[lk] is Put && new[lk]->Put_0@ == CF_LOCK@ && new[lk]->Put_1.0@ == kb
+    &&& lock_of(new[lk]->Put_2@) is Some
+    &&& lock_shape_async(lock_of(new[lk]->Put_2@).unwrap(), lock_type, primary, start_ts, ttl, value, txn_size, min, txn_source, secondaries)
+}
+
 /// The batch gained the prewrite of mutation `m` under `props`.
 pub open spec fn prewrite_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation) -> bool {
     lock_batch(old, new, kb, lock_type_of(m).unwrap(), props.primary@, props.start_ts, props.lock_ttl, m.spec_value(),
@@ -118,44 +172,70 @@ pub open spec fn prewrite_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>,
 /// own) or a constraint check (`CheckNotExists`) writes nothing; otherwise the key was unlocked, no version of it is
 /// committed after the start timestamp, the transaction has no rollback record on it, and the batch gained the
 /// lock (and a long value).
+/// [T3b-2] The facts a prewrite of `kb` read: the key unlocked, no version committed after the start timestamp,
+/// no rollback of the transaction on it.
+pub open spec fn prewrite_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> bool {
+    &&& lock_at(v, kb) is None
+    &&& forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0
+    &&& !rolls_back(v, kb, start_ts.0 as int)
+}
+
+/// [T3b-2] `sec`: the secondaries the prewrite carried (`None`: classic). A classic prewrite writes the record
+/// with the request's minimum and reports 0; an async one writes the async record with the computed minimum it
+/// reports (above the start, at least the request's); the fallback (`CommitTsTooLarge`) writes the classic record
+/// and reports the error. Any other error writes nothing.
 pub open spec fn prewrite_step(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
-    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, old: Seq<Modify>, new: Seq<Modify>, r: Result<(TimeStamp, OldValue)>) -> bool
+    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sec: Option<Seq<Seq<u8>>>, old: Seq<Modify>, new: Seq<Modify>,
+    r: Result<(TimeStamp, OldValue)>) -> bool
 {
-    r is Ok ==> {
-        let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
+    let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
+    &&& (r is Ok ==> {
         if own || m is CheckNotExists {
             new == old
         } else {
-            &&& lock_at(v, kb) is None
-            &&& forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0
-            &&& !rolls_back(v, kb, start_ts.0 as int)
-            &&& lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source)
+            &&& prewrite_facts(v, kb, start_ts)
+            &&& (sec is None ==> r.unwrap().0.0 == 0
+                && lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source))
+            &&& (sec is Some ==> r.unwrap().0.0 > start_ts.0 && r.unwrap().0.0 >= min_commit_ts.0
+                && lock_batch_async(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, r.unwrap().0, txn_source, sec.unwrap()))
         }
-    }
+    })
+    &&& (r is Err ==> new == old
+        || (sec is Some && (*r->Err_0.0) is CommitTsTooLarge && !own && !(m is CheckNotExists) && prewrite_facts(v, kb, start_ts)
+            && lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source)))
 }
 
 /// `prewrite_step` with the properties' fields, over the buffers' batches.
-pub open spec fn prewrite_outcome(v: MvccView, kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation,
+pub open spec fn prewrite_outcome(v: MvccView, kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation, sk: Option<Vec<Vec<u8>>>,
     old: MvccTxn, new: MvccTxn, r: Result<(TimeStamp, OldValue)>) -> bool
 {
-    prewrite_step(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source,
+    prewrite_step(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source, secs(sk),
         old.modifies@, new.modifies@, r)
+}
+
+/// [T3b-2] The write buffer's frame across a prewrite: as `buffer_frame`, but an async prewrite pushes its key guard.
+pub open spec fn buffer_frame_g(old: MvccTxn, new: MvccTxn) -> bool {
+    &&& new.start_ts == old.start_ts
+    &&& new.locks_for_1pc == old.locks_for_1pc
+    &&& new.concurrency_manager == old.concurrency_manager
+    &&& (new.guards == old.guards || new.guards@ == old.guards@.push(new.guards@.last()))
 }
 
 /// The bytes a prewrite charges the batch at most: the lock record (`LOCK_BYTES_OVERHEAD` plus the primary and a
 /// short value, `codec.rs`) and, for a long value, the default-CF entry.
-pub open spec fn lock_cost(kb: Seq<u8>, primary: Seq<u8>, value: Option<Value>) -> int {
-    cf_size(CF_LOCK) + kb.len() + LOCK_BYTES_OVERHEAD + primary.len() + 255
+pub open spec fn lock_cost(kb: Seq<u8>, primary: Seq<u8>, value: Option<Value>, sb: int) -> int {
+    cf_size(CF_LOCK) + kb.len() + LOCK_BYTES_OVERHEAD + primary.len() + 255 + sb
         + if long_value(value) { cf_size(CF_DEFAULT) + kb.len() + 8 + value.unwrap()@.len() } else { 0 }
 }
 
-pub open spec fn prewrite_cost(kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation) -> int {
-    lock_cost(kb, props.primary@, m.spec_value())
+/// [T3b-2] `sk`: the request's secondaries (their bytes join the primary's record; counted for every key: a bound).
+pub open spec fn prewrite_cost(kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation, sk: Option<Vec<Vec<u8>>>) -> int {
+    lock_cost(kb, props.primary@, m.spec_value(), sec_bytes_opt(sk))
 }
 
 /// [T-slice] The batch's byte counter can take the prewrite (a resource bound, `gate.md`).
-pub open spec fn prewrite_fits(txn: MvccTxn, kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation) -> bool {
-    txn.write_size + prewrite_cost(kb, props, m) <= usize::MAX
+pub open spec fn prewrite_fits(txn: MvccTxn, kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation, sk: Option<Vec<Vec<u8>>>) -> bool {
+    txn.write_size + prewrite_cost(kb, props, m, sk) <= usize::MAX
 }
 
 /// [port, T-slice, T9-call] `txn.concurrency_manager.update_max_ts(ts, || format!("prewrite-{}", ts))`: the
@@ -221,13 +301,15 @@ pub fn prewrite<S: Snapshot>(
         old(txn).start_ts == txn_props.start_ts, old(reader).start_ts == txn_props.start_ts,
         txn_props.kind == TransactionKind::Optimistic(true) ==>
             forall|c: int| !(#[trigger] has_version(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, c)),
-        prewrite_fits(*old(txn), mutation.spec_key().0@, *txn_props, mutation),
+        prewrite_fits(*old(txn), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
-        buffer_frame(*old(txn), *txn),
-        txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation),
-        prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *old(txn), *txn, r),
-        r is Err ==> txn.modifies@ == old(txn).modifies@, // an error writes nothing (every error of the gated path precedes the lock)
+        buffer_frame_g(*old(txn), *txn),
+        txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
+        prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys, *old(txn), *txn, r),
+        // [T3b-2] the guards: pushed only by an async record that went through
+        *secondary_keys is None ==> txn.guards == old(txn).guards,
+        r is Err ==> txn.guards == old(txn).guards,
 {
     prewrite_with_generation(
         txn,
@@ -259,17 +341,20 @@ pub fn prewrite_with_generation<S: Snapshot>(
         txn_props.kind == TransactionKind::Optimistic(true) ==>
             forall|c: int| !(#[trigger] has_version(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, c)),
         // [T-slice] the batch's byte counter does not overflow (a resource bound, `gate.md`)
-        prewrite_fits(*old(txn), mutation.spec_key().0@, *txn_props, mutation),
+        prewrite_fits(*old(txn), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
-        buffer_frame(*old(txn), *txn),
-        txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation),
-        prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *old(txn), *txn, r),
-        r is Err ==> txn.modifies@ == old(txn).modifies@, // an error writes nothing (every error of the gated path precedes the lock)
+        buffer_frame_g(*old(txn), *txn),
+        txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
+        prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys, *old(txn), *txn, r),
+        // [T3b-2] the guards: pushed only by an async record that went through
+        *secondary_keys is None ==> txn.guards == old(txn).guards,
+        r is Err ==> txn.guards == old(txn).guards,
 {
     let ghost v = reader.reader.snapshot.mvcc_view();
     let ghost m0 = mutation;
     let ghost kb = mutation.spec_key().0@;
+    proof { lemma_sec_bytes_nonneg(sec_bytes_arg(*secondary_keys)); } // [T3b-2] the cost bound is nonnegative
     let mut mutation =
         PrewriteMutation::from_mutation(mutation, secondary_keys, pessimistic_action, txn_props)?;
 
@@ -478,13 +563,27 @@ pub fn prewrite_with_generation<S: Snapshot>(
         assert(mutation.key.0@ == kb);
         assert(mutation.value == m0.spec_value());
         assert(mutation.lock_type == lock_type_of(m0));
-        assert(lock_cost(kb, mutation.txn_props.primary@, mutation.value) == prewrite_cost(kb, *txn_props, m0));
+        assert(lock_cost(kb, mutation.txn_props.primary@, mutation.value, sec_bytes_opt(*secondary_keys)) == prewrite_cost(kb, *txn_props, m0, *secondary_keys));
     }
+    // [port, T3b-2, T9-syntax] `mutation.write_lock(..)?` as a `let` and a `?`: the outcome is read before it propagates
     let final_min_commit_ts =
-        mutation.write_lock(lock_status, txn, is_new_lock, generation, shared_locks)?;
+        mutation.write_lock(lock_status, txn, is_new_lock, generation, shared_locks);
     proof {
-        assert(prewrite_batch(old(txn).modifies@, txn.modifies@, kb, *txn_props, m0));
+        assert(mutation.secondary_keys == secondary_keys);
+        if secondary_keys.is_none() {
+            assert(prewrite_batch(old(txn).modifies@, txn.modifies@, kb, *txn_props, m0));
+        } else if final_min_commit_ts is Ok {
+            // [T3b-2] the async record with the computed minimum, its guard pushed
+            assert(lock_batch_async(old(txn).modifies@, txn.modifies@, kb, lock_type_of(m0).unwrap(), txn_props.primary@,
+                txn_props.start_ts, txn_props.lock_ttl, m0.spec_value(), txn_props.txn_size, final_min_commit_ts.unwrap(),
+                txn_props.txn_source, secs(*secondary_keys).unwrap()));
+        } else {
+            // [T3b-2] the fallback: the classic record, the error
+            assert(too_large(final_min_commit_ts));
+            assert(prewrite_batch(old(txn).modifies@, txn.modifies@, kb, *txn_props, m0));
+        }
     }
+    let final_min_commit_ts = final_min_commit_ts?;
 
     fail_point!("after_prewrite_one_key");
 
@@ -944,20 +1043,41 @@ impl<'a> PrewriteMutation<'a> {
     ) -> (r: Result<TimeStamp>)
         requires
             self.lock_type is Some, self.lock_type.unwrap() != LockType::Shared,
-            self.txn_props.kind is Optimistic, self.txn_props.commit_kind is TwoPc,
-            *self.secondary_keys is None, shared_locks is None, generation == 0, is_new_lock, lock_status is None,
+            self.txn_props.kind is Optimistic,
+            // [T3b-2] classic or async commit (the gate)
+            (*self.secondary_keys is None && self.txn_props.commit_kind is TwoPc)
+                || (*self.secondary_keys is Some && self.txn_props.commit_kind is Async),
+            self.txn_props.start_ts.0 < u64::MAX, self.min_commit_ts.0 <= u64::MAX,
+            shared_locks is None, generation == 0, is_new_lock, lock_status is None,
             !features_enabled(), is_encoded(self.key.0@),
-            old(txn).write_size + lock_cost(self.key.0@, self.txn_props.primary@, self.value) <= usize::MAX,
+            old(txn).write_size + lock_cost(self.key.0@, self.txn_props.primary@, self.value, sec_bytes_opt(*self.secondary_keys)) <= usize::MAX,
         ensures
-            buffer_frame(*old(txn), *txn),
-            txn.write_size <= old(txn).write_size + lock_cost(self.key.0@, self.txn_props.primary@, self.value),
-            r is Ok, // under the gate every error path of `write_lock` is a dead arm
-            r.unwrap().0 == 0 && lock_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
-                self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
-                self.min_commit_ts, self.txn_props.txn_source),
+            buffer_frame_g(*old(txn), *txn),
+            txn.write_size <= old(txn).write_size + lock_cost(self.key.0@, self.txn_props.primary@, self.value, sec_bytes_opt(*self.secondary_keys)),
+            // the classic record: `Ok(0)`, the request's minimum, no guard (every error path a dead arm)
+            *self.secondary_keys is None ==> r is Ok && r.unwrap().0 == 0 && txn.guards == old(txn).guards
+                && lock_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
+                    self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
+                    self.min_commit_ts, self.txn_props.txn_source),
+            // [T3b-2] the async record with the computed minimum, its guard pushed with the record published; or the
+            // fallback: the classic record, the error, no guard
+            *self.secondary_keys is Some ==> {
+                ||| (r is Ok && r.unwrap().0 > self.txn_props.start_ts.0 && r.unwrap().0 >= self.min_commit_ts.0
+                    && lock_batch_async(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
+                        self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
+                        r.unwrap(), self.txn_props.txn_source, secs(*self.secondary_keys).unwrap())
+                    && txn.guards@ == old(txn).guards@.push(txn.guards@.last())
+                    && txn.guards@.last().key@ == self.key.0@
+                    && txn.guards@.last().published@ == lock_of(txn.modifies@.last()->Put_2@))
+                ||| (too_large(r) && txn.guards == old(txn).guards
+                    && lock_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
+                        self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
+                        self.min_commit_ts, self.txn_props.txn_source))
+            },
     {
         let ghost kb = self.key.0@;
         let ghost value0 = self.value;
+        proof { lemma_sec_bytes_nonneg(sec_bytes_arg(*self.secondary_keys)); } // [T3b-2]
         let mut try_one_pc = self.try_one_pc();
 
         let for_update_ts_to_write = match (self.txn_props.for_update_ts(), lock_status) {
@@ -999,13 +1119,15 @@ impl<'a> PrewriteMutation<'a> {
 
         if let Some(secondary_keys) = self.secondary_keys {
             lock.use_async_commit = true;
-            lock.secondaries = secondary_keys.to_owned();
+            lock.secondaries = clone_secondaries(secondary_keys); // [port, T3b-2, T9-call] `secondary_keys.to_owned()`
         } else if try_one_pc {
             // Set `use_one_pc` to true to prevent the in-memory lock from being skipped
             // when reading with max-ts.
             lock.use_one_pc = true;
         }
 
+        let ghost lock_before = lock;
+        let ghost guards_before = txn.guards@;
         let final_min_commit_ts = if lock.use_async_commit || try_one_pc {
             let res = async_commit_timestamps(
                 &self.key,
@@ -1026,6 +1148,18 @@ impl<'a> PrewriteMutation<'a> {
         } else {
             Ok(TimeStamp::zero())
         };
+        proof {
+            // [T3b-2] the async path: the published record is the lock as it is written below (`Ok`), or the lock
+            // is back to its classic shape (the fallback)
+            if self.secondary_keys.is_some() {
+                if final_min_commit_ts is Ok {
+                    assert(txn.guards@.last().published@ == Some(lock));
+                } else {
+                    assert(lock == (Lock { use_async_commit: false, secondaries: lock.secondaries, ..lock_before }));
+                    assert(lock.secondaries@.len() == 0);
+                }
+            }
+        }
 
         // safety check for shared lock.
         if let Some(mut shared) = shared_locks {
@@ -1056,10 +1190,13 @@ impl<'a> PrewriteMutation<'a> {
             txn.put_locks_for_1pc(self.key, lock, lock_status.has_pessimistic_lock());
         } else {
             proof {
-                // the lock record's size (`codec.rs`): the overhead, the primary, a short value
+                // the lock record's size (`codec.rs`): the overhead, the primary, a short value, [T3b-2] the secondaries
                 axiom_lock_bytes_len(lock);
                 assert(short_len(lock.short_value) <= 255);
                 assert(lock.primary@ == self.txn_props.primary@);
+                assert(sec_bytes(lock.secondaries@) <= sec_bytes_opt(*self.secondary_keys)) by {
+                    if lock.secondaries@.len() == 0 { assert(sec_bytes(lock.secondaries@) == 0); lemma_sec_bytes_nonneg(sec_bytes_arg(*self.secondary_keys)); }
+                }
             }
             txn.put_lock(self.key, &lock, is_new_lock);
         }
@@ -1246,7 +1383,11 @@ impl<'a> PrewriteMutation<'a> {
 
 // The final_min_commit_ts will be calculated if either async commit or 1PC is
 // enabled. It's allowed to enable 1PC without enabling async commit.
-#[verifier::external_body] // [port, T-slice] async commit / 1PC: outside the gate (signature level)
+/// [T3b-2] Verified. The closure `key_guard.with_lock(|l| { .. })` is opened into the slot operations
+/// (`cm_lock_slot` .. `cm_unlock_slot`): the same critical section as one guard object (Verus closures cannot take
+/// `&mut` parameters), with `max_ts` read through the slot (what the fence argument rests on); `cmp::max` on
+/// timestamps as `ts_max` (the port's `cmp::max` specification says only "one of the two"); the closure's
+/// `return Err(..)` releases the slot explicitly. `[port, T3b-2, T9-closure]`, docs/ghost-log/tikv/port-audit.md §4.45.
 fn async_commit_timestamps(
     key: &Key,
     lock: &mut Lock,
@@ -1254,50 +1395,90 @@ fn async_commit_timestamps(
     for_update_ts: TimeStamp,
     max_commit_ts: TimeStamp,
     txn: &mut MvccTxn,
-) -> Result<TimeStamp> {
+) -> (r: Result<TimeStamp>)
+    requires start_ts.0 < u64::MAX, for_update_ts.0 == 0,
+    ensures
+        txn.start_ts == old(txn).start_ts, txn.write_size == old(txn).write_size, txn.modifies == old(txn).modifies,
+        txn.locks_for_1pc == old(txn).locks_for_1pc, txn.new_locks == old(txn).new_locks,
+        txn.concurrency_manager == old(txn).concurrency_manager,
+        r is Ok ==> *lock == (Lock { min_commit_ts: r.unwrap(), ..*old(lock) })
+            && r.unwrap().0 > start_ts.0 && r.unwrap().0 >= old(lock).min_commit_ts.0
+            && txn.guards@ == old(txn).guards@.push(txn.guards@.last())
+            && txn.guards@.last().key@ == key.0@ && txn.guards@.last().published@ == Some(*lock),
+        r is Err ==> *lock == *old(lock) && txn.guards == old(txn).guards && too_large(r),
+{
     // This operation should not block because the latch makes sure only one thread
     // is operating on this key.
-    let key_guard = crate::ports::tikv::shims::futures_executor::block_on(txn.concurrency_manager.lock_key(key));
+    let mut key_guard = cm_lock_key(&txn.concurrency_manager, key); // `block_on(txn.concurrency_manager.lock_key(key))`
 
-    let final_min_commit_ts = key_guard.with_lock(|l| {
-        let max_ts = txn.concurrency_manager.max_ts();
-        fail_point!("before-set-lock-in-memory");
-        let min_commit_ts = cmp::max(cmp::max(max_ts, start_ts), for_update_ts).next();
-        let min_commit_ts = cmp::max(lock.min_commit_ts, min_commit_ts);
+    let mut slot = cm_lock_slot(&txn.concurrency_manager, &key_guard); // `key_guard.with_lock(|l| {`
+    let max_ts = slot_max_ts(&mut slot); // `txn.concurrency_manager.max_ts()`
+    fail_point!("before-set-lock-in-memory");
+    let min_commit_ts = ts_max(ts_max(max_ts, start_ts), for_update_ts).next();
+    let min_commit_ts = ts_max(lock.min_commit_ts, min_commit_ts);
 
-        #[cfg(feature = "failpoints")]
-        let injected_fallback = (|| {
-            fail_point!("async_commit_1pc_force_fallback", |_| {
-                info!("[failpoint] injected fallback for async commit/1pc transaction"; "start_ts" => start_ts);
-                true
-            });
-            false
-        })();
-        #[cfg(not(feature = "failpoints"))]
-        let injected_fallback = false;
+    #[cfg(feature = "failpoints")]
+    let injected_fallback = (|| {
+        fail_point!("async_commit_1pc_force_fallback", |_| {
+            info!("[failpoint] injected fallback for async commit/1pc transaction"; "start_ts" => start_ts);
+            true
+        });
+        false
+    })();
+    #[cfg(not(feature = "failpoints"))]
+    let injected_fallback = false;
 
-        if (!max_commit_ts.is_zero() && min_commit_ts > max_commit_ts) || injected_fallback {
-            warn!("commit_ts is too large, fallback to normal 2PC";
-                "key" => crate::ports::tikv::shims::log_wrappers::Value::key(key.as_encoded()),
-                "start_ts" => start_ts,
-                "min_commit_ts" => min_commit_ts,
-                "max_commit_ts" => max_commit_ts,
-                "lock" => ?lock);
-            return Err(ErrorInner::CommitTsTooLarge {
-                start_ts,
-                min_commit_ts,
-                max_commit_ts,
-            });
-        }
+    if (!max_commit_ts.is_zero() && min_commit_ts > max_commit_ts) || injected_fallback {
+        warn!("commit_ts is too large, fallback to normal 2PC";
+            "key" => crate::ports::tikv::shims::log_wrappers::Value::key(key.as_encoded()),
+            "start_ts" => start_ts,
+            "min_commit_ts" => min_commit_ts,
+            "max_commit_ts" => max_commit_ts,
+            "lock" => ?lock);
+        cm_unlock_slot(&mut key_guard, slot); // the closure's early return leaves `with_lock`
+        return Err(commit_ts_too_large(start_ts, min_commit_ts, max_commit_ts)); // `ErrorInner::CommitTsTooLarge { .. }` through `?`
+    }
 
-        lock.min_commit_ts = min_commit_ts;
-        *l = Some(lock.clone());
-        Ok(min_commit_ts)
-    })?;
+    lock.min_commit_ts = min_commit_ts;
+    slot_set(&mut slot, Some(clone_lock(lock))); // `*l = Some(lock.clone())`
+    let final_min_commit_ts = min_commit_ts; // `Ok(min_commit_ts)` out of the closure, `?`
+    cm_unlock_slot(&mut key_guard, slot); // `})`
 
     txn.guards.push(key_guard);
 
     Ok(final_min_commit_ts)
+}
+
+/// [port, T3b-2, T9-call] `cmp::max` on two timestamps (the port's `core::cmp::max` specification is "one of the two").
+fn ts_max(a: TimeStamp, b: TimeStamp) -> (r: TimeStamp)
+    ensures r.0 == if a.0 >= b.0 { a.0 } else { b.0 },
+{
+    if a.0 >= b.0 { a } else { b }
+}
+
+/// [port, T3b-2, T9-call] `secondary_keys.to_owned()`: a copy of the secondaries (vstd has no spec for `to_owned`).
+#[verifier::external_body]
+fn clone_secondaries(s: &Vec<Vec<u8>>) -> (r: Vec<Vec<u8>>)
+    ensures r@ == s@,
+{
+    s.to_owned()
+}
+
+/// [port, T3b-2, T9-call] `lock.clone()` (the derived clone has no specification).
+#[verifier::external_body]
+fn clone_lock(l: &Lock) -> (r: Lock)
+    ensures r == *l,
+{
+    l.clone()
+}
+
+/// [port, T3b-2, T9-call] `ErrorInner::CommitTsTooLarge { start_ts, min_commit_ts, max_commit_ts }` as the error the
+/// closure's `?` would make of it.
+#[verifier::external_body]
+fn commit_ts_too_large(start_ts: TimeStamp, min_commit_ts: TimeStamp, max_commit_ts: TimeStamp) -> (r: Error)
+    ensures (*r.0) is CommitTsTooLarge,
+{
+    ErrorInner::CommitTsTooLarge { start_ts, min_commit_ts, max_commit_ts }.into()
 }
 
 // TiKV may fails to write pessimistic locks due to pipelined process.

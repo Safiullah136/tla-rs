@@ -1457,6 +1457,9 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
             lemma_lock_consistent_of(cfg, 0, v0, replay(h0), rl_key(kl, j));
             lemma_slot_free_of(cfg, 0, v0, replay(h0), rl_key(kl, j), rl_txn(kl, j).0 as int);
         }
+        // [T3b-2] the gate assembled lock by lock
+        assert(crate::ports::tikv::surface::abort::rl_hosted(cfg, 0, kl, st));
+        crate::ports::tikv::storage::txn::commands::resolve_lock::lemma_resolve_gate_of(cfg, 0, kl, st, v0);
         assert(resolve_gate(kl, st, v0));
     }
     let snap = e.snapshot();

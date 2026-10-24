@@ -1134,3 +1134,31 @@ proof-block call each, `lemma_classic_no_async(..)`, before `lemma_env_issue_com
 of the transaction's locks is an async one (the spec's `IssueCommit` claims the client fell back). Ghost code only;
 no executable line changed. `drive_latch_parked`'s resource limit raised to 120 (the Couple grew by the minima
 clauses).
+
+### 4.45 [T3b-2 A] The async prewrite action verified (2026-10-24)
+
+`storage/txn/actions/prewrite.rs`, the one function the gate had excluded, `async_commit_timestamps`, enters `verus!`:
+
+- `[port, T3b-2, T9-closure]` `key_guard.with_lock(|l| { .. })` → `let mut slot = cm_lock_slot(..); .. cm_unlock_slot(&mut key_guard, slot);`
+  with the closure's body between: Verus closures cannot take `&mut` parameters. The critical section is the same
+  (the slot lock is held from `cm_lock_slot` to `cm_unlock_slot`); the closure's `return Err(..)` becomes
+  `cm_unlock_slot(..); return Err(..)` (the closure's drop released the slot). Inside it, `*l = Some(lock.clone())`
+  → `slot_set(&mut slot, Some(clone_lock(lock)))`, and `txn.concurrency_manager.max_ts()` → `slot_max_ts(&mut slot)`
+  (the same atomic load, recorded by the slot as `max_ts_seen`: what `slot_set` checks the minimum against — the
+  fence argument of roadmap T3b-1).
+- `[port, T3b-2, T9-call]` `block_on(txn.concurrency_manager.lock_key(key))` → `cm_lock_key(&txn.concurrency_manager, key)`
+  (the shim's blocking acquire; the `async fn` polled once by the port's executor is the same call).
+- `[port, T3b-2, T9-call]` `cmp::max(a, b)` on timestamps → `ts_max(a, b)` (the port's specification of
+  `core::cmp::max` says only "one of the two"; `ts_max` is the comparison on the inner `u64`).
+- `[port, T3b-2, T9-call]` `secondary_keys.to_owned()` → `clone_secondaries(secondary_keys)`; `lock.clone()` →
+  `clone_lock(lock)`; `ErrorInner::CommitTsTooLarge { .. }` (through the closure's `?`) → `commit_ts_too_large(..)`:
+  three `external_body` helpers with the obvious contracts (vstd has no specification for `to_owned`, the derived
+  `Clone`, or the error's `From`).
+
+Contracts changed: `prewrite_gate` admits `secondary_keys is Some` with `CommitKind::Async` (optimistic, no 1PC) and
+asks `start_ts < u64::MAX` (`.next()`); `prewrite_step` takes the secondaries and states the three outcomes (classic
+record and 0; async record with the computed minimum above the start and at least the request's; the fallback
+`CommitTsTooLarge` with the classic record written); `lock_cost` / `prewrite_cost` / `prewrite_fits` count the
+secondaries' bytes (`sec_bytes`, a bound), `codec::axiom_lock_bytes_len` bounds the record with them (the only
+trusted item touched: the bound grew by `sec_bytes`); `buffer_frame_g` lets an async prewrite push its key guard.
+`commands/prewrite.rs` and `surface/segments.rs` pass `None` (the classic chain) until step B.

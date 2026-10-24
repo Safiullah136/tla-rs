@@ -176,7 +176,7 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
 /// [T2-4f] The gate at the snapshot, from the store's facts at a view the snapshot agrees with on the command's keys
 /// (the current view at the snapshot, or a later one) and the stable part of readiness; the check's byte bound is the
 /// premise `cmd_view_ok`.
-#[verifier::rlimit(60)]
+#[verifier::rlimit(120)] // [T3b-2] the module grew (the async prewrite step)
 pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, sch: Seq<int>, cmd: Command, v0: MvccView, dom: ISet<u64>)
     requires
         store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, sch),
@@ -277,6 +277,9 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                     lemma_lock_consistent_same(vn, v0, rl_key(kl, j));
                     lemma_slot_free_same(vn, v0, rl_key(kl, j), rl_txn(kl, j).0 as int);
                 }
+                // [T3b-2] the gate assembled lock by lock (`lemma_resolve_gate_of`: the stable part's facts, the two store facts)
+                assert(crate::ports::tikv::surface::abort::rl_hosted(cfg, 0, kl, st));
+                crate::ports::tikv::storage::txn::commands::resolve_lock::lemma_resolve_gate_of(cfg, 0, kl, st, v0);
                 assert(resolve_gate(kl, st, v0));
         },
         Command::Prewrite(c) => {

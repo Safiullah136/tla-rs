@@ -444,7 +444,7 @@ pub open spec fn prewrite_static(cfg: TCfg, i: int, c: Prewrite) -> bool {
     let p = c.spec_prewriter(arbitrary());
     &&& muts_hosted(cfg, i, c.mutations@, c.start_ts.0 as int) && tx_known(cfg, c.start_ts.0 as int)
     &&& floor_of(c.start_ts, c.min_commit_ts) == cfg.c[c.start_ts.0 as int].initial_floor
-    &&& c.start_ts.0 > 0 && c.lock_ttl < TTL_BOUND
+    &&& c.start_ts.0 > 0 && c.start_ts.0 < u64::MAX && c.lock_ttl < TTL_BOUND
     &&& p.kind.optimistic() && !p.kind.skips()
     &&& p.secondary_keys is None && !p.try_one_pc && p.assertion_level == AssertionLevel::Off
     &&& !features_enabled()

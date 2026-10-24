@@ -570,11 +570,11 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         let k = kid(kb);
         let vj = view_after(v, old);
         let r = outs[j - 1];
-        assert((r is Ok && prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, old, new, r))
+        assert((r is Ok && prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, old, new, r))
             || (r is Err && new == old));
         assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k));
         if prewrite_writes(v, kb, m, start_ts, r) {
-            assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, old, new, r));
+            assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, old, new, r));
             assert(lock_at(v, kb) is None);
             assert(lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source));
             assert(untouched(old, kb));
@@ -644,12 +644,12 @@ pub proof fn lemma_prewrite_chain_stable_same(v: MvccView, v2: MvccView, ms: Seq
 {
     let t = start_ts.0 as int;
     assert forall|j: int| 0 <= j < ms.len() implies
-        (((#[trigger] outs[j]) is Ok && prewrite_step(v2, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j], states[j + 1], outs[j]))
+        (((#[trigger] outs[j]) is Ok && prewrite_step(v2, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, states[j], states[j + 1], outs[j]))
         || (outs[j] is Err && states[j + 1] == states[j])) by {
         let kb = ms[j].spec_key().0@;
         assert(key_same(v, v2, kb));
         if outs[j] is Ok {
-            assert(prewrite_step(v, kb, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j], states[j + 1], outs[j]));
+            assert(prewrite_step(v, kb, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, states[j], states[j + 1], outs[j]));
             assert(lock_at(v2, kb) == lock_at(v, kb));
             assert forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v, kb, c) by {}
             assert(rolls_back(v2, kb, t) == rolls_back(v, kb, t));
@@ -694,7 +694,7 @@ pub proof fn lemma_prewrite_chain_held(v: MvccView, ms: Seq<Mutation>, start_ts:
         let m = ms[j - 1];
         let kb = m.spec_key().0@;
         let r = outs[j - 1];
-        assert((r is Ok && prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j - 1], states[j], r))
+        assert((r is Ok && prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, states[j - 1], states[j], r))
             || (r is Err && states[j] == states[j - 1]));
         if prewrite_writes(v, kb, m, start_ts, r) {
             lemma_lock_batch_held(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source, dom);
@@ -813,7 +813,7 @@ pub proof fn lemma_prewrite_chain_stable(v: MvccView, delta: Seq<Modify>, ms: Se
     let v2 = view_after(v, delta);
     let t = start_ts.0 as int;
     assert forall|j: int| 0 <= j < ms.len() implies
-        (((#[trigger] outs[j]) is Ok && prewrite_step(v2, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j], states[j + 1], outs[j]))
+        (((#[trigger] outs[j]) is Ok && prewrite_step(v2, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, states[j], states[j + 1], outs[j]))
         || (outs[j] is Err && states[j + 1] == states[j]))
         && prewrite_writes(v2, ms[j].spec_key().0@, ms[j], start_ts, outs[j]) == prewrite_writes(v, ms[j].spec_key().0@, ms[j], start_ts, outs[j]) by {
         let kb = ms[j].spec_key().0@;
@@ -858,7 +858,7 @@ pub proof fn lemma_prewrite_chain_untouched(v: MvccView, ms: Seq<Mutation>, star
         let m = ms[j - 1];
         let kb = m.spec_key().0@;
         let r = outs[j - 1];
-        assert((r is Ok && prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j - 1], states[j], r))
+        assert((r is Ok && prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, states[j - 1], states[j], r))
             || (r is Err && states[j] == states[j - 1]));
         if prewrite_writes(v, kb, m, start_ts, r) {
             lemma_lock_batch_keeps_untouched(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(),

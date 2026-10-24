@@ -275,7 +275,9 @@ pub fn cm_lock_slot(cm: &ConcurrencyManager, g: &KeyHandleGuard) -> (s: SlotGuar
 /// The manager's `max_ts`, read under the slot (upstream: `concurrency_manager.max_ts()` inside `with_lock`).
 #[verifier::external_body]
 pub fn slot_max_ts(s: &mut SlotGuard) -> (ts: TimeStamp)
-    ensures s.key@ == old(s).key@, s.stored@ == old(s).stored@, s.max_ts_seen@ == ts.0 as int,
+    // `max_ts` is below the maximum: the manager starts from a TSO timestamp and `update_max_ts` skips `TimeStamp::max()`
+    // (a host premise: every pushed timestamp is a TSO value)
+    ensures s.key@ == old(s).key@, s.stored@ == old(s).stored@, s.max_ts_seen@ == ts.0 as int, ts.0 < u64::MAX,
 {
     s.raw.max_ts()
 }
