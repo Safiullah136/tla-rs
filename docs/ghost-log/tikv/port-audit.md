@@ -1172,3 +1172,24 @@ the per-step cost and guards reasoning, and the certificate's assembly after the
 `lemma_lock_batch_async_keeps_untouched`; `prewriter_gate` / `prewriter_cert` / `write_result`'s contract widened as
 roadmap §5 (step B) records. `surface/ready.rs`: `prewrite_static` passes the request's secondaries to the cost
 bound (`None` under the classic gate).
+
+### 4.47 [T3b-2 C1] The view admits async records (2026-10-24)
+
+No executable line changed. `surface/views.rs`: `view_ok`'s lock clause no longer denies `use_async_commit` and the
+secondaries (1PC still denied); `classic_lock(v, k)` names the old clause per key. Ghost contracts: the gates of
+`cleanup` / `check_txn_status` / `rollback` / `resolve_lock` (a rolled-back lock) carry `classic_lock`; the actions
+`check_txn_status_lock_exists` (the lock classic) and `cleanup` (`classic_lock` at the key) require it; `cmd_view_ok`
+states it per command kind; the abort certificate, the segment and chain lemmas and the composed lemmas take it as a
+premise; `lemma_classic_no_async` is replaced by the host premises of host-contract §4; `lemma_prewrite_segments`
+ensures the classic prewrite records no minimum.
+
+### 4.48 [T3b-2 C2/C3] The async prewrite's certificate and chain (2026-10-24)
+
+One executable line changed, [port, T3b-2, T9-call]: `cmp::max(..)` on two timestamps in the `should_not_write` path
+spelled `ts_max(..)` (the port's own `max`, with the specification `core::cmp::max` lacks). Otherwise ghost only.
+`storage/txn/actions/prewrite.rs`: `check_lock` ensures the minimum it reports of a
+duplicate (the record's when async, 0 otherwise); `prewrite_step`'s duplicate / `CheckNotExists` branch states what
+the step reports (the duplicate's as `check_lock`; a `CheckNotExists` under async commit a minimum above the
+start). `storage/txn/mod.rs`: `lock_batch_async`, `lock_shape_async`, `too_large` re-exported. `surface/couple.rs`,
+`surface/segments.rs`, `surface/compose_bridge.rs`: the certificate, the chain's log and the composed lemma of
+coupling.md §4.16 (ghost only).

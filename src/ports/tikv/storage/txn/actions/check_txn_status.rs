@@ -130,6 +130,7 @@ pub fn check_txn_status_lock_exists(
         rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@),
         // the lock the command read is the key's, the transaction's own
         lock_at(old(reader).reader.snapshot.mvcc_view(), primary_key.0@) == Some(lock), lock.ts == old(reader).start_ts,
+        !lock.use_async_commit, lock.secondaries@.len() == 0, // [T3b-2] a classic lock (the premise until T3b-4)
         old(txn).start_ts == old(reader).start_ts,
         // [T1c] the store's facts through the Couple (`rollback_lock`'s)
         lock_consistent(old(reader).reader.snapshot.mvcc_view(), primary_key.0@),

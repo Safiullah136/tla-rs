@@ -156,12 +156,19 @@ pub spec const TTL_BOUND: u64 = 0x8000_0000_0000_0000;
 /// certificates assume of the applied MVCC state. Every lock and write key is well formed and decodes; the
 /// records carry none of the excluded features (shared / pessimistic / async-commit / 1PC locks, GC fences,
 /// last-change hints, overlapped rollbacks). A rely on the host and on the excluded commands (`gate.md`).
+/// [T3b-2] The lock at `kb`, if any, is a classic one: not async-commit, no secondaries (the premise of the abort-side
+/// commands until T3b-4 brings the async locks' resolution: `check_txn_status` never rolls back an async lock).
+pub open spec fn classic_lock(v: MvccView, kb: Seq<u8>) -> bool {
+    lock_at(v, kb) is Some ==> !lock_at(v, kb).unwrap().use_async_commit && lock_at(v, kb).unwrap().secondaries@.len() == 0
+}
+
 pub open spec fn view_ok(v: MvccView) -> bool {
     &&& forall|k: Seq<u8>| #[trigger] v.lock.dom().contains(k) ==> is_encoded(k) && {
         let l = lock_of(v.lock[k]);
         &&& l is Some
         &&& l.unwrap().lock_type != LockType::Shared && l.unwrap().lock_type != LockType::Pessimistic
-        &&& !l.unwrap().use_async_commit && !l.unwrap().use_one_pc
+        // [T3b-2] async-commit records admitted (`use_async_commit`, the secondaries); still no 1PC
+        &&& !l.unwrap().use_one_pc
         &&& l.unwrap().for_update_ts.0 == 0
         &&& l.unwrap().rollback_ts@.len() == 0
         &&& l.unwrap().last_change == LastChange::Unknown
@@ -173,8 +180,8 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         &&& l.unwrap().ts.0 > 0
         // [T1c] a lock's TTL is bounded (the client contract: TiDB caps it; `cleanup` adds it to the physical time)
         &&& l.unwrap().ttl < TTL_BOUND
-        // [T1c] no async-commit secondaries (with `use_async_commit` off; the record's size bound reads it)
-        &&& l.unwrap().secondaries@.len() == 0
+        // [T3b-2] an async-commit record's minimum is above its start (`async_commit_timestamps`: `max_ts + 1 > start_ts`)
+        &&& (l.unwrap().use_async_commit ==> l.unwrap().min_commit_ts.0 > l.unwrap().ts.0)
     }
     &&& forall|p: Seq<u8>| #[trigger] v.write.dom().contains(p) ==> ts_of(p) is Some && is_encoded(user_of(p))
         && p == with_ts(user_of(p), ts_of(p).unwrap()) && 0 < ts_of(p).unwrap() <= u64::MAX && {

@@ -15,7 +15,7 @@ pub mod txn_status_cache;
 
 mod actions;
 // [port, T-slice, T9-vis] the prewrite action's specifications, read by the proof surface (`surface/segments.rs`)
-pub use actions::prewrite::{prewrite_step, lock_batch, lock_shape, lock_type_of, long_value};
+pub use actions::prewrite::{prewrite_step, lock_batch, lock_shape, lock_type_of, long_value, lock_batch_async, lock_shape_async, too_large, secs};
 // [port, T1c, T9-vis] the rollback's action enum, named by the outcome specifications (`surface/abort.rs`)
 pub use actions::check_txn_status::MissingLockAction;
 mod latch;

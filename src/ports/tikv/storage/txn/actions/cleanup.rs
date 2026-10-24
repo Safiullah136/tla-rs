@@ -48,6 +48,7 @@ pub fn cleanup<S: Snapshot>(
 ) -> (r: MvccResult<Option<ReleasedLock>>)
     requires
         rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        crate::ports::tikv::surface::views::classic_lock(old(reader).reader.snapshot.mvcc_view(), key.0@), // [T3b-2] until T3b-4
         // the command's keys are distinct: nothing of this key is pending in the batch (`gate.md`)
         pending_lock(old(txn).modifies@, key) is None,
         old(txn).start_ts == old(reader).start_ts,

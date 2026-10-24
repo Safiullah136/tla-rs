@@ -70,6 +70,7 @@ pub open spec fn cleanup_gate(key: Key, start_ts: TimeStamp, v: MvccView) -> boo
     &&& view_ok(v) && is_encoded(key.0@) && start_ts.0 > 0
     &&& lock_consistent(v, key.0@) && slot_free(v, key.0@, start_ts.0 as int)
     &&& rollback_cost(key.0@) <= usize::MAX
+    &&& crate::ports::tikv::surface::views::classic_lock(v, key.0@) // [T3b-2] the premise until T3b-4
 }
 
 /// [port, T1c, T9-call] `cm.update_max_ts(ts, MaxTsUpdateSource::new(|| format!("cleanup-{}", ts)).require_request_origin_check(ctx.get_request_origin()))?`:

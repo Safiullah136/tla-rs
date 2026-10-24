@@ -20,7 +20,7 @@ use crate::protocol::TiKV::compose::{tx_known, global, spec_states, spec_actions
 use crate::protocol::TiKV::compose_ext::final_state;
 use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, key_hash, axiom_kid, axiom_kof};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, view_ok, cf_of, opt_bytes_eq};
-use crate::ports::tikv::surface::couple::{mine, lock_txn, fresh_at, fresh_start, view_after, untouched, commit_chain, commit_keys_cost,
+use crate::ports::tikv::surface::couple::{mine, lock_txn, fresh_at, fresh_start, view_after, untouched, lemma_untouched, commit_chain, commit_keys_cost,
     commit_outcome, installs, batch_held};
 use crate::ports::tikv::surface::views::{slice_of, key_same, lemma_slice_frame};
 use crate::ports::tikv::surface::segments::{keys_hosted, muts_hosted, outside, floor_of, extends, commit_log, prewrite_log,
@@ -29,7 +29,7 @@ use crate::ports::tikv::surface::segments::{keys_hosted, muts_hosted, outside, f
     lemma_muts_optimistic, lemma_muts_hosted_perm, commit_outcome_at, prewrite_writes};
 use crate::ports::tikv::surface::store::{Engine, Receipt, store_inv, read_admitted, read_log, lets_through_unbypassed,
     lemma_read_log_inv, lemma_lets_through_unbypassed};
-use crate::ports::tikv::surface::compose_bridge::{store_composed, run_logs, run_state, begun, ticketed, snapshotted, authorized, lemma_env_cert, lemma_classic_no_async,
+use crate::ports::tikv::surface::compose_bridge::{store_composed, run_logs, run_state, begun, ticketed, snapshotted, authorized, lemma_env_cert,
     commit_sched, prewrite_sched, lemma_commit_log_composed, lemma_prewrite_log_composed, lemma_read_log_composed,
     lemma_observe_composed, lemma_env_issue_commit, lemma_run_state, observe_label, issue_label, single, read_sched};
 use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
@@ -713,6 +713,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         // the prewrite
         prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
         p.spec_prewriter(arbitrary()).secondary_keys is None, // [T3b-2] the classic driver: a classic request
+        forall|k: int| !(#[trigger] replay(old(e).log()).mins.dom().contains(k)), // [T3b-2] no async lock in the classic run
         prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
         begun(old(e).env(), p.start_ts.0 as int),
         keys_of_txn(old(e).cfg(), tkeys@, p.start_ts.0 as int),
@@ -824,7 +825,11 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
     let ghost env1 = e.env();
     let ghost sch1b = e.sched();
     proof {
-        lemma_classic_no_async(cfg, log1, env0, sch1, v1, tt); // [T3b] no async lock under the classic gate
+        // [T3b-2] no async lock in the classic run: none before (the premise), none from the classic prewrite
+        assert(replay(log1).mins == replay(h0).mins);
+        assert forall|k: int| replay(log1).locks.dom().contains(k) && replay(log1).locks[k] == tt implies !(#[trigger] replay(log1).mins.dom().contains(k)) by {
+            assert(!replay(h0).mins.dom().contains(k));
+        }
         lemma_env_issue_commit(cfg, log1, env0, sch1, tt, cts.0 as int);
         assert(env1 == action_seg(cfg, env0, issue_label(tt, cts.0 as int)));
         assert(run_ok(e));
@@ -1246,6 +1251,7 @@ pub fn drive_cleanup<E: Engine, L: LockManager>(e: &mut E, c: Cleanup, ctx: Writ
     requires
         run_ok(old(e)),
         cleanup_ready(old(e).cfg(), 0, old(e).log(), c), abort_evidence(old(e).cfg(), old(e).log(), old(e).env(), c),
+        crate::ports::tikv::surface::views::classic_lock(old(e).view(), c.key.0@), // [T3b-2] a classic lock (until T3b-4)
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1291,6 +1297,7 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     requires
         run_ok(old(e)),
         check_ready(old(e).cfg(), 0, old(e).log(), old(e).view(), old(e).env(), c),
+        crate::ports::tikv::surface::views::classic_lock(old(e).view(), c.primary_key.0@), // [T3b-2] a classic lock (until T3b-4)
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1339,6 +1346,7 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
     requires
         run_ok(old(e)),
         rollback_ready(old(e).cfg(), 0, old(e).log(), c),
+        forall|j: int| 0 <= j < c.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), (#[trigger] c.keys@[j]).0@), // [T3b-2] classic locks (until T3b-4)
         abort_evidence_keys(old(e).cfg(), old(e).log(), old(e).env(), c.keys@, c.start_ts.0 as int),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
@@ -1386,6 +1394,7 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
     requires
         run_ok(old(e)),
         lite_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), c),
+        c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), (#[trigger] c.resolve_keys@[j]).0@), // [T3b-2] classic locks (until T3b-4)
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1452,6 +1461,7 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
     requires
         run_ok(old(e)),
         resolve_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), c),
+        forall|j: int| 0 <= j < c.key_locks@.len() && rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), #[trigger] rl_key(c.key_locks@, j)), // [T3b-2] rolled-back locks are classic (until T3b-4)
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1504,6 +1514,7 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     requires
         run_ok(old(e)),
         rollback_ready(old(e).cfg(), 0, old(e).log(), a),
+        forall|j: int| 0 <= j < a.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), (#[trigger] a.keys@[j]).0@), // [T3b-2] classic locks (until T3b-4)
         abort_evidence_keys(old(e).cfg(), old(e).log(), old(e).env(), a.keys@, a.start_ts.0 as int),
         commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), b),
         disjoint_keys(a.keys@, b.keys@),
@@ -1574,6 +1585,7 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
         }
         assert(replay(log1).abort_auth == replay(h0).abort_auth);
         assert(abort_evidence_keys(cfg, log1, env0, ak, ts.0 as int));
+        assert forall|j: int| 0 <= j < ak.len() implies crate::ports::tikv::surface::views::classic_lock(v1, (#[trigger] ak[j]).0@) by { lemma_untouched(v0, delta, ak[j].0@); } // [T3b-2]
         lemma_rollback_chain_segments(cfg, i, log1, v1, ak, ts, sA, oA, na);
         lemma_rollback_chain_view(v1, ak, ts, sA, oA);
         lemma_rollback_chain_composed(cfg, log1, env0, sch1, v1, ak, ts, sA, oA, na);

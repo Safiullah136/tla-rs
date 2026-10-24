@@ -14,7 +14,7 @@ use crate::protocol::TiKV::ghost_log::{Proj, TCfg, TLabel, Entry, local_guard, l
     action_seg, lemma_action_seg, push_sets, local_sets, Field, Value as FValue};
 use crate::protocol::TiKV::t0_instance::lemma_action_seg_prefix;
 use crate::protocol::TiKV::compose::tx_known;
-use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, lock_of, axiom_kid, axiom_kof, axiom_with_ts, key_hash};
+use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, lock_of, axiom_kid, axiom_kof, axiom_with_ts, key_hash, with_ts, user_of};
 use vstd::iset::ISet;
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, TTL_BOUND, key_same};
 use crate::ports::tikv::surface::couple::{held, commit_outcome, mine, lock_floor, is_data_lock, installs, rolls_back, couple, store_facts, fresh_at,
@@ -22,6 +22,10 @@ use crate::ports::tikv::surface::couple::{held, commit_outcome, mine, lock_floor
     commit_label, commit_view, lemma_commit_batch_view, lemma_commit_keeps_untouched, lemma_commit_cert, prewrite_ev,
     prewrite_label, prewrite_view, lock_record_ok, lemma_prewrite_cert, batch_held, lemma_commit_batch_held};
 use crate::ports::tikv::storage::txn::{prewrite_step, lock_batch, lock_shape, lock_type_of, long_value};
+use crate::ports::tikv::storage::txn::{lock_batch_async, lock_shape_async, too_large};
+use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_async, sec_at, lemma_lock_batch_async_keeps_untouched};
+use crate::ports::tikv::surface::couple::{lock_record_async_ok, prewrite_async_ev, prewrite_async_label, lemma_prewrite_async_cert, concerns, lock_txn};
+use crate::protocol::TiKV::model::Read;
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain, lemma_lock_batch_keeps_untouched, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
@@ -543,6 +547,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).commits == replay(log).commits,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).aborted == replay(log).aborted,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).pushed == replay(log).pushed,
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).mins == replay(log).mins, // [T3b-2] a classic prewrite records no minimum
         // the locks: the written mutations' keys locked by the transaction, the others as before
         prewrite_locks_framed(log, prewrite_log(cfg, log, v, ms, start_ts, outs, j), ms, j),
         forall|j2: int| 0 <= j2 < j && prewrite_writes(v, (#[trigger] ms[j2]).spec_key().0@, ms[j2], start_ts, outs[j2]) ==>
@@ -934,6 +939,993 @@ pub proof fn lemma_muts_hosted_perm(cfg: TCfg, i: int, ns: Seq<Mutation>, ms: Se
         assert(ms[j] == ns[perm[j]]);
         assert(ms[j2] == ns[perm[j2]]);
         assert(perm[j] != perm[j2]);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [T3b-2] The async prewrite command: its chain as segments (the fallback step's classic record first)
+// ---------------------------------------------------------------------------------------------------
+
+/// [T3b-2] The async record a gated prewrite writes is one `view_ok` admits (`lock_record_async_ok`), with the computed
+/// minimum as its floor and the mutation's kind.
+proof fn lemma_lock_shape_async_ok(l: crate::ports::tikv::txn_types::Lock, m: Mutation, primary: Seq<u8>, start_ts: TimeStamp, ttl: u64,
+    txn_size: u64, min: TimeStamp, txn_source: u64, secondaries: Seq<Seq<u8>>)
+    requires
+        !(m is CheckNotExists),
+        lock_shape_async(l, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min, txn_source, secondaries),
+        start_ts.0 > 0, ttl < TTL_BOUND, min.0 > start_ts.0,
+    ensures
+        lock_record_async_ok(l), l.ts == start_ts,
+        lock_floor(l) == min.0 as int,
+        is_data_lock(l) <==> is_data_mutation(m),
+{
+}
+
+/// [T3b-2] An async lock batch's effect on the view (`lemma_lock_batch_view`).
+pub proof fn lemma_lock_batch_async_view(v0: MvccView, old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min: TimeStamp, txn_source: u64, secondaries: Seq<Seq<u8>>)
+    requires lock_batch_async(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min, txn_source, secondaries),
+    ensures
+        view_after(v0, new).lock == view_after(v0, old).lock.insert(kb, new[new.len() - 1]->Put_2@),
+        view_after(v0, new).write == view_after(v0, old).write,
+{
+    let n = old.len() as int;
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert(CF_DEFAULT@ != CF_WRITE@);
+    assert(CF_WRITE@ != CF_LOCK@);
+    if long_value(value) {
+        let m1 = new[n];
+        let m2 = new[n + 1];
+        assert(new.drop_last() =~= old.push(m1));
+        assert(old.push(m1).drop_last() =~= old);
+        assert(new.last() == m2);
+        assert(old.push(m1).last() == m1);
+        assert(view_after(v0, new) == apply_modify(view_after(v0, old.push(m1)), m2));
+        assert(view_after(v0, old.push(m1)) == apply_modify(view_after(v0, old), m1));
+    } else {
+        let m1 = new[n];
+        assert(new.drop_last() =~= old);
+        assert(new.last() == m1);
+        assert(view_after(v0, new) == apply_modify(view_after(v0, old), m1));
+    }
+}
+
+/// [T3b-2] The store's facts across an async prewrite (`lemma_prewrite_keeps_facts`).
+pub proof fn lemma_prewrite_async_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int, min: int, fb: bool)
+    requires
+        store_facts(cfg, i, s), tx_known(cfg, t),
+        local_guard(cfg, i, s, prewrite_async_ev(fb), Action::PrewriteAsync { txn: t, key: k, min }),
+    ensures
+        store_facts(cfg, i, local_apply(cfg, s, prewrite_async_ev(fb), Action::PrewriteAsync { txn: t, key: k, min })),
+{
+}
+
+// ---- batches on distinct (CF, key) pairs commute on the view ----
+
+/// [T3b-2] A plain entry (`Put` / `Delete`): the kinds `apply_modify` reads.
+pub open spec fn plain(m: Modify) -> bool { m is Put || m is Delete }
+
+pub open spec fn entry_cf(m: Modify) -> Seq<char> {
+    match m { Modify::Put(cf, _, _) => cf@, Modify::Delete(cf, _) => cf@, _ => Seq::empty() }
+}
+
+pub open spec fn entry_key(m: Modify) -> Seq<u8> {
+    match m { Modify::Put(_, k, _) => k.0@, Modify::Delete(_, k) => k.0@, _ => Seq::empty() }
+}
+
+/// [T3b-2] Two plain entries on different (CF, key) pairs commute.
+proof fn lemma_apply_modify_commute(v: MvccView, m1: Modify, m2: Modify)
+    requires plain(m1), plain(m2), !(entry_cf(m1) == entry_cf(m2) && entry_key(m1) == entry_key(m2)),
+    ensures apply_modify(apply_modify(v, m1), m2) == apply_modify(apply_modify(v, m2), m1),
+{
+    let a = apply_modify(apply_modify(v, m1), m2);
+    let b = apply_modify(apply_modify(v, m2), m1);
+    assert(a.lock =~= b.lock);
+    assert(a.write =~= b.write);
+    assert(a.default =~= b.default);
+}
+
+/// [T3b-2] No entry of `a` is on an entry of `b`'s (CF, key) pair; all plain.
+pub open spec fn disjoint_entries(a: Seq<Modify>, b: Seq<Modify>) -> bool {
+    &&& forall|j: int| 0 <= j < a.len() ==> plain(#[trigger] a[j])
+    &&& forall|j: int| 0 <= j < b.len() ==> plain(#[trigger] b[j])
+    &&& forall|j: int, j2: int| 0 <= j < a.len() && 0 <= j2 < b.len() ==>
+        !(entry_cf(#[trigger] a[j]) == entry_cf(#[trigger] b[j2]) && entry_key(a[j]) == entry_key(b[j2]))
+}
+
+/// [T3b-2] An entry on a pair no entry of `a` is on moves to the front of `a`.
+proof fn lemma_view_after_front(v: MvccView, a: Seq<Modify>, m: Modify)
+    requires disjoint_entries(a, seq![m]),
+    ensures view_after(v, a.push(m)) == view_after(v, seq![m] + a),
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        assert(seq![m] + a =~= seq![m]);
+        assert(a.push(m) =~= seq![m]);
+        assert(seq![m].drop_last() =~= Seq::<Modify>::empty());
+    } else {
+        let a0 = a.drop_last();
+        let x = a.last();
+        assert(disjoint_entries(a0, seq![m])) by {
+            assert forall|j: int| 0 <= j < a0.len() implies plain(#[trigger] a0[j]) by { assert(a0[j] == a[j]); }
+            assert forall|j: int, j2: int| 0 <= j < a0.len() && 0 <= j2 < seq![m].len() implies
+                !(entry_cf(#[trigger] a0[j]) == entry_cf(#[trigger] seq![m][j2]) && entry_key(a0[j]) == entry_key(seq![m][j2])) by { assert(a0[j] == a[j]); }
+        }
+        assert(plain(x) && !(entry_cf(x) == entry_cf(m) && entry_key(x) == entry_key(m))) by {
+            assert(a[a.len() - 1] == x);
+            assert(seq![m][0] == m);
+        }
+        // view_after(v, a.push(m)) = apply(apply(view_after(v, a0), x), m)
+        assert(a.push(m).drop_last() =~= a);
+        assert(a.push(m).last() == m);
+        assert(view_after(v, a.push(m)) == apply_modify(view_after(v, a), m));
+        assert(view_after(v, a) == apply_modify(view_after(v, a0), x));
+        lemma_apply_modify_commute(view_after(v, a0), x, m);
+        // = apply(view_after(v, a0.push(m)), x) = apply(view_after(v, [m] + a0), x) = view_after(v, [m] + a)
+        assert(a0.push(m).drop_last() =~= a0);
+        assert(a0.push(m).last() == m);
+        assert(view_after(v, a0.push(m)) == apply_modify(view_after(v, a0), m));
+        lemma_view_after_front(v, a0, m);
+        assert((seq![m] + a).drop_last() =~= seq![m] + a0);
+        assert((seq![m] + a).last() == x);
+        assert(view_after(v, seq![m] + a) == apply_modify(view_after(v, seq![m] + a0), x));
+    }
+}
+
+/// [T3b-2] Two batches on disjoint (CF, key) pairs commute on the view.
+pub proof fn lemma_view_after_commute(v: MvccView, a: Seq<Modify>, b: Seq<Modify>)
+    requires disjoint_entries(a, b),
+    ensures view_after(v, a + b) == view_after(v, b + a),
+    decreases b.len(),
+{
+    if b.len() == 0 {
+        assert(a + b =~= a);
+        assert(b + a =~= a);
+    } else {
+        let b0 = b.drop_last();
+        let y = b.last();
+        assert(disjoint_entries(a, b0)) by {
+            assert forall|j: int| 0 <= j < b0.len() implies plain(#[trigger] b0[j]) by { assert(b0[j] == b[j]); }
+            assert forall|j: int, j2: int| 0 <= j < a.len() && 0 <= j2 < b0.len() implies
+                !(entry_cf(#[trigger] a[j]) == entry_cf(#[trigger] b0[j2]) && entry_key(a[j]) == entry_key(b0[j2])) by { assert(b0[j2] == b[j2]); }
+        }
+        assert(disjoint_entries(a, seq![y])) by {
+            assert(b[b.len() - 1] == y);
+            assert forall|j: int, j2: int| 0 <= j < a.len() && 0 <= j2 < seq![y].len() implies
+                !(entry_cf(#[trigger] a[j]) == entry_cf(#[trigger] seq![y][j2]) && entry_key(a[j]) == entry_key(seq![y][j2])) by { assert(seq![y][j2] == y); }
+        }
+        // view_after(v, a + b) = apply(view_after(v, a + b0), y) = apply(view_after(v, b0 + a), y) = view_after(v, (b0 + a).push(y))
+        assert((a + b).drop_last() =~= a + b0);
+        assert((a + b).last() == y);
+        lemma_view_after_commute(v, a, b0);
+        assert((b0 + a).push(y).drop_last() =~= b0 + a);
+        assert((b0 + a).push(y).last() == y);
+        assert(view_after(v, a + b) == view_after(v, (b0 + a).push(y)));
+        // = view_after(view_after(v, b0), a.push(y)) = view_after(view_after(v, b0), [y] + a) = view_after(v, b + a)
+        assert((b0 + a).push(y) =~= b0 + a.push(y));
+        crate::ports::tikv::surface::abort::lemma_view_after_append(v, b0, a.push(y));
+        lemma_view_after_front(view_after(v, b0), a, y);
+        crate::ports::tikv::surface::abort::lemma_view_after_append(v, b0, seq![y] + a);
+        assert(b0 + (seq![y] + a) =~= b + a);
+    }
+}
+
+/// [T3b-2] The entries a lock batch adds: plain, on `kb`'s lock pair or its value pair.
+proof fn lemma_lock_batch_entries(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64)
+    requires lock_batch(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source),
+    ensures
+        new == old + new.skip(old.len() as int),
+        forall|j: int| 0 <= j < new.skip(old.len() as int).len() ==> plain(#[trigger] new.skip(old.len() as int)[j])
+            && (entry_cf(new.skip(old.len() as int)[j]) == CF_LOCK@ && entry_key(new.skip(old.len() as int)[j]) == kb
+                || entry_cf(new.skip(old.len() as int)[j]) == CF_DEFAULT@ && entry_key(new.skip(old.len() as int)[j]) == with_ts(kb, start_ts.0 as int)),
+{
+    let n = old.len() as int;
+    let e = new.skip(n);
+    assert(new =~= old + e);
+    assert forall|j: int| 0 <= j < e.len() implies plain(#[trigger] e[j])
+        && (entry_cf(e[j]) == CF_LOCK@ && entry_key(e[j]) == kb || entry_cf(e[j]) == CF_DEFAULT@ && entry_key(e[j]) == with_ts(kb, start_ts.0 as int)) by {
+        assert(e[j] == new[n + j]);
+    }
+}
+
+/// [T3b-2] A lock batch's entries commute with a batch untouched at its key: the view after `old + e` is the view after `e + old`.
+proof fn lemma_lock_batch_commutes(v: MvccView, old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64)
+    requires
+        lock_batch(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source),
+        untouched(old, kb),
+    ensures view_after(v, new) == view_after(v, new.skip(old.len() as int) + old),
+{
+    let n = old.len() as int;
+    let e = new.skip(n);
+    lemma_lock_batch_entries(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source);
+    axiom_with_ts(kb, start_ts.0 as int);
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert(disjoint_entries(old, e)) by {
+        assert forall|j: int| 0 <= j < old.len() implies plain(#[trigger] old[j]) by { assert(!concerns(old[j], kb)); }
+        assert forall|j: int, j2: int| 0 <= j < old.len() && 0 <= j2 < e.len() implies
+            !(entry_cf(#[trigger] old[j]) == entry_cf(#[trigger] e[j2]) && entry_key(old[j]) == entry_key(e[j2])) by {
+            assert(!concerns(old[j], kb));
+            if entry_cf(old[j]) == CF_LOCK@ { assert(entry_key(old[j]) != kb); }
+            else { assert(user_of(entry_key(old[j])) != kb); }
+        }
+    }
+    lemma_view_after_commute(v, old, e);
+}
+
+/// [T3b-2] A lock batch's entries, taken alone, form a lock batch from the empty buffer.
+proof fn lemma_lock_batch_alone(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64)
+    requires lock_batch(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source),
+    ensures
+        lock_batch(Seq::<Modify>::empty(), new.skip(old.len() as int), kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source),
+        new.skip(old.len() as int).last() == new.last(),
+{
+    let n = old.len() as int;
+    let e = new.skip(n);
+    if long_value(value) {
+        assert(e =~= Seq::<Modify>::empty().push(new[n]).push(new[n + 1]));
+        assert(e[0] == new[n] && e[1] == new[n + 1]);
+    } else {
+        assert(e =~= Seq::<Modify>::empty().push(new[n]));
+        assert(e[0] == new[n]);
+    }
+}
+
+/// [T3b-2] A lock batch's entries concern their key only.
+proof fn lemma_lock_batch_entries_untouched(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, other: Seq<u8>)
+    requires
+        lock_batch(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source),
+        other != kb,
+    ensures untouched(new.skip(old.len() as int), other),
+{
+    let n = old.len() as int;
+    let e = new.skip(n);
+    lemma_lock_batch_entries(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source);
+    axiom_with_ts(kb, start_ts.0 as int);
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < e.len() implies !concerns(#[trigger] e[j], other) by {}
+}
+
+// ---- the async chain's log ----
+
+/// [T3b-2] Step `j` wrote an async record: it went through (no duplicate, no `CheckNotExists`) with the secondaries.
+pub open spec fn async_writes(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, sk: Option<Vec<Vec<u8>>>, fb: int,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> bool
+{
+    prewrite_writes(v, ms[j].spec_key().0@, ms[j], start_ts, outs[j]) && sec_at(sk, primary, ms, fb, j) is Some
+}
+
+/// [T3b-2] Step `j` wrote a classic record: it went through after the fallback.
+pub open spec fn classic_writes(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, sk: Option<Vec<Vec<u8>>>, fb: int,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> bool
+{
+    prewrite_writes(v, ms[j].spec_key().0@, ms[j], start_ts, outs[j]) && sec_at(sk, primary, ms, fb, j) is None
+}
+
+/// [T3b-2] The fallback step wrote its classic record (`CommitTsTooLarge` with the record).
+pub open spec fn fb_writes(ms: Seq<Mutation>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>) -> bool {
+    fb < ms.len() && too_large(outs[fb]) && states[fb + 1].len() > states[fb].len()
+}
+
+/// [T3b-2] The fallback step's own entries (none without a fallback, or when it wrote nothing).
+pub open spec fn fb_entries(ms: Seq<Mutation>, fb: int, states: Seq<Seq<Modify>>) -> Seq<Modify> {
+    if fb < ms.len() { states[fb + 1].skip(states[fb].len() as int) } else { Seq::empty() }
+}
+
+/// [T3b-2] The log before the chain's steps: the fallback step's classic record, if it wrote one (first, so that the
+/// async records written before it carry the `fallen_back` evidence).
+pub open spec fn prewrite_log_async_base(cfg: TCfg, log: Seq<Entry>, ms: Seq<Mutation>, start_ts: TimeStamp, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>) -> Seq<Entry>
+{
+    if fb_writes(ms, fb, states, outs) { action_seg(cfg, log, prewrite_label(kid(ms[fb].spec_key().0@), start_ts.0 as int)) } else { log }
+}
+
+/// [T3b-2] The log after the first `j` steps of an async chain: the base, then a segment per record written (the
+/// fallback step's placed at the base).
+pub open spec fn prewrite_log_async(cfg: TCfg, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>,
+    sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> Seq<Entry>
+    decreases j,
+{
+    if j <= 0 { prewrite_log_async_base(cfg, log, ms, start_ts, fb, states, outs) } else {
+        let l = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        if j - 1 == fb { l }
+        else if async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            action_seg(cfg, l, prewrite_async_label(kid(kb), start_ts.0 as int, outs[j - 1].unwrap().0.0 as int, fb < ms.len()))
+        } else if classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            action_seg(cfg, l, prewrite_label(kid(kb), start_ts.0 as int))
+        } else { l }
+    }
+}
+
+/// [T3b-2] The view the log's prefix represents: before the fallback step, the fallback's entries first.
+pub open spec fn async_base_view(v: MvccView, ms: Seq<Mutation>, fb: int, states: Seq<Seq<Modify>>, j: int) -> MvccView {
+    if j <= fb { view_after(v, fb_entries(ms, fb, states)) } else { v }
+}
+
+pub open spec fn async_view(v: MvccView, ms: Seq<Mutation>, fb: int, states: Seq<Seq<Modify>>, j: int) -> MvccView {
+    view_after(async_base_view(v, ms, fb, states, j), states[j])
+}
+
+/// [T3b-2] The fallback's witness in the projection: the key locked by the transaction without a minimum.
+pub open spec fn fb_witness(s: Proj, k: int, t: int) -> bool {
+    s.locks.dom().contains(k) && s.locks[k] == t && !s.mins.dom().contains(k)
+}
+
+/// [T3b-2] The locks and minima of the keys not written by the first `j` steps (nor the fallback step): as in `log`.
+pub open spec fn async_framed(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int) -> bool {
+    forall|k2: int| !(exists|j2: int| 0 <= j2 < ms.len() && (j2 < j || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2) ==>
+        #[trigger] locks_agree_at(replay(l2).locks, replay(log).locks, k2) && locks_agree_at(replay(l2).mins, replay(log).mins, k2)
+}
+
+proof fn lemma_async_framed_at(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int, k2: int)
+    requires
+        async_framed(log, l2, ms, fb, j),
+        !(exists|j2: int| 0 <= j2 < ms.len() && (j2 < j || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2),
+    ensures locks_agree_at(replay(l2).locks, replay(log).locks, k2), locks_agree_at(replay(l2).mins, replay(log).mins, k2),
+{
+    assert(locks_agree_at(replay(l2).locks, replay(log).locks, k2) && locks_agree_at(replay(l2).mins, replay(log).mins, k2));
+}
+
+/// The frame of `j - 1` steps is a frame of `j` when the log is unchanged.
+proof fn lemma_async_framed_mono(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int)
+    requires j >= 1, async_framed(log, l2, ms, fb, j - 1),
+    ensures async_framed(log, l2, ms, fb, j),
+{
+    assert forall|k2: int| !(exists|j2: int| 0 <= j2 < ms.len() && (j2 < j || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
+        #[trigger] locks_agree_at(replay(l2).locks, replay(log).locks, k2) && locks_agree_at(replay(l2).mins, replay(log).mins, k2) by {
+        assert(!(exists|j2: int| 0 <= j2 < ms.len() && (j2 < j - 1 || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2));
+        lemma_async_framed_at(log, l2, ms, fb, j - 1, k2);
+    }
+}
+
+/// The frame across the `j`-th step's record: the new log sets the step's key alone.
+proof fn lemma_async_framed_step(log: Seq<Entry>, l: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int, t: int, min: Option<int>)
+    requires
+        j >= 1, j - 1 < ms.len(), async_framed(log, l, ms, fb, j - 1),
+        replay(l2).locks == replay(l).locks.insert(kid(ms[j - 1].spec_key().0@), t),
+        replay(l2).mins == (if min is Some { replay(l).mins.insert(kid(ms[j - 1].spec_key().0@), min.unwrap()) } else { replay(l).mins }),
+    ensures async_framed(log, l2, ms, fb, j),
+{
+    let k = kid(ms[j - 1].spec_key().0@);
+    assert forall|k2: int| !(exists|j2: int| 0 <= j2 < ms.len() && (j2 < j || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
+        #[trigger] locks_agree_at(replay(l2).locks, replay(log).locks, k2) && locks_agree_at(replay(l2).mins, replay(log).mins, k2) by {
+        assert(!(exists|j2: int| 0 <= j2 < ms.len() && (j2 < j - 1 || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2));
+        lemma_async_framed_at(log, l, ms, fb, j - 1, k2);
+        assert(k != k2);
+    }
+}
+
+/// The frame at the base: the fallback step's key alone.
+proof fn lemma_async_framed_base(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, t: int)
+    requires
+        0 <= fb < ms.len(),
+        replay(l2).locks == replay(log).locks.insert(kid(ms[fb].spec_key().0@), t),
+        replay(l2).mins == replay(log).mins,
+    ensures async_framed(log, l2, ms, fb, 0),
+{
+    let k = kid(ms[fb].spec_key().0@);
+    assert forall|k2: int| !(exists|j2: int| 0 <= j2 < ms.len() && (j2 < 0 || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
+        #[trigger] locks_agree_at(replay(l2).locks, replay(log).locks, k2) && locks_agree_at(replay(l2).mins, replay(log).mins, k2) by {
+        assert(k != k2);
+    }
+}
+
+proof fn lemma_async_framed_refl(log: Seq<Entry>, ms: Seq<Mutation>, fb: int)
+    ensures async_framed(log, log, ms, fb, 0),
+{
+    assert forall|k2: int| !(exists|j2: int| 0 <= j2 < ms.len() && (j2 < 0 || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
+        #[trigger] locks_agree_at(replay(log).locks, replay(log).locks, k2) && locks_agree_at(replay(log).mins, replay(log).mins, k2) by {}
+}
+
+/// [T3b-2] What the async chain's log after `j` steps satisfies (`lemma_prewrite_segments_async`'s postcondition).
+pub open spec fn async_chain_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>,
+    sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> bool
+{
+    let l2 = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j);
+    let t = start_ts.0 as int;
+        &&& log_inv(cfg, i, l2) && fully_closed(l2)
+        &&& couple(cfg, i, async_view(v, ms, fb, states, j), replay(l2))
+        &&& view_ok(async_view(v, ms, fb, states, j))
+        &&& store_facts(cfg, i, replay(l2))
+        &&& forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(l2), kid((#[trigger] ms[j2]).spec_key().0@), t)
+        &&& forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@)
+        &&& replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback
+        &&& replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth
+        &&& replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted
+        &&& replay(l2).reads == replay(log).reads
+        &&& forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
+            && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2])
+        &&& async_framed(log, l2, ms, fb, j)
+        &&& forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] async_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+            replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+            && replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).mins[kid(ms[j2].spec_key().0@)] == outs[j2].unwrap().0.0 as int
+        &&& forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] classic_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+            replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+            && !replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@))
+        &&& fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t)
+}
+
+/// [T3b-2] The async prewrite chain, folded into the log step by step (roadmap §5 T3b-2 step C): the fallback step's
+/// classic record first, then a `PrewriteAsync{t, k, min}` segment per async record written (its evidence: the
+/// transaction begun; `fallen_back` when a fallback happened, witnessed by the fallback step's record or the duplicate
+/// classic lock it met) and a `Prewrite{t, k}` segment per classic record after the fallback. The fence — every read
+/// the store recorded at an async record's key is below its minimum — is the host's premise when no fallback
+/// happened (the manager's tokens, T3c); after one, the spec waives it. "The fallback step wrote its record" is a
+/// premise too: the action's code does on `CommitTsTooLarge`, its contract states a disjunction (roadmap §5).
+pub proof fn lemma_prewrite_segments_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        start_ts.0 > 0, ttl < TTL_BOUND,
+        floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
+        fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+        fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
+        0 <= j <= ms.len(),
+    ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+    decreases j,
+{
+    if j == 0 {
+        lemma_prewrite_segments_async_base(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs);
+        assert(async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, 0));
+    } else {
+        lemma_prewrite_segments_async(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j - 1);
+        if j - 1 == fb {
+            lemma_async_step_cross(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j);
+        } else if async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            lemma_async_step_async(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j);
+        } else if classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            lemma_async_step_classic(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j);
+        } else {
+            lemma_async_step_none(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j);
+        }
+    }
+}
+
+/// [T3b-2] The step across the fallback: the log unchanged (its record is at the base), the view crossing.
+proof fn lemma_async_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        start_ts.0 > 0, ttl < TTL_BOUND,
+        floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
+        fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+        fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
+        1 <= j <= ms.len(), j - 1 == fb,
+        async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
+    ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+{
+    let l = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+    lemma_prewrite_segments_async_cross(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs);
+    lemma_async_framed_mono(log, l, ms, fb, j);
+}
+
+/// [T3b-2] One step of the async chain: an async record written (its certificate at the running view).
+#[verifier::rlimit(60)]
+proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        start_ts.0 > 0, ttl < TTL_BOUND,
+        floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
+        fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+        fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
+        1 <= j <= ms.len(), j - 1 != fb,
+        async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
+        async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
+    ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+{
+    let t = start_ts.0 as int;
+    let s0 = replay(log);
+    let fbe = fb_entries(ms, fb, states);
+    let l = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+    let s = replay(l);
+    let old = states[j - 1];
+    let new = states[j];
+    let m = ms[j - 1];
+    let kb = m.spec_key().0@;
+    let k = kid(kb);
+    let r = outs[j - 1];
+    let sec = sec_at(sk, primary, ms, fb, j - 1);
+    let base = async_base_view(v, ms, fb, states, j - 1);
+    let vj = async_view(v, ms, fb, states, j - 1);
+    assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec, old, new, r));
+    assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k));
+    assert(untouched(old, kb));
+        assert(j - 1 < fb) by { if j - 1 > fb { assert(sec is None); } }
+        assert(base == view_after(v, fbe));
+        assert(async_base_view(v, ms, fb, states, j) == base);
+        assert(r is Ok && !(lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts) && !(m is CheckNotExists));
+        let min = r.unwrap().0;
+        assert(min.0 > start_ts.0 && min.0 >= min_commit_ts.0);
+        assert(lock_batch_async(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min, txn_source, sec.unwrap()));
+        // the facts at the running view: the key untouched by the fallback's entries and by the batch so far
+        lemma_fb_entries_untouched(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, kb);
+        lemma_untouched(v, fbe, kb);
+        lemma_untouched(base, old, kb);
+        assert(lock_at(vj, kb) is None);
+        assert forall|c: int| #[trigger] has_version(vj, kb, c) implies c <= start_ts.0 by {}
+        assert(rolls_back(vj, kb, t) == rolls_back(v, kb, t));
+        let b = new[new.len() - 1]->Put_2@;
+        let lk = lock_of(b).unwrap();
+        lemma_lock_shape_async_ok(lk, m, primary, start_ts, ttl, txn_size, min, txn_source, sec.unwrap());
+        assert(lock_floor(lk) == min.0 as int);
+        assert(fresh_start(s, k, t));
+        let fbf = fb < ms.len();
+        // the fence, or the waiver
+        if cfg.c[t].data_keys.contains(k) && !fbf {
+            assert forall|rd: Read| #[trigger] s.reads.contains(rd) && rd.key == k implies lock_floor(lk) > rd.ts by {
+                assert(s0.reads.contains(rd));
+                assert(async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1));
+            }
+        }
+        if k == cfg.c[t].primary { assert(lock_floor(lk) >= cfg.c[t].initial_floor); }
+        lemma_prewrite_async_cert(cfg, i, vj, s, kb, lk, start_ts, b, fbf);
+        let label = prewrite_async_label(k, t, min.0 as int, fbf);
+        let a = Action::PrewriteAsync { txn: t, key: k, min: min.0 as int };
+        let s_ = local_apply(cfg, s, prewrite_async_ev(fbf), a);
+        assert(local_cert(cfg, i, s, s_, label));
+        lemma_action_seg(cfg, i, l, label);
+        let l2 = action_seg(cfg, l, label);
+        assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == l2);
+        assert(replay(l2) == s_);
+        lemma_lock_batch_async_view(base, old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min, txn_source, sec.unwrap());
+        let pv = prewrite_view(vj, kb, b);
+        assert(view_after(base, new).lock == pv.lock);
+        assert(view_after(base, new).write == pv.write);
+        assert(async_view(v, ms, fb, states, j) == view_after(base, new));
+        lemma_couple_lock_write(cfg, i, pv, view_after(base, new), s_);
+        lemma_view_ok_lock_write(pv, view_after(base, new));
+        lemma_prewrite_async_keeps_facts(cfg, i, s, k, t, min.0 as int, fbf);
+        assert forall|j2: int| 0 <= j2 < ms.len() implies fresh_start(s_, kid((#[trigger] ms[j2]).spec_key().0@), t) by {
+            assert(fresh_start(s, kid(ms[j2].spec_key().0@), t));
+        }
+        lemma_async_framed_step(log, l, l2, ms, fb, j, t, Some(min.0 as int));
+        assert forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] async_writes(v, ms, start_ts, primary, sk, fb, outs, j2) implies
+            s_.locks.dom().contains(kid(ms[j2].spec_key().0@)) && s_.locks[kid(ms[j2].spec_key().0@)] == t
+            && s_.mins.dom().contains(kid(ms[j2].spec_key().0@)) && s_.mins[kid(ms[j2].spec_key().0@)] == outs[j2].unwrap().0.0 as int by {
+            if j2 < j - 1 { assert(ms[j2].spec_key().0@ != kb); lemma_kid_distinct(ms[j2].spec_key().0@, kb); }
+        }
+        assert forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] classic_writes(v, ms, start_ts, primary, sk, fb, outs, j2) implies
+            s_.locks.dom().contains(kid(ms[j2].spec_key().0@)) && s_.locks[kid(ms[j2].spec_key().0@)] == t
+            && !s_.mins.dom().contains(kid(ms[j2].spec_key().0@)) by {
+            assert(j2 < j - 1);
+            assert(ms[j2].spec_key().0@ != kb); lemma_kid_distinct(ms[j2].spec_key().0@, kb);
+        }
+        if fb < ms.len() { assert(ms[fb].spec_key().0@ != kb); lemma_kid_distinct(ms[fb].spec_key().0@, kb); }
+        assert forall|j2: int| j <= j2 < ms.len() implies untouched(new, (#[trigger] ms[j2]).spec_key().0@) by {
+            assert(ms[j2].spec_key().0@ != kb);
+            lemma_lock_batch_async_keeps_untouched(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size,
+                min, txn_source, sec.unwrap(), ms[j2].spec_key().0@);
+        }
+}
+
+/// [T3b-2] One step of the async chain: a classic record written after the fallback.
+#[verifier::rlimit(60)]
+proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        start_ts.0 > 0, ttl < TTL_BOUND,
+        floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
+        fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+        fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
+        1 <= j <= ms.len(), j - 1 != fb,
+        classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
+        async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
+    ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+{
+    let t = start_ts.0 as int;
+    let s0 = replay(log);
+    let fbe = fb_entries(ms, fb, states);
+    let l = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+    let s = replay(l);
+    let old = states[j - 1];
+    let new = states[j];
+    let m = ms[j - 1];
+    let kb = m.spec_key().0@;
+    let k = kid(kb);
+    let r = outs[j - 1];
+    let sec = sec_at(sk, primary, ms, fb, j - 1);
+    let base = async_base_view(v, ms, fb, states, j - 1);
+    let vj = async_view(v, ms, fb, states, j - 1);
+    assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec, old, new, r));
+    assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k));
+    assert(untouched(old, kb));
+        assert(j - 1 > fb);
+        assert(base == v);
+        assert(async_base_view(v, ms, fb, states, j) == v);
+        assert(r is Ok && !(lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts) && !(m is CheckNotExists));
+        assert(lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source));
+        lemma_untouched(v, old, kb);
+        assert(lock_at(vj, kb) is None);
+        assert(rolls_back(vj, kb, t) == rolls_back(v, kb, t));
+        let b = new[new.len() - 1]->Put_2@;
+        let lk = lock_of(b).unwrap();
+        lemma_lock_shape_ok(lk, m, primary, start_ts, ttl, txn_size, min_commit_ts, txn_source);
+        assert(fresh_start(s, k, t));
+        lemma_prewrite_cert(cfg, i, vj, s, kb, lk, start_ts, b);
+        let label = prewrite_label(k, t);
+        let s_ = local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: t, key: k });
+        assert(local_cert(cfg, i, s, s_, label));
+        lemma_action_seg(cfg, i, l, label);
+        let l2 = action_seg(cfg, l, label);
+        assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == l2);
+        assert(replay(l2) == s_);
+        lemma_lock_batch_view(v, old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source);
+        let pv = prewrite_view(vj, kb, b);
+        assert(view_after(v, new).lock == pv.lock);
+        assert(view_after(v, new).write == pv.write);
+        assert(async_view(v, ms, fb, states, j) == view_after(v, new));
+        lemma_couple_lock_write(cfg, i, pv, view_after(v, new), s_);
+        lemma_view_ok_lock_write(pv, view_after(v, new));
+        lemma_prewrite_keeps_facts(cfg, i, s, k, t);
+        assert forall|j2: int| 0 <= j2 < ms.len() implies fresh_start(s_, kid((#[trigger] ms[j2]).spec_key().0@), t) by {
+            assert(fresh_start(s, kid(ms[j2].spec_key().0@), t));
+        }
+        assert(s_.commit_auth == s.commit_auth && s_.abort_auth == s.abort_auth && s_.commits == s.commits && s_.aborted == s.aborted
+            && s_.pushed == s.pushed && s_.reads == s.reads && s_.mins == s.mins);
+        assert(s_.locks == s.locks.insert(k, t));
+        // no minimum at the key: the record was absent (the Couple)
+        assert(!s.mins.dom().contains(k)) by { if s.mins.dom().contains(k) { assert(lock_at(vj, kof(k)) is Some); } }
+        lemma_async_framed_step(log, l, l2, ms, fb, j, t, None);
+        assert forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] async_writes(v, ms, start_ts, primary, sk, fb, outs, j2) implies
+            s_.locks.dom().contains(kid(ms[j2].spec_key().0@)) && s_.locks[kid(ms[j2].spec_key().0@)] == t
+            && s_.mins.dom().contains(kid(ms[j2].spec_key().0@)) && s_.mins[kid(ms[j2].spec_key().0@)] == outs[j2].unwrap().0.0 as int by {
+            assert(j2 < j - 1);
+            assert(ms[j2].spec_key().0@ != kb); lemma_kid_distinct(ms[j2].spec_key().0@, kb);
+        }
+        assert forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] classic_writes(v, ms, start_ts, primary, sk, fb, outs, j2) implies
+            s_.locks.dom().contains(kid(ms[j2].spec_key().0@)) && s_.locks[kid(ms[j2].spec_key().0@)] == t
+            && !s_.mins.dom().contains(kid(ms[j2].spec_key().0@)) by {
+            if j2 < j - 1 { assert(ms[j2].spec_key().0@ != kb); lemma_kid_distinct(ms[j2].spec_key().0@, kb); }
+        }
+        if fb < ms.len() { assert(ms[fb].spec_key().0@ != kb); lemma_kid_distinct(ms[fb].spec_key().0@, kb); }
+        assert forall|j2: int| j <= j2 < ms.len() implies untouched(new, (#[trigger] ms[j2]).spec_key().0@) by {
+            assert(ms[j2].spec_key().0@ != kb);
+            lemma_lock_batch_keeps_untouched(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size,
+                min_commit_ts, txn_source, ms[j2].spec_key().0@);
+        }
+}
+
+/// [T3b-2] One step of the async chain that wrote nothing: a duplicate, a `CheckNotExists`, or a swallowed error.
+proof fn lemma_async_step_none(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        start_ts.0 > 0, ttl < TTL_BOUND,
+        floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
+        fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+        fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
+        1 <= j <= ms.len(), j - 1 != fb,
+        !async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) && !classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
+        async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
+    ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+{
+    let t = start_ts.0 as int;
+    let s0 = replay(log);
+    let fbe = fb_entries(ms, fb, states);
+    let l = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+    let s = replay(l);
+    let old = states[j - 1];
+    let new = states[j];
+    let m = ms[j - 1];
+    let kb = m.spec_key().0@;
+    let k = kid(kb);
+    let r = outs[j - 1];
+    let sec = sec_at(sk, primary, ms, fb, j - 1);
+    let base = async_base_view(v, ms, fb, states, j - 1);
+    let vj = async_view(v, ms, fb, states, j - 1);
+    assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec, old, new, r));
+    assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k));
+    assert(untouched(old, kb));
+        // nothing written: a duplicate, a `CheckNotExists`, or an error the command swallowed
+        assert(new == old) by {
+            if r is Ok { assert(!prewrite_writes(v, kb, m, start_ts, r)); }
+            else { if j - 1 < fb { assert(!too_large(r)); } else { assert(sec is None); } }
+        }
+        assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == l);
+        assert(async_base_view(v, ms, fb, states, j) == base);
+        lemma_async_framed_mono(log, l, ms, fb, j);
+}
+
+/// [T3b-2] An async request hands every step some secondaries (the list, or an empty one).
+proof fn lemma_secs_for_some(sk: Option<Vec<Vec<u8>>>, primary: Seq<u8>, m: Mutation)
+    requires sk is Some,
+    ensures crate::ports::tikv::storage::txn::commands::prewrite::secs_for(sk, primary, m) is Some,
+{
+    let v = sk.unwrap();
+    if v@.len() > 0 && m.spec_key().0@ == crate::ports::tikv::surface::codec::enc_key(primary) {
+        assert(crate::ports::tikv::storage::txn::secs(sk) is Some);
+    }
+}
+
+/// [T3b-2] The fallback step's entries concern its key only.
+proof fn lemma_fb_entries_untouched(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, other: Seq<u8>)
+    requires
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        fb < ms.len() ==> other != ms[fb].spec_key().0@,
+        fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+    ensures untouched(fb_entries(ms, fb, states), other),
+{
+    if fb < ms.len() {
+        let m = ms[fb];
+        let kb = m.spec_key().0@;
+        let old = states[fb];
+        let new = states[fb + 1];
+        let r = outs[fb];
+        assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec_at(sk, primary, ms, fb, fb), old, new, r));
+        if too_large(r) {
+            assert(lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source));
+            lemma_lock_batch_entries_untouched(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source, other);
+        } else {
+            assert(r is Ok && r.unwrap().0.0 == 0);
+            assert(new == old) by {
+                let secf = sec_at(sk, primary, ms, fb, fb);
+                lemma_secs_for_some(sk, primary, ms[fb]);
+                assert(secf is Some);
+                if !(lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts) {
+                    if m is CheckNotExists { assert(r.unwrap().0.0 > start_ts.0); } else { assert(r.unwrap().0.0 > start_ts.0); }
+                }
+            }
+            assert(new.skip(old.len() as int) =~= Seq::<Modify>::empty());
+        }
+    } else {
+        assert(fb_entries(ms, fb, states) =~= Seq::<Modify>::empty());
+    }
+}
+
+/// [T3b-2] The base of the async chain's log: the fallback's classic record (its certificate at the snapshot), or
+/// nothing; the fallback's witness in either case (the record written, or the classic duplicate lock met).
+proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        start_ts.0 > 0, ttl < TTL_BOUND,
+        floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
+        fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+    ensures ({
+        let l2 = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, 0);
+        let t = start_ts.0 as int;
+        &&& log_inv(cfg, i, l2) && fully_closed(l2)
+        &&& couple(cfg, i, async_view(v, ms, fb, states, 0), replay(l2))
+        &&& view_ok(async_view(v, ms, fb, states, 0))
+        &&& store_facts(cfg, i, replay(l2))
+        &&& forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(l2), kid((#[trigger] ms[j2]).spec_key().0@), t)
+        &&& forall|j2: int| 0 <= j2 < ms.len() ==> untouched(states[0], (#[trigger] ms[j2]).spec_key().0@)
+        &&& replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback
+        &&& replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth
+        &&& replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted
+        &&& replay(l2).reads == replay(log).reads
+        &&& replay(l2).pushed == replay(log).pushed
+        &&& replay(l2).mins == replay(log).mins
+        &&& async_framed(log, l2, ms, fb, 0)
+        &&& fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t)
+    }),
+{
+    let t = start_ts.0 as int;
+    let s = replay(log);
+    assert(states[0].len() == 0);
+    assert forall|j2: int| 0 <= j2 < ms.len() implies untouched(states[0], (#[trigger] ms[j2]).spec_key().0@) by {}
+    if fb < ms.len() {
+        let m = ms[fb];
+        let kb = m.spec_key().0@;
+        let k = kid(kb);
+        let old = states[fb];
+        let new = states[fb + 1];
+        let r = outs[fb];
+        assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k));
+        assert(kof(k) == kb);
+        assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec_at(sk, primary, ms, fb, fb), old, new, r));
+        if too_large(r) {
+            // the fallback's classic record, certified at the snapshot
+            assert(fb_writes(ms, fb, states, outs));
+            assert(!(lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts) && !(m is CheckNotExists));
+            assert(lock_at(v, kb) is None);
+            assert(lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source));
+            let b = new[new.len() - 1]->Put_2@;
+            let lk = lock_of(b).unwrap();
+            lemma_lock_shape_ok(lk, m, primary, start_ts, ttl, txn_size, min_commit_ts, txn_source);
+            assert(fresh_start(s, k, t));
+            lemma_prewrite_cert(cfg, i, v, s, kb, lk, start_ts, b);
+            let label = prewrite_label(k, t);
+            let s_ = local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: t, key: k });
+            assert(local_cert(cfg, i, s, s_, label));
+            lemma_action_seg(cfg, i, log, label);
+            let l2 = action_seg(cfg, log, label);
+            assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, 0) == l2);
+            assert(replay(l2) == s_);
+            // the view: the fallback's entries alone, from the snapshot
+            let e = fb_entries(ms, fb, states);
+            lemma_lock_batch_alone(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source);
+            lemma_lock_batch_view(v, Seq::<Modify>::empty(), e, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source);
+            assert(view_after(v, Seq::<Modify>::empty()) == v);
+            let pv = prewrite_view(v, kb, b);
+            assert(e[e.len() - 1] == new[new.len() - 1]);
+            assert(view_after(v, e).lock == pv.lock);
+            assert(view_after(v, e).write == pv.write);
+            assert(async_view(v, ms, fb, states, 0) == view_after(v, e)) by {
+                assert(async_base_view(v, ms, fb, states, 0) == view_after(v, e));
+                assert(view_after(view_after(v, e), states[0]) == view_after(v, e));
+            }
+            lemma_couple_lock_write(cfg, i, pv, view_after(v, e), s_);
+            lemma_view_ok_lock_write(pv, view_after(v, e));
+            lemma_prewrite_keeps_facts(cfg, i, s, k, t);
+            assert forall|j2: int| 0 <= j2 < ms.len() implies fresh_start(s_, kid((#[trigger] ms[j2]).spec_key().0@), t) by {
+                assert(fresh_start(s, kid(ms[j2].spec_key().0@), t));
+            }
+            assert(s_.locks == s.locks.insert(k, t) && s_.mins == s.mins);
+            assert(!s.mins.dom().contains(k)) by { if s.mins.dom().contains(k) { assert(lock_at(v, kof(k)) is Some); } }
+            lemma_async_framed_base(log, l2, ms, fb, t);
+        } else {
+            // a duplicate reporting no minimum: the lock met is the transaction's own, a classic one (the witness)
+            assert(r is Ok && r.unwrap().0.0 == 0);
+            assert(!fb_writes(ms, fb, states, outs));
+            assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, 0) == log);
+            let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
+            assert(own) by {
+                let secf = sec_at(sk, primary, ms, fb, fb);
+                lemma_secs_for_some(sk, primary, ms[fb]);
+                assert(secf is Some);
+                if !own { if m is CheckNotExists { assert(r.unwrap().0.0 > start_ts.0); } else { assert(r.unwrap().0.0 > start_ts.0); } }
+            }
+            assert(new == old);
+            let lk = lock_at(v, kb).unwrap();
+            assert(lock_at(v, kof(k)) == Some(lk));
+            assert(r.unwrap().0 == (if lk.use_async_commit { lk.min_commit_ts } else { TimeStamp(0) }));
+            assert(!lk.use_async_commit) by {
+                if lk.use_async_commit { assert(v.lock.dom().contains(kb)); assert(lk.min_commit_ts.0 > lk.ts.0); assert(lk.ts.0 > 0); }
+            }
+            assert(s.locks.dom().contains(k) && s.locks[k] == lock_txn(lk));
+            assert(lock_txn(lk) == t);
+            assert(!s.mins.dom().contains(k));
+            assert(fb_witness(s, k, t));
+            let e = fb_entries(ms, fb, states);
+            assert(e =~= Seq::<Modify>::empty());
+            assert(async_view(v, ms, fb, states, 0) == v) by {
+                assert(async_base_view(v, ms, fb, states, 0) == view_after(v, e));
+                assert(view_after(v, e) == v);
+                assert(view_after(v, states[0]) == v);
+            }
+            lemma_async_framed_refl(log, ms, fb);
+        }
+    } else {
+        assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, 0) == log);
+        assert(async_view(v, ms, fb, states, 0) == v) by {
+            assert(async_base_view(v, ms, fb, states, 0) == v);
+            assert(view_after(v, states[0]) == v);
+        }
+        lemma_async_framed_refl(log, ms, fb);
+    }
+}
+
+/// [T3b-2] Across the fallback step the log is unchanged (its record is at the base) and the running view crosses from
+/// "the fallback's entries first" to the batch's order: the entries commute, the batch so far being untouched at the key.
+proof fn lemma_prewrite_segments_async_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
+    requires
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        muts_hosted(cfg, i, ms, start_ts.0 as int),
+        0 <= fb < ms.len(),
+        fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+        forall|j2: int| fb <= j2 < ms.len() ==> untouched(states[fb], (#[trigger] ms[j2]).spec_key().0@),
+    ensures
+        prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, fb + 1) == prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, fb),
+        async_view(v, ms, fb, states, fb + 1) == async_view(v, ms, fb, states, fb),
+        forall|j2: int| fb + 1 <= j2 < ms.len() ==> untouched(states[fb + 1], (#[trigger] ms[j2]).spec_key().0@),
+{
+    let m = ms[fb];
+    let kb = m.spec_key().0@;
+    let old = states[fb];
+    let new = states[fb + 1];
+    let r = outs[fb];
+    let e = fb_entries(ms, fb, states);
+    assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec_at(sk, primary, ms, fb, fb), old, new, r));
+    assert(untouched(old, kb));
+    assert(async_base_view(v, ms, fb, states, fb) == view_after(v, e));
+    assert(async_base_view(v, ms, fb, states, fb + 1) == v);
+    if too_large(r) {
+        assert(lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source));
+        lemma_lock_batch_commutes(v, old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source);
+        assert(view_after(v, new) == view_after(v, e + old));
+        crate::ports::tikv::surface::abort::lemma_view_after_append(v, e, old);
+        assert(async_view(v, ms, fb, states, fb) == view_after(view_after(v, e), old));
+        assert forall|j2: int| fb + 1 <= j2 < ms.len() implies untouched(new, (#[trigger] ms[j2]).spec_key().0@) by {
+            assert(ms[j2].spec_key().0@ != kb);
+            lemma_lock_batch_keeps_untouched(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size,
+                min_commit_ts, txn_source, ms[j2].spec_key().0@);
+        }
+    } else {
+        assert(r is Ok && r.unwrap().0.0 == 0);
+        assert(new == old) by {
+                let secf = sec_at(sk, primary, ms, fb, fb);
+                lemma_secs_for_some(sk, primary, ms[fb]);
+                assert(secf is Some);
+                if !(lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts) {
+                    if m is CheckNotExists { assert(r.unwrap().0.0 > start_ts.0); } else { assert(r.unwrap().0.0 > start_ts.0); }
+                }
+            }
+        assert(e =~= Seq::<Modify>::empty());
+        assert(view_after(v, e) == v);
+        assert forall|j2: int| fb + 1 <= j2 < ms.len() implies untouched(new, (#[trigger] ms[j2]).spec_key().0@) by {}
+    }
+}
+
+/// [T3b-2] The async chain's log extends the log.
+pub proof fn lemma_prewrite_log_async_extends(cfg: TCfg, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>,
+    sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires 0 <= j,
+    ensures extends(log, prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j)),
+    decreases j,
+{
+    if j == 0 {
+        if fb_writes(ms, fb, states, outs) {
+            lemma_action_seg_extends(cfg, log, prewrite_label(kid(ms[fb].spec_key().0@), start_ts.0 as int));
+        } else {
+            lemma_extends_refl(log);
+        }
+    } else {
+        lemma_prewrite_log_async_extends(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let l = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        if j - 1 == fb {
+        } else if async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            let label = prewrite_async_label(kid(kb), start_ts.0 as int, outs[j - 1].unwrap().0.0 as int, fb < ms.len());
+            lemma_action_seg_extends(cfg, l, label);
+            lemma_extends_trans(log, l, action_seg(cfg, l, label));
+        } else if classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            let label = prewrite_label(kid(kb), start_ts.0 as int);
+            lemma_action_seg_extends(cfg, l, label);
+            lemma_extends_trans(log, l, action_seg(cfg, l, label));
+        }
     }
 }
 

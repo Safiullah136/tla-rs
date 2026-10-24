@@ -191,7 +191,11 @@ pub open spec fn prewrite_step(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: 
     let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
     &&& (r is Ok ==> {
         if own || m is CheckNotExists {
-            new == old
+            &&& new == old
+            // [T3b-2 C2] a duplicate reports the existing record's minimum when it is async, 0 otherwise (`check_lock`)
+            &&& (own ==> r.unwrap().0 == (if lock_at(v, kb).unwrap().use_async_commit { lock_at(v, kb).unwrap().min_commit_ts } else { TimeStamp(0) }))
+            // [T3b-2 C2] a `CheckNotExists` under async commit reports `max(request's, start + 1)` (`should_not_write`)
+            &&& (!own && sec is Some ==> r.unwrap().0.0 > start_ts.0)
         } else {
             &&& prewrite_facts(v, kb, start_ts)
             &&& (sec is None ==> r.unwrap().0.0 == 0
@@ -525,10 +529,14 @@ pub fn prewrite_with_generation<S: Snapshot>(
             // Don't calculate the min_commit_ts according to the concurrency manager's
             // max_ts for a should_not_write mutation because it's not persisted and doesn't
             // change data.
-            cmp::max(txn_props.min_commit_ts, txn_props.start_ts.next())
+            ts_max(txn_props.min_commit_ts, txn_props.start_ts.next()) // [port, T3b-2, T9-call] `cmp::max(..)` (see `ts_max`)
         } else {
             TimeStamp::zero()
         };
+        proof {
+            // [T3b-2 C2] under async commit (the secondaries given: `prewrite_gate`) the minimum reported is above the start
+            if *secondary_keys is Some { assert(txn_props.commit_kind is Async); assert(min_commit_ts.0 > txn_props.start_ts.0); }
+        }
         return Ok((min_commit_ts, OldValue::Unspecified));
     }
 
@@ -788,6 +796,8 @@ impl<'a> PrewriteMutation<'a> {
         ensures
             *self == (PrewriteMutation { last_change: self.last_change, ..*old(self) }),
             r is Ok ==> lock.ts == self.txn_props.start_ts && r.unwrap() is Locked,
+            // [T3b-2 C2] a duplicate reports the record's minimum when it is an async-commit one, 0 otherwise
+            r is Ok ==> r.unwrap()->Locked_0 == (if lock.use_async_commit { lock.min_commit_ts } else { TimeStamp(0) }),
     {
         if lock.ts != self.txn_props.start_ts {
             // Abort on lock belonging to other transaction if

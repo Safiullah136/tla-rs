@@ -949,3 +949,44 @@ no async record) the minima are empty, which is what the classic certificates re
 (the aggregate covers the minima; the client fell back) and `Cancel` (no async lock) from "none of `t`'s locks is
 async" (`lemma_env_issue_commit`, `lemma_env_cancel`). `lemma_couple_same_proj` lists `mins` among the fields the
 Couple reads. T3b-2's async prewrite certificate will establish the clauses for the records it writes.
+
+### 4.16 [T3b-2] The async prewrite's certificate and chain (2026-10-24)
+
+**The view admits async records (C1).** `view_ok`'s lock clause keeps only the 1PC denial of the record's flags and
+asks of an async record that its minimum is above its start (`async_commit_timestamps` computes `max_ts + 1 >
+start_ts`). What the clause used to deny is now `classic_lock(v, k)` per key, a premise of the abort side until
+T3b-4: the gates (`cleanup_gate`, `check_gate`, `rollback_gate`, `resolve_gate_at` for a rolled-back lock),
+`cmd_classic` per command kind (implied by `cmd_gate`: `lemma_classic_of_gate`), the drivers, and down the proof
+to `lemma_abort_cert`, where `AbortPrimary`'s "not an async-locked primary" reads it (the chains carry it at the
+start view and read it at the running view through `lemma_untouched`). `lemma_push_cert` takes it too: a push
+rewrites the record's minimum, and a spec `mins` entry would have to follow; TiKV never pushes an async lock in
+`check_txn_status`. The classic hosts' "no async lock" is no longer derived from the view: `env_issue_commit`
+requires that none of the transaction's locks carries a minimum, `drive_run` that the run holds none
+(host-contract §4).
+
+**The certificate (C2).** `lemma_prewrite_async_cert` is `lemma_prewrite_cert` for an async record
+(`lock_record_async_ok`): the same facts read (the key unlocked, no version above the start, no rollback of the
+transaction), the label `PrewriteAsync{t, k, lock_floor(l)}` with the evidence `begun` and `fallen_back = fb`, and
+two premises of the guard: at the primary the record's minimum is at least the initial floor (the record's is
+`max(request's, computed)` and the request's is the initial floor), and on a data key every read the store recorded
+at the key is below the minimum unless `fb`. The Couple's `mins` clauses follow from the record's flag and floor.
+The action's contract gained what the chain needs of a duplicate: `check_lock` reports the existing record's
+minimum when it is async and 0 otherwise, and a `CheckNotExists` under async commit reports a minimum above the
+start (`should_not_write`), so a step reporting 0 under async commit met the transaction's own classic lock.
+
+**The chain (C3).** `prewrite_chain_async`'s steps fold into `prewrite_log_async`: the fallback step's classic
+record first (`prewrite_log_async_base`, when `CommitTsTooLarge` wrote it), then per step an async segment
+(`async_writes`: went through with the secondaries) or a classic one (`classic_writes`: after the fallback). The
+order is the evidence's: an async record written before the fallback claims `fallen_back`, which the composition
+checks on the state at its segment (`lemma_ev_prewrite_async`: `fb_witness` — the key locked by the transaction
+without a minimum — from the fallback's record placed first, or from the classic duplicate lock the fallback step
+met, which the base reads off the snapshot). The running view the log's prefix represents is `async_view`: before
+the fallback step, the batch so far applied after the fallback's own entries; after it, the batch itself. The
+crossing (`lemma_prewrite_segments_async_cross`) commutes the fallback's entries past the earlier steps' batch:
+plain entries on distinct (CF, key) pairs commute on the view (`lemma_view_after_commute`), and a lock batch's
+entries are on its key's lock pair and value pair while the batch so far is untouched at the key. Two premises
+stay with the host: with no fallback, the fence — every read recorded at an async record's key is below its
+minimum (T3c, from the manager's tokens); and "the fallback step wrote its record", true of the action's code on
+`CommitTsTooLarge` but stated as a disjunction by its contract (roadmap §5, a T3b-3 item). `async_framed` is the
+chain's frame on the locks and minima; the ensures list the async records' minima and the classic records' absence
+of one, which the host's `IssueCommit` (`not_all_mins`) and `DecideAsync` (T3b-4) read.

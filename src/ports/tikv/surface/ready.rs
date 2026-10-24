@@ -72,8 +72,24 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
 
 /// The view-dependent premise of a gated command (read at its snapshot).
 pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
-    match cmd { Command::CheckTxnStatus(c) => check_view_ok(c, v), _ => true }
+    &&& match cmd { Command::CheckTxnStatus(c) => check_view_ok(c, v), _ => true }
+    &&& cmd_classic(cmd, v)
 }
+
+/// [T3b-2] The abort side acts on classic locks only, until T3b-4 (`check_txn_status` never rolls back an async lock):
+/// the lock at every key a command may roll back is a classic one. Implied by the command's gate (`lemma_classic_of_gate`).
+pub open spec fn cmd_classic(cmd: Command, v: MvccView) -> bool {
+    match cmd {
+        Command::CheckTxnStatus(c) => crate::ports::tikv::surface::views::classic_lock(v, c.primary_key.0@),
+        Command::Cleanup(c) => crate::ports::tikv::surface::views::classic_lock(v, c.key.0@),
+        Command::Rollback(c) => forall|j: int| 0 <= j < c.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] c.keys@[j]).0@),
+        Command::ResolveLockLite(c) => c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] c.resolve_keys@[j]).0@),
+        Command::ResolveLock(c) => forall|j: int| 0 <= j < c.key_locks@.len() && crate::ports::tikv::surface::abort::rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 ==>
+            crate::ports::tikv::surface::views::classic_lock(v, #[trigger] crate::ports::tikv::surface::abort::rl_key(c.key_locks@, j)),
+        _ => true,
+    }
+}
+
 
 /// The transactions a command acts for.
 pub open spec fn cmd_has_txn(cmd: Command, t: int) -> bool {

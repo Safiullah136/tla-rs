@@ -6,7 +6,7 @@
 //! configuration's composed state, field by field) and the folded logs of the bridges composed.
 
 use vstd::prelude::*;
-use crate::protocol::TiKV::model::{Action, State, inv, pending, all_locked, owns, all_mins};
+use crate::protocol::TiKV::model::{Action, State, inv, pending, all_locked, owns, all_mins, fallen_back, Read};
 use crate::protocol::TiKV::ghost_log::{Proj, TCfg, TLabel, Ev, Entry, no_ev, replay, log_inv, fully_closed, action_seg, lemma_action_seg,
     local_guard, local_apply, local_cert, primary_home, is_env, tcfg_ok, proj_init};
 use crate::protocol::TiKV::compose::{DState, global, node_at, update_node, ev_ok, partition_ok, tx_known, gmap, gset, lower_of, gpushed,
@@ -15,8 +15,9 @@ use crate::protocol::TiKV::compose_ext::{composed, final_state, ends_closed, ext
 use crate::ports::tikv::surface::codec::{kid, is_encoded};
 use crate::ports::tikv::surface::views::{MvccView, view_ok, TTL_BOUND};
 use crate::ports::tikv::surface::couple::{mine, couple, store_facts, fresh_at, fresh_start, commit_chain, commit_label, commit_action,
-    commit_ev, prewrite_label, read_label, untouched};
+    commit_ev, prewrite_label, prewrite_async_label, read_label, untouched};
 use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_commit_segments, lemma_prewrite_segments, keys_hosted,
+    prewrite_log_async, prewrite_log_async_base, lemma_prewrite_segments_async, async_writes, classic_writes, fb_writes, fb_witness,
     muts_hosted, floor_of, prewrite_writes};
 use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, cu_witness, abort_label, abort_ev, collapse_label,
     lemma_cleanup_segments, rollback_shape_outcome, rb_log, rb_stages, rb_witness, lemma_rollback_segments, check_outcome, ck_log, ck_stages,
@@ -24,7 +25,7 @@ use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_s
     lemma_rollback_chain_segments, lemma_cleanup_outcome_stable, cleanup_outcome_at, resolve_chain, resolve_log, resolve_sched, rl_hosted, rl_fresh, rl_fresh_of,
     rl_key, rl_txn, rl_cts, rl_old, resolve_outcome_at, lemma_resolve_chain_segments, lemma_commit_outcome_stable};
 use crate::ports::tikv::txn_types::Lock;
-use crate::ports::tikv::surface::couple::lock_floor;
+use crate::ports::tikv::surface::couple::{lock_floor, lemma_untouched};
 use crate::ports::tikv::storage::TxnStatus;
 use crate::ports::tikv::surface::store::{read_log, read_admitted, store_inv, lemma_read_log_inv};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
@@ -333,7 +334,7 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         rollback_shape_outcome(v, kb, start_ts, collapse_own, collapse_missing, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
-        start_ts.0 > 0,
+        start_ts.0 > 0, crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
         fresh_start(replay(log), kid(kb), start_ts.0 as int),
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int),
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
@@ -373,7 +374,7 @@ pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Ent
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         cleanup_outcome(v, kb, start_ts, protect, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
-        start_ts.0 > 0,
+        start_ts.0 > 0, crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
         fresh_start(replay(log), kid(kb), start_ts.0 as int),
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int),
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
@@ -404,6 +405,7 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
         rollback_chain(v, keys, start_ts, states, outs),
         keys_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
         forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(log), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
+        forall|j2: int| 0 <= j2 < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] keys[j2]).0@), // [T3b-2]
         abort_evidence_keys(cfg, log, env, keys, start_ts.0 as int),
         0 <= j <= keys.len(),
     ensures store_composed(cfg, rollback_log(cfg, log, v, keys, start_ts, states, j), env, rollback_sched(sched, v, keys, start_ts, states, j)),
@@ -429,6 +431,8 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
         assert(replay(l).abort_auth == replay(log).abort_auth);
         assert(fresh_start(replay(l), kid(kb), t));
         assert(is_encoded(kb) && mine(cfg, 0, kid(kb)) && cfg.c[t].keys.contains(kid(kb)));
+        lemma_untouched(v, old.modifies@, kb); // [T3b-2] the key's lock at the running view is the start's: classic
+        assert(crate::ports::tikv::surface::views::classic_lock(vv, kb));
         lemma_cleanup_log_composed(cfg, l, env, sc, vv, kb, start_ts, false, old, new, r, st);
         assert(rollback_log(cfg, log, v, keys, start_ts, states, j) == cleanup_log(cfg, l, vv, kb, start_ts, false, old, new, st));
         assert(rollback_sched(sched, v, keys, start_ts, states, j) == cleanup_sched(sc, st));
@@ -479,6 +483,7 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         resolve_chain(v, key_locks, statuses, states, outs, done),
         rl_hosted(cfg, 0, key_locks, statuses),
         rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e]
+        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] rl_key(key_locks, j2)), // [T3b-2]
         resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
         0 <= j <= done,
     ensures store_composed(cfg, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j), env, resolve_sched(sched, v, key_locks, statuses, states, outs, j)),
@@ -515,6 +520,8 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         } else {
             lemma_cleanup_outcome_stable(v, old.modifies@, kb, t, false, old, new, r);
             let st = cu_stages(vv, kb, t, false, old, new);
+            lemma_untouched(v, old.modifies@, kb); // [T3b-2]
+            assert(crate::ports::tikv::surface::views::classic_lock(vv, kb));
             lemma_cleanup_log_composed(cfg, l, env, sc, vv, kb, t, false, old, new, r, st);
         }
     }
@@ -538,7 +545,7 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
-        lock_ts.0 > 0,
+        lock_ts.0 > 0, crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
         fresh_start(replay(log), kid(kb), lock_ts.0 as int),
         begun(env, lock_ts.0 as int),
         0 <= j <= ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r),
@@ -601,6 +608,98 @@ pub proof fn lemma_prewrite_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
             let label = prewrite_label(kid(kb), t);
             lemma_prewrite_segments(cfg, 0, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs, j);
             assert(prewrite_log(cfg, log, v, ms, start_ts, outs, j) == action_seg(cfg, l, label));
+            lemma_ev_prewrite(cfg, l, env, sc, kid(kb), t);
+            lemma_store_segment(cfg, l, env, sc, label);
+        }
+    }
+}
+
+/// [T3b-2] An async prewrite's evidence: the transaction begun; the fallback claim witnessed in the store's own
+/// projection (the fallback step's classic record, or the classic duplicate lock it met: `fb_witness`).
+pub proof fn lemma_ev_prewrite_async(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, k: int, t: int, min: int, fb: bool, kw: int)
+    requires
+        store_composed(cfg, log, env, sched), begun(env, t), tx_known(cfg, t),
+        fb ==> cfg.c[t].keys.contains(kw) && fb_witness(replay(log), kw, t),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), prewrite_async_label(k, t, min, fb)),
+{
+    lemma_run_state(cfg, log, env, sched);
+    let g = global(cfg, run_state(cfg, log, env, sched));
+    if fb {
+        assert(owns(g, t, kw) && !g.mins.dom().contains(kw));
+        assert(fallen_back(cfg.c, g, t));
+    }
+}
+
+/// [T3b-2] The schedule after an async prewrite command's segments: the store once per record written (the fallback's
+/// at the base).
+pub open spec fn prewrite_sched_async(sched: Seq<int>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>,
+    sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 { if fb_writes(ms, fb, states, outs) { sched.push(0) } else { sched } } else {
+        let s = prewrite_sched_async(sched, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        if j - 1 == fb { s }
+        else if async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) || classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) { s.push(0) }
+        else { s }
+    }
+}
+
+/// [T3b-2] An async prewrite command's segments extend the run: each record's label is admitted (the transaction
+/// begun; the fallback claim witnessed).
+pub proof fn lemma_prewrite_log_async_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, ms: Seq<Mutation>,
+    start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64,
+    sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        muts_hosted(cfg, 0, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        start_ts.0 > 0, ttl < TTL_BOUND,
+        floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
+        fb < ms.len() && crate::ports::tikv::storage::txn::too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+        fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
+        begun(env, start_ts.0 as int),
+        0 <= j <= ms.len(),
+    ensures
+        store_composed(cfg, prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j), env,
+            prewrite_sched_async(sched, v, ms, start_ts, primary, sk, fb, states, outs, j)),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    lemma_env_cert(cfg, log, env, sched);
+    if j == 0 {
+        if fb_writes(ms, fb, states, outs) {
+            let kb = ms[fb].spec_key().0@;
+            let label = prewrite_label(kid(kb), t);
+            lemma_prewrite_segments_async(cfg, 0, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, 0);
+            assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, 0) == action_seg(cfg, log, label));
+            lemma_ev_prewrite(cfg, log, env, sched, kid(kb), t);
+            lemma_store_segment(cfg, log, env, sched, label);
+        }
+    } else {
+        lemma_prewrite_log_async_composed(cfg, log, env, sched, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j - 1);
+        let l = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let sc = prewrite_sched_async(sched, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        if j - 1 == fb {
+        } else if async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            let fbf = fb < ms.len();
+            let min = outs[j - 1].unwrap().0.0 as int;
+            let label = prewrite_async_label(kid(kb), t, min, fbf);
+            lemma_prewrite_segments_async(cfg, 0, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j - 1);
+            lemma_prewrite_segments_async(cfg, 0, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j);
+            assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == action_seg(cfg, l, label));
+            let kw = if fbf { kid(ms[fb].spec_key().0@) } else { 0 };
+            if fbf { assert(cfg.c[t].keys.contains(kw) && fb_witness(replay(l), kw, t)); }
+            lemma_ev_prewrite_async(cfg, l, env, sc, kid(kb), t, min, fbf, kw);
+            lemma_store_segment(cfg, l, env, sc, label);
+        } else if classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            let label = prewrite_label(kid(kb), t);
+            lemma_prewrite_segments_async(cfg, 0, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j);
+            assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == action_seg(cfg, l, label));
             lemma_ev_prewrite(cfg, l, env, sc, kid(kb), t);
             lemma_store_segment(cfg, l, env, sc, label);
         }
@@ -672,27 +771,6 @@ pub open spec fn snapshot_label(ts: int) -> TLabel { TLabel { action: Action::Sn
 pub open spec fn issue_label(t: int, ts: int) -> TLabel {
     TLabel { action: Action::IssueCommit { txn: t, ts }, ev: Ev { pending: true, all_locked: true, lower_ok: true, ticket_ok: true,
         mins_ok: true, not_all_mins: true, ..no_ev() } }
-}
-
-/// [T3b] Under the classic gate no lock is an async one: the Couple reads the record's `use_async_commit`, which
-/// `view_ok` denies; so none of `t`'s locks carries a minimum (what `lemma_env_issue_commit` / `lemma_env_cancel` ask).
-pub proof fn lemma_classic_no_async(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, t: int)
-    requires store_composed(cfg, log, env, sched), view_ok(v), couple(cfg, 0, v, replay(log)),
-    ensures forall|k: int| replay(log).locks.dom().contains(k) && replay(log).locks[k] == t ==> !(#[trigger] replay(log).mins.dom().contains(k)),
-{
-    lemma_run_inv(cfg, log, env, sched);
-    lemma_run_state(cfg, log, env, sched);
-    let ds = run_state(cfg, log, env, sched);
-    let s = replay(log);
-    assert(ds.stores[0] == s);
-    assert(crate::protocol::TiKV::compose::store_ok(cfg, ds.stores[0], 0));
-    assert forall|k: int| s.locks.dom().contains(k) && s.locks[k] == t implies !(#[trigger] s.mins.dom().contains(k)) by {
-        assert(crate::protocol::TiKV::compose::hosted(cfg, k) && crate::protocol::TiKV::ghost_log::home_of(cfg, k) == 0);
-        assert(mine(cfg, 0, k));
-        if s.mins.dom().contains(k) {
-            assert(crate::ports::tikv::surface::views::lock_at(v, crate::ports::tikv::surface::codec::kof(k)).unwrap().use_async_commit);
-        }
-    }
 }
 
 /// `Begin{t}`: a fresh transaction (above the clock).

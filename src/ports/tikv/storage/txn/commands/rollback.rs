@@ -72,6 +72,7 @@ pub open spec fn rollback_gate(keys: Seq<Key>, start_ts: TimeStamp, v: MvccView)
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
     &&& forall|j: int| 0 <= j < keys.len() ==> lock_consistent(v, #[trigger] keys[j].0@) && slot_free(v, keys[j].0@, start_ts.0 as int)
     &&& rollback_keys_cost(keys) <= usize::MAX
+    &&& forall|j: int| 0 <= j < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] keys[j].0@) // [T3b-2] until T3b-4
 }
 
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Rollback {

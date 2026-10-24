@@ -104,6 +104,7 @@ pub open spec fn check_gate(key: Key, lock_ts: TimeStamp, resolving_pessimistic_
     &&& lock_consistent(v, key.0@) && slot_free(v, key.0@, lock_ts.0 as int)
     &&& rollback_cost(key.0@) <= usize::MAX
     &&& lock_at(v, key.0@) is Some ==> push_cost(key.0@, lock_at(v, key.0@).unwrap()) <= usize::MAX
+    &&& crate::ports::tikv::surface::views::classic_lock(v, key.0@) // [T3b-2] the premise until T3b-4
 }
 
 /// [port, T1c, T9-call] `cm.update_max_ts(new_max_ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))?`:
