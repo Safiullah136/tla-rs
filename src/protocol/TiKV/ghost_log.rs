@@ -57,6 +57,9 @@ pub struct Proj {
     /// `key -> min commit ts`: what the lock record on a hosted key says the transaction's commit timestamp
     /// must at least be (`Lock::min_commit_ts`, floored at `ts + 1`). Present exactly for the locked keys.
     pub lock_min: Map<int, int>,
+    /// [T3b] `key -> min`: the minimum the async lock on a hosted key carries (the spec's `mins` restricted to this
+    /// store); present exactly for the async-locked keys, and gone with the lock (`Field::Lock(k)` removed).
+    pub mins: Map<int, int>,
     // ---- primary-store projection: the transactions whose primary this store hosts ----
     pub commits: Map<int, int>,
     pub aborted: Set<int>,
@@ -77,7 +80,7 @@ pub struct Proj {
 pub open spec fn proj_init() -> Proj {
     Proj {
         locks: Map::empty(), installed: Map::empty(), rollback: Set::empty(), reads: Set::empty(),
-        lock_min: Map::empty(),
+        lock_min: Map::empty(), mins: Map::empty(),
         commits: Map::empty(), aborted: Set::empty(), pushed: Map::empty(),
         commit_auth: Map::empty(), abort_auth: Set::empty(),
         clock: 0, snapshots: Set::empty(), tickets: Map::empty(), cancelled: Set::empty(),
@@ -89,6 +92,8 @@ pub open spec fn proj_init() -> Proj {
 pub enum Field {
     Lock(int),
     LockMin(int),
+    /// [T3b] `key`: the async lock's minimum
+    Min(int),
     Installed(int, int),
     Rollback(int, int),
     Read(Read),
@@ -112,11 +117,16 @@ pub open spec fn apply_set(s: Proj, f: Field, v: Value) -> Proj {
     match f {
         Field::Lock(k) => match v {
             Some(t) => Proj { locks: s.locks.insert(k, t), ..s },
-            None => Proj { locks: s.locks.remove(k), ..s },
+            // [T3b] the minimum goes with the lock
+            None => Proj { locks: s.locks.remove(k), mins: s.mins.remove(k), ..s },
         },
         Field::LockMin(k) => match v {
             Some(m) => Proj { lock_min: s.lock_min.insert(k, m), ..s },
             None => Proj { lock_min: s.lock_min.remove(k), ..s },
+        },
+        Field::Min(k) => match v {
+            Some(m) => Proj { mins: s.mins.insert(k, m), ..s },
+            None => Proj { mins: s.mins.remove(k), ..s },
         },
         Field::Installed(t, k) => match v {
             Some(c) => Proj { installed: s.installed.insert((t, k), c), ..s },
@@ -214,11 +224,21 @@ pub struct Ev {
     pub lower_ok: bool,
     /// No ticket yet, or the ticket is fenced below `lower[t]`.
     pub ticket_ok: bool,
+    /// [T3b] `fallen_back(t)`: `t` holds a lock without a minimum (the batch's own classic record of the key whose
+    /// async prewrite fell back; checked on the composed state).
+    pub fallen_back: bool,
+    /// [T3b] the commit request's timestamp is at or above every minimum recorded for `t` (the client's aggregate)
+    pub mins_ok: bool,
+    /// [T3b] some key of `t` has no recorded minimum (the client fell back; `IssueCommit`, `AbortPrimary`)
+    pub not_all_mins: bool,
+    /// [T3b] no key of `t` has a recorded minimum (`Cancel`)
+    pub no_mins: bool,
 }
 
 pub open spec fn no_ev() -> Ev {
     Ev { begun: false, decided_against: false, ticket: None, commit: None, snapshot: false,
-         pending: false, all_locked: false, lower_ok: false, ticket_ok: false }
+         pending: false, all_locked: false, lower_ok: false, ticket_ok: false, fallen_back: false,
+         mins_ok: false, not_all_mins: false, no_mins: false }
 }
 
 /// The label of a closed segment: the spec action and the evidence.
@@ -255,6 +275,8 @@ pub open spec fn supported(a: Action) -> bool {
         Action::Collapse { .. } => true,
         // [T1c] the client's cancellation (the environment node)
         Action::Cancel { .. } => true,
+        // [T3b] the async prewrite
+        Action::PrewriteAsync { .. } => true,
         _ => false,
     }
 }
@@ -273,7 +295,7 @@ pub open spec fn env_action(a: Action) -> bool {
 pub open spec fn action_home(cfg: TCfg, a: Action) -> int {
     match a {
         Action::Prewrite { key, .. } | Action::ResolveCommit { key, .. } | Action::ResolveAbort { key, .. }
-        | Action::Collapse { key, .. } => home_of(cfg, key),
+        | Action::Collapse { key, .. } | Action::PrewriteAsync { key, .. } => home_of(cfg, key),
         Action::ReadKey { read } | Action::ReadThrough { read } => home_of(cfg, read.key),
         Action::CommitPrimary { txn } | Action::AbortPrimary { txn } | Action::PushMin { txn, .. }
         | Action::ObserveStatus { txn } => primary_home(cfg, txn),
@@ -305,12 +327,31 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             // records carry (`dinv` ties them to the spec's `commits`)
             &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] < t
         },
+        // [T3b] the async prewrite: `Prewrite`'s guard; the minimum above the start and, on a data key, above every
+        // read the store served at `k` (local: the reads of a hosted key are the store's) unless `t` fell back (the
+        // request's evidence, checked on the composed state); on the primary, at least the initial floor (the
+        // record's minimum is `max(request's, computed)`), so that the primary's `lock_min` is `lower[t]`
+        Action::PrewriteAsync { txn: t, key: k, min } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].keys.contains(k) && home_of(cfg, k) == i
+            &&& ev.begun
+            &&& !s.locks.dom().contains(k)
+            &&& !s.installed.dom().contains((t, k))
+            &&& (!s.rollback.contains((t, k)) || (ev.decided_against && k != c[t].primary))
+            &&& (k == c[t].primary ==> !s.aborted.contains(t))
+            &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] < t
+            &&& min > t
+            &&& (c[t].data_keys.contains(k) ==>
+                (forall|r: Read| #[trigger] s.reads.contains(r) && r.key == k ==> min > r.ts) || ev.fallen_back)
+            &&& (k == c[t].primary ==> min >= c[t].initial_floor)
+        },
         Action::IssueCommit { txn: t, ts } => {
             // the environment node: the clock and the cancellations are its own; the rest are its claims
             // about the stores, checked by the composition (`ev_ok`)
             &&& is_env(cfg, i) && c.dom().contains(t)
             &&& ev.pending && !s.cancelled.contains(t) && ev.ticket_ok && ev.all_locked
             &&& ts > s.clock && ev.lower_ok
+            // [T3b] the client's aggregate covers the minima, and it fell back (some key has none)
+            &&& ev.mins_ok && ev.not_all_mins
         },
         Action::CommitPrimary { txn: t } => {
             // the primary's store: the lock, the status and the lock's minimum are its own; the ticket is
@@ -345,6 +386,9 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& !is_env(cfg, i) && c.dom().contains(t) && primary_home(cfg, t) == i
             &&& ev.begun
             &&& !s.commits.dom().contains(t)
+            // [T3b] an async-locked primary (its own fields) is not rolled back, unless `t` fell back (evidence)
+            &&& (!(s.mins.dom().contains(c[t].primary) && s.locks.dom().contains(c[t].primary) && s.locks[c[t].primary] == t)
+                || ev.not_all_mins)
         },
         // [T1c] a store rolls `t` back on `k`: the decision against `t` is the request's evidence (the primary's
         // abort reply or the client's cancellation); on the primary itself the abort is the store's own field
@@ -372,6 +416,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
         Action::Cancel { txn: t } => {
             &&& is_env(cfg, i) && c.dom().contains(t)
             &&& ev.pending && !s.tickets.dom().contains(t)
+            &&& ev.no_mins // [T3b] no minimum recorded for `t` (the stores' fields: evidence)
         },
         _ => false,
     }
@@ -402,6 +447,11 @@ pub open spec fn latest_local(cfg: TCfg, s: Proj, r: Read) -> bool {
 
 /// The effect of action `a` with evidence `ev` on the acting node's projection (the spec's `apply`,
 /// restricted; the values the spec reads from other components are the evidence).
+/// [T3b] The primary's push raised to `min` (absent: `min`).
+pub open spec fn pushed_raise(s: Proj, t: int, min: int) -> int {
+    if s.pushed.dom().contains(t) && s.pushed[t] > min { s.pushed[t] } else { min }
+}
+
 pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
     let c = cfg.c;
     match a {
@@ -413,14 +463,20 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
         Action::Prewrite { txn: t, key: k } => Proj {
             locks: s.locks.insert(k, t), lock_min: s.lock_min.insert(k, c[t].initial_floor), ..s
         },
+        // [T3b] the lock, its minimum, the recorded minimum; on the primary the floor is raised to the minimum
+        // (`pushed`: the spec's `lower[t] := raise(lower[t], min)`, with `lower = max(initial_floor, pushed)`)
+        Action::PrewriteAsync { txn: t, key: k, min } => Proj {
+            locks: s.locks.insert(k, t), lock_min: s.lock_min.insert(k, min), mins: s.mins.insert(k, min),
+            pushed: if k == c[t].primary { s.pushed.insert(t, pushed_raise(s, t, min)) } else { s.pushed }, ..s
+        },
         Action::IssueCommit { txn: t, ts } => Proj { clock: ts, tickets: s.tickets.insert(t, ts), ..s },
         Action::CommitPrimary { txn: t } => Proj {
-            locks: s.locks.remove(c[t].primary), lock_min: s.lock_min.remove(c[t].primary),
+            locks: s.locks.remove(c[t].primary), lock_min: s.lock_min.remove(c[t].primary), mins: s.mins.remove(c[t].primary),
             installed: s.installed.insert((t, c[t].primary), ev.ticket.unwrap()),
             commits: s.commits.insert(t, ev.ticket.unwrap()), ..s
         },
         Action::ResolveCommit { txn: t, key: k } => Proj {
-            locks: s.locks.remove(k), lock_min: s.lock_min.remove(k),
+            locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), mins: s.mins.remove(k),
             installed: s.installed.insert((t, k), ev.commit.unwrap()), ..s
         },
         Action::ObserveStatus { txn: t } => {
@@ -434,14 +490,14 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
         Action::AbortPrimary { txn: t } => {
             let p = c[t].primary;
             if s.locks.dom().contains(p) && s.locks[p] == t {
-                Proj { locks: s.locks.remove(p), lock_min: s.lock_min.remove(p), aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
+                Proj { locks: s.locks.remove(p), lock_min: s.lock_min.remove(p), mins: s.mins.remove(p), aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
             } else {
                 Proj { aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
             }
         },
         Action::ResolveAbort { txn: t, key: k } => {
             if s.locks.dom().contains(k) && s.locks[k] == t {
-                Proj { locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), rollback: s.rollback.insert((t, k)), ..s }
+                Proj { locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), mins: s.mins.remove(k), rollback: s.rollback.insert((t, k)), ..s }
             } else {
                 Proj { rollback: s.rollback.insert((t, k)), ..s }
             }
@@ -470,6 +526,13 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
         Action::Prewrite { txn: t, key: k } => seq![
             (Field::Lock(k), Some(t)),
             (Field::LockMin(k), Some(c[t].initial_floor)),
+        ],
+        // [T3b] four sets; off the primary the push set is a no-op (`None`)
+        Action::PrewriteAsync { txn: t, key: k, min } => seq![
+            (Field::Lock(k), Some(t)),
+            (Field::LockMin(k), Some(min)),
+            (Field::Min(k), Some(min)),
+            (Field::Pushed(t), if k == c[t].primary { Some(pushed_raise(s, t, min)) } else { None }),
         ],
         Action::IssueCommit { txn: t, ts } => seq![(Field::Clock, Some(ts)), (Field::Ticket(t), Some(ts))],
         Action::CommitPrimary { txn: t } => seq![
@@ -718,6 +781,15 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
         },
         Action::Prewrite { txn: t, key: k } => {
             lemma_apply_sets_2(s, fs);
+        },
+        Action::PrewriteAsync { txn: t, key: k, min } => {
+            lemma_apply_sets_4(s, fs);
+            let s1 = apply_set(s, Field::Lock(k), Some(t));
+            let s2 = apply_set(s1, Field::LockMin(k), Some(min));
+            let s3 = apply_set(s2, Field::Min(k), Some(min));
+            let s4 = apply_set(s3, Field::Pushed(t), if k == cfg.c[t].primary { Some(pushed_raise(s, t, min)) } else { None });
+            assert(apply_sets(s, fs) == s4);
+            assert(s4 == local_apply(cfg, s, ev, a));
         },
         Action::IssueCommit { txn: t, ts } => {
             lemma_apply_sets_2(s, fs);

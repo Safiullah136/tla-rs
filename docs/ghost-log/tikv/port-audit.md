@@ -1126,3 +1126,11 @@ not mistaken for a logic change): `actions/prewrite.rs`'s `key_guard.with_lock(|
 `txn.concurrency_manager.max_ts()` inside it → `slot_max_ts(&mut l)` — the same critical section as one guard object
 instead of a closure, `[port, T3b, T9-closure]`: Verus closures cannot take `&mut` parameters, and the read of
 `max_ts` under the slot is what the fence argument rests on.
+
+### 4.44 [T3b-2 D1] Ghost calls at the commit-request hooks (2026-10-24)
+
+`surface/drivers.rs` (`drive_run`'s issue step) and `storage/txn/scheduler.rs` (`CHost::env_issue_commit`): one
+proof-block call each, `lemma_classic_no_async(..)`, before `lemma_env_issue_commit`, which now also asks that none
+of the transaction's locks is an async one (the spec's `IssueCommit` claims the client fell back). Ghost code only;
+no executable line changed. `drive_latch_parked`'s resource limit raised to 120 (the Couple grew by the minima
+clauses).

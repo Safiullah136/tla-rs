@@ -29,7 +29,7 @@ use crate::ports::tikv::surface::segments::{keys_hosted, muts_hosted, outside, f
     lemma_muts_optimistic, lemma_muts_hosted_perm, commit_outcome_at, prewrite_writes};
 use crate::ports::tikv::surface::store::{Engine, Receipt, store_inv, read_admitted, read_log, lets_through_unbypassed,
     lemma_read_log_inv, lemma_lets_through_unbypassed};
-use crate::ports::tikv::surface::compose_bridge::{store_composed, run_logs, run_state, begun, ticketed, snapshotted, authorized, lemma_env_cert,
+use crate::ports::tikv::surface::compose_bridge::{store_composed, run_logs, run_state, begun, ticketed, snapshotted, authorized, lemma_env_cert, lemma_classic_no_async,
     commit_sched, prewrite_sched, lemma_commit_log_composed, lemma_prewrite_log_composed, lemma_read_log_composed,
     lemma_observe_composed, lemma_env_issue_commit, lemma_run_state, observe_label, issue_label, single, read_sched};
 use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
@@ -812,6 +812,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
     let ghost env1 = e.env();
     let ghost sch1b = e.sched();
     proof {
+        lemma_classic_no_async(cfg, log1, env0, sch1, v1, tt); // [T3b] no async lock under the classic gate
         lemma_env_issue_commit(cfg, log1, env0, sch1, tt, cts.0 as int);
         assert(env1 == action_seg(cfg, env0, issue_label(tt, cts.0 as int)));
         assert(run_ok(e));
@@ -982,7 +983,7 @@ pub proof fn lemma_free_unqueued(latches: Latches, h: u64)
 /// takes effect and releases, waking `b`; `b` re-acquires, runs at the store as `a` left it, takes effect and
 /// releases. The latches order the two commands: `b`'s snapshot is taken after `a`'s effect, so `b` can commit
 /// keys `a` committed (at a different commit timestamp) with no stability argument.
-#[verifier::rlimit(60)] // [T1c] the module grew (the T1c drivers' specifications in scope; [T2-3d] the readiness frames): the latch driver's proof needs more than the default
+#[verifier::rlimit(120)] // [T1c] the module grew ([T3b] again: the Couple's minima clauses) (the T1c drivers' specifications in scope; [T2-3d] the readiness frames): the latch driver's proof needs more than the default
 pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut Latches, a: Commit, b: Commit,
     ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
     requires

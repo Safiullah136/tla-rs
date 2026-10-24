@@ -71,7 +71,7 @@ use super::clatch::CLatches;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp; // [T2-4c (3)] the worker's write context
 use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd, st_of, env_grows};
 use super::sched_ghost::{ghost_store_arrive, ghost_store_env};
-use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, begin_label, snapshot_label, issue_label};
+use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, lemma_classic_no_async, begin_label, snapshot_label, issue_label};
 use crate::protocol::TiKV::ghost_log::action_seg;
 use crate::ports::tikv::surface::effects::{run_effect, run_effect_exec, lemma_effect_certify, cmd_gate, lemma_cmd_gate, effect_ok, effect_cert, keys_carried};
 use vstd::pervasive::proof_from_false;
@@ -5108,6 +5108,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
         cell.e.issue_commit(Ghost(t), Ghost(ts));
         proof {
+            lemma_classic_no_async(st0.cfg, st0.log, st0.env, st0.sched, st0.view, t); // [T3b]
             lemma_env_issue_commit(st0.cfg, st0.log, st0.env, st0.sched, t, ts);
             assert forall|u: int| #[trigger] replay(st0.env).tickets.dom().contains(u) implies
                 replay(cell.e.env()).tickets.dom().contains(u) && replay(cell.e.env()).tickets[u] == replay(st0.env).tickets[u] by {

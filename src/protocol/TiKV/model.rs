@@ -54,8 +54,9 @@ pub struct State {
     pub installed: Set<(int, int)>,
     pub rollback: Set<(int, int)>,
     pub reads: Set<Read>,
-    /// [T3a] (transaction, key) -> the participant minimum recorded in its lock (`min_commit_ts`).
-    pub mins: Map<(int, int), int>,
+    /// [T3a] key -> the minimum the async lock on it carries (`lock.min_commit_ts`); present exactly for the
+    /// keys locked by an async prewrite, and gone with the lock (the spec's `locks[k]` is its transaction).
+    pub mins: Map<int, int>,
     /// [T3a] Transactions whose commit was decided from the minima (no TSO ticket).
     pub async_decided: Set<int>,
     /// [T3a] (transaction, key): a protected rollback an observer wrote at an unlocked secondary
@@ -123,18 +124,18 @@ pub open spec fn fenced(c: Config, s: State, t: int) -> bool {
 /// [T3a] `t` holds a lock without a minimum: it fell back to a TSO commit (a classic lock stays until the
 /// transaction is decided, so this is stable while `t` is pending), and no async decision can be made for it.
 pub open spec fn fallen_back(c: Config, s: State, t: int) -> bool {
-    exists|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains((t, k))
+    exists|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains(k)
 }
 
-/// [T3a] Every key of `t` carries a recorded minimum.
+/// [T3a] Every key of `t` is locked by `t` with an async minimum.
 pub open spec fn all_mins(c: Config, s: State, t: int) -> bool {
-    forall|k: int| #![auto] c[t].keys.contains(k) ==> s.mins.dom().contains((t, k))
+    forall|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k) ==> owns(s, t, k) && s.mins.dom().contains(k)
 }
 
-/// [T3a] `ts` is the maximum of `t`'s minima.
+/// [T3a] `ts` is the maximum of `t`'s keys' minima.
 pub open spec fn max_min(c: Config, s: State, t: int, ts: int) -> bool {
-    &&& forall|k: int| #![auto] c[t].keys.contains(k) ==> s.mins[(t, k)] <= ts
-    &&& exists|k: int| #![auto] c[t].keys.contains(k) && s.mins[(t, k)] == ts
+    &&& forall|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k) ==> s.mins[k] <= ts
+    &&& exists|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k) && s.mins[k] == ts
 }
 
 /// [T3a] The guard shared by `Prewrite` and `PrewriteAsync`.
@@ -178,7 +179,7 @@ pub open spec fn readable(c: Config, s: State, r: Read) -> bool {
         || !c[s.locks[r.key]].data_keys.contains(r.key) || s.lower[s.locks[r.key]] > r.ts
         || s.abort_auth.contains(s.locks[r.key]) || s.bypass.contains((s.locks[r.key], r.ts))
         // [T3a] the lock's own minimum fences the commit
-        || (s.mins.dom().contains((s.locks[r.key], r.key)) && s.mins[(s.locks[r.key], r.key)] > r.ts)
+        || (s.mins.dom().contains(r.key) && s.mins[r.key] > r.ts)
 }
 
 pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
@@ -197,7 +198,7 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             &&& ts >= s.lower[t]
             // [T3a] the client's aggregate covers the recorded minima; it asks the TSO only after a
             // fallback (an all-async transaction is decided from the minima by anyone who sees them)
-            &&& forall|k: int| #![auto] s.mins.dom().contains((t, k)) ==> ts >= s.mins[(t, k)]
+            &&& forall|k: int| #![trigger s.mins.dom().contains(k)] owns(s, t, k) && s.mins.dom().contains(k) ==> ts >= s.mins[k]
             &&& !all_mins(c, s, t)
         },
         Action::CommitPrimary { txn: t } => pending(s, t)
@@ -207,11 +208,11 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
         // (`check_txn_status` never rolls back an async lock; `force_sync_commit` follows a fallback)
         Action::AbortPrimary { txn: t } => s.lower.dom().contains(t)
             && !s.commits.dom().contains(t)
-            && (!(s.mins.dom().contains((t, c[t].primary)) && owns(s, t, c[t].primary))
+            && (!(s.mins.dom().contains(c[t].primary) && owns(s, t, c[t].primary))
                 || fenced(c, s, t) || !all_mins(c, s, t)),
         // [T3a] only a transaction without minima; an async abandonment is a fence or the primary's rollback
         Action::Cancel { txn: t } => pending(s, t) && !s.tickets.dom().contains(t)
-            && (forall|k: int| !(#[trigger] s.mins.dom().contains((t, k)))),
+            && (forall|k: int| !(owns(s, t, k) && #[trigger] s.mins.dom().contains(k))),
         Action::ResolveCommit { txn: t, key: k } => s.commit_auth.dom().contains(t)
             && c[t].keys.contains(k) && owns(s, t, k),
         Action::ResolveAbort { txn: t, key: k } =>
@@ -256,6 +257,11 @@ pub open spec fn unlock(s: State, t: int, k: int) -> Map<int, int> {
     if owns(s, t, k) { s.locks.remove(k) } else { s.locks }
 }
 
+/// [T3a] The minimum goes with the lock.
+pub open spec fn unmin(s: State, t: int, k: int) -> Map<int, int> {
+    if owns(s, t, k) { s.mins.remove(k) } else { s.mins }
+}
+
 pub open spec fn apply(c: Config, s: State, a: Action) -> State {
     match a {
         Action::Begin { txn: t } => State { clock: t,
@@ -265,16 +271,16 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
         Action::IssueCommit { txn: t, ts } => State { clock: ts, tickets: s.tickets.insert(t, ts), ..s },
         Action::CommitPrimary { txn: t } => State {
             commits: s.commits.insert(t, s.tickets[t]),
-            locks: s.locks.remove(c[t].primary),
+            locks: s.locks.remove(c[t].primary), mins: s.mins.remove(c[t].primary),
             installed: s.installed.insert((t, c[t].primary)), ..s },
         Action::AbortPrimary { txn: t } => State {
-            aborted: s.aborted.insert(t), locks: unlock(s, t, c[t].primary),
+            aborted: s.aborted.insert(t), locks: unlock(s, t, c[t].primary), mins: unmin(s, t, c[t].primary),
             rollback: s.rollback.insert((t, c[t].primary)), ..s },
         Action::Cancel { txn: t } => State { cancelled: s.cancelled.insert(t), ..s },
         Action::ResolveCommit { txn: t, key: k } => State {
-            locks: s.locks.remove(k), installed: s.installed.insert((t, k)), ..s },
+            locks: s.locks.remove(k), mins: s.mins.remove(k), installed: s.installed.insert((t, k)), ..s },
         Action::ResolveAbort { txn: t, key: k } => State {
-            locks: unlock(s, t, k), rollback: s.rollback.insert((t, k)), ..s },
+            locks: unlock(s, t, k), mins: unmin(s, t, k), rollback: s.rollback.insert((t, k)), ..s },
         Action::PushMin { txn: t, lower } => State { lower: s.lower.insert(t, lower), ..s },
         Action::ObserveStatus { txn: t } => {
             if s.commits.dom().contains(t) {
@@ -289,7 +295,7 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
         Action::ReadThrough { read } => State { reads: s.reads.insert(read), ..s },
         Action::Collapse { txn: t, key: k } => State { rollback: s.rollback.remove((t, k)), ..s },
         Action::PrewriteAsync { txn: t, key: k, min } => State {
-            locks: s.locks.insert(k, t), mins: s.mins.insert((t, k), min),
+            locks: s.locks.insert(k, t), mins: s.mins.insert(k, min),
             lower: if k == c[t].primary { s.lower.insert(t, raise(s.lower[t], min)) } else { s.lower }, ..s },
         Action::DecideAsync { txn: t, ts } => State {
             commits: s.commits.insert(t, ts), tickets: s.tickets.insert(t, ts),
@@ -322,15 +328,15 @@ pub open spec fn wf(c: Config, s: State) -> bool {
         s.tickets.dom().contains(t) && s.commits[t] == s.tickets[t]
             && s.commits[t] >= s.lower[t] && !s.aborted.contains(t)
             && (s.installed.contains((t, c[t].primary)) || s.async_decided.contains(t))
-    // [T3a] an async decision is of a committed transaction with every key's minimum, at their maximum
+    // [T3a] an async decision is of a committed transaction; while its locks all stand (as at the decision), their
+    // minima are all there and the commit is their maximum
     &&& forall|t: int| #[trigger] s.async_decided.contains(t) ==>
-        s.commits.dom().contains(t) && all_mins(c, s, t) && max_min(c, s, t, s.commits[t])
+        s.commits.dom().contains(t) && (all_locked(c, s, t) ==> all_mins(c, s, t) && max_min(c, s, t, s.commits[t]))
     // [T3a] a TSO ticket is of a transaction that fell back: some key has no minimum (while unaborted)
     &&& forall|t: int| #[trigger] s.tickets.dom().contains(t) && !s.async_decided.contains(t)
         && !s.aborted.contains(t) ==> !all_mins(c, s, t)
-    // [T3a] a minimum is of a begun transaction's key, above its start
-    &&& forall|p: (int, int)| #[trigger] s.mins.dom().contains(p) ==>
-        s.lower.dom().contains(p.0) && c[p.0].keys.contains(p.1) && s.mins[p] > p.0
+    // [T3a] a minimum is an async lock's, above its transaction's start
+    &&& forall|k: int| #[trigger] s.mins.dom().contains(k) ==> s.locks.dom().contains(k) && s.mins[k] > s.locks[k]
     // [T3a] a fenced key is a begun transaction's secondary, never owned or installed by it; it never commits
     &&& forall|p: (int, int)| #[trigger] s.fence.contains(p) ==>
         s.lower.dom().contains(p.0) && c[p.0].keys.contains(p.1) && p.1 != c[p.0].primary
@@ -395,29 +401,23 @@ pub open spec fn authority_sound(s: State) -> bool {
 /// [T3a] A minimum at or below a completed read's timestamp, on a data key of a transaction that may
 /// still commit, is fenced by the floor (the read found the lock and was allowed through the floor).
 pub open spec fn async_fences(c: Config, s: State) -> bool {
-    forall|r: Read, t: int| #![trigger s.reads.contains(r), s.mins.dom().contains((t, r.key))]
+    forall|r: Read, t: int| #![trigger s.reads.contains(r), owns(s, t, r.key)]
         s.reads.contains(r) && pending(s, t) && !s.cancelled.contains(t) && !fenced(c, s, t) && !fallen_back(c, s, t)
-        && c[t].data_keys.contains(r.key) && s.mins.dom().contains((t, r.key))
-        && s.mins[(t, r.key)] <= r.ts ==> s.lower[t] > r.ts
+        && c[t].data_keys.contains(r.key) && owns(s, t, r.key) && s.mins.dom().contains(r.key)
+        && s.mins[r.key] <= r.ts ==> s.lower[t] > r.ts
 }
 
-/// [T3a] A transaction that may still commit owns every key it recorded a minimum at.
-pub open spec fn async_locks(c: Config, s: State) -> bool {
-    forall|p: (int, int)| #[trigger] s.mins.dom().contains(p) && pending(s, p.0)
-        && !s.cancelled.contains(p.0) && !fenced(c, s, p.0) ==> owns(s, p.0, p.1)
-}
-
-/// [T3a] A ticket of an unaborted transaction is at or above each of its minima.
+/// [T3a] A ticket of an unaborted transaction is at or above each of its async locks' minima.
 pub open spec fn min_sound(s: State) -> bool {
-    forall|p: (int, int)| #[trigger] s.mins.dom().contains(p) && s.tickets.dom().contains(p.0)
-        && !s.aborted.contains(p.0) ==> s.tickets[p.0] >= s.mins[p]
+    forall|k: int| #[trigger] s.mins.dom().contains(k) && s.tickets.dom().contains(s.locks[k])
+        && !s.aborted.contains(s.locks[k]) ==> s.tickets[s.locks[k]] >= s.mins[k]
 }
 
 pub open spec fn inv(c: Config, s: State) -> bool {
     wf(c, s) && commit_ready(c, s) && lock_order(s)
         && write_conflict_free(c, s) && snapshot_safe(c, s) && read_fences(c, s)
         && authority_sound(s)
-        && async_fences(c, s) && async_locks(c, s) && min_sound(s)
+        && async_fences(c, s) && min_sound(s)
 }
 
 pub open spec fn behavior(c: Config, states: Seq<State>, actions: Seq<Action>) -> bool {

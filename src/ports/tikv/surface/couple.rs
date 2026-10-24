@@ -70,6 +70,11 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
     &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.locks.dom().contains(k) ==>
         s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap())
         && s.lock_min.dom().contains(k) && s.lock_min[k] == lock_floor(lock_at(v, kof(k)).unwrap())
+    // [T3b] the async minimum on a hosted key: present iff the lock record is an async-commit one (`use_async_commit`),
+    // and then the record's minimum
+    &&& forall|k: int| mine(cfg, i, k) ==> (#[trigger] s.mins.dom().contains(k) <==>
+        (lock_at(v, kof(k)) is Some && lock_at(v, kof(k)).unwrap().use_async_commit))
+    &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.mins.dom().contains(k) ==> s.mins[k] == lock_floor(lock_at(v, kof(k)).unwrap())
     // the installed records of a hosted key, with their commit timestamps
     &&& forall|t: int, k: int| mine(cfg, i, k) ==>
         (#[trigger] s.installed.dom().contains((t, k)) <==> exists|c: int| #[trigger] installs(v, kof(k), t, c))

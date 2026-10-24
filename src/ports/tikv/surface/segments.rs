@@ -73,7 +73,7 @@ pub proof fn lemma_couple_lock_write(cfg: TCfg, i: int, v1: MvccView, v2: MvccVi
 /// only: a projection change elsewhere (the status authorities, the reads) keeps it.
 pub proof fn lemma_couple_same_proj(cfg: TCfg, i: int, v: MvccView, s1: Proj, s2: Proj)
     requires
-        s1.locks == s2.locks, s1.lock_min == s2.lock_min, s1.installed == s2.installed, s1.rollback == s2.rollback,
+        s1.locks == s2.locks, s1.lock_min == s2.lock_min, s1.mins == s2.mins, s1.installed == s2.installed, s1.rollback == s2.rollback,
         s1.commits == s2.commits, s1.aborted == s2.aborted,
         couple(cfg, i, v, s1), store_facts(cfg, i, s1),
     ensures couple(cfg, i, v, s2), store_facts(cfg, i, s2),

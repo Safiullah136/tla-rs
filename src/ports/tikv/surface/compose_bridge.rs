@@ -6,7 +6,7 @@
 //! configuration's composed state, field by field) and the folded logs of the bridges composed.
 
 use vstd::prelude::*;
-use crate::protocol::TiKV::model::{Action, State, inv, pending, all_locked, owns};
+use crate::protocol::TiKV::model::{Action, State, inv, pending, all_locked, owns, all_mins};
 use crate::protocol::TiKV::ghost_log::{Proj, TCfg, TLabel, Ev, Entry, no_ev, replay, log_inv, fully_closed, action_seg, lemma_action_seg,
     local_guard, local_apply, local_cert, primary_home, is_env, tcfg_ok, proj_init};
 use crate::protocol::TiKV::compose::{DState, global, node_at, update_node, ev_ok, partition_ok, tx_known, gmap, gset, lower_of, gpushed,
@@ -134,6 +134,7 @@ pub proof fn lemma_run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
         &&& g.lower.dom() == e.initial_floor.dom()
         &&& forall|t: int| #[trigger] e.initial_floor.dom().contains(t) && !s.pushed.dom().contains(t) ==> g.lower[t] == e.initial_floor[t]
         &&& g.commit_auth == s.commit_auth && g.commits == s.commits && g.locks == s.locks && g.aborted == s.aborted
+        &&& g.mins == s.mins // [T3b]
         &&& g.abort_auth == s.abort_auth
     }),
 {
@@ -669,7 +670,29 @@ pub open spec fn begin_label(t: int) -> TLabel { TLabel { action: Action::Begin 
 pub open spec fn snapshot_label(ts: int) -> TLabel { TLabel { action: Action::Snapshot { ts }, ev: no_ev() } }
 /// The TSO issues `t`'s commit timestamp: the environment node's claims about the stores, all made.
 pub open spec fn issue_label(t: int, ts: int) -> TLabel {
-    TLabel { action: Action::IssueCommit { txn: t, ts }, ev: Ev { pending: true, all_locked: true, lower_ok: true, ticket_ok: true, ..no_ev() } }
+    TLabel { action: Action::IssueCommit { txn: t, ts }, ev: Ev { pending: true, all_locked: true, lower_ok: true, ticket_ok: true,
+        mins_ok: true, not_all_mins: true, ..no_ev() } }
+}
+
+/// [T3b] Under the classic gate no lock is an async one: the Couple reads the record's `use_async_commit`, which
+/// `view_ok` denies; so none of `t`'s locks carries a minimum (what `lemma_env_issue_commit` / `lemma_env_cancel` ask).
+pub proof fn lemma_classic_no_async(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, t: int)
+    requires store_composed(cfg, log, env, sched), view_ok(v), couple(cfg, 0, v, replay(log)),
+    ensures forall|k: int| replay(log).locks.dom().contains(k) && replay(log).locks[k] == t ==> !(#[trigger] replay(log).mins.dom().contains(k)),
+{
+    lemma_run_inv(cfg, log, env, sched);
+    lemma_run_state(cfg, log, env, sched);
+    let ds = run_state(cfg, log, env, sched);
+    let s = replay(log);
+    assert(ds.stores[0] == s);
+    assert(crate::protocol::TiKV::compose::store_ok(cfg, ds.stores[0], 0));
+    assert forall|k: int| s.locks.dom().contains(k) && s.locks[k] == t implies !(#[trigger] s.mins.dom().contains(k)) by {
+        assert(crate::protocol::TiKV::compose::hosted(cfg, k) && crate::protocol::TiKV::ghost_log::home_of(cfg, k) == 0);
+        assert(mine(cfg, 0, k));
+        if s.mins.dom().contains(k) {
+            assert(crate::ports::tikv::surface::views::lock_at(v, crate::ports::tikv::surface::codec::kof(k)).unwrap().use_async_commit);
+        }
+    }
 }
 
 /// `Begin{t}`: a fresh transaction (above the clock).
@@ -699,7 +722,7 @@ pub proof fn lemma_env_begin(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
 
 /// [T1c] `Cancel{t}`: the client gives up on `t` (begun, no ticket; pending at the store: not committed, not aborted).
 pub open spec fn cancel_label(t: int) -> TLabel {
-    TLabel { action: Action::Cancel { txn: t }, ev: Ev { pending: true, ..no_ev() } }
+    TLabel { action: Action::Cancel { txn: t }, ev: Ev { pending: true, no_mins: true, ..no_ev() } }
 }
 
 pub proof fn lemma_env_cancel(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int)
@@ -707,6 +730,8 @@ pub proof fn lemma_env_cancel(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched
         store_composed(cfg, log, env, sched), cfg.c.dom().contains(t),
         begun(env, t), !replay(env).tickets.dom().contains(t),
         !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t),
+        // [T3b] a cancellation is of a transaction without async locks (the classic line)
+        forall|k: int| replay(log).locks.dom().contains(k) && replay(log).locks[k] == t ==> !(#[trigger] replay(log).mins.dom().contains(k)),
     ensures ({
         let env2 = action_seg(cfg, env, cancel_label(t));
         &&& store_composed(cfg, log, env2, sched.push(1))
@@ -726,7 +751,14 @@ pub proof fn lemma_env_cancel(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched
     assert(replay(action_seg(cfg, env, label)) == e2);
     lemma_run_state(cfg, log, env, sched);
     // the claim: `t` pending in the composed state (begun; not committed, not aborted at the store)
-    assert(pending(global(cfg, run_state(cfg, log, env, sched)), t));
+    let g = global(cfg, run_state(cfg, log, env, sched));
+    assert(pending(g, t));
+    // [T3b] no async lock of `t`
+    assert(g.mins == replay(log).mins);
+    assert forall|k: int| !(owns(g, t, k) && #[trigger] g.mins.dom().contains(k)) by {
+        if owns(g, t, k) { assert(replay(log).locks.dom().contains(k) && replay(log).locks[k] == t); }
+    }
+    assert(ev_ok(cfg, g, label));
     lemma_env_segment(cfg, log, env, sched, label);
 }
 
@@ -760,6 +792,8 @@ pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
         !replay(env).tickets.dom().contains(t), !replay(env).cancelled.contains(t),
         !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t), !replay(log).pushed.dom().contains(t),
         forall|k: int| cfg.c[t].keys.contains(k) ==> replay(log).locks.dom().contains(k) && #[trigger] replay(log).locks[k] == t,
+        // [T3b] the client asks the TSO only after a fallback: none of `t`'s locks is an async one (the classic line)
+        forall|k: int| replay(log).locks.dom().contains(k) && replay(log).locks[k] == t ==> !(#[trigger] replay(log).mins.dom().contains(k)),
     ensures ({
         let env2 = action_seg(cfg, env, issue_label(t, ts));
         &&& store_composed(cfg, log, env2, sched.push(1))
@@ -782,6 +816,19 @@ pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
     }
     assert(all_locked(cfg.c, g, t));
     assert(g.lower[t] == e.initial_floor[t]);
+    // [T3b] the minima claims: `t` holds no async lock, so none bounds `ts`, and its primary (a key of `t`) is not
+    // async-locked: `!all_mins`
+    assert(g.mins == replay(log).mins);
+    assert forall|k: int| #![trigger g.mins.dom().contains(k)] owns(g, t, k) && g.mins.dom().contains(k) implies ts >= g.mins[k] by {
+        assert(replay(log).locks.dom().contains(k) && replay(log).locks[k] == t);
+        assert(!replay(log).mins.dom().contains(k));
+    }
+    assert(!all_mins(cfg.c, g, t)) by {
+        let p = cfg.c[t].primary;
+        assert(cfg.c[t].keys.contains(p));
+        assert(owns(g, t, p));
+        assert(!g.mins.dom().contains(p));
+    }
     assert(ev_ok(cfg, g, label));
     lemma_env_segment(cfg, log, env, sched, label);
 }

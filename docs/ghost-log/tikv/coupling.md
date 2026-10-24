@@ -938,3 +938,14 @@ facts in view terms — `lock_consistent` (a locker has no record on its key: `s
 of another transaction committed at a begun transaction's timestamp: `fresh_start`) — which the drivers prove through
 the Couple (`lemma_lock_consistent_of`, `lemma_slot_free_of`); both are stable across `H_snap..H_eff` for a key under
 the latches.
+
+### 4.15 [T3b] The async minimum in the Couple (2026-10-24)
+
+The Couple gains one pair of clauses for the spec's `mins` (re-keyed by key in T3b-2 D1, living with the lock): on a
+hosted key `k`, `s.mins ∋ k` exactly when the lock record at `k` has `use_async_commit`, and then `s.mins[k]` is the
+record's floor (`lock_floor`: `max(min_commit_ts, ts + 1)`, as `lock_min[k]`). Under the classic gate (`view_ok`:
+no async record) the minima are empty, which is what the classic certificates read: `AbortPrimary`'s guard
+"not an async-locked primary" from the primary record's flag, and the environment node's claims for `IssueCommit`
+(the aggregate covers the minima; the client fell back) and `Cancel` (no async lock) from "none of `t`'s locks is
+async" (`lemma_env_issue_commit`, `lemma_env_cancel`). `lemma_couple_same_proj` lists `mins` among the fields the
+Couple reads. T3b-2's async prewrite certificate will establish the clauses for the records it writes.

@@ -99,8 +99,8 @@ pub proof fn en5()
     ensures enabled(c3(), s5(), a5()),
 {
     assert(s5().lower[1] == 3);
-    assert forall|k: int| #![auto] c3()[1].keys.contains(k) implies owns(s5(), 1, k) && s5().mins.dom().contains((1, k)) && s5().mins[(1, k)] <= 3 by { assert(k == 10 || k == 11); }
-    assert(c3()[1].keys.contains(10) && s5().mins[(1, 10)] == 3);
+    assert forall|k: int| #![auto] c3()[1].keys.contains(k) implies owns(s5(), 1, k) && s5().mins.dom().contains(k) && s5().mins[k] <= 3 by { assert(k == 10 || k == 11); }
+    assert(c3()[1].keys.contains(10) && s5().mins[10] == 3);
 }
 
 pub proof fn en6()

@@ -364,6 +364,10 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     if prim {
         assert(primary_home(cfg, t) == i);
         assert(!s.commits.dom().contains(t));
+        // [T3b] the primary's lock, if any, is a classic one (`view_ok`): not an async-locked primary
+        assert(!s.mins.dom().contains(k)) by {
+            if s.mins.dom().contains(k) { assert(lock_at(v, kof(k)).unwrap().use_async_commit); }
+        }
         assert(local_guard(cfg, i, s, ev, a));
     } else {
         assert(local_guard(cfg, i, s, ev, a));
