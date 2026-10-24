@@ -60,6 +60,9 @@ pub struct Proj {
     /// [T3b] `key -> min`: the minimum the async lock on a hosted key carries (the spec's `mins` restricted to this
     /// store); present exactly for the async-locked keys, and gone with the lock (`Field::Lock(k)` removed).
     pub mins: Map<int, int>,
+    /// [T3b-3] `(txn, key)`: the fences on hosted keys (the spec's `fence` restricted to this store): a protected
+    /// rollback record `check_secondary_locks` wrote at a secondary.
+    pub fence: Set<(int, int)>,
     // ---- primary-store projection: the transactions whose primary this store hosts ----
     pub commits: Map<int, int>,
     pub aborted: Set<int>,
@@ -80,7 +83,7 @@ pub struct Proj {
 pub open spec fn proj_init() -> Proj {
     Proj {
         locks: Map::empty(), installed: Map::empty(), rollback: Set::empty(), reads: Set::empty(),
-        lock_min: Map::empty(), mins: Map::empty(),
+        lock_min: Map::empty(), mins: Map::empty(), fence: Set::empty(),
         commits: Map::empty(), aborted: Set::empty(), pushed: Map::empty(),
         commit_auth: Map::empty(), abort_auth: Set::empty(),
         clock: 0, snapshots: Set::empty(), tickets: Map::empty(), cancelled: Set::empty(),
@@ -96,6 +99,8 @@ pub enum Field {
     Min(int),
     Installed(int, int),
     Rollback(int, int),
+    /// [T3b-3] `(txn, key)`: a fence
+    Fence(int, int),
     Read(Read),
     Commit(int),
     Aborted(int),
@@ -135,6 +140,10 @@ pub open spec fn apply_set(s: Proj, f: Field, v: Value) -> Proj {
         Field::Rollback(t, k) => match v {
             Some(_) => Proj { rollback: s.rollback.insert((t, k)), ..s },
             None => Proj { rollback: s.rollback.remove((t, k)), ..s },
+        },
+        Field::Fence(t, k) => match v {
+            Some(_) => Proj { fence: s.fence.insert((t, k)), ..s },
+            None => Proj { fence: s.fence.remove((t, k)), ..s },
         },
         Field::Read(r) => Proj { reads: s.reads.insert(r), ..s },
         Field::Commit(t) => match v {
@@ -277,6 +286,8 @@ pub open spec fn supported(a: Action) -> bool {
         Action::Cancel { .. } => true,
         // [T3b] the async prewrite
         Action::PrewriteAsync { .. } => true,
+        // [T3b-3] the fence of a secondary (`check_secondary_locks`)
+        Action::FenceSecondary { .. } => true,
         _ => false,
     }
 }
@@ -295,7 +306,7 @@ pub open spec fn env_action(a: Action) -> bool {
 pub open spec fn action_home(cfg: TCfg, a: Action) -> int {
     match a {
         Action::Prewrite { key, .. } | Action::ResolveCommit { key, .. } | Action::ResolveAbort { key, .. }
-        | Action::Collapse { key, .. } | Action::PrewriteAsync { key, .. } => home_of(cfg, key),
+        | Action::Collapse { key, .. } | Action::PrewriteAsync { key, .. } | Action::FenceSecondary { key, .. } => home_of(cfg, key),
         Action::ReadKey { read } | Action::ReadThrough { read } => home_of(cfg, read.key),
         Action::CommitPrimary { txn } | Action::AbortPrimary { txn } | Action::PushMin { txn, .. }
         | Action::ObserveStatus { txn } => primary_home(cfg, txn),
@@ -321,6 +332,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& !s.installed.dom().contains((t, k))         // local
             &&& (!s.rollback.contains((t, k))               // local, or evidence of the decision against `t`
                 || (ev.decided_against && k != c[t].primary))
+            &&& !s.fence.contains((t, k))                   // [T3b-3] local: a fence is never written over
             // [T1c] on the primary, `t` not aborted (its own field; the rollback record may have been collapsed)
             &&& (k == c[t].primary ==> !s.aborted.contains(t))
             // every installed version of `k` committed before `t`: local, from the commit timestamps the
@@ -337,6 +349,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& !s.locks.dom().contains(k)
             &&& !s.installed.dom().contains((t, k))
             &&& (!s.rollback.contains((t, k)) || (ev.decided_against && k != c[t].primary))
+            &&& !s.fence.contains((t, k)) // [T3b-3]
             &&& (k == c[t].primary ==> !s.aborted.contains(t))
             &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] < t
             &&& min > t
@@ -410,6 +423,16 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
         Action::Collapse { txn: t, key: k } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
             &&& s.rollback.contains((t, k))
+        },
+        // [T3b-3] the fence of a secondary (`check_secondary_locks` finds neither the lock nor a record and writes a
+        // protected rollback): `t` begun (the request's evidence), `k` a secondary of `t`, not locked by `t`, no
+        // record of `t` on it (both local)
+        Action::FenceSecondary { txn: t, key: k } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].keys.contains(k) && home_of(cfg, k) == i
+            &&& ev.begun
+            &&& k != c[t].primary
+            &&& !(s.locks.dom().contains(k) && s.locks[k] == t)
+            &&& !s.installed.dom().contains((t, k))
         },
         // [T1c] the client cancels `t`: the environment node; `t` pending is its claim about the stores (`ev_ok`), the
         // ticket's absence its own field
@@ -506,6 +529,7 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
             pushed: s.pushed.insert(t, lower), lock_min: s.lock_min.insert(c[t].primary, lower), ..s
         },
         Action::Collapse { txn: t, key: k } => Proj { rollback: s.rollback.remove((t, k)), ..s },
+        Action::FenceSecondary { txn: t, key: k } => Proj { fence: s.fence.insert((t, k)), ..s }, // [T3b-3]
         Action::Cancel { txn: t } => Proj { cancelled: s.cancelled.insert(t), ..s },
         _ => s,
     }
@@ -569,6 +593,7 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
         },
         Action::PushMin { txn: t, lower } => seq![(Field::Pushed(t), Some(lower)), (Field::LockMin(c[t].primary), Some(lower))],
         Action::Collapse { txn: t, key: k } => seq![(Field::Rollback(t, k), None)],
+        Action::FenceSecondary { txn: t, key: k } => seq![(Field::Fence(t, k), Some(0int))], // [T3b-3]
         Action::Cancel { txn: t } => seq![(Field::Cancelled(t), Some(0int))],
         _ => Seq::empty(),
     }
@@ -843,6 +868,9 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
             lemma_apply_sets_1(s, fs);
         },
         Action::Cancel { txn: t } => {
+            lemma_apply_sets_1(s, fs);
+        },
+        Action::FenceSecondary { txn: t, key: k } => {
             lemma_apply_sets_1(s, fs);
         },
         _ => {},

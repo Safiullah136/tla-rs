@@ -10,7 +10,7 @@ use vstd::prelude::*;
 use crate::protocol::TiKV::model::Action;
 use crate::protocol::TiKV::ghost_log::{Proj, TCfg, Ev, TLabel, no_ev, home_of, primary_home, local_guard, local_apply, local_cert};
 use crate::protocol::TiKV::compose::{hosted, tx_known, DState, partition_ok, stores_ok, store_ok, global, global_chars, lemma_global_chars};
-use crate::protocol::TiKV::model::{State, inv, wf};
+use crate::protocol::TiKV::model::{State, inv, wf, fenced};
 use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, lock_of, short_len, axiom_kid, axiom_kof, axiom_with_ts,
     WRITE_BYTES_OVERHEAD, key_hash};
 use vstd::iset::ISet;
@@ -18,7 +18,7 @@ use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_versio
 use crate::protocol::TiKV::model::Read;
 use crate::protocol::TiKV::ghost_log::{readable_local, latest_local};
 use crate::ports::tikv::txn_types::{TsSet, ts_set_has, lock_lets_through};
-use crate::ports::tikv::txn_types::{Lock, LockType, Write, WriteType, TimeStamp, LastChange};
+use crate::ports::tikv::txn_types::{Lock, LockType, Write, WriteType, TimeStamp, LastChange, protected_write};
 use crate::ports::tikv::storage::kv::{Modify, cf_size};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock, pending_lock};
 use crate::ports::tikv::txn_types::Key;
@@ -80,8 +80,12 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         (#[trigger] s.installed.dom().contains((t, k)) <==> exists|c: int| #[trigger] installs(v, kof(k), t, c))
     &&& forall|t: int, k: int, c: int| mine(cfg, i, k) && #[trigger] installs(v, kof(k), t, c) ==>
         s.installed.dom().contains((t, k)) && s.installed[(t, k)] == c
-    // the rollbacks of a hosted key
-    &&& forall|t: int, k: int| mine(cfg, i, k) ==> (#[trigger] s.rollback.contains((t, k)) <==> rolls_back(v, kof(k), t))
+    // the rollbacks of a hosted key: a spec rollback or [T3b-3] a fence (`check_secondary_locks`'s protected record at a
+    // secondary) is a rollback record; a rollback record is one of the two; a fence's record is protected
+    &&& forall|t: int, k: int| mine(cfg, i, k) ==> (#[trigger] s.rollback.contains((t, k)) ==> rolls_back(v, kof(k), t))
+    &&& forall|t: int, k: int| mine(cfg, i, k) ==> (#[trigger] s.fence.contains((t, k)) ==>
+        rolls_back(v, kof(k), t) && protected_write(write_at(v, kof(k), t).unwrap()))
+    &&& forall|t: int, k: int| mine(cfg, i, k) && #[trigger] rolls_back(v, kof(k), t) ==> s.rollback.contains((t, k)) || s.fence.contains((t, k))
     // the primary-store fields: a transaction's commit is its primary's installed record, its abort its primary's
     // rollback
     &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i ==>
@@ -119,6 +123,8 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
     &&& forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) ==> tx_known(cfg, p.0)
     // [T1c] a rollback record's transaction is known (it began: `wf`)
     &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==> tx_known(cfg, p.0)
+    // [T3b-3] a fence is a known transaction's, at one of its secondaries (`wf`)
+    &&& forall|p: (int, int)| #[trigger] s.fence.contains(p) ==> tx_known(cfg, p.0) && cfg.c[p.0].keys.contains(p.1) && p.1 != cfg.c[p.0].primary
 }
 
 /// A commit timestamp is fresh at key `k`: no installed record of `k` carries it, no rollback of `k` sits at it
@@ -126,6 +132,7 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
 pub open spec fn fresh_at(s: Proj, k: int, cts: int) -> bool {
     &&& forall|u: int| #[trigger] s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] != cts
     &&& !s.rollback.contains((cts, k))
+    &&& !s.fence.contains((cts, k)) // [T3b-3]
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -554,11 +561,29 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
             assert(!(t2 == t && k2 == k));
         }
     }
-    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) <==> rolls_back(v_, kof(k2), t2)) by {
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) ==> rolls_back(v_, kof(k2), t2)) by {
+        if with_ts(kof(k2), t2) == p {
+            assert(k2 == k && t2 == cts);
+            assert(!s.rollback.contains((cts, k)));
+        } else {
+            assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+        }
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
+        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        if with_ts(kof(k2), t2) == p {
+            assert(k2 == k && t2 == cts);
+            assert(!s.fence.contains((cts, k)));
+        } else {
+            assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+            assert(write_at(v_, kof(k2), t2) == write_at(v, kof(k2), t2));
+        }
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) && #[trigger] rolls_back(v_, kof(k2), t2) implies
+        s_.rollback.contains((t2, k2)) || s_.fence.contains((t2, k2)) by {
         if with_ts(kof(k2), t2) == p {
             assert(k2 == k && t2 == cts);
             assert(!rolls_back(v_, kb, cts));
-            assert(!s.rollback.contains((cts, k)));
         } else {
             assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
         }
@@ -729,6 +754,7 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         }
     }
     assert(!s.rollback.contains((t, k)));
+    assert(!s.fence.contains((t, k))); // [T3b-3] a fence is a rollback record
     assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] < t by {
         let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
         assert(s.installed[(u, k)] == c);
@@ -776,7 +802,16 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         s_.installed.dom().contains((t2, k2)) && s_.installed[(t2, k2)] == c2 by {
         assert(installs(v, kof(k2), t2, c2));
     }
-    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) <==> rolls_back(v_, kof(k2), t2)) by {
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) ==> rolls_back(v_, kof(k2), t2)) by {
+        assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
+        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+        assert(write_at(v_, kof(k2), t2) == write_at(v, kof(k2), t2));
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) && #[trigger] rolls_back(v_, kof(k2), t2) implies
+        s_.rollback.contains((t2, k2)) || s_.fence.contains((t2, k2)) by {
         assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
@@ -903,6 +938,7 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
         }
     }
     assert(!s.rollback.contains((t, k)));
+    assert(!s.fence.contains((t, k))); // [T3b-3]
     assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] < t by {
         let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
         assert(s.installed[(u, k)] == c);
@@ -954,7 +990,16 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
         s_.installed.dom().contains((t2, k2)) && s_.installed[(t2, k2)] == c2 by {
         assert(installs(v, kof(k2), t2, c2));
     }
-    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) <==> rolls_back(v_, kof(k2), t2)) by {
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) ==> rolls_back(v_, kof(k2), t2)) by {
+        assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
+        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+        assert(write_at(v_, kof(k2), t2) == write_at(v, kof(k2), t2));
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) && #[trigger] rolls_back(v_, kof(k2), t2) implies
+        s_.rollback.contains((t2, k2)) || s_.fence.contains((t2, k2)) by {
         assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
@@ -1141,7 +1186,19 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
     assert forall|p: (int, int)| #[trigger] s.rollback.contains(p) implies tx_known(cfg, p.0) by {
         assert(hosted(cfg, p.1) && home_of(cfg, p.1) == i);
         assert(g.rollback.contains(p));
-        assert(g.aborted.contains(p.0) || g.cancelled.contains(p.0));
+        // [T3b-3] `wf`: a rollback's transaction is aborted, cancelled or fenced; each began
+        if !(g.aborted.contains(p.0) || g.cancelled.contains(p.0)) {
+            assert(fenced(cfg.c, g, p.0));
+            let k2 = choose|k2: int| #[trigger] g.fence.contains((p.0, k2));
+            assert(g.lower.dom().contains(p.0));
+        }
+        assert(g.lower.dom().contains(p.0));
+    }
+    // [T3b-3] a fence: a known transaction's, at one of its secondaries (`wf`)
+    assert forall|p: (int, int)| #[trigger] s.fence.contains(p) implies
+        tx_known(cfg, p.0) && cfg.c[p.0].keys.contains(p.1) && p.1 != cfg.c[p.0].primary by {
+        assert(hosted(cfg, p.1) && home_of(cfg, p.1) == i);
+        assert(g.fence.contains(p));
         assert(g.lower.dom().contains(p.0));
     }
 }
@@ -1173,7 +1230,17 @@ pub proof fn lemma_fresh_at(cfg: TCfg, ds: DState, i: int, k: int, t: int)
     if s.rollback.contains((cts, k)) {
         assert(hosted(cfg, k) && home_of(cfg, k) == i);
         assert(g.rollback.contains((cts, k)));
-        assert(g.aborted.contains(cts) || g.cancelled.contains(cts));
+        if !(g.aborted.contains(cts) || g.cancelled.contains(cts)) { // [T3b-3] or fenced: began as well
+            assert(fenced(cfg.c, g, cts));
+            let k2 = choose|k2: int| #[trigger] g.fence.contains((cts, k2));
+            assert(g.lower.dom().contains(cts));
+        }
+        assert(g.lower.dom().contains(cts));
+        assert(g.tickets[t] != cts);
+    }
+    if s.fence.contains((cts, k)) { // [T3b-3] a fence at the ticket: its transaction began, a ticket is never a begun one's timestamp
+        assert(hosted(cfg, k) && home_of(cfg, k) == i);
+        assert(g.fence.contains((cts, k)));
         assert(g.lower.dom().contains(cts));
         assert(g.tickets[t] != cts);
     }

@@ -78,6 +78,7 @@ pub proof fn lemma_couple_lock_write(cfg: TCfg, i: int, v1: MvccView, v2: MvccVi
 pub proof fn lemma_couple_same_proj(cfg: TCfg, i: int, v: MvccView, s1: Proj, s2: Proj)
     requires
         s1.locks == s2.locks, s1.lock_min == s2.lock_min, s1.mins == s2.mins, s1.installed == s2.installed, s1.rollback == s2.rollback,
+        s1.fence == s2.fence, // [T3b-3]
         s1.commits == s2.commits, s1.aborted == s2.aborted,
         couple(cfg, i, v, s1), store_facts(cfg, i, s1),
     ensures couple(cfg, i, v, s2), store_facts(cfg, i, s2),
@@ -285,6 +286,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
             fresh_start(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, t2),
         // the evidence fields are untouched (the composition reads them); the primary's commit installs the status
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commit_auth == replay(log).commit_auth,
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).fence == replay(log).fence, // [T3b-3]
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).aborted == replay(log).aborted,
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).abort_auth == replay(log).abort_auth,
         forall|t2: int| t2 != start_ts.0 as int ==>
@@ -541,6 +543,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@),
         // a prewrite installs and rolls back nothing: every freshness fact survives
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).installed == replay(log).installed,
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).rollback == replay(log).rollback,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).commit_auth == replay(log).commit_auth,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).abort_auth == replay(log).abort_auth, // [T2-4g]
@@ -605,6 +608,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             lemma_couple_lock_write(cfg, i, pv, view_after(v, new), s_);
             lemma_view_ok_lock_write(pv, view_after(v, new));
             lemma_prewrite_keeps_facts(cfg, i, s, k, t);
+            assert(s_.fence == s.fence); // [T3b-3]
             assert forall|j2: int| j <= j2 < ms.len() implies fresh_start(s_, kid((#[trigger] ms[j2]).spec_key().0@), t) by {
                 assert(fresh_start(s, kid(ms[j2].spec_key().0@), t));
             }
@@ -1334,6 +1338,7 @@ pub open spec fn async_chain_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView
         &&& forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(l2), kid((#[trigger] ms[j2]).spec_key().0@), t)
         &&& forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@)
         &&& replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback
+        &&& replay(l2).fence == replay(log).fence // [T3b-3]
         &&& replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth
         &&& replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted
         &&& replay(l2).reads == replay(log).reads
@@ -1501,6 +1506,7 @@ proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         lemma_couple_lock_write(cfg, i, pv, view_after(base, new), s_);
         lemma_view_ok_lock_write(pv, view_after(base, new));
         lemma_prewrite_async_keeps_facts(cfg, i, s, k, t, min.0 as int, fbf);
+        assert(s_.fence == s.fence && s_.reads == s.reads && s_.installed == s.installed && s_.rollback == s.rollback); // [T3b-3]
         assert forall|j2: int| 0 <= j2 < ms.len() implies fresh_start(s_, kid((#[trigger] ms[j2]).spec_key().0@), t) by {
             assert(fresh_start(s, kid(ms[j2].spec_key().0@), t));
         }
@@ -1591,6 +1597,7 @@ proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         lemma_couple_lock_write(cfg, i, pv, view_after(v, new), s_);
         lemma_view_ok_lock_write(pv, view_after(v, new));
         lemma_prewrite_keeps_facts(cfg, i, s, k, t);
+        assert(s_.fence == s.fence); // [T3b-3]
         assert forall|j2: int| 0 <= j2 < ms.len() implies fresh_start(s_, kid((#[trigger] ms[j2]).spec_key().0@), t) by {
             assert(fresh_start(s, kid(ms[j2].spec_key().0@), t));
         }
@@ -1740,6 +1747,7 @@ proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, 
         &&& forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(l2), kid((#[trigger] ms[j2]).spec_key().0@), t)
         &&& forall|j2: int| 0 <= j2 < ms.len() ==> untouched(states[0], (#[trigger] ms[j2]).spec_key().0@)
         &&& replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback
+        &&& replay(l2).fence == replay(log).fence // [T3b-3]
         &&& replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth
         &&& replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted
         &&& replay(l2).reads == replay(log).reads
@@ -1797,6 +1805,7 @@ proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, 
             lemma_couple_lock_write(cfg, i, pv, view_after(v, e), s_);
             lemma_view_ok_lock_write(pv, view_after(v, e));
             lemma_prewrite_keeps_facts(cfg, i, s, k, t);
+            assert(s_.fence == s.fence); // [T3b-3]
             assert forall|j2: int| 0 <= j2 < ms.len() implies fresh_start(s_, kid((#[trigger] ms[j2]).spec_key().0@), t) by {
                 assert(fresh_start(s, kid(ms[j2].spec_key().0@), t));
             }

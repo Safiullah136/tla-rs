@@ -990,3 +990,22 @@ minimum (T3c, from the manager's tokens); and "the fallback step wrote its recor
 `CommitTsTooLarge` but stated as a disjunction by its contract (roadmap §5, a T3b-3 item). `async_framed` is the
 chain's frame on the locks and minima; the ensures list the async records' minima and the classic records' absence
 of one, which the host's `IssueCommit` (`not_all_mins`) and `DecideAsync` (T3b-4) read.
+
+### 4.17 [T3b-3] The fence in the node log and in the Couple (2026-10-24)
+
+**The node log.** `Proj.fence` is the spec's `fence` restricted to the store's keys; `Field::Fence(t, k)`;
+`FenceSecondary{t, k}`'s local guard reads `t` begun as evidence and, locally, `k` a secondary of `t` not locked by
+`t` with no record of `t` on it; its effect inserts the pair. `Prewrite` / `PrewriteAsync` ask `!fence ∋ (t, k)`
+locally (the spec's `prewrite_ok`: a fence is never written over). The composition folds the stores' fences
+(`gset`, as the rollbacks), `lemma_compose_fence_secondary` is the collapse lemma's shape, and the per-field
+frame lemmas (`lemma_update_chars`, `lemma_store_fields_same`) carry the field.
+
+**The Couple.** The view does not tell a fence from a rollback — both are protected rollback records — so the log
+does: a spec rollback or a fence is a rollback record of the key; a rollback record is one of the two; a fence's
+record is protected. The old biconditional is these three clauses, re-proved by the commit, prewrite, abort,
+collapse and push certificates. Where the direction "a record is a spec rollback" was used, it is now "a record is
+a rollback or a fence": `fresh_at` excludes a fence at the ticket as it excludes a rollback (a fence's transaction
+began: `wf`, carried by `run_wf`), and `lemma_collapse_cert` takes "the collapsed record is unprotected", which
+`collapse_prev_rollback`'s outcome states (it removes no protected record) and the rollback shapes (`rb_witness`)
+carry, so the record is a spec rollback and `Collapse`'s guard holds. `store_facts` says a fence is a known
+transaction's at one of its secondaries (`wf`), which the Couple's primary clauses read.

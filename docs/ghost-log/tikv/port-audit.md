@@ -1193,3 +1193,10 @@ the step reports (the duplicate's as `check_lock`; a `CheckNotExists` under asyn
 start). `storage/txn/mod.rs`: `lock_batch_async`, `lock_shape_async`, `too_large` re-exported. `surface/couple.rs`,
 `surface/segments.rs`, `surface/compose_bridge.rs`: the certificate, the chain's log and the composed lemma of
 coupling.md §4.16 (ghost only).
+
+### 4.49 [T3b-3 steps 1–2] The fence (2026-10-24)
+
+No executable line changed. `storage/txn/actions/check_txn_status.rs`: `collapse_prev_rollback`'s outcome states
+that the record removed is unprotected (one proof line at the deletion). `storage/txn/actions/cleanup.rs`: the
+rollback shape's collapse clause carries it (ghost). The node log, the composition (`protocol/TiKV`), the Couple and
+the segment lemmas as coupling.md §4.17.

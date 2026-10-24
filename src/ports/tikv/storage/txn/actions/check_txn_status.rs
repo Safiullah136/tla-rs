@@ -647,6 +647,8 @@ pub fn collapse_prev_rollback(
             txn.delete_write(key.clone(), commit_ts);
             proof {
                 assert(rolls_back(v, kb, commit_ts.0 as int));
+                // [T3b-3] the record removed is unprotected (`is_protected` reads the record's marker)
+                assert(!protected_write(write_at(v, kb, commit_ts.0 as int).unwrap()));
                 assert(appended_del(*old(txn), *txn, CF_WRITE, with_ts(kb, commit_ts.0 as int)));
             }
         }

@@ -71,6 +71,8 @@ pub open spec fn run_wf(log: Seq<Entry>, env: Seq<Entry>) -> bool {
     // the ticket's); a rollback record's transaction began (`wf`: it was aborted or cancelled, which began)
     &&& forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) ==> e.tickets.dom().contains(p.0) && s.installed[p] == e.tickets[p.0]
     &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==> e.initial_floor.dom().contains(p.0)
+    // [T3b-3] a fence's transaction began (`wf`)
+    &&& forall|p: (int, int)| #[trigger] s.fence.contains(p) ==> e.initial_floor.dom().contains(p.0)
 }
 
 pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
@@ -106,7 +108,16 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
     assert forall|p: (int, int)| #[trigger] s.rollback.contains(p) implies e.initial_floor.dom().contains(p.0) by {
         assert(crate::protocol::TiKV::compose::f_rollback(ds.stores[0]).contains(p));
         assert(g.rollback.contains(p));
-        assert(g.aborted.contains(p.0) || g.cancelled.contains(p.0));
+        if !(g.aborted.contains(p.0) || g.cancelled.contains(p.0)) { // [T3b-3] or fenced
+            assert(crate::protocol::TiKV::model::fenced(cfg.c, g, p.0));
+            let k2 = choose|k2: int| #[trigger] g.fence.contains((p.0, k2));
+            assert(g.lower.dom().contains(p.0));
+        }
+        assert(g.lower.dom().contains(p.0));
+    }
+    assert forall|p: (int, int)| #[trigger] s.fence.contains(p) implies e.initial_floor.dom().contains(p.0) by {
+        assert(crate::protocol::TiKV::compose::f_fence(ds.stores[0]).contains(p));
+        assert(g.fence.contains(p));
         assert(g.lower.dom().contains(p.0));
     }
 }
@@ -136,6 +147,7 @@ pub proof fn lemma_run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
         &&& forall|t: int| #[trigger] e.initial_floor.dom().contains(t) && !s.pushed.dom().contains(t) ==> g.lower[t] == e.initial_floor[t]
         &&& g.commit_auth == s.commit_auth && g.commits == s.commits && g.locks == s.locks && g.aborted == s.aborted
         &&& g.mins == s.mins // [T3b]
+        &&& g.fence == s.fence // [T3b-3]
         &&& g.abort_auth == s.abort_auth
     }),
 {
@@ -156,6 +168,7 @@ pub proof fn lemma_run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
     assert(g.commit_auth =~= s.commit_auth);
     assert(g.commits =~= s.commits);
     assert(g.locks =~= s.locks);
+    assert(g.fence =~= s.fence);
     assert(g.aborted =~= s.aborted);
     assert(g.abort_auth =~= s.abort_auth);
     assert(gpushed(cfg, ds) =~= s.pushed);
@@ -741,6 +754,7 @@ pub proof fn lemma_observe_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
         replay(action_seg(cfg, log, observe_label(t))).commits == replay(log).commits,
         replay(action_seg(cfg, log, observe_label(t))).locks == replay(log).locks,
         replay(action_seg(cfg, log, observe_label(t))).installed == replay(log).installed,
+        replay(action_seg(cfg, log, observe_label(t))).fence == replay(log).fence, // [T3b-3] the frame on the fences
         replay(action_seg(cfg, log, observe_label(t))).rollback == replay(log).rollback,
         replay(action_seg(cfg, log, observe_label(t))).aborted == replay(log).aborted,
         replay(action_seg(cfg, log, observe_label(t))).pushed == replay(log).pushed,
