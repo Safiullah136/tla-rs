@@ -22,8 +22,7 @@ use crate::ports::tikv::storage::{
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::is_encoded;
 use crate::ports::tikv::surface::views::{view_ok, lock_at, TTL_BOUND, write_at};
-use crate::ports::tikv::txn_types::protected_write; // [T3b-3]
-use crate::ports::tikv::surface::couple::rolls_back;
+use crate::ports::tikv::surface::couple::{rolls_back, plain_rollback};
 use crate::ports::tikv::surface::abort::{slot_free, lock_consistent, cleanup_outcome, rollback_outcome, missing_lock_outcome, rollback_cost,
     rollback_fits, rollback_put, lemma_no_record_not_rolled_back};
 use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result};
@@ -189,7 +188,7 @@ pub fn cleanup<S: Snapshot>(
                         let collapsed = choose|c: Option<int>| #[trigger] rollback_put(old(txn).modifies@, txn.modifies@, kb, t, c)
                             && (c is Some ==> MissingLockAction::rollback_protect_spec(protect_rollback) is Rollback && rolls_back(v, kb, c.unwrap()) && c.unwrap() < t);
                         assert(rollback_put(old(txn).modifies@, txn.modifies@, kb, t, collapsed)
-                            && (collapsed is Some ==> !protect_rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap())));
+                            && (collapsed is Some ==> !protect_rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())));
                         assert(cleanup_outcome(v, kb, start_ts, protect_rollback, *old(txn), *txn, None::<ReleasedLock>));
                     }
                     Ok(None)

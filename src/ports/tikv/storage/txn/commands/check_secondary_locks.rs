@@ -16,7 +16,7 @@ use crate::ports::tikv::surface::codec::{axiom_with_ts, axiom_write_bytes_len, w
 use crate::ports::tikv::surface::abort::{rollback_record_cost, collapse_cost};
 use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, has_version, write_at};
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, write_of};
-use crate::ports::tikv::surface::couple::{installs, rolls_back, untouched, lemma_untouched_pending};
+use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, untouched, lemma_untouched_pending};
 use crate::ports::tikv::surface::abort::{no_record, slot_free, fence_outcome, fence_batch, is_put_rollback, is_del_version, missing_lock_cost,
     lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_slot_free_no_overlap, lemma_fence_keeps_untouched};
 use crate::ports::tikv::storage::mvcc::reader::rwf;
@@ -460,7 +460,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                             assert(fence_batch(ms0, ms2, kb, t, None::<int>));
                         } else {
                             let c = choose|c: int| #[trigger] appended_del(txn_put, txn, CF_WRITE, with_ts(kb, c)) && rolls_back(v, kb, c) && c <= t
-                                && !protected_write(write_at(v, kb, c).unwrap());
+                                && plain_rollback(v, kb, c);
                             assert(ms2.take(n) =~= ms0);
                             assert(is_del_version(ms2[n + 1], CF_WRITE, kb, c));
                             assert(c != t) by { if c == t { assert(has_version(v, kb, t)); assert(write_at(v, kb, t).unwrap().start_ts.0 as int != t); } }

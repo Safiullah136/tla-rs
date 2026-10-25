@@ -20,7 +20,7 @@ use crate::ports::tikv::storage::{
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, axiom_with_ts, axiom_write_bytes_len, axiom_lock_bytes_len, lock_bytes_len, lock_of, short_len, write_of, WRITE_BYTES_OVERHEAD, LOCK_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::views::{view_ok, lock_at, write_at, has_version, write_matches};
-use crate::ports::tikv::surface::couple::{installs, rolls_back, lock_txn};
+use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn};
 use crate::ports::tikv::surface::abort::{slot_free, lock_consistent, no_record, rollback_record, rollback_batch, rollback_put, unlock_batch,
     collapse_outcome, rollback_outcome, missing_lock_outcome, determined_status, collapse_cost, missing_lock_cost, rollback_cost,
     is_put_rollback, is_del_version, is_unlock, lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_slot_free_no_overlap,
@@ -648,7 +648,7 @@ pub fn collapse_prev_rollback(
             proof {
                 assert(rolls_back(v, kb, commit_ts.0 as int));
                 // [T3b-3] the record removed is unprotected (`is_protected` reads the record's marker)
-                assert(!protected_write(write_at(v, kb, commit_ts.0 as int).unwrap()));
+                assert(plain_rollback(v, kb, commit_ts.0 as int));
                 assert(appended_del(*old(txn), *txn, CF_WRITE, with_ts(kb, commit_ts.0 as int)));
             }
         }

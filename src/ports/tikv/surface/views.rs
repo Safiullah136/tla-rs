@@ -187,9 +187,15 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         && p == with_ts(user_of(p), ts_of(p).unwrap()) && 0 < ts_of(p).unwrap() <= u64::MAX && {
         let w = write_of(v.write[p]);
         &&& w is Some
-        &&& w.unwrap().gc_fence is None
+        // [T3b-5] a commit record may carry an overlapped rollback (`has_overlapped_rollback`: the rollback of the
+        // transaction whose start timestamp is the record's version), and only such a record a GC fence
+        &&& (w.unwrap().gc_fence is Some ==> w.unwrap().has_overlapped_rollback)
+        &&& (w.unwrap().has_overlapped_rollback ==> w.unwrap().write_type != WriteType::Rollback)
+        // [T3b-5] a GC fence names the next data version above the record (the reader's `gc_fence` when the record was
+        // flagged); the slice has no GC, so that version stands: a read never lands on the record from above it
+        &&& (w.unwrap().gc_fence is Some && w.unwrap().gc_fence.unwrap().0 != 0 ==>
+            fence_target(v, user_of(p), ts_of(p).unwrap(), w.unwrap().gc_fence.unwrap().0 as int))
         &&& w.unwrap().last_change == LastChange::Unknown
-        &&& !w.unwrap().has_overlapped_rollback
         // a commit record sits above its start timestamp (`commit_ts > start_ts`, the command's check), a
         // rollback record at its own
         &&& (w.unwrap().write_type == WriteType::Rollback ==> w.unwrap().start_ts.0 == ts_of(p).unwrap())
@@ -197,6 +203,11 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         // a record's transaction is a TSO timestamp (positive)
         &&& w.unwrap().start_ts.0 > 0
     }
+}
+
+/// [T3b-5] What a record's GC fence `c` names: a data version of the key above the record's own version `c0`.
+pub open spec fn fence_target(v: MvccView, kb: Seq<u8>, c0: int, c: int) -> bool {
+    has_version(v, kb, c) && c > c0 && is_data(write_at(v, kb, c).unwrap())
 }
 
 /// A data record: a `Put` or a `Delete` (the others, `Lock` and `Rollback`, are skipped by the readers).

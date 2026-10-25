@@ -14,7 +14,7 @@ use crate::protocol::TiKV::model::{State, inv, wf, fenced};
 use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, lock_of, short_len, axiom_kid, axiom_kof, axiom_with_ts,
     WRITE_BYTES_OVERHEAD, key_hash};
 use vstd::iset::ISet;
-use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer, TTL_BOUND};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer, TTL_BOUND, fence_target};
 use crate::protocol::TiKV::model::Read;
 use crate::protocol::TiKV::ghost_log::{readable_local, latest_local};
 use crate::ports::tikv::txn_types::{TsSet, ts_set_has, lock_lets_through};
@@ -59,8 +59,17 @@ pub open spec fn installs(v: MvccView, kb: Seq<u8>, t: int, c: int) -> bool {
 }
 
 /// `(kb, t)` holds `t`'s rollback record.
+/// [T3b-5] A plain rollback record at `t`: a `Rollback` record without the protected marker, the only kind
+/// `collapse_prev_rollback` removes (a fence is protected; an overlapped rollback is a flag on another record).
+pub open spec fn plain_rollback(v: MvccView, kb: Seq<u8>, t: int) -> bool {
+    &&& has_version(v, kb, t)
+    &&& write_at(v, kb, t).unwrap().write_type == WriteType::Rollback
+    &&& !protected_write(write_at(v, kb, t).unwrap())
+}
+
 pub open spec fn rolls_back(v: MvccView, kb: Seq<u8>, t: int) -> bool {
-    has_version(v, kb, t) && write_at(v, kb, t).unwrap().write_type == WriteType::Rollback
+    has_version(v, kb, t) && (write_at(v, kb, t).unwrap().write_type == WriteType::Rollback
+        || write_at(v, kb, t).unwrap().has_overlapped_rollback) // [T3b-5] or another transaction's commit record carrying `t`'s rollback
 }
 
 /// The Couple: the view `v` of store `i` represents projection `s` (`coupling.md` §2, row by row).
@@ -84,7 +93,7 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
     // secondary) is a rollback record; a rollback record is one of the two; a fence's record is protected
     &&& forall|t: int, k: int| mine(cfg, i, k) ==> (#[trigger] s.rollback.contains((t, k)) ==> rolls_back(v, kof(k), t))
     &&& forall|t: int, k: int| mine(cfg, i, k) ==> (#[trigger] s.fence.contains((t, k)) ==>
-        rolls_back(v, kof(k), t) && protected_write(write_at(v, kof(k), t).unwrap()))
+        rolls_back(v, kof(k), t) && !plain_rollback(v, kof(k), t)) // [T3b-5] a fence is never collapsed
     &&& forall|t: int, k: int| mine(cfg, i, k) && #[trigger] rolls_back(v, kof(k), t) ==> s.rollback.contains((t, k)) || s.fence.contains((t, k))
     // the primary-store fields: a transaction's commit is its primary's installed record, its abort its primary's
     // rollback
@@ -570,7 +579,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         }
     }
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
-        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {
         if with_ts(kof(k2), t2) == p {
             assert(k2 == k && t2 == cts);
             assert(!s.fence.contains((cts, k)));
@@ -659,9 +668,11 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         && q == with_ts(user_of(q), ts_of(q).unwrap()) && 0 < ts_of(q).unwrap() <= u64::MAX && {
         let w2 = write_of(v_.write[q]);
         &&& w2 is Some
-        &&& w2.unwrap().gc_fence is None
+        &&& (w2.unwrap().gc_fence is Some ==> w2.unwrap().has_overlapped_rollback)
+        &&& (w2.unwrap().has_overlapped_rollback ==> w2.unwrap().write_type != WriteType::Rollback)
+        &&& (w2.unwrap().gc_fence is Some && w2.unwrap().gc_fence.unwrap().0 != 0 ==>
+            fence_target(v_, user_of(q), ts_of(q).unwrap(), w2.unwrap().gc_fence.unwrap().0 as int))
         &&& w2.unwrap().last_change == LastChange::Unknown
-        &&& !w2.unwrap().has_overlapped_rollback
         &&& w2.unwrap().start_ts.0 <= ts_of(q).unwrap()
     } by {
         if q == p {
@@ -669,6 +680,13 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
             assert(lock.last_change == LastChange::Unknown);
         } else {
             assert(v.write.dom().contains(q));
+            // [T3b-5] a GC fence's target stands: it is not the new record's position (free before)
+            let w3 = write_of(v.write[q]).unwrap();
+            if w3.gc_fence is Some && w3.gc_fence.unwrap().0 != 0 {
+                let c2 = w3.gc_fence.unwrap().0 as int;
+                assert(fence_target(v, user_of(q), ts_of(q).unwrap(), c2));
+                assert(with_ts(user_of(q), c2) != p);
+            }
         }
     }
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
@@ -806,7 +824,7 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
     }
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
-        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {
         assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
         assert(write_at(v_, kof(k2), t2) == write_at(v, kof(k2), t2));
     }
@@ -994,7 +1012,7 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
         assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
     }
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
-        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {
         assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
         assert(write_at(v_, kof(k2), t2) == write_at(v, kof(k2), t2));
     }

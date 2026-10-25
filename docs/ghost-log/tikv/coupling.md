@@ -1041,3 +1041,25 @@ The classic run keeps "no decision yet" in `store_composed` until T3b-5 has weak
 timestamp may coincide with a later transaction's start timestamp (TiKV's overlapped rollback), so the two freshness
 derivations that rest on the TSO tickets' uniqueness (`lemma_fresh_start_of_begun`, the commit's `fresh_at`) are
 re-proved by the lock order first.
+
+### 4.19 [T3b-5] The overlapped rollback in the view and the Couple (2026-10-25)
+
+TiKV writes the rollback of `t` at a key whose version `t` already holds another transaction's commit record as a
+flag on that record (`has_overlapped_rollback`), and gives the flagged record a GC fence naming the next data version
+above it. The view admits the pair: `view_ok` says a GC fence sits only on a flagged record, a flagged record is not
+a `Rollback` record, and a non-zero fence names a data version of the key above the record (`fence_target`). The
+fence clause reaches across versions, which the view's other clauses do not; it is what lets the readers' fence check
+(`check_gc_fence_as_latest_version`, run on every record a read lands on) be shown to pass in a slice without GC — the
+fenced version stands above the read, since the versions between the record and the read are not data — and it is
+preserved by the four CF_WRITE-touching views (commit, abort, fence, collapse) because the position written or
+removed is free or a rollback record, never a data version. The `get_write` family's result spec holds under the
+caller's guarantee TiKV documents for the limit (`fence_clear`: no data version in `(ts, limit]`).
+
+The Couple reads the pair through `rolls_back(v, k, t)`: a rollback record at `t`, or a record at `t` carrying the
+flag; `installs` is unchanged, so a flagged commit record still installs its own transaction. What
+`collapse_prev_rollback` removes is a `plain_rollback` — a `Rollback` record without the protected marker, the code's
+`write_type == Rollback && !is_protected()` — and the fence clause says a fence is a rollback of `t` that is not plain,
+which covers a fence written as a protected record and one carried as a flag on another transaction's record alike.
+The readers' `commit_record_result` names the `OverlappedRollback` answer (a flagged record at `start_ts` and no record
+of the transaction) and says the overlapped record handed back for a rollback is unflagged with a `fence_target`
+fence.

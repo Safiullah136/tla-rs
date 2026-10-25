@@ -6,8 +6,8 @@
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
 use crate::ports::tikv::surface::views::{key_same};
-use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND};
-use crate::ports::tikv::surface::couple::{installs, rolls_back, lock_txn, lock_floor, is_data_lock, is_data_write, couple, store_facts, mine,
+use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND, fence_target};
+use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn, lock_floor, is_data_lock, is_data_write, couple, store_facts, mine,
     fresh_start, fresh_at, apply_modify, view_after, untouched, concerns, lemma_untouched, commit_outcome, commit_bytes, commit_label, commit_view,
     lemma_commit_cert, lemma_commit_batch_view, lemma_commit_keeps_untouched, per_key_cost};
 use crate::ports::tikv::surface::segments::{keys_hosted, lemma_commit_keeps_facts, lemma_kid_distinct};
@@ -53,7 +53,8 @@ pub open spec fn lock_consistent(v: MvccView, kb: Seq<u8>) -> bool {
 
 /// No record of `t` on `kb` (`TxnCommitRecord::None`).
 pub open spec fn no_record(v: MvccView, kb: Seq<u8>, t: int) -> bool {
-    forall|c: int| #[trigger] has_version(v, kb, c) ==> write_at(v, kb, c).unwrap().start_ts.0 as int != t
+    &&& forall|c: int| #[trigger] has_version(v, kb, c) ==> write_at(v, kb, c).unwrap().start_ts.0 as int != t
+    &&& !rolls_back(v, kb, t) // [T3b-5] nor `t`'s rollback carried by another transaction's record at `t`
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -129,7 +130,7 @@ pub open spec fn rollback_put(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t
 pub open spec fn collapse_outcome(v: MvccView, kb: Seq<u8>, t: int, old: MvccTxn, new: MvccTxn) -> bool {
     ||| new == old
     ||| exists|c: int| #[trigger] appended_del(old, new, CF_WRITE, with_ts(kb, c)) && rolls_back(v, kb, c) && c <= t
-        && !protected_write(write_at(v, kb, c).unwrap()) // [T3b-3] an unprotected record alone is collapsed
+        && plain_rollback(v, kb, c) // [T3b-3] an unprotected record alone is collapsed
         && new.new_locks == old.new_locks
 }
 
@@ -148,7 +149,7 @@ pub open spec fn rollback_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp,
     } else {
         exists|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
             && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
-            && (collapsed is Some ==> collapse && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()))
+            && (collapsed is Some ==> collapse && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
     }
 }
 
@@ -167,7 +168,7 @@ pub open spec fn missing_lock_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeSt
         TxnStatus::LockNotExist => {
             &&& no_record(v, kb, t) && !resolving && !(action is ReturnError)
             &&& exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-                && (collapsed is Some ==> action is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()))
+                && (collapsed is Some ==> action is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
         },
         _ => false,
     }
@@ -190,7 +191,7 @@ pub open spec fn rollback_shape_outcome(v: MvccView, kb: Seq<u8>, start_ts: Time
         } else {
             &&& no_record(v, kb, t)
             &&& exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-                && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()))
+                && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
         }
     }
 }
@@ -451,7 +452,7 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         }
     }
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
-        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {
         if t2 == t && k2 == k {
             // [T3b-3] a fence at the key is a record of `t` already: nothing is written over it
             if s_.fence.contains((t, k)) {
@@ -520,7 +521,13 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
         (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
         assert(installs(v, kof(k2), t2, c2));
-        assert(with_ts(kof(k2), c2) != p);
+        // [T3b-5] the position is not the new record's (a rollback record is no `installs`), or the column is as it was
+        if with_ts(kof(k2), c2) == p {
+            assert(user_of(with_ts(kof(k2), c2)) == kof(k2));
+            assert(ts_of(with_ts(kof(k2), c2)) == Some(c2));
+            if record { assert(write_at(v_, kb, t) == write_of(b)); } else { assert(v_.write == v.write); }
+        }
+        assert(write_at(v_, kof(k2), c2) == write_at(v, kof(k2), c2));
     }
 
     // ---- the store's facts survive ----
@@ -538,9 +545,11 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         && q == with_ts(user_of(q), ts_of(q).unwrap()) && 0 < ts_of(q).unwrap() <= u64::MAX && {
         let w2 = write_of(v_.write[q]);
         &&& w2 is Some
-        &&& w2.unwrap().gc_fence is None
+        &&& (w2.unwrap().gc_fence is Some ==> w2.unwrap().has_overlapped_rollback)
+        &&& (w2.unwrap().has_overlapped_rollback ==> w2.unwrap().write_type != WriteType::Rollback)
+        &&& (w2.unwrap().gc_fence is Some && w2.unwrap().gc_fence.unwrap().0 != 0 ==>
+            fence_target(v_, user_of(q), ts_of(q).unwrap(), w2.unwrap().gc_fence.unwrap().0 as int))
         &&& w2.unwrap().last_change == LastChange::Unknown
-        &&& !w2.unwrap().has_overlapped_rollback
         &&& (w2.unwrap().write_type == WriteType::Rollback ==> w2.unwrap().start_ts.0 == ts_of(q).unwrap())
         &&& (w2.unwrap().write_type != WriteType::Rollback ==> w2.unwrap().start_ts.0 < ts_of(q).unwrap())
         &&& w2.unwrap().start_ts.0 > 0
@@ -549,6 +558,13 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
             assert(v_.write[p] == b);
         } else {
             assert(v.write.dom().contains(q) && v_.write[q] == v.write[q]);
+            // [T3b-5] a GC fence's target stands: the new record's position was free, or the column is as it was
+            let w3 = write_of(v.write[q]).unwrap();
+            if w3.gc_fence is Some && w3.gc_fence.unwrap().0 != 0 {
+                let c2 = w3.gc_fence.unwrap().0 as int;
+                assert(fence_target(v, user_of(q), ts_of(q).unwrap(), c2));
+                if record { assert(with_ts(user_of(q), c2) != p); } else { assert(v_.write == v.write); }
+            }
         }
     }
 }
@@ -611,7 +627,7 @@ pub open spec fn fence_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, ol
     let t = start_ts.0 as int;
     &&& no_record(v, kb, t)
     &&& exists|collapsed: Option<int>| #[trigger] fence_batch(old.modifies@, new.modifies@, kb, t, collapsed)
-        && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()))
+        && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
     &&& new.new_locks == old.new_locks
 }
 
@@ -718,7 +734,7 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         }
     }
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
-        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {
         if t2 == t && k2 == k {
             assert(rolls_back(v_, kb, t));
             assert(write_at(v_, kb, t) == write_of(b));
@@ -786,9 +802,11 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         && q == with_ts(user_of(q), ts_of(q).unwrap()) && 0 < ts_of(q).unwrap() <= u64::MAX && {
         let w2 = write_of(v_.write[q]);
         &&& w2 is Some
-        &&& w2.unwrap().gc_fence is None
+        &&& (w2.unwrap().gc_fence is Some ==> w2.unwrap().has_overlapped_rollback)
+        &&& (w2.unwrap().has_overlapped_rollback ==> w2.unwrap().write_type != WriteType::Rollback)
+        &&& (w2.unwrap().gc_fence is Some && w2.unwrap().gc_fence.unwrap().0 != 0 ==>
+            fence_target(v_, user_of(q), ts_of(q).unwrap(), w2.unwrap().gc_fence.unwrap().0 as int))
         &&& w2.unwrap().last_change == LastChange::Unknown
-        &&& !w2.unwrap().has_overlapped_rollback
         &&& (w2.unwrap().write_type == WriteType::Rollback ==> w2.unwrap().start_ts.0 == ts_of(q).unwrap())
         &&& (w2.unwrap().write_type != WriteType::Rollback ==> w2.unwrap().start_ts.0 < ts_of(q).unwrap())
         &&& w2.unwrap().start_ts.0 > 0
@@ -798,6 +816,13 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
             assert(ts_of(p) == Some(t) && user_of(p) == kb);
         } else {
             assert(v.write.dom().contains(q) && v_.write[q] == v.write[q]);
+            // [T3b-5] a GC fence's target (a data version) is not the fenced position (free, or a rollback record)
+            let w3 = write_of(v.write[q]).unwrap();
+            if w3.gc_fence is Some && w3.gc_fence.unwrap().0 != 0 {
+                let c2 = w3.gc_fence.unwrap().0 as int;
+                assert(fence_target(v, user_of(q), ts_of(q).unwrap(), c2));
+                assert(with_ts(user_of(q), c2) != p);
+            }
         }
     }
 }
@@ -806,7 +831,7 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
 pub open spec fn fence_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn) -> Option<int> {
     let t = start_ts.0 as int;
     choose|collapsed: Option<int>| #[trigger] fence_batch(old.modifies@, new.modifies@, kb, t, collapsed)
-        && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()))
+        && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
 }
 
 pub open spec fn fence_bytes(old: MvccTxn, new: MvccTxn) -> Seq<u8> { new.modifies@[old.modifies@.len() as int]->Put_2@ }
@@ -836,7 +861,7 @@ pub proof fn lemma_fence_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, 
         let t = start_ts.0 as int;
         let w = fence_witness(v, kb, start_ts, old, new);
         &&& fence_batch(old.modifies@, new.modifies@, kb, t, w)
-        &&& w is Some ==> rolls_back(v, kb, w.unwrap()) && w.unwrap() < t && !protected_write(write_at(v, kb, w.unwrap()).unwrap())
+        &&& w is Some ==> rolls_back(v, kb, w.unwrap()) && w.unwrap() < t && plain_rollback(v, kb, w.unwrap())
         &&& rollback_bytes_ok(fence_bytes(old, new), t) && protected_write(write_of(fence_bytes(old, new)).unwrap())
     }),
 {
@@ -940,7 +965,7 @@ pub proof fn lemma_fence_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         assert(with_ts(kb, c) != with_ts(kb, t));
         assert(has_version(v1, kb, c) && write_at(v1, kb, c) == write_at(v, kb, c));
         assert(rolls_back(v1, kb, c));
-        assert(!protected_write(write_at(v1, kb, c).unwrap()));
+        assert(plain_rollback(v1, kb, c));
         assert(has_version(v1, kb, t));
         lemma_collapse_cert(cfg, i, v1, s1, kb, c, t);
         let label = collapse_label(k, c);
@@ -1223,7 +1248,7 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)),
         rolls_back(v, kb, c),
-        !protected_write(write_at(v, kb, c).unwrap()), // [T3b-3] an unprotected record (`collapse_prev_rollback` removes no other): not a fence
+        plain_rollback(v, kb, c), // [T3b-3] an unprotected record (`collapse_prev_rollback` removes no other): not a fence
         has_version(v, kb, above), above > c,
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, no_ev(), Action::Collapse { txn: c, key: kid(kb) }), collapse_label(kid(kb), c)),
@@ -1244,7 +1269,7 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         assert(ts_of(with_ts(kof(k2), c2)) == Some(c2));
     }
     // --- the guard: the record is the store's rollback `(c, k)`, of a known transaction ([T3b-3] not a fence: unprotected)
-    assert(!s.fence.contains((c, k))) by { if s.fence.contains((c, k)) { assert(protected_write(write_at(v, kof(k), c).unwrap())); } }
+    assert(!s.fence.contains((c, k))) by { if s.fence.contains((c, k)) { assert(!plain_rollback(v, kof(k), c)); } }
     assert(s.rollback.contains((c, k)));
     assert(tx_known(cfg, c));
     assert(local_guard(cfg, i, s, no_ev(), a));
@@ -1290,7 +1315,7 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         }
     }
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
-        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {
         if t2 == c && k2 == k {
             assert(!s.fence.contains((c, k))); // [T3b-3] the collapsed record is unprotected: not a fence
         } else {
@@ -1366,6 +1391,14 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
 
     // ---- the view stays well formed (fewer records) ----
     assert forall|q: Seq<u8>| #[trigger] v_.write.dom().contains(q) implies v.write.dom().contains(q) && v_.write[q] == v.write[q] by {}
+    // [T3b-5] a GC fence's target (a data version) is not the collapsed rollback record
+    assert forall|q: Seq<u8>| #[trigger] v_.write.dom().contains(q) && write_of(v_.write[q]).unwrap().gc_fence is Some
+        && write_of(v_.write[q]).unwrap().gc_fence.unwrap().0 != 0 implies
+        fence_target(v_, user_of(q), ts_of(q).unwrap(), write_of(v_.write[q]).unwrap().gc_fence.unwrap().0 as int) by {
+        let c2 = write_of(v.write[q]).unwrap().gc_fence.unwrap().0 as int;
+        assert(fence_target(v, user_of(q), ts_of(q).unwrap(), c2));
+        assert(with_ts(user_of(q), c2) != p);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1535,7 +1568,7 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
         s_.installed.dom().contains((t2, k2)) && s_.installed[(t2, k2)] == c2 by { assert(installs(v, kof(k2), t2, c2)); }
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) ==> rolls_back(v_, kof(k2), t2)) by {}
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
-        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {}
+        rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {}
     assert forall|t2: int, k2: int| mine(cfg, i, k2) && #[trigger] rolls_back(v_, kof(k2), t2) implies
         s_.rollback.contains((t2, k2)) || s_.fence.contains((t2, k2)) by {}
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
@@ -1834,10 +1867,10 @@ pub open spec fn rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, colla
         let lock = lock_at(v, kb).unwrap();
         choose|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
             && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
-            && (collapsed is Some ==> collapse_own && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()))
+            && (collapsed is Some ==> collapse_own && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
     } else {
         (false, choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-            && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap())))
+            && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())))
     }
 }
 
@@ -1901,7 +1934,7 @@ pub proof fn lemma_rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, col
         let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
         &&& cu_own(v, kb, start_ts) ==> rollback_batch(old.modifies@, new.modifies@, kb, t, w.0, w.1)
         &&& !cu_own(v, kb, start_ts) ==> rollback_put(old.modifies@, new.modifies@, kb, t, w.1) && !w.0
-        &&& w.1 is Some ==> rolls_back(v, kb, w.1.unwrap()) && w.1.unwrap() < t && !protected_write(write_at(v, kb, w.1.unwrap()).unwrap())
+        &&& w.1 is Some ==> rolls_back(v, kb, w.1.unwrap()) && w.1.unwrap() < t && plain_rollback(v, kb, w.1.unwrap())
         &&& rollback_bytes_ok(rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new), t)
     }),
 {
@@ -1911,14 +1944,14 @@ pub proof fn lemma_rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, col
         let lock = lock_at(v, kb).unwrap();
         assert(exists|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
             && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
-            && (collapsed is Some ==> collapse_own && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap())));
+            && (collapsed is Some ==> collapse_own && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())));
         assert(rollback_batch(old.modifies@, new.modifies@, kb, t, w.0, w.1));
         let n = old.modifies@.len() as int;
         let j = n + (if w.0 { 1int } else { 0int });
         assert(is_put_rollback(new.modifies@[j], kb, t));
     } else {
         assert(exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-            && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap())));
+            && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())));
         assert(rollback_put(old.modifies@, new.modifies@, kb, t, w.1));
         let n = old.modifies@.len() as int;
         let j = n + (if w.1 is Some { 1int } else { 0int });
@@ -2032,7 +2065,7 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         assert(with_ts(kb, c) != with_ts(kb, t));
         assert(has_version(v1, kb, c) && write_at(v1, kb, c) == write_at(v, kb, c));
         assert(rolls_back(v1, kb, c));
-        assert(!protected_write(write_at(v1, kb, c).unwrap())); // [T3b-3]
+        assert(plain_rollback(v1, kb, c)); // [T3b-3]
         assert(has_version(v1, kb, t));
         lemma_collapse_cert(cfg, i, v1, s1, kb, c, t);
         let label = collapse_label(k, c);
@@ -2237,10 +2270,10 @@ pub proof fn lemma_check_is_rollback(v: MvccView, kb: Seq<u8>, lock_ts: TimeStam
         assert(!(MissingLockAction::rollback_spec(rollback_if_not_exist) is ReturnError));
         assert(no_record(v, kb, t));
         let collapsed = choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-            && (collapsed is Some ==> MissingLockAction::rollback_spec(rollback_if_not_exist) is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()));
+            && (collapsed is Some ==> MissingLockAction::rollback_spec(rollback_if_not_exist) is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
         assert(collapsed is None);
         assert(rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-            && (collapsed is Some ==> false && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap())));
+            && (collapsed is Some ==> false && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())));
         // no record of `t`: in particular no rollback of `t` (`view_ok`)
         if rolls_back(v, kb, t) { lemma_rollback_own_ts(v, kb, t); }
     }
@@ -2454,7 +2487,7 @@ pub proof fn lemma_cleanup_outcome_stable_same(v: MvccView, v2: MvccView, kb: Se
             let lock = lock_at(v, kb).unwrap();
             let (dv, c) = choose|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
                 && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
-                && (collapsed is Some ==> !protect && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()));
+                && (collapsed is Some ==> !protect && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
             assert(rollback_batch(old.modifies@, new.modifies@, kb, t, dv, c)
                 && dv == (lock.short_value is None && lock.lock_type == LockType::Put)
                 && (c is Some ==> !protect && rolls_back(v2, kb, c.unwrap()) && c.unwrap() < t));
@@ -2462,7 +2495,7 @@ pub proof fn lemma_cleanup_outcome_stable_same(v: MvccView, v2: MvccView, kb: Se
     } else {
         if !rolls_back(v, kb, t) {
             let c = choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-                && (collapsed is Some ==> !protect && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()));
+                && (collapsed is Some ==> !protect && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
             assert(rollback_put(old.modifies@, new.modifies@, kb, t, c)
                 && (c is Some ==> !protect && rolls_back(v2, kb, c.unwrap()) && c.unwrap() < t));
         }
@@ -3076,7 +3109,7 @@ pub proof fn lemma_check_outcome_stable_same(v: MvccView, v2: MvccView, kb: Seq<
         match r.0 {
             TxnStatus::LockNotExist => {
                 let c = choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-                    && (collapsed is Some ==> MissingLockAction::rollback_spec(rollback_if_not_exist) is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()));
+                    && (collapsed is Some ==> MissingLockAction::rollback_spec(rollback_if_not_exist) is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
                 assert(rollback_put(old.modifies@, new.modifies@, kb, t, c)
                     && (c is Some ==> MissingLockAction::rollback_spec(rollback_if_not_exist) is Rollback && rolls_back(v2, kb, c.unwrap()) && c.unwrap() < t));
             },
@@ -3110,7 +3143,7 @@ proof fn lemma_cleanup_outcome_stable_core_same(v: MvccView, v2: MvccView, kb: S
         let lock = lock_at(v, kb).unwrap();
         let (dv, c) = choose|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
             && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
-            && (collapsed is Some ==> true && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()));
+            && (collapsed is Some ==> true && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
         assert(rollback_batch(old.modifies@, new.modifies@, kb, t, dv, c)
             && dv == (lock.short_value is None && lock.lock_type == LockType::Put)
             && (c is Some ==> true && rolls_back(v2, kb, c.unwrap()) && c.unwrap() < t));
@@ -3201,14 +3234,14 @@ pub proof fn lemma_rollback_shape_held(v: MvccView, kb: Seq<u8>, start_ts: TimeS
             let lock = lock_at(v, kb).unwrap();
             let (dv, c) = choose|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
                 && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
-                && (collapsed is Some ==> collapse_own && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()));
+                && (collapsed is Some ==> collapse_own && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
             lemma_rollback_batch_held(old.modifies@, new.modifies@, kb, t, dv, c, dom);
         }
     } else {
         if rolls_back(v, kb, t) {
         } else {
             let c = choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-                && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()));
+                && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
             lemma_rollback_put_held(old.modifies@, new.modifies@, kb, t, c, dom);
         }
     }
@@ -3254,7 +3287,7 @@ pub proof fn lemma_check_outcome_held(v: MvccView, kb: Seq<u8>, lock_ts: TimeSta
                 } else {
                     let (dv, c) = choose|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
                         && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
-                        && (collapsed is Some ==> true && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()));
+                        && (collapsed is Some ==> true && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
                     lemma_rollback_batch_held(old.modifies@, new.modifies@, kb, t, dv, c, dom);
                 }
             },
@@ -3267,7 +3300,7 @@ pub proof fn lemma_check_outcome_held(v: MvccView, kb: Seq<u8>, lock_ts: TimeSta
         match r.0 {
             TxnStatus::LockNotExist => {
                 let c = choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-                    && (collapsed is Some ==> MissingLockAction::rollback_spec(rollback_if_not_exist) is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()));
+                    && (collapsed is Some ==> MissingLockAction::rollback_spec(rollback_if_not_exist) is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
                 lemma_rollback_put_held(old.modifies@, new.modifies@, kb, t, c, dom);
             },
             _ => {},

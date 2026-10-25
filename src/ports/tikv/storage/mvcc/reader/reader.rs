@@ -24,7 +24,7 @@ use crate::ports::tikv::txn_types::{
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, ts_of, user_of, is_encoded, lex_lt, lock_of, write_of,
     axiom_with_ts, axiom_with_ts_order_same, axiom_with_ts_order_diff, axiom_lex_lt_order, axiom_lex_lt_trans};
-use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, least_ge, axiom_least_ge, restrict, write_matches, is_data, is_newest_data};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, least_ge, axiom_least_ge, restrict, write_matches, is_data, is_newest_data, fence_target};
 use crate::ports::tikv::storage::kv::cursor::{cur_cf, cur_pos, cur_prefix, seek_result, cb_view, cb_cf, cb_lower, cb_upper, cb_prefix};
 use crate::ports::tikv::storage::{
     kv::{
@@ -56,6 +56,12 @@ pub open spec fn rwf<S: EngineSnapshot>(r: MvccReader<S>) -> bool {
 pub open spec fn newest_loop(v: MvccView, k: Seq<u8>, ts0: int, ts: int) -> bool {
     &&& ts <= ts0
     &&& forall|t2: int| #[trigger] has_version(v, k, t2) && ts < t2 <= ts0 ==> !is_data(write_at(v, k, t2).unwrap())
+}
+
+/// [T3b-5] The caller's guarantee behind a GC-fence limit (`get_write`'s doc): no data version of `k` lies in
+/// `(ts, limit]`, so a record found at or below `ts` whose fence names a data version is not fenced off by `limit`.
+pub open spec fn fence_clear(v: MvccView, k: Seq<u8>, ts: int, limit: int) -> bool {
+    forall|t2: int| #[trigger] has_version(v, k, t2) && ts < t2 <= limit ==> !is_data(write_at(v, k, t2).unwrap())
 }
 
 /// What `seek_write` reports: the newest version of `k` at or below `ts`, or that there is none.
@@ -151,7 +157,8 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
-            r is Ok ==> match r.unwrap() {
+            // [T3b-5] under the caller's guarantee (no data version between `ts` and the reader's `start_ts`, the limit)
+            r is Ok && fence_clear(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, self.start_ts.0 as int) ==> match r.unwrap() {
                 Some(w) => exists|cts: int| #[trigger] is_newest_data(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, cts)
                     && w.write_type == WriteType::Put && write_matches(w, write_at(self.reader.snapshot.mvcc_view(), key.0@, cts).unwrap()),
                 None => forall|t: int| #[trigger] is_newest_data(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, t) ==>
@@ -170,7 +177,9 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
-            r is Ok ==> newest_put_result(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, r.unwrap()),
+            // [T3b-5] under the caller's guarantee (no data version between `ts` and the reader's `start_ts`, the limit)
+            r is Ok && fence_clear(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, self.start_ts.0 as int) ==>
+                newest_put_result(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, r.unwrap()),
     {
         self.reader
             .get_write_with_commit_ts(key, ts, Some(self.start_ts))
@@ -696,7 +705,8 @@ impl<S: EngineSnapshot> MvccReader<S> {
         requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(*self), self.snapshot == old(self).snapshot,
-            r is Ok ==> match r.unwrap() {
+            // [T3b-5] under the caller's guarantee behind the limit (`fence_clear`)
+            r is Ok && (gc_fence_limit is Some ==> fence_clear(self.snapshot.mvcc_view(), key.0@, ts.0 as int, gc_fence_limit.unwrap().0 as int)) ==> match r.unwrap() {
                 Some(w) => exists|cts: int| #[trigger] is_newest_data(self.snapshot.mvcc_view(), key.0@, ts.0 as int, cts)
                     && w.write_type == WriteType::Put && write_matches(w, write_at(self.snapshot.mvcc_view(), key.0@, cts).unwrap()),
                 None => forall|t: int| #[trigger] is_newest_data(self.snapshot.mvcc_view(), key.0@, ts.0 as int, t) ==>
@@ -722,7 +732,9 @@ impl<S: EngineSnapshot> MvccReader<S> {
         requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(*self), self.snapshot == old(self).snapshot,
-            r is Ok ==> newest_put_result(self.snapshot.mvcc_view(), key.0@, ts_arg.0 as int, r.unwrap()),
+            // [T3b-5] under the caller's guarantee behind the limit (`fence_clear`)
+            r is Ok && (gc_fence_limit is Some ==> fence_clear(self.snapshot.mvcc_view(), key.0@, ts_arg.0 as int, gc_fence_limit.unwrap().0 as int)) ==>
+                newest_put_result(self.snapshot.mvcc_view(), key.0@, ts_arg.0 as int, r.unwrap()),
     {
         let ghost v = self.snapshot.mvcc_view();
         let ghost k = key.0@;
@@ -744,14 +756,28 @@ impl<S: EngineSnapshot> MvccReader<S> {
             match seek_res {
                 Some((commit_ts, write)) => {
                     proof {
-                        // the record is well formed (`view_ok`): no GC fence, no last-change hint
+                        // the record is well formed (`view_ok`): no last-change hint
                         assert(v.write.dom().contains(with_ts(k, commit_ts.0 as int)));
-                        assert(write.gc_fence is None);
                         assert(write.last_change == LastChange::Unknown);
                         assert(0 < commit_ts.0);
+                        // [T3b-5] a GC fence names a data version above the record: above `ts0` (the versions between
+                        // the record and `ts0` are not data), so beyond any limit the caller's guarantee covers
+                        if write.gc_fence is Some && write.gc_fence.unwrap().0 != 0 {
+                            let c = write.gc_fence.unwrap().0 as int;
+                            assert(user_of(with_ts(k, commit_ts.0 as int)) == k && ts_of(with_ts(k, commit_ts.0 as int)) == Some(commit_ts.0 as int));
+                            assert(fence_target(v, k, commit_ts.0 as int, c));
+                            assert(c > ts.0);
+                            assert(c > ts0.0);
+                        }
                     }
                     if let Some(limit) = gc_fence_limit {
                         if !write.as_ref().check_gc_fence_as_latest_version(limit) {
+                            proof {
+                                // [T3b-5] fenced off: the fence's data version lies in `(ts0, limit]`, against the guarantee
+                                let c = write.gc_fence.unwrap().0 as int;
+                                assert(has_version(v, k, c) && ts0.0 < c <= limit.0 && is_data(write_at(v, k, c).unwrap()));
+                                assert(!fence_clear(v, k, ts0.0 as int, limit.0 as int));
+                            }
                             return Ok(None);
                         }
                     }
@@ -835,6 +861,9 @@ impl<S: EngineSnapshot> MvccReader<S> {
         // [port, T-slice, T3] `while let Some((commit_ts, write)) = self.seek_write(key, seek_ts)? { .. }` as a loop
         // with a match (the verifier's loops carry invariants)
         loop
+            invariant_except_break
+                // [T3b-5] the fence found so far: the lowest data version seen, above `seek_ts` (not needed at a `break`)
+                gc_fence.0 != 0 ==> has_version(v, k, gc_fence.0 as int) && is_data(write_at(v, k, gc_fence.0 as int).unwrap()) && gc_fence.0 > seek_ts.0,
             invariant
                 rwf(*self), self.snapshot == old(self).snapshot, view_ok(v), is_encoded(k), v == self.snapshot.mvcc_view(), k == key.0@,
                 // every version above `seek_ts` is neither `start_ts`'s commit record nor at `start_ts`
@@ -1263,13 +1292,18 @@ pub open spec fn commit_record_result(v: MvccView, k: Seq<u8>, start_ts: TimeSta
         TxnCommitRecord::SingleRecord { commit_ts, write } =>
             has_version(v, k, commit_ts.0 as int) && write_matches(write, write_at(v, k, commit_ts.0 as int).unwrap())
             && write.start_ts == start_ts,
-        TxnCommitRecord::OverlappedRollback { .. } => false,
+        // [T3b-5] another transaction's commit record at `start_ts` carries `start_ts`'s rollback
+        TxnCommitRecord::OverlappedRollback { commit_ts } => commit_ts == start_ts
+            && has_version(v, k, start_ts.0 as int) && write_at(v, k, start_ts.0 as int).unwrap().has_overlapped_rollback
+            && forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts,
         TxnCommitRecord::None { overlapped_write } => {
             &&& forall|t: int| #[trigger] has_version(v, k, t) ==> write_at(v, k, t).unwrap().start_ts != start_ts
             &&& match overlapped_write {
                 None => !has_version(v, k, start_ts.0 as int),
                 Some(ow) => has_version(v, k, start_ts.0 as int)
-                    && write_matches(ow.write, write_at(v, k, start_ts.0 as int).unwrap()),
+                    && write_matches(ow.write, write_at(v, k, start_ts.0 as int).unwrap())
+                    && !ow.write.has_overlapped_rollback // [T3b-5]
+                    && (ow.gc_fence.0 != 0 ==> fence_target(v, k, start_ts.0 as int, ow.gc_fence.0 as int)), // [T3b-5] the fence a flag would carry
             }
         },
     }

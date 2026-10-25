@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, ts_of, user_of, lex_lt, axiom_with_ts, axiom_with_ts_order_same, axiom_with_ts_order_diff};
-use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, cf_of, least_ge, least_gt, axiom_least_ge, axiom_least_gt, restrict, no_data_below};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, cf_of, least_ge, least_gt, axiom_least_ge, axiom_least_gt, restrict, no_data_below, fence_target};
 use crate::ports::tikv::storage::mvcc::reader::{is_newest_data, is_data, newest_loop, lemma_seek_miss, lemma_newest_found, lemma_restrict_none};
 use crate::ports::tikv::storage::kv::cursor::{cur_cf, cur_pos, cur_prefix, seek_result, next_result, cb_view, cb_cf, cb_lower, cb_upper, cb_prefix};
 use crate::ports::tikv::txn_types::{ts_set_has, lock_lets_through, write_ref_is};
@@ -573,9 +573,15 @@ impl<S: Snapshot> PointGetter<S> {
         {
             proof {
                 assert(v.write.dom().contains(with_ts(kb, c)));
-                assert(write.gc_fence is None);
                 assert(write.last_change == LastChange::Unknown);
                 assert(0 < c);
+                // [T3b-5] a GC fence names a data version above `c`, hence above `ts` (the versions between are not data)
+                if write.gc_fence is Some && write.gc_fence.unwrap().0 != 0 {
+                    let c2 = write.gc_fence.unwrap().0 as int;
+                    assert(user_of(with_ts(kb, c)) == kb && ts_of(with_ts(kb, c)) == Some(c));
+                    assert(fence_target(v, kb, c, c2));
+                    assert(c2 > ts);
+                }
             }
             if !write.check_gc_fence_as_latest_version(self.ts) {
                 return Ok(None);

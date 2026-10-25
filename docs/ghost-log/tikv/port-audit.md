@@ -1240,3 +1240,13 @@ effect / sets, the evidence fields, `lemma_action_seg_decided`), `protocol/TiKV/
 `tickets` / `async_decided`, `partition_ok`'s clause, `lemma_compose_decide_async`, the frame lemmas), the bridge's
 classic-run clause in `store_composed` and the two global freshness lemmas' premise (`surface/couple.rs`), as
 coupling.md §4.18.
+
+### 4.53 [T3b-5 step 1] The overlapped rollback in the view and the Couple (2026-10-25)
+
+No executable line changed. `surface/views.rs` (`view_ok`'s three write clauses for the flag and the fence,
+`fence_target`), `surface/couple.rs` (`plain_rollback`, `rolls_back`'s flag disjunct, the fence clause), `surface/abort.rs`
+(`no_record`'s `!rolls_back`, `plain_rollback` in the collapse premises and clauses, the fence-clause proofs, the
+abort certificate's data-keys clause by cases), the readers (`mvcc/reader/reader.rs`: `fence_clear`, the `get_write`
+family's ensures conditioned on it, the fence proofs in `get_write_with_commit_ts`'s loop, `get_txn_commit_record`'s
+fence invariant and the `OverlappedRollback` / overlapped-write arms of `commit_record_result`; `point_getter.rs`'s
+loop proof) and the three action / command files' collapse clauses, as coupling.md §4.19.
