@@ -1183,7 +1183,7 @@ proof fn lemma_compose_prewrite_async(cfg: TCfg, ds: DState, i: int, label: TLab
     assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t)) && k != c[t].primary));
     assert forall|u: int| #![auto] g.installed.contains((u, k)) implies g.commits[u] <= t by {
         assert(s.installed.dom().contains((u, k)));
-        assert(s.installed[(u, k)] < t);
+        assert(s.installed[(u, k)] <= t);
         assert(ds.stores[primary_home(cfg, u)].commits[u] == s.installed[(u, k)]);
         assert(g.commits.dom().contains(u));
     }
@@ -1405,9 +1405,9 @@ proof fn lemma_compose_prewrite(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
     assert(!g.installed.contains((t, k)));
     assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t)) && k != c[t].primary));
     assert(!g.fence.contains((t, k))); // [T3b-3] local: the key's fences are this store's
-    assert forall|u: int| #![auto] g.installed.contains((u, k)) implies g.commits[u] < t by {
+    assert forall|u: int| #![auto] g.installed.contains((u, k)) implies g.commits[u] <= t by {
         assert(s.installed.dom().contains((u, k)));
-        assert(s.installed[(u, k)] < t);
+        assert(s.installed[(u, k)] <= t);
         assert(ds.stores[primary_home(cfg, u)].commits[u] == s.installed[(u, k)]);
         assert(g.commits.dom().contains(u));
     }

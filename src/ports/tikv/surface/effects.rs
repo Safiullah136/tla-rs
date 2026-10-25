@@ -10,7 +10,7 @@ use vstd::prelude::*;
 use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay};
 use crate::ports::tikv::surface::codec::{kid, key_hash};
 use crate::ports::tikv::surface::views::{MvccView, view_ok, key_same, lock_at};
-use crate::ports::tikv::surface::couple::{fresh_at, fresh_start, view_after, commit_chain, batch_held};
+use crate::ports::tikv::surface::couple::{fresh_at, fresh_start, view_after, commit_chain, batch_held, rolls_back};
 use crate::ports::tikv::surface::segments::{extends, commit_log, lemma_commit_segments, lemma_commit_chain_stable_same, lemma_commit_chain_held,
     lemma_commit_log_extends, lemma_extends_refl};
 use crate::ports::tikv::surface::store::{store_inv};
@@ -23,7 +23,7 @@ use crate::ports::tikv::surface::drivers::{lemma_commit_gate, commit_ready, comm
 use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, csl_known, SecondaryLockStatus, mismatch_classic}; // [T3b-3]
 use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments, lemma_csl_chain_stable_same, lemma_csl_chain_held};
 use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_lite_fresh_start, lemma_resolve_fresh_from_view, lemma_resolve_abort_fresh_start};
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_overlap_free, lemma_overlap_free_same, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_lite_fresh_start, lemma_resolve_fresh_from_view, lemma_resolve_abort_fresh_start};
 use crate::ports::tikv::surface::compose_bridge::{lemma_run_wf, resolve_evidence_at};
 use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
     lemma_resolve_chain_stable_same, lemma_resolve_chain_held, rl_key, rl_txn, rl_cts, resolve_keys_cost,
@@ -47,7 +47,6 @@ use crate::ports::tikv::storage::txn::commands::ContextFacts;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp;
 use crate::ports::tikv::surface::segments::{prewrite_log, lemma_prewrite_segments, lemma_prewrite_log_extends, lemma_prewrite_chain_stable_same, lemma_prewrite_chain_held, lemma_muts_optimistic, lemma_muts_hosted_perm};
 use crate::ports::tikv::surface::compose_bridge::{prewrite_sched, lemma_prewrite_log_composed};
-use crate::ports::tikv::surface::ready::lemma_fresh_start_of_begun;
 use crate::ports::tikv::txn_types::Mutation;
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
 use crate::ports::tikv::txn_types::OldValue;
@@ -213,7 +212,8 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
     let cmdg = cmd;
     lemma_extends_refl(h);
     lemma_run_wf(cfg, h, env, sch);
-    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus || cmdg is CheckSecondaryLocks { lemma_ready_of_stable(cfg, h, env, cmdg); }
+    lemma_overlap_free_same(cmdg, v0, vn); // [T3b-5] the premise carried to the current view (the keys are held)
+    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus || cmdg is CheckSecondaryLocks { lemma_ready_of_stable(cfg, h, env, vn, cmdg); }
     match cmd {
         Command::Commit(c) => {
             let cg = c;
@@ -228,9 +228,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 assert(cmd_keys(cmdg)[j] == ks[j]);
             }
             assert forall|j: int| 0 <= j < ks.len() implies slot_free(v0, (#[trigger] ks[j]).0@, ts.0 as int) by {
-                lemma_slot_free_of(cfg, 0, vn, replay(h), ks[j].0@, ts.0 as int);
                 assert(key_same(vn, v0, ks[j].0@));
-                lemma_slot_free_same(vn, v0, ks[j].0@, ts.0 as int);
             }
             assert(forall|j: int| 0 <= j < ks.len() ==> mismatch_classic(v0, (#[trigger] ks[j]).0@, ts)); // from `cmd_classic`
             assert(csl_gate(ks, ts, v0));
@@ -243,10 +241,8 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 assert(key_same(v0, vn, kb) && dom.contains(key_hash(kb)));
                 // the gate at the snapshot: the store's facts at the current view, carried to the snapshot's (the key agrees)
                 lemma_lock_consistent_of(cfg, 0, vn, replay(h), kb);
-                lemma_slot_free_of(cfg, 0, vn, replay(h), kb, ts.0 as int);
                 assert(key_same(vn, v0, kb));
                 lemma_lock_consistent_same(vn, v0, kb);
-                lemma_slot_free_same(vn, v0, kb, ts.0 as int);
                 assert(crate::ports::tikv::surface::views::classic_lock(v0, kb)); // [T3b-2] from `cmd_view_ok`
                 assert(cleanup_gate(cg.key, cg.start_ts, v0));
         },
@@ -259,10 +255,8 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 }
                 assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
                     lemma_lock_consistent_of(cfg, 0, vn, replay(h), ks[j].0@);
-                    lemma_slot_free_of(cfg, 0, vn, replay(h), ks[j].0@, ts.0 as int);
                     assert(key_same(vn, v0, ks[j].0@));
                     lemma_lock_consistent_same(vn, v0, ks[j].0@);
-                    lemma_slot_free_same(vn, v0, ks[j].0@, ts.0 as int);
                 }
                 assert(forall|j: int| 0 <= j < ks.len() ==> crate::ports::tikv::surface::views::classic_lock(v0, (#[trigger] ks[j]).0@)); // [T3b-2] from `cmd_view_ok`
                 assert(rollback_gate(ks, ts, v0));
@@ -274,10 +268,8 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                             assert(cmd_keys(cmdg)[0] == cg.primary_key);
                 assert(key_same(v0, vn, kb) && dom.contains(key_hash(kb)));
                 lemma_lock_consistent_of(cfg, 0, vn, replay(h), kb);
-                lemma_slot_free_of(cfg, 0, vn, replay(h), kb, ts.0 as int);
                 assert(key_same(vn, v0, kb));
                 lemma_lock_consistent_same(vn, v0, kb);
-                lemma_slot_free_same(vn, v0, kb, ts.0 as int);
                 assert(crate::ports::tikv::surface::views::classic_lock(v0, kb)); // [T3b-2] from `cmd_view_ok`
                 assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, v0));
         },
@@ -291,13 +283,11 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                     assert(cmd_keys(cmdg)[j] == ks[j]);
                 }
                 if !committing {
-                    lemma_lite_fresh_start(cfg, h, env, cg); // [T2-4e] the keys' freshness for the start timestamp, from the evidence
+                    lemma_lite_fresh_start(cfg, h, env, vn, cg); // [T2-4e] the keys' freshness for the start timestamp ([T3b-5] off the view)
                     assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
                         lemma_lock_consistent_of(cfg, 0, vn, replay(h), ks[j].0@);
-                        lemma_slot_free_of(cfg, 0, vn, replay(h), ks[j].0@, ts.0 as int);
                         assert(key_same(vn, v0, ks[j].0@));
                         lemma_lock_consistent_same(vn, v0, ks[j].0@);
-                        lemma_slot_free_same(vn, v0, ks[j].0@, ts.0 as int);
                     }
                     assert(forall|j: int| 0 <= j < ks.len() ==> crate::ports::tikv::surface::views::classic_lock(v0, (#[trigger] ks[j]).0@)); // [T3b-2] from `cmd_view_ok`
                     assert(rollback_gate(ks, ts, v0));
@@ -315,12 +305,10 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies
                     lock_consistent(v0, #[trigger] rl_key(kl, j)) && slot_free(v0, rl_key(kl, j), rl_txn(kl, j).0 as int) by {
                     assert(resolve_evidence_at(cfg, h, env, kl, st, j));
-                    lemma_resolve_abort_fresh_start(cfg, h, env, kl, st, j); // [T2-4e]
+                    lemma_resolve_abort_fresh_start(cfg, h, env, vn, kl, st, j); // [T2-4e] ([T3b-5] off the view)
                     lemma_lock_consistent_of(cfg, 0, vn, replay(h), rl_key(kl, j));
-                    lemma_slot_free_of(cfg, 0, vn, replay(h), rl_key(kl, j), rl_txn(kl, j).0 as int);
                     assert(key_same(vn, v0, rl_key(kl, j)));
                     lemma_lock_consistent_same(vn, v0, rl_key(kl, j));
-                    lemma_slot_free_same(vn, v0, rl_key(kl, j), rl_txn(kl, j).0 as int);
                 }
                 // [T3b-2] the gate assembled lock by lock (`lemma_resolve_gate_of`: the stable part's facts, the two store facts)
                 assert(crate::ports::tikv::surface::abort::rl_hosted(cfg, 0, kl, st));
@@ -414,12 +402,14 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
         keys_carried(cmd, v0, vn, dom),
         effect_cert(cmd, v0, wr),
         cmd_classic(cmd, v0), // [T3b-2] the abort side's classic-lock premise (until T3b-4)
+        cmd_overlap_free(cmd, v0), // [T3b-5] the overlapped-rollback premise (until T3b-5 step 3)
     ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
     lemma_extends_refl(h);
     lemma_run_wf(cfg, h, env, sch);
-    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus { lemma_ready_of_stable(cfg, h, env, cmdg); }
+    lemma_overlap_free_same(cmdg, v0, vn); // [T3b-5] the premise carried to the current view (the keys are held)
+    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus { lemma_ready_of_stable(cfg, h, env, vn, cmdg); }
     match cmd {
         Command::Commit(c) => {
             let cg = c;
@@ -559,6 +549,9 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         let log1 = commit_log(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
                         let sch1 = commit_sched(sch, oC, nk);
                                                     lemma_commit_chain_stable_same(v0, vn, ks, ts, cts, sC, oC);
+                            assert forall|j: int| 0 <= j < ks.len() implies !rolls_back(vn, (#[trigger] ks[j]).0@, cts.0 as int) by {
+                                assert(cmd_overlap_free(cmdg, vn));
+                            } // [T3b-5]
                             lemma_commit_fresh_from_view(cfg, 0, h, vn, env, ks, ts, cts, sC, oC); // [T2-4e]
                             lemma_commit_segments(cfg, 0, h, vn, ks, ts, cts, sC, oC, nk);
                             lemma_commit_log_extends(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
@@ -648,13 +641,11 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                 let np = ms.len() as int;
                 lemma_muts_optimistic(ms);
                 lemma_muts_hosted_perm(cfg, 0, pp.mutations@, ms, perm, tt);
-                // the mutations are the request's, permuted: their keys agree between the views and are held; fresh for the
-                // start timestamp since the transaction began
+                // the mutations are the request's, permuted: their keys agree between the views and are held
+                // ([T3b-5] no freshness for the start timestamp: a commit at it is an admitted overlapped write)
                 assert forall|j: int| 0 <= j < ms.len() implies
-                    key_same(v0, vn, (#[trigger] ms[j]).spec_key().0@) && dom.contains(key_hash(ms[j].spec_key().0@))
-                    && fresh_start(replay(h), kid(ms[j].spec_key().0@), tt) by {
+                    key_same(v0, vn, (#[trigger] ms[j]).spec_key().0@) && dom.contains(key_hash(ms[j].spec_key().0@)) by {
                     assert(ms[j] == pp.mutations@[perm[j]]);
-                    lemma_fresh_start_of_begun(h, env, kid(ms[j].spec_key().0@), tt);
                 }
                 lemma_prewrite_chain_stable_same(v0, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP);
                 lemma_prewrite_segments(cfg, 0, h, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, np);
@@ -697,6 +688,7 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
             let ghost mut sch1: Seq<int> = sch;
             proof {
                 assert(cmd_classic(cmdg, v0)); // [T3b-2] from `cmd_view_ok`
+                assert(cmd_overlap_free(cmdg, v0)); // [T3b-5] from `cmd_view_ok`
                 let p = lemma_effect_certify(cfg, h, vn, env, sch, dom, cmdg, v0, wr);
                 log1 = p.0;
                 sch1 = p.1;

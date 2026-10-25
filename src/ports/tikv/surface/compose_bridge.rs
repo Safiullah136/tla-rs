@@ -79,6 +79,11 @@ pub open spec fn run_wf(log: Seq<Entry>, env: Seq<Entry>) -> bool {
     &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==> e.initial_floor.dom().contains(p.0)
     // [T3b-3] a fence's transaction began (`wf`)
     &&& forall|p: (int, int)| #[trigger] s.fence.contains(p) ==> e.initial_floor.dom().contains(p.0)
+    // [T3b-5] the lock order (`lock_order`): an installed version of a key a transaction locks is at or below the
+    // locker's start timestamp; a ticket is above its transaction (`wf`). What the commit's freshness is read from
+    // (`lemma_commit_fresh_from_view`) once decided timestamps may coincide with begun ones.
+    &&& forall|k: int, u: int| #![auto] s.locks.dom().contains(k) && s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] <= s.locks[k]
+    &&& forall|t: int| #[trigger] e.tickets.dom().contains(t) ==> t < e.tickets[t]
 }
 
 pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
@@ -125,6 +130,22 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
         assert(crate::protocol::TiKV::compose::f_fence(ds.stores[0]).contains(p));
         assert(g.fence.contains(p));
         assert(g.lower.dom().contains(p.0));
+    }
+    // [T3b-5] the lock order and the tickets' height, off the composed state's invariant
+    assert(crate::protocol::TiKV::model::lock_order(g));
+    crate::protocol::TiKV::compose::lemma_global_chars(cfg, ds);
+    assert forall|k: int, u: int| #![auto] s.locks.dom().contains(k) && s.installed.dom().contains((u, k)) implies s.installed[(u, k)] <= s.locks[k] by {
+        assert(ds.stores[0].installed.dom().contains((u, k)));
+        assert(primary_home(cfg, u) == 0);
+        assert(s.commits.dom().contains(u) && s.commits[u] == s.installed[(u, k)]);
+        assert(crate::protocol::TiKV::compose::hosted(cfg, k) && crate::protocol::TiKV::ghost_log::home_of(cfg, k) == 0);
+        assert(g.installed.contains((u, k)));
+        assert(g.locks.dom().contains(k) && g.locks[k] == s.locks[k]);
+        assert(g.commits[u] == s.commits[u]);
+        assert(g.commits[u] <= g.locks[k]);
+    }
+    assert forall|t: int| #[trigger] e.tickets.dom().contains(t) implies t < e.tickets[t] by {
+        assert(g.tickets.dom().contains(t) && g.tickets[t] == e.tickets[t]);
     }
 }
 
@@ -617,7 +638,6 @@ pub proof fn lemma_prewrite_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         muts_hosted(cfg, 0, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
-        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
         begun(env, start_ts.0 as int),
         0 <= j <= ms.len(),
     ensures
@@ -684,7 +704,6 @@ pub proof fn lemma_prewrite_log_async_composed(cfg: TCfg, log: Seq<Entry>, env: 
         muts_hosted(cfg, 0, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
-        forall|j2: int| 0 <= j2 < ms.len() ==> fresh_start(replay(log), kid((#[trigger] ms[j2]).spec_key().0@), start_ts.0 as int),
         fb < ms.len() && crate::ports::tikv::storage::txn::too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,

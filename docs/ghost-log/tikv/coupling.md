@@ -1063,3 +1063,21 @@ which covers a fence written as a protected record and one carried as a flag on 
 The readers' `commit_record_result` names the `OverlappedRollback` answer (a flagged record at `start_ts` and no record
 of the transaction) and says the overlapped record handed back for a rollback is unflagged with a `fence_target`
 fence.
+
+### 4.20 [T3b-5 step 2] Freshness off the view and the lock order (2026-10-25)
+
+Two freshness facts feed the certificates: a commit's `fresh_at` (no installed record of the key carries the
+commit timestamp, no rollback or fence sits at it) and a rollback's `fresh_start` (no installed record carries the
+start timestamp). The classic run read both from the TSO tickets' uniqueness (`run_wf`: tickets distinct, never a
+begun transaction's timestamp). A decided timestamp (T3b-4) may equal a later transaction's start timestamp, so
+the derivations move: the installed clause of `fresh_at` follows from the lock order — the committed key holds the
+transaction's lock, every installed version of a locked key is at or below the locker's start (`lock_order`,
+exported by `run_wf` off the composed invariant), and the start is below its ticket — and the rollback / fence
+clauses from the host premise `cmd_overlap_free` (no rollback at the commit timestamp; through the Couple a
+rollback or a fence is a record). `fresh_start` follows from the premise's `slot_free` (no commit record at the
+start timestamp) through the Couple (`lemma_fresh_start_of_slot_free`: an installed record at that version would be
+a commit record). The prewrite needs no freshness at all: the node-log guard admits an installed version at the
+start timestamp (`installed[(u, k)] <= t`, the spec's `prewrite_ok`), which is TiKV's overlapped write.
+
+The premise is what step 3 pays back: TiKV writes the overlapping pair as a flag, and once the commit's flag path
+and the abort side's overlapped arms are certified, `cmd_overlap_free` leaves `cmd_view_ok`.

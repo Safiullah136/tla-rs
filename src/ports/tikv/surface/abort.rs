@@ -1640,6 +1640,22 @@ pub proof fn lemma_slot_free_of(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
     }
 }
 
+/// [T3b-5] The converse, read off the view: a free slot at `t` (no commit record at version `t`) means no installed
+/// record of the key carries `t` (`fresh_start`). The abort side's overlapped-rollback premise (`cmd_overlap_free`),
+/// pending step 3's overlapped arms.
+pub proof fn lemma_fresh_start_of_slot_free(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: int)
+    requires view_ok(v), couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), slot_free(v, kb, t),
+    ensures fresh_start(s, kid(kb), t),
+{
+    let k = kid(kb);
+    assert(kof(k) == kb);
+    assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != t by {
+        let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
+        assert(s.installed[(u, k)] == c);
+        if c == t { assert(has_version(v, kb, t) && write_at(v, kb, t).unwrap().write_type != WriteType::Rollback); }
+    }
+}
+
 /// A key's lock is consistent with its records (`store_facts`: a locker has no record installed on its key).
 pub proof fn lemma_lock_consistent_of(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>)
     requires view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s), is_encoded(kb), mine(cfg, i, kid(kb)),

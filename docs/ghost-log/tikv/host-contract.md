@@ -86,6 +86,20 @@ A prewrite delivered to the concurrent host (`CHost::env_arrive`) carries, as th
 the request's shape (`prewriter_gate`'s static clauses: an optimistic request with no secondaries and no 1PC, the
 assertion level off, the mutations encoded, distinct, plain, within the byte counter in any order, the TTL below
 the bound), its mutations hosted here for a known transaction with the configured floor, and the evidence
-`begun(env, start_ts)` (the TSO began the transaction). The keys' freshness for the start timestamp is derived
-from the evidence (`lemma_fresh_start_of_begun`), not asked. The pessimistic lock-wait queues are the gate's empty
-shim (`LockWaitQueues::new_for_port`), so the scheduler's finish asks nothing of a prewrite's new locks.
+`begun(env, start_ts)` (the TSO began the transaction). [T3b-5] The keys need no freshness for the start timestamp:
+a commit record at it is TiKV's overlapped write, which the node-log guard admits (`installed[(u, k)] <= t`). The
+pessimistic lock-wait queues are the gate's empty shim (`LockWaitQueues::new_for_port`), so the scheduler's finish
+asks nothing of a prewrite's new locks.
+
+### 3.w [T3b-5] The overlapped-rollback premise at the snapshot (until T3b-5 step 3)
+
+`cmd_view_ok` gains `cmd_overlap_free(cmd, v)`, assumed with it at the view a command snapshots (`CHost::run_next`,
+§3.y's `assume`) and carried in `exec_ok` to the effect: a commit writes at a version of each key holding no
+rollback of that timestamp's transaction (`!rolls_back`), a rollback (cleanup, rollback, check, the fence, a resolve
+without a commit timestamp) at a version holding no commit record (`slot_free`). TiKV handles both cases — the
+commit sets `has_overlapped_rollback` on its record when the lock was marked, the rollback becomes a flag on the
+overlapped record (`make_rollback` with the overlapped write) — and step 3 proves those paths and withdraws the
+premise. Until then the freshness facts the certificates read (`fresh_at` at a commit, `fresh_start` at a
+rollback) come from this premise and the lock order (`run_wf`: an installed version of a locked key is at or below
+the locker's start timestamp, a ticket above its transaction), no longer from the TSO tickets' uniqueness, which a
+decided timestamp (T3b-4) breaks.

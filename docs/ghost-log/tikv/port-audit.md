@@ -1250,3 +1250,14 @@ abort certificate's data-keys clause by cases), the readers (`mvcc/reader/reader
 family's ensures conditioned on it, the fence proofs in `get_write_with_commit_ts`'s loop, `get_txn_commit_record`'s
 fence invariant and the `OverlappedRollback` / overlapped-write arms of `commit_record_result`; `point_getter.rs`'s
 loop proof) and the three action / command files' collapse clauses, as coupling.md §4.19.
+
+### 4.54 [T3b-5 step 2] Freshness off the view and the lock order (2026-10-25)
+
+No executable line changed. `protocol/TiKV/ghost_log.rs` (the two prewrite guards' `<=`), `protocol/TiKV/compose.rs`
+(the compose lemma's assert), `surface/couple.rs` (the prewrite certificates without `fresh_start`; the two global
+freshness lemmas removed), `surface/segments.rs` (the prewrite chains' `fresh_start` clauses removed),
+`surface/compose_bridge.rs` (`run_wf`'s lock-order and ticket-height clauses, the composed prewrite lemmas' premises),
+`surface/abort.rs` (`lemma_fresh_start_of_slot_free`), `surface/ready.rs` (`cmd_overlap_free`, `rl_overlap_free`,
+`lemma_overlap_free_same`; the freshness lemmas re-derived; `lemma_fresh_start_of_begun` removed),
+`surface/effects.rs` and `storage/txn/scheduler.rs` (the premise carried: `exec_ok`, `lemma_effect_certify`), as
+coupling.md §4.20 and host-contract.md §3.w.

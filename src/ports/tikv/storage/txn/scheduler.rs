@@ -46,7 +46,7 @@ use crate::ports::tikv::surface::couple::{fresh_at, commit_chain};
 use crate::ports::tikv::surface::segments::{commit_log, lemma_commit_segments, lemma_commit_chain_stable_same, lemma_commit_chain_held, lemma_commit_log_extends, lemma_extends_refl};
 use crate::ports::tikv::surface::compose_bridge::{commit_sched, lemma_commit_log_composed};
 use crate::ports::tikv::surface::drivers::{run_ok, commit_ready, commit_evidence, lemma_commit_gate};
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_keys, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept, lemma_stable_of_ready, cmd_stable}; // [T2-3d]
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_overlap_free, cmd_keys, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept, lemma_stable_of_ready, cmd_stable}; // [T2-3d]
 use crate::ports::tikv::surface::compose_bridge::{run_wf, lemma_run_wf}; // [T2-3d]
 use crate::ports::tikv::storage::mvcc::MvccTxn;
 use crate::ports::tikv::storage::txn::commands::{Commit, WriteCommand};
@@ -4992,6 +4992,8 @@ pub open spec fn exec_ok(k: SchedK, f: InFlight, vsnap: MvccView, tok: CmdTok) -
     &&& forall|h: u64| tok.value()->Taken_2.unwrap().dom().contains(h) ==> #[trigger] tok.value()->Taken_2.unwrap()[h] == slice_of(vsnap, h)
     // [T2-4f] the gate at the snapshot (derived under the engine's read lock at the snapshot): the decision core runs off the lock
     &&& cmd_gate(f.cmd, vsnap)
+    // [T3b-5] the overlapped-rollback premise at the snapshot (`cmd_view_ok`: a host premise until T3b-5 step 3)
+    &&& cmd_overlap_free(f.cmd, vsnap)
 }
 
 impl<E: Engine, L: LockManager> CHost<E, L> {
@@ -5244,6 +5246,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     }
                     assert(keys_carried(cmdg, v0, vn, toks_dom));
                     crate::ports::tikv::surface::effects::lemma_classic_of_gate(cmdg, v0); // [T3b-2] the classic premise from the gate
+                    assert(cmd_overlap_free(cmdg, v0)); // [T3b-5] from `exec_ok`
                     let p = lemma_effect_certify(cfg, h, vn, env0, sch0, toks_dom, cmdg, v0, wrg);
                     log1 = p.0;
                     sch1 = p.1;

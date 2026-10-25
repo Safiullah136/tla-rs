@@ -351,9 +351,10 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& !s.fence.contains((t, k))                   // [T3b-3] local: a fence is never written over
             // [T1c] on the primary, `t` not aborted (its own field; the rollback record may have been collapsed)
             &&& (k == c[t].primary ==> !s.aborted.contains(t))
-            // every installed version of `k` committed before `t`: local, from the commit timestamps the
-            // records carry (`dinv` ties them to the spec's `commits`)
-            &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] < t
+            // every installed version of `k` committed at or before `t`: local, from the commit timestamps the
+            // records carry (`dinv` ties them to the spec's `commits`); [T3b-5] at `t` itself admitted (the spec's
+            // `prewrite_ok`: a commit decided from minima may sit at the next writer's start timestamp)
+            &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] <= t
         },
         // [T3b] the async prewrite: `Prewrite`'s guard; the minimum above the start and, on a data key, above every
         // read the store served at `k` (local: the reads of a hosted key are the store's) unless `t` fell back (the
@@ -367,7 +368,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& (!s.rollback.contains((t, k)) || (ev.decided_against && k != c[t].primary))
             &&& !s.fence.contains((t, k)) // [T3b-3]
             &&& (k == c[t].primary ==> !s.aborted.contains(t))
-            &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] < t
+            &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] <= t // [T3b-5]
             &&& min > t
             &&& (c[t].data_keys.contains(k) ==>
                 (forall|r: Read| #[trigger] s.reads.contains(r) && r.key == k ==> min > r.ts) || ev.fallen_back)

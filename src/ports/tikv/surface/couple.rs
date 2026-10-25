@@ -739,7 +739,6 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
     requires
         view_ok(v), couple(cfg, i, v, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
-        fresh_start(s, kid(kb), start_ts.0 as int),
         lock_at(v, kb) is None,
         forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0,
         !rolls_back(v, kb, start_ts.0 as int),
@@ -773,11 +772,11 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
     }
     assert(!s.rollback.contains((t, k)));
     assert(!s.fence.contains((t, k))); // [T3b-3] a fence is a rollback record
-    assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] < t by {
+    // [T3b-5] every installed version is at or below `t` (a commit at `t` itself is TiKV's overlapped write, admitted)
+    assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] <= t by {
         let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
         assert(s.installed[(u, k)] == c);
         assert(c <= t);
-        assert(c != t);
     }
     // [T1c] on the primary, `t` is not aborted: no rollback record of `t` there, and no version above `t`
     if k == cfg.c[t].primary {
@@ -912,7 +911,6 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
     requires
         view_ok(v), couple(cfg, i, v, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
-        fresh_start(s, kid(kb), start_ts.0 as int),
         lock_at(v, kb) is None,
         forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0,
         !rolls_back(v, kb, start_ts.0 as int),
@@ -957,11 +955,11 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
     }
     assert(!s.rollback.contains((t, k)));
     assert(!s.fence.contains((t, k))); // [T3b-3]
-    assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] < t by {
+    // [T3b-5] every installed version is at or below `t` (a commit at `t` itself is TiKV's overlapped write, admitted)
+    assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] <= t by {
         let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
         assert(s.installed[(u, k)] == c);
         assert(c <= t);
-        assert(c != t);
     }
     if k == cfg.c[t].primary {
         assert(primary_home(cfg, t) == i);
@@ -1221,71 +1219,8 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
     }
 }
 
-/// A commit ticket is fresh at a key the ticket's transaction has not installed: every installed record of the key
-/// carries another transaction's ticket, and no rollback sits at the ticket (`wf`: tickets are distinct and never a
-/// begun transaction's timestamp).
-pub proof fn lemma_fresh_at(cfg: TCfg, ds: DState, i: int, k: int, t: int)
-    requires
-        partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n,
-        global(cfg, ds).tickets.dom().contains(t),
-        !ds.stores[i].installed.dom().contains((t, k)),
-        global(cfg, ds).async_decided.is_empty(), // [T3b-4] the classic run (the tickets' uniqueness is of undecided transactions; T3b-5 re-proves by the lock order)
-    ensures fresh_at(ds.stores[i], k, global(cfg, ds).tickets[t]),
-{
-    let s = ds.stores[i];
-    let g = global(cfg, ds);
-    let cts = g.tickets[t];
-    lemma_global_chars(cfg, ds);
-    assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != cts by {
-        assert(hosted(cfg, k) && home_of(cfg, k) == i);
-        assert(g.installed.contains((u, k)));
-        assert(g.commits.dom().contains(u));
-        // the record's commit timestamp is `u`'s ticket (the partition), and `u != t`
-        assert(s.installed[(u, k)] == ds.stores[primary_home(cfg, u)].commits[u]);
-        assert(g.commits[u] == ds.stores[primary_home(cfg, u)].commits[u]);
-        assert(g.commits[u] == g.tickets[u]);
-        assert(u != t);
-    }
-    if s.rollback.contains((cts, k)) {
-        assert(hosted(cfg, k) && home_of(cfg, k) == i);
-        assert(g.rollback.contains((cts, k)));
-        if !(g.aborted.contains(cts) || g.cancelled.contains(cts)) { // [T3b-3] or fenced: began as well
-            assert(fenced(cfg.c, g, cts));
-            let k2 = choose|k2: int| #[trigger] g.fence.contains((cts, k2));
-            assert(g.lower.dom().contains(cts));
-        }
-        assert(g.lower.dom().contains(cts));
-        assert(g.tickets[t] != cts);
-    }
-    if s.fence.contains((cts, k)) { // [T3b-3] a fence at the ticket: its transaction began, a ticket is never a begun one's timestamp
-        assert(hosted(cfg, k) && home_of(cfg, k) == i);
-        assert(g.fence.contains((cts, k)));
-        assert(g.lower.dom().contains(cts));
-        assert(g.tickets[t] != cts);
-    }
-}
-
-/// A begun transaction's start timestamp is no installed record's commit timestamp (`wf`: a ticket is never a begun
-/// transaction's timestamp).
-pub proof fn lemma_fresh_start(cfg: TCfg, ds: DState, i: int, k: int, t: int)
-    requires
-        partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n,
-        global(cfg, ds).lower.dom().contains(t),
-        global(cfg, ds).async_decided.is_empty(), // [T3b-4] the classic run (a decided timestamp may be a begun transaction's: T3b-5)
-    ensures fresh_start(ds.stores[i], k, t),
-{
-    let s = ds.stores[i];
-    let g = global(cfg, ds);
-    lemma_global_chars(cfg, ds);
-    assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != t by {
-        assert(hosted(cfg, k) && home_of(cfg, k) == i);
-        assert(g.installed.contains((u, k)));
-        assert(g.commits.dom().contains(u));
-        assert(s.installed[(u, k)] == ds.stores[primary_home(cfg, u)].commits[u]);
-        assert(g.commits[u] == ds.stores[primary_home(cfg, u)].commits[u]);
-        assert(g.commits[u] == g.tickets[u]);
-        assert(g.tickets[u] != t);
-    }
-}
+// [T3b-5] the two global freshness lemmas (`lemma_fresh_at`, `lemma_fresh_start`: the tickets' uniqueness) are gone:
+// the host reads freshness off the view and the lock order (`ready.rs`), since a decided timestamp may coincide
+// with a begun transaction's.
 
 } // verus!
