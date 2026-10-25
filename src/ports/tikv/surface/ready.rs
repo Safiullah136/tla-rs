@@ -13,7 +13,7 @@ use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, axiom_kid};
 use crate::ports::tikv::surface::views::MvccView;
 use crate::ports::tikv::surface::couple::{fresh_at, fresh_start, couple, store_facts, commit_chain, commit_outcome, mine, lock_txn, rolls_back};
 use crate::ports::tikv::surface::views::{lock_at, key_same};
-use crate::ports::tikv::surface::abort::{slot_free, lemma_fresh_start_of_slot_free}; // [T3b-5]
+use crate::ports::tikv::surface::abort::overlap_protected; // [T3b-5]
 use crate::ports::tikv::surface::segments::keys_hosted;
 use crate::ports::tikv::txn_types::{Key, TimeStamp};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
@@ -91,13 +91,13 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
 pub open spec fn cmd_overlap_free(cmd: Command, v: MvccView) -> bool {
     match cmd {
         Command::Commit(c) => forall|j: int| 0 <= j < c.keys@.len() ==> !rolls_back(v, (#[trigger] c.keys@[j]).0@, c.commit_ts.0 as int),
-        Command::Cleanup(c) => slot_free(v, c.key.0@, c.start_ts.0 as int),
-        Command::CheckSecondaryLocks(c) => forall|j: int| 0 <= j < c.keys@.len() ==> slot_free(v, (#[trigger] c.keys@[j]).0@, c.start_ts.0 as int),
-        Command::Rollback(c) => forall|j: int| 0 <= j < c.keys@.len() ==> slot_free(v, (#[trigger] c.keys@[j]).0@, c.start_ts.0 as int),
-        Command::CheckTxnStatus(c) => slot_free(v, c.primary_key.0@, c.lock_ts.0 as int),
+        Command::Cleanup(c) => overlap_protected(v, c.key.0@, c.start_ts, true),
+        Command::CheckSecondaryLocks(_) => true, // the fence is protected: the overlapped write is admitted
+        Command::Rollback(c) => forall|j: int| 0 <= j < c.keys@.len() ==> overlap_protected(v, (#[trigger] c.keys@[j]).0@, c.start_ts, false),
+        Command::CheckTxnStatus(c) => overlap_protected(v, c.primary_key.0@, c.lock_ts, true),
         Command::ResolveLockLite(c) => forall|j: int| 0 <= j < c.resolve_keys@.len() ==> {
             let kb = (#[trigger] c.resolve_keys@[j]).0@;
-            if c.commit_ts.0 != 0 { !rolls_back(v, kb, c.commit_ts.0 as int) } else { slot_free(v, kb, c.start_ts.0 as int) }
+            if c.commit_ts.0 != 0 { !rolls_back(v, kb, c.commit_ts.0 as int) } else { overlap_protected(v, kb, c.start_ts, false) }
         },
         Command::ResolveLock(c) => rl_overlap_free(v, c.key_locks@, c.txn_status@),
         _ => true,
@@ -109,7 +109,7 @@ pub open spec fn rl_overlap_free(v: MvccView, key_locks: Seq<(Key, Lock)>, statu
     forall|j: int| 0 <= j < key_locks.len() ==> {
         let kb = #[trigger] rl_key(key_locks, j);
         if rl_cts(statuses, key_locks, j).0 != 0 { !rolls_back(v, kb, rl_cts(statuses, key_locks, j).0 as int) }
-        else { slot_free(v, kb, rl_txn(key_locks, j).0 as int) }
+        else { overlap_protected(v, kb, rl_txn(key_locks, j), false) }
     }
 }
 /// [T3b-5] The premise reads the command's keys alone: the same at a view agreeing on them.
@@ -124,13 +124,9 @@ pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
             }
         },
         Command::Cleanup(c) => { assert(cmd_keys(cmd)[0] == c.key); },
-        Command::CheckSecondaryLocks(c) => {
-            assert forall|j: int| 0 <= j < c.keys@.len() implies slot_free(v1, (#[trigger] c.keys@[j]).0@, c.start_ts.0 as int) by {
-                assert(cmd_keys(cmd)[j] == c.keys@[j]);
-            }
-        },
+        Command::CheckSecondaryLocks(_) => {},
         Command::Rollback(c) => {
-            assert forall|j: int| 0 <= j < c.keys@.len() implies slot_free(v1, (#[trigger] c.keys@[j]).0@, c.start_ts.0 as int) by {
+            assert forall|j: int| 0 <= j < c.keys@.len() implies overlap_protected(v1, (#[trigger] c.keys@[j]).0@, c.start_ts, false) by {
                 assert(cmd_keys(cmd)[j] == c.keys@[j]);
             }
         },
@@ -138,7 +134,7 @@ pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
         Command::ResolveLockLite(c) => {
             assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies ({
                 let kb = (#[trigger] c.resolve_keys@[j]).0@;
-                if c.commit_ts.0 != 0 { !rolls_back(v1, kb, c.commit_ts.0 as int) } else { slot_free(v1, kb, c.start_ts.0 as int) }
+                if c.commit_ts.0 != 0 { !rolls_back(v1, kb, c.commit_ts.0 as int) } else { overlap_protected(v1, kb, c.start_ts, false) }
             }) by {
                 assert(cmd_keys(cmd)[j] == c.resolve_keys@[j]);
             }
@@ -148,7 +144,7 @@ pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
             let st = c.txn_status@;
             assert forall|j: int| 0 <= j < kl.len() implies ({
                 let kb = #[trigger] rl_key(kl, j);
-                if rl_cts(st, kl, j).0 != 0 { !rolls_back(v1, kb, rl_cts(st, kl, j).0 as int) } else { slot_free(v1, kb, rl_txn(kl, j).0 as int) }
+                if rl_cts(st, kl, j).0 != 0 { !rolls_back(v1, kb, rl_cts(st, kl, j).0 as int) } else { overlap_protected(v1, kb, rl_txn(kl, j), false) }
             }) by {
                 assert(cmd_keys(cmd)[j] == kl[j].0);
                 assert(rl_key(kl, j) == kl[j].0.0@);
@@ -350,28 +346,14 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
             assert(commit_evidence(cfg, log1, env, c));
         },
         Command::Cleanup(c) => {
-            let t = c.start_ts.0 as int;
-            lemma_abort_key_begun(cfg, log0, env, kid(c.key.0@), t);
-            lemma_not_excluded_start(cfg, log0, env, e, t);
-            assert(fresh_start(s1, kid(c.key.0@), t));
-            assert(cleanup_ready(cfg, 0, log1, c));
+            assert(cleanup_ready(cfg, 0, log1, c)); // [T3b-5 step 3c-i] no freshness of the projection to keep
             assert(abort_evidence(cfg, log1, env, c));
         },
         Command::CheckSecondaryLocks(c) => { // [T3b-3]
-            let t = c.start_ts.0 as int;
-            lemma_not_excluded_start(cfg, log0, env, e, t);
-            assert forall|j: int| 0 <= j < c.keys@.len() implies fresh_start(s1, kid((#[trigger] c.keys@[j]).0@), t) by {
-                assert(fresh_start(s0, kid(c.keys@[j].0@), t));
-            }
             assert(csl_ready(cfg, 0, log1, c));
         },
         Command::Rollback(c) => {
             let t = c.start_ts.0 as int;
-            assert forall|j: int| 0 <= j < c.keys@.len() implies fresh_start(s1, kid((#[trigger] c.keys@[j]).0@), t) by {
-                lemma_abort_key_begun(cfg, log0, env, kid(c.keys@[j].0@), t);
-                lemma_not_excluded_start(cfg, log0, env, e, t);
-                assert(fresh_start(s0, kid(c.keys@[j].0@), t));
-            }
             assert(rollback_ready(cfg, 0, log1, c));
             assert forall|j: int| 0 <= j < c.keys@.len() implies ({
                 let k = kid((#[trigger] c.keys@[j]).0@);
@@ -381,9 +363,6 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
             assert(abort_evidence_keys(cfg, log1, env, c.keys@, t));
         },
         Command::CheckTxnStatus(c) => {
-            let t = c.lock_ts.0 as int;
-            lemma_not_excluded_start(cfg, log0, env, e, t);
-            assert(fresh_start(s1, kid(c.primary_key.0@), t));
             assert(check_ready_log(cfg, 0, log1, env, c));
         },
         Command::ResolveLockLite(c) => {
@@ -396,11 +375,6 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
                     assert(fresh_at(s0, kid(c.resolve_keys@[j].0@), cts));
                 }
             } else {
-                assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies fresh_start(s1, kid((#[trigger] c.resolve_keys@[j]).0@), t) by {
-                    lemma_abort_key_begun(cfg, log0, env, kid(c.resolve_keys@[j].0@), t);
-                    lemma_not_excluded_start(cfg, log0, env, e, t);
-                    assert(fresh_start(s0, kid(c.resolve_keys@[j].0@), t));
-                }
                 assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies ({
                     let k = kid((#[trigger] c.resolve_keys@[j]).0@);
                     &&& (k == cfg.c[t].primary ==> begun(env, t))
@@ -517,8 +491,7 @@ pub open spec fn csl_static(cfg: TCfg, i: int, c: CheckSecondaryLocks) -> bool {
 }
 /// [T3b-3] Its readiness: the stable part and each key's freshness for the start timestamp.
 pub open spec fn csl_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: CheckSecondaryLocks) -> bool {
-    &&& csl_static(cfg, i, c)
-    &&& forall|j: int| 0 <= j < c.keys@.len() ==> fresh_start(replay(log), kid((#[trigger] c.keys@[j]).0@), c.start_ts.0 as int)
+    &&& csl_static(cfg, i, c) // [T3b-5 step 3c-i] no freshness of the projection: the overlapped write is admitted
 }
 
 pub open spec fn cleanup_static(cfg: TCfg, i: int, c: Cleanup) -> bool {
@@ -611,30 +584,10 @@ pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Co
 pub proof fn lemma_ready_of_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, v: MvccView, cmd: Command)
     requires
         run_wf(log, env), cmd_stable(cfg, log, env, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus || cmd is CheckSecondaryLocks,
-        crate::ports::tikv::surface::views::view_ok(v), couple(cfg, 0, v, replay(log)), cmd_overlap_free(cmd, v),
     ensures cmd_ready(cfg, log, env, cmd),
 {
-    match cmd {
-        Command::Cleanup(c) => {
-            lemma_fresh_start_of_slot_free(cfg, 0, v, replay(log), c.key.0@, c.start_ts.0 as int);
-        },
-        Command::CheckSecondaryLocks(c) => { // [T3b-3]
-            let t = c.start_ts.0 as int;
-            assert forall|j: int| 0 <= j < c.keys@.len() implies fresh_start(replay(log), kid((#[trigger] c.keys@[j]).0@), t) by {
-                lemma_fresh_start_of_slot_free(cfg, 0, v, replay(log), c.keys@[j].0@, t);
-            }
-        },
-        Command::Rollback(c) => {
-            let t = c.start_ts.0 as int;
-            assert forall|j: int| 0 <= j < c.keys@.len() implies fresh_start(replay(log), kid(#[trigger] c.keys@[j].0@), t) by {
-                lemma_fresh_start_of_slot_free(cfg, 0, v, replay(log), c.keys@[j].0@, t);
-            }
-        },
-        Command::CheckTxnStatus(c) => {
-            lemma_fresh_start_of_slot_free(cfg, 0, v, replay(log), c.primary_key.0@, c.lock_ts.0 as int);
-        },
-        _ => {},
-    }
+    // [T3b-5 step 3c-i] the abort kinds' readiness is their stable part: no freshness of the projection (the overlapped
+    // write is admitted; the view premise `cmd_overlap_free` is read at the effect)
 }
 
 /// Readiness implies its stable part.
@@ -645,20 +598,6 @@ pub proof fn lemma_stable_of_ready(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
 }
 
 
-/// [T2-4e] The lite resolve's rollback branch: its keys are fresh for the start timestamp ([T3b-5] a free slot at it,
-/// `cmd_overlap_free`, through the Couple).
-pub proof fn lemma_lite_fresh_start(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, v: MvccView, c: ResolveLockLite)
-    requires
-        run_wf(log, env), lite_static(cfg, 0, log, env, c), c.commit_ts.0 == 0,
-        crate::ports::tikv::surface::views::view_ok(v), couple(cfg, 0, v, replay(log)), cmd_overlap_free(Command::ResolveLockLite(c), v),
-    ensures forall|j: int| 0 <= j < c.resolve_keys@.len() ==> fresh_start(replay(log), kid((#[trigger] c.resolve_keys@[j]).0@), c.start_ts.0 as int),
-{
-    let t = c.start_ts.0 as int;
-    assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies fresh_start(replay(log), kid((#[trigger] c.resolve_keys@[j]).0@), t) by {
-        assert(slot_free(v, c.resolve_keys@[j].0@, t));
-        lemma_fresh_start_of_slot_free(cfg, 0, v, replay(log), c.resolve_keys@[j].0@, t);
-    }
-}
 
 /// [T2-4e] The resolve's locks' freshness (`rl_fresh_of`): a lock the chain commits has its transaction's lock on
 /// the key at the view (as the commit's), a lock rolled back has a transaction that began (`resolve_evidence_at`).
@@ -711,27 +650,10 @@ pub proof fn lemma_resolve_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v
                 if s.fence.contains((c, k)) { assert(rolls_back(v, kof(k), c)); }
             }
         } else {
-            // [T3b-5] a free slot at the start timestamp (`rl_overlap_free`), through the Couple
-            assert(slot_free(v, kb, t));
-            lemma_fresh_start_of_slot_free(cfg, i, v, s, kb, t);
+            // [T3b-5 step 3c-i] a rollback needs no freshness of the projection
         }
     }
 }
 
-/// [T2-4e] A lock a resolve rolls back (status 0): its key is fresh for the start timestamp ([T3b-5] a free slot at it,
-/// `rl_overlap_free`, through the Couple).
-pub proof fn lemma_resolve_abort_fresh_start(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, v: MvccView,
-    key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int)
-    requires
-        run_wf(log, env), 0 <= j < key_locks.len(), rl_cts(statuses, key_locks, j).0 == 0,
-        rl_hosted(cfg, 0, key_locks, statuses), crate::ports::tikv::surface::views::view_ok(v), couple(cfg, 0, v, replay(log)),
-        rl_overlap_free(v, key_locks, statuses),
-    ensures fresh_start(replay(log), kid(rl_key(key_locks, j)), rl_txn(key_locks, j).0 as int),
-{
-    let kb = rl_key(key_locks, j);
-    let t = rl_txn(key_locks, j).0 as int;
-    assert(slot_free(v, kb, t));
-    lemma_fresh_start_of_slot_free(cfg, 0, v, replay(log), kb, t);
-}
 
 } // verus!

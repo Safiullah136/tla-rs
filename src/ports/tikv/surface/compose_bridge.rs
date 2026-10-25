@@ -19,7 +19,7 @@ use crate::ports::tikv::surface::couple::{mine, couple, store_facts, fresh_at, f
 use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_commit_segments, lemma_prewrite_segments, keys_hosted,
     prewrite_log_async, prewrite_log_async_base, lemma_prewrite_segments_async, async_writes, classic_writes, fb_writes, fb_witness,
     muts_hosted, floor_of, prewrite_writes};
-use crate::ports::tikv::surface::abort::{fence_outcome, fence_log, fence_stages, fence_witness, fence_label, lemma_fence_segments, csl_hosted, csl_log, csl_sched, csl_stages, lemma_csl_chain_segments, lemma_csl_outcome_stable, slot_free, lemma_slot_free_of}; // [T3b-3]
+use crate::ports::tikv::surface::abort::{fence_outcome, fence_log, fence_stages, fence_witness, fence_label, lemma_fence_segments, csl_hosted, csl_log, csl_sched, csl_stages, lemma_csl_chain_segments, lemma_csl_outcome_stable}; // [T3b-3]
 use crate::ports::tikv::surface::couple::lock_txn;
 use crate::ports::tikv::surface::views::lock_at;
 use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{SecondaryLockStatus, csl_chain, csl_key_outcome}; // [T3b-3]
@@ -383,7 +383,6 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         rollback_shape_outcome(v, kb, start_ts, collapse_own, collapse_missing, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0, crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
-        fresh_start(replay(log), kid(kb), start_ts.0 as int),
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int),
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
             replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int),
@@ -423,7 +422,6 @@ pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Ent
         cleanup_outcome(v, kb, start_ts, protect, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0, crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
-        fresh_start(replay(log), kid(kb), start_ts.0 as int),
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int),
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
             replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int),
@@ -452,7 +450,6 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         rollback_chain(v, keys, start_ts, states, outs),
         keys_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
-        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(log), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
         forall|j2: int| 0 <= j2 < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] keys[j2]).0@), // [T3b-2]
         abort_evidence_keys(cfg, log, env, keys, start_ts.0 as int),
         0 <= j <= keys.len(),
@@ -477,7 +474,6 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
         assert(untouched(old.modifies@, kb));
         lemma_cleanup_outcome_stable(v, old.modifies@, kb, start_ts, false, old, new, r);
         assert(replay(l).abort_auth == replay(log).abort_auth);
-        assert(fresh_start(replay(l), kid(kb), t));
         assert(is_encoded(kb) && mine(cfg, 0, kid(kb)) && cfg.c[t].keys.contains(kid(kb)));
         lemma_untouched(v, old.modifies@, kb); // [T3b-2] the key's lock at the running view is the start's: classic
         assert(crate::ports::tikv::surface::views::classic_lock(vv, kb));
@@ -594,7 +590,6 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
         check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
         lock_ts.0 > 0, crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
-        fresh_start(replay(log), kid(kb), lock_ts.0 as int),
         begun(env, lock_ts.0 as int),
         0 <= j <= ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r),
     ensures store_composed(cfg, ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j), env, cleanup_sched(sched, j)),
@@ -770,7 +765,7 @@ pub proof fn lemma_fence_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
         fence_outcome(v, kb, start_ts, old, new),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         kid(kb) != cfg.c[start_ts.0 as int].primary,
-        start_ts.0 > 0, slot_free(v, kb, start_ts.0 as int),
+        start_ts.0 > 0,
         !(lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == start_ts.0 as int),
         begun(env, start_ts.0 as int),
         0 <= j <= fence_stages(v, kb, start_ts, old, new),
@@ -808,7 +803,6 @@ pub proof fn lemma_csl_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         csl_chain(v, keys, start_ts, states, sts, done),
         csl_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
-        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(log), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
         begun(env, start_ts.0 as int),
         0 <= j <= done,
     ensures store_composed(cfg, csl_log(cfg, log, v, keys, start_ts, states, j), env, csl_sched(sched, v, keys, start_ts, states, j)),
@@ -839,8 +833,6 @@ pub proof fn lemma_csl_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
             assert(st is RolledBack);
             assert(fence_outcome(vv, kb, start_ts, old, new));
             assert(is_encoded(kb) && mine(cfg, 0, k) && cfg.c[t].keys.contains(k) && k != cfg.c[t].primary);
-            assert(fresh_start(replay(l), k, t));
-            lemma_slot_free_of(cfg, 0, vv, replay(l), kb, t);
             assert(!(lock_at(vv, kb) is Some && lock_txn(lock_at(vv, kb).unwrap()) == t)) by {
                 if lock_at(vv, kb) is Some { assert(lock_at(vv, kb).unwrap().ts != start_ts); }
             }

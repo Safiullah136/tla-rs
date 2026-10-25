@@ -21,9 +21,9 @@ use crate::ports::tikv::storage::{
 // [port, T1c] the specifications the contract names
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::is_encoded;
-use crate::ports::tikv::surface::views::{view_ok, lock_at, TTL_BOUND, write_at};
+use crate::ports::tikv::surface::views::{view_ok, lock_at, TTL_BOUND, write_at, has_version};
 use crate::ports::tikv::surface::couple::{rolls_back, plain_rollback};
-use crate::ports::tikv::surface::abort::{slot_free, lock_consistent, cleanup_outcome, rollback_outcome, missing_lock_outcome, rollback_cost,
+use crate::ports::tikv::surface::abort::{overlap_protected, cu_own, lock_consistent, cleanup_outcome, rollback_outcome, missing_lock_outcome, rollback_cost,
     rollback_fits, rollback_put, lemma_no_record_not_rolled_back};
 use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result};
 use crate::ports::tikv::storage::mvcc::txn::{pending_lock, buffer_frame};
@@ -52,10 +52,10 @@ pub fn cleanup<S: Snapshot>(
         // the command's keys are distinct: nothing of this key is pending in the batch (`gate.md`)
         pending_lock(old(txn).modifies@, key) is None,
         old(txn).start_ts == old(reader).start_ts,
-        // [T1c] the store's facts through the Couple (`coupling.md` §5): the locker of a key has no record on it; the slot
-        // at `start_ts` is free
+        // [T1c] the store's facts through the Couple (`coupling.md` §5): the locker of a key has no record on it;
+        // [T3b-5 step 3c-i] the overlapped write admitted where the rollback is protected, the residual premise elsewhere
         lock_consistent(old(reader).reader.snapshot.mvcc_view(), key.0@),
-        slot_free(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int),
+        overlap_protected(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, protect_rollback),
         // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`)
         rollback_fits(*old(txn), key.0@),
     ensures
@@ -107,6 +107,7 @@ pub fn cleanup<S: Snapshot>(
                 }
             }
             proof { assert(v.lock.dom().contains(kb)); assert(lock.for_update_ts.0 == 0); } // the gate: not pessimistic
+            proof { assert(cu_own(v, kb, start_ts)); assert(overlap_protected(v, kb, start_ts, false)); } // [T3b-5 step 3c-i] the premise in the lock's terms
             let r = rollback_lock( // [port, T1c, T3] bound, for the proof
                 txn,
                 reader,
@@ -158,6 +159,9 @@ pub fn cleanup<S: Snapshot>(
             };
             proof {
                 if lock is Some { assert(v.lock.dom().contains(kb)); assert(!lock.unwrap().use_async_commit); }
+                // [T3b-5 step 3c-i] not the transaction's lock: the premise in the action's terms
+                assert(!cu_own(v, kb, start_ts));
+                assert(has_version(v, kb, t) ==> protect_rollback);
             }
             match check_txn_status_missing_lock(
                 txn,

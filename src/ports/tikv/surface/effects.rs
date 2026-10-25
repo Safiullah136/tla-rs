@@ -23,15 +23,15 @@ use crate::ports::tikv::surface::drivers::{lemma_commit_gate, commit_ready, comm
 use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, csl_known, SecondaryLockStatus, mismatch_classic}; // [T3b-3]
 use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments, lemma_csl_chain_stable_same, lemma_csl_chain_held};
 use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_overlap_free, lemma_overlap_free_same, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_lite_fresh_start, lemma_resolve_fresh_from_view, lemma_resolve_abort_fresh_start};
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_overlap_free, lemma_overlap_free_same, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_resolve_fresh_from_view};
 use crate::ports::tikv::surface::compose_bridge::{lemma_run_wf, resolve_evidence_at};
 use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
     lemma_resolve_chain_stable_same, lemma_resolve_chain_held, rl_key, rl_txn, rl_cts, resolve_keys_cost,
-    lock_consistent, slot_free, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, lemma_cleanup_segments,
-    lemma_cleanup_batch_view, lemma_slot_free_of, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, lemma_check_segments,
+    lock_consistent, overlap_protected, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, lemma_cleanup_segments,
+    lemma_cleanup_batch_view, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, lemma_check_segments,
     lemma_check_batch_view, rollback_chain, rollback_log, rollback_sched, rb_run_view, lemma_rollback_chain_segments, lemma_rollback_chain_view,
     lemma_cleanup_outcome_stable_same, lemma_check_outcome_stable_same, lemma_rollback_chain_stable_same,
-    lemma_cleanup_outcome_held, lemma_check_outcome_held, lemma_rollback_chain_held, lemma_lock_consistent_same, lemma_slot_free_same};
+    lemma_cleanup_outcome_held, lemma_check_outcome_held, lemma_rollback_chain_held, lemma_lock_consistent_same};
 use crate::ports::tikv::storage::kv::Snapshot;
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::{TxnStatus, ProcessResult};
@@ -227,9 +227,6 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
             assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
                 assert(cmd_keys(cmdg)[j] == ks[j]);
             }
-            assert forall|j: int| 0 <= j < ks.len() implies slot_free(v0, (#[trigger] ks[j]).0@, ts.0 as int) by {
-                assert(key_same(vn, v0, ks[j].0@));
-            }
             assert(forall|j: int| 0 <= j < ks.len() ==> mismatch_classic(v0, (#[trigger] ks[j]).0@, ts)); // from `cmd_classic`
             assert(csl_gate(ks, ts, v0));
         },
@@ -253,7 +250,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                             assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
                     assert(cmd_keys(cmdg)[j] == ks[j]);
                 }
-                assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
+                assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && overlap_protected(v0, ks[j].0@, ts, false) by {
                     lemma_lock_consistent_of(cfg, 0, vn, replay(h), ks[j].0@);
                     assert(key_same(vn, v0, ks[j].0@));
                     lemma_lock_consistent_same(vn, v0, ks[j].0@);
@@ -283,8 +280,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                     assert(cmd_keys(cmdg)[j] == ks[j]);
                 }
                 if !committing {
-                    lemma_lite_fresh_start(cfg, h, env, vn, cg); // [T2-4e] the keys' freshness for the start timestamp ([T3b-5] off the view)
-                    assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
+                    assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && overlap_protected(v0, ks[j].0@, ts, false) by {
                         lemma_lock_consistent_of(cfg, 0, vn, replay(h), ks[j].0@);
                         assert(key_same(vn, v0, ks[j].0@));
                         lemma_lock_consistent_same(vn, v0, ks[j].0@);
@@ -303,9 +299,8 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                     assert(rl_key(kl, j) == cmd_keys(cmdg)[j].0@);
                 }
                 assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies
-                    lock_consistent(v0, #[trigger] rl_key(kl, j)) && slot_free(v0, rl_key(kl, j), rl_txn(kl, j).0 as int) by {
+                    lock_consistent(v0, #[trigger] rl_key(kl, j)) && overlap_protected(v0, rl_key(kl, j), rl_txn(kl, j), false) by {
                     assert(resolve_evidence_at(cfg, h, env, kl, st, j));
-                    lemma_resolve_abort_fresh_start(cfg, h, env, vn, kl, st, j); // [T2-4e] ([T3b-5] off the view)
                     lemma_lock_consistent_of(cfg, 0, vn, replay(h), rl_key(kl, j));
                     assert(key_same(vn, v0, rl_key(kl, j)));
                     lemma_lock_consistent_same(vn, v0, rl_key(kl, j));

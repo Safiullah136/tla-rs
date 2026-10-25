@@ -1122,3 +1122,16 @@ carry as through a rollback record; and its fence names a data version above `t`
 view's fence clause holds of it — as it does of any other record whose fence named the overwritten position,
 which still holds a data version of the same kind. The spec sees `AbortPrimary` / `ResolveAbort` / `FenceSecondary`
 as before: the flag is the Couple's business.
+
+### 4.24 [T3b-5 step 3c-i (B)] The abort side without the slot (2026-10-25)
+
+With the flag put certified, the abort side needs no freshness of the projection at all: a rollback of `t` at a
+key either finds a free slot or the overlapped write, and the certificate handles both (§4.23). `fresh_start` and
+`slot_free` leave the gates, the actions, the chains and the readiness of the abort kinds (their readiness is now
+their stable part, and nothing of theirs is spent by another command's effect). What remains is where TiKV writes
+*nothing*: an unprotected rollback over an overlapped write — the transaction's own lock at a secondary, or a
+missing lock under the unprotected action — is the case of step C (a stutter, or the lock's release as
+`ResolveAbort` then `Collapse`), and until then the residual view premise `overlap_protected` excludes it. The
+protected cases are live: the actions show the overlapped write sits below `t` (a commit record above its start,
+`view_ok`), take the flagged copy from `make_rollback` / `construct_write`, and bound its bytes by the old record's
+value, which `view_ok` now bounds for every record (the lock's bound, carried by the commit).

@@ -701,11 +701,13 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         &&& (w2.unwrap().gc_fence is Some && w2.unwrap().gc_fence.unwrap().0 != 0 ==>
             fence_target(v_, user_of(q), ts_of(q).unwrap(), w2.unwrap().gc_fence.unwrap().0 as int))
         &&& w2.unwrap().last_change == LastChange::Unknown
+        &&& short_len(w2.unwrap().short_value) <= 255 // [T3b-5 step 3c-i]
         &&& w2.unwrap().start_ts.0 <= ts_of(q).unwrap()
     } by {
         if q == p {
             assert(v_.write[p] == b);
             assert(lock.last_change == LastChange::Unknown);
+            assert(short_len(w.short_value) == short_len(lock.short_value)); // [T3b-5 step 3c-i] the lock's value, bounded by `view_ok`
         } else {
             assert(v.write.dom().contains(q));
             // [T3b-5] a GC fence's target stands: it is not the new record's position (free before)

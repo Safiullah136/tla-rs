@@ -10,15 +10,16 @@ use crate::ports::tikv::shims::concurrency_manager::MaxTsUpdateSource;
 use crate::ports::tikv::shims::protobuf::Message;
 use crate::ports::tikv::shims::resource_metering::record_network_out_bytes;
 use crate::ports::tikv::shims::tikv_util::Either;
-use crate::ports::tikv::txn_types::{Key, Lock, WriteType, LockType, protected_write};
+use crate::ports::tikv::txn_types::{Key, Lock, Write, WriteType, LockType, protected_write};
 use vstd::prelude::*; // [port, T3b-3]
 use crate::ports::tikv::surface::codec::{axiom_with_ts, axiom_write_bytes_len, write_bytes_len, WRITE_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::abort::{rollback_record_cost, collapse_cost};
-use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, has_version, write_at};
+use crate::ports::tikv::surface::codec::short_len; // [T3b-5 step 3c-i]
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, has_version, write_at, write_matches};
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, write_of};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, untouched, lemma_untouched_pending};
-use crate::ports::tikv::surface::abort::{rb_put_ok, no_record, slot_free, fence_outcome, fence_batch, is_put_rollback, is_del_version, missing_lock_cost,
-    lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_slot_free_no_overlap, lemma_fence_keeps_untouched};
+use crate::ports::tikv::surface::abort::{rb_put_ok, overlapped_ok, lemma_overlapped_below, rollback_record, no_record, fence_outcome, fence_batch, is_put_rollback, is_del_version, missing_lock_cost,
+    lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_fence_keeps_untouched};
 use crate::ports::tikv::storage::mvcc::reader::rwf;
 use crate::ports::tikv::storage::mvcc::appended_del;
 use crate::ports::tikv::storage::kv::cf_size;
@@ -125,7 +126,6 @@ pub open spec fn csl_gate(keys: Seq<Key>, start_ts: TimeStamp, v: MvccView) -> b
     &&& view_ok(v) && start_ts.0 > 0
     &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded(#[trigger] keys[j].0@)
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
-    &&& forall|j: int| 0 <= j < keys.len() ==> slot_free(v, #[trigger] keys[j].0@, start_ts.0 as int)
     &&& forall|j: int| 0 <= j < keys.len() ==> mismatch_classic(v, #[trigger] keys[j].0@, start_ts)
     &&& csl_keys_cost(keys) <= usize::MAX
 }
@@ -195,8 +195,9 @@ fn meter_network_out(result_size: u64) { record_network_out_bytes(result_size); 
 /// slot is free).
 pub open spec fn determined_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, r: (SecondaryLockStatus, bool, Option<OverlappedWrite>)) -> bool {
     let t = start_ts.0 as int;
-    &&& r.2 is None
-    &&& (r.1 ==> !has_version(v, kb, t)) // [T3b-5 step 3c] the slot free: the rollback record goes at a free slot
+    // [T3b-5 step 3c-i] the rollback to be written goes at a free slot, or over the overlapped write (the reader's)
+    &&& (r.1 ==> (r.2 is None ==> !has_version(v, kb, t)) && (r.2 is Some ==> overlapped_ok(v, kb, t, r.2.unwrap())))
+    &&& (!r.1 ==> r.2 is None)
     &&& match r.0 {
         SecondaryLockStatus::Committed(cts) => !r.1 && installs(v, kb, t, cts.0 as int),
         SecondaryLockStatus::RolledBack => (!r.1 && rolls_back(v, kb, t)) || (r.1 && no_record(v, kb, t)),
@@ -214,7 +215,6 @@ fn check_determined_txn_status<S: Snapshot>(
 ) -> (r: Result<(SecondaryLockStatus, bool, Option<OverlappedWrite>)>)
     requires
         rwf(old(reader).reader.reader), view_ok(old(reader).reader.reader.snapshot.mvcc_view()), is_encoded(key.0@),
-        slot_free(old(reader).reader.reader.snapshot.mvcc_view(), key.0@, old(reader).reader.start_ts.0 as int),
     ensures
         rwf(reader.reader.reader), reader.reader.reader.snapshot == old(reader).reader.reader.snapshot, reader.reader.start_ts == old(reader).reader.start_ts,
         r is Ok ==> determined_outcome(old(reader).reader.reader.snapshot.mvcc_view(), key.0@, old(reader).reader.start_ts, r.unwrap()),
@@ -245,8 +245,8 @@ fn check_determined_txn_status<S: Snapshot>(
         TxnCommitRecord::None { overlapped_write } => {
             proof {
                 assert(no_record(v, kb, t));
-                if overlapped_write is Some { lemma_slot_free_no_overlap(v, kb, t); }
-                assert(!has_version(v, kb, t)); // [T3b-5 step 3c]
+                // [T3b-5 step 3c-i] the slot free, or the overlapped write as the reader reports it
+                if overlapped_write is Some { assert(overlapped_ok(v, kb, t, overlapped_write.unwrap())); } else { assert(!has_version(v, kb, t)); }
             }
             Ok((SecondaryLockStatus::RolledBack, true, overlapped_write))
         }
@@ -436,11 +436,18 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                 }
                 // We must protect this rollback in case this rollback is collapsed and a stale
                 // acquire_pessimistic_lock and prewrite succeed again.
+                let ghost ow = rollback_overlapped_write; // [T3b-5 step 3c-i]
+                proof {
+                    // the overlapped write, if any: another transaction's record at `t`, below `t` (`view_ok`), unflagged
+                    if ow is Some { assert(overlapped_ok(v, kb, t, ow.unwrap())); lemma_overlapped_below(v, kb, t, ow.unwrap()); }
+                }
                 if let Some(write) = make_rollback(self.start_ts, true, rollback_overlapped_write) {
                     let bytes = write.as_ref().to_bytes();
                     proof {
-                        // the record's bytes: the overhead and the one-byte marker (`rollback_record`: a short value of at most one byte)
-                        assert(write_bytes_len(write) <= WRITE_BYTES_OVERHEAD + 1);
+                        // the record's bytes: the overhead and the one-byte marker (`rollback_record`), or [T3b-5 step 3c-i] the
+                        // flagged overlapped record's value (at most 255 bytes, `view_ok`)
+                        assert(short_len(write.short_value) <= 255);
+                        assert(write_bytes_len(write) <= WRITE_BYTES_OVERHEAD + 255);
                         assert(bytes@.len() <= rollback_record_cost());
                         assert(txn.write_size + cf_size(CF_WRITE) + kb.len() + 8 + bytes@.len() <= csl_keys_cost(self.keys@.take(idx as int + 1)));
                     }
@@ -456,8 +463,23 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                         let ms2 = txn.modifies@;
                         let n = ms0.len() as int;
                         assert(is_put_rollback(txn_put.modifies@.last(), kb, t));
-                        assert(protected_write(write_of(txn_put.modifies@.last()->Put_2@).unwrap()));
-                        assert(rb_put_ok(v, kb, t, txn_put.modifies@.last()->Put_2@)); // [T3b-5 step 3c] at a free slot
+                        // [T3b-5 step 3c-i] a rollback record is protected; the put's reading of the view: a rollback record at a
+                        // free slot, or the overlapped record flagged with the reader's fence
+                        assert(write_of(txn_put.modifies@.last()->Put_2@).unwrap().write_type == WriteType::Rollback ==> protected_write(write_of(txn_put.modifies@.last()->Put_2@).unwrap()));
+                        assert(rb_put_ok(v, kb, t, bytes@)) by {
+                            let w3 = write_of(bytes@).unwrap();
+                            if ow is None {
+                                assert(!has_version(v, kb, t));
+                                assert(rollback_record(w3, t));
+                            } else {
+                                let w0 = write_at(v, kb, t).unwrap();
+                                assert(write == (Write { has_overlapped_rollback: true, gc_fence: Some(ow.unwrap().gc_fence), ..ow.unwrap().write }));
+                                assert(w3.has_overlapped_rollback && w3.gc_fence == Some(ow.unwrap().gc_fence));
+                                assert(w3.write_type == w0.write_type && w3.start_ts == w0.start_ts && w3.last_change == w0.last_change && w3.txn_source == w0.txn_source);
+                                assert(write_matches(w3, Write { has_overlapped_rollback: true, gc_fence: w3.gc_fence, ..w0 }));
+                            }
+                        }
+                        assert(rb_put_ok(v, kb, t, txn_put.modifies@.last()->Put_2@));
                         if txn == txn_put {
                             assert(ms2.take(n) =~= ms0);
                             assert(fence_batch(ms0, ms2, kb, t, None::<int>));

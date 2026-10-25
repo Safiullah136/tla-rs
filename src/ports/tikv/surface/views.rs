@@ -278,6 +278,8 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         &&& (w.unwrap().gc_fence is Some && w.unwrap().gc_fence.unwrap().0 != 0 ==>
             fence_target(v, user_of(p), ts_of(p).unwrap(), w.unwrap().gc_fence.unwrap().0 as int))
         &&& w.unwrap().last_change == LastChange::Unknown
+        // [T3b-5 step 3c-i] a record's short value is a lock's (the prewrite's bound) or a rollback's marker
+        &&& short_len(w.unwrap().short_value) <= 255
         // a commit record sits above its start timestamp (`commit_ts > start_ts`, the command's check), a
         // rollback record at its own
         &&& (w.unwrap().write_type == WriteType::Rollback ==> w.unwrap().start_ts.0 == ts_of(p).unwrap())

@@ -21,9 +21,9 @@ use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, axiom_with_ts, axiom_write_bytes_len, axiom_lock_bytes_len, lock_bytes_len, lock_of, short_len, write_of, WRITE_BYTES_OVERHEAD, LOCK_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::views::{view_ok, lock_at, write_at, has_version, write_matches};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn};
-use crate::ports::tikv::surface::abort::{rb_put_ok, slot_free, lock_consistent, no_record, rollback_record, rollback_batch, rollback_put, unlock_batch,
+use crate::ports::tikv::surface::abort::{cu_own, rb_put_ok, overlapped_ok, overlap_protected, lemma_overlapped_below, lock_consistent, no_record, rollback_record, rollback_batch, rollback_put, unlock_batch,
     collapse_outcome, rollback_outcome, missing_lock_outcome, determined_status, collapse_cost, missing_lock_cost, rollback_cost,
-    is_put_rollback, is_del_version, is_unlock, lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_slot_free_no_overlap,
+    is_put_rollback, is_del_version, is_unlock, lemma_single_rollback, lemma_no_record_not_rolled_back,
     lock_exists_outcome, expired, pushes, pushed_lock, push_batch, push_cost, min_pushed_flag};
 use crate::ports::tikv::storage::mvcc::reader::{rwf, commit_record_result, seek_write_result};
 use crate::ports::tikv::storage::mvcc::txn::{buffer_frame, appended_put, appended_del};
@@ -134,7 +134,7 @@ pub fn check_txn_status_lock_exists(
         old(txn).start_ts == old(reader).start_ts,
         // [T1c] the store's facts through the Couple (`rollback_lock`'s)
         lock_consistent(old(reader).reader.snapshot.mvcc_view(), primary_key.0@),
-        slot_free(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts.0 as int),
+        overlap_protected(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts, true), // [T3b-5 step 3c-i]
         // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`)
         old(txn).write_size + rollback_cost(primary_key.0@) <= usize::MAX,
         old(txn).write_size + push_cost(primary_key.0@, lock) <= usize::MAX,
@@ -327,8 +327,9 @@ pub fn check_txn_status_missing_lock(
     requires
         rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@),
         old(txn).start_ts == old(reader).start_ts,
-        // [T1c] the slot at `start_ts` is free (`fresh_start`, through the Couple): the overlapped-rollback arm is dead
-        slot_free(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts.0 as int),
+        // [T3b-5 step 3c-i] the overlapped write (another transaction's commit record at `start_ts`) is admitted where the
+        // rollback is protected: the flag; under the unprotected action the residual premise excludes it (step C)
+        has_version(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts.0 as int) ==> !(action is Rollback),
         // the mismatching lock, if any, is another transaction's and (the gate) not an async-commit lock
         mismatch_lock is Some ==> mismatch_lock.unwrap().ts != old(reader).start_ts && !mismatch_lock.unwrap().use_async_commit,
         // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`)
@@ -363,7 +364,13 @@ pub fn check_txn_status_missing_lock(
             proof {
                 assert(no_record(v, kb, t));
                 lemma_no_record_not_rolled_back(v, kb, t);
-                if overlapped_write is Some { lemma_slot_free_no_overlap(v, kb, t); }
+                // [T3b-5 step 3c-i] the overlapped write: another transaction's record at `t`, below `t`, unflagged, with
+                // the reader's fence; under the unprotected action the residual premise excludes it
+                if ow is Some {
+                    assert(overlapped_ok(v, kb, t, ow.unwrap()));
+                    lemma_overlapped_below(v, kb, t, ow.unwrap());
+                    assert(!(action is Rollback));
+                }
             }
             if MissingLockAction::ReturnError == action {
                 return Err(ErrorInner::TxnNotFound {
@@ -395,7 +402,25 @@ pub fn check_txn_status_missing_lock(
             // Insert a Rollback to Write CF in case that a stale prewrite
             // command is received after a cleanup command.
             if let Some(write) = action.construct_write(ts, overlapped_write) {
-                txn.put_write(primary_key, ts, write.as_ref().to_bytes());
+                let bytes = write.as_ref().to_bytes(); // [port, T3b-5, T3] hoisted for the proof's bookkeeping
+                proof {
+                    // [T3b-5 step 3c-i] the put's reading of the view: a rollback record at a free slot, or the overlapped
+                    // record flagged with the reader's fence; its value is bounded (`view_ok`)
+                    let w3 = write_of(bytes@).unwrap();
+                    if ow is None {
+                        assert(!has_version(v, kb, t));
+                        assert(rollback_record(w3, t));
+                    } else {
+                        let w0 = write_at(v, kb, t).unwrap();
+                        assert(write == (Write { has_overlapped_rollback: true, gc_fence: Some(ow.unwrap().gc_fence), ..ow.unwrap().write }));
+                        assert(w3.has_overlapped_rollback && w3.gc_fence == Some(ow.unwrap().gc_fence));
+                        assert(w3.write_type == w0.write_type && w3.start_ts == w0.start_ts && w3.last_change == w0.last_change && w3.txn_source == w0.txn_source);
+                        assert(write_matches(w3, Write { has_overlapped_rollback: true, gc_fence: w3.gc_fence, ..w0 }));
+                    }
+                    assert(rb_put_ok(v, kb, t, bytes@));
+                    assert(short_len(w3.short_value) <= 255);
+                }
+                txn.put_write(primary_key, ts, bytes);
             }
             MVCC_CHECK_TXN_STATUS_COUNTER_VEC.rollback.inc();
             proof {
@@ -452,9 +477,10 @@ pub fn rollback_lock(
         lock_at(old(reader).reader.snapshot.mvcc_view(), key.0@) == Some(*lock), lock.ts == old(reader).start_ts,
         old(txn).start_ts == old(reader).start_ts,
         // [T1c] the store's facts through the Couple: the locker has no record on the key (the `panic!` arm is
-        // dead), the slot at `start_ts` is free (the overlapped-rollback arm is dead)
+        // dead); [T3b-5 step 3c-i] the overlapped write is admitted at the primary (its rollback protected: the flag),
+        // excluded elsewhere by the residual premise (step C)
         lock_consistent(old(reader).reader.snapshot.mvcc_view(), key.0@),
-        slot_free(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int),
+        overlap_protected(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, false),
         // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`)
         old(txn).write_size + rollback_cost(key.0@) <= usize::MAX,
     ensures
@@ -502,7 +528,13 @@ pub fn rollback_lock(
     proof {
         assert(no_record(v, kb, t));
         lemma_no_record_not_rolled_back(v, kb, t);
-        if overlapped_write is Some { lemma_slot_free_no_overlap(v, kb, t); }
+        // [T3b-5 step 3c-i] the overlapped write: another transaction's record at `t`, below `t`, unflagged, with the
+        // reader's fence
+        if ow is Some {
+            match rec0 { TxnCommitRecord::None { overlapped_write: o } => { assert(o == ow); }, _ => {} }
+            assert(overlapped_ok(v, kb, t, ow.unwrap()));
+            lemma_overlapped_below(v, kb, t, ow.unwrap());
+        }
     }
 
     // If prewrite type is DEL or LOCK or PESSIMISTIC, it is no need to delete
@@ -529,8 +561,27 @@ pub fn rollback_lock(
     // If the lock is protected, the second flush will detect the conflict and
     // return a write conflict error.
     let protected: bool = key.is_encoded_from(&lock.primary) || (lock.generation > 0);
+    // [T3b-5 step 3c-i] over the overlapped write the rollback is protected (the residual premise: the key is the primary)
+    proof { if ow is Some { assert(cu_own(v, kb, start_ts)); assert(protected); } }
     if let Some(write) = make_rollback(reader.start_ts, protected, overlapped_write) {
-        txn.put_write(key.clone(), reader.start_ts, write.as_ref().to_bytes());
+        let bytes = write.as_ref().to_bytes(); // [port, T3b-5, T3] hoisted for the proof's bookkeeping
+        proof {
+            // [T3b-5 step 3c-i] the put's reading of the view (as `check_txn_status_missing_lock`)
+            let w3 = write_of(bytes@).unwrap();
+            if ow is None {
+                assert(!has_version(v, kb, t));
+                assert(rollback_record(w3, t));
+            } else {
+                let w0 = write_at(v, kb, t).unwrap();
+                assert(write == (Write { has_overlapped_rollback: true, gc_fence: Some(ow.unwrap().gc_fence), ..ow.unwrap().write }));
+                assert(w3.has_overlapped_rollback && w3.gc_fence == Some(ow.unwrap().gc_fence));
+                assert(w3.write_type == w0.write_type && w3.start_ts == w0.start_ts && w3.last_change == w0.last_change && w3.txn_source == w0.txn_source);
+                assert(write_matches(w3, Write { has_overlapped_rollback: true, gc_fence: w3.gc_fence, ..w0 }));
+            }
+            assert(rb_put_ok(v, kb, t, bytes@));
+            assert(short_len(w3.short_value) <= 255);
+        }
+        txn.put_write(key.clone(), reader.start_ts, bytes);
     }
     let ghost txn2 = *txn;
 
@@ -756,7 +807,8 @@ impl MissingLockAction {
         ensures
             overlapped_write is None ==> r is Some && rollback_record(r.unwrap(), ts.0 as int)
                 && (protected_write(r.unwrap()) <==> !(*self is Rollback)),
-            overlapped_write is Some && !(*self is Rollback) ==> r is Some,
+            overlapped_write is Some && !(*self is Rollback) ==> r is Some
+                && r.unwrap() == (Write { has_overlapped_rollback: true, gc_fence: Some(overlapped_write.unwrap().gc_fence), ..overlapped_write.unwrap().write }),
             overlapped_write is Some && *self is Rollback ==> r is None,
     {
         make_rollback(ts, !self.collapse_rollback(), overlapped_write)

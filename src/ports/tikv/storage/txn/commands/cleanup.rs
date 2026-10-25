@@ -28,7 +28,7 @@ use crate::ports::tikv::shims::kvproto::kvrpcpb::Context;
 use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
 use crate::ports::tikv::surface::codec::is_encoded;
 use crate::ports::tikv::surface::views::{MvccView, view_ok};
-use crate::ports::tikv::surface::abort::{cleanup_outcome, lock_consistent, slot_free, rollback_cost, rollback_fits};
+use crate::ports::tikv::surface::abort::{cleanup_outcome, lock_consistent, overlap_protected, rollback_cost, rollback_fits};
 use crate::ports::tikv::storage::mvcc::{ReleasedLock, pending_lock};
 use crate::ports::tikv::storage::txn::commands::ContextFacts;
 
@@ -68,7 +68,7 @@ verus! { // [port, T1c] the cleanup command, with its certificate (`surface/abor
 /// through the Couple: `lemma_lock_consistent_of`, `lemma_slot_free_of`); the batch's byte counter has room.
 pub open spec fn cleanup_gate(key: Key, start_ts: TimeStamp, v: MvccView) -> bool {
     &&& view_ok(v) && is_encoded(key.0@) && start_ts.0 > 0
-    &&& lock_consistent(v, key.0@) && slot_free(v, key.0@, start_ts.0 as int)
+    &&& lock_consistent(v, key.0@) && overlap_protected(v, key.0@, start_ts, true) // [T3b-5 step 3c-i] the command protects its rollback
     &&& rollback_cost(key.0@) <= usize::MAX
     &&& crate::ports::tikv::surface::views::classic_lock(v, key.0@) // [T3b-2] the premise until T3b-4
 }

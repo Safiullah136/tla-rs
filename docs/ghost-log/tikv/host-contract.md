@@ -103,3 +103,9 @@ premise. Until then the freshness facts the certificates read (`fresh_at` at a c
 rollback) come from this premise and the lock order (`run_wf`: an installed version of a locked key is at or below
 the locker's start timestamp, a ticket above its transaction), no longer from the TSO tickets' uniqueness, which a
 decided timestamp (T3b-4) breaks.
+
+[T3b-5 step 3c-i] The abort arms of the premise narrowed to `overlap_protected(v, kb, start_ts, protect)`: only where
+TiKV's rollback would be unprotected (the transaction's own lock at a secondary; a missing lock under the
+`Rollback` / `ResolveLock` / `ResolveLockLite` commands' unprotected cleanup) is "no other transaction's commit record
+at the start timestamp" still asked; the protected cases are certified. The commit arm is unchanged until T3b-4's
+decided commits.

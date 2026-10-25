@@ -48,8 +48,8 @@ use crate::ports::tikv::storage::txn::commands::check_txn_status::check_gate;
 use crate::ports::tikv::storage::{TxnStatus, ProcessResult};
 use crate::ports::tikv::storage::txn::commands::commit::commit_gate;
 use crate::ports::tikv::storage::txn::commands::cleanup::cleanup_gate;
-use crate::ports::tikv::surface::abort::{lock_consistent, slot_free, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, rollback_cost, lemma_cleanup_segments,
-    lemma_cleanup_batch_view, lemma_slot_free_of, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, push_cost, lemma_check_segments,
+use crate::ports::tikv::surface::abort::{lock_consistent, overlap_protected, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, rollback_cost, lemma_cleanup_segments,
+    lemma_cleanup_batch_view, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, push_cost, lemma_check_segments,
     lemma_check_batch_view, rollback_chain, rollback_log, rollback_sched, rollback_keys_cost, rb_run_view, lemma_rollback_chain_segments,
     lemma_rollback_chain_view,
     resolve_chain, resolve_log, resolve_sched, rl_hosted, rl_fresh, lemma_rl_fresh_of, rl_key, rl_txn, rl_cts, resolve_keys_cost,
@@ -98,7 +98,6 @@ pub open spec fn cleanup_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Cleanup) -
     let t = c.start_ts.0 as int;
     let k = kid(c.key.0@);
     &&& is_encoded(c.key.0@) && mine(cfg, i, k) && tx_known(cfg, t) && cfg.c[t].keys.contains(k) && c.start_ts.0 > 0
-    &&& fresh_start(replay(log), k, t)
     &&& rollback_cost(c.key.0@) <= usize::MAX
 }
 
@@ -124,7 +123,6 @@ pub open spec fn check_ready_log(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<En
     let k = kid(c.primary_key.0@);
     &&& is_encoded(c.primary_key.0@) && mine(cfg, i, k) && tx_known(cfg, t) && k == cfg.c[t].primary && c.lock_ts.0 > 0
     &&& !c.resolving_pessimistic_lock
-    &&& fresh_start(replay(log), k, t)
     &&& rollback_cost(c.primary_key.0@) <= usize::MAX
     &&& begun(env, t)
 }
@@ -138,7 +136,6 @@ pub open spec fn check_view_ok(c: CheckTxnStatus, v: MvccView) -> bool {
 pub open spec fn rollback_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Rollback) -> bool {
     let t = c.start_ts.0 as int;
     &&& keys_hosted(cfg, i, c.keys@, t) && tx_known(cfg, t) && c.start_ts.0 > 0
-    &&& forall|j: int| 0 <= j < c.keys@.len() ==> fresh_start(replay(log), kid(#[trigger] c.keys@[j].0@), t)
     &&& rollback_keys_cost(c.keys@) <= usize::MAX
 }
 
@@ -156,7 +153,6 @@ pub open spec fn lite_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>,
         &&& begun(env, t) && ticketed(env, t, cts)
         &&& forall|j: int| 0 <= j < c.resolve_keys@.len() && kid((#[trigger] c.resolve_keys@[j]).0@) != cfg.c[t].primary ==> authorized(log, t, cts)
     } else {
-        &&& forall|j: int| 0 <= j < c.resolve_keys@.len() ==> fresh_start(replay(log), kid((#[trigger] c.resolve_keys@[j]).0@), t)
         &&& rollback_keys_cost(c.resolve_keys@) <= usize::MAX
         &&& abort_evidence_keys(cfg, log, env, c.resolve_keys@, t)
     }
@@ -1268,9 +1264,6 @@ pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, c
     let ghost ks = c.keys@;
     let ghost ts = c.start_ts;
     proof {
-        assert forall|j: int| 0 <= j < ks.len() implies slot_free(v0, (#[trigger] ks[j]).0@, ts.0 as int) by {
-            lemma_slot_free_of(cfg, 0, v0, replay(h0), ks[j].0@, ts.0 as int);
-        }
         assert(csl_gate(ks, ts, v0));
     }
     let snap = e.snapshot();
@@ -1300,6 +1293,7 @@ pub fn drive_cleanup<E: Engine, L: LockManager>(e: &mut E, c: Cleanup, ctx: Writ
     requires
         run_ok(old(e)),
         cleanup_ready(old(e).cfg(), 0, old(e).log(), c), abort_evidence(old(e).cfg(), old(e).log(), old(e).env(), c),
+        overlap_protected(old(e).view(), c.key.0@, c.start_ts, true), // [T3b-5 step 3c-i] the residual view premise
         crate::ports::tikv::surface::views::classic_lock(old(e).view(), c.key.0@), // [T3b-2] a classic lock (until T3b-4)
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
@@ -1315,7 +1309,6 @@ pub fn drive_cleanup<E: Engine, L: LockManager>(e: &mut E, c: Cleanup, ctx: Writ
     proof {
         // the gate: the store's facts, in the view's terms
         lemma_lock_consistent_of(cfg, 0, v0, replay(h0), kb);
-        lemma_slot_free_of(cfg, 0, v0, replay(h0), kb, ts.0 as int);
         assert(cleanup_gate(cg.key, cg.start_ts, v0));
     }
     let snap = e.snapshot();
@@ -1346,6 +1339,7 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     requires
         run_ok(old(e)),
         check_ready(old(e).cfg(), 0, old(e).log(), old(e).view(), old(e).env(), c),
+        overlap_protected(old(e).view(), c.primary_key.0@, c.lock_ts, true), // [T3b-5 step 3c-i]
         crate::ports::tikv::surface::views::classic_lock(old(e).view(), c.primary_key.0@), // [T3b-2] a classic lock (until T3b-4)
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
@@ -1360,7 +1354,6 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     let ghost ts = c.lock_ts;
     proof {
         lemma_lock_consistent_of(cfg, 0, v0, replay(h0), kb);
-        lemma_slot_free_of(cfg, 0, v0, replay(h0), kb, ts.0 as int);
         assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, v0));
     }
     let snap = e.snapshot();
@@ -1395,6 +1388,7 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
     requires
         run_ok(old(e)),
         rollback_ready(old(e).cfg(), 0, old(e).log(), c),
+        forall|j: int| 0 <= j < c.keys@.len() ==> overlap_protected(old(e).view(), (#[trigger] c.keys@[j]).0@, c.start_ts, false), // [T3b-5 step 3c-i]
         forall|j: int| 0 <= j < c.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), (#[trigger] c.keys@[j]).0@), // [T3b-2] classic locks (until T3b-4)
         abort_evidence_keys(old(e).cfg(), old(e).log(), old(e).env(), c.keys@, c.start_ts.0 as int),
     ensures
@@ -1410,9 +1404,8 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
     let ghost ts = c.start_ts;
     proof {
         // the gate: the store's facts for each key, in the view's terms
-        assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
+        assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && overlap_protected(v0, ks[j].0@, ts, false) by {
             lemma_lock_consistent_of(cfg, 0, v0, replay(h0), ks[j].0@);
-            lemma_slot_free_of(cfg, 0, v0, replay(h0), ks[j].0@, ts.0 as int);
         }
         assert(rollback_gate(ks, ts, v0));
     }
@@ -1443,6 +1436,7 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
     requires
         run_ok(old(e)),
         lite_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), c),
+        c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> overlap_protected(old(e).view(), (#[trigger] c.resolve_keys@[j]).0@, c.start_ts, false), // [T3b-5 step 3c-i]
         c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), (#[trigger] c.resolve_keys@[j]).0@), // [T3b-2] classic locks (until T3b-4)
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
@@ -1459,9 +1453,8 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
     let committing = !c.commit_ts.is_zero();
     proof {
         if !committing {
-            assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && slot_free(v0, ks[j].0@, ts.0 as int) by {
+            assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && overlap_protected(v0, ks[j].0@, ts, false) by {
                 lemma_lock_consistent_of(cfg, 0, v0, replay(h0), ks[j].0@);
-                lemma_slot_free_of(cfg, 0, v0, replay(h0), ks[j].0@, ts.0 as int);
             }
             assert(rollback_gate(ks, ts, v0));
         }
@@ -1510,6 +1503,7 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
     requires
         run_ok(old(e)),
         resolve_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), c),
+        forall|j: int| 0 <= j < c.key_locks@.len() && rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 ==> overlap_protected(old(e).view(), #[trigger] rl_key(c.key_locks@, j), rl_txn(c.key_locks@, j), false), // [T3b-5 step 3c-i]
         forall|j: int| 0 <= j < c.key_locks@.len() && rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), #[trigger] rl_key(c.key_locks@, j)), // [T3b-2] rolled-back locks are classic (until T3b-4)
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
@@ -1524,9 +1518,8 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
     let ghost st = c.txn_status@;
     proof {
         assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies
-            lock_consistent(v0, #[trigger] rl_key(kl, j)) && slot_free(v0, rl_key(kl, j), rl_txn(kl, j).0 as int) by {
+            lock_consistent(v0, #[trigger] rl_key(kl, j)) && overlap_protected(v0, rl_key(kl, j), rl_txn(kl, j), false) by {
             lemma_lock_consistent_of(cfg, 0, v0, replay(h0), rl_key(kl, j));
-            lemma_slot_free_of(cfg, 0, v0, replay(h0), rl_key(kl, j), rl_txn(kl, j).0 as int);
         }
         // [T3b-2] the gate assembled lock by lock
         assert(crate::ports::tikv::surface::abort::rl_hosted(cfg, 0, kl, st));
@@ -1563,6 +1556,7 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     requires
         run_ok(old(e)),
         rollback_ready(old(e).cfg(), 0, old(e).log(), a),
+        forall|j: int| 0 <= j < a.keys@.len() ==> overlap_protected(old(e).view(), (#[trigger] a.keys@[j]).0@, a.start_ts, false), // [T3b-5 step 3c-i]
         forall|j: int| 0 <= j < a.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), (#[trigger] a.keys@[j]).0@), // [T3b-2] classic locks (until T3b-4)
         abort_evidence_keys(old(e).cfg(), old(e).log(), old(e).env(), a.keys@, a.start_ts.0 as int),
         commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), b),
@@ -1583,9 +1577,8 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     let ghost ts = a.start_ts;
     proof {
         lemma_commit_gate(cfg, i, h0, b, v0);
-        assert forall|j: int| 0 <= j < ak.len() implies lock_consistent(v0, #[trigger] ak[j].0@) && slot_free(v0, ak[j].0@, ts.0 as int) by {
+        assert forall|j: int| 0 <= j < ak.len() implies lock_consistent(v0, #[trigger] ak[j].0@) && overlap_protected(v0, ak[j].0@, ts, false) by {
             lemma_lock_consistent_of(cfg, 0, v0, replay(h0), ak[j].0@);
-            lemma_slot_free_of(cfg, 0, v0, replay(h0), ak[j].0@, ts.0 as int);
         }
         assert(rollback_gate(ak, ts, v0));
         lemma_extends_refl(h0);
@@ -1627,11 +1620,6 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
         lemma_rollback_chain_stable(v0, delta, ak, ts, sA, oA);
         assert(v1 == view_after(v0, delta));
         lemma_disjoint_outside(cfg, i, ak, bk, ts.0 as int, bg.lock_ts.0 as int);
-        // a's keys stay fresh for `ts`: b installs on its own keys only
-        assert forall|j: int| 0 <= j < ak.len() implies fresh_start(replay(log1), kid((#[trigger] ak[j]).0@), ts.0 as int) by {
-            assert(outside(bk, kid(ak[j].0@)));
-            assert(fresh_start(replay(h0), kid(ak[j].0@), ts.0 as int));
-        }
         assert(replay(log1).abort_auth == replay(h0).abort_auth);
         assert(abort_evidence_keys(cfg, log1, env0, ak, ts.0 as int));
         assert forall|j: int| 0 <= j < ak.len() implies crate::ports::tikv::surface::views::classic_lock(v1, (#[trigger] ak[j]).0@) by { lemma_untouched(v0, delta, ak[j].0@); } // [T3b-2]

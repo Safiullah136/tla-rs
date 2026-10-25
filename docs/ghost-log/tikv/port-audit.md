@@ -1286,3 +1286,15 @@ the four outcomes' put clause; `lemma_rb_witness`; the abort and fence certifica
 the abort certificate's rlimit), `storage/txn/actions/check_txn_status.rs` (the ghost copy of the overlapped write
 before its move, `[port, T3b-5]`; the puts' `rb_put_ok`), `storage/txn/commands/check_secondary_locks.rs`
 (`determined_outcome`'s free-slot fact; the fence put's `rb_put_ok`), as coupling.md §4.23.
+
+### 4.58 [T3b-5 step 3c-i (B)] The premises off the abort side (2026-10-25)
+
+Two hoists, no logic change: in `check_txn_status_missing_lock` and `rollback_lock` the record's bytes are bound to a
+`let` before the put (`[port, T3b-5, T3]`, for the proof). `surface/abort.rs` (`overlap_protected`, `overlapped_ok`,
+`lemma_overlapped_below`; the cost and `fence_batch`; the chains without freshness; four slot lemmas deleted),
+`surface/views.rs` (the record's short-value bound), `surface/couple.rs` (the commit's record bound),
+`surface/ready.rs` (`cmd_overlap_free`'s residual arms, `csl_ready`, `lemma_ready_of_stable` trivial,
+`lemma_ready_kept`, two lemmas deleted), `surface/drivers.rs` and `surface/effects.rs` (the gates from the residual
+premise), `surface/compose_bridge.rs`, the five commands' gates, `storage/txn/actions/{check_txn_status,cleanup}.rs`
+and `storage/txn/commands/check_secondary_locks.rs` (the live overlapped arms; `construct_write`'s flagged ensures;
+`determined_outcome`'s overlapped facts), as coupling.md §4.24.

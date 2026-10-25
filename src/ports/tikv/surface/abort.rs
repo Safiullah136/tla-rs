@@ -4,7 +4,7 @@
 //! carried to the actions' effects, `coupling.md` §1.3, §2).
 
 use vstd::prelude::*;
-use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
+use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, enc_key, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
 use crate::ports::tikv::surface::views::{key_same};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND, fence_target, lock_marks_ok, lemma_lock_marks_of_key_same, lemma_lock_marks_classic, classic_lock};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn, lock_floor, is_data_lock, is_data_write, couple, store_facts, mine,
@@ -83,6 +83,40 @@ pub open spec fn rb_record(w: Write, t: int) -> bool { rollback_record(w, t) || 
 /// The bytes of a rollback of `t` at version `t` ([T3b-5 step 3c] a rollback record, or the flagged overlapped record).
 pub open spec fn rollback_bytes_ok(b: Seq<u8>, t: int) -> bool {
     write_of(b) is Some && rb_record(write_of(b).unwrap(), t)
+}
+
+/// [T3b-5 step 3c-i] The reader's overlapped write at `t` (`get_txn_commit_record`'s `None { overlapped_write }`):
+/// another transaction's commit record at version `t`, unflagged, with the fence the reader computed.
+pub open spec fn overlapped_ok(v: MvccView, kb: Seq<u8>, t: int, ow: crate::ports::tikv::storage::mvcc::reader::OverlappedWrite) -> bool {
+    &&& has_version(v, kb, t) && write_matches(ow.write, write_at(v, kb, t).unwrap()) && !ow.write.has_overlapped_rollback
+    &&& (ow.gc_fence.0 != 0 ==> fence_target(v, kb, t, ow.gc_fence.0 as int))
+}
+
+/// [T3b-5 step 3c-i] The overlapped write is another transaction's commit record, below `t` (`view_ok`: a commit
+/// record sits above its start timestamp; it is no rollback record, `t` not being rolled back).
+pub proof fn lemma_overlapped_below(v: MvccView, kb: Seq<u8>, t: int, ow: crate::ports::tikv::storage::mvcc::reader::OverlappedWrite)
+    requires view_ok(v), is_encoded(kb), overlapped_ok(v, kb, t, ow), !rolls_back(v, kb, t),
+    ensures ow.write.write_type != WriteType::Rollback, ow.write.start_ts.0 < t, short_len(ow.write.short_value) <= 255,
+{
+    let p = with_ts(kb, t);
+    let w0 = write_at(v, kb, t).unwrap();
+    assert(v.write.dom().contains(p));
+    assert(user_of(p) == kb && ts_of(p) == Some(t));
+    assert(w0.write_type != WriteType::Rollback);
+    assert(w0.start_ts.0 < t);
+    assert(ow.write.start_ts == w0.start_ts && ow.write.write_type == w0.write_type);
+    assert(short_len(ow.write.short_value) == short_len(w0.short_value));
+}
+
+/// [T3b-5 step 3c-i] The residual premise of the abort side until (C): where the rollback would be unprotected — the
+/// transaction's own lock at a secondary (`rollback_lock` protects the primary alone), or a missing lock under the
+/// unprotected action — no other transaction's commit record sits at the start timestamp (TiKV then writes
+/// nothing: the stutter of (C)). Where the rollback is protected the overlapped write is admitted: the flag.
+pub open spec fn overlap_protected(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, protect: bool) -> bool {
+    has_version(v, kb, start_ts.0 as int) ==> (if cu_own(v, kb, start_ts) {
+        let lock = lock_at(v, kb).unwrap();
+        kb == crate::ports::tikv::surface::codec::enc_key(lock.primary@) || lock.generation > 0
+    } else { protect })
 }
 
 /// [T3b-5 step 3c] The record a rollback of `t` puts at `t`, against the view: at a free slot a rollback record; over
@@ -236,8 +270,9 @@ pub open spec fn cleanup_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, 
 // The bytes the actions charge the batch at most (the resource bound, `gate.md`)
 // ---------------------------------------------------------------------------------------------------
 
-/// A rollback record's bytes at most: the overhead and the one-byte marker.
-pub open spec fn rollback_record_cost() -> int { WRITE_BYTES_OVERHEAD + 1 }
+/// A rollback record's bytes at most: the overhead and the one-byte marker; [T3b-5 step 3c-i] a flagged overlapped
+/// record's, with its short value (at most 255 bytes, `view_ok`).
+pub open spec fn rollback_record_cost() -> int { WRITE_BYTES_OVERHEAD + 255 } // [T3b-5 step 3c-i] or the flagged overlapped record, with its value
 
 /// The collapse: one versioned deletion in the write column family.
 pub open spec fn collapse_cost(kb: Seq<u8>) -> int { cf_size(CF_WRITE) + kb.len() + 8 }
@@ -299,13 +334,6 @@ pub proof fn lemma_no_record_not_rolled_back(v: MvccView, kb: Seq<u8>, t: int)
     if rolls_back(v, kb, t) { lemma_rollback_own_ts(v, kb, t); }
 }
 
-/// A free slot at `t` with no record of `t` on the key holds no version at all: the overlapped write is impossible.
-pub proof fn lemma_slot_free_no_overlap(v: MvccView, kb: Seq<u8>, t: int)
-    requires view_ok(v), is_encoded(kb), slot_free(v, kb, t), no_record(v, kb, t), has_version(v, kb, t),
-    ensures false,
-{
-    lemma_rollback_own_ts(v, kb, t);
-}
 
 // ---------------------------------------------------------------------------------------------------
 // The certificates (roadmap §3.4): the local guards of `AbortPrimary` / `ResolveAbort` / `Collapse` from the
@@ -613,12 +641,16 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         &&& (w2.unwrap().gc_fence is Some && w2.unwrap().gc_fence.unwrap().0 != 0 ==>
             fence_target(v_, user_of(q), ts_of(q).unwrap(), w2.unwrap().gc_fence.unwrap().0 as int))
         &&& w2.unwrap().last_change == LastChange::Unknown
+        &&& short_len(w2.unwrap().short_value) <= 255 // [T3b-5 step 3c-i]
         &&& (w2.unwrap().write_type == WriteType::Rollback ==> w2.unwrap().start_ts.0 == ts_of(q).unwrap())
         &&& (w2.unwrap().write_type != WriteType::Rollback ==> w2.unwrap().start_ts.0 < ts_of(q).unwrap())
         &&& w2.unwrap().start_ts.0 > 0
     } by {
         if record && q == p {
             assert(v_.write[p] == b);
+            // [T3b-5 step 3c-i] the value: a rollback record's marker, or the overlapped record's (bounded by `view_ok`)
+            if has_version(v, kb, t) { assert(short_len(write_of(b).unwrap().short_value) == short_len(write_at(v, kb, t).unwrap().short_value)); }
+            else { assert(short_len(write_of(b).unwrap().short_value) <= 1); }
             // [T3b-5 step 3c] the flagged record: its fence names a data version above `t`, untouched by the put
             if has_version(v, kb, t) {
                 let w3 = write_of(b).unwrap();
@@ -673,7 +705,8 @@ pub open spec fn fence_put(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: i
 pub open spec fn fence_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>) -> bool {
     let n = old.len() as int;
     &&& fence_put(old, new, kb, t, collapsed)
-    &&& protected_write(write_of(new[n]->Put_2@).unwrap())
+    // [T3b-5 step 3c-i] a rollback record is protected; the flagged overlapped record carries no marker
+    &&& (write_of(new[n]->Put_2@).unwrap().write_type == WriteType::Rollback ==> protected_write(write_of(new[n]->Put_2@).unwrap()))
 }
 
 /// A fence batch's effect on the view: the record at `t`, then the collapse (`lemma_rollback_put_view` in the other order).
@@ -931,6 +964,7 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         &&& (w2.unwrap().gc_fence is Some && w2.unwrap().gc_fence.unwrap().0 != 0 ==>
             fence_target(v_, user_of(q), ts_of(q).unwrap(), w2.unwrap().gc_fence.unwrap().0 as int))
         &&& w2.unwrap().last_change == LastChange::Unknown
+        &&& short_len(w2.unwrap().short_value) <= 255 // [T3b-5 step 3c-i]
         &&& (w2.unwrap().write_type == WriteType::Rollback ==> w2.unwrap().start_ts.0 == ts_of(q).unwrap())
         &&& (w2.unwrap().write_type != WriteType::Rollback ==> w2.unwrap().start_ts.0 < ts_of(q).unwrap())
         &&& w2.unwrap().start_ts.0 > 0
@@ -938,6 +972,9 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         if q == p {
             assert(v_.write[p] == b);
             assert(ts_of(p) == Some(t) && user_of(p) == kb);
+            // [T3b-5 step 3c-i] the value: a rollback record's marker, or the overlapped record's (bounded by `view_ok`)
+            if has_version(v, kb, t) { assert(short_len(write_of(b).unwrap().short_value) == short_len(write_at(v, kb, t).unwrap().short_value)); }
+            else { assert(short_len(write_of(b).unwrap().short_value) <= 1); }
             // [T3b-5 step 3c] the flagged record: its fence names a data version above `t`, untouched by the put
             if has_version(v, kb, t) {
                 let w3 = write_of(b).unwrap();
@@ -1006,7 +1043,8 @@ pub proof fn lemma_fence_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, 
         let w = fence_witness(v, kb, start_ts, old, new);
         &&& fence_batch(old.modifies@, new.modifies@, kb, t, w)
         &&& w is Some ==> rolls_back(v, kb, w.unwrap()) && w.unwrap() < t && plain_rollback(v, kb, w.unwrap())
-        &&& rollback_bytes_ok(fence_bytes(old, new), t) && protected_write(write_of(fence_bytes(old, new)).unwrap())
+        &&& rollback_bytes_ok(fence_bytes(old, new), t)
+        &&& (write_of(fence_bytes(old, new)).unwrap().write_type == WriteType::Rollback ==> protected_write(write_of(fence_bytes(old, new)).unwrap()))
     }),
 {
     let t = start_ts.0 as int;
@@ -1041,7 +1079,7 @@ pub proof fn lemma_fence_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         fence_outcome(v, kb, start_ts, old, new),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         kid(kb) != cfg.c[start_ts.0 as int].primary,
-        start_ts.0 > 0, slot_free(v, kb, start_ts.0 as int),
+        start_ts.0 > 0,
         !(lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == start_ts.0 as int),
         0 <= j <= fence_stages(v, kb, start_ts, old, new),
     ensures
@@ -1239,7 +1277,6 @@ pub proof fn lemma_csl_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvc
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         csl_chain(v, keys, start_ts, states, sts, done),
         csl_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
-        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(log), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
         0 <= j <= done,
     ensures
         log_inv(cfg, i, csl_log(cfg, log, v, keys, start_ts, states, j)),
@@ -1248,7 +1285,6 @@ pub proof fn lemma_csl_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvc
         view_ok(rb_run_view(v, states, j)),
         store_facts(cfg, i, replay(csl_log(cfg, log, v, keys, start_ts, states, j))),
         extends(log, csl_log(cfg, log, v, keys, start_ts, states, j)),
-        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(csl_log(cfg, log, v, keys, start_ts, states, j)), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
         forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
         replay(csl_log(cfg, log, v, keys, start_ts, states, j)).installed == replay(log).installed,
         replay(csl_log(cfg, log, v, keys, start_ts, states, j)).commits == replay(log).commits,
@@ -1302,7 +1338,6 @@ pub proof fn lemma_csl_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvc
             assert(!(lock_at(vv, kb) is Some && lock_txn(lock_at(vv, kb).unwrap()) == t)) by {
                 if lock_at(vv, kb) is Some { assert(lock_at(vv, kb).unwrap().ts != start_ts); }
             }
-            lemma_slot_free_of(cfg, i, vv, replay(l), kb, t);
             lemma_fence_segments(cfg, i, l, vv, kb, start_ts, old, new, stg);
             let l2 = fence_log(cfg, l, vv, kb, start_ts, old, new, stg);
             assert(csl_log(cfg, log, v, keys, start_ts, states, j) == l2);
@@ -1312,10 +1347,6 @@ pub proof fn lemma_csl_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvc
             assert forall|j2: int| j <= j2 < keys.len() implies untouched(new.modifies@, #[trigger] keys[j2].0@) by {
                 assert(keys[j2].0@ != kb);
                 lemma_fence_keeps_untouched(vv, kb, start_ts, old, new, keys[j2].0@);
-            }
-            assert forall|j2: int| 0 <= j2 < keys.len() implies fresh_start(replay(l2), kid(#[trigger] keys[j2].0@), t) by {
-                assert(fresh_start(replay(l), kid(keys[j2].0@), t));
-                assert(replay(l2).installed == replay(l).installed);
             }
             assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(replay(l2), k2, c2) by {
                 assert(fresh_at(replay(l), k2, c2));
@@ -1802,38 +1833,7 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
 // The facts the certificates read, through the Couple (the composition's obligations, `coupling.md` §5)
 // ---------------------------------------------------------------------------------------------------
 
-/// A begun transaction's slot is free at a key no installed record of which carries its timestamp (`fresh_start`).
-pub proof fn lemma_slot_free_of(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: int)
-    requires view_ok(v), couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), fresh_start(s, kid(kb), t),
-    ensures slot_free(v, kb, t),
-{
-    let k = kid(kb);
-    assert(kof(k) == kb);
-    if has_version(v, kb, t) {
-        let w = write_at(v, kb, t).unwrap();
-        if w.write_type != WriteType::Rollback {
-            let u = w.start_ts.0 as int;
-            assert(installs(v, kb, u, t));
-            assert(s.installed.dom().contains((u, k)) && s.installed[(u, k)] == t);
-        }
-    }
-}
 
-/// [T3b-5] The converse, read off the view: a free slot at `t` (no commit record at version `t`) means no installed
-/// record of the key carries `t` (`fresh_start`). The abort side's overlapped-rollback premise (`cmd_overlap_free`),
-/// pending step 3's overlapped arms.
-pub proof fn lemma_fresh_start_of_slot_free(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: int)
-    requires view_ok(v), couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), slot_free(v, kb, t),
-    ensures fresh_start(s, kid(kb), t),
-{
-    let k = kid(kb);
-    assert(kof(k) == kb);
-    assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != t by {
-        let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
-        assert(s.installed[(u, k)] == c);
-        if c == t { assert(has_version(v, kb, t) && write_at(v, kb, t).unwrap().write_type != WriteType::Rollback); }
-    }
-}
 
 /// A key's lock is consistent with its records (`store_facts`: a locker has no record installed on its key).
 pub proof fn lemma_lock_consistent_of(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>)
@@ -2168,7 +2168,6 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         rollback_shape_outcome(v, kb, start_ts, collapse_own, collapse_missing, old, new, r),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
-        fresh_start(replay(log), kid(kb), start_ts.0 as int),
         crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
         0 <= j <= rb_stages(v, kb, start_ts, collapse_own, collapse_missing, old, new),
     ensures
@@ -2211,7 +2210,6 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
     let b = rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new);
     let ev = abort_ev(cfg, k, t);
     assert(kof(k) == kb);
-    lemma_slot_free_of(cfg, i, v, s, kb, t);
     lemma_lock_consistent_of(cfg, i, v, s, kb);
     if j == 0 {
         lemma_extends_refl(log);
@@ -2222,7 +2220,6 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         assert(own == (lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t)) by {
             if lock_at(v, kb) is Some { assert(lock_at(v, kb).unwrap().ts == start_ts <==> lock_at(v, kb).unwrap().ts.0 as int == t); }
         }
-        if record { assert(!has_version(v, kb, t)) by { if has_version(v, kb, t) { assert(rolls_back(v, kb, t)); } } }
         if own {
             assert forall|c: int| !(#[trigger] installs(v, kb, t, c)) by {
                 assert(!installs(v, kb, lock_txn(lock_at(v, kb).unwrap()), c));
@@ -2334,7 +2331,6 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         cleanup_outcome(v, kb, start_ts, protect, old, new, r),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
-        fresh_start(replay(log), kid(kb), start_ts.0 as int),
         crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
         0 <= j <= cu_stages(v, kb, start_ts, protect, old, new),
     ensures
@@ -2485,7 +2481,6 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
         tcfg_ok(cfg), is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
         lock_ts.0 > 0,
-        fresh_start(replay(log), kid(kb), lock_ts.0 as int),
         crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
         0 <= j <= ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r),
     ensures
@@ -2747,7 +2742,6 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         rollback_chain(v, keys, start_ts, states, outs),
         keys_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
-        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(log), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
         forall|j2: int| 0 <= j2 < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] keys[j2]).0@), // [T3b-2]
         0 <= j <= keys.len(),
     ensures
@@ -2757,7 +2751,6 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         view_ok(rb_run_view(v, states, j)),
         store_facts(cfg, i, replay(rollback_log(cfg, log, v, keys, start_ts, states, j))),
         extends(log, rollback_log(cfg, log, v, keys, start_ts, states, j)),
-        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(rollback_log(cfg, log, v, keys, start_ts, states, j)), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
         forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).installed == replay(log).installed,
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
@@ -2804,11 +2797,6 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         assert forall|j2: int| j <= j2 < keys.len() implies untouched(new.modifies@, #[trigger] keys[j2].0@) by {
             assert(keys[j2].0@ != kb);
             lemma_cleanup_keeps_untouched(v, kb, start_ts, false, old, new, r, keys[j2].0@);
-        }
-        assert forall|j2: int| 0 <= j2 < keys.len() implies fresh_start(replay(l2), kid(#[trigger] keys[j2].0@), t) by {
-            assert(fresh_start(replay(l), kid(keys[j2].0@), t));
-            assert(replay(l2).installed == replay(l).installed);
-            assert(replay(l2).fence == replay(l).fence);
         }
         // [T2-3d] the frame, through the stage
         assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(replay(l2), k2, c2) by {
@@ -2921,7 +2909,7 @@ pub open spec fn rl_fresh(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<Ti
     forall|j: int| from <= j < key_locks.len() ==> {
         let k = kid(#[trigger] rl_key(key_locks, j));
         if rl_cts(statuses, key_locks, j).0 != 0 { fresh_at(s, k, rl_cts(statuses, key_locks, j).0 as int) }
-        else { fresh_start(s, k, rl_txn(key_locks, j).0 as int) }
+        else { true } // [T3b-5 step 3c-i] a rollback needs no freshness of the projection
     }
 }
 
@@ -2937,7 +2925,7 @@ pub open spec fn rl_fresh_of(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map
     forall|j: int| from <= j < key_locks.len() ==> {
         let k = kid(#[trigger] rl_key(key_locks, j));
         if rl_cts(statuses, key_locks, j).0 != 0 { outs[j] is Some ==> fresh_at(s, k, rl_cts(statuses, key_locks, j).0 as int) }
-        else { fresh_start(s, k, rl_txn(key_locks, j).0 as int) }
+        else { true } // [T3b-5 step 3c-i] a rollback needs no freshness of the projection
     }
 }
 /// The uniform freshness implies the chain's.
@@ -3103,7 +3091,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 assert forall|j2: int| j <= j2 < key_locks.len() implies ({
                     let k2 = kid(#[trigger] rl_key(key_locks, j2));
                     if rl_cts(statuses, key_locks, j2).0 != 0 { outs[j2] is Some ==> fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
-                    else { fresh_start(replay(l2), k2, rl_txn(key_locks, j2).0 as int) }
+                    else { true }
                 }) by {
                     assert(rl_key(key_locks, j2) != kb);
                     lemma_kid_distinct(rl_key(key_locks, j2), kb);
@@ -3124,7 +3112,6 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         } else {
             assert(cleanup_outcome(v, kb, t, false, old, new, r));
             lemma_cleanup_outcome_stable(v, old.modifies@, kb, t, false, old, new, r);
-            assert(fresh_start(s, k, tt));
             let st = cu_stages(vv, kb, t, false, old, new);
             lemma_untouched(v, old.modifies@, kb); // [T3b-2]
             assert(crate::ports::tikv::surface::views::classic_lock(vv, kb));
@@ -3141,7 +3128,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
             assert forall|j2: int| j <= j2 < key_locks.len() implies ({
                 let k2 = kid(#[trigger] rl_key(key_locks, j2));
                 if rl_cts(statuses, key_locks, j2).0 != 0 { outs[j2] is Some ==> fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
-                else { fresh_start(replay(l2), k2, rl_txn(key_locks, j2).0 as int) }
+                else { true }
             }) by {
                 let k2 = kid(rl_key(key_locks, j2));
                 assert(rl_key(key_locks, j2) != kb);
@@ -3545,11 +3532,6 @@ pub proof fn lemma_lock_consistent_same(v: MvccView, v2: MvccView, kb: Seq<u8>)
             assert(!installs(v, kb, lock_txn(lock_at(v, kb).unwrap()), c));
         }
     }
-}
-pub proof fn lemma_slot_free_same(v: MvccView, v2: MvccView, kb: Seq<u8>, t: int)
-    requires slot_free(v, kb, t), key_same(v, v2, kb),
-    ensures slot_free(v2, kb, t),
-{
 }
 
 /// The exclusions of the first `j` locks are among those of all the locks.
