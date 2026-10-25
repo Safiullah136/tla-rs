@@ -17,7 +17,7 @@ use crate::ports::tikv::surface::abort::{rollback_record_cost, collapse_cost};
 use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, has_version, write_at};
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, write_of};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, untouched, lemma_untouched_pending};
-use crate::ports::tikv::surface::abort::{no_record, slot_free, fence_outcome, fence_batch, is_put_rollback, is_del_version, missing_lock_cost,
+use crate::ports::tikv::surface::abort::{rb_put_ok, no_record, slot_free, fence_outcome, fence_batch, is_put_rollback, is_del_version, missing_lock_cost,
     lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_slot_free_no_overlap, lemma_fence_keeps_untouched};
 use crate::ports::tikv::storage::mvcc::reader::rwf;
 use crate::ports::tikv::storage::mvcc::appended_del;
@@ -196,6 +196,7 @@ fn meter_network_out(result_size: u64) { record_network_out_bytes(result_size); 
 pub open spec fn determined_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, r: (SecondaryLockStatus, bool, Option<OverlappedWrite>)) -> bool {
     let t = start_ts.0 as int;
     &&& r.2 is None
+    &&& (r.1 ==> !has_version(v, kb, t)) // [T3b-5 step 3c] the slot free: the rollback record goes at a free slot
     &&& match r.0 {
         SecondaryLockStatus::Committed(cts) => !r.1 && installs(v, kb, t, cts.0 as int),
         SecondaryLockStatus::RolledBack => (!r.1 && rolls_back(v, kb, t)) || (r.1 && no_record(v, kb, t)),
@@ -245,6 +246,7 @@ fn check_determined_txn_status<S: Snapshot>(
             proof {
                 assert(no_record(v, kb, t));
                 if overlapped_write is Some { lemma_slot_free_no_overlap(v, kb, t); }
+                assert(!has_version(v, kb, t)); // [T3b-5 step 3c]
             }
             Ok((SecondaryLockStatus::RolledBack, true, overlapped_write))
         }
@@ -455,6 +457,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                         let n = ms0.len() as int;
                         assert(is_put_rollback(txn_put.modifies@.last(), kb, t));
                         assert(protected_write(write_of(txn_put.modifies@.last()->Put_2@).unwrap()));
+                        assert(rb_put_ok(v, kb, t, txn_put.modifies@.last()->Put_2@)); // [T3b-5 step 3c] at a free slot
                         if txn == txn_put {
                             assert(ms2.take(n) =~= ms0);
                             assert(fence_batch(ms0, ms2, kb, t, None::<int>));

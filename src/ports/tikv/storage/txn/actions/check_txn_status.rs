@@ -21,7 +21,7 @@ use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, axiom_with_ts, axiom_write_bytes_len, axiom_lock_bytes_len, lock_bytes_len, lock_of, short_len, write_of, WRITE_BYTES_OVERHEAD, LOCK_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::views::{view_ok, lock_at, write_at, has_version, write_matches};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn};
-use crate::ports::tikv::surface::abort::{slot_free, lock_consistent, no_record, rollback_record, rollback_batch, rollback_put, unlock_batch,
+use crate::ports::tikv::surface::abort::{rb_put_ok, slot_free, lock_consistent, no_record, rollback_record, rollback_batch, rollback_put, unlock_batch,
     collapse_outcome, rollback_outcome, missing_lock_outcome, determined_status, collapse_cost, missing_lock_cost, rollback_cost,
     is_put_rollback, is_del_version, is_unlock, lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_slot_free_no_overlap,
     lock_exists_outcome, expired, pushes, pushed_lock, push_batch, push_cost, min_pushed_flag};
@@ -359,6 +359,7 @@ pub fn check_txn_status_missing_lock(
         }
         TxnCommitRecord::OverlappedRollback { .. } => Ok(TxnStatus::RolledBack),
         TxnCommitRecord::None { overlapped_write } => {
+            let ghost ow = overlapped_write; // [T3b-5 step 3c]
             proof {
                 assert(no_record(v, kb, t));
                 lemma_no_record_not_rolled_back(v, kb, t);
@@ -402,6 +403,8 @@ pub fn check_txn_status_missing_lock(
                 let ms2 = txn.modifies@;
                 let n = ms0.len() as int;
                 assert(is_put_rollback(ms2.last(), kb, t));
+                // [T3b-5 step 3c] the put's reading of the view: at a free slot a rollback record
+                assert(rb_put_ok(v, kb, t, ms2.last()->Put_2@)) by { if ow is None { assert(!has_version(v, kb, t)); } }
                 if txn1 == *old(txn) {
                     assert(ms2.take(n) =~= ms0);
                     assert(rollback_put(ms0, ms2, kb, t, None::<int>));
@@ -495,6 +498,7 @@ pub fn rollback_lock(
             return Ok(r);
         }
     };
+    let ghost ow = overlapped_write; // [T3b-5 step 3c] the overlapped write, for the put's reading of the view
     proof {
         assert(no_record(v, kb, t));
         lemma_no_record_not_rolled_back(v, kb, t);
@@ -542,6 +546,13 @@ pub fn rollback_lock(
         let n = ms0.len() as int;
         let j = n + (if del_val { 1int } else { 0int });
         assert(is_put_rollback(txn2.modifies@.last(), kb, t));
+        // [T3b-5 step 3c] the put's reading of the view: at a free slot (the overlapped write none) a rollback record
+        assert(rb_put_ok(v, kb, t, txn2.modifies@.last()->Put_2@)) by {
+            match rec0 {
+                TxnCommitRecord::None { overlapped_write: o } => { assert(o == ow); if o is None { assert(!has_version(v, kb, t)); } },
+                _ => {},
+            }
+        }
         assert(txn2.modifies@.len() == j + 1);
         assert(is_unlock(ms.last(), kb));
         if txn3 == txn2 {

@@ -1278,3 +1278,11 @@ No executable line changed. `surface/couple.rs` (`fresh_at` restructured over `f
 `lemma_marked_of_fresh`, `lemma_fresh_slot`; the commit certificate's premises and its proof by the record's flag),
 `surface/segments.rs` and `surface/abort.rs` (the two chains derive the certificate's facts; the async step lemmas'
 rlimit), as coupling.md §4.22.
+
+### 4.57 [T3b-5 step 3c-i (A)] The flag put in the outcomes and the certificates (2026-10-25)
+
+No executable line changed. `surface/abort.rs` (`flag_record`, `rb_record`, `rollback_bytes_ok` widened, `rb_put_ok`;
+the four outcomes' put clause; `lemma_rb_witness`; the abort and fence certificates' premises and their flag case;
+the abort certificate's rlimit), `storage/txn/actions/check_txn_status.rs` (the ghost copy of the overlapped write
+before its move, `[port, T3b-5]`; the puts' `rb_put_ok`), `storage/txn/commands/check_secondary_locks.rs`
+(`determined_outcome`'s free-slot fact; the fence put's `rb_put_ok`), as coupling.md §4.23.

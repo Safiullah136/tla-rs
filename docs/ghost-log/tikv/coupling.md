@@ -1109,3 +1109,16 @@ fence clauses, and the abort cover of the primary, carry through the flagged rec
 rollback record. The classic chains still supply `fresh_at` (no rollback at `cts` at all: `lemma_marked_of_fresh`
 gives both facts); the decided commits of T3b-4 will supply `commit_marked` from the marks (M2') for a protected
 rollback and from the residual premise for a plain one, until `commit_log` carries a view and the collapse stage.
+
+### 4.23 [T3b-5 step 3c-i] The flag put on the abort side (2026-10-25)
+
+A rollback of `t` at a key whose version `t` holds another transaction's commit record is written as that
+record flagged (`make_rollback` with the overlapped write: `has_overlapped_rollback`, and the reader's fence — the
+next data version above `t`, or zero). The outcomes read the put against the view (`rb_put_ok`): at a free slot a
+rollback record, over the overlapped write the flagged copy. The abort and fence certificates take it in place of
+"the slot free": the flagged record installs what the old one did — the same transaction, the same kind — so the
+Couple's `installed` clauses carry; it rolls `t` back by its flag (`rolls_back`), so the rollback and fence clauses
+carry as through a rollback record; and its fence names a data version above `t`, untouched by the put, so the
+view's fence clause holds of it — as it does of any other record whose fence named the overwritten position,
+which still holds a data version of the same kind. The spec sees `AbortPrimary` / `ResolveAbort` / `FenceSecondary`
+as before: the flag is the Couple's business.

@@ -69,9 +69,34 @@ pub open spec fn rollback_record(w: Write, t: int) -> bool {
     &&& short_len(w.short_value) <= 1
 }
 
-/// The bytes of a rollback record of `t`.
+/// [T3b-5 step 3c] The flag a rollback of `t` leaves on another transaction's commit record at version `t` (TiKV's
+/// overlapped rollback, `make_rollback` with the overlapped write): the record itself, flagged, with the reader's
+/// fence.
+pub open spec fn flag_record(w: Write, t: int) -> bool {
+    &&& w.write_type != WriteType::Rollback && w.has_overlapped_rollback && w.gc_fence is Some
+    &&& w.start_ts.0 < t && w.last_change == LastChange::Unknown
+}
+
+/// A rollback of `t` as a record at version `t`: a rollback record, or the flag on the overlapped record.
+pub open spec fn rb_record(w: Write, t: int) -> bool { rollback_record(w, t) || flag_record(w, t) }
+
+/// The bytes of a rollback of `t` at version `t` ([T3b-5 step 3c] a rollback record, or the flagged overlapped record).
 pub open spec fn rollback_bytes_ok(b: Seq<u8>, t: int) -> bool {
-    write_of(b) is Some && rollback_record(write_of(b).unwrap(), t)
+    write_of(b) is Some && rb_record(write_of(b).unwrap(), t)
+}
+
+/// [T3b-5 step 3c] The record a rollback of `t` puts at `t`, against the view: at a free slot a rollback record; over
+/// the overlapped write (another transaction's commit record at `t`, unflagged) that record flagged, with the
+/// reader's fence (zero, or a data version of the key above `t`: `fence_target`).
+pub open spec fn rb_put_ok(v: MvccView, kb: Seq<u8>, t: int, b: Seq<u8>) -> bool {
+    &&& write_of(b) is Some
+    &&& if has_version(v, kb, t) {
+        let w0 = write_at(v, kb, t).unwrap();
+        let w = write_of(b).unwrap();
+        &&& w0.write_type != WriteType::Rollback && !w0.has_overlapped_rollback
+        &&& w.gc_fence is Some && write_matches(w, Write { has_overlapped_rollback: true, gc_fence: w.gc_fence, ..w0 })
+        &&& (w.gc_fence.unwrap().0 != 0 ==> fence_target(v, kb, t, w.gc_fence.unwrap().0 as int))
+    } else { rollback_record(write_of(b).unwrap(), t) }
 }
 
 /// Entry `m` deletes version `c` of `kb` in column family `cf`.
@@ -150,6 +175,7 @@ pub open spec fn rollback_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp,
         exists|del_val: bool, collapsed: Option<int>| #[trigger] rollback_batch(old.modifies@, new.modifies@, kb, t, del_val, collapsed)
             && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
             && (collapsed is Some ==> collapse && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+            && rb_put_ok(v, kb, t, rollback_batch_bytes(old.modifies@, new.modifies@, del_val)) // [T3b-5 step 3c]
     }
 }
 
@@ -169,6 +195,7 @@ pub open spec fn missing_lock_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeSt
             &&& no_record(v, kb, t) && !resolving && !(action is ReturnError)
             &&& exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
                 && (collapsed is Some ==> action is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+            &&& rb_put_ok(v, kb, t, new.modifies@.last()->Put_2@) // [T3b-5 step 3c]
         },
         _ => false,
     }
@@ -192,6 +219,7 @@ pub open spec fn rollback_shape_outcome(v: MvccView, kb: Seq<u8>, start_ts: Time
             &&& no_record(v, kb, t)
             &&& exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
                 && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+            &&& rb_put_ok(v, kb, t, new.modifies@.last()->Put_2@) // [T3b-5 step 3c]
         }
     }
 }
@@ -317,6 +345,7 @@ pub open spec fn collapse_label(k: int, c: int) -> TLabel {
 /// guard of `AbortPrimary{t}` (on the primary; the evidence: `t` begun) or `ResolveAbort{t, k}` (elsewhere; the
 /// evidence: the decision against `t`) holds of the projection, the batch's effect carries the Couple to the
 /// action's effect, the store's facts survive, and the view stays well formed.
+#[verifier::rlimit(200)] // [T3b-5 step 3c] the flag case
 pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: int, ev: Ev, b: Seq<u8>,
     record: bool, unlock: bool, del_val: bool)
     requires
@@ -325,7 +354,7 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         0 < t <= u64::MAX,
         unlock == (lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t),
         record == !rolls_back(v, kb, t),
-        record ==> !has_version(v, kb, t) && write_of(b) is Some && rollback_record(write_of(b).unwrap(), t),
+        record ==> rb_put_ok(v, kb, t, b), // [T3b-5 step 3c] a rollback record at a free slot, or the overlapped write flagged
         forall|c: int| !(#[trigger] installs(v, kb, t, c)),
         kid(kb) == cfg.c[t].primary ==> ev.begun,
         kid(kb) != cfg.c[t].primary ==> ev.decided_against,
@@ -403,13 +432,20 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
             assert(write_at(v_, kb, t) == write_of(b));
         }
     }
+    // [T3b-5 step 3c] over the overlapped write the flagged record installs what the old one did (the same transaction,
+    // the same kind); at a free slot the rollback record installs nothing
     assert forall|t2: int, c2: int| installs(v_, kb, t2, c2) == installs(v, kb, t2, c2) by {
         if with_ts(kb, c2) == p {
             assert(c2 == t);
             if record {
                 assert(write_at(v_, kb, t) == write_of(b));
-                assert(!installs(v_, kb, t2, t));
-                assert(!installs(v, kb, t2, t));
+                if has_version(v, kb, t) {
+                    let w0 = write_at(v, kb, t).unwrap();
+                    assert(write_of(b).unwrap().start_ts == w0.start_ts && write_of(b).unwrap().write_type == w0.write_type);
+                } else {
+                    assert(!installs(v_, kb, t2, t));
+                    assert(!installs(v, kb, t2, t));
+                }
             }
         }
     }
@@ -525,9 +561,16 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         if with_ts(kof(k2), c2) == p {
             assert(user_of(with_ts(kof(k2), c2)) == kof(k2));
             assert(ts_of(with_ts(kof(k2), c2)) == Some(c2));
-            if record { assert(write_at(v_, kb, t) == write_of(b)); } else { assert(v_.write == v.write); }
+            if record {
+                assert(write_at(v_, kb, t) == write_of(b));
+                // [T3b-5 step 3c] over the overlapped write the kind is the old record's
+                assert(has_version(v, kb, t));
+                assert(is_data_write(write_at(v_, kb, t).unwrap()) == is_data_write(write_at(v, kb, t).unwrap()));
+                assert(installs(v, kof(k2), t2, c2));
+            } else { assert(v_.write == v.write); }
+        } else {
+            assert(write_at(v_, kof(k2), c2) == write_at(v, kof(k2), c2));
         }
-        assert(write_at(v_, kof(k2), c2) == write_at(v, kof(k2), c2));
     }
 
     // ---- the store's facts survive ----
@@ -576,6 +619,19 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     } by {
         if record && q == p {
             assert(v_.write[p] == b);
+            // [T3b-5 step 3c] the flagged record: its fence names a data version above `t`, untouched by the put
+            if has_version(v, kb, t) {
+                let w3 = write_of(b).unwrap();
+                let w0 = write_at(v, kb, t).unwrap();
+                assert(w3.start_ts == w0.start_ts && w3.write_type == w0.write_type && w3.last_change == w0.last_change);
+                assert(w3.write_type != WriteType::Rollback && w3.has_overlapped_rollback);
+                if w3.gc_fence.unwrap().0 != 0 {
+                    let c2 = w3.gc_fence.unwrap().0 as int;
+                    assert(fence_target(v, kb, t, c2));
+                    assert(with_ts(kb, c2) != p);
+                    assert(has_version(v_, kb, c2) && write_at(v_, kb, c2) == write_at(v, kb, c2));
+                }
+            }
         } else {
             assert(v.write.dom().contains(q) && v_.write[q] == v.write[q]);
             // [T3b-5] a GC fence's target stands: the new record's position was free, or the column is as it was
@@ -583,7 +639,16 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
             if w3.gc_fence is Some && w3.gc_fence.unwrap().0 != 0 {
                 let c2 = w3.gc_fence.unwrap().0 as int;
                 assert(fence_target(v, user_of(q), ts_of(q).unwrap(), c2));
-                if record { assert(with_ts(user_of(q), c2) != p); } else { assert(v_.write == v.write); }
+                // [T3b-5 step 3c] the target stands: not the new record's position (free before), or that position's
+                // record flagged (the same data kind), or the column as it was
+                if record {
+                    if with_ts(user_of(q), c2) == p {
+                        assert(user_of(q) == kb && c2 == t);
+                        assert(has_version(v, kb, t));
+                        assert(write_at(v_, kb, t) == write_of(b));
+                        assert(write_of(b).unwrap().write_type == write_at(v, kb, t).unwrap().write_type);
+                    }
+                } else { assert(v_.write == v.write); }
             }
         }
     }
@@ -650,6 +715,7 @@ pub open spec fn fence_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, ol
         && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
     &&& new.new_locks == old.new_locks
     &&& classic_lock(v, kb) // [T3b-5] the mismatching lock, if any, classic (the gate's `mismatch_classic`; step 3c admits the async one)
+    &&& rb_put_ok(v, kb, t, fence_bytes(old, new)) // [T3b-5 step 3c]
 }
 
 /// The view after the fence's record.
@@ -670,9 +736,10 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, t), cfg.c[t].keys.contains(kid(kb)), kid(kb) != cfg.c[t].primary,
         0 < t <= u64::MAX,
         !(lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t),
-        classic_lock(v, kb), // [T3b-5] the mismatching lock, if any, classic: no mark to write (step 3c admits the async one)
-        no_record(v, kb, t), slot_free(v, kb, t),
-        write_of(b) is Some && rollback_record(write_of(b).unwrap(), t) && protected_write(write_of(b).unwrap()),
+        classic_lock(v, kb), // [T3b-5] the mismatching lock, if any, classic: no mark to write (step 3c-ii admits the async one)
+        no_record(v, kb, t),
+        // [T3b-5 step 3c] a protected rollback record at a free slot, or the overlapped write flagged
+        rb_put_ok(v, kb, t, b), !has_version(v, kb, t) ==> protected_write(write_of(b).unwrap()),
     ensures ({
         let s_ = local_apply(cfg, s, fence_ev(), Action::FenceSecondary { txn: t, key: kid(kb) });
         &&& local_cert(cfg, i, s, s_, fence_label(kid(kb), t))
@@ -715,11 +782,18 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     }
     assert(write_at(v_, kb, t) == write_of(b));
     assert(!rolls_back(v, kb, t)) by { if has_version(v, kb, t) { assert(write_at(v, kb, t).unwrap().start_ts.0 as int != t); } }
+    // [T3b-5 step 3c] over the overlapped write the flagged record installs what the old one did; at a free slot the
+    // protected rollback record installs nothing
     assert forall|t2: int, c2: int| installs(v_, kb, t2, c2) == installs(v, kb, t2, c2) by {
         if with_ts(kb, c2) == p {
             assert(c2 == t);
-            assert(!installs(v_, kb, t2, t));
-            assert(!installs(v, kb, t2, t)) by { if installs(v, kb, t2, t) { assert(has_version(v, kb, t)); assert(write_at(v, kb, t).unwrap().write_type == WriteType::Rollback); } }
+            if has_version(v, kb, t) {
+                let w0 = write_at(v, kb, t).unwrap();
+                assert(write_of(b).unwrap().start_ts == w0.start_ts && write_of(b).unwrap().write_type == w0.write_type);
+            } else {
+                assert(!installs(v_, kb, t2, t));
+                assert(!installs(v, kb, t2, t));
+            }
         }
     }
     assert forall|k2: int, t2: int, c2: int| #[trigger] installs(v_, kof(k2), t2, c2) == installs(v, kof(k2), t2, c2) by {
@@ -809,7 +883,15 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
         (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
         assert(installs(v, kof(k2), t2, c2));
-        assert(with_ts(kof(k2), c2) != p);
+        // [T3b-5 step 3c] at the fenced position the flagged record's kind is the old record's
+        if with_ts(kof(k2), c2) == p {
+            assert(user_of(with_ts(kof(k2), c2)) == kof(k2));
+            assert(ts_of(with_ts(kof(k2), c2)) == Some(c2));
+            assert(has_version(v, kb, t));
+            assert(is_data_write(write_at(v_, kb, t).unwrap()) == is_data_write(write_at(v, kb, t).unwrap()));
+        } else {
+            assert(write_at(v_, kof(k2), c2) == write_at(v, kof(k2), c2));
+        }
     }
     // ---- the store's facts survive ----
     assert forall|k2: int| #[trigger] s_.locks.dom().contains(k2) implies
@@ -856,6 +938,19 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         if q == p {
             assert(v_.write[p] == b);
             assert(ts_of(p) == Some(t) && user_of(p) == kb);
+            // [T3b-5 step 3c] the flagged record: its fence names a data version above `t`, untouched by the put
+            if has_version(v, kb, t) {
+                let w3 = write_of(b).unwrap();
+                let w0 = write_at(v, kb, t).unwrap();
+                assert(w3.start_ts == w0.start_ts && w3.write_type == w0.write_type && w3.last_change == w0.last_change);
+                assert(w3.write_type != WriteType::Rollback && w3.has_overlapped_rollback);
+                if w3.gc_fence.unwrap().0 != 0 {
+                    let c2 = w3.gc_fence.unwrap().0 as int;
+                    assert(fence_target(v, kb, t, c2));
+                    assert(with_ts(kb, c2) != p);
+                    assert(has_version(v_, kb, c2) && write_at(v_, kb, c2) == write_at(v, kb, c2));
+                }
+            }
         } else {
             assert(v.write.dom().contains(q) && v_.write[q] == v.write[q]);
             // [T3b-5] a GC fence's target (a data version) is not the fenced position (free, or a rollback record)
@@ -863,7 +958,14 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
             if w3.gc_fence is Some && w3.gc_fence.unwrap().0 != 0 {
                 let c2 = w3.gc_fence.unwrap().0 as int;
                 assert(fence_target(v, user_of(q), ts_of(q).unwrap(), c2));
-                assert(with_ts(user_of(q), c2) != p);
+                // [T3b-5 step 3c] the target stands: not the fenced position (free before), or that position's record
+                // flagged (the same data kind)
+                if with_ts(user_of(q), c2) == p {
+                    assert(user_of(q) == kb && c2 == t);
+                    assert(has_version(v, kb, t));
+                    assert(write_at(v_, kb, t) == write_of(b));
+                    assert(write_of(b).unwrap().write_type == write_at(v, kb, t).unwrap().write_type);
+                }
             }
         }
     }
@@ -2029,6 +2131,7 @@ pub proof fn lemma_rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, col
         &&& !cu_own(v, kb, start_ts) ==> rollback_put(old.modifies@, new.modifies@, kb, t, w.1) && !w.0
         &&& w.1 is Some ==> rolls_back(v, kb, w.1.unwrap()) && w.1.unwrap() < t && plain_rollback(v, kb, w.1.unwrap())
         &&& rollback_bytes_ok(rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new), t)
+        &&& rb_put_ok(v, kb, t, rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new)) // [T3b-5 step 3c]
     }),
 {
     let t = start_ts.0 as int;
@@ -2042,6 +2145,7 @@ pub proof fn lemma_rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, col
         let n = old.modifies@.len() as int;
         let j = n + (if w.0 { 1int } else { 0int });
         assert(is_put_rollback(new.modifies@[j], kb, t));
+        assert(rb_put_ok(v, kb, t, rollback_batch_bytes(old.modifies@, new.modifies@, w.0)));
     } else {
         assert(exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
             && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())));
