@@ -408,14 +408,25 @@ pub open spec fn commit_chain(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, 
 /// timestamp) and, for a secondary, the primary's commit (the client resolved it).
 pub open spec fn commit_ev(cts: int) -> Ev { Ev { begun: true, ticket: Some(cts), commit: Some(cts), ..no_ev() } }
 
-/// The action a commit of key `k` by `t` is (`coupling.md` §3): `CommitPrimary` on the primary, `ResolveCommit`
-/// elsewhere.
-pub open spec fn commit_action(cfg: TCfg, k: int, t: int) -> Action {
-    if k == cfg.c[t].primary { Action::CommitPrimary { txn: t } } else { Action::ResolveCommit { txn: t, key: k } }
+/// The action a commit of key `k` by `t` is (`coupling.md` §3): `CommitPrimary` on the primary of an undecided
+/// transaction, `ResolveCommit` elsewhere — [T3b-4 step 2b] a decided transaction's primary included (its commit is
+/// in `commits` since the decision; the record installs under its own `commit_auth`).
+pub open spec fn commit_action(cfg: TCfg, s: Proj, k: int, t: int) -> Action {
+    if k == cfg.c[t].primary && !s.decided.dom().contains(t) { Action::CommitPrimary { txn: t } } else { Action::ResolveCommit { txn: t, key: k } }
 }
 
-pub open spec fn commit_label(cfg: TCfg, k: int, t: int, cts: int) -> TLabel {
-    TLabel { action: commit_action(cfg, k, t), ev: commit_ev(cts) }
+pub open spec fn commit_label(cfg: TCfg, s: Proj, k: int, t: int, cts: int) -> TLabel {
+    TLabel { action: commit_action(cfg, s, k, t), ev: commit_ev(cts) }
+}
+
+/// [T3b-4 step 2b] The decision of `t` is at `cts`.
+pub open spec fn decided_at(s: Proj, t: int, cts: int) -> bool { s.decided.dom().contains(t) && s.decided[t] == cts }
+
+/// [T3b-4 step 2b] What a commit at `cts` needs of a decision: if `t` is decided, the decision and the store's own
+/// commit are at `cts` (`run_wf`: a decided transaction is committed at its decision); a ticketed transaction is not
+/// decided at all. The ticket or the authority is the composition's check (`lemma_ev_commit`).
+pub open spec fn decided_commit(s: Proj, t: int, cts: int) -> bool {
+    s.decided.dom().contains(t) ==> s.decided[t] == cts && s.commits.dom().contains(t) && s.commits[t] == cts
 }
 
 /// The view after a commit's two entries: the record at `(kb, cts)`, the lock gone.
@@ -467,9 +478,9 @@ pub proof fn lemma_commit_guard(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts,
-        !s.decided.dom().contains(start_ts.0 as int), // [T3b-4 step 2] a ticketed commit: not decided
+        decided_commit(s, start_ts.0 as int, cts), // [T3b-4 step 2b] a decided transaction: decided and committed at `cts`
     ensures
-        local_guard(cfg, i, s, commit_ev(cts), commit_action(cfg, kid(kb), start_ts.0 as int)),
+        local_guard(cfg, i, s, commit_ev(cts), commit_action(cfg, s, kid(kb), start_ts.0 as int)),
         s.locks.dom().contains(kid(kb)) && s.locks[kid(kb)] == start_ts.0 as int,
         s.lock_min.dom().contains(kid(kb)) && s.lock_min[kid(kb)] == lock_floor(lock),
         !s.installed.dom().contains((start_ts.0 as int, kid(kb))),
@@ -483,7 +494,7 @@ pub proof fn lemma_commit_guard(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
     assert(s.lock_min[k] == lock_floor(lock));
     assert(!s.installed.dom().contains((t, k)));
     assert(hosted(cfg, k) && home_of(cfg, k) == i);
-    if k == cfg.c[t].primary {
+    if k == cfg.c[t].primary && !s.decided.dom().contains(t) {
         assert(primary_home(cfg, t) == i);
         assert(!s.commits.dom().contains(t));
         assert(!s.rollback.contains((t, k)));
@@ -502,20 +513,20 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         // [T3b-5 step 3b] no installed record at `cts`; a rollback at it, if any, marked on the lock (the record then
         // carries it as its flag: TiKV's overlapped rollback)
         fresh_installed(s, kid(kb), cts), commit_marked(v, kb, cts),
-        // [T3b-4 step 2] a ticketed commit: not decided (a decided transaction's commit is `ResolveCommit` under the decision, step 2b)
-        !s.decided.dom().contains(start_ts.0 as int),
+        // [T3b-4 step 2b] a decided transaction's commit is `ResolveCommit` at every key: decided and committed at `cts`
+        decided_commit(s, start_ts.0 as int, cts),
         lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts <= u64::MAX,
         write_of(b) is Some, write_matches(write_of(b).unwrap(), commit_record(lock, start_ts, cts)),
     ensures
-        local_cert(cfg, i, s, local_apply(cfg, s, commit_ev(cts), commit_action(cfg, kid(kb), start_ts.0 as int)),
-            commit_label(cfg, kid(kb), start_ts.0 as int, cts)),
-        couple(cfg, i, commit_view(v, kb, cts, b), local_apply(cfg, s, commit_ev(cts), commit_action(cfg, kid(kb), start_ts.0 as int))),
+        local_cert(cfg, i, s, local_apply(cfg, s, commit_ev(cts), commit_action(cfg, s, kid(kb), start_ts.0 as int)),
+            commit_label(cfg, s, kid(kb), start_ts.0 as int, cts)),
+        couple(cfg, i, commit_view(v, kb, cts, b), local_apply(cfg, s, commit_ev(cts), commit_action(cfg, s, kid(kb), start_ts.0 as int))),
         view_ok(commit_view(v, kb, cts, b)),
 {
     let k = kid(kb);
     let t = start_ts.0 as int;
     let ev = commit_ev(cts);
-    let a = commit_action(cfg, k, t);
+    let a = commit_action(cfg, s, k, t);
     let s_ = local_apply(cfg, s, ev, a);
     let v_ = commit_view(v, kb, cts, b);
     let p = with_ts(kb, cts);
@@ -550,7 +561,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
     assert(s_.installed == s.installed.insert((t, k), cts));
     assert(s_.rollback == s.rollback);
     assert(s_.aborted == s.aborted);
-    if k == cfg.c[t].primary { assert(s_.commits == s.commits.insert(t, cts)); } else { assert(s_.commits == s.commits); }
+    if k == cfg.c[t].primary && !s.decided.dom().contains(t) { assert(s_.commits == s.commits.insert(t, cts)); } else { assert(s_.commits == s.commits); } // [T3b-4 step 2b]
     assert(s_.decided == s.decided); // [T3b-4 step 2]
     // the new record
     assert(v_.write.dom().contains(p));
@@ -641,6 +652,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary)) || s_.decided.dom().contains(t2)) by {
         if t2 == t {
             if k == cfg.c[t].primary {
+                if s.decided.dom().contains(t) { assert(s.commits.dom().contains(t)); } // [T3b-4 step 2b] decided: committed since
                 assert(s_.commits.dom().contains(t));
                 assert(s_.installed.dom().contains((t, k)));
             } else {
@@ -654,6 +666,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         s_.commits[t2] == s_.installed[(t2, cfg.c[t2].primary)] by {
         if t2 == t {
             if k == cfg.c[t].primary {
+                if s.decided.dom().contains(t) { assert(s_.commits[t] == s.commits[t]); assert(s.commits[t] == cts); } // [T3b-4 step 2b]
             } else {
                 assert(s_.commits[t2] == s.commits[t2]);
             }

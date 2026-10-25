@@ -15,8 +15,9 @@ use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay};
 use crate::ports::tikv::surface::views::MvccView;
 use crate::ports::tikv::surface::store::{Engine, store_inv};
 use crate::ports::tikv::surface::compose_bridge::{store_composed, lemma_run_wf};
-use crate::ports::tikv::surface::ready::{cmd_stable, log_frame, lite_static, resolve_static, eff_ex_at, eff_ex_start};
-use crate::ports::tikv::surface::couple::{fresh_at, fresh_start}; // [T3b-4 step 2]
+use crate::ports::tikv::surface::ready::{cmd_stable, log_frame, lite_static, resolve_static};
+use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 step 2b]
 use crate::ports::tikv::storage::txn::commands::Command;
 use super::sched_view::{SchedView, CmdState};
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num};
@@ -193,21 +194,45 @@ pub proof fn lemma_store_ok_env(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: 
     }
 }
 
-/// [T3b-4 step 2] A history step that touches neither the evidence fields nor the freshness sets (the async
-/// decision: the commits and the decisions alone) keeps the stable part of readiness.
+/// [T3b-4 step 2] A history step under which the evidence only grows — the async decision (and its status: the
+/// decisions and the commit authority gain `t`, the abort authority is as it was) — keeps the stable part of
+/// readiness: it reads the evidence fields alone, and each is monotone ([step 2b] the commit evidence is a
+/// disjunction, so a ticketed command's stays).
 pub proof fn lemma_stable_decide(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, x: Command)
     requires
         cmd_stable(cfg, log0, env, x),
-        replay(log1).commit_auth == replay(log0).commit_auth, replay(log1).abort_auth == replay(log0).abort_auth,
-        replay(log1).installed == replay(log0).installed, replay(log1).rollback == replay(log0).rollback, replay(log1).fence == replay(log0).fence,
+        replay(log1).abort_auth == replay(log0).abort_auth,
+        forall|t: int, c: int| #[trigger] authorized(log0, t, c) ==> authorized(log1, t, c),
+        forall|t: int, c: int| #[trigger] decided_at(replay(log0), t, c) ==> decided_at(replay(log1), t, c),
     ensures cmd_stable(cfg, log1, env, x),
 {
-    let s0 = replay(log0);
-    let s1 = replay(log1);
-    assert forall|k2: int, c2: int| !eff_ex_at(x, c2) && #[trigger] fresh_at(s0, k2, c2) implies fresh_at(s1, k2, c2) by {}
-    assert forall|k2: int, t2: int| !eff_ex_start(x, t2) && #[trigger] fresh_start(s0, k2, t2) implies fresh_start(s1, k2, t2) by {}
-    assert(log_frame(s0, s1, x));
-    lemma_stable_kept(cfg, log0, log1, env, x, x);
+    match x {
+        Command::Commit(c) => {
+            let t = c.lock_ts.0 as int;
+            let cts = c.commit_ts.0 as int;
+            assert(commit_evidence_at(log1, env, t, cts));
+            assert(commit_evidence(cfg, log1, env, c));
+        }
+        Command::Cleanup(c) => { assert(abort_evidence(cfg, log1, env, c)); }
+        Command::CheckSecondaryLocks(c) => {}
+        Command::Rollback(c) => { assert(abort_evidence_keys(cfg, log1, env, c.keys@, c.start_ts.0 as int)); }
+        Command::CheckTxnStatus(c) => {}
+        Command::ResolveLockLite(c) => {
+            if c.commit_ts.0 != 0 { assert(commit_evidence_at(log1, env, c.start_ts.0 as int, c.commit_ts.0 as int)); }
+            assert(lite_static(cfg, 0, log1, env, c));
+        }
+        Command::ResolveLock(c) => {
+            let n = c.key_locks@.len() as int;
+            assert forall|j: int| 0 <= j < n implies #[trigger] resolve_evidence_at(cfg, log1, env, c.key_locks@, c.txn_status@, j) by {
+                assert(resolve_evidence_at(cfg, log0, env, c.key_locks@, c.txn_status@, j));
+                let t = rl_txn(c.key_locks@, j).0 as int;
+                let cts = rl_cts(c.txn_status@, c.key_locks@, j).0 as int;
+                if cts != 0 { assert(commit_evidence_at(log1, env, t, cts)); }
+            }
+            assert(resolve_static(cfg, 0, log1, env, c));
+        }
+        _ => {}
+    }
 }
 
 /// [T3b-4 step 2] The async decision (`Engine::decide_async`): the store's history gains the decision at the primary,
@@ -216,9 +241,9 @@ pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv
     requires
         store_ok(tok_id, v, sv0),
         st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
-        replay(sv1.st.log).commit_auth == replay(sv0.st.log).commit_auth, replay(sv1.st.log).abort_auth == replay(sv0.st.log).abort_auth,
-        replay(sv1.st.log).installed == replay(sv0.st.log).installed, replay(sv1.st.log).rollback == replay(sv0.st.log).rollback,
-        replay(sv1.st.log).fence == replay(sv0.st.log).fence,
+        replay(sv1.st.log).abort_auth == replay(sv0.st.log).abort_auth,
+        forall|t: int, c: int| #[trigger] authorized(sv0.st.log, t, c) ==> authorized(sv1.st.log, t, c),
+        forall|t: int, c: int| #[trigger] decided_at(replay(sv0.st.log), t, c) ==> decided_at(replay(sv1.st.log), t, c),
         sv1.arr == sv0.arr,
     ensures store_ok(tok_id, v, sv1),
 {
@@ -247,7 +272,7 @@ pub proof fn lemma_stable_env_grows(cfg: TCfg, log: Seq<Entry>, env0: Seq<Entry>
         Command::Commit(c) => {
             let t = c.lock_ts.0 as int;
             assert(begun(env1, t));
-            assert(ticketed(env1, t, c.commit_ts.0 as int));
+            if ticketed(env0, t, c.commit_ts.0 as int) { assert(ticketed(env1, t, c.commit_ts.0 as int)); } // [T3b-4 step 2b] or the decision's
         }
         Command::Cleanup(c) => {
             let t = c.start_ts.0 as int;
@@ -269,7 +294,7 @@ pub proof fn lemma_stable_env_grows(cfg: TCfg, log: Seq<Entry>, env0: Seq<Entry>
         }
         Command::ResolveLockLite(c) => {
             let t = c.start_ts.0 as int;
-            if c.commit_ts.0 != 0 { assert(begun(env1, t)); assert(ticketed(env1, t, c.commit_ts.0 as int)); }
+            if c.commit_ts.0 != 0 { assert(begun(env1, t)); if ticketed(env0, t, c.commit_ts.0 as int) { assert(ticketed(env1, t, c.commit_ts.0 as int)); } }
             else {
                 if begun(env0, t) { assert(begun(env1, t)); }
                 if replay(env0).cancelled.contains(t) { assert(replay(env1).cancelled.contains(t)); }
@@ -281,7 +306,7 @@ pub proof fn lemma_stable_env_grows(cfg: TCfg, log: Seq<Entry>, env0: Seq<Entry>
                 assert(resolve_evidence_at(cfg, log, env0, c.key_locks@, c.txn_status@, j));
                 let t = rl_txn(c.key_locks@, j).0 as int;
                 let cts = rl_cts(c.txn_status@, c.key_locks@, j).0 as int;
-                if cts != 0 { assert(begun(env1, t)); assert(ticketed(env1, t, cts)); }
+                if cts != 0 { assert(begun(env1, t)); if ticketed(env0, t, cts) { assert(ticketed(env1, t, cts)); } }
                 else {
                     if begun(env0, t) { assert(begun(env1, t)); }
                     if replay(env0).cancelled.contains(t) { assert(replay(env1).cancelled.contains(t)); }

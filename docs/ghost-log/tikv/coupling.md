@@ -1155,3 +1155,29 @@ composes (`ev_ok`: `all_locked`, `all_mins`, `max_min`, `lower_ok` off the proje
 leaves the view and every field but `commits` / `decided` untouched, so the concurrent host's store invariant is
 kept with the live commands' stable readiness (`lemma_stable_decide`: no evidence field or freshness set moves).
 Nothing commits a decided transaction yet: that is step 2b.
+
+### 4.26 [T3b-4 step 2b-1] The decided commit (2026-10-25)
+
+A decided transaction's keys are committed by `commit.rs` as every other's; what differs is the action the record's
+segment is read as. `commit_action(cfg, s, k, t)` now reads the projection: `CommitPrimary` only at the primary of an
+undecided transaction, `ResolveCommit` elsewhere — a decided transaction's primary included, since its commit has been
+in `commits` since the decision and the record installs under the primary's own authority (`decide_async` records
+the status with the decision, §4.25 / step 2b-2). The chain's labels follow the log's `decided`, which every chain
+frames. The certificate's premise is `decided_commit(s, t, cts)`: if `t` is decided, the decision and the store's
+own commit are at `cts` — nothing of a ticket, which the composition checks (`lemma_ev_commit`: a ticketed
+transaction is never decided, so the evidence's arm is the action's). `lemma_commit_keeps_facts` loses its "not
+decided" premise: a decided primary's commit installs what `store_facts` asks of it.
+
+The evidence a commit carries — in `commit_evidence`, `lite_static` and `resolve_evidence_at` — is the plain
+disjunction `ticketed(env, t, cts) ∨ (decided_at(log, t, cts) ∧ authorized(log, t, cts))`: monotone in both logs, so
+the stable readiness of the live commands survives every effect and the decision itself (`lemma_stable_decide` by
+arms, under "the authority and the decisions only grow"); `log_frame` carries `decided`; `run_wf` tells the arms
+apart (`lemma_decided_commit_of_evidence`), which replaces the nine "ticketed, hence not decided" derivations. The
+commit's freshness off the view needs `t < cts` alone, which both a ticket and a decision give (`run_wf`).
+
+The sequential host (`Host`, `theorem_host`) keeps `cmd_ready` for its live commands, whose freshness facts are
+kept across another command's effect by the exclusion of the effect's timestamps (`log_frame`): a decided
+timestamp may coincide with another transaction's commit timestamp (two async decisions, or a decision and a later
+TSO ticket — the spec's `wf` makes tickets injective among the undecided only), so that host asks its commands
+to be TSO-ticketed (`cmd_ticketed`, a premise of `lemma_ready_kept` and of the host's arrival). The concurrent host
+(`CHost`) carries the stable part alone and takes decided commits.

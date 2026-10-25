@@ -24,7 +24,7 @@ use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate
 use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments, lemma_csl_chain_stable_same, lemma_csl_chain_held};
 use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
 use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_overlap_free, lemma_overlap_free_same, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_resolve_fresh_from_view};
-use crate::ports::tikv::surface::compose_bridge::{lemma_run_wf, resolve_evidence_at};
+use crate::ports::tikv::surface::compose_bridge::{lemma_run_wf, resolve_evidence_at, lemma_decided_commit_of_evidence};
 use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
     lemma_resolve_chain_stable_same, lemma_resolve_chain_held, rl_key, rl_txn, rl_cts, resolve_keys_cost,
     lock_consistent, overlap_protected, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, lemma_cleanup_segments,
@@ -420,6 +420,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_commit_chain_stable_same(v0, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB);
                         // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view
                         lemma_commit_fresh_from_view(cfg, 0, h, vn, env, keys, cg.lock_ts, cg.commit_ts, sB, oB);
+                        lemma_decided_commit_of_evidence(cfg, h, env, sch, cg.lock_ts.0 as int, cg.commit_ts.0 as int); // [T3b-4 step 2b]
                         lemma_commit_segments(cfg, 0, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
                         lemma_commit_log_extends(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
                         lemma_commit_log_composed(cfg, h, env, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
@@ -548,6 +549,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                                 assert(cmd_overlap_free(cmdg, vn));
                             } // [T3b-5]
                             lemma_commit_fresh_from_view(cfg, 0, h, vn, env, ks, ts, cts, sC, oC); // [T2-4e]
+                            lemma_decided_commit_of_evidence(cfg, h, env, sch, ts.0 as int, cts.0 as int); // [T3b-4 step 2b]
                             lemma_commit_segments(cfg, 0, h, vn, ks, ts, cts, sC, oC, nk);
                             lemma_commit_log_extends(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
                             lemma_commit_log_composed(cfg, h, env, sch, vn, ks, ts, cts, sC, oC, nk);
@@ -594,9 +596,11 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_resolve_chain_stable_same(v0, vn, kl, st, sR, oR, done);
                         lemma_resolve_fresh_from_view(cfg, 0, h, vn, env, kl, st, sR, oR, done); // [T2-4e]
                         assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies crate::ports::tikv::surface::views::classic_lock(vn, #[trigger] rl_key(kl, j)) by { assert(key_same(v0, vn, rl_key(kl, j))); assert(lock_at(vn, rl_key(kl, j)) == lock_at(v0, rl_key(kl, j))); } // [T3b-2]
-                        // [T3b-4 step 2] the committed locks' transactions are ticketed (`resolve_evidence_at`), hence not decided (`run_wf`)
-                        assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies !replay(h).decided.dom().contains((#[trigger] rl_txn(kl, j)).0 as int) by {
+                        // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status (`resolve_evidence_at`, `run_wf`)
+                        assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies
+                            crate::ports::tikv::surface::couple::decided_commit(replay(h), (#[trigger] rl_txn(kl, j)).0 as int, rl_cts(st, kl, j).0 as int) by {
                             assert(resolve_evidence_at(cfg, h, env, kl, st, j));
+                            lemma_decided_commit_of_evidence(cfg, h, env, sch, rl_txn(kl, j).0 as int, rl_cts(st, kl, j).0 as int);
                         }
                         lemma_resolve_chain_segments(cfg, 0, h, vn, kl, st, sR, oR, done, done);
                         lemma_resolve_chain_view(vn, kl, st, sR, oR, done);

@@ -21,6 +21,7 @@ use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_comm
     muts_hosted, floor_of, prewrite_writes};
 use crate::ports::tikv::surface::abort::{fence_outcome, fence_log, fence_stages, fence_witness, fence_label, lemma_fence_segments, csl_hosted, csl_log, csl_sched, csl_stages, lemma_csl_chain_segments, lemma_csl_outcome_stable}; // [T3b-3]
 use crate::ports::tikv::surface::couple::lock_txn;
+use crate::ports::tikv::surface::couple::{decided_at, decided_commit}; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::views::lock_at;
 use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{SecondaryLockStatus, csl_chain, csl_key_outcome}; // [T3b-3]
 use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, cu_witness, abort_label, abort_ev, collapse_label,
@@ -299,13 +300,34 @@ pub proof fn lemma_env_cert(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: 
 pub proof fn lemma_ev_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, k: int, t: int, cts: int)
     requires
         store_composed(cfg, log, env, sched), tx_known(cfg, t),
-        begun(env, t), ticketed(env, t, cts),
+        begun(env, t), commit_evidence_at(log, env, t, cts),
         k != cfg.c[t].primary ==> authorized(log, t, cts),
-    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), commit_label(cfg, k, t, cts)),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), commit_label(cfg, replay(log), k, t, cts)),
 {
     lemma_run_state(cfg, log, env, sched);
     lemma_run_wf(cfg, log, env, sched); // [T3b-4 step 2] a ticketed transaction is not decided: its joined ticket is the environment's
-    assert(!replay(log).decided.dom().contains(t));
+    if replay(log).decided.dom().contains(t) {
+        // [T3b-4 step 2b] decided: no ticket of the environment's, so the evidence is the decision with its authority;
+        // the action is `ResolveCommit` at every key, checked against `commit_auth`
+        assert(!ticketed(env, t, cts));
+        assert(authorized(log, t, cts));
+    }
+}
+
+/// [T3b-4 step 2b] The evidence a commit at `cts` carries: the TSO's ticket, or the primary's decision with its own
+/// authority (`decide_async` records both). A plain disjunction: monotone in both logs, so it survives every effect
+/// and the decision itself; `run_wf` tells the arms apart (a ticketed transaction is never decided).
+pub open spec fn commit_evidence_at(log: Seq<Entry>, env: Seq<Entry>, t: int, cts: int) -> bool {
+    ticketed(env, t, cts) || (decided_at(replay(log), t, cts) && authorized(log, t, cts))
+}
+
+/// [T3b-4 step 2b] What the certificate needs of the evidence: a ticketed transaction is not decided, a decided one is
+/// committed at its decision (`run_wf`).
+pub proof fn lemma_decided_commit_of_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int, cts: int)
+    requires store_composed(cfg, log, env, sched), commit_evidence_at(log, env, t, cts),
+    ensures decided_commit(replay(log), t, cts),
+{
+    lemma_run_wf(cfg, log, env, sched);
 }
 
 pub proof fn lemma_ev_prewrite(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, k: int, t: int)
@@ -372,8 +394,7 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
         // [T2-4e] the committed keys' freshness (as `lemma_commit_segments`)
         forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> fresh_at(replay(log), kid((#[trigger] keys[j2]).0@), cts.0 as int),
         start_ts.0 < cts.0,
-        begun(env, start_ts.0 as int), ticketed(env, start_ts.0 as int, cts.0 as int),
-        !replay(log).decided.dom().contains(start_ts.0 as int), // [T3b-4 step 2] (`run_wf`: a ticketed transaction is not decided)
+        begun(env, start_ts.0 as int), commit_evidence_at(log, env, start_ts.0 as int, cts.0 as int), // [T3b-4 step 2b]
         forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) != cfg.c[start_ts.0 as int].primary ==>
             authorized(log, start_ts.0 as int, cts.0 as int),
         0 <= j <= keys.len(),
@@ -384,17 +405,19 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
     let t = start_ts.0 as int;
     let c = cts.0 as int;
     lemma_env_cert(cfg, log, env, sched);
+    lemma_decided_commit_of_evidence(cfg, log, env, sched, t, c); // [T3b-4 step 2b]
     if j > 0 {
         lemma_commit_log_composed(cfg, log, env, sched, v, keys, start_ts, cts, states, outs, j - 1);
         let l = commit_log(cfg, log, keys, t, c, outs, j - 1);
         let sc = commit_sched(sched, outs, j - 1);
         if outs[j - 1] is Some {
             let kb = keys[j - 1].0@;
-            let label = commit_label(cfg, kid(kb), t, c);
+            let label = commit_label(cfg, replay(l), kid(kb), t, c);
             lemma_commit_segments(cfg, 0, log, v, keys, start_ts, cts, states, outs, j - 1);
             lemma_commit_segments(cfg, 0, log, v, keys, start_ts, cts, states, outs, j);
             assert(commit_log(cfg, log, keys, t, c, outs, j) == action_seg(cfg, l, label));
             assert(replay(l).commit_auth == replay(log).commit_auth);
+            assert(replay(l).decided == replay(log).decided); // [T3b-4 step 2b] the evidence's decision, framed
             lemma_ev_commit(cfg, l, env, sc, kid(kb), t, c);
             lemma_store_segment(cfg, l, env, sc, label);
         }
@@ -522,7 +545,7 @@ pub open spec fn resolve_evidence_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>
     let t = rl_txn(key_locks, j).0 as int;
     let cts = rl_cts(statuses, key_locks, j).0 as int;
     if cts != 0 {
-        &&& begun(env, t) && ticketed(env, t, cts)
+        &&& begun(env, t) && commit_evidence_at(log, env, t, cts) // [T3b-4 step 2b]
         &&& (k != cfg.c[t].primary ==> authorized(log, t, cts))
     } else {
         &&& (k == cfg.c[t].primary ==> begun(env, t))
@@ -535,6 +558,7 @@ pub proof fn lemma_resolve_evidence_frame(cfg: TCfg, log0: Seq<Entry>, log1: Seq
     requires
         resolve_evidence(cfg, log0, env, key_locks, statuses, done),
         replay(log1).commit_auth == replay(log0).commit_auth, replay(log1).abort_auth == replay(log0).abort_auth,
+        replay(log1).decided == replay(log0).decided, // [T3b-4 step 2b]
     ensures resolve_evidence(cfg, log1, env, key_locks, statuses, done),
 {
     assert forall|j: int| 0 <= j < done implies #[trigger] resolve_evidence_at(cfg, log1, env, key_locks, statuses, j) by {
@@ -542,6 +566,7 @@ pub proof fn lemma_resolve_evidence_frame(cfg: TCfg, log0: Seq<Entry>, log1: Seq
         let t = rl_txn(key_locks, j).0 as int;
         let cts = rl_cts(statuses, key_locks, j).0 as int;
         assert(authorized(log1, t, cts) == authorized(log0, t, cts));
+        assert(decided_at(replay(log1), t, cts) == decided_at(replay(log0), t, cts));
     }
 }
 
@@ -556,7 +581,8 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         rl_hosted(cfg, 0, key_locks, statuses),
         rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e]
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] rl_key(key_locks, j2)), // [T3b-2]
-        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==> !replay(log).decided.dom().contains((#[trigger] rl_txn(key_locks, j2)).0 as int), // [T3b-4 step 2]
+        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
+            decided_commit(replay(log), (#[trigger] rl_txn(key_locks, j2)).0 as int, rl_cts(statuses, key_locks, j2).0 as int), // [T3b-4 step 2b]
         resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
         0 <= j <= done,
     ensures store_composed(cfg, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j), env, resolve_sched(sched, v, key_locks, statuses, states, outs, j)),
@@ -581,11 +607,12 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         assert(old.modifies@ == states[j - 1].modifies@);
         assert(untouched(old.modifies@, kb));
         assert(replay(l).commit_auth == replay(log).commit_auth && replay(l).abort_auth == replay(log).abort_auth);
+        assert(replay(l).decided == replay(log).decided); // [T3b-4 step 2b]
         assert(resolve_evidence_at(cfg, log, env, key_locks, statuses, j - 1)); // [T2-3d] the per-lock clause, named
         if cts.0 != 0 {
             if r is Some {
                 lemma_resolve_chain_segments(cfg, 0, log, v, key_locks, statuses, states, outs, done, j);
-                let label = commit_label(cfg, k, tt, cts.0 as int);
+                let label = commit_label(cfg, replay(l), k, tt, cts.0 as int);
                 assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == action_seg(cfg, l, label));
                 lemma_ev_commit(cfg, l, env, sc, k, tt, cts.0 as int);
                 lemma_store_segment(cfg, l, env, sc, label);

@@ -28,6 +28,7 @@ use crate::ports::tikv::storage::TxnStatus;
 use crate::ports::tikv::storage::txn::MissingLockAction;
 
 use crate::ports::tikv::surface::couple::{batch_held, held, lemma_marked_of_fresh}; // [T2-3d]
+use crate::ports::tikv::surface::couple::{decided_commit, commit_ev, commit_action}; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::codec::key_hash; // [T2-3d]
 use vstd::iset::ISet; // [T2-3d]
 verus! {
@@ -3005,7 +3006,7 @@ pub open spec fn resolve_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, key_locks:
         let t = rl_txn(key_locks, j - 1);
         let cts = rl_cts(statuses, key_locks, j - 1);
         if cts.0 != 0 {
-            if outs[j - 1] is Some { action_seg(cfg, l, commit_label(cfg, kid(kb), t.0 as int, cts.0 as int)) } else { l }
+            if outs[j - 1] is Some { action_seg(cfg, l, commit_label(cfg, replay(l), kid(kb), t.0 as int, cts.0 as int)) } else { l }
         } else {
             let old = rl_old(key_locks, states, j - 1);
             cleanup_log(cfg, l, vv, kb, t, false, old, states[j], cu_stages(vv, kb, t, false, old, states[j]))
@@ -3041,8 +3042,9 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         rl_hosted(cfg, i, key_locks, statuses),
         rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e] the committed locks' freshness alone
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] rl_key(key_locks, j2)), // [T3b-2]
-        // [T3b-4 step 2] the committed locks' transactions are ticketed, not decided
-        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==> !replay(log).decided.dom().contains((#[trigger] rl_txn(key_locks, j2)).0 as int),
+        // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status
+        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
+            decided_commit(replay(log), (#[trigger] rl_txn(key_locks, j2)).0 as int, rl_cts(statuses, key_locks, j2).0 as int),
         0 <= j <= done,
     ensures
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).decided == replay(log).decided, // [T3b-4 step 2]
@@ -3057,6 +3059,8 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).commit_auth == replay(log).commit_auth,
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).abort_auth == replay(log).abort_auth,
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
+        // [T3b-4 step 2b] a decided transaction's commit is untouched (`ResolveCommit` for a decided one; `CommitPrimary` only for an undecided one)
+        forall|t2: int, c2: int| #[trigger] decided_commit(replay(log), t2, c2) ==> decided_commit(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), t2, c2),
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).fence == replay(log).fence, // [T3b-3]
         // [T2-3d] the frame on the freshness facts: the commit timestamps installed and the transactions rolled back are
         // the resolved locks' (`rl_excluded_at` / `rl_excluded_start`)
@@ -3098,9 +3102,9 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 assert(fresh_at(s, k, c));
                 let lock = lock_at(vv, kb).unwrap();
                 let b = commit_bytes(old.modifies@, new.modifies@);
-                let label = commit_label(cfg, k, tt, c);
+                let label = commit_label(cfg, s, k, tt, c);
                 lemma_marked_of_fresh(cfg, i, vv, s, kb, c); // [T3b-5 step 3b]
-                assert(!s.decided.dom().contains(tt)); // [T3b-4 step 2] the frame at the previous stage
+                assert(decided_commit(s, tt, c)); // [T3b-4 step 2b] the frame at the previous stage
                 lemma_commit_cert(cfg, i, vv, s, kb, lock, t, c, b);
                 lemma_action_seg(cfg, i, l, label);
                 let l2 = action_seg(cfg, l, label);
@@ -3110,6 +3114,18 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 lemma_commit_keeps_facts(cfg, i, s, k, tt, c);
                 lemma_action_seg_extends(cfg, l, label);
                 lemma_extends_trans(log, l, l2);
+                // [T3b-4 step 2b] the decided commits are untouched by this commit segment
+                let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, tt));
+                assert(replay(l2) == s_);
+                assert(s_.decided == s.decided);
+                assert forall|t2: int, c2: int| #[trigger] decided_commit(replay(log), t2, c2) implies decided_commit(s_, t2, c2) by {
+                    assert(decided_commit(s, t2, c2));
+                    if s_.decided.dom().contains(t2) {
+                        if t2 == tt { assert(s_.commits == s.commits); }
+                        else if k == cfg.c[tt].primary && !s.decided.dom().contains(tt) { assert(s_.commits == s.commits.insert(tt, c)); }
+                        else { assert(s_.commits == s.commits); }
+                    }
+                }
                 // [T2-3d] the frame, through this lock's commit segment
                 assert forall|k2: int, c2: int| !rl_excluded_at(key_locks, statuses, j, c2) && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(replay(l2), k2, c2) by {
                     lemma_rl_excluded_mono(key_locks, statuses, j, c2);
@@ -3158,6 +3174,11 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
             lemma_cleanup_segments(cfg, i, l, vv, kb, t, false, old, new, r, st);
             let l2 = cleanup_log(cfg, l, vv, kb, t, false, old, new, st);
             assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == l2);
+            // [T3b-4 step 2b] a rollback stage touches neither the commits nor the decisions
+            assert forall|t2: int, c2: int| #[trigger] decided_commit(replay(log), t2, c2) implies decided_commit(replay(l2), t2, c2) by {
+                assert(decided_commit(replay(l), t2, c2));
+                assert(replay(l2).commits == replay(l).commits && replay(l2).decided == replay(l).decided);
+            }
             lemma_rollback_stages_view_at(v, kb, t, true, true, old, new, r);
             assert(rb_run_view(v, states, j) == cleanup_view(vv, kb, t, false, old, new, st));
             lemma_extends_trans(log, l, l2);

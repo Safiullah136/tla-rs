@@ -1309,3 +1309,15 @@ premise), `surface/abort.rs` / `surface/segments.rs` / `surface/effects.rs` / `s
 `storage/txn/{sched_store,sched_ghost,scheduler}.rs` (`lemma_stable_decide`, `lemma_store_ok_decide`,
 `ghost_store_decide`, `CHost::env_decide_async`), `protocol/TiKV/{model,safety}.rs` (`wf`'s decided-minimum clause,
 `lemma_wf_decided_min`), the harness engine's `decide_async` (a note line), as coupling.md §4.25.
+
+### 4.60 [T3b-4 step 2b-1] The decided commit (2026-10-25)
+
+No code change: `surface/couple.rs` (`commit_action` / `commit_label` by the projection, `decided_at`,
+`decided_commit`, the commit guard and certificate under it), `surface/segments.rs` and `surface/abort.rs` (the
+chains' labels off the log, `lemma_commit_keeps_facts` without its premise, the resolve chain's premise),
+`surface/compose_bridge.rs` (`commit_evidence_at`, `lemma_decided_commit_of_evidence`, `lemma_ev_commit` by arms,
+the composition premises, `resolve_evidence_at`, the evidence frame with `decided`), `surface/ready.rs`
+(`log_frame`'s `decided`, `cmd_ticketed`, the kept-readiness premises, `lite_static`, the freshness lemmas off
+`t < cts`), `surface/drivers.rs` / `surface/effects.rs` (the evidence disjunction, the derivations),
+`storage/txn/{sched_store,sched_ghost,scheduler}.rs` (`lemma_stable_decide` by arms under monotone evidence, the
+sequential host's `cmd_ticketed`), as coupling.md §4.26.

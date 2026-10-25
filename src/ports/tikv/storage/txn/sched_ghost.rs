@@ -1372,9 +1372,9 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
     requires
         old(st_half).id() == inv.constant().st_id,
         super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.env == old(st_half)@.env, st1.toks_id == old(st_half)@.toks_id,
-        replay(st1.log).commit_auth == replay(old(st_half)@.log).commit_auth, replay(st1.log).abort_auth == replay(old(st_half)@.log).abort_auth,
-        replay(st1.log).installed == replay(old(st_half)@.log).installed, replay(st1.log).rollback == replay(old(st_half)@.log).rollback,
-        replay(st1.log).fence == replay(old(st_half)@.log).fence,
+        replay(st1.log).abort_auth == replay(old(st_half)@.log).abort_auth,
+        forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(old(st_half)@.log, t, c) ==> crate::ports::tikv::surface::compose_bridge::authorized(st1.log, t, c),
+        forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(old(st_half)@.log), t, c) ==> crate::ports::tikv::surface::couple::decided_at(replay(st1.log), t, c),
     ensures st_half.id() == old(st_half).id(), st_half@ == st1,
     opens_invariants [ inv.namespace() ]
 {

@@ -25,6 +25,7 @@ use crate::ports::tikv::storage::txn::{prewrite_step, lock_batch, lock_shape, lo
 use crate::ports::tikv::storage::txn::{lock_batch_async, lock_shape_async, too_large};
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_async, sec_at, lemma_lock_batch_async_keeps_untouched};
 use crate::ports::tikv::surface::couple::{lock_record_async_ok, prewrite_async_ev, prewrite_async_label, lemma_prewrite_async_cert, concerns, lock_txn};
+use crate::ports::tikv::surface::couple::decided_commit; // [T3b-4 step 2b]
 use crate::protocol::TiKV::model::Read;
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain, lemma_lock_batch_keeps_untouched, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
@@ -107,30 +108,30 @@ pub proof fn lemma_view_ok_lock_write(v1: MvccView, v2: MvccView)
 pub proof fn lemma_commit_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int, c: int)
     requires
         store_facts(cfg, i, s), tx_known(cfg, t),
-        // [T3b-4 step 2] the lock released is `t`'s, and `t` is not decided (a ticketed commit)
-        s.locks.dom().contains(k) && s.locks[k] == t, !s.decided.dom().contains(t),
+        // [T3b-4 step 2] the lock released is `t`'s ([step 2b] decided or not: a decided primary's commit installs it)
+        s.locks.dom().contains(k) && s.locks[k] == t,
     ensures
-        store_facts(cfg, i, local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t))),
+        store_facts(cfg, i, local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t))),
         forall|k2: int, c2: int| k2 != k && #[trigger] fresh_at(s, k2, c2) ==>
-            fresh_at(local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t)), k2, c2),
+            fresh_at(local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t)), k2, c2),
         forall|k2: int, t2: int| k2 != k && #[trigger] fresh_start(s, k2, t2) ==>
-            fresh_start(local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t)), k2, t2),
+            fresh_start(local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t)), k2, t2),
         forall|k2: int, c2: int| c2 != c && #[trigger] fresh_at(s, k2, c2) ==>
-            fresh_at(local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t)), k2, c2),
+            fresh_at(local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t)), k2, c2),
         // [T2-3d] and every key keeps its freshness for any start timestamp other than the commit timestamp installed
         forall|k2: int, t2: int| t2 != c && #[trigger] fresh_start(s, k2, t2) ==>
-            fresh_start(local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t)), k2, t2),
+            fresh_start(local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t)), k2, t2),
 {
-    let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t));
+    let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t));
     assert(s_.rollback == s.rollback);
     // [T3b-4 step 2] a decided transaction keeps its primary's lock and minimum, or its record: the lock released is
-    // `t`'s, which is not decided
+    // `t`'s ([step 2b] a decided `t`'s primary is installed by this very commit)
     assert forall|t2: int| #[trigger] s_.decided.dom().contains(t2) implies tx_known(cfg, t2) && (s_.installed.dom().contains((t2, cfg.c[t2].primary))
         || (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && s_.mins.dom().contains(cfg.c[t2].primary))) by {
         assert(s_.decided == s.decided);
         if !s.installed.dom().contains((t2, cfg.c[t2].primary)) {
             assert(s.locks[cfg.c[t2].primary] == t2);
-            if cfg.c[t2].primary == k { assert(t2 == t); assert(false); }
+            if cfg.c[t2].primary == k { assert(t2 == t); assert(s_.installed.dom().contains((t, k))); }
         }
     }
     assert forall|k2: int, t2: int| t2 != c && #[trigger] fresh_start(s, k2, t2) implies fresh_start(s_, k2, t2) by {
@@ -270,7 +271,7 @@ pub open spec fn commit_log(cfg: TCfg, log: Seq<Entry>, keys: Seq<Key>, t: int, 
 {
     if j <= 0 { log } else {
         let l = commit_log(cfg, log, keys, t, cts, outs, j - 1);
-        if outs[j - 1] is Some { action_seg(cfg, l, commit_label(cfg, kid(keys[j - 1].0@), t, cts)) } else { l }
+        if outs[j - 1] is Some { action_seg(cfg, l, commit_label(cfg, replay(l), kid(keys[j - 1].0@), t, cts)) } else { l }
     }
 }
 
@@ -289,7 +290,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         // duplicate's `None` — gets no segment and needs no freshness)
         forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> fresh_at(replay(log), kid(#[trigger] keys[j2].0@), cts.0 as int),
         start_ts.0 < cts.0,
-        !replay(log).decided.dom().contains(start_ts.0 as int), // [T3b-4 step 2] a ticketed commit: not decided
+        decided_commit(replay(log), start_ts.0 as int, cts.0 as int), // [T3b-4 step 2b] a decided transaction: decided and committed at `cts`
         0 <= j <= keys.len(),
     ensures
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).decided == replay(log).decided, // [T3b-4 step 2]
@@ -355,15 +356,15 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 let b = commit_bytes(old, new);
                 assert(fresh_at(s, k, c));
                 lemma_marked_of_fresh(cfg, i, vj, s, kb, c); // [T3b-5 step 3b]
-                assert(!s.decided.dom().contains(t)); // [T3b-4 step 2] the frame at the previous key
+                assert(decided_commit(s, t, c)); // [T3b-4 step 2b] the frame at the previous key (`decided` kept; `commits[t]` at `c` once committed)
                 assert(kof(k) == kb);
                 assert(lock_at(vj, kof(k)) == Some(lock));
                 assert(s.locks.dom().contains(k));
                 assert(lock_txn(lock) == t);
                 assert(s.locks[k] == t);
                 lemma_commit_cert(cfg, i, vj, s, kb, lock, start_ts, c, b);
-                let label = commit_label(cfg, k, t, c);
-                let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t));
+                let label = commit_label(cfg, s, k, t, c);
+                let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t));
                 assert(local_cert(cfg, i, s, s_, label));
                 lemma_action_seg(cfg, i, l, label);
                 let l2 = action_seg(cfg, l, label);
@@ -584,6 +585,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).aborted == replay(log).aborted,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).pushed == replay(log).pushed,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).mins == replay(log).mins, // [T3b-2] a classic prewrite records no minimum
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).decided == replay(log).decided, // [T3b-4 step 2b] the frame on the decisions
         // the locks: the written mutations' keys locked by the transaction, the others as before
         prewrite_locks_framed(log, prewrite_log(cfg, log, v, ms, start_ts, outs, j), ms, j),
         forall|j2: int| 0 <= j2 < j && prewrite_writes(v, (#[trigger] ms[j2]).spec_key().0@, ms[j2], start_ts, outs[j2]) ==>
@@ -922,7 +924,7 @@ pub proof fn lemma_commit_log_extends(cfg: TCfg, log: Seq<Entry>, keys: Seq<Key>
         lemma_commit_log_extends(cfg, log, keys, t, cts, outs, j - 1);
         let l = commit_log(cfg, log, keys, t, cts, outs, j - 1);
         if outs[j - 1] is Some {
-            let label = commit_label(cfg, kid(keys[j - 1].0@), t, cts);
+            let label = commit_label(cfg, replay(l), kid(keys[j - 1].0@), t, cts);
             lemma_action_seg_extends(cfg, l, label);
             lemma_extends_trans(log, l, action_seg(cfg, l, label));
         }

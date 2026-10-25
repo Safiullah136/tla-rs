@@ -46,7 +46,7 @@ use crate::ports::tikv::surface::couple::{fresh_at, commit_chain};
 use crate::ports::tikv::surface::segments::{commit_log, lemma_commit_segments, lemma_commit_chain_stable_same, lemma_commit_chain_held, lemma_commit_log_extends, lemma_extends_refl};
 use crate::ports::tikv::surface::compose_bridge::{commit_sched, lemma_commit_log_composed};
 use crate::ports::tikv::surface::drivers::{run_ok, commit_ready, commit_evidence, lemma_commit_gate};
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_overlap_free, cmd_keys, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept, lemma_stable_of_ready, cmd_stable}; // [T2-3d]
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_view_ok, cmd_overlap_free, cmd_keys, cmd_has_txn, txns_disjoint, log_frame, lemma_ready_kept, lemma_stable_of_ready, cmd_stable, cmd_ticketed}; // [T2-3d] [T3b-4 step 2b]
 use crate::ports::tikv::surface::compose_bridge::{run_wf, lemma_run_wf}; // [T2-3d]
 use crate::ports::tikv::storage::mvcc::MvccTxn;
 use crate::ports::tikv::storage::txn::commands::{Commit, WriteCommand};
@@ -2936,6 +2936,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             (#[trigger] self.inflight.entries@[i]).cid != (#[trigger] self.inflight.entries@[i2]).cid
         // every live command is ready at the current store with its evidence (`ready.rs`: the admitted kinds)
         &&& forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap())
+            && cmd_ticketed(self.e.env(), self.live(c).unwrap()) // [T3b-4 step 2b] the classic host: TSO-ticketed commits
         // the live commands act for distinct transactions
         &&& forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
             txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap())
@@ -2969,7 +2970,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     pub(crate) fn arrive(&mut self, c: Command, cb: StorageCallback)
         requires
             old(self).host_inv(),
-            cmd_ready(old(self).e.cfg(), old(self).e.log(), old(self).e.env(), c),
+            cmd_ready(old(self).e.cfg(), old(self).e.log(), old(self).e.env(), c), cmd_ticketed(old(self).e.env(), c), // [T3b-4 step 2b]
             forall|c2: u64| (#[trigger] old(self).live(c2)) is Some ==> txns_disjoint(c, old(self).live(c2).unwrap()),
             old(self).sched.inner.id_alloc + 2 < 0xFFFF_FFFF_FFFF_FFFFu64,
         ensures self.host_inv(), self.e == old(self).e, self.inflight.entries@ == old(self).inflight.entries@, self.snaps@ == old(self).snaps@,
@@ -3316,7 +3317,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     // the other live commands stay ready: they act for other transactions, so their keys' freshness at
                     // their own timestamps survives this effect's segments (`log_frame`), and the evidence fields are untouched
                     lemma_run_wf(cfg, h, env0, sch0);
-                    assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies cmd_ready(cfg, log1, env0, h0.live(c2).unwrap()) by {
+                    assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies
+                        cmd_ready(cfg, log1, env0, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
                         lemma_ready_kept(cfg, h, log1, env0, h0.live(c2).unwrap(), cmdg);
                     }
                 }
@@ -3350,7 +3352,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             !h1.sched.inner.slotted(cid),
             TxnSchedulerInner::cmds_kept(h0.sched.inner, h1.sched.inner),
             TxnSchedulerInner::exec_kept(h0.sched.inner, h1.sched.inner, cid),
-            forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.log(), h1.e.env(), h0.live(c2).unwrap()),
+            forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.log(), h1.e.env(), h0.live(c2).unwrap())
+                && cmd_ticketed(h1.e.env(), h0.live(c2).unwrap()), // [T3b-4 step 2b]
         ensures h1.host_inv(),
     {
         lemma_slots_num();
@@ -5150,6 +5153,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         cell.e.decide_async(Ghost(t), Ghost(ts));
         proof {
             lemma_decide_composed(st0.cfg, st0.log, st0.env, st0.sched, st0.view, t, ts);
+            // [T3b-4 step 2b] the evidence only grows: the authority is as it was, the decisions gain `t`
+            assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(st0.log, u, c2) implies
+                crate::ports::tikv::surface::compose_bridge::authorized(cell.e.log(), u, c2) by {}
+            assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(st0.log), u, c2) implies
+                crate::ports::tikv::surface::couple::decided_at(replay(cell.e.log()), u, c2) by {}
             ghost_store_decide(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
         }
     }

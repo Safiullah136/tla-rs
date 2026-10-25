@@ -40,6 +40,7 @@ use crate::ports::tikv::storage::txn::commands::{Command, Commit, Prewrite, Clea
 use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, SecondaryLockStatus, mismatch_classic}; // [T3b-3]
 use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments};
 use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
+use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::ready::csl_ready;
 use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, known_ok};
 use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::lite_gate;
@@ -150,7 +151,7 @@ pub open spec fn lite_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>,
         &&& c.start_ts.0 < c.commit_ts.0
         &&& commit_keys_cost(c.resolve_keys@) <= usize::MAX
         &&& forall|j: int| 0 <= j < c.resolve_keys@.len() ==> fresh_at(replay(log), kid((#[trigger] c.resolve_keys@[j]).0@), cts)
-        &&& begun(env, t) && ticketed(env, t, cts)
+        &&& begun(env, t) && commit_evidence_at(log, env, t, cts) // [T3b-4 step 2b]
         &&& forall|j: int| 0 <= j < c.resolve_keys@.len() && kid((#[trigger] c.resolve_keys@[j]).0@) != cfg.c[t].primary ==> authorized(log, t, cts)
     } else {
         &&& rollback_keys_cost(c.resolve_keys@) <= usize::MAX
@@ -185,7 +186,7 @@ pub open spec fn run_ok<E: Engine>(e: &E) -> bool {
 /// The evidence a commit request carries, held by the run: the transaction begun and ticketed at the request's
 /// commit timestamp by the environment; for a secondary, the primary's reply in the store's history.
 pub open spec fn commit_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, c: Commit) -> bool {
-    &&& begun(env, c.lock_ts.0 as int) && ticketed(env, c.lock_ts.0 as int, c.commit_ts.0 as int)
+    &&& begun(env, c.lock_ts.0 as int) && commit_evidence_at(log, env, c.lock_ts.0 as int, c.commit_ts.0 as int) // [T3b-4 step 2b]
     &&& forall|j: int| 0 <= j < c.keys@.len() && kid((#[trigger] c.keys@[j]).0@) != cfg.c[c.lock_ts.0 as int].primary ==>
         authorized(log, c.lock_ts.0 as int, c.commit_ts.0 as int)
 }
@@ -283,8 +284,7 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
-        assert(!replay(h0).decided.dom().contains(bg.lock_ts.0 as int));
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
@@ -315,6 +315,7 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
             assert(fresh_at(replay(h0), kid(ak[j].0@), ag.commit_ts.0 as int));
         }
         assert(replay(log1).commit_auth == replay(h0).commit_auth);
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1, env0, sch1, ag.lock_ts.0 as int, ag.commit_ts.0 as int); // [T3b-4 step 2b]
         lemma_commit_segments(cfg, i, log1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_commit_log_extends(cfg, log1, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
         lemma_commit_log_composed(cfg, log1, env0, sch1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
@@ -331,6 +332,7 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
 /// view by its tokens alone (`Engine::agree` before and after, `lemma_slice_frame`, `lemma_commit_chain_stable_same`):
 /// the proof reads nothing of `b`'s batch, and the keys' disjointness is the tokens' (`lemma_tokens_disjoint_keys`).
 /// If `b` shares a hash with `a` it is parked; the driver then releases `a` and stops (`b` stays queued).
+#[verifier::rlimit(100)] // [T3b-4 step 2b] the evidence disjunction
 pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches: &mut Latches, a: Commit, b: Commit,
     ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
     requires
@@ -442,8 +444,7 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
-        assert(!replay(h0).decided.dom().contains(bg.lock_ts.0 as int));
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
@@ -484,6 +485,7 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
             assert(fresh_at(replay(h0), kid(ak[j].0@), ag.commit_ts.0 as int));
         }
         assert(replay(log1).commit_auth == replay(h0).commit_auth);
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1, env0, sch1, ag.lock_ts.0 as int, ag.commit_ts.0 as int); // [T3b-4 step 2b]
         lemma_commit_segments(cfg, i, log1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_commit_log_extends(cfg, log1, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
         lemma_commit_log_composed(cfg, log1, env0, sch1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
@@ -556,8 +558,7 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
-        assert(!replay(h0).decided.dom().contains(bg.lock_ts.0 as int));
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
@@ -632,8 +633,7 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
     let ghost log1 = commit_log(cfg, h0, dk, dg.lock_ts.0 as int, dg.commit_ts.0 as int, oD, nd);
     let ghost sch1 = commit_sched(sch0, oD, nd);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
-        assert(!replay(h0).decided.dom().contains(dg.lock_ts.0 as int));
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, sch0, dg.lock_ts.0 as int, dg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
         lemma_commit_log_extends(cfg, h0, dk, dg.lock_ts.0 as int, dg.commit_ts.0 as int, oD, nd);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
@@ -660,6 +660,7 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
             assert(fresh_at(replay(h0), kid(bk[j].0@), bg.commit_ts.0 as int));
         }
         assert(replay(log1).commit_auth == replay(h0).commit_auth);
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1, env0, sch1, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b]
         lemma_commit_segments(cfg, i, log1, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, log1, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, log1, env0, sch1, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
@@ -862,8 +863,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
     let ghost log2 = commit_log(cfg, log1, cpk, tt, cts.0 as int, oC, 1);
     let ghost sch2 = commit_sched(sch1b, oC, 1);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, log1, env1, sch1b); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
-        assert(!replay(log1).decided.dom().contains(tt));
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1, env1, sch1b, tt, cts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, log1, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
         lemma_commit_log_extends(cfg, log1, cpk, tt, cts.0 as int, oC, 1);
         lemma_commit_log_composed(cfg, log1, env1, sch1b, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
@@ -919,8 +919,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
     let ghost log4 = commit_log(cfg, log3, csk, tt, cts.0 as int, oS, ns);
     let ghost sch4 = commit_sched(sch3, oS, ns);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, log3, env1, sch3); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
-        assert(!replay(log3).decided.dom().contains(tt));
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log3, env1, sch3, tt, cts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, log3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
         lemma_commit_log_extends(cfg, log3, csk, tt, cts.0 as int, oS, ns);
         lemma_commit_log_composed(cfg, log3, env1, sch3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
@@ -1012,7 +1011,7 @@ pub proof fn lemma_free_unqueued(latches: Latches, h: u64)
 /// takes effect and releases, waking `b`; `b` re-acquires, runs at the store as `a` left it, takes effect and
 /// releases. The latches order the two commands: `b`'s snapshot is taken after `a`'s effect, so `b` can commit
 /// keys `a` committed (at a different commit timestamp) with no stability argument.
-#[verifier::rlimit(250)] // [T1c] the module grew ([T3b] again: the Couple's minima clauses, the async certificate) (the T1c drivers' specifications in scope; [T2-3d] the readiness frames): the latch driver's proof needs more than the default
+#[verifier::rlimit(350)] // [T1c] the module grew ([T3b] again: the Couple's minima clauses, the async certificate) (the T1c drivers' specifications in scope; [T2-3d] the readiness frames): the latch driver's proof needs more than the default
 pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut Latches, a: Commit, b: Commit,
     ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
     requires
@@ -1097,8 +1096,7 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     let ghost log1 = commit_log(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
     let ghost sch1 = commit_sched(sch0, oA, na);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
-        assert(!replay(h0).decided.dom().contains(ag.lock_ts.0 as int));
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, sch0, ag.lock_ts.0 as int, ag.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_commit_log_extends(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
@@ -1245,6 +1243,7 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     let ghost sch2 = commit_sched(sch1b, oB, nb);
     proof {
         assert(replay(log1b).commit_auth == replay(h0).commit_auth);
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1b, env0, sch1b, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b]
         lemma_commit_segments(cfg, i, log1b, v1, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, log1b, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, log1b, env0, sch1b, v1, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
@@ -1485,8 +1484,7 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         let ghost log1 = commit_log(cfg, h0, ks, ts.0 as int, cts.0 as int, oC, nk);
         let ghost sch1 = commit_sched(sch0, oC, nk);
         proof {
-            crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
-            assert(!replay(h0).decided.dom().contains(ts.0 as int));
+            crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, sch0, ts.0 as int, cts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
             lemma_commit_segments(cfg, 0, h0, v0, ks, ts, cts, sC, oC, nk);
             lemma_commit_log_extends(cfg, h0, ks, ts.0 as int, cts.0 as int, oC, nk);
             lemma_commit_log_composed(cfg, h0, env0, sch0, v0, ks, ts, cts, sC, oC, nk);
@@ -1553,10 +1551,11 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
     let ghost sch1 = resolve_sched(sch0, v0, kl, st, sR, oR, done);
     proof {
         lemma_rl_fresh_of(replay(h0), kl, st, oR); // [T2-4e]
-        // [T3b-4 step 2] the committed locks' transactions are ticketed (`resolve_evidence_at`), hence not decided (`run_wf`)
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0);
-        assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies !replay(h0).decided.dom().contains((#[trigger] rl_txn(kl, j)).0 as int) by {
+        // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status (`resolve_evidence_at`, `run_wf`)
+        assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies
+            crate::ports::tikv::surface::couple::decided_commit(replay(h0), (#[trigger] rl_txn(kl, j)).0 as int, rl_cts(st, kl, j).0 as int) by {
             assert(crate::ports::tikv::surface::compose_bridge::resolve_evidence_at(cfg, h0, env0, kl, st, j));
+            crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, sch0, rl_txn(kl, j).0 as int, rl_cts(st, kl, j).0 as int);
         }
         lemma_resolve_chain_segments(cfg, 0, h0, v0, kl, st, sR, oR, done, done);
         lemma_resolve_chain_view(v0, kl, st, sR, oR, done);
@@ -1616,8 +1615,7 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
-        assert(!replay(h0).decided.dom().contains(bg.lock_ts.0 as int));
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
