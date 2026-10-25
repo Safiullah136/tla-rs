@@ -1097,3 +1097,15 @@ agreement between the views, for a lock it writes by the absence of versions abo
 M0, and the collapse by the removed record being plain. The commit's record carries the flag iff its lock's marks
 name the commit timestamp (`commit_record` with `rb_marked`); under the classic `fresh_at` the flag is off, since a
 mark would name a rollback on the key that the Couple excludes — step 3b admits the marked case.
+
+### 4.22 [T3b-5 step 3b] The commit over a rollback at its timestamp (2026-10-25)
+
+A commit at `cts` needs of the projection only that no installed record of the key carries `cts`
+(`fresh_installed`): the version at `cts`, if any, is then a rollback record (through the Couple), and the commit
+overwrites it. The certificate asks that such a rollback be marked on the lock (`commit_marked`); with the marks'
+clauses (§4.21) the record's flag is then exactly the rollback's presence — a mark names a rollback on the key, a
+rollback at `cts` is marked — so `rolls_back` at `cts` is unchanged by the commit, and the Couple's rollback and
+fence clauses, and the abort cover of the primary, carry through the flagged record as they did through the
+rollback record. The classic chains still supply `fresh_at` (no rollback at `cts` at all: `lemma_marked_of_fresh`
+gives both facts); the decided commits of T3b-4 will supply `commit_marked` from the marks (M2') for a protected
+rollback and from the residual premise for a plain one, until `commit_log` carries a view and the collapse stage.

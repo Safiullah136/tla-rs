@@ -1271,3 +1271,10 @@ lock clauses; the fence certificate's `classic_lock` premise; `fence_outcome`'s 
 `surface/segments.rs` (`lemma_view_ok_lock_write`), `surface/codec.rs` (`rb_bytes`, the lock bound without its
 empty-marks premise), `storage/txn/actions/commit.rs` (the mark loop's invariant and ensures; the record's flag),
 `storage/txn/commands/check_secondary_locks.rs` (the classic fact at the fence's outcome), as coupling.md §4.21.
+
+### 4.56 [T3b-5 step 3b] The commit over a rollback at its timestamp (2026-10-25)
+
+No executable line changed. `surface/couple.rs` (`fresh_at` restructured over `fresh_installed`; `commit_marked`,
+`lemma_marked_of_fresh`, `lemma_fresh_slot`; the commit certificate's premises and its proof by the record's flag),
+`surface/segments.rs` and `surface/abort.rs` (the two chains derive the certificate's facts; the async step lemmas'
+rlimit), as coupling.md §4.22.

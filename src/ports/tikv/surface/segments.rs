@@ -18,7 +18,7 @@ use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, lock_of, axiom_ki
 use vstd::iset::ISet;
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, TTL_BOUND, key_same};
 use crate::ports::tikv::surface::couple::{held, commit_outcome, mine, lock_floor, is_data_lock, installs, rolls_back, couple, store_facts, fresh_at,
-    fresh_start, apply_modify, view_after, untouched, lemma_untouched, commit_chain, commit_bytes, commit_ev, commit_action,
+    fresh_start, apply_modify, view_after, untouched, lemma_untouched, commit_chain, commit_bytes, commit_ev, commit_action, lemma_marked_of_fresh,
     commit_label, commit_view, lemma_commit_batch_view, lemma_commit_keeps_untouched, lemma_commit_cert, prewrite_ev,
     prewrite_label, prewrite_view, lock_record_ok, lemma_prewrite_cert, batch_held, lemma_commit_batch_held};
 use crate::ports::tikv::storage::txn::{prewrite_step, lock_batch, lock_shape, lock_type_of, long_value};
@@ -331,6 +331,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 assert(lock_at(vj, kb) == Some(lock));
                 let b = commit_bytes(old, new);
                 assert(fresh_at(s, k, c));
+                lemma_marked_of_fresh(cfg, i, vj, s, kb, c); // [T3b-5 step 3b]
                 lemma_commit_cert(cfg, i, vj, s, kb, lock, start_ts, c, b);
                 let label = commit_label(cfg, k, t, c);
                 let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, k, t));
@@ -1418,8 +1419,8 @@ proof fn lemma_async_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
     lemma_async_framed_mono(log, l, ms, fb, j);
 }
 
-/// [T3b-2] One step of the async chain: an async record written (its certificate at the running view).
-#[verifier::rlimit(60)]
+/// [T3b-2] One step of the async chain: an async record written (its certificate at the running view); [T3b-5] the
+/// conjuncts of the core folded into the invariant in a query of their own.
 proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
     primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
     states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
@@ -1438,6 +1439,55 @@ proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
         async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
     ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+{
+    lemma_async_step_async_core(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j);
+}
+
+/// [T3b-2] One step of the async chain: an async record written (its certificate at the running view).
+#[verifier::rlimit(300)] // [T3b-5] the view's lock clause grew (the marks)
+proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        sk is Some,
+        muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        start_ts.0 > 0, ttl < TTL_BOUND,
+        floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
+        fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
+        1 <= j <= ms.len(), j - 1 != fb,
+        async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
+        async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
+    ensures ({
+        // [T3b-5] the invariant's conjuncts, ensured one by one (the single query over the whole body ran out once
+        // the view's lock clause grew); the wrapper folds them
+        let l2 = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j);
+        let t = start_ts.0 as int;
+        &&& log_inv(cfg, i, l2) && fully_closed(l2)
+        &&& couple(cfg, i, async_view(v, ms, fb, states, j), replay(l2))
+        &&& view_ok(async_view(v, ms, fb, states, j))
+        &&& store_facts(cfg, i, replay(l2))
+        &&& forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@)
+        &&& replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback
+        &&& replay(l2).fence == replay(log).fence
+        &&& replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth
+        &&& replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted
+        &&& replay(l2).reads == replay(log).reads
+        &&& forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
+            && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2])
+        &&& async_framed(log, l2, ms, fb, j)
+        &&& forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] async_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+            replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+            && replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).mins[kid(ms[j2].spec_key().0@)] == outs[j2].unwrap().0.0 as int
+        &&& forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] classic_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+            replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+            && !replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@))
+        &&& fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t)
+    }),
 {
     let t = start_ts.0 as int;
     let s0 = replay(log);
@@ -1519,10 +1569,23 @@ proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
             lemma_lock_batch_async_keeps_untouched(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size,
                 min, txn_source, sec.unwrap(), ms[j2].spec_key().0@);
         }
+        // [T3b-5] the invariant's conjuncts, one query each (the view's lock clause grew: the single query ran out)
+        let vjn = async_view(v, ms, fb, states, j);
+        assert(log_inv(cfg, i, l2) && fully_closed(l2));
+        assert(couple(cfg, i, vjn, replay(l2)));
+        assert(view_ok(vjn));
+        assert(store_facts(cfg, i, replay(l2)));
+        assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
+        assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
+        assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+        assert forall|t2: int| t2 != t implies (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
+            && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]) by {}
+        assert(async_framed(log, l2, ms, fb, j));
+        assert(fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t));
 }
 
 /// [T3b-2] One step of the async chain: a classic record written after the fallback.
-#[verifier::rlimit(60)]
+#[verifier::rlimit(300)] // [T3b-5] the view's lock clause grew (the marks)
 proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
     primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
     states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)

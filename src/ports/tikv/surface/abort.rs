@@ -27,7 +27,7 @@ use crate::ports::tikv::txn_types::{TimeStamp, Write, WriteType, LockType, LastC
 use crate::ports::tikv::storage::TxnStatus;
 use crate::ports::tikv::storage::txn::MissingLockAction;
 
-use crate::ports::tikv::surface::couple::{batch_held, held}; // [T2-3d]
+use crate::ports::tikv::surface::couple::{batch_held, held, lemma_marked_of_fresh}; // [T2-3d]
 use crate::ports::tikv::surface::codec::key_hash; // [T2-3d]
 use vstd::iset::ISet; // [T2-3d]
 verus! {
@@ -2968,6 +2968,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 let lock = lock_at(vv, kb).unwrap();
                 let b = commit_bytes(old.modifies@, new.modifies@);
                 let label = commit_label(cfg, k, tt, c);
+                lemma_marked_of_fresh(cfg, i, vv, s, kb, c); // [T3b-5 step 3b]
                 lemma_commit_cert(cfg, i, vv, s, kb, lock, t, c, b);
                 lemma_action_seg(cfg, i, l, label);
                 let l2 = action_seg(cfg, l, label);

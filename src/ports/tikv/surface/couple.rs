@@ -127,9 +127,35 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
 /// A commit timestamp is fresh at key `k`: no installed record of `k` carries it, no rollback of `k` sits at it
 /// (the spec's `wf`: tickets are distinct and never a begun transaction's timestamp; `coupling.md` §5).
 pub open spec fn fresh_at(s: Proj, k: int, cts: int) -> bool {
-    &&& forall|u: int| #[trigger] s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] != cts
+    &&& fresh_installed(s, k, cts)
     &&& !s.rollback.contains((cts, k))
     &&& !s.fence.contains((cts, k)) // [T3b-3]
+}
+
+/// [T3b-5 step 3b] The part of `fresh_at` a commit needs of the projection: no installed record of the key carries
+/// the commit timestamp (a rollback or a fence at it is admitted: the record then carries the flag).
+pub open spec fn fresh_installed(s: Proj, k: int, cts: int) -> bool {
+    forall|u: int| #[trigger] s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] != cts
+}
+
+/// [T3b-5 step 3b] A rollback at the commit timestamp, if any, is marked on the key's lock (`lock_marks_ok`'s M2' for
+/// a protected one under an async lock; a classic lock's commit timestamp meets none; a plain one under an async
+/// lock is the residual premise `cmd_overlap_free` keeps until `commit_log` carries a collapse stage).
+pub open spec fn commit_marked(v: MvccView, kb: Seq<u8>, cts: int) -> bool {
+    rolls_back(v, kb, cts) ==> lock_at(v, kb) is Some && rb_marked(lock_at(v, kb).unwrap().rollback_ts@, cts)
+}
+
+/// [T3b-5 step 3b] The classic freshness gives both: no rollback at the timestamp at all (through the Couple).
+pub proof fn lemma_marked_of_fresh(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, cts: int)
+    requires view_ok(v), couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), fresh_at(s, kid(kb), cts),
+    ensures fresh_installed(s, kid(kb), cts), commit_marked(v, kb, cts),
+{
+    let k = kid(kb);
+    assert(kof(k) == kb);
+    if rolls_back(v, kb, cts) {
+        assert(rolls_back(v, kof(k), cts));
+        assert(s.rollback.contains((cts, k)) || s.fence.contains((cts, k)));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -409,10 +435,11 @@ pub proof fn lemma_commit_batch_view(v0: MvccView, old: Seq<Modify>, new: Seq<Mo
     assert(CF_WRITE@ != CF_LOCK@);
 }
 
-/// A fresh commit timestamp has no version at the key (through the Couple).
-pub proof fn lemma_fresh_no_version(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, cts: int)
-    requires view_ok(v), couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), fresh_at(s, kid(kb), cts),
-    ensures !has_version(v, kb, cts),
+/// [T3b-5 step 3b] A commit timestamp no installed record carries holds at most a rollback record at the key (through
+/// the Couple): the version a commit overwrites, carrying the rollback as its flag.
+pub proof fn lemma_fresh_slot(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, cts: int)
+    requires view_ok(v), couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), fresh_installed(s, kid(kb), cts),
+    ensures has_version(v, kb, cts) ==> write_at(v, kb, cts).unwrap().write_type == WriteType::Rollback && rolls_back(v, kb, cts),
 {
     let k = kid(kb);
     assert(kof(k) == kb);
@@ -420,10 +447,7 @@ pub proof fn lemma_fresh_no_version(cfg: TCfg, i: int, v: MvccView, s: Proj, kb:
         let p = with_ts(kb, cts);
         assert(v.write.dom().contains(p));
         let w0 = write_at(v, kb, cts).unwrap();
-        if w0.write_type == WriteType::Rollback {
-            assert(rolls_back(v, kb, cts));
-            assert(s.rollback.contains((cts, k)));
-        } else {
+        if w0.write_type != WriteType::Rollback {
             let t0 = w0.start_ts.0 as int;
             assert(installs(v, kb, t0, cts));
             assert(s.installed.dom().contains((t0, k)) && s.installed[(t0, k)] == cts);
@@ -469,7 +493,9 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
     requires
         view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
-        fresh_at(s, kid(kb), cts),
+        // [T3b-5 step 3b] no installed record at `cts`; a rollback at it, if any, marked on the lock (the record then
+        // carries it as its flag: TiKV's overlapped rollback)
+        fresh_installed(s, kid(kb), cts), commit_marked(v, kb, cts),
         lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts <= u64::MAX,
         write_of(b) is Some, write_matches(write_of(b).unwrap(), commit_record(lock, start_ts, cts)),
     ensures
@@ -488,21 +514,21 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
     let w = write_of(b).unwrap();
     assert(kof(k) == kb);
     lemma_commit_guard(cfg, i, v, s, kb, lock, start_ts, cts);
-    lemma_fresh_no_version(cfg, i, v, s, kb, cts);
-    // [T3b-5] the lock carries no mark at `cts`: a mark names a rollback on the key (`lock_marks_ok`), which `fresh_at`
-    // excludes through the Couple; so the record is unflagged (step 3b admits the marked case)
-    assert(!rb_marked(lock.rollback_ts@, cts)) by {
+    lemma_fresh_slot(cfg, i, v, s, kb, cts);
+    assert(v.lock.dom().contains(kb));
+    // [T3b-5 step 3b] the record's flag is the rollback at `cts`: a mark names a rollback on the key (`lock_marks_ok`),
+    // and a rollback at `cts` is marked (`commit_marked`); so `over` — the record overwrites `cts`'s rollback — iff
+    // the record is flagged, and the flag keeps `rolls_back(v_, kb, cts)` as it was
+    let over = rolls_back(v, kb, cts);
+    assert(w.has_overlapped_rollback == over) by {
         if rb_marked(lock.rollback_ts@, cts) {
             let j = choose|j: int| 0 <= j < lock.rollback_ts@.len() && (#[trigger] lock.rollback_ts@[j]).0 as int == cts;
-            assert(v.lock.dom().contains(kb));
             assert(lock_marks_ok(v, kb));
             assert(rolls_back(v, kb, cts));
-            assert(rolls_back(v, kof(k), cts));
-            assert(s.rollback.contains((cts, k)) || s.fence.contains((cts, k)));
         }
     }
-    assert(!w.has_overlapped_rollback);
-    assert(v.lock.dom().contains(kb));
+    assert(!over ==> !has_version(v, kb, cts));
+    assert(over ==> s.rollback.contains((cts, k)) || s.fence.contains((cts, k))) by { if over { assert(rolls_back(v, kof(k), cts)); } }
     // `kof` is injective
     assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
     // the position of the new record names `kb` and `cts`
@@ -573,10 +599,12 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
             assert(!(t2 == t && k2 == k));
         }
     }
+    // [T3b-5 step 3b] at the new record's position `rolls_back` is as it was: the flag carries `cts`'s rollback
+    assert(rolls_back(v_, kb, cts) == over);
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) ==> rolls_back(v_, kof(k2), t2)) by {
         if with_ts(kof(k2), t2) == p {
             assert(k2 == k && t2 == cts);
-            assert(!s.rollback.contains((cts, k)));
+            if s.rollback.contains((cts, k)) { assert(rolls_back(v, kof(k), cts)); assert(over); }
         } else {
             assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
         }
@@ -585,7 +613,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {
         if with_ts(kof(k2), t2) == p {
             assert(k2 == k && t2 == cts);
-            assert(!s.fence.contains((cts, k)));
+            if s.fence.contains((cts, k)) { assert(rolls_back(v, kof(k), cts)); assert(over); assert(w.write_type != WriteType::Rollback); }
         } else {
             assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
             assert(write_at(v_, kof(k2), t2) == write_at(v, kof(k2), t2));
@@ -595,7 +623,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         s_.rollback.contains((t2, k2)) || s_.fence.contains((t2, k2)) by {
         if with_ts(kof(k2), t2) == p {
             assert(k2 == k && t2 == cts);
-            assert(!rolls_back(v_, kb, cts));
+            assert(over);
         } else {
             assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
         }
@@ -628,9 +656,10 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         #[trigger] s_.aborted.contains(t2) by {
         let p2 = kof(cfg.c[t2].primary);
         if with_ts(p2, t2) == p {
-            // the new record is a commit record, not a rollback
-            assert(write_at(v_, p2, t2).unwrap() == w);
-            assert(w.write_type != WriteType::Rollback);
+            // [T3b-5 step 3b] the new record is a commit record: it rolls `cts` back only by its flag, as the old one did
+            assert(cfg.c[t2].primary == k && t2 == cts);
+            assert(over);
+            assert(rolls_back(v, p2, t2));
         } else {
             assert(rolls_back(v, p2, t2));
         }
@@ -640,12 +669,8 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         let p2 = kof(cfg.c[t2].primary);
         assert(s.aborted.contains(t2));
         if rolls_back(v, p2, t2) {
-            assert(with_ts(p2, t2) != p) by {
-                if with_ts(p2, t2) == p {
-                    assert(p2 == kb && t2 == cts);
-                    assert(s.rollback.contains((cts, k)));
-                }
-            }
+            // [T3b-5 step 3b] at the new record's position the flag carries the rollback
+            if with_ts(p2, t2) == p { assert(p2 == kb && t2 == cts); assert(over); }
             assert(rolls_back(v_, p2, t2));
         } else {
             let c = choose|c: int| #[trigger] has_version(v, p2, c) && c > t2;
