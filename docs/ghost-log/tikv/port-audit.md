@@ -1226,3 +1226,9 @@ block, `push` `external_body` with its contract (the `panic!` arm is dead under 
 `ExSecondaryLocksStatus` removed (the type is in the verifier's view now); manifest 302 (`push` and the four wrappers in). `shims/resource_metering.rs`:
 `record_network_out_bytes` (a no-op); `shims/protobuf.rs`: the `Message` trait with `compute_size` (0).
 `scripts/port_seed_tikv.py`: the file mapped, `check_secondary_locks` out of `EXCLUDED_COMMANDS`.
+
+### 4.51 [T3b-3 step 4] `CheckSecondaryLocks` hosted (2026-10-25)
+
+No executable line of the port changed: the kind's arms in `surface/ready.rs`, `surface/effects.rs` (the
+`run_effect_exec` arm now calls `process_write`), `storage/txn/sched_store.rs` (ghost), the driver `drive_csl` and
+the harness scenario N (`scripts/bench/tikv/harness.rs`, `expected.txt` re-recorded).

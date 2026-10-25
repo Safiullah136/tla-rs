@@ -1162,6 +1162,61 @@ pub proof fn lemma_csl_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvc
     }
 }
 
+/// [T3b-3] A fence batch adds entries of `kb` alone (held).
+pub proof fn lemma_fence_put_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>, dom: ISet<u64>)
+    requires fence_put(old, new, kb, t, collapsed), batch_held(old, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new, dom),
+{
+    broadcast use crate::ports::tikv::surface::codec::axiom_with_ts;
+    let n = old.len() as int;
+    assert(CF_WRITE@ != CF_LOCK@);
+    assert forall|i: int| 0 <= i < new.len() implies held(#[trigger] new[i], dom) by {
+        if i < n { assert(new.take(n)[i] == new[i]); assert(new[i] == old[i]); }
+        else if i == n { axiom_with_ts(kb, t); assert(user_of(with_ts(kb, t)) == kb); }
+        else { assert(i == n + 1 && collapsed is Some); axiom_with_ts(kb, collapsed.unwrap()); assert(user_of(with_ts(kb, collapsed.unwrap())) == kb); }
+    }
+}
+
+pub proof fn lemma_csl_outcome_held(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, st: SecondaryLockStatus, dom: ISet<u64>)
+    requires csl_key_outcome(v, kb, start_ts, old, new, st), batch_held(old.modifies@, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new.modifies@, dom),
+{
+    let t = start_ts.0 as int;
+    if new == old { } else {
+        lemma_fence_witness(v, kb, start_ts, old, new);
+        let w = fence_witness(v, kb, start_ts, old, new);
+        lemma_fence_put_held(old.modifies@, new.modifies@, kb, t, w, dom);
+    }
+}
+
+pub proof fn lemma_csl_chain_held(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, sts: Seq<SecondaryLockStatus>, dom: ISet<u64>, j: int)
+    requires
+        csl_chain(v, keys, start_ts, states, sts, states.len() as int - 1),
+        forall|j2: int| 0 <= j2 < keys.len() ==> dom.contains(key_hash((#[trigger] keys[j2]).0@)),
+        0 <= j < states.len(),
+    ensures batch_held(states[j].modifies@, dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].modifies@.len() == 0);
+        assert forall|i: int| 0 <= i < states[0].modifies@.len() implies held(#[trigger] states[0].modifies@[i], dom) by {}
+    } else {
+        lemma_csl_chain_held(v, keys, start_ts, states, sts, dom, j - 1);
+        assert(csl_key_outcome(v, keys[j - 1].0@, start_ts, states[j - 1], states[j], sts[j - 1]));
+        lemma_csl_outcome_held(v, keys[j - 1].0@, start_ts, states[j - 1], states[j], sts[j - 1], dom);
+    }
+}
+
+/// [T3b-3] A chain certified at the snapshot holds at a view agreeing with it on the keys.
+pub proof fn lemma_csl_chain_stable_same(v: MvccView, v2: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, sts: Seq<SecondaryLockStatus>, done: int)
+    requires csl_chain(v, keys, start_ts, states, sts, done), forall|j: int| 0 <= j < keys.len() ==> key_same(v, v2, (#[trigger] keys[j]).0@),
+    ensures csl_chain(v2, keys, start_ts, states, sts, done),
+{
+    assert forall|j: int| 0 <= j < done implies csl_key_outcome(v2, keys[j].0@, start_ts, states[j], states[j + 1], #[trigger] sts[j]) by {
+        lemma_csl_outcome_stable_same(v, v2, keys[j].0@, start_ts, states[j], states[j + 1], sts[j]);
+    }
+}
+
 /// `Collapse{c, k}`'s guard is the record itself (its transaction known: the store's facts).
 pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, c: int, above: int)
     requires

@@ -20,6 +20,9 @@ use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, kno
 use crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE;
 use crate::ports::tikv::surface::drivers::{lemma_commit_gate, commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready,
     check_ready_log, check_view_ok, lite_ready};
+use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, csl_known, SecondaryLockStatus, mismatch_classic}; // [T3b-3]
+use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments, lemma_csl_chain_stable_same, lemma_csl_chain_held};
+use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
 use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_lite_fresh_start, lemma_resolve_fresh_from_view, lemma_resolve_abort_fresh_start};
 use crate::ports::tikv::surface::compose_bridge::{lemma_run_wf, resolve_evidence_at};
 use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
@@ -32,7 +35,7 @@ use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sch
 use crate::ports::tikv::storage::kv::Snapshot;
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::{TxnStatus, ProcessResult};
-use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, Prewrite, PrewritePessimistic,
+use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, Prewrite, PrewritePessimistic, CheckSecondaryLocks,
     WriteCommand, WriteContext, WriteResult};
 use crate::ports::tikv::storage::txn::commands::commit::commit_gate;
 use crate::ports::tikv::storage::txn::commands::cleanup::cleanup_gate;
@@ -93,6 +96,7 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
     match cmd {
         Command::Commit(c) => commit_gate(c.keys@, v),
         Command::Cleanup(c) => cleanup_gate(c.key, c.start_ts, v),
+        Command::CheckSecondaryLocks(c) => csl_gate(c.keys@, c.start_ts, v), // [T3b-3]
         Command::Rollback(c) => rollback_gate(c.keys@, c.start_ts, v),
         Command::CheckTxnStatus(c) => check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, v),
         Command::ResolveLockLite(c) => lite_gate(c.resolve_keys@, c.start_ts, c.commit_ts, v),
@@ -111,6 +115,7 @@ pub proof fn lemma_classic_of_gate(cmd: Command, v: MvccView)
     match cmd {
         Command::CheckTxnStatus(c) => { assert(check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, v)); },
         Command::Cleanup(c) => { assert(cleanup_gate(c.key, c.start_ts, v)); },
+        Command::CheckSecondaryLocks(c) => { assert(csl_gate(c.keys@, c.start_ts, v)); }, // [T3b-3]
         Command::Rollback(c) => { assert(rollback_gate(c.keys@, c.start_ts, v)); },
         Command::ResolveLockLite(c) => { if c.commit_ts.0 == 0 { assert(rollback_gate(c.resolve_keys@, c.start_ts, v)); } },
         Command::ResolveLock(c) => {
@@ -140,6 +145,16 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
                 #[trigger] cleanup_outcome(v0, c.key.0@, c.start_ts, true, old, new, rel)
                 && old.modifies@.len() == 0 && old.start_ts == c.start_ts && wr.to_be_write.modifies@ == new.modifies@
             &&& wr.pr == ProcessResult::Res
+            &&& wr.new_acquired_locks@.len() == 0
+        },
+        // [T3b-3] the chain to the first determined status; the reply the chain's; the status cache's entry its commit
+        Command::CheckSecondaryLocks(c) => {
+            &&& wr.pr is SecondaryLocksStatus
+            &&& exists|states: Seq<MvccTxn>, sts: Seq<SecondaryLockStatus>, done: int|
+                #[trigger] csl_chain(v0, c.keys@, c.start_ts, states, sts, done)
+                && wr.to_be_write.modifies@ == states.last().modifies@
+                && csl_status_ok(wr.pr->SecondaryLocksStatus_status, sts, done)
+            &&& wr.known_txn_status@ == csl_known(wr.pr->SecondaryLocksStatus_status, c.start_ts)
             &&& wr.new_acquired_locks@.len() == 0
         },
         Command::Rollback(c) => {
@@ -198,12 +213,27 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
     let cmdg = cmd;
     lemma_extends_refl(h);
     lemma_run_wf(cfg, h, env, sch);
-    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus { lemma_ready_of_stable(cfg, h, env, cmdg); }
+    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus || cmdg is CheckSecondaryLocks { lemma_ready_of_stable(cfg, h, env, cmdg); }
     match cmd {
         Command::Commit(c) => {
             let cg = c;
             let keys = c.keys@;
              assert(commit_gate(c.keys@, v0));
+        },
+        Command::CheckSecondaryLocks(c) => { // [T3b-3]
+            let cg = c;
+            let ks = c.keys@;
+            let ts = c.start_ts;
+            assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
+                assert(cmd_keys(cmdg)[j] == ks[j]);
+            }
+            assert forall|j: int| 0 <= j < ks.len() implies slot_free(v0, (#[trigger] ks[j]).0@, ts.0 as int) by {
+                lemma_slot_free_of(cfg, 0, vn, replay(h), ks[j].0@, ts.0 as int);
+                assert(key_same(vn, v0, ks[j].0@));
+                lemma_slot_free_same(vn, v0, ks[j].0@, ts.0 as int);
+            }
+            assert(forall|j: int| 0 <= j < ks.len() ==> mismatch_classic(v0, (#[trigger] ks[j]).0@, ts)); // from `cmd_classic`
+            assert(csl_gate(ks, ts, v0));
         },
         Command::Cleanup(c) => {
             let cg = c;
@@ -363,7 +393,11 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
         // the kinds the host does not admit (`cmd_gate` is false of them): unreachable
         Command::PrewritePessimistic(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
         Command::ResolveLockReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
-        Command::CheckSecondaryLocks(c) => { proof { assert(false); } Err(unreachable_kind_error()) }, // [T3b-3] until its gate (step 3b)
+        Command::CheckSecondaryLocks(c) => { // [T3b-3]
+            let rc = <CheckSecondaryLocks as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
     }
 }
 
@@ -409,6 +443,29 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         assert(log_frame(replay(h), replay(log1), cmdg));
                     
                     (log1, sch1)
+        },
+        Command::CheckSecondaryLocks(c) => { // [T3b-3]
+            let cg = c;
+            let ks = c.keys@;
+            let ts = c.start_ts;
+            assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
+                assert(cmd_keys(cmdg)[j] == ks[j]);
+            }
+            let (sR, tR, done) = choose|states: Seq<MvccTxn>, sts: Seq<SecondaryLockStatus>, done: int|
+                #[trigger] csl_chain(v0, ks, ts, states, sts, done)
+                && wr.to_be_write.modifies@ == states.last().modifies@
+                && csl_status_ok(wr.pr->SecondaryLocksStatus_status, sts, done);
+            let log1 = csl_log(cfg, h, vn, ks, ts, sR, done);
+            let sch1 = csl_sched(sch, vn, ks, ts, sR, done);
+            lemma_csl_chain_stable_same(v0, vn, ks, ts, sR, tR, done);
+            lemma_csl_chain_segments(cfg, 0, h, vn, ks, ts, sR, tR, done, done);
+            lemma_csl_chain_composed(cfg, h, env, sch, vn, ks, ts, sR, tR, done, done);
+            assert(sR.last() == sR[done]);
+            assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, done));
+            lemma_csl_chain_held(vn, ks, ts, sR, tR, dom, done);
+            if ks.len() == 0 { assert(done == 0); assert(log1 == h); }
+            assert(log_frame(replay(h), replay(log1), cmdg));
+            (log1, sch1)
         },
         Command::Cleanup(c) => {
             let cg = c;

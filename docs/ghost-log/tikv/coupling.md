@@ -1022,4 +1022,5 @@ between keys, each key's status, every key before the last processed `Locked`), 
 (`csl_status_ok`), the status cache's entry the commit it carries. The segments: `lemma_fence_cert` /
 `lemma_fence_segments` per fenced key (the record's stage, the collapse's), `lemma_csl_chain_segments` over the keys
 at the running view (`lemma_csl_outcome_stable`), `lemma_fence_log_composed` / `lemma_csl_chain_composed` in the
-run (`lemma_ev_fence`: the transaction begun). The host does not run the kind yet (step 4).
+run (`lemma_ev_fence`: the transaction begun). The host runs the kind (step 4): it joins readiness, the gate, the effect's
+certificate and the drivers as the T1c kinds did (roadmap §5, T3b-3 step 4).

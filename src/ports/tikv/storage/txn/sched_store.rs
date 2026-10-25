@@ -157,6 +157,7 @@ pub proof fn lemma_stable_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, en
     match x {
         Command::Commit(c) => { assert(commit_evidence(cfg, log1, env, c)); }
         Command::Cleanup(c) => { assert(abort_evidence(cfg, log1, env, c)); }
+        Command::CheckSecondaryLocks(c) => {} // [T3b-3] the evidence is the environment's alone
         Command::Rollback(c) => { assert(abort_evidence_keys(cfg, log1, env, c.keys@, c.start_ts.0 as int)); }
         Command::CheckTxnStatus(c) => {}
         Command::ResolveLockLite(c) => { assert(lite_static(cfg, 0, log1, env, c)); }
@@ -214,6 +215,7 @@ pub proof fn lemma_stable_env_grows(cfg: TCfg, log: Seq<Entry>, env0: Seq<Entry>
             if begun(env0, t) { assert(begun(env1, t)); }
             if replay(env0).cancelled.contains(t) { assert(replay(env1).cancelled.contains(t)); }
         }
+        Command::CheckSecondaryLocks(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T3b-3]
         Command::Rollback(c) => {
             let t = c.start_ts.0 as int;
             if begun(env0, t) { assert(begun(env1, t)); }

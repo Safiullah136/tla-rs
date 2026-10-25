@@ -242,7 +242,7 @@ mod scenarios {
     use vstd::prelude::Tracked; // [T2] the ghost token argument of the latches
     use std::time::Duration;
     use crate::mem_engine::{MemEngine, hex};
-    use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult};
+    use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult, CheckSecondaryLocks};
     use crate::ports::tikv::txn_types::{Lock, LockType};
     use crate::ports::tikv::shims::collections::HashMap;
     use crate::ports::tikv::storage::txn::{Latches, lock_for_keys};
@@ -258,7 +258,7 @@ mod scenarios {
     use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, ExtraOp};
     use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
     use crate::ports::tikv::surface::drivers::{drive_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
-        drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve};
+        drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl};
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
     use vstd::prelude::Ghost;
@@ -296,6 +296,9 @@ mod scenarios {
         CheckTxnStatus { ctx: Context::default(), deadline: deadline(), primary_key: key(k), lock_ts: TimeStamp::new(lock_ts),
             caller_start_ts: TimeStamp::new(caller_start_ts), current_ts: TimeStamp::new(current_ts), rollback_if_not_exist: true,
             force_sync_commit: false, resolving_pessimistic_lock: false, verify_is_primary: true }
+    }
+    fn csl_cmd(keys: &[&str], start_ts: u64) -> CheckSecondaryLocks { // [T3b-3]
+        CheckSecondaryLocks { ctx: Context::default(), deadline: deadline(), keys: keys.iter().map(|k| key(k)).collect(), start_ts: TimeStamp::new(start_ts) }
     }
     fn rollback_cmd(keys: &[&str], start_ts: u64) -> Rollback {
         Rollback { ctx: Context::default(), deadline: deadline(), keys: keys.iter().map(|k| key(k)).collect(), start_ts: TimeStamp::new(start_ts) }
@@ -609,6 +612,29 @@ mod scenarios {
             e.note(format!("M3 prewrites then commits through the concurrent host: {} transactions, 3 workers, effects written: {}", n_txn, writes));
             e.note(format!("M3 after the prewrites:\n{}", dump_pw));
             e.note(format!("M3 final state:\n{}", dump_m));
+        }
+        // N. [T3b-3] check_secondary_locks: a secondary still locked by its transaction → Locked (nothing written); a
+        //    secondary with neither lock nor record → the fence (a protected rollback record at the start timestamp),
+        //    then the same check again → RolledBack (nothing written); a fence over an earlier unprotected rollback
+        //    collapses it
+        {
+            prewrite_direct(&mut e, &["x1", "x2"], 500);
+            let mut s1 = Statistics::default();
+            let r = drive_csl(&mut e, csl_cmd(&["x2"], 500), ctx(&lm, &mut s1, &cache));
+            report("N1 drive_csl locked", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s2 = Statistics::default();
+            let r = drive_csl(&mut e, csl_cmd(&["x9"], 510), ctx(&lm, &mut s2, &cache));
+            report("N2 drive_csl fence", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s3 = Statistics::default();
+            let r = drive_csl(&mut e, csl_cmd(&["x9"], 510), ctx(&lm, &mut s3, &cache));
+            report("N2 drive_csl fenced already", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            // an unprotected rollback of 520 on x8 (a rollback command's), then a fence of 525 on x8 collapses it
+            let mut s4 = Statistics::default();
+            let r = drive_rollback(&mut e, rollback_cmd(&["x8"], 520), ctx(&lm, &mut s4, &cache));
+            report("N3 drive_rollback unprotected", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s5 = Statistics::default();
+            let r = drive_csl(&mut e, csl_cmd(&["x8"], 525), ctx(&lm, &mut s5, &cache));
+            report("N3 drive_csl collapse", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
         }
         let dump = e.dump();
         e.note(format!("final state:\n{}", dump));

@@ -19,7 +19,9 @@ use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::surface::abort::{rl_excluded_at, rl_excluded_start, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost};
 use crate::ports::tikv::surface::compose_bridge::{run_wf, begun, ticketed, authorized, resolve_evidence, resolve_evidence_at, abort_evidence_keys, lemma_resolve_evidence_frame};
 use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
-use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus, ResolveLockLite, ResolveLock, Prewrite};
+use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus, ResolveLockLite, ResolveLock, Prewrite, CheckSecondaryLocks};
+use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_keys_cost, mismatch_classic}; // [T3b-3]
+use crate::ports::tikv::surface::abort::csl_hosted;
 use crate::ports::tikv::storage::txn::commands::prewrite::{muts, Optimistic, prewrite_keys_cost, MutationLock, PrewriteKind};
 use crate::ports::tikv::surface::segments::{muts_hosted, floor_of};
 use crate::ports::tikv::surface::views::TTL_BOUND;
@@ -45,6 +47,7 @@ pub open spec fn cmd_ready(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Com
     match cmd {
         Command::Commit(c) => commit_ready(cfg, 0, log, c) && commit_evidence(cfg, log, env, c),
         Command::Cleanup(c) => cleanup_ready(cfg, 0, log, c) && abort_evidence(cfg, log, env, c),
+        Command::CheckSecondaryLocks(c) => csl_ready(cfg, 0, log, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::Rollback(c) => rollback_ready(cfg, 0, log, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_ready_log(cfg, 0, log, env, c),
         Command::ResolveLockLite(c) => lite_ready(cfg, 0, log, env, c),
@@ -60,6 +63,7 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
     match cmd {
         Command::Commit(c) => c.keys@,
         Command::Cleanup(c) => seq![c.key],
+        Command::CheckSecondaryLocks(c) => c.keys@, // [T3b-3]
         Command::Rollback(c) => c.keys@,
         Command::CheckTxnStatus(c) => seq![c.primary_key],
         Command::ResolveLockLite(c) => c.resolve_keys@,
@@ -82,6 +86,8 @@ pub open spec fn cmd_classic(cmd: Command, v: MvccView) -> bool {
     match cmd {
         Command::CheckTxnStatus(c) => crate::ports::tikv::surface::views::classic_lock(v, c.primary_key.0@),
         Command::Cleanup(c) => crate::ports::tikv::surface::views::classic_lock(v, c.key.0@),
+        // [T3b-3] the mismatching lock at each key classic (the marking of an async one is T3b-4's)
+        Command::CheckSecondaryLocks(c) => forall|j: int| 0 <= j < c.keys@.len() ==> mismatch_classic(v, (#[trigger] c.keys@[j]).0@, c.start_ts),
         Command::Rollback(c) => forall|j: int| 0 <= j < c.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] c.keys@[j]).0@),
         Command::ResolveLockLite(c) => c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] c.resolve_keys@[j]).0@),
         Command::ResolveLock(c) => forall|j: int| 0 <= j < c.key_locks@.len() && crate::ports::tikv::surface::abort::rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 ==>
@@ -96,6 +102,7 @@ pub open spec fn cmd_has_txn(cmd: Command, t: int) -> bool {
     match cmd {
         Command::Commit(c) => t == c.lock_ts.0 as int,
         Command::Cleanup(c) => t == c.start_ts.0 as int,
+        Command::CheckSecondaryLocks(c) => t == c.start_ts.0 as int, // [T3b-3]
         Command::Rollback(c) => t == c.start_ts.0 as int,
         Command::CheckTxnStatus(c) => t == c.lock_ts.0 as int,
         Command::ResolveLockLite(c) => t == c.start_ts.0 as int,
@@ -116,6 +123,7 @@ pub open spec fn eff_ex_at(cmd: Command, x: int) -> bool {
     match cmd {
         Command::Commit(c) => x == c.commit_ts.0 as int,
         Command::Cleanup(c) => x == c.start_ts.0 as int,
+        Command::CheckSecondaryLocks(c) => c.keys@.len() > 0 && x == c.start_ts.0 as int, // [T3b-3] the fences at the start timestamp
         Command::Rollback(c) => c.keys@.len() > 0 && x == c.start_ts.0 as int,
         Command::CheckTxnStatus(c) => x == c.lock_ts.0 as int,
         Command::ResolveLockLite(c) => c.resolve_keys@.len() > 0 && (if c.commit_ts.0 != 0 { x == c.commit_ts.0 as int } else { x == c.start_ts.0 as int }),
@@ -169,6 +177,11 @@ pub proof fn lemma_not_excluded_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
             Command::Cleanup(c) => {
                 let te = c.start_ts.0 as int;
                 lemma_abort_key_begun(cfg, log, env, kid(c.key.0@), te);
+                assert(ev.tickets[t] != te);
+            },
+            Command::CheckSecondaryLocks(c) => { // [T3b-3]
+                let te = c.start_ts.0 as int;
+                assert(begun(env, te));
                 assert(ev.tickets[t] != te);
             },
             Command::Rollback(c) => {
@@ -265,6 +278,14 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
             assert(fresh_start(s1, kid(c.key.0@), t));
             assert(cleanup_ready(cfg, 0, log1, c));
             assert(abort_evidence(cfg, log1, env, c));
+        },
+        Command::CheckSecondaryLocks(c) => { // [T3b-3]
+            let t = c.start_ts.0 as int;
+            lemma_not_excluded_start(cfg, log0, env, e, t);
+            assert forall|j: int| 0 <= j < c.keys@.len() implies fresh_start(s1, kid((#[trigger] c.keys@[j]).0@), t) by {
+                assert(fresh_start(s0, kid(c.keys@[j].0@), t));
+            }
+            assert(csl_ready(cfg, 0, log1, c));
         },
         Command::Rollback(c) => {
             let t = c.start_ts.0 as int;
@@ -407,6 +428,19 @@ pub open spec fn commit_static(cfg: TCfg, i: int, c: Commit) -> bool {
     &&& commit_keys_cost(c.keys@) <= usize::MAX
 }
 /// The cleanup's, without the key's freshness.
+/// [T3b-3] The stable part of a check-secondary-locks request: its keys hosted secondaries of a known transaction, the
+/// start timestamp a TSO one, the byte counter's room.
+pub open spec fn csl_static(cfg: TCfg, i: int, c: CheckSecondaryLocks) -> bool {
+    let t = c.start_ts.0 as int;
+    &&& csl_hosted(cfg, i, c.keys@, t) && tx_known(cfg, t) && c.start_ts.0 > 0
+    &&& csl_keys_cost(c.keys@) <= usize::MAX
+}
+/// [T3b-3] Its readiness: the stable part and each key's freshness for the start timestamp.
+pub open spec fn csl_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: CheckSecondaryLocks) -> bool {
+    &&& csl_static(cfg, i, c)
+    &&& forall|j: int| 0 <= j < c.keys@.len() ==> fresh_start(replay(log), kid((#[trigger] c.keys@[j]).0@), c.start_ts.0 as int)
+}
+
 pub open spec fn cleanup_static(cfg: TCfg, i: int, c: Cleanup) -> bool {
     let t = c.start_ts.0 as int;
     let k = kid(c.key.0@);
@@ -481,6 +515,7 @@ pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Co
     match cmd {
         Command::Commit(c) => commit_static(cfg, 0, c) && commit_evidence(cfg, log, env, c),
         Command::Cleanup(c) => cleanup_static(cfg, 0, c) && abort_evidence(cfg, log, env, c),
+        Command::CheckSecondaryLocks(c) => csl_static(cfg, 0, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::Rollback(c) => rollback_static(cfg, 0, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_static(cfg, 0, env, c),
         Command::ResolveLockLite(c) => lite_static(cfg, 0, log, env, c),
@@ -507,7 +542,7 @@ pub proof fn lemma_fresh_start_of_begun(log: Seq<Entry>, env: Seq<Entry>, k: int
 
 /// The abort kinds' readiness from the stable part: the freshness is the transaction's having begun.
 pub proof fn lemma_ready_of_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Command)
-    requires run_wf(log, env), cmd_stable(cfg, log, env, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus,
+    requires run_wf(log, env), cmd_stable(cfg, log, env, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus || cmd is CheckSecondaryLocks,
     ensures cmd_ready(cfg, log, env, cmd),
 {
     match cmd {
@@ -515,6 +550,12 @@ pub proof fn lemma_ready_of_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
             let t = c.start_ts.0 as int;
             lemma_abort_key_begun(cfg, log, env, kid(c.key.0@), t);
             lemma_fresh_start_of_begun(log, env, kid(c.key.0@), t);
+        },
+        Command::CheckSecondaryLocks(c) => { // [T3b-3]
+            let t = c.start_ts.0 as int;
+            assert forall|j: int| 0 <= j < c.keys@.len() implies fresh_start(replay(log), kid((#[trigger] c.keys@[j]).0@), t) by {
+                lemma_fresh_start_of_begun(log, env, kid(c.keys@[j].0@), t);
+            }
         },
         Command::Rollback(c) => {
             let t = c.start_ts.0 as int;

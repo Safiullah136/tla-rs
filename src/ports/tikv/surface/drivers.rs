@@ -36,7 +36,11 @@ use crate::ports::tikv::storage::kv::{Snapshot, WriteData, Modify};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::reader::{PointGetterBuilder, pg_gate, read_lock_ok, read_value_ok};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
-use crate::ports::tikv::storage::txn::commands::{Command, Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult};
+use crate::ports::tikv::storage::txn::commands::{Command, Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult, CheckSecondaryLocks};
+use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, SecondaryLockStatus, mismatch_classic}; // [T3b-3]
+use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments};
+use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
+use crate::ports::tikv::surface::ready::csl_ready;
 use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, known_ok};
 use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::lite_gate;
 use crate::ports::tikv::storage::txn::commands::rollback::rollback_gate;
@@ -1244,6 +1248,51 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     Ok(())
 }
 
+
+/// [T3b-3] A check of secondary locks runs on the store: its gate from the Couple (the slot at the start timestamp free
+/// on each key), its chain folded into the history as each fenced key's segments.
+pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        csl_ready(old(e).cfg(), 0, old(e).log(), c), begun(old(e).env(), c.start_ts.0 as int),
+        forall|j: int| 0 <= j < c.keys@.len() ==> mismatch_classic(old(e).view(), (#[trigger] c.keys@[j]).0@, c.start_ts), // [T3b-3] until T3b-4
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost cg = c;
+    let ghost ks = c.keys@;
+    let ghost ts = c.start_ts;
+    proof {
+        assert forall|j: int| 0 <= j < ks.len() implies slot_free(v0, (#[trigger] ks[j]).0@, ts.0 as int) by {
+            lemma_slot_free_of(cfg, 0, v0, replay(h0), ks[j].0@, ts.0 as int);
+        }
+        assert(csl_gate(ks, ts, v0));
+    }
+    let snap = e.snapshot();
+    let rc = <CheckSecondaryLocks as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let ghost rcg = rc;
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sR, tR, done) = choose|states: Seq<MvccTxn>, sts: Seq<SecondaryLockStatus>, done: int|
+        #[trigger] csl_chain(v0, ks, ts, states, sts, done)
+        && wr.to_be_write.modifies@ == states.last().modifies@
+        && csl_status_ok(wr.pr->SecondaryLocksStatus_status, sts, done);
+    let ghost log1 = csl_log(cfg, h0, v0, ks, ts, sR, done);
+    let ghost sch1 = csl_sched(sch0, v0, ks, ts, sR, done);
+    proof {
+        lemma_csl_chain_segments(cfg, 0, h0, v0, ks, ts, sR, tR, done, done);
+        lemma_csl_chain_composed(cfg, h0, env0, sch0, v0, ks, ts, sR, tR, done, done);
+        assert(sR.last() == sR[done]);
+        assert(view_after(v0, wr.to_be_write.modifies@) == rb_run_view(v0, sR, done));
+    }
+    let WriteResult { to_be_write: batch, .. } = wr;
+    let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    Ok(())
+}
 
 /// [T1c] A cleanup runs on the store: its gate from the Couple (the store's facts in view terms), its outcome folded
 /// into the history as the rollback's segment and, if the batch collapsed an earlier rollback, the collapse's.
