@@ -49,9 +49,11 @@ pub open spec fn single(cfg: TCfg) -> bool { tcfg_ok(cfg) && cfg.n == 1 }
 pub open spec fn run_logs(log: Seq<Entry>, env: Seq<Entry>) -> Seq<Seq<Entry>> { seq![log, env] }
 
 /// The store's history and the environment's log compose under the schedule. Opaque, as `composed`.
+/// [T3b-4] The classic run: no async decision recorded yet (`decided` empty), so the composed tickets are the
+/// environment's; T3b-4 step 2 (the decision's host hook) lifts the clause with the overlapped-rollback model (T3b-5).
 #[verifier::opaque]
 pub open spec fn store_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>) -> bool {
-    single(cfg) && composed(cfg, run_logs(log, env), sched)
+    single(cfg) && composed(cfg, run_logs(log, env), sched) && replay(log).decided.dom().is_empty()
 }
 
 /// The run's composed state.
@@ -147,6 +149,7 @@ pub proof fn lemma_run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
         let e = replay(env);
         &&& ds.stores.len() == 1 && ds.stores[0] == s && ds.env == e
         &&& g.tickets == e.tickets && g.snapshots == e.snapshots && g.cancelled == e.cancelled
+        &&& g.async_decided.is_empty() // [T3b-4] the classic run
         &&& g.lower.dom() == e.initial_floor.dom()
         &&& forall|t: int| #[trigger] e.initial_floor.dom().contains(t) && !s.pushed.dom().contains(t) ==> g.lower[t] == e.initial_floor[t]
         &&& g.commit_auth == s.commit_auth && g.commits == s.commits && g.locks == s.locks && g.aborted == s.aborted
@@ -169,6 +172,10 @@ pub proof fn lemma_run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
     let g = global(cfg, ds);
     reveal_with_fuel(gmap, 3);
     reveal_with_fuel(gset, 3);
+    // [T3b-4] no decision in the classic run: the joined tickets are the environment's
+    assert(crate::protocol::TiKV::compose::gdecided(cfg, ds) =~= Map::<int, int>::empty());
+    assert(g.tickets =~= e.tickets);
+    assert(g.async_decided =~= Set::<int>::empty());
     assert(g.commit_auth =~= s.commit_auth);
     assert(g.commits =~= s.commits);
     assert(g.locks =~= s.locks);
@@ -201,12 +208,15 @@ pub proof fn lemma_store_segment(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sc
         store_composed(cfg, log, env, sched),
         log_inv(cfg, 0, action_seg(cfg, log, label)), fully_closed(action_seg(cfg, log, label)),
         ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), label),
+        !(label.action is DecideAsync), // [T3b-4] the classic run: not the decision
     ensures store_composed(cfg, action_seg(cfg, log, label), env, sched.push(0)),
 {
     reveal(store_composed);
+    lemma_env_cert(cfg, log, env, sched);
     let logs = run_logs(log, env);
     lemma_extend(cfg, logs, sched, 0, label);
     assert(ext_logs(cfg, logs, 0, label) =~= run_logs(action_seg(cfg, log, label), env));
+    crate::protocol::TiKV::ghost_log::lemma_action_seg_decided(cfg, 0, log, label); // [T3b-4] `decided` stays empty
 }
 
 /// A certified environment segment whose evidence holds in the run's state extends the run.
@@ -1036,6 +1046,7 @@ pub proof fn lemma_store_composed_init(cfg: TCfg)
     reveal(store_composed);
     lemma_composed_init(cfg);
     assert(Seq::new((cfg.n + 1) as nat, |i: int| Seq::<Entry>::empty()) =~= run_logs(Seq::<Entry>::empty(), Seq::<Entry>::empty()));
+    assert(replay(Seq::<Entry>::empty()) == proj_init()); // [T3b-4] no decision at the start
 }
 
 } // verus!

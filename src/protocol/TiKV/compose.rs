@@ -60,6 +60,10 @@ pub open spec fn f_aborted(s: Proj) -> Set<int> { s.aborted }
 pub open spec fn f_pushed(s: Proj) -> Map<int, int> { s.pushed }
 pub open spec fn f_commit_auth(s: Proj) -> Map<int, int> { s.commit_auth }
 pub open spec fn f_abort_auth(s: Proj) -> Set<int> { s.abort_auth }
+pub open spec fn f_decided(s: Proj) -> Map<int, int> { s.decided } // [T3b-4]
+
+/// [T3b-4] The async decisions of every primary, as one map (the spec's tickets of the decided transactions).
+pub open spec fn gdecided(cfg: TCfg, ds: DState) -> Map<int, int> { gmap(ds, cfg.n, |s: Proj| f_decided(s)) }
 
 /// The pushes of every primary, as one map (named so that it can be a trigger).
 pub open spec fn gpushed(cfg: TCfg, ds: DState) -> Map<int, int> { gmap(ds, cfg.n, |s: Proj| f_pushed(s)) }
@@ -78,7 +82,7 @@ pub open spec fn global(cfg: TCfg, ds: DState) -> State {
         lower: Map::new(ds.env.initial_floor.dom(), |t: int| lower_of(cfg, ds, t)),
         snapshots: ds.env.snapshots,
         locks: gmap(ds, cfg.n, |s: Proj| f_locks(s)),
-        tickets: ds.env.tickets,
+        tickets: ds.env.tickets.union_prefer_right(gdecided(cfg, ds)), // [T3b-4] the TSO's, and the async decisions
         commits: gmap(ds, cfg.n, |s: Proj| f_commits(s)),
         aborted: gset(ds, cfg.n, |s: Proj| f_aborted(s)),
         cancelled: ds.env.cancelled,
@@ -90,7 +94,7 @@ pub open spec fn global(cfg: TCfg, ds: DState) -> State {
         reads: gset(ds, cfg.n, |s: Proj| f_reads(s)),
         // [T3b] the recorded minima are the stores'; the classic line decides nothing from them; [T3b-3] the fences
         // are the stores' (`check_secondary_locks`)
-        mins: gmap(ds, cfg.n, |s: Proj| f_mins(s)), async_decided: Set::empty(), fence: gset(ds, cfg.n, |s: Proj| f_fence(s)),
+        mins: gmap(ds, cfg.n, |s: Proj| f_mins(s)), async_decided: gdecided(cfg, ds).dom(), fence: gset(ds, cfg.n, |s: Proj| f_fence(s)),
     }
 }
 
@@ -116,6 +120,9 @@ pub open spec fn store_ok(cfg: TCfg, s: Proj, i: int) -> bool {
     &&& forall|t: int| #[trigger] s.pushed.dom().contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     &&& forall|t: int| #[trigger] s.commit_auth.dom().contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
+    // [T3b-4] a decision is a committed transaction's (its commit timestamp), at its primary
+    &&& forall|t: int| #[trigger] s.decided.dom().contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
+        && s.commits.dom().contains(t) && s.commits[t] == s.decided[t]
     &&& s.clock == 0 && s.snapshots.is_empty() && s.tickets.dom().is_empty() && s.cancelled.is_empty()
     &&& s.bypass.is_empty() && s.initial_floor.dom().is_empty()
 }
@@ -123,7 +130,7 @@ pub open spec fn store_ok(cfg: TCfg, s: Proj, i: int) -> bool {
 /// The environment node holds only the environment projection.
 pub open spec fn env_ok(e: Proj) -> bool {
     &&& e.locks.dom().is_empty() && e.lock_min.dom().is_empty() && e.installed.dom().is_empty() && e.rollback.is_empty() && e.reads.is_empty()
-    &&& e.mins.dom().is_empty() && e.fence.is_empty()
+    &&& e.mins.dom().is_empty() && e.fence.is_empty() && e.decided.dom().is_empty()
     &&& e.commits.dom().is_empty() && e.aborted.is_empty() && e.pushed.dom().is_empty()
     &&& e.commit_auth.dom().is_empty() && e.abort_auth.is_empty()
 }
@@ -157,6 +164,8 @@ pub open spec fn partition_ok(cfg: TCfg, ds: DState) -> bool {
         lock_min_ok(cfg, ds, i, k)
     &&& forall|t: int| #[trigger] ds.env.initial_floor.dom().contains(t) ==>
         tx_known(cfg, t) && ds.env.initial_floor[t] == cfg.c[t].initial_floor
+    // [T3b-4] a TSO ticket is never an async-decided transaction's (`wf`: a ticketed, undecided transaction fell back)
+    &&& forall|t: int| #[trigger] ds.env.tickets.dom().contains(t) ==> !gdecided(cfg, ds).dom().contains(t)
 }
 
 /// The lock on `k` at store `i`: its record's minimum is at most `lower[t]`, or [T3b] it is the minimum an async
@@ -254,6 +263,14 @@ pub open spec fn global_chars(cfg: TCfg, ds: DState) -> bool {
     &&& forall|t: int| #[trigger] gpushed(cfg, ds).dom().contains(t) ==> gpushed(cfg, ds)[t] == ds.stores[primary_home(cfg, t)].pushed[t]
     &&& forall|t: int| #[trigger] g.lower.dom().contains(t) <==> ds.env.initial_floor.dom().contains(t)
     &&& forall|t: int| #[trigger] g.lower.dom().contains(t) ==> g.lower[t] == lower_of(cfg, ds, t)
+    // [T3b-4] the decisions
+    &&& forall|t: int| #[trigger] gdecided(cfg, ds).dom().contains(t) <==>
+        (0 <= primary_home(cfg, t) < cfg.n && ds.stores[primary_home(cfg, t)].decided.dom().contains(t))
+    &&& forall|t: int| #[trigger] gdecided(cfg, ds).dom().contains(t) ==> gdecided(cfg, ds)[t] == ds.stores[primary_home(cfg, t)].decided[t]
+    &&& forall|t: int| #[trigger] g.tickets.dom().contains(t) <==> (ds.env.tickets.dom().contains(t) || gdecided(cfg, ds).dom().contains(t))
+    &&& forall|t: int| #[trigger] g.tickets.dom().contains(t) ==>
+        g.tickets[t] == (if gdecided(cfg, ds).dom().contains(t) { gdecided(cfg, ds)[t] } else { ds.env.tickets[t] })
+    &&& g.async_decided == gdecided(cfg, ds).dom()
 }
 
 pub proof fn lemma_global_chars(cfg: TCfg, ds: DState)
@@ -272,6 +289,7 @@ pub proof fn lemma_global_chars(cfg: TCfg, ds: DState)
     lemma_gmap(ds, n, |s: Proj| f_pushed(s), |t: int| primary_home(cfg, t));
     lemma_gmap(ds, n, |s: Proj| f_commit_auth(s), |t: int| primary_home(cfg, t));
     lemma_gset(ds, n, |s: Proj| f_abort_auth(s), |t: int| primary_home(cfg, t));
+    lemma_gmap(ds, n, |s: Proj| f_decided(s), |t: int| primary_home(cfg, t)); // [T3b-4]
     let g = global(cfg, ds);
     assert forall|k: int| #[trigger] g.locks.dom().contains(k) implies hosted(cfg, k) by {
         assert(ds.stores[home_of(cfg, k)].locks.dom().contains(k));
@@ -334,6 +352,15 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
         Action::ResolveAbort { txn: t, .. } => ev.decided_against ==> g.abort_auth.contains(t) || g.cancelled.contains(t),
         Action::PushMin { txn: t, .. } => ev.begun ==> g.lower.dom().contains(t),
         Action::FenceSecondary { txn: t, .. } => ev.begun ==> g.lower.dom().contains(t), // [T3b-3]
+        // [T3b-4] the async decision's claims
+        Action::DecideAsync { txn: t, ts } => {
+            &&& (ev.begun ==> g.lower.dom().contains(t))
+            &&& (ev.not_cancelled ==> !g.cancelled.contains(t))
+            &&& (ev.all_locked ==> all_locked(cfg.c, g, t))
+            &&& (ev.all_mins ==> all_mins(cfg.c, g, t))
+            &&& (ev.max_min ==> max_min(cfg.c, g, t, ts))
+            &&& (ev.lower_ok ==> g.lower.dom().contains(t) && ts >= g.lower[t])
+        },
         Action::Cancel { txn: t } => (ev.pending ==> pending(g, t))
             && (ev.no_mins ==> forall|k: int| !(owns(g, t, k) && #[trigger] g.mins.dom().contains(k))), // [T3b]
         _ => true,
@@ -429,6 +456,9 @@ pub proof fn lemma_global_init(cfg: TCfg)
     assert(g.installed =~= Set::<(int, int)>::empty());
     assert(g.rollback =~= Set::<(int, int)>::empty());
     assert(g.fence =~= Set::<(int, int)>::empty()); // [T3b-3]
+    assert(gdecided(cfg, ds) =~= Map::<int, int>::empty()); // [T3b-4]
+    assert(g.tickets =~= Map::<int, int>::empty());
+    assert(g.async_decided =~= Set::<int>::empty());
     assert(g.reads =~= Set::<Read>::empty());
 }
 
@@ -450,9 +480,11 @@ proof fn lemma_store_fields_same(cfg: TCfg, ds: DState, ds_: DState)
         forall|j: int| 0 <= j < cfg.n ==> #[trigger] ds_.stores[j].abort_auth == ds.stores[j].abort_auth,
         forall|j: int| 0 <= j < cfg.n ==> #[trigger] ds_.stores[j].mins == ds.stores[j].mins,
         forall|j: int| 0 <= j < cfg.n ==> #[trigger] ds_.stores[j].fence == ds.stores[j].fence, // [T3b-3]
+        forall|j: int| 0 <= j < cfg.n ==> #[trigger] ds_.stores[j].decided == ds.stores[j].decided, // [T3b-4]
     ensures ({
         let g = global(cfg, ds);
         let g_ = global(cfg, ds_);
+        &&& gdecided(cfg, ds_) =~= gdecided(cfg, ds)
         &&& g_.installed =~= g.installed
         &&& g_.mins =~= g.mins
         &&& g_.rollback =~= g.rollback
@@ -486,6 +518,11 @@ proof fn lemma_store_fields_same(cfg: TCfg, ds: DState, ds_: DState)
         if hosted(cfg, p.1) { assert(ds_.stores[home_of(cfg, p.1)].fence == ds.stores[home_of(cfg, p.1)].fence); }
     }
     assert(g_.fence =~= g.fence);
+    assert forall|t: int| #![auto] gdecided(cfg, ds_).dom().contains(t) == gdecided(cfg, ds).dom().contains(t)
+        && (gdecided(cfg, ds_).dom().contains(t) ==> gdecided(cfg, ds_)[t] == gdecided(cfg, ds)[t]) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)].decided == ds.stores[primary_home(cfg, t)].decided); }
+    }
+    assert(gdecided(cfg, ds_) =~= gdecided(cfg, ds));
     assert forall|r: Read| g_.reads.contains(r) == g.reads.contains(r) by {
         if hosted(cfg, r.key) { assert(ds_.stores[home_of(cfg, r.key)].reads == ds.stores[home_of(cfg, r.key)].reads); }
     }
@@ -528,8 +565,13 @@ proof fn lemma_update_chars(cfg: TCfg, ds: DState, i: int, s_: Proj)
         &&& stores_ok(cfg, ds_) && ds_.env == ds.env && ds_.stores.len() == cfg.n && ds_.stores[i] == s_
         &&& forall|j: int| 0 <= j < cfg.n && j != i ==> #[trigger] ds_.stores[j] == ds.stores[j]
         &&& global_chars(cfg, ds_)
-        &&& g_.clock == g.clock && g_.snapshots == g.snapshots && g_.tickets == g.tickets
+        &&& g_.clock == g.clock && g_.snapshots == g.snapshots
         &&& g_.cancelled == g.cancelled && g_.bypass == g.bypass
+        // [T3b-4] the decisions: the other primaries' as they were; the tickets as they were when this store's are
+        &&& forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) ==>
+            (#[trigger] gdecided(cfg, ds_).dom().contains(t) == gdecided(cfg, ds).dom().contains(t)
+                && (gdecided(cfg, ds).dom().contains(t) ==> gdecided(cfg, ds_)[t] == gdecided(cfg, ds)[t]))
+        &&& (s_.decided == ds.stores[i].decided ==> gdecided(cfg, ds_) =~= gdecided(cfg, ds) && g_.tickets =~= g.tickets && g_.async_decided =~= g.async_decided)
         &&& g_.lower.dom() == g.lower.dom()
         &&& forall|k: int| hosted(cfg, k) && home_of(cfg, k) != i ==>
             (#[trigger] g_.locks.dom().contains(k) == g.locks.dom().contains(k)
@@ -620,8 +662,23 @@ proof fn lemma_update_chars(cfg: TCfg, ds: DState, i: int, s_: Proj)
     assert(ds_.stores[i] == s_);
     assert(forall|j: int| 0 <= j < cfg.n && j != i ==> #[trigger] ds_.stores[j] == ds.stores[j]);
     assert(global_chars(cfg, ds_));
-    assert(g_.clock == g.clock && g_.snapshots == g.snapshots && g_.tickets == g.tickets);
+    assert(g_.clock == g.clock && g_.snapshots == g.snapshots);
     assert(g_.cancelled == g.cancelled && g_.bypass == g.bypass);
+    // [T3b-4] the decisions' frame
+    assert forall|t: int| !(0 <= primary_home(cfg, t) < cfg.n && primary_home(cfg, t) == i) implies
+        (#[trigger] gdecided(cfg, ds_).dom().contains(t) == gdecided(cfg, ds).dom().contains(t)
+            && (gdecided(cfg, ds).dom().contains(t) ==> gdecided(cfg, ds_)[t] == gdecided(cfg, ds)[t])) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)] == ds.stores[primary_home(cfg, t)]); }
+    }
+    if s_.decided == ds.stores[i].decided {
+        assert forall|t: int| #![auto] gdecided(cfg, ds_).dom().contains(t) == gdecided(cfg, ds).dom().contains(t)
+            && (gdecided(cfg, ds_).dom().contains(t) ==> gdecided(cfg, ds_)[t] == gdecided(cfg, ds)[t]) by {
+            if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)].decided == ds.stores[primary_home(cfg, t)].decided); }
+        }
+        assert(gdecided(cfg, ds_) =~= gdecided(cfg, ds));
+        assert(g_.tickets =~= g.tickets);
+        assert(g_.async_decided =~= g.async_decided);
+    }
     assert(g_.lower.dom() == g.lower.dom());
     assert forall|k: int| hosted(cfg, k) && home_of(cfg, k) != i implies
         (#[trigger] g_.locks.dom().contains(k) == g.locks.dom().contains(k)
@@ -675,6 +732,7 @@ pub proof fn lemma_compose_action(cfg: TCfg, ds: DState, i: int, label: TLabel, 
         Action::Cancel { txn: t } => lemma_compose_cancel(cfg, ds, i, label, s_),
         Action::PrewriteAsync { txn: t, key: k, min } => lemma_compose_prewrite_async(cfg, ds, i, label, s_),
         Action::FenceSecondary { txn: t, key: k } => lemma_compose_fence_secondary(cfg, ds, i, label, s_), // [T3b-3]
+        Action::DecideAsync { txn: t, ts } => lemma_compose_decide_async(cfg, ds, i, label, s_), // [T3b-4]
         _ => { assert(false); },
     }
 }
@@ -776,6 +834,166 @@ proof fn lemma_compose_fence_secondary(cfg: TCfg, ds: DState, i: int, label: TLa
         let u = ds.stores[j].locks[k2];
         assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
         assert(ds_.stores[j].lock_min[k2] == ds.stores[j].lock_min[k2]);
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+/// [T3b-4] The async decision composes: at the primary, `pending` is its own fields and the evidence (begun, not
+/// cancelled); the keys' locks and minima and the maximum are the evidence; the composed `commits` and the joined
+/// `tickets` gain `t` (no TSO ticket of `t` stands: `wf`'s "a ticketed, undecided, unaborted transaction fell back"
+/// against `all_mins`), `async_decided` gains `t`.
+#[verifier::rlimit(40)]
+proof fn lemma_compose_decide_async(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is DecideAsync,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::DecideAsync { txn: t, ts } => {
+    assert(i == primary_home(cfg, t) && i < cfg.n);
+    assert(0 <= primary_home(cfg, t) < cfg.n);
+    assert(s == ds.stores[i]);
+    assert(!g.commits.dom().contains(t));
+    assert(!g.aborted.contains(t));
+    assert(g.lower.dom().contains(t));
+    assert(pending(g, t));
+    assert(enabled(c, g, label.action));
+    assert(s_ == Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), ..s });
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|u: int| #[trigger] s_.commits.dom().contains(u) implies tx_known(cfg, u) && primary_home(cfg, u) == i by {}
+        assert forall|u: int| #[trigger] s_.decided.dom().contains(u) implies tx_known(cfg, u) && primary_home(cfg, u) == i
+            && s_.commits.dom().contains(u) && s_.commits[u] == s_.decided[u] by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(g_.locks =~= g.locks) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+            if hosted(cfg, k2) && home_of(cfg, k2) == i { assert(ds_.stores[i].locks == s.locks); }
+        }
+    }
+    assert(g_.installed =~= g.installed) by {
+        assert forall|q: (int, int)| #![auto] g_.installed.contains(q) == g.installed.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].installed == s.installed); }
+        }
+    }
+    assert(g_.rollback =~= g.rollback) by {
+        assert forall|q: (int, int)| #![auto] g_.rollback.contains(q) == g.rollback.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].rollback == s.rollback); }
+        }
+    }
+    assert(g_.fence =~= g.fence) by {
+        assert forall|q: (int, int)| #![auto] g_.fence.contains(q) == g.fence.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].fence == s.fence); }
+        }
+    }
+    assert(g_.reads =~= g.reads) by {
+        assert forall|r: Read| #![auto] g_.reads.contains(r) == g.reads.contains(r) by {
+            if hosted(cfg, r.key) && home_of(cfg, r.key) == i { assert(ds_.stores[i].reads == s.reads); }
+        }
+    }
+    assert(g_.mins =~= g.mins) by {
+        assert forall|q: int| #![auto] g_.mins.dom().contains(q) || (g.mins).dom().contains(q) implies
+            g_.mins.dom().contains(q) == (g.mins).dom().contains(q)
+            && (g_.mins.dom().contains(q) ==> g_.mins[q] == (g.mins)[q]) by {
+            if hosted(cfg, q) && home_of(cfg, q) == i { assert(ds_.stores[i].mins == s_.mins); }
+        }
+    }
+    lemma_global_chars(cfg, ds_);
+    assert(g_.commits =~= g.commits.insert(t, ts)) by {
+        assert forall|u: int| #![auto] g_.commits.dom().contains(u) == g.commits.insert(t, ts).dom().contains(u)
+            && (g_.commits.dom().contains(u) ==> g_.commits[u] == g.commits.insert(t, ts)[u]) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].commits == s.commits.insert(t, ts)); }
+        }
+    }
+    assert(gdecided(cfg, ds_) =~= gdecided(cfg, ds).insert(t, ts)) by {
+        assert forall|u: int| #![auto] gdecided(cfg, ds_).dom().contains(u) == gdecided(cfg, ds).insert(t, ts).dom().contains(u)
+            && (gdecided(cfg, ds_).dom().contains(u) ==> gdecided(cfg, ds_)[u] == gdecided(cfg, ds).insert(t, ts)[u]) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].decided == s.decided.insert(t, ts)); }
+        }
+    }
+    assert(g_.tickets =~= g.tickets.insert(t, ts));
+    assert(g_.async_decided =~= g.async_decided.insert(t));
+    assert(g_.aborted =~= g.aborted) by {
+        assert forall|u: int| #![auto] g_.aborted.contains(u) == g.aborted.contains(u) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].aborted == s.aborted); }
+        }
+    }
+    assert(g_.commit_auth =~= g.commit_auth) by {
+        assert forall|u: int| #![auto] g_.commit_auth.dom().contains(u) == g.commit_auth.dom().contains(u)
+            && (g_.commit_auth.dom().contains(u) ==> g_.commit_auth[u] == g.commit_auth[u]) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].commit_auth == s.commit_auth); }
+        }
+    }
+    assert(g_.abort_auth =~= g.abort_auth) by {
+        assert forall|u: int| #![auto] g_.abort_auth.contains(u) == g.abort_auth.contains(u) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].abort_auth == s.abort_auth); }
+        }
+    }
+    assert(gpushed(cfg, ds_) =~= gpushed(cfg, ds)) by {
+        assert forall|u: int| #[trigger] gpushed(cfg, ds_).dom().contains(u) == gpushed(cfg, ds).dom().contains(u)
+            && (gpushed(cfg, ds).dom().contains(u) ==> gpushed(cfg, ds_)[u] == gpushed(cfg, ds)[u]) by {
+            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i {
+                assert(ds_.stores[i].pushed == s.pushed);
+                assert(gpushed(cfg, ds_).dom().contains(u) == ds_.stores[i].pushed.dom().contains(u));
+                assert(gpushed(cfg, ds).dom().contains(u) == ds.stores[i].pushed.dom().contains(u));
+            }
+        }
+    }
+    assert(g_.lower =~= g.lower) by {
+        assert forall|u: int| #![auto] g_.lower.dom().contains(u) implies g_.lower[u] == g.lower[u] by {
+            assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+        }
+    }
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
+        tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n
+            && ds_.stores[primary_home(cfg, q.0)].commits.dom().contains(q.0)
+            && ds_.stores[primary_home(cfg, q.0)].commits[q.0] == ds_.stores[j].installed[q] by {
+        assert(ds.stores[j].installed.dom().contains(q) && ds.stores[j].installed[q] == ds_.stores[j].installed[q]);
+        let ph = primary_home(cfg, q.0);
+        if ph == i { assert(q.0 != t); assert(ds_.stores[i].commits == s.commits.insert(t, ts)); }
+        else { assert(ds_.stores[ph].commits == ds.stores[ph].commits); }
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        assert(ds_.stores[ph].locks == ds.stores[ph].locks && ds_.stores[ph].aborted == ds.stores[ph].aborted);
+        if ds.stores[ph].commits.dom().contains(u) { assert(ds_.stores[ph].commits.dom().contains(u)); }
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        assert(ds.stores[j].locks.dom().contains(k2) && ds.stores[j].locks[k2] == ds_.stores[j].locks[k2]);
+        assert(lock_min_ok(cfg, ds, j, k2));
+        let u = ds.stores[j].locks[k2];
+        assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+        assert(ds_.stores[j].lock_min[k2] == ds.stores[j].lock_min[k2]);
+    }
+    assert forall|u: int| #[trigger] ds_.env.tickets.dom().contains(u) implies !gdecided(cfg, ds_).dom().contains(u) by {
+        if u == t {
+            assert(g.tickets.dom().contains(t));
+            assert(!g.async_decided.contains(t));
+            assert(!all_mins(c, g, t));
+            assert(false);
+        }
     }
     assert(partition_ok(cfg, ds_));
         }
@@ -914,6 +1132,12 @@ proof fn lemma_compose_issue_commit(cfg: TCfg, ds: DState, i: int, label: TLabel
     lemma_global_chars(cfg, ds_);
     assert(g_.locks =~= g.locks);
     assert(g_.lower =~= g.lower);
+    // [T3b-4] no decision of `t` (pending): the joined tickets gain `t` as the environment's do
+    assert(!gdecided(cfg, ds).dom().contains(t)) by {
+        if gdecided(cfg, ds).dom().contains(t) { assert(ds.stores[primary_home(cfg, t)].commits.dom().contains(t)); assert(g.commits.dom().contains(t)); }
+    }
+    assert(g_.tickets =~= g.tickets.insert(t, ts));
+    assert(g_.async_decided =~= g.async_decided);
     assert(g_ == apply(c, g, label.action));
     assert forall|j: int, k: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k) implies lock_min_ok(cfg, ds_, j, k) by {
         assert(lock_min_ok(cfg, ds, j, k));
@@ -1245,7 +1469,10 @@ proof fn lemma_compose_prewrite(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
                 assert(ph == i);
                 if ds.stores[ph].commits.dom().contains(t) {
                     assert(g.commits.dom().contains(t));
-                    assert(g.installed.contains((t, c[t].primary)));
+                    // [T3b-4] committed: the primary's record installed or still locked by `t` (`commit_ready`); neither here
+                    assert(g.installed.contains((t, c[t].primary)) || owns(g, t, c[t].primary));
+                    assert(!g.locks.dom().contains(k));
+                    assert(!g.installed.contains((t, k)));
                 } else if ds.stores[ph].aborted.contains(t) {
                     // [T1c] excluded by the local guard: on the primary, `t` is not aborted
                     assert(s.aborted.contains(t));
@@ -1526,12 +1753,13 @@ proof fn lemma_compose_resolve_commit(cfg: TCfg, ds: DState, i: int, label: TLab
             // is committed (so `(t, primary)` is installed and the primary is not locked by `t`)
             if c[u].primary == k {
                 assert(u == t);
-                assert(g.installed.contains((t, c[t].primary)));
-                assert(g.locks.dom().contains(k) && g.locks[k] == t);
-                assert(!g.installed.contains((g.locks[k], k)));
-                assert(false);
+                // [T3b-4] `t` is committed (its primary's record installed, or — decided — its primary still locked):
+                // the primary store's `commits` has it either way
+                assert(g.commits.dom().contains(t));
+                assert(ds.stores[ph].commits.dom().contains(t));
+            } else {
+                assert(s_.locks.dom().contains(c[u].primary) && s_.locks[c[u].primary] == u);
             }
-            assert(s_.locks.dom().contains(c[u].primary) && s_.locks[c[u].primary] == u);
         }
     }
     assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
@@ -2328,7 +2556,11 @@ proof fn lemma_compose_cancel(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: 
     assert(i == cfg.n);
     assert(ds_.stores == ds.stores);
     assert(s == ds.env);
-    assert(g.tickets == ds.env.tickets);
+    // [T3b-4] no decision of `t` (pending: not committed; a decision is a commit): the composed tickets lack `t`
+    assert(!gdecided(cfg, ds).dom().contains(t)) by {
+        if gdecided(cfg, ds).dom().contains(t) { assert(ds.stores[primary_home(cfg, t)].commits.dom().contains(t)); assert(g.commits.dom().contains(t)); }
+    }
+    assert(!g.tickets.dom().contains(t));
     assert(enabled(c, g, label.action));
     lemma_store_fields_same(cfg, ds, ds_);
     lemma_global_chars(cfg, ds_);
@@ -2445,9 +2677,11 @@ proof fn lemma_store_fields_same_tx(cfg: TCfg, ds: DState, ds_: DState, i: int)
         ds_.stores[i].commits == ds.stores[i].commits, ds_.stores[i].aborted == ds.stores[i].aborted,
         ds_.stores[i].pushed == ds.stores[i].pushed, ds_.stores[i].commit_auth == ds.stores[i].commit_auth,
         ds_.stores[i].abort_auth == ds.stores[i].abort_auth,
+        ds_.stores[i].decided == ds.stores[i].decided, // [T3b-4]
     ensures ({
         let g = global(cfg, ds);
         let g_ = global(cfg, ds_);
+        &&& gdecided(cfg, ds_) =~= gdecided(cfg, ds)
         &&& g_.commits =~= g.commits
         &&& g_.aborted =~= g.aborted
         &&& g_.commit_auth =~= g.commit_auth
@@ -2480,6 +2714,13 @@ proof fn lemma_store_fields_same_tx(cfg: TCfg, ds: DState, ds_: DState, i: int)
         && (gpushed(cfg, ds_).dom().contains(t) ==> gpushed(cfg, ds_)[t] == gpushed(cfg, ds)[t]) by {
         if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)].pushed == ds.stores[primary_home(cfg, t)].pushed); }
     }
+    // [T3b-4] the decisions, as the commits
+    assert forall|j: int| 0 <= j < cfg.n implies #[trigger] ds_.stores[j].decided == ds.stores[j].decided by {}
+    assert forall|t: int| #![auto] gdecided(cfg, ds_).dom().contains(t) == gdecided(cfg, ds).dom().contains(t)
+        && (gdecided(cfg, ds_).dom().contains(t) ==> gdecided(cfg, ds_)[t] == gdecided(cfg, ds)[t]) by {
+        if 0 <= primary_home(cfg, t) < cfg.n { assert(ds_.stores[primary_home(cfg, t)].decided == ds.stores[primary_home(cfg, t)].decided); }
+    }
+    assert(gdecided(cfg, ds_) =~= gdecided(cfg, ds));
 }
 
 /// The per-key fields other than the locks are unchanged when store `i`'s are.

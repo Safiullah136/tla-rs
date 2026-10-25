@@ -1024,3 +1024,20 @@ between keys, each key's status, every key before the last processed `Locked`), 
 at the running view (`lemma_csl_outcome_stable`), `lemma_fence_log_composed` / `lemma_csl_chain_composed` in the
 run (`lemma_ev_fence`: the transaction begun). The host runs the kind (step 4): it joins readiness, the gate, the effect's
 certificate and the drivers as the T1c kinds did (roadmap §5, T3b-3 step 4).
+
+### 4.18 [T3b-4] The async decision in the node log (2026-10-25)
+
+`DecideAsync{t, ts}` is recorded at `t`'s primary store: `Proj.decided[t] = ts` beside `commits[t] = ts`. The
+decision is the client's or the resolver's, told to the primary (the host hook of T3b-4 step 2 carries their aggregate
+of the prewrite replies as the label's evidence: every key locked by `t` with a minimum, `ts` their maximum, at or
+above the floor; `t` begun and not cancelled). The composition joins the primaries' decisions into the spec's
+`tickets` (a decision wins over a TSO ticket, which `partition_ok` says never coexists with it) and reads
+`async_decided` off them; `commits` stays the primaries' fold, so a decided transaction's commit is in its primary's
+`commits` before any record is installed — which `commit_ready`'s "committed means installed or still locked" covers
+where the classic proofs read "committed means installed". The commit of a decided transaction's keys is
+`ResolveCommit` under the primary's reply (`ObserveStatus` reads `commits`), the primary's own included.
+
+The classic run keeps "no decision yet" in `store_composed` until T3b-5 has weakened the freshness facts: a decided
+timestamp may coincide with a later transaction's start timestamp (TiKV's overlapped rollback), so the two freshness
+derivations that rest on the TSO tickets' uniqueness (`lemma_fresh_start_of_begun`, the commit's `fresh_at`) are
+re-proved by the lock order first.

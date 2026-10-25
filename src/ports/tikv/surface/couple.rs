@@ -1211,6 +1211,7 @@ pub proof fn lemma_fresh_at(cfg: TCfg, ds: DState, i: int, k: int, t: int)
         partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n,
         global(cfg, ds).tickets.dom().contains(t),
         !ds.stores[i].installed.dom().contains((t, k)),
+        global(cfg, ds).async_decided.is_empty(), // [T3b-4] the classic run (the tickets' uniqueness is of undecided transactions; T3b-5 re-proves by the lock order)
     ensures fresh_at(ds.stores[i], k, global(cfg, ds).tickets[t]),
 {
     let s = ds.stores[i];
@@ -1252,6 +1253,7 @@ pub proof fn lemma_fresh_start(cfg: TCfg, ds: DState, i: int, k: int, t: int)
     requires
         partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n,
         global(cfg, ds).lower.dom().contains(t),
+        global(cfg, ds).async_decided.is_empty(), // [T3b-4] the classic run (a decided timestamp may be a begun transaction's: T3b-5)
     ensures fresh_start(ds.stores[i], k, t),
 {
     let s = ds.stores[i];

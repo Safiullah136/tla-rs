@@ -1232,3 +1232,11 @@ block, `push` `external_body` with its contract (the `panic!` arm is dead under 
 No executable line of the port changed: the kind's arms in `surface/ready.rs`, `surface/effects.rs` (the
 `run_effect_exec` arm now calls `process_write`), `storage/txn/sched_store.rs` (ghost), the driver `drive_csl` and
 the harness scenario N (`scripts/bench/tikv/harness.rs`, `expected.txt` re-recorded).
+
+### 4.52 [T3b-4 step 1] The async decision in the node log and the composition (2026-10-25)
+
+No executable line changed. `protocol/TiKV/ghost_log.rs` (`Proj.decided`, `Field::Decided`, `DecideAsync`'s guard /
+effect / sets, the evidence fields, `lemma_action_seg_decided`), `protocol/TiKV/compose.rs` (the decisions' fold into
+`tickets` / `async_decided`, `partition_ok`'s clause, `lemma_compose_decide_async`, the frame lemmas), the bridge's
+classic-run clause in `store_composed` and the two global freshness lemmas' premise (`surface/couple.rs`), as
+coupling.md §4.18.

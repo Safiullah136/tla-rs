@@ -65,6 +65,9 @@ pub struct Proj {
     pub fence: Set<(int, int)>,
     // ---- primary-store projection: the transactions whose primary this store hosts ----
     pub commits: Map<int, int>,
+    /// [T3b-4] `txn -> ts`: the async decisions recorded at the primary (the spec's `tickets` of `async_decided`
+    /// transactions; `commits` holds them too). The decision is the client's or the resolver's, told to the primary.
+    pub decided: Map<int, int>,
     pub aborted: Set<int>,
     /// The minimum `PushMin` has raised the transaction to; absent until the first push.
     pub pushed: Map<int, int>,
@@ -84,7 +87,7 @@ pub open spec fn proj_init() -> Proj {
     Proj {
         locks: Map::empty(), installed: Map::empty(), rollback: Set::empty(), reads: Set::empty(),
         lock_min: Map::empty(), mins: Map::empty(), fence: Set::empty(),
-        commits: Map::empty(), aborted: Set::empty(), pushed: Map::empty(),
+        commits: Map::empty(), decided: Map::empty(), aborted: Set::empty(), pushed: Map::empty(),
         commit_auth: Map::empty(), abort_auth: Set::empty(),
         clock: 0, snapshots: Set::empty(), tickets: Map::empty(), cancelled: Set::empty(),
         bypass: Set::empty(), initial_floor: Map::empty(),
@@ -103,6 +106,8 @@ pub enum Field {
     Fence(int, int),
     Read(Read),
     Commit(int),
+    /// [T3b-4] `txn`: an async decision (its commit timestamp)
+    Decided(int),
     Aborted(int),
     Pushed(int),
     CommitAuth(int),
@@ -149,6 +154,10 @@ pub open spec fn apply_set(s: Proj, f: Field, v: Value) -> Proj {
         Field::Commit(t) => match v {
             Some(c) => Proj { commits: s.commits.insert(t, c), ..s },
             None => s,
+        },
+        Field::Decided(t) => match v {
+            Some(ts) => Proj { decided: s.decided.insert(t, ts), ..s },
+            None => Proj { decided: s.decided.remove(t), ..s },
         },
         Field::Aborted(t) => Proj { aborted: s.aborted.insert(t), ..s },
         Field::Pushed(t) => match v {
@@ -242,12 +251,17 @@ pub struct Ev {
     pub not_all_mins: bool,
     /// [T3b] no key of `t` has a recorded minimum (`Cancel`)
     pub no_mins: bool,
+    /// [T3b-4] `DecideAsync`'s claims: `t` not cancelled; every key of `t` locked by `t` with a minimum; the decided
+    /// timestamp is the minima's maximum
+    pub not_cancelled: bool,
+    pub all_mins: bool,
+    pub max_min: bool,
 }
 
 pub open spec fn no_ev() -> Ev {
     Ev { begun: false, decided_against: false, ticket: None, commit: None, snapshot: false,
          pending: false, all_locked: false, lower_ok: false, ticket_ok: false, fallen_back: false,
-         mins_ok: false, not_all_mins: false, no_mins: false }
+         mins_ok: false, not_all_mins: false, no_mins: false, not_cancelled: false, all_mins: false, max_min: false }
 }
 
 /// The label of a closed segment: the spec action and the evidence.
@@ -288,6 +302,8 @@ pub open spec fn supported(a: Action) -> bool {
         Action::PrewriteAsync { .. } => true,
         // [T3b-3] the fence of a secondary (`check_secondary_locks`)
         Action::FenceSecondary { .. } => true,
+        // [T3b-4] the async decision, recorded at the primary
+        Action::DecideAsync { .. } => true,
         _ => false,
     }
 }
@@ -308,7 +324,7 @@ pub open spec fn action_home(cfg: TCfg, a: Action) -> int {
         Action::Prewrite { key, .. } | Action::ResolveCommit { key, .. } | Action::ResolveAbort { key, .. }
         | Action::Collapse { key, .. } | Action::PrewriteAsync { key, .. } | Action::FenceSecondary { key, .. } => home_of(cfg, key),
         Action::ReadKey { read } | Action::ReadThrough { read } => home_of(cfg, read.key),
-        Action::CommitPrimary { txn } | Action::AbortPrimary { txn } | Action::PushMin { txn, .. }
+        Action::CommitPrimary { txn } | Action::AbortPrimary { txn } | Action::PushMin { txn, .. } | Action::DecideAsync { txn, .. }
         | Action::ObserveStatus { txn } => primary_home(cfg, txn),
         _ => cfg.n,
     }
@@ -434,6 +450,15 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& !(s.locks.dom().contains(k) && s.locks[k] == t)
             &&& !s.installed.dom().contains((t, k))
         },
+        // [T3b-4] the async decision, recorded at `t`'s primary store: `t` begun and not cancelled (evidence), not
+        // committed nor aborted (its own fields); every key locked by `t` with a minimum and `ts` their maximum, at or
+        // above the floor (the client's aggregate of the prewrite replies: claims checked by the composition)
+        Action::DecideAsync { txn: t, ts } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && primary_home(cfg, t) == i
+            &&& ev.begun && ev.not_cancelled
+            &&& !s.commits.dom().contains(t) && !s.aborted.contains(t)
+            &&& ev.all_locked && ev.all_mins && ev.max_min && ev.lower_ok
+        },
         // [T1c] the client cancels `t`: the environment node; `t` pending is its claim about the stores (`ev_ok`), the
         // ticket's absence its own field
         Action::Cancel { txn: t } => {
@@ -530,6 +555,7 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
         },
         Action::Collapse { txn: t, key: k } => Proj { rollback: s.rollback.remove((t, k)), ..s },
         Action::FenceSecondary { txn: t, key: k } => Proj { fence: s.fence.insert((t, k)), ..s }, // [T3b-3]
+        Action::DecideAsync { txn: t, ts } => Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), ..s }, // [T3b-4]
         Action::Cancel { txn: t } => Proj { cancelled: s.cancelled.insert(t), ..s },
         _ => s,
     }
@@ -594,6 +620,7 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
         Action::PushMin { txn: t, lower } => seq![(Field::Pushed(t), Some(lower)), (Field::LockMin(c[t].primary), Some(lower))],
         Action::Collapse { txn: t, key: k } => seq![(Field::Rollback(t, k), None)],
         Action::FenceSecondary { txn: t, key: k } => seq![(Field::Fence(t, k), Some(0int))], // [T3b-3]
+        Action::DecideAsync { txn: t, ts } => seq![(Field::Commit(t), Some(ts)), (Field::Decided(t), Some(ts))], // [T3b-4]
         Action::Cancel { txn: t } => seq![(Field::Cancelled(t), Some(0int))],
         _ => Seq::empty(),
     }
@@ -873,6 +900,9 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
         Action::FenceSecondary { txn: t, key: k } => {
             lemma_apply_sets_1(s, fs);
         },
+        Action::DecideAsync { txn: t, ts } => {
+            lemma_apply_sets_2(s, fs);
+        },
         _ => {},
     }
 }
@@ -903,6 +933,61 @@ pub proof fn lemma_action_seg(cfg: TCfg, i: int, log: Seq<Entry>, label: TLabel)
     assert(TikvP::action_holds(label, seg_state_from::<TikvP>(s0, l2), replay_from::<TikvP>(s0, l2), c, seg_sends::<TikvP>(l2)));
     assert(seg_dsts_ok::<TikvP>(l2, label));
     lemma_group_close_from::<TikvP>(s0, l2, label, c);
+}
+
+/// [T3b-4] The sets of any action but the decision leave `decided` alone.
+proof fn lemma_apply_sets_decided(s: Proj, fs: Seq<(Field, Value)>)
+    requires forall|j: int| 0 <= j < fs.len() ==> !((#[trigger] fs[j]).0 is Decided),
+    ensures apply_sets(s, fs).decided == s.decided,
+    decreases fs.len(),
+{
+    if fs.len() > 0 {
+        assert forall|j: int| 0 <= j < fs.drop_last().len() implies !((#[trigger] fs.drop_last()[j]).0 is Decided) by { assert(fs.drop_last()[j] == fs[j]); }
+        lemma_apply_sets_decided(s, fs.drop_last());
+        assert(fs.last() == fs[fs.len() - 1]);
+        assert(!(fs.last().0 is Decided));
+    }
+}
+
+/// [T3b-4] No action but the decision writes `Field::Decided`.
+proof fn lemma_local_sets_decided(cfg: TCfg, s: Proj, label: TLabel)
+    requires !(label.action is DecideAsync),
+    ensures forall|j: int| 0 <= j < local_sets(cfg, s, label).len() ==> !((#[trigger] local_sets(cfg, s, label)[j]).0 is Decided),
+{
+    let fs = local_sets(cfg, s, label);
+    assert forall|j: int| 0 <= j < fs.len() implies !((#[trigger] fs[j]).0 is Decided) by {
+        match label.action {
+            Action::Begin { .. } => {}, Action::Snapshot { .. } => {}, Action::Prewrite { .. } => {}, Action::IssueCommit { .. } => {},
+            Action::CommitPrimary { .. } => {}, Action::ResolveCommit { .. } => {}, Action::ObserveStatus { .. } => {}, Action::ReadKey { .. } => {},
+            Action::AbortPrimary { .. } => {}, Action::ResolveAbort { .. } => {}, Action::PushMin { .. } => {}, Action::Collapse { .. } => {},
+            Action::Cancel { .. } => {}, Action::PrewriteAsync { .. } => {}, Action::FenceSecondary { .. } => {},
+            _ => {},
+        }
+    }
+}
+
+/// [T3b-4] A segment of any action but the decision leaves the replay's `decided` alone (the classic run's clause of
+/// the composition bridge).
+pub proof fn lemma_action_seg_decided(cfg: TCfg, i: int, log: Seq<Entry>, label: TLabel)
+    requires log_inv(cfg, i, log), fully_closed(log), !(label.action is DecideAsync),
+    ensures replay(action_seg(cfg, log, label)).decided == replay(log).decided,
+{
+    let s0 = proj_init();
+    let c = (cfg, i);
+    let l1 = log.push(Entry::Tick);
+    lemma_group_open_from::<TikvP>(s0, log, Entry::Tick, c);
+    let fs = local_sets(cfg, replay(log), label);
+    lemma_push_sets(cfg, i, l1, fs);
+    let l2 = push_sets(l1, fs);
+    assert(replay(l1) == replay(log));
+    lemma_local_sets_decided(cfg, replay(log), label);
+    lemma_apply_sets_decided(replay(log), fs);
+    assert(replay(l2).decided == replay(log).decided);
+    let l3 = l2.push(Entry::Close(label));
+    assert(l3.drop_last() =~= l2);
+    assert(l3.last() == Entry::Close(label));
+    assert(replay(l3) == replay(l2));
+    assert(action_seg(cfg, log, label) == l3);
 }
 
 /// A passive mark keeps the certificate (it is not an event of any segment, roadmap §3.1).
