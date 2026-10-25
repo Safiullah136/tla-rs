@@ -19,6 +19,10 @@ use crate::ports::tikv::surface::couple::{mine, couple, store_facts, fresh_at, f
 use crate::ports::tikv::surface::segments::{commit_log, prewrite_log, lemma_commit_segments, lemma_prewrite_segments, keys_hosted,
     prewrite_log_async, prewrite_log_async_base, lemma_prewrite_segments_async, async_writes, classic_writes, fb_writes, fb_witness,
     muts_hosted, floor_of, prewrite_writes};
+use crate::ports::tikv::surface::abort::{fence_outcome, fence_log, fence_stages, fence_witness, fence_label, lemma_fence_segments, csl_hosted, csl_log, csl_sched, csl_stages, lemma_csl_chain_segments, lemma_csl_outcome_stable, slot_free, lemma_slot_free_of}; // [T3b-3]
+use crate::ports::tikv::surface::couple::lock_txn;
+use crate::ports::tikv::surface::views::lock_at;
+use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{SecondaryLockStatus, csl_chain, csl_key_outcome}; // [T3b-3]
 use crate::ports::tikv::surface::abort::{cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, cu_witness, abort_label, abort_ev, collapse_label,
     lemma_cleanup_segments, rollback_shape_outcome, rb_log, rb_stages, rb_witness, lemma_rollback_segments, check_outcome, ck_log, ck_stages,
     ck_rollback, ck_pushes, lemma_check_is_rollback, lemma_check_segments, push_label, rollback_chain, rollback_log, rollback_sched, rb_run_view,
@@ -715,6 +719,105 @@ pub proof fn lemma_prewrite_log_async_composed(cfg: TCfg, log: Seq<Entry>, env: 
             assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == action_seg(cfg, l, label));
             lemma_ev_prewrite(cfg, l, env, sc, kid(kb), t);
             lemma_store_segment(cfg, l, env, sc, label);
+        }
+    }
+}
+
+/// [T3b-3] A fence's evidence: the transaction begun.
+pub proof fn lemma_ev_fence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, k: int, t: int)
+    requires store_composed(cfg, log, env, sched), begun(env, t),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), fence_label(k, t)),
+{
+    lemma_run_state(cfg, log, env, sched);
+}
+
+/// [T3b-3] A fence's segments extend the run: the record's label is admitted (the transaction begun), the collapse
+/// carries none.
+pub proof fn lemma_fence_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, kb: Seq<u8>,
+    start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        fence_outcome(v, kb, start_ts, old, new),
+        is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
+        kid(kb) != cfg.c[start_ts.0 as int].primary,
+        start_ts.0 > 0, slot_free(v, kb, start_ts.0 as int),
+        !(lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == start_ts.0 as int),
+        begun(env, start_ts.0 as int),
+        0 <= j <= fence_stages(v, kb, start_ts, old, new),
+    ensures store_composed(cfg, fence_log(cfg, log, v, kb, start_ts, old, new, j), env, cleanup_sched(sched, j)),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    let k = kid(kb);
+    lemma_env_cert(cfg, log, env, sched);
+    if j == 1 {
+        lemma_fence_segments(cfg, 0, log, v, kb, start_ts, old, new, 1);
+        let label = fence_label(k, t);
+        assert(fence_log(cfg, log, v, kb, start_ts, old, new, 1) == action_seg(cfg, log, label));
+        lemma_ev_fence(cfg, log, env, sched, k, t);
+        lemma_store_segment(cfg, log, env, sched, label);
+    } else if j == 2 {
+        lemma_fence_log_composed(cfg, log, env, sched, v, kb, start_ts, old, new, 1);
+        let l1 = fence_log(cfg, log, v, kb, start_ts, old, new, 1);
+        let sc1 = cleanup_sched(sched, 1);
+        lemma_fence_segments(cfg, 0, log, v, kb, start_ts, old, new, 2);
+        let c = fence_witness(v, kb, start_ts, old, new).unwrap();
+        let label = collapse_label(k, c);
+        assert(fence_log(cfg, log, v, kb, start_ts, old, new, 2) == action_seg(cfg, l1, label));
+        assert(ev_ok(cfg, global(cfg, run_state(cfg, l1, env, sc1)), label));
+        lemma_store_segment(cfg, l1, env, sc1, label);
+    }
+}
+
+/// [T3b-3] A check-secondary-locks command's chain extends the run: each fenced key's segments are admitted (the
+/// transaction begun: the request's start timestamp).
+pub proof fn lemma_csl_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, keys: Seq<Key>,
+    start_ts: TimeStamp, states: Seq<MvccTxn>, sts: Seq<SecondaryLockStatus>, done: int, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        csl_chain(v, keys, start_ts, states, sts, done),
+        csl_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
+        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(log), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
+        begun(env, start_ts.0 as int),
+        0 <= j <= done,
+    ensures store_composed(cfg, csl_log(cfg, log, v, keys, start_ts, states, j), env, csl_sched(sched, v, keys, start_ts, states, j)),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    lemma_env_cert(cfg, log, env, sched);
+    if j > 0 {
+        lemma_csl_chain_composed(cfg, log, env, sched, v, keys, start_ts, states, sts, done, j - 1);
+        lemma_csl_chain_segments(cfg, 0, log, v, keys, start_ts, states, sts, done, j - 1);
+        let l = csl_log(cfg, log, v, keys, start_ts, states, j - 1);
+        let sc = csl_sched(sched, v, keys, start_ts, states, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = keys[j - 1].0@;
+        let k = kid(kb);
+        let old = states[j - 1];
+        let new = states[j];
+        let st = sts[j - 1];
+        let stg = csl_stages(vv, kb, start_ts, old, new);
+        assert(csl_key_outcome(v, kb, start_ts, old, new, st));
+        assert(untouched(old.modifies@, kb));
+        lemma_csl_outcome_stable(v, old.modifies@, kb, start_ts, old, new, st);
+        if new == old {
+            assert(stg == 0);
+            assert(csl_log(cfg, log, v, keys, start_ts, states, j) == l);
+            assert(csl_sched(sched, v, keys, start_ts, states, j) == sc);
+        } else {
+            assert(st is RolledBack);
+            assert(fence_outcome(vv, kb, start_ts, old, new));
+            assert(is_encoded(kb) && mine(cfg, 0, k) && cfg.c[t].keys.contains(k) && k != cfg.c[t].primary);
+            assert(fresh_start(replay(l), k, t));
+            lemma_slot_free_of(cfg, 0, vv, replay(l), kb, t);
+            assert(!(lock_at(vv, kb) is Some && lock_txn(lock_at(vv, kb).unwrap()) == t)) by {
+                if lock_at(vv, kb) is Some { assert(lock_at(vv, kb).unwrap().ts != start_ts); }
+            }
+            lemma_fence_log_composed(cfg, l, env, sc, vv, kb, start_ts, old, new, stg);
+            assert(csl_log(cfg, log, v, keys, start_ts, states, j) == fence_log(cfg, l, vv, kb, start_ts, old, new, stg));
+            assert(csl_sched(sched, v, keys, start_ts, states, j) == cleanup_sched(sc, stg));
         }
     }
 }

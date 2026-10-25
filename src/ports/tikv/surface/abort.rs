@@ -16,6 +16,7 @@ use crate::ports::tikv::surface::segments::{extends, lemma_extends_refl, lemma_e
 use crate::protocol::TiKV::ghost_log::{Entry, replay, log_inv, fully_closed, action_seg, lemma_action_seg};
 use crate::ports::tikv::surface::codec::{kid, kof, user_of, lock_of, axiom_kid, axiom_kof, lock_bytes_len, LOCK_BYTES_OVERHEAD, axiom_lock_bytes_len};
 use crate::protocol::TiKV::model::Action;
+use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{SecondaryLockStatus, csl_key_outcome, csl_chain}; // [T3b-3]
 use crate::protocol::TiKV::ghost_log::{Proj, TCfg, Ev, TLabel, no_ev, home_of, primary_home, local_guard, local_apply, local_cert, tcfg_ok};
 use crate::protocol::TiKV::compose::{hosted, tx_known};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock, appended_del};
@@ -554,6 +555,613 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
 
 /// The certificate of a collapse (roadmap §3.4): the rollback record at `(kb, c)` is deleted while a later
 /// version stands on the key (the collapsing rollback's record), so the Couple's cover for `c`'s abort survives;
+// ---------------------------------------------------------------------------------------------------
+// [T3b-3] The fence: `check_secondary_locks`' protected rollback at a secondary
+// ---------------------------------------------------------------------------------------------------
+
+/// The batch of `check_secondary_locks` on `kb` when it fences: the record at `t` first, then the collapse of an
+/// earlier rollback (if any) — the order the code writes them (`rollback_put` is the other order).
+pub open spec fn fence_put(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>) -> bool {
+    let n = old.len() as int;
+    &&& new.len() == n + 1 + (if collapsed is Some { 1int } else { 0int }) && new.take(n) == old
+    &&& is_put_rollback(new[n], kb, t)
+    &&& (collapsed is Some ==> is_del_version(new[n + 1], CF_WRITE, kb, collapsed.unwrap()))
+}
+
+/// The batch of a fence on `kb`: `fence_put`'s shape, the record protected.
+pub open spec fn fence_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>) -> bool {
+    let n = old.len() as int;
+    &&& fence_put(old, new, kb, t, collapsed)
+    &&& protected_write(write_of(new[n]->Put_2@).unwrap())
+}
+
+/// A fence batch's effect on the view: the record at `t`, then the collapse (`lemma_rollback_put_view` in the other order).
+pub proof fn lemma_fence_put_view(v0: MvccView, old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>)
+    requires fence_put(old, new, kb, t, collapsed), collapsed is Some ==> collapsed.unwrap() != t,
+    ensures ({
+        let v1 = abort_view(view_after(v0, old), kb, t, new[old.len() as int]->Put_2@, true, false, false);
+        view_after(v0, new) == (if collapsed is Some { collapse_view(v1, kb, collapsed.unwrap()) } else { v1 })
+    }),
+{
+    let n = old.len() as int;
+    let suf = new.skip(n);
+    let V = view_after(v0, old);
+    assert(new =~= old + suf);
+    lemma_view_after_append(v0, old, suf);
+    assert(suf.take(0) =~= Seq::<Modify>::empty());
+    let b = new[n]->Put_2@;
+    lemma_view_after_take_step(V, suf, 0);
+    assert(suf[0] == new[n]);
+    lemma_apply_put_rollback(V, suf[0], kb, t);
+    let v1 = view_after(V, suf.take(1));
+    if collapsed is Some {
+        let c = collapsed.unwrap();
+        lemma_view_after_take_step(V, suf, 1);
+        assert(suf[1] == new[n + 1]);
+        lemma_apply_del_write(v1, suf[1], kb, c);
+        assert(suf.take(2) =~= suf);
+    } else {
+        assert(suf.take(1) =~= suf);
+    }
+}
+
+/// What `check_secondary_locks` wrote on `kb` when it fenced it: no record of the transaction was there; the batch
+/// gained the fence after a collapse of an earlier unprotected rollback (if any).
+pub open spec fn fence_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn) -> bool {
+    let t = start_ts.0 as int;
+    &&& no_record(v, kb, t)
+    &&& exists|collapsed: Option<int>| #[trigger] fence_batch(old.modifies@, new.modifies@, kb, t, collapsed)
+        && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()))
+    &&& new.new_locks == old.new_locks
+}
+
+/// The view after the fence's record.
+pub open spec fn fence_view(v: MvccView, kb: Seq<u8>, t: int, b: Seq<u8>) -> MvccView { abort_view(v, kb, t, b, true, false, false) }
+
+/// The evidence of a fence: the transaction begun (the request's start timestamp).
+pub open spec fn fence_ev() -> Ev { Ev { begun: true, ..no_ev() } }
+
+pub open spec fn fence_label(k: int, t: int) -> TLabel {
+    TLabel { action: Action::FenceSecondary { txn: t, key: k }, ev: fence_ev() }
+}
+
+/// [T3b-3] The certificate of a fence on `kb`: `t`'s lock is not on the key and no record of `t` is (the facts read),
+/// `k` is a secondary of `t`; the protected rollback record carries the Couple to `FenceSecondary{t, k}`'s effect.
+pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: int, b: Seq<u8>)
+    requires
+        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, t), cfg.c[t].keys.contains(kid(kb)), kid(kb) != cfg.c[t].primary,
+        0 < t <= u64::MAX,
+        !(lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t),
+        no_record(v, kb, t), slot_free(v, kb, t),
+        write_of(b) is Some && rollback_record(write_of(b).unwrap(), t) && protected_write(write_of(b).unwrap()),
+    ensures ({
+        let s_ = local_apply(cfg, s, fence_ev(), Action::FenceSecondary { txn: t, key: kid(kb) });
+        &&& local_cert(cfg, i, s, s_, fence_label(kid(kb), t))
+        &&& couple(cfg, i, fence_view(v, kb, t, b), s_)
+        &&& store_facts(cfg, i, s_)
+        &&& view_ok(fence_view(v, kb, t, b))
+        &&& s_ == (Proj { fence: s.fence.insert((t, kid(kb))), ..s })
+    }),
+{
+    let k = kid(kb);
+    let a = Action::FenceSecondary { txn: t, key: k };
+    let ev = fence_ev();
+    let s_ = local_apply(cfg, s, ev, a);
+    let v_ = fence_view(v, kb, t, b);
+    let p = with_ts(kb, t);
+    assert(kof(k) == kb);
+    assert(hosted(cfg, k) && home_of(cfg, k) == i);
+    assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
+    assert forall|k2: int, c2: int| with_ts(kof(k2), c2) == p implies k2 == k && c2 == t by {
+        assert(user_of(with_ts(kof(k2), c2)) == kof(k2));
+        assert(ts_of(with_ts(kof(k2), c2)) == Some(c2));
+    }
+    // --- the facts read, in the projection's terms
+    assert(s.locks.dom().contains(k) <==> lock_at(v, kb) is Some);
+    assert(!(s.locks.dom().contains(k) && s.locks[k] == t));
+    assert(!s.installed.dom().contains((t, k))) by {
+        if s.installed.dom().contains((t, k)) {
+            let c = choose|c: int| #[trigger] installs(v, kof(k), t, c);
+        }
+    }
+    assert(local_guard(cfg, i, s, ev, a));
+    assert(s_ == (Proj { fence: s.fence.insert((t, k)), ..s }));
+    // --- the view after: the record at `p`, the rest as it was
+    assert forall|k2: int| lock_at(v_, #[trigger] kof(k2)) == lock_at(v, kof(k2)) by {}
+    assert forall|k2: int, c2: int| #[trigger] with_ts(kof(k2), c2) != p implies
+        has_version(v_, kof(k2), c2) == has_version(v, kof(k2), c2) && write_at(v_, kof(k2), c2) == write_at(v, kof(k2), c2) by {}
+    assert(rolls_back(v_, kb, t)) by {
+        assert(v_.write.dom().contains(p));
+        assert(write_at(v_, kb, t) == write_of(b));
+    }
+    assert(write_at(v_, kb, t) == write_of(b));
+    assert(!rolls_back(v, kb, t)) by { if has_version(v, kb, t) { assert(write_at(v, kb, t).unwrap().start_ts.0 as int != t); } }
+    assert forall|t2: int, c2: int| installs(v_, kb, t2, c2) == installs(v, kb, t2, c2) by {
+        if with_ts(kb, c2) == p {
+            assert(c2 == t);
+            assert(!installs(v_, kb, t2, t));
+            assert(!installs(v, kb, t2, t)) by { if installs(v, kb, t2, t) { assert(has_version(v, kb, t)); assert(write_at(v, kb, t).unwrap().write_type == WriteType::Rollback); } }
+        }
+    }
+    assert forall|k2: int, t2: int, c2: int| #[trigger] installs(v_, kof(k2), t2, c2) == installs(v, kof(k2), t2, c2) by {
+        if k2 == k { assert(kof(k2) == kb); } else { assert(with_ts(kof(k2), c2) != p); }
+    }
+    // ---- the Couple, clause by clause ----
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {}
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) implies
+        s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
+        && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.mins.dom().contains(k2) <==>
+        (lock_at(v_, kof(k2)) is Some && lock_at(v_, kof(k2)).unwrap().use_async_commit)) by {}
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.mins.dom().contains(k2) implies s_.mins[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
+        (#[trigger] s_.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2)) by {
+        if s.installed.dom().contains((t2, k2)) {
+            let c = choose|c: int| #[trigger] installs(v, kof(k2), t2, c);
+            assert(installs(v_, kof(k2), t2, c));
+        } else if exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2) {
+            let c = choose|c: int| #[trigger] installs(v_, kof(k2), t2, c);
+            assert(installs(v, kof(k2), t2, c));
+            assert(s.installed.dom().contains((t2, k2)));
+        }
+    }
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        s_.installed.dom().contains((t2, k2)) && s_.installed[(t2, k2)] == c2 by {
+        assert(installs(v, kof(k2), t2, c2));
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.rollback.contains((t2, k2)) ==> rolls_back(v_, kof(k2), t2)) by {
+        if t2 == t && k2 == k {
+        } else {
+            assert(with_ts(kof(k2), t2) != p);
+            assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+        }
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s_.fence.contains((t2, k2)) ==>
+        rolls_back(v_, kof(k2), t2) && protected_write(write_at(v_, kof(k2), t2).unwrap())) by {
+        if t2 == t && k2 == k {
+            assert(rolls_back(v_, kb, t));
+            assert(write_at(v_, kb, t) == write_of(b));
+        } else {
+            assert(with_ts(kof(k2), t2) != p);
+            assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+            assert(write_at(v_, kof(k2), t2) == write_at(v, kof(k2), t2));
+        }
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) && #[trigger] rolls_back(v_, kof(k2), t2) implies
+        s_.rollback.contains((t2, k2)) || s_.fence.contains((t2, k2)) by {
+        if t2 == t && k2 == k {
+            assert(s_.fence.contains((t, k)));
+        } else {
+            assert(with_ts(kof(k2), t2) != p);
+            assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
+        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary))) by {}
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) implies
+        s_.commits[t2] == s_.installed[(t2, cfg.c[t2].primary)] by {}
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && rolls_back(v_, kof(cfg.c[t2].primary), t2) implies
+        #[trigger] s_.aborted.contains(t2) by {
+        let p2 = kof(cfg.c[t2].primary);
+        if with_ts(p2, t2) == p {
+            assert(cfg.c[t2].primary == k && t2 == t);
+            assert(false);
+        } else {
+            assert(rolls_back(v, p2, t2));
+            assert(s.aborted.contains(t2));
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.aborted.contains(t2) implies
+        rolls_back(v_, kof(cfg.c[t2].primary), t2) || exists|c: int| #[trigger] has_version(v_, kof(cfg.c[t2].primary), c) && c > t2 by {
+        let p2 = kof(cfg.c[t2].primary);
+        assert(s.aborted.contains(t2));
+        if rolls_back(v, p2, t2) {
+            assert(with_ts(p2, t2) != p);
+            assert(rolls_back(v_, p2, t2));
+        } else {
+            let c = choose|c: int| #[trigger] has_version(v, p2, c) && c > t2;
+            assert(has_version(v_, p2, c)) by { if with_ts(p2, c) == p { assert(p2 == kb && c == t); } }
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
+        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {}
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
+        (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {}
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
+        assert(installs(v, kof(k2), t2, c2));
+        assert(with_ts(kof(k2), c2) != p);
+    }
+    // ---- the store's facts survive ----
+    assert forall|k2: int| #[trigger] s_.locks.dom().contains(k2) implies
+        tx_known(cfg, s_.locks[k2])
+        && !s_.installed.dom().contains((s_.locks[k2], k2))
+        && (k2 == cfg.c[s_.locks[k2]].primary ==> !s_.rollback.contains((s_.locks[k2], k2))) by {}
+    assert forall|q: (int, int)| #[trigger] s_.fence.contains(q) implies
+        tx_known(cfg, q.0) && cfg.c[q.0].keys.contains(q.1) && q.1 != cfg.c[q.0].primary by {}
+    // ---- the view stays well formed ----
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
+    assert forall|q: Seq<u8>| #[trigger] v_.write.dom().contains(q) implies ts_of(q) is Some && is_encoded(user_of(q))
+        && q == with_ts(user_of(q), ts_of(q).unwrap()) && 0 < ts_of(q).unwrap() <= u64::MAX && {
+        let w2 = write_of(v_.write[q]);
+        &&& w2 is Some
+        &&& w2.unwrap().gc_fence is None
+        &&& w2.unwrap().last_change == LastChange::Unknown
+        &&& !w2.unwrap().has_overlapped_rollback
+        &&& (w2.unwrap().write_type == WriteType::Rollback ==> w2.unwrap().start_ts.0 == ts_of(q).unwrap())
+        &&& (w2.unwrap().write_type != WriteType::Rollback ==> w2.unwrap().start_ts.0 < ts_of(q).unwrap())
+        &&& w2.unwrap().start_ts.0 > 0
+    } by {
+        if q == p {
+            assert(v_.write[p] == b);
+            assert(ts_of(p) == Some(t) && user_of(p) == kb);
+        } else {
+            assert(v.write.dom().contains(q) && v_.write[q] == v.write[q]);
+        }
+    }
+}
+
+/// [T3b-3] The fence's reading of its batch: the collapsed record, if any.
+pub open spec fn fence_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn) -> Option<int> {
+    let t = start_ts.0 as int;
+    choose|collapsed: Option<int>| #[trigger] fence_batch(old.modifies@, new.modifies@, kb, t, collapsed)
+        && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && !protected_write(write_at(v, kb, collapsed.unwrap()).unwrap()))
+}
+
+pub open spec fn fence_bytes(old: MvccTxn, new: MvccTxn) -> Seq<u8> { new.modifies@[old.modifies@.len() as int]->Put_2@ }
+
+/// The fence's stages: the record, then the collapse (if any).
+pub open spec fn fence_stages(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn) -> int {
+    if fence_witness(v, kb, start_ts, old, new) is Some { 2 } else { 1 }
+}
+
+pub open spec fn fence_view_j(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, j: int) -> MvccView {
+    let t = start_ts.0 as int;
+    let v1 = fence_view(v, kb, t, fence_bytes(old, new));
+    if j <= 0 { v } else if j == 1 { v1 } else { collapse_view(v1, kb, fence_witness(v, kb, start_ts, old, new).unwrap()) }
+}
+
+pub open spec fn fence_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, j: int) -> Seq<Entry> {
+    let t = start_ts.0 as int;
+    let k = kid(kb);
+    let l1 = action_seg(cfg, log, fence_label(k, t));
+    if j <= 0 { log } else if j == 1 { l1 } else { action_seg(cfg, l1, collapse_label(k, fence_witness(v, kb, start_ts, old, new).unwrap())) }
+}
+
+/// The witness exists (`fence_outcome`), and the batch's shape is its.
+pub proof fn lemma_fence_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn)
+    requires fence_outcome(v, kb, start_ts, old, new),
+    ensures ({
+        let t = start_ts.0 as int;
+        let w = fence_witness(v, kb, start_ts, old, new);
+        &&& fence_batch(old.modifies@, new.modifies@, kb, t, w)
+        &&& w is Some ==> rolls_back(v, kb, w.unwrap()) && w.unwrap() < t && !protected_write(write_at(v, kb, w.unwrap()).unwrap())
+        &&& rollback_bytes_ok(fence_bytes(old, new), t) && protected_write(write_of(fence_bytes(old, new)).unwrap())
+    }),
+{
+    let t = start_ts.0 as int;
+    let w = fence_witness(v, kb, start_ts, old, new);
+    assert(fence_batch(old.modifies@, new.modifies@, kb, t, w));
+    let n = old.modifies@.len() as int;
+    assert(is_put_rollback(new.modifies@[n], kb, t));
+}
+
+/// The batch's effect from a running buffer: the view after the fence's stages.
+pub proof fn lemma_fence_stages_view_at(v0: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn)
+    requires fence_outcome(view_after(v0, old.modifies@), kb, start_ts, old, new),
+    ensures ({
+        let v = view_after(v0, old.modifies@);
+        view_after(v0, new.modifies@) == fence_view_j(v, kb, start_ts, old, new, fence_stages(v, kb, start_ts, old, new))
+    }),
+{
+    let v = view_after(v0, old.modifies@);
+    let t = start_ts.0 as int;
+    lemma_fence_witness(v, kb, start_ts, old, new);
+    let w = fence_witness(v, kb, start_ts, old, new);
+    lemma_fence_put_view(v0, old.modifies@, new.modifies@, kb, t, w);
+}
+
+/// [T3b-3] The fence's segments: `FenceSecondary{t, k}` (the record), then the collapse of an earlier unprotected
+/// rollback (if any); as `lemma_rollback_segments` on the missing-lock path.
+pub proof fn lemma_fence_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, kb: Seq<u8>, start_ts: TimeStamp,
+    old: MvccTxn, new: MvccTxn, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        fence_outcome(v, kb, start_ts, old, new),
+        is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
+        kid(kb) != cfg.c[start_ts.0 as int].primary,
+        start_ts.0 > 0, slot_free(v, kb, start_ts.0 as int),
+        !(lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == start_ts.0 as int),
+        0 <= j <= fence_stages(v, kb, start_ts, old, new),
+    ensures
+        log_inv(cfg, i, fence_log(cfg, log, v, kb, start_ts, old, new, j)),
+        fully_closed(fence_log(cfg, log, v, kb, start_ts, old, new, j)),
+        couple(cfg, i, fence_view_j(v, kb, start_ts, old, new, j), replay(fence_log(cfg, log, v, kb, start_ts, old, new, j))),
+        view_ok(fence_view_j(v, kb, start_ts, old, new, j)),
+        store_facts(cfg, i, replay(fence_log(cfg, log, v, kb, start_ts, old, new, j))),
+        extends(log, fence_log(cfg, log, v, kb, start_ts, old, new, j)),
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).installed == replay(log).installed,
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).commits == replay(log).commits,
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).aborted == replay(log).aborted,
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).commit_auth == replay(log).commit_auth,
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).abort_auth == replay(log).abort_auth,
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).pushed == replay(log).pushed,
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).locks == replay(log).locks,
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).mins == replay(log).mins,
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).reads == replay(log).reads,
+        j >= 1 ==> replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).fence == replay(log).fence.insert((start_ts.0 as int, kid(kb))),
+        j == 0 ==> replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).fence == replay(log).fence,
+        // the rollbacks only shrink (the collapse); the other keys' are as they were
+        forall|p: (int, int)| #[trigger] replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).rollback.contains(p) ==> replay(log).rollback.contains(p),
+        forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).rollback.contains(p)
+            == replay(log).rollback.contains(p)),
+        // the frame on the freshness facts: a fence of `start_ts` alone is added (a collapse removes a rollback)
+        forall|k2: int, c2: int| c2 != start_ts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)), k2, c2),
+        forall|k2: int, t2: int| #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)), k2, t2),
+        j >= 1 ==> fence_log(cfg, log, v, kb, start_ts, old, new, 1) == action_seg(cfg, log, fence_label(kid(kb), start_ts.0 as int)),
+        j >= 2 ==> fence_log(cfg, log, v, kb, start_ts, old, new, 2)
+            == action_seg(cfg, fence_log(cfg, log, v, kb, start_ts, old, new, 1), collapse_label(kid(kb), fence_witness(v, kb, start_ts, old, new).unwrap())),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    let k = kid(kb);
+    let s = replay(log);
+    let w = fence_witness(v, kb, start_ts, old, new);
+    let b = fence_bytes(old, new);
+    assert(kof(k) == kb);
+    lemma_fence_witness(v, kb, start_ts, old, new);
+    if j == 0 {
+        lemma_extends_refl(log);
+    } else if j == 1 {
+        let label = fence_label(k, t);
+        assert(0 < t <= u64::MAX);
+        lemma_fence_cert(cfg, i, v, s, kb, t, b);
+        lemma_action_seg(cfg, i, log, label);
+        let l1 = action_seg(cfg, log, label);
+        assert(fence_log(cfg, log, v, kb, start_ts, old, new, 1) == l1);
+        assert(replay(l1) == local_apply(cfg, s, fence_ev(), Action::FenceSecondary { txn: t, key: k }));
+        assert(fence_view_j(v, kb, start_ts, old, new, 1) == fence_view(v, kb, t, b));
+        lemma_action_seg_extends(cfg, log, label);
+        let s1 = replay(l1);
+        assert(s1 == (Proj { fence: s.fence.insert((t, k)), ..s }));
+        assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(s, k2, c2) implies fresh_at(s1, k2, c2) by {}
+        assert forall|k2: int, t2: int| #[trigger] fresh_start(s, k2, t2) implies fresh_start(s1, k2, t2) by {}
+    } else {
+        lemma_fence_segments(cfg, i, log, v, kb, start_ts, old, new, 1);
+        let l1 = fence_log(cfg, log, v, kb, start_ts, old, new, 1);
+        let v1 = fence_view_j(v, kb, start_ts, old, new, 1);
+        let s1 = replay(l1);
+        let c = w.unwrap();
+        assert(rolls_back(v, kb, c) && c < t);
+        assert(with_ts(kb, c) != with_ts(kb, t));
+        assert(has_version(v1, kb, c) && write_at(v1, kb, c) == write_at(v, kb, c));
+        assert(rolls_back(v1, kb, c));
+        assert(!protected_write(write_at(v1, kb, c).unwrap()));
+        assert(has_version(v1, kb, t));
+        lemma_collapse_cert(cfg, i, v1, s1, kb, c, t);
+        let label = collapse_label(k, c);
+        lemma_action_seg(cfg, i, l1, label);
+        assert(fence_log(cfg, log, v, kb, start_ts, old, new, 2) == action_seg(cfg, l1, label));
+        assert(fence_view_j(v, kb, start_ts, old, new, 2) == collapse_view(v1, kb, c));
+        lemma_action_seg_extends(cfg, l1, label);
+        lemma_extends_trans(log, l1, action_seg(cfg, l1, label));
+        let s2 = replay(action_seg(cfg, l1, label));
+        assert(s2.installed == s1.installed);
+        assert(s2 == (Proj { rollback: s1.rollback.remove((c, k)), ..s1 }));
+        assert forall|p: (int, int)| #[trigger] s2.rollback.contains(p) implies s1.rollback.contains(p) by {}
+        assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(s, k2, c2) implies fresh_at(s2, k2, c2) by {
+            assert(fresh_at(s1, k2, c2));
+        }
+        assert forall|k2: int, t2: int| #[trigger] fresh_start(s, k2, t2) implies fresh_start(s2, k2, t2) by {
+            assert(fresh_start(s1, k2, t2));
+        }
+    }
+}
+
+/// [T3b-3] A key's fence (or nothing written) leaves the other keys' entries untouched.
+pub proof fn lemma_fence_keeps_untouched(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, other: Seq<u8>)
+    requires new == old || fence_outcome(v, kb, start_ts, old, new), untouched(old.modifies@, other), other != kb,
+    ensures untouched(new.modifies@, other),
+{
+    let t = start_ts.0 as int;
+    let o = old.modifies@;
+    let nw = new.modifies@;
+    let n = o.len() as int;
+    if new == old { return; }
+    lemma_fence_witness(v, kb, start_ts, old, new);
+    let w = fence_witness(v, kb, start_ts, old, new);
+    assert forall|j: int| 0 <= j < nw.len() implies !concerns(#[trigger] nw[j], other) by {
+        if j < n {
+            assert(nw.take(n)[j] == nw[j]); assert(nw[j] == o[j]);
+        } else {
+            let m = nw[j];
+            assert((m is Put || m is Delete) && concerns(m, kb)) by {
+                if j == n { assert(is_put_rollback(m, kb, t)); axiom_with_ts(kb, t); }
+                else { assert(j == n + 1 && w is Some); assert(is_del_version(m, CF_WRITE, kb, w.unwrap())); axiom_with_ts(kb, w.unwrap()); }
+            }
+            match m {
+                Modify::Put(cf, k, _) => { if cf@ == CF_LOCK@ { } else { assert(user_of(k.0@) == kb); } },
+                Modify::Delete(cf, k) => { if cf@ == CF_LOCK@ { } else { assert(user_of(k.0@) == kb); } },
+                _ => {},
+            }
+        }
+    }
+}
+
+// ---- [T3b-3] the chain of `check_secondary_locks` over its keys ----
+
+/// The keys of a check-secondary-locks request: hosted, of the transaction, none its primary.
+pub open spec fn csl_hosted(cfg: TCfg, i: int, keys: Seq<Key>, t: int) -> bool {
+    &&& keys_hosted(cfg, i, keys, t)
+    &&& forall|j: int| 0 <= j < keys.len() ==> kid((#[trigger] keys[j]).0@) != cfg.c[t].primary
+}
+
+/// A key's outcome reads the key alone: the same at a view agreeing on the key.
+pub proof fn lemma_csl_outcome_stable_same(v: MvccView, v2: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, st: SecondaryLockStatus)
+    requires csl_key_outcome(v, kb, start_ts, old, new, st), key_same(v, v2, kb),
+    ensures csl_key_outcome(v2, kb, start_ts, old, new, st),
+{
+    let t = start_ts.0 as int;
+    assert(lock_at(v2, kb) == lock_at(v, kb));
+    assert forall|c: int| #[trigger] rolls_back(v2, kb, c) == rolls_back(v, kb, c) by {}
+    assert forall|t2: int, c: int| #[trigger] installs(v2, kb, t2, c) == installs(v, kb, t2, c) by {}
+    assert(no_record(v2, kb, t) == no_record(v, kb, t)) by {
+        if no_record(v, kb, t) {
+            assert forall|c: int| #[trigger] has_version(v2, kb, c) implies write_at(v2, kb, c).unwrap().start_ts.0 as int != t by { assert(has_version(v, kb, c)); }
+        }
+        if no_record(v2, kb, t) {
+            assert forall|c: int| #[trigger] has_version(v, kb, c) implies write_at(v, kb, c).unwrap().start_ts.0 as int != t by { assert(has_version(v2, kb, c)); }
+        }
+    }
+    if st is RolledBack && !(rolls_back(v, kb, t) && new == old) {
+        let w = fence_witness(v, kb, start_ts, old, new);
+        lemma_fence_witness(v, kb, start_ts, old, new);
+        assert(fence_batch(old.modifies@, new.modifies@, kb, t, w));
+        if w is Some { assert(write_at(v2, kb, w.unwrap()) == write_at(v, kb, w.unwrap())); }
+        assert(fence_outcome(v2, kb, start_ts, old, new));
+    }
+}
+
+pub proof fn lemma_csl_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, st: SecondaryLockStatus)
+    requires csl_key_outcome(v, kb, start_ts, old, new, st), untouched(delta, kb),
+    ensures csl_key_outcome(view_after(v, delta), kb, start_ts, old, new, st),
+{
+    lemma_untouched(v, delta, kb);
+    lemma_csl_outcome_stable_same(v, view_after(v, delta), kb, start_ts, old, new, st);
+}
+
+/// The stages a key's outcome contributes: none when nothing was written, else the fence's.
+pub open spec fn csl_stages(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn) -> int {
+    if new == old { 0 } else { fence_stages(v, kb, start_ts, old, new) }
+}
+
+/// The log after the chain's first `j` keys: each key's fence stages, read at the running view.
+pub open spec fn csl_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, j: int) -> Seq<Entry>
+    decreases j,
+{
+    if j <= 0 { log } else {
+        let l = csl_log(cfg, log, v, keys, start_ts, states, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = keys[j - 1].0@;
+        fence_log(cfg, l, vv, kb, start_ts, states[j - 1], states[j], csl_stages(vv, kb, start_ts, states[j - 1], states[j]))
+    }
+}
+
+pub open spec fn csl_sched(sched: Seq<int>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, states: Seq<MvccTxn>, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 { sched } else {
+        let sc = csl_sched(sched, v, keys, start_ts, states, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        cleanup_sched(sc, csl_stages(vv, keys[j - 1].0@, start_ts, states[j - 1], states[j]))
+    }
+}
+
+/// [T3b-3] The chain of a check-secondary-locks command, folded into the log key by key: a key reporting its lock or
+/// its record adds nothing; a fenced key adds `FenceSecondary{t, k}` and the collapse. As `lemma_rollback_chain_segments`.
+pub proof fn lemma_csl_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp,
+    states: Seq<MvccTxn>, sts: Seq<SecondaryLockStatus>, done: int, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        csl_chain(v, keys, start_ts, states, sts, done),
+        csl_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
+        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(log), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
+        0 <= j <= done,
+    ensures
+        log_inv(cfg, i, csl_log(cfg, log, v, keys, start_ts, states, j)),
+        fully_closed(csl_log(cfg, log, v, keys, start_ts, states, j)),
+        couple(cfg, i, rb_run_view(v, states, j), replay(csl_log(cfg, log, v, keys, start_ts, states, j))),
+        view_ok(rb_run_view(v, states, j)),
+        store_facts(cfg, i, replay(csl_log(cfg, log, v, keys, start_ts, states, j))),
+        extends(log, csl_log(cfg, log, v, keys, start_ts, states, j)),
+        forall|j2: int| 0 <= j2 < keys.len() ==> fresh_start(replay(csl_log(cfg, log, v, keys, start_ts, states, j)), kid(#[trigger] keys[j2].0@), start_ts.0 as int),
+        forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).installed == replay(log).installed,
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).commits == replay(log).commits,
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).aborted == replay(log).aborted,
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).commit_auth == replay(log).commit_auth,
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).abort_auth == replay(log).abort_auth,
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).pushed == replay(log).pushed,
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).locks == replay(log).locks,
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).mins == replay(log).mins,
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).reads == replay(log).reads,
+        forall|p: (int, int)| #[trigger] replay(log).fence.contains(p) ==> replay(csl_log(cfg, log, v, keys, start_ts, states, j)).fence.contains(p),
+        forall|p: (int, int)| #[trigger] replay(csl_log(cfg, log, v, keys, start_ts, states, j)).fence.contains(p) ==>
+            replay(log).fence.contains(p) || (p.0 == start_ts.0 as int && exists|j2: int| 0 <= j2 < j && p.1 == kid((#[trigger] keys[j2]).0@)),
+        forall|p: (int, int)| #[trigger] replay(csl_log(cfg, log, v, keys, start_ts, states, j)).rollback.contains(p) ==> replay(log).rollback.contains(p),
+        forall|k2: int, c2: int| c2 != start_ts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(csl_log(cfg, log, v, keys, start_ts, states, j)), k2, c2),
+        forall|k2: int, t2: int| #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(csl_log(cfg, log, v, keys, start_ts, states, j)), k2, t2),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    if j == 0 {
+        assert(states[0].modifies@.len() == 0);
+        assert(rb_run_view(v, states, 0) == v);
+        lemma_extends_refl(log);
+        assert forall|j2: int| 0 <= j2 < keys.len() implies untouched(states[0].modifies@, #[trigger] keys[j2].0@) by {}
+    } else {
+        lemma_csl_chain_segments(cfg, i, log, v, keys, start_ts, states, sts, done, j - 1);
+        let l = csl_log(cfg, log, v, keys, start_ts, states, j - 1);
+        let vv = rb_run_view(v, states, j - 1);
+        let kb = keys[j - 1].0@;
+        let k = kid(kb);
+        let old = states[j - 1];
+        let new = states[j];
+        let st = sts[j - 1];
+        let stg = csl_stages(vv, kb, start_ts, old, new);
+        assert(csl_key_outcome(v, kb, start_ts, old, new, st));
+        assert(untouched(old.modifies@, kb));
+        lemma_csl_outcome_stable(v, old.modifies@, kb, start_ts, old, new, st);
+        assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k) && k != cfg.c[t].primary);
+        lemma_extends_trans(log, l, l); // (a no-op: `extends` is reflexive once proved)
+        if new == old {
+            assert(stg == 0);
+            assert(csl_log(cfg, log, v, keys, start_ts, states, j) == l);
+            assert(rb_run_view(v, states, j) == vv);
+            assert forall|j2: int| j <= j2 < keys.len() implies untouched(new.modifies@, #[trigger] keys[j2].0@) by {}
+        } else {
+            assert(st is RolledBack);
+            assert(!(rolls_back(vv, kb, t) && new == old));
+            assert(fence_outcome(vv, kb, start_ts, old, new));
+            assert(!(lock_at(vv, kb) is Some && lock_txn(lock_at(vv, kb).unwrap()) == t)) by {
+                if lock_at(vv, kb) is Some { assert(lock_at(vv, kb).unwrap().ts != start_ts); }
+            }
+            lemma_slot_free_of(cfg, i, vv, replay(l), kb, t);
+            lemma_fence_segments(cfg, i, l, vv, kb, start_ts, old, new, stg);
+            let l2 = fence_log(cfg, l, vv, kb, start_ts, old, new, stg);
+            assert(csl_log(cfg, log, v, keys, start_ts, states, j) == l2);
+            lemma_fence_stages_view_at(v, kb, start_ts, old, new);
+            assert(rb_run_view(v, states, j) == fence_view_j(vv, kb, start_ts, old, new, stg));
+            lemma_extends_trans(log, l, l2);
+            assert forall|j2: int| j <= j2 < keys.len() implies untouched(new.modifies@, #[trigger] keys[j2].0@) by {
+                assert(keys[j2].0@ != kb);
+                lemma_fence_keeps_untouched(vv, kb, start_ts, old, new, keys[j2].0@);
+            }
+            assert forall|j2: int| 0 <= j2 < keys.len() implies fresh_start(replay(l2), kid(#[trigger] keys[j2].0@), t) by {
+                assert(fresh_start(replay(l), kid(keys[j2].0@), t));
+                assert(replay(l2).installed == replay(l).installed);
+            }
+            assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(replay(l2), k2, c2) by {
+                assert(fresh_at(replay(l), k2, c2));
+            }
+            assert forall|k2: int, t2: int| #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(replay(l2), k2, t2) by {
+                assert(fresh_start(replay(l), k2, t2));
+            }
+            assert forall|p: (int, int)| #[trigger] replay(l2).fence.contains(p) implies
+                replay(log).fence.contains(p) || (p.0 == t && exists|j2: int| 0 <= j2 < j && p.1 == kid((#[trigger] keys[j2]).0@)) by {
+                if !replay(l).fence.contains(p) { assert(p == (t, k)); assert(keys[j - 1].0@ == kb); }
+            }
+        }
+    }
+}
+
 /// `Collapse{c, k}`'s guard is the record itself (its transaction known: the store's facts).
 pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, c: int, above: int)
     requires

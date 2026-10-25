@@ -134,7 +134,6 @@ surface/host_types.rs:ExTxnStatusCache                     external_type  the st
 surface/host_types.rs:ExWriteResultLockInfo                external_type  a pessimistic command's lock-wait info (outside the gate; a write-result field)
 surface/host_types.rs:ExMvccInfo                           external_type  the debug read's payload (outside the slice; a process-result variant)
 surface/host_types.rs:ExPessimisticLockResults             external_type  pessimistic results (outside the gate; a process-result variant)
-surface/host_types.rs:ExSecondaryLocksStatus               external_type  async commit's status (outside the gate; a process-result variant)
 surface/host_types.rs:ExRegionEpoch                        external_type  the region epoch (protobuf, host)
 surface/host_types.rs:get_version                          assume_spec    the epoch's version (host fact)
 surface/host_types.rs:ExCodecError                         external_type  the codec's error (host)
@@ -230,6 +229,11 @@ storage/txn/actions/check_txn_status.rs:unexpected_txn_record  external_body  th
 storage/txn/actions/check_txn_status.rs:rollback_shared_lock  external_body  shared locks: outside the gate (signature level) (T1c)
 storage/txn/mod.rs:from_mvcc                               external_body  `Error::from_mvcc`: the mvcc error wrapped (named on the dead shared-lock arm of `CheckTxnStatus`) (T1c)
 storage/txn/commands/check_txn_status.rs:update_max_ts_check  external_body  `cm.update_max_ts(new_max_ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))`: `max_ts` bumped, never read for a decision under the gate (T1c)
+storage/types.rs:push                                  external_body  [T3b-3] `SecondaryLocksStatus::push`: the `panic!` arm is dead under the contract (`Locked` only); the vector gains the lock info
+storage/txn/commands/check_secondary_locks.rs:update_max_ts_csl  external_body  [T3b-3] `cm.update_max_ts(ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))`: `max_ts` bumped, never read for a decision under the gate
+storage/txn/commands/check_secondary_locks.rs:meter_lock_info  external_body  [T3b-3] `result_size += lock_info.compute_size() as u64`: the reply-size metric (the shim's `compute_size` is 0)
+storage/txn/commands/check_secondary_locks.rs:meter_network_out  external_body  [T3b-3] `record_network_out_bytes(result_size)`: the reply-size metric (a no-op shim)
+storage/txn/commands/check_secondary_locks.rs:unwrap_none_dead  external_body  [T3b-3] `TxnCommitRecord::unwrap_none(region_id)` on the pessimistic path: dead under the gate (`requires false`)
 storage/txn/commands/resolve_lock.rs:axiom_timestamp_key_model  assume  `TimeStamp` obeys vstd's hash-table key model (a newtype over `u64`, derived `Hash`/`Eq`); vstd asks the user to assume it for a custom key type (T1c)
 storage/txn/commands/resolve_lock.rs:sort_dedup_known        external_body  `known_txn_status.sort(); dedup()`: the entries as a set unchanged (vstd has no `sort`/`dedup` spec) (T1c)
 storage/txn/commands/resolve_lock.rs:next_read_phase         external_body  the continuation (`ResolveLockReadPhase` as a `Command`, a host type) built as a process result (T1c)

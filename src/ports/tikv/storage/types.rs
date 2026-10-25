@@ -441,6 +441,7 @@ impl PessimisticLockResults {
     }
 }
 
+verus! { // [port, T3b-3] the status `check_secondary_locks` reports, in the verifier's view (its certificate names it)
 #[derive(Debug, PartialEq)]
 pub enum SecondaryLocksStatus {
     Locked(Vec<kvrpcpb::LockInfo>),
@@ -449,13 +450,18 @@ pub enum SecondaryLocksStatus {
 }
 
 impl SecondaryLocksStatus {
-    pub fn push(&mut self, lock: kvrpcpb::LockInfo) {
+    #[verifier::external_body] // [port, T3b-3] the `panic!` arm is dead under the contract (`Locked` only)
+    pub fn push(&mut self, lock: kvrpcpb::LockInfo)
+        requires *old(self) is Locked,
+        ensures *self is Locked, (*self)->Locked_0@ == (*old(self))->Locked_0@.push(lock),
+    {
         match self {
             SecondaryLocksStatus::Locked(v) => v.push(lock),
             _ => panic!("unexpected SecondaryLocksStatus"),
         }
     }
 }
+} // verus!
 
 macro_rules! storage_callback {
     ($($variant: ident ( $cb_ty: ty ) $result_variant: pat => $result: expr,)*) => {

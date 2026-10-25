@@ -12,6 +12,7 @@ mod macros;
 // [T1b] the remaining gated commands
 pub(crate) mod check_txn_status;
 pub(crate) mod cleanup;
+pub(crate) mod check_secondary_locks; // [T3b-3]
 pub(crate) mod resolve_lock;
 pub(crate) mod resolve_lock_lite;
 pub(crate) mod resolve_lock_readphase;
@@ -19,7 +20,6 @@ pub(crate) mod rollback;
 // [port, T9-mod] pub(crate) mod acquire_pessimistic_lock;  (not ported; its items come from the shims)
 // [port, T9-mod] pub(crate) mod acquire_pessimistic_lock_resumed;  (not ported; its items come from the shims)
 // [port, T9-mod] pub(crate) mod atomic_store;  (not ported; its items come from the shims)
-// [port, T9-mod] pub(crate) mod check_secondary_locks;  (not ported; its items come from the shims)
 // [port, T9-mod] pub(crate) mod check_txn_status;  (not ported; its items come from the shims)
 // [port, T9-mod] pub(crate) mod cleanup;  (not ported; its items come from the shims)
 pub(crate) mod commit;
@@ -51,6 +51,7 @@ use std::{
 pub use commit::Commit;
 pub use check_txn_status::CheckTxnStatus; // [T1b]
 pub use cleanup::Cleanup; // [T1b]
+pub use check_secondary_locks::CheckSecondaryLocks; // [T3b-3]
 pub use resolve_lock::{RESOLVE_LOCK_BATCH_SIZE, ResolveLock}; // [T1b]
 pub use resolve_lock_lite::ResolveLockLite; // [T1b]
 pub use resolve_lock_readphase::ResolveLockReadPhase; // [T1b]
@@ -97,6 +98,7 @@ pub enum Command {
     ResolveLockReadPhase(ResolveLockReadPhase),
     ResolveLock(ResolveLock),
     ResolveLockLite(ResolveLockLite),
+    CheckSecondaryLocks(CheckSecondaryLocks), // [T3b-3]
 }
 } // verus!
 
@@ -537,6 +539,7 @@ impl Command {
             Command::ResolveLockReadPhase(t) => t,
             Command::ResolveLock(t) => t,
             Command::ResolveLockLite(t) => t,
+            Command::CheckSecondaryLocks(t) => t, // [T3b-3]
         }
     }
 
@@ -551,6 +554,7 @@ impl Command {
             Command::ResolveLockReadPhase(t) => t,
             Command::ResolveLock(t) => t,
             Command::ResolveLockLite(t) => t,
+            Command::CheckSecondaryLocks(t) => t, // [T3b-3]
         }
     }
 
@@ -579,6 +583,7 @@ impl Command {
             Command::CheckTxnStatus(t) => t.process_write(snapshot, context),
             Command::ResolveLock(t) => t.process_write(snapshot, context),
             Command::ResolveLockLite(t) => t.process_write(snapshot, context),
+            Command::CheckSecondaryLocks(t) => t.process_write(snapshot, context), // [T3b-3]
             _ => panic!("unsupported write command"),
         }
     }
@@ -674,6 +679,7 @@ impl HeapSize for Command {
                 Command::ResolveLockReadPhase(t) => t.approximate_heap_size(),
                 Command::ResolveLock(t) => t.approximate_heap_size(),
                 Command::ResolveLockLite(t) => t.approximate_heap_size(),
+                Command::CheckSecondaryLocks(t) => t.approximate_heap_size(), // [T3b-3]
             }
     }
 }

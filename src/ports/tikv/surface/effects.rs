@@ -363,6 +363,7 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
         // the kinds the host does not admit (`cmd_gate` is false of them): unreachable
         Command::PrewritePessimistic(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
         Command::ResolveLockReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        Command::CheckSecondaryLocks(c) => { proof { assert(false); } Err(unreachable_kind_error()) }, // [T3b-3] until its gate (step 3b)
     }
 }
 

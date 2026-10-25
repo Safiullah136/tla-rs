@@ -1009,3 +1009,17 @@ began: `wf`, carried by `run_wf`), and `lemma_collapse_cert` takes "the collapse
 `collapse_prev_rollback`'s outcome states (it removes no protected record) and the rollback shapes (`rb_witness`)
 carry, so the record is a spec rollback and `Collapse`'s guard holds. `store_facts` says a fence is a known
 transaction's at one of its secondaries (`wf`), which the Couple's primary clauses read.
+
+**The command (step 3).** `check_secondary_locks` ported and verified: per key the transaction's own lock →
+`Locked` (nothing written: a stutter), its record → `Committed` / `RolledBack` (a stutter; the loop stops), no lock
+and no record → `RolledBack` with the fence (`fence_outcome`: the protected rollback record at the start timestamp,
+then the collapse of an earlier unprotected rollback — the code's order, `fence_put`). The gate (`csl_gate`): encoded,
+distinct keys; a TSO start timestamp; the slot at it free on every key (from `fresh_start` through the Couple);
+the mismatching lock, if any, classic (the marking of a mismatching async lock, `mark_rollback_on_mismatching_lock`,
+is left to T3b-4: it rewrites the record's `rollback_ts`, which `view_ok` still denies); the batch's byte counter
+has room. The certificate: the chain over the keys until the first determined status (`csl_chain`: the states
+between keys, each key's status, every key before the last processed `Locked`), the reply the chain's
+(`csl_status_ok`), the status cache's entry the commit it carries. The segments: `lemma_fence_cert` /
+`lemma_fence_segments` per fenced key (the record's stage, the collapse's), `lemma_csl_chain_segments` over the keys
+at the running view (`lemma_csl_outcome_stable`), `lemma_fence_log_composed` / `lemma_csl_chain_composed` in the
+run (`lemma_ev_fence`: the transaction begun). The host does not run the kind yet (step 4).

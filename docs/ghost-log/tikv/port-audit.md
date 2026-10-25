@@ -1200,3 +1200,29 @@ No executable line changed. `storage/txn/actions/check_txn_status.rs`: `collapse
 that the record removed is unprotected (one proof line at the deletion). `storage/txn/actions/cleanup.rs`: the
 rollback shape's collapse clause carries it (ghost). The node log, the composition (`protocol/TiKV`), the Couple and
 the segment lemmas as coupling.md §4.17.
+
+### 4.50 [T3b-3 step 3] `check_secondary_locks` ported and verified (2026-10-25)
+
+`storage/txn/commands/check_secondary_locks.rs` seeded (496 lines, 14 mechanical rewrites: 4 crate-root re-anchors,
+2 `txn_types`, 2 `tikv_util`, 2 `concurrency_manager`, one each of `kvproto`, `protobuf`, `resource_metering`, the
+tests module cfg-gated). The command enters `verus!` with these edits, each tagged in the file:
+- [T9-call] `reader.load_lock` / `reader.get_txn_commit_record` reached as `reader.reader.*` (the `DerefMut` coercion
+  of `ReaderWithStats` made explicit), three sites.
+- [T3] `l.map(|x| x.left().expect(..))` as a `match` (the `Right` arm precedes; a closure's result is opaque).
+- [T3] `for key in self.keys { .. break .. }` as an index loop with a stop flag (`stopped`); each key cloned out of the
+  vector; the loop's invariants carry the chain.
+- [T3] `assert!(lock.is_pessimistic_lock())` spelled in the specification's terms (the branch is dead under the gate).
+- [T3] `write.as_ref().to_bytes()` hoisted into a `let` (its length bound is asserted); the result bound to `wr`
+  before `Ok(..)`.
+- [T9-call] `update_max_ts(.., MaxTsUpdateSource::new(|| format!(..))..)` forwarded by `update_max_ts_csl`
+  (`external_body`, as the cleanup's).
+- [T9-call] `result_size += lock_info.compute_size() as u64` and `record_network_out_bytes(result_size)` forwarded by
+  `meter_lock_info` / `meter_network_out` (`external_body`: a reply-size metric; the shim's `compute_size` is 0).
+- [T3-panic] `TxnCommitRecord::unwrap_none(region_id)` on the pessimistic path as `unwrap_none_dead` (`requires false`).
+
+`storage/txn/commands/mod.rs` (frozen, hand-wired as T1b): the module declaration, the re-export, the `Command`
+variant, four match arms, tagged [T3b-3]. `storage/types.rs` (frozen): `SecondaryLocksStatus` moved into a `verus!`
+block, `push` `external_body` with its contract (the `panic!` arm is dead under it). `surface/host_types.rs`:
+`ExSecondaryLocksStatus` removed (the type is in the verifier's view now); manifest 302 (`push` and the four wrappers in). `shims/resource_metering.rs`:
+`record_network_out_bytes` (a no-op); `shims/protobuf.rs`: the `Message` trait with `compute_size` (0).
+`scripts/port_seed_tikv.py`: the file mapped, `check_secondary_locks` out of `EXCLUDED_COMMANDS`.

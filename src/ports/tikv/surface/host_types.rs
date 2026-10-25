@@ -97,10 +97,6 @@ pub struct ExPessimisticLockResults(crate::ports::tikv::storage::PessimisticLock
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
-pub struct ExSecondaryLocksStatus(crate::ports::tikv::storage::SecondaryLocksStatus);
-
-#[verifier::external_type_specification]
-#[verifier::external_body]
 pub struct ExRegionEpoch(crate::ports::tikv::shims::kvproto::metapb::RegionEpoch);
 
 // the region epoch's getter the readers call (a host fact: the epoch's version)

@@ -7,3 +7,8 @@ pub mod error {
     }
     impl std::error::Error for ProtobufError {}
 }
+
+/// [T3b-3] `protobuf::Message`: the one method the port calls, `compute_size` (the reply's byte count, metered); the
+/// shim's messages report 0.
+pub trait Message { fn compute_size(&self) -> u32 { 0 } }
+impl Message for crate::ports::tikv::shims::kvproto::kvrpcpb::LockInfo {}

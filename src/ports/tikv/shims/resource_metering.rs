@@ -12,3 +12,4 @@ pub trait FutureExt {}
 pub fn record_logical_read_bytes(_b: u64) {}
 pub fn record_logical_write_bytes(_b: u64) {}
 pub fn record_network_in_bytes(_b: u64) {}
+pub fn record_network_out_bytes(_b: u64) {} // [T3b-3] `check_secondary_locks`'s reply size

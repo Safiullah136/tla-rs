@@ -50,6 +50,7 @@ FILES = [
     # [T1b] the remaining gated commands and their actions
     ("src/storage/txn/commands/rollback.rs", "storage/txn/commands/rollback.rs", "tikv"),
     ("src/storage/txn/commands/cleanup.rs", "storage/txn/commands/cleanup.rs", "tikv"),
+    ("src/storage/txn/commands/check_secondary_locks.rs", "storage/txn/commands/check_secondary_locks.rs", "tikv"),  # [T3b-3]
     ("src/storage/txn/commands/check_txn_status.rs", "storage/txn/commands/check_txn_status.rs", "tikv"),
     ("src/storage/txn/commands/resolve_lock.rs", "storage/txn/commands/resolve_lock.rs", "tikv"),
     ("src/storage/txn/commands/resolve_lock_lite.rs", "storage/txn/commands/resolve_lock_lite.rs", "tikv"),
@@ -145,13 +146,13 @@ DROP_ATTR = re.compile(r"^\s*#\[(error)\(.*\)\]\s*$")
 # T1b widens the slice by shortening this list and re-seeding; nothing else changes.
 EXCLUDED_COMMANDS = {
     "acquire_pessimistic_lock": ["AcquirePessimisticLock"], "acquire_pessimistic_lock_resumed": ["AcquirePessimisticLockResumed"],
-    "atomic_store": ["RawAtomicStore"], "check_secondary_locks": ["CheckSecondaryLocks"],
+    "atomic_store": ["RawAtomicStore"],  # [T3b-3] check_secondary_locks is ported
     "compare_and_swap": ["RawCompareAndSwap"], "flashback_to_version": ["FlashbackToVersion"],
     "flashback_to_version_read_phase": ["FlashbackToVersionReadPhase"], "flush": ["Flush"], "mvcc_by_key": ["MvccByKey"],
     "mvcc_by_start_ts": ["MvccByStartTs"], "pause": ["Pause"], "pessimistic_rollback": ["PessimisticRollback"],
     "pessimistic_rollback_read_phase": ["PessimisticRollbackReadPhase"],
     "txn_heart_beat": ["TxnHeartBeat"],
-}  # [T1b] rollback, cleanup, check_txn_status, resolve_lock, resolve_lock_lite, resolve_lock_readphase are ported
+}  # [T1b] rollback, cleanup, check_txn_status, resolve_lock, resolve_lock_lite, resolve_lock_readphase are ported; [T3b-3] check_secondary_locks
 EXCLUDED_REQUESTS = ["PessimisticLockRequest", "CleanupRequest", "BatchRollbackRequest", "PessimisticRollbackRequest",
                      "TxnHeartBeatRequest", "CheckTxnStatusRequest", "CheckSecondaryLocksRequest", "ResolveLockRequest",
                      "MvccGetByKeyRequest", "MvccGetByStartTsRequest", "PrepareFlashbackToVersionRequest",
