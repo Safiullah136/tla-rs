@@ -332,6 +332,9 @@ pub open spec fn wf(c: Config, s: State) -> bool {
     // minima are all there and the commit is their maximum
     &&& forall|t: int| #[trigger] s.async_decided.contains(t) ==>
         s.commits.dom().contains(t) && (all_locked(c, s, t) ==> all_mins(c, s, t) && max_min(c, s, t, s.commits[t]))
+    // [T3b-4 step 2] a decided transaction's primary, while it holds it, carries its minimum (set with the lock, gone
+    // with it): what the implementation reads to keep the abort side off a decided transaction
+    &&& forall|t: int| #[trigger] s.async_decided.contains(t) && owns(s, t, c[t].primary) ==> s.mins.dom().contains(c[t].primary)
     // [T3a] a TSO ticket is of a transaction that fell back: some key has no minimum (while unaborted)
     &&& forall|t: int| #[trigger] s.tickets.dom().contains(t) && !s.async_decided.contains(t)
         && !s.aborted.contains(t) ==> !all_mins(c, s, t)

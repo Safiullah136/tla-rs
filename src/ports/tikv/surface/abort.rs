@@ -542,8 +542,8 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
-        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary))) by {}
-    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) implies
+        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary)) || s_.decided.dom().contains(t2)) by {}
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) && s_.installed.dom().contains((t2, cfg.c[t2].primary)) implies
         s_.commits[t2] == s_.installed[(t2, cfg.c[t2].primary)] by {}
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && rolls_back(v_, kof(cfg.c[t2].primary), t2) implies
         #[trigger] s_.aborted.contains(t2) by {
@@ -608,6 +608,20 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         && (k2 == cfg.c[s_.locks[k2]].primary ==> !s_.rollback.contains((s_.locks[k2], k2))) by {
         assert(s.locks.dom().contains(k2) && s_.locks[k2] == s.locks[k2]);
         if k2 == k { assert(!unlock); assert(s.locks[k] != t); }
+    }
+    // [T3b-4 step 2] a decided transaction keeps its primary's lock and minimum, or its record there
+    assert forall|t2: int| #[trigger] s_.decided.dom().contains(t2) implies tx_known(cfg, t2) && (s_.installed.dom().contains((t2, cfg.c[t2].primary))
+        || (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && s_.mins.dom().contains(cfg.c[t2].primary))) by {
+        assert(s_.decided == s.decided);
+        if !s.installed.dom().contains((t2, cfg.c[t2].primary)) {
+            assert(s.locks.dom().contains(cfg.c[t2].primary) && s.locks[cfg.c[t2].primary] == t2 && s.mins.dom().contains(cfg.c[t2].primary));
+            if cfg.c[t2].primary == k {
+                // the key's lock is `t2`'s with a minimum: an async lock, which the classic premise excludes here
+                assert(mine(cfg, i, k));
+                assert(lock_at(v, kof(k)) is Some && lock_at(v, kof(k)).unwrap().use_async_commit);
+                assert(false);
+            }
+        }
     }
 
     // ---- the view stays well formed ----
@@ -883,8 +897,8 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
-        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary))) by {}
-    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) implies
+        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary)) || s_.decided.dom().contains(t2)) by {}
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) && s_.installed.dom().contains((t2, cfg.c[t2].primary)) implies
         s_.commits[t2] == s_.installed[(t2, cfg.c[t2].primary)] by {}
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && rolls_back(v_, kof(cfg.c[t2].primary), t2) implies
         #[trigger] s_.aborted.contains(t2) by {
@@ -933,6 +947,11 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         && (k2 == cfg.c[s_.locks[k2]].primary ==> !s_.rollback.contains((s_.locks[k2], k2))) by {}
     assert forall|q: (int, int)| #[trigger] s_.fence.contains(q) implies
         tx_known(cfg, q.0) && cfg.c[q.0].keys.contains(q.1) && q.1 != cfg.c[q.0].primary by {}
+    // [T3b-4 step 2] a decided transaction keeps its primary's lock and minimum, or its record there
+    assert forall|t2: int| #[trigger] s_.decided.dom().contains(t2) implies tx_known(cfg, t2) && (s_.installed.dom().contains((t2, cfg.c[t2].primary))
+        || (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && s_.mins.dom().contains(cfg.c[t2].primary))) by {
+        assert(s_.decided == s.decided && s_.locks == s.locks && s_.mins == s.mins && s_.installed == s.installed);
+    }
     // ---- the view stays well formed ----
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
     // [T3b-5] the locks keep their marks' clauses: at `kb` a classic lock (no marks, nothing to mark), elsewhere the
@@ -1094,6 +1113,7 @@ pub proof fn lemma_fence_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).aborted == replay(log).aborted,
         replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).commit_auth == replay(log).commit_auth,
         replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).abort_auth == replay(log).abort_auth,
+        replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).pushed == replay(log).pushed,
         replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).locks == replay(log).locks,
         replay(fence_log(cfg, log, v, kb, start_ts, old, new, j)).mins == replay(log).mins,
@@ -1291,6 +1311,7 @@ pub proof fn lemma_csl_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvc
         replay(csl_log(cfg, log, v, keys, start_ts, states, j)).aborted == replay(log).aborted,
         replay(csl_log(cfg, log, v, keys, start_ts, states, j)).commit_auth == replay(log).commit_auth,
         replay(csl_log(cfg, log, v, keys, start_ts, states, j)).abort_auth == replay(log).abort_auth,
+        replay(csl_log(cfg, log, v, keys, start_ts, states, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         replay(csl_log(cfg, log, v, keys, start_ts, states, j)).pushed == replay(log).pushed,
         replay(csl_log(cfg, log, v, keys, start_ts, states, j)).locks == replay(log).locks,
         replay(csl_log(cfg, log, v, keys, start_ts, states, j)).mins == replay(log).mins,
@@ -1509,8 +1530,8 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
-        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary))) by {}
-    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) implies
+        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary)) || s_.decided.dom().contains(t2)) by {}
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) && s_.installed.dom().contains((t2, cfg.c[t2].primary)) implies
         s_.commits[t2] == s_.installed[(t2, cfg.c[t2].primary)] by {}
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && rolls_back(v_, kof(cfg.c[t2].primary), t2) implies
         #[trigger] s_.aborted.contains(t2) by {
@@ -1562,6 +1583,11 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         && !s_.installed.dom().contains((s_.locks[k2], k2))
         && (k2 == cfg.c[s_.locks[k2]].primary ==> !s_.rollback.contains((s_.locks[k2], k2))) by {
         assert(s.locks.dom().contains(k2));
+    }
+    // [T3b-4 step 2] a decided transaction keeps its primary's lock and minimum, or its record there
+    assert forall|t2: int| #[trigger] s_.decided.dom().contains(t2) implies tx_known(cfg, t2) && (s_.installed.dom().contains((t2, cfg.c[t2].primary))
+        || (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && s_.mins.dom().contains(cfg.c[t2].primary))) by {
+        assert(s_.decided == s.decided && s_.locks == s.locks && s_.mins == s.mins && s_.installed == s.installed);
     }
 
     // ---- the view stays well formed (fewer records) ----
@@ -1770,8 +1796,8 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
     assert forall|t2: int, k2: int| mine(cfg, i, k2) && #[trigger] rolls_back(v_, kof(k2), t2) implies
         s_.rollback.contains((t2, k2)) || s_.fence.contains((t2, k2)) by {}
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
-        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary))) by {}
-    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) implies
+        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary)) || s_.decided.dom().contains(t2)) by {}
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) && s_.installed.dom().contains((t2, cfg.c[t2].primary)) implies
         s_.commits[t2] == s_.installed[(t2, cfg.c[t2].primary)] by {}
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && rolls_back(v_, kof(cfg.c[t2].primary), t2) implies
         #[trigger] s_.aborted.contains(t2) by { assert(rolls_back(v, kof(cfg.c[t2].primary), t2)); }
@@ -1797,6 +1823,11 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
         tx_known(cfg, s_.locks[k2])
         && !s_.installed.dom().contains((s_.locks[k2], k2))
         && (k2 == cfg.c[s_.locks[k2]].primary ==> !s_.rollback.contains((s_.locks[k2], k2))) by {}
+    // [T3b-4 step 2] a decided transaction keeps its primary's lock and minimum, or its record there
+    assert forall|t2: int| #[trigger] s_.decided.dom().contains(t2) implies tx_known(cfg, t2) && (s_.installed.dom().contains((t2, cfg.c[t2].primary))
+        || (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && s_.mins.dom().contains(cfg.c[t2].primary))) by {
+        assert(s_.decided == s.decided && s_.locks == s.locks && s_.mins == s.mins && s_.installed == s.installed);
+    }
 
     // ---- the view stays well formed: the new record's fields are the old one's, but the minimum ----
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies is_encoded(q) && {
@@ -2185,6 +2216,7 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).commit_auth == replay(log).commit_auth,
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).pushed == replay(log).pushed,
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).abort_auth == replay(log).abort_auth,
+        replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         // the other keys' rollbacks are as they were
         forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).rollback.contains(p)
             == replay(log).rollback.contains(p)),
@@ -2346,6 +2378,7 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).commit_auth == replay(log).commit_auth,
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).pushed == replay(log).pushed,
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).abort_auth == replay(log).abort_auth,
+        replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).rollback.contains(p)
             == replay(log).rollback.contains(p)),
         // [T2-3d] the frame on the freshness facts (`lemma_rollback_segments`)
@@ -2498,6 +2531,7 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
             fresh_start(replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)), k2, t2),
         replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).commit_auth == replay(log).commit_auth,
         replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).abort_auth == replay(log).abort_auth,
+        replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).fence == replay(log).fence, // [T3b-3]
 {
     let t = lock_ts.0 as int;
@@ -2757,6 +2791,7 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).commits == replay(log).commits,
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).commit_auth == replay(log).commit_auth,
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).abort_auth == replay(log).abort_auth,
+        replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).pushed == replay(log).pushed,
         // [T2-3d] the frame on the freshness facts: rollback entries of `start_ts` alone are added
         forall|k2: int, c2: int| c2 != start_ts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
@@ -3006,8 +3041,11 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         rl_hosted(cfg, i, key_locks, statuses),
         rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e] the committed locks' freshness alone
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] rl_key(key_locks, j2)), // [T3b-2]
+        // [T3b-4 step 2] the committed locks' transactions are ticketed, not decided
+        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==> !replay(log).decided.dom().contains((#[trigger] rl_txn(key_locks, j2)).0 as int),
         0 <= j <= done,
     ensures
+        replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).decided == replay(log).decided, // [T3b-4 step 2]
         log_inv(cfg, i, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),
         fully_closed(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),
         couple(cfg, i, rb_run_view(v, states, j), replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j))),
@@ -3018,6 +3056,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         forall|j2: int| j <= j2 < key_locks.len() ==> untouched(states[j].modifies@, #[trigger] rl_key(key_locks, j2)),
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).commit_auth == replay(log).commit_auth,
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).abort_auth == replay(log).abort_auth,
+        replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).fence == replay(log).fence, // [T3b-3]
         // [T2-3d] the frame on the freshness facts: the commit timestamps installed and the transactions rolled back are
         // the resolved locks' (`rl_excluded_at` / `rl_excluded_start`)
@@ -3061,6 +3100,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 let b = commit_bytes(old.modifies@, new.modifies@);
                 let label = commit_label(cfg, k, tt, c);
                 lemma_marked_of_fresh(cfg, i, vv, s, kb, c); // [T3b-5 step 3b]
+                assert(!s.decided.dom().contains(tt)); // [T3b-4 step 2] the frame at the previous stage
                 lemma_commit_cert(cfg, i, vv, s, kb, lock, t, c, b);
                 lemma_action_seg(cfg, i, l, label);
                 let l2 = action_seg(cfg, l, label);

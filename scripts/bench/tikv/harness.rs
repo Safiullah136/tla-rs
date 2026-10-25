@@ -225,6 +225,8 @@ mod mem_engine {
         fn snapshot_ts(&mut self, ts: Ghost<int>) { self.note("snapshot_ts".to_string()); self.env = Ghost::assume_new(); self.sched = Ghost::assume_new(); }
         #[verifier::external_body]
         fn issue_commit(&mut self, t: Ghost<int>, ts: Ghost<int>) { self.note("issue_commit".to_string()); self.env = Ghost::assume_new(); self.sched = Ghost::assume_new(); }
+        #[verifier::external_body]
+        fn decide_async(&mut self, t: Ghost<int>, ts: Ghost<int>) { self.note("decide_async".to_string()); self.log = Ghost::assume_new(); self.sched = Ghost::assume_new(); } // [T3b-4 step 2]
     }
 
     impl MemEngine {

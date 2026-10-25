@@ -124,6 +124,51 @@ pub proof fn lemma_wf_async_decided(c: Config, s: State, a: Action)
     }
 }
 
+/// [T3b-4 step 2] A decided transaction's primary carries its minimum while held: set with the lock
+/// (`PrewriteAsync`), removed only with it; a decided transaction prewrites nothing (its primary is installed or
+/// owned, `commit_ready`).
+pub proof fn lemma_wf_decided_min(c: Config, s: State, a: Action)
+    requires config_ok(c), inv(c, s), enabled(c, s, a),
+    ensures ({
+        let n = apply(c, s, a);
+        forall|t: int| #[trigger] n.async_decided.contains(t) && owns(n, t, c[t].primary) ==> n.mins.dom().contains(c[t].primary)
+    }),
+{
+    let n = apply(c, s, a);
+    assert(wf(c, s));
+    assert(commit_ready(c, s));
+    assert forall|t: int| #[trigger] n.async_decided.contains(t) && owns(n, t, c[t].primary) implies n.mins.dom().contains(c[t].primary) by {
+        let p = c[t].primary;
+        if s.async_decided.contains(t) {
+            assert(s.commits.dom().contains(t));
+            match a {
+                Action::PrewriteAsync { txn, key, min } => {
+                    if txn == t { assert(s.installed.contains((t, key)) || owns(s, t, key)); assert(false); }
+                    else {
+                        if key == p { assert(owns(n, txn, p)); assert(false); }
+                        assert(owns(s, t, p) && s.mins.dom().contains(p));
+                    }
+                },
+                Action::Prewrite { txn, key } => {
+                    if txn == t { assert(s.installed.contains((t, key)) || owns(s, t, key)); assert(false); }
+                    else {
+                        if key == p { assert(owns(n, txn, p)); assert(false); }
+                        assert(owns(s, t, p) && s.mins.dom().contains(p));
+                    }
+                },
+                _ => {
+                    lemma_locks_kept(c, s, a, t);
+                    assert(owns(s, t, p) && s.mins.dom().contains(p));
+                },
+            }
+        } else {
+            assert(a is DecideAsync);
+            assert(all_mins(c, s, t));
+            assert(c[t].keys.contains(p));
+        }
+    }
+}
+
 /// [T3a] A key witnessing `!all_mins`.
 pub proof fn lemma_not_all_mins_witness(c: Config, s: State, t: int)
     requires !all_mins(c, s, t),
@@ -285,6 +330,7 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         }
     }
     lemma_wf_async_decided(c, s, a);
+    lemma_wf_decided_min(c, s, a); // [T3b-4 step 2]
     lemma_wf_fell_back(c, s, a);
     // [T3a] a minimum: an async lock's, above its transaction's start
     assert forall|k: int| #[trigger] n.mins.dom().contains(k) implies n.locks.dom().contains(k) && n.mins[k] > n.locks[k] by {

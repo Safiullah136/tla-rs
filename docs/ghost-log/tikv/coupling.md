@@ -1135,3 +1135,23 @@ missing lock under the unprotected action — is the case of step C (a stutter, 
 protected cases are live: the actions show the overlapped write sits below `t` (a commit record above its start,
 `view_ok`), take the flagged copy from `make_rollback` / `construct_write`, and bound its bytes by the old record's
 value, which `view_ok` now bounds for every record (the lock's bound, carried by the commit).
+
+### 4.25 [T3b-4 step 2a] The decision composed (2026-10-25)
+
+The staging of §4.18 is lifted. The Couple's commits clause reads `commits ∋ t ⇔ installed(t, primary) ∨ decided ∋ t`,
+the value clause for an installed primary alone; `store_facts` says a decided transaction's primary is installed or
+still held by it with a minimum (the spec's `wf`: an async-decided transaction owning its primary has a minimum
+there — what keeps the abort side off a decided transaction, since its primary's lock is not a classic one). The
+bridge's `run_wf` reads a commit's timestamp as its decision's or the TSO's ticket, says a ticketed transaction is
+never decided and a decided one is committed at its decision above its start, and re-proves the TSO's injectivity
+through the undecided tickets (`g.tickets = e.tickets ∪ decided`, the decision winning). The classic commit's
+certificate asks `!decided ∋ t`, which the ticket gives (`run_wf`): the drivers, the effects and
+`lemma_env_issue_commit` (`ticket_ok`: no ticket at all) derive it.
+
+The hook `Engine::decide_async(t, ts)` records `DecideAsync{t, ts}` at the primary under the client's aggregate of
+the prewrite replies (every key locked by `t` with a minimum at most `ts`, one equal to it; `t` begun, not
+cancelled, at or above the floor; neither committed, aborted nor pushed); `lemma_decide_composed` shows the segment
+composes (`ev_ok`: `all_locked`, `all_mins`, `max_min`, `lower_ok` off the projection and the environment) and
+leaves the view and every field but `commits` / `decided` untouched, so the concurrent host's store invariant is
+kept with the live commands' stable readiness (`lemma_stable_decide`: no evidence field or freshness set moves).
+Nothing commits a decided transaction yet: that is step 2b.

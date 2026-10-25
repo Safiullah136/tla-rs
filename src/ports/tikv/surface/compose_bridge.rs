@@ -53,7 +53,7 @@ pub open spec fn run_logs(log: Seq<Entry>, env: Seq<Entry>) -> Seq<Seq<Entry>> {
 /// environment's; T3b-4 step 2 (the decision's host hook) lifts the clause with the overlapped-rollback model (T3b-5).
 #[verifier::opaque]
 pub open spec fn store_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>) -> bool {
-    single(cfg) && composed(cfg, run_logs(log, env), sched) && replay(log).decided.dom().is_empty()
+    single(cfg) && composed(cfg, run_logs(log, env), sched) // [T3b-4 step 2] the decisions are in
 }
 
 /// The run's composed state.
@@ -69,13 +69,17 @@ pub open spec fn run_wf(log: Seq<Entry>, env: Seq<Entry>) -> bool {
     let e = replay(env);
     &&& forall|t: int, u: int| #![auto] e.tickets.dom().contains(t) && e.tickets.dom().contains(u) && t != u ==> e.tickets[t] != e.tickets[u]
     &&& forall|t: int, u: int| #![auto] e.tickets.dom().contains(t) && e.initial_floor.dom().contains(u) ==> e.tickets[t] != u
-    &&& forall|t: int| #[trigger] s.commits.dom().contains(t) ==> e.tickets.dom().contains(t) && s.commits[t] == e.tickets[t]
+    // [T3b-4 step 2] a commit is the transaction's ticket: the environment's, or its own decision
+    &&& forall|t: int| #[trigger] s.commits.dom().contains(t) ==>
+        (s.decided.dom().contains(t) && s.commits[t] == s.decided[t]) || (e.tickets.dom().contains(t) && s.commits[t] == e.tickets[t])
+    &&& forall|t: int| #[trigger] e.tickets.dom().contains(t) ==> !s.decided.dom().contains(t)
+    &&& forall|t: int| #[trigger] s.decided.dom().contains(t) ==> t < s.decided[t] && s.commits.dom().contains(t) && s.commits[t] == s.decided[t]
     // a decided-against transaction began (`authority_sound`: the abort authority is of aborted transactions; `wf`)
     &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> e.initial_floor.dom().contains(t)
     &&& forall|t: int| #[trigger] e.cancelled.contains(t) ==> e.initial_floor.dom().contains(t)
     // [T2-4e] an installed record's commit timestamp is its transaction's ticket (`partition_ok`: the commit's; `wf`:
     // the ticket's); a rollback record's transaction began (`wf`: it was aborted or cancelled, which began)
-    &&& forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) ==> e.tickets.dom().contains(p.0) && s.installed[p] == e.tickets[p.0]
+    &&& forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) ==> s.commits.dom().contains(p.0) && s.installed[p] == s.commits[p.0]
     &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==> e.initial_floor.dom().contains(p.0)
     // [T3b-3] a fence's transaction began (`wf`)
     &&& forall|p: (int, int)| #[trigger] s.fence.contains(p) ==> e.initial_floor.dom().contains(p.0)
@@ -108,13 +112,35 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
     let e = replay(env);
     assert(crate::protocol::TiKV::compose::partition_ok(cfg, ds));
     reveal_with_fuel(crate::protocol::TiKV::compose::gset, 3);
-    assert forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) implies e.tickets.dom().contains(p.0) && s.installed[p] == e.tickets[p.0] by {
+    assert forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) implies s.commits.dom().contains(p.0) && s.installed[p] == s.commits[p.0] by {
         assert(ds.stores[0].installed.dom().contains(p));
         assert(0 <= primary_home(cfg, p.0) < cfg.n);
         assert(primary_home(cfg, p.0) == 0);
-        assert(s.commits.dom().contains(p.0) && s.commits[p.0] == s.installed[p]);
-        assert(g.commits.dom().contains(p.0));
-        assert(g.tickets.dom().contains(p.0) && g.commits[p.0] == g.tickets[p.0]);
+    }
+    // [T3b-4 step 2] a commit's ticket: its own decision, or the environment's (the decision wins in the join)
+    assert forall|t: int| #[trigger] s.commits.dom().contains(t) implies
+        (s.decided.dom().contains(t) && s.commits[t] == s.decided[t]) || (e.tickets.dom().contains(t) && s.commits[t] == e.tickets[t]) by {
+        assert(g.commits.dom().contains(t));
+        assert(g.tickets.dom().contains(t) && g.commits[t] == g.tickets[t]);
+        if s.decided.dom().contains(t) { assert(g.tickets[t] == s.decided[t]); } else { assert(g.tickets[t] == e.tickets[t]); }
+    }
+    // [T3b-4 step 2] the environment's tickets are the composed state's undecided ones (`run_state`: the join prefers
+    // the decision, and the two are disjoint); the TSO's injectivity clauses (`wf`) read through them
+    assert forall|t: int| #[trigger] e.tickets.dom().contains(t) implies
+        !s.decided.dom().contains(t) && g.tickets.dom().contains(t) && !g.async_decided.contains(t) && g.tickets[t] == e.tickets[t] by {
+        assert(crate::protocol::TiKV::compose::gdecided(cfg, ds) =~= s.decided);
+    }
+    assert forall|t: int, u: int| #![auto] e.tickets.dom().contains(t) && e.tickets.dom().contains(u) && t != u implies e.tickets[t] != e.tickets[u] by {
+        assert(g.tickets[t] == e.tickets[t] && g.tickets[u] == e.tickets[u]);
+        assert(!g.async_decided.contains(t) && !g.async_decided.contains(u));
+    }
+    assert forall|t: int, u: int| #![auto] e.tickets.dom().contains(t) && e.initial_floor.dom().contains(u) implies e.tickets[t] != u by {
+        assert(g.tickets[t] == e.tickets[t] && !g.async_decided.contains(t));
+        assert(g.lower.dom().contains(u));
+    }
+    assert forall|t: int| #[trigger] s.decided.dom().contains(t) implies t < s.decided[t] && s.commits.dom().contains(t) && s.commits[t] == s.decided[t] by {
+        assert(crate::protocol::TiKV::compose::store_ok(cfg, ds.stores[0], 0));
+        assert(g.tickets.dom().contains(t) && g.tickets[t] == s.decided[t]);
     }
     assert forall|p: (int, int)| #[trigger] s.rollback.contains(p) implies e.initial_floor.dom().contains(p.0) by {
         assert(crate::protocol::TiKV::compose::f_rollback(ds.stores[0]).contains(p));
@@ -169,8 +195,9 @@ pub proof fn lemma_run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
         let s = replay(log);
         let e = replay(env);
         &&& ds.stores.len() == 1 && ds.stores[0] == s && ds.env == e
-        &&& g.tickets == e.tickets && g.snapshots == e.snapshots && g.cancelled == e.cancelled
-        &&& g.async_decided.is_empty() // [T3b-4] the classic run
+        // [T3b-4 step 2] the joined tickets: the environment's, the primary's decisions winning
+        &&& g.tickets == e.tickets.union_prefer_right(s.decided) && g.snapshots == e.snapshots && g.cancelled == e.cancelled
+        &&& g.async_decided == s.decided.dom()
         &&& g.lower.dom() == e.initial_floor.dom()
         &&& forall|t: int| #[trigger] e.initial_floor.dom().contains(t) && !s.pushed.dom().contains(t) ==> g.lower[t] == e.initial_floor[t]
         &&& g.commit_auth == s.commit_auth && g.commits == s.commits && g.locks == s.locks && g.aborted == s.aborted
@@ -193,10 +220,10 @@ pub proof fn lemma_run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
     let g = global(cfg, ds);
     reveal_with_fuel(gmap, 3);
     reveal_with_fuel(gset, 3);
-    // [T3b-4] no decision in the classic run: the joined tickets are the environment's
-    assert(crate::protocol::TiKV::compose::gdecided(cfg, ds) =~= Map::<int, int>::empty());
-    assert(g.tickets =~= e.tickets);
-    assert(g.async_decided =~= Set::<int>::empty());
+    // [T3b-4 step 2] the decisions are the single store's: the joined tickets are the environment's and them
+    assert(crate::protocol::TiKV::compose::gdecided(cfg, ds) =~= s.decided);
+    assert(g.tickets =~= e.tickets.union_prefer_right(s.decided));
+    assert(g.async_decided =~= s.decided.dom());
     assert(g.commit_auth =~= s.commit_auth);
     assert(g.commits =~= s.commits);
     assert(g.locks =~= s.locks);
@@ -229,7 +256,6 @@ pub proof fn lemma_store_segment(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sc
         store_composed(cfg, log, env, sched),
         log_inv(cfg, 0, action_seg(cfg, log, label)), fully_closed(action_seg(cfg, log, label)),
         ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), label),
-        !(label.action is DecideAsync), // [T3b-4] the classic run: not the decision
     ensures store_composed(cfg, action_seg(cfg, log, label), env, sched.push(0)),
 {
     reveal(store_composed);
@@ -237,7 +263,6 @@ pub proof fn lemma_store_segment(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sc
     let logs = run_logs(log, env);
     lemma_extend(cfg, logs, sched, 0, label);
     assert(ext_logs(cfg, logs, 0, label) =~= run_logs(action_seg(cfg, log, label), env));
-    crate::protocol::TiKV::ghost_log::lemma_action_seg_decided(cfg, 0, log, label); // [T3b-4] `decided` stays empty
 }
 
 /// A certified environment segment whose evidence holds in the run's state extends the run.
@@ -279,6 +304,8 @@ pub proof fn lemma_ev_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched:
     ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), commit_label(cfg, k, t, cts)),
 {
     lemma_run_state(cfg, log, env, sched);
+    lemma_run_wf(cfg, log, env, sched); // [T3b-4 step 2] a ticketed transaction is not decided: its joined ticket is the environment's
+    assert(!replay(log).decided.dom().contains(t));
 }
 
 pub proof fn lemma_ev_prewrite(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, k: int, t: int)
@@ -346,6 +373,7 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
         forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> fresh_at(replay(log), kid((#[trigger] keys[j2]).0@), cts.0 as int),
         start_ts.0 < cts.0,
         begun(env, start_ts.0 as int), ticketed(env, start_ts.0 as int, cts.0 as int),
+        !replay(log).decided.dom().contains(start_ts.0 as int), // [T3b-4 step 2] (`run_wf`: a ticketed transaction is not decided)
         forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) != cfg.c[start_ts.0 as int].primary ==>
             authorized(log, start_ts.0 as int, cts.0 as int),
         0 <= j <= keys.len(),
@@ -528,6 +556,7 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         rl_hosted(cfg, 0, key_locks, statuses),
         rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e]
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] rl_key(key_locks, j2)), // [T3b-2]
+        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==> !replay(log).decided.dom().contains((#[trigger] rl_txn(key_locks, j2)).0 as int), // [T3b-4 step 2]
         resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
         0 <= j <= done,
     ensures store_composed(cfg, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j), env, resolve_sched(sched, v, key_locks, statuses, states, outs, j)),
@@ -893,7 +922,7 @@ pub proof fn lemma_observe_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
     let s_ = local_apply(cfg, s, label.ev, a);
     assert(replay(action_seg(cfg, log, label)) == s_);
     assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed && s_.rollback == s.rollback
-        && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed);
+        && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed && s_.decided == s.decided);
     crate::ports::tikv::surface::segments::lemma_couple_same_proj(cfg, 0, v, s, s_);
     lemma_ev_observe(cfg, log, env, sched, t);
     lemma_store_segment(cfg, log, env, sched, label);
@@ -1045,8 +1074,73 @@ pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
         assert(owns(g, t, p));
         assert(!g.mins.dom().contains(p));
     }
+    // [T3b-4 step 2] no ticket of `t` at all: none from the TSO (the premise), none of its own (`run_wf`: a decided
+    // transaction is committed, and `t` is not)
+    lemma_run_wf(cfg, log, env, sched);
+    assert(!replay(log).decided.dom().contains(t));
+    assert(!g.tickets.dom().contains(t));
     assert(ev_ok(cfg, g, label));
     lemma_env_segment(cfg, log, env, sched, label);
+}
+
+/// [T3b-4 step 2] The decision of an async transaction at its primary (`DecideAsync{t, ts}`): the client's or the
+/// resolver's aggregate of the prewrite replies, as the store's segment with the claims the composition checks.
+pub open spec fn decide_label(t: int, ts: int) -> TLabel {
+    TLabel { action: Action::DecideAsync { txn: t, ts }, ev: Ev { begun: true, not_cancelled: true, all_locked: true, all_mins: true, max_min: true, lower_ok: true, ..no_ev() } }
+}
+
+/// [T3b-4 step 2] The decision composes: `t` begun and not cancelled (the environment's), every key of `t` locked by
+/// `t` with a minimum, `ts` their maximum and at least the floor (the store's own fields), `t` neither committed nor
+/// aborted nor pushed; the history gains the decision, the view is untouched.
+pub proof fn lemma_decide_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, t: int, ts: int)
+    requires
+        store_composed(cfg, log, env, sched), store_inv(cfg, 0, log, v),
+        tx_known(cfg, t), primary_home(cfg, t) == 0,
+        begun(env, t), !replay(env).cancelled.contains(t), ts >= replay(env).initial_floor[t],
+        !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t), !replay(log).pushed.dom().contains(t),
+        forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> replay(log).locks.dom().contains(k) && replay(log).locks[k] == t && replay(log).mins.dom().contains(k),
+        forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> replay(log).mins[k] <= ts,
+        exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && replay(log).mins[k] == ts,
+    ensures
+        store_composed(cfg, action_seg(cfg, log, decide_label(t, ts)), env, sched.push(0)),
+        store_inv(cfg, 0, action_seg(cfg, log, decide_label(t, ts)), v),
+        replay(action_seg(cfg, log, decide_label(t, ts))) == (Proj { commits: replay(log).commits.insert(t, ts), decided: replay(log).decided.insert(t, ts), ..replay(log) }),
+{
+    lemma_env_cert(cfg, log, env, sched);
+    let s = replay(log);
+    let label = decide_label(t, ts);
+    let a = Action::DecideAsync { txn: t, ts };
+    assert(!is_env(cfg, 0));
+    assert(local_guard(cfg, 0, s, label.ev, a));
+    lemma_action_seg(cfg, 0, log, label);
+    let s_ = local_apply(cfg, s, label.ev, a);
+    assert(replay(action_seg(cfg, log, label)) == s_);
+    assert(s_ == (Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), ..s }));
+    // the Couple: the commit clause admits the decision; the store's facts: the decided transaction holds its primary
+    assert(cfg.c[t].keys.contains(cfg.c[t].primary));
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == 0 implies
+        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary)) || s_.decided.dom().contains(t2)) by {}
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == 0 && #[trigger] s_.commits.dom().contains(t2) && s_.installed.dom().contains((t2, cfg.c[t2].primary)) implies
+        s_.commits[t2] == s_.installed[(t2, cfg.c[t2].primary)] by {
+        if t2 == t { assert(!s.installed.dom().contains((t, cfg.c[t].primary))); }
+    }
+    assert forall|t2: int| #[trigger] s_.decided.dom().contains(t2) implies tx_known(cfg, t2) && (s_.installed.dom().contains((t2, cfg.c[t2].primary))
+        || (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && s_.mins.dom().contains(cfg.c[t2].primary))) by {}
+    assert(couple(cfg, 0, v, s_));
+    assert(store_facts(cfg, 0, s_));
+    // the evidence, at the composed state
+    lemma_run_state(cfg, log, env, sched);
+    let g = global(cfg, run_state(cfg, log, env, sched));
+    assert forall|k: int| #![auto] cfg.c[t].keys.contains(k) implies owns(g, t, k) && g.mins.dom().contains(k) by {}
+    assert(all_locked(cfg.c, g, t));
+    assert(all_mins(cfg.c, g, t));
+    assert(crate::protocol::TiKV::model::max_min(cfg.c, g, t, ts)) by {
+        let k0 = choose|k: int| #[trigger] cfg.c[t].keys.contains(k) && replay(log).mins[k] == ts;
+        assert(g.mins[k0] == ts);
+    }
+    assert(g.lower[t] == replay(env).initial_floor[t]);
+    assert(ev_ok(cfg, g, label));
+    lemma_store_segment(cfg, log, env, sched, label);
 }
 
 /// The empty run of the single-store configuration is composed.

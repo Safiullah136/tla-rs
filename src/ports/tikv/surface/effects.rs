@@ -594,6 +594,10 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_resolve_chain_stable_same(v0, vn, kl, st, sR, oR, done);
                         lemma_resolve_fresh_from_view(cfg, 0, h, vn, env, kl, st, sR, oR, done); // [T2-4e]
                         assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies crate::ports::tikv::surface::views::classic_lock(vn, #[trigger] rl_key(kl, j)) by { assert(key_same(v0, vn, rl_key(kl, j))); assert(lock_at(vn, rl_key(kl, j)) == lock_at(v0, rl_key(kl, j))); } // [T3b-2]
+                        // [T3b-4 step 2] the committed locks' transactions are ticketed (`resolve_evidence_at`), hence not decided (`run_wf`)
+                        assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies !replay(h).decided.dom().contains((#[trigger] rl_txn(kl, j)).0 as int) by {
+                            assert(resolve_evidence_at(cfg, h, env, kl, st, j));
+                        }
                         lemma_resolve_chain_segments(cfg, 0, h, vn, kl, st, sR, oR, done, done);
                         lemma_resolve_chain_view(vn, kl, st, sR, oR, done);
                         lemma_resolve_chain_composed(cfg, h, env, sch, vn, kl, st, sR, oR, done, done);

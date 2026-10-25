@@ -1298,3 +1298,14 @@ Two hoists, no logic change: in `check_txn_status_missing_lock` and `rollback_lo
 premise), `surface/compose_bridge.rs`, the five commands' gates, `storage/txn/actions/{check_txn_status,cleanup}.rs`
 and `storage/txn/commands/check_secondary_locks.rs` (the live overlapped arms; `construct_write`'s flagged ensures;
 `determined_outcome`'s overlapped facts), as coupling.md §4.24.
+
+### 4.59 [T3b-4 step 2a] The decision hook (2026-10-25)
+
+No code change: `surface/store.rs` (`Engine::decide_async`), `surface/compose_bridge.rs` (the staging clause gone,
+`lemma_run_wf`'s clauses, `lemma_decide_composed`, `decide_label`, the not-decided premises), `surface/couple.rs`
+(the commits clauses, `store_facts`' decided clause, `lemma_store_facts` under `config_ok`, the commit certificate's
+premise), `surface/abort.rs` / `surface/segments.rs` / `surface/effects.rs` / `surface/drivers.rs` /
+`surface/ready.rs` (the premise threaded, the `decided` frames, the resolve freshness's abort arm trivial),
+`storage/txn/{sched_store,sched_ghost,scheduler}.rs` (`lemma_stable_decide`, `lemma_store_ok_decide`,
+`ghost_store_decide`, `CHost::env_decide_async`), `protocol/TiKV/{model,safety}.rs` (`wf`'s decided-minimum clause,
+`lemma_wf_decided_min`), the harness engine's `decide_async` (a note line), as coupling.md §4.25.

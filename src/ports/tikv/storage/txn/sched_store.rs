@@ -15,7 +15,8 @@ use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay};
 use crate::ports::tikv::surface::views::MvccView;
 use crate::ports::tikv::surface::store::{Engine, store_inv};
 use crate::ports::tikv::surface::compose_bridge::{store_composed, lemma_run_wf};
-use crate::ports::tikv::surface::ready::{cmd_stable, log_frame, lite_static, resolve_static};
+use crate::ports::tikv::surface::ready::{cmd_stable, log_frame, lite_static, resolve_static, eff_ex_at, eff_ex_start};
+use crate::ports::tikv::surface::couple::{fresh_at, fresh_start}; // [T3b-4 step 2]
 use crate::ports::tikv::storage::txn::commands::Command;
 use super::sched_view::{SchedView, CmdState};
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num};
@@ -189,6 +190,44 @@ pub proof fn lemma_store_ok_env(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: 
     }
     assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_stable(sv1.st.cfg, sv1.st.log, sv1.st.env, sv1.arr[a]) by {
         lemma_stable_env_grows(sv0.st.cfg, sv0.st.log, sv0.st.env, sv1.st.env, sv1.arr[a]);
+    }
+}
+
+/// [T3b-4 step 2] A history step that touches neither the evidence fields nor the freshness sets (the async
+/// decision: the commits and the decisions alone) keeps the stable part of readiness.
+pub proof fn lemma_stable_decide(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, x: Command)
+    requires
+        cmd_stable(cfg, log0, env, x),
+        replay(log1).commit_auth == replay(log0).commit_auth, replay(log1).abort_auth == replay(log0).abort_auth,
+        replay(log1).installed == replay(log0).installed, replay(log1).rollback == replay(log0).rollback, replay(log1).fence == replay(log0).fence,
+    ensures cmd_stable(cfg, log1, env, x),
+{
+    let s0 = replay(log0);
+    let s1 = replay(log1);
+    assert forall|k2: int, c2: int| !eff_ex_at(x, c2) && #[trigger] fresh_at(s0, k2, c2) implies fresh_at(s1, k2, c2) by {}
+    assert forall|k2: int, t2: int| !eff_ex_start(x, t2) && #[trigger] fresh_start(s0, k2, t2) implies fresh_start(s1, k2, t2) by {}
+    assert(log_frame(s0, s1, x));
+    lemma_stable_kept(cfg, log0, log1, env, x, x);
+}
+
+/// [T3b-4 step 2] The async decision (`Engine::decide_async`): the store's history gains the decision at the primary,
+/// the environment and the view untouched; the live commands' stable readiness is kept (`lemma_stable_decide`).
+pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView)
+    requires
+        store_ok(tok_id, v, sv0),
+        st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
+        replay(sv1.st.log).commit_auth == replay(sv0.st.log).commit_auth, replay(sv1.st.log).abort_auth == replay(sv0.st.log).abort_auth,
+        replay(sv1.st.log).installed == replay(sv0.st.log).installed, replay(sv1.st.log).rollback == replay(sv0.st.log).rollback,
+        replay(sv1.st.log).fence == replay(sv0.st.log).fence,
+        sv1.arr == sv0.arr,
+    ensures store_ok(tok_id, v, sv1),
+{
+    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
+        cmd_stable(sv1.st.cfg, sv1.st.log, sv1.st.env, live_cmd(v, c).unwrap()) by {
+        lemma_stable_decide(sv0.st.cfg, sv0.st.log, sv1.st.log, sv0.st.env, live_cmd(v, c).unwrap());
+    }
+    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_stable(sv1.st.cfg, sv1.st.log, sv1.st.env, sv1.arr[a]) by {
+        lemma_stable_decide(sv0.st.cfg, sv0.st.log, sv1.st.log, sv0.st.env, sv1.arr[a]);
     }
 }
 

@@ -390,7 +390,7 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
             assert forall|j: int| 0 <= j < kl.len() implies ({
                 let k = kid(#[trigger] rl_key(kl, j));
                 if rl_cts(st, kl, j).0 != 0 { fresh_at(s1, k, rl_cts(st, kl, j).0 as int) }
-                else { fresh_start(s1, k, rl_txn(kl, j).0 as int) }
+                else { true }
             }) by {
                 let k = kid(rl_key(kl, j));
                 let tj = rl_txn(kl, j).0 as int;
@@ -404,7 +404,6 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
                 } else {
                     lemma_abort_key_begun(cfg, log0, env, k, tj);
                     lemma_not_excluded_start(cfg, log0, env, e, tj);
-                    assert(fresh_start(s0, k, tj));
                 }
             }
             assert(rl_fresh(s1, kl, st, 0));
@@ -616,7 +615,7 @@ pub proof fn lemma_resolve_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v
     assert forall|j: int| 0 <= j < key_locks.len() implies ({
         let k = kid(#[trigger] rl_key(key_locks, j));
         if rl_cts(statuses, key_locks, j).0 != 0 { outs[j] is Some ==> fresh_at(s, k, rl_cts(statuses, key_locks, j).0 as int) }
-        else { fresh_start(s, k, rl_txn(key_locks, j).0 as int) }
+        else { true }
     }) by {
         let kb = rl_key(key_locks, j);
         let k = kid(kb);

@@ -19,7 +19,7 @@ use crate::ports::tikv::surface::views::HashSlice;
 use super::latch::{Latch, LView, Lock, hash_set, lemma_first_some_contains};
 use super::clatch::{CLatches, LatchClient, SlotStep, StepKind, StepPre, PreKind, valid_step, pre_facts, kind_in_mode, step_wake, acq_steps, acq_step_ok, toks_of_steps, wakes_of};
 use super::sched_view::{CtxView, SchedView, CmdState, live_state};
-use super::sched_store::{StoreSt, StoreView, store_ok, live_cmd, ctx_state, env_grows, lemma_store_ok_step, lemma_store_ok_insert, lemma_store_ok_arrive, lemma_store_ok_effect, lemma_store_ok_env, lemma_slot_update_frame, lemma_live_cmd_frame};
+use super::sched_store::{StoreSt, StoreView, store_ok, live_cmd, ctx_state, env_grows, lemma_store_ok_step, lemma_store_ok_insert, lemma_store_ok_arrive, lemma_store_ok_effect, lemma_store_ok_env, lemma_store_ok_decide, lemma_slot_update_frame, lemma_live_cmd_frame};
 use crate::ports::tikv::storage::txn::commands::Command;
 use crate::ports::tikv::surface::ready::{cmd_stable, log_frame};
 use crate::protocol::TiKV::ghost_log::replay;
@@ -1362,6 +1362,30 @@ pub proof fn ghost_store_env(tracked inv: &SchedInv, tracked st_half: &mut Ghost
         g.store.update(st_half, st1);
         assert(g.sview() == (StoreView { st: st1, ..sv0 }));
         lemma_store_ok_env(k.tok_id, v, sv0, g.sview());
+        assert(g.wf(k));
+    });
+}
+
+/// [T3b-4 step 2] The async decision on the store's half (`Engine::decide_async`): the history gains the decision,
+/// the evidence fields and the freshness sets untouched (`lemma_store_ok_decide`).
+pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut GhostVar<StoreSt>, st1: StoreSt, tracked cred: OpenInvariantCredit)
+    requires
+        old(st_half).id() == inv.constant().st_id,
+        super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.env == old(st_half)@.env, st1.toks_id == old(st_half)@.toks_id,
+        replay(st1.log).commit_auth == replay(old(st_half)@.log).commit_auth, replay(st1.log).abort_auth == replay(old(st_half)@.log).abort_auth,
+        replay(st1.log).installed == replay(old(st_half)@.log).installed, replay(st1.log).rollback == replay(old(st_half)@.log).rollback,
+        replay(st1.log).fence == replay(old(st_half)@.log).fence,
+    ensures st_half.id() == old(st_half).id(), st_half@ == st1,
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v = g.view(k);
+        let ghost sv0 = g.sview();
+        g.store.agree(st_half);
+        g.store.update(st_half, st1);
+        assert(g.sview() == (StoreView { st: st1, ..sv0 }));
+        lemma_store_ok_decide(k.tok_id, v, sv0, g.sview());
         assert(g.wf(k));
     });
 }

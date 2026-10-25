@@ -85,9 +85,10 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
     &&& forall|t: int, k: int| mine(cfg, i, k) && #[trigger] rolls_back(v, kof(k), t) ==> s.rollback.contains((t, k)) || s.fence.contains((t, k))
     // the primary-store fields: a transaction's commit is its primary's installed record, its abort its primary's
     // rollback
+    // [T3b-4 step 2] or the decision (`DecideAsync`): committed before the record lands on the primary
     &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i ==>
-        (#[trigger] s.commits.dom().contains(t) <==> s.installed.dom().contains((t, cfg.c[t].primary)))
-    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.commits.dom().contains(t) ==>
+        (#[trigger] s.commits.dom().contains(t) <==> s.installed.dom().contains((t, cfg.c[t].primary)) || s.decided.dom().contains(t))
+    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.commits.dom().contains(t) && s.installed.dom().contains((t, cfg.c[t].primary)) ==>
         s.commits[t] == s.installed[(t, cfg.c[t].primary)]
     // [T1c] the abort: a rollback record of `t` on its primary says `t` aborted; an aborted `t` has that record, or
     // (the record collapsed, `Collapse`) a later version on its primary (the collapsing rollback's, or a commit's)
@@ -122,6 +123,10 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
     &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==> tx_known(cfg, p.0)
     // [T3b-3] a fence is a known transaction's, at one of its secondaries (`wf`)
     &&& forall|p: (int, int)| #[trigger] s.fence.contains(p) ==> tx_known(cfg, p.0) && cfg.c[p.0].keys.contains(p.1) && p.1 != cfg.c[p.0].primary
+    // [T3b-4 step 2] a decided transaction holds its primary with a minimum (an async lock) until its commit lands there:
+    // what keeps the abort side off a decided transaction (its primary's lock is not a classic one)
+    &&& forall|t: int| #[trigger] s.decided.dom().contains(t) ==> tx_known(cfg, t) && (s.installed.dom().contains((t, cfg.c[t].primary))
+        || (s.locks.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t && s.mins.dom().contains(cfg.c[t].primary)))
 }
 
 /// A commit timestamp is fresh at key `k`: no installed record of `k` carries it, no rollback of `k` sits at it
@@ -462,6 +467,7 @@ pub proof fn lemma_commit_guard(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts,
+        !s.decided.dom().contains(start_ts.0 as int), // [T3b-4 step 2] a ticketed commit: not decided
     ensures
         local_guard(cfg, i, s, commit_ev(cts), commit_action(cfg, kid(kb), start_ts.0 as int)),
         s.locks.dom().contains(kid(kb)) && s.locks[kid(kb)] == start_ts.0 as int,
@@ -496,6 +502,8 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         // [T3b-5 step 3b] no installed record at `cts`; a rollback at it, if any, marked on the lock (the record then
         // carries it as its flag: TiKV's overlapped rollback)
         fresh_installed(s, kid(kb), cts), commit_marked(v, kb, cts),
+        // [T3b-4 step 2] a ticketed commit: not decided (a decided transaction's commit is `ResolveCommit` under the decision, step 2b)
+        !s.decided.dom().contains(start_ts.0 as int),
         lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts <= u64::MAX,
         write_of(b) is Some, write_matches(write_of(b).unwrap(), commit_record(lock, start_ts, cts)),
     ensures
@@ -543,6 +551,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
     assert(s_.rollback == s.rollback);
     assert(s_.aborted == s.aborted);
     if k == cfg.c[t].primary { assert(s_.commits == s.commits.insert(t, cts)); } else { assert(s_.commits == s.commits); }
+    assert(s_.decided == s.decided); // [T3b-4 step 2]
     // the new record
     assert(v_.write.dom().contains(p));
     assert(has_version(v_, kb, cts));
@@ -629,7 +638,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i implies
-        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary))) by {
+        (#[trigger] s_.commits.dom().contains(t2) <==> s_.installed.dom().contains((t2, cfg.c[t2].primary)) || s_.decided.dom().contains(t2)) by {
         if t2 == t {
             if k == cfg.c[t].primary {
                 assert(s_.commits.dom().contains(t));
@@ -641,7 +650,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
             assert(s_.installed.dom().contains((t2, cfg.c[t2].primary)) == s.installed.dom().contains((t2, cfg.c[t2].primary)));
         }
     }
-    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) implies
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.commits.dom().contains(t2) && s_.installed.dom().contains((t2, cfg.c[t2].primary)) implies
         s_.commits[t2] == s_.installed[(t2, cfg.c[t2].primary)] by {
         if t2 == t {
             if k == cfg.c[t].primary {
@@ -1229,7 +1238,7 @@ pub proof fn lemma_read_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, key: Key, 
 
 /// `store_facts` of store `i` follows from the spec's `wf` on the composed state, through `global_chars`.
 pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
-    requires partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n,
+    requires crate::protocol::TiKV::model::config_ok(cfg.c), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n, // [T3b-4 step 2] `config_ok`: the primary is a key
     ensures store_facts(cfg, i, ds.stores[i]),
 {
     let s = ds.stores[i];
@@ -1274,6 +1283,19 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
         assert(hosted(cfg, p.1) && home_of(cfg, p.1) == i);
         assert(g.fence.contains(p));
         assert(g.lower.dom().contains(p.0));
+    }
+    // [T3b-4 step 2] a decided transaction: its primary installed or held with a minimum (`commit_ready`, `wf`)
+    assert forall|t: int| #[trigger] s.decided.dom().contains(t) implies tx_known(cfg, t) && (s.installed.dom().contains((t, cfg.c[t].primary))
+        || (s.locks.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t && s.mins.dom().contains(cfg.c[t].primary))) by {
+        assert(crate::protocol::TiKV::compose::store_ok(cfg, s, i));
+        assert(primary_home(cfg, t) == i);
+        assert(crate::protocol::TiKV::compose::gdecided(cfg, ds).dom().contains(t));
+        assert(g.async_decided.contains(t) && g.commits.dom().contains(t));
+        let p = cfg.c[t].primary;
+        assert(cfg.c[t].keys.contains(p));
+        assert(g.installed.contains((t, p)) || crate::protocol::TiKV::model::owns(g, t, p));
+        assert(hosted(cfg, p) && home_of(cfg, p) == i);
+        if crate::protocol::TiKV::model::owns(g, t, p) { assert(g.mins.dom().contains(p)); }
     }
 }
 

@@ -283,6 +283,8 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
+        assert(!replay(h0).decided.dom().contains(bg.lock_ts.0 as int));
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
@@ -440,6 +442,8 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
+        assert(!replay(h0).decided.dom().contains(bg.lock_ts.0 as int));
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
@@ -552,6 +556,8 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
+        assert(!replay(h0).decided.dom().contains(bg.lock_ts.0 as int));
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
@@ -626,6 +632,8 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
     let ghost log1 = commit_log(cfg, h0, dk, dg.lock_ts.0 as int, dg.commit_ts.0 as int, oD, nd);
     let ghost sch1 = commit_sched(sch0, oD, nd);
     proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
+        assert(!replay(h0).decided.dom().contains(dg.lock_ts.0 as int));
         lemma_commit_segments(cfg, i, h0, v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
         lemma_commit_log_extends(cfg, h0, dk, dg.lock_ts.0 as int, dg.commit_ts.0 as int, oD, nd);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
@@ -854,6 +862,8 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
     let ghost log2 = commit_log(cfg, log1, cpk, tt, cts.0 as int, oC, 1);
     let ghost sch2 = commit_sched(sch1b, oC, 1);
     proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, log1, env1, sch1b); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
+        assert(!replay(log1).decided.dom().contains(tt));
         lemma_commit_segments(cfg, i, log1, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
         lemma_commit_log_extends(cfg, log1, cpk, tt, cts.0 as int, oC, 1);
         lemma_commit_log_composed(cfg, log1, env1, sch1b, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
@@ -909,6 +919,8 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
     let ghost log4 = commit_log(cfg, log3, csk, tt, cts.0 as int, oS, ns);
     let ghost sch4 = commit_sched(sch3, oS, ns);
     proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, log3, env1, sch3); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
+        assert(!replay(log3).decided.dom().contains(tt));
         lemma_commit_segments(cfg, i, log3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
         lemma_commit_log_extends(cfg, log3, csk, tt, cts.0 as int, oS, ns);
         lemma_commit_log_composed(cfg, log3, env1, sch3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
@@ -1085,6 +1097,8 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     let ghost log1 = commit_log(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
     let ghost sch1 = commit_sched(sch0, oA, na);
     proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
+        assert(!replay(h0).decided.dom().contains(ag.lock_ts.0 as int));
         lemma_commit_segments(cfg, i, h0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_commit_log_extends(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
@@ -1471,6 +1485,8 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         let ghost log1 = commit_log(cfg, h0, ks, ts.0 as int, cts.0 as int, oC, nk);
         let ghost sch1 = commit_sched(sch0, oC, nk);
         proof {
+            crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
+            assert(!replay(h0).decided.dom().contains(ts.0 as int));
             lemma_commit_segments(cfg, 0, h0, v0, ks, ts, cts, sC, oC, nk);
             lemma_commit_log_extends(cfg, h0, ks, ts.0 as int, cts.0 as int, oC, nk);
             lemma_commit_log_composed(cfg, h0, env0, sch0, v0, ks, ts, cts, sC, oC, nk);
@@ -1537,6 +1553,11 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
     let ghost sch1 = resolve_sched(sch0, v0, kl, st, sR, oR, done);
     proof {
         lemma_rl_fresh_of(replay(h0), kl, st, oR); // [T2-4e]
+        // [T3b-4 step 2] the committed locks' transactions are ticketed (`resolve_evidence_at`), hence not decided (`run_wf`)
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0);
+        assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies !replay(h0).decided.dom().contains((#[trigger] rl_txn(kl, j)).0 as int) by {
+            assert(crate::ports::tikv::surface::compose_bridge::resolve_evidence_at(cfg, h0, env0, kl, st, j));
+        }
         lemma_resolve_chain_segments(cfg, 0, h0, v0, kl, st, sR, oR, done, done);
         lemma_resolve_chain_view(v0, kl, st, sR, oR, done);
         lemma_resolve_chain_composed(cfg, h0, env0, sch0, v0, kl, st, sR, oR, done, done);
@@ -1595,6 +1616,8 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0); // [T3b-4 step 2] ticketed, hence not decided (`run_wf`)
+        assert(!replay(h0).decided.dom().contains(bg.lock_ts.0 as int));
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
         lemma_commit_log_composed(cfg, h0, env0, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
