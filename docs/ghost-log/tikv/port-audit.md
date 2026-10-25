@@ -1261,3 +1261,13 @@ freshness lemmas removed), `surface/segments.rs` (the prewrite chains' `fresh_st
 `lemma_overlap_free_same`; the freshness lemmas re-derived; `lemma_fresh_start_of_begun` removed),
 `surface/effects.rs` and `storage/txn/scheduler.rs` (the premise carried: `exec_ok`, `lemma_effect_certify`), as
 coupling.md §4.20 and host-contract.md §3.w.
+
+### 4.55 [T3b-5 step 3a] The lock's rollback marks in the view (2026-10-25)
+
+No executable line changed. `surface/views.rs` (`lock_marks_ok`, `rb_marked`, the three carrying lemmas;
+`rolls_back` / `plain_rollback` moved in), `surface/couple.rs` (the re-export, the prewrite and commit certificates'
+lock clauses, `commit_record` with the flag), `surface/abort.rs` (the push, abort, fence and collapse certificates'
+lock clauses; the fence certificate's `classic_lock` premise; `fence_outcome`'s classic conjunct),
+`surface/segments.rs` (`lemma_view_ok_lock_write`), `surface/codec.rs` (`rb_bytes`, the lock bound without its
+empty-marks premise), `storage/txn/actions/commit.rs` (the mark loop's invariant and ensures; the record's flag),
+`storage/txn/commands/check_secondary_locks.rs` (the classic fact at the fence's outcome), as coupling.md §4.21.

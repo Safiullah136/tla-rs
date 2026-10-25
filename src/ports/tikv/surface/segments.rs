@@ -90,6 +90,12 @@ pub proof fn lemma_view_ok_lock_write(v1: MvccView, v2: MvccView)
     requires v1.lock == v2.lock, v1.write == v2.write, view_ok(v1),
     ensures view_ok(v2),
 {
+    // [T3b-5] the lock marks' clauses read the lock and the records, the same in both views
+    assert forall|k: Seq<u8>| #[trigger] v2.lock.dom().contains(k) implies crate::ports::tikv::surface::views::lock_marks_ok(v2, k) by {
+        assert(v1.lock.dom().contains(k));
+        assert(crate::ports::tikv::surface::views::key_same(v1, v2, k));
+        crate::ports::tikv::surface::views::lemma_lock_marks_of_key_same(v1, v2, k);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------

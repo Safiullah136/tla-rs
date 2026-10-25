@@ -1081,3 +1081,19 @@ start timestamp (`installed[(u, k)] <= t`, the spec's `prewrite_ok`), which is T
 
 The premise is what step 3 pays back: TiKV writes the overlapping pair as a flag, and once the commit's flag path
 and the abort side's overlapped arms are certified, `cmd_overlap_free` leaves `cmd_view_ok`.
+
+### 4.21 [T3b-5 step 3a] The lock's rollback marks in the view (2026-10-25)
+
+TiKV ties the overlapping pair together through the lock: when a protected rollback of `c` lands on a key an
+async-commit lock holds, at or above the lock's minimum (the versions its commit may take), the lock is marked
+(`rollback_ts.push(c)`), and the commit flags its record at a marked version so that the rollback survives the
+overwrite. Only an async lock is ever marked: a classic lock's commit timestamp is a TSO value, which never meets
+a begun transaction's timestamp. The view states what the code keeps (`lock_marks_ok`): no marks on a classic lock
+(M0); every mark names a rollback recorded on the key that is not a plain record — a protected record, or a flag on
+a commit record — so the commit's flag preserves a rollback that stands (M1); and of an async lock every protected
+rollback record at or above its minimum is marked (M2'), so the commit never silently overwrites one. The clause
+reads the key's lock and records alone: a certificate carries it for the keys its batch leaves alone by the key's
+agreement between the views, for a lock it writes by the absence of versions above the start, for a classic lock by
+M0, and the collapse by the removed record being plain. The commit's record carries the flag iff its lock's marks
+name the commit timestamp (`commit_record` with `rb_marked`); under the classic `fresh_at` the flag is off, since a
+mark would name a rollback on the key that the Couple excludes — step 3b admits the marked case.

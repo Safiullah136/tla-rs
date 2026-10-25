@@ -10,7 +10,7 @@ use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, write_of, lock_of, with_ts, axiom_with_ts, axiom_write_bytes_len, short_len, WRITE_BYTES_OVERHEAD};
 use crate::ports::tikv::storage::kv::cf_size;
 use crate::ports::tikv::shims::engine_traits::CF_WRITE;
-use crate::ports::tikv::surface::views::{view_ok, lock_at, write_matches};
+use crate::ports::tikv::surface::views::{rb_marked, view_ok, lock_at, write_matches};
 use crate::ports::tikv::surface::couple::{installs, commit_outcome, commit_fits, commit_batch, commit_bytes, commit_record, write_type_of_lock, per_key_cost};
 use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result, commit_record_result};
 use crate::ports::tikv::storage::mvcc::txn::{pending_lock, buffer_frame, appended_put, appended_del};
@@ -212,10 +212,12 @@ pub fn commit<S: Snapshot>(
     // invariants); the same timestamps in the same order
     let ghost write0 = write;
     let mut idx: usize = 0;
+    // [T3b-5] the marks scanned: the record is flagged iff a mark names the commit timestamp (`rb_marked`)
     while idx < lock.rollback_ts.len()
-        invariant
+        invariant_except_break
             idx <= lock.rollback_ts@.len(), write == write0,
-            lock.rollback_ts@.len() == 0, // the gate's locks carry no rollback timestamps (`view_ok`)
+            forall|i: int| 0 <= i < idx ==> (#[trigger] lock.rollback_ts@[i]) != commit_ts,
+        ensures write == (if rb_marked(lock.rollback_ts@, commit_ts.0 as int) { Write { has_overlapped_rollback: true, gc_fence: None, ..write0 } } else { write0 }),
         decreases lock.rollback_ts@.len() - idx,
     {
         if lock.rollback_ts[idx] == commit_ts {
@@ -240,7 +242,8 @@ pub fn commit<S: Snapshot>(
         assert(m->Put_1.0@.len() == kb.len() + 8);
         assert(txn.write_size <= old(txn).write_size + cf_size(CF_WRITE) + kb.len() + 8 + WRITE_BYTES_OVERHEAD + 255);
         assert(w1.write_type == write_type_of_lock(lock0.lock_type));
-        assert(write_matches(w1, commit_record(lock0, start_ts)));
+        assert(lock.rollback_ts@ == lock0.rollback_ts@);
+        assert(write_matches(w1, commit_record(lock0, start_ts, commit_ts.0 as int)));
     }
     match shared_locks {
         Some(shared_locks) => {

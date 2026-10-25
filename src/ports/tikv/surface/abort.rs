@@ -6,7 +6,7 @@
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
 use crate::ports::tikv::surface::views::{key_same};
-use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND, fence_target};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND, fence_target, lock_marks_ok, lemma_lock_marks_of_key_same, lemma_lock_marks_classic, classic_lock};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn, lock_floor, is_data_lock, is_data_write, couple, store_facts, mine,
     fresh_start, fresh_at, apply_modify, view_after, untouched, concerns, lemma_untouched, commit_outcome, commit_bytes, commit_label, commit_view,
     lemma_commit_cert, lemma_commit_batch_view, lemma_commit_keeps_untouched, per_key_cost};
@@ -541,6 +541,26 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
 
     // ---- the view stays well formed ----
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
+    // [T3b-5] the locks keep their marks' clauses: at `kb` a classic lock (no marks, nothing to mark), elsewhere the
+    // records are untouched
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies lock_marks_ok(v_, q) by {
+        if q == kb {
+            assert(lock_at(v_, kb) == lock_at(v, kb));
+            assert(!lock_of(v.lock[kb]).unwrap().use_async_commit);
+            assert(lock_marks_ok(v, kb));
+            assert(lock_of(v.lock[kb]).unwrap().rollback_ts@.len() == 0);
+            lemma_lock_marks_classic(v_, kb);
+        } else {
+            assert forall|c2: int| #[trigger] has_version(v_, q, c2) == has_version(v, q, c2) by {
+                if with_ts(q, c2) == p { assert(user_of(with_ts(q, c2)) == q); assert(user_of(p) == kb); }
+            }
+            assert forall|c2: int| #[trigger] write_at(v_, q, c2) == write_at(v, q, c2) by {
+                if with_ts(q, c2) == p { assert(user_of(with_ts(q, c2)) == q); assert(user_of(p) == kb); }
+            }
+            assert(key_same(v, v_, q));
+            lemma_lock_marks_of_key_same(v, v_, q);
+        }
+    }
     assert forall|q: Seq<u8>| #[trigger] v_.write.dom().contains(q) implies ts_of(q) is Some && is_encoded(user_of(q))
         && q == with_ts(user_of(q), ts_of(q).unwrap()) && 0 < ts_of(q).unwrap() <= u64::MAX && {
         let w2 = write_of(v_.write[q]);
@@ -629,6 +649,7 @@ pub open spec fn fence_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, ol
     &&& exists|collapsed: Option<int>| #[trigger] fence_batch(old.modifies@, new.modifies@, kb, t, collapsed)
         && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
     &&& new.new_locks == old.new_locks
+    &&& classic_lock(v, kb) // [T3b-5] the mismatching lock, if any, classic (the gate's `mismatch_classic`; step 3c admits the async one)
 }
 
 /// The view after the fence's record.
@@ -649,6 +670,7 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, t), cfg.c[t].keys.contains(kid(kb)), kid(kb) != cfg.c[t].primary,
         0 < t <= u64::MAX,
         !(lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t),
+        classic_lock(v, kb), // [T3b-5] the mismatching lock, if any, classic: no mark to write (step 3c admits the async one)
         no_record(v, kb, t), slot_free(v, kb, t),
         write_of(b) is Some && rollback_record(write_of(b).unwrap(), t) && protected_write(write_of(b).unwrap()),
     ensures ({
@@ -798,6 +820,26 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         tx_known(cfg, q.0) && cfg.c[q.0].keys.contains(q.1) && q.1 != cfg.c[q.0].primary by {}
     // ---- the view stays well formed ----
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
+    // [T3b-5] the locks keep their marks' clauses: at `kb` a classic lock (no marks, nothing to mark), elsewhere the
+    // records are untouched
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies lock_marks_ok(v_, q) by {
+        if q == kb {
+            assert(lock_at(v_, kb) == lock_at(v, kb));
+            assert(!lock_of(v.lock[kb]).unwrap().use_async_commit);
+            assert(lock_marks_ok(v, kb));
+            assert(lock_of(v.lock[kb]).unwrap().rollback_ts@.len() == 0);
+            lemma_lock_marks_classic(v_, kb);
+        } else {
+            assert forall|c2: int| #[trigger] has_version(v_, q, c2) == has_version(v, q, c2) by {
+                if with_ts(q, c2) == p { assert(user_of(with_ts(q, c2)) == q); assert(user_of(p) == kb); }
+            }
+            assert forall|c2: int| #[trigger] write_at(v_, q, c2) == write_at(v, q, c2) by {
+                if with_ts(q, c2) == p { assert(user_of(with_ts(q, c2)) == q); assert(user_of(p) == kb); }
+            }
+            assert(key_same(v, v_, q));
+            lemma_lock_marks_of_key_same(v, v_, q);
+        }
+    }
     assert forall|q: Seq<u8>| #[trigger] v_.write.dom().contains(q) implies ts_of(q) is Some && is_encoded(user_of(q))
         && q == with_ts(user_of(q), ts_of(q).unwrap()) && 0 < ts_of(q).unwrap() <= u64::MAX && {
         let w2 = write_of(v_.write[q]);
@@ -1391,6 +1433,29 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
 
     // ---- the view stays well formed (fewer records) ----
     assert forall|q: Seq<u8>| #[trigger] v_.write.dom().contains(q) implies v.write.dom().contains(q) && v_.write[q] == v.write[q] by {}
+    // [T3b-5] the marks of the key's lock, if any: each names a non-plain record, not the collapsed plain one; the
+    // protected records are as they were
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies lock_marks_ok(v_, q) by {
+        assert(v.lock.dom().contains(q) && v_.lock[q] == v.lock[q]);
+        assert(lock_marks_ok(v, q));
+        let l = lock_of(v.lock[q]).unwrap();
+        assert forall|j: int| 0 <= j < l.rollback_ts@.len() implies
+            rolls_back(v_, q, (#[trigger] l.rollback_ts@[j]).0 as int) && !plain_rollback(v_, q, l.rollback_ts@[j].0 as int) by {
+            let c2 = l.rollback_ts@[j].0 as int;
+            assert(rolls_back(v, q, c2) && !plain_rollback(v, q, c2));
+            assert(user_of(with_ts(q, c2)) == q && ts_of(with_ts(q, c2)) == Some(c2));
+            assert(with_ts(q, c2) != p);
+        }
+        if l.use_async_commit {
+            assert forall|c2: int| #[trigger] has_version(v_, q, c2) && c2 >= l.min_commit_ts.0
+                && write_at(v_, q, c2).unwrap().write_type == WriteType::Rollback && protected_write(write_at(v_, q, c2).unwrap())
+                implies exists|j: int| 0 <= j < l.rollback_ts@.len() && (#[trigger] l.rollback_ts@[j]).0 as int == c2 by {
+                assert(user_of(with_ts(q, c2)) == q && ts_of(with_ts(q, c2)) == Some(c2));
+                assert(with_ts(q, c2) != p);
+                assert(has_version(v, q, c2) && write_at(v, q, c2) == write_at(v_, q, c2));
+            }
+        }
+    }
     // [T3b-5] a GC fence's target (a data version) is not the collapsed rollback record
     assert forall|q: Seq<u8>| #[trigger] v_.write.dom().contains(q) && write_of(v_.write[q]).unwrap().gc_fence is Some
         && write_of(v_.write[q]).unwrap().gc_fence.unwrap().0 != 0 implies
@@ -1607,7 +1672,7 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
         &&& l3.unwrap().lock_type != LockType::Shared && l3.unwrap().lock_type != LockType::Pessimistic
         &&& !l3.unwrap().use_one_pc
         &&& l3.unwrap().for_update_ts.0 == 0
-        &&& l3.unwrap().rollback_ts@.len() == 0
+        &&& lock_marks_ok(v_, q) // [T3b-5]
         &&& l3.unwrap().last_change == LastChange::Unknown
         &&& l3.unwrap().generation == 0
         &&& short_len(l3.unwrap().short_value) <= 255
@@ -1615,7 +1680,19 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
         &&& l3.unwrap().ttl < TTL_BOUND
         &&& (l3.unwrap().use_async_commit ==> l3.unwrap().min_commit_ts.0 > l3.unwrap().ts.0)
     } by {
-        if q == kb { assert(v_.lock[kb] == b); assert(v.lock.dom().contains(kb)); } else { assert(v.lock.dom().contains(q)); }
+        if q == kb {
+            assert(v_.lock[kb] == b); assert(v.lock.dom().contains(kb));
+            // [T3b-5] a classic lock carries no marks (`view_ok`), and the pushed record keeps the lock's list
+            assert(lock_marks_ok(v, kb));
+            assert(lock_of(v.lock[kb]) == Some(lock));
+            assert(lock.rollback_ts@.len() == 0);
+            assert(lock_of(v_.lock[kb]) == Some(l2));
+            lemma_lock_marks_classic(v_, kb);
+        } else {
+            assert(v.lock.dom().contains(q));
+            assert(key_same(v, v_, q));
+            lemma_lock_marks_of_key_same(v, v_, q);
+        }
     }
 }
 

@@ -6,7 +6,7 @@
 use vstd::prelude::*;
 use crate::ports::tikv::shims::engine_traits::{CfName, CF_LOCK, CF_WRITE};
 use crate::ports::tikv::surface::codec::{lex_lt, lock_of, write_of, with_ts, ts_of, user_of, is_encoded, short_len, key_hash};
-use crate::ports::tikv::txn_types::{Lock, LockType, Write, WriteType, LastChange};
+use crate::ports::tikv::txn_types::{Lock, LockType, Write, WriteType, LastChange, protected_write};
 
 verus! {
 
@@ -162,6 +162,87 @@ pub open spec fn classic_lock(v: MvccView, kb: Seq<u8>) -> bool {
     lock_at(v, kb) is Some ==> !lock_at(v, kb).unwrap().use_async_commit && lock_at(v, kb).unwrap().secondaries@.len() == 0
 }
 
+/// [T3b-5] `(kb, t)` holds `t`'s rollback: a rollback record of `t`, or another transaction's commit record at `t`
+/// carrying `t`'s rollback as its flag (`has_overlapped_rollback`).
+pub open spec fn rolls_back(v: MvccView, kb: Seq<u8>, t: int) -> bool {
+    has_version(v, kb, t) && (write_at(v, kb, t).unwrap().write_type == WriteType::Rollback
+        || write_at(v, kb, t).unwrap().has_overlapped_rollback)
+}
+
+/// [T3b-5] A plain rollback record at `t`: a `Rollback` record without the protected marker, the only kind
+/// `collapse_prev_rollback` removes (a fence is protected; an overlapped rollback is a flag on another record).
+pub open spec fn plain_rollback(v: MvccView, kb: Seq<u8>, t: int) -> bool {
+    &&& has_version(v, kb, t)
+    &&& write_at(v, kb, t).unwrap().write_type == WriteType::Rollback
+    &&& !protected_write(write_at(v, kb, t).unwrap())
+}
+
+/// [T3b-5] The rollback marks of the lock at `k` (`Lock::rollback_ts`, written by `mark_rollback_on_mismatching_lock`
+/// when a protected rollback of another transaction lands on a key an async-commit lock holds, at or above the
+/// lock's minimum — the versions its commit may take). Only an async lock carries marks (M0); every mark names a
+/// rollback recorded on the key that is not a plain record — protected, or a flag on a commit record (M1); and of an
+/// async lock, every protected rollback record at or above its minimum is marked (M2'): the commit flags its record
+/// at a marked version, so the rollback survives the overwrite.
+pub open spec fn lock_marks_ok(v: MvccView, k: Seq<u8>) -> bool {
+    let l = lock_of(v.lock[k]).unwrap();
+    &&& (!l.use_async_commit ==> l.rollback_ts@.len() == 0)
+    &&& forall|j: int| 0 <= j < l.rollback_ts@.len() ==>
+        rolls_back(v, k, (#[trigger] l.rollback_ts@[j]).0 as int) && !plain_rollback(v, k, l.rollback_ts@[j].0 as int)
+    &&& (l.use_async_commit ==> forall|c: int| #[trigger] has_version(v, k, c) && c >= l.min_commit_ts.0
+        && write_at(v, k, c).unwrap().write_type == WriteType::Rollback && protected_write(write_at(v, k, c).unwrap())
+        ==> exists|j: int| 0 <= j < l.rollback_ts@.len() && (#[trigger] l.rollback_ts@[j]).0 as int == c)
+}
+
+/// [T3b-5] A lock's marks hold at `c` (`rb_marked`: the commit at `c` flags its record).
+pub open spec fn rb_marked(s: Seq<crate::ports::tikv::txn_types::TimeStamp>, c: int) -> bool {
+    exists|j: int| 0 <= j < s.len() && (#[trigger] s[j]).0 as int == c
+}
+
+/// [T3b-5] The marks' clauses read the key's lock and records alone: the same at a view agreeing on the key.
+pub proof fn lemma_lock_marks_of_key_same(v: MvccView, v2: MvccView, k: Seq<u8>)
+    requires v.lock.dom().contains(k), lock_marks_ok(v, k), key_same(v, v2, k),
+    ensures lock_marks_ok(v2, k),
+{
+    assert(v2.lock.dom().contains(k));
+    assert(lock_at(v2, k) == lock_at(v, k));
+    assert(lock_of(v2.lock[k]) == lock_of(v.lock[k]));
+    let l = lock_of(v.lock[k]).unwrap();
+    assert forall|j: int| 0 <= j < l.rollback_ts@.len() implies
+        rolls_back(v2, k, (#[trigger] l.rollback_ts@[j]).0 as int) && !plain_rollback(v2, k, l.rollback_ts@[j].0 as int) by {
+        let c = l.rollback_ts@[j].0 as int;
+        assert(rolls_back(v, k, c) && !plain_rollback(v, k, c));
+        assert(has_version(v2, k, c) == has_version(v, k, c));
+        assert(write_at(v2, k, c) == write_at(v, k, c));
+    }
+    if l.use_async_commit {
+        assert forall|c: int| #[trigger] has_version(v2, k, c) && c >= l.min_commit_ts.0
+            && write_at(v2, k, c).unwrap().write_type == WriteType::Rollback && protected_write(write_at(v2, k, c).unwrap())
+            implies exists|j: int| 0 <= j < l.rollback_ts@.len() && (#[trigger] l.rollback_ts@[j]).0 as int == c by {
+            assert(has_version(v, k, c) == has_version(v2, k, c));
+            assert(write_at(v, k, c) == write_at(v2, k, c));
+        }
+    }
+}
+
+/// [T3b-5] A lock just written over a key whose versions are all at or below its start timestamp: no marks, and no
+/// record at or above its minimum (which is above the start) to mark.
+pub proof fn lemma_lock_marks_fresh(v: MvccView, k: Seq<u8>, t: int)
+    requires
+        v.lock.dom().contains(k), lock_of(v.lock[k]) is Some,
+        lock_of(v.lock[k]).unwrap().rollback_ts@.len() == 0, lock_of(v.lock[k]).unwrap().ts.0 as int == t,
+        lock_of(v.lock[k]).unwrap().use_async_commit ==> lock_of(v.lock[k]).unwrap().min_commit_ts.0 > lock_of(v.lock[k]).unwrap().ts.0,
+        forall|c: int| #[trigger] has_version(v, k, c) ==> c <= t,
+    ensures lock_marks_ok(v, k),
+{
+}
+
+/// [T3b-5] A classic lock without marks has the marks' clauses.
+pub proof fn lemma_lock_marks_classic(v: MvccView, k: Seq<u8>)
+    requires v.lock.dom().contains(k), lock_of(v.lock[k]) is Some, !lock_of(v.lock[k]).unwrap().use_async_commit, lock_of(v.lock[k]).unwrap().rollback_ts@.len() == 0,
+    ensures lock_marks_ok(v, k),
+{
+}
+
 pub open spec fn view_ok(v: MvccView) -> bool {
     &&& forall|k: Seq<u8>| #[trigger] v.lock.dom().contains(k) ==> is_encoded(k) && {
         let l = lock_of(v.lock[k]);
@@ -170,7 +251,8 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         // [T3b-2] async-commit records admitted (`use_async_commit`, the secondaries); still no 1PC
         &&& !l.unwrap().use_one_pc
         &&& l.unwrap().for_update_ts.0 == 0
-        &&& l.unwrap().rollback_ts@.len() == 0
+        // [T3b-5] the lock's rollback marks (`mark_rollback_on_mismatching_lock`), tied to the key's records
+        &&& lock_marks_ok(v, k)
         &&& l.unwrap().last_change == LastChange::Unknown
         &&& l.unwrap().generation == 0
         // a lock's short value is short (`SHORT_VALUE_MAX_LEN`, `txn_types/types.rs`: the prewrite inlines values of

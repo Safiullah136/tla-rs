@@ -138,10 +138,16 @@ pub proof fn lemma_sec_bytes_nonneg(s: Seq<Vec<u8>>)
     if s.len() > 0 { lemma_sec_bytes_nonneg(s.drop_last()); }
 }
 
-/// The lock record's length: the overhead, the primary, a short value, [T3b-2] the secondaries (a trusted codec bound).
+/// [T3b-5] The rollback marks' bytes (`Lock::to_bytes`: a one-byte prefix, a varint count, a varint per timestamp, at
+/// most ten bytes each).
+pub open spec fn rb_bytes(s: Seq<crate::ports::tikv::txn_types::TimeStamp>) -> int {
+    if s.len() == 0 { 0 } else { 11 + 10 * (s.len() as int) }
+}
+
+/// The lock record's length: the overhead, the primary, a short value, [T3b-2] the secondaries, [T3b-5] the rollback
+/// marks (a trusted codec bound).
 pub broadcast proof fn axiom_lock_bytes_len(l: Lock)
-    requires l.rollback_ts@.len() == 0,
-    ensures #[trigger] lock_bytes_len(l) <= LOCK_BYTES_OVERHEAD + l.primary@.len() + short_len(l.short_value) + sec_bytes(l.secondaries@),
+    ensures #[trigger] lock_bytes_len(l) <= LOCK_BYTES_OVERHEAD + l.primary@.len() + short_len(l.short_value) + sec_bytes(l.secondaries@) + rb_bytes(l.rollback_ts@),
 { admit(); }
 
 pub broadcast proof fn axiom_write_bytes_len(w: Write)

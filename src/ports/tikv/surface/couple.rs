@@ -14,7 +14,8 @@ use crate::protocol::TiKV::model::{State, inv, wf, fenced};
 use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_encoded, write_of, lock_of, short_len, axiom_kid, axiom_kof, axiom_with_ts,
     WRITE_BYTES_OVERHEAD, key_hash};
 use vstd::iset::ISet;
-use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer, TTL_BOUND, fence_target};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer, TTL_BOUND, fence_target, key_same, lock_marks_ok, rb_marked, lemma_lock_marks_of_key_same, lemma_lock_marks_fresh};
+pub use crate::ports::tikv::surface::views::{rolls_back, plain_rollback}; // [T3b-5] moved into the views (the lock marks read them)
 use crate::protocol::TiKV::model::Read;
 use crate::protocol::TiKV::ghost_log::{readable_local, latest_local};
 use crate::ports::tikv::txn_types::{TsSet, ts_set_has, lock_lets_through};
@@ -58,19 +59,6 @@ pub open spec fn installs(v: MvccView, kb: Seq<u8>, t: int, c: int) -> bool {
     &&& write_at(v, kb, c).unwrap().write_type != WriteType::Rollback
 }
 
-/// `(kb, t)` holds `t`'s rollback record.
-/// [T3b-5] A plain rollback record at `t`: a `Rollback` record without the protected marker, the only kind
-/// `collapse_prev_rollback` removes (a fence is protected; an overlapped rollback is a flag on another record).
-pub open spec fn plain_rollback(v: MvccView, kb: Seq<u8>, t: int) -> bool {
-    &&& has_version(v, kb, t)
-    &&& write_at(v, kb, t).unwrap().write_type == WriteType::Rollback
-    &&& !protected_write(write_at(v, kb, t).unwrap())
-}
-
-pub open spec fn rolls_back(v: MvccView, kb: Seq<u8>, t: int) -> bool {
-    has_version(v, kb, t) && (write_at(v, kb, t).unwrap().write_type == WriteType::Rollback
-        || write_at(v, kb, t).unwrap().has_overlapped_rollback) // [T3b-5] or another transaction's commit record carrying `t`'s rollback
-}
 
 /// The Couple: the view `v` of store `i` represents projection `s` (`coupling.md` §2, row by row).
 pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
@@ -267,11 +255,13 @@ pub open spec fn write_type_of_lock(lt: LockType) -> WriteType {
 }
 
 /// The record a commit writes for a lock: the lock's kind, value, last-change hint and source, at the
-/// transaction's start timestamp (`actions/commit.rs`: `Write::new(..).set_last_change(..).set_txn_source(..)`).
-pub open spec fn commit_record(lock: Lock, start_ts: TimeStamp) -> Write {
+/// transaction's start timestamp (`actions/commit.rs`: `Write::new(..).set_last_change(..).set_txn_source(..)`);
+/// [T3b-5] flagged (`has_overlapped_rollback`) when the lock's marks name the commit timestamp (`rb_marked`: the
+/// rollback record at that version is carried over).
+pub open spec fn commit_record(lock: Lock, start_ts: TimeStamp, cts: int) -> Write {
     Write {
         write_type: write_type_of_lock(lock.lock_type), start_ts, short_value: lock.short_value,
-        has_overlapped_rollback: false, gc_fence: None, last_change: lock.last_change, txn_source: lock.txn_source,
+        has_overlapped_rollback: rb_marked(lock.rollback_ts@, cts), gc_fence: None, last_change: lock.last_change, txn_source: lock.txn_source,
     }
 }
 
@@ -299,7 +289,7 @@ pub open spec fn commit_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, c
             &&& rel.start_ts == start_ts && rel.commit_ts == commit_ts && rel.key.0@ == kb
             &&& commit_batch(old.modifies@, new.modifies@, kb, commit_ts.0 as int)
             &&& write_of(commit_bytes(old.modifies@, new.modifies@)) is Some
-            &&& write_matches(write_of(commit_bytes(old.modifies@, new.modifies@)).unwrap(), commit_record(lock, start_ts))
+            &&& write_matches(write_of(commit_bytes(old.modifies@, new.modifies@)).unwrap(), commit_record(lock, start_ts, commit_ts.0 as int))
         },
         None => new == old && exists|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c),
     }
@@ -481,7 +471,7 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         fresh_at(s, kid(kb), cts),
         lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts <= u64::MAX,
-        write_of(b) is Some, write_matches(write_of(b).unwrap(), commit_record(lock, start_ts)),
+        write_of(b) is Some, write_matches(write_of(b).unwrap(), commit_record(lock, start_ts, cts)),
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, commit_ev(cts), commit_action(cfg, kid(kb), start_ts.0 as int)),
             commit_label(cfg, kid(kb), start_ts.0 as int, cts)),
@@ -499,6 +489,19 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
     assert(kof(k) == kb);
     lemma_commit_guard(cfg, i, v, s, kb, lock, start_ts, cts);
     lemma_fresh_no_version(cfg, i, v, s, kb, cts);
+    // [T3b-5] the lock carries no mark at `cts`: a mark names a rollback on the key (`lock_marks_ok`), which `fresh_at`
+    // excludes through the Couple; so the record is unflagged (step 3b admits the marked case)
+    assert(!rb_marked(lock.rollback_ts@, cts)) by {
+        if rb_marked(lock.rollback_ts@, cts) {
+            let j = choose|j: int| 0 <= j < lock.rollback_ts@.len() && (#[trigger] lock.rollback_ts@[j]).0 as int == cts;
+            assert(v.lock.dom().contains(kb));
+            assert(lock_marks_ok(v, kb));
+            assert(rolls_back(v, kb, cts));
+            assert(rolls_back(v, kof(k), cts));
+            assert(s.rollback.contains((cts, k)) || s.fence.contains((cts, k)));
+        }
+    }
+    assert(!w.has_overlapped_rollback);
     assert(v.lock.dom().contains(kb));
     // `kof` is injective
     assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
@@ -690,6 +693,18 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         }
     }
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
+    // [T3b-5] the other keys' locks keep their marks' clauses: their records are untouched (the new record is at `kb`)
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies lock_marks_ok(v_, q) by {
+        assert(q != kb);
+        assert forall|c2: int| #[trigger] has_version(v_, q, c2) == has_version(v, q, c2) by {
+            if with_ts(q, c2) == p { assert(user_of(with_ts(q, c2)) == q); assert(user_of(p) == kb); }
+        }
+        assert forall|c2: int| #[trigger] write_at(v_, q, c2) == write_at(v, q, c2) by {
+            if with_ts(q, c2) == p { assert(user_of(with_ts(q, c2)) == q); assert(user_of(p) == kb); }
+        }
+        assert(key_same(v, v_, q));
+        lemma_lock_marks_of_key_same(v, v_, q);
+    }
     // the lock on a primary is not an aborted transaction's: the locks after are a subset, `aborted` is as it was
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
         && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {
@@ -860,13 +875,21 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         &&& l2.unwrap().lock_type != LockType::Shared && l2.unwrap().lock_type != LockType::Pessimistic
         &&& !l2.unwrap().use_one_pc
         &&& l2.unwrap().for_update_ts.0 == 0
-        &&& l2.unwrap().rollback_ts@.len() == 0
+        &&& lock_marks_ok(v_, q) // [T3b-5]
         &&& l2.unwrap().last_change == LastChange::Unknown
         &&& l2.unwrap().generation == 0
         &&& short_len(l2.unwrap().short_value) <= 255
         &&& (l2.unwrap().use_async_commit ==> l2.unwrap().min_commit_ts.0 > l2.unwrap().ts.0)
     } by {
-        if q == kb { assert(v_.lock[kb] == b); } else { assert(v.lock.dom().contains(q)); }
+        if q == kb {
+            assert(v_.lock[kb] == b);
+            assert forall|c2: int| #[trigger] has_version(v_, kb, c2) implies c2 <= start_ts.0 by { assert(has_version(v, kb, c2)); }
+            lemma_lock_marks_fresh(v_, kb, start_ts.0 as int); // [T3b-5] no marks, nothing above the start to mark
+        } else {
+            assert(v.lock.dom().contains(q));
+            assert(key_same(v, v_, q));
+            lemma_lock_marks_of_key_same(v, v_, q); // [T3b-5]
+        }
     }
     // the lock on a primary is not an aborted transaction's: the new lock is `t`'s, not aborted on its primary
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
@@ -1046,7 +1069,7 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
         &&& l2.unwrap().lock_type != LockType::Shared && l2.unwrap().lock_type != LockType::Pessimistic
         &&& !l2.unwrap().use_one_pc
         &&& l2.unwrap().for_update_ts.0 == 0
-        &&& l2.unwrap().rollback_ts@.len() == 0
+        &&& lock_marks_ok(v_, q) // [T3b-5]
         &&& l2.unwrap().last_change == LastChange::Unknown
         &&& l2.unwrap().generation == 0
         &&& short_len(l2.unwrap().short_value) <= 255
@@ -1054,7 +1077,15 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
         &&& l2.unwrap().ttl < TTL_BOUND
         &&& (l2.unwrap().use_async_commit ==> l2.unwrap().min_commit_ts.0 > l2.unwrap().ts.0)
     } by {
-        if q == kb { assert(v_.lock[kb] == b); } else { assert(v.lock.dom().contains(q)); }
+        if q == kb {
+            assert(v_.lock[kb] == b);
+            assert forall|c2: int| #[trigger] has_version(v_, kb, c2) implies c2 <= start_ts.0 by { assert(has_version(v, kb, c2)); }
+            lemma_lock_marks_fresh(v_, kb, start_ts.0 as int); // [T3b-5] no marks, nothing above the start to mark
+        } else {
+            assert(v.lock.dom().contains(q));
+            assert(key_same(v, v_, q));
+            lemma_lock_marks_of_key_same(v, v_, q); // [T3b-5]
+        }
     }
     // the lock on a primary is not an aborted transaction's: the new lock is `t`'s, not aborted on its primary
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)

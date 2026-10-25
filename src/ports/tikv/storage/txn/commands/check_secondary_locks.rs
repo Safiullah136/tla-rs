@@ -466,6 +466,10 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                             assert(c != t) by { if c == t { assert(has_version(v, kb, t)); assert(write_at(v, kb, t).unwrap().start_ts.0 as int != t); } }
                             assert(fence_batch(ms0, ms2, kb, t, Some(c)));
                         }
+                        // [T3b-5] the mismatching lock, if any, is classic (the gate's `mismatch_classic`; it is not the transaction's)
+                        assert(crate::ports::tikv::surface::views::classic_lock(v, kb)) by {
+                            if lock_at(v, kb) is Some { assert(lock_at(v, kb).unwrap().ts != self.start_ts); }
+                        }
                         assert(fence_outcome(v, kb, self.start_ts, txn_before, txn));
                     }
                 }
