@@ -5,6 +5,24 @@
 “已有”指仓库中有相应定义、证明或实例；本次记录没有重新运行 Verus。
 “候选”指尚待精确定义和证明的研究方向，不能直接写成已经实现的保证。
 
+后续讨论：[规则化重构与潜在价值](rule-based-refactoring.md)（2026-10-09），记录跨案例的
+模板提取方向、开发者与人工审查接口，以及评估 log 方法收益的对照实验。
+
+[证明框架设计](contract-framework.md)（2026-10-13）以整条日志的忠实耦合和已闭合部分的
+合法 spec 执行为主线，定义耦合、交换、动作／停顿段及关闭契约，用 batching、snapshot 和
+recovery 说明组合，并将开放前缀补全列为可选扩展。这是后续 proof 重构的目标设计。
+
+[框架中文概述](framework-overview-zh.md) 用访问窗口统一说明顺序与并发程序的证明，
+介绍日志耦合、关闭认证、跨窗口事实和对外观察之间的关系。
+
+[中文 storyline](storyline-zh.md) 围绕 batching、snapshot 和 recovery 说明方法的动机、
+证明思路和复用价值；[配套说明](storyline-zh-notes.md) 记录证据与范围，
+[英文工作稿](storyline.md) 保留更详细的论证。
+
+[LLM 测试与漏洞发现的人工处理瓶颈](llm-testing-human-review-evidence.md)（2026-10-23）
+汇集公司、漏洞平台与开源维护团队的一手证据，逐条标明原文、出处、日期与适用范围，
+为 human auditability 的动机提供依据。
+
 ## 1. 核心定位：让实际实现能够对应独立的抽象规范
 
 方法的目标不是消除协议 refinement 本身的语义难点，也不只是减少证明代码。

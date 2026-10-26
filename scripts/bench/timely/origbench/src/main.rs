@@ -8,6 +8,9 @@ mod prelude {
     pub use timely::progress::reachability::{Builder, Tracker};
     pub use timely::progress::{Subgraph, SubgraphBuilder};
     pub use timely::progress::timestamp::Refines;
+    /// the root scope's timestamp (`()` in timely; the port's `Root` unit struct, T15)
+    pub type RootT = ();
+    pub const ROOT: RootT = ();
     pub use timely::order::{PartialOrder, Product};
     pub use timely::scheduling::{Schedule, Activations};
     pub use timely::worker::Worker;

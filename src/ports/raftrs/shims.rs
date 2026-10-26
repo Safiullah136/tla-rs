@@ -144,6 +144,16 @@ pub fn set_to_vec<S: core::hash::BuildHasher>(s: &std::collections::HashSet<u64,
     out
 }
 
+/// `v.drain(..n)` (T3: `Vec::drain` has no vstd spec; A16). Trusted one-liner: the first `n`
+/// elements are dropped, the rest keep their order.
+#[verifier::external_body]
+pub fn vec_drain_front<T>(v: &mut Vec<T>, n: usize)
+    requires n <= old(v).len(),
+    ensures v@ == old(v)@.skip(n as int),
+{
+    v.drain(..n);
+}
+
 /// `core::mem::take(v)` for a Vec (T3: `mem::take` is outside the subset). Trusted one-liner.
 #[verifier::external_body]
 pub fn take_vec<T>(v: &mut Vec<T>) -> (out: Vec<T>)
@@ -352,17 +362,12 @@ pub mod fx {
         admit();
     }
 
-    /// `HashMap::with_capacity_and_hasher` / `HashSet::with_capacity_and_hasher`
-    /// (vstd only specifies the `RandomState` constructors).
+    /// `HashMap::with_capacity_and_hasher` (vstd only specifies the `RandomState`
+    /// constructors; since 0.2026.10.08 it specifies `HashSet`'s, so that shim is gone)
     pub assume_specification<K, V, S>[ std::collections::HashMap::<K, V, S>::with_capacity_and_hasher ](
         capacity: usize, hasher: S,
     ) -> (m: std::collections::HashMap<K, V, S>)
         ensures m@ == Map::<K, V>::empty();
-
-    pub assume_specification<K, S>[ std::collections::HashSet::<K, S>::with_capacity_and_hasher ](
-        capacity: usize, hasher: S,
-    ) -> (m: std::collections::HashSet<K, S>)
-        ensures m@ == Set::<K>::empty();
     } // verus!
 
     impl FxHasher {

@@ -13,6 +13,7 @@ pub mod log_induction_agree;
 pub mod induction;
 pub mod committed;
 pub mod refinement;
+pub mod lift;
 pub mod read_invariants;
 pub mod read_induction;
 pub mod membership_invariants;

@@ -100,9 +100,10 @@ macro_rules! warn {
 
 pub mod alpha; // [port, A3] abstraction vocabulary (port-owned)
 pub mod coupling; // [port, A3] ghost-log coupling (port-owned)
+pub mod ghost_fields_gen; // [A14 T2] generated from protocol/Raft/ghost_log_schema.json
 pub mod certs; // [A11] the persistence certificates (port-owned)
 pub mod outputs; // [A13] the read outputs, witnessed (port-owned)
-pub mod rankidx; // [A11] the rank of a raft id (port-owned)
+pub mod surface; // [A16] the audit surface: views, scope, coupling, bindings (port-owned)
 pub mod eraftpb;
 pub mod shims;
 

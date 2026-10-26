@@ -1,0 +1,19 @@
+--- a/timely/src/progress/subgraph.rs
++++ b/timely/src/progress/subgraph.rs
+@@ -296,7 +296,6 @@
+         // into atomic actions that should be able to be safely executed in
+         // isolation, by a potentially clueless user (yours truly).
+ 
+-        self.accept_frontier();         // Accept supplied frontier changes.
+         self.harvest_inputs();          // Count records entering the scope.
+ 
+         // Receive post-exchange progress updates.
+@@ -326,6 +325,8 @@
+             }
+         }
+ 
++        self.accept_frontier();         // T-E3 (#360 re-injected): frontier accepted after the children ran.
++
+         // Transmit produced progress updates.
+         self.send_progress();
+ 

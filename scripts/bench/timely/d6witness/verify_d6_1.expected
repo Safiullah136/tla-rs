@@ -1,0 +1,15 @@
+# D6-1, verifier evidence (verify_d6_1.sh, Verus 0.2026.09.27.3cf1832, 2026-10-07)
+# ungated = the port's pushers::Counter as written after PR #813 (G18 gate line removed)
+verification results:: 3 verified, 1 errors (partial verification with `--verify-*`)
+error: precondition not satisfied
+    --> src/ports/timely/dataflow/channels/pushers/counter.rs:72:13
+     |
+  72 |             produced.release();
+     |             ^^^^^^^^^^^^^^^^^^
+     |
+    ::: src/ports/timely/shims.rs:1979:22
+     |
+1979 |             requires count_inv(self.batch(), self.pending()),
+     |                      --------------------------------------- failed precondition
+# control = the gate replaced by the pre-#813 premise (every message carries a time)
+verification results:: 4 verified, 0 errors (partial verification with `--verify-*`)

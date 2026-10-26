@@ -1,0 +1,33 @@
+# O-K1 diagnosed: the 10 s stall of disjoint lookups is KG38 (KAD-10's lost outcome), 2026-10-08
+# Harness: scripts/bench/libp2p-kad/perf/stall/main.rs on upstream 4c083786 with kdbg.diff (prints only).
+## 1. Run 1 (kdbg prints in behaviour.rs only): every request of a stalled lookup was answered
+run 0 lookup 45 by n15 QueryId(2) ms=10019: reqs 29, responses 29, none missing; stats ok=28 (one reply not taken)
+run 0 lookup 51 by n21 QueryId(2) ms=10453: reqs 29, responses 29, none missing
+run 0 lookup 54 by n24 QueryId(2) ms=10513: reqs 29, responses 29, none missing
+## 2. Run 2 (with the disjoint iterator's DJ-LOST / DJ-JOINWAIT), stalled lookup 48 by n18; line offsets from its start,
+##    peers named by node index; "(resp at k)": the reply from that peer reached n18's query at offset k
+LOOKUP 48 node=18 qid=QueryId(2) t=2.067785024s
+  71 KDBG DJ-LOST success peer=n4 owner_finished=true (resp at 70 )
+  73 KDBG DJ-LOST success peer=n11 owner_finished=true (resp at 72 )
+  75 KDBG DJ-LOST success peer=n19 owner_finished=true (resp at 74 )
+  77 KDBG DJ-JOINWAIT peer=n26 (resp at 83 )
+  78 KDBG DJ-JOINWAIT peer=n26 (resp at 83 )
+  80 KDBG DJ-JOINWAIT peer=n19 (resp at 74 )
+  81 KDBG DJ-JOINWAIT peer=n19 (resp at 74 )
+  84 KDBG DJ-LOST success peer=n26 owner_finished=true (resp at 83 )
+  1799 KDBG DJ-LOST failure peer=n4 owner_finished=true (resp at 70 )
+  1804 KDBG DJ-LOST failure peer=n11 owner_finished=true (resp at 72 )
+  1809 KDBG DJ-LOST failure peer=n19 owner_finished=true (resp at 74 )
+  1811 EV node=18 closed peer=n19 cause=Some(KeepAliveTimeout) t=12.077105195s
+  1812 DONE 48 ms=10010 stats req=28 ok=24 fail=0 SLOW
+Reading: n19's reply reaches the query at 74; its owning path has finished, so it takes nothing and the outcome
+stays `Waiting` (DJ-LOST at 75). Two paths then reach n19 (80, 81), find `Waiting` and wait for a request that is
+no longer out. Nothing else arrives from n19; the lookup ends only when the idle connection to n19 closes (keep-alive
+timeout, ~10 s) and `on_failure` releases them (the per-peer timeout, also 10 s, would release them otherwise).
+(DJ lines carry no node id; lines for the same peer from other nodes' bootstrap queries may interleave.)
+## 3. The fix (kg38fix.diff: record the outcome whenever it is still `Waiting`, whoever takes it), 20 runs of the
+##    disjoint network workload: no lookup over 1 s; run times (ms)
+1682 1692 1700 1709 1724 1725 1727 1739 1742 1745 1764 1774 1778 1785 1789 1789 1790 1799 1814 1825 
+For comparison (k7-2d-perf.txt): upstream 10 stalled lookups in 7 of 10 runs; upstream with the first cut's KAD-10
+correction (record the outcome when a non-owning path takes it) 4 in 3 of 10.
+## 4. Upstream's kad suite on the fixed tree: 73 passed; 4 passed (tests/client_mode.rs); 0 failed

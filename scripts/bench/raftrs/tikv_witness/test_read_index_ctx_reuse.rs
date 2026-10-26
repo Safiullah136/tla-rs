@@ -1,0 +1,312 @@
+// Witness for raft-rs Finding 9 (ghost-log-refinement,
+// docs/ghost-log/raftrs/findings.md, "Exposure in TiKV"): a follower's
+// read-index retry reuses its context (`Peer::retry_pending_reads`); a late
+// echo from the first round then confirms, at a deposed leader, a read queued
+// before the retry, and that read returns a value older than a write the new
+// leader acknowledged before the read was sent.
+//
+// Message faults used, in the order of the findings.md table:
+//   (a) the leader's MsgReadIndexResp to the follower is dropped;
+//   (b) the follower's retry MsgReadIndex is held, then released;
+//   (c) a first-round MsgHeartbeatResponse carrying the context is held, then
+//       released;
+//   (d) the old leader is cut off; a MsgTimeoutNow delivered to store 3 stands
+//       in for the election a partition would cause, so that the new leader is
+//       elected well inside the old leader's check-quorum window.
+
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use kvproto::raft_serverpb::RaftMessage;
+use raft::eraftpb::MessageType;
+use raftstore::Result;
+use test_raftstore::*;
+use tikv_util::future::block_on_timeout;
+
+const PHASE_HOLD: usize = 0;
+const PHASE_ISOLATE: usize = 1;
+
+/// The receive filter on the old leader's store (store 1).
+///
+/// In `PHASE_HOLD`, the first MsgReadIndex from store 2 with a given context
+/// passes and every later one with the same context (a retry) is held in
+/// `held_retry`; every MsgHeartbeatResponse from store 3 that carries a read
+/// context is held in `held_echo`; everything else passes.
+/// In `PHASE_ISOLATE`, every message is dropped except those the test puts in
+/// `pass` (MsgReadIndex from store 2 is still recorded in `held_retry`).
+struct OldLeaderRecvFilter {
+    phase: Arc<AtomicUsize>,
+    passed_ctx: Mutex<HashSet<Vec<u8>>>,
+    held_retry: Arc<Mutex<Vec<RaftMessage>>>,
+    held_echo: Arc<Mutex<Vec<RaftMessage>>>,
+    pass: Arc<Mutex<Vec<RaftMessage>>>,
+}
+
+impl Filter for OldLeaderRecvFilter {
+    fn before(&self, msgs: &mut Vec<RaftMessage>) -> Result<()> {
+        let phase = self.phase.load(Ordering::SeqCst);
+        let mut held_retry = self.held_retry.lock().unwrap();
+        let mut held_echo = self.held_echo.lock().unwrap();
+        let mut pass = self.pass.lock().unwrap();
+        msgs.retain(|m| {
+            if let Some(pos) = pass.iter().position(|p| p == m) {
+                pass.remove(pos);
+                return true;
+            }
+            let from_store = m.get_from_peer().get_store_id();
+            let msg = m.get_message();
+            let is_retry = from_store == 2 && msg.get_msg_type() == MessageType::MsgReadIndex;
+            if is_retry {
+                let ctx = read_index_ctx(m);
+                if phase == PHASE_HOLD && self.passed_ctx.lock().unwrap().insert(ctx) {
+                    return true;
+                }
+                held_retry.push(m.clone());
+                return false;
+            }
+            if phase == PHASE_ISOLATE {
+                return false;
+            }
+            let is_echo_with_ctx = from_store == 3
+                && msg.get_msg_type() == MessageType::MsgHeartbeatResponse
+                && !msg.get_context().is_empty();
+            if is_echo_with_ctx {
+                held_echo.push(m.clone());
+                return false;
+            }
+            true
+        });
+        check_messages(msgs)
+    }
+}
+
+fn read_index_ctx(m: &RaftMessage) -> Vec<u8> {
+    m.get_message().get_entries()[0].get_data().to_vec()
+}
+
+/// A held retry and a held first-round echo with the same context.
+fn matching_pair(
+    held_retry: &Mutex<Vec<RaftMessage>>,
+    held_echo: &Mutex<Vec<RaftMessage>>,
+) -> Option<(RaftMessage, RaftMessage)> {
+    let retries = held_retry.lock().unwrap();
+    let echoes = held_echo.lock().unwrap();
+    for r in retries.iter() {
+        let ctx = read_index_ctx(r);
+        if let Some(e) = echoes.iter().find(|e| e.get_message().get_context() == &ctx[..]) {
+            return Some((r.clone(), e.clone()));
+        }
+    }
+    None
+}
+
+fn wait_until(mut cond: impl FnMut() -> bool, timeout: Duration, what: &str) {
+    let start = Instant::now();
+    while !cond() {
+        assert!(start.elapsed() < timeout, "timed out waiting for {}", what);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Runs the scenario; with `release_echo == false` it is the control, in which
+/// the first-round echo stays held.
+fn run_scenario(release_echo: bool) {
+    let mut cluster = new_node_cluster(0, 3);
+    // 50 ms ticks, 40-tick election timeout (2 s), lease 1.95 s; the read-index
+    // retry interval stays at its default of 4 ticks (200 ms).
+    configure_for_lease_read(&mut cluster.cfg, Some(50), Some(40));
+    // Hibernation stays on (the default). An active leader renews its lease by
+    // a read index every lease / 4 (`try_renew_leader_lease`), so a forwarded
+    // read would be answered by the lease shortcut; an idle, hibernated leader
+    // stops renewing, and its lease lapses.
+    assert!(cluster.cfg.raft_store.hibernate_regions);
+    let pd_client = Arc::clone(&cluster.pd_client);
+    pd_client.disable_default_operator();
+    cluster.run();
+
+    cluster.must_transfer_leader(1, new_peer(1, 1));
+    cluster.must_put(b"k1", b"v1");
+    for id in 1..=3 {
+        must_get_equal(&cluster.get_engine(id), b"k1", b"v1");
+    }
+    let region = cluster.get_region(b"k1");
+
+    // Let the region go idle and the old leader's lease lapse, so that reads go
+    // through raft-rs's ReadOnly queue instead of the lease shortcut in
+    // `Peer::step`.
+    thread::sleep(Duration::from_secs(12));
+
+    // (a) The answer to the follower is lost.
+    cluster.add_recv_filter_on_node(
+        2,
+        Box::new(
+            RegionPacketFilter::new(1, 2)
+                .direction(Direction::Recv)
+                .msg_type(MessageType::MsgReadIndexResp),
+        ),
+    );
+    // (b), (c) on the old leader's side.
+    let phase = Arc::new(AtomicUsize::new(PHASE_HOLD));
+    let held_retry = Arc::new(Mutex::new(vec![]));
+    let held_echo = Arc::new(Mutex::new(vec![]));
+    let pass = Arc::new(Mutex::new(vec![]));
+    cluster.add_recv_filter_on_node(
+        1,
+        Box::new(OldLeaderRecvFilter {
+            phase: phase.clone(),
+            passed_ctx: Mutex::new(HashSet::default()),
+            held_retry: held_retry.clone(),
+            held_echo: held_echo.clone(),
+            pass: pass.clone(),
+        }),
+    );
+
+    // Read U: a follower read at store 2, forwarded to the leader. The leader
+    // answers it after store 2's echo; store 3's echo and the answer to store 2
+    // are held or dropped, so store 2 retries U with the same context.
+    let mut resp_u = async_read_on_peer(
+        &mut cluster,
+        new_peer(2, 2),
+        region.clone(),
+        b"k1",
+        true,
+        true,
+    );
+    wait_until(
+        || matching_pair(&held_retry, &held_echo).is_some(),
+        Duration::from_secs(5),
+        "a held retry of U and a held first-round echo with U's context",
+    );
+    block_on_timeout(resp_u.as_mut(), Duration::from_millis(1)).unwrap_err();
+    let (retry, echo) = matching_pair(&held_retry, &held_echo).unwrap();
+    println!(
+        "WITNESS: U = {:?}; held retries {}, held echoes {}",
+        read_index_ctx(&retry),
+        held_retry.lock().unwrap().len(),
+        held_echo.lock().unwrap().len()
+    );
+
+    // (d) Depose the old leader without telling it.
+    phase.store(PHASE_ISOLATE, Ordering::SeqCst);
+    let t0 = Instant::now();
+    cluster.add_send_filter_on_node(
+        1,
+        Box::new(RegionPacketFilter::new(1, 1).direction(Direction::Send)),
+    );
+    let old_term = cluster.raft_local_state(1, 1).get_hard_state().get_term();
+    println!("TIMING old term {}", old_term);
+    let mut timeout_now = RaftMessage::default();
+    timeout_now.set_region_id(1);
+    timeout_now.set_from_peer(new_peer(1, 1));
+    timeout_now.set_to_peer(new_peer(3, 3));
+    timeout_now.set_region_epoch(region.get_region_epoch().clone());
+    timeout_now
+        .mut_message()
+        .set_msg_type(MessageType::MsgTimeoutNow);
+    timeout_now.mut_message().set_from(1);
+    timeout_now.mut_message().set_to(3);
+    timeout_now.mut_message().set_term(old_term);
+    cluster.send_raft_msg(timeout_now).unwrap();
+    wait_until(
+        || {
+            cluster
+                .query_leader(3, 1, Duration::from_millis(100))
+                .is_some_and(|p| p.get_store_id() == 3)
+        },
+        Duration::from_secs(3),
+        "store 3 to lead",
+    );
+    println!("TIMING {:?} store 3 leads, term {}", t0.elapsed(), cluster.raft_local_state(1, 3).get_hard_state().get_term());
+
+    // W: the new leader commits k1 = v2 and acknowledges it.
+    let mut put = new_request(
+        1,
+        region.get_region_epoch().clone(),
+        vec![new_put_cmd(b"k1", b"v2")],
+        false,
+    );
+    put.mut_header().set_peer(new_peer(3, 3));
+    let resp_w = cluster
+        .call_command_on_node(3, put, Duration::from_secs(3))
+        .unwrap();
+    assert!(!resp_w.get_header().has_error(), "{:?}", resp_w);
+    println!("TIMING {:?} W acknowledged", t0.elapsed());
+
+    // Y: after W was acknowledged, a read-index read at the old leader, which
+    // still believes it leads; it is queued with the old commit index.
+    assert_eq!(
+        cluster
+            .query_leader(1, 1, Duration::from_millis(100))
+            .map(|p| p.get_store_id()),
+        Some(1),
+        "the old leader stepped down too early"
+    );
+    let mut resp_y = async_read_on_peer(
+        &mut cluster,
+        new_peer(1, 1),
+        region.clone(),
+        b"k1",
+        true,
+        false,
+    );
+    thread::sleep(Duration::from_millis(100));
+    block_on_timeout(resp_y.as_mut(), Duration::from_millis(1)).unwrap_err();
+
+    // Release the held retry of U (queued after Y), then the first-round echo.
+    pass.lock().unwrap().push(retry.clone());
+    cluster.send_raft_msg(retry).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    if !release_echo {
+        // Control: without the stale echo the deposed leader cannot confirm Y.
+        block_on_timeout(resp_y.as_mut(), Duration::from_millis(500)).unwrap_err();
+        println!("CONTROL: Y unanswered 500 ms after the retry, without the stale echo");
+        return;
+    }
+    pass.lock().unwrap().push(echo.clone());
+    cluster.send_raft_msg(echo).unwrap();
+
+    // Y is answered, with the value from before W.
+    println!("TIMING {:?} retry and echo released", t0.elapsed());
+    let resp_y = block_on_timeout(resp_y, Duration::from_secs(2)).unwrap();
+    println!("TIMING {:?} Y answered: {:?}", t0.elapsed(), resp_y.get_header());
+    assert!(!resp_y.get_header().has_error(), "{:?}", resp_y);
+    let y_value = resp_y.get_responses()[0].get_get().get_value().to_vec();
+
+    // The renewed lease: a lease read at the old leader also answers.
+    let resp_lease = block_on_timeout(
+        async_read_on_peer(&mut cluster, new_peer(1, 1), region, b"k1", false, false),
+        Duration::from_millis(200),
+    );
+
+    println!(
+        "WITNESS: Y = {:?}; lease read = {:?}",
+        String::from_utf8_lossy(&y_value),
+        resp_lease.as_ref().map(|r| (
+            r.get_header().clone(),
+            r.get_responses()
+                .first()
+                .map(|x| String::from_utf8_lossy(x.get_get().get_value()).to_string())
+        ))
+    );
+    assert_eq!(
+        y_value, b"v1",
+        "Y saw W: the stale-read scenario did not occur"
+    );
+}
+
+#[test]
+fn test_reused_read_index_context_answers_stale_read_at_deposed_leader() {
+    run_scenario(true);
+}
+
+#[test]
+fn test_without_stale_echo_deposed_leader_answers_no_read() {
+    run_scenario(false);
+}

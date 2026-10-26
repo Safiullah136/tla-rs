@@ -93,14 +93,14 @@ fn bench_tracker() {
     }
 }
 
-/// Subgraph<(), u64>: a chain of toys; each iteration sends one message at the
+/// Subgraph<RootT, u64>: a chain of toys; each iteration sends one message at the
 /// current time, advances the parent position, and schedules the subgraph once.
 fn bench_subgraph() {
     for &(children, eager) in &[(2usize, true), (8, true), (8, false)] {
         let worker = worker(eager);
         let (input_counts, first_inbox, sub) = build_chain(&worker, children, false);
         let (_summary, shared, mut sched) = Box::new(sub).initialize();
-        shared.borrow_mut().frontiers[0].update((), 1);
+        shared.borrow_mut().frontiers[0].update(ROOT, 1);
         let iters = 200_000usize;
         let mut acc = 0u64;
         let t = Instant::now();
@@ -138,7 +138,7 @@ fn bench_alloc() {
     let t = Instant::now();
     for i in 0..iters as u64 {
         let mut ma: MutableAntichain<u64> = std::hint::black_box(MutableAntichain::new());
-        acc = acc.wrapping_add(ma.update_iter([(std::hint::black_box(i), 1), (i + 1, 1)]).count() as u64);
+        acc = acc.wrapping_add(ma.update_iter([(std::hint::black_box(i), 1), (i + 1, 1)].into_iter()).count() as u64);
     }
     report("MutableAntichain::new + 2 updates", iters, t, acc);
 }

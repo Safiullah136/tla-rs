@@ -1,0 +1,17 @@
+# K7-2d: the behaviour coupled with disjoint paths (port at b4214cb1)
+## Verus 0.2026.08.02 (pinned), the kad modules (k3-modules list, with protocol::Kademlia::paths and compose)
+verification results:: 747 verified, 0 errors (partial verification with `--verify-*`)
+automatically chosen triggers in the modules: none
+## cargo test -p libp2p-kad on the fork (fork/make_fork.sh, toolchain 1.98.1)
+test result: ok. 73 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 43.83s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+(the 73 include upstream's behaviour-level disjoint tests: the quickcheck lookups with disjoint_query_paths(true),
+disjoint_query_does_not_finish_before_all_paths_did)
+## the first cut's lifecycle differential, port vs the original (integration/prepare.py --fork, fork/lifecycle_diff.py)
+PASS --closest-traces: 1348 complete traces; 119080 exact state/result observations
+PASS --fixed-traces: 520 complete traces; 45940 exact state/result observations
+PASS --disjoint-traces: 743 complete traces; 69619 exact state/result observations
+PASS --routing-traces: 705 complete traces; 71432 exact state/result observations
+PASS --routing-geometry-traces: 408 complete traces; 408 exact state/result observations
+PASS --expiry: 64 complete traces; 64 exact state/result observations

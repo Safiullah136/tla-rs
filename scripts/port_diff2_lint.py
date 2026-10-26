@@ -40,7 +40,8 @@ OPENRAFT = {
 # The port's own files (no raft-rs original): the coupling layer, the alpha view, the bridge to
 # the composition theorem, the shims, the module wiring, and ([A13]) the read outputs' witnesses.
 # Not subject to the only-add-proof rule.
-PORT_OWN = {"coupling.rs", "alpha.rs", "compose_bridge.rs", "shims.rs", "mod.rs", "outputs.rs"}
+PORT_OWN = {"coupling.rs", "alpha.rs", "compose_bridge.rs", "shims.rs", "mod.rs", "outputs.rs", "certs.rs",
+            "views.rs", "scope.rs", "couple.rs", "bindings.rs", "scope_gen.rs", "views_gen.rs"}  # [A16] surface/
 # Hand-written replacement modules (diff-1 ledger §4: the proto shell is T2, the error shell is
 # T8/T9): edits there are diff-1 work, registered as a whole.
 WHOLE_FILE_T = {"eraftpb.rs": "T2", "errors.rs": "T8"}
@@ -395,6 +396,8 @@ def main():
     file_state = {}
     for fname, lines in hunks(diff):
         base = fname.split("/")[-1]
+        if not fname.endswith(".rs"):  # [A16] surface/trusted.txt and the schemas: no code
+            continue
         if port_own(fname):
             own[fname] += sum(1 for k, _, _ in lines if k == "+")
             continue

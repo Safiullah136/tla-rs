@@ -1,0 +1,29 @@
+--- a/src/query/peers/closest/disjoint.rs	2026-10-05 16:19:51.531793209 +0000
++++ b/src/query/peers/closest/disjoint.rs	2026-10-08 20:09:48.478021253 +0000
+@@ -115,7 +115,9 @@
+         {
+             updated = self.iters[*initiated_by].on_failure(peer);
+ 
+-            if updated {
++            // Record the outcome even when the owning path has finished: a path that reaches the peer later
++            // must not wait for a request that is no longer out.
++            if matches!(response, ResponseState::Waiting) {
+                 *response = ResponseState::Failed;
+             }
+ 
+@@ -163,11 +165,10 @@
+             // the peer.
+             updated = self.iters[*initiated_by].on_success(peer, closer_peers);
+ 
+-            if updated {
+-                // Mark the response as succeeded for future iterators yielding
+-                // this peer. There is no need to keep the `closer_peers`
+-                // around, given that they are only passed to the first
+-                // iterator.
++            // Mark the response as succeeded for future iterators yielding this peer, even when the owning
++            // path has finished (it then takes nothing). There is no need to keep the `closer_peers` around,
++            // given that they are only passed to the first iterator.
++            if matches!(response, ResponseState::Waiting) {
+                 *response = ResponseState::Succeeded;
+             }
+ 

@@ -1,0 +1,22 @@
+# K8-1: rust-libp2p's ipfs-kad example against the public IPFS DHT (scripts/bench/libp2p-kad/real/ipfs_kad.sh)
+# 2026-10-08; release builds; fork = the verified port (make_fork.sh at 9c090104); 5 runs each of get-peers and put-pk-record (quorum 3)
+REAL fork run=1 cmd=get-peers rc=0 secs=2.7 peers=20 :: Query finished with closest peers: [
+REAL fork run=1 cmd=put-pk-record rc=0 secs=11.4 peers=0 :: Successfully inserted the PK record
+REAL fork run=2 cmd=get-peers rc=0 secs=2.3 peers=20 :: Query finished with closest peers: [
+REAL fork run=2 cmd=put-pk-record rc=0 secs=10.5 peers=0 :: Successfully inserted the PK record
+REAL fork run=3 cmd=get-peers rc=0 secs=2.4 peers=20 :: Query finished with closest peers: [
+REAL fork run=3 cmd=put-pk-record rc=0 secs=2.9 peers=0 :: Successfully inserted the PK record
+REAL fork run=4 cmd=get-peers rc=0 secs=1.9 peers=20 :: Query finished with closest peers: [
+REAL fork run=4 cmd=put-pk-record rc=0 secs=12.3 peers=0 :: Successfully inserted the PK record
+REAL fork run=5 cmd=get-peers rc=0 secs=2.9 peers=20 :: Query finished with closest peers: [
+REAL fork run=5 cmd=put-pk-record rc=0 secs=2.8 peers=0 :: Successfully inserted the PK record
+REAL upstream run=1 cmd=get-peers rc=0 secs=4.4 peers=20 :: Query finished with closest peers: [
+REAL upstream run=1 cmd=put-pk-record rc=0 secs=11.1 peers=0 :: Successfully inserted the PK record
+REAL upstream run=2 cmd=get-peers rc=0 secs=3.0 peers=20 :: Query finished with closest peers: [
+REAL upstream run=2 cmd=put-pk-record rc=0 secs=11.0 peers=0 :: Successfully inserted the PK record
+REAL upstream run=3 cmd=get-peers rc=0 secs=10.6 peers=20 :: Query finished with closest peers: [
+REAL upstream run=3 cmd=put-pk-record rc=0 secs=11.2 peers=0 :: Successfully inserted the PK record
+REAL upstream run=4 cmd=get-peers rc=0 secs=11.9 peers=20 :: Query finished with closest peers: [
+REAL upstream run=4 cmd=put-pk-record rc=0 secs=10.6 peers=0 :: Successfully inserted the PK record
+REAL upstream run=5 cmd=get-peers rc=0 secs=2.0 peers=20 :: Query finished with closest peers: [
+REAL upstream run=5 cmd=put-pk-record rc=0 secs=15.0 peers=0 :: Successfully inserted the PK record

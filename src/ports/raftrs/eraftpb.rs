@@ -19,6 +19,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 use vstd::prelude::*;
+use crate::protocol::Raft::types::LLogEntry; // [A14 H3] the ghost prefix is the spec's
 
 // ---------------------------------------------------------------------
 // Static proto defaults (read only from external_body getter bodies) and
@@ -492,13 +493,15 @@ impl SnapshotMetadata {
 pub struct Snapshot {
     pub data: Bytes,
     pub metadata: Option<SnapshotMetadata>,
-    /// [A10] Ghost: the log prefix the snapshot stands for (the entries at
-    /// positions 1..=index of its sender's log, `prefix_ok`). It travels with the
-    /// snapshot from the sender's `prepare_send_snapshot` through the message and
-    /// the pending `Unstable` snapshot to the host's `apply_snapshot`; the wire
-    /// carries nothing of it, so a decoded snapshot's prefix is the caller's word
-    /// (the composition instantiates it with the sender's: composition.md 5).
-    pub prefix: Ghost<Seq<Entry>>,
+    /// [A10] Ghost: the log prefix the snapshot stands for (the spec's entries at
+    /// positions 1..=index of its sender's log, `prefix_ok`). [A14 H3] It is the
+    /// sender's replayed log up to the snapshot's index (`RaftLog::snapshot` sets it;
+    /// the store knows only what it holds), and it travels with the snapshot through
+    /// the message and the pending `Unstable` snapshot to the receiver's `restore`,
+    /// which installs it as the receiver's spec log; the wire carries nothing of it,
+    /// so a decoded snapshot's prefix is the caller's word (the composition
+    /// instantiates it with the sender's: composition.md 5).
+    pub prefix: Ghost<Seq<LLogEntry>>,
 }
 
 /// proto3 default (hand-written: derived `Default` is external to Verus).
@@ -507,10 +510,10 @@ impl Default for Snapshot {
         ensures ({
             &&& out.data@ == Seq::<u8>::empty()
             &&& out.metadata == None
-            &&& out.prefix@ == Seq::<Entry>::empty()
+            &&& out.prefix@ == Seq::<LLogEntry>::empty()
         })
     {
-        Snapshot { data: empty_bytes(), metadata: None, prefix: Ghost(Seq::<Entry>::empty()) }
+        Snapshot { data: empty_bytes(), metadata: None, prefix: Ghost(Seq::<LLogEntry>::empty()) }
     }
 }
 
@@ -523,11 +526,10 @@ impl Snapshot {
         }
     }
     /// [A10] The ghost prefix describes the snapshot: one entry per position
-    /// 1..=index, in order, the last with the snapshot's term.
+    /// 1..=index, the last with the snapshot's term.
     pub open spec fn prefix_ok(&self) -> bool {
         &&& self.prefix@.len() == self.spec_metadata().index
-        &&& forall|i: int| 0 <= i < self.prefix@.len() ==> (#[trigger] self.prefix@[i]).index == i + 1
-        &&& self.spec_metadata().index > 0 ==> self.prefix@[self.spec_metadata().index - 1].term == self.spec_metadata().term
+        &&& self.spec_metadata().index > 0 ==> self.prefix@[self.spec_metadata().index - 1].term == self.spec_metadata().term as int
     }
     pub fn get_data(&self) -> (r: &[u8])
         ensures r@ == self.data@,
@@ -579,7 +581,7 @@ impl Snapshot {
     }
     #[verifier::external_body] // Option::take + unwrap_or_default
     pub fn take_metadata(&mut self) -> (out: SnapshotMetadata)
-        ensures old(self).metadata.is_some() ==> out == old(self).metadata.unwrap(), self.metadata.is_none(), *self == (Snapshot { metadata: None, ..*old(self) }),
+        ensures out == old(self).spec_metadata(), self.metadata.is_none(), // [A16] `unwrap_or_default` is `spec_metadata` *self == (Snapshot { metadata: None, ..*old(self) }),
     { self.metadata.take().unwrap_or_default() }
     /// raft-proto: a snapshot is empty iff its metadata index is 0.
     pub fn is_empty(&self) -> bool { self.get_metadata().index == 0 }

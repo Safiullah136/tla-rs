@@ -1,0 +1,27 @@
+# failure-log #14 and #15 (K3-6, 2026-10-06): behaviour.rs lemma_publish_guard, put_record's publication (StartQuery(Put, None))
+# guard on the record, split by the record's own deadline (d0 is Some: the code reads no clock, the action's time is
+# unknown) and the configured lifetime (d0 is None: now + ttl from the TTL match's reading). put_record itself verifies
+# with this lemma (the rest of the start: the walk, StartQuery's update, the seeds, the query view).
+# Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour --verify-function lemma_publish_guard
+#   --triggers-mode selective --multiple-errors 20   (unrelated warnings from other ports removed)
+error: assertion failed
+   --> src/ports/kad/behaviour.rs:326:16
+    |
+326 |         assert(spec::live(rv.expires, now)); // own deadline, no clock read
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+error: assertion failed
+   --> src/ports/kad/behaviour.rs:329:16
+    |
+329 |         assert(spec::live(rv.expires, now)); // configured lifetime
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+error: assertion failed
+   --> src/ports/kad/behaviour.rs:330:16
+    |
+330 |         assert(snode::query_record_source(v, rv)); // the published copy's deadline is not the stored one's
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 3 previous errors; 150 warnings emitted
+

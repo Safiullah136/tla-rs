@@ -26,6 +26,19 @@ progress/change_batch.rs:progress/change_batch.rs
 progress/frontier.rs:progress/frontier.rs
 progress/reachability.rs:progress/reachability.rs
 progress/subgraph.rs:progress/subgraph.rs
+dataflow/channels/mod.rs:dataflow/channels/mod.rs
+dataflow/channels/pushers/counter.rs:dataflow/channels/pushers/counter.rs
+dataflow/channels/pullers/counter.rs:dataflow/channels/pullers/counter.rs
+dataflow/channels/pushers/progress.rs:dataflow/channels/pushers/progress.rs
+dataflow/operators/capability.rs:dataflow/operators/capability.rs
+dataflow/operators/generic/builder_rc.rs:dataflow/operators/generic/builder_rc.rs
+dataflow/operators/generic/handles.rs:dataflow/operators/generic/handles.rs
+dataflow/channels/pushers/mod.rs:dataflow/channels/pushers/mod.rs
+dataflow/channels/pullers/mod.rs:dataflow/channels/pullers/mod.rs
+dataflow/channels/pushers/tee.rs:dataflow/channels/pushers/tee.rs
+dataflow/channels/pushers/exchange.rs:dataflow/channels/pushers/exchange.rs
+dataflow/operators/generic/operator_info.rs:dataflow/operators/generic/operator_info.rs
+dataflow/operators/generic/builder_raw.rs:dataflow/operators/generic/builder_raw.rs
 "
 
 # Strip the port header (leading `//!` lines added by the seed script) so it does not count as a diff.

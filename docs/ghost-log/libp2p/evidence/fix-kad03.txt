@@ -1,0 +1,32 @@
+# Fix KAD-03 (KG21), branch libp2p-kad-fixes, 2026-10-08 (on top of KAD-10, KAD-06, KAD-08)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list), put_record_to's `requires` "the destinations are distinct" deleted
+verification results:: 746 verified, 0 errors (partial verification with `--verify-*`)
+(745 before: the deduplicating loop is its own item)
+automatically chosen triggers: none
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test behaviour::test::put_record_to_counts_distinct_destinations ... ok
+test result: ok. 77 passed; 0 failed (lib: upstream's 73 + the regression tests of KAD-10, KAD-06, KAD-08, KAD-03)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test behaviour::test::put_record_to_counts_distinct_destinations ... FAILED
+every distinct destination stored the record: Err(QuorumFailed { key: .., success: [PeerId("12D3KooW..")], quorum: 2 })
+(the one distinct destination stored the record, and the quorum still asked for 2)
+## the first cut's witnesses (default run, --records, --routing), upstream vs the fork of the fixed port
+upstream 80 lines, port 85 lines
+7c7,8   (KAD-03, rpc.rs)
+< PUT_VALUE duplicate_destination quorum_all_succeeded=false; corrected=false
+> PUT_VALUE duplicate_destination quorum_all_succeeded=true; corrected=false
+23c24,25   (KAD-03, records_behaviour.rs)
+< RECORD_QUORUM custom_destinations=2 distinct=1 required=2 local_store_unchanged=true
+> RECORD_QUORUM custom_destinations=2 distinct=1 required=1 local_store_unchanged=true
+28c30,31   (KAD-06, as in fix-kad06.txt)   32c35,37   (KAD-08, as in fix-kad08.txt)
+(each changed line is followed by an OBSERVE line: the assertion of the original's outcome no longer holds;
+ every other witness line is the same as upstream's)
+## lifecycle differential, fixed port (KAD-10, KAD-06, KAD-08, KAD-03) vs original (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-08: no trace calls put_record_to)

@@ -1,0 +1,5 @@
+# KAD-17 witness on unmodified upstream rust-libp2p 4c083786, 2026-10-07; 5 runs, counted
+# bash scripts/bench/libp2p-kad/client_mode/run.sh
+      5 CLIENT_MODE client_queries: c_mode=Client c_queried=true routing_updated_c=true c_in_x_table=true x_lookup=ok:0 c_mode_now=Client
+      5 CLIENT_MODE control_client_silent: c_mode=Client c_queried=false routing_updated_c=false c_in_x_table=false x_lookup=ok:0 c_mode_now=Client
+      5 CLIENT_MODE control_server_queries: c_mode=Server c_queried=true routing_updated_c=true c_in_x_table=true x_lookup=ok:1 c_mode_now=Server
