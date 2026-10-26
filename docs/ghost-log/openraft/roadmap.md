@@ -90,35 +90,57 @@ does. The pre-merge baseline on verus-1004 was 4,422 verified, 0 errors, as reco
 | O10-3 | `RaftState` as the library's `LogNode`; `open_recv`/`open_tick`/`ghost_set`/`ghost_send`/`close_seg` call `open_group`/`record_set`/`record_send`/`close_group`. `gstate` + `segment`: 26 verified. The O9 `hide(accepted_after_step_aside)` in `follow.rs` replaced by an rlimit attribute: with the log layer an instance, the function is outside the module's reachable set and Verus 0.2026.10.12 panics on hiding it (ill-typed AIR, fuel variable) | 4b1a59ed |
 | O10-4 | `src/protocol/ghost_log_group.rs`: one closed group appended at once (`group`, `group_ok_at`, `lemma_group_closed`), openraft's `segment.rs` generalized; `segment.rs` to become its instance | in progress |
 
-**The finding that fixes the plan's scope.** The one action of the verified scope whose code is spread
-over several steps is the follower's AppendEntries: accept (`append_entries`), the storage flush
-(`handle_local_io`), the reply (`Respond { when: IOFlushed }`, sent by the host). Today the proof closes
-`LFollowerAppendEntries` at the accept, with `durable_len := log.len()` and the reply's `Send` recorded
-there, under K3/K12/K41; a lossy follower crash is out of scope. It cannot become an open ticket closed at
-the flush: `LFollowerAppendEntries` folds the step-down in (`ae_term >= s.current_term`, `current_term :=
-ae_term`). A higher-term vote between the accept and the flush closes `LStepDown` in its own call, the
-certified term passes `ae_term`, and the append's guard fails at its close. That is the read-write
-conflict of `theory/log-abstraction.md` §8.3 (R6); the sound reading is the early certification with the
-reply in flight (R3–R5), not a ticket held open. The pipelined second append depends on the first (its
-prev check), and `LLearnCommit` reads `accepted`, so neither can close before it either. No action in
-openraft's verified scope has records that interleave with another action's and commute with them; the
-ticket module is exercised by its experiment and by the bridge below, not by openraft.
+**The finding, and the rule it led to (2026-10-26).** The one action of the verified scope whose code is
+spread over several steps is the follower's AppendEntries: accept (`append_entries`), the storage flush
+(`handle_local_io`), the reply (`Respond { when: IOFlushed }`, built at the accept from `stream_result` and
+sent by the host after the flush). Today the proof closes `LFollowerAppendEntries` at the accept, with
+`durable_len := log.len()` and the reply's `Send` recorded there, under K3/K12/K41; a lossy follower crash is
+out of scope.
 
-**Plan A (chosen as the first scope; B below is open).**
+A ticket that opens at the accept and closes at the flush does not work if the certified sequence is the
+*closing* order: `LFollowerAppendEntries` folds the step-down in (`ae_term >= s.current_term`,
+`current_term := ae_term`); a higher-term vote between the accept and the flush closes `LStepDown` in its
+own call, the certified term passes `ae_term`, and the append's guard fails at its close. The pipelined
+second append (its prev check) and `LLearnCommit` (it reads `accepted`) depend on the first append for the
+same reason.
 
-| Step | Content | Status |
+The rule that fixes it, from the discussion: **a ticket is certified at the position it opened at, not at
+the position it closed at.** `Close(label, ids, at)` inserts the action at `at`, the number of certified
+actions when the ticket opened; `close_ok` checks the action from the certified state at `at` and
+re-validates every action certified after `at` from its shifted pre-state (its guard still holds and its
+group still produces its writes; the writes are concrete values, so the replay is unchanged). For the
+follower append this is exactly the real order: the accept happened before the vote. `LStepDown` reads
+only the term, which the append writes idempotently (`ae_term` is the current term); the pipelined append
+and `LLearnCommit` sit after `at` and now see the first append's entries and `accepted`, which is what their
+guards need. At a crash before the flush the ticket is open: its writes are pending, `durable_len` was not
+advanced (that `Set` is recorded at the flush), and `LRestart` keeps the durable prefix: the lossy follower
+crash is in scope. The two code facts the rule rests on were checked: the reply is fixed at the accept;
+`last_log_id()` is `log_ids.last()`, the log with its accepted entries, so a vote or a campaign in between
+reads the state the insertion gives it. This is the state-dependent form of `ghost_log_defer`'s rule
+(`theory/log-abstraction.md` §8.6, C1); the unconditional form served kad.
+
+**Plan (O10-5 to O10-12).**
+
+| Step | Content | Estimate |
 |---|---|---|
-| O10-4 | `segment.rs` as an instance of `ghost_log_group` | in progress |
-| O10-5 | Whole-crate gate on 1012; the openraft coupling unchanged in meaning | pending |
-| O10-6 | Durability at the flush: the follower records `Set(DurableLen)` as `LFlush` in `handle_local_io` (S8's action, so far leader-only), `LFollowerAppendEntries` loses its "durable when the reply is sent" clause (a widening; O9 to re-run), a lossy follower crash enters the scope and K41 goes | to do |
-| O10-7 | The bridge lemma: a log under the sequential discipline (one open segment, contiguous records, no exchange) is a ticket log with one ticket per segment and `log_inv` ⇒ `log_refines`; so the four sequential instances are special cases of the ticket model | to do |
-| O10-8 | Docs: `coupling.md` restated as Couple / IOMatch / LogRefines per step; the K rows that the flush step retires | to do |
+| O10-5 library | `ghost_log_tickets`: `Rec::Close(label, ids, at)`; `Book::begin` takes `at` (the certified count at the open) and `Book.at(t)`; `certified_from` folds the closed groups in `at` order (the history's closes, stably sorted by `at`); `close_ok` = valid selection, the pending exchange, the group's shape, `action_holds` at the state at `at`, and `revalidated(after, s)`: every group closed after `at` holds from its shifted pre-state; `lemma_accounting` and `theorem_tickets_refines` re-proved; `ticket_record`/`ticket_close` as before; the experiment's negatives ported (a close at the wrong position, a stale re-validation) | 3–4 days |
+| O10-6 library | The bridge: a log under the sequential discipline (every segment opened by an opener, at most one open, no marks mid-segment) is a ticket history whose `at` is its close order, so re-validation is empty and `log_inv ∧ wf ∧ routed ⇒ log_refines`; raft-rs, Mako, kad and Timely are instances by it. Hypothesis: `P::enabled` is total, as in all four | 1–2 days |
+| O10-7 library | The pair rule: `frame_ok(A, B)`: when B reads no field A writes, or A's write there leaves the value B read, B holds from the pre-state with A inserted (§8.6 C1 in the fields' terms); proved once over `LogProtocol` with a field footprint the instance supplies | 1 day |
+| O10-8 openraft | `RaftState` carries a `Book`; the follower accept opens the ticket (`Recv`, the `Set`s of `fae_sets` but `DurableLen`), `handle_local_io` on the follower path records `Set(DurableLen)` and `Send(reply)` and closes at the open position; the K rows that said "the reply comes after the flush" (K3's clause, K12, K41) become what the step proves; the restart path keeps the durable prefix with the open ticket's writes dropped | 3–4 days |
+| O10-9 openraft | The pair lemmas for what runs between an accept and its flush: `StepDown`, `GrantVote`/`RejectVote`, the pre-vote `ShareCommit`, `Timeout`, a second accept or `RejectAppendEntries`, `LearnCommit`, `FollowerHeartbeat`, `InstallSnapshot`. Each either holds by O10-7's footprint rule or names what openraft reads of the unflushed log; a failure here is a finding | 2–3 days |
+| O10-10 openraft | `IOMatch` for the follower's reply exact at the flush callback: the `Respond { when: IOFlushed(id) }` command is the message, sent when `handle_local_io(id)` runs (K row restated as the host's one promise). The leader's streams stay eager under K5 | 1 day |
+| O10-11 | Whole-crate gate on 1012; `coupling.md` restated as Couple / IOMatch / LogRefines per step and the ticket per action; `port-audit.md` §12.2 "lossy crash" row removed; O9 re-run if `LFollowerAppendEntries` changed (it need not: the action stays atomic in the spec, only its records span steps) | 1–2 days |
+| O10-12 paper | S4: the closing rule is "certify at the open position, re-validate what closed in between", in place of "exchange lemmas regroup the open segment"; the follower append as the worked example beside the toy; the pair rule as the one obligation the implementation adds per interleaving | with S5 |
 
-**Plan B (open, the user's call).** The in-flight rule: a `Close` may certify an action whose sends are
-not yet performed (tokens, `theory/log-abstraction.md` §6.4; R3–R5), a later physical send redeems one,
-and `IOMatch` becomes exact as a multiset (queue plus sent equals the recorded sends). That is what makes
-the follower's reply, sent by the host after the flush, match its record at the send, and it is the rule
-S4 needs if it keeps interleaving; it is not what the ticket module does.
+**Risks.** The `at`-ordered fold costs more than the closing-order fold (a sorted insertion in a spec
+function; keep `certified` recursive on the history with an insertion step and prove accounting over
+it); rlimits in `close_ok` once re-validation unfolds several groups (keep `revalidated` opaque, one lemma
+per group); the pair lemmas may fail where openraft reads the flushed cursor rather than the accepted log
+(then the spec or the K rows have the gap, which is the kind of finding the line is for).
+
+**Superseded.** The earlier plan A (durability at the flush as a follower `LFlush`, the action closed at
+the accept) and plan B (in-flight send tokens) are both subsumed: the action stays atomic in the spec and
+closes at the flush, and the reply's `Send` is recorded when the host sends it.
 
 ## 0. Claims and the structure of the artifacts
 
