@@ -25,6 +25,8 @@ use crate::protocol::ghost_log_local::{LocalInv, wf, routed, segment_routed, seg
 use crate::protocol::ghost_log_core::{lemma_empty_log_refines_from, lemma_last_boundary_push_non_close, lemma_sends_between_push_send,
     lemma_sends_between_push_non_send, lemma_replay_from_push_passive, boundaries, lemma_boundaries_no_close_ext};
 use crate::protocol::ghost_log_bind::sends_of;
+use crate::protocol::ghost_log_group as gg;
+use crate::protocol::ghost_log_tickets::{Book, ticket_group, range_ids, effs_of, raw_sends};
 use crate::protocol::ghost_log_tickets::{Rec, CG, Ticket, pendable, effs, raw_replay_from, at, select, pending, cert_groups, fold_groups,
     certified_from, insert_sorted, sorted, has_ticket, path_ok, group_holds, group_shape_ok, trigger_of, log_refines_from, close_ok,
     valid_selection, remove, lemma_replay_from_push, lemma_valid_from_push, lemma_replay_from_concat, lemma_select_push,
@@ -782,6 +784,244 @@ pub proof fn theorem_flatten<P: LocalInv>(s0: P::State, gs: Seq<CG<P>>, c: P::Co
         lemma_flatten_step::<P>(s0, flatten::<P>(d), g, c);
         crate::protocol::ghost_log_core::lemma_boundaries_basic::<P>(flatten::<P>(d));
     }
+}
+
+// ---------------------------------------------------------------
+// One segment as one ticket: the writer every sequential instance uses
+// ---------------------------------------------------------------
+
+/// The entries of the writes.
+pub open spec fn set_entries<P: LogProtocol>(sets: Seq<(P::Field, P::Value)>) -> Seq<Entry<P>>
+    decreases sets.len(),
+{
+    if sets.len() == 0 { Seq::empty() } else { set_entries::<P>(sets.drop_last()).push(Entry::<P>::Set(sets.last().0, sets.last().1)) }
+}
+
+/// The entries of the sends.
+pub open spec fn send_entries<P: LogProtocol>(sends: Seq<(int, P::Msg)>) -> Seq<Entry<P>>
+    decreases sends.len(),
+{
+    if sends.len() == 0 { Seq::empty() } else { send_entries::<P>(sends.drop_last()).push(Entry::<P>::Send(sends.last().0, sends.last().1)) }
+}
+
+/// A segment's entries: the opener, the writes, the sends.
+pub open spec fn seg_entries<P: LogProtocol>(opener: Entry<P>, sets: Seq<(P::Field, P::Value)>, sends: Seq<(int, P::Msg)>) -> Seq<Entry<P>> {
+    seq![opener] + set_entries::<P>(sets) + send_entries::<P>(sends)
+}
+
+pub proof fn lemma_push_sets_is_concat<P: LogProtocol>(l: Seq<Entry<P>>, sets: Seq<(P::Field, P::Value)>)
+    ensures gg::push_sets::<P>(l, sets) == l + set_entries::<P>(sets),
+    decreases sets.len(),
+{
+    if sets.len() == 0 { assert(l + set_entries::<P>(sets) =~= l); }
+    else {
+        lemma_push_sets_is_concat::<P>(l, sets.drop_last());
+        assert(l + set_entries::<P>(sets) =~= (l + set_entries::<P>(sets.drop_last())).push(Entry::<P>::Set(sets.last().0, sets.last().1)));
+    }
+}
+
+pub proof fn lemma_push_sends_is_concat<P: LogProtocol>(l: Seq<Entry<P>>, sends: Seq<(int, P::Msg)>)
+    ensures gg::push_sends::<P>(l, sends) == l + send_entries::<P>(sends),
+    decreases sends.len(),
+{
+    if sends.len() == 0 { assert(l + send_entries::<P>(sends) =~= l); }
+    else {
+        lemma_push_sends_is_concat::<P>(l, sends.drop_last());
+        assert(l + send_entries::<P>(sends) =~= (l + send_entries::<P>(sends.drop_last())).push(Entry::<P>::Send(sends.last().0, sends.last().1)));
+    }
+}
+
+/// `group(l, …)` is `l` followed by the segment's entries and its Close.
+pub proof fn lemma_group_is_concat<P: LogProtocol>(l: Seq<Entry<P>>, opener: Entry<P>, sets: Seq<(P::Field, P::Value)>, sends: Seq<(int, P::Msg)>, label: P::Label)
+    ensures gg::group::<P>(l, opener, sets, sends, label) == l + seg_entries::<P>(opener, sets, sends) + seq![Entry::<P>::Close(label)],
+{
+    lemma_push_sets_is_concat::<P>(l.push(opener), sets);
+    lemma_push_sends_is_concat::<P>(l.push(opener) + set_entries::<P>(sets), sends);
+    assert(l.push(opener) =~= l + seq![opener]);
+    assert(gg::group::<P>(l, opener, sets, sends, label) =~= l + seg_entries::<P>(opener, sets, sends) + seq![Entry::<P>::Close(label)]);
+}
+
+/// The segment's entries replay as the writes, send the sends, and have a segment's shape.
+pub proof fn lemma_seg_entries_props<P: LocalInv>(s: P::State, opener: Entry<P>, sets: Seq<(P::Field, P::Value)>, sends: Seq<(int, P::Msg)>, label: P::Label, c: P::Consts)
+    requires gg::group_ok_at::<P>(s, c, opener, sets, sends, label),
+    ensures ({
+        let es = seg_entries::<P>(opener, sets, sends);
+        &&& es.len() == 1 + sets.len() + sends.len()
+        &&& es[0] == opener
+        &&& replay_from::<P>(s, es) == gg::apply_sets::<P>(s, sets)
+        &&& sends_of::<P>(es) == gg::send_msgs::<P>(sends)
+        &&& group_shape_ok::<P>(label, es)
+        &&& P::action_holds(label, s, replay_from::<P>(s, es), c, sends_of::<P>(es))
+    }),
+{
+    let es = seg_entries::<P>(opener, sets, sends);
+    lemma_set_entries_len::<P>(sets);
+    lemma_send_entries_len::<P>(sends);
+    lemma_set_entries_props::<P>(s, opener, sets);
+    let l1 = seq![opener] + set_entries::<P>(sets);
+    lemma_send_entries_props::<P>(s, l1, sends);
+    assert(es =~= l1 + send_entries::<P>(sends));
+    assert(es[0] == opener);
+    assert forall|k: int| 1 <= k < es.len() implies !is_opener::<P>(#[trigger] es[k]) by {
+        if k < l1.len() { assert(es[k] == l1[k]); assert(l1[k] == set_entries::<P>(sets)[k - 1]); lemma_set_entries_index::<P>(sets, k - 1); }
+        else { assert(es[k] == send_entries::<P>(sends)[k - l1.len()]); lemma_send_entries_index::<P>(sends, k - l1.len()); }
+    }
+    assert forall|k: int| 0 <= k < es.len() implies pendable::<P>(#[trigger] es[k]) by {
+        if k == 0 {}
+        else if k < l1.len() { assert(es[k] == set_entries::<P>(sets)[k - 1]); lemma_set_entries_index::<P>(sets, k - 1); }
+        else { assert(es[k] == send_entries::<P>(sends)[k - l1.len()]); lemma_send_entries_index::<P>(sends, k - l1.len()); }
+    }
+    assert(trigger_of::<P>(es) == Option::Some(opener));
+    assert forall|k: int| 0 <= k < es.len() && (#[trigger] es[k]) is Send implies P::dst_ok(label, trigger_of::<P>(es), es[k]->Send_0) by {
+        if k < l1.len() {
+            if k > 0 { assert(es[k] == set_entries::<P>(sets)[k - 1]); lemma_set_entries_index::<P>(sets, k - 1); }
+        } else {
+            let j = k - l1.len();
+            assert(es[k] == send_entries::<P>(sends)[j]);
+            lemma_send_entries_index::<P>(sends, j);
+            assert(sends[j].0 == es[k]->Send_0);
+        }
+    }
+}
+
+pub proof fn lemma_set_entries_index<P: LogProtocol>(sets: Seq<(P::Field, P::Value)>, k: int)
+    requires 0 <= k < sets.len(),
+    ensures set_entries::<P>(sets).len() == sets.len(), set_entries::<P>(sets)[k] == Entry::<P>::Set(sets[k].0, sets[k].1),
+    decreases sets.len(),
+{
+    lemma_set_entries_len::<P>(sets);
+    if k < sets.len() - 1 { lemma_set_entries_index::<P>(sets.drop_last(), k); }
+}
+
+pub proof fn lemma_set_entries_len<P: LogProtocol>(sets: Seq<(P::Field, P::Value)>)
+    ensures set_entries::<P>(sets).len() == sets.len(),
+    decreases sets.len(),
+{
+    if sets.len() > 0 { lemma_set_entries_len::<P>(sets.drop_last()); }
+}
+
+pub proof fn lemma_send_entries_index<P: LogProtocol>(sends: Seq<(int, P::Msg)>, k: int)
+    requires 0 <= k < sends.len(),
+    ensures send_entries::<P>(sends).len() == sends.len(), send_entries::<P>(sends)[k] == Entry::<P>::Send(sends[k].0, sends[k].1),
+    decreases sends.len(),
+{
+    lemma_send_entries_len::<P>(sends);
+    if k < sends.len() - 1 { lemma_send_entries_index::<P>(sends.drop_last(), k); }
+}
+
+pub proof fn lemma_send_entries_len<P: LogProtocol>(sends: Seq<(int, P::Msg)>)
+    ensures send_entries::<P>(sends).len() == sends.len(),
+    decreases sends.len(),
+{
+    if sends.len() > 0 { lemma_send_entries_len::<P>(sends.drop_last()); }
+}
+
+/// The opener then the writes: replay is the writes' fold, no sends.
+pub proof fn lemma_set_entries_props<P: LogProtocol>(s: P::State, opener: Entry<P>, sets: Seq<(P::Field, P::Value)>)
+    requires is_opener::<P>(opener),
+    ensures
+        replay_from::<P>(s, seq![opener] + set_entries::<P>(sets)) == gg::apply_sets::<P>(s, sets),
+        sends_of::<P>(seq![opener] + set_entries::<P>(sets)) == Seq::<P::Msg>::empty(),
+    decreases sets.len(),
+{
+    if sets.len() == 0 {
+        assert(seq![opener] + set_entries::<P>(sets) =~= Seq::<Entry<P>>::empty().push(opener));
+        lemma_replay_from_push::<P>(s, Seq::<Entry<P>>::empty(), opener);
+        crate::protocol::ghost_log_bind::lemma_sends_of_push::<P>(Seq::<Entry<P>>::empty(), opener);
+    } else {
+        lemma_set_entries_props::<P>(s, opener, sets.drop_last());
+        let d = seq![opener] + set_entries::<P>(sets.drop_last());
+        let e: Entry<P> = Entry::Set(sets.last().0, sets.last().1);
+        assert(seq![opener] + set_entries::<P>(sets) =~= d.push(e));
+        lemma_replay_from_push::<P>(s, d, e);
+        crate::protocol::ghost_log_bind::lemma_sends_of_push::<P>(d, e);
+        gg::lemma_apply_sets_push::<P>(s, sets.drop_last(), sets.last());
+        assert(sets.drop_last().push(sets.last()) =~= sets);
+    }
+}
+
+/// Then the sends: replay unchanged, the sends in order.
+pub proof fn lemma_send_entries_props<P: LogProtocol>(s: P::State, l1: Seq<Entry<P>>, sends: Seq<(int, P::Msg)>)
+    requires sends_of::<P>(l1) == Seq::<P::Msg>::empty(),
+    ensures
+        replay_from::<P>(s, l1 + send_entries::<P>(sends)) == replay_from::<P>(s, l1),
+        sends_of::<P>(l1 + send_entries::<P>(sends)) == gg::send_msgs::<P>(sends),
+    decreases sends.len(),
+{
+    if sends.len() == 0 {
+        assert(l1 + send_entries::<P>(sends) =~= l1);
+    } else {
+        lemma_send_entries_props::<P>(s, l1, sends.drop_last());
+        let d = l1 + send_entries::<P>(sends.drop_last());
+        let e: Entry<P> = Entry::Send(sends.last().0, sends.last().1);
+        assert(l1 + send_entries::<P>(sends) =~= d.push(e));
+        lemma_replay_from_push::<P>(s, d, e);
+        crate::protocol::ghost_log_bind::lemma_sends_of_push::<P>(d, e);
+        gg::lemma_send_msgs_push::<P>(sends.drop_last(), sends.last());
+        assert(sends.drop_last().push(sends.last()) =~= sends);
+    }
+}
+
+/// What a ticketed node keeps: the history refines, the ledger is well formed, every
+/// certified group opens with an opener.
+pub open spec fn ticket_ok<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, c: P::Consts) -> bool {
+    &&& log_refines_from::<P>(s0, h, c)
+    &&& b.wf::<P>(h)
+    &&& groups_opened::<P>(cert_groups::<P>(h))
+}
+
+/// The certified log of a ticketed node.
+pub open spec fn cert_log<P: LogProtocol>(h: Seq<Rec<P>>) -> Seq<Entry<P>> {
+    flatten::<P>(cert_groups::<P>(h))
+}
+
+/// The certified log is a log under the sequential discipline, replaying to the certified state.
+pub proof fn lemma_cert_log_ok<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, c: P::Consts)
+    requires ticket_ok::<P>(s0, h, b, c),
+    ensures
+        log_inv_from::<P>(s0, cert_log::<P>(h), c), wf::<P>(cert_log::<P>(h)), routed::<P>(cert_log::<P>(h)), fully_closed::<P>(cert_log::<P>(h)),
+        replay_from::<P>(s0, cert_log::<P>(h)) == certified_from::<P>(s0, h),
+        pending::<P>(h).len() == 0 ==> replay_from::<P>(s0, cert_log::<P>(h)) == raw_replay_from::<P>(s0, h),
+{
+    theorem_flatten::<P>(s0, cert_groups::<P>(h), c);
+    if pending::<P>(h).len() == 0 {
+        assert(select::<P>(h, pending::<P>(h)) =~= Seq::<Entry<P>>::empty());
+    }
+}
+
+/// One segment as one fresh ticket on a quiescent history: the certified log grows by the
+/// segment, exactly as the sequential discipline's `group` appends it.
+pub proof fn ticket_segment<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, opener: Entry<P>, sets: Seq<(P::Field, P::Value)>, sends: Seq<(int, P::Msg)>, label: P::Label, c: P::Consts)
+    -> (out: (Seq<Rec<P>>, Book))
+    requires
+        ticket_ok::<P>(s0, h, b, c), pending::<P>(h).len() == 0,
+        gg::group_ok_at::<P>(raw_replay_from::<P>(s0, h), c, opener, sets, sends, label),
+        forall|s: P::State, e: Entry<P>| #[trigger] P::enabled(s, e),
+    ensures
+        ticket_ok::<P>(s0, out.0, out.1, c), pending::<P>(out.0).len() == 0,
+        cert_log::<P>(out.0) == gg::group::<P>(cert_log::<P>(h), opener, sets, sends, label),
+        raw_replay_from::<P>(s0, out.0) == gg::apply_sets::<P>(raw_replay_from::<P>(s0, h), sets),
+        certified_from::<P>(s0, out.0) == raw_replay_from::<P>(s0, out.0),
+        raw_sends::<P>(out.0) == raw_sends::<P>(h) + gg::send_msgs::<P>(sends),
+        out.1.next == b.next + 1,
+        forall|k: int| 0 <= k < h.len() ==> #[trigger] out.0[k] == h[k],
+        h.len() <= out.0.len(),
+{
+    let s = raw_replay_from::<P>(s0, h);
+    lemma_seg_entries_props::<P>(s, opener, sets, sends, label, c);
+    let es = seg_entries::<P>(opener, sets, sends);
+    let (h2, b2) = ticket_group::<P>(s0, h, b, es, label, c);
+    let t = b.next;
+    let g = CG { t, label, group: es };
+    lemma_flatten_push::<P>(cert_groups::<P>(h), g);
+    lemma_group_is_concat::<P>(cert_log::<P>(h), opener, sets, sends, label);
+    assert(cert_log::<P>(h2) =~= gg::group::<P>(cert_log::<P>(h), opener, sets, sends, label));
+    let gs2 = cert_groups::<P>(h2);
+    assert forall|k: int| 0 <= k < gs2.len() implies (#[trigger] gs2[k]).group.len() > 0 && is_opener::<P>(gs2[k].group[0]) by {
+        if k < gs2.len() - 1 { assert(gs2[k] == cert_groups::<P>(h)[k]); } else { assert(gs2[k] == g); }
+    }
+    assert(select::<P>(h2, pending::<P>(h2)) =~= Seq::<Entry<P>>::empty());
+    (h2, b2)
 }
 
 } // verus!
