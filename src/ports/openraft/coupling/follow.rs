@@ -1908,6 +1908,7 @@ impl Engine {
 
     /// [O8-3d] The batch's last two membership entries appended over the cut: `mem_ok` over the new log.
     #[verifier::spinoff_prover]
+    #[verifier::rlimit(30)]
     pub(crate) proof fn lemma_acc_mem_app(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires
             acc_req(mid, v, seg),
@@ -1924,7 +1925,9 @@ impl Engine {
                 seg.entries@.subrange(first_conflict(mid.state, seg.entries@, 0), seg.entries.len() as int)),
         ensures post.mem_ok(),
     {
-        hide(crate::protocol::RaftOR::raft::accepted_after_step_aside);   // [O9] not read here; its unfolding tips the rolling release over its limit
+        // [O10] the `hide(accepted_after_step_aside)` of O9 is gone: with the log layer an instance of the
+        // library the function is no longer in this module's reachable set, and Verus 0.2026.10.12 panics on
+        // hiding an undeclared function (ill-typed AIR, fuel variable); the rlimit attribute below replaces it.
         Engine::lemma_accept_comps(mid, v, seg);
         Engine::lemma_acc_log(mid, v, seg, post.log_ids);
         let st = mid.state;

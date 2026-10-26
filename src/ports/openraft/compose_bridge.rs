@@ -115,6 +115,7 @@ proof fn lemma_step_runs_segment(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, 
     crate::protocol::RaftOR::ghost_log_compose::lemma_count_nonneg(sched, i, k1);
     lemma_ds_at_props(logs, n, cfg0, sched, k1);
     assert(ds_props(logs, n, cfg0, sched, k1, ds));
+    crate::protocol::RaftOR::ghost_log_compose::lemma_ds_props_node(logs, n, cfg0, sched, k1, ds, i); // [A14 T6] the fold invariant is the library's
     assert(ds.server_states[i] == replay(logs[i].take(seg_lo(logs[i], count(sched, i, k1)))));
     assert(ds_at(logs, n, cfg0, sched, k1 + 1) == ds_step(ds, logs, n, cfg0, i, k0));
     crate::protocol::RaftOR::ghost_log_compose::lemma_ds_step_ready_reads(ds, logs, n, cfg0, i, k0);

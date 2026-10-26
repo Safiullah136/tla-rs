@@ -66,6 +66,60 @@ The findings are reported upstream only when the line is done (user's rule); the
   - whether to merge `openraft`.
 - **Toolchain.** Verus 0.2026.10.08 rejects the port's front end; the line uses verus-1004.
 
+## 0.2 O10: the proof on the shared framework (started 2026-10-26, branch `openraft-reflex`)
+
+The user asked (2026-10-26) for the openraft proof restructured as the paper's S4 framework states it: every
+code step keeps `Couple` and `IOMatch`, every `Close` certifies one action, the records of one action may be
+spread over several steps and are connected by a ghost *ticket*, the four earlier lines' library is reused,
+and the library is extended for interleaving. The work is on branch `openraft-reflex` (worktree
+`.claude/worktrees/openraft-reflex`), cut from `openraft` at da349e33; `openraft` itself is untouched.
+
+**Toolchain.** `main` merged in (5fdf0274: 500 files, four conflicts in docs, the diff-2 lint and `ports/mod.rs`,
+resolved by union; three std specs that kad's shims already state removed from `shims/verus_glue.rs`). The
+merged crate verifies on Verus 0.2026.10.12 (`~/.local/verus-shim/verus-1012`, `main`'s rolling release):
+6,440 verified, one rlimit near-miss in raft-rs's `lemma_comp_after` (given `rlimit(30)`). The note in §0.1
+that 0.2026.10.08 rejects the port's front end no longer applies; the line now verifies on 1012, as `main`
+does. The pre-merge baseline on verus-1004 was 4,422 verified, 0 errors, as recorded.
+
+**Done.**
+
+| Step | Content | Commit |
+|---|---|---|
+| O10-1 | `src/protocol/ghost_log_tickets.rs`: the `single-action-close` experiment lifted onto `LogProtocol`/`LocalInv`. Records `Eff(entry) | Close(label, ids)`; `pending`, `certified_from` (the certified actions in closing order), `close_ok` (a valid selection, the exchange that moves the group ahead of the other pending effects, a segment's shape, `action_holds` from the certified state), `log_refines_from`; `lemma_accounting` (the raw replay is the certified state followed by the pending effects), `theorem_tickets_refines` (the certified states are a behavior); the `Book` ledger and `ticket_record`/`ticket_mark`/`ticket_close`. 38 verified, 0 trigger notes | 58c97ee2 |
+| O10-2 | RaftOR's log layer as an instance of the library, `main`'s T1/T6 transformation replayed on the copy: `RaftOrP: LogProtocol + LocalInv`, `Entry = Entry<RaftOrP>`, the field types generated from `ghost_log_schema.json` (the four RaftOR fields added), replay/boundaries/segments/`log_inv` as wrappers of the core's, the composition through `ghost_log_compose` (`ComposeProtocol`); the two read labels' extra parameters kept. 49 verified | a1699051 |
+| O10-3 | `RaftState` as the library's `LogNode`; `open_recv`/`open_tick`/`ghost_set`/`ghost_send`/`close_seg` call `open_group`/`record_set`/`record_send`/`close_group`. `gstate` + `segment`: 26 verified. The O9 `hide(accepted_after_step_aside)` in `follow.rs` replaced by an rlimit attribute: with the log layer an instance, the function is outside the module's reachable set and Verus 0.2026.10.12 panics on hiding it (ill-typed AIR, fuel variable) | 4b1a59ed |
+| O10-4 | `src/protocol/ghost_log_group.rs`: one closed group appended at once (`group`, `group_ok_at`, `lemma_group_closed`), openraft's `segment.rs` generalized; `segment.rs` to become its instance | in progress |
+
+**The finding that fixes the plan's scope.** The one action of the verified scope whose code is spread
+over several steps is the follower's AppendEntries: accept (`append_entries`), the storage flush
+(`handle_local_io`), the reply (`Respond { when: IOFlushed }`, sent by the host). Today the proof closes
+`LFollowerAppendEntries` at the accept, with `durable_len := log.len()` and the reply's `Send` recorded
+there, under K3/K12/K41; a lossy follower crash is out of scope. It cannot become an open ticket closed at
+the flush: `LFollowerAppendEntries` folds the step-down in (`ae_term >= s.current_term`, `current_term :=
+ae_term`). A higher-term vote between the accept and the flush closes `LStepDown` in its own call, the
+certified term passes `ae_term`, and the append's guard fails at its close. That is the read-write
+conflict of `theory/log-abstraction.md` §8.3 (R6); the sound reading is the early certification with the
+reply in flight (R3–R5), not a ticket held open. The pipelined second append depends on the first (its
+prev check), and `LLearnCommit` reads `accepted`, so neither can close before it either. No action in
+openraft's verified scope has records that interleave with another action's and commute with them; the
+ticket module is exercised by its experiment and by the bridge below, not by openraft.
+
+**Plan A (chosen as the first scope; B below is open).**
+
+| Step | Content | Status |
+|---|---|---|
+| O10-4 | `segment.rs` as an instance of `ghost_log_group` | in progress |
+| O10-5 | Whole-crate gate on 1012; the openraft coupling unchanged in meaning | pending |
+| O10-6 | Durability at the flush: the follower records `Set(DurableLen)` as `LFlush` in `handle_local_io` (S8's action, so far leader-only), `LFollowerAppendEntries` loses its "durable when the reply is sent" clause (a widening; O9 to re-run), a lossy follower crash enters the scope and K41 goes | to do |
+| O10-7 | The bridge lemma: a log under the sequential discipline (one open segment, contiguous records, no exchange) is a ticket log with one ticket per segment and `log_inv` ⇒ `log_refines`; so the four sequential instances are special cases of the ticket model | to do |
+| O10-8 | Docs: `coupling.md` restated as Couple / IOMatch / LogRefines per step; the K rows that the flush step retires | to do |
+
+**Plan B (open, the user's call).** The in-flight rule: a `Close` may certify an action whose sends are
+not yet performed (tokens, `theory/log-abstraction.md` §6.4; R3–R5), a later physical send redeems one,
+and `IOMatch` becomes exact as a multiset (queue plus sent equals the recorded sends). That is what makes
+the follower's reply, sent by the host after the flush, match its record at the send, and it is the rule
+S4 needs if it keeps interleaving; it is not what the ticket module does.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**
