@@ -37,7 +37,7 @@ use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::storage::mvcc::reader::{PointGetterBuilder, pg_gate, read_lock_ok, read_value_ok};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
 use crate::ports::tikv::storage::txn::commands::{Command, Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult, CheckSecondaryLocks};
-use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, SecondaryLockStatus, mismatch_classic}; // [T3b-3]
+use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, SecondaryLockStatus}; // [T3b-3]
 use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments};
 use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
 use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 step 2b]
@@ -132,9 +132,11 @@ pub open spec fn check_ready_log(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<En
     &&& rollback_cost(c.primary_key.0@) <= usize::MAX
     &&& begun(env, t)
 }
-/// [T2-3d] The check's premise on the view: the pushed record fits the byte counter.
+/// [T2-3d] The check's premise on the view: the pushed record fits the byte counter; [T3b-5 step 3c-ii] so does the
+/// rollback record with the mark of another transaction's async lock.
 pub open spec fn check_view_ok(c: CheckTxnStatus, v: MvccView) -> bool {
-    lock_at(v, c.primary_key.0@) is Some ==> push_cost(c.primary_key.0@, lock_at(v, c.primary_key.0@).unwrap()) <= usize::MAX
+    &&& lock_at(v, c.primary_key.0@) is Some ==> push_cost(c.primary_key.0@, lock_at(v, c.primary_key.0@).unwrap()) <= usize::MAX
+    &&& lock_at(v, c.primary_key.0@) is Some ==> rollback_cost(c.primary_key.0@) + crate::ports::tikv::surface::abort::mark_cost(c.primary_key.0@, lock_at(v, c.primary_key.0@).unwrap()) <= usize::MAX
 }
 
 /// [T1c] The premises of a rollback the run must establish: hosted, distinct keys of a known transaction, each
@@ -1269,7 +1271,8 @@ pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, c
     requires
         run_ok(old(e)),
         csl_ready(old(e).cfg(), 0, old(e).log(), c), begun(old(e).env(), c.start_ts.0 as int),
-        forall|j: int| 0 <= j < c.keys@.len() ==> mismatch_classic(old(e).view(), (#[trigger] c.keys@[j]).0@, c.start_ts), // [T3b-3] until T3b-4
+        // [T3b-5 step 3c-ii] room for the marks of the keys' async locks
+        crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, old(e).view()) <= usize::MAX,
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1358,7 +1361,6 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
         run_ok(old(e)),
         check_ready(old(e).cfg(), 0, old(e).log(), old(e).view(), old(e).env(), c),
         overlap_protected(old(e).view(), c.primary_key.0@, c.lock_ts, true), // [T3b-5 step 3c-i]
-        mismatch_classic(old(e).view(), c.primary_key.0@, c.lock_ts), // [T3b-4 step 2b-3] another transaction's lock classic; the own async lock stutters
         c.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), c.primary_key.0@), // the fallback's premise
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
@@ -1438,9 +1440,8 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
     let ghost log1 = rollback_log(cfg, h0, v0, ks, ts, sR, nk);
     let ghost sch1 = rollback_sched(sch0, v0, ks, ts, sR, nk);
     proof {
-        // [T3b-4 step 2b-3] the chains' premises in the resolver's form: classic locks are no async ones
+        // [T3b-4 step 2b-3] the chains' premises in the resolver's form
         crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0);
-        assert(forall|j: int| 0 <= j < ks.len() ==> crate::ports::tikv::surface::abort::mismatch_classic_t(v0, (#[trigger] ks[j]).0@, ts.0 as int));
         crate::ports::tikv::surface::compose_bridge::lemma_resolver_evidence_of_client(cfg, h0, env0, v0, ks, ts.0 as int);
         crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h0, env0, v0, ks, ts.0 as int);
         lemma_rollback_chain_segments(cfg, 0, h0, v0, ks, ts, sR, oR, nk);
@@ -1461,7 +1462,6 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         run_ok(old(e)),
         lite_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), c),
         c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> overlap_protected(old(e).view(), (#[trigger] c.resolve_keys@[j]).0@, c.start_ts, false), // [T3b-5 step 3c-i]
-        c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> mismatch_classic(old(e).view(), (#[trigger] c.resolve_keys@[j]).0@, c.start_ts), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1510,7 +1510,6 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         let ghost log1 = rollback_log(cfg, h0, v0, ks, ts, sR, nk);
         let ghost sch1 = rollback_sched(sch0, v0, ks, ts, sR, nk);
         proof {
-            assert(forall|j: int| 0 <= j < ks.len() ==> crate::ports::tikv::surface::abort::mismatch_classic_t(v0, (#[trigger] ks[j]).0@, ts.0 as int)); // [T3b-4 step 2b-3]
             crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0);
             crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h0, env0, v0, ks, ts.0 as int);
             lemma_rollback_chain_segments(cfg, 0, h0, v0, ks, ts, sR, oR, nk);
@@ -1532,7 +1531,6 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
         run_ok(old(e)),
         resolve_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), c),
         forall|j: int| 0 <= j < c.key_locks@.len() && rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 ==> overlap_protected(old(e).view(), #[trigger] rl_key(c.key_locks@, j), rl_txn(c.key_locks@, j), false), // [T3b-5 step 3c-i]
-        forall|j: int| 0 <= j < c.key_locks@.len() && rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 ==> mismatch_classic(old(e).view(), #[trigger] rl_key(c.key_locks@, j), rl_txn(c.key_locks@, j)), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1660,8 +1658,7 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
         assert(replay(log1).abort_auth == replay(h0).abort_auth);
         assert(abort_evidence_keys(cfg, log1, env0, ak, ts.0 as int));
         assert forall|j: int| 0 <= j < ak.len() implies crate::ports::tikv::surface::views::classic_lock(v1, (#[trigger] ak[j]).0@) by { lemma_untouched(v0, delta, ak[j].0@); } // [T3b-2]
-        // [T3b-4 step 2b-3] the chains' premises in the resolver's form: classic locks are no async ones
-        assert(forall|j: int| 0 <= j < ak.len() ==> crate::ports::tikv::surface::abort::mismatch_classic_t(v1, (#[trigger] ak[j]).0@, ts.0 as int));
+        // [T3b-4 step 2b-3] the chains' premises in the resolver's form
         crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, log1, env0, sch1);
         crate::ports::tikv::surface::compose_bridge::lemma_resolver_evidence_of_client(cfg, log1, env0, v1, ak, ts.0 as int);
         crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, log1, env0, v1, ak, ts.0 as int);

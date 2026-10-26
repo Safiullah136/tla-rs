@@ -19,7 +19,8 @@ use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, has_version
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, write_of};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, untouched, lemma_untouched_pending};
 use crate::ports::tikv::surface::abort::{rb_put_ok, overlapped_ok, lemma_overlapped_below, rollback_record, no_record, fence_outcome, fence_batch, is_put_rollback, is_del_version, missing_lock_cost,
-    lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_fence_keeps_untouched};
+    lemma_single_rollback, lemma_no_record_not_rolled_back, lemma_fence_keeps_untouched,
+    marks, mark_ok, fence_mark, fence_rec_idx, is_put_lock, mark_cost, mark_cost_opt, mark_due, lemma_mark_cost_nonneg}; // [T3b-5 step 3c-ii]
 use crate::ports::tikv::storage::mvcc::reader::rwf;
 use crate::ports::tikv::storage::mvcc::appended_del;
 use crate::ports::tikv::storage::kv::cf_size;
@@ -99,6 +100,35 @@ pub proof fn lemma_csl_cost_step(keys: Seq<Key>, i: int)
     assert(keys.take(i + 1).last() == keys[i]);
 }
 
+/// [T3b-5 step 3c-ii] The marks' cost over the keys at the snapshot: a locked key's lock rewritten with one more mark.
+pub open spec fn csl_marks_cost(keys: Seq<Key>, v: MvccView) -> int
+    decreases keys.len(),
+{
+    if keys.len() == 0 { 0 } else { csl_marks_cost(keys.drop_last(), v) + mark_cost_opt(keys.last().0@, lock_at(v, keys.last().0@)) }
+}
+
+pub proof fn lemma_csl_marks_step(keys: Seq<Key>, v: MvccView, i: int)
+    requires 0 <= i < keys.len(),
+    ensures csl_marks_cost(keys.take(i + 1), v) == csl_marks_cost(keys.take(i), v) + mark_cost_opt(keys[i].0@, lock_at(v, keys[i].0@)),
+{
+    assert(keys.take(i + 1).drop_last() =~= keys.take(i));
+    assert(keys.take(i + 1).last() == keys[i]);
+}
+
+pub proof fn lemma_csl_marks_prefix(keys: Seq<Key>, v: MvccView, i: int)
+    requires 0 <= i <= keys.len(),
+    ensures csl_marks_cost(keys.take(i), v) <= csl_marks_cost(keys, v),
+    decreases keys.len() - i,
+{
+    if i < keys.len() {
+        lemma_csl_marks_step(keys, v, i);
+        lemma_csl_marks_prefix(keys, v, i + 1);
+        lemma_mark_cost_nonneg(keys[i].0@, lock_at(v, keys[i].0@));
+    } else {
+        assert(keys.take(i) =~= keys);
+    }
+}
+
 pub proof fn lemma_csl_cost_prefix(keys: Seq<Key>, i: int)
     requires 0 <= i <= keys.len(),
     ensures csl_keys_cost(keys.take(i)) <= csl_keys_cost(keys),
@@ -113,21 +143,15 @@ pub proof fn lemma_csl_cost_prefix(keys: Seq<Key>, i: int)
     }
 }
 
-/// [T3b-3] The lock at `kb`, when it is another transaction's, is a classic one: the marking of a mismatching
-/// async lock (`mark_rollback_on_mismatching_lock`) is the premise's business until T3b-4.
-pub open spec fn mismatch_classic(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> bool {
-    lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts != start_ts ==> crate::ports::tikv::surface::views::classic_lock(v, kb)
-}
-
 /// [T3b-3] The gate on a check-secondary-locks request (`gate.md` G13): encoded, distinct keys; a TSO start timestamp;
-/// the snapshot's state well formed; per key the slot at the start timestamp free (through the Couple: `fresh_start`)
-/// and the mismatching lock, if any, classic; the batch's byte counter has room for every key's fence.
+/// the snapshot's state well formed; the batch's byte counter has room for every key's fence and [T3b-5 step 3c-ii] for
+/// the marks of the keys' async locks (a mismatching async lock is marked by the fence: no classic premise).
 pub open spec fn csl_gate(keys: Seq<Key>, start_ts: TimeStamp, v: MvccView) -> bool {
     &&& view_ok(v) && start_ts.0 > 0
     &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded(#[trigger] keys[j].0@)
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
-    &&& forall|j: int| 0 <= j < keys.len() ==> mismatch_classic(v, #[trigger] keys[j].0@, start_ts)
     &&& csl_keys_cost(keys) <= usize::MAX
+    &&& csl_keys_cost(keys) + csl_marks_cost(keys, v) <= usize::MAX // [T3b-5 step 3c-ii] room for the marks of the keys' async locks
 }
 
 /// [T3b-3] What one key reports (`coupling.md` §4.17): the transaction's own lock → `Locked` (nothing written); no lock
@@ -342,6 +366,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
         }
     }
 
+    #[verifier::rlimit(40)] // [T3b-5 step 3c-ii] the loop's proof grew (the mark's cost and shape); within the default in module mode, not in the full crate
     fn process_write(self, snapshot: S, context: WriteContext<'_, L>) -> (r: Result<WriteResult>) {
         let ghost v = snapshot.mvcc_view();
         // It is not allowed for commit to overwrite a protected rollback. So we update
@@ -379,7 +404,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                 !stopped ==> result is Locked,
                 stopped ==> csl_status_ok(result, sts, idx as int),
                 forall|j: int| idx <= j < self.keys@.len() ==> untouched(txn.modifies@, #[trigger] self.keys@[j].0@),
-                txn.write_size <= csl_keys_cost(self.keys@.take(idx as int)),
+                txn.write_size <= csl_keys_cost(self.keys@.take(idx as int)) + csl_marks_cost(self.keys@.take(idx as int), v), // [T3b-5 step 3c-ii] with the marks written so far
             decreases self.keys@.len() - idx,
         {
             let key = self.keys[idx].clone();
@@ -389,6 +414,9 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                 lemma_untouched_pending(txn.modifies@, key);
                 lemma_csl_cost_step(self.keys@, idx as int);
                 lemma_csl_cost_prefix(self.keys@, idx as int + 1);
+                lemma_csl_marks_step(self.keys@, v, idx as int); // [T3b-5 step 3c-ii]
+                lemma_csl_marks_prefix(self.keys@, v, idx as int + 1);
+                lemma_mark_cost_nonneg(kb, lock_at(v, kb));
                 assert(cf_size(CF_WRITE) >= 0 && cf_size(CF_LOCK) >= 0);
             }
             let ghost txn_before = txn;
@@ -426,13 +454,32 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                 }
             };
             let ghost txn_mid = txn;
+            proof {
+                // [T3b-5 step 3c-ii] the mismatching lock, if any, is the key's record (another transaction's); none means
+                // nothing to mark (no lock, or the transaction's own)
+                assert(mismatch_lock is Some ==> lock_at(v, kb) == mismatch_lock && mismatch_lock.unwrap().ts != self.start_ts);
+                assert(mismatch_lock is None ==> !marks(v, kb, t));
+            }
             // If the lock does not exist or is a pessimistic lock, to prevent the
             // status being changed, a rollback may be written and this rollback
             // needs to be protected.
             if need_rollback {
                 proof { assert(no_record(v, kb, t)); lemma_no_record_not_rolled_back(v, kb, t); }
                 if let Some(l) = mismatch_lock {
+                    proof {
+                        // [T3b-5 step 3c-ii] the lock is the key's record (`view_ok`: no shared lock); the gate leaves room for its mark
+                        assert(lock_at(v, kb) == Some(l) && v.lock.dom().contains(kb) && crate::ports::tikv::surface::codec::lock_of(v.lock[kb]) == Some(l));
+                        assert(l.lock_type != crate::ports::tikv::txn_types::LockType::Shared);
+                        assert(mark_cost_opt(kb, lock_at(v, kb)) == cf_size(CF_LOCK) + kb.len() + crate::ports::tikv::surface::codec::mark_lock_bytes(l));
+                        assert(txn.write_size + cf_size(CF_LOCK) + kb.len() + crate::ports::tikv::surface::codec::mark_lock_bytes(l)
+                            <= csl_keys_cost(self.keys@.take(idx as int + 1)) + csl_marks_cost(self.keys@.take(idx as int + 1), v));
+                    }
                     txn.mark_rollback_on_mismatching_lock(&key, l, true);
+                }
+                let ghost txn_mk = txn; // [port, T3b-5, T3] the buffer after the mark, for the proof
+                proof {
+                    assert(txn_mk.write_size <= txn_before.write_size + mark_cost_opt(kb, lock_at(v, kb)));
+                    assert(txn_mk.start_ts == self.start_ts);
                 }
                 // We must protect this rollback in case this rollback is collapsed and a stale
                 // acquire_pessimistic_lock and prewrite succeed again.
@@ -449,20 +496,47 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                         assert(short_len(write.short_value) <= 255);
                         assert(write_bytes_len(write) <= WRITE_BYTES_OVERHEAD + 255);
                         assert(bytes@.len() <= rollback_record_cost());
-                        assert(txn.write_size + cf_size(CF_WRITE) + kb.len() + 8 + bytes@.len() <= csl_keys_cost(self.keys@.take(idx as int + 1)));
+                        assert(txn.write_size + cf_size(CF_WRITE) + kb.len() + 8 + bytes@.len() <= csl_keys_cost(self.keys@.take(idx as int + 1)) + csl_marks_cost(self.keys@.take(idx as int + 1), v));
                     }
                     txn.put_write(key.clone(), self.start_ts, bytes);
                     let ghost txn_put = txn;
                     proof {
-                        assert(txn_put.write_size <= txn_before.write_size + cf_size(CF_WRITE) + kb.len() + 8 + rollback_record_cost());
-                        assert(txn_put.write_size + collapse_cost(kb) <= csl_keys_cost(self.keys@.take(idx as int + 1)));
+                        assert(txn_put.write_size <= txn_mk.write_size + cf_size(CF_WRITE) + kb.len() + 8 + rollback_record_cost());
+                        assert(txn_put.write_size + collapse_cost(kb) <= csl_keys_cost(self.keys@.take(idx as int + 1)) + csl_marks_cost(self.keys@.take(idx as int + 1), v));
                     }
                     collapse_prev_rollback(&mut txn, &mut reader.reader, &key)?;
                     proof {
                         let ms0 = txn_before.modifies@;
                         let ms2 = txn.modifies@;
                         let n = ms0.len() as int;
+                        assert(CF_WRITE@ != CF_LOCK@);
+                        assert(ms2.take(n) =~= ms0);
+                        // [T3b-5 step 3c-ii] the mark first, iff written (a lock put at `n`; else the record sits there)
+                        let marked = txn_mk != txn_before;
+                        if marked {
+                            assert(txn_mk.modifies@ == ms0.push(txn_mk.modifies@.last()));
+                            assert(ms2[n] == txn_mk.modifies@.last());
+                            assert(is_put_lock(ms2[n], kb));
+                            assert(n + 1 < ms2.len());
+                            assert(fence_mark(ms0, ms2, kb) == Some(ms2[n]->Put_2@));
+                        } else {
+                            assert(ms2[n] == txn_put.modifies@.last());
+                            assert(!is_put_lock(ms2[n], kb));
+                            assert(fence_mark(ms0, ms2, kb) is None);
+                        }
+                        let jr = fence_rec_idx(ms0, ms2, kb);
+                        assert(ms2[jr] == txn_put.modifies@.last());
                         assert(is_put_rollback(txn_put.modifies@.last(), kb, t));
+                        assert(mark_ok(v, kb, t, marks(v, kb, t), fence_mark(ms0, ms2, kb))) by {
+                            if marks(v, kb, t) {
+                                assert(mismatch_lock is Some);
+                                assert(mark_due(mismatch_lock.unwrap(), self.start_ts, true));
+                                assert(marked);
+                            } else {
+                                if mismatch_lock is Some { assert(!mark_due(mismatch_lock.unwrap(), self.start_ts, true)); }
+                                assert(!marked);
+                            }
+                        }
                         // [T3b-5 step 3c-i] a rollback record is protected; the put's reading of the view: a rollback record at a
                         // free slot, or the overlapped record flagged with the reader's fence
                         assert(write_of(txn_put.modifies@.last()->Put_2@).unwrap().write_type == WriteType::Rollback ==> protected_write(write_of(txn_put.modifies@.last()->Put_2@).unwrap()));
@@ -481,19 +555,13 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                         }
                         assert(rb_put_ok(v, kb, t, txn_put.modifies@.last()->Put_2@));
                         if txn == txn_put {
-                            assert(ms2.take(n) =~= ms0);
                             assert(fence_batch(ms0, ms2, kb, t, None::<int>));
                         } else {
                             let c = choose|c: int| #[trigger] appended_del(txn_put, txn, CF_WRITE, with_ts(kb, c)) && rolls_back(v, kb, c) && c <= t
                                 && plain_rollback(v, kb, c);
-                            assert(ms2.take(n) =~= ms0);
-                            assert(is_del_version(ms2[n + 1], CF_WRITE, kb, c));
+                            assert(is_del_version(ms2[jr + 1], CF_WRITE, kb, c));
                             assert(c != t) by { if c == t { assert(has_version(v, kb, t)); assert(write_at(v, kb, t).unwrap().start_ts.0 as int != t); } }
                             assert(fence_batch(ms0, ms2, kb, t, Some(c)));
-                        }
-                        // [T3b-5] the mismatching lock, if any, is classic (the gate's `mismatch_classic`; it is not the transaction's)
-                        assert(crate::ports::tikv::surface::views::classic_lock(v, kb)) by {
-                            if lock_at(v, kb) is Some { assert(lock_at(v, kb).unwrap().ts != self.start_ts); }
                         }
                         assert(fence_outcome(v, kb, self.start_ts, txn_before, txn));
                     }

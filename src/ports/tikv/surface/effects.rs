@@ -20,7 +20,7 @@ use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, kno
 use crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE;
 use crate::ports::tikv::surface::drivers::{lemma_commit_gate, commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready,
     check_ready_log, check_view_ok, lite_ready};
-use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, csl_known, SecondaryLockStatus, mismatch_classic}; // [T3b-3]
+use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, csl_known, SecondaryLockStatus}; // [T3b-3]
 use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments, lemma_csl_chain_stable_same, lemma_csl_chain_held};
 use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
 use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_overlap_free, lemma_overlap_free_same, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_resolve_fresh_from_view};
@@ -117,12 +117,6 @@ pub proof fn lemma_classic_of_gate(cmd: Command, v: MvccView)
         Command::CheckSecondaryLocks(c) => { assert(csl_gate(c.keys@, c.start_ts, v)); }, // [T3b-3]
         Command::Rollback(c) => { assert(rollback_gate(c.keys@, c.start_ts, v)); },
         Command::ResolveLockLite(c) => { if c.commit_ts.0 == 0 { assert(crate::ports::tikv::storage::txn::commands::rollback::rollback_gate_resolver(c.resolve_keys@, c.start_ts, v)); } }, // [T3b-4 step 2b-3]
-        Command::ResolveLock(c) => {
-            assert forall|j: int| 0 <= j < c.key_locks@.len() && rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 implies
-                mismatch_classic(v, #[trigger] rl_key(c.key_locks@, j), rl_txn(c.key_locks@, j)) by { // [T3b-4 step 2b-3]
-                crate::ports::tikv::storage::txn::commands::resolve_lock::lemma_resolve_gate_at(c.key_locks@, c.txn_status@, v, j);
-            }
-        },
         _ => {},
     }
 }
@@ -227,7 +221,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
             assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
                 assert(cmd_keys(cmdg)[j] == ks[j]);
             }
-            assert(forall|j: int| 0 <= j < ks.len() ==> mismatch_classic(v0, (#[trigger] ks[j]).0@, ts)); // from `cmd_classic`
+            assert(crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_keys_cost(ks) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(ks, v0) <= usize::MAX); // [T3b-5 step 3c-ii] from `cmd_view_ok`
             assert(csl_gate(ks, ts, v0));
         },
         Command::Cleanup(c) => {
@@ -267,7 +261,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 lemma_lock_consistent_of(cfg, 0, vn, replay(h), kb);
                 assert(key_same(vn, v0, kb));
                 lemma_lock_consistent_same(vn, v0, kb);
-                assert(mismatch_classic(v0, kb, ts) && (cg.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v0, kb))); // [T3b-4 step 2b-3] from `cmd_view_ok`
+                assert(cg.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v0, kb)); // [T3b-4 step 2b-3] from `cmd_view_ok`
                 assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, cg.force_sync_commit, v0));
         },
         Command::ResolveLockLite(c) => {
@@ -285,7 +279,6 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                         assert(key_same(vn, v0, ks[j].0@));
                         lemma_lock_consistent_same(vn, v0, ks[j].0@);
                     }
-                    assert(forall|j: int| 0 <= j < ks.len() ==> mismatch_classic(v0, (#[trigger] ks[j]).0@, ts)); // [T3b-4 step 2b-3] from `cmd_view_ok`
                     assert(crate::ports::tikv::storage::txn::commands::rollback::rollback_gate_resolver(ks, ts, v0));
                 }
                 assert(lite_gate(ks, ts, cts, v0));
@@ -307,7 +300,6 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 }
                 // [T3b-2] the gate assembled lock by lock (`lemma_resolve_gate_of`: the stable part's facts, the two store facts)
                 assert(crate::ports::tikv::surface::abort::rl_hosted(cfg, 0, kl, st));
-                assert(forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 ==> mismatch_classic(v0, #[trigger] rl_key(kl, j), rl_txn(kl, j))); // [T3b-4 step 2b-3] from `cmd_view_ok`
                 crate::ports::tikv::storage::txn::commands::resolve_lock::lemma_resolve_gate_of(cfg, 0, kl, st, v0);
                 assert(resolve_gate(kl, st, v0));
         },
@@ -492,8 +484,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                     let sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
                                             lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
                         assert forall|j: int| 0 <= j < ks.len() implies crate::ports::tikv::surface::views::classic_lock(vn, (#[trigger] ks[j]).0@) by { assert(key_same(v0, vn, ks[j].0@)); assert(lock_at(vn, ks[j].0@) == lock_at(v0, ks[j].0@)); } // [T3b-2]
-                        // [T3b-4 step 2b-3] the chains' premises in the resolver's form: classic locks are no async ones
-                        assert(forall|j: int| 0 <= j < ks.len() ==> crate::ports::tikv::surface::abort::mismatch_classic_t(vn, (#[trigger] ks[j]).0@, ts.0 as int));
+                        // [T3b-4 step 2b-3] the chains' premises in the resolver's form
                         crate::ports::tikv::surface::compose_bridge::lemma_resolver_evidence_of_client(cfg, h, env, vn, ks, ts.0 as int);
                         crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h, env, vn, ks, ts.0 as int);
                         lemma_rollback_chain_segments(cfg, 0, h, vn, ks, ts, sR, oR, nk);
@@ -523,7 +514,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                     let sch1 = cleanup_sched(sch, stg);
                                             lemma_check_outcome_stable_same(v0, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
                         lemma_env_cert(cfg, h, env, sch);
-                        assert(lock_at(vn, kb) == lock_at(v0, kb)); assert(mismatch_classic(vn, kb, ts)); // [T3b-4 step 2b-3] from `cmd_view_ok`, the key the same
+                        assert(lock_at(vn, kb) == lock_at(v0, kb)); // the key the same
                         lemma_check_segments(cfg, 0, h, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
                         lemma_check_batch_view(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
                         lemma_check_log_composed(cfg, h, env, sch, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
@@ -571,7 +562,6 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         let log1 = rollback_log(cfg, h, vn, ks, ts, sR, nk);
                         let sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
                                                     lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
-                            assert forall|j: int| 0 <= j < ks.len() implies crate::ports::tikv::surface::abort::mismatch_classic_t(vn, (#[trigger] ks[j]).0@, ts.0 as int) by { assert(key_same(v0, vn, ks[j].0@)); assert(lock_at(vn, ks[j].0@) == lock_at(v0, ks[j].0@)); assert(mismatch_classic(v0, ks[j].0@, ts)); } // [T3b-4 step 2b-3]
                             crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h, env, vn, ks, ts.0 as int);
                             lemma_rollback_chain_segments(cfg, 0, h, vn, ks, ts, sR, oR, nk);
                             lemma_rollback_chain_view(vn, ks, ts, sR, oR);
@@ -601,7 +591,6 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                                             assert(done == kl.len());
                         lemma_resolve_chain_stable_same(v0, vn, kl, st, sR, oR, done);
                         lemma_resolve_fresh_from_view(cfg, 0, h, vn, env, kl, st, sR, oR, done); // [T2-4e]
-                        assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies crate::ports::tikv::surface::abort::mismatch_classic_t(vn, #[trigger] rl_key(kl, j), rl_txn(kl, j).0 as int) by { assert(key_same(v0, vn, rl_key(kl, j))); assert(lock_at(vn, rl_key(kl, j)) == lock_at(v0, rl_key(kl, j))); assert(mismatch_classic(v0, rl_key(kl, j), rl_txn(kl, j))); } // [T3b-4 step 2b-3]
                         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status (`resolve_evidence_at`, `run_wf`)
                         assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies
                             crate::ports::tikv::surface::couple::decided_commit(replay(h), (#[trigger] rl_txn(kl, j)).0 as int, rl_cts(st, kl, j).0 as int) by {

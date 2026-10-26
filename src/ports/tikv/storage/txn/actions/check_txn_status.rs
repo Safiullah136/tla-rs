@@ -23,6 +23,7 @@ use crate::ports::tikv::surface::views::{view_ok, lock_at, write_at, has_version
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn};
 use crate::ports::tikv::surface::abort::{cu_own, rb_put_ok, overlapped_ok, overlap_protected, lemma_overlapped_below, lock_consistent, no_record, rollback_record, rollback_batch, rollback_put, unlock_batch,
     collapse_outcome, rollback_outcome, missing_lock_outcome, determined_status, collapse_cost, missing_lock_cost, rollback_cost,
+    marks, mark_ok, rb_mark, is_put_lock, mark_cost, mark_due, lemma_mark_cost_nonneg, rollback_record_cost, // [T3b-5 step 3c-ii]
     is_put_rollback, is_del_version, is_unlock, lemma_single_rollback, lemma_no_record_not_rolled_back,
     lock_exists_outcome, expired, pushes, pushed_lock, push_batch, push_cost, min_pushed_flag};
 use crate::ports::tikv::storage::mvcc::reader::{rwf, commit_record_result, seek_write_result};
@@ -167,6 +168,7 @@ pub fn check_txn_status_lock_exists(
                     "current_ts" => current_ts,
                     "resolving_pessimistic_lock" => ?resolving_pessimistic_lock,
                 );
+                proof { assert(!marks(v, kb, start_ts.0 as int)); } // [T3b-5 step 3c-ii] the key's lock is the transaction's own: nothing to mark
                 let txn_status = check_txn_status_missing_lock(
                     txn,
                     reader,
@@ -335,14 +337,23 @@ pub fn check_txn_status_missing_lock(
         // [T3b-5 step 3c-i] the overlapped write (another transaction's commit record at `start_ts`) is admitted where the
         // rollback is protected: the flag; under the unprotected action the residual premise excludes it (step C)
         has_version(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts.0 as int) ==> !(action is Rollback),
-        // the mismatching lock, if any, is another transaction's and (the gate) not an async-commit lock
-        mismatch_lock is Some ==> mismatch_lock.unwrap().ts != old(reader).start_ts && !mismatch_lock.unwrap().use_async_commit,
-        // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`)
+        // the mismatching lock, if any, is the key's, another transaction's ([T3b-5 step 3c-ii] async-commit ones admitted:
+        // the mark); none passed means none to mark
+        mismatch_lock is Some ==> mismatch_lock.unwrap().ts != old(reader).start_ts
+            && lock_at(old(reader).reader.snapshot.mvcc_view(), primary_key.0@) == mismatch_lock,
+        mismatch_lock is None ==> !marks(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts.0 as int),
+        // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`); [T3b-5 step 3c-ii] with the mark's
+        // bytes when the protected rollback marks the key's lock
         old(txn).write_size + missing_lock_cost(primary_key.0@) <= usize::MAX,
+        action is ProtectedRollback && marks(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts.0 as int) ==>
+            old(txn).write_size + missing_lock_cost(primary_key.0@)
+                + mark_cost(primary_key.0@, lock_at(old(reader).reader.snapshot.mvcc_view(), primary_key.0@).unwrap()) <= usize::MAX,
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
         buffer_frame(*old(txn), *txn), txn.new_locks == old(txn).new_locks,
-        txn.write_size <= old(txn).write_size + missing_lock_cost(primary_key.0@),
+        txn.write_size <= old(txn).write_size + missing_lock_cost(primary_key.0@)
+            + (if action is ProtectedRollback && marks(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts.0 as int)
+                { mark_cost(primary_key.0@, lock_at(old(reader).reader.snapshot.mvcc_view(), primary_key.0@).unwrap()) } else { 0 }),
         r is Ok ==> missing_lock_outcome(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts, action,
             resolving_pessimistic_lock, *old(txn), *txn, r.unwrap()),
         r is Err ==> *txn == *old(txn),
@@ -351,6 +362,10 @@ pub fn check_txn_status_missing_lock(
     let ghost kb = primary_key.0@;
     let ghost start_ts = reader.start_ts;
     let ghost t = start_ts.0 as int;
+    proof {
+        assert(cf_size(CF_WRITE) >= 0 && cf_size(CF_LOCK) >= 0 && cf_size(CF_DEFAULT) >= 0);
+        lemma_mark_cost_nonneg(kb, lock_at(v, kb)); // [T3b-5 step 3c-ii] the mark's cost is a cost
+    }
     MVCC_CHECK_TXN_STATUS_COUNTER_VEC.get_commit_info.inc();
 
     match reader.get_txn_commit_record(&primary_key)? {
@@ -396,12 +411,46 @@ pub fn check_txn_status_missing_lock(
             }
             let ghost txn1 = *txn; // [port, T1c] the buffer after the collapse, for the postcondition
 
+            // [port, T3b-5, T3] the protection flag bound before the call (the postcondition names it)
+            let is_protected = action == MissingLockAction::ProtectedRollback;
             if let (Some(l), None) = (mismatch_lock, overlapped_write.as_ref()) {
+                proof {
+                    // [T3b-5 step 3c-ii] the lock is the key's record (`view_ok`: no shared lock); when the mark is due the
+                    // key's lock marks (`marks`), and the premise leaves room for it after the collapse
+                    assert(lock_at(v, kb) == Some(l) && v.lock.dom().contains(kb) && lock_of(v.lock[kb]) == Some(l));
+                    assert(l.lock_type != crate::ports::tikv::txn_types::LockType::Shared);
+                    if mark_due(l, start_ts, is_protected) {
+                        assert(lock_txn(l) != t);
+                        assert(marks(v, kb, t));
+                        assert(action is ProtectedRollback);
+                        assert(txn1.write_size <= old(txn).write_size + collapse_cost(kb));
+                        assert(txn1.write_size + cf_size(CF_LOCK) + kb.len() + crate::ports::tikv::surface::codec::mark_lock_bytes(l) <= usize::MAX);
+                    }
+                }
                 txn.mark_rollback_on_mismatching_lock(
                     &primary_key,
                     l,
-                    action == MissingLockAction::ProtectedRollback,
+                    is_protected,
                 );
+            }
+            let ghost txn2 = *txn; // [port, T3b-5, T3] the buffer after the mark, for the postcondition
+            let ghost marked = txn2 != txn1;
+            proof {
+                // [T3b-5 step 3c-ii] the mark, exactly when due of the key's lock at a free slot; its reading and its cost
+                assert(marked <==> mismatch_lock is Some && ow is None && mark_due(mismatch_lock.unwrap(), start_ts, is_protected));
+                if marked {
+                    let l = mismatch_lock.unwrap();
+                    assert(appended_put(txn1, txn2, CF_LOCK, kb, txn2.modifies@.last()->Put_2@));
+                    assert(lock_of(txn2.modifies@.last()->Put_2@) is Some);
+                    assert(crate::ports::tikv::surface::views::marks_lock(l, lock_of(txn2.modifies@.last()->Put_2@).unwrap(), t));
+                    assert(txn2.write_size <= txn1.write_size + mark_cost(kb, l));
+                    assert(action is ProtectedRollback && marks(v, kb, t) && !has_version(v, kb, t));
+                } else {
+                    assert(txn2 == txn1);
+                }
+                assert(txn2.write_size <= old(txn).write_size + collapse_cost(kb)
+                    + (if action is ProtectedRollback && marks(v, kb, t) { mark_cost(kb, lock_at(v, kb).unwrap()) } else { 0 }));
+                assert(txn2.write_size + cf_size(CF_WRITE) + kb.len() + 8 + rollback_record_cost() <= usize::MAX);
             }
 
             // Insert a Rollback to Write CF in case that a stale prewrite
@@ -424,6 +473,11 @@ pub fn check_txn_status_missing_lock(
                     }
                     assert(rb_put_ok(v, kb, t, bytes@));
                     assert(short_len(w3.short_value) <= 255);
+                    // [T3b-5 step 3c-ii] the record's bytes fit the room left after the mark
+                    assert(crate::ports::tikv::surface::codec::write_bytes_len(write) <= WRITE_BYTES_OVERHEAD + 255);
+                    assert(bytes@.len() <= rollback_record_cost());
+                    // [T3b-5 step 3c-ii] the record at a free slot is protected iff the action is
+                    assert(ow is None ==> (protected_write(w3) <==> action is ProtectedRollback));
                 }
                 txn.put_write(primary_key, ts, bytes);
             }
@@ -432,18 +486,41 @@ pub fn check_txn_status_missing_lock(
                 let ms0 = old(txn).modifies@;
                 let ms2 = txn.modifies@;
                 let n = ms0.len() as int;
+                assert(CF_WRITE@ != CF_LOCK@);
                 assert(is_put_rollback(ms2.last(), kb, t));
                 // [T3b-5 step 3c] the put's reading of the view: at a free slot a rollback record
                 assert(rb_put_ok(v, kb, t, ms2.last()->Put_2@)) by { if ow is None { assert(!has_version(v, kb, t)); } }
-                if txn1 == *old(txn) {
-                    assert(ms2.take(n) =~= ms0);
-                    assert(rollback_put(ms0, ms2, kb, t, None::<int>));
+                // [T3b-5 step 3c-ii] the collapse (if any) first, then the mark (if any), then the record
+                let collapsed: Option<int> = if txn1 == *old(txn) { None } else {
+                    Some(choose|c: int| #[trigger] appended_del(*old(txn), txn1, CF_WRITE, with_ts(kb, c)) && rolls_back(v, kb, c) && c <= t) };
+                let jc = n + (if collapsed is Some { 1int } else { 0int });
+                assert(txn1.modifies@.len() == jc);
+                assert(ms2.take(n) =~= ms0);
+                if collapsed is Some { assert(is_del_version(ms2[n], CF_WRITE, kb, collapsed.unwrap())); }
+                if marked {
+                    assert(ms2[jc] == txn2.modifies@.last());
+                    assert(is_put_lock(ms2[jc], kb));
+                    assert(jc + 1 < ms2.len());
+                    assert(rb_mark(ms0, ms2, kb, collapsed) == Some(ms2[jc]->Put_2@));
                 } else {
-                    let c = choose|c: int| #[trigger] appended_del(*old(txn), txn1, CF_WRITE, with_ts(kb, c)) && rolls_back(v, kb, c) && c <= t;
-                    assert(ms2.take(n) =~= ms0);
-                    assert(is_del_version(ms2[n], CF_WRITE, kb, c));
-                    assert(rollback_put(ms0, ms2, kb, t, Some(c)));
+                    assert(ms2[jc] == ms2.last());
+                    assert(!is_put_lock(ms2[jc], kb));
+                    assert(rb_mark(ms0, ms2, kb, collapsed) is None);
                 }
+                assert(rollback_put(ms0, ms2, kb, t, collapsed));
+                assert(mark_ok(v, kb, t, action is ProtectedRollback && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(ms0, ms2, kb, collapsed))) by {
+                    if action is ProtectedRollback && marks(v, kb, t) && !has_version(v, kb, t) {
+                        assert(mismatch_lock is Some);
+                        assert(ow is None);
+                        assert(mark_due(mismatch_lock.unwrap(), start_ts, is_protected));
+                        assert(marked);
+                    } else {
+                        assert(!marked);
+                    }
+                }
+                assert(!has_version(v, kb, t) ==> (protected_write(write_of(ms2.last()->Put_2@).unwrap()) <==> action is ProtectedRollback));
+                // the cost: the collapse, the mark (if due), the record
+                assert(txn.write_size <= txn2.write_size + cf_size(CF_WRITE) + kb.len() + 8 + rollback_record_cost());
             }
 
             Ok(TxnStatus::LockNotExist)

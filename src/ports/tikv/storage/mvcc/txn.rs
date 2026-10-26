@@ -356,17 +356,32 @@ impl MvccTxn {
     /// the problem, add the timestamp of the current rollback to the lock. So
     /// when the lock is committed, it can check if it will overwrite a rollback
     /// record by checking the information in the lock.
-    // [port, T1c] verified under the gate: the mismatching lock is not an async-commit lock (`view_ok`), so the
-    // marking is a no-op (its last early return); `assert_ne!` spelled `assert!(.. != ..)` (T3)
+    // [port, T1c] `assert_ne!` spelled `assert!(.. != ..)` (T3). [T3b-5 step 3c-ii] verified in full: under `mark_due`
+    // (a protected rollback; an async-commit lock whose minimum the rollback's timestamp reaches) the lock record is
+    // rewritten with the timestamp marked (`marks_lock`); otherwise the buffer is untouched (the early returns).
     pub(crate) fn mark_rollback_on_mismatching_lock(
         &mut self,
         key: &Key,
         mut lock: Lock,
         is_protected: bool,
     )
-        requires lock.ts != old(self).start_ts, !lock.use_async_commit,
-        ensures *self == *old(self),
+        requires
+            lock.ts != old(self).start_ts,
+            lock.lock_type != LockType::Shared, // `put_lock`'s (`view_ok`: the record read is no shared lock)
+            // [T-slice] the batch's byte counter does not overflow when the mark is written (a resource bound, gate.md)
+            crate::ports::tikv::surface::abort::mark_due(lock, old(self).start_ts, is_protected) ==>
+                old(self).write_size + cf_size(CF_LOCK) + key.0@.len() + crate::ports::tikv::surface::codec::mark_lock_bytes(lock) <= usize::MAX,
+        ensures
+            crate::ports::tikv::surface::abort::mark_due(lock, old(self).start_ts, is_protected) ==> {
+                &&& appended_put(*old(self), *self, CF_LOCK, key.0@, self.modifies@.last()->Put_2@)
+                &&& lock_of(self.modifies@.last()->Put_2@) is Some
+                &&& crate::ports::tikv::surface::views::marks_lock(lock, lock_of(self.modifies@.last()->Put_2@).unwrap(), old(self).start_ts.0 as int)
+                &&& self.write_size <= old(self).write_size + cf_size(CF_LOCK) + key.0@.len() + crate::ports::tikv::surface::codec::mark_lock_bytes(lock)
+                &&& self.new_locks == old(self).new_locks
+            },
+            !crate::ports::tikv::surface::abort::mark_due(lock, old(self).start_ts, is_protected) ==> *self == *old(self),
     {
+        let ghost lock0 = lock; // [port, T3b-5, T3] the lock before the mark, for the postcondition
         assert!(lock.ts != self.start_ts);
 
         if !is_protected {
@@ -387,7 +402,15 @@ impl MvccTxn {
             return;
         }
 
+        proof { assert(crate::ports::tikv::surface::abort::mark_due(lock0, self.start_ts, is_protected)); }
         lock.rollback_ts.push(self.start_ts);
+        proof {
+            assert(lock == (Lock { rollback_ts: lock.rollback_ts, ..lock0 }));
+            assert(lock.rollback_ts@ == lock0.rollback_ts@.push(self.start_ts));
+            assert(TimeStamp((self.start_ts.0 as int) as u64) == self.start_ts);
+            assert(crate::ports::tikv::surface::views::marks_lock(lock0, lock, self.start_ts.0 as int));
+            crate::ports::tikv::surface::codec::lemma_mark_lock_bytes(lock0, lock, self.start_ts.0 as int);
+        }
         self.put_lock(key.clone(), &lock, false);
     }
 

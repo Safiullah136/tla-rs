@@ -135,6 +135,71 @@ pub open spec fn rb_put_ok(v: MvccView, kb: Seq<u8>, t: int, b: Seq<u8>) -> bool
     } else { rollback_record(write_of(b).unwrap(), t) }
 }
 
+/// [T3b-5 step 3c-ii] Entry `m` rewrites the lock record of `kb` (the mark of a mismatching async lock).
+pub open spec fn is_put_lock(m: Modify, kb: Seq<u8>) -> bool {
+    m is Put && m->Put_0@ == CF_LOCK@ && m->Put_1.0@ == kb
+}
+
+/// [T3b-5 step 3c-ii] The mark a missing-lock batch wrote right after its collapse (if any): the rewritten lock's bytes,
+/// when the entry there is a lock put (the outcomes pin the mark down: `mark_ok`).
+pub open spec fn rb_mark(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, collapsed: Option<int>) -> Option<Seq<u8>> {
+    let jc = old.len() as int + (if collapsed is Some { 1int } else { 0int });
+    if jc + 1 < new.len() && is_put_lock(new[jc], kb) { Some(new[jc]->Put_2@) } else { None }
+}
+
+/// [T3b-5 step 3c-ii] The mark a fence batch wrote first (if any).
+pub open spec fn fence_mark(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>) -> Option<Seq<u8>> {
+    let n = old.len() as int;
+    if n + 1 < new.len() && is_put_lock(new[n], kb) { Some(new[n]->Put_2@) } else { None }
+}
+
+/// [T3b-5 step 3c-ii] The mark's condition: another transaction's async lock at the key, its minimum at or below `t`
+/// (TiKV: that lock's eventual commit at a version at or above `t` would bury a rollback record at `t`; the mark makes
+/// the commit carry it as its flag).
+pub open spec fn marks(v: MvccView, kb: Seq<u8>, t: int) -> bool {
+    lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) != t && lock_at(v, kb).unwrap().use_async_commit
+        && lock_at(v, kb).unwrap().min_commit_ts.0 as int <= t
+}
+
+/// [T3b-5 step 3c-ii] The mark is written exactly when wanted, and it is the key's lock with `t` marked.
+pub open spec fn mark_ok(v: MvccView, kb: Seq<u8>, t: int, want: bool, mark: Option<Seq<u8>>) -> bool {
+    if want {
+        mark is Some && lock_of(mark.unwrap()) is Some
+            && crate::ports::tikv::surface::views::marks_lock(lock_at(v, kb).unwrap(), lock_of(mark.unwrap()).unwrap(), t)
+    } else { mark is None }
+}
+
+/// [T3b-5 step 3c-ii] The view with the mark applied (the lock record rewritten), if any.
+pub open spec fn mark_view_opt(v: MvccView, kb: Seq<u8>, mark: Option<Seq<u8>>) -> MvccView {
+    match mark { Some(b) => push_view(v, kb, b), None => v }
+}
+
+/// [T3b-5 step 3c-ii] The mark put's cost: the lock record rewritten with one more mark.
+pub open spec fn mark_cost(kb: Seq<u8>, lock: Lock) -> int {
+    cf_size(CF_LOCK) + kb.len() + crate::ports::tikv::surface::codec::mark_lock_bytes(lock)
+}
+
+/// [T3b-5 step 3c-ii] The mark's cost at a key, if the key is locked (nothing to mark otherwise).
+pub open spec fn mark_cost_opt(kb: Seq<u8>, l: Option<Lock>) -> int {
+    if l is Some { mark_cost(kb, l.unwrap()) } else { 0 }
+}
+
+pub proof fn lemma_mark_cost_nonneg(kb: Seq<u8>, l: Option<Lock>)
+    ensures mark_cost_opt(kb, l) >= 0,
+{
+    if l is Some {
+        crate::ports::tikv::surface::codec::lemma_sec_bytes_nonneg(l.unwrap().secondaries@);
+        assert(cf_size(CF_LOCK) >= 0);
+    }
+}
+
+/// [T3b-5 step 3c-ii] When `mark_rollback_on_mismatching_lock` writes: a protected rollback, the lock an async-commit
+/// one whose minimum the rollback's timestamp reaches (its commit at a version at or above `start_ts` would bury the
+/// record; the mark makes the commit carry it as the record's flag).
+pub open spec fn mark_due(lock: Lock, start_ts: TimeStamp, is_protected: bool) -> bool {
+    is_protected && lock.use_async_commit && lock.min_commit_ts.0 <= start_ts.0
+}
+
 /// Entry `m` deletes version `c` of `kb` in column family `cf`.
 pub open spec fn is_del_version(m: Modify, cf: CfName, kb: Seq<u8>, c: int) -> bool {
     m is Delete && m->Delete_0@ == cf@ && m->Delete_1.0@ == with_ts(kb, c)
@@ -176,7 +241,8 @@ pub open spec fn rollback_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>,
 /// rollback record at `t`.
 pub open spec fn rollback_put(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>) -> bool {
     let n = old.len() as int;
-    let j = n + (if collapsed is Some { 1int } else { 0int });
+    let jc = n + (if collapsed is Some { 1int } else { 0int });
+    let j = jc + (if rb_mark(old, new, kb, collapsed) is Some { 1int } else { 0int }); // [T3b-5 step 3c-ii] the mark, if any
     &&& new.len() == j + 1 && new.take(n) == old
     &&& (collapsed is Some ==> is_del_version(new[n], CF_WRITE, kb, collapsed.unwrap()))
     &&& is_put_rollback(new[j], kb, t)
@@ -231,7 +297,12 @@ pub open spec fn missing_lock_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeSt
             &&& no_record(v, kb, t) && !resolving && !(action is ReturnError)
             &&& exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
                 && (collapsed is Some ==> action is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+                // [T3b-5 step 3c-ii] the mark: under the protected action, at a free slot, when another transaction's async lock
+                // has its minimum at or below `t`
+                && mark_ok(v, kb, t, action is ProtectedRollback && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old.modifies@, new.modifies@, kb, collapsed))
             &&& rb_put_ok(v, kb, t, new.modifies@.last()->Put_2@) // [T3b-5 step 3c]
+            // [T3b-5 step 3c-ii] the record at a free slot is protected iff the action is
+            &&& (!has_version(v, kb, t) ==> (protected_write(write_of(new.modifies@.last()->Put_2@).unwrap()) <==> action is ProtectedRollback))
         },
         _ => false,
     }
@@ -255,7 +326,9 @@ pub open spec fn rollback_shape_outcome(v: MvccView, kb: Seq<u8>, start_ts: Time
             &&& no_record(v, kb, t)
             &&& exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
                 && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+                && mark_ok(v, kb, t, !collapse_missing && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old.modifies@, new.modifies@, kb, collapsed)) // [T3b-5 step 3c-ii]
             &&& rb_put_ok(v, kb, t, new.modifies@.last()->Put_2@) // [T3b-5 step 3c]
+            &&& (!has_version(v, kb, t) ==> (protected_write(write_of(new.modifies@.last()->Put_2@).unwrap()) <==> !collapse_missing)) // [T3b-5 step 3c-ii]
         }
     }
 }
@@ -352,6 +425,95 @@ pub open spec fn abort_view(v: MvccView, kb: Seq<u8>, t: int, b: Seq<u8>, record
     }
 }
 
+/// [T3b-5 step 3c-ii] The marks' clauses at the key after a record of `t` is written with the lock kept, unmarked: the old
+/// marks name their records (at other versions, untouched); a protected `Rollback` at or above an async lock's minimum
+/// is at another version, or at `t` the record is not such (the caller: no mark was owed).
+pub proof fn lemma_lock_marks_record(v: MvccView, v_: MvccView, kb: Seq<u8>, t: int, b: Seq<u8>, record: bool, del_val: bool)
+    requires
+        view_ok(v), is_encoded(kb), v.lock.dom().contains(kb), record ==> !rolls_back(v, kb, t),
+        v_ == abort_view(v, kb, t, b, record, false, del_val),
+        record ==> write_of(b) is Some,
+        record && lock_of(v.lock[kb]).unwrap().use_async_commit && lock_of(v.lock[kb]).unwrap().min_commit_ts.0 as int <= t
+            && write_of(b).unwrap().write_type == WriteType::Rollback ==> !protected_write(write_of(b).unwrap()),
+    ensures lock_marks_ok(v_, kb),
+{
+    let p = with_ts(kb, t);
+    let l = lock_of(v.lock[kb]).unwrap();
+    assert(lock_marks_ok(v, kb));
+    assert(v_.lock[kb] == v.lock[kb]);
+    assert forall|c2: int| c2 != t implies #[trigger] has_version(v_, kb, c2) == has_version(v, kb, c2) && write_at(v_, kb, c2) == write_at(v, kb, c2) by {
+        axiom_with_ts(kb, c2); axiom_with_ts(kb, t);
+        assert(ts_of(with_ts(kb, c2)) == Some(c2) && ts_of(with_ts(kb, t)) == Some(t));
+        assert(with_ts(kb, c2) != p);
+    }
+    if !record { assert(v_.write == v.write); }
+    assert forall|j: int| 0 <= j < l.rollback_ts@.len() implies
+        rolls_back(v_, kb, (#[trigger] l.rollback_ts@[j]).0 as int) && !plain_rollback(v_, kb, l.rollback_ts@[j].0 as int) by {
+        let c = l.rollback_ts@[j].0 as int;
+        assert(rolls_back(v, kb, c) && !plain_rollback(v, kb, c));
+        if record { assert(c != t); }
+    }
+    if l.use_async_commit {
+        assert forall|c: int| #[trigger] has_version(v_, kb, c) && c >= l.min_commit_ts.0
+            && write_at(v_, kb, c).unwrap().write_type == WriteType::Rollback && protected_write(write_at(v_, kb, c).unwrap())
+            implies exists|j: int| 0 <= j < l.rollback_ts@.len() && (#[trigger] l.rollback_ts@[j]).0 as int == c by {
+            if c == t && record {
+                assert(write_at(v_, kb, t) == write_of(b));
+                assert(false);
+            } else {
+                assert(has_version(v, kb, c) && write_at(v, kb, c) == write_at(v_, kb, c));
+            }
+        }
+    }
+}
+
+/// [T3b-5 step 3c-ii] The marks' clauses at the key after the lock is rewritten with `t` marked and the protected record
+/// of `t` is written: the old marks name their records (untouched), the new one the record at `t`; every protected
+/// `Rollback` at or above the minimum is marked (at `t`: the new mark).
+pub proof fn lemma_lock_marks_marked(v: MvccView, v_: MvccView, kb: Seq<u8>, t: int, b: Seq<u8>, mb: Seq<u8>, del_val: bool)
+    requires
+        view_ok(v), is_encoded(kb), v.lock.dom().contains(kb), !rolls_back(v, kb, t),
+        lock_of(v.lock[kb]).unwrap().use_async_commit,
+        lock_of(mb) is Some, crate::ports::tikv::surface::views::marks_lock(lock_of(v.lock[kb]).unwrap(), lock_of(mb).unwrap(), t),
+        v_ == abort_view(push_view(v, kb, mb), kb, t, b, true, false, del_val),
+        write_of(b) is Some, rolls_back(v_, kb, t), !plain_rollback(v_, kb, t), 0 < t <= u64::MAX,
+    ensures lock_marks_ok(v_, kb),
+{
+    let p = with_ts(kb, t);
+    let l0 = lock_of(v.lock[kb]).unwrap();
+    let l1 = lock_of(mb).unwrap();
+    assert(lock_marks_ok(v, kb));
+    assert(v_.lock[kb] == mb && lock_of(v_.lock[kb]) == Some(l1));
+    assert(l1.use_async_commit && l1.min_commit_ts == l0.min_commit_ts);
+    assert forall|c2: int| c2 != t implies #[trigger] has_version(v_, kb, c2) == has_version(v, kb, c2) && write_at(v_, kb, c2) == write_at(v, kb, c2) by {
+        axiom_with_ts(kb, c2); axiom_with_ts(kb, t);
+        assert(ts_of(with_ts(kb, c2)) == Some(c2) && ts_of(with_ts(kb, t)) == Some(t));
+        assert(with_ts(kb, c2) != p);
+    }
+    let n0 = l0.rollback_ts@.len() as int;
+    assert(l1.rollback_ts@.len() == n0 + 1 && l1.rollback_ts@[n0].0 as int == t);
+    assert forall|j: int| 0 <= j < l1.rollback_ts@.len() implies
+        rolls_back(v_, kb, (#[trigger] l1.rollback_ts@[j]).0 as int) && !plain_rollback(v_, kb, l1.rollback_ts@[j].0 as int) by {
+        if j < n0 {
+            let c = l1.rollback_ts@[j].0 as int;
+            assert(l1.rollback_ts@[j] == l0.rollback_ts@[j]);
+            assert(rolls_back(v, kb, c) && !plain_rollback(v, kb, c));
+            assert(c != t);
+        }
+    }
+    assert forall|c: int| #[trigger] has_version(v_, kb, c) && c >= l1.min_commit_ts.0
+        && write_at(v_, kb, c).unwrap().write_type == WriteType::Rollback && protected_write(write_at(v_, kb, c).unwrap())
+        implies exists|j: int| 0 <= j < l1.rollback_ts@.len() && (#[trigger] l1.rollback_ts@[j]).0 as int == c by {
+        if c == t {
+            assert(l1.rollback_ts@[n0].0 as int == t);
+        } else {
+            assert(has_version(v, kb, c) && write_at(v, kb, c) == write_at(v_, kb, c));
+            let j = choose|j: int| 0 <= j < l0.rollback_ts@.len() && (#[trigger] l0.rollback_ts@[j]).0 as int == c;
+            assert(l1.rollback_ts@[j] == l0.rollback_ts@[j]);
+        }
+    }
+}
+
 /// The action a rollback of `t` on `k` is: `AbortPrimary{t}` on `t`'s primary, `ResolveAbort{t, k}` elsewhere.
 pub open spec fn abort_action(cfg: TCfg, k: int, t: int) -> Action {
     if k == cfg.c[t].primary { Action::AbortPrimary { txn: t } } else { Action::ResolveAbort { txn: t, key: k } }
@@ -377,7 +539,7 @@ pub open spec fn collapse_label(k: int, c: int) -> TLabel {
 /// action's effect, the store's facts survive, and the view stays well formed.
 #[verifier::rlimit(200)] // [T3b-5 step 3c] the flag case
 pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: int, ev: Ev, b: Seq<u8>,
-    record: bool, unlock: bool, del_val: bool)
+    record: bool, unlock: bool, del_val: bool, mark: Option<Seq<u8>>)
     requires
         view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, t), cfg.c[t].keys.contains(kid(kb)),
@@ -388,16 +550,22 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         forall|c: int| !(#[trigger] installs(v, kb, t, c)),
         kid(kb) == cfg.c[t].primary ==> ev.begun,
         kid(kb) != cfg.c[t].primary ==> ev.decided_against,
-        // [T3b-4 step 2b-3] another transaction's lock, if any, is classic (its marking is 3c-ii's); the transaction's own
-        // async lock at its primary is rolled back under the fence (the resolver) or after the fallback (the client)
-        mismatch_classic_t(v, kb, t),
+        // [T3b-5 step 3c-ii] the mark of a mismatching async lock: written exactly with a record at a free slot when the
+        // lock's minimum is at or below `t`; it is that lock with `t` marked; without it, a `Rollback` record under such a
+        // lock is unprotected (the resolver's), so no mark is owed (`view_ok`'s M2')
+        mark is Some ==> record && !unlock && marks(v, kb, t) && !has_version(v, kb, t) && lock_of(mark.unwrap()) is Some
+            && crate::ports::tikv::surface::views::marks_lock(lock_at(v, kb).unwrap(), lock_of(mark.unwrap()).unwrap(), t)
+            && protected_write(write_of(b).unwrap()),
+        mark is None && record && !unlock && marks(v, kb, t) && write_of(b).unwrap().write_type == WriteType::Rollback ==> !protected_write(write_of(b).unwrap()),
+        // [T3b-4 step 2b-3] the transaction's own async lock at its primary is rolled back under the fence (the resolver) or
+        // after the fallback (the client)
         kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> ev.fenced || ev.not_all_mins,
         kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> !s.decided.dom().contains(t), // (a fenced transaction is not decided; the chains derive it)
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)), abort_label(cfg, kid(kb), t, ev)),
-        couple(cfg, i, abort_view(v, kb, t, b, record, unlock, del_val), local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t))),
+        couple(cfg, i, abort_view(mark_view_opt(v, kb, mark), kb, t, b, record, unlock, del_val), local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t))),
         store_facts(cfg, i, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t))),
-        view_ok(abort_view(v, kb, t, b, record, unlock, del_val)),
+        view_ok(abort_view(mark_view_opt(v, kb, mark), kb, t, b, record, unlock, del_val)),
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).rollback == s.rollback.insert((t, kid(kb))),
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).installed == s.installed,
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).commits == s.commits,
@@ -409,10 +577,26 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     let k = kid(kb);
     let a = abort_action(cfg, k, t);
     let s_ = local_apply(cfg, s, ev, a);
-    let v_ = abort_view(v, kb, t, b, record, unlock, del_val);
+    let vm = mark_view_opt(v, kb, mark); // [T3b-5 step 3c-ii] the view with the mark, which the Couple does not see
+    let v_ = abort_view(vm, kb, t, b, record, unlock, del_val);
     let p = with_ts(kb, t);
     let prim = k == cfg.c[t].primary;
     assert(kof(k) == kb);
+    if mark is Some {
+        assert(v.lock.dom().contains(kb) && lock_of(v.lock[kb]) is Some);
+        crate::ports::tikv::surface::couple::lemma_couple_marked(cfg, i, v, s, kb, mark.unwrap(), t);
+        assert(vm == (MvccView { lock: v.lock.insert(kb, mark.unwrap()), ..v }));
+        assert(couple(cfg, i, vm, s));
+    }
+    // the lock's fields the Couple and the view read, at the marked record as at the old one
+    let l0 = if lock_at(v, kb) is Some { lock_at(v, kb).unwrap() } else { arbitrary() };
+    let lm = if mark is Some { lock_of(mark.unwrap()).unwrap() } else { l0 };
+    assert(mark is Some ==> lock_at(vm, kb) == Some(lm) && lock_txn(lm) == lock_txn(l0) && lock_floor(lm) == lock_floor(l0)
+        && lm.use_async_commit == l0.use_async_commit && is_data_lock(lm) == is_data_lock(l0) && lm.lock_type == l0.lock_type
+        && lm.min_commit_ts == l0.min_commit_ts && lm.ts == l0.ts && lm.short_value == l0.short_value && lm.secondaries@ == l0.secondaries@
+        && lm.ttl == l0.ttl && lm.for_update_ts == l0.for_update_ts && lm.use_one_pc == l0.use_one_pc && lm.last_change == l0.last_change
+        && lm.generation == l0.generation && lm.primary@ == l0.primary@);
+    assert(mark is None ==> vm == v);
     assert(hosted(cfg, k) && home_of(cfg, k) == i);
     assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
     assert forall|k2: int, c2: int| with_ts(kof(k2), c2) == p implies k2 == k && c2 == t by {
@@ -468,7 +652,7 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     if prim { assert(s_.aborted == s.aborted.insert(t)); } else { assert(s_.aborted == s.aborted); }
     // --- the view after: the lock, the record, the other positions
     assert forall|k2: int| k2 != k implies lock_at(v_, #[trigger] kof(k2)) == lock_at(v, kof(k2)) by { assert(kof(k2) != kb); }
-    if unlock { assert(lock_at(v_, kb) is None); } else { assert(lock_at(v_, kb) == lock_at(v, kb)); }
+    if unlock { assert(lock_at(v_, kb) is None); } else { assert(lock_at(v_, kb) == lock_at(vm, kb)); assert(mark is None ==> lock_at(v_, kb) == lock_at(v, kb)); }
     assert forall|k2: int, c2: int| #[trigger] with_ts(kof(k2), c2) != p implies
         has_version(v_, kof(k2), c2) == has_version(v, kof(k2), c2) && write_at(v_, kof(k2), c2) == write_at(v, kof(k2), c2) by {}
     assert(rolls_back(v_, kb, t)) by {
@@ -501,14 +685,14 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     // ---- the Couple, clause by clause ----
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {
         if k2 == k {
-            if unlock { assert(!s_.locks.dom().contains(k)); }
+            if unlock { assert(!s_.locks.dom().contains(k)); } else { assert((lock_at(vm, kb) is Some) == (lock_at(v, kb) is Some)); }
         }
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) implies
         s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
         && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {
         assert(s.locks.dom().contains(k2));
-        if k2 == k { assert(!unlock); }
+        if k2 == k { assert(!unlock); assert(lock_at(v_, kb) == lock_at(vm, kb)); }
     }
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
         (#[trigger] s_.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2)) by {
@@ -633,25 +817,37 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         if !s.installed.dom().contains((t2, cfg.c[t2].primary)) {
             assert(s.locks.dom().contains(cfg.c[t2].primary) && s.locks[cfg.c[t2].primary] == t2 && s.mins.dom().contains(cfg.c[t2].primary));
             if cfg.c[t2].primary == k {
-                // the key's lock is `t2`'s with a minimum: an async lock, which the classic premise excludes here
+                // [T3b-5 step 3c-ii] the key's lock is `t2`'s async one with a minimum: another transaction's (kept, marked
+                // or not), or the transaction's own at its primary (which a decided transaction's is not: the guard)
                 assert(mine(cfg, i, k));
-                assert(lock_at(v, kof(k)) is Some && lock_at(v, kof(k)).unwrap().use_async_commit);
-                assert(false);
+                if unlock { assert(s.locks[k] == t); assert(t2 == t); assert(prim); assert(false); }
+                else { assert(s_.locks == s.locks && s_.mins == s.mins); }
             }
         }
     }
 
     // ---- the view stays well formed ----
-    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
-    // [T3b-5] the locks keep their marks' clauses: at `kb` a classic lock (no marks, nothing to mark), elsewhere the
-    // records are untouched
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && (q != kb ==> v_.lock[q] == v.lock[q]) by {}
+    // [T3b-5 step 3c-ii] at `kb` the lock is as it was, or rewritten with one more mark (the same lock otherwise)
+    if !unlock && v_.lock.dom().contains(kb) {
+        assert(v_.lock[kb] == vm.lock[kb]);
+        if mark is Some { assert(v_.lock[kb] == mark.unwrap() && lock_of(v_.lock[kb]) == Some(lm)); } else { assert(v_.lock[kb] == v.lock[kb]); }
+    }
+    // [T3b-5] the locks keep their marks' clauses: at `kb` the old marks name their records (untouched) and the new mark,
+    // if any, the protected record at `t`; elsewhere the records are untouched
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies lock_marks_ok(v_, q) by {
         if q == kb {
-            assert(lock_at(v_, kb) == lock_at(v, kb));
-            assert(!lock_of(v.lock[kb]).unwrap().use_async_commit);
-            assert(lock_marks_ok(v, kb));
-            assert(lock_of(v.lock[kb]).unwrap().rollback_ts@.len() == 0);
-            lemma_lock_marks_classic(v_, kb);
+            assert(!unlock);
+            assert(lock_txn(lock_at(v, kb).unwrap()) != t);
+            if mark is Some {
+                assert(write_at(v_, kb, t) == write_of(b));
+                assert(write_of(b).unwrap().write_type == WriteType::Rollback && protected_write(write_of(b).unwrap()));
+                assert(rolls_back(v_, kb, t) && !plain_rollback(v_, kb, t));
+                lemma_lock_marks_marked(v, v_, kb, t, b, mark.unwrap(), del_val);
+            } else {
+                if record && marks(v, kb, t) && write_of(b).unwrap().write_type == WriteType::Rollback { assert(!protected_write(write_of(b).unwrap())); }
+                lemma_lock_marks_record(v, v_, kb, t, b, record, del_val);
+            }
         } else {
             assert forall|c2: int| #[trigger] has_version(v_, q, c2) == has_version(v, q, c2) by {
                 if with_ts(q, c2) == p { assert(user_of(with_ts(q, c2)) == q); assert(user_of(p) == kb); }
@@ -727,46 +923,65 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
 /// earlier rollback (if any) — the order the code writes them (`rollback_put` is the other order).
 pub open spec fn fence_put(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>) -> bool {
     let n = old.len() as int;
-    &&& new.len() == n + 1 + (if collapsed is Some { 1int } else { 0int }) && new.take(n) == old
-    &&& is_put_rollback(new[n], kb, t)
-    &&& (collapsed is Some ==> is_del_version(new[n + 1], CF_WRITE, kb, collapsed.unwrap()))
+    let jr = fence_rec_idx(old, new, kb); // [T3b-5 step 3c-ii] the mark first, if any
+    &&& new.len() == jr + 1 + (if collapsed is Some { 1int } else { 0int }) && new.take(n) == old
+    &&& is_put_rollback(new[jr], kb, t)
+    &&& (collapsed is Some ==> is_del_version(new[jr + 1], CF_WRITE, kb, collapsed.unwrap()))
+}
+
+/// [T3b-5 step 3c-ii] Where the fence's record sits in the batch: after the mark, if any.
+pub open spec fn fence_rec_idx(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>) -> int {
+    old.len() as int + (if fence_mark(old, new, kb) is Some { 1int } else { 0int })
 }
 
 /// The batch of a fence on `kb`: `fence_put`'s shape, the record protected.
 pub open spec fn fence_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>) -> bool {
-    let n = old.len() as int;
+    let jr = fence_rec_idx(old, new, kb);
     &&& fence_put(old, new, kb, t, collapsed)
     // [T3b-5 step 3c-i] a rollback record is protected; the flagged overlapped record carries no marker
-    &&& (write_of(new[n]->Put_2@).unwrap().write_type == WriteType::Rollback ==> protected_write(write_of(new[n]->Put_2@).unwrap()))
+    &&& (write_of(new[jr]->Put_2@).unwrap().write_type == WriteType::Rollback ==> protected_write(write_of(new[jr]->Put_2@).unwrap()))
 }
 
 /// A fence batch's effect on the view: the record at `t`, then the collapse (`lemma_rollback_put_view` in the other order).
 pub proof fn lemma_fence_put_view(v0: MvccView, old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>)
     requires fence_put(old, new, kb, t, collapsed), collapsed is Some ==> collapsed.unwrap() != t,
     ensures ({
-        let v1 = abort_view(view_after(v0, old), kb, t, new[old.len() as int]->Put_2@, true, false, false);
+        let jr = fence_rec_idx(old, new, kb);
+        let v1 = abort_view(mark_view_opt(view_after(v0, old), kb, fence_mark(old, new, kb)), kb, t, new[jr]->Put_2@, true, false, false);
         view_after(v0, new) == (if collapsed is Some { collapse_view(v1, kb, collapsed.unwrap()) } else { v1 })
     }),
 {
     let n = old.len() as int;
     let suf = new.skip(n);
     let V = view_after(v0, old);
+    let mk = fence_mark(old, new, kb);
+    let jr = fence_rec_idx(old, new, kb);
+    let m = jr - n;
     assert(new =~= old + suf);
     lemma_view_after_append(v0, old, suf);
     assert(suf.take(0) =~= Seq::<Modify>::empty());
-    let b = new[n]->Put_2@;
-    lemma_view_after_take_step(V, suf, 0);
-    assert(suf[0] == new[n]);
-    lemma_apply_put_rollback(V, suf[0], kb, t);
-    let v1 = view_after(V, suf.take(1));
+    let b = new[jr]->Put_2@;
+    // [T3b-5 step 3c-ii] the mark first, if any
+    if mk is Some {
+        lemma_view_after_take_step(V, suf, 0);
+        assert(suf[0] == new[n]);
+        lemma_apply_put_lock(V, suf[0], kb);
+        assert(view_after(V, suf.take(1)) == push_view(V, kb, mk.unwrap()));
+    }
+    let Vm = mark_view_opt(V, kb, mk);
+    assert(view_after(V, suf.take(m)) == Vm);
+    lemma_view_after_take_step(V, suf, m);
+    assert(suf[m] == new[jr]);
+    lemma_apply_put_rollback(Vm, suf[m], kb, t);
+    let v1 = view_after(V, suf.take(m + 1));
     if collapsed is Some {
         let c = collapsed.unwrap();
-        lemma_view_after_take_step(V, suf, 1);
-        assert(suf[1] == new[n + 1]);
-        lemma_apply_del_write(v1, suf[1], kb, c);
-        assert(suf.take(2) =~= suf);
+        lemma_view_after_take_step(V, suf, m + 1);
+        assert(suf[m + 1] == new[jr + 1]);
+        lemma_apply_del_write(v1, suf[m + 1], kb, c);
+        assert(suf.take(m + 2) =~= suf);
     } else {
-        assert(suf.take(1) =~= suf);
+        assert(suf.take(m + 1) =~= suf);
     }
 }
 
@@ -778,8 +993,9 @@ pub open spec fn fence_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, ol
     &&& exists|collapsed: Option<int>| #[trigger] fence_batch(old.modifies@, new.modifies@, kb, t, collapsed)
         && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
     &&& new.new_locks == old.new_locks
-    &&& classic_lock(v, kb) // [T3b-5] the mismatching lock, if any, classic (the gate's `mismatch_classic`; step 3c admits the async one)
-    &&& rb_put_ok(v, kb, t, fence_bytes(old, new)) // [T3b-5 step 3c]
+    // [T3b-5 step 3c-ii] the mark: when another transaction's async lock has its minimum at or below `t` (the fence is protected)
+    &&& mark_ok(v, kb, t, marks(v, kb, t), fence_mark(old.modifies@, new.modifies@, kb))
+    &&& rb_put_ok(v, kb, t, fence_bytes(old, new, kb)) // [T3b-5 step 3c]
 }
 
 /// The view after the fence's record.
@@ -794,22 +1010,23 @@ pub open spec fn fence_label(k: int, t: int) -> TLabel {
 
 /// [T3b-3] The certificate of a fence on `kb`: `t`'s lock is not on the key and no record of `t` is (the facts read),
 /// `k` is a secondary of `t`; the protected rollback record carries the Couple to `FenceSecondary{t, k}`'s effect.
-pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: int, b: Seq<u8>)
+pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: int, b: Seq<u8>, mark: Option<Seq<u8>>)
     requires
         view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, t), cfg.c[t].keys.contains(kid(kb)), kid(kb) != cfg.c[t].primary,
         0 < t <= u64::MAX,
         !(lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t),
-        classic_lock(v, kb), // [T3b-5] the mismatching lock, if any, classic: no mark to write (step 3c-ii admits the async one)
         no_record(v, kb, t),
         // [T3b-5 step 3c] a protected rollback record at a free slot, or the overlapped write flagged
         rb_put_ok(v, kb, t, b), !has_version(v, kb, t) ==> protected_write(write_of(b).unwrap()),
+        // [T3b-5 step 3c-ii] the mark of a mismatching async lock whose minimum is at or below `t`: that lock with `t` marked
+        mark_ok(v, kb, t, marks(v, kb, t), mark),
     ensures ({
         let s_ = local_apply(cfg, s, fence_ev(), Action::FenceSecondary { txn: t, key: kid(kb) });
         &&& local_cert(cfg, i, s, s_, fence_label(kid(kb), t))
-        &&& couple(cfg, i, fence_view(v, kb, t, b), s_)
+        &&& couple(cfg, i, fence_view(mark_view_opt(v, kb, mark), kb, t, b), s_)
         &&& store_facts(cfg, i, s_)
-        &&& view_ok(fence_view(v, kb, t, b))
+        &&& view_ok(fence_view(mark_view_opt(v, kb, mark), kb, t, b))
         &&& s_ == (Proj { fence: s.fence.insert((t, kid(kb))), ..s })
     }),
 {
@@ -817,9 +1034,22 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     let a = Action::FenceSecondary { txn: t, key: k };
     let ev = fence_ev();
     let s_ = local_apply(cfg, s, ev, a);
-    let v_ = fence_view(v, kb, t, b);
+    let vm = mark_view_opt(v, kb, mark); // [T3b-5 step 3c-ii] the view with the mark, which the Couple does not see
+    let v_ = fence_view(vm, kb, t, b);
     let p = with_ts(kb, t);
     assert(kof(k) == kb);
+    if mark is Some {
+        assert(v.lock.dom().contains(kb) && lock_of(v.lock[kb]) is Some);
+        crate::ports::tikv::surface::couple::lemma_couple_marked(cfg, i, v, s, kb, mark.unwrap(), t);
+        assert(vm == (MvccView { lock: v.lock.insert(kb, mark.unwrap()), ..v }));
+        assert(couple(cfg, i, vm, s));
+    }
+    let l0 = if lock_at(v, kb) is Some { lock_at(v, kb).unwrap() } else { arbitrary() };
+    let lm = if mark is Some { lock_of(mark.unwrap()).unwrap() } else { l0 };
+    assert(mark is Some ==> lock_at(vm, kb) == Some(lm) && lock_txn(lm) == lock_txn(l0) && lock_floor(lm) == lock_floor(l0)
+        && lm.use_async_commit == l0.use_async_commit && is_data_lock(lm) == is_data_lock(l0));
+    assert(mark is None ==> vm == v);
+    assert(vm.write == v.write && vm.default == v.default);
     assert(hosted(cfg, k) && home_of(cfg, k) == i);
     assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
     assert forall|k2: int, c2: int| with_ts(kof(k2), c2) == p implies k2 == k && c2 == t by {
@@ -836,8 +1066,9 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     }
     assert(local_guard(cfg, i, s, ev, a));
     assert(s_ == (Proj { fence: s.fence.insert((t, k)), ..s }));
-    // --- the view after: the record at `p`, the rest as it was
-    assert forall|k2: int| lock_at(v_, #[trigger] kof(k2)) == lock_at(v, kof(k2)) by {}
+    // --- the view after: the record at `p`, the rest as it was ([T3b-5 step 3c-ii] the lock at `kb` as marked)
+    assert forall|k2: int| lock_at(v_, #[trigger] kof(k2)) == lock_at(vm, kof(k2)) by {}
+    assert forall|k2: int| k2 != k implies lock_at(v_, #[trigger] kof(k2)) == lock_at(v, kof(k2)) by { assert(kof(k2) != kb); }
     assert forall|k2: int, c2: int| #[trigger] with_ts(kof(k2), c2) != p implies
         has_version(v_, kof(k2), c2) == has_version(v, kof(k2), c2) && write_at(v_, kof(k2), c2) == write_at(v, kof(k2), c2) by {}
     assert(rolls_back(v_, kb, t)) by {
@@ -970,16 +1201,23 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         assert(s_.decided == s.decided && s_.locks == s.locks && s_.mins == s.mins && s_.installed == s.installed);
     }
     // ---- the view stays well formed ----
-    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && v_.lock[q] == v.lock[q] by {}
-    // [T3b-5] the locks keep their marks' clauses: at `kb` a classic lock (no marks, nothing to mark), elsewhere the
-    // records are untouched
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies v.lock.dom().contains(q) && (q != kb ==> v_.lock[q] == v.lock[q]) by {}
+    // [T3b-5 step 3c-ii] at `kb` the lock is as it was, or rewritten with one more mark (the same lock otherwise); the old
+    // marks name their records (untouched), the new one the protected record at `t`; elsewhere the records are untouched
+    assert(rolls_back(v_, kb, t) && !plain_rollback(v_, kb, t)) by {
+        assert(write_at(v_, kb, t) == write_of(b));
+        if !has_version(v, kb, t) { assert(protected_write(write_of(b).unwrap())); } else { assert(write_of(b).unwrap().write_type != WriteType::Rollback); }
+    }
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies lock_marks_ok(v_, q) by {
         if q == kb {
-            assert(lock_at(v_, kb) == lock_at(v, kb));
-            assert(!lock_of(v.lock[kb]).unwrap().use_async_commit);
-            assert(lock_marks_ok(v, kb));
-            assert(lock_of(v.lock[kb]).unwrap().rollback_ts@.len() == 0);
-            lemma_lock_marks_classic(v_, kb);
+            if mark is Some {
+                assert(marks(v, kb, t));
+                lemma_lock_marks_marked(v, v_, kb, t, b, mark.unwrap(), false);
+            } else {
+                assert(!marks(v, kb, t));
+                assert(lock_txn(lock_at(v, kb).unwrap()) != t);
+                lemma_lock_marks_record(v, v_, kb, t, b, true, false);
+            }
         } else {
             assert forall|c2: int| #[trigger] has_version(v_, q, c2) == has_version(v, q, c2) by {
                 if with_ts(q, c2) == p { assert(user_of(with_ts(q, c2)) == q); assert(user_of(p) == kb); }
@@ -1051,7 +1289,7 @@ pub open spec fn fence_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, ol
         && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
 }
 
-pub open spec fn fence_bytes(old: MvccTxn, new: MvccTxn) -> Seq<u8> { new.modifies@[old.modifies@.len() as int]->Put_2@ }
+pub open spec fn fence_bytes(old: MvccTxn, new: MvccTxn, kb: Seq<u8>) -> Seq<u8> { new.modifies@[fence_rec_idx(old.modifies@, new.modifies@, kb)]->Put_2@ } // [T3b-5 step 3c-ii] after the mark, if any
 
 /// The fence's stages: the record, then the collapse (if any).
 pub open spec fn fence_stages(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn) -> int {
@@ -1060,7 +1298,7 @@ pub open spec fn fence_stages(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old
 
 pub open spec fn fence_view_j(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, j: int) -> MvccView {
     let t = start_ts.0 as int;
-    let v1 = fence_view(v, kb, t, fence_bytes(old, new));
+    let v1 = fence_view(mark_view_opt(v, kb, fence_mark(old.modifies@, new.modifies@, kb)), kb, t, fence_bytes(old, new, kb)); // [T3b-5 step 3c-ii]
     if j <= 0 { v } else if j == 1 { v1 } else { collapse_view(v1, kb, fence_witness(v, kb, start_ts, old, new).unwrap()) }
 }
 
@@ -1079,15 +1317,15 @@ pub proof fn lemma_fence_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, 
         let w = fence_witness(v, kb, start_ts, old, new);
         &&& fence_batch(old.modifies@, new.modifies@, kb, t, w)
         &&& w is Some ==> rolls_back(v, kb, w.unwrap()) && w.unwrap() < t && plain_rollback(v, kb, w.unwrap())
-        &&& rollback_bytes_ok(fence_bytes(old, new), t)
-        &&& (write_of(fence_bytes(old, new)).unwrap().write_type == WriteType::Rollback ==> protected_write(write_of(fence_bytes(old, new)).unwrap()))
+        &&& rollback_bytes_ok(fence_bytes(old, new, kb), t)
+        &&& (write_of(fence_bytes(old, new, kb)).unwrap().write_type == WriteType::Rollback ==> protected_write(write_of(fence_bytes(old, new, kb)).unwrap()))
     }),
 {
     let t = start_ts.0 as int;
     let w = fence_witness(v, kb, start_ts, old, new);
     assert(fence_batch(old.modifies@, new.modifies@, kb, t, w));
-    let n = old.modifies@.len() as int;
-    assert(is_put_rollback(new.modifies@[n], kb, t));
+    let jr = fence_rec_idx(old.modifies@, new.modifies@, kb);
+    assert(is_put_rollback(new.modifies@[jr], kb, t));
 }
 
 /// The batch's effect from a running buffer: the view after the fence's stages.
@@ -1155,7 +1393,7 @@ pub proof fn lemma_fence_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
     let k = kid(kb);
     let s = replay(log);
     let w = fence_witness(v, kb, start_ts, old, new);
-    let b = fence_bytes(old, new);
+    let b = fence_bytes(old, new, kb);
     assert(kof(k) == kb);
     lemma_fence_witness(v, kb, start_ts, old, new);
     if j == 0 {
@@ -1163,12 +1401,14 @@ pub proof fn lemma_fence_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
     } else if j == 1 {
         let label = fence_label(k, t);
         assert(0 < t <= u64::MAX);
-        lemma_fence_cert(cfg, i, v, s, kb, t, b);
+        let mk = fence_mark(old.modifies@, new.modifies@, kb); // [T3b-5 step 3c-ii]
+        assert(mark_ok(v, kb, t, marks(v, kb, t), mk));
+        lemma_fence_cert(cfg, i, v, s, kb, t, b, mk);
         lemma_action_seg(cfg, i, log, label);
         let l1 = action_seg(cfg, log, label);
         assert(fence_log(cfg, log, v, kb, start_ts, old, new, 1) == l1);
         assert(replay(l1) == local_apply(cfg, s, fence_ev(), Action::FenceSecondary { txn: t, key: k }));
-        assert(fence_view_j(v, kb, start_ts, old, new, 1) == fence_view(v, kb, t, b));
+        assert(fence_view_j(v, kb, start_ts, old, new, 1) == fence_view(mark_view_opt(v, kb, mk), kb, t, b));
         lemma_action_seg_extends(cfg, log, label);
         let s1 = replay(l1);
         assert(s1 == (Proj { fence: s.fence.insert((t, k)), ..s }));
@@ -1224,8 +1464,10 @@ pub proof fn lemma_fence_keeps_untouched(v: MvccView, kb: Seq<u8>, start_ts: Tim
         } else {
             let m = nw[j];
             assert((m is Put || m is Delete) && concerns(m, kb)) by {
-                if j == n { assert(is_put_rollback(m, kb, t)); axiom_with_ts(kb, t); }
-                else { assert(j == n + 1 && w is Some); assert(is_del_version(m, CF_WRITE, kb, w.unwrap())); axiom_with_ts(kb, w.unwrap()); }
+                let jr = fence_rec_idx(o, nw, kb); // [T3b-5 step 3c-ii] the mark first, if any
+                if j < jr { assert(j == n && is_put_lock(m, kb)); }
+                else if j == jr { assert(is_put_rollback(m, kb, t)); axiom_with_ts(kb, t); }
+                else { assert(j == jr + 1 && w is Some); assert(is_del_version(m, CF_WRITE, kb, w.unwrap())); axiom_with_ts(kb, w.unwrap()); }
             }
             match m {
                 Modify::Put(cf, k, _) => { if cf@ == CF_LOCK@ { } else { assert(user_of(k.0@) == kb); } },
@@ -1408,10 +1650,12 @@ pub proof fn lemma_fence_put_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8
     broadcast use crate::ports::tikv::surface::codec::axiom_with_ts;
     let n = old.len() as int;
     assert(CF_WRITE@ != CF_LOCK@);
+    let jr = fence_rec_idx(old, new, kb); // [T3b-5 step 3c-ii] the mark first, if any
     assert forall|i: int| 0 <= i < new.len() implies held(#[trigger] new[i], dom) by {
         if i < n { assert(new.take(n)[i] == new[i]); assert(new[i] == old[i]); }
-        else if i == n { axiom_with_ts(kb, t); assert(user_of(with_ts(kb, t)) == kb); }
-        else { assert(i == n + 1 && collapsed is Some); axiom_with_ts(kb, collapsed.unwrap()); assert(user_of(with_ts(kb, collapsed.unwrap())) == kb); }
+        else if i < jr { assert(i == n && is_put_lock(new[n], kb)); }
+        else if i == jr { axiom_with_ts(kb, t); assert(user_of(with_ts(kb, t)) == kb); }
+        else { assert(i == jr + 1 && collapsed is Some); axiom_with_ts(kb, collapsed.unwrap()); assert(user_of(with_ts(kb, collapsed.unwrap())) == kb); }
     }
 }
 
@@ -2036,37 +2280,60 @@ pub proof fn lemma_rollback_batch_view(v0: MvccView, old: Seq<Modify>, new: Seq<
 /// (the two positions differ).
 pub proof fn lemma_rollback_put_view(v0: MvccView, old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, t: int, collapsed: Option<int>)
     requires rollback_put(old, new, kb, t, collapsed), collapsed is Some ==> collapsed.unwrap() != t,
-    ensures view_after(v0, new) == abort_collapse_view(view_after(v0, old), kb, t, new.last()->Put_2@, true, false, false, collapsed),
+    ensures view_after(v0, new) == abort_collapse_view(mark_view_opt(view_after(v0, old), kb, rb_mark(old, new, kb, collapsed)), kb, t,
+        new.last()->Put_2@, true, false, false, collapsed), // [T3b-5 step 3c-ii] the mark between the collapse and the record
 {
     let n = old.len() as int;
     let suf = new.skip(n);
     let V = view_after(v0, old);
+    let mk = rb_mark(old, new, kb, collapsed);
+    let jc = if collapsed is Some { 1int } else { 0int };
+    let m = if mk is Some { 1int } else { 0int };
     assert(new =~= old + suf);
     lemma_view_after_append(v0, old, suf);
     assert(suf.take(0) =~= Seq::<Modify>::empty());
     let b = new.last()->Put_2@;
+    // the collapse, if any
+    if collapsed is Some {
+        lemma_view_after_take_step(V, suf, 0);
+        lemma_apply_del_write(V, suf[0], kb, collapsed.unwrap());
+    }
+    let v1 = view_after(V, suf.take(jc));
+    assert(v1 == (if collapsed is Some { MvccView { write: V.write.remove(with_ts(kb, collapsed.unwrap())), ..V } } else { V }));
+    // the mark, if any
+    if mk is Some {
+        lemma_view_after_take_step(V, suf, jc);
+        assert(suf[jc] == new[n + jc]);
+        lemma_apply_put_lock(v1, suf[jc], kb);
+    }
+    let v2 = view_after(V, suf.take(jc + m));
+    assert(v2 == mark_view_opt(v1, kb, mk));
+    // the record
+    lemma_view_after_take_step(V, suf, jc + m);
+    assert(suf[jc + m] == new.last());
+    lemma_apply_put_rollback(v2, suf[jc + m], kb, t);
+    assert(suf.take(jc + m + 1) =~= suf);
+    let vf = view_after(V, suf);
+    let target = abort_collapse_view(mark_view_opt(V, kb, mk), kb, t, b, true, false, false, collapsed);
     if collapsed is Some {
         let c = collapsed.unwrap();
-        lemma_view_after_take_step(V, suf, 0);
-        lemma_apply_del_write(V, suf[0], kb, c);
-        let v1 = view_after(V, suf.take(1));
-        lemma_view_after_take_step(V, suf, 1);
-        assert(suf[1] == new.last());
-        lemma_apply_put_rollback(v1, suf[1], kb, t);
-        assert(suf.take(2) =~= suf);
-        let v2 = view_after(V, suf);
-        assert(v2.write == V.write.remove(with_ts(kb, c)).insert(with_ts(kb, t), b));
         axiom_with_ts(kb, c);
         axiom_with_ts(kb, t);
         assert(ts_of(with_ts(kb, c)) == Some(c) && ts_of(with_ts(kb, t)) == Some(t));
         assert(with_ts(kb, c) != with_ts(kb, t));
-        assert(V.write.remove(with_ts(kb, c)).insert(with_ts(kb, t), b) =~= V.write.insert(with_ts(kb, t), b).remove(with_ts(kb, c)));
-    } else {
-        lemma_view_after_take_step(V, suf, 0);
-        assert(suf[0] == new.last());
-        lemma_apply_put_rollback(V, suf[0], kb, t);
-        assert(suf.take(1) =~= suf);
+        assert(vf.write =~= target.write);
     }
+    assert(vf.lock =~= target.lock);
+    assert(vf.default =~= target.default);
+    assert(vf.write =~= target.write);
+    assert(vf == target);
+}
+
+/// [T3b-5 step 3c-ii] A lock put's effect: the lock record rewritten.
+pub proof fn lemma_apply_put_lock(v: MvccView, m: Modify, kb: Seq<u8>)
+    requires is_put_lock(m, kb),
+    ensures apply_modify(v, m) == push_view(v, kb, m->Put_2@),
+{
 }
 
 /// A rollback's entries all concern `kb`: the other keys are untouched.
@@ -2103,12 +2370,6 @@ pub open spec fn async_own(v: MvccView, kb: Seq<u8>, t: int) -> bool {
     lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t && lock_at(v, kb).unwrap().use_async_commit
 }
 
-/// [T3b-4 step 2b-3] Another transaction's lock at `kb`, if any, is a classic one (`mismatch_classic` with the
-/// transaction as an integer): the marking of a mismatching async lock is 3c-ii's.
-pub open spec fn mismatch_classic_t(v: MvccView, kb: Seq<u8>, t: int) -> bool {
-    lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) != t ==> crate::ports::tikv::surface::views::classic_lock(v, kb)
-}
-
 /// The evidence a rollback at `kb` carries: at the primary the transaction begun — and, [T3b-4 step 2b-3] when the
 /// primary's lock is the transaction's own async one, that it is fenced (the resolver's knowledge: a secondary's
 /// fence record); elsewhere the decision against it.
@@ -2134,8 +2395,15 @@ pub open spec fn rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, colla
             && (collapsed is Some ==> collapse_own && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
     } else {
         (false, choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-            && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())))
+            && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+            && mark_ok(v, kb, t, !collapse_missing && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old.modifies@, new.modifies@, kb, collapsed)))
     }
+}
+
+/// [T3b-5 step 3c-ii] The mark the shape's batch wrote (the missing-lock path alone; never with the transaction's own lock).
+pub open spec fn rb_mark_of(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, collapse_own: bool, collapse_missing: bool, old: MvccTxn, new: MvccTxn) -> Option<Seq<u8>> {
+    if cu_own(v, kb, start_ts) || rolls_back(v, kb, start_ts.0 as int) { None }
+    else { rb_mark(old.modifies@, new.modifies@, kb, rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new).1) }
 }
 
 /// The record's bytes the batch wrote (meaningful when it wrote one).
@@ -2156,7 +2424,8 @@ pub open spec fn rb_stages(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, collap
 pub open spec fn rb_view(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, collapse_own: bool, collapse_missing: bool, old: MvccTxn, new: MvccTxn, j: int) -> MvccView {
     let t = start_ts.0 as int;
     let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
-    let v1 = abort_view(v, kb, t, rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new), !rolls_back(v, kb, t), cu_own(v, kb, start_ts), w.0);
+    let vm = mark_view_opt(v, kb, rb_mark_of(v, kb, start_ts, collapse_own, collapse_missing, old, new)); // [T3b-5 step 3c-ii]
+    let v1 = abort_view(vm, kb, t, rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new), !rolls_back(v, kb, t), cu_own(v, kb, start_ts), w.0);
     if j <= 0 { v } else if j == 1 { v1 } else { collapse_view(v1, kb, w.1.unwrap()) }
 }
 
@@ -2201,6 +2470,11 @@ pub proof fn lemma_rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, col
         &&& w.1 is Some ==> rolls_back(v, kb, w.1.unwrap()) && w.1.unwrap() < t && plain_rollback(v, kb, w.1.unwrap())
         &&& rollback_bytes_ok(rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new), t)
         &&& rb_put_ok(v, kb, t, rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new)) // [T3b-5 step 3c]
+        // [T3b-5 step 3c-ii] the mark, and the record's protection at a free slot (the missing-lock path)
+        &&& !cu_own(v, kb, start_ts) ==> mark_ok(v, kb, t, !collapse_missing && marks(v, kb, t) && !has_version(v, kb, t),
+            rb_mark_of(v, kb, start_ts, collapse_own, collapse_missing, old, new))
+        &&& !cu_own(v, kb, start_ts) && !has_version(v, kb, t) ==>
+            (protected_write(write_of(rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new)).unwrap()) <==> !collapse_missing)
     }),
 {
     let t = start_ts.0 as int;
@@ -2217,10 +2491,12 @@ pub proof fn lemma_rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, col
         assert(rb_put_ok(v, kb, t, rollback_batch_bytes(old.modifies@, new.modifies@, w.0)));
     } else {
         assert(exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-            && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())));
+            && (collapsed is Some ==> collapse_missing && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+            && mark_ok(v, kb, t, !collapse_missing && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old.modifies@, new.modifies@, kb, collapsed)));
         assert(rollback_put(old.modifies@, new.modifies@, kb, t, w.1));
         let n = old.modifies@.len() as int;
-        let j = n + (if w.1 is Some { 1int } else { 0int });
+        let jc = n + (if w.1 is Some { 1int } else { 0int });
+        let j = jc + (if rb_mark(old.modifies@, new.modifies@, kb, w.1) is Some { 1int } else { 0int });
         assert(is_put_rollback(new.modifies@[j], kb, t));
         assert(new.modifies@[j] == new.modifies@.last());
     }
@@ -2237,7 +2513,6 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         rollback_shape_outcome(v, kb, start_ts, collapse_own, collapse_missing, old, new, r),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
-        mismatch_classic_t(v, kb, start_ts.0 as int), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic
         kid(kb) == cfg.c[start_ts.0 as int].primary && async_own(v, kb, start_ts.0 as int) ==> !replay(log).decided.dom().contains(start_ts.0 as int), // [T3b-4 step 2b-3]
         0 <= j <= rb_stages(v, kb, start_ts, collapse_own, collapse_missing, old, new),
     ensures
@@ -2304,12 +2579,24 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             }
         }
         if record { lemma_rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new, r); } else { assert(!w.0); }
-        lemma_abort_cert(cfg, i, v, s, kb, t, ev, b, record, own, w.0);
+        // [T3b-5 step 3c-ii] the mark, from the witness: written exactly under the protected action at a free slot
+        let mk = rb_mark_of(v, kb, start_ts, collapse_own, collapse_missing, old, new);
+        if !own && record {
+            assert(mark_ok(v, kb, t, !collapse_missing && marks(v, kb, t) && !has_version(v, kb, t), mk));
+            assert(!has_version(v, kb, t) ==> (protected_write(write_of(b).unwrap()) <==> !collapse_missing));
+            if mk is Some { assert(!collapse_missing && marks(v, kb, t) && !has_version(v, kb, t)); }
+            else if marks(v, kb, t) && write_of(b).unwrap().write_type == WriteType::Rollback {
+                assert(collapse_missing || has_version(v, kb, t));
+                if has_version(v, kb, t) { assert(write_of(b).unwrap().write_type != WriteType::Rollback); }
+                assert(!protected_write(write_of(b).unwrap()));
+            }
+        } else { assert(mk is None); }
+        lemma_abort_cert(cfg, i, v, s, kb, t, ev, b, record, own, w.0, mk);
         lemma_action_seg(cfg, i, log, label);
         let l1 = action_seg(cfg, log, label);
         assert(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == l1);
         assert(replay(l1) == local_apply(cfg, s, ev, a));
-        assert(rb_view(v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == abort_view(v, kb, t, b, record, own, w.0));
+        assert(rb_view(v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == abort_view(mark_view_opt(v, kb, mk), kb, t, b, record, own, w.0));
         lemma_action_seg_extends(cfg, log, label);
         // [T2-3d] the frame: the abort adds the rollback entry `(t, k)` and installs nothing
         let s1 = replay(l1);
@@ -2419,7 +2706,6 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         cleanup_outcome(v, kb, start_ts, protect, old, new, r),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
-        mismatch_classic_t(v, kb, start_ts.0 as int), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic
         kid(kb) == cfg.c[start_ts.0 as int].primary && async_own(v, kb, start_ts.0 as int) ==> !replay(log).decided.dom().contains(start_ts.0 as int), // [T3b-4 step 2b-3]
         0 <= j <= cu_stages(v, kb, start_ts, protect, old, new),
     ensures
@@ -2553,11 +2839,15 @@ pub proof fn lemma_check_is_rollback(v: MvccView, kb: Seq<u8>, lock_ts: TimeStam
         assert(missing_lock_outcome(v, kb, lock_ts, MissingLockAction::rollback_spec(rollback_if_not_exist), false, old, new, r.0));
         assert(!(MissingLockAction::rollback_spec(rollback_if_not_exist) is ReturnError));
         assert(no_record(v, kb, t));
+        let act = MissingLockAction::rollback_spec(rollback_if_not_exist);
         let collapsed = choose|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-            && (collapsed is Some ==> MissingLockAction::rollback_spec(rollback_if_not_exist) is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()));
+            && (collapsed is Some ==> act is Rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+            && mark_ok(v, kb, t, act is ProtectedRollback && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old.modifies@, new.modifies@, kb, collapsed));
         assert(collapsed is None);
+        assert(act is ProtectedRollback);
         assert(rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
-            && (collapsed is Some ==> false && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())));
+            && (collapsed is Some ==> false && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+            && mark_ok(v, kb, t, true && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old.modifies@, new.modifies@, kb, collapsed))); // [T3b-5 step 3c-ii]
         // no record of `t`: in particular no rollback of `t` (`view_ok`)
         if rolls_back(v, kb, t) { lemma_rollback_own_ts(v, kb, t); }
     }
@@ -2572,7 +2862,6 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
         tcfg_ok(cfg), is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
         lock_ts.0 > 0,
-        crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, kb, lock_ts), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic (its marking is 3c-ii's)
         0 <= j <= ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r),
     ensures
         log_inv(cfg, i, ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)),
@@ -2598,11 +2887,6 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
     assert(cfg.c.dom().contains(t));
     assert(cfg.c[t].keys.contains(cfg.c[t].primary)); // the primary is one of the transaction's keys (`config_ok`)
     if ck_rollback(v, kb, lock_ts, r) {
-        // [T3b-4 step 2b-3] the rollback path is a classic lock's: the transaction's own, not async (`TtlExpire`), another's
-        // (`mismatch_classic`), or none
-        assert(crate::ports::tikv::surface::views::classic_lock(v, kb)) by {
-            if cu_own(v, kb, lock_ts) { crate::ports::tikv::surface::views::lemma_classic_of_not_async(v, kb); }
-        }
         lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
         lemma_rollback_segments(cfg, i, log, v, kb, lock_ts, true, false, old, new, r.1, j);
     } else if ck_pushes(v, kb, lock_ts, caller_start_ts, r) && j >= 1 {
@@ -2736,8 +3020,10 @@ pub proof fn lemma_cleanup_keeps_untouched(v: MvccView, kb: Seq<u8>, start_ts: T
                     else { assert(j == jl); assert(is_unlock(m, kb)); }
                 } else {
                     let w = rb_witness(v, kb, start_ts, !protect, !protect, old, new);
-                    let jj = n + (if w.1 is Some { 1int } else { 0int });
+                    let jc = n + (if w.1 is Some { 1int } else { 0int });
+                    let jj = jc + (if rb_mark(o, nw, kb, w.1) is Some { 1int } else { 0int }); // [T3b-5 step 3c-ii] the mark, if any
                     if j == n && w.1 is Some { assert(is_del_version(m, CF_WRITE, kb, w.1.unwrap())); axiom_with_ts(kb, w.1.unwrap()); }
+                    else if j == jc && rb_mark(o, nw, kb, w.1) is Some { assert(is_put_lock(m, kb)); }
                     else { assert(j == jj); assert(is_put_rollback(m, kb, t)); axiom_with_ts(kb, t); }
                 }
             }
@@ -2843,8 +3129,7 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         rollback_chain(v, keys, start_ts, states, outs),
         keys_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
-        // [T3b-4 step 2b-3] another transaction's lock, if any, is classic; the transaction's own async lock at its primary is not a decided one's
-        forall|j2: int| 0 <= j2 < keys.len() ==> mismatch_classic_t(v, (#[trigger] keys[j2]).0@, start_ts.0 as int),
+        // [T3b-4 step 2b-3] the transaction's own async lock at its primary is not a decided one's
         forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary && async_own(v, keys[j2].0@, start_ts.0 as int) ==>
             !replay(log).decided.dom().contains(start_ts.0 as int),
         0 <= j <= keys.len(),
@@ -2893,7 +3178,6 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         lemma_cleanup_outcome_stable(v, old.modifies@, kb, start_ts, false, old, new, r);
         assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k));
         lemma_untouched(v, old.modifies@, kb); // [T3b-2] the key's lock at the running view is the start's
-        assert(mismatch_classic_t(vv, kb, t)); // [T3b-4 step 2b-3]
         assert(async_own(vv, kb, t) == async_own(v, kb, t));
         lemma_cleanup_segments(cfg, i, l, vv, kb, start_ts, false, old, new, r, st);
         let l2 = cleanup_log(cfg, l, vv, kb, start_ts, false, old, new, st);
@@ -3113,7 +3397,6 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         resolve_chain(v, key_locks, statuses, states, outs, done),
         rl_hosted(cfg, i, key_locks, statuses),
         rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e] the committed locks' freshness alone
-        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 ==> mismatch_classic_t(v, #[trigger] rl_key(key_locks, j2), rl_txn(key_locks, j2).0 as int), // [T3b-4 step 2b-3]
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 && kid(#[trigger] rl_key(key_locks, j2)) == cfg.c[rl_txn(key_locks, j2).0 as int].primary
             && async_own(v, rl_key(key_locks, j2), rl_txn(key_locks, j2).0 as int) ==> !replay(log).decided.dom().contains(rl_txn(key_locks, j2).0 as int), // [T3b-4 step 2b-3]
         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status
@@ -3251,7 +3534,6 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
             lemma_cleanup_outcome_stable(v, old.modifies@, kb, t, false, old, new, r);
             let st = cu_stages(vv, kb, t, false, old, new);
             lemma_untouched(v, old.modifies@, kb); // [T3b-2]
-            assert(mismatch_classic_t(vv, kb, tt)); // [T3b-4 step 2b-3] the lock at the running view is the start's
             assert(async_own(vv, kb, tt) == async_own(v, kb, tt));
             lemma_cleanup_segments(cfg, i, l, vv, kb, t, false, old, new, r, st);
             let l2 = cleanup_log(cfg, l, vv, kb, t, false, old, new, st);
@@ -3530,11 +3812,13 @@ pub proof fn lemma_rollback_put_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq
 {
     broadcast use crate::ports::tikv::surface::codec::axiom_with_ts;
     let n = old.len() as int;
-    let j = n + (if collapsed is Some { 1int } else { 0int });
+    let jc = n + (if collapsed is Some { 1int } else { 0int });
+    let j = jc + (if rb_mark(old, new, kb, collapsed) is Some { 1int } else { 0int }); // [T3b-5 step 3c-ii] the mark, if any
     assert(CF_WRITE@ != CF_LOCK@);
     assert forall|i: int| 0 <= i < new.len() implies held(#[trigger] new[i], dom) by {
         if i < n { assert(new[i] == old[i]); }
         else if collapsed is Some && i == n { axiom_with_ts(kb, collapsed.unwrap()); assert(user_of(with_ts(kb, collapsed.unwrap())) == kb); }
+        else if i == jc && rb_mark(old, new, kb, collapsed) is Some { assert(is_put_lock(new[jc], kb)); }
         else { assert(i == j); axiom_with_ts(kb, t); assert(user_of(with_ts(kb, t)) == kb); }
     }
 }

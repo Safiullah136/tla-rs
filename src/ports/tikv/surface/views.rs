@@ -162,6 +162,13 @@ pub open spec fn classic_lock(v: MvccView, kb: Seq<u8>) -> bool {
     lock_at(v, kb) is Some ==> !lock_at(v, kb).unwrap().use_async_commit && lock_at(v, kb).unwrap().secondaries@.len() == 0
 }
 
+/// [T3b-5 step 3c-ii] `l1` is `l0` with `t` marked: the same lock record, one more rollback mark
+/// (`mark_rollback_on_mismatching_lock`).
+pub open spec fn marks_lock(l0: Lock, l1: Lock, t: int) -> bool {
+    &&& l1 == (Lock { rollback_ts: l1.rollback_ts, ..l0 })
+    &&& l1.rollback_ts@ == l0.rollback_ts@.push(crate::ports::tikv::txn_types::TimeStamp(t as u64))
+}
+
 /// [T3b-4 step 2b-3] A lock that is not an async-commit one is classic: `view_ok` says a record carries secondaries
 /// under the async flag alone.
 pub proof fn lemma_classic_of_not_async(v: MvccView, kb: Seq<u8>)

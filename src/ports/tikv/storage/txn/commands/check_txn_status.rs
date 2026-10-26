@@ -31,7 +31,7 @@ use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
 use crate::ports::tikv::surface::codec::is_encoded;
 use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at};
 use crate::ports::tikv::surface::abort::{check_outcome, lock_exists_outcome, missing_lock_outcome, lock_consistent, overlap_protected, rollback_cost,
-    push_cost, missing_lock_cost, cu_own};
+    push_cost, missing_lock_cost, cu_own, marks, mark_cost, lemma_mark_cost_nonneg}; // [T3b-5 step 3c-ii]
 use crate::ports::tikv::storage::mvcc::{ReleasedLock, pending_lock};
 use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result};
 use crate::ports::tikv::storage::kv::cf_size;
@@ -104,9 +104,10 @@ pub open spec fn check_gate(key: Key, lock_ts: TimeStamp, resolving_pessimistic_
     &&& lock_consistent(v, key.0@) && overlap_protected(v, key.0@, lock_ts, true) // [T3b-5 step 3c-i] the check's rollbacks are protected
     &&& rollback_cost(key.0@) <= usize::MAX
     &&& lock_at(v, key.0@) is Some ==> push_cost(key.0@, lock_at(v, key.0@).unwrap()) <= usize::MAX
-    // [T3b-4 step 2b-3] another transaction's lock, if any, is classic (its marking is 3c-ii's); the transaction's own async
-    // lock stutters, unless the client forces the classic path after its fallback (host-contract.md)
-    &&& crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, key.0@, lock_ts)
+    // [T3b-5 step 3c-ii] room for the mark of another transaction's async lock besides the rollback record
+    &&& lock_at(v, key.0@) is Some ==> rollback_cost(key.0@) + mark_cost(key.0@, lock_at(v, key.0@).unwrap()) <= usize::MAX
+    // [T3b-4 step 2b-3] the transaction's own async lock stutters, unless the client forces the classic path after its
+    // fallback (host-contract.md); [T3b-5 step 3c-ii] another transaction's async lock at the key is marked (no premise)
     &&& force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v, key.0@)
 }
 
@@ -231,8 +232,12 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
                     _ => None, // SharedLocks already handled above
                 };
                 proof {
-                    if lock is Some { assert(v.lock.dom().contains(kb)); assert(!lock.unwrap().use_async_commit); }
-                    assert(cf_size(CF_DEFAULT) >= 0);
+                    // [T3b-5 step 3c-ii] the lock, if any, is the key's record (another transaction's: the first arm took the
+                    // own one); none means nothing to mark; the gate leaves room for the mark
+                    if lock is Some { assert(v.lock.dom().contains(kb)); assert(lock_at(v, kb) == lock); assert(lock.unwrap().ts != self.lock_ts); }
+                    else { assert(!marks(v, kb, self.lock_ts.0 as int)); }
+                    assert(cf_size(CF_DEFAULT) >= 0 && cf_size(crate::ports::tikv::shims::engine_traits::CF_LOCK) >= 0);
+                    lemma_mark_cost_nonneg(kb, lock_at(v, kb));
                 }
                 (
                     check_txn_status_missing_lock(

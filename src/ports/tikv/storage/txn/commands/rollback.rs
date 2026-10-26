@@ -84,7 +84,6 @@ pub open spec fn rollback_gate_resolver(keys: Seq<Key>, start_ts: TimeStamp, v: 
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
     &&& forall|j: int| 0 <= j < keys.len() ==> lock_consistent(v, #[trigger] keys[j].0@) && overlap_protected(v, keys[j].0@, start_ts, false)
     &&& rollback_keys_cost(keys) <= usize::MAX
-    &&& forall|j: int| 0 <= j < keys.len() ==> crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, #[trigger] keys[j].0@, start_ts)
 }
 
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Rollback {

@@ -1241,3 +1241,25 @@ admits no async prewrite yet; each chain ensures it, the classic prewrite's beca
 The gates split: the resolver's rollback gate (`rollback_gate_resolver`, the lite resolve; `resolve_gate_at`)
 asks `mismatch_classic` of its keys, the client's (`rollback_gate`, `Cleanup`) keep the classic premise — the
 client's own rollback of an async transaction follows its fallback (host-contract.md).
+
+### 4.30 [T3b-5 step 3c-ii] The mark of a mismatching async lock (2026-10-26)
+
+A protected rollback of `t` at a key carrying another transaction's async lock whose minimum is at or below `t`
+first rewrites that lock with `t` in its `rollback_ts` (`mark_rollback_on_mismatching_lock`), so that the lock's
+eventual commit at a version at or above `t` carries the rollback as its record's flag instead of burying it.
+The mark is a stage of the view alone: the lock record of `kb` becomes the same lock with one more mark
+(`marks_lock`), and the Couple reads nothing of the marks — `lock_txn`, `lock_floor`, the async flag and the kind
+are as they were — so the projection is the same (`lemma_couple_marked`) and no segment is added. The batch
+shapes carry the optional lock put (`rollback_put`: after the collapse, before the record; `fence_put`: first),
+the outcomes pin it down (`mark_ok`: written exactly when `marks(v, kb, t)` holds under a protected record at a
+free slot, and then it is the key's lock with `t` marked), and the certificates take it: the view after is the
+abort view of the marked view, and the marks' clauses at the key (§4.24's M1 / M2') are re-established with the
+record that follows — the old marks name their untouched records, the new one the protected record at `t`, every
+protected rollback at or above the minimum is marked (`lemma_lock_marks_marked`); without a mark, a rollback
+record under such a lock is unprotected, so nothing is owed (`lemma_lock_marks_record`).
+
+The decided clause of `store_facts` survives without the classic premise: another transaction's decided async
+primary keeps its lock and its minimum through the rollback. So `mismatch_classic` / `mismatch_classic_t` leave
+every gate, chain and driver; what stays classic is the client's own `Cleanup` / `Rollback` and the check under
+`force_sync_commit` (host-contract.md §4), and the byte room for the mark is a view premise like the push's
+(`check_view_ok`, the fence's `csl_marks_cost`, the cleanup action's conditional bound).

@@ -325,6 +325,19 @@ mod scenarios {
         ResolveLock { ctx: Context::default(), deadline: deadline(), txn_status, scan_key: None, key_locks }
     }
 
+    /// [T3b-5 step 3c-ii] An async-commit prewrite outside the drivers (to set a scene: the locks stay, their minima read).
+    fn prewrite_async_direct(e: &mut MemEngine, keys: &[&str], start_ts: u64) {
+        let lm = MockLockManager::new();
+        let mut stats = Statistics::default();
+        let cache = Arc::new(TxnStatusCache::new_for_test());
+        let snap = e.snapshot();
+        let r = <Prewrite as WriteCommand<_, MockLockManager>>::process_write(prewrite_async_cmd(keys, start_ts), snap, ctx(&lm, &mut stats, &cache));
+        match r {
+            Ok(w) => { e.note(format!("prewrite_async_direct {:?} @{} ok rows={}", keys, start_ts, w.rows)); e.write(w.to_be_write, Ghost::assume_new(), Ghost::assume_new()); },
+            Err(err) => e.note(format!("prewrite_async_direct {:?} @{} err {}", keys, start_ts, err)),
+        }
+    }
+
     /// A prewrite outside the drivers (to set a scene): the command through the store's effect event.
     fn prewrite_direct(e: &mut MemEngine, keys: &[&str], start_ts: u64) {
         let lm = MockLockManager::new();
@@ -335,6 +348,14 @@ mod scenarios {
         match r {
             Ok(w) => { e.note(format!("prewrite_direct {:?} @{} ok rows={}", keys, start_ts, w.rows)); e.write(w.to_be_write, Ghost::assume_new(), Ghost::assume_new()); },
             Err(err) => e.note(format!("prewrite_direct {:?} @{} err {}", keys, start_ts, err)),
+        }
+    }
+
+    /// [T3b-5 step 3c-ii] The rollback marks of the lock at `k`, read back off the engine (the trace shows the mark).
+    fn lock_marks(e: &MemEngine, k: &str) -> String {
+        match e.lock.get(&key(k).0) {
+            Some(b) => match Lock::parse(b) { Ok(l) => format!("{:?}", l.rollback_ts.iter().map(|t| t.0).collect::<Vec<u64>>()), Err(_) => "unparsable".to_string() },
+            None => "no lock".to_string(),
         }
     }
 
@@ -658,6 +679,26 @@ mod scenarios {
                 commit_cmd(&["za2", "za3"], 9000, 0), ctx(&lm, &mut s3, &cache));
             report("AA drive_async_run", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
             e.note(format!("AA final state:\n{}", e.dump()));
+        }
+        // AB. [T3b-5 step 3c-ii] the mark of a mismatching async lock: t=9100 holds async locks on zb1 (primary) and zb2
+        //     (its minimum 9101); a check of t=9105 at zb1 (no lock, no record of it; `rollback_if_not_exist`) writes the
+        //     protected rollback record of 9105 and first marks 9100's lock with it (the lock's eventual commit at or above
+        //     9105 must carry the rollback as its flag); the fence of 9105 at zb2 (`check_secondary_locks`) marks likewise;
+        //     a second check of 9105 finds its record (a duplicate: nothing written)
+        {
+            prewrite_async_direct(&mut e, &["zb1", "zb2"], 9100);
+            let mut s1 = Statistics::default();
+            let r = drive_check(&mut e, check_cmd("zb1", 9105, 0, 0), ctx(&lm, &mut s1, &cache));
+            report("AB drive_check marks the async lock", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let m = lock_marks(&e, "zb1"); e.note(format!("AB zb1 lock marks {}", m));
+            let mut s2 = Statistics::default();
+            let r = drive_csl(&mut e, csl_cmd(&["zb2"], 9105), ctx(&lm, &mut s2, &cache));
+            report("AB drive_csl fence marks the async lock", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let m = lock_marks(&e, "zb2"); e.note(format!("AB zb2 lock marks {}", m));
+            let mut s3 = Statistics::default();
+            let r = drive_check(&mut e, check_cmd("zb1", 9105, 0, 0), ctx(&lm, &mut s3, &cache));
+            report("AB drive_check duplicate", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AB final state:\n{}", e.dump()));
         }
 
         e.trace

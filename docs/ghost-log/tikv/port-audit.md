@@ -1357,3 +1357,17 @@ clause, `lemma_ev_abort`, `lemma_no_decided_of_fence`, the composed chains' prem
 `storage/txn/actions/cleanup.rs` (the gates and the action's premise), `surface/effects.rs`, `surface/drivers.rs`,
 `storage/txn/{sched_store,sched_ghost,scheduler}.rs` (the premises at the sites; the decision's frames), as
 coupling.md §4.29.
+
+### 4.64 [T3b-5 step 3c-ii] The mark of a mismatching async lock (2026-10-26)
+
+`storage/mvcc/txn.rs`: `mark_rollback_on_mismatching_lock` verified in full — its contract (`mark_due` ⇒ the lock
+put with `marks_lock`, else the buffer untouched; the byte room `mark_lock_bytes`) and a ghost copy of the lock
+before the mark (`[port, T3b-5, T3]`); the stub's premise `!use_async_commit` is gone. `storage/txn/actions/check_txn_status.rs`:
+`check_txn_status_missing_lock` takes the key's lock as `mismatch_lock` and proves the batch with the mark (the
+protection flag bound before the call, the buffer after the mark named: `[port, T3b-5, T3]`); the lock-exists
+path's call notes nothing to mark. `storage/txn/commands/check_secondary_locks.rs`: the fence marks first (the
+buffer after the mark named), `csl_marks_cost` and its lemmas, the gate's byte room, `mismatch_classic` deleted.
+`storage/txn/actions/cleanup.rs`, `storage/txn/commands/{check_txn_status,rollback,resolve_lock}.rs`: the premises
+at the call sites, the classic premises removed. No other logic change: `surface/{views,codec,couple,abort,
+compose_bridge,ready,drivers,effects}.rs` (the marked lock, the Couple's blindness, the shapes, the outcomes, the
+certificates, the chains' premises), as coupling.md §4.30.

@@ -136,6 +136,52 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
     &&& forall|k: int| #[trigger] s.mins.dom().contains(k) ==> s.locks.dom().contains(k)
 }
 
+/// [T3b-5 step 3c-ii] The Couple reads nothing of a lock's rollback marks: the view with the key's lock record rewritten
+/// as the same lock with one more mark represents the same projection.
+pub proof fn lemma_couple_marked(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, mb: Seq<u8>, t: int)
+    requires
+        couple(cfg, i, v, s), v.lock.dom().contains(kb), lock_of(v.lock[kb]) is Some, lock_of(mb) is Some,
+        crate::ports::tikv::surface::views::marks_lock(lock_of(v.lock[kb]).unwrap(), lock_of(mb).unwrap(), t),
+    ensures couple(cfg, i, MvccView { lock: v.lock.insert(kb, mb), ..v }, s),
+{
+    let v2 = MvccView { lock: v.lock.insert(kb, mb), ..v };
+    let l0 = lock_of(v.lock[kb]).unwrap();
+    let l1 = lock_of(mb).unwrap();
+    assert(lock_txn(l1) == lock_txn(l0) && lock_floor(l1) == lock_floor(l0) && l1.use_async_commit == l0.use_async_commit
+        && is_data_lock(l1) == is_data_lock(l0));
+    assert forall|k2: int| #![auto] (lock_at(v2, kof(k2)) is Some) == (lock_at(v, kof(k2)) is Some)
+        && (lock_at(v, kof(k2)) is Some ==> lock_txn(lock_at(v2, kof(k2)).unwrap()) == lock_txn(lock_at(v, kof(k2)).unwrap())
+            && lock_floor(lock_at(v2, kof(k2)).unwrap()) == lock_floor(lock_at(v, kof(k2)).unwrap())
+            && lock_at(v2, kof(k2)).unwrap().use_async_commit == lock_at(v, kof(k2)).unwrap().use_async_commit
+            && is_data_lock(lock_at(v2, kof(k2)).unwrap()) == is_data_lock(lock_at(v, kof(k2)).unwrap())) by {
+        if kof(k2) == kb { assert(lock_at(v2, kb) == Some(l1) && lock_at(v, kb) == Some(l0)); }
+    }
+    assert(v2.write == v.write && v2.default == v.default);
+    assert forall|k2: int, t2: int, c2: int| #[trigger] installs(v2, kof(k2), t2, c2) == installs(v, kof(k2), t2, c2) by {}
+    assert forall|k2: int, t2: int| #[trigger] rolls_back(v2, kof(k2), t2) == rolls_back(v, kof(k2), t2)
+        && plain_rollback(v2, kof(k2), t2) == plain_rollback(v, kof(k2), t2) by {}
+    assert forall|k2: int, c2: int| #[trigger] has_version(v2, kof(k2), c2) == has_version(v, kof(k2), c2)
+        && write_at(v2, kof(k2), c2) == write_at(v, kof(k2), c2) by {}
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
+        (#[trigger] s.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v2, kof(k2), t2, c2)) by {
+        if s.installed.dom().contains((t2, k2)) {
+            let c = choose|c: int| #[trigger] installs(v, kof(k2), t2, c);
+            assert(installs(v2, kof(k2), t2, c));
+        } else if exists|c2: int| #[trigger] installs(v2, kof(k2), t2, c2) {
+            let c = choose|c: int| #[trigger] installs(v2, kof(k2), t2, c);
+            assert(installs(v, kof(k2), t2, c));
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s.aborted.contains(t2) implies
+        rolls_back(v2, kof(cfg.c[t2].primary), t2) || exists|c: int| #[trigger] has_version(v2, kof(cfg.c[t2].primary), c) && c > t2 by {
+        let p2 = kof(cfg.c[t2].primary);
+        if !rolls_back(v, p2, t2) {
+            let c = choose|c: int| #[trigger] has_version(v, p2, c) && c > t2;
+            assert(has_version(v2, p2, c));
+        }
+    }
+}
+
 /// [T3b-4 step 2b-3] The minima-shrink frame composes.
 pub proof fn lemma_mins_shrink_trans(s0: Proj, s1: Proj, s2: Proj)
     requires mins_shrink(s0, s1), mins_shrink(s1, s2),

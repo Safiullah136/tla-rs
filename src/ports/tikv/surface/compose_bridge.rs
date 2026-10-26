@@ -455,7 +455,7 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         rollback_shape_outcome(v, kb, start_ts, collapse_own, collapse_missing, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
-        start_ts.0 > 0, crate::ports::tikv::surface::abort::mismatch_classic_t(v, kb, start_ts.0 as int), // [T3b-4 step 2b-3]
+        start_ts.0 > 0,
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int)
             && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_at(log, start_ts.0 as int)), // [T3b-4 step 2b-3]
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
@@ -501,7 +501,7 @@ pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Ent
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         cleanup_outcome(v, kb, start_ts, protect, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
-        start_ts.0 > 0, crate::ports::tikv::surface::abort::mismatch_classic_t(v, kb, start_ts.0 as int), // [T3b-4 step 2b-3]
+        start_ts.0 > 0,
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int)
             && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_at(log, start_ts.0 as int)), // [T3b-4 step 2b-3]
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
@@ -531,8 +531,7 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         rollback_chain(v, keys, start_ts, states, outs),
         keys_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
-        // [T3b-4 step 2b-3] another transaction's lock, if any, is classic; the resolver's evidence (the client's implies it)
-        forall|j2: int| 0 <= j2 < keys.len() ==> crate::ports::tikv::surface::abort::mismatch_classic_t(v, (#[trigger] keys[j2]).0@, start_ts.0 as int),
+        // [T3b-4 step 2b-3] the resolver's evidence (the client's implies it)
         resolver_abort_evidence_keys(cfg, log, env, keys, start_ts.0 as int),
         0 <= j <= keys.len(),
     ensures store_composed(cfg, rollback_log(cfg, log, v, keys, start_ts, states, j), env, rollback_sched(sched, v, keys, start_ts, states, j)),
@@ -560,7 +559,6 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
         assert(replay(l).abort_auth == replay(log).abort_auth);
         assert(is_encoded(kb) && mine(cfg, 0, kid(kb)) && cfg.c[t].keys.contains(kid(kb)));
         lemma_untouched(v, old.modifies@, kb); // [T3b-2] the key's lock at the running view is the start's
-        assert(crate::ports::tikv::surface::abort::mismatch_classic_t(vv, kb, t)); // [T3b-4 step 2b-3]
         // [T3b-4 step 2b-3] the evidence at the stage: the primary's own async lock fenced (through the Couple at the start), the fence framed
         let k = kid(kb);
         if k == cfg.c[t].primary && crate::ports::tikv::surface::abort::async_own(vv, kb, t) {
@@ -741,7 +739,6 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         resolve_chain(v, key_locks, statuses, states, outs, done),
         rl_hosted(cfg, 0, key_locks, statuses),
         rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e]
-        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 ==> crate::ports::tikv::surface::abort::mismatch_classic_t(v, #[trigger] rl_key(key_locks, j2), rl_txn(key_locks, j2).0 as int), // [T3b-4 step 2b-3]
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
             decided_commit(replay(log), (#[trigger] rl_txn(key_locks, j2)).0 as int, rl_cts(statuses, key_locks, j2).0 as int), // [T3b-4 step 2b]
         resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
@@ -784,7 +781,6 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
             lemma_cleanup_outcome_stable(v, old.modifies@, kb, t, false, old, new, r);
             let st = cu_stages(vv, kb, t, false, old, new);
             lemma_untouched(v, old.modifies@, kb); // [T3b-2]
-            assert(crate::ports::tikv::surface::abort::mismatch_classic_t(vv, kb, tt)); // [T3b-4 step 2b-3]
             // [T3b-4 step 2b-3] the primary's async lock, if the transaction's own, is fenced: the evidence in the projection's
             // terms at the start, through the Couple (the key's lock at the running view is the start's), the fence framed
             if k == cfg.c[tt].primary && crate::ports::tikv::surface::abort::async_own(vv, kb, tt) {
@@ -828,7 +824,7 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
-        lock_ts.0 > 0, crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, kb, lock_ts), // [T3b-4 step 2b-3]
+        lock_ts.0 > 0,
         begun(env, lock_ts.0 as int),
         0 <= j <= ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r),
     ensures store_composed(cfg, ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j), env, cleanup_sched(sched, j)),
@@ -839,9 +835,6 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
     assert(cfg.c.dom().contains(t));
     assert(cfg.c[t].keys.contains(cfg.c[t].primary)); // `config_ok`
     if ck_rollback(v, kb, lock_ts, r) {
-        assert(crate::ports::tikv::surface::views::classic_lock(v, kb)) by { // [T3b-4 step 2b-3] the rollback path is a classic lock's
-            if crate::ports::tikv::surface::abort::cu_own(v, kb, lock_ts) { crate::ports::tikv::surface::views::lemma_classic_of_not_async(v, kb); }
-        }
         lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
         lemma_rollback_log_composed(cfg, log, env, sched, v, kb, lock_ts, true, false, old, new, r.1, j);
     } else if ck_pushes(v, kb, lock_ts, caller_start_ts, r) && j >= 1 {

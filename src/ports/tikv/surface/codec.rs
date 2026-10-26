@@ -144,6 +144,22 @@ pub open spec fn rb_bytes(s: Seq<crate::ports::tikv::txn_types::TimeStamp>) -> i
     if s.len() == 0 { 0 } else { 11 + 10 * (s.len() as int) }
 }
 
+/// [T3b-5 step 3c-ii] The bytes a lock record has at most once one more mark is pushed (`rb_bytes` grows by a varint,
+/// or by the prefix and the count from nothing).
+pub open spec fn mark_lock_bytes(l: Lock) -> int {
+    LOCK_BYTES_OVERHEAD + l.primary@.len() + short_len(l.short_value) + sec_bytes(l.secondaries@) + rb_bytes(l.rollback_ts@) + 21
+}
+
+/// [T3b-5 step 3c-ii] The marked lock's record fits the bound computed from the lock before the mark.
+pub proof fn lemma_mark_lock_bytes(l0: Lock, l1: Lock, t: int)
+    requires crate::ports::tikv::surface::views::marks_lock(l0, l1, t),
+    ensures lock_bytes_len(l1) <= mark_lock_bytes(l0),
+{
+    axiom_lock_bytes_len(l1);
+    assert(l1.rollback_ts@.len() == l0.rollback_ts@.len() + 1);
+    assert(rb_bytes(l1.rollback_ts@) <= rb_bytes(l0.rollback_ts@) + 21);
+}
+
 /// The lock record's length: the overhead, the primary, a short value, [T3b-2] the secondaries, [T3b-5] the rollback
 /// marks (a trusted codec bound).
 pub broadcast proof fn axiom_lock_bytes_len(l: Lock)

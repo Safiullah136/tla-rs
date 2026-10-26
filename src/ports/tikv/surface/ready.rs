@@ -24,7 +24,7 @@ use crate::ports::tikv::surface::compose_bridge::{fenced_at, async_own_proj, res
 use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
 use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus, ResolveLockLite, ResolveLock, Prewrite, CheckSecondaryLocks};
-use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_keys_cost, mismatch_classic}; // [T3b-3]
+use crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_keys_cost; // [T3b-3]
 use crate::ports::tikv::surface::abort::csl_hosted;
 use crate::ports::tikv::storage::txn::commands::prewrite::{muts, Optimistic, prewrite_keys_cost, MutationLock, PrewriteKind};
 use crate::ports::tikv::surface::segments::{muts_hosted, floor_of};
@@ -80,7 +80,12 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
 
 /// The view-dependent premise of a gated command (read at its snapshot).
 pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
-    &&& match cmd { Command::CheckTxnStatus(c) => check_view_ok(c, v), _ => true }
+    &&& match cmd {
+        Command::CheckTxnStatus(c) => check_view_ok(c, v),
+        // [T3b-5 step 3c-ii] room in the byte counter for the marks of the keys' async locks (a resource bound, like the check's)
+        Command::CheckSecondaryLocks(c) => csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, v) <= usize::MAX,
+        _ => true,
+    }
     &&& cmd_classic(cmd, v)
     &&& cmd_overlap_free(cmd, v) // [T3b-5]
 }
@@ -161,16 +166,15 @@ pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
 /// the lock at every key a command may roll back is a classic one. Implied by the command's gate (`lemma_classic_of_gate`).
 pub open spec fn cmd_classic(cmd: Command, v: MvccView) -> bool {
     match cmd {
-        // [T3b-4 step 2b-3] the check: another transaction's lock classic; its own async lock stutters unless the client forces the classic path
-        Command::CheckTxnStatus(c) => mismatch_classic(v, c.primary_key.0@, c.lock_ts) && (c.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v, c.primary_key.0@)),
+        // [T3b-4 step 2b-3] the check: its own async lock stutters unless the client forces the classic path (after its fallback);
+        // [T3b-5 step 3c-ii] another transaction's async lock at the key is marked, no premise
+        Command::CheckTxnStatus(c) => c.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v, c.primary_key.0@),
+        // the client's own cleanup / rollback act on classic locks (its fallback rule, host-contract.md)
         Command::Cleanup(c) => crate::ports::tikv::surface::views::classic_lock(v, c.key.0@),
-        // [T3b-3] the mismatching lock at each key classic (the marking of an async one is T3b-4's)
-        Command::CheckSecondaryLocks(c) => forall|j: int| 0 <= j < c.keys@.len() ==> mismatch_classic(v, (#[trigger] c.keys@[j]).0@, c.start_ts),
         Command::Rollback(c) => forall|j: int| 0 <= j < c.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] c.keys@[j]).0@),
-        // [T3b-4 step 2b-3] the resolver rolls back the transaction's own locks, async ones under the fence; another transaction's lock, if any, is classic
-        Command::ResolveLockLite(c) => c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> mismatch_classic(v, (#[trigger] c.resolve_keys@[j]).0@, c.start_ts),
-        Command::ResolveLock(c) => forall|j: int| 0 <= j < c.key_locks@.len() && crate::ports::tikv::surface::abort::rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 ==>
-            mismatch_classic(v, #[trigger] crate::ports::tikv::surface::abort::rl_key(c.key_locks@, j), crate::ports::tikv::surface::abort::rl_txn(c.key_locks@, j)),
+        // [T3b-3, T3b-4 step 2b-3, T3b-5 step 3c-ii] the fence and the resolver's rollbacks: no classic premise (the fence marks a
+        // mismatching async lock; the resolver rolls back the transaction's own async locks under the fence, and an unprotected
+        // rollback owes no mark)
         _ => true,
     }
 }

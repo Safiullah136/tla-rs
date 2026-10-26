@@ -24,7 +24,7 @@ use crate::ports::tikv::surface::codec::is_encoded;
 use crate::ports::tikv::surface::views::{view_ok, lock_at, TTL_BOUND, write_at, has_version};
 use crate::ports::tikv::surface::couple::{rolls_back, plain_rollback};
 use crate::ports::tikv::surface::abort::{overlap_protected, cu_own, lock_consistent, cleanup_outcome, rollback_outcome, missing_lock_outcome, rollback_cost,
-    rollback_fits, rollback_put, lemma_no_record_not_rolled_back};
+    rollback_fits, rollback_put, lemma_no_record_not_rolled_back, marks, mark_ok, rb_mark, mark_cost, lemma_mark_cost_nonneg}; // [T3b-5 step 3c-ii]
 use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result};
 use crate::ports::tikv::storage::mvcc::txn::{pending_lock, buffer_frame};
 use crate::ports::tikv::storage::TxnStatus as _;
@@ -48,7 +48,6 @@ pub fn cleanup<S: Snapshot>(
 ) -> (r: MvccResult<Option<ReleasedLock>>)
     requires
         rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
-        crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic; the own one may be async (the resolver's rollback under the fence)
         // the command's keys are distinct: nothing of this key is pending in the batch (`gate.md`)
         pending_lock(old(txn).modifies@, key) is None,
         old(txn).start_ts == old(reader).start_ts,
@@ -56,12 +55,17 @@ pub fn cleanup<S: Snapshot>(
         // [T3b-5 step 3c-i] the overlapped write admitted where the rollback is protected, the residual premise elsewhere
         lock_consistent(old(reader).reader.snapshot.mvcc_view(), key.0@),
         overlap_protected(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, protect_rollback),
-        // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`)
+        // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`); [T3b-5 step 3c-ii] with the mark's
+        // bytes when a protected rollback marks another transaction's async lock on the key
         rollback_fits(*old(txn), key.0@),
+        marks(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int) && protect_rollback ==>
+            old(txn).write_size + rollback_cost(key.0@) + mark_cost(key.0@, lock_at(old(reader).reader.snapshot.mvcc_view(), key.0@).unwrap()) <= usize::MAX,
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
         buffer_frame(*old(txn), *txn), txn.new_locks == old(txn).new_locks,
-        txn.write_size <= old(txn).write_size + rollback_cost(key.0@),
+        txn.write_size <= old(txn).write_size + rollback_cost(key.0@)
+            + (if marks(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int) && protect_rollback
+                { mark_cost(key.0@, lock_at(old(reader).reader.snapshot.mvcc_view(), key.0@).unwrap()) } else { 0 }),
         r is Ok ==> cleanup_outcome(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, protect_rollback,
             *old(txn), *txn, r.unwrap()),
 {
@@ -69,6 +73,11 @@ pub fn cleanup<S: Snapshot>(
     let ghost kb = key.0@;
     let ghost start_ts = reader.start_ts;
     let ghost t = start_ts.0 as int;
+    proof {
+        use crate::ports::tikv::shims::engine_traits::{CF_LOCK, CF_WRITE, CF_DEFAULT};
+        assert(crate::ports::tikv::storage::kv::cf_size(CF_WRITE) >= 0 && crate::ports::tikv::storage::kv::cf_size(CF_LOCK) >= 0 && crate::ports::tikv::storage::kv::cf_size(CF_DEFAULT) >= 0);
+        lemma_mark_cost_nonneg(kb, lock_at(v, kb)); // [T3b-5 step 3c-ii] the mark's cost is a cost
+    }
     fail_point!("cleanup", |err| Err(
         crate::ports::tikv::storage::mvcc::txn::make_txn_error(err, &key, reader.start_ts).into()
     ));
@@ -108,6 +117,7 @@ pub fn cleanup<S: Snapshot>(
             }
             proof { assert(v.lock.dom().contains(kb)); assert(lock.for_update_ts.0 == 0); } // the gate: not pessimistic
             proof { assert(cu_own(v, kb, start_ts)); assert(overlap_protected(v, kb, start_ts, false)); } // [T3b-5 step 3c-i] the premise in the lock's terms
+            proof { assert(!marks(v, kb, t)); } // [T3b-5 step 3c-ii] the key's lock is the transaction's own: nothing to mark
             let r = rollback_lock( // [port, T1c, T3] bound, for the proof
                 txn,
                 reader,
@@ -158,7 +168,10 @@ pub fn cleanup<S: Snapshot>(
                 _ => None,
             };
             proof {
-                if lock is Some { assert(v.lock.dom().contains(kb)); assert(!lock.unwrap().use_async_commit); }
+                // [T3b-5 step 3c-ii] the lock, if any, is the key's record, another transaction's (the first arm took the own
+                // one); none means nothing to mark
+                if lock is Some { assert(v.lock.dom().contains(kb)); assert(lock_at(v, kb) == lock); assert(lock.unwrap().ts != start_ts); }
+                else { assert(!marks(v, kb, t)); }
                 // [T3b-5 step 3c-i] not the transaction's lock: the premise in the action's terms
                 assert(!cu_own(v, kb, start_ts));
                 assert(has_version(v, kb, t) ==> protect_rollback);
@@ -189,10 +202,14 @@ pub fn cleanup<S: Snapshot>(
                 TxnStatus::LockNotExist => {
                     proof {
                         lemma_no_record_not_rolled_back(v, kb, t);
+                        let act = MissingLockAction::rollback_protect_spec(protect_rollback);
                         let collapsed = choose|c: Option<int>| #[trigger] rollback_put(old(txn).modifies@, txn.modifies@, kb, t, c)
-                            && (c is Some ==> MissingLockAction::rollback_protect_spec(protect_rollback) is Rollback && rolls_back(v, kb, c.unwrap()) && c.unwrap() < t);
+                            && (c is Some ==> act is Rollback && rolls_back(v, kb, c.unwrap()) && c.unwrap() < t && plain_rollback(v, kb, c.unwrap()))
+                            && mark_ok(v, kb, t, act is ProtectedRollback && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old(txn).modifies@, txn.modifies@, kb, c));
                         assert(rollback_put(old(txn).modifies@, txn.modifies@, kb, t, collapsed)
-                            && (collapsed is Some ==> !protect_rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())));
+                            && (collapsed is Some ==> !protect_rollback && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
+                            && mark_ok(v, kb, t, !(!protect_rollback) && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old(txn).modifies@, txn.modifies@, kb, collapsed))); // [T3b-5 step 3c-ii]
+                        assert(!has_version(v, kb, t) ==> (crate::ports::tikv::txn_types::protected_write(crate::ports::tikv::surface::codec::write_of(txn.modifies@.last()->Put_2@).unwrap()) <==> !(!protect_rollback)));
                         assert(cleanup_outcome(v, kb, start_ts, protect_rollback, *old(txn), *txn, None::<ReleasedLock>));
                     }
                     Ok(None)
