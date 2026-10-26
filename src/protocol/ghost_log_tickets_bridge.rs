@@ -26,7 +26,7 @@ use crate::protocol::ghost_log_core::{lemma_empty_log_refines_from, lemma_last_b
     lemma_sends_between_push_non_send, lemma_replay_from_push_passive, boundaries, lemma_boundaries_no_close_ext, close_label};
 use crate::protocol::ghost_log_bind::sends_of;
 use crate::protocol::ghost_log_group as gg;
-use crate::protocol::ghost_log_tickets::{Book, ticket_group, range_ids, effs_of, raw_sends};
+use crate::protocol::ghost_log_tickets::{Book, ticket_group, ticket_open, ticket_close, range_ids, effs_of, raw_sends, lemma_record_all, lemma_range_ids_members};
 use crate::protocol::ghost_log_tickets::{Rec, CG, Ticket, pendable, effs, raw_replay_from, at, select, pending, cert_groups, fold_groups,
     certified_from, insert_sorted, sorted, has_ticket, path_ok, group_holds, group_shape_ok, trigger_of, log_refines_from, close_ok,
     valid_selection, remove, lemma_replay_from_push, lemma_valid_from_push, lemma_replay_from_concat, lemma_select_push,
@@ -1386,6 +1386,531 @@ pub proof fn lemma_append_group_disc<P: LocalInv>(l: Seq<Entry<P>>, g: CG<P>)
             assert(l2[k - 1] == es[k - 1 - i]);
         }
     }
+}
+
+// ---------------------------------------------------------------
+// [O10-13] Open groups: a segment whose sends are recorded later than its writes, certified at
+// its opening position once they are (the follower's append: the accept opens, the flush report
+// closes). The swap rule: a `Send` is pulled back over the pending effects recorded after the
+// group's writes; nothing else may be.
+// ---------------------------------------------------------------
+
+/// Strictly increasing positions.
+pub open spec fn increasing(xs: Seq<int>) -> bool {
+    forall|i: int, j: int| 0 <= i < j < xs.len() ==> xs[i] < xs[j]
+}
+
+/// `xs` restricted to the members of `selected`, order kept: the complement of `remove`.
+pub open spec fn keep(xs: Seq<int>, selected: Seq<int>) -> Seq<int>
+    decreases xs.len(),
+{
+    if xs.len() == 0 { Seq::empty() } else {
+        let rest = keep(xs.drop_last(), selected);
+        if selected.contains(xs.last()) { rest.push(xs.last()) } else { rest }
+    }
+}
+
+/// The swap rule for a selection of pending positions: a selected effect that some unselected
+/// pending effect precedes is a `Send`. Everything else of the selection stands at the front of
+/// the pending effects, so certifying the selection first changes no replay.
+pub open spec fn swap_ok<P: LogProtocol>(h: Seq<Rec<P>>, ids: Seq<int>) -> bool {
+    forall|i: int, j: int| #![trigger ids.contains(i), pending::<P>(h).contains(j)]
+        ids.contains(i) && pending::<P>(h).contains(j) && j < i && !ids.contains(j) ==> at::<P>(h, i) is Send
+}
+
+pub proof fn lemma_range_ids_index(lo: int, n: int, k: int)
+    requires 0 <= k < n,
+    ensures range_ids(lo, n).len() == n, range_ids(lo, n)[k] == lo + k,
+    decreases n,
+{
+    lemma_range_ids_members(lo, n, lo);
+    if k < n - 1 { lemma_range_ids_index(lo, n - 1, k); }
+}
+
+pub proof fn lemma_range_ids_increasing(lo: int, n: int)
+    ensures increasing(range_ids(lo, n)),
+{
+    lemma_range_ids_members(lo, n, lo);
+    assert forall|i: int, j: int| 0 <= i < j < range_ids(lo, n).len() implies range_ids(lo, n)[i] < range_ids(lo, n)[j] by {
+        lemma_range_ids_index(lo, n, i);
+        lemma_range_ids_index(lo, n, j);
+    }
+}
+
+/// A selection reads the same entries from any history that agrees with `h` at its positions.
+pub proof fn lemma_select_same<P: LogProtocol>(h: Seq<Rec<P>>, h2: Seq<Rec<P>>, ids: Seq<int>)
+    requires forall|i: int| ids.contains(i) ==> 0 <= i < h.len() && i < h2.len() && h2[i] == h[i],
+    ensures select::<P>(h2, ids) == select::<P>(h, ids),
+    decreases ids.len(),
+{
+    reveal_with_fuel(select, 2);
+    if ids.len() > 0 {
+        assert(ids =~= ids.drop_last().push(ids.last()));
+        assert forall|i: int| ids.drop_last().contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by { assert(ids.contains(i)); }
+        assert(ids.contains(ids.last()));
+        lemma_select_same::<P>(h, h2, ids.drop_last());
+        assert(at::<P>(h2, ids.last()) == at::<P>(h, ids.last()));
+    }
+}
+
+pub proof fn lemma_select_concat<P: LogProtocol>(h: Seq<Rec<P>>, xs: Seq<int>, ys: Seq<int>)
+    ensures select::<P>(h, xs + ys) == select::<P>(h, xs) + select::<P>(h, ys),
+    decreases ys.len(),
+{
+    if ys.len() == 0 {
+        assert(xs + ys =~= xs);
+        assert(select::<P>(h, xs) + select::<P>(h, ys) =~= select::<P>(h, xs));
+    } else {
+        let d = ys.drop_last();
+        lemma_select_concat::<P>(h, xs, d);
+        assert(xs + ys =~= (xs + d).push(ys.last()));
+        lemma_select_push::<P>(h, xs + d, ys.last());
+        assert(ys =~= d.push(ys.last()));
+        lemma_select_push::<P>(h, d, ys.last());
+        assert(select::<P>(h, xs) + select::<P>(h, ys) =~= (select::<P>(h, xs) + select::<P>(h, d)).push(at::<P>(h, ys.last())));
+    }
+}
+
+pub proof fn lemma_increasing_concat(xs: Seq<int>, ys: Seq<int>)
+    requires increasing(xs), increasing(ys), forall|i: int, j: int| xs.contains(i) && ys.contains(j) ==> i < j,
+    ensures increasing(xs + ys),
+{
+    assert forall|i: int, j: int| 0 <= i < j < (xs + ys).len() implies (xs + ys)[i] < (xs + ys)[j] by {
+        if j < xs.len() {}
+        else if i < xs.len() { assert(xs.contains(xs[i])); assert(ys.contains(ys[j - xs.len()])); }
+        else {}
+    }
+}
+
+/// Under a total `enabled`, every entry stream is valid.
+pub proof fn lemma_valid_from_total<P: LogProtocol>(s: P::State, es: Seq<Entry<P>>)
+    requires forall|s: P::State, e: Entry<P>| #[trigger] P::enabled(s, e),
+    ensures valid_from::<P>(s, es),
+    decreases es.len(),
+{
+    if es.len() > 0 {
+        lemma_valid_from_total::<P>(s, es.drop_last());
+        assert(es =~= es.drop_last().push(es.last()));
+        lemma_valid_from_push::<P>(s, es.drop_last(), es.last());
+    }
+}
+
+pub proof fn lemma_remove_increasing(xs: Seq<int>, selected: Seq<int>)
+    requires increasing(xs),
+    ensures increasing(remove(xs, selected)),
+    decreases xs.len(),
+{
+    if xs.len() > 0 {
+        let p = xs.drop_last();
+        assert(increasing(p)) by {
+            assert forall|i: int, j: int| 0 <= i < j < p.len() implies p[i] < p[j] by { assert(p[i] == xs[i]); assert(p[j] == xs[j]); }
+        }
+        lemma_remove_increasing(p, selected);
+        lemma_remove_members(p, selected);
+        if !selected.contains(xs.last()) {
+            let r = remove(p, selected);
+            assert(remove(xs, selected) == r.push(xs.last()));
+            assert forall|i: int, j: int| 0 <= i < j < r.push(xs.last()).len() implies r.push(xs.last())[i] < r.push(xs.last())[j] by {
+                if j < r.len() {} else {
+                    assert(r.contains(r[i]));
+                    assert(p.contains(r[i]));
+                    let k = choose|k: int| 0 <= k < p.len() && p[k] == r[i];
+                    assert(xs[k] == r[i]);
+                    assert(xs[k] < xs[xs.len() - 1]);
+                }
+            }
+        }
+    }
+}
+
+/// The pending positions are increasing (a new effect stands at the end; a `Close` only removes).
+pub proof fn lemma_pending_increasing<P: LogProtocol>(h: Seq<Rec<P>>)
+    ensures increasing(pending::<P>(h)),
+    decreases h.len(),
+{
+    reveal_with_fuel(pending, 2);
+    if h.len() > 0 {
+        let p = h.drop_last();
+        lemma_pending_increasing::<P>(p);
+        lemma_pending_range::<P>(p);
+        assert(h =~= p.push(h.last()));
+        match h.last() {
+            Rec::Eff(e) => {
+                if pendable::<P>(e) {
+                    let q = pending::<P>(p);
+                    let last = h.len() - 1;
+                    let q2 = q.push(last);
+                    assert(pending::<P>(h) == q2);
+                    assert forall|i: int, j: int| 0 <= i < j < q2.len() implies q2[i] < q2[j] by {
+                        if j < q.len() {} else { assert(q.contains(q[i])); }
+                    }
+                }
+            }
+            Rec::Close(_, ids, _) => { lemma_remove_increasing(pending::<P>(p), ids); }
+        }
+    }
+}
+
+/// `keep` reads only the membership of the selection at the members of `xs`.
+pub proof fn lemma_keep_ext(xs: Seq<int>, s1: Seq<int>, s2: Seq<int>)
+    requires forall|x: int| xs.contains(x) ==> (s1.contains(x) <==> s2.contains(x)),
+    ensures keep(xs, s1) == keep(xs, s2),
+    decreases xs.len(),
+{
+    if xs.len() > 0 {
+        let p = xs.drop_last();
+        assert forall|x: int| p.contains(x) implies (s1.contains(x) <==> s2.contains(x)) by { assert(xs.contains(x)); }
+        lemma_keep_ext(p, s1, s2);
+        assert(xs.contains(xs.last()));
+    }
+}
+
+/// An increasing selection of an increasing sequence is what `keep` leaves.
+pub proof fn lemma_keep_sorted(xs: Seq<int>, ids: Seq<int>)
+    requires increasing(xs), increasing(ids), forall|i: int| ids.contains(i) ==> xs.contains(i),
+    ensures keep(xs, ids) == ids,
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        if ids.len() > 0 { assert(ids.contains(ids[0])); }
+        assert(keep(xs, ids) =~= ids);
+    } else {
+        let p = xs.drop_last();
+        let q = xs.last();
+        assert(increasing(p)) by {
+            assert forall|i: int, j: int| 0 <= i < j < p.len() implies p[i] < p[j] by { assert(p[i] == xs[i]); assert(p[j] == xs[j]); }
+        }
+        // every member of xs is at most q
+        assert forall|x: int| xs.contains(x) implies x <= q by {
+            let k = choose|k: int| 0 <= k < xs.len() && xs[k] == x;
+            if k < xs.len() - 1 { assert(xs[k] < xs[xs.len() - 1]); }
+        }
+        // a member of xs other than q is a member of p
+        assert forall|x: int| xs.contains(x) && x != q implies p.contains(x) by {
+            let k = choose|k: int| 0 <= k < xs.len() && xs[k] == x;
+            assert(k < xs.len() - 1);
+            assert(p[k] == x);
+        }
+        if ids.contains(q) {
+            let m = choose|m: int| 0 <= m < ids.len() && ids[m] == q;
+            if m < ids.len() - 1 {
+                assert(ids.contains(ids[m + 1]));
+                assert(ids[m] < ids[m + 1]);
+                assert(ids[m + 1] <= q);
+            }
+            assert(m == ids.len() - 1);
+            let d = ids.drop_last();
+            assert(ids =~= d.push(q));
+            assert(increasing(d)) by {
+                assert forall|i: int, j: int| 0 <= i < j < d.len() implies d[i] < d[j] by { assert(d[i] == ids[i]); assert(d[j] == ids[j]); }
+            }
+            assert forall|i: int| d.contains(i) implies p.contains(i) by {
+                let k = choose|k: int| 0 <= k < d.len() && d[k] == i;
+                assert(ids[k] == i);
+                assert(ids[k] < ids[ids.len() - 1]);
+                assert(ids.contains(i));
+            }
+            lemma_keep_sorted(p, d);
+            assert forall|x: int| p.contains(x) implies (ids.contains(x) <==> d.contains(x)) by {
+                let k = choose|k: int| 0 <= k < p.len() && p[k] == x;
+                assert(xs[k] == x);
+                assert(x < q);
+                if ids.contains(x) {
+                    let k2 = choose|k2: int| 0 <= k2 < ids.len() && ids[k2] == x;
+                    assert(k2 < ids.len() - 1);
+                    assert(d[k2] == x);
+                }
+                if d.contains(x) {
+                    let k2 = choose|k2: int| 0 <= k2 < d.len() && d[k2] == x;
+                    assert(ids[k2] == x);
+                }
+            }
+            lemma_keep_ext(p, ids, d);
+            assert(keep(xs, ids) == keep(p, ids).push(q));
+        } else {
+            assert forall|i: int| ids.contains(i) implies p.contains(i) by { assert(xs.contains(i)); assert(i != q); }
+            lemma_keep_sorted(p, ids);
+        }
+    }
+}
+
+/// The swap: replaying an increasing sequence of positions equals replaying the kept positions
+/// first and the removed ones after, when every kept position that a removed one precedes is a
+/// `Send`.
+pub proof fn lemma_swap_replay<P: LogProtocol>(s: P::State, h: Seq<Rec<P>>, xs: Seq<int>, ids: Seq<int>)
+    requires
+        increasing(xs),
+        forall|i: int, j: int| #![trigger ids.contains(i), xs.contains(j)]
+            ids.contains(i) && xs.contains(j) && j < i && !ids.contains(j) ==> at::<P>(h, i) is Send,
+    ensures replay_from::<P>(s, select::<P>(h, xs)) == replay_from::<P>(replay_from::<P>(s, select::<P>(h, keep(xs, ids))), select::<P>(h, remove(xs, ids))),
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        assert(keep(xs, ids) =~= Seq::<int>::empty());
+        assert(remove(xs, ids) =~= Seq::<int>::empty());
+    } else {
+        let p = xs.drop_last();
+        let q = xs.last();
+        let e = at::<P>(h, q);
+        assert(increasing(p)) by {
+            assert forall|i: int, j: int| 0 <= i < j < p.len() implies p[i] < p[j] by { assert(p[i] == xs[i]); assert(p[j] == xs[j]); }
+        }
+        assert forall|j: int| p.contains(j) implies xs.contains(j) && j < q by {
+            let k = choose|k: int| 0 <= k < p.len() && p[k] == j;
+            assert(xs[k] == j);
+            assert(xs[k] < xs[xs.len() - 1]);
+        }
+        assert forall|i: int, j: int| #![trigger ids.contains(i), p.contains(j)]
+            ids.contains(i) && p.contains(j) && j < i && !ids.contains(j) implies at::<P>(h, i) is Send by { assert(xs.contains(j)); }
+        lemma_swap_replay::<P>(s, h, p, ids);
+        assert(xs =~= p.push(q));
+        lemma_select_push::<P>(h, p, q);
+        lemma_replay_from_push::<P>(s, select::<P>(h, p), e);
+        let c1 = replay_from::<P>(s, select::<P>(h, keep(p, ids)));
+        let rem = remove(p, ids);
+        if ids.contains(q) {
+            assert(keep(xs, ids) == keep(p, ids).push(q));
+            assert(remove(xs, ids) == rem);
+            lemma_select_push::<P>(h, keep(p, ids), q);
+            lemma_replay_from_push::<P>(s, select::<P>(h, keep(p, ids)), e);
+            if e is Send {
+                assert(replay_from::<P>(s, select::<P>(h, keep(xs, ids))) == c1);
+            } else {
+                lemma_remove_members(p, ids);
+                assert(rem =~= Seq::<int>::empty()) by {
+                    if rem.len() > 0 {
+                        let j = rem[0];
+                        assert(rem.contains(j));
+                        assert(p.contains(j));
+                        assert(xs.contains(j));
+                        assert(xs.contains(q));
+                        assert(ids.contains(q));
+                        assert(at::<P>(h, q) is Send);
+                    }
+                }
+                assert(select::<P>(h, rem) =~= Seq::<Entry<P>>::empty());
+            }
+        } else {
+            assert(keep(xs, ids) == keep(p, ids));
+            assert(remove(xs, ids) == rem.push(q));
+            lemma_select_push::<P>(h, rem, q);
+            lemma_replay_from_push::<P>(c1, select::<P>(h, rem), e);
+        }
+    }
+}
+
+/// The swap rule holds for a ticket whose writes precede every other open ticket's positions and
+/// whose later positions are `Send`s: what the port keeps for its earliest open ticket.
+pub proof fn lemma_swap_ok_of_order<P: LogProtocol>(h: Seq<Rec<P>>, b: Book, t: Ticket, n: int)
+    requires
+        b.wf::<P>(h), b.open(t), 0 <= n <= b.ids(t).len(),
+        forall|k: int| n <= k < b.ids(t).len() ==> at::<P>(h, #[trigger] b.ids(t)[k]) is Send,
+        forall|u: Ticket, k: int, j: int| #![trigger b.ids(u).contains(j), b.ids(t)[k]]
+            b.open(u) && u != t && b.ids(u).contains(j) && 0 <= k < n ==> b.ids(t)[k] < j,
+    ensures swap_ok::<P>(h, b.ids(t)),
+{
+    lemma_pending_range::<P>(h);
+    assert forall|i: int, j: int| #![trigger b.ids(t).contains(i), pending::<P>(h).contains(j)]
+        b.ids(t).contains(i) && pending::<P>(h).contains(j) && j < i && !b.ids(t).contains(j) implies at::<P>(h, i) is Send by {
+        let k = choose|k: int| 0 <= k < b.ids(t).len() && b.ids(t)[k] == i;
+        if k < n {
+            let u = choose|u: Ticket| #![auto] u < b.next && b.ids(u).contains(j);
+            assert(b.open(u));
+            assert(u != t);
+            assert(b.ids(t)[k] < j);
+        }
+    }
+}
+
+/// Open a group: the opener and the writes recorded under a fresh ticket; its sends and its
+/// close come later. Nothing certified changes; the raw state takes the writes.
+pub proof fn ticket_open_group<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, opener: Entry<P>, sets: Seq<(P::Field, P::Value)>, c: P::Consts)
+    -> (out: (Seq<Rec<P>>, Book))
+    requires
+        ticket_ok::<P>(s0, h, b, c), is_opener::<P>(opener),
+        forall|s: P::State, e: Entry<P>| #[trigger] P::enabled(s, e),
+    ensures ({
+        let t = b.next;
+        let es = seq![opener] + set_entries::<P>(sets);
+        let ids = range_ids(h.len() as int, 1 + sets.len() as int);
+        &&& ticket_ok::<P>(s0, out.0, out.1, c)
+        &&& out.0 == h + effs_of::<P>(es)
+        &&& out.0.len() == h.len() + 1 + sets.len()
+        &&& out.1 == (Book { next: b.next + 1, groups: b.groups.insert(t, ids), closed: b.closed })
+        &&& out.1.open(t) && out.1.ids(t) == ids && increasing(ids) && ids.len() == 1 + sets.len()
+        &&& select::<P>(out.0, ids) == es
+        &&& forall|u: Ticket| #![auto] u < b.next ==> out.1.ids(u) == b.ids(u) && select::<P>(out.0, b.ids(u)) == select::<P>(h, b.ids(u))
+        &&& raw_replay_from::<P>(s0, out.0) == gg::apply_sets::<P>(raw_replay_from::<P>(s0, h), sets)
+        &&& raw_sends::<P>(out.0) == raw_sends::<P>(h)
+        &&& cert_groups::<P>(out.0) == cert_groups::<P>(h)
+        &&& pending::<P>(out.0) == pending::<P>(h) + ids
+        &&& forall|k: int| 0 <= k < h.len() ==> #[trigger] out.0[k] == h[k]
+    }),
+{
+    let t = b.next;
+    let es = seq![opener] + set_entries::<P>(sets);
+    let n = 1 + sets.len() as int;
+    let ids = range_ids(h.len() as int, n);
+    lemma_set_entries_len::<P>(sets);
+    assert(es.len() == n);
+    assert forall|k: int| 0 <= k < es.len() implies pendable::<P>(#[trigger] es[k]) by {
+        if k > 0 { assert(es[k] == set_entries::<P>(sets)[k - 1]); lemma_set_entries_index::<P>(sets, k - 1); }
+    }
+    let b1 = ticket_open::<P>(h, b);
+    assert(b1.ids(t) =~= Seq::<int>::empty());
+    lemma_record_all::<P>(s0, h, b1, t, es, c);
+    let h2 = h + effs_of::<P>(es);
+    let b2 = Book { groups: b1.groups.insert(t, b1.ids(t) + ids), ..b1 };
+    assert(b1.ids(t) + ids =~= ids);
+    assert(b2.groups =~= b.groups.insert(t, ids));
+    assert(b2 == Book { next: b.next + 1, groups: b.groups.insert(t, ids), closed: b.closed });
+    lemma_range_ids_members(h.len() as int, n, h.len() as int);
+    lemma_range_ids_increasing(h.len() as int, n);
+    lemma_set_entries_props::<P>(raw_replay_from::<P>(s0, h), opener, sets);
+    assert(raw_sends::<P>(h) + sends_of::<P>(es) =~= raw_sends::<P>(h));
+    assert forall|u: Ticket| #![auto] u < b.next implies b2.ids(u) == b.ids(u) && select::<P>(h2, b.ids(u)) == select::<P>(h, b.ids(u)) by {
+        assert(b1.ids(u) == b.ids(u));
+        assert forall|i: int| b.ids(u).contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by {}
+        lemma_select_same::<P>(h, h2, b.ids(u));
+    }
+    (h2, b2)
+}
+
+/// Record a group's sends under its open ticket: the raw sends grow by them, the raw state and
+/// everything certified stay, the ticket's selection grows by the send entries.
+pub proof fn ticket_add_sends<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, t: Ticket, sends: Seq<(int, P::Msg)>, c: P::Consts)
+    -> (out: (Seq<Rec<P>>, Book))
+    requires
+        ticket_ok::<P>(s0, h, b, c), b.open(t),
+        forall|s: P::State, e: Entry<P>| #[trigger] P::enabled(s, e),
+    ensures ({
+        let ids = range_ids(h.len() as int, sends.len() as int);
+        &&& ticket_ok::<P>(s0, out.0, out.1, c)
+        &&& out.0 == h + effs_of::<P>(send_entries::<P>(sends))
+        &&& out.0.len() == h.len() + sends.len()
+        &&& out.1 == (Book { groups: b.groups.insert(t, b.ids(t) + ids), ..b })
+        &&& out.1.next == b.next && out.1.closed == b.closed && out.1.open(t)
+        &&& out.1.ids(t) == b.ids(t) + ids && ids.len() == sends.len()
+        &&& increasing(b.ids(t)) ==> increasing(out.1.ids(t))
+        &&& select::<P>(out.0, out.1.ids(t)) == select::<P>(h, b.ids(t)) + send_entries::<P>(sends)
+        &&& forall|k: int| b.ids(t).len() <= k < out.1.ids(t).len() ==> at::<P>(out.0, #[trigger] out.1.ids(t)[k]) is Send
+        &&& forall|u: Ticket| #![auto] u < b.next && u != t ==> out.1.ids(u) == b.ids(u) && select::<P>(out.0, b.ids(u)) == select::<P>(h, b.ids(u))
+        &&& raw_replay_from::<P>(s0, out.0) == raw_replay_from::<P>(s0, h)
+        &&& raw_sends::<P>(out.0) == raw_sends::<P>(h) + gg::send_msgs::<P>(sends)
+        &&& cert_groups::<P>(out.0) == cert_groups::<P>(h)
+        &&& pending::<P>(out.0) == pending::<P>(h) + ids
+        &&& forall|k: int| 0 <= k < h.len() ==> #[trigger] out.0[k] == h[k]
+    }),
+{
+    let es = send_entries::<P>(sends);
+    let n = sends.len() as int;
+    let ids = range_ids(h.len() as int, n);
+    lemma_send_entries_len::<P>(sends);
+    assert forall|k: int| 0 <= k < es.len() implies pendable::<P>(#[trigger] es[k]) by { lemma_send_entries_index::<P>(sends, k); }
+    lemma_record_all::<P>(s0, h, b, t, es, c);
+    let h2 = h + effs_of::<P>(es);
+    let b2 = Book { groups: b.groups.insert(t, b.ids(t) + ids), ..b };
+    lemma_range_ids_members(h.len() as int, n, h.len() as int);
+    lemma_range_ids_increasing(h.len() as int, n);
+    lemma_send_entries_props::<P>(raw_replay_from::<P>(s0, h), Seq::<Entry<P>>::empty(), sends);
+    assert(Seq::<Entry<P>>::empty() + es =~= es);
+    // the ticket's selection
+    assert forall|i: int| b.ids(t).contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by {}
+    lemma_select_same::<P>(h, h2, b.ids(t));
+    lemma_select_concat::<P>(h2, b.ids(t), ids);
+    if increasing(b.ids(t)) {
+        assert forall|i: int, j: int| b.ids(t).contains(i) && ids.contains(j) implies i < j by { lemma_range_ids_members(h.len() as int, n, j); }
+        lemma_increasing_concat(b.ids(t), ids);
+    }
+    assert forall|k: int| b.ids(t).len() <= k < b2.ids(t).len() implies at::<P>(h2, #[trigger] b2.ids(t)[k]) is Send by {
+        let j = k - b.ids(t).len();
+        lemma_range_ids_index(h.len() as int, n, j);
+        assert(b2.ids(t)[k] == ids[j]);
+        lemma_select_index::<P>(h2, ids, j);
+        lemma_send_entries_index::<P>(sends, j);
+        assert(es[j] == at::<P>(h2, ids[j]));
+    }
+    assert forall|u: Ticket| #![auto] u < b.next && u != t implies b2.ids(u) == b.ids(u) && select::<P>(h2, b.ids(u)) == select::<P>(h, b.ids(u)) by {
+        assert forall|i: int| b.ids(u).contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by {}
+        lemma_select_same::<P>(h, h2, b.ids(u));
+    }
+    (h2, b2)
+}
+
+/// Close an open group at its ticket's place once every closed ticket is below it: the group is
+/// the segment (opener, writes, sends) its selection reads, it is its labelled action from the
+/// certified state, and its sends are the only entries pulled back over later pending effects.
+/// The certified log grows by the segment exactly as the sequential discipline appends it.
+pub proof fn ticket_close_group<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, t: Ticket, opener: Entry<P>, sets: Seq<(P::Field, P::Value)>, sends: Seq<(int, P::Msg)>, label: P::Label, c: P::Consts)
+    -> (out: (Seq<Rec<P>>, Book))
+    requires
+        ticket_ok::<P>(s0, h, b, c), b.open(t),
+        forall|s: P::State, e: Entry<P>| #[trigger] P::enabled(s, e),
+        forall|k: int| 0 <= k < cert_groups::<P>(h).len() ==> (#[trigger] cert_groups::<P>(h)[k]).t < t,
+        increasing(b.ids(t)),
+        select::<P>(h, b.ids(t)) == seg_entries::<P>(opener, sets, sends),
+        swap_ok::<P>(h, b.ids(t)),
+        gg::group_ok_at::<P>(certified_from::<P>(s0, h), c, opener, sets, sends, label),
+    ensures ({
+        let g = CG { t, label, group: seg_entries::<P>(opener, sets, sends) };
+        &&& ticket_ok::<P>(s0, out.0, out.1, c)
+        &&& out.0 == h.push(Rec::Close(label, b.ids(t), t))
+        &&& out.0.len() == h.len() + 1
+        &&& out.1 == b.retire(t) && !out.1.open(t) && out.1.next == b.next
+        &&& forall|u: Ticket| #![auto] u < b.next ==> out.1.ids(u) == b.ids(u)
+        &&& forall|u: Ticket| #![auto] u < b.next && u != t ==> select::<P>(out.0, b.ids(u)) == select::<P>(h, b.ids(u))
+        &&& cert_groups::<P>(out.0) == cert_groups::<P>(h).push(g)
+        &&& cert_log::<P>(out.0) == gg::group::<P>(cert_log::<P>(h), opener, sets, sends, label)
+        &&& certified_from::<P>(s0, out.0) == gg::apply_sets::<P>(certified_from::<P>(s0, h), sets)
+        &&& raw_replay_from::<P>(s0, out.0) == raw_replay_from::<P>(s0, h)
+        &&& raw_sends::<P>(out.0) == raw_sends::<P>(h)
+        &&& pending::<P>(out.0) == remove(pending::<P>(h), b.ids(t))
+        &&& forall|k: int| 0 <= k < h.len() ==> #[trigger] out.0[k] == h[k]
+    }),
+{
+    let ids = b.ids(t);
+    let es = seg_entries::<P>(opener, sets, sends);
+    let cert = certified_from::<P>(s0, h);
+    let gs = cert_groups::<P>(h);
+    let g = CG { t, label, group: es };
+    lemma_seg_entries_props::<P>(cert, opener, sets, sends, label, c);
+    lemma_select_len::<P>(h, ids);
+    assert(ids.len() == es.len());
+    // the selection is valid and the ticket fresh among the certified groups
+    assert(valid_selection::<P>(h, ids)) by {
+        assert forall|k: int| 0 <= k < ids.len() implies pending::<P>(h).contains(#[trigger] ids[k]) by { assert(ids.contains(ids[k])); }
+    }
+    assert(!has_ticket::<P>(gs, t));
+    // the path: an append, the group holding from the certified state
+    assert(group_holds::<P>(fold_groups::<P>(s0, gs), g, c));
+    lemma_path_ok_append::<P>(s0, gs, g, c);
+    let gs2 = insert_sorted::<P>(gs, g);
+    assert(gs2 == gs.push(g));
+    assert(fold_groups::<P>(s0, gs2) == gg::apply_sets::<P>(cert, sets));
+    // the accounting: the swap
+    lemma_pending_increasing::<P>(h);
+    let pend = pending::<P>(h);
+    assert forall|i: int| ids.contains(i) implies pend.contains(i) by {}
+    lemma_keep_sorted(pend, ids);
+    lemma_swap_replay::<P>(cert, h, pend, ids);
+    let rest = select::<P>(h, remove(pend, ids));
+    assert(replay_from::<P>(fold_groups::<P>(s0, gs2), rest) == raw_replay_from::<P>(s0, h));
+    lemma_valid_from_total::<P>(fold_groups::<P>(s0, gs2), rest);
+    assert(close_ok::<P>(s0, h, label, ids, t, c));
+    let (h2, b2) = ticket_close::<P>(s0, h, b, t, label, c);
+    // the certified log and its shape
+    lemma_flatten_push::<P>(gs, g);
+    lemma_group_is_concat::<P>(cert_log::<P>(h), opener, sets, sends, label);
+    assert(cert_log::<P>(h2) =~= gg::group::<P>(cert_log::<P>(h), opener, sets, sends, label));
+    assert forall|k: int| 0 <= k < gs2.len() implies (#[trigger] gs2[k]).group.len() > 0 && is_opener::<P>(gs2[k].group[0]) by {
+        if k < gs2.len() - 1 { assert(gs2[k] == gs[k]); } else { assert(gs2[k] == g); assert(es[0] == opener); }
+    }
+    assert forall|u: Ticket| #![auto] u < b.next && u != t implies select::<P>(h2, b.ids(u)) == select::<P>(h, b.ids(u)) by {
+        assert forall|i: int| b.ids(u).contains(i) implies 0 <= i < h.len() by {}
+        lemma_select_extension::<P>(h, Rec::Close(label, ids, t), b.ids(u));
+    }
+    assert forall|k: int| 0 <= k < h.len() implies #[trigger] h2[k] == h[k] by {}
+    (h2, b2)
 }
 
 } // verus!

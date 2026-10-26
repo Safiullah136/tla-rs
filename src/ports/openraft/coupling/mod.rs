@@ -37,3 +37,4 @@ pub mod stream;
 pub mod member;   // [O8-3]
 pub mod certs; // [O10-9] the persistence certificates (raft-rs's A11 pattern)
 pub mod marks; // [O10-9] the mark operations: a `Ready` at a step's end, a `Persisted` at a flush report
+pub mod tickets; // [O10-13] the ticket layer: the history with open tickets, its views and operations
