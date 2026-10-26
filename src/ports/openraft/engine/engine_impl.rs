@@ -235,7 +235,7 @@ impl Engine
             self.config.id,
             self.state.server_state
         );
-    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Initialize a node by appending the first log.
@@ -373,7 +373,7 @@ impl Engine
         self.state.ghost_flush_all();
         self.state.ghost_campaign(Ghost(crate::ports::openraft::coupling::rank::enc(self.state.universe(), new_term, self.config.id)));
         proof { Engine::lemma_wf_ghost_only(&mid, self); pre.lemma_campaign_coupled(*self, new_term, out_mid, req_g); }
-    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Start a Pre-Vote round.
@@ -434,7 +434,7 @@ impl Engine
         self.output.push_command(Command::SendPreVote {
             vote_req: VoteRequest::new(pre_vote, last_log_id),
         });
-    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     pub(crate) fn leader_ref(&self) -> (r: Option<&Leader<LeaderQuorumSet>>)
@@ -686,7 +686,7 @@ impl Engine
         // Update if resp.vote is greater.
         VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();
         self.ghost_vote_resp_reject(Ghost(pre), Ghost(target), Ghost(resp));   // [O4] LStepDown on a higher vote, else nothing
-    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Handle a Pre-Vote response.
@@ -758,7 +758,7 @@ impl Engine
             proof { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(resp.vote.leader_id, resp.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed); }   // [O4] a greater reply names another node (K row 32)
             self.ghost_adopt_vote(Ghost(pre), Ghost(target), Ghost(resp), Ghost(crate::ports::openraft::coupling::view::prevote_resp_view(pre.state.universe(), resp)));   // [O4] LStepDown on a higher vote, else nothing
         }
-    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Append entries to follower/learner.
@@ -925,7 +925,7 @@ impl Engine
         });
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); Engine::lemma_out_frame_trans(mid.output, e1.output, self.output); }
         self.ghost_snap_install(Ghost(mid), Ghost(vote), Ghost(sn), Ghost(installed));   // [O4-5] LInstallSnapshot
-    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Re-derive the internal server state(Leader/Following) from the vote and the membership

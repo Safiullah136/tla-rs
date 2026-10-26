@@ -243,7 +243,7 @@ impl CoreProtocol
         proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(min_quorum_acked_at)); }   // [O4-7, K row 48] no clock entry is past the key (`now - 0`)
         self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(min_quorum_acked_at));   // [O4-7] LReadRequest
         self.reschedule_pending_read_check();
-    self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     pub(super) fn change_membership(
@@ -282,7 +282,7 @@ impl CoreProtocol
             vec![payload],
             vec![Some(crate::ports::openraft::shims::verus_glue::core_responder_progress(tx))],
         );
-    self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Append a caller-built membership as one log entry, with no intermediate joint membership.
@@ -339,7 +339,7 @@ impl CoreProtocol
             vec![payload],
             vec![Some(crate::ports::openraft::shims::verus_glue::core_responder_progress(tx))],
         );
-    self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Ensure the leader has committed a log entry proposed in its own term.
@@ -667,7 +667,7 @@ impl CoreProtocol
         self.engine.state.update_committed(committed);
         self.engine.ghost_learn_commit(Ghost(pre_c), Ghost(req.vote), Ghost(req.leader_commit));   // [O4-4 (d)] LLearnCommit when the commit moves (coupling.md §2.9)
         self.engine.ghost_ae_echo(Ghost(req.vote), Ghost(x));   // [O4-7] the echo of the request's read context (coupling.md §2.11)
-    self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
+        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
