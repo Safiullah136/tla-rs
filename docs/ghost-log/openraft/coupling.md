@@ -791,6 +791,20 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
     `SendVote`, viewed by `vote_req_view`); a log id at index 0 views as the empty log (term 0). `EngineOutput`'s
     `push_command`/`prepend_command`/`pop_command` gained their queue contracts, and `From<sm::Command> for Command`
     its specification (O2 had deferred it), so a state-machine command is provably not a message.
+  - **[O10-10, 2026-10-26] E1 for the follower's reply (IOMatch per step).** The AppendEntries reply is a `Respond`
+    command whose value the host sends once the io flushed (`when: IOFlushed`); the command carries no request, so
+    its binding is a per-step postcondition, not a clause of `wire_ok`: `Engine::handle_append_entries` ensures
+    that the `Respond` it queued holds a value `r` with `recorded(glog, ae_reply_view(u, me, vote, r))`, where
+    `ae_reply_view` (view.rs) reads a success `Ok(lid)` as the spec's `AppendResponse` with `match_index =
+    lid.index` (the leader infers the match from the last log id; `LogSegment::last` is the last entry's id or the
+    request's prev), a conflict as a failure at the request's term and a higher vote as a failure at this node's
+    term. `append_entries` ensures the same of its own result (`stream_of` maps the refusal to the stream's error);
+    the three recording operations (`ghost_ae_low_vote`, `ghost_ae_conflict`, `ghost_ae_accept`) ensure the
+    recorded reply (`reject_resp`, the last component's `fae_resp`), carried from `lemma_fae_seg` /
+    `lemma_comps_log` / `ghost_accept_comps`; `VoteHandler::update_vote`'s refusal names this node's vote and
+    `ensure_log_consecutive`'s is a conflict (two contract clauses). The vote reply was bound already
+    (`handle_vote_req` ensures `vote_resp_view` recorded); the snapshot reply (`SnapshotResponse { vote }`) and the
+    leader's streams (K5) stay as they were. Three port rewrites made the values specifiable (port-audit §14).
   - **Frames, by a seed pass.** Every exec function that can change a `RaftState` (a `&mut RaftState` parameter, or
     `&mut self` in an inherent impl of `RaftState` or `Engine`) ensures `gs == old(gs)`, and every one that can change
     an `EngineOutput` ensures `out_frame` (no new message command); loops in them carry both as invariants. The

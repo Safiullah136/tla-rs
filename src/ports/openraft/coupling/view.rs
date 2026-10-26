@@ -668,6 +668,29 @@ pub open spec fn vote_req_view(u: Set<u64>, req: VoteRequest) -> LRaftMessage {
     }
 }
 
+/// [O10-10] A follower's AppendEntries reply (the `Respond` command's value, sent by the host after the io
+/// flushed) as the spec's `AppendResponse`: a success carries the last log id the follower holds of the request
+/// (the leader reads its match index off it), a conflict is a failure at the request's term, a higher vote a
+/// failure at this node's term. What `append_entries` records (`fae_resp`, `reject_resp`) is this message.
+pub open spec fn ae_reply_view(u: Set<u64>, me: int, vote: VoteOf, r: crate::ports::openraft::raft::stream_append::StreamAppendResult) -> LRaftMessage {
+    match r {
+        Ok(lid) => LRaftMessage::AppendResponse { term: enc(u, vote.leader_id.term, vote.leader_id.node_id), success: true, match_index: log_id_index(lid), follower: me, read_ctx: 0 },
+        Err(crate::ports::openraft::raft::StreamAppendError::Conflict(_)) =>
+            LRaftMessage::AppendResponse { term: enc(u, vote.leader_id.term, vote.leader_id.node_id), success: false, match_index: 0, follower: me, read_ctx: 0 },
+        Err(crate::ports::openraft::raft::StreamAppendError::HigherVote(v)) =>
+            LRaftMessage::AppendResponse { term: enc(u, v.leader_id.term, v.leader_id.node_id), success: false, match_index: 0, follower: me, read_ctx: 0 },
+    }
+}
+
+/// [O10-10] `RejectAppendEntries` as the stream's error (`From<RejectAppendEntries> for StreamAppendError`, in spec).
+pub open spec fn stream_of(r: Result<Option<LogIdOf>, crate::ports::openraft::errors::RejectAppendEntries>) -> crate::ports::openraft::raft::stream_append::StreamAppendResult {
+    match r {
+        Ok(x) => Ok(x),
+        Err(crate::ports::openraft::errors::RejectAppendEntries::RejectVote(rv)) => Err(crate::ports::openraft::raft::StreamAppendError::HigherVote(rv.higher)),
+        Err(crate::ports::openraft::errors::RejectAppendEntries::ConflictingLogId(cl)) => Err(crate::ports::openraft::raft::StreamAppendError::Conflict(cl.expect)),
+    }
+}
+
 /// The commands that carry a spec message (E1's coverage grows step by step: O4-2 the vote request).
 pub open spec fn is_msg_cmd(c: Command) -> bool {
     c is SendVote

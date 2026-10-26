@@ -209,11 +209,19 @@ impl Engine {
             self.inv_owed(v),
             *self == (Engine { state: RaftState { gs: GhostState { log: self.state.gs.log, next_io_g: self.state.gs.next_io_g, io_num_g: self.state.gs.io_num_g, ..old(self).state.gs }, ..old(self).state }, ..*old(self) }),
             old(self).state.glog().is_prefix_of(self.state.glog()),
+            forall|m: LRaftMessage| #![trigger crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), m)]
+                crate::ports::openraft::coupling::gstate::recorded(old(self).state.glog(), m) ==> crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), m),
     {
         let ghost pre = *self;
         proof { self.state.lemma_conf_of_log(); assert(replay(self.state.glog()) == self.alpha()); }
         self.state.ghost_mark_ready();
-        proof { Engine::lemma_inv_owed_mark(pre, *self, v); }
+        proof {
+            Engine::lemma_inv_owed_mark(pre, *self, v);
+            assert forall|m: LRaftMessage| #![trigger crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), m)]
+                crate::ports::openraft::coupling::gstate::recorded(pre.state.glog(), m) implies crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), m) by {
+                crate::ports::openraft::coupling::gstate::lemma_recorded_prefix(pre.state.glog(), self.state.glog(), m);
+            }
+        }
     }
 
     /// [O10-9] The same between `append_entries` and the carrier's owed commit step.

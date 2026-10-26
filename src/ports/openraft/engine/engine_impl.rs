@@ -769,6 +769,10 @@ impl Engine
         requires self.inv(), self.state.has_room(), Self::append_request_ok(self.state, segment), vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.ae_req_ok(*vote, segment),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
         ensures self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),   // [O4-4] the commit step owed (coupling.md §2.9)
+            // [O10-10] IOMatch: the reply queued (sent by the host once the io flushed) is the recorded `AppendResponse`
+            exists|i: int| #![trigger self.output.commands@[i]] 0 <= i < self.output.commands@.len()
+                && (self.output.commands@[i] matches Command::Respond { resp: Respond::AppendEntries(vs), .. }
+                    && crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs.value))),
             self.config == old(self).config, self.state.gs.universe == old(self).state.gs.universe, crate::ports::openraft::shims::verus_glue::is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, true, self.state.vote.data.leader_id, self.state.vote.data.committed)),   // [O4-4 (d)]
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -782,7 +786,15 @@ impl Engine
         );
 
         let ghost pre = *self;   // [O4-4]
-        let stream_result: StreamAppendResult = self.append_entries(vote, segment).map_err(Into::into);
+        let r0 = self.append_entries(vote, segment);
+        let ghost r = r0;   // [O10-10]
+        let stream_result: StreamAppendResult = match r0 {   // [O10-10, T3] `.map_err(Into::into)` written out: the error's `From` has no spec
+            Ok(x) => Ok(x),
+            Err(RejectAppendEntries::RejectVote(rv)) => Err(crate::ports::openraft::raft::StreamAppendError::HigherVote(rv.higher)),
+            Err(RejectAppendEntries::ConflictingLogId(cl)) => Err(crate::ports::openraft::raft::StreamAppendError::Conflict(cl.expect)),
+        };
+        let ghost sr = stream_result;   // [O10-10]
+        proof { assert(sr == crate::ports::openraft::coupling::view::stream_of(r)); }
         let ghost e1 = *self;   // [O4-4]
 
         let condition = if stream_result.is_ok() {
@@ -793,12 +805,22 @@ impl Engine
             None
         };
 
+        let vs = crate::ports::openraft::engine::ValueSender::new(stream_result, tx);   // [O10-10, T3] `Respond::new` written out: its `From` has no spec
         self.output.push_command(Command::Respond {
             when: condition,
-            resp: Respond::new(stream_result, tx),
+            resp: Respond::AppendEntries(vs),
         });
         proof { Engine::lemma_out_frame_trans(pre.output, e1.output, self.output); Engine::lemma_wire_ok_frame(e1, *self); }   // [O4-4] the reply is no message command
-    self.mark_ready_owed(Ghost(*vote));   // [O10-9] the step's end: a `Ready` mark
+        let ghost n = self.output.commands@.len() - 1;   // [O10-10] the reply's position
+        let ghost me = self.state.gc().my_id;
+        let ghost u = self.state.universe();
+        proof { assert(self.output.commands@[n] matches Command::Respond { resp: Respond::AppendEntries(vs2), .. } && vs2.value == sr); }
+        self.mark_ready_owed(Ghost(*vote));   // [O10-9] the step's end: a `Ready` mark
+        proof {
+            assert(crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::ae_reply_view(u, me, *vote, sr)));
+            assert(self.output.commands@[n] matches Command::Respond { resp: Respond::AppendEntries(vs2), .. }
+                && crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs2.value)));
+        }
     }
 
     #[verifier::spinoff_prover]
@@ -811,6 +833,7 @@ impl Engine
             self.ae_req_ok(*vote, segment),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
         ensures r is Ok ==> self.state.io_state.log_progress.accepted is Some,
             self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),   // [O4-4] the commit step at the request's vote is owed (coupling.md §2.9)
+            crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, crate::ports::openraft::coupling::view::stream_of(r))),   // [O10-10] IOMatch: the reply is the recorded one
             self.config == old(self).config, self.state.gs.universe == old(self).state.gs.universe, crate::ports::openraft::shims::verus_glue::is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, true, self.state.vote.data.leader_id, self.state.vote.data.committed)),   // [O4-4 (d)] the request's vote is at most the vote now
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -819,7 +842,11 @@ impl Engine
         proof { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(vote.leader_id, true); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(vote.leader_id, true, pre.state.vote.data.leader_id, pre.state.vote.data.committed); }   // [O4-4 (d)]
         match VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, vote) {   // [O4-4, T3] `?` written out: the early return carries the refusal's record
             Ok(()) => {}   // [O4-4, T3]
-            Err(e) => { self.ghost_ae_low_vote(Ghost(pre), Ghost(*vote), Ghost(seg)); proof { self.lemma_inv_owed(*vote); } return Err(From::from(e)); }   // [O4-4, T3] LRejectAppendEntries: a lower term
+            Err(e) => {
+                self.ghost_ae_low_vote(Ghost(pre), Ghost(*vote), Ghost(seg));
+                proof { self.lemma_inv_owed(*vote); reveal(Engine::wf); assert(crate::ports::openraft::coupling::follow::reject_resp(pre.alpha(), pre.state.gc()) == crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, Err(crate::ports::openraft::raft::StreamAppendError::HigherVote(e.higher)))); }   // [O10-10]
+                return Err(RejectAppendEntries::RejectVote(e));   // [O4-4, T3] LRejectAppendEntries: a lower term; [O10-10, T3] `From::from(e)` written out (no spec)
+            }
         }
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         self.ghost_ae_vote(Ghost(pre), Ghost(*vote), Ghost(crate::ports::openraft::coupling::follow::first_comp(pre.state.universe(), *vote, seg)));   // [O4-4] LStepDown when the term rises
@@ -833,7 +860,11 @@ impl Engine
         let leader_vote = self.following_leader_vote();
         match FollowingHandler::ensure_log_consecutive(&leader_vote, &mut self.config, &mut self.state, &mut self.output, segment.prev_log_id.as_ref()) {   // [O4-4, T3] `?` written out: the early return carries the refusal's record
             Ok(()) => {}   // [O4-4, T3]
-            Err(e) => { self.ghost_ae_conflict(Ghost(mid), Ghost(*vote), Ghost(seg)); proof { Engine::lemma_out_frame_trans(pre.output, mid.output, self.output); self.lemma_inv_owed(*vote); } return Err(e); }   // [O4-4, T3] LRejectAppendEntries: the prev conflicts
+            Err(e) => {
+                self.ghost_ae_conflict(Ghost(mid), Ghost(*vote), Ghost(seg));
+                proof { Engine::lemma_out_frame_trans(pre.output, mid.output, self.output); self.lemma_inv_owed(*vote); reveal(Engine::wf); assert(crate::ports::openraft::coupling::follow::reject_resp(mid.alpha(), mid.state.gc()) == crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, crate::ports::openraft::coupling::view::stream_of(Err(e)))); }   // [O10-10]
+                return Err(e);   // [O4-4, T3] LRejectAppendEntries: the prev conflicts
+            }
         }
         let ghost o1 = self.output;   // [O4-4]
         proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); } }   // [O3] the accepted io is at most the (committed) vote

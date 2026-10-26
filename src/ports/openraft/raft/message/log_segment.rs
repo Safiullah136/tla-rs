@@ -34,9 +34,19 @@ impl LogSegment {
         Self { prev_log_id, entries }
     }
 
+    /// The log id of the last entry, or `prev_log_id` if empty (`last`'s value).
+    pub open spec fn seg_last(&self) -> Option<LogIdOf> {
+        if self.entries@.len() > 0 { Some(self.entries@.last().log_id) } else { self.prev_log_id }
+    }
+
     /// Returns the log id of the last entry in this segment, or `prev_log_id` if empty.
-    pub fn last(&self) -> Option<LogIdOf> {
-        self.entries.last().map(|e| e.log_id()).or_else(|| self.prev_log_id.clone())
+    pub fn last(&self) -> (r: Option<LogIdOf>)
+        ensures r == self.seg_last(),
+    {
+        // [O10-10, T3] `self.entries.last().map(|e| e.log_id()).or_else(|| self.prev_log_id.clone())` written out:
+        // the closures have no spec
+        let n = self.entries.len();
+        if n > 0 { Some(self.entries[n - 1].log_id()) } else { self.prev_log_id }
     }
 }
 

@@ -975,3 +975,20 @@ openraft's integration tests do not run on the fork. They are written against me
 and the legacy crate, both generic over it, and would need the same monomorphization (roadmap O6, option B).
 The fork runs one workload: elections at start-up, then replication, commit and apply. It does not exercise
 snapshots, membership changes or failures; the differential harness (§12) covers those at the Engine boundary.
+
+## 14. O10-10 (2026-10-26): the follower's reply made specifiable
+
+The reply binding (coupling.md E1, O10-10) needs the value the `Respond` command carries to be a spec-level
+function of `append_entries`'s result. Three expressions stood in the way, each a `From`/closure whose
+specification the port had deferred (O2: `obeys_from_spec` false). They are written out, logic unchanged:
+
+| Change | Where | Why |
+|---|---|---|
+| T3: `self.entries.last().map(\|e\| e.log_id()).or_else(\|\| self.prev_log_id.clone())` -> `if n > 0 { Some(self.entries[n - 1].log_id()) } else { self.prev_log_id }`, with `ensures r == self.seg_last()` | `LogSegment::last` | the closures have no spec; `LogId` is `Copy` |
+| T3: `self.append_entries(vote, segment).map_err(Into::into)` -> a `match` building `StreamAppendError::HigherVote(rv.higher)` / `Conflict(cl.expect)` | `Engine::handle_append_entries` | `From<RejectAppendEntries> for StreamAppendError` has no spec (its `FromSpecImpl` is the deferred stub) |
+| T3: `Respond::new(stream_result, tx)` -> `Respond::AppendEntries(ValueSender::new(stream_result, tx))` (`ValueSender::new` gains `ensures r.value == res`) | `Engine::handle_append_entries` | `From<ValueSender<StreamAppendResult>> for Respond` is `external_body` with no spec |
+| T3: `return Err(From::from(e))` -> `return Err(RejectAppendEntries::RejectVote(e))` | `Engine::append_entries` | `From<RejectVote> for RejectAppendEntries` has no spec |
+
+Two contract clauses were added to seeded functions (no code change): `VoteHandler::update_vote` ensures a refusal
+names this node's vote (`e.higher == old(state).vote.data`), `FollowingHandler::ensure_log_consecutive` ensures a
+refusal is a `ConflictingLogId`.

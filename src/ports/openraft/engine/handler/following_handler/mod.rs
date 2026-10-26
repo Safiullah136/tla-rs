@@ -182,6 +182,7 @@ impl FollowingHandler<'_>
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), r is Ok ==> (*state == *old(state) && *config == *old(config)), crate::ports::openraft::coupling::member::mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]
            
             r is Err ==> state.wf(),   // [O4-4]
+            r matches Err(e) ==> e is ConflictingLogId,   // [O10-10] the refusal is a conflict
             r is Ok ==> match prev_log_id { Some(p) => old(state).reader_ok() ==> (p.index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(state).io_state.apply_progress.accepted) || old(state).log_ids.at_view(p.index as int) == Some(*p)), None => true },   // [O4-4] the prev matches
             r is Err ==> match prev_log_id {   // [O4-4] the prev conflicts; the log is cut at it
                 Some(p) => {

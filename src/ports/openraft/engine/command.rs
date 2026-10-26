@@ -565,7 +565,9 @@ impl<T> ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
 {
-    pub(crate) fn new(res: T, tx: OneshotSenderOf<T>) -> Self {
+    pub(crate) fn new(res: T, tx: OneshotSenderOf<T>) -> (r: Self)
+        ensures r.value == res,   // [O10-10] the reply the host will send
+    {
         Self { value: res, tx }
     }
 
