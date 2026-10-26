@@ -13,7 +13,6 @@ use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, axiom_kid};
 use crate::ports::tikv::surface::views::MvccView;
 use crate::ports::tikv::surface::couple::{fresh_at, fresh_start, couple, store_facts, commit_chain, commit_outcome, mine, lock_txn, rolls_back};
 use crate::ports::tikv::surface::views::{lock_at, key_same};
-use crate::ports::tikv::surface::abort::overlap_protected; // [T3b-5]
 use crate::ports::tikv::surface::segments::keys_hosted;
 use crate::ports::tikv::txn_types::{Key, TimeStamp};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
@@ -99,13 +98,11 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
 pub open spec fn cmd_overlap_free(cmd: Command, v: MvccView) -> bool {
     match cmd {
         Command::Commit(c) => forall|j: int| 0 <= j < c.keys@.len() ==> !rolls_back(v, (#[trigger] c.keys@[j]).0@, c.commit_ts.0 as int),
-        Command::Cleanup(c) => overlap_protected(v, c.key.0@, c.start_ts, true),
-        Command::CheckSecondaryLocks(_) => true, // the fence is protected: the overlapped write is admitted
-        Command::Rollback(c) => forall|j: int| 0 <= j < c.keys@.len() ==> overlap_protected(v, (#[trigger] c.keys@[j]).0@, c.start_ts, false),
-        Command::CheckTxnStatus(c) => overlap_protected(v, c.primary_key.0@, c.lock_ts, true),
+        // [T3b-5 step 3c (C)] the abort side carries no premise: a protected rollback over another transaction's record is the
+        // flag, an unprotected one writes nothing
         Command::ResolveLockLite(c) => forall|j: int| 0 <= j < c.resolve_keys@.len() ==> {
             let kb = (#[trigger] c.resolve_keys@[j]).0@;
-            if c.commit_ts.0 != 0 { !rolls_back(v, kb, c.commit_ts.0 as int) } else { overlap_protected(v, kb, c.start_ts, false) }
+            if c.commit_ts.0 != 0 { !rolls_back(v, kb, c.commit_ts.0 as int) } else { true }
         },
         Command::ResolveLock(c) => rl_overlap_free(v, c.key_locks@, c.txn_status@),
         _ => true,
@@ -117,7 +114,7 @@ pub open spec fn rl_overlap_free(v: MvccView, key_locks: Seq<(Key, Lock)>, statu
     forall|j: int| 0 <= j < key_locks.len() ==> {
         let kb = #[trigger] rl_key(key_locks, j);
         if rl_cts(statuses, key_locks, j).0 != 0 { !rolls_back(v, kb, rl_cts(statuses, key_locks, j).0 as int) }
-        else { overlap_protected(v, kb, rl_txn(key_locks, j), false) }
+        else { true } // [T3b-5 step 3c (C)]
     }
 }
 /// [T3b-5] The premise reads the command's keys alone: the same at a view agreeing on them.
@@ -131,18 +128,10 @@ pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
                 assert(cmd_keys(cmd)[j] == c.keys@[j]);
             }
         },
-        Command::Cleanup(c) => { assert(cmd_keys(cmd)[0] == c.key); },
-        Command::CheckSecondaryLocks(_) => {},
-        Command::Rollback(c) => {
-            assert forall|j: int| 0 <= j < c.keys@.len() implies overlap_protected(v1, (#[trigger] c.keys@[j]).0@, c.start_ts, false) by {
-                assert(cmd_keys(cmd)[j] == c.keys@[j]);
-            }
-        },
-        Command::CheckTxnStatus(c) => { assert(cmd_keys(cmd)[0] == c.primary_key); },
         Command::ResolveLockLite(c) => {
             assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies ({
                 let kb = (#[trigger] c.resolve_keys@[j]).0@;
-                if c.commit_ts.0 != 0 { !rolls_back(v1, kb, c.commit_ts.0 as int) } else { overlap_protected(v1, kb, c.start_ts, false) }
+                if c.commit_ts.0 != 0 { !rolls_back(v1, kb, c.commit_ts.0 as int) } else { true }
             }) by {
                 assert(cmd_keys(cmd)[j] == c.resolve_keys@[j]);
             }
@@ -152,7 +141,7 @@ pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
             let st = c.txn_status@;
             assert forall|j: int| 0 <= j < kl.len() implies ({
                 let kb = #[trigger] rl_key(kl, j);
-                if rl_cts(st, kl, j).0 != 0 { !rolls_back(v1, kb, rl_cts(st, kl, j).0 as int) } else { overlap_protected(v1, kb, rl_txn(kl, j), false) }
+                if rl_cts(st, kl, j).0 != 0 { !rolls_back(v1, kb, rl_cts(st, kl, j).0 as int) } else { true }
             }) by {
                 assert(cmd_keys(cmd)[j] == kl[j].0);
                 assert(rl_key(kl, j) == kl[j].0.0@);
@@ -584,6 +573,8 @@ pub open spec fn prewrite_static(cfg: TCfg, i: int, c: Prewrite) -> bool {
     let p = c.spec_prewriter(arbitrary());
     &&& muts_hosted(cfg, i, c.mutations@, c.start_ts.0 as int) && tx_known(cfg, c.start_ts.0 as int)
     &&& floor_of(c.start_ts, c.min_commit_ts) == cfg.c[c.start_ts.0 as int].initial_floor
+    // [T3b-5 step 3c (C)] the client contract: the request's primary is the transaction's (the lock on it names the key)
+    &&& kid(crate::ports::tikv::surface::codec::enc_key(p.primary@)) == cfg.c[c.start_ts.0 as int].primary
     &&& c.start_ts.0 > 0 && c.start_ts.0 < u64::MAX && c.lock_ttl < TTL_BOUND
     &&& p.kind.optimistic() && !p.kind.skips()
     &&& p.secondary_keys is None && !p.try_one_pc && p.assertion_level == AssertionLevel::Off

@@ -27,7 +27,7 @@ use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd
 use crate::ports::tikv::surface::compose_bridge::{lemma_run_wf, resolve_evidence_at, lemma_decided_commit_of_evidence};
 use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
     lemma_resolve_chain_stable_same, lemma_resolve_chain_held, rl_key, rl_txn, rl_cts, resolve_keys_cost,
-    lock_consistent, overlap_protected, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, lemma_cleanup_segments,
+    lock_consistent, cleanup_outcome, cleanup_log, cleanup_sched, cu_stages, lemma_cleanup_segments,
     lemma_cleanup_batch_view, lemma_lock_consistent_of, check_outcome, ck_log, ck_stages, lemma_check_segments,
     lemma_check_batch_view, rollback_chain, rollback_log, rollback_sched, rb_run_view, lemma_rollback_chain_segments, lemma_rollback_chain_view,
     lemma_cleanup_outcome_stable_same, lemma_check_outcome_stable_same, lemma_rollback_chain_stable_same,
@@ -244,7 +244,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                             assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0@) && dom.contains(key_hash(ks[j].0@)) by {
                     assert(cmd_keys(cmdg)[j] == ks[j]);
                 }
-                assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && overlap_protected(v0, ks[j].0@, ts, false) by {
+                assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) by {
                     lemma_lock_consistent_of(cfg, 0, vn, replay(h), ks[j].0@);
                     assert(key_same(vn, v0, ks[j].0@));
                     lemma_lock_consistent_same(vn, v0, ks[j].0@);
@@ -274,7 +274,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                     assert(cmd_keys(cmdg)[j] == ks[j]);
                 }
                 if !committing {
-                    assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) && overlap_protected(v0, ks[j].0@, ts, false) by {
+                    assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) by {
                         lemma_lock_consistent_of(cfg, 0, vn, replay(h), ks[j].0@);
                         assert(key_same(vn, v0, ks[j].0@));
                         lemma_lock_consistent_same(vn, v0, ks[j].0@);
@@ -292,7 +292,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                     assert(rl_key(kl, j) == cmd_keys(cmdg)[j].0@);
                 }
                 assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies
-                    lock_consistent(v0, #[trigger] rl_key(kl, j)) && overlap_protected(v0, rl_key(kl, j), rl_txn(kl, j), false) by {
+                    lock_consistent(v0, #[trigger] rl_key(kl, j)) by {
                     assert(resolve_evidence_at(cfg, h, env, kl, st, j));
                     lemma_lock_consistent_of(cfg, 0, vn, replay(h), rl_key(kl, j));
                     assert(key_same(vn, v0, rl_key(kl, j)));
@@ -457,7 +457,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@;
                     let st = cu_stages(vn, kb, ts, true, o, n);
                     let log1 = cleanup_log(cfg, h, vn, kb, ts, true, o, n, st);
-                    let sch1 = cleanup_sched(sch, st);
+                    let sch1 = cleanup_sched(sch, crate::ports::tikv::surface::abort::cu_segs(vn, kb, ts, true, o, n)); // [T3b-5 step 3c (C)] segments
                                             lemma_cleanup_outcome_stable_same(v0, vn, kb, ts, true, o, n, rel);
                         assert(crate::ports::tikv::surface::views::classic_lock(v0, kb)); assert(lock_at(vn, kb) == lock_at(v0, kb)); assert(crate::ports::tikv::surface::views::classic_lock(vn, kb)); // [T3b-2] from `cmd_classic` at v0, the key the same
                         lemma_cleanup_segments(cfg, 0, h, vn, kb, ts, true, o, n, rel, st);

@@ -23,8 +23,8 @@ use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::is_encoded;
 use crate::ports::tikv::surface::views::{view_ok, lock_at, TTL_BOUND, write_at, has_version};
 use crate::ports::tikv::surface::couple::{rolls_back, plain_rollback};
-use crate::ports::tikv::surface::abort::{overlap_protected, cu_own, lock_consistent, cleanup_outcome, rollback_outcome, missing_lock_outcome, rollback_cost,
-    rollback_fits, rollback_put, lemma_no_record_not_rolled_back, marks, mark_ok, rb_mark, mark_cost, lemma_mark_cost_nonneg}; // [T3b-5 step 3c-ii]
+use crate::ports::tikv::surface::abort::{cu_own, lock_consistent, cleanup_outcome, rollback_outcome, missing_lock_outcome, rollback_cost,
+    rollback_fits, rollback_put, rollback_put_norec, lemma_no_record_not_rolled_back, marks, mark_ok, rb_mark, mark_cost, lemma_mark_cost_nonneg}; // [T3b-5 step 3c-ii, 3c (C)]
 use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result};
 use crate::ports::tikv::storage::mvcc::txn::{pending_lock, buffer_frame};
 use crate::ports::tikv::storage::TxnStatus as _;
@@ -52,9 +52,9 @@ pub fn cleanup<S: Snapshot>(
         pending_lock(old(txn).modifies@, key) is None,
         old(txn).start_ts == old(reader).start_ts,
         // [T1c] the store's facts through the Couple (`coupling.md` §5): the locker of a key has no record on it;
-        // [T3b-5 step 3c-i] the overlapped write admitted where the rollback is protected, the residual premise elsewhere
+        // [T3b-5 step 3c-i, 3c (C)] the overlapped write admitted everywhere: the flag where the rollback is protected, no
+        // record where it is not
         lock_consistent(old(reader).reader.snapshot.mvcc_view(), key.0@),
-        overlap_protected(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, protect_rollback),
         // [T1c] the batch's byte counter does not overflow (a resource bound, `gate.md`); [T3b-5 step 3c-ii] with the mark's
         // bytes when a protected rollback marks another transaction's async lock on the key
         rollback_fits(*old(txn), key.0@),
@@ -116,7 +116,7 @@ pub fn cleanup<S: Snapshot>(
                 }
             }
             proof { assert(v.lock.dom().contains(kb)); assert(lock.for_update_ts.0 == 0); } // the gate: not pessimistic
-            proof { assert(cu_own(v, kb, start_ts)); assert(overlap_protected(v, kb, start_ts, false)); } // [T3b-5 step 3c-i] the premise in the lock's terms
+            proof { assert(cu_own(v, kb, start_ts)); }
             proof { assert(!marks(v, kb, t)); } // [T3b-5 step 3c-ii] the key's lock is the transaction's own: nothing to mark
             let r = rollback_lock( // [port, T1c, T3] bound, for the proof
                 txn,
@@ -172,9 +172,8 @@ pub fn cleanup<S: Snapshot>(
                 // one); none means nothing to mark
                 if lock is Some { assert(v.lock.dom().contains(kb)); assert(lock_at(v, kb) == lock); assert(lock.unwrap().ts != start_ts); }
                 else { assert(!marks(v, kb, t)); }
-                // [T3b-5 step 3c-i] not the transaction's lock: the premise in the action's terms
+                // [T3b-5 step 3c-i] not the transaction's lock
                 assert(!cu_own(v, kb, start_ts));
-                assert(has_version(v, kb, t) ==> protect_rollback);
             }
             match check_txn_status_missing_lock(
                 txn,
@@ -203,6 +202,16 @@ pub fn cleanup<S: Snapshot>(
                     proof {
                         lemma_no_record_not_rolled_back(v, kb, t);
                         let act = MissingLockAction::rollback_protect_spec(protect_rollback);
+                        if has_version(v, kb, t) && !protect_rollback {
+                            // [T3b-5 step 3c (C)] the unprotected rollback over another transaction's commit record: the collapse alone
+                            assert(act is Rollback);
+                            let collapsed = choose|c: Option<int>| #[trigger] rollback_put_norec(old(txn).modifies@, txn.modifies@, kb, c)
+                                && (c is Some ==> rolls_back(v, kb, c.unwrap()) && c.unwrap() < t && plain_rollback(v, kb, c.unwrap()));
+                            assert(rollback_put_norec(old(txn).modifies@, txn.modifies@, kb, collapsed)
+                                && (collapsed is Some ==> rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap())));
+                            assert(cleanup_outcome(v, kb, start_ts, protect_rollback, *old(txn), *txn, None::<ReleasedLock>));
+                        } else {
+                        assert(!(has_version(v, kb, t) && act is Rollback));
                         let collapsed = choose|c: Option<int>| #[trigger] rollback_put(old(txn).modifies@, txn.modifies@, kb, t, c)
                             && (c is Some ==> act is Rollback && rolls_back(v, kb, c.unwrap()) && c.unwrap() < t && plain_rollback(v, kb, c.unwrap()))
                             && mark_ok(v, kb, t, act is ProtectedRollback && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old(txn).modifies@, txn.modifies@, kb, c));
@@ -211,6 +220,7 @@ pub fn cleanup<S: Snapshot>(
                             && mark_ok(v, kb, t, !(!protect_rollback) && marks(v, kb, t) && !has_version(v, kb, t), rb_mark(old(txn).modifies@, txn.modifies@, kb, collapsed))); // [T3b-5 step 3c-ii]
                         assert(!has_version(v, kb, t) ==> (crate::ports::tikv::txn_types::protected_write(crate::ports::tikv::surface::codec::write_of(txn.modifies@.last()->Put_2@).unwrap()) <==> !(!protect_rollback)));
                         assert(cleanup_outcome(v, kb, start_ts, protect_rollback, *old(txn), *txn, None::<ReleasedLock>));
+                        }
                     }
                     Ok(None)
                 }

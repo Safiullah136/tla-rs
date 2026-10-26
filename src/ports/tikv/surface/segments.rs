@@ -579,6 +579,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         prewrite_chain(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs),
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         0 <= j <= ms.len(),
@@ -643,6 +644,14 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             let b = new[new.len() - 1]->Put_2@;
             let lk = lock_of(b).unwrap();
             lemma_lock_shape_ok(lk, m, primary, start_ts, ttl, txn_size, min_commit_ts, txn_source);
+            // [T3b-5 step 3c (C)] the lock names the request's primary, the transaction's: at the primary key it names the key
+            assert(lk.primary@ == primary);
+            crate::ports::tikv::surface::codec::axiom_enc_dec(primary);
+            if kid(kb) == cfg.c[start_ts.0 as int].primary {
+                crate::ports::tikv::surface::codec::axiom_kid(kb);
+                crate::ports::tikv::surface::codec::axiom_kid(crate::ports::tikv::surface::codec::enc_key(primary));
+                assert(kb == crate::ports::tikv::surface::codec::enc_key(primary));
+            }
             lemma_prewrite_cert(cfg, i, vj, s, kb, lk, start_ts, b);
             let label = prewrite_label(k, t);
             let s_ = local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: t, key: k });
@@ -1434,6 +1443,7 @@ pub proof fn lemma_prewrite_segments_async(cfg: TCfg, i: int, log: Seq<Entry>, v
         prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
         sk is Some,
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
@@ -1470,6 +1480,7 @@ proof fn lemma_async_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
         sk is Some,
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
@@ -1495,6 +1506,7 @@ proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
         sk is Some,
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
@@ -1506,10 +1518,34 @@ proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
     ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
 {
     lemma_async_step_async_core(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j);
+    // [T3b-5 step 3c (C)] the fold spelled out (the Couple grew: the single query became brittle)
+    let l2 = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j);
+    let t = start_ts.0 as int;
+    let vjn = async_view(v, ms, fb, states, j);
+    assert(log_inv(cfg, i, l2) && fully_closed(l2));
+    assert(couple(cfg, i, vjn, replay(l2)));
+    assert(view_ok(vjn));
+    assert(store_facts(cfg, i, replay(l2)));
+    assert(forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@));
+    assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
+    assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
+    assert(replay(l2).decided == replay(log).decided);
+    assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+    assert(forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
+        && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]));
+    assert(async_framed(log, l2, ms, fb, j));
+    assert(forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] async_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+        replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+        && replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).mins[kid(ms[j2].spec_key().0@)] == outs[j2].unwrap().0.0 as int);
+    assert(forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] classic_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+        replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+        && !replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@)));
+    assert(fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t));
+    assert(async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j));
 }
 
 /// [T3b-2] One step of the async chain: an async record written (its certificate at the running view).
-#[verifier::rlimit(300)] // [T3b-5] the view's lock clause grew (the marks)
+#[verifier::rlimit(600)] // [T3b-5] the view's lock clause grew (the marks); [T3b-5 step 3c (C)] the Couple's primary clause
 proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
     primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
     states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
@@ -1519,6 +1555,7 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
         sk is Some,
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
@@ -1599,6 +1636,14 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             }
         }
         if k == cfg.c[t].primary { assert(lock_floor(lk) >= cfg.c[t].initial_floor); }
+        // [T3b-5 step 3c (C)] the lock names the request's primary, the transaction's: at the primary key it names the key
+        assert(lk.primary@ == primary);
+        crate::ports::tikv::surface::codec::axiom_enc_dec(primary);
+        if kid(kb) == cfg.c[start_ts.0 as int].primary {
+            crate::ports::tikv::surface::codec::axiom_kid(kb);
+            crate::ports::tikv::surface::codec::axiom_kid(crate::ports::tikv::surface::codec::enc_key(primary));
+            assert(kb == crate::ports::tikv::surface::codec::enc_key(primary));
+        }
         lemma_prewrite_async_cert(cfg, i, vj, s, kb, lk, start_ts, b, fbf);
         let label = prewrite_async_label(k, t, min.0 as int, fbf);
         let a = Action::PrewriteAsync { txn: t, key: k, min: min.0 as int };
@@ -1657,6 +1702,9 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         }
         assert(async_framed(log, l2, ms, fb, j));
         assert(fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t));
+        // [T3b-5 step 3c (C)] the decisions' frame spelled out (the Couple grew: the single query became brittle)
+        assert(s_.decided == s.decided);
+        assert(replay(l2).decided == replay(log).decided);
 }
 
 /// [T3b-2] One step of the async chain: a classic record written after the fallback.
@@ -1670,6 +1718,7 @@ proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
         sk is Some,
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
@@ -1708,6 +1757,14 @@ proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         let b = new[new.len() - 1]->Put_2@;
         let lk = lock_of(b).unwrap();
         lemma_lock_shape_ok(lk, m, primary, start_ts, ttl, txn_size, min_commit_ts, txn_source);
+        // [T3b-5 step 3c (C)] the lock names the request's primary, the transaction's: at the primary key it names the key
+        assert(lk.primary@ == primary);
+        crate::ports::tikv::surface::codec::axiom_enc_dec(primary);
+        if kid(kb) == cfg.c[start_ts.0 as int].primary {
+            crate::ports::tikv::surface::codec::axiom_kid(kb);
+            crate::ports::tikv::surface::codec::axiom_kid(crate::ports::tikv::surface::codec::enc_key(primary));
+            assert(kb == crate::ports::tikv::surface::codec::enc_key(primary));
+        }
         lemma_prewrite_cert(cfg, i, vj, s, kb, lk, start_ts, b);
         let label = prewrite_label(k, t);
         let s_ = local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: t, key: k });
@@ -1748,6 +1805,25 @@ proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
             lemma_lock_batch_keeps_untouched(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size,
                 min_commit_ts, txn_source, ms[j2].spec_key().0@);
         }
+        // [T3b-5 step 3c (C)] the invariant's conjuncts, one query each (the Couple grew: the single query became brittle)
+        let vjn = async_view(v, ms, fb, states, j);
+        assert(log_inv(cfg, i, l2) && fully_closed(l2));
+        assert(couple(cfg, i, vjn, replay(l2)));
+        assert(view_ok(vjn));
+        assert(store_facts(cfg, i, replay(l2)));
+        assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
+        assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
+        assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+        assert(replay(l2).decided == replay(log).decided);
+        assert forall|t2: int| t2 != t implies (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
+            && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]) by {
+            assert(replay(l2) == s_);
+            assert(s_.pushed == s.pushed);
+            assert(replay(l).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2));
+        }
+        assert(async_framed(log, l2, ms, fb, j));
+        assert(fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t));
+        assert(async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j));
 }
 
 /// [T3b-2] One step of the async chain that wrote nothing: a duplicate, a `CheckNotExists`, or a swallowed error.
@@ -1760,6 +1836,7 @@ proof fn lemma_async_step_none(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
         sk is Some,
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
@@ -1856,6 +1933,7 @@ proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, 
         prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
         sk is Some,
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
@@ -1902,6 +1980,14 @@ proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, 
             let b = new[new.len() - 1]->Put_2@;
             let lk = lock_of(b).unwrap();
             lemma_lock_shape_ok(lk, m, primary, start_ts, ttl, txn_size, min_commit_ts, txn_source);
+            // [T3b-5 step 3c (C)] the lock names the request's primary, the transaction's: at the primary key it names the key
+            assert(lk.primary@ == primary);
+            crate::ports::tikv::surface::codec::axiom_enc_dec(primary);
+            if kid(kb) == cfg.c[start_ts.0 as int].primary {
+                crate::ports::tikv::surface::codec::axiom_kid(kb);
+                crate::ports::tikv::surface::codec::axiom_kid(crate::ports::tikv::surface::codec::enc_key(primary));
+                assert(kb == crate::ports::tikv::surface::codec::enc_key(primary));
+            }
             lemma_prewrite_cert(cfg, i, v, s, kb, lk, start_ts, b);
             let label = prewrite_label(k, t);
             let s_ = local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: t, key: k });

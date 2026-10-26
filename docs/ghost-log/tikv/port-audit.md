@@ -1371,3 +1371,19 @@ buffer after the mark named), `csl_marks_cost` and its lemmas, the gate's byte r
 at the call sites, the classic premises removed. No other logic change: `surface/{views,codec,couple,abort,
 compose_bridge,ready,drivers,effects}.rs` (the marked lock, the Couple's blindness, the shapes, the outcomes, the
 certificates, the chains' premises), as coupling.md §4.30.
+
+### 4.65 [T3b-5 step 3c (C)] The unprotected rollback over another transaction's record (2026-10-26)
+
+`storage/txn/actions/check_txn_status.rs`: `rollback_lock`'s premise `overlap_protected` gone, the no-record batch
+proved (`protected == own_protected(v, kb)`; `make_rollback` returns `None`); `check_txn_status_missing_lock`'s
+premise `has_version ⇒ !(action is Rollback)` gone, the collapse-alone batch proved (`construct_write` returns
+`None`); `check_txn_status_lock_exists`'s premise gone. `storage/txn/actions/cleanup.rs`: the premise gone, the
+no-record branch of the missing-lock path. `storage/txn/commands/{check_txn_status,cleanup,rollback,resolve_lock}.rs`:
+the gates' `overlap_protected` conjuncts gone. No other logic change: `surface/abort.rs` (`own_protected`,
+`rb_norec`, the no-record shapes, outcomes, witness, stages, views, logs, segments, `lemma_abort_norec_cert`, the
+chain, the held / untouched / stable lemmas; `overlap_protected` deleted), `surface/couple.rs` (the Couple's
+primary clause, the prewrite certificates' premise), `surface/segments.rs` (the prewrite chains' premise, the
+certificates' derivation; `rlimit` on the two async steps, which verify alone within the default but not in module
+mode), `surface/compose_bridge.rs` (the composed rollback / cleanup chains by segments, the check's), `surface/ready.rs`
+(`cmd_overlap_free`'s abort arms withdrawn, `prewrite_static`'s primary clause), `surface/{drivers,effects}.rs` (the
+premises gone, the schedules by segments, `prewrite_ready`'s clause), as coupling.md §4.31.

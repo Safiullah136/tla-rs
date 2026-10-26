@@ -307,7 +307,7 @@ bridge and the driver follow):
 | own lock, expired (or `current_ts == 0`) → `rollback_lock`: `get_txn_commit_record` finds `t`'s rollback → `unlock_key` alone | `ResolveAbort{t,k}` with the rollback there already (a secondary: `wf` forbids a locked primary with its rollback) |
 | … no record of `t` → `delete_value` (a long `Put`), `put_write(key, t, Rollback)` (protected iff `key` is the lock's primary or a pipelined-DML generation), `collapse_prev_rollback` when unprotected rollbacks are collapsed (`Rollback` / `ResolveLock`: `!protect_rollback`), `unlock_key` | `AbortPrimary{t}` at the primary (`begun`) / `ResolveAbort{t,k}` at a secondary (`decided_against`): `Lock(k) := ⊥`, `Rollback(t,k) := ⊤` (+ `Aborted(t)`); then `Collapse{c,k}` for the earlier rollback `(c,k)` deleted, if any |
 | … a non-rollback record of `t` → `panic!` | unreachable: `lock_consistent` (a locker has no record on its key: `store_facts`) |
-| … `overlapped_write = Some` (another transaction committed at `t`) → an overlapped rollback / nothing written | unreachable: `slot_free` (a begun transaction's timestamp is no ticket: `fresh_start`) |
+| … `overlapped_write = Some` (another transaction committed at `t`) → the record flagged (`has_overlapped_rollback`, the reader's fence) when protected — the primary, the `Cleanup` / `CheckTxnStatus` commands, the fence — else nothing written | [T3b-5 step 3c-i] the flag: `AbortPrimary{t}` / `ResolveAbort{t,k}` with the flagged record as the rollback; [T3b-5 step 3c (C)] no record: the own lock at a secondary → `ResolveAbort{t,k}` then `Collapse{t,k}` (one stage), a missing lock → `Collapse{c,k}` alone or a stutter |
 | no lock of `t` → `check_txn_status_missing_lock`: a commit record of `t` → `Committed` (the `Committed` error) | the transaction committed: no action (the reply) |
 | … a rollback of `t` → `RolledBack`, nothing written | a duplicate: `Stutter` |
 | … no record → the collapse (iff `MissingLockAction::Rollback`), `mark_rollback_on_mismatching_lock` (a no-op under the gate: it marks async-commit locks only), `put_write(key, t, Rollback)` | `AbortPrimary{t}` / `ResolveAbort{t,k}` with no lock to remove: `Rollback(t,k) := ⊤`; `Collapse{c,k}` first if one was deleted |
@@ -905,7 +905,7 @@ argument. Filled with the exec certificates; Commit's rows landed 2026-10-20.
 | `Prewrite{t, k}` (`actions::prewrite::prewrite`, the lock written) | `Lock(k)`, `LockMin(k)` | `k` unlocked (in `K`); every installed version of `k` committed before `t` (`Installed(·, k)`, in `K`, append-only: a version appearing later would be a later commit, excluded by the latch on `k`); `!Rollback(t, k)` (in `K`); the start timestamp fresh at `k` (`fresh_start`) | in `K` / in `K` / in `K` / stable: a start timestamp is never a commit timestamp (`wf`), and `installed` is append-only |
 | the duplicate prewrite (the lock is `t`'s own) and `CheckNotExists` | none | `Lock(k) = t` (in `K`) / the versions of `k` (in `K`) | in `K` |
 | `ReadKey{Read{ts, k, writer}}` (`PointGetter::get`) | `Read(r)` | the lock on `k` (none, above `ts`, non-data, or minimum above `ts`); the data versions of `k` at or below `ts` (`Installed(·, k)`) | a read is a one-step window at its snapshot (roadmap §3.1): the facts are those of the certified prefix the snapshot is, nothing is carried across windows |
-| `AbortPrimary{t}` / `ResolveAbort{t, k}` (`cleanup` → `rollback_lock` with the lock, `check_txn_status_missing_lock` without; `check_txn_status_lock_exists` on an expired lock) (T1c) | `Lock(k)`, `LockMin(k)` if the lock was `t`'s; `Rollback(t, k)`; on the primary `Aborted(t)` | the lock on `k` (`t`'s, another's, none: in `K`); no commit record of `t` on `k` (`Installed(t, k)`, in `K`); the slot at `t` free (`Installed(·, k)` at `t`: in `K`); `t`'s rollback on `k` or not (`Rollback(t, k)`, in `K`) | in `K`; the two store facts (`lock_consistent`, `slot_free`) from the Couple at the snapshot, stable under the latches on `k` |
+| `AbortPrimary{t}` / `ResolveAbort{t, k}` (`cleanup` → `rollback_lock` with the lock, `check_txn_status_missing_lock` without; `check_txn_status_lock_exists` on an expired lock) (T1c) | `Lock(k)`, `LockMin(k)` if the lock was `t`'s; `Rollback(t, k)`; on the primary `Aborted(t)` | the lock on `k` (`t`'s, another's, none: in `K`); no commit record of `t` on `k` (`Installed(t, k)`, in `K`); another transaction's record at `t`, if any (`Installed(·, k)` at `t`: in `K`; [T3b-5 step 3c] flagged by a protected rollback, left by an unprotected one — no record then); `t`'s rollback on `k` or not (`Rollback(t, k)`, in `K`) | in `K`; the store fact `lock_consistent` from the Couple at the snapshot, stable under the latches on `k` ([T3b-5 step 3c (C)] `slot_free` withdrawn) |
 | `Collapse{c, k}` (`collapse_prev_rollback`, with the rollback above) (T1c) | `Rollback(c, k)` | the earlier unprotected rollback record at `c` (`Rollback(c, k)`, in `K`); the collapsing record above it (written in the same batch) | in `K` |
 | `PushMin{t, lower}` (`check_txn_status_lock_exists`, the lock live and pushed) (T1c) | `LockMin(k)`, `Pushed(t)` | `Lock(k) = t` with its minimum (in `K`); `t` not committed (`Installed(t, k)`, in `K`), not aborted (the Couple's invariant: the lock on a primary is not an aborted transaction's) | in `K` |
 | the duplicate rollback (`RolledBack`), the committed transaction (`Committed`), the live lock unpushed, `TxnNotFound` (T1c) | none | `Rollback(t, k)` / `Installed(t, k)` / `Lock(k)` (in `K`) | in `K` |
@@ -1263,3 +1263,27 @@ primary keeps its lock and its minimum through the rollback. So `mismatch_classi
 every gate, chain and driver; what stays classic is the client's own `Cleanup` / `Rollback` and the check under
 `force_sync_commit` (host-contract.md §4), and the byte room for the mark is a view premise like the push's
 (`check_view_ok`, the fence's `csl_marks_cost`, the cleanup action's conditional bound).
+
+### 4.31 [T3b-5 step 3c (C)] The unprotected rollback over another transaction's record: no record (2026-10-26)
+
+Where TiKV's rollback of `t` finds another transaction's commit record at version `t` and the rollback is
+unprotected — the transaction's own lock at a secondary (`rollback_lock` protects the key the lock names as its
+primary), or a missing lock under the unprotected action of `Rollback` / `ResolveLock` / `ResolveLockLite` — it
+writes no record at all: the lock goes (with the long value), an earlier plain rollback may collapse, and the
+version at `t` is left as it is (a stale prewrite of `t` finds it as it would a rollback record). The spec side
+reads it as follows. The own lock's release is one stage of two segments, `ResolveAbort{t, k}` and then
+`Collapse{t, k}`: the first makes the rollback's entry (the lock's release, the decision against `t` as its
+evidence), the second removes it (the key holds no record of `t`); the Couple holds at the pair's end alone
+(`lemma_abort_norec_cert`), and the composition admits both (the evidence of the first, none of the second). The
+missing lock's is `Collapse{c, k}` alone when an earlier rollback collapsed, else no step (a stutter: the reply
+`LockNotExist` is unbound). `rb_norec` names the case, the batches are `rollback_batch_norec` / `rollback_put_norec`,
+and the stages' views and logs branch on it; the schedules count segments (`rb_segs`, `cu_segs`).
+
+The rollback at a transaction's primary always has a record (`AbortPrimary` needs one: the Couple's aborted
+clause): `rollback_lock` protects the key the lock names as primary, and that the transaction's primary is such a
+key is the client contract through the prewrite. The Couple gains the clause — on a hosted key locked by `t` that
+is `t`'s primary, `enc_key(lock.primary) == kof(k)` — which the prewrite certificates establish from the request
+(`kid(enc_key(request.primary)) == cfg.c[t].primary`: `prewrite_static` / `prewrite_ready`, carried by the chains)
+and every other certificate keeps (the lock untouched, removed, or rewritten with its primary); the chains read it
+back with `lemma_own_protected_of_couple`. With that, `overlap_protected` leaves every gate, action, driver and
+effect, and `cmd_overlap_free` keeps its commit arm alone (3b's).

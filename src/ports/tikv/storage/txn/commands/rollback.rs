@@ -26,7 +26,7 @@ use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::is_encoded;
 use crate::ports::tikv::surface::views::{MvccView, view_ok};
 use crate::ports::tikv::surface::couple::{untouched, lemma_untouched_pending};
-use crate::ports::tikv::surface::abort::{cleanup_outcome, lock_consistent, overlap_protected, rollback_cost, rollback_fits, rollback_keys_cost,
+use crate::ports::tikv::surface::abort::{cleanup_outcome, lock_consistent, rollback_cost, rollback_fits, rollback_keys_cost,
     rollback_chain, cleanup_outcome_at, lemma_rb_cost_step, lemma_rb_cost_prefix, lemma_cleanup_keeps_untouched};
 use crate::ports::tikv::storage::mvcc::ReleasedLock;
 use crate::ports::tikv::storage::mvcc::reader::rwf;
@@ -70,7 +70,7 @@ pub open spec fn rollback_gate(keys: Seq<Key>, start_ts: TimeStamp, v: MvccView)
     &&& view_ok(v) && start_ts.0 > 0
     &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded(#[trigger] keys[j].0@)
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
-    &&& forall|j: int| 0 <= j < keys.len() ==> lock_consistent(v, #[trigger] keys[j].0@) && overlap_protected(v, keys[j].0@, start_ts, false)
+    &&& forall|j: int| 0 <= j < keys.len() ==> lock_consistent(v, #[trigger] keys[j].0@) // [T3b-5 step 3c (C)] no overlap premise: an unprotected rollback over another transaction's record writes nothing
     &&& rollback_keys_cost(keys) <= usize::MAX
     &&& forall|j: int| 0 <= j < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] keys[j].0@) // [T3b-2] the client's own rollback: classic locks (its fallback rule, host-contract.md)
 }
@@ -82,7 +82,7 @@ pub open spec fn rollback_gate_resolver(keys: Seq<Key>, start_ts: TimeStamp, v: 
     &&& view_ok(v) && start_ts.0 > 0
     &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded(#[trigger] keys[j].0@)
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
-    &&& forall|j: int| 0 <= j < keys.len() ==> lock_consistent(v, #[trigger] keys[j].0@) && overlap_protected(v, keys[j].0@, start_ts, false)
+    &&& forall|j: int| 0 <= j < keys.len() ==> lock_consistent(v, #[trigger] keys[j].0@) // [T3b-5 step 3c (C)] no overlap premise: an unprotected rollback over another transaction's record writes nothing
     &&& rollback_keys_cost(keys) <= usize::MAX
 }
 

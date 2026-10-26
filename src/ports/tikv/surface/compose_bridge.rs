@@ -461,7 +461,8 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
             replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int) || fenced_at(log, start_ts.0 as int),
         0 <= j <= rb_stages(v, kb, start_ts, collapse_own, collapse_missing, old, new),
-    ensures store_composed(cfg, rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j), env, cleanup_sched(sched, j)),
+    ensures store_composed(cfg, rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j), env,
+        cleanup_sched(sched, crate::ports::tikv::surface::abort::rb_segs(v, kb, start_ts, collapse_own, collapse_missing, old, new, j))), // [T3b-5 step 3c (C)] segments
     decreases j,
 {
     let t = start_ts.0 as int;
@@ -473,16 +474,47 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         lemma_run_wf(cfg, log, env, sched);
         lemma_no_decided_of_fence(cfg, log, env, t);
     }
-    if j == 1 {
+    let norec = crate::ports::tikv::surface::abort::rb_norec(v, kb, start_ts, collapse_missing); // [T3b-5 step 3c (C)]
+    let own = crate::ports::tikv::surface::abort::cu_own(v, kb, start_ts);
+    if j == 1 && norec && !own {
+        // [T3b-5 step 3c (C)] the earlier rollback's collapse alone: no evidence
+        lemma_rollback_segments(cfg, 0, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 1);
+        let c = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new).1.unwrap();
+        let label = collapse_label(k, c);
+        assert(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == action_seg(cfg, log, label));
+        assert(ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), label));
+        lemma_store_segment(cfg, log, env, sched, label);
+        assert(crate::ports::tikv::surface::abort::rb_segs(v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == 1);
+    } else if j == 1 && norec {
+        // [T3b-5 step 3c (C)] the own lock at a secondary released without a record: the rollback's segment (its evidence),
+        // then its entry's collapse (none)
+        lemma_rollback_segments(cfg, 0, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 1);
+        let label1 = abort_label(cfg, k, t, abort_ev(cfg, v, kb, t));
+        let la = action_seg(cfg, log, label1);
+        assert(log_inv(cfg, 0, la) && fully_closed(la)); // the chain certified the pair's first segment
+        lemma_ev_abort(cfg, log, env, sched, v, kb, t);
+        lemma_store_segment(cfg, log, env, sched, label1);
+        let sc1 = sched.push(0);
+        let label2 = collapse_label(k, t);
+        assert(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == action_seg(cfg, la, label2));
+        assert(ev_ok(cfg, global(cfg, run_state(cfg, la, env, sc1)), label2));
+        lemma_store_segment(cfg, la, env, sc1, label2);
+        assert(crate::ports::tikv::surface::abort::rb_segs(v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == 2);
+        assert(cleanup_sched(sched, 2) == sc1.push(0));
+    } else if j == 1 {
         lemma_rollback_segments(cfg, 0, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 1);
         let label = abort_label(cfg, k, t, abort_ev(cfg, v, kb, t));
         assert(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == action_seg(cfg, log, label));
         lemma_ev_abort(cfg, log, env, sched, v, kb, t);
         lemma_store_segment(cfg, log, env, sched, label);
+        assert(crate::ports::tikv::surface::abort::rb_segs(v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == 1);
     } else if j == 2 {
         lemma_rollback_log_composed(cfg, log, env, sched, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 1);
         let l1 = rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1);
-        let sc1 = cleanup_sched(sched, 1);
+        let n1 = crate::ports::tikv::surface::abort::rb_segs(v, kb, start_ts, collapse_own, collapse_missing, old, new, 1);
+        let sc1 = cleanup_sched(sched, n1);
+        assert(crate::ports::tikv::surface::abort::rb_segs(v, kb, start_ts, collapse_own, collapse_missing, old, new, 2) == n1 + 1);
+        assert(cleanup_sched(sched, n1 + 1) == sc1.push(0));
         lemma_rollback_segments(cfg, 0, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 2);
         let c = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new).1.unwrap();
         let label = collapse_label(k, c);
@@ -507,7 +539,8 @@ pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Ent
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
             replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int) || fenced_at(log, start_ts.0 as int),
         0 <= j <= cu_stages(v, kb, start_ts, protect, old, new),
-    ensures store_composed(cfg, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j), env, cleanup_sched(sched, j)),
+    ensures store_composed(cfg, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j), env,
+        cleanup_sched(sched, crate::ports::tikv::surface::abort::rb_segs(v, kb, start_ts, !protect, !protect, old, new, j))), // [T3b-5 step 3c (C)] segments
 {
     lemma_rollback_log_composed(cfg, log, env, sched, v, kb, start_ts, !protect, !protect, old, new, r, j);
 }
@@ -581,7 +614,7 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
         }
         lemma_cleanup_log_composed(cfg, l, env, sc, vv, kb, start_ts, false, old, new, r, st);
         assert(rollback_log(cfg, log, v, keys, start_ts, states, j) == cleanup_log(cfg, l, vv, kb, start_ts, false, old, new, st));
-        assert(rollback_sched(sched, v, keys, start_ts, states, j) == cleanup_sched(sc, st));
+        assert(rollback_sched(sched, v, keys, start_ts, states, j) == cleanup_sched(sc, crate::ports::tikv::surface::abort::cu_segs(vv, kb, start_ts, false, old, new))); // [T3b-5 step 3c (C)]
     }
 }
 
@@ -837,6 +870,14 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
     if ck_rollback(v, kb, lock_ts, r) {
         lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
         lemma_rollback_log_composed(cfg, log, env, sched, v, kb, lock_ts, true, false, old, new, r.1, j);
+        // [T3b-5 step 3c (C)] a stage is a segment here: the own lock at the primary is protected (the Couple's clause), a
+        // missing lock's record is protected (no unprotected action)
+        if crate::ports::tikv::surface::abort::cu_own(v, kb, lock_ts) {
+            crate::ports::tikv::surface::abort::lemma_own_protected_of_couple(cfg, 0, v, replay(log), kb, lock_ts);
+        }
+        assert(!crate::ports::tikv::surface::abort::rb_norec(v, kb, lock_ts, false));
+        assert(crate::ports::tikv::surface::abort::rb_segs(v, kb, lock_ts, true, false, old, new, j) == (if j <= 0 { 0int } else { j }));
+        assert(cleanup_sched(sched, (if j <= 0 { 0int } else { j })) == cleanup_sched(sched, j));
     } else if ck_pushes(v, kb, lock_ts, caller_start_ts, r) && j >= 1 {
         lemma_check_segments(cfg, 0, log, v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r, 1);
         let label = push_label(t, lock_floor(r.0->Uncommitted_lock));
@@ -866,6 +907,7 @@ pub proof fn lemma_prewrite_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs),
         muts_hosted(cfg, 0, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)]
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         begun(env, start_ts.0 as int),
@@ -932,6 +974,7 @@ pub proof fn lemma_prewrite_log_async_composed(cfg: TCfg, log: Seq<Entry>, env: 
         crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
         sk is Some,
         muts_hosted(cfg, 0, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)]
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && crate::ports::tikv::storage::txn::too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),

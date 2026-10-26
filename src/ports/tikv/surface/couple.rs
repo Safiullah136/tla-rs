@@ -106,6 +106,11 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         (is_data_lock(lock_at(v, kof(k)).unwrap()) <==> cfg.c[s.locks[k]].data_keys.contains(k))
     &&& forall|t: int, k: int, c: int| mine(cfg, i, k) && tx_known(cfg, t) && #[trigger] installs(v, kof(k), t, c) ==>
         (is_data_write(write_at(v, kof(k), c).unwrap()) <==> cfg.c[t].data_keys.contains(k))
+    // [T3b-5 step 3c (C)] the client contract through the prewrite: the lock on a transaction's primary names the key as
+    // the transaction's primary (`Lock::primary`), so `rollback_lock` protects its record there
+    // (`key.is_encoded_from(lock.primary)`); the lock at a secondary may name it or not
+    &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.locks.dom().contains(k) && tx_known(cfg, s.locks[k]) && k == cfg.c[s.locks[k]].primary ==>
+        crate::ports::tikv::surface::codec::enc_key(lock_at(v, kof(k)).unwrap().primary@) == kof(k)
 }
 
 /// The facts of the spec's invariant a store's projection carries (`model.rs`, `wf`), as the exec certificates use
@@ -879,6 +884,7 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0,
         !rolls_back(v, kb, start_ts.0 as int),
         lock_of(b) == Some(l), lock_record_ok(l), l.ts == start_ts,
+        kid(kb) == cfg.c[start_ts.0 as int].primary ==> crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb, // [T3b-5 step 3c (C)] the lock on the primary names it
         // the client contract: the request's minimum is the transaction's initial floor, its mutation kind its data keys
         lock_floor(l) == cfg.c[start_ts.0 as int].initial_floor,
         is_data_lock(l) <==> cfg.c[start_ts.0 as int].data_keys.contains(kid(kb)),
@@ -1059,6 +1065,7 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
         forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0,
         !rolls_back(v, kb, start_ts.0 as int),
         lock_of(b) == Some(l), lock_record_async_ok(l), l.ts == start_ts,
+        kid(kb) == cfg.c[start_ts.0 as int].primary ==> crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb, // [T3b-5 step 3c (C)] the lock on the primary names it
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> lock_floor(l) >= cfg.c[start_ts.0 as int].initial_floor,
         is_data_lock(l) <==> cfg.c[start_ts.0 as int].data_keys.contains(kid(kb)),
         cfg.c[start_ts.0 as int].data_keys.contains(kid(kb)) ==>

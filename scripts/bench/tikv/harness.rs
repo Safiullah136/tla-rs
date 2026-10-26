@@ -700,6 +700,30 @@ mod scenarios {
             report("AB drive_check duplicate", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
             e.note(format!("AB final state:\n{}", e.dump()));
         }
+        // AC. [T3b-5 step 3c (C)] a rollback over another transaction's commit record at its start timestamp (a decided
+        //     commit meets a later start): t=9200's async run commits zc1 (primary), zc2 at the decided 9201; then for
+        //     t=9201 — (1) a `Rollback` at zc2 (no lock of 9201, the unprotected action, 9200's record at 9201): nothing
+        //     written, a stutter; (2) 9201 prewrites zc3 (primary), zc2 (a commit at the start timestamp is no conflict);
+        //     (3) the cleanup of its primary zc3 (a protected record there); (4) the resolver's lite resolve at zc2: the lock
+        //     goes and no record is written (`ResolveAbort` then `Collapse`), 9200's record at 9201 stays unflagged
+        {
+            let mut s1 = Statistics::default(); let mut s2 = Statistics::default(); let mut s3 = Statistics::default();
+            let r = drive_async_run(&mut e, prewrite_async_cmd(&["zc1", "zc2"], 9200), ctx(&lm, &mut s1, &cache),
+                vec![key("zc1"), key("zc2")], commit_cmd(&["zc1"], 9200, 0), ctx(&lm, &mut s2, &cache),
+                commit_cmd(&["zc2"], 9200, 0), ctx(&lm, &mut s3, &cache));
+            report("AC drive_async_run", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s4 = Statistics::default();
+            let r = drive_rollback(&mut e, rollback_cmd(&["zc2"], 9201), ctx(&lm, &mut s4, &cache));
+            report("AC drive_rollback missing over the commit at the start (nothing written)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            prewrite_direct(&mut e, &["zc3", "zc2"], 9201);
+            let mut s5 = Statistics::default();
+            let r = drive_cleanup(&mut e, cleanup_cmd("zc3", 9201, 0), ctx(&lm, &mut s5, &cache));
+            report("AC drive_cleanup primary", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s6 = Statistics::default();
+            let r = drive_resolve_lite(&mut e, lite_cmd(&["zc2"], 9201, 0), ctx(&lm, &mut s6, &cache));
+            report("AC drive_resolve_lite secondary over the commit at the start (no record)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AC final state:\n{}", e.dump()));
+        }
 
         e.trace
     }

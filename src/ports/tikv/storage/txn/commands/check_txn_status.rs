@@ -30,7 +30,7 @@ use crate::ports::tikv::shims::kvproto::kvrpcpb::Context;
 use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
 use crate::ports::tikv::surface::codec::is_encoded;
 use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at};
-use crate::ports::tikv::surface::abort::{check_outcome, lock_exists_outcome, missing_lock_outcome, lock_consistent, overlap_protected, rollback_cost,
+use crate::ports::tikv::surface::abort::{check_outcome, lock_exists_outcome, missing_lock_outcome, lock_consistent, rollback_cost,
     push_cost, missing_lock_cost, cu_own, marks, mark_cost, lemma_mark_cost_nonneg}; // [T3b-5 step 3c-ii]
 use crate::ports::tikv::storage::mvcc::{ReleasedLock, pending_lock};
 use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result};
@@ -101,7 +101,7 @@ verus! { // [port, T1c] the check of a transaction's status, with its certificat
 /// rollback and for the pushed lock record.
 pub open spec fn check_gate(key: Key, lock_ts: TimeStamp, resolving_pessimistic_lock: bool, force_sync_commit: bool, v: MvccView) -> bool {
     &&& view_ok(v) && is_encoded(key.0@) && lock_ts.0 > 0 && !resolving_pessimistic_lock
-    &&& lock_consistent(v, key.0@) && overlap_protected(v, key.0@, lock_ts, true) // [T3b-5 step 3c-i] the check's rollbacks are protected
+    &&& lock_consistent(v, key.0@) // [T3b-5 step 3c (C)] no overlap premise: the check's rollbacks are protected (the flag over another transaction's record)
     &&& rollback_cost(key.0@) <= usize::MAX
     &&& lock_at(v, key.0@) is Some ==> push_cost(key.0@, lock_at(v, key.0@).unwrap()) <= usize::MAX
     // [T3b-5 step 3c-ii] room for the mark of another transaction's async lock besides the rollback record
