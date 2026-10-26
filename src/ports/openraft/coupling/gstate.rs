@@ -27,6 +27,9 @@ use crate::protocol::RaftOR::ghost_log::{lemma_no_send_entries};
 
 verus! {
 
+// [O10-9] a push that is no `Ready` mark keeps the certificates: every entry-by-entry operation below
+broadcast use crate::ports::openraft::coupling::certs::lemma_certs_push_auto;
+
 /// The ghost fields (coupling.md §1).
 pub struct GhostState {
     /// the ghost log
@@ -58,6 +61,10 @@ pub struct GhostState {
     pub next_ctx_g: Ghost<int>,
     /// [O4-7] each read context's key: the instant its read was queued at (`min_quorum_acked_at`)
     pub rkeys_g: Ghost<Map<int, crate::ports::openraft::type_config::alias::InstantOf>>,
+    /// [O10-9] the certificates' io numbering: the number the next accepted io gets, and the number of each io
+    /// a `Ready` mark was recorded for (`marks.rs`)
+    pub next_io_g: Ghost<u64>,
+    pub io_num_g: Ghost<Map<crate::ports::openraft::raft_state::IOId, u64>>,
 }
 
 impl GhostState {
@@ -82,6 +89,8 @@ impl GhostState {
             served_g: Ghost(Set::empty()),
             next_ctx_g: Ghost(1),
             rkeys_g: Ghost(Map::empty()),
+            next_io_g: Ghost(1),
+            io_num_g: Ghost(Map::empty()),
         }
     }
 
@@ -99,6 +108,7 @@ impl GhostState {
         &&& self.reads_g@ == Seq::<LReadReq>::empty()
         &&& self.served_g@ == Set::<int>::empty()
         &&& self.next_ctx_g@ >= 1   // [O4-7]
+        &&& self.next_io_g@ == 1 && self.io_num_g@ == Map::<crate::ports::openraft::raft_state::IOId, u64>::empty()   // [O10-9]
     }
 }
 
@@ -132,11 +142,13 @@ impl RaftState {
 
     pub open spec fn gc(&self) -> LConstants { self.gs.c@ }
 
-    /// The log layer's invariant: every closed segment refines, the log is well formed and routed.
+    /// The log layer's invariant: every closed segment refines, the log is well formed and routed, and
+    /// [O10-9] every `Ready` mark carries a certificate (`certs.rs`).
     pub open spec fn log_ok(&self) -> bool {
         &&& log_inv(self.glog(), self.gc())
         &&& log_wf(self.glog())
         &&& routed(self.glog())
+        &&& crate::ports::openraft::coupling::certs::certs_ok_of(self.gc(), self.glog())
     }
 
     /// Only the ghost log changed.

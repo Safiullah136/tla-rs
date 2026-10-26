@@ -31,7 +31,7 @@ pub struct LDurable {
 
 impl core::CertProtocol for RaftOrP {
     type Durable = LDurable;
-    type Ctx = Set<u64>;
+    type Ctx = ();   // the summary needs no node set: the spec's ids are ranks already
 
     open spec fn ready_mark(m: LMark) -> Option<(u64, LDurable)> {
         match m {
@@ -46,7 +46,7 @@ impl core::CertProtocol for RaftOrP {
         }
     }
     open spec fn init_durable() -> LDurable { LDurable { term: 0, has_voted: false, voted_for: 0, commit: 0 } }
-    open spec fn cert_local_ok(log: Seq<Entry>, view: LState, d: LDurable, c: LConstants, u: Set<u64>) -> bool {
+    open spec fn cert_local_ok(log: Seq<Entry>, view: LState, d: LDurable, c: LConstants, u: ()) -> bool {
         &&& log_wf(log)
         &&& routed(log)
         &&& view.current_term == d.term
@@ -54,7 +54,7 @@ impl core::CertProtocol for RaftOrP {
         &&& view.voted_for == d.voted_for
         &&& view.commit_index == d.commit
     }
-    proof fn lemma_cert_local_empty(c: LConstants, u: Set<u64>) {
+    proof fn lemma_cert_local_empty(c: LConstants, u: ()) {
         lemma_routed_empty();
     }
 }
@@ -105,12 +105,12 @@ pub open spec fn durable_cert(log: Seq<Entry>) -> Cert { core::durable_cert::<Ra
 // ---------------------------------------------------------------
 
 /// A certificate is a closed, refining (for `c`), well-formed, routed ghost log
-/// that replays to its recorded state, whose term, vote (ranked in the universe
-/// `u`) and commit index are the hard state the host persists with it.
-pub open spec fn cert_ok_of(k: Cert, c: LConstants, u: Set<u64>) -> bool { core::cert_ok::<RaftOrP>(k, c, u) }
+/// that replays to its recorded state, whose term, vote and commit index are the
+/// durable summary the host persists with it.
+pub open spec fn cert_ok_of(k: Cert, c: LConstants) -> bool { core::cert_ok::<RaftOrP>(k, c, ()) }
 
 /// Every `Ready` mark of the log carries a certificate (opaque in the core).
-pub open spec fn certs_ok_of(c: LConstants, u: Set<u64>, log: Seq<Entry>) -> bool { core::certs_ok::<RaftOrP>(c, u, log) }
+pub open spec fn certs_ok_of(c: LConstants, log: Seq<Entry>) -> bool { core::certs_ok::<RaftOrP>(c, (), log) }
 
 // ---------------------------------------------------------------
 // Lemmas: one call into the core each
@@ -123,19 +123,19 @@ pub proof fn lemma_cert_at_push(l: Seq<Entry>, e: Entry, p: int)
 
 /// A push that is no `Ready` mark keeps the certificates (the automatic form:
 /// what lets `inv` survive every ghost helper without a word in each).
-pub broadcast proof fn lemma_certs_push_auto(c: LConstants, u: Set<u64>, l: Seq<Entry>, e: Entry)
-    requires certs_ok_of(c, u, l), !is_ready_mark(e),
-    ensures #[trigger] certs_ok_of(c, u, l.push(e)),
-{ core::lemma_certs_push_auto::<RaftOrP>(c, u, l, e); }
+pub broadcast proof fn lemma_certs_push_auto(c: LConstants, l: Seq<Entry>, e: Entry)
+    requires certs_ok_of(c, l), !is_ready_mark(e),
+    ensures #[trigger] certs_ok_of(c, l.push(e)),
+{ core::lemma_certs_push_auto::<RaftOrP>(c, (), l, e); }
 
 /// Recording a `Ready` mark: the caller owes the certificate of the log as it stands.
-pub proof fn lemma_certs_push_ready(c: LConstants, u: Set<u64>, l: Seq<Entry>, hs: LDurable, n: u64)
-    requires certs_ok_of(c, u, l), cert_ok_of(Cert { log: l, view: replay(l), durable: hs, number: n }, c, u),
+pub proof fn lemma_certs_push_ready(c: LConstants, l: Seq<Entry>, hs: LDurable, n: u64)
+    requires certs_ok_of(c, l), cert_ok_of(Cert { log: l, view: replay(l), durable: hs, number: n }, c),
     ensures
-        certs_ok_of(c, u, l.push(ready_mark_of(hs, n))),
+        certs_ok_of(c, l.push(ready_mark_of(hs, n))),
         last_ready_pos(l.push(ready_mark_of(hs, n))) == l.len(),
         last_cert(l.push(ready_mark_of(hs, n))) == (Cert { log: l, view: replay(l), durable: hs, number: n }),
-{ core::lemma_certs_push_ready::<RaftOrP>(c, u, l, ready_mark_of(hs, n), n, hs); }
+{ core::lemma_certs_push_ready::<RaftOrP>(c, (), l, ready_mark_of(hs, n), n, hs); }
 
 /// The last `Ready` mark moves only when one is pushed.
 pub proof fn lemma_last_ready_push(l: Seq<Entry>, e: Entry)
@@ -174,40 +174,51 @@ pub proof fn lemma_last_ready_ge(l: Seq<Entry>, k: int)
 
 /// [A14 L3] Growth that keeps the last certificate adds no `Ready` mark, so it
 /// keeps the certificates: the frame a function that records no Ready gives.
-pub proof fn lemma_certs_grow_kept(c: LConstants, u: Set<u64>, l: Seq<Entry>, l2: Seq<Entry>)
-    requires certs_ok_of(c, u, l), log_grows(l, l2), marks_kept(l, l2),
-    ensures certs_ok_of(c, u, l2),
-{ core::lemma_certs_grow_kept::<RaftOrP>(c, u, l, l2); }
+pub proof fn lemma_certs_grow_kept(c: LConstants, l: Seq<Entry>, l2: Seq<Entry>)
+    requires certs_ok_of(c, l), log_grows(l, l2), marks_kept(l, l2),
+    ensures certs_ok_of(c, l2),
+{ core::lemma_certs_grow_kept::<RaftOrP>(c, (), l, l2); }
 
 /// Any growth that adds no `Ready` mark keeps the certificates (an emission, the
 /// accept rewrite).
-pub proof fn lemma_certs_grow(c: LConstants, u: Set<u64>, l: Seq<Entry>, l2: Seq<Entry>)
-    requires certs_ok_of(c, u, l), log_grows(l, l2), forall|k: int| l.len() <= k < l2.len() ==> !is_ready_mark(#[trigger] l2[k]),
-    ensures certs_ok_of(c, u, l2),
-{ core::lemma_certs_grow::<RaftOrP>(c, u, l, l2); }
+pub proof fn lemma_certs_grow(c: LConstants, l: Seq<Entry>, l2: Seq<Entry>)
+    requires certs_ok_of(c, l), log_grows(l, l2), forall|k: int| l.len() <= k < l2.len() ==> !is_ready_mark(#[trigger] l2[k]),
+    ensures certs_ok_of(c, l2),
+{ core::lemma_certs_grow::<RaftOrP>(c, (), l, l2); }
+
+/// [O10-9] Growth by entries that are no marks keeps the certificates: what every closed group
+/// (`segment`), and so every recording of the coupling, gives.
+pub proof fn lemma_certs_grow_no_mark(c: LConstants, l: Seq<Entry>, l2: Seq<Entry>)
+    requires certs_ok_of(c, l), l.is_prefix_of(l2), forall|k: int| l.len() <= k < l2.len() ==> !crate::protocol::ghost_log_core::is_mark(#[trigger] l2[k]),
+    ensures certs_ok_of(c, l2),
+{
+    assert(l2.take(l.len() as int) =~= l);
+    assert(forall|k: int| l.len() <= k < l2.len() ==> !is_ready_mark(#[trigger] l2[k]));
+    core::lemma_certs_grow::<RaftOrP>(c, (), l, l2);
+}
 
 /// Rolling a dangling opener back keeps them (`settle`).
-pub proof fn lemma_certs_drop_opener(c: LConstants, u: Set<u64>, l0: Seq<Entry>, l: Seq<Entry>)
-    requires certs_ok_of(c, u, l), dangling_opener(l, l0),
-    ensures certs_ok_of(c, u, l0),
-{ core::lemma_certs_drop_opener::<RaftOrP>(c, u, l0, l); }
+pub proof fn lemma_certs_drop_opener(c: LConstants, l0: Seq<Entry>, l: Seq<Entry>)
+    requires certs_ok_of(c, l), dangling_opener(l, l0),
+    ensures certs_ok_of(c, l0),
+{ core::lemma_certs_drop_opener::<RaftOrP>(c, (), l0, l); }
 
 /// A fresh node: the empty log carries no certificate yet, and its durable one is the empty certificate.
-pub proof fn lemma_certs_empty(c: LConstants, u: Set<u64>)
-    ensures certs_ok_of(c, u, Seq::<Entry>::empty()), cert_ok_of(Cert::empty(), c, u),
-{ core::lemma_certs_empty::<RaftOrP>(c, u); }
+pub proof fn lemma_certs_empty(c: LConstants)
+    ensures certs_ok_of(c, Seq::<Entry>::empty()), cert_ok_of(Cert::empty(), c),
+{ core::lemma_certs_empty::<RaftOrP>(c, ()); }
 
 /// The certificates of a certified log's prefix at a `Ready` mark: what a restart hands the next incarnation.
-pub proof fn lemma_certs_ok_at(c: LConstants, u: Set<u64>, log: Seq<Entry>, p: int)
-    requires certs_ok_of(c, u, log), 0 <= p < log.len(), is_ready_mark(log[p]),
-    ensures cert_ok_of(cert_at(log, p), c, u), certs_ok_of(c, u, log.take(p)),
-{ core::lemma_certs_ok_at::<RaftOrP>(c, u, log, p); }
+pub proof fn lemma_certs_ok_at(c: LConstants, log: Seq<Entry>, p: int)
+    requires certs_ok_of(c, log), 0 <= p < log.len(), is_ready_mark(log[p]),
+    ensures cert_ok_of(cert_at(log, p), c), certs_ok_of(c, log.take(p)),
+{ core::lemma_certs_ok_at::<RaftOrP>(c, (), log, p); }
 
 /// The durable certificate is one of the log's, or the empty one.
-pub proof fn lemma_durable_cert_ok(c: LConstants, u: Set<u64>, log: Seq<Entry>)
-    requires certs_ok_of(c, u, log),
-    ensures cert_ok_of(durable_cert(log), c, u),
-{ core::lemma_durable_cert_ok::<RaftOrP>(c, u, log); }
+pub proof fn lemma_durable_cert_ok(c: LConstants, log: Seq<Entry>)
+    requires certs_ok_of(c, log),
+    ensures cert_ok_of(durable_cert(log), c),
+{ core::lemma_durable_cert_ok::<RaftOrP>(c, (), log); }
 
 pub proof fn lemma_durable_pos_bounds(log: Seq<Entry>, n: int)
     requires 0 <= n <= log.len(),

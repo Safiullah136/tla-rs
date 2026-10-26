@@ -191,6 +191,7 @@ pub open spec fn layer_ok(l: Seq<Entry>, c: LConstants) -> bool {
     &&& log_wf(l)
     &&& routed(l)
     &&& fully_closed(l)
+    &&& crate::ports::openraft::coupling::certs::certs_ok_of(c, l)   // [O10-9] every `Ready` mark carries a certificate
 }
 
 pub proof fn lemma_sent_to_prefix(l1: Seq<Entry>, l2: Seq<Entry>, d: int, m: LRaftMessage)

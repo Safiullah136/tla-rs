@@ -92,9 +92,15 @@ pub proof fn lemma_segment(l: Seq<Entry>, opener: Entry, sets: Seq<(LogField, Lo
         replay(segment(l, opener, sets, sends, label)) == apply_sets(replay(l), sets),
         l.is_prefix_of(segment(l, opener, sets, sends, label)),
         forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> recorded(segment(l, opener, sets, sends, label), sends[k].1),
+        // [O10-9] a segment carries no mark, so the certificates of `l` are the certificates of the result
+        forall|t: int| l.len() <= t < segment(l, opener, sets, sends, label).len() ==> !crate::protocol::ghost_log_core::is_mark(#[trigger] segment(l, opener, sets, sends, label)[t]),
+        crate::ports::openraft::coupling::certs::certs_ok_of(c, l) ==> crate::ports::openraft::coupling::certs::certs_ok_of(c, segment(l, opener, sets, sends, label)),
 {
     gg::lemma_group_closed::<RaftOrP>(l, opener, sets, sends, label, c);
     let l4 = segment(l, opener, sets, sends, label);
+    if crate::ports::openraft::coupling::certs::certs_ok_of(c, l) {
+        crate::ports::openraft::coupling::certs::lemma_certs_grow_no_mark(c, l, l4);
+    }
     assert forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() implies recorded(l4, sends[k].1) by {
         let t = l.len() + 1 + sets.len() + k;
         assert(l4[t] == Entry::Send(sends[k].0, sends[k].1));

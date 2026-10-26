@@ -1404,6 +1404,7 @@ impl Engine {
         proof {
             lemma_empty_log_refines(c);
             lemma_routed_empty();
+            crate::ports::openraft::coupling::certs::lemma_certs_empty(c);   // [O10-9]
             assert(replay(Seq::<Entry>::empty()) == init_state());
             assert(fully_closed(Seq::<Entry>::empty())) by {
                 crate::protocol::RaftOR::ghost_log::lemma_fully_closed_props(Seq::<Entry>::empty());

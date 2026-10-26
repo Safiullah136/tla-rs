@@ -12,7 +12,7 @@
 //! from openraft's `coupling/segment.rs`, generalized.
 
 use vstd::prelude::*;
-use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay, log_inv, fully_closed, is_opener, last_boundary, group_trigger,
+use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay, log_inv, fully_closed, is_opener, is_mark, last_boundary, group_trigger,
     lemma_last_boundary_push_non_close};
 use crate::protocol::ghost_log_local::{LocalInv, wf, routed, seg_state, seg_sends, seg_trigger, seg_dsts_ok,
     lemma_seg_open, lemma_seg_set, lemma_seg_send, lemma_seg_close, lemma_routed_push_non_close, lemma_routed_push_close,
@@ -107,7 +107,7 @@ pub proof fn lemma_push_sets<P: LocalInv>(l: Seq<Entry<P>>, sets: Seq<(P::Field,
         last_boundary::<P>(push_sets::<P>(l, sets)) == last_boundary::<P>(l),
         l.is_prefix_of(push_sets::<P>(l, sets)),
         push_sets::<P>(l, sets).len() == l.len() + sets.len(),
-        forall|t: int| #![trigger push_sets::<P>(l, sets)[t]] l.len() <= t < push_sets::<P>(l, sets).len() ==> !(push_sets::<P>(l, sets)[t] is Send),
+        forall|t: int| #![trigger push_sets::<P>(l, sets)[t]] l.len() <= t < push_sets::<P>(l, sets).len() ==> !(push_sets::<P>(l, sets)[t] is Send) && !is_mark::<P>(push_sets::<P>(l, sets)[t]),
     decreases sets.len(),
 {
     if sets.len() == 0 {
@@ -122,7 +122,7 @@ pub proof fn lemma_push_sets<P: LocalInv>(l: Seq<Entry<P>>, sets: Seq<(P::Field,
         lemma_last_boundary_push_non_close::<P>(lm, e);
         lemma_prefix_push::<P>(l, lm, e);
         let l2 = lm.push(e);
-        assert forall|t: int| #![trigger l2[t]] l.len() <= t < l2.len() implies !(l2[t] is Send) by {
+        assert forall|t: int| #![trigger l2[t]] l.len() <= t < l2.len() implies !(l2[t] is Send) && !is_mark::<P>(l2[t]) by {
             if t < lm.len() { assert(l2[t] == lm[t]); }
         }
     }
@@ -142,6 +142,7 @@ pub proof fn lemma_push_sends<P: LocalInv>(l: Seq<Entry<P>>, sends: Seq<(int, P:
         l.is_prefix_of(push_sends::<P>(l, sends)),
         push_sends::<P>(l, sends).len() == l.len() + sends.len(),
         forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> push_sends::<P>(l, sends)[l.len() + k] == Entry::<P>::Send(sends[k].0, sends[k].1),
+        forall|t: int| #![trigger push_sends::<P>(l, sends)[t]] l.len() <= t < push_sends::<P>(l, sends).len() ==> !is_mark::<P>(push_sends::<P>(l, sends)[t]),
     decreases sends.len(),
 {
     if sends.len() == 0 {
@@ -162,6 +163,9 @@ pub proof fn lemma_push_sends<P: LocalInv>(l: Seq<Entry<P>>, sends: Seq<(int, P:
         assert forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() implies l2[l.len() + k] == Entry::<P>::Send(sends[k].0, sends[k].1) by {
             if k < d.len() { assert(d[k] == sends[k]); assert(l2[l.len() + k] == lm[l.len() + k]); }
         }
+        assert forall|t: int| #![trigger l2[t]] l.len() <= t < l2.len() implies !is_mark::<P>(l2[t]) by {
+            if t < lm.len() { assert(l2[t] == lm[t]); }
+        }
     }
 }
 
@@ -181,6 +185,9 @@ pub proof fn lemma_group_closed<P: LocalInv>(l: Seq<Entry<P>>, opener: Entry<P>,
         group::<P>(l, opener, sets, sends, label).len() == l.len() + 2 + sets.len() + sends.len(),
         forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==>
             group::<P>(l, opener, sets, sends, label)[l.len() + 1 + sets.len() + k] == Entry::<P>::Send(sends[k].0, sends[k].1),
+        // [O10-9] a group carries no mark: what keeps the certificates of the log it extends
+        forall|t: int| #![trigger group::<P>(l, opener, sets, sends, label)[t]] l.len() <= t < group::<P>(l, opener, sets, sends, label).len() ==>
+            !is_mark::<P>(group::<P>(l, opener, sets, sends, label)[t]),
 {
     let l1 = l.push(opener);
     lemma_seg_open::<P>(l, opener, c);
@@ -220,6 +227,15 @@ pub proof fn lemma_group_closed<P: LocalInv>(l: Seq<Entry<P>>, opener: Entry<P>,
     lemma_fully_closed_props::<P>(l4);
     assert forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() implies l4[l.len() + 1 + sets.len() + k] == Entry::<P>::Send(sends[k].0, sends[k].1) by {
         assert(l4[l2.len() + k] == l3[l2.len() + k]);
+    }
+    assert forall|t: int| #![trigger l4[t]] l.len() <= t < l4.len() implies !is_mark::<P>(l4[t]) by {
+        if t < l3.len() {
+            assert(l4[t] == l3[t]);
+            if t < l2.len() {
+                assert(l3[t] == l2[t]);
+                if t == l.len() { assert(l2[t] == l1[t]); assert(l1[t] == opener); }
+            }
+        }
     }
 }
 

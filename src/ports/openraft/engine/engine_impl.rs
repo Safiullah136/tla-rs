@@ -201,6 +201,7 @@ impl Engine
                 let ghost pre = *self;   // [O4-6]
                 VoteHandler::update_internal_server_state(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate);
                 self.ghost_resume(Ghost(pre));   // [O4-6] the restored leader's blank entry and eager sends
+                self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
                 return;
             } else {
                 // Demote the vote in memory only; do not persist it.
@@ -234,6 +235,7 @@ impl Engine
             self.config.id,
             self.state.server_state
         );
+    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Initialize a node by appending the first log.
@@ -328,6 +330,7 @@ impl Engine
 
         if self.leader.is_some() {
             crate::ports::openraft::shims::tracing::info!("skip election, already a leader");
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return;
         }
 
@@ -370,6 +373,7 @@ impl Engine
         self.state.ghost_flush_all();
         self.state.ghost_campaign(Ghost(crate::ports::openraft::coupling::rank::enc(self.state.universe(), new_term, self.config.id)));
         proof { Engine::lemma_wf_ghost_only(&mid, self); pre.lemma_campaign_coupled(*self, new_term, out_mid, req_g); }
+    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Start a Pre-Vote round.
@@ -398,6 +402,7 @@ impl Engine
                 "skip pre-elect: leader lease has not yet expired: {}",
                 leased_vote.display_lease_info(now)
             );
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return;
         }
 
@@ -429,6 +434,7 @@ impl Engine
         self.output.push_command(Command::SendPreVote {
             vote_req: VoteRequest::new(pre_vote, last_log_id),
         });
+    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     pub(crate) fn leader_ref(&self) -> (r: Option<&Leader<LeaderQuorumSet>>)
@@ -494,6 +500,7 @@ impl Engine
                 );
 
                 self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote
+                self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
                 return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
             }
         }
@@ -507,6 +514,7 @@ impl Engine
         if leader.is_lease_valid(self.config.timer_config.leader_lease) {
             crate::ports::openraft::shims::tracing::info!("reject vote-request: quorum-ack lease has not yet expired");
             self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
         }
@@ -528,6 +536,7 @@ impl Engine
             // Return the updated vote, this way the candidate knows which vote is granted, in case
             // the candidate's vote is changed after sending the vote request.
             self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
 
@@ -540,6 +549,7 @@ impl Engine
         // Return the updated vote, this way the candidate knows which vote is granted, in case
         // the candidate's vote is changed after sending the vote request.
         self.ghost_vote_req(Ghost(pre), Ghost(req), res.is_ok());   // [O4] LStepDown + LGrantVote, or LRejectVote
+        self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
         VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), res.is_ok())
     }
 
@@ -572,6 +582,7 @@ impl Engine
         if local_leased_vote.is_committed() && !local_leased_vote.is_expired(now, Duration::from_millis(0)) {
             crate::ports::openraft::shims::tracing::info!("reject pre-vote-request: leader lease has not yet expired");
             self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
 
@@ -581,6 +592,7 @@ impl Engine
         if leader.is_lease_valid(self.config.timer_config.leader_lease) {
             crate::ports::openraft::shims::tracing::info!("reject pre-vote-request: quorum-ack lease has not yet expired");
             self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
         }
@@ -593,6 +605,7 @@ impl Engine
                 self.state.last_log_id().display(),
             );
             self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
 
@@ -600,6 +613,7 @@ impl Engine
         // without persisting anything. The local vote and term are left untouched.
         let granted = req.vote.as_ref_vote() >= self.state.vote_ref().as_ref_vote();
         self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
+        self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
         VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), granted)
     }
 
@@ -622,6 +636,7 @@ impl Engine
         let Some(candidate) = self.candidate.as_mut() else {   // [O3, T3] the accessor named as its field (a `&mut` accessor has no contract)
             // If the voting process has finished or canceled,
             // just ignore the delayed vote_resp.
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return;
         };
 
@@ -633,6 +648,7 @@ impl Engine
                 crate::ports::openraft::shims::tracing::info!("a quorum granted my vote");
                 self.establish_leader();
             }
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return;
         }
 
@@ -670,6 +686,7 @@ impl Engine
         // Update if resp.vote is greater.
         VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();
         self.ghost_vote_resp_reject(Ghost(pre), Ghost(target), Ghost(resp));   // [O4] LStepDown on a higher vote, else nothing
+    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Handle a Pre-Vote response.
@@ -702,6 +719,7 @@ impl Engine
 
         if self.pre_candidate.is_none() {
             // The Pre-Vote round has finished or been canceled; ignore the delayed response.
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return;
         }
 
@@ -715,6 +733,7 @@ impl Engine
                 crate::ports::openraft::shims::tracing::info!("a quorum would grant the vote; starting a real election");
                 self.elect();
             }
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return;
         }
 
@@ -739,6 +758,7 @@ impl Engine
             proof { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(resp.vote.leader_id, resp.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed); }   // [O4] a greater reply names another node (K row 32)
             self.ghost_adopt_vote(Ghost(pre), Ghost(target), Ghost(resp), Ghost(crate::ports::openraft::coupling::view::prevote_resp_view(pre.state.universe(), resp)));   // [O4] LStepDown on a higher vote, else nothing
         }
+    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Append entries to follower/learner.
@@ -778,6 +798,7 @@ impl Engine
             resp: Respond::new(stream_result, tx),
         });
         proof { Engine::lemma_out_frame_trans(pre.output, e1.output, self.output); Engine::lemma_wire_ok_frame(e1, *self); }   // [O4-4] the reply is no message command
+    self.mark_ready_owed(Ghost(*vote));   // [O10-9] the step's end: a `Ready` mark
     }
 
     #[verifier::spinoff_prover]
@@ -847,6 +868,7 @@ impl Engine
 
         let Some(tx) = vote_res else {
             self.ghost_snap_stale(Ghost(pre), Ghost(vote), Ghost(sn));   // [O4-5, S11] the stale refusal
+            self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return;
         };
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -872,6 +894,7 @@ impl Engine
         });
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); Engine::lemma_out_frame_trans(mid.output, e1.output, self.output); }
         self.ghost_snap_install(Ghost(mid), Ghost(vote), Ghost(sn), Ghost(installed));   // [O4-5] LInstallSnapshot
+    self.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Re-derive the internal server state(Leader/Following) from the vote and the membership

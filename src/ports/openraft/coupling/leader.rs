@@ -212,6 +212,7 @@ pub proof fn lemma_batch(l: Seq<Entry>, es: Seq<LLogEntry>, c: LConstants, jm: O
         fully_closed(cr_log(l, es)),
         replay(cr_log(l, es)) == cr_post(replay(l), es),
         l.is_prefix_of(cr_log(l, es)),
+        crate::ports::openraft::coupling::certs::certs_ok_of(c, l) ==> crate::ports::openraft::coupling::certs::certs_ok_of(c, cr_log(l, es)),   // [O10-9]
     decreases es.len(),
 {
     let s0 = replay(l);
