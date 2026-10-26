@@ -49,7 +49,7 @@ The port's public entry points, with the names their `requires` clauses use: wha
 | `cert` | `src/ports/tikv/storage/txn/commands/rollback.rs:94` | (none) | (none) |
 | `gate` | `src/ports/tikv/storage/txn/commands/rollback.rs:90` | (none) | (none) |
 | `process_write` | `src/ports/tikv/storage/txn/commands/rollback.rs:105` | (none) | (none) |
-| `drive_async_run` | `src/ports/tikv/surface/drivers.rs:1729` | `begun`, `cfg`, `commit_keys_cost`, `env`, `facts`, `keys_hosted`, `keys_of_txn`, `kid`, `log`, `prewrite_ready`, `prewriter_gate`, `primary_home`, `replay`, `run_ok`, `spec_prewriter`, `view` | `cfg`, `extends`, `log`, `run_ok` |
+| `drive_async_run` | `src/ports/tikv/surface/drivers.rs:1815` | `begun`, `cfg`, `commit_keys_cost`, `env`, `facts`, `keys_hosted`, `keys_of_txn`, `kid`, `log`, `prewrite_ready`, `prewriter_gate`, `primary_home`, `replay`, `run_ok`, `spec_prewriter`, `view` | `cfg`, `extends`, `log`, `run_ok` |
 | `drive_check` | `src/ports/tikv/surface/drivers.rs:1360` | `cfg`, `check_ready`, `classic_lock`, `env`, `log`, `run_ok`, `view` | `cfg`, `env`, `extends`, `log`, `run_ok` |
 | `drive_cleanup` | `src/ports/tikv/surface/drivers.rs:1315` | `abort_evidence`, `cfg`, `classic_lock`, `cleanup_ready`, `env`, `log`, `run_ok`, `view` | `cfg`, `env`, `extends`, `log`, `run_ok` |
 | `drive_commit_commit` | `src/ports/tikv/surface/drivers.rs:257` | `cfg`, `commit_evidence`, `commit_ready`, `disjoint_keys`, `env`, `log`, `run_ok` | `cfg`, `env`, `extends`, `log`, `run_ok` |
@@ -57,6 +57,7 @@ The port's public entry points, with the names their `requires` clauses use: wha
 | `drive_csl` | `src/ports/tikv/surface/drivers.rs:1272` | `begun`, `cfg`, `csl_keys_cost`, `csl_marks_cost`, `csl_ready`, `env`, `log`, `run_ok`, `view` | `cfg`, `env`, `extends`, `log`, `run_ok` |
 | `drive_duplicate_in_flight` | `src/ports/tikv/surface/drivers.rs:607` | `cfg`, `commit_evidence`, `commit_ready`, `disjoint_keys`, `env`, `lock_at`, `log`, `run_ok`, `view` | `cfg`, `env`, `extends`, `log`, `run_ok` |
 | `drive_latch_parked` | `src/ports/tikv/surface/drivers.rs:1024` | `cfg`, `commit_evidence`, `commit_ready`, `env`, `key_hash`, `log`, `owner`, `queued`, `run_ok`, `wf` | `cfg`, `env`, `extends`, `log`, `run_ok`, `wf` |
+| `drive_prewrite_async` | `src/ports/tikv/surface/drivers.rs:1727` | `begun`, `cfg`, `env`, `facts`, `log`, `prewrite_ready`, `prewriter_gate`, `primary_home`, `replay`, `run_ok`, `spec_prewriter`, `view` | `cfg`, `env`, `extends`, `log`, `run_ok` |
 | `drive_read_after_effect` | `src/ports/tikv/surface/drivers.rs:536` | `cfg`, `commit_evidence`, `commit_ready`, `env`, `is_encoded`, `kid`, `log`, `mine`, `run_ok`, `snapshotted` | `cfg`, `env`, `extends`, `log`, `read_admitted`, `read_value_ok`, `run_ok`, `view` |
 | `drive_resolve` | `src/ports/tikv/surface/drivers.rs:1527` | `cfg`, `env`, `log`, `resolve_ready`, `run_ok` | `cfg`, `env`, `extends`, `log`, `run_ok` |
 | `drive_resolve_lite` | `src/ports/tikv/surface/drivers.rs:1459` | `cfg`, `env`, `lite_ready`, `log`, `run_ok` | `cfg`, `env`, `extends`, `log`, `run_ok` |

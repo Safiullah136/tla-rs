@@ -1719,6 +1719,92 @@ fn async_max_min<S: Snapshot>(snap: &S, keys: &Vec<Key>, t: TimeStamp) -> (r: Op
     Some(r)
 }
 
+
+/// [T3b-5 step 4] An async prewrite alone on the store (the first leg of `drive_async_run`, for a history where the
+/// transaction is then left to the resolver): `p` prewrites its mutations asynchronously and takes effect, composed;
+/// a fallback (the reply's minimum zero) ends the run before the write, as in the async run. The secondaries listed
+/// need not be prewritten: a lost prewrite is what `check_secondary_locks` then fences.
+pub fn drive_prewrite_async<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
+        p.spec_prewriter(arbitrary()).secondary_keys is Some,
+        prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
+        begun(old(e).env(), p.start_ts.0 as int),
+        primary_home(old(e).cfg(), p.start_ts.0 as int) == 0,
+        // the manager's fence, in the simplest form: no read recorded at a key of `t` (host-contract.md: the manager's tokens)
+        forall|r: Read| #[trigger] replay(old(e).log()).reads.contains(r) ==> !old(e).cfg().c[p.start_ts.0 as int].keys.contains(r.key),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost i = e.id();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost pg = p;
+    let ghost pp = p.spec_prewriter(arbitrary());
+    let ghost t = p.start_ts;
+    let ghost tt = t.0 as int;
+    proof { lemma_extends_refl(h0); }
+    let snap_p = e.snapshot();
+    let ghost sp = snap_p;
+    let rp = <Prewrite as WriteCommand<E::Snap, L>>::process_write(p, snap_p, cp_);
+    let ghost rpg = rp;
+    let wp = match rp { Ok(w) => w, Err(err) => { return Err(err); } };
+    if wp.to_be_write.modifies.len() == 0 {
+        e.complete(Ghost(h0), Ghost(sch0));
+        return Ok(());
+    }
+    proof {
+        assert(pp.secondary_keys is Some);
+        assert(prewriter_cert(pp, v0, rpg));
+        assert(wp.to_be_write.modifies@.len() > 0);
+        assert(exists|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+            #[trigger] prewrite_chain_async(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, states, outs)
+            && ms.to_multiset() == pp.mutations@.to_multiset()
+            && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+            && wp.to_be_write.modifies@ == states.last()
+            && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) }));
+    }
+    let ghost (ms, sP, oP, fb) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_async(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, states, outs)
+        && ms.to_multiset() == pp.mutations@.to_multiset()
+        && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+        && wp.to_be_write.modifies@ == states.last()
+        && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) });
+    let ghost perm = choose|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm);
+    let ghost np = ms.len() as int;
+    // the reply: a fallback (the minimum zero) ends the run here
+    let fell_back = match &wp.pr { ProcessResult::PrewriteResult { result } => result.min_commit_ts.is_zero(), _ => true };
+    if fell_back {
+        e.complete(Ghost(h0), Ghost(sch0));
+        return Ok(());
+    }
+    let ghost log1 = prewrite_log_async(cfg, h0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);
+    let ghost sch1 = prewrite_sched_async(sch0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);
+    proof {
+        assert(fb >= ms.len()); // no fallback: the reply's minimum is the maximum of the minima
+        lemma_muts_optimistic(ms);
+        lemma_muts_hosted_perm(cfg, i, pp.mutations@, ms, perm, tt);
+        // the manager's fence, vacuous: no read at a key of `t`
+        assert forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v0, ms, t, pp.primary@, pp.secondary_keys, fb, oP, j2)
+            && #[trigger] replay(h0).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) implies oP[j2].unwrap().0.0 as int > r.ts by {
+            assert(cfg.c[tt].keys.contains(kid(ms[j2].spec_key().0@)));
+        }
+        lemma_prewrite_segments_async(cfg, i, h0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
+        lemma_prewrite_log_async_extends(cfg, h0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);
+        lemma_prewrite_log_async_composed(cfg, h0, env0, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
+        assert(sP.last() == sP[np]);
+        assert(async_view(v0, ms, fb, sP, np) == view_after(v0, sP[np]));
+    }
+    let WriteResult { to_be_write: batch_p, .. } = wp;
+    let _receipt_p = e.write(batch_p, Ghost(log1), Ghost(sch1));
+    proof { assert(run_ok(e)); assert(extends(h0, e.log())); }
+    Ok(())
+}
+
 /// [T3b-4 step 2b] An async transaction `t` end to end (the async line's `drive_run`): `p` prewrites its mutations
 /// asynchronously and takes effect (no fallback: the reply carries the maximum of the minima); the client reads the
 /// minima off the locks and decides their maximum (`decide_async`: the decision is its own authority); `cp` commits

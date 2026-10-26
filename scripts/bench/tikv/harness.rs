@@ -260,7 +260,7 @@ mod scenarios {
     use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, ExtraOp};
     use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
     use crate::ports::tikv::surface::drivers::{drive_run, drive_async_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
-        drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl};
+        drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async};
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
     use vstd::prelude::Ghost;
@@ -289,6 +289,14 @@ mod scenarios {
     fn prewrite_async_cmd(keys: &[&str], start_ts: u64) -> Prewrite {
         let mut p = prewrite_cmd(keys, start_ts);
         p.secondary_keys = Some(keys[1..].iter().map(|k| k.as_bytes().to_vec()).collect());
+        p
+    }
+
+    // [T3b-5 step 4] an async-commit prewrite of the primary alone, its secondaries listed but never prewritten (a lost
+    // prewrite: what `check_secondary_locks` fences)
+    fn prewrite_async_primary_only(primary: &str, secondaries: &[&str], start_ts: u64) -> Prewrite {
+        let mut p = prewrite_cmd(&[primary], start_ts);
+        p.secondary_keys = Some(secondaries.iter().map(|k| k.as_bytes().to_vec()).collect());
         p
     }
 
@@ -723,6 +731,30 @@ mod scenarios {
             let r = drive_resolve_lite(&mut e, lite_cmd(&["zc2"], 9201, 0), ctx(&lm, &mut s6, &cache));
             report("AC drive_resolve_lite secondary over the commit at the start (no record)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
             e.note(format!("AC final state:\n{}", e.dump()));
+        }
+        // AD. [T3b-5 step 4] the mixed history: the resolver's side of an async transaction. t=9300 prewrites its primary zd1
+        //     asynchronously with zd2 listed as a secondary (`drive_prewrite_async`), and zd2's prewrite is lost; a check of
+        //     9300 at zd1 stutters (an async primary is never rolled back or pushed by `check_txn_status`); the resolver
+        //     checks zd2 (`check_secondary_locks`): no lock, no record → the fence (a protected rollback of 9300 at zd2);
+        //     then it resolves zd1 (`ResolveLock`, status 9300 → 0): the async primary rolled back under the fence
+        //     (`AbortPrimary` with `Ev.fenced`); a second check of 9300 finds its record
+        {
+            let mut s1 = Statistics::default();
+            let r = drive_prewrite_async(&mut e, prewrite_async_primary_only("zd1", &["zd2"], 9300), ctx(&lm, &mut s1, &cache));
+            report("AD drive_prewrite_async primary only", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s2 = Statistics::default();
+            let r = drive_check(&mut e, check_cmd("zd1", 9300, 9305, 4000 << 18), ctx(&lm, &mut s2, &cache));
+            report("AD drive_check async primary (a stutter)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s3 = Statistics::default();
+            let r = drive_csl(&mut e, csl_cmd(&["zd2"], 9300), ctx(&lm, &mut s3, &cache));
+            report("AD drive_csl fences the lost secondary", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s4 = Statistics::default();
+            let r = drive_resolve(&mut e, resolve_cmd(&[("zd1", 9300)], &[(9300, 0)]), ctx(&lm, &mut s4, &cache));
+            report("AD drive_resolve rolls back the async primary under the fence", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s5 = Statistics::default();
+            let r = drive_check(&mut e, check_cmd("zd1", 9300, 0, 0), ctx(&lm, &mut s5, &cache));
+            report("AD drive_check rolled back", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AD final state:\n{}", e.dump()));
         }
 
         e.trace
