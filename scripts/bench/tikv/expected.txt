@@ -510,3 +510,4 @@ AE drive_read ze1@9500 -> read None
 write [put lock 7a65310000000000fa => 50067a6531c249b8177609767a6531403934313074000000000000000163000000000000251d6101067a6532]
 AE drive_prewrite_async ze1@9410 after the read -> ok
 AE ze1 lock min_commit_ts 9501 (above the read at 9500)
+AF reads through the concurrent host: 7 read snapshots fenced (6 during the commits, 1 after); q0@5000 after the commits -> Some("vq0@4000")

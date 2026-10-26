@@ -1399,3 +1399,9 @@ reads clause narrowed to data keys, `lemma_async_written_lock`; `lemma_async_ste
 fold is brittle in the module's context). `surface/compose_bridge.rs`: the composed chain's clause. The harness: one
 manager per run (`shared_cm`), the engine's `read_snapshot` with the token and `fenced` assumed (the trusted double),
 scenario AE; as coupling.md §4.32. The survey: `read-paths.md`.
+
+### 4.67 [T3b-6c-1] Reads in the concurrent host (2026-10-26)
+
+No port code change. `storage/txn/scheduler.rs` (the host, ours): `CHost::read_snap` / `read_get` beside the
+environment's events (`u64::MAX` as the literal: the module's `u64` is the legacy module, which the verifier does
+not support). The harness: scenario AF (`read_at` through the host, a worker pool committing), as coupling.md §4.33.

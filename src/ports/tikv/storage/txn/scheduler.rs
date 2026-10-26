@@ -5177,6 +5177,100 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     }
 
     // -----------------------------------------------------------------------------------------------
+    // [T3b-6c] The reads: through the manager, the snapshot with the read's segment under the engine's lock
+    // -----------------------------------------------------------------------------------------------
+
+    /// A read's snapshot through the concurrent host, under the engine's lock (the cell in the caller's hands, as the
+    /// environment's events): the manager first (`max_ts` pushed to `ts`, the memory lock found checked as the record in
+    /// CF_LOCK is: `KeyIsLocked` when it blocks), then the store's `read_snapshot` with the fence token — the read's
+    /// segment on the history, which keeps every live command's stable facts (the store's half follows: a read touches
+    /// the recorded reads alone). The getter runs off the lock (`read_get`). The read's timestamp is the TSO's
+    /// (`snapshotted`) and its key hosted: the caller's premises (the environment's).
+    pub(crate) fn read_snap(&self, cell: &mut ECell<E>, cm: &ConcurrencyManager, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp)
+        -> (r: crate::ports::tikv::storage::txn::Result<E::Snap>)
+        requires
+            self.wf(), self.e.pred().inv(*old(cell)),
+            crate::ports::tikv::surface::codec::is_encoded(key.0@), crate::ports::tikv::surface::couple::mine(old(cell).e.cfg(), 0, kid(key.0@)),
+            ts.0 < 0xffff_ffff_ffff_ffffu64, // `u64::MAX` (this module's `u64` is the legacy module: the literal)
+            crate::ports::tikv::surface::compose_bridge::snapshotted(old(cell).e.env(), ts.0 as int),
+        ensures
+            self.e.pred().inv(*cell),
+            cell.e.view() == old(cell).e.view(), cell.e.env() == old(cell).e.env(), cell.e.cfg() == old(cell).e.cfg(),
+            cell.e.toks_id() == old(cell).e.toks_id(),
+            r is Ok ==> r.unwrap().mvcc_view() == old(cell).e.view() && crate::ports::tikv::surface::views::view_ok(r.unwrap().mvcc_view())
+                && cell.e.log() == crate::ports::tikv::surface::store::read_log(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.view(), *key, ts),
+            r is Err ==> cell.e.log() == old(cell).e.log(),
+    {
+        let Tracked(cred0) = create_open_invariant_credit();
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost st0 = st_of(&cell.e);
+        proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
+        // the manager: `max_ts` pushed, the memory lock found checked (`check_ts_conflict`, the read entry points' check)
+        let (seen, fence) = crate::ports::tikv::shims::concurrency_manager::cm_peek_key(cm, key, ts);
+        let ghost seen0 = seen;
+        let bypass0 = crate::ports::tikv::txn_types::TsSet::default();
+        if let Some(l) = seen {
+            let chk = crate::ports::tikv::txn_types::check_ts_conflict(std::borrow::Cow::Owned(crate::ports::tikv::shims::tikv_util::Either::Left(l)), key, ts, &bypass0,
+                crate::ports::tikv::shims::kvproto::kvrpcpb::IsolationLevel::Si);
+            if let Err(err) = chk {
+                return Err(crate::ports::tikv::storage::txn::Error::from(crate::ports::tikv::storage::mvcc::Error::from(err))); // `KeyIsLocked`
+            }
+            proof { crate::ports::tikv::surface::store::lemma_lets_through_unbypassed(l, *key, ts, bypass0); }
+        }
+        proof { assert(seen0 is Some ==> crate::ports::tikv::surface::store::lets_through_unbypassed(seen0.unwrap(), *key, ts)); }
+        let s = cell.e.read_snapshot(key, ts, fence);
+        proof {
+            // the read's segment keeps the store's invariant and the run composed; the store's half follows (the frames a
+            // read keeps are the decision's and more: the read touches the recorded reads alone)
+            crate::ports::tikv::surface::store::lemma_read_log_inv(st0.cfg, 0, st0.log, st0.view, *key, ts, bypass0);
+            crate::ports::tikv::surface::compose_bridge::lemma_read_log_composed(st0.cfg, st0.log, st0.env, st0.sched, st0.view, *key, ts, bypass0);
+            let l1 = cell.e.log();
+            if crate::ports::tikv::surface::store::read_admitted(st0.view, *key, ts) {
+                let label = crate::ports::tikv::surface::couple::read_label(st0.view, key.0@, ts.0 as int);
+                assert(l1 == action_seg(st0.cfg, st0.log, label));
+                // the read's certificate (as `lemma_read_log_inv` takes it): the local guard, then the segment's replay
+                if crate::ports::tikv::surface::views::lock_at(st0.view, key.0@) is Some {
+                    crate::ports::tikv::surface::store::lemma_lets_through_unbypassed(crate::ports::tikv::surface::views::lock_at(st0.view, key.0@).unwrap(), *key, ts, bypass0);
+                }
+                crate::ports::tikv::surface::couple::lemma_read_cert(st0.cfg, 0, st0.view, replay(st0.log), *key, ts, bypass0);
+                crate::protocol::TiKV::ghost_log::lemma_action_seg(st0.cfg, 0, st0.log, label);
+                assert(replay(l1) == crate::protocol::TiKV::ghost_log::local_apply(st0.cfg, replay(st0.log), label.ev, label.action));
+            } else {
+                assert(l1 == st0.log);
+            }
+            assert(replay(l1).abort_auth == replay(st0.log).abort_auth && replay(l1).commit_auth == replay(st0.log).commit_auth
+                && replay(l1).decided == replay(st0.log).decided && replay(l1).fence == replay(st0.log).fence
+                && replay(l1).mins == replay(st0.log).mins && replay(l1).locks == replay(st0.log).locks);
+            assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(st0.log, u, c2) implies
+                crate::ports::tikv::surface::compose_bridge::authorized(l1, u, c2) by {}
+            assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(st0.log), u, c2) implies
+                crate::ports::tikv::surface::couple::decided_at(replay(l1), u, c2) by {}
+            ghost_store_decide(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
+        }
+        Ok(s)
+    }
+
+    /// The getter on a read's snapshot, off the lock: the value at the newest data version at or below `ts`, or
+    /// `KeyIsLocked` when the record in CF_LOCK blocks the read (`PointGetter::get`).
+    pub(crate) fn read_get(snap: E::Snap, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp) -> (r: crate::ports::tikv::storage::txn::Result<Option<crate::ports::tikv::txn_types::Value>>)
+        requires crate::ports::tikv::surface::views::view_ok(snap.mvcc_view()), crate::ports::tikv::surface::codec::is_encoded(key.0@), ts.0 < 0xffff_ffff_ffff_ffffu64, // `u64::MAX` (this module's `u64` is the legacy module: the literal)
+        ensures r is Ok ==> crate::ports::tikv::surface::store::read_admitted(snap.mvcc_view(), *key, ts)
+            && crate::ports::tikv::storage::mvcc::reader::read_value_ok(snap.mvcc_view(), key.0@, ts.0 as int, false, r.unwrap()),
+    {
+        let ghost v0 = snap.mvcc_view();
+        let builder = crate::ports::tikv::storage::mvcc::reader::PointGetterBuilder::new(snap, ts);
+        let mut getter = builder.build()?;
+        let val = getter.get(key)?;
+        proof {
+            if crate::ports::tikv::surface::views::lock_at(v0, key.0@) is Some {
+                crate::ports::tikv::surface::store::lemma_lets_through_unbypassed(crate::ports::tikv::surface::views::lock_at(v0, key.0@).unwrap(), *key, ts, getter.bypass_locks);
+            }
+            assert(crate::ports::tikv::surface::store::read_admitted(v0, *key, ts));
+        }
+        Ok(val)
+    }
+
+    // -----------------------------------------------------------------------------------------------
     // The host's steps
     // -----------------------------------------------------------------------------------------------
 

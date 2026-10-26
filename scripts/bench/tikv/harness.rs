@@ -794,6 +794,58 @@ mod scenarios {
             report("AE drive_prewrite_async ze1@9410 after the read", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
             let m = lock_min_note(&e, "ze1"); e.note(format!("AE ze1 lock min_commit_ts {} (above the read at 9500)", m));
         }
+        // AF. [T3b-6c] reads through the concurrent host: six prewritten transactions commit on three worker threads while
+        //     the main thread reads their keys at timestamps above the start and below the commit (each read: the TSO's
+        //     timestamp, the manager's push and check, the snapshot with the read's segment under the engine's lock, the
+        //     getter off it; `KeyIsLocked` or the value, interleaving-dependent — not recorded); then a read after every
+        //     commit landed (recorded), and the number of read snapshots fenced
+        {
+            let mut em = MemEngine::new();
+            fresh_cm_epoch();
+            let n_txn = 6usize;
+            for i in 0..n_txn {
+                let (a, b) = (format!("q{}", 2 * i), format!("q{}", 2 * i + 1));
+                prewrite_direct(&mut em, &[a.as_str(), b.as_str()], 4000 + 10 * i as u64);
+            }
+            let cb = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            for i in 0..n_txn {
+                let (a, b) = (format!("q{}", 2 * i), format!("q{}", 2 * i + 1));
+                deliver(Command::Commit(commit_cmd(&[a.as_str(), b.as_str()], 4000 + 10 * i as u64, 4005 + 10 * i as u64)), cb());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            let cm = shared_cm();
+            let read_at = |k: &str, ts: u64| -> Result<Option<Vec<u8>>, String> {
+                let kk = key(k);
+                let t = TimeStamp::new(ts);
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                host.env_snapshot_ts(&mut cell, Ghost::assume_new());
+                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                h.release_write(cell);
+                match s {
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Err(x) => Err(format!("{}", x)),
+                }
+            };
+            let mut _through = 0usize;
+            for i in 0..n_txn { if read_at(&format!("q{}", 2 * i), 4003 + 10 * i as u64).is_ok() { _through += 1; } }
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            while host.work_once(&mut stats) {}
+            let after = read_at("q0", 5000).map(|v| format!("{:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).unwrap_or_else(|x| format!("Err({})", x));
+            let (cell, h) = host.e.acquire_write();
+            let fenced = cell.e.trace.iter().filter(|l| l.contains("(fenced)")).count();
+            h.release_write(cell);
+            e.note(format!("AF reads through the concurrent host: {} read snapshots fenced ({} during the commits, 1 after); q0@5000 after the commits -> {}", fenced, n_txn, after));
+        }
 
         e.trace
     }

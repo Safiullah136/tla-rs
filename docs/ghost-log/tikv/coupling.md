@@ -1304,3 +1304,14 @@ the key guards the command hands the write (`guards_of`: one per async record, t
 `lemma_async_written_lock`) and derive the chain's reads clause from `fenced` for each data key; the chain's clause
 is narrowed to data keys (the spec's fence is for data locks). The harness shares one manager across a run
 (`shared_cm`) and drives a read followed by an async prewrite at its key: the minimum published is above the read.
+
+### 4.33 [T3b-6c-1] Reads in the concurrent host (2026-10-26)
+
+A read is a step of the shared store like the environment's events (§4.14): under the engine's lock, with the
+cell in the caller's hands, `CHost::read_snap` goes through the manager (the push, the slot, the check of the memory
+lock found) and takes the store's snapshot with the read's segment and the fence token; the store's ghost half in
+the atomic invariant follows by the decision's step (`ghost_store_decide`): its frames — the authorities, the
+decisions, the fences, the minima and the locks unchanged, the authorized and decided facts monotone — are exactly
+what a read keeps (it touches the recorded reads alone), so every live command's stable facts survive (`store_ok`).
+The getter runs off the lock on the snapshot taken (`read_get`), as upstream's reads do. The read's timestamp being
+the TSO's (`snapshotted`) and its key hosted are the caller's premises, as a command's arrival premises are.
