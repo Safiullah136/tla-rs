@@ -1194,4 +1194,188 @@ pub proof fn ticket_close<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, t:
     (h.push(Rec::Close(label, b.ids(t), t)), b.retire(t))
 }
 
+// ---------------------------------------------------------------
+// A whole group at once: open, record every entry, close (the sequential case)
+// ---------------------------------------------------------------
+
+/// The positions `h.len() .. h.len() + n`.
+pub open spec fn range_ids(lo: int, n: int) -> Seq<int>
+    decreases n,
+{
+    if n <= 0 { Seq::empty() } else { range_ids(lo, n - 1).push(lo + n - 1) }
+}
+
+/// The effects `es` as records.
+pub open spec fn effs_of<P: LogProtocol>(es: Seq<Entry<P>>) -> Seq<Rec<P>>
+    decreases es.len(),
+{
+    if es.len() == 0 { Seq::empty() } else { effs_of::<P>(es.drop_last()).push(Rec::Eff(es.last())) }
+}
+
+/// Record the entries `es` under the open ticket `t`, one after another.
+pub proof fn lemma_record_all<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, t: Ticket, es: Seq<Entry<P>>, c: P::Consts)
+    requires
+        b.wf::<P>(h), b.open(t), log_refines_from::<P>(s0, h, c),
+        forall|k: int| 0 <= k < es.len() ==> pendable::<P>(#[trigger] es[k]),
+        forall|s: P::State, e: Entry<P>| #[trigger] P::enabled(s, e),
+    ensures ({
+        let h2 = h + effs_of::<P>(es);
+        let b2 = Book { groups: b.groups.insert(t, b.ids(t) + range_ids(h.len() as int, es.len() as int)), ..b };
+        &&& h2.len() == h.len() + es.len()
+        &&& b2.wf::<P>(h2) && b2.open(t) && log_refines_from::<P>(s0, h2, c)
+        &&& b2.next == b.next && b2.closed == b.closed
+        &&& forall|u: Ticket| #![auto] u < b.next && u != t ==> b2.ids(u) == b.ids(u)
+        &&& raw_replay_from::<P>(s0, h2) == replay_from::<P>(raw_replay_from::<P>(s0, h), es)
+        &&& raw_sends::<P>(h2) == raw_sends::<P>(h) + sends_of::<P>(es)
+        &&& cert_groups::<P>(h2) == cert_groups::<P>(h)
+        &&& pending::<P>(h2) == pending::<P>(h) + range_ids(h.len() as int, es.len() as int)
+        &&& select::<P>(h2, range_ids(h.len() as int, es.len() as int)) == es
+        &&& forall|k: int| 0 <= k < h.len() ==> #[trigger] h2[k] == h[k]
+    }),
+    decreases es.len(),
+{
+    if es.len() == 0 {
+        assert(h + effs_of::<P>(es) =~= h);
+        assert(b.ids(t) + range_ids(h.len() as int, 0) =~= b.ids(t));
+        assert(b.groups.insert(t, b.ids(t)) =~= b.groups);
+        assert(raw_sends::<P>(h) + sends_of::<P>(es) =~= raw_sends::<P>(h));
+        assert(pending::<P>(h) + range_ids(h.len() as int, 0) =~= pending::<P>(h));
+        assert(select::<P>(h, range_ids(h.len() as int, 0)) =~= es);
+    } else {
+        let d = es.drop_last();
+        let e = es.last();
+        assert forall|k: int| 0 <= k < d.len() implies pendable::<P>(#[trigger] d[k]) by { assert(d[k] == es[k]); }
+        lemma_record_all::<P>(s0, h, b, t, d, c);
+        let hd = h + effs_of::<P>(d);
+        let bd = Book { groups: b.groups.insert(t, b.ids(t) + range_ids(h.len() as int, d.len() as int)), ..b };
+        assert(pendable::<P>(e));
+        let (h2, b2) = ticket_record::<P>(s0, hd, bd, t, e, c);
+        assert(effs_of::<P>(es) =~= effs_of::<P>(d).push(Rec::Eff(e)));
+        assert(h + effs_of::<P>(es) =~= hd.push(Rec::Eff(e)));
+        assert(h2 == h + effs_of::<P>(es));
+        let n = es.len() as int;
+        assert(range_ids(h.len() as int, n) =~= range_ids(h.len() as int, n - 1).push(hd.len() as int));
+        assert(b.ids(t) + range_ids(h.len() as int, n) =~= (b.ids(t) + range_ids(h.len() as int, n - 1)).push(hd.len() as int));
+        assert(b2.groups =~= b.groups.insert(t, b.ids(t) + range_ids(h.len() as int, n)));
+        lemma_replay_from_push::<P>(raw_replay_from::<P>(s0, h), d, e);
+        assert(es =~= d.push(e));
+        crate::protocol::ghost_log_bind::lemma_sends_of_push::<P>(d, e);
+        if e is Send {
+            let m = e->Send_1;
+            assert(sends_of::<P>(es) == sends_of::<P>(d).push(m));
+            assert(raw_sends::<P>(h2) == raw_sends::<P>(hd).push(m));
+            assert(raw_sends::<P>(h) + sends_of::<P>(es) =~= (raw_sends::<P>(h) + sends_of::<P>(d)).push(m));
+        } else {
+            assert(sends_of::<P>(es) == sends_of::<P>(d));
+            assert(raw_sends::<P>(h2) == raw_sends::<P>(hd));
+        }
+        assert(pending::<P>(h2) =~= pending::<P>(h) + range_ids(h.len() as int, n));
+        // the selection of the new positions reads es
+        lemma_pending_range::<P>(hd);
+        assert forall|i: int| #[trigger] range_ids(h.len() as int, n - 1).contains(i) implies 0 <= i < hd.len() by { lemma_range_ids_members(h.len() as int, n - 1, i); }
+        lemma_select_extension::<P>(hd, Rec::Eff(e), range_ids(h.len() as int, n - 1));
+        lemma_select_push::<P>(h2, range_ids(h.len() as int, n - 1), hd.len() as int);
+        assert(at::<P>(h2, hd.len() as int) == e);
+        assert(select::<P>(h2, range_ids(h.len() as int, n)) =~= es);
+        assert forall|k: int| 0 <= k < h.len() implies #[trigger] h2[k] == h[k] by { assert(h2[k] == hd[k]); }
+    }
+}
+
+pub proof fn lemma_range_ids_members(lo: int, n: int, i: int)
+    ensures range_ids(lo, n).contains(i) <==> lo <= i < lo + n,
+        range_ids(lo, n).len() == (if n <= 0 { 0 } else { n }),
+    decreases n,
+{
+    if n > 0 {
+        lemma_range_ids_members(lo, n - 1, i);
+        let r = range_ids(lo, n);
+        assert(r == range_ids(lo, n - 1).push(lo + n - 1));
+        if r.contains(i) {
+            let k = choose|k: int| #![trigger r[k]] 0 <= k < r.len() && r[k] == i;
+            if k < r.len() - 1 { assert(range_ids(lo, n - 1).contains(i)); }
+        }
+        if lo <= i < lo + n - 1 {
+            let k = choose|k: int| #![trigger range_ids(lo, n - 1)[k]] 0 <= k < range_ids(lo, n - 1).len() && range_ids(lo, n - 1)[k] == i;
+            assert(r[k] == i);
+        }
+        if i == lo + n - 1 { assert(r[r.len() - 1] == i); }
+    } else {
+        if range_ids(lo, n).contains(i) { assert(range_ids(lo, n).len() == 0); }
+    }
+}
+
+pub proof fn lemma_range_ids_unique(lo: int, n: int)
+    ensures range_ids(lo, n).no_duplicates(),
+    decreases n,
+{
+    if n > 0 {
+        lemma_range_ids_unique(lo, n - 1);
+        lemma_range_ids_members(lo, n - 1, lo + n - 1);
+        lemma_push_unique(range_ids(lo, n - 1), lo + n - 1);
+    }
+}
+
+/// A whole group as one fresh ticket, opened, recorded and closed at once, on a history with
+/// nothing pending: the sequential case. The caller owes the group's shape and its action from the
+/// certified state, which is the raw state here.
+pub proof fn ticket_group<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, es: Seq<Entry<P>>, label: P::Label, c: P::Consts)
+    -> (out: (Seq<Rec<P>>, Book))
+    requires
+        b.wf::<P>(h), log_refines_from::<P>(s0, h, c), pending::<P>(h).len() == 0,
+        es.len() > 0, group_shape_ok::<P>(label, es),
+        P::action_holds(label, raw_replay_from::<P>(s0, h), replay_from::<P>(raw_replay_from::<P>(s0, h), es), c, sends_of::<P>(es)),
+        forall|s: P::State, e: Entry<P>| #[trigger] P::enabled(s, e),
+    ensures ({
+        let t = b.next;
+        let ids = range_ids(h.len() as int, es.len() as int);
+        let g = CG { t, label, group: es };
+        &&& out.0 == h + effs_of::<P>(es) + seq![Rec::<P>::Close(label, ids, t)]
+        &&& out.1.wf::<P>(out.0) && log_refines_from::<P>(s0, out.0, c)
+        &&& out.1.next == b.next + 1 && out.1.closed == b.closed.insert(t)
+        &&& pending::<P>(out.0).len() == 0
+        &&& cert_groups::<P>(out.0) == cert_groups::<P>(h).push(g)
+        &&& certified_from::<P>(s0, out.0) == replay_from::<P>(raw_replay_from::<P>(s0, h), es)
+        &&& raw_replay_from::<P>(s0, out.0) == replay_from::<P>(raw_replay_from::<P>(s0, h), es)
+        &&& raw_sends::<P>(out.0) == raw_sends::<P>(h) + sends_of::<P>(es)
+        &&& forall|k: int| 0 <= k < h.len() ==> #[trigger] out.0[k] == h[k]
+    }),
+{
+    let t = b.next;
+    let n = es.len() as int;
+    let ids = range_ids(h.len() as int, n);
+    let b1 = ticket_open::<P>(h, b);
+    assert(b1.ids(t) =~= Seq::<int>::empty());
+    assert forall|k: int| 0 <= k < es.len() implies pendable::<P>(#[trigger] es[k]) by {}
+    lemma_record_all::<P>(s0, h, b1, t, es, c);
+    let h2 = h + effs_of::<P>(es);
+    let b2 = Book { groups: b1.groups.insert(t, b1.ids(t) + ids), ..b1 };
+    assert(b2.ids(t) =~= ids);
+    assert(pending::<P>(h2) =~= ids);
+    let gs = cert_groups::<P>(h);
+    let g = CG { t, label, group: es };
+    // the raw state is the certified state: nothing was pending
+    assert(select::<P>(h, pending::<P>(h)) =~= Seq::<Entry<P>>::empty());
+    assert(raw_replay_from::<P>(s0, h) == fold_groups::<P>(s0, gs));
+    // close_ok
+    lemma_range_ids_unique(h.len() as int, n);
+    assert(valid_selection::<P>(h2, ids)) by {
+        assert forall|k: int| 0 <= k < ids.len() implies pending::<P>(h2).contains(#[trigger] ids[k]) by { assert(ids.contains(ids[k])); }
+    }
+    assert(group_holds::<P>(fold_groups::<P>(s0, gs), g, c));
+    lemma_path_ok_append::<P>(s0, gs, g, c);
+    let rest_ids = remove(pending::<P>(h2), ids);
+    lemma_remove_members(pending::<P>(h2), ids);
+    assert(rest_ids =~= Seq::<int>::empty()) by {
+        if rest_ids.len() > 0 { assert(rest_ids.contains(rest_ids[0])); assert(ids.contains(rest_ids[0])); }
+    }
+    assert(select::<P>(h2, rest_ids) =~= Seq::<Entry<P>>::empty());
+    assert(close_ok::<P>(s0, h2, label, ids, t, c));
+    let (h3, b3) = ticket_close::<P>(s0, h2, b2, t, label, c);
+    assert(h3 =~= h + effs_of::<P>(es) + seq![Rec::<P>::Close(label, ids, t)]);
+    assert(pending::<P>(h3) =~= Seq::<int>::empty());
+    assert(b3.closed =~= b.closed.insert(t));
+    assert forall|k: int| 0 <= k < h.len() implies #[trigger] h3[k] == h[k] by { assert(h3[k] == h2[k]); }
+    (h3, b3)
+}
+
 } // verus!

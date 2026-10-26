@@ -20,7 +20,10 @@ use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay_from, valid_fro
     adjacent_boundaries, last_boundary, sends_between, log_inv_from, refines_from, segment_refines_from, fully_closed, group_trigger,
     lemma_take_push, lemma_is_boundary_push, lemma_last_boundary_push, lemma_last_boundary_is_boundary, lemma_no_close_after_last_boundary,
     lemma_boundary_le_last_boundary, lemma_group_trigger_push, lemma_sends_between_push};
-use crate::protocol::ghost_log_local::{LocalInv, wf, routed, segment_routed};
+use crate::protocol::ghost_log_local::{LocalInv, wf, routed, segment_routed, seg_dsts_ok, lemma_push_opener_from, lemma_push_plain_from,
+    lemma_push_close_from, lemma_routed_push_non_close, lemma_routed_push_close, lemma_routed_empty};
+use crate::protocol::ghost_log_core::{lemma_empty_log_refines_from, lemma_last_boundary_push_non_close, lemma_sends_between_push_send,
+    lemma_sends_between_push_non_send, lemma_replay_from_push_passive, boundaries, lemma_boundaries_no_close_ext};
 use crate::protocol::ghost_log_bind::sends_of;
 use crate::protocol::ghost_log_tickets::{Rec, CG, Ticket, pendable, effs, raw_replay_from, at, select, pending, cert_groups, fold_groups,
     certified_from, insert_sorted, sorted, has_ticket, path_ok, group_holds, group_shape_ok, trigger_of, log_refines_from, close_ok,
@@ -633,6 +636,152 @@ pub proof fn theorem_sequential_is_ticketed<P: LocalInv>(s0: P::State, log: Seq<
 /// No `Close` sits right at a boundary: every segment holds at least one entry.
 pub open spec fn non_empty_segments<P: LogProtocol>(log: Seq<Entry<P>>) -> bool {
     forall|k: int| 0 <= k < log.len() && is_close::<P>(#[trigger] log[k]) ==> !is_boundary::<P>(log, k)
+}
+
+// ---------------------------------------------------------------
+// The reverse bridge: the certified groups as a sequential log
+// ---------------------------------------------------------------
+
+/// The certified groups laid out as a sequential log: each group's entries, then its `Close`.
+pub open spec fn flatten<P: LogProtocol>(gs: Seq<CG<P>>) -> Seq<Entry<P>>
+    decreases gs.len(),
+{
+    if gs.len() == 0 { Seq::empty() } else { flatten::<P>(gs.drop_last()) + gs.last().group + seq![Entry::<P>::Close(gs.last().label)] }
+}
+
+/// Every group starts with its opener (the shape the sequential discipline's `wf` reads a segment by).
+pub open spec fn groups_opened<P: LogProtocol>(gs: Seq<CG<P>>) -> bool {
+    forall|k: int| 0 <= k < gs.len() ==> (#[trigger] gs[k]).group.len() > 0 && is_opener::<P>(gs[k].group[0])
+}
+
+pub proof fn lemma_flatten_push<P: LogProtocol>(gs: Seq<CG<P>>, g: CG<P>)
+    ensures flatten::<P>(gs.push(g)) == flatten::<P>(gs) + g.group + seq![Entry::<P>::Close(g.label)],
+{
+    assert(gs.push(g).drop_last() =~= gs);
+}
+
+/// Appending a group's entries to a closed, refining, well-formed, routed log: an opener then
+/// plain entries. What the segment lemmas say, one entry at a time.
+pub proof fn lemma_append_group_entries<P: LocalInv>(s0: P::State, l: Seq<Entry<P>>, es: Seq<Entry<P>>, c: P::Consts)
+    requires
+        log_inv_from::<P>(s0, l, c), wf::<P>(l), routed::<P>(l), fully_closed::<P>(l),
+        es.len() > 0, is_opener::<P>(es[0]),
+        forall|k: int| 1 <= k < es.len() ==> !is_opener::<P>(#[trigger] es[k]),
+        forall|k: int| 0 <= k < es.len() ==> pendable::<P>(#[trigger] es[k]),
+    ensures
+        log_inv_from::<P>(s0, l + es, c), wf::<P>(l + es), routed::<P>(l + es),
+        last_boundary::<P>(l + es) == l.len(),
+        (l + es).take(l.len() as int) == l,
+        replay_from::<P>(s0, l + es) == replay_from::<P>(replay_from::<P>(s0, l), es),
+        sends_between::<P>(l + es, l.len() as int, (l + es).len() as int) == sends_of::<P>(es),
+        group_trigger::<P>(l + es, (l + es).len() as int) == Option::Some(es[0]),
+    decreases es.len(),
+{
+    if es.len() == 1 {
+        let e = es[0];
+        assert(l + es =~= l.push(e));
+        lemma_push_opener_from::<P>(s0, l, e, c);
+        lemma_routed_push_non_close::<P>(l, e);
+        lemma_last_boundary_push_non_close::<P>(l, e);
+        lemma_take_push::<P>(l, e, l.len() as int);
+        assert(l.take(l.len() as int) =~= l);
+        lemma_replay_from_push::<P>(s0, l, e);
+        assert(es =~= Seq::<Entry<P>>::empty().push(e));
+        lemma_replay_from_push::<P>(replay_from::<P>(s0, l), Seq::<Entry<P>>::empty(), e);
+        lemma_sends_between_push_non_send::<P>(l, e, l.len() as int);
+        crate::protocol::ghost_log_bind::lemma_sends_of_push::<P>(Seq::<Entry<P>>::empty(), e);
+    } else {
+        let d = es.drop_last();
+        let e = es.last();
+        assert(d[0] == es[0]);
+        assert forall|k: int| 1 <= k < d.len() implies !is_opener::<P>(#[trigger] d[k]) by { assert(d[k] == es[k]); }
+        assert forall|k: int| 0 <= k < d.len() implies pendable::<P>(#[trigger] d[k]) by { assert(d[k] == es[k]); }
+        lemma_append_group_entries::<P>(s0, l, d, c);
+        let ld = l + d;
+        assert(l + es =~= ld.push(e));
+        assert(!is_opener::<P>(e));
+        assert(pendable::<P>(e));
+        lemma_push_plain_from::<P>(s0, ld, e, c);
+        lemma_routed_push_non_close::<P>(ld, e);
+        lemma_take_push::<P>(ld, e, l.len() as int);
+        lemma_replay_from_push::<P>(s0, ld, e);
+        lemma_replay_from_push::<P>(replay_from::<P>(s0, l), d, e);
+        assert(es =~= d.push(e));
+        if e is Send {
+            lemma_sends_between_push_send::<P>(ld, e->Send_0, e->Send_1, l.len() as int);
+        } else {
+            lemma_sends_between_push_non_send::<P>(ld, e, l.len() as int);
+        }
+        crate::protocol::ghost_log_bind::lemma_sends_of_push::<P>(d, e);
+    }
+}
+
+/// Appending one certified group, then its `Close`, to a flattened path.
+pub proof fn lemma_flatten_step<P: LocalInv>(s0: P::State, l: Seq<Entry<P>>, g: CG<P>, c: P::Consts)
+    requires
+        log_inv_from::<P>(s0, l, c), wf::<P>(l), routed::<P>(l), fully_closed::<P>(l),
+        g.group.len() > 0, is_opener::<P>(g.group[0]),
+        group_holds::<P>(replay_from::<P>(s0, l), g, c),
+    ensures ({
+        let l2 = l + g.group + seq![Entry::<P>::Close(g.label)];
+        &&& log_inv_from::<P>(s0, l2, c) && wf::<P>(l2) && routed::<P>(l2) && fully_closed::<P>(l2)
+        &&& replay_from::<P>(s0, l2) == replay_from::<P>(replay_from::<P>(s0, l), g.group)
+        &&& l2.take(l.len() as int) == l
+        &&& boundaries::<P>(l2) == boundaries::<P>(l).push(l2.len() as int)
+        &&& l2.len() == l.len() + g.group.len() + 1
+    }),
+{
+    let es = g.group;
+    assert forall|k: int| 1 <= k < es.len() implies !is_opener::<P>(#[trigger] es[k]) by {}
+    lemma_append_group_entries::<P>(s0, l, es, c);
+    let l1 = l + es;
+    let label = g.label;
+    let cl: Entry<P> = Entry::Close(label);
+    let l2 = l1.push(cl);
+    assert(l + g.group + seq![cl] =~= l2);
+    // the close: the action from the frozen state, the label by the trigger, the sends routed
+    assert(l1.take(last_boundary::<P>(l1)) == l);
+    assert(P::label_compatible(label, group_trigger::<P>(l1, l1.len() as int)));
+    lemma_push_close_from::<P>(s0, l1, label, c);
+    assert(seg_dsts_ok::<P>(l1, label)) by {
+        assert forall|t: int| last_boundary::<P>(l1) <= t < l1.len() && (#[trigger] l1[t]) is Send
+            implies P::dst_ok(label, group_trigger::<P>(l1, l1.len() as int), l1[t]->Send_0) by {
+            let k = t - l.len();
+            assert(l1[t] == es[k]);
+        }
+    }
+    lemma_routed_push_close::<P>(l1, label);
+    lemma_replay_from_push_passive::<P>(s0, l1, cl);
+    lemma_take_push::<P>(l1, cl, l.len() as int);
+    // boundaries: no close over the group's entries, one at the end
+    assert forall|k: int| l.len() <= k < l1.len() implies !is_close::<P>(#[trigger] l1[k]) by { assert(l1[k] == es[k - l.len()]); }
+    lemma_boundaries_no_close_ext::<P>(l, l1);
+    assert(l2.drop_last() =~= l1);
+}
+
+/// The reverse bridge: the certified groups of a ticket history, flattened, are a log under the
+/// sequential discipline that replays to the certified state.
+pub proof fn theorem_flatten<P: LocalInv>(s0: P::State, gs: Seq<CG<P>>, c: P::Consts)
+    requires path_ok::<P>(s0, gs, c), groups_opened::<P>(gs),
+    ensures
+        log_inv_from::<P>(s0, flatten::<P>(gs), c), wf::<P>(flatten::<P>(gs)), routed::<P>(flatten::<P>(gs)), fully_closed::<P>(flatten::<P>(gs)),
+        replay_from::<P>(s0, flatten::<P>(gs)) == fold_groups::<P>(s0, gs),
+        boundaries::<P>(flatten::<P>(gs)).len() == gs.len() + 1,
+    decreases gs.len(),
+{
+    if gs.len() == 0 {
+        lemma_empty_log_refines_from::<P>(s0, c);
+        lemma_routed_empty::<P>();
+        assert(flatten::<P>(gs) =~= Seq::<Entry<P>>::empty());
+    } else {
+        let d = gs.drop_last();
+        let g = gs.last();
+        assert forall|k: int| 0 <= k < d.len() implies (#[trigger] d[k]).group.len() > 0 && is_opener::<P>(d[k].group[0]) by { assert(d[k] == gs[k]); }
+        theorem_flatten::<P>(s0, d, c);
+        assert(gs[gs.len() - 1] == g);
+        lemma_flatten_step::<P>(s0, flatten::<P>(d), g, c);
+        crate::protocol::ghost_log_core::lemma_boundaries_basic::<P>(flatten::<P>(d));
+    }
 }
 
 } // verus!
