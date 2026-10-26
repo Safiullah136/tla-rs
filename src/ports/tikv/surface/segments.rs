@@ -1366,7 +1366,7 @@ pub open spec fn async_framed(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>
         #[trigger] locks_agree_at(replay(l2).locks, replay(log).locks, k2) && locks_agree_at(replay(l2).mins, replay(log).mins, k2)
 }
 
-proof fn lemma_async_framed_at(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int, k2: int)
+pub proof fn lemma_async_framed_at(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int, k2: int) // [T3b-6c-2] pub: the effect's frame
     requires
         async_framed(log, l2, ms, fb, j),
         !(exists|j2: int| 0 <= j2 < ms.len() && (j2 < j || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2),
@@ -2173,6 +2173,132 @@ pub proof fn lemma_prewrite_log_async_extends(cfg: TCfg, log: Seq<Entry>, v: Mvc
             let label = prewrite_label(kid(kb), start_ts.0 as int);
             lemma_action_seg_extends(cfg, l, label);
             lemma_extends_trans(log, l, action_seg(cfg, l, label));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [T3b-6c-2] The async chain at a later view, under the latches, its keys left alone
+// ---------------------------------------------------------------------------------------------------
+
+/// [T3b-6c-2] An async prewrite chain reads its keys only (the lock, the versions, the rollbacks of each): it holds
+/// at any view that agrees with the snapshot's on its keys (the latches: `key_same`). As
+/// `lemma_prewrite_chain_stable_same`.
+pub proof fn lemma_prewrite_chain_async_stable_same(v: MvccView, v2: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
+    requires
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        forall|j: int| 0 <= j < ms.len() ==> key_same(v, v2, (#[trigger] ms[j]).spec_key().0@),
+    ensures prewrite_chain_async(v2, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+{
+    let t = start_ts.0 as int;
+    assert forall|j: int| 0 <= j < ms.len() implies
+        prewrite_step(v2, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source,
+            sec_at(sk, primary, ms, fb, j), states[j], states[j + 1], #[trigger] outs[j]) by {
+        let kb = ms[j].spec_key().0@;
+        assert(key_same(v, v2, kb));
+        assert(prewrite_step(v, kb, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec_at(sk, primary, ms, fb, j), states[j], states[j + 1], outs[j]));
+        assert(lock_at(v2, kb) == lock_at(v, kb));
+        assert forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v, kb, c) by {}
+        assert(rolls_back(v2, kb, t) == rolls_back(v, kb, t));
+    }
+}
+
+/// [T3b-6c-2] An async record's batch for `kb` adds entries of `kb` alone (as `lemma_lock_batch_held`).
+pub proof fn lemma_lock_batch_async_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min: TimeStamp, txn_source: u64, secondaries: Seq<Seq<u8>>, dom: ISet<u64>)
+    requires
+        lock_batch_async(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min, txn_source, secondaries),
+        batch_held(old, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new, dom),
+{
+    let n = old.len() as int;
+    axiom_with_ts(kb, start_ts.0 as int);
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < new.len() implies held(#[trigger] new[j], dom) by {
+        if j < n { assert(new[j] == old[j]); }
+        else if long_value(value) {
+            if j == n { assert(held(new[n], dom)); } else { assert(held(new[n + 1], dom)); }
+        } else { assert(held(new[n], dom)); }
+    }
+}
+
+/// [T3b-6c-2] An async prewrite chain's batch writes its keys' hashes alone: held when the command holds its keys'
+/// tokens (as `lemma_prewrite_chain_held`, with the async records and the fallback's classic record).
+pub proof fn lemma_prewrite_chain_async_held(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, dom: ISet<u64>, j: int)
+    requires
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        forall|j2: int| 0 <= j2 < ms.len() ==> dom.contains(key_hash((#[trigger] ms[j2]).spec_key().0@)),
+        0 <= j <= ms.len(),
+    ensures batch_held(states[j], dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].len() == 0);
+    } else {
+        lemma_prewrite_chain_async_held(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, dom, j - 1);
+        let m = ms[j - 1];
+        let kb = m.spec_key().0@;
+        let r = outs[j - 1];
+        let sec = sec_at(sk, primary, ms, fb, j - 1);
+        assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec, states[j - 1], states[j], r));
+        let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
+        if r is Ok {
+            if own || m is CheckNotExists {
+                assert(states[j] == states[j - 1]);
+            } else if sec is None {
+                lemma_lock_batch_held(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source, dom);
+            } else {
+                lemma_lock_batch_async_held(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, r.unwrap().0, txn_source, sec.unwrap(), dom);
+            }
+        } else if states[j] == states[j - 1] {
+        } else {
+            lemma_lock_batch_held(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source, dom);
+        }
+    }
+}
+
+/// [T3b-6c-2] A key of the chain whose step wrote nothing (a duplicate, a `CheckNotExists`, an error) is untouched by
+/// the chain's batch: the other steps' records concern their own keys, and the request's keys are distinct.
+pub proof fn lemma_prewrite_chain_async_untouched(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j0: int, j: int)
+    requires
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        forall|a: int, b: int| 0 <= a < b < ms.len() ==> (#[trigger] ms[a]).spec_key().0@ != (#[trigger] ms[b]).spec_key().0@,
+        0 <= j0 < ms.len(), states[j0 + 1] == states[j0],
+        0 <= j <= ms.len(),
+    ensures untouched(states[j], ms[j0].spec_key().0@),
+    decreases j,
+{
+    let kb0 = ms[j0].spec_key().0@;
+    if j == 0 {
+        assert(states[0].len() == 0);
+        assert(untouched(states[0], kb0));
+    } else {
+        lemma_prewrite_chain_async_untouched(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs, j0, j - 1);
+        let m = ms[j - 1];
+        let kb = m.spec_key().0@;
+        let r = outs[j - 1];
+        let sec = sec_at(sk, primary, ms, fb, j - 1);
+        assert(prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec, states[j - 1], states[j], r));
+        if states[j] == states[j - 1] {
+        } else {
+            // the step wrote: it is not `j0`'s (which wrote nothing), so its key is another (the keys are distinct)
+            assert(j - 1 != j0);
+            assert(kb != kb0) by {
+                if j - 1 < j0 { assert(ms[j - 1].spec_key().0@ != ms[j0].spec_key().0@); }
+                else { assert(ms[j0].spec_key().0@ != ms[j - 1].spec_key().0@); }
+            }
+            let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
+            if r is Ok && !(own || m is CheckNotExists) && sec is Some {
+                lemma_lock_batch_async_keeps_untouched(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, r.unwrap().0, txn_source, sec.unwrap(), kb0);
+            } else {
+                lemma_lock_batch_keeps_untouched(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source, kb0);
+            }
         }
     }
 }

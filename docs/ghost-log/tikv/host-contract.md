@@ -62,6 +62,7 @@ the verified interface each one meets. Everything the verifier takes on faith is
 | [T3b-4 step 2b; T3b-6] the async run's fence: the manager's token (read-paths.md). Every read pushes `max_ts` to its timestamp and checks the memory lock table before its snapshot, and the store keeps the fence token of every read it records; the async prewrite's minimum is above every recorded read at its data keys (`fenced`, off the key guards it hands the write) | `read_snapshot` takes the read's `Fence` (`cm_peek_key`, the lock found let through); the engine's `fenced(g)`: a trusted host contract (the manager's argument, `lemma_fence`, applied to the kept tokens); the premise "no read at a key of `t`" withdrawn; `drive_async_run` still requires a fresh run (no rollback or fence record at those keys) | `store.rs`, `drivers.rs`, `shims/concurrency_manager.rs` |
 | [T3b-6, P1] a stale read (`ctx.stale_read`) does not push `max_ts`; its timestamp is at or below the region's `safe_ts ≤ resolved_ts`, and the resolved-ts advancer pushes `max_ts` to its PD timestamp before advancing (`components/resolved_ts/src/advance.rs:124`, closed on failure) — the fence is the advancer's | outside the port's read gate (`pg_gate`: no stale reads); recorded, not proved (read-paths.md §1) | — |
 | [T3b-6c-1] a read's timestamp is the TSO's (`Snapshot{ts}` on the environment's log, `snapshotted`) and its key is hosted by the store: the environment's premises on the concurrent host's `read_snap`, like a command's arrival premises | `CHost::read_snap` requires `snapshotted(env, ts)` and `mine(cfg, 0, kid(key))` on the locked engine | `scheduler.rs` |
+| [T3b-6c-2] a client resolving an async-commit transaction's primary by rollback does so after the transaction's prewrite replied (`CheckTxnStatus` / `CheckSecondaryLocks` first: the fence): no resolver of `t` is live while `t`'s async prewrite is in flight | `effect_disjoint` assumed at the effect in `ghost_ctx_effect` (§3.u) | `sched_ghost.rs` |
 | [T3b-6, P2] after a leader change the new leader serves no async-commit / 1PC prewrite until its `max_ts` is synced from PD (`max_ts_sync_status`, `commands/prewrite.rs:569` at the pin) | one store's manager in the port; a leader change is outside T3 (read-paths.md §1) | — |
 | [T3b-4 step 2b] the sequential host's commands are TSO-ticketed (`Host::arrive`, `theorem_host`): a decided timestamp may coincide with another transaction's commit timestamp, which the sequential host's kept-readiness argument (exclusion by timestamp) does not cover | `cmd_ticketed(env, cmd)` on arrival and in `host_inv`; the concurrent host (`CHost`) carries the stable part alone and takes decided commits (its evidence: `commit_evidence_at` = the ticket, or the decision with the primary's authority) | `ready.rs`, `scheduler.rs` |
 | a resolver carries each transaction's status read at its primary | `ResolveLockLite`'s / `ResolveLock`'s status (G11, G12): a commit timestamp above the start timestamp, or none | G11, G12 |
@@ -106,6 +107,33 @@ the bound), its mutations hosted here for a known transaction with the configure
 a commit record at it is TiKV's overlapped write, which the node-log guard admits (`installed[(u, k)] <= t`). The
 pessimistic lock-wait queues are the gate's empty shim (`LockWaitQueues::new_for_port`), so the scheduler's finish
 asks nothing of a prewrite's new locks.
+
+### 3.u [T3b-6c-2] The async prewrite in the concurrent host: two premises
+
+**The fallback's record.** The port's `prewrite` action ensures of every error that nothing was written, or that
+the fallback's classic record was (`prewrite_step`'s `Err` clause). Its `write_lock` puts the classic record before
+returning `CommitTsTooLarge` (its postcondition: `too_large(r) ==> lock_batch(..)`), and no other path of the action
+yields that error; but the action's early error paths — `load_lock`, `check_lock`, `check_for_newer_version`, the
+codec's `to_raw`, `update_max_ts_prewrite`: nine `?` sites — leave their error kinds unconstrained, so the stronger
+clause (the fallback error only with the record written) is not carried through `prewrite`'s contract. The effect's
+async arm needs it of the chain's fallback step: the fallback's record is the witness the classic steps after it
+refer to (`fb_witness`). Stated once, `premise_fallback_wrote` (`surface/effects.rs`, a trusted proof function),
+called by both hosts' effects; witnessed at runtime by harness scenario AG (a request whose `max_commit_ts` is below
+its minimum falls back, and its lock lands classic). The discharge: `r is Err ==> !too_large(r)` on those paths
+(axioms on the foreign error conversions, `ensures` on the reader's functions), then the clause on `prewrite`.
+
+**No live command of an async prewrite's transaction.** The resolvers' evidence for a rollback at a transaction's
+primary (`resolver_abort_evidence_keys`, `resolve_evidence_at`: `begun`, and a fence if the transaction's own async
+lock stands there) is stable under the other effects because no effect installs an async lock of *that*
+transaction — until its own async prewrite does. A `ResolveLockLite` / `ResolveLock` rolling back transaction `t`
+at its primary, arrived before `t`'s async prewrite lands, would then roll back an async primary lock without a
+fence: TiKV's `cleanup` (the resolve's rollback path) does not read `use_async_commit`; what prevents it is the
+client — TiDB's resolvers of an async-commit transaction follow `CheckTxnStatus` (which leaves the rollback record,
+the fence, when the primary's lock is missing) or `CheckSecondaryLocks`, both after the prewrite's reply. The
+atomic invariant takes it as a premise at the effect (`effect_disjoint`: an async prewrite in flight shares no
+transaction with another live command or pending arrival; `sched_ghost.rs::ghost_ctx_effect`, an `assume`); the
+sequential host has it from `host_inv`'s `txns_disjoint`. Contract-level, as P1 and P2: not a TiKV bug, a
+dependency on the client's order, made explicit by the proof.
 
 ### 3.w [T3b-5] The overlapped-rollback premise at the snapshot (until T3b-5 step 3)
 

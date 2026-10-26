@@ -1315,3 +1315,26 @@ decisions, the fences, the minima and the locks unchanged, the authorized and de
 what a read keeps (it touches the recorded reads alone), so every live command's stable facts survive (`store_ok`).
 The getter runs off the lock on the snapshot taken (`read_get`), as upstream's reads do. The read's timestamp being
 the TSO's (`snapshotted`) and its key hosted are the caller's premises, as a command's arrival premises are.
+
+### 4.34 [T3b-6c-2] The async prewrite through the concurrent host (2026-10-26)
+
+An async-commit prewrite's effect is certified as the classic one's (§4.2x): the chain the certificate exhibits at
+the snapshot's view holds at the effect's view because it reads its keys alone and the latches keep them
+(`lemma_prewrite_chain_async_stable_same`); the segments and the composition are the async driver's (§4.2x), with
+the fence read off the engine under its write lock — the key guards the command hands the write hold the published
+memory locks until the write lands, and the store's `fenced` says every read it recorded at such a key is below the
+lock's minimum (`guards_fenced`). What is new is the frame. Every other effect keeps `mins_shrink` (no async lock
+appears), which is what keeps a resolver's fence evidence — "if the transaction's own async lock stands at the
+primary, the resolver holds a fence" — stable from its arrival to its effect. An async prewrite installs async locks:
+its own transaction's. `log_frame` now says so (`mins_frame`: an async lock after was one before with the same owner,
+or it is an async prewrite's own), proved of the chain's log: at a key a step wrote, the projection's record is the
+transaction's (an async record) or carries no minimum (a classic one, the fallback's); at a key the step left alone
+(a duplicate, a `CheckNotExists`, an error), the chain's batch is untouched (the other steps' records concern their
+own keys, the request's keys are distinct), so the Couple at the two ends reads the same lock; at every other key the
+chain is framed (`async_framed`). The resolvers' evidence is then kept across the async prewrites of *other*
+transactions — `txns_disjoint`, which the sequential host's kept-readiness had from `host_inv` and the concurrent
+host's atomic invariant now takes as a premise at the effect (`effect_disjoint`, host-contract.md §3.u). That premise
+is the proof's finding for this step: a rollback-resolve of transaction `t` at its primary, arrived before `t`'s own
+async prewrite lands, would roll back an async primary lock without a fence, and TiKV's `cleanup` on that path does
+not read `use_async_commit`; the client's order (`CheckTxnStatus` / `CheckSecondaryLocks` before a rollback-resolve,
+both after the prewrite's reply) is what excludes it — contract-level, as P1 and P2.

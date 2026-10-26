@@ -1253,6 +1253,9 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         assert(live_cmd(v0, cid) == Some(t.spec_cmd()));
         assert(live_cmd(v1, cid) is None);
         assert(g.sview() == (StoreView { st: st1, ..sv0 }));
+        // [T9-premise, T3b-6c-2] an async prewrite in flight shares no transaction with another live command or a pending
+        // arrival (host-contract.md §3.z: the client's resolvers of a transaction follow the reply of its prewrite)
+        assume(super::sched_store::effect_disjoint(v0, sv0, cid));
         lemma_store_ok_effect(k.tok_id, v0, v1, sv0, g.sview(), cid);
     });
 }

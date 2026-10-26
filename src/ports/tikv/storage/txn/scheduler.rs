@@ -3302,7 +3302,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             }
             assert(crate::ports::tikv::surface::effects::keys_carried(cmdg, v0, vn, toks_dom));
         }
-        let rc = crate::ports::tikv::surface::effects::run_effect::<E::Snap, L>(cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(sch0), Ghost(toks_dom));
+        let rc = crate::ports::tikv::surface::effects::run_effect::<E, L>(&self.e, cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(sch0), Ghost(toks_dom)); // [T3b-6c-2] the engine in hand
         match rc {
             Err(err) => {
                 self.sched.finish_with_err(cid, StorageError::from(err), None); // [port, T2-3c, T3] the conversion at the caller
@@ -5394,6 +5394,17 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     assert(keys_carried(cmdg, v0, vn, toks_dom));
                     crate::ports::tikv::surface::effects::lemma_classic_of_gate(cmdg, v0); // [T3b-2] the classic premise from the gate
                     assert(cmd_overlap_free(cmdg, v0)); // [T3b-5] from `exec_ok`
+                    // [T3b-6c-2] an async prewrite's premises: the store's fence for its key guards (`fenced`, off the engine
+                    // under its lock: the guards are held until the write lands), the fallback's record (the premise)
+                    assert forall|g: int, r: crate::protocol::TiKV::model::Read| 0 <= g < wrg.lock_guards@.len() && (#[trigger] wrg.lock_guards@[g]).published@ is Some
+                        && crate::ports::tikv::surface::couple::is_data_lock(wrg.lock_guards@[g].published@.unwrap())
+                        && #[trigger] replay(h).reads.contains(r) && r.key == kid(wrg.lock_guards@[g].key@)
+                        implies r.ts < crate::ports::tikv::shims::concurrency_manager::lock_min(wrg.lock_guards@[g].published@.unwrap()) by {
+                        let gg = wrg.lock_guards@[g];
+                        e.fenced(&gg);
+                    }
+                    assert(crate::ports::tikv::surface::effects::guards_fenced(h, wrg.lock_guards@));
+                    if cmdg is Prewrite { crate::ports::tikv::surface::effects::premise_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg); }
                     let p = lemma_effect_certify(cfg, h, vn, env0, sch0, toks_dom, cmdg, v0, wrg);
                     log1 = p.0;
                     sch1 = p.1;

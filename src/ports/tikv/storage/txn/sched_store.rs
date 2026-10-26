@@ -15,7 +15,7 @@ use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay};
 use crate::ports::tikv::surface::views::MvccView;
 use crate::ports::tikv::surface::store::{Engine, store_inv};
 use crate::ports::tikv::surface::compose_bridge::{store_composed, lemma_run_wf};
-use crate::ports::tikv::surface::ready::{cmd_stable, log_frame, lite_static, resolve_static};
+use crate::ports::tikv::surface::ready::{cmd_stable, log_frame, lite_static, resolve_static, async_prewrite, txns_disjoint, cmd_has_txn}; // [T3b-6c-2]
 use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::compose_bridge::{fenced_at, async_own_proj, resolver_abort_evidence_keys}; // [T3b-4 step 2b-3]
@@ -130,10 +130,21 @@ pub proof fn lemma_store_ok_arrive(tok_id: Loc, v: SchedView, sv0: StoreView, sv
 /// (`log_frame`: the evidence fields untouched), the environment untouched, the command gone; every other live
 /// command and every pending arrival keeps the stable part of its readiness (`lemma_stable_kept`) — whatever
 /// transactions they act for.
+/// [T3b-6c-2] An async prewrite in flight shares no transaction with another live command or a pending arrival
+/// (host-contract.md §3.z: the client's resolvers of a transaction follow the reply of its prewrite; what keeps
+/// the resolvers' fence evidence, which a new async lock of their own transaction would break).
+pub open spec fn effect_disjoint(v: SchedView, sv: StoreView, c: u64) -> bool {
+    async_prewrite(live_cmd(v, c).unwrap()) ==> {
+        &&& forall|c2: u64| c2 != c && (#[trigger] live_cmd(v, c2)) is Some ==> txns_disjoint(live_cmd(v, c2).unwrap(), live_cmd(v, c).unwrap())
+        &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==> txns_disjoint(sv.arr[a], live_cmd(v, c).unwrap())
+    }
+}
+
 pub proof fn lemma_store_ok_effect(tok_id: Loc, v0: SchedView, v1: SchedView, sv0: StoreView, sv1: StoreView, c: u64)
     requires
         store_ok(tok_id, v0, sv0),
         live_cmd(v0, c) is Some,
+        effect_disjoint(v0, sv0, c), // [T3b-6c-2]
         st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
         log_frame(replay(sv0.st.log), replay(sv1.st.log), live_cmd(v0, c).unwrap()),
         live_cmd(v1, c) is None,
@@ -155,7 +166,9 @@ pub proof fn lemma_store_ok_effect(tok_id: Loc, v0: SchedView, v1: SchedView, sv
 /// [T2-4e] The stable part of a command's readiness survives any effect: its static premises read no history, its
 /// evidence fields (`commit_auth`, `abort_auth`) are untouched (`log_frame`), the environment's are the same.
 pub proof fn lemma_stable_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, x: Command, e: Command)
-    requires cmd_stable(cfg, log0, env, x), log_frame(replay(log0), replay(log1), e),
+    requires
+        cmd_stable(cfg, log0, env, x), log_frame(replay(log0), replay(log1), e),
+        async_prewrite(e) ==> txns_disjoint(x, e), // [T3b-6c-2] an async prewrite's new locks are not this command's transaction's
     ensures cmd_stable(cfg, log1, env, x),
 {
     match x {
@@ -175,7 +188,11 @@ pub proof fn lemma_stable_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, en
                 }) by {
                     let k = kid(c.resolve_keys@[j].0@);
                     if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
-                    if async_own_proj(log1, k, t) { assert(async_own_proj(log0, k, t)); }
+                    // [T3b-6c-2] an async lock after was one before, or it is an async prewrite's own — not this transaction's
+                    if async_own_proj(log1, k, t) {
+                        if async_prewrite(e) { assert(cmd_has_txn(x, t)); assert(!cmd_has_txn(e, t)); }
+                        assert(async_own_proj(log0, k, t));
+                    }
                 }
                 assert(resolver_abort_evidence_keys(cfg, log1, env, c.resolve_keys@, t));
             }
@@ -188,7 +205,11 @@ pub proof fn lemma_stable_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, en
                 let t = rl_txn(c.key_locks@, j).0 as int;
                 let k = kid(rl_key(c.key_locks@, j));
                 if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
-                if async_own_proj(log1, k, t) { assert(async_own_proj(log0, k, t)); }
+                // [T3b-6c-2] an async lock after was one before, or it is an async prewrite's own — not this transaction's
+                if async_own_proj(log1, k, t) {
+                    if async_prewrite(e) { assert(cmd_has_txn(x, t)); assert(!cmd_has_txn(e, t)); }
+                    assert(async_own_proj(log0, k, t));
+                }
             }
             assert(resolve_static(cfg, 0, log1, env, c));
         }

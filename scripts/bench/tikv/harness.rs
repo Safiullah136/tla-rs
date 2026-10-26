@@ -847,6 +847,77 @@ mod scenarios {
             e.note(format!("AF reads through the concurrent host: {} read snapshots fenced ({} during the commits, 1 after); q0@5000 after the commits -> {}", fenced, n_txn, after));
         }
 
+        // [T3b-6c-2] AG: async-commit prewrites through the concurrent host, reads racing them. Six transactions'
+        //     async prewrites (a primary and a secondary each) run on three workers while the main thread reads each
+        //     primary at a timestamp above the start: the read either precedes the prewrite's minimum (it pushes
+        //     `max_ts`, so the record lands above it) or meets the memory lock / the record and is let through only
+        //     below the minimum (`KeyIsLocked` otherwise). Which happens is interleaving-dependent; recorded is that
+        //     every read that went through is below the landed lock's minimum (the fence held). A seventh request's
+        //     `max_commit_ts` is below its minimum: it falls back, and its lock lands classic (the fallback wrote).
+        {
+            let em = MemEngine::new();
+            fresh_cm_epoch();
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let n_txn = 6usize;
+            for i in 0..n_txn {
+                let (a, b) = (format!("r{}", 2 * i), format!("r{}", 2 * i + 1));
+                deliver(Command::Prewrite(prewrite_async_cmd(&[a.as_str(), b.as_str()], 6000 + 10 * i as u64)), cb_pw());
+            }
+            let mut pf = prewrite_async_cmd(&["rf0", "rf1"], 6100);
+            pf.max_commit_ts = TimeStamp::new(6100); // below the request's own minimum (6101): `CommitTsTooLarge`, the fallback
+            deliver(Command::Prewrite(pf), cb_pw());
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            let cm = shared_cm();
+            let read_at = |k: &str, ts: u64| -> Result<Option<Vec<u8>>, String> {
+                let kk = key(k);
+                let t = TimeStamp::new(ts);
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                host.env_snapshot_ts(&mut cell, Ghost::assume_new());
+                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                h.release_write(cell);
+                match s {
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Err(x) => Err(format!("{}", x)),
+                }
+            };
+            let mut reads: Vec<(String, u64, bool)> = Vec::new();
+            for i in 0..n_txn {
+                let k = format!("r{}", 2 * i);
+                let ts = 6005 + 10 * i as u64;
+                let ok = read_at(&k, ts).is_ok();
+                reads.push((k, ts, ok));
+            }
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let mut through = 0usize;
+            let mut fence_held = 0usize;
+            for (k, ts, ok) in &reads {
+                if *ok {
+                    through += 1;
+                    if lock_min_note(&cell.e, k).parse::<u64>().map(|m| m > *ts).unwrap_or(false) { fence_held += 1; }
+                }
+            }
+            let landed = (0..n_txn).filter(|i| cell.e.lock.get(&key(&format!("r{}", 2 * i)).0).is_some()).count();
+            let fb_classic = match cell.e.lock.get(&key("rf0").0) {
+                Some(b) => match Lock::parse(b) { Ok(l) => !l.use_async_commit && l.secondaries.is_empty(), Err(_) => false },
+                None => false,
+            };
+            h.release_write(cell);
+            e.note(format!("AG async prewrites through the concurrent host: {} of {} async primaries landed; the fence held for every read that went through -> {}; the fallback request's lock classic -> {}",
+                landed, n_txn, fence_held == through, fb_classic));
+        }
+
         e.trace
     }
 }

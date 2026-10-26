@@ -1405,3 +1405,15 @@ scenario AE; as coupling.md §4.32. The survey: `read-paths.md`.
 No port code change. `storage/txn/scheduler.rs` (the host, ours): `CHost::read_snap` / `read_get` beside the
 environment's events (`u64::MAX` as the literal: the module's `u64` is the legacy module, which the verifier does
 not support). The harness: scenario AF (`read_at` through the host, a worker pool committing), as coupling.md §4.33.
+
+### 4.68 [T3b-6c-2] The async prewrite through the concurrent host (2026-10-26)
+
+No port code change. Surface: `ready.rs` (`prewrite_static` without the no-secondaries clause; `async_prewrite`,
+`mins_frame` in `log_frame`), `segments.rs` (the async chain re-based, held, untouched: three lemmas), `effects.rs`
+(the async arm of `lemma_effect_certify`; `guards_fenced`; `prewrite_fallback_wrote` with the trusted
+`premise_fallback_wrote`; `run_effect` takes the engine), `compose_bridge.rs` (`lemma_resolve_evidence_frame`'s
+minima premise per resolved transaction). Hosts, ours: `sched_store.rs` (`effect_disjoint`, the kept lemmas'
+disjointness), `sched_ghost.rs` (the premise assumed at the effect), `scheduler.rs` (both effects derive the fence
+off the engine's `fenced` and call the fallback premise). The two premises and the reason they are premises:
+host-contract.md §3.u. The harness: scenario AG (async prewrites on the worker pool, reads racing them, one
+fallback), as coupling.md §4.34.

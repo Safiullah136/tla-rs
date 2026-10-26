@@ -188,6 +188,27 @@ pub open spec fn txns_disjoint(a: Command, b: Command) -> bool {
     forall|t: int| !((#[trigger] cmd_has_txn(a, t)) && cmd_has_txn(b, t))
 }
 
+/// [T3b-6c-2] An async-commit prewrite (its secondaries listed): the one effect that installs new async locks.
+pub open spec fn async_prewrite(cmd: Command) -> bool {
+    cmd is Prewrite && cmd->Prewrite_0.secondary_keys is Some
+}
+
+/// [T3b-6c-2] The minima's frame under an effect: an async lock after was one before, with the same owner
+/// (`mins_shrink`: what every chain but one keeps), or it is an async prewrite's own — the effect's transaction's.
+/// What keeps the resolvers' fence evidence across the other transactions' effects (`lemma_stable_kept`,
+/// `lemma_ready_kept`: the resolver's transaction is not the prewrite's).
+pub open spec fn mins_frame(s0: Proj, s1: Proj, e: Command) -> bool {
+    forall|k: int| #[trigger] s1.mins.dom().contains(k) && s1.locks.dom().contains(k) ==>
+        (s0.mins.dom().contains(k) && s0.locks.dom().contains(k) && s1.locks[k] == s0.locks[k])
+        || (async_prewrite(e) && cmd_has_txn(e, s1.locks[k]))
+}
+
+pub proof fn lemma_mins_frame_of_shrink(s0: Proj, s1: Proj, e: Command)
+    requires crate::ports::tikv::surface::couple::mins_shrink(s0, s1),
+    ensures mins_frame(s0, s1, e),
+{
+}
+
 /// The timestamps an effect of `cmd` writes: the commit timestamps it installs and the transactions it rolls back
 /// (`eff_ex_at`: what a `fresh_at` fact must avoid), the commit timestamps it installs (`eff_ex_start`: what a
 /// `fresh_start` fact must avoid). An empty request writes nothing.
@@ -220,10 +241,10 @@ pub open spec fn log_frame(s0: Proj, s1: Proj, e: Command) -> bool {
     &&& s1.commit_auth == s0.commit_auth
     &&& s1.abort_auth == s0.abort_auth
     &&& s1.decided == s0.decided // [T3b-4 step 2b] the decision evidence
-    // [T3b-4 step 2b-3] the fences only grow; no async lock appears (the host admits no async prewrite yet): what keeps
+    // [T3b-4 step 2b-3] the fences only grow; [T3b-6c-2] no async lock appears but an async prewrite's own: what keeps
     // the resolver's fence evidence
     &&& forall|p: (int, int)| #[trigger] s0.fence.contains(p) ==> s1.fence.contains(p)
-    &&& crate::ports::tikv::surface::couple::mins_shrink(s0, s1)
+    &&& mins_frame(s0, s1, e)
 }
 
 /// [T3b-4 step 2b] A command whose commits are the TSO's tickets (the classic host's live commands): what the
@@ -405,7 +426,8 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
                 }) by {
                     let k = kid(c.resolve_keys@[j].0@);
                     if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
-                    if async_own_proj(log1, k, t) { assert(async_own_proj(log0, k, t)); }
+                    // [T3b-6c-2] an async lock after was one before, or it is an async prewrite's own — not this transaction's
+                    if async_own_proj(log1, k, t) { assert(cmd_has_txn(x, t)); assert(!cmd_has_txn(e, t)); assert(async_own_proj(log0, k, t)); }
                 }
                 assert(resolver_abort_evidence_keys(cfg, log1, env, c.resolve_keys@, t));
             }
@@ -434,6 +456,13 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
                 }
             }
             assert(rl_fresh(s1, kl, st, 0));
+            // [T3b-6c-2] no async lock of the resolved transactions appears (an async prewrite's is its own transaction's)
+            assert forall|j: int, k2: int| 0 <= j < kl.len() && #[trigger] async_own_proj(log1, k2, rl_txn(kl, j).0 as int) implies
+                async_own_proj(log0, k2, rl_txn(kl, j).0 as int) by {
+                let tj = rl_txn(kl, j).0 as int;
+                assert(cmd_has_txn(x, tj));
+                assert(!cmd_has_txn(e, tj));
+            }
             lemma_resolve_evidence_frame(cfg, log0, log1, env, kl, st, kl.len() as int);
             assert(resolve_evidence(cfg, log1, env, kl, st, kl.len() as int));
             assert(resolve_ready(cfg, 0, log1, env, c));
@@ -567,8 +596,8 @@ pub open spec fn resolve_static(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Ent
 }
 
 /// [T2-4g] The prewrite's premises without the keys' freshness: the request's shape (`prewriter_gate`'s static
-/// clauses: optimistic, no secondaries, no 1PC, the mutations encoded, distinct, plain, within the byte counter in
-/// any order), the mutations hosted for a known transaction, the floor, the TTL bound.
+/// clauses: optimistic, [T3b-6c-2] secondaries admitted, no 1PC, the mutations encoded, distinct, plain, within the
+/// byte counter in any order), the mutations hosted for a known transaction, the floor, the TTL bound.
 pub open spec fn prewrite_static(cfg: TCfg, i: int, c: Prewrite) -> bool {
     let p = c.spec_prewriter(arbitrary());
     &&& muts_hosted(cfg, i, c.mutations@, c.start_ts.0 as int) && tx_known(cfg, c.start_ts.0 as int)
@@ -577,7 +606,7 @@ pub open spec fn prewrite_static(cfg: TCfg, i: int, c: Prewrite) -> bool {
     &&& kid(crate::ports::tikv::surface::codec::enc_key(p.primary@)) == cfg.c[c.start_ts.0 as int].primary
     &&& c.start_ts.0 > 0 && c.start_ts.0 < u64::MAX && c.lock_ttl < TTL_BOUND
     &&& p.kind.optimistic() && !p.kind.skips()
-    &&& p.secondary_keys is None && !p.try_one_pc && p.assertion_level == AssertionLevel::Off
+    &&& !p.try_one_pc && p.assertion_level == AssertionLevel::Off // [T3b-6c-2] secondaries admitted (an async-commit request)
     &&& !features_enabled()
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==> is_encoded((#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@)
         && !(p.mutations@[j].spec_mutation() is SharedLock)

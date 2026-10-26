@@ -744,9 +744,11 @@ pub proof fn lemma_resolve_evidence_frame(cfg: TCfg, log0: Seq<Entry>, log1: Seq
         resolve_evidence(cfg, log0, env, key_locks, statuses, done),
         replay(log1).commit_auth == replay(log0).commit_auth, replay(log1).abort_auth == replay(log0).abort_auth,
         replay(log1).decided == replay(log0).decided, // [T3b-4 step 2b]
-        // [T3b-4 step 2b-3] the fences grow, no async lock appears
+        // [T3b-4 step 2b-3] the fences grow, no async lock of the resolved transactions appears ([T3b-6c-2] an async
+        // prewrite's new locks are its own transaction's: `mins_frame`)
         forall|p: (int, int)| #[trigger] replay(log0).fence.contains(p) ==> replay(log1).fence.contains(p),
-        crate::ports::tikv::surface::couple::mins_shrink(replay(log0), replay(log1)),
+        forall|j: int, k2: int| 0 <= j < done && #[trigger] async_own_proj(log1, k2, rl_txn(key_locks, j).0 as int) ==>
+            async_own_proj(log0, k2, rl_txn(key_locks, j).0 as int),
     ensures resolve_evidence(cfg, log1, env, key_locks, statuses, done),
 {
     assert forall|j: int| 0 <= j < done implies #[trigger] resolve_evidence_at(cfg, log1, env, key_locks, statuses, j) by {
@@ -758,7 +760,7 @@ pub proof fn lemma_resolve_evidence_frame(cfg: TCfg, log0: Seq<Entry>, log1: Seq
         assert(decided_at(replay(log1), t, cts) == decided_at(replay(log0), t, cts));
         // [T3b-4 step 2b-3] the fence evidence is kept: a fence stays, an async lock after was one before
         if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
-        if async_own_proj(log1, k, t) { assert(async_own_proj(log0, k, t)); }
+        if async_own_proj(log1, k, t) { assert(async_own_proj(log1, k, rl_txn(key_locks, j).0 as int)); assert(async_own_proj(log0, k, t)); }
     }
 }
 

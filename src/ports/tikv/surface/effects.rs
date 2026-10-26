@@ -13,7 +13,7 @@ use crate::ports::tikv::surface::views::{MvccView, view_ok, key_same, lock_at};
 use crate::ports::tikv::surface::couple::{fresh_at, fresh_start, view_after, commit_chain, batch_held, rolls_back};
 use crate::ports::tikv::surface::segments::{extends, commit_log, lemma_commit_segments, lemma_commit_chain_stable_same, lemma_commit_chain_held,
     lemma_commit_log_extends, lemma_extends_refl};
-use crate::ports::tikv::surface::store::{store_inv};
+use crate::ports::tikv::surface::store::{store_inv, Engine};
 use crate::ports::tikv::surface::compose_bridge::{store_composed, commit_sched, lemma_commit_log_composed, lemma_cleanup_log_composed,
     lemma_check_log_composed, lemma_rollback_chain_composed, lemma_resolve_chain_composed, lemma_env_cert};
 use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, known_ok};
@@ -43,6 +43,17 @@ use crate::ports::tikv::storage::txn::commands::rollback::rollback_gate;
 use crate::ports::tikv::storage::txn::commands::check_txn_status::{check_gate, check_known};
 use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::{lite_gate, lite_known};
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewriter_cert, prewrite_chain, permuted, muts, Optimistic};
+use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_async, guards_of, fmax, sec_at, Prewriter}; // [T3b-6c-2]
+use crate::ports::tikv::surface::segments::{prewrite_log_async, lemma_prewrite_segments_async, lemma_prewrite_log_async_extends, async_chain_inv,
+    lemma_prewrite_chain_async_stable_same, lemma_prewrite_chain_async_held, lemma_prewrite_chain_async_untouched, async_writes, classic_writes,
+    fb_witness, async_framed, locks_agree_at, lemma_async_framed_at, lemma_async_written_lock, prewrite_writes, is_data_mutation, async_view}; // [T3b-6c-2]
+use crate::ports::tikv::surface::compose_bridge::{prewrite_sched_async, lemma_prewrite_log_async_composed}; // [T3b-6c-2]
+use crate::ports::tikv::surface::couple::{is_data_lock, lemma_untouched, couple, mine, untouched};
+use crate::ports::tikv::surface::codec::{kof, axiom_kid, is_encoded, lock_of};
+use crate::ports::tikv::shims::concurrency_manager::{lock_min, KeyHandleGuard};
+use crate::ports::tikv::storage::txn::{too_large, prewrite_step};
+use crate::ports::tikv::surface::ready::{mins_frame, lemma_mins_frame_of_shrink, cmd_has_txn, async_prewrite};
+use crate::protocol::TiKV::model::Read;
 use crate::ports::tikv::storage::txn::commands::ContextFacts;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp;
 use crate::ports::tikv::surface::segments::{prewrite_log, lemma_prewrite_segments, lemma_prewrite_log_extends, lemma_prewrite_chain_stable_same, lemma_prewrite_chain_held, lemma_muts_optimistic, lemma_muts_hosted_perm};
@@ -79,6 +90,33 @@ pub open spec fn effect_ok(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Entr
 pub open spec fn keys_carried(cmd: Command, v0: MvccView, vn: MvccView, dom: ISet<u64>) -> bool {
     forall|j: int| 0 <= j < cmd_keys(cmd).len() ==>
         key_same(v0, vn, (#[trigger] cmd_keys(cmd)[j]).0@) && dom.contains(key_hash(cmd_keys(cmd)[j].0@))
+}
+
+/// [T3b-6c-2] The store's fence for the key guards an async prewrite hands the write: every read the history records
+/// at a guard's data key is below the published lock's minimum (`Engine::fenced`, read off the engine under its lock).
+pub open spec fn guards_fenced(h: Seq<Entry>, guards: Seq<KeyHandleGuard>) -> bool {
+    forall|g: int, r: Read| 0 <= g < guards.len() && (#[trigger] guards[g]).published@ is Some && is_data_lock(guards[g].published@.unwrap())
+        && #[trigger] replay(h).reads.contains(r) && r.key == kid(guards[g].key@) ==> r.ts < lock_min(guards[g].published@.unwrap())
+}
+
+/// [T3b-6c-2] The fallback step of an async chain wrote its classic record (`write_lock` puts the record, then returns
+/// `CommitTsTooLarge`), stated of every chain the certificate exhibits for the batch.
+pub open spec fn prewrite_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, wr: WriteResult) -> bool {
+    forall|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_async(v, ms, p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, p.secondary_keys, fb, states, outs)
+        && wr.to_be_write.modifies@ == states.last()
+        && fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len()
+}
+
+/// [T9-premise, T3b-6c-2] The fallback wrote (host-contract.md §3.z). The port's `prewrite` action ensures of every
+/// error that nothing was written or that the fallback's classic record was (`prewrite_step`); its `write_lock` puts
+/// the record before returning `CommitTsTooLarge` (its postcondition says so), and no other path of the action yields
+/// that error — but the action's early error paths (the reader's, the codec's: nine `?` sites) leave their error
+/// kinds unconstrained, so the stronger clause is not carried through `prewrite`'s contract. Stated here, once.
+#[verifier::external_body]
+pub proof fn premise_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, wr: WriteResult)
+    ensures prewrite_fallback_wrote(p, v, wr),
+{
 }
 
 /// [port, T2-3d, T9-call] a kind the host does not admit: unreachable (`cmd_ready` is false of it); the error value
@@ -390,6 +428,8 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
         effect_cert(cmd, v0, wr),
         cmd_classic(cmd, v0), // [T3b-2] the abort side's classic-lock premise (until T3b-4)
         cmd_overlap_free(cmd, v0), // [T3b-5] the overlapped-rollback premise (until T3b-5 step 3)
+        // [T3b-6c-2] an async prewrite: the store's fence for its key guards, the fallback's record
+        cmd is Prewrite ==> guards_fenced(h, wr.lock_guards@) && prewrite_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr),
     ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -418,6 +458,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_commit_log_composed(cfg, h, env, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
                         assert(sB.last() == sB[n]);
                         lemma_commit_chain_held(vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, dom, n);
+                        lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
                     
                     (log1, sch1)
@@ -443,6 +484,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
             lemma_csl_chain_held(vn, ks, ts, sR, tR, dom, done);
             if ks.len() == 0 { assert(done == 0); assert(log1 == h); }
             assert(replay(log1).mins == replay(h).mins && replay(log1).locks == replay(h).locks); // [T3b-4 step 2b-3] the fences touch no lock
+            lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
             assert(log_frame(replay(h), replay(log1), cmdg));
             (log1, sch1)
         },
@@ -466,6 +508,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         assert(view_after(vn, wr.to_be_write.modifies@) == view_after(vn, n.modifies@));
                         assert(batch_held(o.modifies@, dom));
                         lemma_cleanup_outcome_held(vn, kb, ts, true, o, n, rel, dom);
+                        lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
                     
                     (log1, sch1)
@@ -493,6 +536,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, nk));
                         lemma_rollback_chain_held(vn, ks, ts, sR, oR, dom, nk);
                         if nk == 0 { assert(log1 == h); }
+                        lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
                     
                     (log1, sch1)
@@ -521,6 +565,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         assert(view_after(vn, wr.to_be_write.modifies@) == view_after(vn, n.modifies@));
                         assert(batch_held(o.modifies@, dom));
                         lemma_check_outcome_held(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, dom);
+                        lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
                     
                     (log1, sch1)
@@ -552,6 +597,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                             assert(sC.last() == sC[nk]);
                             lemma_commit_chain_held(vn, ks, ts, cts, sC, oC, dom, nk);
                             if nk == 0 { assert(log1 == h); }
+                            lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                             assert(log_frame(replay(h), replay(log1), cmdg));
                         
                         (log1, sch1)
@@ -569,6 +615,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                             assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, nk));
                             lemma_rollback_chain_held(vn, ks, ts, sR, oR, dom, nk);
                             if nk == 0 { assert(log1 == h); }
+                            lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                             assert(log_frame(replay(h), replay(log1), cmdg));
                         
                         (log1, sch1)
@@ -604,6 +651,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, done));
                         lemma_resolve_chain_held(vn, kl, st, sR, oR, done, dom, done);
                         if done == 0 { assert(log1 == h); }
+                        lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
                     
                     (log1, sch1)
@@ -622,9 +670,8 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                 assert(view_after(vn, wr.to_be_write.modifies@) == vn);
                 assert(batch_held(wr.to_be_write.modifies@, dom));
                 (h, sch)
-            } else {
-                // [T3b-2] the classic host: the request has no secondaries (`prewrite_static`), the certificate's classic chain
-                assert(pp.secondary_keys is None);
+            } else if pp.secondary_keys is None {
+                // [T3b-2] a classic request: the certificate's classic chain
                 assert(prewriter_cert(pp, v0, Ok(wr)));
                 assert(exists|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                     #[trigger] prewrite_chain(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, states, outs)
@@ -655,6 +702,120 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                 let sch1 = prewrite_sched(sch, vn, ms, t, oP, np);
                 assert(sP.last() == sP[np]);
                 // the frame: a prewrite installs and rolls back nothing, the evidence fields are untouched
+                lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg);
+                assert(log_frame(replay(h), replay(log1), cmdg));
+                (log1, sch1)
+            } else {
+                // [T3b-6c-2] an async-commit request: the certificate's async chain at the snapshot, re-based onto the
+                // effect's view (its keys look as at the snapshot: the latches), its fence off the key guards it hands
+                // the write (`guards_fenced`: the store's reads at its data keys are below the records' minima), the
+                // fallback's record (`prewrite_fallback_wrote`); the segments and the composition as the async driver's
+                assert(prewriter_cert(pp, v0, Ok(wr)));
+                assert(exists|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                    #[trigger] prewrite_chain_async(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, states, outs)
+                    && ms.to_multiset() == pp.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+                    && wr.to_be_write.modifies@ == states.last()
+                    && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+                    && guards_of(wr.lock_guards@, muts::<Optimistic>(ms), states, outs, fb));
+                let (ms, sP, oP, fb) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                    #[trigger] prewrite_chain_async(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, states, outs)
+                    && ms.to_multiset() == pp.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+                    && wr.to_be_write.modifies@ == states.last()
+                    && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+                    && guards_of(wr.lock_guards@, muts::<Optimistic>(ms), states, outs, fb);
+                let perm = choose|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm);
+                let np = ms.len() as int;
+                let sk = pp.secondary_keys;
+                lemma_muts_optimistic(ms);
+                lemma_muts_hosted_perm(cfg, 0, pp.mutations@, ms, perm, tt);
+                assert(prewrite_chain_async(v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sk, fb, sP, oP));
+                assert(guards_of(wr.lock_guards@, ms, sP, oP, fb));
+                // the fallback's record: the premise, at the chain the certificate exhibits
+                assert(prewrite_fallback_wrote(pp, v0, wr));
+                assert(fb < np && too_large(oP[fb]) ==> sP[fb + 1].len() > sP[fb].len());
+                // the mutations are the request's, permuted: their keys agree between the views and are held
+                assert forall|j: int| 0 <= j < ms.len() implies
+                    key_same(v0, vn, (#[trigger] ms[j]).spec_key().0@) && dom.contains(key_hash(ms[j].spec_key().0@)) by {
+                    assert(ms[j] == pp.mutations@[perm[j]]);
+                }
+                lemma_prewrite_chain_async_stable_same(v0, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sk, fb, sP, oP);
+                // the fence: each async record's key guard holds the published lock (`guards_of`), and the store's recorded
+                // reads at a data key are below that lock's minimum (`guards_fenced`)
+                if fb >= np {
+                    assert forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(vn, ms, t, pp.primary@, sk, fb, oP, j2)
+                        && cfg.c[tt].data_keys.contains(kid(ms[j2].spec_key().0@))
+                        && #[trigger] replay(h).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) implies oP[j2].unwrap().0.0 as int > r.ts by {
+                        lemma_async_written_lock(vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sk, fb, sP, oP, j2);
+                        let kb = ms[j2].spec_key().0@;
+                        let g = choose|g: int| 0 <= g < wr.lock_guards@.len() && (#[trigger] wr.lock_guards@[g]).key@ == kb
+                            && wr.lock_guards@[g].published@ == lock_of(sP[j2 + 1].last()->Put_2@);
+                        let l = lock_of(sP[j2 + 1].last()->Put_2@).unwrap();
+                        assert(is_data_mutation(ms[j2]));
+                        assert(is_data_lock(l));
+                        assert(wr.lock_guards@[g].published@ is Some && is_data_lock(wr.lock_guards@[g].published@.unwrap()));
+                        assert(r.ts < lock_min(wr.lock_guards@[g].published@.unwrap()));
+                        assert(lock_min(l) == oP[j2].unwrap().0.0 as int);
+                    }
+                }
+                lemma_prewrite_segments_async(cfg, 0, h, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sk, fb, sP, oP, np);
+                lemma_prewrite_log_async_extends(cfg, h, vn, ms, t, pp.primary@, sk, fb, sP, oP, np);
+                lemma_prewrite_log_async_composed(cfg, h, env, sch, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sk, fb, sP, oP, np);
+                lemma_prewrite_chain_async_held(vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sk, fb, sP, oP, dom, np);
+                let log1 = prewrite_log_async(cfg, h, vn, ms, t, pp.primary@, sk, fb, sP, oP, np);
+                let sch1 = prewrite_sched_async(sch, vn, ms, t, pp.primary@, sk, fb, sP, oP, np);
+                assert(async_chain_inv(cfg, 0, h, vn, ms, t, pp.primary@, sk, fb, sP, oP, np));
+                assert(sP.last() == sP[np]);
+                assert(async_view(vn, ms, fb, sP, np) == view_after(vn, sP[np]));
+                assert(store_inv(cfg, 0, log1, view_after(vn, wr.to_be_write.modifies@)));
+                assert(batch_held(wr.to_be_write.modifies@, dom));
+                // the frame: a prewrite installs and rolls back nothing, the evidence fields are untouched; its new async
+                // locks are its own transaction's (`mins_frame`): at a key a step wrote, the record is the transaction's
+                // (an async record) or carries no minimum (a classic one, the fallback's); at a key its step left alone,
+                // the batch is untouched, so the Couple at both ends reads the same lock; elsewhere the chain is framed
+                let s0 = replay(h);
+                let s1 = replay(log1);
+                assert forall|k: int| #[trigger] s1.mins.dom().contains(k) && s1.locks.dom().contains(k) implies
+                    (s0.mins.dom().contains(k) && s0.locks.dom().contains(k) && s1.locks[k] == s0.locks[k])
+                    || (async_prewrite(cmdg) && cmd_has_txn(cmdg, s1.locks[k])) by {
+                    if exists|j2: int| 0 <= j2 < ms.len() && (j2 < np || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k {
+                        let j2 = choose|j2: int| 0 <= j2 < ms.len() && (j2 < np || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k;
+                        let kb = ms[j2].spec_key().0@;
+                        if fb < np && j2 == fb {
+                            assert(fb_witness(s1, kid(ms[fb].spec_key().0@), tt));
+                            assert(false);
+                        } else if async_writes(vn, ms, t, pp.primary@, sk, fb, oP, j2) {
+                            assert(s1.locks[k] == tt);
+                            assert(async_prewrite(cmdg) && cmd_has_txn(cmdg, tt));
+                        } else if classic_writes(vn, ms, t, pp.primary@, sk, fb, oP, j2) {
+                            assert(false);
+                        } else {
+                            // the step wrote nothing: `Ok` on a duplicate or a `CheckNotExists`, or an error that is not the
+                            // fallback's (before `fb` no step falls back; after it the steps are classic)
+                            assert(!prewrite_writes(vn, kb, ms[j2], t, oP[j2]));
+                            assert(prewrite_step(vn, kb, ms[j2], t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sec_at(sk, pp.primary@, ms, fb, j2), sP[j2], sP[j2 + 1], oP[j2]));
+                            if oP[j2] is Err {
+                                if j2 < fb { assert(!too_large(oP[j2])); } else { assert(sec_at(sk, pp.primary@, ms, fb, j2) is None); }
+                            }
+                            assert(sP[j2 + 1] == sP[j2]);
+                            lemma_prewrite_chain_async_untouched(vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sk, fb, sP, oP, j2, np);
+                            lemma_untouched(vn, sP[np], kb);
+                            assert(is_encoded(kb) && mine(cfg, 0, k));
+                            axiom_kid(kb);
+                            assert(kof(k) == kb);
+                            assert(lock_at(view_after(vn, sP[np]), kb) == lock_at(vn, kb));
+                            assert(couple(cfg, 0, view_after(vn, sP[np]), s1));
+                            assert(couple(cfg, 0, vn, s0));
+                            assert(s0.locks.dom().contains(k) && s0.mins.dom().contains(k) && s1.locks[k] == s0.locks[k]);
+                        }
+                    } else {
+                        assert(async_framed(h, log1, ms, fb, np));
+                        lemma_async_framed_at(h, log1, ms, fb, np, k);
+                        assert(locks_agree_at(replay(log1).locks, replay(h).locks, k) && locks_agree_at(replay(log1).mins, replay(h).mins, k));
+                    }
+                }
+                assert(mins_frame(s0, s1, cmdg));
                 assert(log_frame(replay(h), replay(log1), cmdg));
                 (log1, sch1)
             }
@@ -665,10 +826,11 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
 
 /// The effect of a gated command at a later view: the decision core on the snapshot, then its certificate at the
 /// current history (the two halves `run_effect_exec` / `lemma_effect_certify`, which the concurrent host runs apart).
-pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: WriteContext<'_, L>,
+pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap, ctx: WriteContext<'_, L>,
     Ghost(cfg): Ghost<TCfg>, Ghost(h): Ghost<Seq<Entry>>, Ghost(vn): Ghost<MvccView>, Ghost(env): Ghost<Seq<Entry>>, Ghost(sch): Ghost<Seq<int>>,
     Ghost(dom): Ghost<ISet<u64>>) -> (r: Result<(WriteResult, Ghost<Seq<Entry>>, Ghost<Seq<int>>)>)
     requires
+        e.log() == h, // [T3b-6c-2] the engine whose history `h` is: an async prewrite's fence is read off it
         store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, sch),
         // [T2-4e] the stable part of readiness alone: the freshness is derived here, from the view the code checks
         cmd_stable(cfg, h, env, cmd), cmd_view_ok(cmd, snap.mvcc_view()), view_ok(snap.mvcc_view()),
@@ -679,7 +841,7 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
     let ghost v0 = snap.mvcc_view();
     let ghost cmdg = cmd;
     proof { lemma_cmd_gate(cfg, h, vn, env, sch, cmdg, v0, dom); }
-    let rc = run_effect_exec::<S, L>(cmd, snap, ctx);
+    let rc = run_effect_exec::<E::Snap, L>(cmd, snap, ctx);
     match rc {
         Err(err) => Err(err),
         Ok(wr) => {
@@ -688,6 +850,15 @@ pub fn run_effect<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: Write
             proof {
                 assert(cmd_classic(cmdg, v0)); // [T3b-2] from `cmd_view_ok`
                 assert(cmd_overlap_free(cmdg, v0)); // [T3b-5] from `cmd_view_ok`
+                // [T3b-6c-2] an async prewrite's premises: the store's fence for its key guards, the fallback's record
+                assert forall|g: int, r: Read| 0 <= g < wr.lock_guards@.len() && (#[trigger] wr.lock_guards@[g]).published@ is Some
+                    && is_data_lock(wr.lock_guards@[g].published@.unwrap())
+                    && #[trigger] replay(h).reads.contains(r) && r.key == kid(wr.lock_guards@[g].key@) implies r.ts < lock_min(wr.lock_guards@[g].published@.unwrap()) by {
+                    let gg = wr.lock_guards@[g];
+                    e.fenced(&gg);
+                }
+                assert(guards_fenced(h, wr.lock_guards@));
+                if cmdg is Prewrite { premise_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wr); }
                 let p = lemma_effect_certify(cfg, h, vn, env, sch, dom, cmdg, v0, wr);
                 log1 = p.0;
                 sch1 = p.1;
