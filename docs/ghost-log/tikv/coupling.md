@@ -1207,3 +1207,14 @@ premises beyond the classic run's: no read recorded at a key of `t` (the manager
 general one is T3b-1's token) and, for a fresh run, no rollback or fence record at a key of `t` (the commits'
 freshness is then the lock order's: an installed version of a key `t` locks is at or below `t`, below the
 decision). A fallback (the reply's minimum zero) ends the run before the write.
+
+### 4.28 [T3b-4 step 2b-3-i] The check of an async primary: a stutter (2026-10-26)
+
+`check_txn_status` on the transaction's own async lock neither rolls it back nor pushes its minimum: it replies
+`uncommitted` and writes nothing (TiKV: the rollback of async-commit locks is `ResolveLock`'s), unless the client
+forces the classic path (`force_sync_commit`, after its fallback — a host premise). The outcome's arm says so, the
+check's chain has no stage, and the composition is the identity. What the step lifts is the classic-lock premise
+on the check's key: what stays is `mismatch_classic` (another transaction's lock at the key is classic: the mark of
+a mismatching async lock is 3c-ii's) and the fallback's premise. The view carries the codec's rule that a lock
+record has secondaries under the async flag alone, so "not async" is "classic" (`lemma_classic_of_not_async`),
+which the rollback path's lemmas use on the `TtlExpire` branch.

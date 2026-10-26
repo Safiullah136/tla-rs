@@ -99,12 +99,15 @@ verus! { // [port, T1c] the check of a transaction's status, with its certificat
 /// state well formed, no pessimistic resolving; the two store facts the actions rely on (the composition's
 /// obligations, which the driver discharges through the Couple); the batch's byte counter has room for the
 /// rollback and for the pushed lock record.
-pub open spec fn check_gate(key: Key, lock_ts: TimeStamp, resolving_pessimistic_lock: bool, v: MvccView) -> bool {
+pub open spec fn check_gate(key: Key, lock_ts: TimeStamp, resolving_pessimistic_lock: bool, force_sync_commit: bool, v: MvccView) -> bool {
     &&& view_ok(v) && is_encoded(key.0@) && lock_ts.0 > 0 && !resolving_pessimistic_lock
     &&& lock_consistent(v, key.0@) && overlap_protected(v, key.0@, lock_ts, true) // [T3b-5 step 3c-i] the check's rollbacks are protected
     &&& rollback_cost(key.0@) <= usize::MAX
     &&& lock_at(v, key.0@) is Some ==> push_cost(key.0@, lock_at(v, key.0@).unwrap()) <= usize::MAX
-    &&& crate::ports::tikv::surface::views::classic_lock(v, key.0@) // [T3b-2] the premise until T3b-4
+    // [T3b-4 step 2b-3] another transaction's lock, if any, is classic (its marking is 3c-ii's); the transaction's own async
+    // lock stutters, unless the client forces the classic path after its fallback (host-contract.md)
+    &&& crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, key.0@, lock_ts)
+    &&& force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v, key.0@)
 }
 
 /// [port, T1c, T9-call] `cm.update_max_ts(new_max_ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))?`:
@@ -137,7 +140,7 @@ pub open spec fn check_known(lock_ts: TimeStamp, status: TxnStatus) -> Seq<(Time
 
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
     open spec fn gate(&self, snapshot: S, ctx: ContextFacts) -> bool {
-        check_gate(self.primary_key, self.lock_ts, self.resolving_pessimistic_lock, snapshot.mvcc_view())
+        check_gate(self.primary_key, self.lock_ts, self.resolving_pessimistic_lock, self.force_sync_commit, snapshot.mvcc_view())
     }
 
     /// The certificate (`coupling.md` §3, CheckTxnStatus): the batch is the key's `check_outcome` from an empty

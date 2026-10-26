@@ -97,7 +97,7 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
         Command::Cleanup(c) => cleanup_gate(c.key, c.start_ts, v),
         Command::CheckSecondaryLocks(c) => csl_gate(c.keys@, c.start_ts, v), // [T3b-3]
         Command::Rollback(c) => rollback_gate(c.keys@, c.start_ts, v),
-        Command::CheckTxnStatus(c) => check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, v),
+        Command::CheckTxnStatus(c) => check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, c.force_sync_commit, v),
         Command::ResolveLockLite(c) => lite_gate(c.resolve_keys@, c.start_ts, c.commit_ts, v),
         Command::ResolveLock(c) => resolve_gate(c.key_locks@, c.txn_status@, v),
         // [T2-4g] the prewrite's gate, with the write context's facts the hosts use (`ExtraOp::Noop`; the gate reads nothing else of them)
@@ -112,7 +112,7 @@ pub proof fn lemma_classic_of_gate(cmd: Command, v: MvccView)
     ensures cmd_classic(cmd, v),
 {
     match cmd {
-        Command::CheckTxnStatus(c) => { assert(check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, v)); },
+        Command::CheckTxnStatus(c) => { assert(check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, c.force_sync_commit, v)); },
         Command::Cleanup(c) => { assert(cleanup_gate(c.key, c.start_ts, v)); },
         Command::CheckSecondaryLocks(c) => { assert(csl_gate(c.keys@, c.start_ts, v)); }, // [T3b-3]
         Command::Rollback(c) => { assert(rollback_gate(c.keys@, c.start_ts, v)); },
@@ -267,8 +267,8 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 lemma_lock_consistent_of(cfg, 0, vn, replay(h), kb);
                 assert(key_same(vn, v0, kb));
                 lemma_lock_consistent_same(vn, v0, kb);
-                assert(crate::ports::tikv::surface::views::classic_lock(v0, kb)); // [T3b-2] from `cmd_view_ok`
-                assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, v0));
+                assert(mismatch_classic(v0, kb, ts) && (cg.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v0, kb))); // [T3b-4 step 2b-3] from `cmd_view_ok`
+                assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, cg.force_sync_commit, v0));
         },
         Command::ResolveLockLite(c) => {
             let cg = c;
@@ -518,7 +518,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                     let sch1 = cleanup_sched(sch, stg);
                                             lemma_check_outcome_stable_same(v0, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
                         lemma_env_cert(cfg, h, env, sch);
-                        assert(crate::ports::tikv::surface::views::classic_lock(v0, kb)); assert(lock_at(vn, kb) == lock_at(v0, kb)); assert(crate::ports::tikv::surface::views::classic_lock(vn, kb)); // [T3b-2]
+                        assert(lock_at(vn, kb) == lock_at(v0, kb)); assert(mismatch_classic(vn, kb, ts)); // [T3b-4 step 2b-3] from `cmd_view_ok`, the key the same
                         lemma_check_segments(cfg, 0, h, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
                         lemma_check_batch_view(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
                         lemma_check_log_composed(cfg, h, env, sch, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);

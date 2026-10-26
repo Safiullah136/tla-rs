@@ -1679,15 +1679,21 @@ pub open spec fn lock_exists_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeSta
 {
     let lock = lock_at(v, kb).unwrap();
     match r.0 {
-        TxnStatus::TtlExpire => expired(lock, current_ts) && rollback_outcome(v, kb, start_ts, false, true, old, new, r.1),
+        // [T3b-4 step 2b-3] an async lock is never rolled back or pushed here (TiKV: "rollback of async-commit locks
+        // are done during ResolveLock"): the status is `uncommitted`, nothing written — a stutter
+        TxnStatus::TtlExpire => !lock.use_async_commit && expired(lock, current_ts) && rollback_outcome(v, kb, start_ts, false, true, old, new, r.1),
         TxnStatus::Uncommitted { lock: l2, min_commit_ts_pushed } => {
-            &&& !expired(lock, current_ts) && r.1 is None
-            &&& if pushes(lock, caller_start_ts) {
-                l2 == pushed_lock(lock, caller_start_ts, current_ts) && push_batch(old.modifies@, new.modifies@, kb, l2)
+            if lock.use_async_commit {
+                &&& r.1 is None && l2 == lock && new == old && !min_commit_ts_pushed
             } else {
-                l2 == lock && new == old
+                &&& !expired(lock, current_ts) && r.1 is None
+                &&& if pushes(lock, caller_start_ts) {
+                    l2 == pushed_lock(lock, caller_start_ts, current_ts) && push_batch(old.modifies@, new.modifies@, kb, l2)
+                } else {
+                    l2 == lock && new == old
+                }
+                &&& min_commit_ts_pushed == min_pushed_flag(l2, caller_start_ts)
             }
-            &&& min_commit_ts_pushed == min_pushed_flag(l2, caller_start_ts)
         },
         _ => false,
     }
@@ -2452,7 +2458,7 @@ pub open spec fn ck_rollback(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, r: (T
     (cu_own(v, kb, lock_ts) && r.0 is TtlExpire) || (!cu_own(v, kb, lock_ts) && r.0 is LockNotExist)
 }
 pub open spec fn ck_pushes(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, caller_start_ts: TimeStamp, r: (TxnStatus, Option<ReleasedLock>)) -> bool {
-    cu_own(v, kb, lock_ts) && r.0 is Uncommitted && pushes(lock_at(v, kb).unwrap(), caller_start_ts)
+    cu_own(v, kb, lock_ts) && r.0 is Uncommitted && !lock_at(v, kb).unwrap().use_async_commit && pushes(lock_at(v, kb).unwrap(), caller_start_ts) // [T3b-4 step 2b-3] a classic lock's
 }
 
 /// How many segments the check is.
@@ -2515,7 +2521,7 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
         tcfg_ok(cfg), is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
         lock_ts.0 > 0,
-        crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
+        crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, kb, lock_ts), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic (its marking is 3c-ii's)
         0 <= j <= ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r),
     ensures
         log_inv(cfg, i, ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)),
@@ -2540,6 +2546,11 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
     assert(cfg.c.dom().contains(t));
     assert(cfg.c[t].keys.contains(cfg.c[t].primary)); // the primary is one of the transaction's keys (`config_ok`)
     if ck_rollback(v, kb, lock_ts, r) {
+        // [T3b-4 step 2b-3] the rollback path is a classic lock's: the transaction's own, not async (`TtlExpire`), another's
+        // (`mismatch_classic`), or none
+        assert(crate::ports::tikv::surface::views::classic_lock(v, kb)) by {
+            if cu_own(v, kb, lock_ts) { crate::ports::tikv::surface::views::lemma_classic_of_not_async(v, kb); }
+        }
         lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
         lemma_rollback_segments(cfg, i, log, v, kb, lock_ts, true, false, old, new, r.1, j);
     } else if ck_pushes(v, kb, lock_ts, caller_start_ts, r) && j >= 1 {
@@ -2553,7 +2564,8 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         // the new minimum is at least the old one's: `caller_start_ts + 1 > caller_start_ts >= min_commit_ts`
         assert(l2.min_commit_ts.0 >= lock.min_commit_ts.0);
         assert(lock_floor(l2) >= lock_floor(lock));
-        assert(!lock.use_async_commit); // [T3b-2] the premise `classic_lock`
+        assert(!lock.use_async_commit); // [T3b-4 step 2b-3] `ck_pushes`: a classic lock's push
+        crate::ports::tikv::surface::views::lemma_classic_of_not_async(v, kb);
         lemma_push_segment(cfg, i, log, v, kb, lock, l2, b);
         // [T2-3d] the push changes the minimum alone
         let s1 = replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j));
@@ -3541,7 +3553,7 @@ pub proof fn lemma_check_outcome_held(v: MvccView, kb: Seq<u8>, lock_ts: TimeSta
                 }
             },
             TxnStatus::Uncommitted { lock: l2, min_commit_ts_pushed } => {
-                if pushes(lock, caller_start_ts) { lemma_push_batch_held(old.modifies@, new.modifies@, kb, l2, dom); }
+                if !lock.use_async_commit && pushes(lock, caller_start_ts) { lemma_push_batch_held(old.modifies@, new.modifies@, kb, l2, dom); } // [T3b-4 step 2b-3] an async lock's status writes nothing
             },
             _ => {},
         }

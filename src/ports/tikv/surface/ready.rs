@@ -160,7 +160,8 @@ pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
 /// the lock at every key a command may roll back is a classic one. Implied by the command's gate (`lemma_classic_of_gate`).
 pub open spec fn cmd_classic(cmd: Command, v: MvccView) -> bool {
     match cmd {
-        Command::CheckTxnStatus(c) => crate::ports::tikv::surface::views::classic_lock(v, c.primary_key.0@),
+        // [T3b-4 step 2b-3] the check: another transaction's lock classic; its own async lock stutters unless the client forces the classic path
+        Command::CheckTxnStatus(c) => mismatch_classic(v, c.primary_key.0@, c.lock_ts) && (c.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v, c.primary_key.0@)),
         Command::Cleanup(c) => crate::ports::tikv::surface::views::classic_lock(v, c.key.0@),
         // [T3b-3] the mismatching lock at each key classic (the marking of an async one is T3b-4's)
         Command::CheckSecondaryLocks(c) => forall|j: int| 0 <= j < c.keys@.len() ==> mismatch_classic(v, (#[trigger] c.keys@[j]).0@, c.start_ts),

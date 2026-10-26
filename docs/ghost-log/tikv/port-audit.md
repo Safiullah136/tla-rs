@@ -1332,3 +1332,13 @@ authority facts), `surface/segments.rs` (`lemma_couple_same_proj`'s authority pr
 spelled out), `surface/store.rs` and `storage/txn/scheduler.rs` (the idempotent hook), `surface/drivers.rs`
 (`async_max_min`, `drive_async_run`), the harness (`prewrite_async_cmd`, scenario AA; the trace re-recorded), as
 coupling.md §4.27.
+
+### 4.62 [T3b-4 step 2b-3-i] The check of an async primary (2026-10-26)
+
+No code change: `storage/txn/actions/check_txn_status.rs` (the premise `force_sync_commit ⇒ !use_async_commit`
+replaces the classic one; a proof block after the async early return), `storage/txn/commands/check_txn_status.rs`
+(`check_gate` with `force_sync_commit`: `mismatch_classic` and the fallback's premise), `surface/views.rs`
+(`lock_marks_ok`'s secondaries clause, `lemma_classic_of_not_async`, the marks lemmas' premises), `surface/abort.rs`
+(`lock_exists_outcome`'s async arm, `ck_pushes`, `lemma_check_segments`, the push-held case), `surface/compose_bridge.rs`
+(`lemma_check_log_composed`), `surface/ready.rs` (`cmd_classic`'s check arm), `surface/effects.rs` and
+`surface/drivers.rs` (the check's premises), as coupling.md §4.28.

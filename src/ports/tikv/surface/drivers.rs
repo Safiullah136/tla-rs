@@ -1358,7 +1358,8 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
         run_ok(old(e)),
         check_ready(old(e).cfg(), 0, old(e).log(), old(e).view(), old(e).env(), c),
         overlap_protected(old(e).view(), c.primary_key.0@, c.lock_ts, true), // [T3b-5 step 3c-i]
-        crate::ports::tikv::surface::views::classic_lock(old(e).view(), c.primary_key.0@), // [T3b-2] a classic lock (until T3b-4)
+        mismatch_classic(old(e).view(), c.primary_key.0@, c.lock_ts), // [T3b-4 step 2b-3] another transaction's lock classic; the own async lock stutters
+        c.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), c.primary_key.0@), // the fallback's premise
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1372,7 +1373,7 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     let ghost ts = c.lock_ts;
     proof {
         lemma_lock_consistent_of(cfg, 0, v0, replay(h0), kb);
-        assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, v0));
+        assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, cg.force_sync_commit, v0));
     }
     let snap = e.snapshot();
     let rc = <CheckTxnStatus as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);

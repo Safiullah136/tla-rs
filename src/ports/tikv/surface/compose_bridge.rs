@@ -645,7 +645,7 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
-        lock_ts.0 > 0, crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
+        lock_ts.0 > 0, crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, kb, lock_ts), // [T3b-4 step 2b-3]
         begun(env, lock_ts.0 as int),
         0 <= j <= ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r),
     ensures store_composed(cfg, ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j), env, cleanup_sched(sched, j)),
@@ -656,6 +656,9 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
     assert(cfg.c.dom().contains(t));
     assert(cfg.c[t].keys.contains(cfg.c[t].primary)); // `config_ok`
     if ck_rollback(v, kb, lock_ts, r) {
+        assert(crate::ports::tikv::surface::views::classic_lock(v, kb)) by { // [T3b-4 step 2b-3] the rollback path is a classic lock's
+            if crate::ports::tikv::surface::abort::cu_own(v, kb, lock_ts) { crate::ports::tikv::surface::views::lemma_classic_of_not_async(v, kb); }
+        }
         lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
         lemma_rollback_log_composed(cfg, log, env, sched, v, kb, lock_ts, true, false, old, new, r.1, j);
     } else if ck_pushes(v, kb, lock_ts, caller_start_ts, r) && j >= 1 {

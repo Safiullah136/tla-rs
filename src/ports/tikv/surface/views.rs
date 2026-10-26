@@ -162,6 +162,18 @@ pub open spec fn classic_lock(v: MvccView, kb: Seq<u8>) -> bool {
     lock_at(v, kb) is Some ==> !lock_at(v, kb).unwrap().use_async_commit && lock_at(v, kb).unwrap().secondaries@.len() == 0
 }
 
+/// [T3b-4 step 2b-3] A lock that is not an async-commit one is classic: `view_ok` says a record carries secondaries
+/// under the async flag alone.
+pub proof fn lemma_classic_of_not_async(v: MvccView, kb: Seq<u8>)
+    requires view_ok(v), lock_at(v, kb) is Some ==> !lock_at(v, kb).unwrap().use_async_commit,
+    ensures classic_lock(v, kb),
+{
+    if lock_at(v, kb) is Some {
+        assert(v.lock.dom().contains(kb));
+        assert(lock_marks_ok(v, kb));
+    }
+}
+
 /// [T3b-5] `(kb, t)` holds `t`'s rollback: a rollback record of `t`, or another transaction's commit record at `t`
 /// carrying `t`'s rollback as its flag (`has_overlapped_rollback`).
 pub open spec fn rolls_back(v: MvccView, kb: Seq<u8>, t: int) -> bool {
@@ -185,7 +197,7 @@ pub open spec fn plain_rollback(v: MvccView, kb: Seq<u8>, t: int) -> bool {
 /// at a marked version, so the rollback survives the overwrite.
 pub open spec fn lock_marks_ok(v: MvccView, k: Seq<u8>) -> bool {
     let l = lock_of(v.lock[k]).unwrap();
-    &&& (!l.use_async_commit ==> l.rollback_ts@.len() == 0)
+    &&& (!l.use_async_commit ==> l.rollback_ts@.len() == 0 && l.secondaries@.len() == 0) // [T3b-4 step 2b-3] no secondaries without the async flag (the codec writes them under it alone)
     &&& forall|j: int| 0 <= j < l.rollback_ts@.len() ==>
         rolls_back(v, k, (#[trigger] l.rollback_ts@[j]).0 as int) && !plain_rollback(v, k, l.rollback_ts@[j].0 as int)
     &&& (l.use_async_commit ==> forall|c: int| #[trigger] has_version(v, k, c) && c >= l.min_commit_ts.0
@@ -231,6 +243,7 @@ pub proof fn lemma_lock_marks_fresh(v: MvccView, k: Seq<u8>, t: int)
         v.lock.dom().contains(k), lock_of(v.lock[k]) is Some,
         lock_of(v.lock[k]).unwrap().rollback_ts@.len() == 0, lock_of(v.lock[k]).unwrap().ts.0 as int == t,
         lock_of(v.lock[k]).unwrap().use_async_commit ==> lock_of(v.lock[k]).unwrap().min_commit_ts.0 > lock_of(v.lock[k]).unwrap().ts.0,
+        !lock_of(v.lock[k]).unwrap().use_async_commit ==> lock_of(v.lock[k]).unwrap().secondaries@.len() == 0, // [T3b-4 step 2b-3]
         forall|c: int| #[trigger] has_version(v, k, c) ==> c <= t,
     ensures lock_marks_ok(v, k),
 {
@@ -239,6 +252,7 @@ pub proof fn lemma_lock_marks_fresh(v: MvccView, k: Seq<u8>, t: int)
 /// [T3b-5] A classic lock without marks has the marks' clauses.
 pub proof fn lemma_lock_marks_classic(v: MvccView, k: Seq<u8>)
     requires v.lock.dom().contains(k), lock_of(v.lock[k]) is Some, !lock_of(v.lock[k]).unwrap().use_async_commit, lock_of(v.lock[k]).unwrap().rollback_ts@.len() == 0,
+        lock_of(v.lock[k]).unwrap().secondaries@.len() == 0, // [T3b-4 step 2b-3]
     ensures lock_marks_ok(v, k),
 {
 }
