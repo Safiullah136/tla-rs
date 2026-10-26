@@ -23,7 +23,7 @@ use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay_from, valid_fro
 use crate::protocol::ghost_log_local::{LocalInv, wf, routed, segment_routed, seg_dsts_ok, lemma_push_opener_from, lemma_push_plain_from,
     lemma_push_close_from, lemma_routed_push_non_close, lemma_routed_push_close, lemma_routed_empty};
 use crate::protocol::ghost_log_core::{lemma_empty_log_refines_from, lemma_last_boundary_push_non_close, lemma_sends_between_push_send,
-    lemma_sends_between_push_non_send, lemma_replay_from_push_passive, boundaries, lemma_boundaries_no_close_ext};
+    lemma_sends_between_push_non_send, lemma_replay_from_push_passive, boundaries, lemma_boundaries_no_close_ext, close_label};
 use crate::protocol::ghost_log_bind::sends_of;
 use crate::protocol::ghost_log_group as gg;
 use crate::protocol::ghost_log_tickets::{Book, ticket_group, range_ids, effs_of, raw_sends};
@@ -999,6 +999,8 @@ pub proof fn ticket_segment<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, 
         forall|s: P::State, e: Entry<P>| #[trigger] P::enabled(s, e),
     ensures
         ticket_ok::<P>(s0, out.0, out.1, c), pending::<P>(out.0).len() == 0,
+        out.0 == h + effs_of::<P>(seg_entries::<P>(opener, sets, sends)) + seq![Rec::<P>::Close(label, range_ids(h.len() as int, (1 + sets.len() + sends.len()) as int), b.next)],
+        out.1 == (Book { next: b.next + 1, groups: b.groups.insert(b.next, range_ids(h.len() as int, (1 + sets.len() + sends.len()) as int)), closed: b.closed.insert(b.next) }),
         cert_log::<P>(out.0) == gg::group::<P>(cert_log::<P>(h), opener, sets, sends, label),
         raw_replay_from::<P>(s0, out.0) == gg::apply_sets::<P>(raw_replay_from::<P>(s0, h), sets),
         certified_from::<P>(s0, out.0) == raw_replay_from::<P>(s0, out.0),
@@ -1022,6 +1024,368 @@ pub proof fn ticket_segment<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, 
     }
     assert(select::<P>(h2, pending::<P>(h2)) =~= Seq::<Entry<P>>::empty());
     (h2, b2)
+}
+
+// ---------------------------------------------------------------
+// Extending a ticketed node by a sequential suffix: what the builders that compute their
+// new log as a value use (openraft's eager sends, client batches, follower components)
+// ---------------------------------------------------------------
+
+/// No marks at all (the host-boundary marks of raft-rs; openraft records none).
+pub open spec fn no_marks<P: LogProtocol>(log: Seq<Entry<P>>) -> bool {
+    forall|k: int| 0 <= k < log.len() ==> !is_mark::<P>(#[trigger] log[k])
+}
+
+/// The first `Close` at or after `i` (`log.len()` if none).
+pub open spec fn first_close<P: LogProtocol>(log: Seq<Entry<P>>, i: int) -> int
+    decreases log.len() - i,
+{
+    if i < 0 || i >= log.len() { log.len() as int } else if is_close::<P>(log[i]) { i } else { first_close::<P>(log, i + 1) }
+}
+
+pub proof fn lemma_first_close<P: LogProtocol>(log: Seq<Entry<P>>, i: int)
+    requires 0 <= i <= log.len(),
+    ensures
+        i <= first_close::<P>(log, i) <= log.len(),
+        forall|k: int| i <= k < first_close::<P>(log, i) ==> !is_close::<P>(#[trigger] log[k]),
+        first_close::<P>(log, i) < log.len() ==> is_close::<P>(log[first_close::<P>(log, i)]),
+        (exists|k: int| i <= k < log.len() && is_close::<P>(#[trigger] log[k])) ==> first_close::<P>(log, i) < log.len(),
+    decreases log.len() - i,
+{
+    if i < log.len() && !is_close::<P>(log[i]) { lemma_first_close::<P>(log, i + 1); }
+}
+
+/// The sends of a range are the sends of its entries.
+pub proof fn lemma_sends_between_subrange<P: LogProtocol>(log: Seq<Entry<P>>, lo: int, hi: int)
+    requires 0 <= lo <= hi <= log.len(),
+    ensures sends_between::<P>(log, lo, hi) == sends_of::<P>(log.subrange(lo, hi)),
+    decreases hi - lo,
+{
+    if lo < hi {
+        lemma_sends_between_subrange::<P>(log, lo, hi - 1);
+        assert(log.subrange(lo, hi) =~= log.subrange(lo, hi - 1).push(log[hi - 1]));
+        crate::protocol::ghost_log_bind::lemma_sends_of_push::<P>(log.subrange(lo, hi - 1), log[hi - 1]);
+    } else {
+        assert(log.subrange(lo, hi) =~= Seq::<Entry<P>>::empty());
+    }
+}
+
+/// A closed log without marks is empty or ends with a `Close`.
+pub proof fn lemma_closed_no_marks_ends_close<P: LogProtocol>(log: Seq<Entry<P>>)
+    requires fully_closed::<P>(log), no_marks::<P>(log), log.len() > 0,
+    ensures is_close::<P>(log.last()),
+{
+    assert(!is_mark::<P>(log[log.len() - 1]));
+    assert(log.last() == log[log.len() - 1]);
+    lemma_last_boundary_is_boundary::<P>(log.drop_last());
+    if !is_close::<P>(log.last()) {
+        assert(last_boundary::<P>(log) == last_boundary::<P>(log.drop_last()));
+        assert(last_boundary::<P>(log.drop_last()) <= log.len() - 1);
+        assert(false);
+    }
+}
+
+/// The certified log has no marks.
+pub proof fn lemma_cert_log_no_marks<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, c: P::Consts)
+    requires ticket_ok::<P>(s0, h, b, c),
+    ensures no_marks::<P>(cert_log::<P>(h)),
+{
+    lemma_cert_groups_pendable::<P>(s0, h, b, c);
+    lemma_flatten_no_marks::<P>(cert_groups::<P>(h));
+}
+
+pub proof fn lemma_flatten_no_marks<P: LogProtocol>(gs: Seq<CG<P>>)
+    requires forall|k: int| 0 <= k < gs.len() ==> forall|j: int| 0 <= j < (#[trigger] gs[k]).group.len() ==> pendable::<P>(#[trigger] gs[k].group[j]),
+    ensures no_marks::<P>(flatten::<P>(gs)),
+    decreases gs.len(),
+{
+    if gs.len() > 0 {
+        let d = gs.drop_last();
+        let g = gs.last();
+        assert forall|k: int| 0 <= k < d.len() implies forall|j: int| 0 <= j < (#[trigger] d[k]).group.len() ==> pendable::<P>(#[trigger] d[k].group[j]) by { assert(d[k] == gs[k]); }
+        lemma_flatten_no_marks::<P>(d);
+        let f = flatten::<P>(gs);
+        let fd = flatten::<P>(d);
+        assert(gs[gs.len() - 1] == g);
+        assert forall|k: int| 0 <= k < f.len() implies !is_mark::<P>(#[trigger] f[k]) by {
+            if k < fd.len() { assert(f[k] == fd[k]); }
+            else if k < fd.len() + g.group.len() { assert(f[k] == g.group[k - fd.len()]); }
+            else { assert(f[k] == Entry::<P>::Close(g.label)); }
+        }
+    }
+}
+
+/// `ticket_ok` says every certified group's entries are pendable (they were recorded as such).
+pub proof fn lemma_cert_groups_pendable<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, c: P::Consts)
+    requires ticket_ok::<P>(s0, h, b, c),
+    ensures forall|k: int| 0 <= k < cert_groups::<P>(h).len() ==> forall|j: int| 0 <= j < (#[trigger] cert_groups::<P>(h)[k]).group.len() ==> pendable::<P>(#[trigger] cert_groups::<P>(h)[k].group[j]),
+{
+    let gs = cert_groups::<P>(h);
+    lemma_path_ok_shape::<P>(s0, gs, c);
+}
+
+/// A path's groups have a segment's shape.
+pub proof fn lemma_path_ok_shape<P: LocalInv>(s: P::State, gs: Seq<CG<P>>, c: P::Consts)
+    requires path_ok::<P>(s, gs, c),
+    ensures forall|k: int| 0 <= k < gs.len() ==> group_shape_ok::<P>((#[trigger] gs[k]).label, gs[k].group),
+        forall|k: int| 0 <= k < gs.len() ==> forall|j: int| 0 <= j < (#[trigger] gs[k]).group.len() ==> pendable::<P>(#[trigger] gs[k].group[j]),
+    decreases gs.len(),
+{
+    if gs.len() > 0 {
+        lemma_path_ok_shape::<P>(s, gs.drop_last(), c);
+        assert forall|k: int| 0 <= k < gs.len() implies group_shape_ok::<P>((#[trigger] gs[k]).label, gs[k].group) by {
+            if k < gs.len() - 1 { assert(gs[k] == gs.drop_last()[k]); } else { assert(gs[k] == gs.last()); }
+        }
+    }
+}
+
+/// Extend a quiescent ticketed node to a longer log under the sequential discipline: every new
+/// segment becomes the next ticket. The node's certified log becomes `l2`.
+#[verifier::rlimit(120)]
+#[verifier::spinoff_prover]
+pub proof fn ticket_extend<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, l2: Seq<Entry<P>>, c: P::Consts)
+    -> (out: (Seq<Rec<P>>, Book))
+    requires
+        ticket_ok::<P>(s0, h, b, c), pending::<P>(h).len() == 0,
+        cert_log::<P>(h).is_prefix_of(l2),
+        log_inv_from::<P>(s0, l2, c), wf::<P>(l2), routed::<P>(l2), fully_closed::<P>(l2),
+        opened::<P>(l2), non_empty_segments::<P>(l2), no_marks::<P>(l2),
+        forall|s: P::State, e: Entry<P>| #[trigger] P::enabled(s, e),
+    ensures
+        ticket_ok::<P>(s0, out.0, out.1, c), pending::<P>(out.0).len() == 0,
+        cert_log::<P>(out.0) == l2,
+        raw_replay_from::<P>(s0, out.0) == replay_from::<P>(s0, l2),
+        certified_from::<P>(s0, out.0) == replay_from::<P>(s0, l2),
+        forall|k: int| 0 <= k < h.len() ==> #[trigger] out.0[k] == h[k],
+        h.len() <= out.0.len(), b.next <= out.1.next,
+    decreases l2.len() - cert_log::<P>(h).len(),
+{
+    let l = cert_log::<P>(h);
+    lemma_cert_log_ok::<P>(s0, h, b, c);
+    lemma_cert_log_no_marks::<P>(s0, h, b, c);
+    assert(l.is_prefix_of(l2));
+    if l.len() == l2.len() {
+        assert(l2 =~= l);
+        (h, b)
+    } else {
+        let i = l.len() as int;
+        let n = l2.len() as int;
+        assert forall|k: int| 0 <= k < i implies #[trigger] l2[k] == l[k] by { assert(l2.take(i)[k] == l[k]); }
+        // i is a boundary of l2: l is empty or ends with a Close
+        assert(is_boundary::<P>(l2, i)) by {
+            if i > 0 { lemma_closed_no_marks_ends_close::<P>(l); assert(l2[i - 1] == l[i - 1]); }
+        }
+        // the first Close from i: l2 ends with one
+        lemma_closed_no_marks_ends_close::<P>(l2);
+        lemma_first_close::<P>(l2, i);
+        let j = first_close::<P>(l2, i);
+        assert(j < n) by { assert(is_close::<P>(l2[n - 1])); }
+        assert(is_close::<P>(l2[j]));
+        // the segment is not empty: no Close at a boundary
+        assert(j > i) by { if j == i { assert(is_boundary::<P>(l2, j)); } }
+        let es = l2.subrange(i, j);
+        let label = close_label::<P>(l2[j]);
+        // shape: opener at i, no boundary and so no opener in (i, j], every entry pendable
+        assert(!is_mark::<P>(l2[i]));
+        assert(is_opener::<P>(l2[i]));
+        assert forall|k: int| i < k <= j implies !is_boundary::<P>(l2, k) by { assert(!is_close::<P>(l2[k - 1])); assert(!is_mark::<P>(l2[k - 1])); }
+        assert forall|k: int| i < k < j implies !is_opener::<P>(#[trigger] l2[k]) by {}
+        assert(es.len() == j - i);
+        assert(es[0] == l2[i]);
+        assert forall|k: int| 1 <= k < es.len() implies !is_opener::<P>(#[trigger] es[k]) by { assert(es[k] == l2[i + k]); }
+        assert forall|k: int| 0 <= k < es.len() implies pendable::<P>(#[trigger] es[k]) by { assert(es[k] == l2[i + k]); }
+        lemma_group_trigger_back::<P>(l2, i, j);
+        assert(group_trigger::<P>(l2, j) == Option::Some(l2[i]));
+        assert(P::label_compatible(label, Option::Some(l2[i])));
+        assert(adjacent_boundaries::<P>(l2, i, j + 1));
+        assert(segment_routed::<P>(l2, i, j + 1));
+        assert(trigger_of::<P>(es) == Option::Some(l2[i]));
+        assert forall|k: int| 0 <= k < es.len() && (#[trigger] es[k]) is Send implies P::dst_ok(label, trigger_of::<P>(es), es[k]->Send_0) by {
+            assert(es[k] == l2[i + k]);
+            assert(l2[i + k] is Send);
+        }
+        assert(group_shape_ok::<P>(label, es));
+        // the action: the segment of l2 from i to j+1
+        assert(l2.take(last_boundary::<P>(l2)) =~= l2);
+        reveal(refines_from);
+        assert(segment_refines_from::<P>(s0, l2, i, j + 1, c));
+        assert(l2.take(i) =~= l);
+        let raw = raw_replay_from::<P>(s0, h);
+        assert(replay_from::<P>(s0, l) == raw);
+        lemma_replay_take_split::<P>(s0, l2, i, j + 1);
+        assert(l2.subrange(i, j + 1) =~= es.push(l2[j]));
+        lemma_replay_from_push::<P>(raw, es, l2[j]);
+        assert(replay_from::<P>(s0, l2.take(j + 1)) == replay_from::<P>(raw, es));
+        lemma_sends_between_subrange::<P>(l2, i, j + 1);
+        crate::protocol::ghost_log_bind::lemma_sends_of_push::<P>(es, l2[j]);
+        assert(sends_between::<P>(l2, i, j + 1) == sends_of::<P>(es));
+        assert(P::action_holds(label, raw, replay_from::<P>(raw, es), c, sends_of::<P>(es)));
+        let (h1, b1) = ticket_group::<P>(s0, h, b, es, label, c);
+        let g = CG { t: b.next, label, group: es };
+        lemma_flatten_push::<P>(cert_groups::<P>(h), g);
+        assert(cert_log::<P>(h1) =~= l2.take(j + 1));
+        assert(cert_log::<P>(h1).is_prefix_of(l2)) by { assert(l2.take(j + 1).take(j + 1) =~= l2.take(j + 1)); }
+        let gs1 = cert_groups::<P>(h1);
+        assert forall|k: int| 0 <= k < gs1.len() implies (#[trigger] gs1[k]).group.len() > 0 && is_opener::<P>(gs1[k].group[0]) by {
+            if k < gs1.len() - 1 { assert(gs1[k] == cert_groups::<P>(h)[k]); } else { assert(gs1[k] == g); }
+        }
+        assert(select::<P>(h1, pending::<P>(h1)) =~= Seq::<Entry<P>>::empty());
+        let out = ticket_extend::<P>(s0, h1, b1, l2, c);
+        assert forall|k: int| 0 <= k < h.len() implies #[trigger] out.0[k] == h[k] by { assert(out.0[k] == h1[k]); }
+        assert(select::<P>(out.0, pending::<P>(out.0)) =~= Seq::<Entry<P>>::empty());
+        out
+    }
+}
+
+// ---------------------------------------------------------------
+// The sequential discipline's shape, kept by appending a segment
+// ---------------------------------------------------------------
+
+/// The shape the bridges need of a sequential log beyond `wf`/`routed`/`log_inv`. Opaque: carried as
+/// one fact by `layer_ok`, opened only where it is proved or consumed.
+#[verifier::opaque]
+pub open spec fn seq_disc<P: LogProtocol>(log: Seq<Entry<P>>) -> bool {
+    &&& opened::<P>(log)
+    &&& non_empty_segments::<P>(log)
+    &&& no_marks::<P>(log)
+}
+
+/// With no marks, a boundary is the start or the position after a `Close`.
+pub proof fn lemma_boundary_no_marks<P: LogProtocol>(log: Seq<Entry<P>>, k: int)
+    requires no_marks::<P>(log), 0 <= k <= log.len(),
+    ensures is_boundary::<P>(log, k) == (k == 0 || is_close::<P>(log[k - 1])),
+{
+    if k > 0 { assert(!is_mark::<P>(log[k - 1])); }
+}
+
+/// Appending a segment (an opener, then plain entries, then its `Close`) keeps the shape.
+pub proof fn lemma_append_segment_disc<P: LocalInv>(l: Seq<Entry<P>>, opener: Entry<P>, sets: Seq<(P::Field, P::Value)>, sends: Seq<(int, P::Msg)>, label: P::Label)
+    requires seq_disc::<P>(l), fully_closed::<P>(l), is_opener::<P>(opener),
+    ensures seq_disc::<P>(l + seg_entries::<P>(opener, sets, sends) + seq![Entry::<P>::Close(label)]),
+{
+    reveal(seq_disc);
+    let es = seg_entries::<P>(opener, sets, sends);
+    lemma_set_entries_len::<P>(sets);
+    lemma_send_entries_len::<P>(sends);
+    let l2 = l + es + seq![Entry::<P>::Close(label)];
+    let i = l.len() as int;
+    let m = es.len() as int;
+    assert(es[0] == opener);
+    assert forall|k: int| 1 <= k < m implies !is_opener::<P>(#[trigger] es[k]) && pendable::<P>(es[k]) by {
+        if k <= sets.len() { assert(es[k] == set_entries::<P>(sets)[k - 1]); lemma_set_entries_index::<P>(sets, k - 1); }
+        else { assert(es[k] == send_entries::<P>(sends)[k - 1 - sets.len()]); lemma_send_entries_index::<P>(sends, k - 1 - sets.len()); }
+    }
+    assert forall|k: int| 0 <= k < l2.len() implies !is_mark::<P>(#[trigger] l2[k]) by {
+        if k < i { assert(l2[k] == l[k]); } else if k < i + m { assert(l2[k] == es[k - i]); if k - i > 0 { assert(pendable::<P>(es[k - i])); } } else { assert(l2[k] == Entry::<P>::Close(label)); }
+    }
+    assert(no_marks::<P>(l2));
+    // the closes of l2: those of l, and the new one at the end
+    assert forall|k: int| 0 <= k < l2.len() && is_close::<P>(#[trigger] l2[k]) implies !is_boundary::<P>(l2, k) by {
+        lemma_boundary_no_marks::<P>(l2, k);
+        if k < i {
+            assert(l2[k] == l[k]);
+            lemma_boundary_no_marks::<P>(l, k);
+            if k > 0 { assert(l2[k - 1] == l[k - 1]); }
+        } else if k < i + m {
+            assert(l2[k] == es[k - i]);
+            if k - i > 0 { assert(pendable::<P>(es[k - i])); }
+            assert(!is_close::<P>(l2[k]));
+        } else {
+            assert(k == i + m);
+            assert(l2[k - 1] == es[m - 1]);
+            if m - 1 > 0 { assert(pendable::<P>(es[m - 1])); }
+            assert(!is_close::<P>(l2[k - 1]));
+        }
+    }
+    assert(non_empty_segments::<P>(l2));
+    assert forall|k: int| 0 <= k < l2.len() && is_boundary::<P>(l2, k) && !is_mark::<P>(#[trigger] l2[k]) implies is_opener::<P>(l2[k]) by {
+        lemma_boundary_no_marks::<P>(l2, k);
+        if k < i {
+            assert(l2[k] == l[k]);
+            lemma_boundary_no_marks::<P>(l, k);
+            if k > 0 { assert(l2[k - 1] == l[k - 1]); }
+        } else if k == i {
+            assert(l2[k] == opener);
+        } else {
+            // inside the segment or its Close: the entry before is no Close
+            assert(l2[k - 1] == es[k - 1 - i]);
+            if k - 1 - i > 0 { assert(pendable::<P>(es[k - 1 - i])); }
+            assert(!is_close::<P>(l2[k - 1]));
+        }
+    }
+    assert(opened::<P>(l2));
+}
+
+/// The certified log of a ticketed node has the shape.
+pub proof fn lemma_cert_log_disc<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, c: P::Consts)
+    requires ticket_ok::<P>(s0, h, b, c),
+    ensures seq_disc::<P>(cert_log::<P>(h)),
+{
+    reveal(seq_disc);
+    lemma_flatten_disc::<P>(s0, cert_groups::<P>(h), c);
+}
+
+pub proof fn lemma_flatten_disc<P: LocalInv>(s0: P::State, gs: Seq<CG<P>>, c: P::Consts)
+    requires path_ok::<P>(s0, gs, c), groups_opened::<P>(gs),
+    ensures seq_disc::<P>(flatten::<P>(gs)),
+    decreases gs.len(),
+{
+    reveal(seq_disc);
+    if gs.len() == 0 {
+        assert(flatten::<P>(gs) =~= Seq::<Entry<P>>::empty());
+    } else {
+        let d = gs.drop_last();
+        let g = gs.last();
+        assert forall|k: int| 0 <= k < d.len() implies (#[trigger] d[k]).group.len() > 0 && is_opener::<P>(d[k].group[0]) by { assert(d[k] == gs[k]); }
+        lemma_flatten_disc::<P>(s0, d, c);
+        theorem_flatten::<P>(s0, d, c);
+        assert(gs[gs.len() - 1] == g);
+        lemma_append_group_disc::<P>(flatten::<P>(d), g);
+    }
+}
+
+/// Appending a group's entries and its `Close` keeps the shape (the group's entries: an opener,
+/// then pendable non-openers).
+pub proof fn lemma_append_group_disc<P: LocalInv>(l: Seq<Entry<P>>, g: CG<P>)
+    requires
+        seq_disc::<P>(l), fully_closed::<P>(l),
+        g.group.len() > 0, is_opener::<P>(g.group[0]),
+        forall|k: int| 1 <= k < g.group.len() ==> !is_opener::<P>(#[trigger] g.group[k]),
+        forall|k: int| 0 <= k < g.group.len() ==> pendable::<P>(#[trigger] g.group[k]),
+    ensures seq_disc::<P>(l + g.group + seq![Entry::<P>::Close(g.label)]),
+{
+    reveal(seq_disc);
+    let es = g.group;
+    let l2 = l + es + seq![Entry::<P>::Close(g.label)];
+    let i = l.len() as int;
+    let m = es.len() as int;
+    assert forall|k: int| 0 <= k < l2.len() implies !is_mark::<P>(#[trigger] l2[k]) by {
+        if k < i { assert(l2[k] == l[k]); } else if k < i + m { assert(l2[k] == es[k - i]); } else { assert(l2[k] == Entry::<P>::Close(g.label)); }
+    }
+    assert forall|k: int| 0 <= k < l2.len() && is_close::<P>(#[trigger] l2[k]) implies !is_boundary::<P>(l2, k) by {
+        lemma_boundary_no_marks::<P>(l2, k);
+        if k < i {
+            assert(l2[k] == l[k]);
+            lemma_boundary_no_marks::<P>(l, k);
+            if k > 0 { assert(l2[k - 1] == l[k - 1]); }
+        } else if k < i + m {
+            assert(l2[k] == es[k - i]);
+        } else {
+            assert(l2[k - 1] == es[m - 1]);
+        }
+    }
+    assert forall|k: int| 0 <= k < l2.len() && is_boundary::<P>(l2, k) && !is_mark::<P>(#[trigger] l2[k]) implies is_opener::<P>(l2[k]) by {
+        lemma_boundary_no_marks::<P>(l2, k);
+        if k < i {
+            assert(l2[k] == l[k]);
+            lemma_boundary_no_marks::<P>(l, k);
+            if k > 0 { assert(l2[k - 1] == l[k - 1]); }
+        } else if k == i {
+            assert(l2[k] == es[0]);
+        } else {
+            assert(l2[k - 1] == es[k - 1 - i]);
+        }
+    }
 }
 
 } // verus!

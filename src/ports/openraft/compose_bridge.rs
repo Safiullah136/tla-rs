@@ -35,6 +35,7 @@ impl Engine {
             self.state.gc() == cluster_c(self.state.universe().len() as int, self.state.gc().init_config, rank(self.state.universe(), self.config.id)),
             node_cert(self.state.glog(), self.state.universe().len() as int, self.state.gc().init_config, rank(self.state.universe(), self.config.id)),
     {
+        self.state.lemma_log_ok_props();   // [O10] the certified log is a log under the sequential discipline
     }
 }
 

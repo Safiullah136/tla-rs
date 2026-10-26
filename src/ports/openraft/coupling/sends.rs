@@ -191,6 +191,7 @@ pub open spec fn layer_ok(l: Seq<Entry>, c: LConstants) -> bool {
     &&& log_wf(l)
     &&& routed(l)
     &&& fully_closed(l)
+    &&& crate::protocol::ghost_log_tickets_bridge::seq_disc::<crate::protocol::RaftOR::ghost_log::RaftOrP>(l)   // [O10] openers at every segment, no empty segment, no marks
 }
 
 pub proof fn lemma_sent_to_prefix(l1: Seq<Entry>, l2: Seq<Entry>, d: int, m: LRaftMessage)
@@ -778,13 +779,15 @@ impl RaftState {
             sends_ok(self.glog(), self.gc()),
             *self == (RaftState { gs: GhostState { log: self.gs.log, sent_g: self.gs.sent_g, ..old(self).gs }, ..*old(self) }),
     {
-        let ghost l = self.gs.log@;
+        let ghost l = self.glog();
         let ghost c = self.gs.c@;
         let ghost nsrv = self.gs.universe@.len() as int;
-        proof { lemma_send_all(l, c, nsrv); }
+        proof { self.lemma_log_ok_props(); lemma_send_all(l, c, nsrv); }
         let ghost l2 = all_log(l, c, nsrv);
-        self.gs.log = Ghost(l2);
+        let ghost res = crate::ports::openraft::coupling::segment::extend_by(self.ghist(), self.gbook(), l2, c);
+        self.gs.log = Ghost(crate::ports::openraft::coupling::gstate::TLog { hist: res.0, book: res.1 });
         self.gs.sent_g = Ghost(replay(l2).sent_len);
+        proof { self.lemma_log_ok_props(); }
     }
 }
 

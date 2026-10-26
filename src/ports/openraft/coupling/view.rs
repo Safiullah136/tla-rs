@@ -1401,27 +1401,19 @@ impl Engine {
         let ghost c = LConstants { servers, init_config: cfg0, my_id: rank(u, id), conf_eager: true };   // [S9] use-at-once; [O8-4] the initial configuration is given (K1), not every node
         self.state.gs.universe = Ghost(u);
         self.state.gs.c = Ghost(c);
+        let ghost sets: Seq<(LogField, LogValue)> = seq![(LogField::Config, LogValue::VIntSet(c.init_config))];
+        let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
         proof {
-            lemma_empty_log_refines(c);
-            lemma_routed_empty();
-            assert(replay(Seq::<Entry>::empty()) == init_state());
-            assert(fully_closed(Seq::<Entry>::empty())) by {
-                crate::protocol::RaftOR::ghost_log::lemma_fully_closed_props(Seq::<Entry>::empty());
-            }
+            self.state.lemma_fresh_log_ok();
+            assert(replay(self.state.glog()) == init_state());
+            broadcast use crate::ports::openraft::coupling::segment::lemma_apply_sets_push;
+            crate::ports::openraft::coupling::segment::lemma_apply_sets_empty(init_state());
+            assert(crate::ports::openraft::coupling::segment::apply_sets(init_state(), sets) == (LState { config: c.init_config, ..init_state() }));
+            assert(crate::ports::openraft::coupling::segment::send_msgs(no_sends) =~= Seq::<LRaftMessage>::empty());
+            assert(LLoadConfig(init_state(), crate::ports::openraft::coupling::segment::apply_sets(init_state(), sets), c, crate::ports::openraft::coupling::segment::send_msgs(no_sends)));
+            assert(crate::ports::openraft::coupling::segment::segment_ok(init_state(), c, Entry::Tick, sets, no_sends, ActionLabel::LoadConfig));
         }
-        self.state.open_tick();
-        self.state.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(c.init_config)));
-        proof {
-            let l = self.state.glog();
-            assert(seg_state(l) == init_state());
-            assert(replay(l) == (LState { config: c.init_config, ..init_state() }));
-            assert(seg_sends(l) == Seq::<LRaftMessage>::empty());
-            assert(LLoadConfig(init_state(), replay(l), c, seg_sends(l)));
-            assert(seg_dsts_ok(l, ActionLabel::LoadConfig)) by {
-                lemma_no_send_entries(l, last_boundary(l), l.len() as int);
-            }
-        }
-        self.state.close_seg(Ghost(ActionLabel::LoadConfig));
+        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(ActionLabel::LoadConfig));
         proof {
             Engine::lemma_wf_ghost_only(old(self), self);
             assert(self.alpha() == replay(self.state.glog()));

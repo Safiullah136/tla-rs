@@ -12,8 +12,11 @@ use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
 use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, RaftOrP, replay, fully_closed};
 use crate::protocol::ghost_log_group as gg;
-use crate::ports::openraft::coupling::gstate::{GhostState, recorded};
+use crate::ports::openraft::coupling::gstate::{GhostState, TLog, recorded};
 use crate::ports::openraft::raft_state::RaftState;
+use crate::protocol::RaftOR::ghost_log::init_state;
+use crate::protocol::ghost_log_tickets::{Book, raw_replay_from, range_ids, effs_of, pending};
+use crate::protocol::ghost_log_tickets_bridge::{ticket_segment, seg_entries, seq_disc, lemma_append_segment_disc, lemma_group_is_concat, lemma_send_entries_index, lemma_set_entries_len};
 
 verus! {
 
@@ -92,8 +95,13 @@ pub proof fn lemma_segment(l: Seq<Entry>, opener: Entry, sets: Seq<(LogField, Lo
         replay(segment(l, opener, sets, sends, label)) == apply_sets(replay(l), sets),
         l.is_prefix_of(segment(l, opener, sets, sends, label)),
         forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> recorded(segment(l, opener, sets, sends, label), sends[k].1),
+        seq_disc::<RaftOrP>(l) ==> seq_disc::<RaftOrP>(segment(l, opener, sets, sends, label)),
 {
     gg::lemma_group_closed::<RaftOrP>(l, opener, sets, sends, label, c);
+    if seq_disc::<RaftOrP>(l) {
+        lemma_group_is_concat::<RaftOrP>(l, opener, sets, sends, label);
+        lemma_append_segment_disc::<RaftOrP>(l, opener, sets, sends, label);
+    }
     let l4 = segment(l, opener, sets, sends, label);
     assert forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() implies recorded(l4, sends[k].1) by {
         let t = l.len() + 1 + sets.len() + k;
@@ -102,7 +110,8 @@ pub proof fn lemma_segment(l: Seq<Entry>, opener: Entry, sets: Seq<(LogField, Lo
 }
 
 impl RaftState {
-    /// Appends one closed segment if `cond`, nothing otherwise: one ghost assignment.
+    /// Appends one closed segment if `cond`, nothing otherwise: one ghost assignment. [O10] The segment is one
+    /// fresh ticket of the history (`ticket_segment`); the certified log grows by the segment.
     pub fn record_segment_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(opener): Ghost<Entry>, Ghost(sets): Ghost<Seq<(LogField, LogValue)>>,
         Ghost(sends): Ghost<Seq<(int, LRaftMessage)>>, Ghost(label): Ghost<ActionLabel>)
         requires
@@ -119,13 +128,56 @@ impl RaftState {
             old(self).glog().is_prefix_of(self.glog()),
             *self == (RaftState { gs: GhostState { log: self.gs.log, ..old(self).gs }, ..*old(self) }),
     {
-        let ghost l = self.gs.log@;
+        let ghost h = self.ghist();
+        let ghost b = self.gbook();
+        let ghost c = self.gc();
+        let ghost l = self.glog();
+        let ghost n = 1 + sets.len() + sends.len();
+        let ghost ids = range_ids(h.len() as int, n as int);
+        let ghost h2 = h + effs_of::<RaftOrP>(seg_entries::<RaftOrP>(opener, sets, sends)) + seq![crate::protocol::ghost_log_tickets::Rec::<RaftOrP>::Close(label, ids, b.next)];
+        let ghost b2 = Book { next: b.next + 1, groups: b.groups.insert(b.next, ids), closed: b.closed.insert(b.next) };
         proof {
-            if cond { lemma_segment(l, opener, sets, sends, label, self.gc()); }
+            self.lemma_log_ok_props();
             lemma_prefix_refl(l);
+            if cond {
+                assert forall|s: LState, e: Entry| #[trigger] <RaftOrP as crate::protocol::ghost_log_core::LogProtocol>::enabled(s, e) by {}
+                let out = ticket_segment::<RaftOrP>(init_state(), h, b, opener, sets, sends, label, c);
+                assert(out.0 == h2 && out.1 == b2);
+                lemma_cert_log_ok_after(h2, b2, c);
+                lemma_segment(l, opener, sets, sends, label, c);
+            }
         }
-        self.gs.log = Ghost(if cond { segment(l, opener, sets, sends, label) } else { l });
+        self.gs.log = Ghost(if cond { TLog { hist: h2, book: b2 } } else { self.gs.log@ });
     }
+}
+
+/// The certified log of a ticketed node whose history refines and is quiescent is fully closed (what the
+/// callers of `record_segment_if` read off `log_ok`).
+pub proof fn lemma_cert_log_ok_after(h: Seq<crate::protocol::ghost_log_tickets::Rec<RaftOrP>>, b: Book, c: LConstants)
+    requires crate::protocol::ghost_log_tickets_bridge::ticket_ok::<RaftOrP>(init_state(), h, b, c),
+    ensures fully_closed(crate::protocol::ghost_log_tickets_bridge::cert_log::<RaftOrP>(h)),
+{
+    crate::protocol::ghost_log_tickets_bridge::lemma_cert_log_ok::<RaftOrP>(init_state(), h, b, c);
+}
+
+/// [O10] Extend a quiescent ticketed node by a sequential suffix of segments computed as a value (the
+/// builders: the eager sends, the client batch, the follower's components): the library's `ticket_extend`
+/// at RaftOR, with the shape taken from `layer_ok`.
+pub proof fn extend_by(h: Seq<crate::protocol::ghost_log_tickets::Rec<RaftOrP>>, b: Book, l2: Seq<Entry>, c: LConstants)
+    -> (out: (Seq<crate::protocol::ghost_log_tickets::Rec<RaftOrP>>, Book))
+    requires
+        crate::protocol::ghost_log_tickets_bridge::ticket_ok::<RaftOrP>(init_state(), h, b, c),
+        pending::<RaftOrP>(h).len() == 0,
+        crate::protocol::ghost_log_tickets_bridge::cert_log::<RaftOrP>(h).is_prefix_of(l2),
+        crate::ports::openraft::coupling::sends::layer_ok(l2, c),
+    ensures
+        crate::protocol::ghost_log_tickets_bridge::ticket_ok::<RaftOrP>(init_state(), out.0, out.1, c),
+        pending::<RaftOrP>(out.0).len() == 0,
+        crate::protocol::ghost_log_tickets_bridge::cert_log::<RaftOrP>(out.0) == l2,
+{
+    reveal(crate::protocol::ghost_log_tickets_bridge::seq_disc);
+    assert forall|s: LState, e: Entry| #[trigger] <RaftOrP as crate::protocol::ghost_log_core::LogProtocol>::enabled(s, e) by {}
+    crate::protocol::ghost_log_tickets_bridge::ticket_extend::<RaftOrP>(init_state(), h, b, l2, c)
 }
 
 } // verus!

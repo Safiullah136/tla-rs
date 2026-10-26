@@ -548,6 +548,8 @@ pub proof fn lemma_insert_sorted_is_split<P: LogProtocol>(gs: Seq<CG<P>>, g: CG<
 
 /// In a sorted list without `t`, the groups below `t` have smaller tickets and the
 /// groups above have larger ones.
+#[verifier::rlimit(60)]
+#[verifier::spinoff_prover]
 pub proof fn lemma_split_tickets<P: LogProtocol>(gs: Seq<CG<P>>, t: Ticket)
     requires sorted::<P>(gs), !has_ticket::<P>(gs, t),
     ensures
@@ -586,7 +588,8 @@ pub proof fn lemma_split_tickets<P: LogProtocol>(gs: Seq<CG<P>>, t: Ticket)
 }
 
 /// Inserting a fresh ticket into a sorted list keeps it sorted.
-#[verifier::rlimit(30)]
+#[verifier::rlimit(60)]
+#[verifier::spinoff_prover]
 pub proof fn lemma_insert_sorted_sorted<P: LogProtocol>(gs: Seq<CG<P>>, g: CG<P>)
     requires sorted::<P>(gs), !has_ticket::<P>(gs, g.t),
     ensures sorted::<P>(insert_sorted::<P>(gs, g)),
@@ -1330,6 +1333,7 @@ pub proof fn ticket_group<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, es
         let ids = range_ids(h.len() as int, es.len() as int);
         let g = CG { t, label, group: es };
         &&& out.0 == h + effs_of::<P>(es) + seq![Rec::<P>::Close(label, ids, t)]
+        &&& out.1 == (Book { next: b.next + 1, groups: b.groups.insert(t, ids), closed: b.closed.insert(t) })
         &&& out.1.wf::<P>(out.0) && log_refines_from::<P>(s0, out.0, c)
         &&& out.1.next == b.next + 1 && out.1.closed == b.closed.insert(t)
         &&& pending::<P>(out.0).len() == 0
@@ -1374,6 +1378,8 @@ pub proof fn ticket_group<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, es
     assert(h3 =~= h + effs_of::<P>(es) + seq![Rec::<P>::Close(label, ids, t)]);
     assert(pending::<P>(h3) =~= Seq::<int>::empty());
     assert(b3.closed =~= b.closed.insert(t));
+    assert(b3.groups =~= b.groups.insert(t, ids));
+    assert(b3 == Book { next: b.next + 1, groups: b.groups.insert(t, ids), closed: b.closed.insert(t) });
     assert forall|k: int| 0 <= k < h.len() implies #[trigger] h3[k] == h[k] by { assert(h3[k] == h2[k]); }
     (h3, b3)
 }
