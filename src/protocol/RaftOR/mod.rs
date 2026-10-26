@@ -1,4 +1,5 @@
 pub mod ghost_log;
+pub mod ghost_log_fields; // [A14 T2] generated from ghost_log_schema.json
 pub mod ghost_log_compose;
 pub mod raft;
 pub mod read_index;
