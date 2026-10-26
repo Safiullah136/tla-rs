@@ -56,6 +56,8 @@ impl RaftState {
         requires
             old(self).log_ok(),
             fully_closed(old(self).glog()),
+            crate::ports::openraft::coupling::sends::sends_ok(old(self).glog(), old(self).gc()),
+            view_conf_ok(replay(old(self).glog()), old(self).gc()),
         ensures
             self.log_ok(),
             fully_closed(self.glog()),
@@ -86,6 +88,42 @@ impl RaftState {
         }
         self.gs.io_num_g = Ghost(if fresh { nums.insert(acc.unwrap(), next) } else { nums });
         self.gs.next_io_g = Ghost(if fresh { (next + 1) as u64 } else { next });
+    }
+
+    /// [O10-9] A restart's marks: `Ready(0)` with the certificate's summary, covered at once by `Persisted(0)`, so
+    /// that the new incarnation's durable certificate is the one it resumes from (`restart.rs`).
+    pub fn ghost_mark_restart(&mut self)
+        requires
+            old(self).log_ok(),
+            fully_closed(old(self).glog()),
+            crate::ports::openraft::coupling::sends::sends_ok(old(self).glog(), old(self).gc()),
+            crate::protocol::RaftOR::raft::conf_loaded(replay(old(self).glog())) ==> view_conf_ok(replay(old(self).glog()), old(self).gc()),
+        ensures
+            self.log_ok(),
+            fully_closed(self.glog()),
+            self.glog() == old(self).glog().push(ready_mark_of(durable_of(replay(old(self).glog())), 0)).push(persisted_mark_of(0)),
+            replay(self.glog()) == replay(old(self).glog()),
+            old(self).glog().is_prefix_of(self.glog()),
+            self.log_frame(old(self)),
+    {
+        let ghost l = self.gs.log@;
+        let ghost c = self.gc();
+        let ghost d = durable_of(replay(l));
+        let ghost m = LMark::Ready { number: 0, term: d.term, has_voted: d.has_voted, voted_for: d.voted_for, commit: d.commit };
+        record_mark::<RaftOrP, RaftState>(self, Ghost(m));
+        proof {
+            assert(Entry::Mark(m) == ready_mark_of(d, 0));
+            assert(cert_ok_of(Cert { log: l, view: replay(l), durable: d, number: 0 }, c));
+            lemma_certs_push_ready(c, l, d, 0);
+        }
+        let ghost l1 = self.gs.log@;
+        let ghost m2 = LMark::Persisted(0);
+        record_mark::<RaftOrP, RaftState>(self, Ghost(m2));
+        proof {
+            assert(Entry::Mark(m2) == persisted_mark_of(0));
+            assert(self.glog() == l1.push(persisted_mark_of(0)));
+            assert(l.is_prefix_of(self.glog())) by { assert(self.glog().take(l.len() as int) =~= l); }
+        }
     }
 
     /// Records `Persisted(n)` when the host reports io `io`, numbered `n`, flushed; nothing for an io never numbered.
@@ -153,6 +191,7 @@ impl Engine {
                 crate::ports::openraft::coupling::gstate::recorded(old(self).state.glog(), m) ==> crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), m),
     {
         let ghost pre = *self;
+        proof { self.state.lemma_conf_of_log(); assert(replay(self.state.glog()) == self.alpha()); }   // the view's configuration is the log's
         self.state.ghost_mark_ready();
         proof {
             Engine::lemma_inv_mark(pre, *self);
@@ -172,6 +211,7 @@ impl Engine {
             old(self).state.glog().is_prefix_of(self.state.glog()),
     {
         let ghost pre = *self;
+        proof { self.state.lemma_conf_of_log(); assert(replay(self.state.glog()) == self.alpha()); }
         self.state.ghost_mark_ready();
         proof { Engine::lemma_inv_owed_mark(pre, *self, v); }
     }

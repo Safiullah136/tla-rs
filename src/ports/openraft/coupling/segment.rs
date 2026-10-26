@@ -123,6 +123,7 @@ impl RaftState {
             cond ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> recorded(self.glog(), sends[k].1),
             !cond ==> self.glog() == old(self).glog(),
             old(self).glog().is_prefix_of(self.glog()),
+            forall|t: int| old(self).glog().len() <= t < self.glog().len() ==> !crate::protocol::ghost_log_core::is_mark(#[trigger] self.glog()[t]),   // [O10-9]
             *self == (RaftState { gs: GhostState { log: self.gs.log, ..old(self).gs }, ..*old(self) }),
     {
         let ghost l = self.gs.log@;

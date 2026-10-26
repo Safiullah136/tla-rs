@@ -53,10 +53,19 @@ impl core::CertProtocol for RaftOrP {
         &&& view.has_voted == d.has_voted
         &&& view.voted_for == d.voted_for
         &&& view.commit_index == d.commit
+        // what a restart from the certificate needs of its state: the streams' sends (a resuming leader keeps
+        // them), and the configuration is the log's (the cut rule, `conf_after_cut`, reads it off the log)
+        &&& crate::ports::openraft::coupling::sends::sends_ok(log, c)
+        &&& crate::protocol::RaftOR::raft::conf_loaded(view) ==> view_conf_ok(view, c)
     }
     proof fn lemma_cert_local_empty(c: LConstants, u: ()) {
         lemma_routed_empty();
     }
+}
+
+/// The view's configuration is its log's last configuration entry (the coupling's `mem_ok`, read off the view).
+pub open spec fn view_conf_ok(v: LState, c: LConstants) -> bool {
+    crate::ports::openraft::coupling::member::log_conf(c, v.log) == (v.config, v.outgoing, v.conf_index)
 }
 
 /// The durable summary of a view.

@@ -766,8 +766,12 @@ The scenario mixes (`knobs` in `diff_common.rs`) are:
 | 16 | [O8-4] Membership changes with snapshots and partitions |
 | 17 | [O8-4] Membership changes with snapshots, crashes, partitions, drops, pre-vote |
 
-A crash happens only when all of the node's log writes are flushed. The lossy crash (unflushed entries lost) is
-outside the storage contract the port assumes, and is the F-O2 setting, witnessed separately.
+A crash happens only when all of the node's log writes are flushed. The lossy crash (unflushed entries lost) was
+outside the storage contract the port assumed until O10-9 (2026-10-26), and is the F-O2 setting, witnessed separately.
+Since O10-9 the proof's restart starts from a certificate (K row 41 restated in `coupling.md`): a crash that loses
+accepted, unflushed log writes is in scope; the two windows that stay out are a step whose vote io flushed but whose
+log io did not, and a conflicting append whose truncation flushed but whose entries did not. The simulation runs
+below predate O10-9 and still crash losslessly.
 
 Counts over the 288 runs (2026-10-10, with the membership mixes; the 224-run counts of 2026-10-09 are in the
 git history):
@@ -802,7 +806,7 @@ responder paths (`ClientWriteResponse` on apply, `LogEntryDiscarded` on purge an
 carries each node's membership state, so a divergence in the effective or committed membership would show.
 
 **Not covered:**
-- The lossy crash.
+- The lossy crash in the simulation (the proof covers it since O10-9, but for the two windows named above).
 - The replication stream's request builder (`StreamProtocol::next_request`, O4-8), except its completion rule. The
   simulation builds the requests itself and calls the payload's own `update_sent`, which is the verified part of
   the builder that decides what is sent next. The rest of the builder is a few calls in a fixed order:
