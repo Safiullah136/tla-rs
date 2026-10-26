@@ -696,15 +696,43 @@ The 27 boundary rows of O3 (`port-audit.md` §10.2) are discharged here, each fr
 `coupled` and the spec invariants the composition gives, the S rows from the shadow log and the log-id
 agreement; the K rows stay host contracts. A row that cannot be discharged is recorded with its reason.
 
-## 4. Persistence (S8)
+## 3b. The proof in the paper's terms (O10-11, 2026-10-26)
 
-raft-rs A11's certificates carry over: a certificate is a closed, refining ghost log whose replay is the durable
-state. openraft's IO cursors give the points: `log_progress.flushed` (the durable log and vote), the vote's
-`SaveVote` (K11: done before the next command), the storage callback (K3/K4). `LFlush` closes in
-`handle_local_io` when `flushed` advances. `startup` resumes from the durable certificate and closes `LRestart`:
-its resume-as-leader guard (`sent_len <= durable_len`) is the obligation where the candidate finding of
-`roadmap.md` §2.1 is expected to show. If it does, the path is flagged (not hidden behind a row) and a witness is
-written on upstream before anything is reported.
+Reflex §4 states a per-step obligation in three clauses. Here is where each lives in this port, step by step
+(a step = one Engine entry point or `RaftCore` method; every one `requires inv` and `ensures inv`, §3):
+
+| Clause | What it says | Where it is proved |
+|---|---|---|
+| **Couple** | after the step, `replay(glog) == α(eng)` (`coupled`), with the port's bookkeeping clauses that make α well defined (`log_ids_agree`, `gate_log`, `mem_ok`, ...) | the `ghost_*` operations of `coupling/*.rs` record the step's segments and re-establish `inv_g1` at the step's end; the lemmas `lemma_*_post`/`lemma_inv_*` per path |
+| **IOMatch** | every message the host will physically send was recorded as a `Send` of a closed segment, and every message consumed was recorded as the opener | inbound: the entry point's precondition names the request and the opener is `Recv` of its view (B/K rows 29, 32, 36, 47); outbound: `wire_ok` for `SendVote` (an invariant over the output queue), per-step postconditions for the replies (`handle_vote_req`: `vote_resp_view` recorded; `handle_append_entries`: `ae_reply_view` recorded, O10-10), and the leader's streams recorded eagerly (§2.7, K5) |
+| **LogRefines** | every closed segment is a spec step from the replay of the log before it (`log_inv`), the log is well formed and routed | `log_ok` (gstate.rs), kept by every recording operation through the library (`ghost_log_node`, `ghost_log_group`); the composition theorem (`RaftOR/ghost_log_compose.rs`, `compose_bridge.rs`) turns the nodes' logs into a spec behaviour |
+
+Two things the paper's three clauses do not say, which this port adds. **The closing point is early
+certification with owed effects**: a step closes its segment when the code decides, not when its effects reach
+the world; the owed effects (the follower's reply, its durable prefix) are bound by IOMatch (the reply waits for
+`IOFlushed`) and by the certificates (§4). **Every step's end is a certificate** (`Ready` mark, O10-9): the fourth
+clause, which makes the owed durable writes sound across a crash.
+
+## 4. Persistence (S8), as built (O10-9)
+
+raft-rs A11's certificates carry over through the library (`protocol/ghost_log_certs.rs`, instance
+`coupling/certs.rs`): a certificate is a closed, refining ghost log whose replay is a spec state, with the durable
+summary the host persists by then (the spec's term, grant and commit), the streams' sends and the view's
+configuration being its log's. **Marks.** A `Ready` mark closes every step (`Engine::mark_ready`, `marks.rs`),
+numbered by the io the Engine has accepted by then (a ghost counter in accept order); `handle_local_io` records
+`Persisted(n)` for a numbered io. openraft's io cursor is one monotone sequence over log and vote ios
+(`flushed ≤ submitted ≤ accepted`), so the `Ready` marks a `Persisted` covers are the steps whose claims the disk
+backs, and `durable_cert(glog)` is the honest restart point. **Honest and early.** A follower's step claims
+`durable_len := log.len()` at the accept (the spec's `LFollowerAppendEntries`), before the flush; a leader's
+`durable_len` advances at the flush report (`ghost_flush_to`, `LFlush`). **The restart** (`restart.rs`,
+K row 41 restated in §10): the host names the certificate it resumes from (the last one after which it held every
+recorded message: the step of the last flushed io for a follower or candidate, whose replies and vote requests
+wait for the flush; the crash state for a leader, whose streams send before its own flush) and the stored length;
+`ghost_restart` records `Ready(0)`/`Persisted(0)`, `LFlush` to the stored length, then `LRestart`, and the new
+incarnation's durable certificate is the one it resumed from. The resume-as-leader guard
+(`sent_len <= durable_len`, `new_commit == commit`) stays the finding rows 1 and 2 (F-O2). Two lossy windows stay
+host rows (roadmap §0.2 O10-9): a step whose vote io flushed but whose log io did not, and a conflicting append
+whose truncation flushed but whose entries did not.
 
 ## 5. Order of the work
 
