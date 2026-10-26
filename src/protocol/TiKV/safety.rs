@@ -9,29 +9,99 @@ pub proof fn init_safe(c: Config)
     ensures inv(c, initial()),
 {}
 
-/// All logical versions eligible for a successful read are physically installed.
+/// [GC] A committed transaction above the safe point has every key installed or still owned: its records are
+/// not collected (`commit_ready`'s third disjunct needs the commit at or below the safe point, and a commit is
+/// above its start).
+pub proof fn lemma_committed_key(c: Config, s: State, t: int, k: int)
+    requires config_ok(c), inv(c, s), s.commits.dom().contains(t), c[t].keys.contains(k), t > s.safe_point,
+    ensures s.installed.contains((t, k)) || owns(s, t, k),
+{
+    assert(s.commits[t] == s.tickets[t]);
+    assert(t < s.tickets[t]);
+}
+
+/// [GC] A committed transaction with a standing lock is above the safe point (every lock is).
+pub proof fn lemma_owner_above(c: Config, s: State, t: int, k: int)
+    requires config_ok(c), inv(c, s), owns(s, t, k),
+    ensures t > s.safe_point,
+{
+}
+
+/// All logical versions eligible for a successful read are physically installed, or collected below the read
+/// ([GC]: shadowed by an installed version or a collected `Delete`, `gc_sound`).
 pub proof fn read_correspondence(c: Config, s: State, r: Read)
-    requires config_ok(c), inv(c, s), readable(c, s, r), local_latest(c, s, r),
+    requires config_ok(c), inv(c, s), r.ts > s.safe_point, readable(c, s, r), local_latest(c, s, r),
     ensures latest(c, s, r),
 {
+    // a visible version is installed, or collected (not owned: the lock would block the read)
     assert forall|t: int| #![auto] visible(c, s, r.ts, r.key, t)
-        implies s.installed.contains((t, r.key)) by {
+        implies s.installed.contains((t, r.key)) || (!owns(s, t, r.key) && s.commits[t] <= s.safe_point) by {
         assert(c.dom().contains(t));
         assert(c[t].keys.contains(r.key));
         if !s.installed.contains((t, r.key)) {
-            assert(owns(s, t, r.key));
-            assert(s.lower[t] <= s.commits[t]);
-            assert(t < s.commits[t]);
-            // [T3a] the lock's own minimum is below the commit, so it does not let the read through
-            if s.mins.dom().contains(r.key) {
-                assert(s.locks[r.key] == t);
-                assert(s.tickets[t] >= s.mins[r.key]);
+            if owns(s, t, r.key) {
+                assert(s.lower[t] <= s.commits[t]);
+                assert(t < s.commits[t]);
+                // [T3a] the lock's own minimum is below the commit, so it does not let the read through
+                if s.mins.dom().contains(r.key) {
+                    assert(s.locks[r.key] == t);
+                    assert(s.tickets[t] >= s.mins[r.key]);
+                }
+                assert(false);
             }
+            assert(s.commits[t] <= s.safe_point);
         }
     }
-    assert forall|t: int| visible(c, s, r.ts, r.key, t)
-        implies r.writer != 0 && s.commits[t] <= s.commits[r.writer] by {
-        assert(s.installed.contains((t, r.key)));
+    if r.writer == 0 {
+        assert forall|t: int| #[trigger] visible(c, s, r.ts, r.key, t) implies
+            exists|d: int| #[trigger] visible(c, s, r.ts, r.key, d) && c[d].deletes.contains(r.key) && s.commits[t] <= s.commits[d] by {
+            if s.installed.contains((t, r.key)) {
+                let d = choose|d: int| #![auto] s.installed.contains((d, r.key)) && c[d].deletes.contains(r.key)
+                    && s.commits[d] <= r.ts && s.commits[t] <= s.commits[d];
+                assert(s.commits.dom().contains(d));
+                assert(visible(c, s, r.ts, r.key, d));
+            } else {
+                // collected: shadowed by an installed version at or below the safe point (itself at or below an
+                // installed `Delete`, by the local answer), or by a collected `Delete`
+                assert(s.commits.dom().contains(t) && c[t].data_keys.contains(r.key));
+                if exists|u: int| #[trigger] s.installed.contains((u, r.key)) && c[u].data_keys.contains(r.key)
+                    && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point {
+                    let u = choose|u: int| #[trigger] s.installed.contains((u, r.key)) && c[u].data_keys.contains(r.key)
+                        && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point;
+                    assert(s.commits[u] <= r.ts);
+                    let d = choose|d: int| #![auto] s.installed.contains((d, r.key)) && c[d].deletes.contains(r.key)
+                        && s.commits[d] <= r.ts && s.commits[u] <= s.commits[d];
+                    assert(s.commits.dom().contains(d));
+                    assert(visible(c, s, r.ts, r.key, d));
+                } else {
+                    let d = choose|d: int| #[trigger] s.commits.dom().contains(d) && c[d].deletes.contains(r.key)
+                        && s.commits[t] <= s.commits[d] && s.commits[d] <= s.safe_point && !s.installed.contains((d, r.key))
+                        && (forall|u: int| #[trigger] s.installed.contains((u, r.key)) && c[u].data_keys.contains(r.key) ==> s.commits[u] > s.commits[d]);
+                    assert(c[d].data_keys.contains(r.key));
+                    assert(visible(c, s, r.ts, r.key, d));
+                }
+            }
+        }
+    } else {
+        assert(visible(c, s, r.ts, r.key, r.writer));
+        assert forall|t: int| #[trigger] visible(c, s, r.ts, r.key, t) implies s.commits[t] <= s.commits[r.writer] by {
+            if s.installed.contains((t, r.key)) {
+            } else {
+                assert(s.commits.dom().contains(t) && c[t].data_keys.contains(r.key));
+                if exists|u: int| #[trigger] s.installed.contains((u, r.key)) && c[u].data_keys.contains(r.key)
+                    && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point {
+                    let u = choose|u: int| #[trigger] s.installed.contains((u, r.key)) && c[u].data_keys.contains(r.key)
+                        && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point;
+                    assert(s.commits[u] <= r.ts);
+                    assert(s.commits[u] <= s.commits[r.writer]);
+                } else {
+                    let d = choose|d: int| #[trigger] s.commits.dom().contains(d) && c[d].deletes.contains(r.key)
+                        && s.commits[t] <= s.commits[d] && s.commits[d] <= s.safe_point && !s.installed.contains((d, r.key))
+                        && (forall|u: int| #[trigger] s.installed.contains((u, r.key)) && c[u].data_keys.contains(r.key) ==> s.commits[u] > s.commits[d]);
+                    assert(s.commits[r.writer] > s.commits[d]);
+                }
+            }
+        }
     }
 }
 
@@ -53,10 +123,14 @@ pub proof fn read_through_correspondence(c: Config, s: State, r: Read)
         if t != r.writer {
             assert(c.dom().contains(t));
             assert(c[t].keys.contains(r.key));
-            assert(s.installed.contains((t, r.key)) || owns(s, t, r.key));
             assert(!owns(s, t, r.key));
-            assert(s.installed.contains((t, r.key)));
-            assert(s.commits[t] <= r.writer);
+            if s.installed.contains((t, r.key)) {
+                assert(s.commits[t] <= r.writer);
+            } else {
+                // [GC] collected: at or below the safe point, below the owner's start
+                assert(s.commits[t] <= s.safe_point);
+                assert(r.writer > s.safe_point);
+            }
         }
     }
 }
@@ -68,8 +142,13 @@ pub proof fn commit_predecessor(c: Config, s: State, t: int, u: int, k: int)
     ensures s.commits[u] <= t,
 {
     assert(owns(s, t, k));
-    assert(s.installed.contains((u, k)) || owns(s, u, k));
-    assert(s.installed.contains((u, k)));
+    assert(!owns(s, u, k));
+    if s.installed.contains((u, k)) {
+    } else {
+        // [GC] collected: at or below the safe point, below the owner's start
+        assert(s.commits[u] <= s.safe_point);
+        assert(t > s.safe_point);
+    }
 }
 
 /// [T3a] `wf`'s async-decision clause is kept (split out of `step_wf` for the resource limit).
@@ -94,11 +173,11 @@ pub proof fn lemma_wf_async_decided(c: Config, s: State, a: Action)
                 // a committed transaction prewrites nothing (every key installed or owned)
                 match a {
                     Action::PrewriteAsync { txn, key, min } if txn == t => {
-                        assert(s.installed.contains((t, key)) || owns(s, t, key));
+                        lemma_committed_key(c, s, t, key);
                         assert(false);
                     },
                     Action::Prewrite { txn, key } if txn == t => {
-                        assert(s.installed.contains((t, key)) || owns(s, t, key));
+                        lemma_committed_key(c, s, t, key);
                         assert(false);
                     },
                     _ => {},
@@ -164,14 +243,14 @@ pub proof fn lemma_wf_decided_min(c: Config, s: State, a: Action)
             assert(s.commits.dom().contains(t));
             match a {
                 Action::PrewriteAsync { txn, key, min } => {
-                    if txn == t { assert(s.installed.contains((t, key)) || owns(s, t, key)); assert(false); }
+                    if txn == t { lemma_committed_key(c, s, t, key); assert(false); }
                     else {
                         if key == p { assert(owns(n, txn, p)); assert(false); }
                         assert(owns(s, t, p) && s.mins.dom().contains(p));
                     }
                 },
                 Action::Prewrite { txn, key } => {
-                    if txn == t { assert(s.installed.contains((t, key)) || owns(s, t, key)); assert(false); }
+                    if txn == t { lemma_committed_key(c, s, t, key); assert(false); }
                     else {
                         if key == p { assert(owns(n, txn, p)); assert(false); }
                         assert(owns(s, t, p) && s.mins.dom().contains(p));
@@ -249,7 +328,7 @@ pub proof fn lemma_wf_fell_back(c: Config, s: State, a: Action)
                                 assert(!s.locks.dom().contains(key));
                             } else {
                                 assert(s.commits.dom().contains(t));
-                                assert(s.installed.contains((t, k)) || owns(s, t, k));
+                                lemma_committed_key(c, s, t, k);
                                 assert(!s.installed.contains((t, key)) && !s.locks.dom().contains(key));
                             }
                         },
@@ -341,13 +420,23 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
             match a {
                 // [T3a] a committed transaction's primary is installed or owned: no async prewrite of it
                 Action::PrewriteAsync { txn, key, min } if txn == t => {
-                    assert(s.installed.contains((t, key)) || owns(s, t, key));
+                    lemma_committed_key(c, s, t, key);
                     assert(false);
                 },
                 _ => {},
             }
         } else {
             assert(a is CommitPrimary || a is DecideAsync);
+        }
+    }
+    // [GC] the safe point is a timestamp; every standing lock is above it
+    assert(n.safe_point >= 0);
+    assert forall|k: int| #[trigger] n.locks.dom().contains(k) implies n.locks[k] > n.safe_point by {
+        match a {
+            Action::Prewrite { txn, key } if key == k => {},
+            Action::PrewriteAsync { txn, key, min } if key == k => {},
+            Action::AdvanceSafePoint { sp } => { assert(s.locks.dom().contains(k)); },
+            _ => { assert(s.locks.dom().contains(k) && n.locks[k] == s.locks[k]); },
         }
     }
     lemma_wf_async_decided(c, s, a);
@@ -378,8 +467,21 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         n.commits.dom().contains(p.0) && c[p.0].keys.contains(p.1) by {
         if s.installed.contains(p) { assert(s.commits.dom().contains(p.0)); }
     }
-    assert forall|p: (int, int)| #![auto] n.rollback.contains(p) implies c[p.0].keys.contains(p.1) by {
-        if s.rollback.contains(p) { assert(c[p.0].keys.contains(p.1)); }
+    assert forall|p: (int, int)| #![auto] n.rollback.contains(p) implies c[p.0].keys.contains(p.1) && n.lower.dom().contains(p.0) by {
+        if s.rollback.contains(p) { assert(c[p.0].keys.contains(p.1)); assert(s.lower.dom().contains(p.0)); step_lower_bound(c, s, a, p.0); }
+        else {
+            // [GC] a new rollback record: `AbortPrimary` (begun) or `ResolveAbort` (decided against, cancelled or fenced: each began)
+            match a {
+                Action::AbortPrimary { txn } => { assert(p.0 == txn); },
+                Action::ResolveAbort { txn, key } => {
+                    assert(p.0 == txn);
+                    if s.abort_auth.contains(txn) { assert(s.aborted.contains(txn)); }
+                    else if s.cancelled.contains(txn) {}
+                    else { let k2 = choose|k2: int| #[trigger] s.fence.contains((txn, k2)); }
+                },
+                _ => { assert(false); },
+            }
+        }
     }
     // [T3a] a fenced key: never owned or installed by its transaction, which never commits
     assert forall|p: (int, int)| #![auto] n.fence.contains(p) implies
@@ -400,20 +502,38 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
             match a {
                 Action::FenceSecondary { txn, key } => {
                     if s.commits.dom().contains(txn) {
-                        assert(s.installed.contains((txn, key)) || owns(s, txn, key));
+                        lemma_committed_key(c, s, txn, key);
                     }
                 },
                 _ => { assert(false); },
             }
         }
     }
-    // [T3a] a rollback record's transaction decided against, cancelled, or fenced (fences never go away)
+    // [T3a] a rollback record's transaction decided against, cancelled, or fenced; [GC] or, its fence collected, at
+    // or below the safe point and uncommitted (a fenced transaction never commits, and a transaction at or below
+    // the safe point holds no lock, so it never commits later either)
     assert forall|p: (int, int)| #![auto] n.rollback.contains(p) implies
-        n.aborted.contains(p.0) || n.cancelled.contains(p.0) || fenced(c, n, p.0) by {
+        n.aborted.contains(p.0) || n.cancelled.contains(p.0) || fenced(c, n, p.0)
+        || (p.0 <= n.safe_point && !n.commits.dom().contains(p.0)) by {
         if s.rollback.contains(p) {
             if fenced(c, s, p.0) {
                 let k = choose|k: int| #[trigger] s.fence.contains((p.0, k));
-                assert(n.fence.contains((p.0, k)));
+                if n.fence.contains((p.0, k)) {
+                } else {
+                    match a {
+                        Action::GcFence { txn, key } => { assert(txn == p.0 && key == k); },
+                        _ => { assert(n.fence.contains((p.0, k))); },
+                    }
+                    assert(!s.commits.dom().contains(p.0));
+                }
+            } else if !(s.aborted.contains(p.0) || s.cancelled.contains(p.0)) {
+                assert(p.0 <= s.safe_point && !s.commits.dom().contains(p.0));
+                // a commit now would be of a transaction with a lock, which is above the safe point
+                match a {
+                    Action::CommitPrimary { txn } if txn == p.0 => { assert(owns(s, p.0, c[p.0].primary)); },
+                    Action::DecideAsync { txn, ts } if txn == p.0 => { assert(owns(s, p.0, c[p.0].primary)); },
+                    _ => {},
+                }
             }
         } else {
             match a {
@@ -442,9 +562,16 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         }
     }
     assert forall|t: int| #![auto] n.commits.dom().contains(t)
-        implies n.installed.contains((t, c[t].primary)) || n.async_decided.contains(t) by {
+        implies n.installed.contains((t, c[t].primary)) || n.async_decided.contains(t) || n.commits[t] <= n.safe_point by {
         if s.commits.dom().contains(t) {
-            assert(s.installed.contains((t, c[t].primary)) || s.async_decided.contains(t));
+            assert(s.installed.contains((t, c[t].primary)) || s.async_decided.contains(t) || s.commits[t] <= s.safe_point);
+            // [GC] a collection of the primary's record says the commit is at or below the safe point
+            match a {
+                Action::GcVersion { txn, key } if txn == t && key == c[t].primary => {},
+                Action::GcDelete { txn, key } if txn == t && key == c[t].primary => {},
+                Action::GcNeutral { txn, key } if txn == t && key == c[t].primary => {},
+                _ => {},
+            }
         } else {
             assert(a == Action::CommitPrimary { txn: t } || a is DecideAsync);
         }
@@ -488,6 +615,12 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         Action::PrewriteAsync { txn, key, min } => {},
         Action::DecideAsync { txn, ts } => {},
         Action::FenceSecondary { txn, key } => {},
+        // [GC]
+        Action::AdvanceSafePoint { sp } => {},
+        Action::GcVersion { txn, key } => {},
+        Action::GcDelete { txn, key } => {},
+        Action::GcNeutral { txn, key } => {},
+        Action::GcFence { txn, key } => {},
         Action::Stutter => {},
     }
 }
@@ -521,7 +654,7 @@ pub proof fn step_ready(c: Config, s: State, a: Action)
         }
     }
     assert forall|t: int, k: int| #![auto] n.commits.dom().contains(t) && c[t].keys.contains(k)
-        implies n.installed.contains((t, k)) || owns(n, t, k) by {
+        implies n.installed.contains((t, k)) || owns(n, t, k) || n.commits[t] <= n.safe_point by {
         match a {
             Action::CommitPrimary { txn } if txn == t => {
                 assert(all_locked(c, s, t));
@@ -532,7 +665,14 @@ pub proof fn step_ready(c: Config, s: State, a: Action)
             },
             _ => {
                 assert(s.commits.dom().contains(t));
-                assert(s.installed.contains((t, k)) || owns(s, t, k));
+                assert(s.installed.contains((t, k)) || owns(s, t, k) || s.commits[t] <= s.safe_point);
+                // [GC] a collection says the commit is at or below the safe point
+                match a {
+                    Action::GcVersion { txn, key } if txn == t && key == k => {},
+                    Action::GcDelete { txn, key } if txn == t && key == k => {},
+                    Action::GcNeutral { txn, key } if txn == t && key == k => {},
+                    _ => {},
+                }
             },
         }
     }
@@ -577,7 +717,31 @@ pub proof fn step_conflicts(c: Config, s: State, a: Action)
     }
 }
 
-#[verifier::rlimit(40)]
+/// [GC] A recorded read's logical answer is kept by a step that adds no visible version at its key (the commits
+/// are a submap; `latest` reads the commits alone).
+pub proof fn lemma_latest_kept(c: Config, s: State, n: State, r: Read)
+    requires
+        latest(c, s, r),
+        forall|u: int| #[trigger] s.commits.dom().contains(u) ==> n.commits.dom().contains(u) && n.commits[u] == s.commits[u],
+        forall|u: int| #[trigger] visible(c, n, r.ts, r.key, u) ==> visible(c, s, r.ts, r.key, u),
+    ensures latest(c, n, r),
+{
+    if r.writer == 0 {
+        assert forall|t: int| #[trigger] visible(c, n, r.ts, r.key, t) implies
+            exists|d: int| #[trigger] visible(c, n, r.ts, r.key, d) && c[d].deletes.contains(r.key) && n.commits[t] <= n.commits[d] by {
+            assert(visible(c, s, r.ts, r.key, t));
+            let d = choose|d: int| #[trigger] visible(c, s, r.ts, r.key, d) && c[d].deletes.contains(r.key) && s.commits[t] <= s.commits[d];
+            assert(visible(c, n, r.ts, r.key, d));
+        }
+    } else {
+        assert(visible(c, n, r.ts, r.key, r.writer));
+        assert forall|t: int| #[trigger] visible(c, n, r.ts, r.key, t) implies n.commits[t] <= n.commits[r.writer] by {
+            assert(visible(c, s, r.ts, r.key, t));
+        }
+    }
+}
+
+#[verifier::rlimit(60)]
 pub proof fn step_reads(c: Config, s: State, a: Action)
     requires config_ok(c), inv(c, s), enabled(c, s, a),
     ensures snapshot_safe(c, apply(c, s, a)), read_fences(c, apply(c, s, a)),
@@ -592,17 +756,13 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
         match a {
             Action::ReadKey { read } if read == r => {
                 read_correspondence(c, s, r);
-                assert forall|u: int| #[trigger] visible(c, n, r.ts, r.key, u)
-                    implies r.writer != 0 && n.commits[u] <= n.commits[r.writer] by {
-                    assert(visible(c, s, r.ts, r.key, u));
-                }
+                assert(n.commits == s.commits);
+                lemma_latest_kept(c, s, n, r);
             },
             Action::ReadThrough { read } if read == r => {
                 read_through_correspondence(c, s, r);
-                assert forall|u: int| #[trigger] visible(c, n, r.ts, r.key, u)
-                    implies r.writer != 0 && n.commits[u] <= n.commits[r.writer] by {
-                    assert(visible(c, s, r.ts, r.key, u));
-                }
+                assert(n.commits == s.commits);
+                lemma_latest_kept(c, s, n, r);
             },
             _ => {
                 assert(s.reads.contains(r));
@@ -645,10 +805,9 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
                     _ => {},
                 }
                 assert forall|u: int| visible(c, n, r.ts, r.key, u)
-                    implies r.writer != 0 && n.commits[u] <= n.commits[r.writer] by {
-                    assert(visible(c, s, r.ts, r.key, u));
-                    assert(r.writer != 0 && s.commits[u] <= s.commits[r.writer]);
-                }
+                    implies visible(c, s, r.ts, r.key, u) by {}
+                assert forall|u: int| #[trigger] s.commits.dom().contains(u) implies n.commits.dom().contains(u) && n.commits[u] == s.commits[u] by {}
+                lemma_latest_kept(c, s, n, r);
             },
         }
     }
@@ -797,15 +956,20 @@ pub proof fn step_async(c: Config, s: State, a: Action)
     assert(commit_ready(c, s));
     assert(async_fences(c, s));
     assert(min_sound(s));
-    // fences only grow
-    assert forall|t: int| fenced(c, s, t) implies fenced(c, n, t) by {
+    // fences only grow, [GC] except a collected one: its transaction is at or below the safe point, so it holds no lock
+    assert forall|t: int| fenced(c, s, t) && !fenced(c, n, t) implies t <= s.safe_point by {
         let k = choose|k: int| #[trigger] s.fence.contains((t, k));
-        assert(n.fence.contains((t, k)));
+        assert(!n.fence.contains((t, k)));
+        match a {
+            Action::GcFence { txn, key } => { assert(txn == t && key == k); },
+            _ => { assert(n.fence.contains((t, k))); },
+        }
     }
     // a fallen-back transaction stays fallen back while pending, uncancelled and unfenced: its classic lock stays
     assert forall|t: int| #![trigger fallen_back(c, s, t)] fallen_back(c, s, t) && pending(n, t) && !n.cancelled.contains(t) && !fenced(c, n, t)
         implies fallen_back(c, n, t) by {
         let k = choose|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains(k);
+        if fenced(c, s, t) { assert(t <= s.safe_point); assert(s.locks[k] > s.safe_point); assert(false); }
         match a {
             Action::PrewriteAsync { txn, key, min } => {
                 assert(key != k);
@@ -835,6 +999,15 @@ pub proof fn step_async(c: Config, s: State, a: Action)
         n.reads.contains(r) && pending(n, t) && !n.cancelled.contains(t)
         && !fenced(c, n, t) && !fallen_back(c, n, t) && c[t].data_keys.contains(r.key) && owns(n, t, r.key)
         && n.mins.dom().contains(r.key) && n.mins[r.key] <= r.ts implies n.lower[t] > r.ts by {
+        if fenced(c, s, t) {
+            // [GC] its fence collected: `t` at or below the safe point holds no lock in `s`, and gains none but by its
+            // own prewrite, which is above the safe point
+            assert(t <= s.safe_point);
+            assert(a is GcFence);
+            assert(owns(s, t, r.key));
+            assert(s.locks[r.key] > s.safe_point);
+            assert(false);
+        }
         assert(!fenced(c, s, t));
         assert(!fallen_back(c, s, t));
         match a {
@@ -925,6 +1098,132 @@ pub proof fn step_async(c: Config, s: State, a: Action)
     }
 }
 
+/// [GC] `gc_sound` is kept: a collection leaves the collected version shadowed (by the newer version its guard
+/// names, or by itself as the `Delete`), the versions it shadowed re-shadowed; an install is above the safe point
+/// (its transaction holds the lock); the other steps touch no commit, record or lock of a committed transaction.
+#[verifier::rlimit(80)]
+pub proof fn step_gc(c: Config, s: State, a: Action)
+    requires config_ok(c), inv(c, s), enabled(c, s, a),
+    ensures gc_sound(c, apply(c, s, a)),
+{
+    let n = apply(c, s, a);
+    assert(wf(c, s));
+    assert(commit_ready(c, s));
+    assert(gc_sound(c, s));
+    assert(authority_sound(s));
+    assert forall|t: int, k: int| #![trigger n.commits.dom().contains(t), c[t].data_keys.contains(k)]
+        n.commits.dom().contains(t) && c[t].data_keys.contains(k) && !n.installed.contains((t, k)) && !owns(n, t, k) implies
+        n.commits[t] <= n.safe_point
+        && ((exists|u: int| #[trigger] n.installed.contains((u, k)) && c[u].data_keys.contains(k)
+                && n.commits[t] < n.commits[u] && n.commits[u] <= n.safe_point)
+            || (exists|d: int| #[trigger] n.commits.dom().contains(d) && c[d].deletes.contains(k)
+                && n.commits[t] <= n.commits[d] && n.commits[d] <= n.safe_point && !n.installed.contains((d, k))
+                && (forall|u: int| #[trigger] n.installed.contains((u, k)) && c[u].data_keys.contains(k) ==> n.commits[u] > n.commits[d]))) by {
+        assert(c[t].keys.contains(k));
+        match a {
+            Action::GcVersion { txn, key } if txn == t && key == k => {
+                let u = choose|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k)
+                    && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point;
+                assert(u != t);
+                assert(n.installed.contains((u, k)) && c[u].data_keys.contains(k) && n.commits[t] < n.commits[u] && n.commits[u] <= n.safe_point);
+            },
+            Action::GcDelete { txn, key } if txn == t && key == k => {
+                assert(n.commits.dom().contains(t) && c[t].deletes.contains(k) && n.commits[t] <= n.commits[t] && n.commits[t] <= n.safe_point && !n.installed.contains((t, k)));
+                assert forall|u: int| #[trigger] n.installed.contains((u, k)) && c[u].data_keys.contains(k) implies n.commits[u] > n.commits[t] by {
+                    assert(u != t);
+                    assert(s.installed.contains((u, k)));
+                    assert(s.commits[u] > s.safe_point);
+                }
+            },
+            // a commit of `t` itself: every key installed or still owned afterwards
+            Action::CommitPrimary { txn } if txn == t => {
+                assert(all_locked(c, s, t));
+                assert(owns(s, t, k));
+                if k == c[t].primary { assert(n.installed.contains((t, k))); } else { assert(owns(n, t, k)); }
+                assert(false);
+            },
+            Action::DecideAsync { txn, ts } if txn == t => {
+                assert(all_locked(c, s, t));
+                assert(owns(n, t, k));
+                assert(false);
+            },
+            _ => {
+                // the version was collected before: `s`'s witness, carried or replaced
+                assert(s.commits.dom().contains(t));
+                if owns(s, t, k) {
+                    // the lock went: a commit (installs), an abort (not committed), a collection (no lock)
+                    match a {
+                        Action::CommitPrimary { txn } => { assert(txn == t); assert(k == c[t].primary); assert(n.installed.contains((t, k))); },
+                        Action::ResolveCommit { txn, key } => { assert(txn == t && key == k); assert(n.installed.contains((t, k))); },
+                        Action::AbortPrimary { txn } => { assert(txn == t); },
+                        Action::ResolveAbort { txn, key } => { assert(txn == t); assert(s.abort_auth.contains(t) || s.cancelled.contains(t) || fenced(c, s, t));
+                            if fenced(c, s, t) { let k2 = choose|k2: int| #[trigger] s.fence.contains((t, k2)); } },
+                        _ => {},
+                    }
+                    assert(false);
+                }
+                if s.installed.contains((t, k)) {
+                    // the record went by a collection of `(t, k)`
+                    match a {
+                        Action::GcNeutral { txn, key } => { assert(txn == t && key == k); },
+                        _ => { assert(false); },
+                    }
+                    assert(false);
+                }
+                assert(s.commits[t] <= s.safe_point);
+                assert(n.commits[t] == s.commits[t]);
+                assert(s.safe_point <= n.safe_point);
+                if exists|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k)
+                    && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point {
+                    let u = choose|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k)
+                        && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point;
+                    assert(n.commits[u] == s.commits[u]);
+                    match a {
+                        Action::GcVersion { txn, key } if txn == u && key == k => {
+                            let u2 = choose|u2: int| #[trigger] s.installed.contains((u2, k)) && c[u2].data_keys.contains(k)
+                                && s.commits[u] < s.commits[u2] && s.commits[u2] <= s.safe_point;
+                            assert(u2 != u);
+                            assert(n.installed.contains((u2, k)) && c[u2].data_keys.contains(k) && n.commits[t] < n.commits[u2] && n.commits[u2] <= n.safe_point);
+                        },
+                        Action::GcDelete { txn, key } if key == k => {
+                            // the only installed data version at or below the safe point is the `Delete`: the witness is it
+                            assert(u == txn);
+                            assert(n.commits.dom().contains(u) && c[u].deletes.contains(k) && n.commits[t] <= n.commits[u] && n.commits[u] <= n.safe_point && !n.installed.contains((u, k)));
+                            assert forall|u3: int| #[trigger] n.installed.contains((u3, k)) && c[u3].data_keys.contains(k) implies n.commits[u3] > n.commits[u] by {
+                                assert(u3 != u);
+                                assert(s.installed.contains((u3, k)));
+                                assert(s.commits[u3] > s.safe_point);
+                            }
+                        },
+                        _ => {
+                            assert(n.installed.contains((u, k)) && c[u].data_keys.contains(k) && n.commits[t] < n.commits[u] && n.commits[u] <= n.safe_point);
+                        },
+                    }
+                } else {
+                    let d = choose|d: int| #[trigger] s.commits.dom().contains(d) && c[d].deletes.contains(k)
+                        && s.commits[t] <= s.commits[d] && s.commits[d] <= s.safe_point && !s.installed.contains((d, k))
+                        && (forall|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k) ==> s.commits[u] > s.commits[d]);
+                    assert(n.commits.dom().contains(d) && n.commits[d] == s.commits[d]);
+                    assert(!n.installed.contains((d, k)));
+                    assert forall|u: int| #[trigger] n.installed.contains((u, k)) && c[u].data_keys.contains(k) implies n.commits[u] > n.commits[d] by {
+                        if s.installed.contains((u, k)) {
+                            assert(n.commits[u] == s.commits[u]);
+                        } else {
+                            // a new record: an install of an owner, above the safe point
+                            match a {
+                                Action::CommitPrimary { txn } => { assert(txn == u); assert(owns(s, u, k)); assert(u > s.safe_point); assert(n.commits[u] > u); },
+                                Action::ResolveCommit { txn, key } => { assert(txn == u); assert(owns(s, u, k)); assert(u > s.safe_point); assert(n.commits[u] > u); },
+                                _ => { assert(false); },
+                            }
+                        }
+                    }
+                    assert(n.commits.dom().contains(d) && c[d].deletes.contains(k) && n.commits[t] <= n.commits[d] && n.commits[d] <= n.safe_point && !n.installed.contains((d, k)));
+                }
+            },
+        }
+    }
+}
+
 pub proof fn step_safe(c: Config, s: State, a: Action)
     requires config_ok(c), inv(c, s), enabled(c, s, a),
     ensures inv(c, apply(c, s, a)),
@@ -933,6 +1232,7 @@ pub proof fn step_safe(c: Config, s: State, a: Action)
     step_ready(c, s, a);
     step_conflicts(c, s, a);
     step_reads(c, s, a);
+    step_gc(c, s, a); // [GC]
     step_authority(c, s, a);
     step_async(c, s, a);
 }
@@ -953,15 +1253,15 @@ pub proof fn theorem_safety(c: Config, states: Seq<State>, actions: Seq<Action>,
     }
 }
 
-/// Decisions and observations cannot be retracted by a later step. (Rollback records can: `Collapse`, T1c; the
-/// decisions they recorded, `aborted` / `cancelled`, stay.)
+/// Decisions and observations cannot be retracted by a later step. (Rollback records can: `Collapse`, T1c; [GC]
+/// installed records and fences too, by a collection; the decisions they recorded, `commits` / `aborted` /
+/// `cancelled`, stay.)
 pub proof fn step_monotone(c: Config, s: State, a: Action)
     requires config_ok(c), inv(c, s), enabled(c, s, a),
     ensures
         s.commits.submap_of(apply(c, s, a).commits),
         s.aborted.subset_of(apply(c, s, a).aborted),
         s.cancelled.subset_of(apply(c, s, a).cancelled),
-        s.installed.subset_of(apply(c, s, a).installed),
         s.reads.subset_of(apply(c, s, a).reads),
 {}
 
@@ -975,8 +1275,9 @@ pub proof fn atomicity(c: Config, s: State, t: int, k: int)
             && !s.rollback.contains((t, k)) && !owns(s, t, k),
         s.aborted.contains(t) ==> !s.installed.contains((t, k)),
         s.cancelled.contains(t) ==> !s.installed.contains((t, k)),
+        // [GC] or the record was collected (the commit at or below the safe point)
         s.commits.dom().contains(t) && c[t].keys.contains(k) ==>
-            s.installed.contains((t, k)) || owns(s, t, k),
+            s.installed.contains((t, k)) || owns(s, t, k) || s.commits[t] <= s.safe_point,
         // [T3a] a fenced transaction never commits
         fenced(c, s, t) ==> !s.commits.dom().contains(t),
 {
@@ -1007,28 +1308,51 @@ pub proof fn theorem_no_reversal(c: Config, states: Seq<State>, actions: Seq<Act
     }
 }
 
+/// [GC] Two reads at one snapshot of one key see the same value: the same writer, or no value and a `Delete`
+/// writer (the `Delete` read before its collection, the gap after it).
+pub open spec fn same_value(c: Config, a: Read, b: Read) -> bool {
+    a.writer == b.writer
+        || (a.writer == 0 && c[b.writer].deletes.contains(b.key))
+        || (b.writer == 0 && c[a.writer].deletes.contains(a.key))
+}
+
+/// Two visible writers of one key at one snapshot with one commit timestamp are one transaction.
+pub proof fn lemma_same_commit(c: Config, s: State, k: int, t: int, u: int)
+    requires config_ok(c), inv(c, s), s.commits.dom().contains(t), s.commits.dom().contains(u),
+        c[t].keys.contains(k), c[u].keys.contains(k), s.commits[t] == s.commits[u],
+    ensures t == u,
+{
+    if t != u {
+        // [T3a] `<=`: a commit is still strictly above its own start
+        assert(s.commits[t] <= u || s.commits[u] <= t);
+        assert(s.commits[t] > t && s.commits[u] > u);
+    }
+}
+
+#[verifier::rlimit(120)]
+#[verifier::spinoff_prover]
 pub proof fn repeatable_snapshot(c: Config, s: State, a: Read, b: Read)
     requires config_ok(c), inv(c, s), s.reads.contains(a), s.reads.contains(b),
         a.ts == b.ts, a.key == b.key,
-    ensures a.writer == b.writer,
+    ensures same_value(c, a, b),
 {
     assert(latest(c, s, a) && latest(c, s, b));
-    if a.writer != 0 {
-        assert(c.dom().contains(a.writer));
-        assert(c[a.writer].keys.contains(a.key));
+    if a.writer != 0 && b.writer != 0 {
         assert(visible(c, s, b.ts, b.key, a.writer));
-    }
-    if b.writer != 0 {
-        assert(c.dom().contains(b.writer));
-        assert(c[b.writer].keys.contains(b.key));
         assert(visible(c, s, a.ts, a.key, b.writer));
-    }
-    if a.writer != b.writer {
-        assert(a.writer != 0 && b.writer != 0);
-        assert(s.commits[a.writer] == s.commits[b.writer]);
-        // [T3a] `<=`: a commit is still strictly above its own start
-        assert(s.commits[a.writer] <= b.writer || s.commits[b.writer] <= a.writer);
-        assert(s.commits[a.writer] > a.writer && s.commits[b.writer] > b.writer);
+        assert(s.commits[a.writer] <= s.commits[b.writer] && s.commits[b.writer] <= s.commits[a.writer]);
+        lemma_same_commit(c, s, a.key, a.writer, b.writer);
+    } else if a.writer == 0 && b.writer != 0 {
+        // `b`'s writer is visible, so `a` sees a `Delete` at or above it, which `b` sees at or below its writer
+        assert(visible(c, s, a.ts, a.key, b.writer));
+        let d = choose|d: int| #[trigger] visible(c, s, a.ts, a.key, d) && c[d].deletes.contains(a.key) && s.commits[b.writer] <= s.commits[d];
+        assert(s.commits[d] <= s.commits[b.writer]);
+        lemma_same_commit(c, s, a.key, d, b.writer);
+    } else if b.writer == 0 && a.writer != 0 {
+        assert(visible(c, s, b.ts, b.key, a.writer));
+        let d = choose|d: int| #[trigger] visible(c, s, b.ts, b.key, d) && c[d].deletes.contains(b.key) && s.commits[a.writer] <= s.commits[d];
+        assert(s.commits[d] <= s.commits[a.writer]);
+        lemma_same_commit(c, s, b.key, d, a.writer);
     }
 }
 

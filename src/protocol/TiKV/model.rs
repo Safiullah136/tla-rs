@@ -17,6 +17,9 @@ pub struct Intent {
     pub data_keys: Set<int>,
     /// Immutable client aggregate of the participants' initial commit minima.
     pub initial_floor: int,
+    /// [GC] The data keys the transaction deletes (a `Delete` mutation): a version that reads as no value, and
+    /// the one version GC removes together with everything older (gc.md §2.1).
+    pub deletes: Set<int>,
 }
 
 pub type Config = Map<int, Intent>;
@@ -24,6 +27,7 @@ pub type Config = Map<int, Intent>;
 pub open spec fn config_ok(c: Config) -> bool {
     forall|t: int| #![auto] c.dom().contains(t) ==> t > 0 && c[t].keys.contains(c[t].primary)
         && c[t].data_keys.subset_of(c[t].keys) && c[t].initial_floor > t
+        && c[t].deletes.subset_of(c[t].data_keys)
 }
 
 pub struct Read {
@@ -62,6 +66,11 @@ pub struct State {
     /// [T3a] (transaction, key): a protected rollback an observer wrote at an unlocked secondary
     /// (`check_secondary_locks`). Never collapsed; the transaction never commits.
     pub fence: Set<(int, int)>,
+    /// [GC] The safe point (gc.md §3): the environment's (PD's) timestamp below which records may be collected.
+    /// Advanced only when no lock at or below it stands (the GC worker's resolve phase, P-GC3); no transaction at
+    /// or below it writes a record or decides an abort, no read at or below it is served (P-GC1, P-GC2: the
+    /// clients' promises, the guards below).
+    pub safe_point: int,
 }
 
 pub enum Action {
@@ -90,6 +99,20 @@ pub enum Action {
     DecideAsync { txn: int, ts: int },
     /// [T3a] An observer finds a secondary unlocked and uninstalled: a protected rollback.
     FenceSecondary { txn: int, key: int },
+    /// [GC] The environment advances the safe point: no lock at or below `sp` stands (every transaction at or
+    /// below it was resolved first, gc.md §3.3 step 1).
+    AdvanceSafePoint { sp: int },
+    /// [GC] A collected data version: committed at or below the safe point, shadowed by a newer installed data
+    /// version at or below it (the `gc` action keeps the newest and removes the older, gc.md §2.1).
+    GcVersion { txn: int, key: int },
+    /// [GC] A collected `Delete`: the newest data version at or below the safe point, nothing older left — the
+    /// key then has no version at or below the safe point and reads as deleted (the bottommost case).
+    GcDelete { txn: int, key: int },
+    /// [GC] A collected neutral record (a `Lock` mutation's) at or below the safe point: removed unconditionally.
+    GcNeutral { txn: int, key: int },
+    /// [GC] A collected fence (a protected rollback record at or below the safe point). A plain rollback record's
+    /// collection is `Collapse`.
+    GcFence { txn: int, key: int },
     /// Retries with no new effect, loss, and errors without durable effects.
     Stutter,
 }
@@ -101,6 +124,7 @@ pub open spec fn initial() -> State {
         installed: Set::empty(), rollback: Set::empty(), reads: Set::empty(),
         commit_auth: Map::empty(), abort_auth: Set::empty(), bypass: Set::empty(),
         mins: Map::empty(), async_decided: Set::empty(), fence: Set::empty(),
+        safe_point: 0,
     }
 }
 
@@ -141,6 +165,7 @@ pub open spec fn max_min(c: Config, s: State, t: int, ts: int) -> bool {
 /// [T3a] The guard shared by `Prewrite` and `PrewriteAsync`.
 pub open spec fn prewrite_ok(c: Config, s: State, t: int, k: int) -> bool {
     &&& s.lower.dom().contains(t)
+    &&& t > s.safe_point // [GC] P-GC1: no record of a transaction at or below the safe point (the client's promise)
     &&& c[t].keys.contains(k)
     &&& !s.locks.dom().contains(k)
     &&& !s.installed.contains((t, k))
@@ -156,20 +181,34 @@ pub open spec fn visible(c: Config, s: State, r: int, k: int, t: int) -> bool {
     s.commits.dom().contains(t) && c[t].data_keys.contains(k) && s.commits[t] <= r
 }
 
+/// [GC] A read with no value: every visible version is at or below a visible `Delete` (the newest visible
+/// version is a `Delete`, whether its record is installed or was collected), or there is none.
 pub open spec fn latest(c: Config, s: State, r: Read) -> bool {
-    &&& (r.writer == 0 || visible(c, s, r.ts, r.key, r.writer))
-    &&& forall|t: int| #[trigger] visible(c, s, r.ts, r.key, t) ==>
-        r.writer != 0 && s.commits[t] <= s.commits[r.writer]
+    if r.writer == 0 {
+        forall|t: int| #[trigger] visible(c, s, r.ts, r.key, t) ==>
+            exists|d: int| #[trigger] visible(c, s, r.ts, r.key, d) && c[d].deletes.contains(r.key) && s.commits[t] <= s.commits[d]
+    } else {
+        &&& visible(c, s, r.ts, r.key, r.writer)
+        &&& forall|t: int| #[trigger] visible(c, s, r.ts, r.key, t) ==> s.commits[t] <= s.commits[r.writer]
+    }
 }
 
 /// The executable reader searches installed CF_WRITE versions, not a global oracle.
 pub open spec fn local_latest(c: Config, s: State, r: Read) -> bool {
-    &&& (r.writer == 0 || (s.installed.contains((r.writer, r.key))
-        && c[r.writer].data_keys.contains(r.key)
-        && s.commits.dom().contains(r.writer) && s.commits[r.writer] <= r.ts))
-    &&& forall|t: int| #![auto] s.installed.contains((t, r.key))
-        && c[t].data_keys.contains(r.key) && s.commits[t] <= r.ts ==>
-        r.writer != 0 && s.commits[t] <= s.commits[r.writer]
+    if r.writer == 0 {
+        // [GC] no installed data version at or below the read, or the newest one is a `Delete`
+        forall|t: int| #![auto] s.installed.contains((t, r.key))
+            && c[t].data_keys.contains(r.key) && s.commits[t] <= r.ts ==>
+            exists|d: int| #![auto] s.installed.contains((d, r.key)) && c[d].deletes.contains(r.key)
+                && s.commits[d] <= r.ts && s.commits[t] <= s.commits[d]
+    } else {
+        &&& s.installed.contains((r.writer, r.key))
+        &&& c[r.writer].data_keys.contains(r.key)
+        &&& s.commits.dom().contains(r.writer) && s.commits[r.writer] <= r.ts
+        &&& forall|t: int| #![auto] s.installed.contains((t, r.key))
+            && c[t].data_keys.contains(r.key) && s.commits[t] <= r.ts ==>
+            s.commits[t] <= s.commits[r.writer]
+    }
 }
 
 /// Neutral locks do not hide data. A local min-ts check or authentic primary
@@ -185,7 +224,7 @@ pub open spec fn readable(c: Config, s: State, r: Read) -> bool {
 pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
     match a {
         Action::Begin { txn: t } => c.dom().contains(t) && t > s.clock,
-        Action::Snapshot { ts } => ts > s.clock,
+        Action::Snapshot { ts } => ts > s.clock && ts > s.safe_point, // [GC] P-GC2
         Action::Prewrite { txn: t, key: k } => prewrite_ok(c, s, t, k),
         Action::IssueCommit { txn: t, ts } => {
             &&& pending(s, t)
@@ -207,6 +246,7 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
         // [T3a] an async-locked primary is rolled back only after a fence or the client's fallback
         // (`check_txn_status` never rolls back an async lock; `force_sync_commit` follows a fallback)
         Action::AbortPrimary { txn: t } => s.lower.dom().contains(t)
+            && t > s.safe_point // [GC] P-GC1: the primary's records of an older transaction may be collected; nobody asks
             && !s.commits.dom().contains(t)
             && (!(s.mins.dom().contains(c[t].primary) && owns(s, t, c[t].primary))
                 || fenced(c, s, t) || !all_mins(c, s, t)),
@@ -228,9 +268,9 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
                 // A sent pushed-floor reply remains usable after the primary
                 // decides. The lower bound never decreases or disappears.
                 || s.lower[t] > r),
-        Action::ReadKey { read } => s.snapshots.contains(read.ts)
+        Action::ReadKey { read } => s.snapshots.contains(read.ts) && read.ts > s.safe_point // [GC] P-GC2
             && readable(c, s, read) && local_latest(c, s, read),
-        Action::ReadThrough { read } => s.snapshots.contains(read.ts)
+        Action::ReadThrough { read } => s.snapshots.contains(read.ts) && read.ts > s.safe_point // [GC] P-GC2
             && owns(s, read.writer, read.key) && s.commit_auth.dom().contains(read.writer)
             && c[read.writer].data_keys.contains(read.key) && s.commit_auth[read.writer] <= read.ts,
         Action::Collapse { txn: t, key: k } => s.rollback.contains((t, k)),
@@ -244,8 +284,24 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             && all_locked(c, s, t) && all_mins(c, s, t) && max_min(c, s, t, ts)
             && ts >= s.lower[t],
         Action::FenceSecondary { txn: t, key: k } => s.lower.dom().contains(t)
+            && t > s.safe_point // [GC] P-GC1
             && c[t].keys.contains(k) && k != c[t].primary
             && !owns(s, t, k) && !s.installed.contains((t, k)),
+        // [GC] the safe point advances past no standing lock (P-GC3)
+        Action::AdvanceSafePoint { sp } => sp >= s.safe_point
+            && (forall|k: int| #[trigger] s.locks.dom().contains(k) ==> s.locks[k] > sp),
+        // [GC] a data version at or below the safe point with a newer installed data version at or below it
+        Action::GcVersion { txn: t, key: k } => s.installed.contains((t, k)) && c[t].data_keys.contains(k)
+            && s.commits[t] <= s.safe_point
+            && (exists|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k)
+                && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point),
+        // [GC] a `Delete` at or below the safe point, the only installed data version at or below it
+        Action::GcDelete { txn: t, key: k } => s.installed.contains((t, k)) && c[t].deletes.contains(k)
+            && s.commits[t] <= s.safe_point
+            && (forall|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k) && u != t ==> s.commits[u] > s.safe_point),
+        Action::GcNeutral { txn: t, key: k } => s.installed.contains((t, k)) && !c[t].data_keys.contains(k)
+            && s.commits[t] <= s.safe_point,
+        Action::GcFence { txn: t, key: k } => s.fence.contains((t, k)) && t <= s.safe_point,
         Action::Stutter => true,
     }
 }
@@ -304,6 +360,12 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
             commit_auth: s.commit_auth.insert(t, ts),
             async_decided: s.async_decided.insert(t), ..s },
         Action::FenceSecondary { txn: t, key: k } => State { fence: s.fence.insert((t, k)), ..s },
+        // [GC]
+        Action::AdvanceSafePoint { sp } => State { safe_point: sp, ..s },
+        Action::GcVersion { txn: t, key: k } => State { installed: s.installed.remove((t, k)), ..s },
+        Action::GcDelete { txn: t, key: k } => State { installed: s.installed.remove((t, k)), ..s },
+        Action::GcNeutral { txn: t, key: k } => State { installed: s.installed.remove((t, k)), ..s },
+        Action::GcFence { txn: t, key: k } => State { fence: s.fence.remove((t, k)), ..s },
         Action::Stutter => s,
     }
 }
@@ -314,6 +376,10 @@ pub open spec fn step(c: Config, s: State, n: State, a: Action) -> bool {
 
 pub open spec fn wf(c: Config, s: State) -> bool {
     &&& s.clock >= 0
+    // [GC] the safe point is a timestamp; every standing lock is above it (`AdvanceSafePoint`'s guard, the
+    // prewrites' guard): what makes the record collections invisible to the live transactions
+    &&& s.safe_point >= 0
+    &&& forall|k: int| #[trigger] s.locks.dom().contains(k) ==> s.locks[k] > s.safe_point
     &&& s.lower.dom().subset_of(c.dom())
     &&& forall|t: int| #[trigger] s.lower.dom().contains(t) ==>
         0 < t <= s.clock && s.lower[t] >= c[t].initial_floor && s.lower[t] > t
@@ -330,7 +396,8 @@ pub open spec fn wf(c: Config, s: State) -> bool {
     &&& forall|t: int| #[trigger] s.commits.dom().contains(t) ==>
         s.tickets.dom().contains(t) && s.commits[t] == s.tickets[t]
             && s.commits[t] >= s.lower[t] && !s.aborted.contains(t)
-            && (s.installed.contains((t, c[t].primary)) || s.async_decided.contains(t))
+            // [GC] or the primary's record was collected
+            && (s.installed.contains((t, c[t].primary)) || s.async_decided.contains(t) || s.commits[t] <= s.safe_point)
     // [T3a] an async decision is of a committed transaction; while its locks all stand (as at the decision), their
     // minima are all there and the commit is their maximum
     &&& forall|t: int| #[trigger] s.async_decided.contains(t) ==>
@@ -355,9 +422,13 @@ pub open spec fn wf(c: Config, s: State) -> bool {
         && !s.tickets.dom().contains(t) && !s.commits.dom().contains(t)
     &&& forall|p: (int, int)| #[trigger] s.installed.contains(p) ==>
         s.commits.dom().contains(p.0) && c[p.0].keys.contains(p.1)
+    // [GC] a rollback justified by a fence keeps its justification until the fence is collected (the transaction
+    // is then at or below the safe point)
     &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==>
-        (s.aborted.contains(p.0) || s.cancelled.contains(p.0) || fenced(c, s, p.0)) && c[p.0].keys.contains(p.1)
+        (s.aborted.contains(p.0) || s.cancelled.contains(p.0) || fenced(c, s, p.0)
+            || (p.0 <= s.safe_point && !s.commits.dom().contains(p.0))) && c[p.0].keys.contains(p.1)
             && (p.1 == c[p.0].primary ==> s.aborted.contains(p.0))
+            && s.lower.dom().contains(p.0) // [GC] a rollback's transaction began (stated: its fence may be collected)
     &&& forall|k: int| #[trigger] s.locks.dom().contains(k) ==>
         s.lower.dom().contains(s.locks[k]) && c[s.locks[k]].keys.contains(k)
             && !s.installed.contains((s.locks[k], k))
@@ -370,7 +441,22 @@ pub open spec fn wf(c: Config, s: State) -> bool {
 pub open spec fn commit_ready(c: Config, s: State) -> bool {
     &&& forall|t: int| #![auto] s.tickets.dom().contains(t) && pending(s, t) ==> all_locked(c, s, t)
     &&& forall|t: int, k: int| #![auto] s.commits.dom().contains(t) && c[t].keys.contains(k) ==>
-        s.installed.contains((t, k)) || owns(s, t, k)
+        s.installed.contains((t, k)) || owns(s, t, k) || s.commits[t] <= s.safe_point // [GC] or collected
+}
+
+/// [GC] A committed data version that is neither installed nor still owned was collected: it is at or below the
+/// safe point, and it is shadowed — by an installed data version newer than it and at or below the safe point
+/// (`GcVersion`), or by a collected `Delete` at or above it with no installed data version at or below that
+/// `Delete` (`GcDelete`: the key reads as deleted). What makes a read's local answer the logical one.
+pub open spec fn gc_sound(c: Config, s: State) -> bool {
+    forall|t: int, k: int| #![trigger s.commits.dom().contains(t), c[t].data_keys.contains(k)]
+        s.commits.dom().contains(t) && c[t].data_keys.contains(k) && !s.installed.contains((t, k)) && !owns(s, t, k) ==>
+        s.commits[t] <= s.safe_point
+        && ((exists|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k)
+                && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point)
+            || (exists|d: int| #[trigger] s.commits.dom().contains(d) && c[d].deletes.contains(k)
+                && s.commits[t] <= s.commits[d] && s.commits[d] <= s.safe_point && !s.installed.contains((d, k))
+                && (forall|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k) ==> s.commits[u] > s.commits[d])))
 }
 
 /// [T3a] `<=`: a commit decided from minima may sit at the next writer's start timestamp.
@@ -426,6 +512,7 @@ pub open spec fn inv(c: Config, s: State) -> bool {
         && write_conflict_free(c, s) && snapshot_safe(c, s) && read_fences(c, s)
         && authority_sound(s)
         && async_fences(c, s) && min_sound(s)
+        && gc_sound(c, s) // [GC]
 }
 
 pub open spec fn behavior(c: Config, states: Seq<State>, actions: Seq<Action>) -> bool {

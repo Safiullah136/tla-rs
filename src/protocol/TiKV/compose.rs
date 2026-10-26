@@ -95,6 +95,7 @@ pub open spec fn global(cfg: TCfg, ds: DState) -> State {
         // [T3b] the recorded minima are the stores'; the classic line decides nothing from them; [T3b-3] the fences
         // are the stores' (`check_secondary_locks`)
         mins: gmap(ds, cfg.n, |s: Proj| f_mins(s)), async_decided: gdecided(cfg, ds).dom(), fence: gset(ds, cfg.n, |s: Proj| f_fence(s)),
+        safe_point: 0, // [GC-2] the environment node's from GC-3 on (no `AdvanceSafePoint` is composed yet)
     }
 }
 

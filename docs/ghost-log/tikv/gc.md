@@ -189,3 +189,49 @@ Ranked by the author's judgement after this survey; none witnessed.
 What the proof will *find*: in GC-2/3 the exact guard set (which actions must be above the safe point — the
 answer to "which paths must check"); in GC-6 whether any in-flight certificate reads a record below its own start
 timestamp (if one does, GC racing it is a server-side bug, not a client one).
+
+## 7. GC-2: the spec (2026-10-26)
+
+`src/protocol/TiKV/model.rs`, safety re-proved in `safety.rs`, the witness `gc_instance.rs` (a 23-step behaviour
+through every new action: two commits on one key, the second a `Delete`, an async primary fenced and rolled back,
+the safe point advanced to 9, the four collections and a collapse, then a read seeing no value).
+
+**The state.** `safe_point: int` (the environment's); `Intent.deletes ⊆ data_keys` (which versions read as no
+value: the one piece of the request the spec did not need before).
+
+**The actions.** `AdvanceSafePoint { sp }`: `sp >= safe_point` and no standing lock at or below `sp` (P-GC3 as the
+event's guard). `GcVersion { t, k }`: an installed data version at or below the safe point with a newer installed
+data version at or below it. `GcDelete { t, k }`: an installed `Delete` at or below the safe point, the only
+installed data version at or below it (the bottommost case: nothing older is left). `GcNeutral { t, k }`: a
+neutral (`Lock`-mutation) record at or below the safe point, unconditionally. `GcFence { t, k }`: a fence at or
+below the safe point. The plain rollback's collection is `Collapse`, already there and unguarded.
+
+**The guards — the answer to "which actions must be above the safe point".** Exactly four transaction actions and
+the reads: `Prewrite` / `PrewriteAsync` (`prewrite_ok`: `t > safe_point`), `AbortPrimary` (`t > safe_point`: the
+code decides an abort from the primary's records, which a collection may have removed), `FenceSecondary`
+(`t > safe_point`: a fence is a claim that the transaction never commits, read off records), and `Snapshot` /
+`ReadKey` / `ReadThrough` (`ts > safe_point`). Every other action needs no guard: `CommitPrimary`, `IssueCommit`,
+`DecideAsync`, `PushMin`, `ResolveCommit` hold a lock, and every standing lock is above the safe point (`wf`);
+`ResolveAbort`, `Cancel`, `ObserveStatus`, `AuthorizeBypass`, `Collapse` read or write nothing a collection
+disturbs. So the server-side obligation on the client (P-GC1) is narrower than "no action below the safe point":
+no *prewrite*, no *abort decision*, no *fence*, no *read* below it — what the resolve phase cannot be asked to
+cover, since each of these starts from a transaction nobody has resolved.
+
+**The invariants that bend.** `installed` is no longer monotone (`step_monotone` drops it; `commits`, `aborted`,
+`cancelled`, `reads` stay). `wf`: a committed transaction's primary is installed, or decided, *or at or below the
+safe point*; a rollback record's transaction is aborted, cancelled, fenced, *or at or below the safe point and
+uncommitted* (its fence may be collected: a fenced transaction never commits, and one at or below the safe point
+holds no lock, so it never commits later); every lock is above the safe point. `commit_ready`: every key of a
+committed transaction is installed, owned, *or the commit is at or below the safe point*. New: `gc_sound` — a
+committed data version neither installed nor owned is at or below the safe point and shadowed, by an installed data
+version between it and the safe point or by a collected `Delete` at or above it with nothing installed at or below
+that `Delete` (the second disjunct is stated against the `Delete`'s timestamp, not the safe point: it has to survive
+the safe point's advance). `latest` / `local_latest`: a read may report no value when the newest visible version is
+a `Delete`, installed or collected; `repeatable_snapshot` becomes `same_value` (the same writer, or no value and a
+`Delete` writer). `read_correspondence` (the local answer is the logical one) goes through `gc_sound`: a collected
+version is below the local newest (its shadow is installed and at or below the read, or is a collected `Delete`
+above which nothing is installed).
+
+What this fixes for the port (GC-4/6): the Couple's primary-store clauses must admit "or collected" exactly where
+`wf` does; a certificate for an abort decision must carry `t > safe_point`; and the hosts must take P-GC1 for
+prewrites, aborts, fences and reads only.

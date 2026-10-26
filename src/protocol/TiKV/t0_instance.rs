@@ -24,7 +24,7 @@ verus! {
 pub open spec fn key_a() -> int { 1 }
 
 pub open spec fn intent(primary: int, floor: int) -> Intent {
-    Intent { primary, keys: Set::empty().insert(primary), data_keys: Set::empty().insert(primary), initial_floor: floor }
+    Intent { primary, keys: Set::empty().insert(primary), data_keys: Set::empty().insert(primary), initial_floor: floor, deletes: Set::empty() }
 }
 
 /// Two transactions, 10 and 20, both on key `a`; one store (index 0) hosts `a`; node 1 is the environment.

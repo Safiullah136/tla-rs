@@ -1361,12 +1361,7 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
     assert forall|p: (int, int)| #[trigger] s.rollback.contains(p) implies tx_known(cfg, p.0) by {
         assert(hosted(cfg, p.1) && home_of(cfg, p.1) == i);
         assert(g.rollback.contains(p));
-        // [T3b-3] `wf`: a rollback's transaction is aborted, cancelled or fenced; each began
-        if !(g.aborted.contains(p.0) || g.cancelled.contains(p.0)) {
-            assert(fenced(cfg.c, g, p.0));
-            let k2 = choose|k2: int| #[trigger] g.fence.contains((p.0, k2));
-            assert(g.lower.dom().contains(p.0));
-        }
+        // [T3b-3] `wf`: a rollback's transaction began ([GC] stated as such: its fence may be collected)
         assert(g.lower.dom().contains(p.0));
     }
     // [T3b-3] a fence: a known transaction's, at one of its secondaries (`wf`)

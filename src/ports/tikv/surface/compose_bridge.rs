@@ -149,11 +149,7 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
     assert forall|p: (int, int)| #[trigger] s.rollback.contains(p) implies e.initial_floor.dom().contains(p.0) by {
         assert(crate::protocol::TiKV::compose::f_rollback(ds.stores[0]).contains(p));
         assert(g.rollback.contains(p));
-        if !(g.aborted.contains(p.0) || g.cancelled.contains(p.0)) { // [T3b-3] or fenced
-            assert(crate::protocol::TiKV::model::fenced(cfg.c, g, p.0));
-            let k2 = choose|k2: int| #[trigger] g.fence.contains((p.0, k2));
-            assert(g.lower.dom().contains(p.0));
-        }
+        // [T3b-3] `wf`: a rollback's transaction began ([GC] stated as such: its fence may be collected)
         assert(g.lower.dom().contains(p.0));
     }
     assert forall|p: (int, int)| #[trigger] s.fence.contains(p) implies e.initial_floor.dom().contains(p.0) by {
