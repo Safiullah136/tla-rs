@@ -19,6 +19,8 @@ use crate::protocol::RaftOR::ghost_log::{
     lemma_routed_push_close, lemma_fully_closed_props,
 };
 use crate::ports::openraft::raft_state::RaftState;
+use crate::protocol::RaftOR::ghost_log::RaftOrP;
+use crate::protocol::ghost_log_node::{LogNode, open_group, record_set, record_send, close_group};
 use crate::protocol::RaftOR::raft::{LFlush, LTimeout};
 use crate::protocol::RaftOR::membership::timeout_ok;
 use crate::protocol::RaftOR::ghost_log::{lemma_no_send_entries};
@@ -110,6 +112,21 @@ impl Clone for GhostState {
 
 impl Copy for GhostState {}
 
+/// [O10] The node the library's ghost operations act on: the log and the constants live in `gs`,
+/// `push`/`set_log` touch the log alone (`log_frame`).
+impl LogNode<RaftOrP> for RaftState {
+    open spec fn log(&self) -> Seq<Entry> { self.gs.log@ }
+    open spec fn consts(&self) -> LConstants { self.gs.c@ }
+    open spec fn frame(pre: &Self, post: &Self) -> bool { post.log_frame(pre) }
+    fn push(&mut self, Ghost(e): Ghost<Entry>) {
+        let ghost l = self.gs.log@;
+        self.gs.log = Ghost(l.push(e));
+    }
+    fn set_log(&mut self, Ghost(l): Ghost<Seq<Entry>>) {
+        self.gs.log = Ghost(l);
+    }
+}
+
 impl RaftState {
     pub open spec fn glog(&self) -> Seq<Entry> { self.gs.log@ }
 
@@ -141,12 +158,7 @@ impl RaftState {
             seg_trigger(self.glog()) == Option::Some(Entry::Recv(src, m)),
             self.log_frame(old(self)),
     {
-        let ghost l = self.gs.log@;
-        self.gs.log = Ghost(l.push(Entry::Recv(src, m)));
-        proof {
-            lemma_seg_open(l, Entry::Recv(src, m), self.gc());
-            lemma_routed_push_non_close(l, Entry::Recv(src, m));
-        }
+        open_group::<RaftOrP, RaftState>(self, Ghost(Entry::Recv(src, m)));
     }
 
     /// Opens a spontaneous group (timer, client input, leader-driven push).
@@ -163,12 +175,7 @@ impl RaftState {
             seg_trigger(self.glog()) == Option::Some(Entry::Tick),
             self.log_frame(old(self)),
     {
-        let ghost l = self.gs.log@;
-        self.gs.log = Ghost(l.push(Entry::Tick));
-        proof {
-            lemma_seg_open(l, Entry::Tick, self.gc());
-            lemma_routed_push_non_close(l, Entry::Tick);
-        }
+        open_group::<RaftOrP, RaftState>(self, Ghost(Entry::Tick));
     }
 
     /// Records one write to protocol state; the caller re-establishes the coupling.
@@ -185,13 +192,7 @@ impl RaftState {
             last_boundary(self.glog()) == last_boundary(old(self).glog()),
             self.log_frame(old(self)),
     {
-        let ghost l = self.gs.log@;
-        self.gs.log = Ghost(l.push(Entry::Set(f, v)));
-        proof {
-            lemma_seg_set(l, f, v, self.gc());
-            lemma_routed_push_non_close(l, Entry::Set(f, v));
-            crate::protocol::RaftOR::ghost_log::lemma_last_boundary_push_non_close(l, Entry::Set(f, v));
-        }
+        record_set::<RaftOrP, RaftState>(self, Ghost(f), Ghost(v));
     }
 
     /// Records a semantic send (the code outputs the command that carries it; E1 binds the two).
@@ -208,13 +209,7 @@ impl RaftState {
             last_boundary(self.glog()) == last_boundary(old(self).glog()),
             self.log_frame(old(self)),
     {
-        let ghost l = self.gs.log@;
-        self.gs.log = Ghost(l.push(Entry::Send(dst, m)));
-        proof {
-            lemma_seg_send(l, dst, m, self.gc());
-            lemma_routed_push_non_close(l, Entry::Send(dst, m));
-            crate::protocol::RaftOR::ghost_log::lemma_last_boundary_push_non_close(l, Entry::Send(dst, m));
-        }
+        record_send::<RaftOrP, RaftState>(self, Ghost(dst), Ghost(m));
     }
 
     /// Closes the open segment as one atomic action.
@@ -231,13 +226,7 @@ impl RaftState {
             replay(self.glog()) == replay(old(self).glog()),
             self.log_frame(old(self)),
     {
-        let ghost l = self.gs.log@;
-        proof { lemma_seg_close(l, label, self.gc()); }
-        self.gs.log = Ghost(l.push(Entry::Close(label)));
-        proof {
-            lemma_fully_closed_props(self.glog());
-            lemma_routed_push_close(l, label);
-        }
+        close_group::<RaftOrP, RaftState>(self, Ghost(label));
     }
 
     // -----------------------------------------------------------

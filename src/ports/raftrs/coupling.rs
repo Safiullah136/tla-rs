@@ -1141,6 +1141,8 @@ pub proof fn lemma_comp_guards<T: Storage>(
 }
 
 /// Component j's step lands on the next partial log and running commit.
+// [openraft-reflex] rlimit: a near-miss on 0.2026.10.12 once the openraft port's std specs share the crate.
+#[verifier::rlimit(30)]
 pub proof fn lemma_comp_after<T: Storage>(
     s0: LState, rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>,
     voters: Set<u64>, m: Message, conflict: int, s: LState, j: int,
