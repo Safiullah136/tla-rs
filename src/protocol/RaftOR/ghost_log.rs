@@ -172,7 +172,9 @@ pub type Entry = crate::protocol::ghost_log_core::Entry<RaftOrP>;
 /// [A14 H2] What a host-boundary mark records (openraft: none yet; the shape is
 /// raft-rs's, a Ready handed out and a Ready reported persisted).
 pub enum LMark {
-    Ready { number: u64, term: u64, vote: u64, commit: u64 },
+    /// [O10-9] an io accepted (its number) with the spec's term, vote and commit persisted by it
+    Ready { number: u64, term: int, has_voted: bool, voted_for: int, commit: int },
+    /// [O10-9] io `n` reported flushed
     Persisted(u64),
 }
 

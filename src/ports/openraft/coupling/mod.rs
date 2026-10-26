@@ -33,3 +33,4 @@ pub mod snap;
 pub mod read;
 pub mod stream;
 pub mod member;   // [O8-3]
+pub mod certs; // [O10-9] the persistence certificates (raft-rs's A11 pattern)
