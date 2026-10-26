@@ -73,14 +73,31 @@ pub proof fn lemma_push_sends_shape(l: Seq<Entry>, sends: Seq<(int, LRaftMessage
     }
 }
 
-/// [O5] A closed segment appended to a closed log is the log's last segment: it runs from the old end to the new end.
+/// A suffix of passive entries (no `Set`) leaves the replay of the prefix as it is.
+pub proof fn lemma_replay_take_passive(log: Seq<Entry>, m: int, n: int)
+    requires 0 <= m <= n <= log.len(), forall|k: int| m <= k < n ==> !((#[trigger] log[k]) is Set),
+    ensures replay(log.take(n)) == replay(log.take(m)),
+    decreases n - m,
+{
+    if m < n {
+        lemma_replay_take_passive(log, m, n - 1);
+        assert(log.take(n).drop_last() =~= log.take(n - 1));
+        assert(log.take(n).last() == log[n - 1]);
+    }
+}
+
+/// [O5] A closed segment appended to a closed log is the log's last segment: it starts at the last counted boundary
+/// of `l0` (the log's end, or before trailing marks, which replay to the same state: the library's `boundaries` does
+/// not count marks after the last `Close`) and ends at the new end.
 pub proof fn lemma_segment_bounds(l0: Seq<Entry>, opener: Entry, sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel)
     requires fully_closed(l0), !is_close(opener),
     ensures ({
         let l = segment(l0, opener, sets, sends, label);
         let k0 = boundaries(l0).len() - 1;
         &&& boundaries(l).len() == boundaries(l0).len() + 1
-        &&& boundaries(l)[k0] == l0.len()
+        &&& boundaries(l)[k0] == boundaries(l0).last()
+        &&& 0 <= boundaries(l)[k0] <= l0.len()
+        &&& replay(l.take(boundaries(l)[k0])) == replay(l0)
         &&& boundaries(l)[k0 + 1] == l.len()
         &&& l.take(l0.len() as int) == l0
         &&& l.take(l.len() as int) == l
@@ -109,6 +126,13 @@ pub proof fn lemma_segment_bounds(l0: Seq<Entry>, opener: Entry, sets: Seq<(LogF
     assert(boundaries(l) == boundaries(l0).push(l.len() as int));
     assert(l.take(l0.len() as int) =~= l3.take(l0.len() as int));
     assert(l.take(l.len() as int) =~= l);
+    // the counted boundary of l0 may sit before trailing marks: passive, so the replay is l0's
+    let bl = boundaries(l0).last();
+    assert(bl <= last_boundary(l0) && last_boundary(l0) == l0.len());
+    assert forall|k: int| bl <= k < l0.len() implies !((#[trigger] l0[k]) is Set) by { assert(crate::protocol::ghost_log_core::is_mark(l0[k])); }
+    lemma_replay_take_passive(l0, bl, l0.len() as int);
+    assert(l0.take(l0.len() as int) =~= l0);
+    assert(l.take(bl) =~= l0.take(bl));
 }
 
 /// [O5] A segment witness is a fact about a prefix: it survives any growth of the log.
@@ -862,7 +886,7 @@ impl Engine {
             let k0 = boundaries(l0).len() - 1;
             lemma_boundaries_basic(l0);
             assert(0 <= k0 < boundaries(l).len() - 1);
-            assert(boundaries(l)[k0] == l0.len() && l.take(l0.len() as int) == l0);
+            assert(replay(l.take(boundaries(l)[k0])) == replay(l0) && l.take(l0.len() as int) == l0);
             assert(boundaries(l)[k0 + 1] == l.len() && l.take(l.len() as int) == l);
             assert forall|j: int| #![trigger pre.state.gs.reads_g@[j]] 0 <= j <= k implies
                 local_read_seg(l, k0, pre.state.gs.reads_g@[j].ctx, pre.state.gs.reads_g@[j].read_index) by {
