@@ -1387,3 +1387,15 @@ certificates' derivation; `rlimit` on the two async steps, which verify alone wi
 mode), `surface/compose_bridge.rs` (the composed rollback / cleanup chains by segments, the check's), `surface/ready.rs`
 (`cmd_overlap_free`'s abort arms withdrawn, `prewrite_static`'s primary clause), `surface/{drivers,effects}.rs` (the
 premises gone, the schedules by segments, `prewrite_ready`'s clause), as coupling.md §4.31.
+
+### 4.66 [T3b-6] The fence's general form: the manager's token on the read side (2026-10-26)
+
+No port code change (`check_ts_conflict` called as upstream's read entry points call it, `Cow::Owned(Either::Left(lock))`
+at `Si` with an empty bypass set; its error through the specified conversions). `surface/store.rs`: `read_snapshot`
+takes the read's `Fence`; the trait's `fenced(g)` (a trusted host contract, documented in host-contract.md §4).
+`surface/drivers.rs`: `drive_read` (new), `drive_read_after_effect` through `cm_peek_key` and the check; the async
+prewrite drivers' premise replaced by the derivation off `guards_of` and `fenced`. `surface/segments.rs`: the chains'
+reads clause narrowed to data keys, `lemma_async_written_lock`; `lemma_async_step_async` under `spinoff_prover` (its
+fold is brittle in the module's context). `surface/compose_bridge.rs`: the composed chain's clause. The harness: one
+manager per run (`shared_cm`), the engine's `read_snapshot` with the token and `fenced` assumed (the trusted double),
+scenario AE; as coupling.md §4.32. The survey: `read-paths.md`.

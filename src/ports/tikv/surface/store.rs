@@ -24,6 +24,9 @@ use crate::ports::tikv::surface::compose_bridge::{store_composed, begun, begin_l
 use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
 use crate::ports::tikv::storage::kv::{Snapshot, WriteData};
 use crate::ports::tikv::txn_types::{Key, Lock, LockType, TimeStamp, TsSet, ts_set_has, lock_lets_through};
+use crate::ports::tikv::shims::concurrency_manager::{Fence, KeyHandleGuard, lock_min}; // [T3b-6]
+use crate::ports::tikv::surface::couple::is_data_lock; // [T3b-6]
+use crate::protocol::TiKV::model::Read; // [T3b-6]
 
 verus! {
 
@@ -161,14 +164,26 @@ pub trait Engine: Sized + Send + 'static {
             forall|h: u64| toks@.dom().contains(h) ==> #[trigger] toks@[h] == slice_of(self.view(), h);
 
     /// A read's snapshot: the same, and the read's segment appended to the history when the view admits the read
-    /// (the read's one-step window, roadmap §3.5).
-    fn read_snapshot(&mut self, key: &Key, ts: TimeStamp) -> (s: Self::Snap)
+    /// (the read's one-step window, roadmap §3.5). [T3b-6] The read hands the store its fence token: taken at the key
+    /// for its timestamp (`cm_peek_key`: `max_ts` pushed to it, the slot read), the memory lock it saw letting it
+    /// through (`check_ts_conflict`); the store keeps the token with the read (`fenced`).
+    fn read_snapshot(&mut self, key: &Key, ts: TimeStamp, f: Tracked<Fence>) -> (s: Self::Snap)
+        requires f@.key == key.0@, f@.ts == ts.0 as int, f@.saw is Some ==> lets_through_unbypassed(f@.saw.unwrap(), *key, ts),
         ensures
             s.mvcc_view() == old(self).view(),
             self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(),
             self.toks_id() == old(self).toks_id(),
             self.log() == read_log(old(self).cfg(), old(self).log(), old(self).view(), *key, ts),
             self.sched() == read_sched(old(self).sched(), old(self).view(), *key, ts);
+
+    /// [T3b-6] The manager's fence read off the store (a host contract, like the manager's `lemma_fence`): the store keeps
+    /// the fence token of every read it recorded (`read_snapshot`), so for a key guard holding a published data lock
+    /// every recorded read at the key is below the lock's minimum — the token is below the minimum, or it saw that lock,
+    /// which then let it through, and a data lock lets a read through only above its minimum (`lets_through_unbypassed`
+    /// under the read gate: `ts < u64::MAX`, no bypass set; a lock above the read's timestamp has its minimum above too).
+    proof fn fenced(&self, g: &KeyHandleGuard)
+        requires g.published@ is Some, is_data_lock(g.published@.unwrap()),
+        ensures forall|r: Read| #[trigger] replay(self.log()).reads.contains(r) && r.key == kid(g.key@) ==> r.ts < lock_min(g.published@.unwrap());
 
     /// The write-effect event: the batch is applied atomically and the certified history that explains it becomes
     /// the store's (the trusted append of roadmap §3.3, with the Couple as its obligation). [T2] Without tokens: the T1

@@ -1287,3 +1287,20 @@ is `t`'s primary, `enc_key(lock.primary) == kof(k)` — which the prewrite certi
 and every other certificate keeps (the lock untouched, removed, or rewritten with its primary); the chains read it
 back with `lemma_own_protected_of_couple`. With that, `overlap_protected` leaves every gate, action, driver and
 effect, and `cmd_overlap_free` keeps its commit arm alone (3b's).
+
+### 4.32 [T3b-6] The fence's general form: the manager's token on the read side (2026-10-26)
+
+The async prewrite's spec guard — its minimum above every read recorded at a data key — was the driver's premise
+"no read recorded at a key of the transaction" (T3b-4 step 2b, the simplest form). Now it is read off the
+concurrency manager, as TiKV keeps it (read-paths.md): every read goes through `cm_peek_key` before its snapshot
+(`max_ts` pushed to the read's timestamp, the key's slot read) and checks the memory lock it found as it would the
+record in CF_LOCK (`check_ts_conflict`); the check's pass yields the fence token `Fence { key, ts, saw }`, which the
+read hands to the store with its segment (`read_snapshot`). The store's contract `fenced(g)` (a host contract,
+trusted like the manager's `lemma_fence`): for a key guard holding a published data lock, every recorded read at the
+key is below the lock's minimum — each token is below the minimum or saw that lock (`lemma_fence`), and a data lock
+lets a read through only above its minimum under the read gate (`lets_through_unbypassed`: no bypass set,
+`ts < u64::MAX`; a lock above the read's timestamp has its minimum above it too). The async prewrite drivers hold
+the key guards the command hands the write (`guards_of`: one per async record, the published lock the record's,
+`lemma_async_written_lock`) and derive the chain's reads clause from `fenced` for each data key; the chain's clause
+is narrowed to data keys (the spec's fence is for data locks). The harness shares one manager across a run
+(`shared_cm`) and drives a read followed by an async prewrite at its key: the minimum published is above the read.

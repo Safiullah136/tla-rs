@@ -44,7 +44,13 @@ use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 s
 use crate::ports::tikv::surface::segments::{prewrite_log_async, lemma_prewrite_segments_async, lemma_prewrite_log_async_extends, async_view, async_writes}; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::compose_bridge::{prewrite_sched_async, lemma_prewrite_log_async_composed, lemma_decide_composed, decide_label, decide_fresh, lemma_run_wf}; // [T3b-4 step 2b]
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_async, fmax}; // [T3b-4 step 2b]
-use crate::ports::tikv::surface::couple::lock_floor; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::couple::{lock_floor, is_data_lock}; // [T3b-4 step 2b], [T3b-6]
+use crate::ports::tikv::shims::concurrency_manager::{ConcurrencyManager, cm_peek_key, lock_min}; // [T3b-6]
+use crate::ports::tikv::storage::txn::commands::prewrite::guards_of; // [T3b-6]
+use crate::ports::tikv::surface::codec::lock_of; // [T3b-6]
+use crate::ports::tikv::txn_types::{TsSet, check_ts_conflict};
+use crate::ports::tikv::shims::tikv_util::Either;
+use std::borrow::Cow;
 use crate::protocol::TiKV::model::Read; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::ready::csl_ready;
 use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, known_ok};
@@ -533,7 +539,7 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
 
 /// `b` commits and takes effect; before its receipt a point read of `key` at `ts` takes its snapshot and reads; then
 /// the receipt. The value read is the one the read's certified segment names (`read_value_ok` at the store's view).
-pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, cb: WriteContext<'_, L>, key: Key, ts: TimeStamp)
+pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, cb: WriteContext<'_, L>, cm: &ConcurrencyManager, key: Key, ts: TimeStamp)
     -> (r: Result<Option<Value>>)
     requires
         run_ok(old(e)),
@@ -576,8 +582,20 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
     let WriteResult { to_be_write: batch_b, .. } = wb;
     let receipt_b = e.write(batch_b, Ghost(log1), Ghost(sch1));
     let ghost v1 = e.view();
-    // the read's snapshot, between the effect and the receipt
-    let rs = e.read_snapshot(&key, ts);
+    // the read's snapshot, between the effect and the receipt; [T3b-6] through the manager first: `max_ts` pushed to `ts`,
+    // the memory lock found (if any) checked as the record in CF_LOCK is (`check_ts_conflict`), the fence token taken
+    let (seen, fence) = cm_peek_key(cm, &key, ts);
+    let ghost seen0 = seen;
+    let bypass0 = TsSet::default();
+    if let Some(l) = seen {
+        let chk = check_ts_conflict(Cow::Owned(Either::Left(l)), &key, ts, &bypass0, crate::ports::tikv::shims::kvproto::kvrpcpb::IsolationLevel::Si);
+        if let Err(err) = chk {
+            return Err(crate::ports::tikv::storage::txn::Error::from(crate::ports::tikv::storage::mvcc::Error::from(err))); // `KeyIsLocked`: the memory lock blocks the read
+        }
+        proof { lemma_lets_through_unbypassed(l, key, ts, bypass0); assert(lets_through_unbypassed(l, key, ts)); }
+    }
+    proof { assert(seen0 is Some ==> lets_through_unbypassed(seen0.unwrap(), key, ts)); }
+    let rs = e.read_snapshot(&key, ts, fence);
     let ghost log_r = e.log();
     let builder = PointGetterBuilder::new(rs, ts);
     let ghost bypass = builder.bypass_locks;
@@ -594,6 +612,55 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
             lemma_lets_through_unbypassed(lock_at(v1, key.0@).unwrap(), key, ts, getter.bypass_locks);
         }
         assert(read_admitted(v1, key, ts));
+    }
+    Ok(val)
+}
+
+/// [T3b-6] A point read on the store through the manager: `max_ts` pushed to `ts` and the memory lock table checked
+/// before the snapshot (`cm_peek_key`, then `check_ts_conflict` on the lock found: `KeyIsLocked` when it blocks), the
+/// fence token handed to the store with the read's segment (what the async prewrite's fence reads, `fenced`).
+pub fn drive_read<E: Engine>(e: &mut E, cm: &ConcurrencyManager, key: Key, ts: TimeStamp) -> (r: Result<Option<Value>>)
+    requires
+        run_ok(old(e)),
+        is_encoded(key.0@), mine(old(e).cfg(), 0, kid(key.0@)), ts.0 < u64::MAX,
+        snapshotted(old(e).env(), ts.0 as int),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+        r is Ok ==> read_admitted(old(e).view(), key, ts) && read_value_ok(old(e).view(), key.0@, ts.0 as int, false, r.unwrap()),
+{
+    let ghost cfg = e.cfg();
+    let ghost i = e.id();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    proof { lemma_extends_refl(h0); }
+    let (seen, fence) = cm_peek_key(cm, &key, ts);
+    let ghost seen0 = seen;
+    let bypass0 = TsSet::default();
+    if let Some(l) = seen {
+        let chk = check_ts_conflict(Cow::Owned(Either::Left(l)), &key, ts, &bypass0, crate::ports::tikv::shims::kvproto::kvrpcpb::IsolationLevel::Si);
+        if let Err(err) = chk {
+            return Err(crate::ports::tikv::storage::txn::Error::from(crate::ports::tikv::storage::mvcc::Error::from(err))); // `KeyIsLocked`: the memory lock blocks the read
+        }
+        proof { lemma_lets_through_unbypassed(l, key, ts, bypass0); assert(lets_through_unbypassed(l, key, ts)); }
+    }
+    proof { assert(seen0 is Some ==> lets_through_unbypassed(seen0.unwrap(), key, ts)); }
+    let rs = e.read_snapshot(&key, ts, fence);
+    let ghost log_r = e.log();
+    let builder = PointGetterBuilder::new(rs, ts);
+    let ghost bypass = builder.bypass_locks;
+    proof {
+        lemma_read_log_inv(cfg, i, h0, v0, key, ts, bypass);
+        lemma_read_log_composed(cfg, h0, env0, sch0, v0, key, ts, bypass);
+    }
+    let mut getter = builder.build()?;
+    let val = getter.get(&key)?;
+    proof {
+        if lock_at(v0, key.0@) is Some {
+            lemma_lets_through_unbypassed(lock_at(v0, key.0@).unwrap(), key, ts, getter.bypass_locks);
+        }
+        assert(read_admitted(v0, key, ts));
     }
     Ok(val)
 }
@@ -1732,8 +1799,6 @@ pub fn drive_prewrite_async<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, c
         prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
         begun(old(e).env(), p.start_ts.0 as int),
         primary_home(old(e).cfg(), p.start_ts.0 as int) == 0,
-        // the manager's fence, in the simplest form: no read recorded at a key of `t` (host-contract.md: the manager's tokens)
-        forall|r: Read| #[trigger] replay(old(e).log()).reads.contains(r) ==> !old(e).cfg().c[p.start_ts.0 as int].keys.contains(r.key),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1766,14 +1831,16 @@ pub fn drive_prewrite_async<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, c
             && ms.to_multiset() == pp.mutations@.to_multiset()
             && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
             && wp.to_be_write.modifies@ == states.last()
-            && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) }));
+            && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+            && guards_of(wp.lock_guards@, muts::<Optimistic>(ms), states, outs, fb)); // [T3b-6] the key guards handed to the write
     }
     let ghost (ms, sP, oP, fb) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
         #[trigger] prewrite_chain_async(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, states, outs)
         && ms.to_multiset() == pp.mutations@.to_multiset()
         && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
         && wp.to_be_write.modifies@ == states.last()
-        && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) });
+        && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+        && guards_of(wp.lock_guards@, muts::<Optimistic>(ms), states, outs, fb); // [T3b-6]
     let ghost perm = choose|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm);
     let ghost np = ms.len() as int;
     // the reply: a fallback (the minimum zero) ends the run here
@@ -1788,10 +1855,22 @@ pub fn drive_prewrite_async<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, c
         assert(fb >= ms.len()); // no fallback: the reply's minimum is the maximum of the minima
         lemma_muts_optimistic(ms);
         lemma_muts_hosted_perm(cfg, i, pp.mutations@, ms, perm, tt);
-        // the manager's fence, vacuous: no read at a key of `t`
+        // [T3b-6] the manager's fence: each async record's key guard holds the published lock (`guards_of`), and the store's
+        // recorded reads at a data key are below that lock's minimum (`fenced`: the tokens the reads deposited)
+        assert(guards_of(wp.lock_guards@, ms, sP, oP, fb));
         assert forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v0, ms, t, pp.primary@, pp.secondary_keys, fb, oP, j2)
+            && cfg.c[tt].data_keys.contains(kid(ms[j2].spec_key().0@))
             && #[trigger] replay(h0).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) implies oP[j2].unwrap().0.0 as int > r.ts by {
-            assert(cfg.c[tt].keys.contains(kid(ms[j2].spec_key().0@)));
+            crate::ports::tikv::surface::segments::lemma_async_written_lock(v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, j2);
+            let kb = ms[j2].spec_key().0@;
+            let g = choose|g: int| 0 <= g < wp.lock_guards@.len() && (#[trigger] wp.lock_guards@[g]).key@ == kb
+                && wp.lock_guards@[g].published@ == lock_of(sP[j2 + 1].last()->Put_2@);
+            let l = lock_of(sP[j2 + 1].last()->Put_2@).unwrap();
+            assert(crate::ports::tikv::surface::segments::is_data_mutation(ms[j2]));
+            assert(is_data_lock(l));
+            let ghost gg = wp.lock_guards@[g];
+            e.fenced(&gg);
+            assert(lock_min(l) == oP[j2].unwrap().0.0 as int);
         }
         lemma_prewrite_segments_async(cfg, i, h0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
         lemma_prewrite_log_async_extends(cfg, h0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);
@@ -1826,8 +1905,6 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
         !replay(old(e).log()).commits.dom().contains(p.start_ts.0 as int), !replay(old(e).log()).aborted.contains(p.start_ts.0 as int),
         !replay(old(e).env()).tickets.dom().contains(p.start_ts.0 as int), !replay(old(e).env()).cancelled.contains(p.start_ts.0 as int),
         primary_home(old(e).cfg(), p.start_ts.0 as int) == 0,
-        // the manager's fence, in the simplest form: no read recorded at a key of `t` (host-contract.md: the manager's tokens)
-        forall|r: Read| #[trigger] replay(old(e).log()).reads.contains(r) ==> !old(e).cfg().c[p.start_ts.0 as int].keys.contains(r.key),
         // a fresh run: no rollback or fence record at a key of `t` (the commits' freshness is then the lock order's)
         forall|c: int, k: int| #![trigger replay(old(e).log()).rollback.contains((c, k))] #![trigger replay(old(e).log()).fence.contains((c, k))]
             old(e).cfg().c[p.start_ts.0 as int].keys.contains(k) ==>
@@ -1874,14 +1951,16 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
             && ms.to_multiset() == pp.mutations@.to_multiset()
             && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
             && wp.to_be_write.modifies@ == states.last()
-            && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) }));
+            && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+            && guards_of(wp.lock_guards@, muts::<Optimistic>(ms), states, outs, fb)); // [T3b-6] the key guards handed to the write
     }
     let ghost (ms, sP, oP, fb) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
         #[trigger] prewrite_chain_async(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, states, outs)
         && ms.to_multiset() == pp.mutations@.to_multiset()
         && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
         && wp.to_be_write.modifies@ == states.last()
-        && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) });
+        && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+        && guards_of(wp.lock_guards@, muts::<Optimistic>(ms), states, outs, fb); // [T3b-6]
     let ghost perm = choose|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm);
     let ghost np = ms.len() as int;
     // the reply: a fallback (the minimum zero) ends the async run here
@@ -1896,10 +1975,22 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
         assert(fb >= ms.len()); // no fallback: the reply's minimum is the maximum of the minima
         lemma_muts_optimistic(ms);
         lemma_muts_hosted_perm(cfg, i, pp.mutations@, ms, perm, tt);
-        // the manager's fence, vacuous: no read at a key of `t`
+        // [T3b-6] the manager's fence: each async record's key guard holds the published lock (`guards_of`), and the store's
+        // recorded reads at a data key are below that lock's minimum (`fenced`: the tokens the reads deposited)
+        assert(guards_of(wp.lock_guards@, ms, sP, oP, fb));
         assert forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v0, ms, t, pp.primary@, pp.secondary_keys, fb, oP, j2)
+            && cfg.c[tt].data_keys.contains(kid(ms[j2].spec_key().0@))
             && #[trigger] replay(h0).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) implies oP[j2].unwrap().0.0 as int > r.ts by {
-            assert(cfg.c[tt].keys.contains(kid(ms[j2].spec_key().0@)));
+            crate::ports::tikv::surface::segments::lemma_async_written_lock(v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, j2);
+            let kb = ms[j2].spec_key().0@;
+            let g = choose|g: int| 0 <= g < wp.lock_guards@.len() && (#[trigger] wp.lock_guards@[g]).key@ == kb
+                && wp.lock_guards@[g].published@ == lock_of(sP[j2 + 1].last()->Put_2@);
+            let l = lock_of(sP[j2 + 1].last()->Put_2@).unwrap();
+            assert(crate::ports::tikv::surface::segments::is_data_mutation(ms[j2]));
+            assert(is_data_lock(l));
+            let ghost gg = wp.lock_guards@[g];
+            e.fenced(&gg);
+            assert(lock_min(l) == oP[j2].unwrap().0.0 as int);
         }
         lemma_prewrite_segments_async(cfg, i, h0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
         lemma_prewrite_log_async_extends(cfg, h0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);

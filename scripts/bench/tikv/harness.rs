@@ -38,6 +38,7 @@ mod mem_engine {
     use vstd::resource::Loc;
     use crate::ports::tikv::txn_types::{Key, Value, TimeStamp};
     use crate::protocol::TiKV::ghost_log::{TCfg, Entry};
+    use crate::ports::tikv::shims::concurrency_manager::{Fence, KeyHandleGuard}; // [T3b-6]
 
     verus! {
 
@@ -191,11 +192,14 @@ mod mem_engine {
         #[verifier::external_body]
         fn snapshot(&self) -> MemSnap { self.snap() }
         #[verifier::external_body]
-        fn read_snapshot(&mut self, key: &Key, ts: TimeStamp) -> MemSnap {
-            self.note(format!("read_snapshot key={} ts={}", hex(&key.0), ts.0));
+        fn read_snapshot(&mut self, key: &Key, ts: TimeStamp, f: Tracked<Fence>) -> MemSnap {
+            self.note(format!("read_snapshot key={} ts={} (fenced)", hex(&key.0), ts.0));
             self.log = Ghost::assume_new(); self.sched = Ghost::assume_new();
             self.snap()
         }
+        // [T3b-6] the trusted double keeps no tokens: the engine's fence contract is assumed (the manager's argument)
+        #[verifier::external_body]
+        proof fn fenced(&self, g: &KeyHandleGuard) {}
         #[verifier::external_body]
         fn write(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) -> Ghost<Receipt> {
             let mut lines = Vec::new();
@@ -260,7 +264,7 @@ mod scenarios {
     use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, ExtraOp};
     use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
     use crate::ports::tikv::surface::drivers::{drive_run, drive_async_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
-        drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async};
+        drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async, drive_read};
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
     use vstd::prelude::Ghost;
@@ -268,9 +272,17 @@ mod scenarios {
     fn key(s: &str) -> Key { Key::from_raw(s.as_bytes()) }
     fn deadline() -> Deadline { Deadline::from_now(Duration::from_secs(60)) }
 
+    /// [T3b-6] One concurrency manager per scenario block (its `max_ts` and memory lock table are what the fence reads
+    /// across the block's commands); before, every context carried a fresh one. A block starts a new manager
+    /// (`fresh_cm_epoch`): the earlier blocks push `max_ts` far ahead (a status check's clock), which would decide every
+    /// later async transaction at that clock.
+    thread_local! { static CM: std::cell::RefCell<ConcurrencyManager> = std::cell::RefCell::new(ConcurrencyManager::new(TimeStamp::new(1))); }
+    fn shared_cm() -> ConcurrencyManager { CM.with(|c| c.borrow().clone()) }
+    fn fresh_cm_epoch() { CM.with(|c| *c.borrow_mut() = ConcurrencyManager::new(TimeStamp::new(1))); }
+
     fn ctx<'a>(lm: &'a MockLockManager, stats: &'a mut Statistics, cache: &Arc<TxnStatusCache>) -> WriteContext<'a, MockLockManager> {
         WriteContext {
-            lock_mgr: lm, concurrency_manager: ConcurrencyManager::new(TimeStamp::new(1)), extra_op: ExtraOp::Noop,
+            lock_mgr: lm, concurrency_manager: shared_cm(), extra_op: ExtraOp::Noop,
             statistics: stats, async_apply_prewrite: false, raw_ext: None, txn_status_cache: cache.clone(),
         }
     }
@@ -367,6 +379,14 @@ mod scenarios {
         }
     }
 
+    /// [T3b-6] The minimum of the lock at `k`, read back off the engine (the fence shows in the trace).
+    fn lock_min_note(e: &MemEngine, k: &str) -> String {
+        match e.lock.get(&key(k).0) {
+            Some(b) => match Lock::parse(b) { Ok(l) => format!("{}", l.min_commit_ts.0), Err(_) => "unparsable".to_string() },
+            None => "no lock".to_string(),
+        }
+    }
+
     fn report(name: &str, e: &mut MemEngine, r: Result<String, String>) {
         e.note(format!("{} -> {}", name, match r { Ok(s) => s, Err(s) => format!("Err({})", s) }));
     }
@@ -396,10 +416,10 @@ mod scenarios {
         {
             prewrite_direct(&mut e, &["x"], 50);
             let mut s1 = Statistics::default();
-            let r = drive_read_after_effect(&mut e, commit_cmd(&["x"], 50, 55), ctx(&lm, &mut s1, &cache), key("x"), TimeStamp::new(60));
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["x"], 50, 55), ctx(&lm, &mut s1, &cache), &shared_cm(), key("x"), TimeStamp::new(60));
             report("C drive_read_after_effect", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
             let mut s2 = Statistics::default();
-            let r = drive_read_after_effect(&mut e, commit_cmd(&["x"], 50, 55), ctx(&lm, &mut s2, &cache), key("x"), TimeStamp::new(52));
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["x"], 50, 55), ctx(&lm, &mut s2, &cache), &shared_cm(), key("x"), TimeStamp::new(52));
             report("C' read below the commit (duplicate commit, older snapshot)", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
         }
         // D. (iv) a duplicate commit completing without a write while another key's commit is in flight
@@ -407,7 +427,7 @@ mod scenarios {
             prewrite_direct(&mut e, &["p"], 60);
             prewrite_direct(&mut e, &["q"], 70);
             let mut s0 = Statistics::default();
-            let r = drive_read_after_effect(&mut e, commit_cmd(&["p"], 60, 65), ctx(&lm, &mut s0, &cache), key("p"), TimeStamp::new(66));
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["p"], 60, 65), ctx(&lm, &mut s0, &cache), &shared_cm(), key("p"), TimeStamp::new(66));
             report("D0 commit p", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
             let mut s1 = Statistics::default(); let mut s2 = Statistics::default();
             let r = drive_duplicate_in_flight(&mut e, commit_cmd(&["p"], 60, 65), commit_cmd(&["q"], 70, 75), ctx(&lm, &mut s1, &cache), ctx(&lm, &mut s2, &cache));
@@ -681,6 +701,7 @@ mod scenarios {
         //     decides their maximum (`decide_async`); the primary, then the secondaries, commit at it — `ResolveCommit`
         //     under the decision, no reply of the primary and no TSO ticket in between
         {
+            fresh_cm_epoch();
             let mut s1 = Statistics::default(); let mut s2 = Statistics::default(); let mut s3 = Statistics::default();
             let r = drive_async_run(&mut e, prewrite_async_cmd(&["za1", "za2", "za3"], 9000), ctx(&lm, &mut s1, &cache),
                 vec![key("za1"), key("za2"), key("za3")], commit_cmd(&["za1"], 9000, 0), ctx(&lm, &mut s2, &cache),
@@ -694,6 +715,7 @@ mod scenarios {
         //     9105 must carry the rollback as its flag); the fence of 9105 at zb2 (`check_secondary_locks`) marks likewise;
         //     a second check of 9105 finds its record (a duplicate: nothing written)
         {
+            fresh_cm_epoch();
             prewrite_async_direct(&mut e, &["zb1", "zb2"], 9100);
             let mut s1 = Statistics::default();
             let r = drive_check(&mut e, check_cmd("zb1", 9105, 0, 0), ctx(&lm, &mut s1, &cache));
@@ -715,6 +737,7 @@ mod scenarios {
         //     (3) the cleanup of its primary zc3 (a protected record there); (4) the resolver's lite resolve at zc2: the lock
         //     goes and no record is written (`ResolveAbort` then `Collapse`), 9200's record at 9201 stays unflagged
         {
+            fresh_cm_epoch();
             let mut s1 = Statistics::default(); let mut s2 = Statistics::default(); let mut s3 = Statistics::default();
             let r = drive_async_run(&mut e, prewrite_async_cmd(&["zc1", "zc2"], 9200), ctx(&lm, &mut s1, &cache),
                 vec![key("zc1"), key("zc2")], commit_cmd(&["zc1"], 9200, 0), ctx(&lm, &mut s2, &cache),
@@ -739,6 +762,7 @@ mod scenarios {
         //     then it resolves zd1 (`ResolveLock`, status 9300 → 0): the async primary rolled back under the fence
         //     (`AbortPrimary` with `Ev.fenced`); a second check of 9300 finds its record
         {
+            fresh_cm_epoch();
             let mut s1 = Statistics::default();
             let r = drive_prewrite_async(&mut e, prewrite_async_primary_only("zd1", &["zd2"], 9300), ctx(&lm, &mut s1, &cache));
             report("AD drive_prewrite_async primary only", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
@@ -755,6 +779,20 @@ mod scenarios {
             let r = drive_check(&mut e, check_cmd("zd1", 9300, 0, 0), ctx(&lm, &mut s5, &cache));
             report("AD drive_check rolled back", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
             e.note(format!("AD final state:\n{}", e.dump()));
+        }
+        // AE. [T3b-6] the fence's general form: a read of ze1 at 9500 goes through the manager (shared across the run:
+        //     `max_ts` pushed to 9500, the slot checked, the fence token handed to the store with the read's segment); the
+        //     async prewrite of 9410 at ze1 then publishes a minimum above 9500 (`min_commit_ts` in the trace: the spec's
+        //     guard is read off the fence tokens, not off a premise about the reads)
+        {
+            fresh_cm_epoch();
+            let cm = shared_cm();
+            let r = drive_read(&mut e, &cm, key("ze1"), TimeStamp::new(9500));
+            report("AE drive_read ze1@9500", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            let mut s1 = Statistics::default();
+            let r = drive_prewrite_async(&mut e, prewrite_async_primary_only("ze1", &["ze2"], 9410), ctx(&lm, &mut s1, &cache));
+            report("AE drive_prewrite_async ze1@9410 after the read", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let m = lock_min_note(&e, "ze1"); e.note(format!("AE ze1 lock min_commit_ts {} (above the read at 9500)", m));
         }
 
         e.trace

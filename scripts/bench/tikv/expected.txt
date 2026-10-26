@@ -14,17 +14,17 @@ B drive_commit_commit -> ok
 prewrite_direct ["x"] @50 ok rows=1
 write [put lock 7800000000000000f8 => 50027832b81776057678403530740000000000000001630000000000000033]
 write [put write 7800000000000000f8ffffffffffffffc8 => 503276057678403530; del lock 7800000000000000f8]
-read_snapshot key=7800000000000000f8 ts=60
+read_snapshot key=7800000000000000f8 ts=60 (fenced)
 C drive_read_after_effect -> read Some("vx@50")
 write []
-read_snapshot key=7800000000000000f8 ts=52
+read_snapshot key=7800000000000000f8 ts=52 (fenced)
 C' read below the commit (duplicate commit, older snapshot) -> read None
 prewrite_direct ["p"] @60 ok rows=1
 write [put lock 7000000000000000f8 => 5002703cb8177605767040363074000000000000000163000000000000003d]
 prewrite_direct ["q"] @70 ok rows=1
 write [put lock 7100000000000000f8 => 50027146b81776057671403730740000000000000001630000000000000047]
 write [put write 7000000000000000f8ffffffffffffffbe => 503c76057670403630; del lock 7000000000000000f8]
-read_snapshot key=7000000000000000f8 ts=66
+read_snapshot key=7000000000000000f8 ts=66 (fenced)
 D0 commit p -> read Some("vp@60")
 complete
 write [put write 7100000000000000f8ffffffffffffffb4 => 504676057671403730; del lock 7100000000000000f8]
@@ -505,3 +505,8 @@ AD final state:
     7a64320000000000faffffffffffffdbab => 52d448760170
   default: 0 entries
 
+read_snapshot key=7a65310000000000fa ts=9500 (fenced)
+AE drive_read ze1@9500 -> read None
+write [put lock 7a65310000000000fa => 50067a6531c249b8177609767a6531403934313074000000000000000163000000000000251d6101067a6532]
+AE drive_prewrite_async ze1@9410 after the read -> ok
+AE ze1 lock min_commit_ts 9501 (above the read at 9500)

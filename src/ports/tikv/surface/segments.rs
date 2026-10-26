@@ -1275,6 +1275,34 @@ pub open spec fn async_writes(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStam
     prewrite_writes(v, ms[j].spec_key().0@, ms[j], start_ts, outs[j]) && sec_at(sk, primary, ms, fb, j) is Some
 }
 
+/// [T3b-6] An async record written at step `j` (`async_writes`): the batch's last entry is the lock the key guard
+/// published (`guards_of`), with the step's minimum and the mutation's kind.
+pub proof fn lemma_async_written_lock(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        prewrite_chain_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs),
+        0 <= j < ms.len(), async_writes(v, ms, start_ts, primary, sk, fb, outs, j), start_ts.0 > 0,
+    ensures
+        crate::ports::tikv::storage::txn::commands::prewrite::async_wrote(states, outs, j),
+        lock_of(states[j + 1].last()->Put_2@) is Some,
+        lock_of(states[j + 1].last()->Put_2@).unwrap().min_commit_ts == outs[j].unwrap().0,
+        lock_of(states[j + 1].last()->Put_2@).unwrap().lock_type == crate::ports::tikv::storage::txn::lock_type_of(ms[j]).unwrap(),
+{
+    let kb = ms[j].spec_key().0@;
+    let m = ms[j];
+    let sec = sec_at(sk, primary, ms, fb, j);
+    assert(crate::ports::tikv::storage::txn::prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec, states[j], states[j + 1], outs[j]));
+    assert(prewrite_writes(v, kb, m, start_ts, outs[j]));
+    assert(sec is Some);
+    let lt = crate::ports::tikv::storage::txn::lock_type_of(m).unwrap();
+    assert(crate::ports::tikv::storage::txn::lock_batch_async(states[j], states[j + 1], kb, lt, primary, start_ts, ttl, m.spec_value(), txn_size, outs[j].unwrap().0, txn_source, sec.unwrap()));
+    let n = states[j].len() as int;
+    let lk = if crate::ports::tikv::storage::txn::long_value(m.spec_value()) { n + 1 } else { n };
+    assert(states[j + 1].len() == lk + 1);
+    assert(states[j + 1].last() == states[j + 1][lk]);
+    assert(outs[j].unwrap().0.0 > start_ts.0);
+}
+
 /// [T3b-2] Step `j` wrote a classic record: it went through after the fallback.
 pub open spec fn classic_writes(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, sk: Option<Vec<Vec<u8>>>, fb: int,
     outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> bool
@@ -1448,6 +1476,7 @@ pub proof fn lemma_prewrite_segments_async(cfg: TCfg, i: int, log: Seq<Entry>, v
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
             && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
         0 <= j <= ms.len(),
     ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
@@ -1485,6 +1514,7 @@ proof fn lemma_async_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
             && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
         1 <= j <= ms.len(), j - 1 == fb,
         async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
@@ -1497,6 +1527,7 @@ proof fn lemma_async_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
 
 /// [T3b-2] One step of the async chain: an async record written (its certificate at the running view); [T3b-5] the
 /// conjuncts of the core folded into the invariant in a query of their own.
+#[verifier::spinoff_prover] // [T3b-6] a query of its own (the fold is brittle in the module's context)
 proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
     primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
     states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
@@ -1511,6 +1542,7 @@ proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
             && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
         1 <= j <= ms.len(), j - 1 != fb,
         async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
@@ -1560,6 +1592,7 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
             && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
         1 <= j <= ms.len(), j - 1 != fb,
         async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
@@ -1723,6 +1756,7 @@ proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
             && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
         1 <= j <= ms.len(), j - 1 != fb,
         classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
@@ -1841,6 +1875,7 @@ proof fn lemma_async_step_none(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
+            && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
             && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) ==> outs[j2].unwrap().0.0 as int > r.ts,
         1 <= j <= ms.len(), j - 1 != fb,
         !async_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) && !classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
