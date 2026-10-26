@@ -351,14 +351,13 @@ pub assume_specification<T>[ core::mem::replace::<T> ](dest: &mut T, src: T) -> 
     ensures *dest == src, r == *old(dest);
 
 pub assume_specification[ Duration::from_millis ](ms: u64) -> Duration;
-pub assume_specification[ Duration::is_zero ](d: &Duration) -> bool;
+// `Duration::is_zero` is specified once for the crate, in `ports::kad::shims::std_specs` (merged from main).
 pub assume_specification[ Duration::as_nanos ](d: &Duration) -> u128;
 pub assume_specification[ <Duration as core::ops::Sub>::sub ](a: Duration, b: Duration) -> Duration;
 
-pub assume_specification<T>[ Option::<T>::or ](a: Option<T>, b: Option<T>) -> (r: Option<T>)
-    ensures r == if a is Some { a } else { b };
+// `Option::or` is specified once for the crate, in `ports::kad::shims::std_specs` (merged from main).
 
-pub assume_specification<T, F: FnOnce() -> Option<T>>[ Option::<T>::or_else ](a: Option<T>, f: F) -> Option<T>;
+// `Option::or_else` is specified once for the crate, in `ports::kad::shims::std_specs` (merged from main).
 
 pub assume_specification<T, F: FnOnce(T) -> bool>[ Option::<T>::is_some_and ](o: Option<T>, f: F) -> bool;
 pub assume_specification<T, F: FnOnce(T) -> bool>[ Option::<T>::is_none_or ](o: Option<T>, f: F) -> bool;

@@ -24,3 +24,4 @@ pub mod ghost_log_segs; // [A14 T1] the segment-list encoding (libp2p-kad's), an
 pub mod ghost_log_compose; // [A14 T6] the composition theorem for any protocol (Raft and Kademlia are its instances)
 pub mod ghost_log_bind; // [B] the output binding: an emitted output is witnessed by a record of the log (kad's queue, Timely's sends projection)
 pub mod ghost_log_defer; // [X] deferred segments: an effect logged after the segments it preceded, when it commutes with them (kad's table maintenance)
+pub mod ghost_log_tickets; // [T] tickets: one action per Close over interleaved records (the single-action-close experiment, generic)
