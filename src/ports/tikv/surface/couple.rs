@@ -127,6 +127,10 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
     // what keeps the abort side off a decided transaction (its primary's lock is not a classic one)
     &&& forall|t: int| #[trigger] s.decided.dom().contains(t) ==> tx_known(cfg, t) && (s.installed.dom().contains((t, cfg.c[t].primary))
         || (s.locks.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t && s.mins.dom().contains(cfg.c[t].primary)))
+    // [T3b-4 step 2b] the authority is the store's own commit (`authority_sound`); a decided transaction's status is its
+    // own authority (`wf`): the decision authorizes `ResolveCommit` at every key, the primary's included
+    &&& forall|t: int| #[trigger] s.commit_auth.dom().contains(t) ==> s.commits.dom().contains(t) && s.commit_auth[t] == s.commits[t]
+    &&& forall|t: int| #[trigger] s.decided.dom().contains(t) ==> s.commit_auth.dom().contains(t) && s.commit_auth[t] == s.decided[t]
 }
 
 /// A commit timestamp is fresh at key `k`: no installed record of `k` carries it, no rollback of `k` sits at it
@@ -1309,6 +1313,26 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
         assert(g.installed.contains((t, p)) || crate::protocol::TiKV::model::owns(g, t, p));
         assert(hosted(cfg, p) && home_of(cfg, p) == i);
         if crate::protocol::TiKV::model::owns(g, t, p) { assert(g.mins.dom().contains(p)); }
+    }
+    // [T3b-4 step 2b] the authority: the global `commit_auth` is the primary's own (`global_chars`), its commit's
+    // (`authority_sound`); a decided transaction has one (`wf`) at its decision (`store_ok`: the commit is the decision)
+    assert forall|t: int| #[trigger] s.commit_auth.dom().contains(t) implies s.commits.dom().contains(t) && s.commit_auth[t] == s.commits[t] by {
+        assert(crate::protocol::TiKV::compose::store_ok(cfg, s, i));
+        assert(primary_home(cfg, t) == i);
+        assert(g.commit_auth.dom().contains(t) && g.commit_auth[t] == s.commit_auth[t]);
+        assert(g.commits.dom().contains(t) && g.commit_auth[t] == g.commits[t]);
+        assert(g.commits[t] == s.commits[t]);
+    }
+    assert forall|t: int| #[trigger] s.decided.dom().contains(t) implies s.commit_auth.dom().contains(t) && s.commit_auth[t] == s.decided[t] by {
+        assert(crate::protocol::TiKV::compose::store_ok(cfg, s, i));
+        assert(primary_home(cfg, t) == i);
+        assert(crate::protocol::TiKV::compose::gdecided(cfg, ds).dom().contains(t));
+        assert(g.async_decided.contains(t));
+        assert(g.commit_auth.dom().contains(t));
+        assert(g.commit_auth[t] == s.commit_auth[t]);
+        assert(g.commit_auth[t] == g.commits[t]);
+        assert(g.commits[t] == s.commits[t]);
+        assert(s.commits[t] == s.decided[t]);
     }
 }
 

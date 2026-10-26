@@ -81,6 +81,9 @@ pub proof fn lemma_couple_same_proj(cfg: TCfg, i: int, v: MvccView, s1: Proj, s2
         s1.locks == s2.locks, s1.lock_min == s2.lock_min, s1.mins == s2.mins, s1.installed == s2.installed, s1.rollback == s2.rollback,
         s1.fence == s2.fence, // [T3b-3]
         s1.commits == s2.commits, s1.aborted == s2.aborted, s1.decided == s2.decided, // [T3b-4 step 2]
+        // [T3b-4 step 2b] the authority may differ (the status observed): its facts are asked of `s2` directly
+        forall|t: int| #[trigger] s2.commit_auth.dom().contains(t) ==> s2.commits.dom().contains(t) && s2.commit_auth[t] == s2.commits[t],
+        forall|t: int| #[trigger] s2.decided.dom().contains(t) ==> s2.commit_auth.dom().contains(t) && s2.commit_auth[t] == s2.decided[t],
         couple(cfg, i, v, s1), store_facts(cfg, i, s1),
     ensures couple(cfg, i, v, s2), store_facts(cfg, i, s2),
 {
@@ -108,8 +111,10 @@ pub proof fn lemma_view_ok_lock_write(v1: MvccView, v2: MvccView)
 pub proof fn lemma_commit_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int, c: int)
     requires
         store_facts(cfg, i, s), tx_known(cfg, t),
-        // [T3b-4 step 2] the lock released is `t`'s ([step 2b] decided or not: a decided primary's commit installs it)
+        // [T3b-4 step 2] the lock released is `t`'s ([step 2b] decided or not: a decided primary's commit installs it);
+        // an undecided primary's commit is of an uncommitted transaction (the Couple at the call sites)
         s.locks.dom().contains(k) && s.locks[k] == t,
+        k == cfg.c[t].primary && !s.decided.dom().contains(t) ==> !s.commits.dom().contains(t),
     ensures
         store_facts(cfg, i, local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t))),
         forall|k2: int, c2: int| k2 != k && #[trigger] fresh_at(s, k2, c2) ==>
@@ -372,6 +377,9 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 assert(replay(l2) == s_);
                 lemma_commit_batch_view(v, old, new, kb, c);
                 assert(view_after(v, new) == commit_view(vj, kb, c, b));
+                assert(k == cfg.c[t].primary && !s.decided.dom().contains(t) ==> !s.commits.dom().contains(t)) by { // [T3b-4 step 2b] the Couple
+                    if k == cfg.c[t].primary { assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == i); assert(!s.installed.dom().contains((t, k))); }
+                }
                 lemma_commit_keeps_facts(cfg, i, s, k, t, c);
                 assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_at(s_, kid(#[trigger] keys[j2].0@), c) by {
                     assert(keys[j2].0@ != kb);
@@ -1618,8 +1626,17 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
         assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
         assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+        // [T3b-4 step 2b] the floor frame spelled out (the projection grew: the single query became brittle)
+        assert forall|t2: int| t2 != t implies (#[trigger] s_.pushed.dom().contains(t2) == s.pushed.dom().contains(t2))
+            && (s.pushed.dom().contains(t2) ==> s_.pushed[t2] == s.pushed[t2]) by {
+            if k == cfg.c[t].primary { assert(s_.pushed == s.pushed.insert(t, crate::protocol::TiKV::ghost_log::pushed_raise(s, t, min.0 as int))); }
+            else { assert(s_.pushed == s.pushed); }
+        }
         assert forall|t2: int| t2 != t implies (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
-            && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]) by {}
+            && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]) by {
+            assert(replay(l2) == s_);
+            assert(replay(l).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2));
+        }
         assert(async_framed(log, l2, ms, fb, j));
         assert(fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t));
 }

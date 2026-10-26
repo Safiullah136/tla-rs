@@ -71,7 +71,7 @@ use super::clatch::CLatches;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp; // [T2-4c (3)] the worker's write context
 use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd, st_of, env_grows};
 use super::sched_ghost::{ghost_store_arrive, ghost_store_env, ghost_store_decide};
-use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, begin_label, snapshot_label, issue_label, lemma_decide_composed, decide_label};
+use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, begin_label, snapshot_label, issue_label, lemma_decide_composed, decide_label, decide_fresh, decide_segs};
 use crate::protocol::TiKV::ghost_log::action_seg;
 use crate::ports::tikv::surface::effects::{run_effect, run_effect_exec, lemma_effect_certify, cmd_gate, lemma_cmd_gate, effect_ok, effect_cert, keys_carried};
 use vstd::pervasive::proof_from_false;
@@ -5129,20 +5129,20 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// [T3b-4 step 2] The async commit's decision (`Engine::decide_async`'s premises on the locked engine): the
     /// client's (or the resolver's) aggregate of the prewrite replies — every key of `t` locked by `t` with a
     /// minimum at most `ts`, one equal to it — and the floor (host-contract.md).
+    /// [step 2b] Idempotent: a transaction already decided at `ts` gets no segment (a second decider — the resolver
+    /// with the client alive — computes the same maximum). Either way the decision at `ts` and its authority hold after.
     pub(crate) fn env_decide_async(&self, cell: &mut ECell<E>, Ghost(t): Ghost<int>, Ghost(ts): Ghost<int>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
             crate::protocol::TiKV::compose::tx_known(old(cell).e.cfg(), t), crate::protocol::TiKV::ghost_log::primary_home(old(cell).e.cfg(), t) == 0,
-            begun(old(cell).e.env(), t), !replay(old(cell).e.env()).cancelled.contains(t), ts >= replay(old(cell).e.env()).initial_floor[t],
-            !replay(old(cell).e.log()).commits.dom().contains(t), !replay(old(cell).e.log()).aborted.contains(t),
-            !replay(old(cell).e.log()).pushed.dom().contains(t),
-            forall|k: int| #[trigger] old(cell).e.cfg().c[t].keys.contains(k) ==>
-                replay(old(cell).e.log()).locks.dom().contains(k) && replay(old(cell).e.log()).locks[k] == t && replay(old(cell).e.log()).mins.dom().contains(k),
-            forall|k: int| #[trigger] old(cell).e.cfg().c[t].keys.contains(k) ==> replay(old(cell).e.log()).mins[k] <= ts,
-            exists|k: int| #[trigger] old(cell).e.cfg().c[t].keys.contains(k) && replay(old(cell).e.log()).mins[k] == ts,
+            begun(old(cell).e.env(), t),
+            crate::ports::tikv::surface::couple::decided_at(replay(old(cell).e.log()), t, ts)
+                || decide_fresh(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), t, ts),
         ensures
             self.e.pred().inv(*cell),
-            cell.e.log() == action_seg(old(cell).e.cfg(), old(cell).e.log(), decide_label(t, ts)),
+            cell.e.log() == decide_segs(old(cell).e.cfg(), old(cell).e.log(), t, ts),
+            crate::ports::tikv::surface::couple::decided_at(replay(cell.e.log()), t, ts),
+            crate::ports::tikv::surface::compose_bridge::authorized(cell.e.log(), t, ts),
             cell.e.env() == old(cell).e.env(), cell.e.view() == old(cell).e.view(), cell.e.cfg() == old(cell).e.cfg(),
             cell.e.toks_id() == old(cell).e.toks_id(),
     {
@@ -5152,13 +5152,25 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
         cell.e.decide_async(Ghost(t), Ghost(ts));
         proof {
-            lemma_decide_composed(st0.cfg, st0.log, st0.env, st0.sched, st0.view, t, ts);
-            // [T3b-4 step 2b] the evidence only grows: the authority is as it was, the decisions gain `t`
-            assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(st0.log, u, c2) implies
-                crate::ports::tikv::surface::compose_bridge::authorized(cell.e.log(), u, c2) by {}
-            assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(st0.log), u, c2) implies
-                crate::ports::tikv::surface::couple::decided_at(replay(cell.e.log()), u, c2) by {}
-            ghost_store_decide(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
+            if crate::ports::tikv::surface::couple::decided_at(replay(st0.log), t, ts) {
+                // already decided: nothing recorded; the authority is the decision's (`store_facts`)
+                assert(cell.e.log() == st0.log);
+                assert(crate::ports::tikv::surface::compose_bridge::authorized(st0.log, t, ts));
+                assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(st0.log, u, c2) implies
+                    crate::ports::tikv::surface::compose_bridge::authorized(cell.e.log(), u, c2) by {}
+                assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(st0.log), u, c2) implies
+                    crate::ports::tikv::surface::couple::decided_at(replay(cell.e.log()), u, c2) by {}
+                ghost_store_decide(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
+            } else {
+                lemma_decide_composed(st0.cfg, st0.log, st0.env, st0.sched, st0.view, t, ts);
+                // [T3b-4 step 2b] the evidence only grows: the authority gains `t` alone (none of an uncommitted
+                // transaction's), the decisions gain `t`
+                assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(st0.log, u, c2) implies
+                    crate::ports::tikv::surface::compose_bridge::authorized(cell.e.log(), u, c2) by {}
+                assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(st0.log), u, c2) implies
+                    crate::ports::tikv::surface::couple::decided_at(replay(cell.e.log()), u, c2) by {}
+                ghost_store_decide(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
+            }
         }
     }
 

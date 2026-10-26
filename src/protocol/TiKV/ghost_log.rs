@@ -556,7 +556,7 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
         },
         Action::Collapse { txn: t, key: k } => Proj { rollback: s.rollback.remove((t, k)), ..s },
         Action::FenceSecondary { txn: t, key: k } => Proj { fence: s.fence.insert((t, k)), ..s }, // [T3b-3]
-        Action::DecideAsync { txn: t, ts } => Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), ..s }, // [T3b-4]
+        Action::DecideAsync { txn: t, ts } => Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), commit_auth: s.commit_auth.insert(t, ts), ..s }, // [T3b-4] [step 2b] the decision is its own authority
         Action::Cancel { txn: t } => Proj { cancelled: s.cancelled.insert(t), ..s },
         _ => s,
     }
@@ -621,7 +621,7 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
         Action::PushMin { txn: t, lower } => seq![(Field::Pushed(t), Some(lower)), (Field::LockMin(c[t].primary), Some(lower))],
         Action::Collapse { txn: t, key: k } => seq![(Field::Rollback(t, k), None)],
         Action::FenceSecondary { txn: t, key: k } => seq![(Field::Fence(t, k), Some(0int))], // [T3b-3]
-        Action::DecideAsync { txn: t, ts } => seq![(Field::Commit(t), Some(ts)), (Field::Decided(t), Some(ts))], // [T3b-4]
+        Action::DecideAsync { txn: t, ts } => seq![(Field::Commit(t), Some(ts)), (Field::Decided(t), Some(ts)), (Field::CommitAuth(t), Some(ts))], // [T3b-4] [step 2b]
         Action::Cancel { txn: t } => seq![(Field::Cancelled(t), Some(0int))],
         _ => Seq::empty(),
     }
@@ -902,7 +902,7 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
             lemma_apply_sets_1(s, fs);
         },
         Action::DecideAsync { txn: t, ts } => {
-            lemma_apply_sets_2(s, fs);
+            lemma_apply_sets_3(s, fs);
         },
         _ => {},
     }

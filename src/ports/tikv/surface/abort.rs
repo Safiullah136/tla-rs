@@ -3111,6 +3111,9 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == l2);
                 lemma_commit_batch_view(v, old.modifies@, new.modifies@, kb, c);
                 assert(rb_run_view(v, states, j) == commit_view(vv, kb, c, b));
+                assert(k == cfg.c[tt].primary && !s.decided.dom().contains(tt) ==> !s.commits.dom().contains(tt)) by { // [T3b-4 step 2b] the Couple
+                    if k == cfg.c[tt].primary { assert(primary_home(cfg, tt) == i); assert(!s.installed.dom().contains((tt, k))); }
+                }
                 lemma_commit_keeps_facts(cfg, i, s, k, tt, c);
                 lemma_action_seg_extends(cfg, l, label);
                 lemma_extends_trans(log, l, l2);

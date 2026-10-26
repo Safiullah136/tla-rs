@@ -41,6 +41,11 @@ use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate
 use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments};
 use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
 use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::segments::{prewrite_log_async, lemma_prewrite_segments_async, lemma_prewrite_log_async_extends, async_view, async_writes}; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::compose_bridge::{prewrite_sched_async, lemma_prewrite_log_async_composed, lemma_decide_composed, decide_label, decide_fresh, lemma_run_wf}; // [T3b-4 step 2b]
+use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_async, fmax}; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::couple::lock_floor; // [T3b-4 step 2b]
+use crate::protocol::TiKV::model::Read; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::ready::csl_ready;
 use crate::ports::tikv::storage::txn::commands::resolve_lock::{resolve_gate, known_ok};
 use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::lite_gate;
@@ -1655,5 +1660,312 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     Ok(())
 }
 
+
+// ---------------------------------------------------------------------------------------------------
+// [T3b-4 step 2b] The async run: an async prewrite, the client's decision, the commits under it
+// ---------------------------------------------------------------------------------------------------
+
+/// [T3b-4 step 2b] The client's read of the prewrite replies, off the locks: every key of the transaction carries its
+/// async lock, and the maximum of their minima is the commit timestamp the client decides (`Some`), else `None`.
+fn async_max_min<S: Snapshot>(snap: &S, keys: &Vec<Key>, t: TimeStamp) -> (r: Option<TimeStamp>)
+    requires keys@.len() > 0,
+    ensures r is Some ==> {
+        &&& forall|j: int| 0 <= j < keys@.len() ==> lock_at(snap.mvcc_view(), (#[trigger] keys@[j]).0@) is Some
+            && lock_at(snap.mvcc_view(), keys@[j].0@).unwrap().ts == t
+            && lock_at(snap.mvcc_view(), keys@[j].0@).unwrap().use_async_commit
+            && lock_at(snap.mvcc_view(), keys@[j].0@).unwrap().min_commit_ts.0 <= r.unwrap().0
+        &&& exists|j: int| 0 <= j < keys@.len() && lock_at(snap.mvcc_view(), (#[trigger] keys@[j]).0@).unwrap().min_commit_ts == r.unwrap()
+    },
+{
+    let ghost v = snap.mvcc_view();
+    let mut j: usize = 0;
+    let mut r = TimeStamp::zero();
+    while j < keys.len()
+        invariant
+            j <= keys@.len(), v == snap.mvcc_view(),
+            forall|m: int| 0 <= m < j ==> lock_at(v, (#[trigger] keys@[m]).0@) is Some && lock_at(v, keys@[m].0@).unwrap().ts == t
+                && lock_at(v, keys@[m].0@).unwrap().use_async_commit && lock_at(v, keys@[m].0@).unwrap().min_commit_ts.0 <= r.0,
+            j > 0 ==> exists|m: int| 0 <= m < j && lock_at(v, (#[trigger] keys@[m]).0@).unwrap().min_commit_ts == r,
+        decreases keys@.len() - j,
+    {
+        let got = snap.get_cf(CF_LOCK, &keys[j]);
+        match got {
+            Ok(Some(bytes)) => {
+                proof { assert(v.lock.dom().contains(keys@[j as int].0@) && bytes@ == v.lock[keys@[j as int].0@]); }
+                match Lock::parse(bytes.as_slice()) {
+                    Ok(l) => {
+                        if l.ts != t || !l.use_async_commit { return None; }
+                        if j == 0 || l.min_commit_ts.0 > r.0 { r = l.min_commit_ts; }
+                        proof {
+                            assert(lock_at(v, keys@[j as int].0@) == Some(l));
+                        }
+                    },
+                    Err(_) => { return None; },
+                }
+            },
+            _ => { return None; },
+        }
+        j += 1;
+    }
+    Some(r)
+}
+
+/// [T3b-4 step 2b] An async transaction `t` end to end (the async line's `drive_run`): `p` prewrites its mutations
+/// asynchronously and takes effect (no fallback: the reply carries the maximum of the minima); the client reads the
+/// minima off the locks and decides their maximum (`decide_async`: the decision is its own authority); `cp` commits
+/// the primary and `cs` the secondaries at the decided timestamp, both `ResolveCommit` under the decision — no reply
+/// of the primary in between, no TSO ticket at all. Every step composed: the run is a behaviour of the spec
+/// (`theorem_run`). A fallback (`CommitTsTooLarge`: the reply's minimum is zero) ends the run before the write: the
+/// classic driver's line from there.
+pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteContext<'_, L>, tkeys: Vec<Key>,
+    cp: Commit, ccp: WriteContext<'_, L>, cs: Commit, ccs: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        // the prewrite: an async request
+        prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
+        p.spec_prewriter(arbitrary()).secondary_keys is Some,
+        prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
+        begun(old(e).env(), p.start_ts.0 as int),
+        keys_of_txn(old(e).cfg(), tkeys@, p.start_ts.0 as int), tkeys@.len() > 0,
+        // the transaction's status: not yet committed, aborted, ticketed or cancelled
+        !replay(old(e).log()).commits.dom().contains(p.start_ts.0 as int), !replay(old(e).log()).aborted.contains(p.start_ts.0 as int),
+        !replay(old(e).env()).tickets.dom().contains(p.start_ts.0 as int), !replay(old(e).env()).cancelled.contains(p.start_ts.0 as int),
+        primary_home(old(e).cfg(), p.start_ts.0 as int) == 0,
+        // the manager's fence, in the simplest form: no read recorded at a key of `t` (host-contract.md: the manager's tokens)
+        forall|r: Read| #[trigger] replay(old(e).log()).reads.contains(r) ==> !old(e).cfg().c[p.start_ts.0 as int].keys.contains(r.key),
+        // a fresh run: no rollback or fence record at a key of `t` (the commits' freshness is then the lock order's)
+        forall|c: int, k: int| #![trigger replay(old(e).log()).rollback.contains((c, k))] #![trigger replay(old(e).log()).fence.contains((c, k))]
+            old(e).cfg().c[p.start_ts.0 as int].keys.contains(k) ==>
+            !replay(old(e).log()).rollback.contains((c, k)) && !replay(old(e).log()).fence.contains((c, k)),
+        // the two commit requests: the primary alone, then the secondaries, both of `t`; their commit timestamps are the decision's
+        cp.lock_ts == p.start_ts, cs.lock_ts == p.start_ts,
+        cp.keys@.len() == 1, kid(cp.keys@[0].0@) == old(e).cfg().c[p.start_ts.0 as int].primary,
+        forall|j: int| 0 <= j < cs.keys@.len() ==> kid((#[trigger] cs.keys@[j]).0@) != old(e).cfg().c[p.start_ts.0 as int].primary,
+        keys_hosted(old(e).cfg(), 0, cp.keys@, p.start_ts.0 as int), keys_hosted(old(e).cfg(), 0, cs.keys@, p.start_ts.0 as int),
+        commit_keys_cost(cp.keys@) <= usize::MAX, commit_keys_cost(cs.keys@) <= usize::MAX,
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost i = e.id();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost pg = p;
+    let ghost pp = p.spec_prewriter(arbitrary());
+    let ghost t = p.start_ts;
+    let ghost tt = t.0 as int;
+    let ghost cpk = cp.keys@;
+    let ghost csk = cs.keys@;
+    let start_ts = p.start_ts;
+    proof { lemma_extends_refl(h0); }
+    // ---- the async prewrite
+    let snap_p = e.snapshot();
+    let ghost sp = snap_p;
+    let rp = <Prewrite as WriteCommand<E::Snap, L>>::process_write(p, snap_p, cp_);
+    let ghost rpg = rp;
+    let wp = match rp { Ok(w) => w, Err(err) => { return Err(err); } };
+    if wp.to_be_write.modifies.len() == 0 {
+        e.complete(Ghost(h0), Ghost(sch0));
+        return Ok(());
+    }
+    proof {
+        assert(pp.secondary_keys is Some);
+        assert(prewriter_cert(pp, v0, rpg));
+        assert(wp.to_be_write.modifies@.len() > 0);
+        assert(exists|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+            #[trigger] prewrite_chain_async(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, states, outs)
+            && ms.to_multiset() == pp.mutations@.to_multiset()
+            && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+            && wp.to_be_write.modifies@ == states.last()
+            && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) }));
+    }
+    let ghost (ms, sP, oP, fb) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_async(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, states, outs)
+        && ms.to_multiset() == pp.mutations@.to_multiset()
+        && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+        && wp.to_be_write.modifies@ == states.last()
+        && wp.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) });
+    let ghost perm = choose|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm);
+    let ghost np = ms.len() as int;
+    // the reply: a fallback (the minimum zero) ends the async run here
+    let fell_back = match &wp.pr { ProcessResult::PrewriteResult { result } => result.min_commit_ts.is_zero(), _ => true };
+    if fell_back {
+        e.complete(Ghost(h0), Ghost(sch0));
+        return Ok(());
+    }
+    let ghost log1 = prewrite_log_async(cfg, h0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);
+    let ghost sch1 = prewrite_sched_async(sch0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);
+    proof {
+        assert(fb >= ms.len()); // no fallback: the reply's minimum is the maximum of the minima
+        lemma_muts_optimistic(ms);
+        lemma_muts_hosted_perm(cfg, i, pp.mutations@, ms, perm, tt);
+        // the manager's fence, vacuous: no read at a key of `t`
+        assert forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v0, ms, t, pp.primary@, pp.secondary_keys, fb, oP, j2)
+            && #[trigger] replay(h0).reads.contains(r) && r.key == kid((#[trigger] ms[j2]).spec_key().0@) implies oP[j2].unwrap().0.0 as int > r.ts by {
+            assert(cfg.c[tt].keys.contains(kid(ms[j2].spec_key().0@)));
+        }
+        lemma_prewrite_segments_async(cfg, i, h0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
+        lemma_prewrite_log_async_extends(cfg, h0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);
+        lemma_prewrite_log_async_composed(cfg, h0, env0, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
+        assert(sP.last() == sP[np]);
+        assert(async_view(v0, ms, fb, sP, np) == view_after(v0, sP[np]));
+    }
+    let WriteResult { to_be_write: batch_p, .. } = wp;
+    let _receipt_p = e.write(batch_p, Ghost(log1), Ghost(sch1));
+    let ghost log1 = e.log();
+    let ghost v1 = e.view();
+    let ghost sch1 = e.sched();
+    proof {
+        assert(run_ok(e));
+        assert(extends(h0, log1));
+        // the prewrite installs, rolls back, decides and commits nothing
+        assert(replay(log1).installed == replay(h0).installed && replay(log1).rollback == replay(h0).rollback && replay(log1).fence == replay(h0).fence);
+        assert(replay(log1).commits == replay(h0).commits && replay(log1).aborted == replay(h0).aborted && replay(log1).decided == replay(h0).decided);
+    }
+    // ---- the client reads the minima off the locks and decides their maximum
+    let snap_c = e.snapshot();
+    let rmax = async_max_min(&snap_c, &tkeys, start_ts);
+    let r = match rmax { Some(r) => r, None => { return Ok(()); } };
+    let ghost rr = r.0 as int;
+    proof {
+        assert(snap_c.mvcc_view() == v1);
+        // the locks, through the Couple: every key of `t` is locked by `t` with its minimum (the lock's, async), at most `rr`, one equal
+        assert forall|k: int| #[trigger] cfg.c[tt].keys.contains(k) implies
+            replay(log1).locks.dom().contains(k) && replay(log1).locks[k] == tt && replay(log1).mins.dom().contains(k) && replay(log1).mins[k] <= rr by {
+            let j = choose|j: int| 0 <= j < tkeys@.len() && kid((#[trigger] tkeys@[j]).0@) == k;
+            let kb = tkeys@[j].0@;
+            let l = lock_at(v1, kb).unwrap();
+            assert(kof(k) == kb);
+            assert(mine(cfg, 0, k));
+            assert(replay(log1).locks.dom().contains(k));
+            assert(replay(log1).locks[k] == lock_txn(l));
+            assert(replay(log1).mins.dom().contains(k));
+            assert(replay(log1).mins[k] == lock_floor(l));
+            assert(l.min_commit_ts.0 > l.ts.0); // `view_ok`: an async lock's minimum is above its start
+            assert(lock_floor(l) == l.min_commit_ts.0 as int);
+        }
+        assert(exists|k: int| #[trigger] cfg.c[tt].keys.contains(k) && replay(log1).mins[k] == rr) by {
+            let j = choose|j: int| 0 <= j < tkeys@.len() && lock_at(v1, (#[trigger] tkeys@[j]).0@).unwrap().min_commit_ts == r;
+            let kb = tkeys@[j].0@;
+            let k = kid(kb);
+            let l = lock_at(v1, kb).unwrap();
+            assert(cfg.c[tt].keys.contains(k));
+            assert(kof(k) == kb);
+            assert(replay(log1).mins[k] == lock_floor(l));
+            assert(l.min_commit_ts.0 > l.ts.0);
+        }
+        // the floor: the primary's lock floor
+        let pk = cfg.c[tt].primary;
+        assert(cfg.c[tt].keys.contains(pk));
+        assert(replay(log1).lock_min.dom().contains(pk) && replay(log1).lock_min[pk] == replay(log1).mins[pk]) by {
+            let j = choose|j: int| 0 <= j < tkeys@.len() && kid((#[trigger] tkeys@[j]).0@) == pk;
+            let kb = tkeys@[j].0@;
+            assert(kof(pk) == kb);
+            assert(mine(cfg, 0, pk));
+            assert(replay(log1).locks.dom().contains(pk));
+        }
+        assert(decide_fresh(cfg, log1, env0, tt, rr));
+        // not decided: the Couple (no record of `t` installed on its primary, which `t` locks)
+        assert(!replay(log1).decided.dom().contains(tt));
+    }
+    e.decide_async(Ghost(tt), Ghost(rr));
+    let ghost log2 = e.log();
+    let ghost sch2 = e.sched();
+    proof {
+        assert(log2 == action_seg(cfg, log1, decide_label(tt, rr)));
+        assert(sch2 == sch1.push(0));
+        lemma_decide_composed(cfg, log1, env0, sch1, v1, tt, rr);
+        assert(run_ok(e));
+        crate::ports::tikv::surface::segments::lemma_action_seg_extends(cfg, log1, decide_label(tt, rr));
+        lemma_extends_trans(h0, log1, log2);
+        assert(authorized(log2, tt, rr));
+        assert(crate::ports::tikv::surface::couple::decided_at(replay(log2), tt, rr));
+        assert(commit_evidence_at(log2, env0, tt, rr));
+        assert(tt < rr); // the decision is above the start: the minima are (`view_ok`)
+    }
+    // ---- the commits at the decided timestamp: the primary, then the secondaries
+    let mut cpm = cp;
+    cpm.commit_ts = r;
+    let mut csm = cs;
+    csm.commit_ts = r;
+    let ghost cpg = cpm;
+    let ghost csg = csm;
+    proof {
+        lemma_run_wf(cfg, log2, env0, sch2);
+        // the keys' freshness at the decision: no installed version at it (the lock order), no rollback or fence (the fresh run)
+        assert forall|k: int| #[trigger] cfg.c[tt].keys.contains(k) implies fresh_at(replay(log2), k, rr) by {
+            assert(replay(log2).locks.dom().contains(k) && replay(log2).locks[k] == tt);
+            assert forall|u: int| #[trigger] replay(log2).installed.dom().contains((u, k)) implies replay(log2).installed[(u, k)] != rr by {
+                assert(replay(log2).installed[(u, k)] <= replay(log2).locks[k]);
+            }
+            assert(replay(log2).rollback == replay(h0).rollback && replay(log2).fence == replay(h0).fence);
+            assert(!replay(h0).rollback.contains((rr, k)) && !replay(h0).fence.contains((rr, k)));
+        }
+        assert forall|j: int| 0 <= j < cpk.len() implies fresh_at(replay(log2), kid((#[trigger] cpk[j]).0@), rr) by {
+            assert(cfg.c[tt].keys.contains(kid(cpk[j].0@)));
+        }
+        assert(commit_ready(cfg, 0, log2, cpg));
+        lemma_commit_gate(cfg, 0, log2, cpg, v1);
+    }
+    let snap_cp = e.snapshot();
+    let rcp = <Commit as WriteCommand<E::Snap, L>>::process_write(cpm, snap_cp, ccp);
+    let ghost rcpg = rcp;
+    let wcp = match rcp { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sC, oC) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] commit_chain(v1, cpk, cpg.lock_ts, cpg.commit_ts, states, outs) && wcp.to_be_write.modifies@ == states.last().modifies@;
+    let ghost log3 = commit_log(cfg, log2, cpk, tt, rr, oC, 1);
+    let ghost sch3 = commit_sched(sch2, oC, 1);
+    proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log2, env0, sch2, tt, rr);
+        lemma_commit_segments(cfg, i, log2, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
+        lemma_commit_log_extends(cfg, log2, cpk, tt, rr, oC, 1);
+        lemma_commit_log_composed(cfg, log2, env0, sch2, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
+        lemma_extends_trans(h0, log2, log3);
+        assert(sC.last() == sC[1]);
+    }
+    let WriteResult { to_be_write: batch_cp, .. } = wcp;
+    let receipt_cp = e.write(batch_cp, Ghost(log3), Ghost(sch3));
+    let ghost v2 = e.view();
+    e.applied(receipt_cp);
+    // ---- the secondaries' commit, under the same decision
+    proof {
+        assert(run_ok(e));
+        assert forall|j: int| 0 <= j < csk.len() implies fresh_at(replay(log3), kid((#[trigger] csk[j]).0@), rr) by {
+            let k = kid(csk[j].0@);
+            assert(cfg.c[tt].keys.contains(k));
+            assert(fresh_at(replay(log2), k, rr));
+            assert(outside(cpk, k)) by {
+                assert forall|j2: int| 0 <= j2 < cpk.len() implies kid(#[trigger] cpk[j2].0@) != k by { assert(j2 == 0); }
+            }
+        }
+        assert(authorized(log3, tt, rr));
+        assert(commit_evidence_at(log3, env0, tt, rr));
+        assert(commit_ready(cfg, 0, log3, csg));
+        lemma_commit_gate(cfg, 0, log3, csg, v2);
+    }
+    let snap_cs = e.snapshot();
+    let rcs = <Commit as WriteCommand<E::Snap, L>>::process_write(csm, snap_cs, ccs);
+    let ghost rcsg = rcs;
+    let wcs = match rcs { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost (sS, oS) = choose|states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>|
+        #[trigger] commit_chain(v2, csk, csg.lock_ts, csg.commit_ts, states, outs) && wcs.to_be_write.modifies@ == states.last().modifies@;
+    let ghost ns = csk.len() as int;
+    let ghost log4 = commit_log(cfg, log3, csk, tt, rr, oS, ns);
+    let ghost sch4 = commit_sched(sch3, oS, ns);
+    proof {
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log3, env0, sch3, tt, rr);
+        lemma_commit_segments(cfg, i, log3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
+        lemma_commit_log_extends(cfg, log3, csk, tt, rr, oS, ns);
+        lemma_commit_log_composed(cfg, log3, env0, sch3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
+        lemma_extends_trans(h0, log3, log4);
+        assert(sS.last() == sS[ns]);
+    }
+    let WriteResult { to_be_write: batch_cs, .. } = wcs;
+    let receipt_cs = e.write(batch_cs, Ghost(log4), Ghost(sch4));
+    e.applied(receipt_cs);
+    Ok(())
+}
 
 } // verus!

@@ -1181,3 +1181,29 @@ timestamp may coincide with another transaction's commit timestamp (two async de
 TSO ticket — the spec's `wf` makes tickets injective among the undecided only), so that host asks its commands
 to be TSO-ticketed (`cmd_ticketed`, a premise of `lemma_ready_kept` and of the host's arrival). The concurrent host
 (`CHost`) carries the stable part alone and takes decided commits.
+
+### 4.27 [T3b-4 step 2b-2] The decision as the authority; the async run (2026-10-26)
+
+The decision authorizes the commits it drives: `DecideAsync` also sets `commit_auth[t] = ts`, in the spec and in
+the node log alike (the client who decided, or a resolver computing the same maximum, commits every key under it —
+TiKV's resolver never consults the primary, and the client's own commit of the primary is `ResolveCommit` under
+its decision). The composition folds the entry as the primary's; `store_facts` now says an authority is the store's
+own commit (`authority_sound`) and a decided transaction's authority is its decision (`wf`): `decided_at ⇒
+authorized`, so no status observation sits between the decision and the commits. The floor the decision needs is
+the primary's lock floor (`lock_min[primary] <= ts`): the async prewrite raised `lower[t]` with the primary's
+minimum, and `partition_ok` (`lock_min_ok`) says the primary's lock floor *is* `lower[t]`.
+
+The hook is idempotent: `decide_async(t, ts)` under "already decided at `ts`" records nothing (`decide_segs`); the
+second decider — the resolver, with the client alive — computes the same maximum (`min_sound`), which is what TiKV
+needs. Its fresh premise `decide_fresh` is the client's aggregate of the replies: every key of `t` locked by `t` with
+a minimum at most `ts`, one equal to it; `t` neither cancelled, committed nor aborted. Under the concurrent host the
+decision keeps the live commands' stable readiness because the evidence only grows (`lemma_stable_decide`: the
+authority gains `t` alone — an uncommitted transaction has none — and the decisions gain `t`).
+
+`drive_async_run` is the async line's `drive_run`: the async prewrite's chain, the client's read of the minima off
+the locks (`async_max_min`; the Couple makes a lock's `min_commit_ts` the projection's minimum, since an async
+lock's minimum is above its start, `view_ok`), the decision, the primary's then the secondaries' commits at it. Its
+premises beyond the classic run's: no read recorded at a key of `t` (the manager's fence in its simplest form; the
+general one is T3b-1's token) and, for a fresh run, no rollback or fence record at a key of `t` (the commits'
+freshness is then the lock order's: an installed version of a key `t` locks is at or below `t`, below the
+decision). A fallback (the reply's minimum zero) ends the run before the write.

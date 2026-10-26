@@ -299,6 +299,9 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
             lower: if k == c[t].primary { s.lower.insert(t, raise(s.lower[t], min)) } else { s.lower }, ..s },
         Action::DecideAsync { txn: t, ts } => State {
             commits: s.commits.insert(t, ts), tickets: s.tickets.insert(t, ts),
+            // [T3b-4 step 2b] the decision is the status: the decider (the client, or a resolver computing the same
+            // maximum) commits every key, the primary's included, under it (`ResolveCommit`)
+            commit_auth: s.commit_auth.insert(t, ts),
             async_decided: s.async_decided.insert(t), ..s },
         Action::FenceSecondary { txn: t, key: k } => State { fence: s.fence.insert((t, k)), ..s },
         Action::Stutter => s,
@@ -335,6 +338,8 @@ pub open spec fn wf(c: Config, s: State) -> bool {
     // [T3b-4 step 2] a decided transaction's primary, while it holds it, carries its minimum (set with the lock, gone
     // with it): what the implementation reads to keep the abort side off a decided transaction
     &&& forall|t: int| #[trigger] s.async_decided.contains(t) && owns(s, t, c[t].primary) ==> s.mins.dom().contains(c[t].primary)
+    // [T3b-4 step 2b] a decided transaction's status is its own authority (set by the decision, never removed)
+    &&& forall|t: int| #[trigger] s.async_decided.contains(t) ==> s.commit_auth.dom().contains(t)
     // [T3a] a TSO ticket is of a transaction that fell back: some key has no minimum (while unaborted)
     &&& forall|t: int| #[trigger] s.tickets.dom().contains(t) && !s.async_decided.contains(t)
         && !s.aborted.contains(t) ==> !all_mins(c, s, t)

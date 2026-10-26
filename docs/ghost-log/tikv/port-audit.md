@@ -1321,3 +1321,14 @@ the composition premises, `resolve_evidence_at`, the evidence frame with `decide
 `t < cts`), `surface/drivers.rs` / `surface/effects.rs` (the evidence disjunction, the derivations),
 `storage/txn/{sched_store,sched_ghost,scheduler}.rs` (`lemma_stable_decide` by arms under monotone evidence, the
 sequential host's `cmd_ticketed`), as coupling.md §4.26.
+
+### 4.61 [T3b-4 step 2b-2] The decision as the authority; the async run (2026-10-26)
+
+No code change: `protocol/TiKV/{model,safety}.rs` (`DecideAsync`'s authority, `wf`'s clause, `lemma_wf_decided_auth`,
+`step_authority` by arms), `protocol/TiKV/{ghost_log,compose}.rs` (the node log's `Field::CommitAuth` set, the
+composition's authority fold), `surface/couple.rs` (`store_facts`' two authority clauses), `surface/compose_bridge.rs`
+(`decide_fresh`, `decide_segs`, `decide_sched`, `lemma_decide_composed` off the primary's lock floor, the observe's
+authority facts), `surface/segments.rs` (`lemma_couple_same_proj`'s authority premises; the async step's floor frame
+spelled out), `surface/store.rs` and `storage/txn/scheduler.rs` (the idempotent hook), `surface/drivers.rs`
+(`async_max_min`, `drive_async_run`), the harness (`prewrite_async_cmd`, scenario AA; the trace re-recorded), as
+coupling.md §4.27.

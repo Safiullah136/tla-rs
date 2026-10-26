@@ -950,6 +950,15 @@ pub proof fn lemma_observe_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
     assert(replay(action_seg(cfg, log, label)) == s_);
     assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed && s_.rollback == s.rollback
         && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed && s_.decided == s.decided);
+    // [T3b-4 step 2b] the authority facts after the observation: the entry is the commit's; a decided transaction's
+    // authority was its decision, which is its commit
+    assert forall|u: int| #[trigger] s_.commit_auth.dom().contains(u) implies s_.commits.dom().contains(u) && s_.commit_auth[u] == s_.commits[u] by {
+        if u != t || !s.commits.dom().contains(t) { assert(s.commit_auth.dom().contains(u) && s_.commit_auth[u] == s.commit_auth[u]); }
+    }
+    assert forall|u: int| #[trigger] s_.decided.dom().contains(u) implies s_.commit_auth.dom().contains(u) && s_.commit_auth[u] == s_.decided[u] by {
+        assert(s.commit_auth.dom().contains(u) && s.commit_auth[u] == s.decided[u]);
+        if u == t && s.commits.dom().contains(t) { assert(s.commit_auth[t] == s.commits[t]); }
+    }
     crate::ports::tikv::surface::segments::lemma_couple_same_proj(cfg, 0, v, s, s_);
     lemma_ev_observe(cfg, log, env, sched, t);
     lemma_store_segment(cfg, log, env, sched, label);
@@ -1116,6 +1125,29 @@ pub open spec fn decide_label(t: int, ts: int) -> TLabel {
     TLabel { action: Action::DecideAsync { txn: t, ts }, ev: Ev { begun: true, not_cancelled: true, all_locked: true, all_mins: true, max_min: true, lower_ok: true, ..no_ev() } }
 }
 
+/// [T3b-4 step 2b] The client's (or the resolver's) aggregate of the prewrite replies, as the hook's fresh premise: `t`
+/// neither cancelled, committed, aborted nor pushed, every key of `t` locked by `t` with a minimum at most `ts`, one
+/// equal to it, `ts` at or above the floor.
+pub open spec fn decide_fresh(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, t: int, ts: int) -> bool {
+    let s = replay(log);
+    &&& !replay(env).cancelled.contains(t)
+    &&& !s.commits.dom().contains(t) && !s.aborted.contains(t)
+    &&& s.lock_min.dom().contains(cfg.c[t].primary) && s.lock_min[cfg.c[t].primary] <= ts // the floor: the primary's lock floor
+    &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> s.locks.dom().contains(k) && s.locks[k] == t && s.mins.dom().contains(k)
+    &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> s.mins[k] <= ts
+    &&& exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && s.mins[k] == ts
+}
+
+/// [T3b-4 step 2b] The history after the hook: the decision's segment, or the history as it was when `t` is already
+/// decided at `ts` — a second decider (the resolver, with the client alive) computes the same maximum (`min_sound`) and
+/// records nothing. What makes the hook idempotent, as TiKV's resolver needs it (it never consults the primary).
+pub open spec fn decide_segs(cfg: TCfg, log: Seq<Entry>, t: int, ts: int) -> Seq<Entry> {
+    if decided_at(replay(log), t, ts) { log } else { action_seg(cfg, log, decide_label(t, ts)) }
+}
+pub open spec fn decide_sched(log: Seq<Entry>, sched: Seq<int>, t: int, ts: int) -> Seq<int> {
+    if decided_at(replay(log), t, ts) { sched } else { sched.push(0) }
+}
+
 /// [T3b-4 step 2] The decision composes: `t` begun and not cancelled (the environment's), every key of `t` locked by
 /// `t` with a minimum, `ts` their maximum and at least the floor (the store's own fields), `t` neither committed nor
 /// aborted nor pushed; the history gains the decision, the view is untouched.
@@ -1123,15 +1155,20 @@ pub proof fn lemma_decide_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
     requires
         store_composed(cfg, log, env, sched), store_inv(cfg, 0, log, v),
         tx_known(cfg, t), primary_home(cfg, t) == 0,
-        begun(env, t), !replay(env).cancelled.contains(t), ts >= replay(env).initial_floor[t],
-        !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t), !replay(log).pushed.dom().contains(t),
+        begun(env, t), !replay(env).cancelled.contains(t),
+        !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t),
+        // [T3b-4 step 2b] the floor is the primary's lock floor (`partition_ok`: `lock_min_ok`), which the async prewrite
+        // raised with its minimum: `ts` at or above it
+        replay(log).lock_min.dom().contains(cfg.c[t].primary) && replay(log).lock_min[cfg.c[t].primary] <= ts,
         forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> replay(log).locks.dom().contains(k) && replay(log).locks[k] == t && replay(log).mins.dom().contains(k),
         forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> replay(log).mins[k] <= ts,
         exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && replay(log).mins[k] == ts,
     ensures
         store_composed(cfg, action_seg(cfg, log, decide_label(t, ts)), env, sched.push(0)),
         store_inv(cfg, 0, action_seg(cfg, log, decide_label(t, ts)), v),
-        replay(action_seg(cfg, log, decide_label(t, ts))) == (Proj { commits: replay(log).commits.insert(t, ts), decided: replay(log).decided.insert(t, ts), ..replay(log) }),
+        replay(action_seg(cfg, log, decide_label(t, ts))) == (Proj { commits: replay(log).commits.insert(t, ts), decided: replay(log).decided.insert(t, ts), commit_auth: replay(log).commit_auth.insert(t, ts), ..replay(log) }),
+        authorized(action_seg(cfg, log, decide_label(t, ts)), t, ts), // [T3b-4 step 2b] the decision is its own authority
+        !replay(log).commit_auth.dom().contains(t), // [T3b-4 step 2b] (`store_facts`: an authority is a commit's, and `t` is uncommitted)
 {
     lemma_env_cert(cfg, log, env, sched);
     let s = replay(log);
@@ -1142,7 +1179,8 @@ pub proof fn lemma_decide_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
     lemma_action_seg(cfg, 0, log, label);
     let s_ = local_apply(cfg, s, label.ev, a);
     assert(replay(action_seg(cfg, log, label)) == s_);
-    assert(s_ == (Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), ..s }));
+    assert(s_ == (Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), commit_auth: s.commit_auth.insert(t, ts), ..s }));
+    assert(!s.commit_auth.dom().contains(t)); // [T3b-4 step 2b] `store_facts`: an authority is a commit's
     // the Couple: the commit clause admits the decision; the store's facts: the decided transaction holds its primary
     assert(cfg.c[t].keys.contains(cfg.c[t].primary));
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == 0 implies
@@ -1165,7 +1203,13 @@ pub proof fn lemma_decide_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
         let k0 = choose|k: int| #[trigger] cfg.c[t].keys.contains(k) && replay(log).mins[k] == ts;
         assert(g.mins[k0] == ts);
     }
-    assert(g.lower[t] == replay(env).initial_floor[t]);
+    // [T3b-4 step 2b] the floor: the primary's lock floor is `lower[t]` (`partition_ok`'s `lock_min_ok`)
+    reveal(store_composed);
+    crate::protocol::TiKV::compose_ext::lemma_final_inv(cfg, run_logs(log, env), sched);
+    assert(crate::protocol::TiKV::compose::partition_ok(cfg, run_state(cfg, log, env, sched)));
+    assert(crate::protocol::TiKV::compose::lock_min_ok(cfg, run_state(cfg, log, env, sched), 0, cfg.c[t].primary));
+    assert(g.lower[t] == crate::protocol::TiKV::compose::lower_of(cfg, run_state(cfg, log, env, sched), t));
+    assert(g.lower[t] <= ts);
     assert(ev_ok(cfg, g, label));
     lemma_store_segment(cfg, log, env, sched, label);
 }

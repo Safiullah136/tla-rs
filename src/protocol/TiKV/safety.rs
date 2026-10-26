@@ -124,6 +124,27 @@ pub proof fn lemma_wf_async_decided(c: Config, s: State, a: Action)
     }
 }
 
+/// [T3b-4 step 2b] A decided transaction's authority: set by the decision, and no action removes an authority entry.
+pub proof fn lemma_wf_decided_auth(c: Config, s: State, a: Action)
+    requires config_ok(c), inv(c, s), enabled(c, s, a),
+    ensures forall|t: int| #[trigger] apply(c, s, a).async_decided.contains(t) ==> apply(c, s, a).commit_auth.dom().contains(t),
+{
+    let n = apply(c, s, a);
+    assert(wf(c, s));
+    assert forall|t: int| #[trigger] n.async_decided.contains(t) implies n.commit_auth.dom().contains(t) by {
+        if s.async_decided.contains(t) {
+            assert(s.commit_auth.dom().contains(t));
+            match a {
+                Action::ObserveStatus { txn } => {},
+                Action::DecideAsync { txn, ts } => {},
+                _ => {},
+            }
+        } else {
+            assert(a is DecideAsync);
+        }
+    }
+}
+
 /// [T3b-4 step 2] A decided transaction's primary carries its minimum while held: set with the lock
 /// (`PrewriteAsync`), removed only with it; a decided transaction prewrites nothing (its primary is installed or
 /// owned, `commit_ready`).
@@ -331,6 +352,7 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
     }
     lemma_wf_async_decided(c, s, a);
     lemma_wf_decided_min(c, s, a); // [T3b-4 step 2]
+    lemma_wf_decided_auth(c, s, a); // [T3b-4 step 2b]
     lemma_wf_fell_back(c, s, a);
     // [T3a] a minimum: an async lock's, above its transaction's start
     assert forall|k: int| #[trigger] n.mins.dom().contains(k) implies n.locks.dom().contains(k) && n.mins[k] > n.locks[k] by {
@@ -706,6 +728,14 @@ pub proof fn step_authority(c: Config, s: State, a: Action)
     ensures authority_sound(apply(c, s, a)),
 {
     let n = apply(c, s, a);
+    // [T3b-4 step 2b] the decision's authority is its commit
+    assert forall|t: int| #[trigger] n.commit_auth.dom().contains(t) implies n.commits.dom().contains(t) && n.commit_auth[t] == n.commits[t] by {
+        match a {
+            Action::DecideAsync { txn, ts } => {},
+            Action::ObserveStatus { txn } => {},
+            _ => {},
+        }
+    }
     assert forall|p: (int, int)| #![auto] n.bypass.contains(p) implies
         n.lower.dom().contains(p.0) && (n.aborted.contains(p.0) || n.lower[p.0] > p.1
             || (n.commits.dom().contains(p.0) && n.commits[p.0] > p.1)) by {

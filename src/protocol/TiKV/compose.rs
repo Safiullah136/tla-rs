@@ -875,9 +875,10 @@ proof fn lemma_compose_decide_async(cfg: TCfg, ds: DState, i: int, label: TLabel
     assert(g.lower.dom().contains(t));
     assert(pending(g, t));
     assert(enabled(c, g, label.action));
-    assert(s_ == Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), ..s });
+    assert(s_ == Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), commit_auth: s.commit_auth.insert(t, ts), ..s });
     assert(store_ok(cfg, s_, i)) by {
         assert forall|u: int| #[trigger] s_.commits.dom().contains(u) implies tx_known(cfg, u) && primary_home(cfg, u) == i by {}
+        assert forall|u: int| #[trigger] s_.commit_auth.dom().contains(u) implies tx_known(cfg, u) && primary_home(cfg, u) == i by {} // [step 2b]
         assert forall|u: int| #[trigger] s_.decided.dom().contains(u) implies tx_known(cfg, u) && primary_home(cfg, u) == i
             && s_.commits.dom().contains(u) && s_.commits[u] == s_.decided[u] by {}
     }
@@ -935,10 +936,14 @@ proof fn lemma_compose_decide_async(cfg: TCfg, ds: DState, i: int, label: TLabel
             if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].aborted == s.aborted); }
         }
     }
-    assert(g_.commit_auth =~= g.commit_auth) by {
-        assert forall|u: int| #![auto] g_.commit_auth.dom().contains(u) == g.commit_auth.dom().contains(u)
-            && (g_.commit_auth.dom().contains(u) ==> g_.commit_auth[u] == g.commit_auth[u]) by {
-            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].commit_auth == s.commit_auth); }
+    // [T3b-4 step 2b] the authority gains the decision (the primary's own entry)
+    assert(g_.commit_auth =~= g.commit_auth.insert(t, ts)) by {
+        assert forall|u: int| #![auto] g_.commit_auth.dom().contains(u) || g.commit_auth.insert(t, ts).dom().contains(u) implies
+            g_.commit_auth.dom().contains(u) == g.commit_auth.insert(t, ts).dom().contains(u)
+            && (g_.commit_auth.dom().contains(u) ==> g_.commit_auth[u] == g.commit_auth.insert(t, ts)[u]) by {
+            if u != t && 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i {
+                assert(ds_.stores[i].commit_auth.dom().contains(u) == s.commit_auth.dom().contains(u));
+            }
         }
     }
     assert(g_.abort_auth =~= g.abort_auth) by {

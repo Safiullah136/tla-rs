@@ -259,7 +259,7 @@ mod scenarios {
     use crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager;
     use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, ExtraOp};
     use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
-    use crate::ports::tikv::surface::drivers::{drive_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
+    use crate::ports::tikv::surface::drivers::{drive_run, drive_async_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
         drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl};
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
@@ -283,6 +283,13 @@ mod scenarios {
             skip_constraint_check: false, txn_size: keys.len() as u64, min_commit_ts: TimeStamp::new(start_ts + 1),
             max_commit_ts: TimeStamp::zero(), secondary_keys: None, try_one_pc: false, assertion_level: AssertionLevel::Off,
         }
+    }
+
+    // [T3b-4 step 2b] an async-commit prewrite: the secondaries listed (every key but the primary), no `max_commit_ts` bound
+    fn prewrite_async_cmd(keys: &[&str], start_ts: u64) -> Prewrite {
+        let mut p = prewrite_cmd(keys, start_ts);
+        p.secondary_keys = Some(keys[1..].iter().map(|k| k.as_bytes().to_vec()).collect());
+        p
     }
 
     fn commit_cmd(keys: &[&str], lock_ts: u64, commit_ts: u64) -> Commit {
@@ -640,6 +647,19 @@ mod scenarios {
         }
         let dump = e.dump();
         e.note(format!("final state:\n{}", dump));
+        // AA. [T3b-4 step 2b] the async run: t=9000 prewrites za1 (primary), za2, za3 asynchronously (fresh keys; the
+        //     secondaries listed, no `max_commit_ts` bound: no fallback); the client reads the minima off the locks and
+        //     decides their maximum (`decide_async`); the primary, then the secondaries, commit at it — `ResolveCommit`
+        //     under the decision, no reply of the primary and no TSO ticket in between
+        {
+            let mut s1 = Statistics::default(); let mut s2 = Statistics::default(); let mut s3 = Statistics::default();
+            let r = drive_async_run(&mut e, prewrite_async_cmd(&["za1", "za2", "za3"], 9000), ctx(&lm, &mut s1, &cache),
+                vec![key("za1"), key("za2"), key("za3")], commit_cmd(&["za1"], 9000, 0), ctx(&lm, &mut s2, &cache),
+                commit_cmd(&["za2", "za3"], 9000, 0), ctx(&lm, &mut s3, &cache));
+            report("AA drive_async_run", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AA final state:\n{}", e.dump()));
+        }
+
         e.trace
     }
 }

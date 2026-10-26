@@ -20,7 +20,8 @@ use vstd::resource::Loc;
 use vstd::iset::ISet;
 use crate::ports::tikv::surface::couple::{mine, couple, store_facts, view_after, read_ev, read_of, read_label, lemma_read_cert, batch_held};
 use crate::ports::tikv::surface::segments::extends;
-use crate::ports::tikv::surface::compose_bridge::{store_composed, begun, begin_label, snapshot_label, issue_label, observe_label, decide_label, read_sched};
+use crate::ports::tikv::surface::compose_bridge::{store_composed, begun, begin_label, snapshot_label, issue_label, observe_label, decide_label, decide_fresh, decide_segs, decide_sched, read_sched};
+use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
 use crate::ports::tikv::storage::kv::{Snapshot, WriteData};
 use crate::ports::tikv::txn_types::{Key, Lock, LockType, TimeStamp, TsSet, ts_set_has, lock_lets_through};
 
@@ -209,18 +210,14 @@ pub trait Engine: Sized + Send + 'static {
     /// with its minimum): `DecideAsync{t, ts}` appended to the primary's history, `ts` the maximum of the minima.
     /// The premises are the client's aggregate of the replies (every key of `t` locked by `t` with a minimum at most
     /// `ts`, one equal to it) and the floor; the composition checks them against the composed state.
+    /// [step 2b] Idempotent: already decided at `ts` (a second decider computed the same maximum), nothing is recorded.
     fn decide_async(&mut self, t: Ghost<int>, ts: Ghost<int>)
         requires
             crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@), crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == 0,
-            begun(old(self).env(), t@), !replay(old(self).env()).cancelled.contains(t@), ts@ >= replay(old(self).env()).initial_floor[t@],
-            !replay(old(self).log()).commits.dom().contains(t@), !replay(old(self).log()).aborted.contains(t@),
-            !replay(old(self).log()).pushed.dom().contains(t@),
-            forall|k: int| #[trigger] old(self).cfg().c[t@].keys.contains(k) ==>
-                replay(old(self).log()).locks.dom().contains(k) && replay(old(self).log()).locks[k] == t@ && replay(old(self).log()).mins.dom().contains(k),
-            forall|k: int| #[trigger] old(self).cfg().c[t@].keys.contains(k) ==> replay(old(self).log()).mins[k] <= ts@,
-            exists|k: int| #[trigger] old(self).cfg().c[t@].keys.contains(k) && replay(old(self).log()).mins[k] == ts@,
+            begun(old(self).env(), t@),
+            decided_at(replay(old(self).log()), t@, ts@) || decide_fresh(old(self).cfg(), old(self).log(), old(self).env(), t@, ts@),
         ensures
-            self.log() == action_seg(old(self).cfg(), old(self).log(), decide_label(t@, ts@)), self.sched() == old(self).sched().push(0),
+            self.log() == decide_segs(old(self).cfg(), old(self).log(), t@, ts@), self.sched() == decide_sched(old(self).log(), old(self).sched(), t@, ts@),
             self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(),
             self.toks_id() == old(self).toks_id();
 
