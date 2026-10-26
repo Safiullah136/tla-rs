@@ -2,7 +2,6 @@
 //! [O8-3d] the batch's membership entry (at most one, B row 17) records as `LProposeConfChange` (S9) at its position.
 
 use vstd::prelude::*;
-use crate::protocol::RaftOR::ghost_log::RaftOrP;
 use crate::protocol::RaftOR::types::*;
 use crate::protocol::RaftOR::raft::{LClientRequest, config_after, outgoing_after, change_in_universe, change_legal, quorum_refines, committed_at_current_term_of, conf_entry_at};
 use crate::protocol::RaftOR::membership::{LProposeConfChange, confs_applied};
@@ -213,7 +212,6 @@ pub proof fn lemma_batch(l: Seq<Entry>, es: Seq<LLogEntry>, c: LConstants, jm: O
         fully_closed(cr_log(l, es)),
         replay(cr_log(l, es)) == cr_post(replay(l), es),
         l.is_prefix_of(cr_log(l, es)),
-        crate::protocol::ghost_log_tickets_bridge::seq_disc::<RaftOrP>(l) ==> crate::protocol::ghost_log_tickets_bridge::seq_disc::<RaftOrP>(cr_log(l, es)),   // [O10]
     decreases es.len(),
 {
     let s0 = replay(l);
@@ -274,13 +272,9 @@ impl RaftState {
                 accepted_g: Ghost(if es.len() == 0 { old(self).gs.accepted_g@ } else { (old(self).gs.log_g@.len() + es.len()) as int }),
                 ..old(self).gs }, ..*old(self) }),
     {
-        let ghost l = self.glog();
-        let ghost c = self.gc();
-        proof { self.lemma_log_ok_props(); lemma_batch(l, es, c, jm); lemma_cr_closed(replay(l), es, jm); }
-        let ghost l2 = cr_log(l, es);
-        let ghost res = crate::ports::openraft::coupling::segment::extend_by(self.ghist(), self.gbook(), l2, c);
-        self.gs.log = Ghost(crate::ports::openraft::coupling::gstate::TLog { hist: res.0, book: res.1 });
-        proof { self.lemma_log_ok_props(); }
+        let ghost l = self.gs.log@;
+        proof { lemma_batch(l, es, self.gc(), jm); lemma_cr_closed(replay(l), es, jm); }
+        self.gs.log = Ghost(cr_log(l, es));
         self.gs.log_g = Ghost(self.gs.log_g@ + es);
         self.gs.accepted_g = Ghost(if es.len() == 0 { self.gs.accepted_g@ } else { self.gs.log_g@.len() as int });
     }

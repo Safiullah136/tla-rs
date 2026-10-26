@@ -6,43 +6,31 @@
 //! `RaftState`'s derived `Debug`/`PartialEq` (which `Ghost` does not implement) still apply: the
 //! wrapper's are written by hand, outside `verus!` (ghost state is invisible to the code).
 //!
-//! [O10] The log is a ticket history (`src/protocol/ghost_log_tickets.rs`): a sequence of records, an
-//! effect or a `Close` naming the positions it certifies and its ticket, with the ledger `Book` routing
-//! effects to tickets. What every proof reads is the *certified log* `glog()`: the certified groups laid
-//! out as a sequential log (`cert_log`), which under the sequential discipline of O4 (every action
-//! opened and closed within one call, `quiescent`) is exactly the log the proofs were written against:
-//! `replay`, `recorded`, `segment` shapes, the read witnesses and the composition are unchanged. The
-//! writers go through `record_segment_if` (one segment as one ticket) and `ticket_extend` (a suffix of
-//! segments computed as a value, for the builders). The follower's append is the action that will
-//! stay open across calls (O10-8); until then `log_ok` includes `quiescent`.
+//! The ghost operations are raft-rs A3's (`src/ports/raftrs/coupling.rs` `open_recv` .. `close_seg`),
+//! stated over the log alone: `log_ok` (every closed segment refines, the log is well formed and
+//! routed) is what they keep; the coupling with the code (`view.rs`) is the caller's.
 
 use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
 use crate::protocol::RaftOR::ghost_log::{
-    Entry, LogField, LogValue, ActionLabel, RaftOrP, init_state, replay, log_inv, wf as log_wf, fully_closed, routed,
+    Entry, LogField, LogValue, ActionLabel, replay, apply_set, log_inv, wf as log_wf, fully_closed,
+    seg_state, seg_sends, seg_trigger, last_boundary, action_holds, label_compatible, routed, seg_dsts_ok,
+    lemma_seg_open, lemma_seg_set, lemma_seg_send, lemma_seg_close, lemma_routed_push_non_close,
+    lemma_routed_push_close, lemma_fully_closed_props,
 };
 use crate::ports::openraft::raft_state::RaftState;
-use crate::ports::openraft::coupling::segment::{segment_ok, apply_sets, send_msgs, lemma_apply_sets_push, lemma_send_msgs_push, lemma_apply_sets_empty};
+use crate::protocol::RaftOR::ghost_log::RaftOrP;
+use crate::protocol::ghost_log_node::{LogNode, open_group, record_set, record_send, close_group};
 use crate::protocol::RaftOR::raft::{LFlush, LTimeout};
 use crate::protocol::RaftOR::membership::timeout_ok;
-use crate::protocol::ghost_log_tickets::{Book, empty_book, pending, raw_replay_from, lemma_log_refines_empty, lemma_book_empty};
-use crate::protocol::ghost_log_tickets_bridge::{ticket_ok, cert_log, lemma_cert_log_ok, lemma_cert_log_no_marks, lemma_cert_log_disc, no_marks, opened, non_empty_segments, seq_disc};
+use crate::protocol::RaftOR::ghost_log::{lemma_no_send_entries};
 
 verus! {
 
-/// One record of the ticket history, at RaftOR.
-pub type Rec = crate::protocol::ghost_log_tickets::Rec<RaftOrP>;
-
-/// [O10] The ticketed log: the history and the ledger.
-pub struct TLog {
-    pub hist: Seq<Rec>,
-    pub book: Book,
-}
-
 /// The ghost fields (coupling.md §1).
 pub struct GhostState {
-    /// [O10] the ghost log: a ticket history with its ledger
-    pub log: Ghost<TLog>,
+    /// the ghost log
+    pub log: Ghost<Seq<Entry>>,
     /// the spec constants: `my_id = rank(id)`, the servers and the initial voters as ranks
     pub c: Ghost<LConstants>,
     /// the static node set (K1); `rank` over it is the index space
@@ -73,12 +61,12 @@ pub struct GhostState {
 }
 
 impl GhostState {
-    /// A fresh node's ghost state: the empty history; the constants are set by `Engine::ghost_init`.
+    /// A fresh node's ghost state: the empty log; the constants are set by `Engine::ghost_init`.
     pub fn new() -> (r: Self)
         ensures r.fresh(),
     {
         GhostState {
-            log: Ghost(TLog { hist: Seq::empty(), book: empty_book() }),
+            log: Ghost(Seq::empty()),
             c: Ghost(arbitrary()),
             universe: Ghost(arbitrary()),
             log_g: Ghost(Seq::empty()),
@@ -98,8 +86,7 @@ impl GhostState {
     }
 
     pub open spec fn fresh(&self) -> bool {
-        &&& self.log@.hist == Seq::<Rec>::empty()
-        &&& self.log@.book == empty_book()
+        &&& self.log@ == Seq::<Entry>::empty()
         &&& self.log_g@ == Seq::<LLogEntry>::empty()
         &&& self.voted_g@ == false
         &&& self.voted_for_g@ == 0
@@ -125,55 +112,121 @@ impl Clone for GhostState {
 
 impl Copy for GhostState {}
 
-impl RaftState {
-    /// [O10] The ticket history and its ledger.
-    pub open spec fn ghist(&self) -> Seq<Rec> { self.gs.log@.hist }
-    pub open spec fn gbook(&self) -> Book { self.gs.log@.book }
+/// [O10] The node the library's ghost operations act on: the log and the constants live in `gs`,
+/// `push`/`set_log` touch the log alone (`log_frame`).
+impl LogNode<RaftOrP> for RaftState {
+    open spec fn log(&self) -> Seq<Entry> { self.gs.log@ }
+    open spec fn consts(&self) -> LConstants { self.gs.c@ }
+    open spec fn frame(pre: &Self, post: &Self) -> bool { post.log_frame(pre) }
+    fn push(&mut self, Ghost(e): Ghost<Entry>) {
+        let ghost l = self.gs.log@;
+        self.gs.log = Ghost(l.push(e));
+    }
+    fn set_log(&mut self, Ghost(l): Ghost<Seq<Entry>>) {
+        self.gs.log = Ghost(l);
+    }
+}
 
-    /// The certified log: the certified groups in ticket order, laid out as a sequential log. The
-    /// log every proof reads.
-    pub open spec fn glog(&self) -> Seq<Entry> { cert_log::<RaftOrP>(self.ghist()) }
+impl RaftState {
+    pub open spec fn glog(&self) -> Seq<Entry> { self.gs.log@ }
 
     pub open spec fn gc(&self) -> LConstants { self.gs.c@ }
 
-    /// Nothing pending: every recorded effect is certified.
-    pub open spec fn quiescent(&self) -> bool { pending::<RaftOrP>(self.ghist()).len() == 0 }
-
-    /// The log layer's invariant: the history refines (every certified group a legal action from
-    /// the groups before it, the raw replay the certified state plus the pending effects), the ledger
-    /// is well formed, every certified group opens with an opener, and (O4's discipline) nothing is
-    /// pending.
+    /// The log layer's invariant: every closed segment refines, the log is well formed and routed.
     pub open spec fn log_ok(&self) -> bool {
-        &&& ticket_ok::<RaftOrP>(init_state(), self.ghist(), self.gbook(), self.gc())
-        &&& self.quiescent()
-    }
-
-    /// What `log_ok` says of the certified log: the sequential discipline, and the replay is the raw replay.
-    pub proof fn lemma_log_ok_props(&self)
-        requires self.log_ok(),
-        ensures
-            log_inv(self.glog(), self.gc()), log_wf(self.glog()), routed(self.glog()), fully_closed(self.glog()),
-            seq_disc::<RaftOrP>(self.glog()),
-            replay(self.glog()) == raw_replay_from::<RaftOrP>(init_state(), self.ghist()),
-    {
-        lemma_cert_log_ok::<RaftOrP>(init_state(), self.ghist(), self.gbook(), self.gc());
-        lemma_cert_log_no_marks::<RaftOrP>(init_state(), self.ghist(), self.gbook(), self.gc());
-        lemma_cert_log_disc::<RaftOrP>(init_state(), self.ghist(), self.gbook(), self.gc());
-    }
-
-    /// A fresh ghost state satisfies the log layer's invariant, for any constants.
-    pub proof fn lemma_fresh_log_ok(&self)
-        requires self.gs.fresh(),
-        ensures self.log_ok(), self.glog() == Seq::<Entry>::empty(),
-    {
-        lemma_log_refines_empty::<RaftOrP>(init_state(), self.gc());
-        lemma_book_empty::<RaftOrP>();
-        assert(self.glog() =~= Seq::<Entry>::empty());
+        &&& log_inv(self.glog(), self.gc())
+        &&& log_wf(self.glog())
+        &&& routed(self.glog())
     }
 
     /// Only the ghost log changed.
     pub open spec fn log_frame(&self, pre: &RaftState) -> bool {
         *self == (RaftState { gs: GhostState { log: self.gs.log, ..pre.gs }, ..*pre })
+    }
+
+    /// Opens a message-triggered group with the received message's view.
+    pub fn open_recv(&mut self, Ghost(src): Ghost<int>, Ghost(m): Ghost<LRaftMessage>)
+        requires
+            old(self).log_ok(),
+            fully_closed(old(self).glog()),
+        ensures
+            self.glog() == old(self).glog().push(Entry::Recv(src, m)),
+            self.log_ok(),
+            replay(self.glog()) == replay(old(self).glog()),
+            seg_state(self.glog()) == replay(old(self).glog()),
+            seg_sends(self.glog()) == Seq::<LRaftMessage>::empty(),
+            seg_trigger(self.glog()) == Option::Some(Entry::Recv(src, m)),
+            self.log_frame(old(self)),
+    {
+        open_group::<RaftOrP, RaftState>(self, Ghost(Entry::Recv(src, m)));
+    }
+
+    /// Opens a spontaneous group (timer, client input, leader-driven push).
+    pub fn open_tick(&mut self)
+        requires
+            old(self).log_ok(),
+            fully_closed(old(self).glog()),
+        ensures
+            self.glog() == old(self).glog().push(Entry::Tick),
+            self.log_ok(),
+            replay(self.glog()) == replay(old(self).glog()),
+            seg_state(self.glog()) == replay(old(self).glog()),
+            seg_sends(self.glog()) == Seq::<LRaftMessage>::empty(),
+            seg_trigger(self.glog()) == Option::Some(Entry::Tick),
+            self.log_frame(old(self)),
+    {
+        open_group::<RaftOrP, RaftState>(self, Ghost(Entry::Tick));
+    }
+
+    /// Records one write to protocol state; the caller re-establishes the coupling.
+    pub fn ghost_set(&mut self, Ghost(f): Ghost<LogField>, Ghost(v): Ghost<LogValue>)
+        requires
+            old(self).log_ok(),
+        ensures
+            self.glog() == old(self).glog().push(Entry::Set(f, v)),
+            self.log_ok(),
+            replay(self.glog()) == apply_set(replay(old(self).glog()), f, v),
+            seg_state(self.glog()) == seg_state(old(self).glog()),
+            seg_sends(self.glog()) == seg_sends(old(self).glog()),
+            seg_trigger(self.glog()) == seg_trigger(old(self).glog()),
+            last_boundary(self.glog()) == last_boundary(old(self).glog()),
+            self.log_frame(old(self)),
+    {
+        record_set::<RaftOrP, RaftState>(self, Ghost(f), Ghost(v));
+    }
+
+    /// Records a semantic send (the code outputs the command that carries it; E1 binds the two).
+    pub fn ghost_send(&mut self, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>)
+        requires
+            old(self).log_ok(),
+        ensures
+            self.glog() == old(self).glog().push(Entry::Send(dst, m)),
+            self.log_ok(),
+            replay(self.glog()) == replay(old(self).glog()),
+            seg_state(self.glog()) == seg_state(old(self).glog()),
+            seg_sends(self.glog()) == seg_sends(old(self).glog()).push(m),
+            seg_trigger(self.glog()) == seg_trigger(old(self).glog()),
+            last_boundary(self.glog()) == last_boundary(old(self).glog()),
+            self.log_frame(old(self)),
+    {
+        record_send::<RaftOrP, RaftState>(self, Ghost(dst), Ghost(m));
+    }
+
+    /// Closes the open segment as one atomic action.
+    pub fn close_seg(&mut self, Ghost(label): Ghost<ActionLabel>)
+        requires
+            old(self).log_ok(),
+            action_holds(label, seg_state(old(self).glog()), replay(old(self).glog()), old(self).gc(), seg_sends(old(self).glog())),
+            label_compatible(label, seg_trigger(old(self).glog())),
+            seg_dsts_ok(old(self).glog(), label),
+        ensures
+            self.glog() == old(self).glog().push(Entry::Close(label)),
+            self.log_ok(),
+            fully_closed(self.glog()),
+            replay(self.glog()) == replay(old(self).glog()),
+            self.log_frame(old(self)),
+    {
+        close_group::<RaftOrP, RaftState>(self, Ghost(label));
     }
 
     // -----------------------------------------------------------
@@ -202,25 +255,33 @@ impl RaftState {
             self.gs_frame(old(self), GhostState { durable_g: Ghost(replay(old(self).glog()).log.len() as int), ..old(self).gs }),
             old(self).glog().is_prefix_of(self.glog()),
     {
-        let ghost s = replay(self.glog());
-        let ghost c = self.gc();
+        let ghost l = self.gs.log@;
+        let ghost s = replay(l);
         let ghost n = s.log.len() as int;
-        let ghost cond = s.durable_len < n;
-        let ghost sets = seq![(LogField::DurableLen, LogValue::VInt(n))];
-        let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
         let ghost label = ActionLabel::Flush { new_len: n };
+        let ghost l1 = l.push(Entry::Tick);
+        let ghost l2 = l1.push(Entry::Set(LogField::DurableLen, LogValue::VInt(n)));
+        let ghost l3 = l2.push(Entry::Close(label));
         proof {
-            if cond {
-                assert(sets.drop_last() =~= Seq::<(LogField, LogValue)>::empty());
-                lemma_apply_sets_empty(s);
-                assert(apply_sets(s, sets) == LState { durable_len: n, ..s });
-                assert(LFlush(s, apply_sets(s, sets), c, n, send_msgs(no_sends)));
-                assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
+            if s.durable_len < n {
+                lemma_seg_open(l, Entry::Tick, self.gc());
+                lemma_routed_push_non_close(l, Entry::Tick);
+                lemma_seg_set(l1, LogField::DurableLen, LogValue::VInt(n), self.gc());
+                lemma_routed_push_non_close(l1, Entry::Set(LogField::DurableLen, LogValue::VInt(n)));
+                crate::protocol::RaftOR::ghost_log::lemma_last_boundary_push_non_close(l1, Entry::Set(LogField::DurableLen, LogValue::VInt(n)));
+                assert(seg_sends(l2) == Seq::<LRaftMessage>::empty());
+                assert(replay(l2) == (LState { durable_len: n, ..s }));
+                assert(LFlush(seg_state(l2), replay(l2), self.gc(), n, seg_sends(l2)));
+                assert(seg_dsts_ok(l2, label)) by { lemma_no_send_entries(l2, last_boundary(l2), l2.len() as int); }
+                lemma_seg_close(l2, label, self.gc());
+                lemma_fully_closed_props(l3);
+                lemma_routed_push_close(l2, label);
             } else {
                 assert(s == (LState { durable_len: n, ..s }));
             }
         }
-        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label));
+        proof { assert(l.is_prefix_of(l3)) by { assert(l3.take(l.len() as int) =~= l); } assert(l.is_prefix_of(l)) by { assert(l.take(l.len() as int) =~= l); } }
+        self.gs.log = Ghost(if s.durable_len < n { l3 } else { l });
         self.gs.durable_g = Ghost(n);
     }
 
@@ -246,62 +307,36 @@ impl RaftState {
             old(self).glog().is_prefix_of(self.glog()),
             recorded(self.glog(), request_vote_of(replay(old(self).glog()), old(self).gc(), t)),
     {
-        let ghost s = replay(self.glog());
+        let ghost l0 = self.gs.log@;
+        let ghost s = replay(self.gs.log@);
         let ghost c = self.gc();
         let ghost me = c.my_id;
+        self.open_tick();
+        self.ghost_set(Ghost(LogField::CurrentTerm), Ghost(LogValue::VInt(t)));
+        self.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Candidate)));
+        self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(true)));
+        self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(me)));
+        self.ghost_set(Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(Set::<int>::empty().insert(me))));
+        self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(Seq::<LReadReq>::empty())));
+        self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(Set::<int>::empty())));
+        self.ghost_set(Ghost(LogField::Accepted), Ghost(LogValue::VInt(0)));
+        self.ghost_set(Ghost(LogField::SentLen), Ghost(LogValue::VInt(0)));
         let ghost rv = request_vote_of(s, c, t);
-        let ghost sets: Seq<(LogField, LogValue)> = seq![
-            (LogField::CurrentTerm, LogValue::VInt(t)),
-            (LogField::Role, LogValue::VRole(LServerRole::Candidate)),
-            (LogField::HasVoted, LogValue::VBool(true)),
-            (LogField::VotedFor, LogValue::VInt(me)),
-            (LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty().insert(me))),
-            (LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty())),
-            (LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty())),
-            (LogField::Accepted, LogValue::VInt(0)),
-            (LogField::SentLen, LogValue::VInt(0)),
-        ];
-        let ghost sends: Seq<(int, LRaftMessage)> = seq![(0int, rv)];
+        self.ghost_send(Ghost(0int), Ghost(rv));
         proof {
-            let q = sets;
-            assert(q.take(9) =~= q);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 0);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 1);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 2);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 3);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 4);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 5);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 6);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 7);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 8);
-            crate::ports::openraft::coupling::vote::lemma_apply_sets_seq(s, q, 9);
-            lemma_apply_sets_empty(s);
-            let a1 = apply_sets(s, q.take(1));
-            let a2 = apply_sets(s, q.take(2));
-            let a3 = apply_sets(s, q.take(3));
-            let a4 = apply_sets(s, q.take(4));
-            let a5 = apply_sets(s, q.take(5));
-            let a6 = apply_sets(s, q.take(6));
-            let a7 = apply_sets(s, q.take(7));
-            let a8 = apply_sets(s, q.take(8));
-            let a9 = apply_sets(s, q.take(9));
-            assert(a1 == LState { current_term: t, ..s });
-            assert(a2 == LState { role: LServerRole::Candidate, ..a1 });
-            assert(a3 == LState { has_voted: true, ..a2 });
-            assert(a4 == LState { voted_for: me, ..a3 });
-            assert(a5 == LState { votes_granted: Set::<int>::empty().insert(me), ..a4 });
-            assert(a6 == LState { pending_reads: Seq::<LReadReq>::empty(), ..a5 });
-            assert(a7 == LState { served_ctxs: Set::<int>::empty(), ..a6 });
-            assert(a8 == LState { accepted: 0int, ..a7 });
-            assert(a9 == LState { sent_len: 0int, ..a8 });
-            assert(apply_sets(s, sets) == timeout_post(s, c, t));
-            assert(sends.drop_last() =~= Seq::<(int, LRaftMessage)>::empty());
-            assert(send_msgs(sends) =~= seq![rv]);
-            assert(LTimeout(s, apply_sets(s, sets), c, t, send_msgs(sends)));
-            assert(segment_ok(s, c, Entry::Tick, sets, sends, ActionLabel::Timeout));
+            let l = self.gs.log@;
+            assert(replay(l) == timeout_post(s, c, t));
+            assert(seg_state(l) == s);
+            assert(seg_sends(l) =~= seq![rv]);
+            assert(LTimeout(s, replay(l), c, replay(l).current_term, seg_sends(l)));
         }
-        self.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(sends), Ghost(ActionLabel::Timeout));
-        proof { assert(sends[0].1 == rv); }
+        let ghost k = self.gs.log@.len() - 1;
+        self.close_seg(Ghost(ActionLabel::Timeout));
+        proof {
+            let l = self.gs.log@;
+            assert(l[k] == Entry::Send(0int, rv));
+            assert(l0.is_prefix_of(l)) by { assert(l.take(l0.len() as int) =~= l0); }
+        }
         self.gs.voted_g = Ghost(true);
         self.gs.voted_for_g = Ghost(me);
         self.gs.votes_g = Ghost(Set::<int>::empty().insert(me));

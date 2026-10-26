@@ -1281,14 +1281,13 @@ impl RaftState {
                     ..old(self).gs }, ..*old(self) })
             }),
     {
-        let ghost l = self.glog();
+        let ghost l = self.gs.log@;
         let ghost c = self.gs.c@;
         let ghost s0 = replay(l);
         let ghost k = seg.entries.len() as int;
         let ghost m = empty_comp(u, v, seg);
         let ghost l2 = if t0 < k { comps_log(l, c, src, u, v, seg, t0, k) } else { fae_seg(l, c, src, m) };
         proof {
-            self.lemma_log_ok_props();
             if t0 < k {
                 lemma_comps_log(l, c, src, u, v, seg, sc, t0, k);
             } else {
@@ -1298,9 +1297,7 @@ impl RaftState {
             }
         }
         let ghost p = acc_post(c, s0, u, v, seg, sc, t0);
-        let ghost res = crate::ports::openraft::coupling::segment::extend_by(self.ghist(), self.gbook(), l2, c);
-        self.gs.log = Ghost(crate::ports::openraft::coupling::gstate::TLog { hist: res.0, book: res.1 });
-        proof { self.lemma_log_ok_props(); }
+        self.gs.log = Ghost(l2);
         self.gs.log_g = Ghost(p.log);
         self.gs.accepted_g = Ghost(p.accepted);
         self.gs.durable_g = Ghost(p.durable_len);
@@ -1347,7 +1344,6 @@ impl Engine {
     /// [O4-4] What an accepted request needs of the spec (`comps_ok`), read off the code's checks: the prev matched
     /// (`ensure_log_consecutive`), the entries before the first conflict are present, the conflicting one is not.
     #[verifier::spinoff_prover]
-    #[verifier::rlimit(60)]
     pub(crate) proof fn lemma_accept_comps(mid: Engine, v: VoteOf, seg: LogSegment)
         requires
             mid.inv(),
@@ -1643,7 +1639,6 @@ pub(crate) open spec fn acc_state(mid: Engine, v: VoteOf, seg: LogSegment, post:
 impl Engine {
     /// [O4-4] After the accept, the shadow log agrees with the log ids, and the gate holds.
     #[verifier::spinoff_prover]
-    #[verifier::rlimit(60)]
     pub(crate) proof fn lemma_acc_agree(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires acc_state(mid, v, seg, post),
         ensures post.log_ids_agree(), post.gate_log(),
