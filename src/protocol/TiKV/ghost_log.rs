@@ -256,12 +256,15 @@ pub struct Ev {
     pub not_cancelled: bool,
     pub all_mins: bool,
     pub max_min: bool,
+    /// [T3b-4 step 2b-3] `fenced(t)`: a secondary of `t` carries a fence record (the resolver's knowledge from
+    /// `check_secondary_locks`); the primary's async lock may then be rolled back
+    pub fenced: bool,
 }
 
 pub open spec fn no_ev() -> Ev {
     Ev { begun: false, decided_against: false, ticket: None, commit: None, snapshot: false,
          pending: false, all_locked: false, lower_ok: false, ticket_ok: false, fallen_back: false,
-         mins_ok: false, not_all_mins: false, no_mins: false, not_cancelled: false, all_mins: false, max_min: false }
+         mins_ok: false, not_all_mins: false, no_mins: false, not_cancelled: false, all_mins: false, max_min: false, fenced: false }
 }
 
 /// The label of a closed segment: the spec action and the evidence.
@@ -418,7 +421,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& !s.commits.dom().contains(t)
             // [T3b] an async-locked primary (its own fields) is not rolled back, unless `t` fell back (evidence)
             &&& (!(s.mins.dom().contains(c[t].primary) && s.locks.dom().contains(c[t].primary) && s.locks[c[t].primary] == t)
-                || ev.not_all_mins)
+                || ev.not_all_mins || ev.fenced) // [T3b-4 step 2b-3] or fenced: the resolver's rollback under the fence
         },
         // [T1c] a store rolls `t` back on `k`: the decision against `t` is the request's evidence (the primary's
         // abort reply or the client's cancellation); on the primary itself the abort is the store's own field

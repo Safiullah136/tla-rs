@@ -1342,3 +1342,18 @@ replaces the classic one; a proof block after the async early return), `storage/
 (`lock_exists_outcome`'s async arm, `ck_pushes`, `lemma_check_segments`, the push-held case), `surface/compose_bridge.rs`
 (`lemma_check_log_composed`), `surface/ready.rs` (`cmd_classic`'s check arm), `surface/effects.rs` and
 `surface/drivers.rs` (the check's premises), as coupling.md §4.28.
+
+### 4.63 [T3b-4 step 2b-3-ii] The resolver's rollback under the fence (2026-10-26)
+
+No code change: `protocol/TiKV/{ghost_log,compose}.rs` (`Ev.fenced`, `AbortPrimary`'s guard, `ev_ok`'s arms, the two
+composition proofs), `surface/couple.rs` (`store_facts`: `mins ⊆ locks`, the abort authority; `mins_shrink` and its
+composition), `surface/abort.rs` (`async_own`, `mismatch_classic_t`, `abort_ev` off the view, the certificate's premises,
+the chains' premises and minima frames), `surface/compose_bridge.rs` (`fenced_at`, `async_own_proj`, `run_wf`'s fence
+clause, `lemma_ev_abort`, `lemma_no_decided_of_fence`, the composed chains' premises and derivations,
+`resolve_evidence_at`, `resolver_abort_evidence_keys`, the evidence frame, the three host-side helpers),
+`surface/segments.rs` (the prewrite and commit chains' minima frames, `lemma_couple_same_proj`), `surface/ready.rs`
+(`log_frame`'s two clauses, `cmd_classic`'s lite / resolve arms, `lite_static`, the kept-readiness arms,
+`lemma_abort_key_begun`), `storage/txn/commands/{rollback,resolve_lock_lite,resolve_lock}.rs` and
+`storage/txn/actions/cleanup.rs` (the gates and the action's premise), `surface/effects.rs`, `surface/drivers.rs`,
+`storage/txn/{sched_store,sched_ghost,scheduler}.rs` (the premises at the sites; the decision's frames), as
+coupling.md §4.29.

@@ -1218,3 +1218,26 @@ on the check's key: what stays is `mismatch_classic` (another transaction's lock
 a mismatching async lock is 3c-ii's) and the fallback's premise. The view carries the codec's rule that a lock
 record has secondaries under the async flag alone, so "not async" is "classic" (`lemma_classic_of_not_async`),
 which the rollback path's lemmas use on the `TtlExpire` branch.
+
+### 4.29 [T3b-4 step 2b-3-ii] The resolver's rollback under the fence (2026-10-26)
+
+The resolver rolls back an async transaction's locks — the primary's included — once `check_secondary_locks` has
+fenced a secondary: the spec's `AbortPrimary` admits an async-locked primary when the transaction is fenced, and
+`ResolveAbort` takes the fence as the decision against it. The node log carries the claim `Ev.fenced`, which the
+composition checks against the fences; the rollback's label makes the claim exactly where it is needed — at the
+primary, when the lock is the transaction's own async one (`abort_ev` reads the view) — and the resolver's evidence
+supplies it: `fenced_at(log, t)` whenever the primary is async-locked by the transaction (in the projection's
+terms, so the Couple carries it to the view), or the decision against it elsewhere, the fence admitted.
+
+Two facts hold the certificate: another transaction's lock at the key is classic (`mismatch_classic_t`; the mark of
+a mismatching async lock is 3c-ii's), and a fenced transaction is not decided — a fence says it never commits
+(`run_wf`, off `wf`), a decision is a commit. The composed chains derive the latter from the evidence; the
+host-side helpers (`lemma_rollback_keys_premises`, `lemma_resolve_locks_premises`,
+`lemma_resolver_evidence_of_client`) do it for the effects and the drivers.
+
+The evidence survives the other commands' effects by two frame clauses of `log_frame`: the fences only grow, and
+no async lock appears (`mins_shrink`: an async lock after an effect was one before, with the same owner — the host
+admits no async prewrite yet; each chain ensures it, the classic prewrite's because the key it writes had no lock).
+The gates split: the resolver's rollback gate (`rollback_gate_resolver`, the lite resolve; `resolve_gate_at`)
+asks `mismatch_classic` of its keys, the client's (`rollback_gate`, `Cleanup`) keep the classic premise — the
+client's own rollback of an async transaction follows its fallback (host-contract.md).

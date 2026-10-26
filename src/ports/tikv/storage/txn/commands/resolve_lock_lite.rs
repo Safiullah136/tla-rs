@@ -72,7 +72,7 @@ verus! { // [port, T1c] the lite resolve, with its certificate: a commit chain o
 /// `start_ts < commit_ts` (the client resolved a committed transaction: the primary's record); without one, the
 /// rollback's gate.
 pub open spec fn lite_gate(keys: Seq<Key>, start_ts: TimeStamp, commit_ts: TimeStamp, v: MvccView) -> bool {
-    if commit_ts.0 != 0 { commit_gate(keys, v) && start_ts.0 < commit_ts.0 } else { rollback_gate(keys, start_ts, v) }
+    if commit_ts.0 != 0 { commit_gate(keys, v) && start_ts.0 < commit_ts.0 } else { crate::ports::tikv::storage::txn::commands::rollback::rollback_gate_resolver(keys, start_ts, v) } // [T3b-4 step 2b-3] the resolver's rollback gate
 }
 
 /// [T1c] The status cache's entry a lite resolve reports: the commit it carried, if any.

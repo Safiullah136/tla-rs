@@ -72,7 +72,19 @@ pub open spec fn rollback_gate(keys: Seq<Key>, start_ts: TimeStamp, v: MvccView)
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
     &&& forall|j: int| 0 <= j < keys.len() ==> lock_consistent(v, #[trigger] keys[j].0@) && overlap_protected(v, keys[j].0@, start_ts, false)
     &&& rollback_keys_cost(keys) <= usize::MAX
-    &&& forall|j: int| 0 <= j < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] keys[j].0@) // [T3b-2] until T3b-4
+    &&& forall|j: int| 0 <= j < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] keys[j].0@) // [T3b-2] the client's own rollback: classic locks (its fallback rule, host-contract.md)
+}
+
+/// [T3b-4 step 2b-3] The resolver's rollback gate (`ResolveLockLite` without a commit timestamp): as `rollback_gate`, but
+/// the locks rolled back may be the transaction's own async ones (under the fence); another transaction's lock, if any,
+/// is classic (its marking is 3c-ii's).
+pub open spec fn rollback_gate_resolver(keys: Seq<Key>, start_ts: TimeStamp, v: MvccView) -> bool {
+    &&& view_ok(v) && start_ts.0 > 0
+    &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded(#[trigger] keys[j].0@)
+    &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
+    &&& forall|j: int| 0 <= j < keys.len() ==> lock_consistent(v, #[trigger] keys[j].0@) && overlap_protected(v, keys[j].0@, start_ts, false)
+    &&& rollback_keys_cost(keys) <= usize::MAX
+    &&& forall|j: int| 0 <= j < keys.len() ==> crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, #[trigger] keys[j].0@, start_ts)
 }
 
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Rollback {

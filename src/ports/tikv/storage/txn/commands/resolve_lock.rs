@@ -122,7 +122,7 @@ pub open spec fn resolve_gate_at(key_locks: Seq<(Key, Lock)>, statuses: Map<Time
     &&& key_locks[j].1.lock_type != LockType::Pessimistic
     // the cleanup's two store facts, for the locks rolled back
     &&& rl_cts(statuses, key_locks, j).0 == 0 ==> lock_consistent(v, rl_key(key_locks, j)) && overlap_protected(v, rl_key(key_locks, j), rl_txn(key_locks, j), false)
-    &&& rl_cts(statuses, key_locks, j).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(v, rl_key(key_locks, j)) // [T3b-2] a rolled-back lock is classic (until T3b-4)
+    &&& rl_cts(statuses, key_locks, j).0 == 0 ==> crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, rl_key(key_locks, j), rl_txn(key_locks, j)) // [T3b-4 step 2b-3] another transaction's lock, if any, is classic
 }
 
 pub open spec fn resolve_gate(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, v: MvccView) -> bool {
@@ -142,12 +142,12 @@ pub proof fn lemma_resolve_gate_of(cfg: TCfg, i: int, key_locks: Seq<(Key, Lock)
         forall|j: int| 0 <= j < key_locks.len() && rl_cts(statuses, key_locks, j).0 == 0 ==>
             lock_consistent(v, #[trigger] rl_key(key_locks, j)) && overlap_protected(v, rl_key(key_locks, j), rl_txn(key_locks, j), false),
         resolve_keys_cost(key_locks, statuses, key_locks.len() as int) <= usize::MAX,
-        forall|j: int| 0 <= j < key_locks.len() && rl_cts(statuses, key_locks, j).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] rl_key(key_locks, j)), // [T3b-2]
+        forall|j: int| 0 <= j < key_locks.len() && rl_cts(statuses, key_locks, j).0 == 0 ==> crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, #[trigger] rl_key(key_locks, j), rl_txn(key_locks, j)), // [T3b-4 step 2b-3]
     ensures resolve_gate(key_locks, statuses, v),
 {
     assert forall|j: int| 0 <= j < key_locks.len() implies #[trigger] resolve_gate_at(key_locks, statuses, v, j) by {
         lemma_rl_hosted_at(cfg, i, key_locks, statuses, j);
-        if rl_cts(statuses, key_locks, j).0 == 0 { assert(crate::ports::tikv::surface::views::classic_lock(v, rl_key(key_locks, j))); }
+        if rl_cts(statuses, key_locks, j).0 == 0 { assert(crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, rl_key(key_locks, j), rl_txn(key_locks, j))); }
         assert(key_locks[j].1.lock_type != LockType::Pessimistic);
         if rl_cts(statuses, key_locks, j).0 == 0 {
             assert(lock_consistent(v, rl_key(key_locks, j)) && overlap_protected(v, rl_key(key_locks, j), rl_txn(key_locks, j), false));
@@ -167,7 +167,7 @@ pub proof fn lemma_resolve_gate_at(key_locks: Seq<(Key, Lock)>, statuses: Map<Ti
         key_locks[j].1.lock_type != LockType::Pessimistic,
         rl_cts(statuses, key_locks, j).0 == 0 ==> lock_consistent(v, rl_key(key_locks, j)),
         rl_cts(statuses, key_locks, j).0 == 0 ==> overlap_protected(v, rl_key(key_locks, j), rl_txn(key_locks, j), false),
-        rl_cts(statuses, key_locks, j).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(v, rl_key(key_locks, j)),
+        rl_cts(statuses, key_locks, j).0 == 0 ==> crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(v, rl_key(key_locks, j), rl_txn(key_locks, j)),
 {
     assert(resolve_gate_at(key_locks, statuses, v, j));
 }

@@ -131,6 +131,28 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
     // own authority (`wf`): the decision authorizes `ResolveCommit` at every key, the primary's included
     &&& forall|t: int| #[trigger] s.commit_auth.dom().contains(t) ==> s.commits.dom().contains(t) && s.commit_auth[t] == s.commits[t]
     &&& forall|t: int| #[trigger] s.decided.dom().contains(t) ==> s.commit_auth.dom().contains(t) && s.commit_auth[t] == s.decided[t]
+    // [T3b-4 step 2b-3] the abort authority is of aborted transactions (`authority_sound`); a minimum is a lock's (`wf`)
+    &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> s.aborted.contains(t)
+    &&& forall|k: int| #[trigger] s.mins.dom().contains(k) ==> s.locks.dom().contains(k)
+}
+
+/// [T3b-4 step 2b-3] The minima-shrink frame composes.
+pub proof fn lemma_mins_shrink_trans(s0: Proj, s1: Proj, s2: Proj)
+    requires mins_shrink(s0, s1), mins_shrink(s1, s2),
+    ensures mins_shrink(s0, s2),
+{
+    assert forall|k: int| #[trigger] s2.mins.dom().contains(k) && s2.locks.dom().contains(k) implies
+        s0.mins.dom().contains(k) && s0.locks.dom().contains(k) && s2.locks[k] == s0.locks[k] by {
+        assert(s1.mins.dom().contains(k) && s1.locks.dom().contains(k));
+    }
+}
+
+/// [T3b-4 step 2b-3] No async lock appears under a step: an async lock after was one before, with the same owner (the
+/// host admits no async prewrite yet; the chains remove minima or keep them). What keeps the resolver's fence evidence
+/// across the other commands' effects.
+pub open spec fn mins_shrink(s0: Proj, s1: Proj) -> bool {
+    forall|k: int| #[trigger] s1.mins.dom().contains(k) && s1.locks.dom().contains(k) ==>
+        s0.mins.dom().contains(k) && s0.locks.dom().contains(k) && s1.locks[k] == s0.locks[k]
 }
 
 /// A commit timestamp is fresh at key `k`: no installed record of `k` carries it, no rollback of `k` sits at it
@@ -1333,6 +1355,17 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
         assert(g.commit_auth[t] == g.commits[t]);
         assert(g.commits[t] == s.commits[t]);
         assert(s.commits[t] == s.decided[t]);
+    }
+    // [T3b-4 step 2b-3] the abort authority: the primary's own (`global_chars`), of an aborted transaction (`authority_sound`)
+    assert forall|t: int| #[trigger] s.abort_auth.contains(t) implies s.aborted.contains(t) by {
+        assert(crate::protocol::TiKV::compose::store_ok(cfg, s, i));
+        assert(primary_home(cfg, t) == i);
+        assert(g.abort_auth.contains(t));
+        assert(g.aborted.contains(t));
+    }
+    // [T3b-4 step 2b-3] a minimum is a lock's (`store_ok`)
+    assert forall|k: int| #[trigger] s.mins.dom().contains(k) implies s.locks.dom().contains(k) by {
+        assert(crate::protocol::TiKV::compose::store_ok(cfg, s, i));
     }
 }
 

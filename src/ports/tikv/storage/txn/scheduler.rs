@@ -5169,6 +5169,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     crate::ports::tikv::surface::compose_bridge::authorized(cell.e.log(), u, c2) by {}
                 assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(st0.log), u, c2) implies
                     crate::ports::tikv::surface::couple::decided_at(replay(cell.e.log()), u, c2) by {}
+                // [T3b-4 step 2b-3] the decision keeps the fences, the minima and the locks
+                assert(replay(cell.e.log()).fence == replay(st0.log).fence && replay(cell.e.log()).mins == replay(st0.log).mins && replay(cell.e.log()).locks == replay(st0.log).locks);
                 ghost_store_decide(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
             }
         }

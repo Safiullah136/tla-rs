@@ -348,8 +348,9 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
         Action::ReadKey { read: r } => ev.snapshot ==> g.snapshots.contains(r.ts),
         // [T1c]
         Action::AbortPrimary { txn: t } => (ev.begun ==> g.lower.dom().contains(t))
-            && (ev.not_all_mins ==> !all_mins(cfg.c, g, t)), // [T3b]
-        Action::ResolveAbort { txn: t, .. } => ev.decided_against ==> g.abort_auth.contains(t) || g.cancelled.contains(t),
+            && (ev.not_all_mins ==> !all_mins(cfg.c, g, t)) // [T3b]
+            && (ev.fenced ==> crate::protocol::TiKV::model::fenced(cfg.c, g, t)), // [T3b-4 step 2b-3]
+        Action::ResolveAbort { txn: t, .. } => ev.decided_against ==> g.abort_auth.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(cfg.c, g, t), // [T3b-4 step 2b-3] or fenced
         Action::PushMin { txn: t, .. } => ev.begun ==> g.lower.dom().contains(t),
         Action::FenceSecondary { txn: t, .. } => ev.begun ==> g.lower.dom().contains(t), // [T3b-3]
         // [T3b-4] the async decision's claims
@@ -2142,7 +2143,7 @@ proof fn lemma_compose_abort_primary(cfg: TCfg, ds: DState, i: int, label: TLabe
     assert(g.lower.dom().contains(t));
     assert(!g.commits.dom().contains(t));
     // [T3b] the primary async-locked is the store's own fields (both at the primary's home)
-    if !ev.not_all_mins {
+    if !ev.not_all_mins && !ev.fenced { // [T3b-4 step 2b-3]
         assert(!(g.mins.dom().contains(p) && owns(g, t, p))) by {
             if g.mins.dom().contains(p) { assert(s.mins.dom().contains(p)); }
             if owns(g, t, p) { assert(s.locks.dom().contains(p) && s.locks[p] == t); }
@@ -2170,10 +2171,19 @@ proof fn lemma_compose_abort_primary(cfg: TCfg, ds: DState, i: int, label: TLabe
             if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].commits == s.commits); }
         }
     }
-    assert(g_.commit_auth =~= g.commit_auth) by {
+    assert(g_.commit_auth =~= g.commit_auth) by { // [T3b-4 step 2b-3] the steps spelled out (the block became brittle)
         assert forall|u: int| #![auto] g_.commit_auth.dom().contains(u) == g.commit_auth.dom().contains(u)
             && (g_.commit_auth.dom().contains(u) ==> g_.commit_auth[u] == g.commit_auth[u]) by {
-            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].commit_auth == s.commit_auth); }
+            if 0 <= primary_home(cfg, u) < cfg.n {
+                if primary_home(cfg, u) == i {
+                    assert(ds_.stores[i].commit_auth == s.commit_auth);
+                    assert(ds.stores[i].commit_auth == s.commit_auth);
+                } else {
+                    assert(ds_.stores[primary_home(cfg, u)] == ds.stores[primary_home(cfg, u)]);
+                }
+                assert(g_.commit_auth.dom().contains(u) == ds_.stores[primary_home(cfg, u)].commit_auth.dom().contains(u));
+                assert(g.commit_auth.dom().contains(u) == ds.stores[primary_home(cfg, u)].commit_auth.dom().contains(u));
+            }
         }
     }
     assert(g_.abort_auth =~= g.abort_auth) by {
@@ -2284,7 +2294,7 @@ proof fn lemma_compose_resolve_abort(cfg: TCfg, ds: DState, i: int, label: TLabe
     assert(i == home_of(cfg, k) && i < cfg.n);
     assert(hosted(cfg, k));
     assert(s == ds.stores[i]);
-    assert(g.abort_auth.contains(t) || g.cancelled.contains(t));
+    assert(g.abort_auth.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(c, g, t)); // [T3b-4 step 2b-3]
     if k == c[t].primary {
         assert(primary_home(cfg, t) == i);
         assert(g.aborted.contains(t));

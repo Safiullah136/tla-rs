@@ -84,6 +84,7 @@ pub proof fn lemma_couple_same_proj(cfg: TCfg, i: int, v: MvccView, s1: Proj, s2
         // [T3b-4 step 2b] the authority may differ (the status observed): its facts are asked of `s2` directly
         forall|t: int| #[trigger] s2.commit_auth.dom().contains(t) ==> s2.commits.dom().contains(t) && s2.commit_auth[t] == s2.commits[t],
         forall|t: int| #[trigger] s2.decided.dom().contains(t) ==> s2.commit_auth.dom().contains(t) && s2.commit_auth[t] == s2.decided[t],
+        forall|t: int| #[trigger] s2.abort_auth.contains(t) ==> s2.aborted.contains(t), // [T3b-4 step 2b-3]
         couple(cfg, i, v, s1), store_facts(cfg, i, s1),
     ensures couple(cfg, i, v, s2), store_facts(cfg, i, s2),
 {
@@ -321,6 +322,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         // the evidence fields are untouched (the composition reads them); the primary's commit installs the status
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commit_auth == replay(log).commit_auth,
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).fence == replay(log).fence, // [T3b-3]
+        crate::ports::tikv::surface::couple::mins_shrink(replay(log), replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))), // [T3b-4 step 2b-3]
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).aborted == replay(log).aborted,
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).abort_auth == replay(log).abort_auth,
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
@@ -340,6 +342,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         assert(states[0].modifies@.len() == 0);
         assert(view_after(v, states[0].modifies@) == v);
         assert(commit_log(cfg, log, keys, t, c, outs, 0) == log);
+        assert(crate::ports::tikv::surface::couple::mins_shrink(replay(log), replay(log))); // [T3b-4 step 2b-3]
         assert forall|j2: int| 0 <= j2 < keys.len() implies untouched(states[0].modifies@, #[trigger] keys[j2].0@) by {}
     } else {
         lemma_commit_segments(cfg, i, log, v, keys, start_ts, cts, states, outs, j - 1);
@@ -375,6 +378,9 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 let l2 = action_seg(cfg, l, label);
                 assert(commit_log(cfg, log, keys, t, c, outs, j) == l2);
                 assert(replay(l2) == s_);
+                assert(s_.locks == s.locks.remove(k) && s_.mins == s.mins.remove(k)); // [T3b-4 step 2b-3] the minima frame
+                assert(crate::ports::tikv::surface::couple::mins_shrink(s, s_));
+                crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), s, s_);
                 lemma_commit_batch_view(v, old, new, kb, c);
                 assert(view_after(v, new) == commit_view(vj, kb, c, b));
                 assert(k == cfg.c[t].primary && !s.decided.dom().contains(t) ==> !s.commits.dom().contains(t)) by { // [T3b-4 step 2b] the Couple
@@ -594,6 +600,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).pushed == replay(log).pushed,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).mins == replay(log).mins, // [T3b-2] a classic prewrite records no minimum
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).decided == replay(log).decided, // [T3b-4 step 2b] the frame on the decisions
+        crate::ports::tikv::surface::couple::mins_shrink(replay(log), replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j))), // [T3b-4 step 2b-3] no async lock appears
         // the locks: the written mutations' keys locked by the transaction, the others as before
         prewrite_locks_framed(log, prewrite_log(cfg, log, v, ms, start_ts, outs, j), ms, j),
         forall|j2: int| 0 <= j2 < j && prewrite_writes(v, (#[trigger] ms[j2]).spec_key().0@, ms[j2], start_ts, outs[j2]) ==>
@@ -606,6 +613,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         assert(states[0].len() == 0);
         assert(view_after(v, states[0]) == v);
         assert(prewrite_log(cfg, log, v, ms, start_ts, outs, 0) == log);
+        assert(crate::ports::tikv::surface::couple::mins_shrink(replay(log), replay(log))); // [T3b-4 step 2b-3]
         assert forall|j2: int| 0 <= j2 < ms.len() implies untouched(states[0], (#[trigger] ms[j2]).spec_key().0@) by {}
         // the lock frame, spelled in the postcondition's terms (a brittle instantiation otherwise)
         lemma_locks_framed_zero(log, ms);
@@ -653,6 +661,16 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             assert(s_.fence == s.fence); // [T3b-3]
             assert(s_.commit_auth == s.commit_auth && s_.abort_auth == s.abort_auth && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed);
             assert(s_.locks == s.locks.insert(k, t));
+            // [T3b-4 step 2b-3] the minima frame: the key had no lock (the guard), the minima are as they were
+            assert(!s.locks.dom().contains(k));
+            assert(s_.mins == s.mins);
+            assert(crate::ports::tikv::surface::couple::mins_shrink(s, s_)) by {
+                assert forall|k2: int| #[trigger] s_.mins.dom().contains(k2) && s_.locks.dom().contains(k2) implies
+                    s.mins.dom().contains(k2) && s.locks.dom().contains(k2) && s_.locks[k2] == s.locks[k2] by {
+                    if k2 == k { assert(s.mins.dom().contains(k)); assert(s.locks.dom().contains(k)); }
+                }
+            }
+            crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), s, s_);
             lemma_locks_framed_step(log, l, l2, ms, j, t);
             assert(prewrite_log(cfg, log, v, ms, start_ts, outs, j) == l2);
             assert forall|j2: int| 0 <= j2 < j && prewrite_writes(v, (#[trigger] ms[j2]).spec_key().0@, ms[j2], start_ts, outs[j2]) implies

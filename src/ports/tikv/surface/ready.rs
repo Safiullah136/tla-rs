@@ -20,6 +20,7 @@ use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::surface::abort::{rl_excluded_at, rl_excluded_start, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost};
 use crate::ports::tikv::surface::compose_bridge::{run_wf, begun, ticketed, authorized, resolve_evidence, resolve_evidence_at, abort_evidence_keys, lemma_resolve_evidence_frame};
 use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::compose_bridge::{fenced_at, async_own_proj, resolver_abort_evidence_keys}; // [T3b-4 step 2b-3]
 use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
 use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus, ResolveLockLite, ResolveLock, Prewrite, CheckSecondaryLocks};
@@ -166,9 +167,10 @@ pub open spec fn cmd_classic(cmd: Command, v: MvccView) -> bool {
         // [T3b-3] the mismatching lock at each key classic (the marking of an async one is T3b-4's)
         Command::CheckSecondaryLocks(c) => forall|j: int| 0 <= j < c.keys@.len() ==> mismatch_classic(v, (#[trigger] c.keys@[j]).0@, c.start_ts),
         Command::Rollback(c) => forall|j: int| 0 <= j < c.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] c.keys@[j]).0@),
-        Command::ResolveLockLite(c) => c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] c.resolve_keys@[j]).0@),
+        // [T3b-4 step 2b-3] the resolver rolls back the transaction's own locks, async ones under the fence; another transaction's lock, if any, is classic
+        Command::ResolveLockLite(c) => c.commit_ts.0 == 0 ==> forall|j: int| 0 <= j < c.resolve_keys@.len() ==> mismatch_classic(v, (#[trigger] c.resolve_keys@[j]).0@, c.start_ts),
         Command::ResolveLock(c) => forall|j: int| 0 <= j < c.key_locks@.len() && crate::ports::tikv::surface::abort::rl_cts(c.txn_status@, c.key_locks@, j).0 == 0 ==>
-            crate::ports::tikv::surface::views::classic_lock(v, #[trigger] crate::ports::tikv::surface::abort::rl_key(c.key_locks@, j)),
+            mismatch_classic(v, #[trigger] crate::ports::tikv::surface::abort::rl_key(c.key_locks@, j), crate::ports::tikv::surface::abort::rl_txn(c.key_locks@, j)),
         _ => true,
     }
 }
@@ -225,6 +227,10 @@ pub open spec fn log_frame(s0: Proj, s1: Proj, e: Command) -> bool {
     &&& s1.commit_auth == s0.commit_auth
     &&& s1.abort_auth == s0.abort_auth
     &&& s1.decided == s0.decided // [T3b-4 step 2b] the decision evidence
+    // [T3b-4 step 2b-3] the fences only grow; no async lock appears (the host admits no async prewrite yet): what keeps
+    // the resolver's fence evidence
+    &&& forall|p: (int, int)| #[trigger] s0.fence.contains(p) ==> s1.fence.contains(p)
+    &&& crate::ports::tikv::surface::couple::mins_shrink(s0, s1)
 }
 
 /// [T3b-4 step 2b] A command whose commits are the TSO's tickets (the classic host's live commands): what the
@@ -245,9 +251,12 @@ proof fn lemma_abort_key_begun(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, k: i
     requires
         run_wf(log, env),
         k == cfg.c[t].primary ==> begun(env, t),
-        k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t),
+        k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t), // [T3b-4 step 2b-3] or fenced
     ensures begun(env, t),
 {
+    if k != cfg.c[t].primary && fenced_at(log, t) {
+        let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((t, k2)); // `run_wf`: a fence's transaction began
+    }
 }
 
 /// A begun transaction's ticket (`cts`) is not what `e` writes as a timestamp of another transaction: not a commit
@@ -395,12 +404,17 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
                     assert(fresh_at(s0, kid(c.resolve_keys@[j].0@), cts));
                 }
             } else {
+                // [T3b-4 step 2b-3] the resolver's evidence is kept: a fence stays, an async lock after was one before
                 assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies ({
                     let k = kid((#[trigger] c.resolve_keys@[j]).0@);
-                    &&& (k == cfg.c[t].primary ==> begun(env, t))
-                    &&& (k != cfg.c[t].primary ==> replay(log1).abort_auth.contains(t) || replay(env).cancelled.contains(t))
-                }) by {}
-                assert(abort_evidence_keys(cfg, log1, env, c.resolve_keys@, t));
+                    &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log1, k, t) ==> fenced_at(log1, t)))
+                    &&& (k != cfg.c[t].primary ==> replay(log1).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log1, t))
+                }) by {
+                    let k = kid(c.resolve_keys@[j].0@);
+                    if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
+                    if async_own_proj(log1, k, t) { assert(async_own_proj(log0, k, t)); }
+                }
+                assert(resolver_abort_evidence_keys(cfg, log1, env, c.resolve_keys@, t));
             }
             assert(lite_ready(cfg, 0, log1, env, c));
         },
@@ -547,7 +561,7 @@ pub open spec fn lite_static(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>
         &&& forall|j: int| 0 <= j < c.resolve_keys@.len() && kid((#[trigger] c.resolve_keys@[j]).0@) != cfg.c[t].primary ==> authorized(log, t, cts)
     } else {
         &&& rollback_keys_cost(c.resolve_keys@) <= usize::MAX
-        &&& abort_evidence_keys(cfg, log, env, c.resolve_keys@, t)
+        &&& resolver_abort_evidence_keys(cfg, log, env, c.resolve_keys@, t) // [T3b-4 step 2b-3] the resolver's: the fence admitted
     }
 }
 

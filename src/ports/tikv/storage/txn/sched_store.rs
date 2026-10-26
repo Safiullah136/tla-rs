@@ -18,6 +18,8 @@ use crate::ports::tikv::surface::compose_bridge::{store_composed, lemma_run_wf};
 use crate::ports::tikv::surface::ready::{cmd_stable, log_frame, lite_static, resolve_static};
 use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::compose_bridge::{fenced_at, async_own_proj, resolver_abort_evidence_keys}; // [T3b-4 step 2b-3]
+use crate::ports::tikv::surface::codec::kid; // [T3b-4 step 2b-3]
 use crate::ports::tikv::storage::txn::commands::Command;
 use super::sched_view::{SchedView, CmdState};
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num};
@@ -162,11 +164,31 @@ pub proof fn lemma_stable_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, en
         Command::CheckSecondaryLocks(c) => {} // [T3b-3] the evidence is the environment's alone
         Command::Rollback(c) => { assert(abort_evidence_keys(cfg, log1, env, c.keys@, c.start_ts.0 as int)); }
         Command::CheckTxnStatus(c) => {}
-        Command::ResolveLockLite(c) => { assert(lite_static(cfg, 0, log1, env, c)); }
+        Command::ResolveLockLite(c) => {
+            let t = c.start_ts.0 as int;
+            if c.commit_ts.0 == 0 {
+                // [T3b-4 step 2b-3] the resolver's evidence is kept: a fence stays, an async lock after was one before (`log_frame`)
+                assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies ({
+                    let k = kid((#[trigger] c.resolve_keys@[j]).0@);
+                    &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log1, k, t) ==> fenced_at(log1, t)))
+                    &&& (k != cfg.c[t].primary ==> replay(log1).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log1, t))
+                }) by {
+                    let k = kid(c.resolve_keys@[j].0@);
+                    if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
+                    if async_own_proj(log1, k, t) { assert(async_own_proj(log0, k, t)); }
+                }
+                assert(resolver_abort_evidence_keys(cfg, log1, env, c.resolve_keys@, t));
+            }
+            assert(lite_static(cfg, 0, log1, env, c));
+        }
         Command::ResolveLock(c) => {
             let n = c.key_locks@.len() as int;
             assert forall|j: int| 0 <= j < n implies #[trigger] resolve_evidence_at(cfg, log1, env, c.key_locks@, c.txn_status@, j) by {
                 assert(resolve_evidence_at(cfg, log0, env, c.key_locks@, c.txn_status@, j));
+                let t = rl_txn(c.key_locks@, j).0 as int;
+                let k = kid(rl_key(c.key_locks@, j));
+                if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
+                if async_own_proj(log1, k, t) { assert(async_own_proj(log0, k, t)); }
             }
             assert(resolve_static(cfg, 0, log1, env, c));
         }
@@ -204,6 +226,7 @@ pub proof fn lemma_stable_decide(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, 
         replay(log1).abort_auth == replay(log0).abort_auth,
         forall|t: int, c: int| #[trigger] authorized(log0, t, c) ==> authorized(log1, t, c),
         forall|t: int, c: int| #[trigger] decided_at(replay(log0), t, c) ==> decided_at(replay(log1), t, c),
+        replay(log1).fence == replay(log0).fence, replay(log1).mins == replay(log0).mins, replay(log1).locks == replay(log0).locks, // [T3b-4 step 2b-3]
     ensures cmd_stable(cfg, log1, env, x),
 {
     match x {
@@ -219,6 +242,15 @@ pub proof fn lemma_stable_decide(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, 
         Command::CheckTxnStatus(c) => {}
         Command::ResolveLockLite(c) => {
             if c.commit_ts.0 != 0 { assert(commit_evidence_at(log1, env, c.start_ts.0 as int, c.commit_ts.0 as int)); }
+            else {
+                let t = c.start_ts.0 as int;
+                assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies ({
+                    let k = kid((#[trigger] c.resolve_keys@[j]).0@);
+                    &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log1, k, t) ==> fenced_at(log1, t)))
+                    &&& (k != cfg.c[t].primary ==> replay(log1).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log1, t))
+                }) by {} // [T3b-4 step 2b-3] the fences, the minima and the locks as they were
+                assert(resolver_abort_evidence_keys(cfg, log1, env, c.resolve_keys@, t));
+            }
             assert(lite_static(cfg, 0, log1, env, c));
         }
         Command::ResolveLock(c) => {
@@ -244,6 +276,7 @@ pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv
         replay(sv1.st.log).abort_auth == replay(sv0.st.log).abort_auth,
         forall|t: int, c: int| #[trigger] authorized(sv0.st.log, t, c) ==> authorized(sv1.st.log, t, c),
         forall|t: int, c: int| #[trigger] decided_at(replay(sv0.st.log), t, c) ==> decided_at(replay(sv1.st.log), t, c),
+        replay(sv1.st.log).fence == replay(sv0.st.log).fence, replay(sv1.st.log).mins == replay(sv0.st.log).mins, replay(sv1.st.log).locks == replay(sv0.st.log).locks, // [T3b-4 step 2b-3]
         sv1.arr == sv0.arr,
     ensures store_ok(tok_id, v, sv1),
 {

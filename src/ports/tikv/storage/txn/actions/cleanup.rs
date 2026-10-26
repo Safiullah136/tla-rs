@@ -48,7 +48,7 @@ pub fn cleanup<S: Snapshot>(
 ) -> (r: MvccResult<Option<ReleasedLock>>)
     requires
         rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
-        crate::ports::tikv::surface::views::classic_lock(old(reader).reader.snapshot.mvcc_view(), key.0@), // [T3b-2] until T3b-4
+        crate::ports::tikv::storage::txn::commands::check_secondary_locks::mismatch_classic(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic; the own one may be async (the resolver's rollback under the fence)
         // the command's keys are distinct: nothing of this key is pending in the batch (`gate.md`)
         pending_lock(old(txn).modifies@, key) is None,
         old(txn).start_ts == old(reader).start_ts,

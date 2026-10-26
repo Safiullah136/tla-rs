@@ -29,6 +29,7 @@ use crate::ports::tikv::storage::txn::MissingLockAction;
 
 use crate::ports::tikv::surface::couple::{batch_held, held, lemma_marked_of_fresh}; // [T2-3d]
 use crate::ports::tikv::surface::couple::{decided_commit, commit_ev, commit_action}; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::couple::mins_shrink; // [T3b-4 step 2b-3]
 use crate::ports::tikv::surface::codec::key_hash; // [T2-3d]
 use vstd::iset::ISet; // [T2-3d]
 verus! {
@@ -387,7 +388,11 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         forall|c: int| !(#[trigger] installs(v, kb, t, c)),
         kid(kb) == cfg.c[t].primary ==> ev.begun,
         kid(kb) != cfg.c[t].primary ==> ev.decided_against,
-        crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2] a classic lock at the key (the abort side's premise until T3b-4)
+        // [T3b-4 step 2b-3] another transaction's lock, if any, is classic (its marking is 3c-ii's); the transaction's own
+        // async lock at its primary is rolled back under the fence (the resolver) or after the fallback (the client)
+        mismatch_classic_t(v, kb, t),
+        kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> ev.fenced || ev.not_all_mins,
+        kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> !s.decided.dom().contains(t), // (a fenced transaction is not decided; the chains derive it)
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)), abort_label(cfg, kid(kb), t, ev)),
         couple(cfg, i, abort_view(v, kb, t, b, record, unlock, del_val), local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t))),
@@ -429,10 +434,21 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     // --- the guard
     if prim {
         assert(primary_home(cfg, t) == i);
+        // [T3b-4 step 2b-3] not decided: a decided transaction's primary is installed (not here) or async-locked by it, which the
+        // premise covers; not committed then (the Couple: committed iff installed at the primary or decided)
+        if s.decided.dom().contains(t) {
+            assert(s.locks.dom().contains(k) && s.locks[k] == t && s.mins.dom().contains(k));
+            assert(lock_at(v, kof(k)) is Some && lock_at(v, kof(k)).unwrap().use_async_commit);
+            assert(async_own(v, kb, t));
+            assert(false);
+        }
         assert(!s.commits.dom().contains(t));
-        // [T3b] the primary's lock, if any, is a classic one (the premise `classic_lock`): not an async-locked primary
-        assert(!s.mins.dom().contains(k)) by {
-            if s.mins.dom().contains(k) { assert(lock_at(v, kb) is Some); assert(lock_at(v, kof(k)).unwrap().use_async_commit); }
+        // [T3b-4 step 2b-3] an async-locked primary of the transaction: the evidence (fenced, or fallen back) admits its rollback
+        if s.mins.dom().contains(k) && s.locks.dom().contains(k) && s.locks[k] == t {
+            assert(lock_at(v, kb) is Some && lock_at(v, kof(k)).unwrap().use_async_commit);
+            assert(lock_txn(lock_at(v, kb).unwrap()) == t);
+            assert(async_own(v, kb, t));
+            assert(ev.fenced || ev.not_all_mins);
         }
         assert(local_guard(cfg, i, s, ev, a));
     } else {
@@ -2081,8 +2097,23 @@ pub proof fn lemma_rollback_entries_untouched(old: Seq<Modify>, new: Seq<Modify>
 
 /// The evidence a rollback carries: at the primary the request's `start_ts` (`begun`); elsewhere the decision
 /// against the transaction (the resolver's knowledge of the primary's status, or the client's cancellation).
-pub open spec fn abort_ev(cfg: TCfg, k: int, t: int) -> Ev {
-    if k == cfg.c[t].primary { Ev { begun: true, ..no_ev() } } else { Ev { decided_against: true, ..no_ev() } }
+/// [T3b-4 step 2b-3] The transaction's own async lock at `kb` (its minimum recorded): what the resolver rolls back at
+/// the primary under the fence alone.
+pub open spec fn async_own(v: MvccView, kb: Seq<u8>, t: int) -> bool {
+    lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t && lock_at(v, kb).unwrap().use_async_commit
+}
+
+/// [T3b-4 step 2b-3] Another transaction's lock at `kb`, if any, is a classic one (`mismatch_classic` with the
+/// transaction as an integer): the marking of a mismatching async lock is 3c-ii's.
+pub open spec fn mismatch_classic_t(v: MvccView, kb: Seq<u8>, t: int) -> bool {
+    lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) != t ==> crate::ports::tikv::surface::views::classic_lock(v, kb)
+}
+
+/// The evidence a rollback at `kb` carries: at the primary the transaction begun — and, [T3b-4 step 2b-3] when the
+/// primary's lock is the transaction's own async one, that it is fenced (the resolver's knowledge: a secondary's
+/// fence record); elsewhere the decision against it.
+pub open spec fn abort_ev(cfg: TCfg, v: MvccView, kb: Seq<u8>, t: int) -> Ev {
+    if kid(kb) == cfg.c[t].primary { Ev { begun: true, fenced: async_own(v, kb, t), ..no_ev() } } else { Ev { decided_against: true, ..no_ev() } }
 }
 
 /// The lock on `kb` is the transaction's own.
@@ -2136,7 +2167,7 @@ pub open spec fn rb_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, kb: Seq<u8>, st
     let t = start_ts.0 as int;
     let k = kid(kb);
     let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
-    let l1 = action_seg(cfg, log, abort_label(cfg, k, t, abort_ev(cfg, k, t)));
+    let l1 = action_seg(cfg, log, abort_label(cfg, k, t, abort_ev(cfg, v, kb, t)));
     if j <= 0 { log } else if j == 1 { l1 } else { action_seg(cfg, l1, collapse_label(k, w.1.unwrap())) }
 }
 
@@ -2206,7 +2237,8 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         rollback_shape_outcome(v, kb, start_ts, collapse_own, collapse_missing, old, new, r),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
-        crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
+        mismatch_classic_t(v, kb, start_ts.0 as int), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic
+        kid(kb) == cfg.c[start_ts.0 as int].primary && async_own(v, kb, start_ts.0 as int) ==> !replay(log).decided.dom().contains(start_ts.0 as int), // [T3b-4 step 2b-3]
         0 <= j <= rb_stages(v, kb, start_ts, collapse_own, collapse_missing, old, new),
     ensures
         log_inv(cfg, i, rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)),
@@ -2219,6 +2251,7 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         // the evidence fields the composition reads are untouched; nothing is installed or committed
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).installed == replay(log).installed,
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
+        mins_shrink(replay(log), replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j))), // [T3b-4 step 2b-3]
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).commits == replay(log).commits,
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).commit_auth == replay(log).commit_auth,
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).pushed == replay(log).pushed,
@@ -2234,7 +2267,7 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             fresh_start(replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)), k2, t2),
         // the first stage is the rollback's segment, the second the collapse's
         j >= 1 ==> rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
-            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, kid(kb), start_ts.0 as int))),
+            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, v, kb, start_ts.0 as int))),
         j >= 2 ==> rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 2)
             == action_seg(cfg, rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1),
                 collapse_label(kid(kb), rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new).1.unwrap())),
@@ -2247,7 +2280,7 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
     let record = !rolls_back(v, kb, t);
     let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
     let b = rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new);
-    let ev = abort_ev(cfg, k, t);
+    let ev = abort_ev(cfg, v, kb, t);
     assert(kof(k) == kb);
     lemma_lock_consistent_of(cfg, i, v, s, kb);
     if j == 0 {
@@ -2281,6 +2314,20 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         // [T2-3d] the frame: the abort adds the rollback entry `(t, k)` and installs nothing
         let s1 = replay(l1);
         assert(s1.installed == s.installed);
+        // [T3b-4 step 2b-3] the minima: the lock released takes its minimum, nothing else moves
+        if own {
+            assert(lock_at(v, kof(k)) is Some && lock_at(v, kof(k)).unwrap().ts == start_ts);
+            assert(s.locks.dom().contains(k));
+            assert(s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
+            assert(s.locks[k] == t);
+        } else {
+            if s.locks.dom().contains(k) { assert(lock_at(v, kof(k)) is Some); assert(s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap())); }
+            assert(!(s.locks.dom().contains(k) && s.locks[k] == t));
+        }
+        assert(mins_shrink(s, s1)) by {
+            if own { assert(s1.locks == s.locks.remove(k)); assert(s1.mins == s.mins.remove(k)); }
+            else { assert(s1.locks == s.locks); assert(s1.mins == s.mins); }
+        }
         assert forall|p: (int, int)| #[trigger] s1.rollback.contains(p) implies s.rollback.contains(p) || p == (t, k) by {}
         assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(s, k2, c2) implies fresh_at(s1, k2, c2) by {
             assert(!s1.rollback.contains((c2, k2)));
@@ -2310,6 +2357,8 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         // [T2-3d] the frame: the collapse removes a rollback entry and installs nothing
         let s2 = replay(action_seg(cfg, l1, label));
         assert(s2.installed == s1.installed);
+        assert(s2.mins == s1.mins && s2.locks == s1.locks); // [T3b-4 step 2b-3]
+        crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(s, s1, s2);
         assert forall|p: (int, int)| #[trigger] s2.rollback.contains(p) implies s1.rollback.contains(p) by {}
         assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(s, k2, c2) implies fresh_at(s2, k2, c2) by {
             assert(fresh_at(s1, k2, c2));
@@ -2370,7 +2419,8 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         cleanup_outcome(v, kb, start_ts, protect, old, new, r),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
-        crate::ports::tikv::surface::views::classic_lock(v, kb), // [T3b-2]
+        mismatch_classic_t(v, kb, start_ts.0 as int), // [T3b-4 step 2b-3] another transaction's lock, if any, is classic
+        kid(kb) == cfg.c[start_ts.0 as int].primary && async_own(v, kb, start_ts.0 as int) ==> !replay(log).decided.dom().contains(start_ts.0 as int), // [T3b-4 step 2b-3]
         0 <= j <= cu_stages(v, kb, start_ts, protect, old, new),
     ensures
         log_inv(cfg, i, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)),
@@ -2381,6 +2431,7 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         extends(log, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)),
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).installed == replay(log).installed,
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
+        mins_shrink(replay(log), replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j))), // [T3b-4 step 2b-3]
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).commits == replay(log).commits,
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).commit_auth == replay(log).commit_auth,
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).pushed == replay(log).pushed,
@@ -2394,7 +2445,7 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         forall|k2: int, t2: int| #[trigger] fresh_start(replay(log), k2, t2) ==>
             fresh_start(replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)), k2, t2),
         j >= 1 ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
-            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, kid(kb), start_ts.0 as int))),
+            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, v, kb, start_ts.0 as int))),
         j >= 2 ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 2)
             == action_seg(cfg, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1),
                 collapse_label(kid(kb), cu_witness(v, kb, start_ts, protect, old, new).1.unwrap())),
@@ -2540,6 +2591,7 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).abort_auth == replay(log).abort_auth,
         replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).fence == replay(log).fence, // [T3b-3]
+        mins_shrink(replay(log), replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j))), // [T3b-4 step 2b-3]
 {
     let t = lock_ts.0 as int;
     let k = kid(kb);
@@ -2570,8 +2622,10 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         // [T2-3d] the push changes the minimum alone
         let s1 = replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j));
         assert(s1.installed == replay(log).installed && s1.rollback == replay(log).rollback);
+        assert(s1.mins == replay(log).mins && s1.locks == replay(log).locks); // [T3b-4 step 2b-3] the push moves the floor alone
     } else {
         lemma_extends_refl(log);
+        assert(mins_shrink(replay(log), replay(log))); // [T3b-4 step 2b-3]
     }
 }
 
@@ -2789,7 +2843,10 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         rollback_chain(v, keys, start_ts, states, outs),
         keys_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
-        forall|j2: int| 0 <= j2 < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] keys[j2]).0@), // [T3b-2]
+        // [T3b-4 step 2b-3] another transaction's lock, if any, is classic; the transaction's own async lock at its primary is not a decided one's
+        forall|j2: int| 0 <= j2 < keys.len() ==> mismatch_classic_t(v, (#[trigger] keys[j2]).0@, start_ts.0 as int),
+        forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary && async_own(v, keys[j2].0@, start_ts.0 as int) ==>
+            !replay(log).decided.dom().contains(start_ts.0 as int),
         0 <= j <= keys.len(),
     ensures
         log_inv(cfg, i, rollback_log(cfg, log, v, keys, start_ts, states, j)),
@@ -2801,6 +2858,7 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).installed == replay(log).installed,
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
+        mins_shrink(replay(log), replay(rollback_log(cfg, log, v, keys, start_ts, states, j))), // [T3b-4 step 2b-3]
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).commits == replay(log).commits,
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).commit_auth == replay(log).commit_auth,
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).abort_auth == replay(log).abort_auth,
@@ -2834,11 +2892,13 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         assert(untouched(old.modifies@, kb));
         lemma_cleanup_outcome_stable(v, old.modifies@, kb, start_ts, false, old, new, r);
         assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k));
-        lemma_untouched(v, old.modifies@, kb); // [T3b-2] the key's lock at the running view is the start's: classic
-        assert(crate::ports::tikv::surface::views::classic_lock(vv, kb));
+        lemma_untouched(v, old.modifies@, kb); // [T3b-2] the key's lock at the running view is the start's
+        assert(mismatch_classic_t(vv, kb, t)); // [T3b-4 step 2b-3]
+        assert(async_own(vv, kb, t) == async_own(v, kb, t));
         lemma_cleanup_segments(cfg, i, l, vv, kb, start_ts, false, old, new, r, st);
         let l2 = cleanup_log(cfg, l, vv, kb, start_ts, false, old, new, st);
         assert(rollback_log(cfg, log, v, keys, start_ts, states, j) == l2);
+        crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), replay(l), replay(l2)); // [T3b-4 step 2b-3]
         lemma_rollback_stages_view_at(v, kb, start_ts, true, true, old, new, r);
         assert(rb_run_view(v, states, j) == cleanup_view(vv, kb, start_ts, false, old, new, st));
         lemma_extends_trans(log, l, l2);
@@ -3053,7 +3113,9 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         resolve_chain(v, key_locks, statuses, states, outs, done),
         rl_hosted(cfg, i, key_locks, statuses),
         rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e] the committed locks' freshness alone
-        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 ==> crate::ports::tikv::surface::views::classic_lock(v, #[trigger] rl_key(key_locks, j2)), // [T3b-2]
+        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 ==> mismatch_classic_t(v, #[trigger] rl_key(key_locks, j2), rl_txn(key_locks, j2).0 as int), // [T3b-4 step 2b-3]
+        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 && kid(#[trigger] rl_key(key_locks, j2)) == cfg.c[rl_txn(key_locks, j2).0 as int].primary
+            && async_own(v, rl_key(key_locks, j2), rl_txn(key_locks, j2).0 as int) ==> !replay(log).decided.dom().contains(rl_txn(key_locks, j2).0 as int), // [T3b-4 step 2b-3]
         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
             decided_commit(replay(log), (#[trigger] rl_txn(key_locks, j2)).0 as int, rl_cts(statuses, key_locks, j2).0 as int),
@@ -3074,6 +3136,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         // [T3b-4 step 2b] a decided transaction's commit is untouched (`ResolveCommit` for a decided one; `CommitPrimary` only for an undecided one)
         forall|t2: int, c2: int| #[trigger] decided_commit(replay(log), t2, c2) ==> decided_commit(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), t2, c2),
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).fence == replay(log).fence, // [T3b-3]
+        mins_shrink(replay(log), replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j))), // [T3b-4 step 2b-3]
         // [T2-3d] the frame on the freshness facts: the commit timestamps installed and the transactions rolled back are
         // the resolved locks' (`rl_excluded_at` / `rl_excluded_start`)
         forall|k2: int, c2: int| !rl_excluded_at(key_locks, statuses, j, c2) && #[trigger] fresh_at(replay(log), k2, c2) ==>
@@ -3133,6 +3196,9 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, tt));
                 assert(replay(l2) == s_);
                 assert(s_.decided == s.decided);
+                assert(s_.locks == s.locks.remove(k) && s_.mins == s.mins.remove(k)); // [T3b-4 step 2b-3] the minima frame
+                assert(mins_shrink(s, s_));
+                crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), s, s_);
                 assert forall|t2: int, c2: int| #[trigger] decided_commit(replay(log), t2, c2) implies decided_commit(s_, t2, c2) by {
                     assert(decided_commit(s, t2, c2));
                     if s_.decided.dom().contains(t2) {
@@ -3185,10 +3251,12 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
             lemma_cleanup_outcome_stable(v, old.modifies@, kb, t, false, old, new, r);
             let st = cu_stages(vv, kb, t, false, old, new);
             lemma_untouched(v, old.modifies@, kb); // [T3b-2]
-            assert(crate::ports::tikv::surface::views::classic_lock(vv, kb));
+            assert(mismatch_classic_t(vv, kb, tt)); // [T3b-4 step 2b-3] the lock at the running view is the start's
+            assert(async_own(vv, kb, tt) == async_own(v, kb, tt));
             lemma_cleanup_segments(cfg, i, l, vv, kb, t, false, old, new, r, st);
             let l2 = cleanup_log(cfg, l, vv, kb, t, false, old, new, st);
             assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == l2);
+            crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), replay(l), replay(l2)); // [T3b-4 step 2b-3]
             // [T3b-4 step 2b] a rollback stage touches neither the commits nor the decisions
             assert forall|t2: int, c2: int| #[trigger] decided_commit(replay(log), t2, c2) implies decided_commit(replay(l2), t2, c2) by {
                 assert(decided_commit(replay(l), t2, c2));
