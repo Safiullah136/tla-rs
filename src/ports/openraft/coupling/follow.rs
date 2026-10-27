@@ -139,7 +139,7 @@ impl Engine {
                 assert(segment_ok(s, c, opener, down_sets, no_sends, label));
             }
         }
-        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
@@ -286,8 +286,8 @@ impl RaftState {
             crate::ports::openraft::coupling::vote::lemma_send_one((src, reject_resp(s, c)));
             assert(segment_ok(s, c, Entry::Recv(src, m), sets, sends, label));
         }
-        self.record_segment_if(Ghost(true), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(false));
-        proof { assert(sends[0] == (src, reject_resp(s, c))); reveal(RaftState::sends_bound); }   // [O10-10, O10-13]
+        self.record_segment_if(Ghost(true), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));
+        proof { assert(sends[0] == (src, reject_resp(s, c))); reveal(RaftState::sends_bound); reveal(RaftState::tick_post); }   // [O10-10, O10-13]
         let ghost g0 = self.gs;
         self.gs.log_g = Ghost(match cut { Some(n) => g0.log_g@.take(n), None => g0.log_g@ });
         self.gs.durable_g = Ghost(match cut { Some(n) => durable_after_cut(s, n), None => g0.durable_g@ });
@@ -1328,9 +1328,9 @@ impl RaftState {
         let ghost p = acc_post(c, s0, u, v, seg, sc, t0);
         let ghost reply = ae_reply_view(u, c.my_id, v, Ok(seg.seg_last()));
         proof { assert(crate::ports::openraft::coupling::gstate::recorded_from(l2, l.len() as int, reply)); }
-        self.ghost_extend(Ghost(l2), Ghost(true));   // [O10-13] the replies wait for the accepted io's flush: owed by the tickets
+        self.ghost_extend(Ghost(l2), Ghost(self.dep_now()));   // [O10-13] the host holds the replies until the accepted io flushes (`IOFlushed`): owed by the tickets
         proof {
-            reveal(RaftState::extend_sends_bound);
+            reveal(RaftState::extend_sends_bound); reveal(RaftState::tick_post);
             let k = choose|k: int| #![trigger l2[k]] l.len() <= k < l2.len() && l2[k] is Send && l2[k]->Send_1 == reply;
             assert(self.reply_bound(old(self).dep_now(), reply));
         }
@@ -1675,7 +1675,7 @@ pub(crate) open spec fn acc_state(mid: Engine, v: VoteOf, seg: LogSegment, post:
 impl Engine {
     /// [O4-4] After the accept, the shadow log agrees with the log ids, and the gate holds.
     #[verifier::spinoff_prover]
-    #[verifier::rlimit(60)]
+    #[verifier::rlimit(150)]
     #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_acc_agree(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires acc_state(mid, v, seg, post),

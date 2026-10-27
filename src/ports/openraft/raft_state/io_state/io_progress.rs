@@ -206,6 +206,7 @@ where
     pub(crate) fn try_flush(&mut self, new_flushed: T)
         requires <T as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
         ensures self.accepted == old(self).accepted, self.submitted == old(self).submitted,
+            self.flushed == old(self).flushed || self.flushed == Some(new_flushed),   // [O10-13] the cursor stays or takes the reported io
     {
         if self.flushed.as_ref() < Some(&new_flushed) {
             self.flush(new_flushed);

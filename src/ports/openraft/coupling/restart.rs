@@ -326,6 +326,8 @@ impl Engine {
     /// durable io and the stored length as ghosts. As a follower the invariant holds at once; as a leader
     /// `startup`'s `become_leader` is still to come (O4-6 part 2). The new incarnation's certified log continues
     /// the certificate (nothing is flushed yet, so its own tickets stay open until its first flush report).
+    #[verifier::rlimit(120)]
+    #[verifier::spinoff_prover]
     pub(crate) fn ghost_restart(&mut self, Ghost(k0): Ghost<TLog>, Ghost(io): Ghost<Option<IOId>>, Ghost(n): Ghost<int>)
         requires
             old(self).restart_ok(k0, io, n),
@@ -393,7 +395,7 @@ impl Engine {
             assert(LRestart(s, apply_sets(s, sets), c, resume, nc, send_msgs(no_sends)));
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost g0 = self.state.gs;
         self.state.gs.log_g = Ghost(dlog);
         self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
@@ -407,6 +409,7 @@ impl Engine {
             let lf = self.state.glog();
             lemma_prefix_trans(l0, l2, lf);
             // [O10-13] the certified log continues the certificate
+            reveal(RaftState::tick_post);
             lemma_prefix_trans(kl, c1, self.state.gcert());
             if !resume {
                 assert(!(st.vote.data.committed && st.vote.data.leader_id.node_id == self.config.id && st.vote.data.leader_id.term > 0));

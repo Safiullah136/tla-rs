@@ -712,12 +712,15 @@ outputs the host still holds), and the certified log of the closed tickets. Thre
 | **IOMatch** | every message the host physically sends was recorded as a `Send` *by the time it leaves*, and every message consumed was recorded as the opener | inbound: the entry point's precondition names the request and the opener is `Recv` of its view (B/K rows 29, 32, 36, 47); outbound, sent at the step (a refusal, a leader's streams, the vote request): `raw_recorded` at the step (`ghost_reject`, `ghost_send_all`, `ghost_campaign`); outbound, held by the host for an io's flush (the follower's append reply, the vote reply, the echo): `reply_bound(dep, m)` at the step (`append_entries`, `handle_append_entries`: raw-recorded already, or *owed* by the ticket on that io) and `released` at the flush report (`handle_local_io`: the owed sends of every ticket the io covers are raw-recorded now, where the host sends them). `wire_ok` (`SendVote`, over the view) stays as before |
 | **LogRefines** | every certified group is a spec step from the state the groups before it leave (`log_refines_from`), in the order the tickets opened; the view is a well-formed, routed, closed log too | `log_ok` (gstate.rs) = `tl_ok` (the library's `ticket_ok` + the port's ledger clauses) and the view's sequential facts, kept by every operation through `tickets.rs`; the composition theorem (`compose_bridge.rs`) reads the nodes' *certified* logs |
 
-**The closing point is the flush report.** A step records its opener and writes when it runs; its sends when
-the host sends them (`Open.owed`: at the step, or at the flush report of the io the step depends on, `Open.dep`
-= the io the Engine has accepted by the step). The ticket closes when the host reports that io flushed
-(`ghost_settle`, in opening order, every leading ticket the io covers): the owed sends are recorded and pulled
-back into the group (the swap: a `Send` commutes with everything recorded after the group's writes,
-`ticket_close_group` under `swap_ok`), and the group is certified at the ticket's place. A step that depends on
+**Two moments, two ios.** A step records its opener and writes when it runs; its sends when the host sends
+them: at the step, or at the flush report of the io the host's reply condition names (`Open.rel`; `Open.sent`
+records where). The ticket is certified when the host reports the io it depends on flushed (`Open.dep`, the
+accepted io, monotone across the open tickets by construction). A settle (`ghost_settle`) releases every
+ticket whose `rel` is covered, then closes in opening order every leading ticket whose `dep` is covered: the
+recorded sends are pulled back into the group (the swap: a `Send` commutes with everything recorded after the
+group's writes, `ticket_close_group` under `swap_ok`), and the group is certified at the ticket's place. For
+the append reply the two ios coincide; for a vote refusal behind unflushed appends they do not (the host
+releases it on the vote's io), which is why they are two fields. A step that depends on
 pending writes (a heartbeat behind an unflushed append, a commit learned, a vote) is a ticket behind it and
 closes at the same flush. The specification's order is the opening order; no ticket is re-validated. Nothing
 is certified before its io is durable, so the certified log is the durable prefix of the history by

@@ -308,7 +308,7 @@ impl Engine {
                 assert(segment_ok(s, c, Entry::Recv(src, m), sets, sends, label));
             }
         }
-        self.state.record_segment_if(Ghost(echo), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(true));   // [O10-13] the reply waits for the io: owed by the ticket
+        self.state.record_segment_if(Ghost(echo), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(self.state.dep_now()));   // [O10-13] the echo rides the append reply: held until the accepted io flushes
         let ghost g0 = self.state.gs;
         self.state.gs.sent_g = Ghost(if echo { 0int } else { g0.sent_g@ });
         self.state.gs.reads_g = Ghost(if echo { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
@@ -462,6 +462,8 @@ impl Engine {
 
     /// [O4-7] A linearizable read at the leader (`handle_get_linearizer`): `LReadRequest` with the counter as its
     /// fresh context, the read index `ri`, local (no origin), and the leader's own acknowledgement.
+    #[verifier::rlimit(60)]
+    #[verifier::spinoff_prover]
     pub(crate) fn ghost_read_request(&mut self, Ghost(ri): Ghost<int>, Ghost(key): Ghost<InstantOf>)
         requires
             old(self).inv(),
@@ -499,7 +501,7 @@ impl Engine {
             assert(LReadRequest(s, apply_sets(s, sets), c, ctx, ri, false, 0int, send_msgs(no_sends)));
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         self.state.gs.reads_g = Ghost(reads);
         self.state.gs.next_ctx_g = Ghost(ctx + 1);
         self.state.gs.rkeys_g = Ghost(pre.state.gs.rkeys_g@.insert(ctx, key));
@@ -668,7 +670,7 @@ impl Engine {
                 assert(segment_ok(s, c, opener, sets, no_sends, label));
             }
         }
-        self.state.record_segment_if(Ghost(rec), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.state.record_segment_if(Ghost(rec), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         self.state.gs.reads_g = Ghost(if rec { reads2 } else { rs });
         proof {
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
@@ -845,7 +847,7 @@ impl Engine {
             assert(LReadAnswer(s, apply_sets(s, sets), c, x, send_msgs(no_sends)));
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
         } }
-        self.state.record_segment_if(Ghost(ans), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.state.record_segment_if(Ghost(ans), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost g0 = self.state.gs;
         self.state.gs.reads_g = Ghost(if ans { rs.skip(k + 1) } else { g0.reads_g@ });
         self.state.gs.served_g = Ghost(if ans { g0.served_g@.union(read_ctxs(rs.take(k + 1))) } else { g0.served_g@ });

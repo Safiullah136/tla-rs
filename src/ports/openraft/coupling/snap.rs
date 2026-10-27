@@ -146,7 +146,7 @@ impl Engine {
             assert(install_stale(s, s, c, enc(u, r.term, r.node_id), seq![snap_stale_resp(s, c)]));
             assert(segment_ok(s, c, opener, sets, sends, label));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(true));   // [O10-13] the reply waits for the io: owed by the ticket
+        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data))));   // [O10-13] the host holds the refusal until the vote's io flushes (`accept_vote`)
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             assert(self.alpha() == replay(self.state.glog()));
@@ -626,7 +626,7 @@ impl Engine {
             crate::ports::openraft::coupling::vote::lemma_send_one((src, snap_resp(s, c, i)));
             assert(segment_ok(s, c, opener, sets, sends, label));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(false));
+        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));   // [O10-13] residual early record: the reply waits for `Condition::Snapshot`, a cursor the ticket's io does not express
         let ghost g0 = self.state.gs;
         self.state.gs.log_g = Ghost(if installed && !held { p } else { g0.log_g@ });
         self.state.gs.durable_g = Ghost(snap_post(s, c, installed, held, i, p, cc).durable_len);

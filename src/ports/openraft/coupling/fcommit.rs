@@ -287,7 +287,7 @@ impl Engine {
                 assert(segment_ok(s, cst, Entry::Recv(rank(u, cv.node_id), m), sets, no_sends, label));
             }
         }
-        self.state.record_segment_if(Ghost(moved), Ghost(Entry::Recv(rank(u, cv.node_id), m)), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.state.record_segment_if(Ghost(moved), Ghost(Entry::Recv(rank(u, cv.node_id), m)), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost e2 = *self;
         proof {
             if moved { assert(replay(e2.state.glog()) == (LState { commit_index: n, conf_committed: cc1, ..s })); }

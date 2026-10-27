@@ -153,14 +153,21 @@ The leader keeps the immediate rule (its streams send before its own flush); a n
 a follower or candidate, and by K11/K28 they are all closed by the time it leads -- the close is driven at the
 next step's entry by those rows (the `Persisted` notification lags the flush), not by the notification.
 
-**As built (2026-10-26, T1–T2).** One rule for every step, not two regimes: a step opens a ticket on the io
-the Engine has accepted by then (`Open.dep`), records its opener and writes now, and records its sends now
-unless the code holds them until that io flushes (`Open.owed`: the follower's append reply, the vote
-reply the host defers, the echo that rides the append reply, the stale-snapshot refusal); the flush report
-(`handle_local_io` → `ghost_settle`) closes, in opening order, every leading ticket whose io is covered
-(`releasable`), recording the owed sends first (the host sends them now) and pulling them into the group
-(`tl_close_first`, the swap). A ticket whose io is already flushed closes at the same step; a leader's
-eager sends are tickets with `owed = false`, closed at its own flush. Representation: `gs.tl: TLog { hist,
+**As built (2026-10-26/27, T1–T4).** One rule for every step, not two regimes: a step opens a ticket that
+names two ios -- `Open.dep`, the io whose flush *certifies* the step (the accepted io, or the last open
+ticket's if that is later, so the dependencies are monotone by construction, `next_dep`), and `Open.rel`,
+the io whose flush *releases* the step's sends (the host's condition on the reply: `IOFlushed{accepted}`
+for the append reply and the echo, `IOFlushed{IOId::new(vote)}` for a vote reply and the stale-snapshot
+refusal, none when the host sends at the step). It records its opener and writes now; its sends when a
+flush report covers `rel` (`Open.sent`: where they were recorded; `None` = still owed). A settle
+(`ghost_settle`, after every ticket operation and at `handle_local_io`) first records the sends of
+*every* open ticket whose `rel` is covered (`tl_release`), then closes, in opening order, the leading
+tickets whose `dep` is covered (`tl_close_first`, the swap: the sends, recorded above later tickets'
+writes, are pulled back into the group); with monotone dependencies that prefix is every closable ticket
+(`lemma_settle_all`). The two ios are distinct for a vote refusal behind unflushed appends: the host
+releases it when the current vote's io is flushed, long before the appends' io certifies its ticket
+(the misalignment the 2026-10-27 review found when both were one field). A leader's eager sends are
+tickets with `rel = None`, released at the step and closed at its own flush. Representation: `gs.tl: TLog { hist,
 book, opens, open }` (`coupling/tickets.rs`); `glog()` is the *sequential view* `view(tl)` (the certified log,
 then every open group as if closed, owed sends included), which replays to the raw state (`tl_ok`), so every
 Couple clause and every step lemma that computes a log as a value is unchanged; `gcert()` = `cert(tl)` is

@@ -796,20 +796,20 @@ impl CoreProtocol
     fn handle_local_io(&mut self, io_id: IOId)
         requires self.engine.inv(), self.engine.state.has_room(),
         ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
-            // [O10-13] IOMatch at the flush report: the owed sends of every leading ticket the flushed io covers are in
-            // the raw history now (the host releases the replies waiting on it)
-            forall|i: int, k: int| #![trigger crate::ports::openraft::coupling::tickets::open_at(old(self).engine.state.gs.tl@, i).sends[k]]
-                0 <= i < crate::ports::openraft::coupling::gstate::settle_count(old(self).engine.state.gs.tl@, self.engine.state.flushed_now())
-                && 0 <= k < crate::ports::openraft::coupling::tickets::open_at(old(self).engine.state.gs.tl@, i).sends.len()
-                ==> crate::ports::openraft::coupling::tickets::raw_recorded(self.engine.state.gs.tl@, crate::ports::openraft::coupling::tickets::open_at(old(self).engine.state.gs.tl@, i).sends[k].1),
+            // [O10-13] IOMatch at the flush report: the owed sends of every ticket whose release io the flushed io
+            // covers are in the raw history now (the host releases the replies waiting on it), and no closable
+            // ticket stays open (a follower's or candidate's; a leader's own flush runs its progress step after)
+            RaftState::released(&old(self).engine.state, &self.engine.state),
+            old(self).engine.leader is None ==> self.engine.state.settled(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let ghost pre = self.engine;   // [O4-7]
         self.engine.state.io_state.log_progress.try_flush(io_id.clone());   // [O3, T3] a `&mut` accessor has no contract: the field is named
         proof { Engine::lemma_inv_io_flush(pre, self.engine); }   // [O4-7] the flushed io is no part of the invariant
         let ghost flushed = self.engine;   // [O10-13]
-        self.engine.state.ghost_settle();   // [O10-13] the flush report closes the tickets io `io_id` releases: their owed replies are recorded (the host sends them now) and their groups certified
+        self.engine.state.ghost_settle();   // [O10-13] the flush report: the replies io `io_id` releases are recorded (the host sends them now), the tickets it covers certified
         proof { Engine::lemma_inv_same_view(flushed, self.engine); }
+        let ghost settled = self.engine;   // [O10-13]
 
         match io_id {
             IOId::Log(log_io_id) => {

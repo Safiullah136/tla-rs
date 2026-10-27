@@ -20,8 +20,8 @@ use crate::protocol::RaftOR::ghost_log::{
 };
 use crate::ports::openraft::raft_state::RaftState;
 use crate::protocol::RaftOR::ghost_log::RaftOrP;
-use crate::ports::openraft::coupling::tickets::{TLog, empty_tlog, view, cert, raw_state, raw_recorded, open_at, tl_ok, lemma_tl_empty, lemma_view_ok,
-    tl_group_open, tl_close_upto, tl_extend, layer_disc};
+use crate::ports::openraft::coupling::tickets::{TLog, Open, empty_tlog, view, cert, raw_state, raw_recorded, open_at, tl_ok, lemma_tl_empty, lemma_view_ok,
+    tl_group_open, tl_close_upto, tl_extend, layer_disc, io_le, dep_le, releasable};
 use crate::ports::openraft::coupling::segment::{segment_ok, apply_sets, send_msgs};
 use crate::ports::openraft::raft_state::IOId;
 use crate::protocol::RaftOR::raft::{LFlush, LTimeout};
@@ -146,10 +146,13 @@ impl RaftState {
 
     // -----------------------------------------------------------
     // [O10-13] The ticket operations: a step opens a ticket (`record_segment_if`, `ghost_extend`,
-    // `segment.rs`); the flush report closes the tickets its io releases (`ghost_settle`).
+    // `segment.rs`) and settles; the flush report settles (`ghost_settle`). A settle first records the
+    // sends of every open ticket the flushed io releases (`rel`: the host's condition on the reply), then
+    // closes the leading tickets whose io it covers (`dep`: monotone in opening order, so the leading
+    // closable prefix is every closable ticket).
     // -----------------------------------------------------------
 
-    /// The io a step's ticket depends on: the io the Engine has accepted by the step.
+    /// The io the Engine has accepted by the step.
     pub open spec fn dep_now(&self) -> Option<IOId> { self.io_state.log_progress.accepted }
 
     /// The io the host has reported flushed.
@@ -160,70 +163,99 @@ impl RaftState {
         forall|m: LRaftMessage| raw_recorded(pre.gs.tl@, m) ==> raw_recorded(post.gs.tl@, m)
     }
 
-    /// [O10-13] IOMatch for a reply the host sends once io `dep` has flushed: it is in the raw history (the
-    /// io had flushed by the step) or owed by a ticket on `dep` (recorded at the flush report, where it leaves).
-    pub open spec fn reply_bound(&self, dep: Option<IOId>, m: LRaftMessage) -> bool {
-        raw_recorded(self.gs.tl@, m) || self.owed_by(dep, m)
+    /// The message is owed by an open ticket whose sends the io `rel` releases.
+    pub open spec fn owed_by(&self, rel: Option<IOId>, m: LRaftMessage) -> bool { tl_owed_by(self.gs.tl@, rel, m) }
+
+    /// [O10-13] A ticket operation keeps every bound: what was owed on `rel` is raw-recorded or still owed on `rel`.
+    pub open spec fn bounds_kept(pre: &RaftState, post: &RaftState) -> bool { tl_bounds_kept(pre.gs.tl@, post.gs.tl@) }
+
+    /// [O10-13] IOMatch for a reply the host sends once io `rel` has flushed: it is in the raw history (the
+    /// io had flushed by the step) or owed by a ticket on `rel` (recorded at the flush report that covers it).
+    pub open spec fn reply_bound(&self, rel: Option<IOId>, m: LRaftMessage) -> bool {
+        raw_recorded(self.gs.tl@, m) || self.owed_by(rel, m)
     }
 
-    /// [O10-13] What a settle released: the sends of every leading ticket the flushed io covers are in the raw history.
+    /// [O10-13] What a settle released: the sends of every ticket whose release io the flushed io covers are
+    /// in the raw history.
     pub open spec fn released(pre: &RaftState, post: &RaftState) -> bool {
         forall|i: int, k: int| #![trigger open_at(pre.gs.tl@, i).sends[k]]
-            0 <= i < settle_count(pre.gs.tl@, post.flushed_now()) && 0 <= k < open_at(pre.gs.tl@, i).sends.len()
+            0 <= i < pre.gs.tl@.opens.len() && releasable(open_at(pre.gs.tl@, i).rel, post.flushed_now()) && 0 <= k < open_at(pre.gs.tl@, i).sends.len()
             ==> raw_recorded(post.gs.tl@, open_at(pre.gs.tl@, i).sends[k].1)
     }
 
+    /// [O10-13] Nothing closable is open: every open ticket's io is beyond the flushed io.
+    pub open spec fn settled(&self) -> bool {
+        forall|i: int| 0 <= i < self.gs.tl@.opens.len() ==> !releasable((#[trigger] open_at(self.gs.tl@, i)).dep, self.flushed_now())
+    }
+
     /// [O10-13] What a segment's recording says of its sends (opaque: a caller that needs it reveals it, the others
-    /// carry one atom): recorded now unless owed; owed ones recorded already or owed by a ticket on the step's io.
+    /// carry one atom): recorded now if the host sends them at the step (`hold` none), else recorded already or
+    /// owed by a ticket on the host's io.
     #[verifier::opaque]
-    pub open spec fn sends_bound(pre: RaftState, post: RaftState, cond: bool, owed: bool, sends: Seq<(int, LRaftMessage)>) -> bool {
-        &&& cond && !owed ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(post.gs.tl@, sends[k].1)
-        &&& cond && owed ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(post.gs.tl@, sends[k].1) || post.owed_by(pre.dep_now(), sends[k].1)
+    pub open spec fn sends_bound(pre: RaftState, post: RaftState, cond: bool, hold: Option<IOId>, sends: Seq<(int, LRaftMessage)>) -> bool {
+        &&& cond && hold is None ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(post.gs.tl@, sends[k].1)
+        &&& cond ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(post.gs.tl@, sends[k].1) || post.owed_by(hold, sends[k].1)
+    }
+
+    /// [O10-13] What every ticket operation says beyond the view (opaque: one atom in a caller's context; a caller
+    /// that needs a part reveals it): the raw history grows, the bounds are kept, the certified log grows, nothing
+    /// closable stays open.
+    #[verifier::opaque]
+    pub open spec fn tick_post(pre: RaftState, post: RaftState) -> bool {
+        &&& Self::raw_grows(&pre, &post)
+        &&& Self::bounds_kept(&pre, &post)
+        &&& pre.gcert().is_prefix_of(post.gcert())
+        &&& post.settled()
+    }
+
+    /// [O10-13] A recorded segment's send is bound (raw-recorded, or owed on the host's io): `sends_bound`, opened.
+    pub proof fn lemma_bound_of_segment(pre: RaftState, post: RaftState, cond: bool, hold: Option<IOId>, sends: Seq<(int, LRaftMessage)>, k: int)
+        requires Self::sends_bound(pre, post, cond, hold, sends), cond, 0 <= k < sends.len(),
+        ensures post.reply_bound(hold, sends[k].1),
+    {
+        reveal(RaftState::sends_bound);
+    }
+
+    /// [O10-13] A bound survives a ticket operation: `tick_post`, opened.
+    pub proof fn lemma_bound_kept(pre: RaftState, post: RaftState, rel: Option<IOId>, m: LRaftMessage)
+        requires pre.reply_bound(rel, m), Self::tick_post(pre, post),
+        ensures post.reply_bound(rel, m),
+    {
+        reveal(RaftState::tick_post);
     }
 
     /// [O10-13] The same for a suffix recorded as a value: every send of the new segments.
     #[verifier::opaque]
-    pub open spec fn extend_sends_bound(pre: RaftState, post: RaftState, l2: Seq<Entry>, owed: bool) -> bool {
-        forall|k: int| pre.glog().len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==>
-            (if owed { raw_recorded(post.gs.tl@, l2[k]->Send_1) || post.owed_by(pre.dep_now(), l2[k]->Send_1) }
-             else { raw_recorded(post.gs.tl@, l2[k]->Send_1) })
+    pub open spec fn extend_sends_bound(pre: RaftState, post: RaftState, l2: Seq<Entry>, hold: Option<IOId>) -> bool {
+        &&& hold is None ==> forall|k: int| pre.glog().len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==> raw_recorded(post.gs.tl@, l2[k]->Send_1)
+        &&& forall|k: int| pre.glog().len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==> raw_recorded(post.gs.tl@, l2[k]->Send_1) || post.owed_by(hold, l2[k]->Send_1)
     }
 
-    /// The message is owed by an open ticket the io `dep` releases.
-    pub open spec fn owed_by(&self, dep: Option<IOId>, m: LRaftMessage) -> bool {
-        exists|i: int| 0 <= i < self.gs.tl@.opens.len() && (#[trigger] open_at(self.gs.tl@, i)).dep == dep && open_at(self.gs.tl@, i).owed
-            && send_msgs(open_at(self.gs.tl@, i).sends).contains(m)
-    }
-
-    /// Close the open tickets whose io the host has reported flushed, in opening order: their owed
-    /// sends are recorded (the host sends them now) and their groups certified. The view is unchanged.
+    /// Settle: record the sends the flushed io releases, close the tickets it covers. The view is unchanged.
     pub fn ghost_settle(&mut self)
         requires old(self).log_ok(),
         ensures
             self.log_ok(),
             self.glog() == old(self).glog(),
-            self.gs.tl@.opens == old(self).gs.tl@.opens.skip(settle_count(old(self).gs.tl@, old(self).flushed_now())),
-            self.gcert() == crate::ports::openraft::coupling::tickets::view_upto(old(self).gs.tl@, settle_count(old(self).gs.tl@, old(self).flushed_now())),
-            forall|i: int, k: int| #![trigger open_at(old(self).gs.tl@, i).sends[k]]
-                0 <= i < settle_count(old(self).gs.tl@, old(self).flushed_now()) && 0 <= k < open_at(old(self).gs.tl@, i).sends.len()
-                ==> raw_recorded(self.gs.tl@, open_at(old(self).gs.tl@, i).sends[k].1),
+            old(self).gcert().is_prefix_of(self.gcert()),
             Self::raw_grows(old(self), self),
+            Self::bounds_kept(old(self), self),
             Self::released(old(self), self),
+            self.settled(),
             self.log_frame(old(self)),
     {
         let ghost tl = self.gs.tl@;
         let ghost c = self.gc();
-        let ghost n = settle_count(tl, self.flushed_now());
-        proof { lemma_settle_count(tl, self.flushed_now()); }
+        let ghost flushed = self.flushed_now();
         let ghost mut r: TLog = tl;
-        proof { r = tl_close_upto(tl, c, n); }
+        proof { r = settle_tickets(tl, c, flushed); }
         self.gs.tl = Ghost(r);
     }
 
     /// A closed sequential suffix computed as a value (`l2` extends the view): every segment of it
-    /// opened as a ticket on the accepted io, its sends owed if `owed` (the host holds them until the io
-    /// flushes) and recorded now otherwise; then the tickets the flushed io releases are closed.
-    pub fn ghost_extend(&mut self, Ghost(l2): Ghost<Seq<Entry>>, Ghost(owed): Ghost<bool>)
+    /// opened as a ticket, its sends held by the host until io `hold` flushes (none: sent at the step);
+    /// then the settle.
+    pub fn ghost_extend(&mut self, Ghost(l2): Ghost<Seq<Entry>>, Ghost(hold): Ghost<Option<IOId>>)
         requires
             old(self).log_ok(),
             old(self).glog().is_prefix_of(l2),
@@ -233,19 +265,18 @@ impl RaftState {
             self.glog() == l2,
             old(self).glog().is_prefix_of(self.glog()),
             replay(self.glog()) == replay(l2),
-            Self::raw_grows(old(self), self),
-            old(self).gcert().is_prefix_of(self.gcert()),
-            Self::extend_sends_bound(*old(self), *self, l2, owed),
+            Self::tick_post(*old(self), *self),
+            Self::extend_sends_bound(*old(self), *self, l2, hold),
             self.log_frame(old(self)),
     {
         let ghost tl = self.gs.tl@;
         let ghost c = self.gc();
-        let ghost dep = self.dep_now();
+        let ghost dep = next_dep(tl, self.dep_now());
         let ghost flushed = self.flushed_now();
         let ghost mut r: TLog = tl;
-        proof { r = extend_tickets(tl, c, l2, dep, owed, flushed); }
+        proof { lemma_next_dep(tl, self.dep_now()); r = extend_tickets(tl, c, l2, dep, hold, flushed); }
         self.gs.tl = Ghost(r);
-        proof { reveal(RaftState::extend_sends_bound); assert(extend_sends(tl, r, l2, dep, owed)); }
+        proof { reveal(RaftState::extend_sends_bound); reveal(RaftState::tick_post); assert(extend_sends(tl, r, l2, hold)); }
     }
 
     // -----------------------------------------------------------
@@ -291,7 +322,7 @@ impl RaftState {
                 assert(s == (LState { durable_len: n, ..s }));
             }
         }
-        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         self.gs.durable_g = Ghost(n);
     }
 
@@ -342,8 +373,8 @@ impl RaftState {
             assert(LTimeout(s, timeout_post(s, c, t), c, t, seq![rv]));
             assert(segment_ok(s, c, Entry::Tick, sets, sends, label));
         }
-        self.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(sends), Ghost(label), Ghost(false));
-        proof { reveal(RaftState::sends_bound); assert(sends[0] == (0int, rv)); }
+        self.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));
+        proof { reveal(RaftState::sends_bound); reveal(RaftState::tick_post); assert(sends[0] == (0int, rv)); }
         self.gs.voted_g = Ghost(true);
         self.gs.voted_for_g = Ghost(me);
         self.gs.votes_g = Ghost(Set::<int>::empty().insert(me));
@@ -354,68 +385,201 @@ impl RaftState {
     }
 }
 
+/// [O10-13] The dependency of a new ticket: the accepted io, or the last open ticket's if that is later
+/// (it never is: the accepted io is monotone; the choice keeps the dependencies monotone by construction).
+pub open spec fn next_dep(tl: TLog, acc: Option<IOId>) -> Option<IOId> {
+    if tl.opens.len() == 0 { acc } else {
+        let d = open_at(tl, tl.opens.len() - 1).dep;
+        if dep_le(d, acc) { acc } else { d }
+    }
+}
+
+pub proof fn lemma_dep_le_refl(d: Option<IOId>)
+    ensures dep_le(d, d),
+{
+    if let Some(x) = d { crate::ports::openraft::coupling::tickets::lemma_io_le_refl(x); }
+}
+
+pub proof fn lemma_next_dep(tl: TLog, acc: Option<IOId>)
+    ensures tl.opens.len() > 0 ==> dep_le(open_at(tl, tl.opens.len() - 1).dep, next_dep(tl, acc)),
+{
+    if tl.opens.len() > 0 { lemma_dep_le_refl(open_at(tl, tl.opens.len() - 1).dep); }
+}
+
+/// [O10-13] A settle's ghost computation: release what the flushed io covers, close the leading tickets it covers.
+#[verifier::rlimit(60)]
+#[verifier::spinoff_prover]
+pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (r: TLog)
+    requires tl_ok(tl, c),
+    ensures
+        tl_ok(r, c), view(r) == view(tl), cert(tl).is_prefix_of(cert(r)),
+        crate::protocol::ghost_log_tickets_bridge::seq_disc::<RaftOrP>(view(r)), crate::protocol::ghost_log_tickets_bridge::canonical::<RaftOrP>(view(r)),
+        log_inv(view(r), c), log_wf(view(r)), routed(view(r)), fully_closed(view(r)),
+        forall|m: LRaftMessage| raw_recorded(tl, m) ==> raw_recorded(r, m),
+        // released: every ticket whose release io is covered has its sends in the raw history
+        forall|i: int, k: int| #![trigger open_at(tl, i).sends[k]]
+            0 <= i < tl.opens.len() && releasable(open_at(tl, i).rel, flushed) && 0 <= k < open_at(tl, i).sends.len()
+            ==> raw_recorded(r, open_at(tl, i).sends[k].1),
+        // settled: nothing closable stays open
+        forall|i: int| 0 <= i < r.opens.len() ==> !releasable((#[trigger] open_at(r, i)).dep, flushed),
+        // a ticket neither released nor closable stays as it was
+        forall|j: int| 0 <= j < tl.opens.len() && !releasable(open_at(tl, j).rel, flushed) && !releasable(open_at(tl, j).dep, flushed)
+            ==> exists|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(tl, j),
+        // a closable ticket's sends are recorded
+        forall|j: int, k: int| #![trigger open_at(tl, j).sends[k]] 0 <= j < tl.opens.len() && releasable(open_at(tl, j).dep, flushed) && 0 <= k < open_at(tl, j).sends.len()
+            ==> raw_recorded(r, open_at(tl, j).sends[k].1),
+        tl_bounds_kept(tl, r),
+{
+    let r1 = crate::ports::openraft::coupling::tickets::tl_release_from(tl, c, flushed, 0);
+    let n = settle_count(r1, flushed);
+    lemma_settle_count(r1, flushed);
+    let r = tl_close_upto(r1, c, n);
+    lemma_view_ok(r, c);
+    crate::ports::openraft::coupling::tickets::lemma_fold_ok(r1, c, n);
+    assert forall|i: int, k: int| #![trigger open_at(tl, i).sends[k]]
+        0 <= i < tl.opens.len() && releasable(open_at(tl, i).rel, flushed) && 0 <= k < open_at(tl, i).sends.len()
+        implies raw_recorded(r, open_at(tl, i).sends[k].1) by {
+        assert(open_at(r1, i).sent is Some);
+        assert(open_at(r1, i).sends == open_at(tl, i).sends);
+        crate::ports::openraft::coupling::tickets::lemma_sent_recorded(r1, c, i, k);
+    }
+    lemma_settle_all(r1, flushed);
+    assert forall|i: int| 0 <= i < r.opens.len() implies !releasable((#[trigger] open_at(r, i)).dep, flushed) by {
+        assert(open_at(r, i) == open_at(r1, i + n));
+    }
+    assert forall|j: int| 0 <= j < tl.opens.len() && !releasable(open_at(tl, j).rel, flushed) && !releasable(open_at(tl, j).dep, flushed)
+        implies exists|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(tl, j) by {
+        assert(open_at(r1, j) == open_at(tl, j));
+        assert(j >= n);
+        assert(open_at(r, j - n) == open_at(r1, j));
+    }
+    assert forall|j: int, k: int| #![trigger open_at(tl, j).sends[k]] 0 <= j < tl.opens.len() && releasable(open_at(tl, j).dep, flushed) && 0 <= k < open_at(tl, j).sends.len()
+        implies raw_recorded(r, open_at(tl, j).sends[k].1) by {
+        assert(j < n);
+        assert(open_at(r1, j).sends == open_at(tl, j).sends);
+    }
+    assert forall|rel: Option<IOId>, m: LRaftMessage| tl_owed_by(tl, rel, m) implies raw_recorded(r, m) || tl_owed_by(r, rel, m) by {
+        let j = choose|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(tl, j)).rel == rel && open_at(tl, j).sent is None && send_msgs(open_at(tl, j).sends).contains(m);
+        let q = choose|q: int| 0 <= q < send_msgs(open_at(tl, j).sends).len() && send_msgs(open_at(tl, j).sends)[q] == m;
+        crate::ports::openraft::coupling::tickets::lemma_send_msgs_len(open_at(tl, j).sends);
+        crate::ports::openraft::coupling::tickets::lemma_send_msgs_member(open_at(tl, j).sends, q);
+        if releasable(open_at(tl, j).rel, flushed) || releasable(open_at(tl, j).dep, flushed) {
+            assert(raw_recorded(r, open_at(tl, j).sends[q].1));
+        } else {
+            let i = choose|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(tl, j);
+            assert(tl_owed_by(r, rel, m));
+        }
+    }
+    r
+}
+
+/// [O10-13] The message is owed by an open ticket on `rel` whose sends are not recorded yet.
+pub open spec fn tl_owed_by(tl: TLog, rel: Option<IOId>, m: LRaftMessage) -> bool {
+    exists|i: int| 0 <= i < tl.opens.len() && (#[trigger] open_at(tl, i)).rel == rel && open_at(tl, i).sent is None && send_msgs(open_at(tl, i).sends).contains(m)
+}
+
+/// [O10-13] What was owed is raw-recorded or still owed, on the same io.
+pub open spec fn tl_bounds_kept(tl: TLog, r: TLog) -> bool {
+    forall|rel: Option<IOId>, m: LRaftMessage| #[trigger] tl_owed_by(tl, rel, m) ==> raw_recorded(r, m) || tl_owed_by(r, rel, m)
+}
+
+/// With monotone dependencies, the leading closable prefix is every closable ticket.
+pub proof fn lemma_settle_all(tl: TLog, flushed: Option<IOId>)
+    requires crate::ports::openraft::coupling::tickets::deps_mono(tl),
+    ensures forall|j: int| 0 <= j < tl.opens.len() && releasable((#[trigger] open_at(tl, j)).dep, flushed) ==> j < settle_count(tl, flushed),
+{
+    lemma_settle_count(tl, flushed);
+    let n = settle_count(tl, flushed);
+    assert forall|j: int| 0 <= j < tl.opens.len() && releasable((#[trigger] open_at(tl, j)).dep, flushed) implies j < n by {
+        if j >= n {
+            assert(n < tl.opens.len());
+            assert(!releasable(open_at(tl, n).dep, flushed));
+            if j > n {
+                assert(dep_le(open_at(tl, n).dep, open_at(tl, j).dep));
+                crate::ports::openraft::coupling::tickets::lemma_releasable_below(open_at(tl, n).dep, open_at(tl, j).dep, flushed);
+            }
+        }
+    }
+}
+
 /// [O10-13] `ghost_extend`'s ghost computation: open the suffix's segments as tickets, then settle.
 #[verifier::rlimit(60)]
 #[verifier::spinoff_prover]
-pub proof fn extend_tickets(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option<IOId>, owed: bool, flushed: Option<IOId>) -> (r: TLog)
+pub proof fn extend_tickets(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option<IOId>, rel: Option<IOId>, flushed: Option<IOId>) -> (r: TLog)
     requires
         tl_ok(tl, c), view(tl).is_prefix_of(l2), layer_disc(l2, c),
+        tl.opens.len() > 0 ==> dep_le(open_at(tl, tl.opens.len() - 1).dep, dep),
     ensures
         tl_ok(r, c), view(r) == l2,
         crate::protocol::ghost_log_tickets_bridge::seq_disc::<RaftOrP>(view(r)), crate::protocol::ghost_log_tickets_bridge::canonical::<RaftOrP>(view(r)),
         log_inv(view(r), c), log_wf(view(r)), routed(view(r)), fully_closed(view(r)),
         forall|m: LRaftMessage| raw_recorded(tl, m) ==> raw_recorded(r, m),
         cert(tl).is_prefix_of(cert(r)),
-        extend_sends(tl, r, l2, dep, owed),
+        forall|i: int| 0 <= i < r.opens.len() ==> !releasable((#[trigger] open_at(r, i)).dep, flushed),
+        extend_sends(tl, r, l2, rel),
+        tl_bounds_kept(tl, r),
 {
-    let r1 = tl_extend(tl, c, l2, dep, owed);
-    let n = settle_count(r1, flushed);
-    lemma_settle_count(r1, flushed);
-    let r = tl_close_upto(r1, c, n);
-    lemma_view_ok(r, c);
-    crate::ports::openraft::coupling::tickets::lemma_fold_ok(r1, c, n);
-    lemma_extend_sends(tl, r1, r, l2, dep, owed, n);
+    let r1 = tl_extend(tl, c, l2, dep, rel);
+    let r = settle_tickets(r1, c, flushed);
+    lemma_extend_sends(tl, r1, r, l2, rel, flushed);
+    // the old tickets are unchanged by the open, then kept by the settle
+    assert forall|rl: Option<IOId>, m: LRaftMessage| #[trigger] tl_owed_by(tl, rl, m) implies raw_recorded(r, m) || tl_owed_by(r, rl, m) by {
+        let j = choose|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(tl, j)).rel == rl && open_at(tl, j).sent is None && send_msgs(open_at(tl, j).sends).contains(m);
+        assert(open_at(r1, j) == open_at(tl, j));
+        assert(tl_owed_by(r1, rl, m));
+    }
     r
 }
 
-/// [O10-13] Every send of the new segments is raw-recorded, or (if owed) owed by a ticket on `dep`.
-pub open spec fn extend_sends(tl: TLog, r: TLog, l2: Seq<Entry>, dep: Option<IOId>, owed: bool) -> bool {
-    forall|k: int| view(tl).len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==>
-        (if owed { raw_recorded(r, l2[k]->Send_1) || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).dep == dep && open_at(r, i).owed && send_msgs(open_at(r, i).sends).contains(l2[k]->Send_1)) }
-         else { raw_recorded(r, l2[k]->Send_1) })
+/// [O10-13] Every send of the new segments is raw-recorded, or owed by an open ticket on `rel` (and
+/// raw-recorded when the host sends at the step).
+pub open spec fn extend_sends(tl: TLog, r: TLog, l2: Seq<Entry>, rel: Option<IOId>) -> bool {
+    &&& rel is None ==> forall|k: int| view(tl).len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==> raw_recorded(r, l2[k]->Send_1)
+    &&& forall|k: int| view(tl).len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==>
+        raw_recorded(r, l2[k]->Send_1) || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).rel == rel && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(l2[k]->Send_1))
 }
 
-/// [O10-13] The sends after the open (`tl_extend`) and the settle (`tl_close_upto`), from those operations' facts.
+/// [O10-13] The sends after the open (`tl_extend`) and the settle (`settle_tickets`), from those operations' facts.
 #[verifier::rlimit(60)]
 #[verifier::spinoff_prover]
-proof fn lemma_extend_sends(tl: TLog, r1: TLog, r: TLog, l2: Seq<Entry>, dep: Option<IOId>, owed: bool, n: int)
+proof fn lemma_extend_sends(tl: TLog, r1: TLog, r: TLog, l2: Seq<Entry>, rel: Option<IOId>, flushed: Option<IOId>)
     requires
-        0 <= n <= r1.opens.len(),
         forall|k: int| view(tl).len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==>
-            (if owed { exists|i: int| tl.opens.len() <= i < r1.opens.len() && send_msgs((#[trigger] open_at(r1, i)).sends).contains(l2[k]->Send_1) }
-             else { raw_recorded(r1, l2[k]->Send_1) }),
-        forall|i: int| tl.opens.len() <= i < r1.opens.len() ==> (#[trigger] open_at(r1, i)).dep == dep && open_at(r1, i).owed == owed,
-        r.opens == r1.opens.skip(n),
-        forall|i: int| 0 <= i < r.opens.len() ==> open_at(r, i) == #[trigger] open_at(r1, i + n),
-        forall|i: int, k: int| #![trigger open_at(r1, i).sends[k]] 0 <= i < n && 0 <= k < open_at(r1, i).sends.len() ==> raw_recorded(r, open_at(r1, i).sends[k].1),
-        forall|m: LRaftMessage| raw_recorded(r1, m) ==> raw_recorded(r, m),
-    ensures extend_sends(tl, r, l2, dep, owed),
+            exists|i: int| tl.opens.len() <= i < r1.opens.len() && send_msgs((#[trigger] open_at(r1, i)).sends).contains(l2[k]->Send_1),
+        forall|i: int| tl.opens.len() <= i < r1.opens.len() ==> (#[trigger] open_at(r1, i)).rel == rel && open_at(r1, i).sent is None,
+        forall|i: int, k: int| #![trigger open_at(r1, i).sends[k]]
+            0 <= i < r1.opens.len() && releasable(open_at(r1, i).rel, flushed) && 0 <= k < open_at(r1, i).sends.len()
+            ==> raw_recorded(r, open_at(r1, i).sends[k].1),
+        // a ticket not released and not closed stays, owed
+        forall|j: int| 0 <= j < r1.opens.len() && !releasable(open_at(r1, j).rel, flushed) && !releasable(open_at(r1, j).dep, flushed)
+            ==> exists|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(r1, j),
+        // a ticket closed had its sends recorded
+        forall|j: int, k: int| #![trigger open_at(r1, j).sends[k]] 0 <= j < r1.opens.len() && releasable(open_at(r1, j).dep, flushed) && 0 <= k < open_at(r1, j).sends.len()
+            ==> raw_recorded(r, open_at(r1, j).sends[k].1),
+    ensures extend_sends(tl, r, l2, rel),
 {
     assert forall|k: int| view(tl).len() <= k < l2.len() && (#[trigger] l2[k]) is Send implies
-        (if owed { raw_recorded(r, l2[k]->Send_1) || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).dep == dep && open_at(r, i).owed && send_msgs(open_at(r, i).sends).contains(l2[k]->Send_1)) }
-         else { raw_recorded(r, l2[k]->Send_1) }) by {
-        if owed {
-            let i = choose|i: int| tl.opens.len() <= i < r1.opens.len() && send_msgs((#[trigger] open_at(r1, i)).sends).contains(l2[k]->Send_1);
-            if i < n {
-                let m = l2[k]->Send_1;
-                let q = choose|q: int| 0 <= q < send_msgs(open_at(r1, i).sends).len() && send_msgs(open_at(r1, i).sends)[q] == m;
-                crate::ports::openraft::coupling::tickets::lemma_send_msgs_len(open_at(r1, i).sends);
-                crate::ports::openraft::coupling::tickets::lemma_send_msgs_member(open_at(r1, i).sends, q);
-                assert(raw_recorded(r, open_at(r1, i).sends[q].1));
-            } else {
-                assert(open_at(r, i - n) == open_at(r1, i));
-            }
+        raw_recorded(r, l2[k]->Send_1) || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).rel == rel && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(l2[k]->Send_1)) by {
+        let m = l2[k]->Send_1;
+        let j = choose|j: int| tl.opens.len() <= j < r1.opens.len() && send_msgs((#[trigger] open_at(r1, j)).sends).contains(m);
+        let q = choose|q: int| 0 <= q < send_msgs(open_at(r1, j).sends).len() && send_msgs(open_at(r1, j).sends)[q] == m;
+        crate::ports::openraft::coupling::tickets::lemma_send_msgs_len(open_at(r1, j).sends);
+        crate::ports::openraft::coupling::tickets::lemma_send_msgs_member(open_at(r1, j).sends, q);
+        if releasable(open_at(r1, j).rel, flushed) || releasable(open_at(r1, j).dep, flushed) {
+            assert(raw_recorded(r, open_at(r1, j).sends[q].1));
+        } else {
+            let i = choose|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(r1, j);
+            assert(open_at(r, i).rel == rel && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(m));
         }
+    }
+    assert forall|k: int| view(tl).len() <= k < l2.len() && (#[trigger] l2[k]) is Send && rel is None implies raw_recorded(r, l2[k]->Send_1) by {
+        let m = l2[k]->Send_1;
+        let j = choose|j: int| tl.opens.len() <= j < r1.opens.len() && send_msgs((#[trigger] open_at(r1, j)).sends).contains(m);
+        let q = choose|q: int| 0 <= q < send_msgs(open_at(r1, j).sends).len() && send_msgs(open_at(r1, j).sends)[q] == m;
+        crate::ports::openraft::coupling::tickets::lemma_send_msgs_len(open_at(r1, j).sends);
+        crate::ports::openraft::coupling::tickets::lemma_send_msgs_member(open_at(r1, j).sends, q);
+        assert(releasable(open_at(r1, j).rel, flushed));
+        assert(raw_recorded(r, open_at(r1, j).sends[q].1));
     }
 }
 
@@ -479,15 +643,6 @@ pub proof fn lemma_campaign_sets(s: LState, c: LConstants, t: int)
     assert(a7 == LState { served_ctxs: Set::<int>::empty(), ..a6 });
     assert(a8 == LState { accepted: 0int, ..a7 });
     assert(a9 == LState { sent_len: 0int, ..a8 });
-}
-
-/// [O10-13] Whether the io `dep` a ticket depends on is covered by the flushed io.
-pub open spec fn io_le(a: IOId, b: IOId) -> bool {
-    <IOId as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
-}
-
-pub open spec fn releasable(dep: Option<IOId>, flushed: Option<IOId>) -> bool {
-    match dep { None => true, Some(d) => match flushed { None => false, Some(f) => io_le(d, f) } }
 }
 
 /// The open tickets from `i` on that the flushed io releases, while it releases them.

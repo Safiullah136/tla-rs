@@ -277,7 +277,8 @@ impl RaftState {
     {
         let ghost l = self.glog();
         proof { lemma_batch(l, es, self.gc(), jm); lemma_cr_closed(replay(l), es, jm); }
-        self.ghost_extend(Ghost(cr_log(l, es)), Ghost(false));   // [O10-13] the batch sends nothing
+        self.ghost_extend(Ghost(cr_log(l, es)), Ghost(None));   // [O10-13] the batch sends nothing
+        proof { reveal(RaftState::tick_post); }
         self.gs.log_g = Ghost(self.gs.log_g@ + es);
         self.gs.accepted_g = Ghost(if es.len() == 0 { self.gs.accepted_g@ } else { self.gs.log_g@.len() as int });
     }

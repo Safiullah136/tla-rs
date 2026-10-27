@@ -612,6 +612,8 @@ pub proof fn lemma_ae_sent_frame(l1: Seq<Entry>, l2: Seq<Entry>, c: LConstants, 
 }
 
 /// Sending everything to every follower establishes `sends_ok`.
+#[verifier::rlimit(60)]
+#[verifier::spinoff_prover]
 pub proof fn lemma_send_all(l: Seq<Entry>, c: LConstants, nsrv: int)
     requires
         layer_ok(l, c),
@@ -786,7 +788,8 @@ impl RaftState {
         let ghost nsrv = self.gs.universe@.len() as int;
         proof { lemma_send_all(l, c, nsrv); }
         let ghost l2 = all_log(l, c, nsrv);
-        self.ghost_extend(Ghost(l2), Ghost(false));   // [O10-13] the streams send at the step: the sends are recorded now
+        self.ghost_extend(Ghost(l2), Ghost(None));   // [O10-13] the streams send at the step: the sends are recorded now
+        proof { reveal(RaftState::tick_post); }
         self.gs.sent_g = Ghost(replay(l2).sent_len);
     }
 }

@@ -1468,7 +1468,7 @@ impl Engine {
             assert(LLoadConfig(init_state(), LState { config: c.init_config, ..init_state() }, c, Seq::<LRaftMessage>::empty()));
             assert(crate::ports::openraft::coupling::segment::segment_ok(init_state(), c, Entry::Tick, sets, no_sends, ActionLabel::LoadConfig));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(ActionLabel::LoadConfig), Ghost(false));
+        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(ActionLabel::LoadConfig), Ghost(None));
         proof {
             Engine::lemma_wf_ghost_only(old(self), self);
             assert(self.alpha() == replay(self.state.glog()));

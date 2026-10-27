@@ -170,7 +170,8 @@ impl RaftState {
                 assert(segment_ok(s, c, opener, sets, no_sends, label));
             }
         }
-        self.record_segment_if(Ghost(cond), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.record_segment_if(Ghost(cond), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { reveal(RaftState::tick_post); }   // [O10-13]
         let ghost g0 = self.gs;
         self.gs.match_g = Ghost(if cond { g0.match_g@.insert(f as u64, mi as u64) } else { g0.match_g@ });
         self.gs.next_g = Ghost(if cond { g0.next_g@.insert(f as u64, u64_inc(mi as u64)) } else { g0.next_g@ });
@@ -206,7 +207,8 @@ impl RaftState {
                 assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
             }
         }
-        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { reveal(RaftState::tick_post); }   // [O10-13]
     }
 }
 
@@ -570,7 +572,8 @@ impl RaftState {
                 assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
             }
         }
-        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
+        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { reveal(RaftState::tick_post); }   // [O10-13]
         let ghost g0 = self.gs;
         self.gs.durable_g = Ghost(if cond { n } else { g0.durable_g@ });
     }
