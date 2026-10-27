@@ -294,6 +294,12 @@ point, which `prewrite_ok` refuses and no client check stops — and this run is
 implementation: the refused action was executed, and `latest` (a reader above B's commit sees no version of k) is
 false for every reader after 02:50:39.
 
+**Attribution.** The finding is verification's: P-GC1 (every live transaction is above the safe point) is a listed
+premise of the port, and C-1's attempt to discharge it from the client's own procedures proved it only under
+`session_held` (`theorem_report_protects`); the condition that could not be removed is the bug, `theorem_lapse_witness`
+is the obligation's failing instance, and this run is its consequence on the implementation. The survey (§5) had
+ranked the place first; the proof is what established that nothing on the client's side closes it.
+
 **What it does not establish.** (i) Item 1(b), the partial commit over a collected rollback: not tried (A would
 have to prewrite its secondaries before the freeze, and the 02:48 round's resolver roll back its primary). (ii) The
 read control: the resumed `SELECT` was served from client-go's `KVSnapshot` cache (the key had been read in the same
