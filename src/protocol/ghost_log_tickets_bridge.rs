@@ -1432,7 +1432,7 @@ pub proof fn lemma_range_ids_increasing(lo: int, n: int)
 
 /// A selection reads the same entries from any history that agrees with `h` at its positions.
 pub proof fn lemma_select_same<P: LogProtocol>(h: Seq<Rec<P>>, h2: Seq<Rec<P>>, ids: Seq<int>)
-    requires forall|i: int| ids.contains(i) ==> 0 <= i < h.len() && i < h2.len() && h2[i] == h[i],
+    requires forall|i: int| #[trigger] ids.contains(i) ==> 0 <= i < h.len() && i < h2.len() && h2[i] == h[i],
     ensures select::<P>(h2, ids) == select::<P>(h, ids),
     decreases ids.len(),
 {
@@ -1763,7 +1763,7 @@ pub proof fn ticket_open_group<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Boo
     assert(raw_sends::<P>(h) + sends_of::<P>(es) =~= raw_sends::<P>(h));
     assert forall|u: Ticket| #![auto] u < b.next implies b2.ids(u) == b.ids(u) && select::<P>(h2, b.ids(u)) == select::<P>(h, b.ids(u)) by {
         assert(b1.ids(u) == b.ids(u));
-        assert forall|i: int| b.ids(u).contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by {}
+        assert forall|i: int| #[trigger] b.ids(u).contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by {}
         lemma_select_same::<P>(h, h2, b.ids(u));
     }
     (h2, b2)
@@ -1808,7 +1808,7 @@ pub proof fn ticket_add_sends<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book
     lemma_send_entries_props::<P>(raw_replay_from::<P>(s0, h), Seq::<Entry<P>>::empty(), sends);
     assert(Seq::<Entry<P>>::empty() + es =~= es);
     // the ticket's selection
-    assert forall|i: int| b.ids(t).contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by {}
+    assert forall|i: int| #[trigger] b.ids(t).contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by {}
     lemma_select_same::<P>(h, h2, b.ids(t));
     lemma_select_concat::<P>(h2, b.ids(t), ids);
     if increasing(b.ids(t)) {
@@ -1824,7 +1824,7 @@ pub proof fn ticket_add_sends<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book
         assert(es[j] == at::<P>(h2, ids[j]));
     }
     assert forall|u: Ticket| #![auto] u < b.next && u != t implies b2.ids(u) == b.ids(u) && select::<P>(h2, b.ids(u)) == select::<P>(h, b.ids(u)) by {
-        assert forall|i: int| b.ids(u).contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by {}
+        assert forall|i: int| #[trigger] b.ids(u).contains(i) implies 0 <= i < h.len() && i < h2.len() && h2[i] == h[i] by {}
         lemma_select_same::<P>(h, h2, b.ids(u));
     }
     (h2, b2)
