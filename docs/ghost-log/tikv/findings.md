@@ -1,0 +1,190 @@
+# Findings in TiKV's transaction layer from the verified port
+
+Status as of 2026-10-27. Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
+`tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
+`client-model.md` (C-1) and the roadmap rows of 2026-10-26/27. Reproduction artifacts:
+`scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`).
+
+## How a finding is made here, and what "found by verification" means
+
+The port of TiKV's transaction layer is verified in Verus with a ghost-log refinement proof against an abstract
+Percolator spec (`src/protocol/TiKV/model.rs`). Everything the proof takes from outside the verified region is a
+listed **premise** (`src/ports/tikv/surface/trusted.txt`, host-contract.md): a statement the hosts, the clients or
+the environment are trusted to establish. A premise is a proof obligation handed to someone else. When we try to
+discharge one from *their* code and the proof goes through only under an extra condition, that condition is a
+statement of the form "the system is safe unless X" that nothing in the system guarantees — the verifier has
+named the defect. Whether ¬X is reachable is a separate step, as in the raft-rs line (`raftrs/findings.md`): a
+deductive verifier does not produce the counterexample, so each finding is followed by a **witness** on an
+unmodified cluster. The verifier does the discovery; the witness confirms reachability and shows the consequence.
+
+The counting rule (the user's, 2026-10-06, reaffirmed 2026-10-27): an obligation the verifier cannot prove counts
+as a verification finding, whoever noticed the place first.
+
+## Finding T-1 — a live transaction commits below the GC safe point once its TiDB instance's etcd session lapses (a deleted row is resurrected)
+
+| | |
+|---|---|
+| status | **witnessed** on TiDB/TiKV v8.5.8, default settings, 2026-10-27 (`scripts/exp/gc-lease/results/2026-10-27-v8.5.8/`) |
+| effect | lost update over a delete: a committed `DELETE` is undone by the later commit of an older, still-running transaction; every reader afterwards sees the deleted row with the old transaction's value. Snapshot isolation's write-conflict rule is violated (the old transaction's prewrite should have failed) |
+| where | the write path's protection against GC is a liveness-coupled lease, not a check: TiDB `pkg/domain/infosync` (`ReportMinStartTS` under the instance's etcd session, TTL 90 s), TiDB `pkg/store/gcworker` (`calcSafePointByMinStartTS`), client-go `txnkv/transaction/2pc.go` (prewrite: no safe-point check), TiKV `src/storage/txn/actions/prewrite.rs` (no safe-point check), TiKV `gc.rs` (collects the `Delete` and everything older) |
+| trigger | the instance stays alive and keeps its client connections and its TiKV connections, but does not renew its etcd session for longer than the session TTL: a partition from etcd/PD only, a stop-the-world pause (the witness uses `SIGSTOP`), an etcd outage longer than 90 s |
+| time to reach | one GC round after the lapse: with default `tidb_gc_run_interval` = 10 min, within 10–20 minutes of the lapse; the transaction's age is irrelevant (the witness's was 21 min; the 24 h `tidb_gc_max_wait_time` limit plays no part) |
+| known reports | the contract gap is pingcap/tidb#69833 (2026-07-14, open, severity/critical: a transaction older than `tidb_gc_max_wait_time` loses protection); the fixes proposed are tikv/tikv#20228 (2026-10-25: a server-side safe-point check at prewrite) and tikv/client-go#2145 (`CheckVisibility` before prewrite; its author notes the race). None mentions the session lapse, which reaches the gap in minutes instead of 24 hours and on default settings |
+| reported upstream | not yet (the user decides at the line's end) |
+
+### The verification side
+
+- **The obligation.** The port's premise P-GC1 (gc.md §4): every transaction that can still prewrite or commit
+  has `start_ts > safe_point`. It is what the spec's guard set demands — GC-2 (`model.rs`) proved that `Prewrite`,
+  `PrewriteAsync`, the abort decision and the fence must be above the safe point for safety, i.e. it is the
+  prewrite that has to be guarded, and `prewrite_ok` refuses one at or below `safe_point`.
+- **The attempt to discharge it from the clients' code.** C-1 (`src/ports/tikv/client/gc_safe_point.rs`) translates
+  TiDB's and client-go's own procedures into spec functions: `reports` (`ReportMinStartTS`), `store_min_start_ts`
+  (the etcd put under the session lease), `lease_expires`, `global_min_start_ts`, `safe_point_by_min_start_ts`,
+  `calc_new_safe_point`, `run_gc_job`, the schema validator's `Stop`/`Restart`/`Update`/`Check`, `reconnect`,
+  `max_txn_time_use`.
+- **What could be proved.** `theorem_report_protects`: the next safe point is below every live transaction's start
+  — **under `inst.session_held`** (and within `tidb_gc_max_wait_time`, and `t > 0`). The hypothesis `session_held`
+  cannot be removed: without it the instance's entry is absent from etcd and the clamp does not see its
+  transactions.
+- **The failing instance.** `theorem_lapse_witness`: a legal execution of the clients' own procedures — instance A
+  reports its transaction, its lease lapses, the GC leader's next round computes a safe point above A's start — ends
+  in A issuing a `Prewrite` that `prewrite_ok` refuses, while every check the committer runs afterwards (the schema
+  validator after reconnection via `restartSchemaVer`; the 24 h limit) passes. The spec's `enabled(AdvanceSafePoint)`
+  holds and `enabled(Prewrite{t})` is false: the premise and the clients' protocol are inconsistent at exactly this
+  arrival.
+- **Status of the proof.** C-1 verified, gate-ts74 green (5,635 / 0, no trigger notes) at `39c80974`; the spec
+  steps GC-2 (`0a9a59d7`) and GC-3 (`cbf93dda`, gate-ts73 green) carry the guard set. The port still lists P-GC1 as
+  a premise: the proof is sound; the finding is that the system does not establish what the proof assumes.
+
+### Root cause
+
+TiKV's GC removes every version of a key at or below the safe point that is shadowed by a newer version at or
+below it, and a `Delete` at or below it together with everything older (`gc.rs`; the compaction filter does the
+same at the bottommost level). This is correct only if no transaction that can still write has a start below the
+safe point, because a prewrite's only conflict check is "no write with `commit_ts > start_ts`" — a collected
+`Delete` is a write it can no longer see. TiDB keeps that invariant by *reporting*: each instance writes its minimum
+open start timestamp to `/tidb/server/minstartts/<id>` every 30 s under its etcd session lease, and the GC leader
+clamps the safe point below the global minimum. The entry lives exactly as long as the lease (etcd's semantics).
+An instance that is alive but has not renewed the lease for the TTL (90 s) is dropped from the minimum while its
+transactions continue; nothing on the write path — not client-go's 2PC, not TiKV's prewrite — consults the safe
+point afterwards. The read path has `CheckVisibility` (client-go, after the RPC); the write path has nothing but
+the 24 h age limit, checked after prewrite.
+
+### Reproduction
+
+**Setup** (`scripts/exp/gc-lease/run.sh v8.5.8`): `tiup playground v8.5.8 --db 2 --kv 1 --pd 1`; TiKV with
+`gc.enable-compaction-filter = false` (the legacy per-key `gc` action, so that collection follows the safe point
+within TiKV's poll rather than at the next RocksDB compaction — this changes *when* the versions go, not whether);
+`SET GLOBAL tidb_gc_life_time = '10m'; SET GLOBAL tidb_gc_run_interval = '10m'` (their minimum; defaults 10m/10m
+in 8.5 — the script sets them explicitly); a table `gcx.t (k INT PRIMARY KEY, v INT)` with `(1, 100)`. B is the
+TiDB holding the GC leadership (`mysql.tidb`'s `tikv_gc_leader_desc`, matched by pid), A the other. The
+transaction on A is optimistic; its final write is an `INSERT`, which under the default lazy constraint check
+reaches TiKV only at prewrite (an `UPDATE` would first read `k` at the start timestamp, and that read is the
+client's `CheckVisibility`'s business, not the write path's).
+
+**Steps.**
+
+1. A: `BEGIN OPTIMISTIC; SELECT v FROM t WHERE k = 1;` (→ 100; start_ts `S`).
+2. B: `DELETE FROM t WHERE k = 1;` (autocommit; commit_ts `c > S`).
+3. Wait one GC round: the safe point is below `S` (A is reporting).
+4. `kill -STOP <A's pid>`: A's etcd session lapses after 90 s, its `minstartts` entry expires.
+5. Wait for the next GC round: its safe point is above `S` (and above `c`). TiDB tells PD 100 s later
+   (`gcSafePointCacheInterval`); TiKV's `GcManager` polls PD every 10 s and runs `gc` over all regions: `k`'s
+   `Delete` (commit `c ≤ sp`) and its older `Put` are removed, leaving `k` with no version.
+6. `kill -CONT <A's pid>`; A: `INSERT INTO t VALUES (1, 101); COMMIT;`
+7. B: `SELECT * FROM t;`
+
+**Expected** (step 6): `ERROR 9007 Write conflict` — B's `Delete` at `c > S` conflicts with A's prewrite; `t` stays
+empty. **Observed:** `Query OK`; B reads `(1, 101)`.
+
+### The trace (2026-10-27, UTC; TSO physical time = `ts >> 18` ms)
+
+| time | actor | event | source |
+|---|---|---|---|
+| 02:26:34 | — | playground started; A = TiDB `127.0.0.1:4001` (pid 3281262), B = TiDB `:4000` (pid 3281250), the GC leader (`tikv_gc_leader_desc` = `host:zoo-002, pid:3281250, start at 2026-10-27 02:28:08`) | run.log |
+| 02:28:08 | B | `[gc_worker.go:195] [start] [uuid=685ecbeeb040002]` | tidb-B-gc-worker.log |
+| 02:28:40.700 | A | `BEGIN OPTIMISTIC`; `SELECT v FROM t WHERE k = 1` → `100`; `SELECT @@tidb_current_ts` → **470042049432780803** (= `S`) | a.out |
+| 02:28:48 | B | `DELETE FROM t WHERE k = 1` (autocommit) → `SELECT COUNT(*) FROM gcx.t` = 0 | run.log |
+| 02:38:09.721 | B | GC round 1: `starts the whole job [safePoint=470042041123078144]` = 02:28:09.001, 31 s below `S` (= now − life time; the min-start-ts clamp not yet needed); `finish resolve locks [regions=66]` | tidb-B-gc-worker.log |
+| 02:39:49 | script | `tikv_gc_safe_point` = `20261027-02:28:09.001 +0000` read back, below `S`; **`kill -STOP 3281262`** | run.log |
+| 02:39:50.130 | B | `sent safe point to PD ["safe point"=470042041123078144]` (100 s after the round) | tidb-B-gc-worker.log |
+| 02:39:53.455 | TiKV | `gc_worker: auto gc starts [safe_point=470042041123078144]` … `auto gc finishes [processed_regions=66]` (nothing of `k` is at or below this safe point) | tikv-gc.log |
+| ~02:41:20 | etcd | A's session (TTL 90 s) expires; `/tidb/server/minstartts/f76d96f5-…` is gone (inferred from the TTL and A's put failure at resume, below) | — |
+| 02:48:09.599 | B | GC round 2: `starts the whole job [safePoint=470042198448537600]` = **02:38:09.150 > S**, A's transaction open on A; `finish resolve locks [regions=66]` (A holds no lock: optimistic, not yet prewritten) | tidb-B-gc-worker.log |
+| 02:48:22 | script | `tikv_gc_safe_point` = `20261027-02:38:09.150 +0000` read back: passed `S` (= 2026-10-27 02:28:40.700) | run.log |
+| 02:49:49.935 | B | `sent safe point to PD ["safe point"=470042198448537600]` | tidb-B-gc-worker.log |
+| 02:49:52 | script | **`kill -CONT 3281262`** | run.log |
+| 02:49:52.088–.100 | A | `etcd session done, refresh it` (bindinfo, stats, ddl owner managers); `[domain.go:1172] reload schema in loop, schema syncer need restart` | tidb-A-resume.log |
+| 02:49:52.683 | A | `[WARN] [util.go:364] etcd-cli put kv failed [key=/tidb/server/minstartts/f76d96f5-35c0-482b-a13f-cb2e6b9a1f5d] [value=470042049432780803] [error="etcdserver: requested lease not found"]` — A re-reports `S` on the dead lease (retried at .941 and 53.166, same error); `refreshServerIDTTL succeed` | tidb-A-resume.log |
+| 02:49:54.071 | TiKV | `gc_worker: auto gc starts [safe_point=470042198448537600]` … `all regions task are scheduled [processed_regions=66]` … `auto gc finishes` — `k`'s `Delete` (commit 02:28:48 ≤ 02:38:09) and the older `Put` collected | tikv-gc.log |
+| 02:50:37 | A | `SELECT v FROM t WHERE k = 1` → `100` (answered from client-go's per-snapshot cache: the key was read at step 1 in the same transaction; no RPC — not a read-path control) | a.out |
+| 02:50:39 | A | `INSERT INTO t VALUES (1, 101)` → `Query OK, 1 row affected`; **`COMMIT` → `Query OK, 0 rows affected (0.03 sec)`** | a.out |
+| 02:50:48 | B | `SELECT * FROM gcx.t` → **`1 101`**; verdict line: `k RESURRECTED by A: the live transaction committed below the safe point` | run.log |
+
+A's session transcript (`a.out`, `mysql --batch -n -vvv`, blank lines dropped; the final `EXIT` error is the
+client's, not the server's):
+
+```
+BEGIN OPTIMISTIC
+Query OK, 0 rows affected (0.00 sec)
+SELECT v FROM t WHERE k = 1
++------+
+|  100 |
++------+
+1 row in set (0.01 sec)
+SELECT @@tidb_current_ts AS start_ts
++--------------------+
+| 470042049432780803 |
++--------------------+
+1 row in set (0.00 sec)
+SELECT v FROM t WHERE k = 1
++------+
+|  100 |
++------+
+1 row in set (0.01 sec)
+INSERT INTO t VALUES (1, 101)
+Query OK, 1 row affected (0.00 sec)
+COMMIT
+Query OK, 0 rows affected (0.03 sec)
+```
+
+### Why no existing check stops it
+
+- **client-go's `CheckVisibility`** runs on reads, after the RPC, against the client's cached safe point. The
+  write path (`twoPhaseCommitter.prewriteMutations` → `commitMutations`) never calls it. The resumed read in the
+  trace did not even reach it (snapshot cache).
+- **`MaxTxnTimeUse`** (24 h) is checked after prewrite and is nowhere near.
+- **The schema validator** restarts after the session lapse with `restartSchemaVer` = the current version;
+  `Check` fails only if the schema version moved — no DDL here, so the commit passes (`validator_check` in C-1).
+- **TiKV's prewrite** checks `WriteConflict` against the newest write of the key and `AlreadyExist` for an
+  insert; both look at records GC has removed. TiKV holds the safe point (`GcManager`) but does not consult it
+  on the write path.
+- **The resolve-locks phase** of the GC round rolls back locks at or below the safe point; an optimistic
+  transaction has none before its commit, so there is nothing to roll back. (A pessimistic transaction, or one
+  that had prewritten, would have had its locks rolled back and its commit refused — the lease route is specific
+  to transactions with no lock at the time of the round.)
+
+### What would close it
+
+The spec's guard set (GC-2) names the one place: the prewrite must be refused at or below the safe point. A
+server-side check at prewrite against `GcManager`'s safe point (the shape of tikv/tikv#20228) closes the write
+path for every client; a client-side `CheckVisibility` before prewrite (client-go#2145) narrows the window but
+races the round (the author says so). Aborting every open transaction of an instance whose etcd session lapsed
+(TiDB, at `Restart`) would close this route only, not #69833's.
+
+### Not established
+
+1. Variant (b) of gc.md §5 item 1 (a partial commit: `t`'s rollback record at its primary collected, its late
+   prewrite of the primary succeeding while the secondaries were rolled back): not tried; it needs `t` to have
+   prewritten before the lapse and the round's resolver to have rolled back the primary.
+2. The read-path control: the resumed `SELECT` came from client-go's snapshot cache; a read of a key not read
+   before would exercise `CheckVisibility`.
+3. The operational likelihood of a 90 s lapse without losing the TiKV/PD connections; `SIGSTOP` is a stand-in.
+
+### Artifacts
+
+`scripts/exp/gc-lease/run.sh` (the script; ≈ 25 min once the components are cached), `README.md`,
+`results/2026-10-27-v8.5.8/{run.log, a.out, tikv.toml, tikv-gc.log, tidb-B-gc-worker.log, tidb-A-resume.log}`;
+the proof: `src/ports/tikv/client/gc_safe_point.rs` (`theorem_report_protects`, `theorem_lapse_witness`),
+`src/protocol/TiKV/model.rs` (the guard set), `docs/ghost-log/tikv/gc.md` §4–5, §9, `client-model.md` §5.
