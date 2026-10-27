@@ -423,7 +423,7 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
         // settled: nothing closable stays open
         forall|i: int| 0 <= i < r.opens.len() ==> !releasable((#[trigger] open_at(r, i)).dep, flushed),
         // a ticket neither released nor closable stays as it was
-        forall|j: int| 0 <= j < tl.opens.len() && !releasable(open_at(tl, j).rel, flushed) && !releasable(open_at(tl, j).dep, flushed)
+        forall|j: int| 0 <= j < tl.opens.len() && !releasable((#[trigger] open_at(tl, j)).rel, flushed) && !releasable(open_at(tl, j).dep, flushed)
             ==> exists|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(tl, j),
         // a closable ticket's sends are recorded
         forall|j: int, k: int| #![trigger open_at(tl, j).sends[k]] 0 <= j < tl.opens.len() && releasable(open_at(tl, j).dep, flushed) && 0 <= k < open_at(tl, j).sends.len()
@@ -447,7 +447,7 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
     assert forall|i: int| 0 <= i < r.opens.len() implies !releasable((#[trigger] open_at(r, i)).dep, flushed) by {
         assert(open_at(r, i) == open_at(r1, i + n));
     }
-    assert forall|j: int| 0 <= j < tl.opens.len() && !releasable(open_at(tl, j).rel, flushed) && !releasable(open_at(tl, j).dep, flushed)
+    assert forall|j: int| 0 <= j < tl.opens.len() && !releasable((#[trigger] open_at(tl, j)).rel, flushed) && !releasable(open_at(tl, j).dep, flushed)
         implies exists|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(tl, j) by {
         assert(open_at(r1, j) == open_at(tl, j));
         assert(j >= n);
@@ -551,7 +551,7 @@ proof fn lemma_extend_sends(tl: TLog, r1: TLog, r: TLog, l2: Seq<Entry>, rel: Op
             0 <= i < r1.opens.len() && releasable(open_at(r1, i).rel, flushed) && 0 <= k < open_at(r1, i).sends.len()
             ==> raw_recorded(r, open_at(r1, i).sends[k].1),
         // a ticket not released and not closed stays, owed
-        forall|j: int| 0 <= j < r1.opens.len() && !releasable(open_at(r1, j).rel, flushed) && !releasable(open_at(r1, j).dep, flushed)
+        forall|j: int| 0 <= j < r1.opens.len() && !releasable((#[trigger] open_at(r1, j)).rel, flushed) && !releasable(open_at(r1, j).dep, flushed)
             ==> exists|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(r1, j),
         // a ticket closed had its sends recorded
         forall|j: int, k: int| #![trigger open_at(r1, j).sends[k]] 0 <= j < r1.opens.len() && releasable(open_at(r1, j).dep, flushed) && 0 <= k < open_at(r1, j).sends.len()
